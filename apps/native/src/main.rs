@@ -2368,6 +2368,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= remote_control_card::poll(s);
     changed |= remote_mcp_card::poll(s);
     changed |= phone_section::poll(s);
+    changed |= settings_panel::sync_code_font(s, tx);
     changed |= agent_accounts_card::poll(s);
     changed |= usage_line::poll(s);
     changed |= agent_card_ui::poll(s);
