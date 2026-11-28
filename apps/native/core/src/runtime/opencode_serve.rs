@@ -631,7 +631,7 @@ impl Serve {
         }
         let body = if let Some(word) = reply.as_str() {
             if word == "reject" {
-                json!({"reply":"reject","message":rejection_message(t.mode, t.mode==Mode::ApproveEach&&t.approvals.is_some())})
+                json!({"reply":"reject","message":rejection_message(t.mode, t.mode==Mode::ApproveEach&&t.approvals.is_some(), Some((&asked, &folder)))})
             } else {
                 json!({"reply": word})
             }
@@ -1115,20 +1115,48 @@ impl Drop for Serve {
 pub const OPENCODE_REFUSED_UNASKED: &str =
     "Locust refused this without asking anyone: this teammate's mode does not allow it, so nothing was run.";
 
-/// What OpenCode is told when Ask or Plan refuses (`openCodeReadOnlyRefusal`, 0.822): the mode by name, and that
-/// nobody was asked, so the model never tells a person who saw no card that they declined.
-pub fn open_code_read_only_refusal(mode: Mode) -> String {
+/// The spelling here is for the explanation only; the run's permission decision has already been made.
+fn read_outside_folder(asked: &Value, folder: &str) -> Option<String> {
+    let kind = asked["permission"].as_str()?;
+    if !matches!(kind, "external_directory" | "read" | "glob" | "grep" | "list" | "lsp" | "codesearch") {
+        return None;
+    }
+    let plain = |pattern: &str| {
+        pattern.trim().trim_end_matches('*').trim_end_matches(['/', '\\']).to_owned()
+    };
+    let root = plain(folder);
+    let named: Vec<String> = asked["patterns"].as_array().into_iter().flatten()
+        .filter_map(Value::as_str).map(plain).filter(|path| !path.is_empty()).collect();
+    let away = named.iter().find(|path| {
+        !path.strip_prefix(root.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '\\']))
+    });
+    away.or_else(|| (kind == "external_directory").then(|| named.first()).flatten())
+        .cloned().or_else(|| (kind == "external_directory").then(String::new))
+}
+
+/// What OpenCode is told when Ask or Plan refuses, with the request's read boundary if it names one.
+fn open_code_read_only_refusal(mode: Mode, context: Option<(&Value, &str)>) -> String {
+    if let Some((asked, folder)) = context
+        && let Some(outside) = read_outside_folder(asked, folder)
+    {
+        let named = if mode == Mode::Plan { "Plan mode" } else { "Ask mode" };
+        let folder = super::events::text(folder, 4_096);
+        let what = if outside.is_empty() { String::new() } else {
+            let outside = super::events::text(&outside, 4_096);
+            format!(", and {outside} is outside it")
+        };
+        return format!("Locust refused this without asking anyone: in {named} this teammate reads only inside its folder, {folder}{what}, so nothing was read. Read files inside that folder, or ask the person to move or attach the ones you need there.");
+    }
     let named = if mode == Mode::Plan { "Plan mode, which reads and plans" } else { "Ask mode, which reads" };
     format!("Locust refused this without asking anyone: this teammate is in {named} and changes nothing, so nothing was run.")
 }
 
-/// The message a rejected permission carries. "Declined" only when a person was asked; a read-only run (Ask, Plan)
-/// names its mode; any other refusal nobody answered says so.
-pub fn rejection_message(mode: Mode, a_person_was_asked: bool) -> String {
+/// "Declined" only when a person was asked. Otherwise, explain what the mode refused.
+fn rejection_message(mode: Mode, a_person_was_asked: bool, context: Option<(&Value, &str)>) -> String {
     if a_person_was_asked {
         "The person declined this in Locust.".to_owned()
     } else if matches!(mode, Mode::Ask | Mode::Plan) {
-        open_code_read_only_refusal(mode)
+        open_code_read_only_refusal(mode, context)
     } else {
         OPENCODE_REFUSED_UNASKED.to_owned()
     }
