@@ -516,8 +516,20 @@ pub(super) fn needs_you_items(s: &State) -> Vec<locust_core::needs_you::NeedsYou
         .as_ref()
         .map(|p| p.snapshot.tip.as_str())
         .filter(|id| !id.is_empty());
-    let mut conversations: Vec<ConversationInput<'_>> = Vec::new();
-    if let (Some(mission_id), Some((_, _, req))) = (active_mission, active_q.as_ref()) {
+    // Use the collapsed rows only while there could be a recorded decision, not on each animation frame.
+    let missions = if active_q.is_some() || s.ledger_summaries.values().any(|turn| turn.waiting_question.is_some()) {
+        sidebar::recent_as_missions(s)
+    } else {
+        Vec::new()
+    };
+    let mut conversations: Vec<ConversationInput<'_>> = missions.iter().filter_map(|mission| {
+        let question = sidebar::recorded_waiting_question(s, mission)?;
+        Some(ConversationInput { mission_id: &mission.mission_id, phase: "completed", waiting_question: Some(question) })
+    }).collect();
+    if let (Some(mission_id), Some((_, _, req))) = (active_mission, active_q.as_ref())
+        && !conversations.iter().any(|row| row.mission_id == mission_id)
+        && !missions.iter().any(|row| row.mission_id != mission_id && row.member_ids.iter().any(|id| id == mission_id))
+    {
         conversations.push(ConversationInput {
             mission_id,
             phase: "completed",

@@ -35,7 +35,6 @@ struct CachedFile {
     modified: SystemTime,
     summary: Option<Summary>,
     event_count: usize,
-    waiting_question: Option<String>,
     events: Option<Vec<Value>>,
     /// What the strict reader found wrong with the file (`ledger::recover`).
     issues: Vec<ledger::Issue>,
@@ -183,10 +182,10 @@ impl HistoryCache {
                 summary.running = entry.running && fresh(entry.modified, now);
                 all_rows.push((
                     HistoryRow {
+                        waiting_question: summary.waiting_question.clone(),
                         summary,
                         event_count: entry.event_count,
                         events: entry.events.unwrap_or_default(),
-                        waiting_question: entry.waiting_question,
                     },
                     path,
                 ));
@@ -256,7 +255,6 @@ fn parse_file(path: &Path, modified: SystemTime, stamp: (u64, u128)) -> CachedFi
         modified,
         summary: None,
         event_count: 0,
-        waiting_question: None,
         events: None,
         issues,
         unreadable,
@@ -302,7 +300,6 @@ fn parse_file(path: &Path, modified: SystemTime, stamp: (u64, u128)) -> CachedFi
     let mut failed = false;
     let mut completed = false;
     let mut cancelled = false;
-    let mut assistant_text = String::new();
     for event in &ordered_events {
         match event.get("type").and_then(Value::as_str) {
             Some("run.started") => {
@@ -332,25 +329,10 @@ fn parse_file(path: &Path, modified: SystemTime, stamp: (u64, u128)) -> CachedFi
                 completed = false;
                 cancelled = true;
             }
-            Some("message.delta") => {
-                if let Some(p) = event.get("payload")
-                    && let Some(t) = p.get("text").and_then(Value::as_str)
-                {
-                    if p.get("operation").and_then(Value::as_str) == Some("replace") {
-                        assistant_text = t.to_owned();
-                    } else {
-                        assistant_text.push_str(t);
-                    }
-                }
-            }
             _ => {}
         }
     }
-    let waiting_question = if completed {
-        crate::protocol_tags::parse_decision(&assistant_text).map(|d| d.question)
-    } else {
-        None
-    };
+    let waiting_question = if completed { crate::needs_you::open_question(&ordered_events) } else { None };
 
     let updated = ledger::last_activity_at(&m.created_at, ordered_events.iter());
     let first = m.prompt.lines().next().unwrap_or_default().trim();
@@ -376,6 +358,7 @@ fn parse_file(path: &Path, modified: SystemTime, stamp: (u64, u128)) -> CachedFi
         running,
         failed,
         run_end: ledger::RunEnd::latest(ordered_events.iter()),
+        waiting_question,
         integrity_issues: !issues.is_empty(),
         cancelled,
         updated,
@@ -396,7 +379,6 @@ fn parse_file(path: &Path, modified: SystemTime, stamp: (u64, u128)) -> CachedFi
         modified,
         summary: Some(summary),
         event_count,
-        waiting_question,
         events: Some(ordered_events),
         issues,
         unreadable: false,
@@ -643,6 +625,8 @@ mod tests {
                 Some("Which database?"),
                 "pass {pass}: waiting_question must survive"
             );
+            // The native window consumes this summary, with no events on the older row.
+            assert_eq!(old.summary.waiting_question.as_deref(), Some("Which database?"));
         }
     }
 }

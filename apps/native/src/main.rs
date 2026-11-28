@@ -2315,8 +2315,8 @@ fn land_reply(s: &mut State, teammate_id: &str, result: Result<Reply, String>, t
 
 /// A pressed notification opens its conversation (main/attention.ts). Its row may not be in the list yet: the list is
 /// read again and the open waits for it, for up to ten seconds.
-fn open_pressed_notification(s: &mut State, tx: &mut Tx) -> bool {
-    if let Some(id) = notify::take_clicked() {
+fn open_pressed_notification(s: &mut State, tx: &mut Tx, clicked: Option<String>) -> bool {
+    if let Some(id) = clicked {
         s.open_when_listed = Some((id, std::time::Instant::now() + Duration::from_secs(10)));
         refresh_recent(s);
     }
@@ -2387,7 +2387,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= claude_cloud_panel::poll(s, now);
     changed |= tag_send::poll(s);
     changed |= rail::poll(s);
-    changed |= open_pressed_notification(s, tx);
+    changed |= open_pressed_notification(s, tx, notify::take_clicked());
     bench_opened(s);
     changed |= browser_panel::poll(s, tx);
     changed |= page_points_ui::poll(s);

@@ -126,9 +126,16 @@ pub(super) fn recent_as_missions(s: &State) -> Vec<SidebarMission> {
             m.nested_under = Some(parent.clone());
         }
         // Any turn of it with a question, an approval or a decision open (`home.waiting_for`, the Board's asks).
-        m.needs_you = conversation_keys(m).iter().any(|key| s.home.waiting_for.contains_key(key));
+        m.needs_you = conversation_keys(m).iter().any(|key| s.home.waiting_for.contains_key(key))
+            || recorded_waiting_question(s, m).is_some();
     }
     list
+}
+
+/// Only the newest turn can still ask a question; a follow-up answers the older one.
+pub(super) fn recorded_waiting_question<'a>(s: &'a State, mission: &SidebarMission) -> Option<&'a str> {
+    (mission.phase == "completed").then_some(())?;
+    s.ledger_summaries.get(&mission.mission_id)?.waiting_question.as_deref()
 }
 
 /// Find the comparison through any turn, including an answer that was replaced by a retry.
