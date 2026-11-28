@@ -5,7 +5,6 @@
 //! The teammate names memories by the ids it reads in `.locust/memory.md`, not by quoting them: a quote is matched
 //! loosely, an id exactly, and a merge has to name two or more things without doubt.
 
-use crate::invariants::regex;
 use crate::protocol_tags::strip_blocks_outside_code;
 
 pub const TIDY_TAG: &str = "locust-tidy";
@@ -42,10 +41,10 @@ pub fn parse_tidy_blocks(text: &str) -> Vec<TidySuggestion> {
 /// The suggestions, and how many lines in the block could not be read as one (blank lines, the brief's own example,
 /// a repeat and lines past the limit are not counted: none of them is a suggestion that went missing).
 pub fn read_tidy_blocks(text: &str) -> (Vec<TidySuggestion>, usize) {
-    let block = regex(r"<locust-tidy\s*>([\s\S]*?)</locust-tidy>");
+    let block = crate::static_regex!(r"<locust-tidy\s*>([\s\S]*?)</locust-tidy>");
     // A bullet or a number in front is how a model writes a list; it is not part of the line.
-    let line = regex(r"(?i)^\s*(?:[-*•]\s*|\d{1,2}[.)]\s*)?(merge|retire|rewrite)\s+([^:]*?)\s*::\s*(.+?)\s*$");
-    let id = regex(r"mem_[A-Za-z0-9_-]{1,60}");
+    let line = crate::static_regex!(r"(?i)^\s*(?:[-*•]\s*|\d{1,2}[.)]\s*)?(merge|retire|rewrite)\s+([^:]*?)\s*::\s*(.+?)\s*$");
+    let id = crate::static_regex!(r"mem_[A-Za-z0-9_-]{1,60}");
     let mut found = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut unread = 0;
@@ -122,22 +121,22 @@ pub fn is_tidy_prompt(prompt: Option<&str>) -> bool {
 /// A retirement's reason, as the person reads it: a cited id in brackets is dropped (the sentence already says it in
 /// words); a bare one becomes the memory it names, quoted, or "another memory" when it is not one kept here.
 pub fn readable_reason(reason: &str, memories: &[(&str, &str)]) -> String {
-    let cited = regex(r"\s*\(\s*mem_[A-Za-z0-9_-]+(?:\s*[,;]\s*mem_[A-Za-z0-9_-]+)*\s*\)").replace_all(reason, "");
-    let named = regex(r"\bmem_[A-Za-z0-9_-]+").replace_all(&cited, |c: &regex::Captures| match memories.iter().find(|(id, _)| *id == &c[0]) {
+    let cited = crate::static_regex!(r"\s*\(\s*mem_[A-Za-z0-9_-]+(?:\s*[,;]\s*mem_[A-Za-z0-9_-]+)*\s*\)").replace_all(reason, "");
+    let named = crate::static_regex!(r"\bmem_[A-Za-z0-9_-]+").replace_all(&cited, |c: &regex::Captures| match memories.iter().find(|(id, _)| *id == &c[0]) {
         Some((_, text)) => format!("\"{text}\""),
         None => "another memory".to_owned(),
     });
-    regex(r"\s+([.,;:!?])").replace_all(&named, "$1").trim().to_owned()
+    crate::static_regex!(r"\s+([.,;:!?])").replace_all(&named, "$1").trim().to_owned()
 }
 
 /// The reply a person reads: memory blocks outside code taken out (one in a fence was not acted on, so it stays), and
 /// every tidy block taken out, fenced or not, with the empty fence it leaves behind (`stripMemoryBlocks`).
 pub fn strip_memory_blocks(text: &str) -> String {
-    let kept = strip_blocks_outside_code(text, &regex(r"<locust-memory\s*>([\s\S]*?)</locust-memory>"));
-    let kept = regex(r"<locust-tidy\s*>[\s\S]*?</locust-tidy>").replace_all(&kept, "");
+    let kept = strip_blocks_outside_code(text, crate::static_regex!(r"<locust-memory\s*>([\s\S]*?)</locust-memory>"));
+    let kept = crate::static_regex!(r"<locust-tidy\s*>[\s\S]*?</locust-tidy>").replace_all(&kept, "");
     // Electron's EMPTY_FENCE ends in a lookahead for a newline or the end; the newline is captured and put back.
-    let kept = regex(r"(^|\n)[ \t]*```[^\n`]*\n\s*```[ \t]*(\n|$)").replace_all(&kept, "$1$2");
-    regex(r"\n{3,}").replace_all(&kept, "\n\n").trim_end().to_owned()
+    let kept = crate::static_regex!(r"(^|\n)[ \t]*```[^\n`]*\n\s*```[ \t]*(\n|$)").replace_all(&kept, "$1$2");
+    crate::static_regex!(r"\n{3,}").replace_all(&kept, "\n\n").trim_end().to_owned()
 }
 
 #[cfg(test)]
