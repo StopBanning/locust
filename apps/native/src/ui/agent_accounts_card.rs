@@ -191,6 +191,41 @@ fn choose_account_on_chip(s: &mut State) {
     }
 }
 
+fn remove_confirmation(s: &State, l: &crate::look::controls::Look, removing: &Account) -> El {
+    let id = removing.id.clone();
+    let home = accounts(s).map(|a| a.home_for(&removing.id).display().to_string()).unwrap_or_default();
+    col()
+        .w_full()
+        .gap(6.0)
+        .padding(10.0)
+        .radius(8.0)
+        .border(1.0, l.c("border-card"))
+        .key("account-remove-confirm")
+        .role("alertdialog")
+        .label(format!("Remove {}?", removing.name))
+        .child(text(format!("Remove {}?", removing.name)).font(l.ty.control).color(l.c("text-primary")))
+        .child(
+            text(format!(
+                "This deletes only {}'s agent home that Locust created: its sign-in, settings, session history and plugins. This computer's sign-in and your project files stay where they are. Teammates using this account will need another account selected.",
+                removing.name
+            ))
+            .font(l.ty.body)
+            .color(l.c("text-secondary"))
+            .wrap(),
+        )
+        .child(text(home).font(type_::LABEL.mono()).color(l.c("text-muted")).wrap_anywhere())
+        .child(
+            row()
+                .gap(8.0)
+                .child(button(l, "Delete this account", "account-delete".into()).on_press(move |s: &mut State| {
+                    if act(s, |a| a.remove(&id)) {
+                        s.agent_accounts.removing = None;
+                    }
+                }))
+                .child(button(l, "Keep account", "account-keep".into()).on_press(|s: &mut State| s.agent_accounts.removing = None)),
+        )
+}
+
 fn agent_block(s: &State, l: &crate::look::controls::Look, agent: Agent, label: &str) -> El {
     let card = &s.agent_accounts;
     let mut block = col().w_full().gap(6.0).padding(10.0).key(format!("accounts-{}", agent.as_str())).label(format!("{} accounts", agent.as_str()));
@@ -262,6 +297,9 @@ fn agent_block(s: &State, l: &crate::look::controls::Look, agent: Agent, label: 
             actions = actions.child(button(l, "Remove", format!("account-remove-{short}")).on_press(move |s: &mut State| s.agent_accounts.removing = Some(account.clone())));
         }
         block = block.child(row().w_full().gap(12.0).center_y().key(format!("account-{short}")).child(who(l, &account.name, if for_new { "Signed in. New conversations use this account." } else { state_sentence(account.state) })).child(actions));
+        if let Some(removing) = card.removing.as_ref().filter(|picked| picked.id == account.id) {
+            block = block.child(remove_confirmation(s, l, removing));
+        }
     }
     if card.adding == Some(agent) {
         block = block.child(
@@ -308,42 +346,6 @@ pub(super) fn section(s: &State, p: &Palette) -> Option<El> {
         .child(agent_block(s, &l, Agent::Codex, "Codex accounts"));
     if let Some(why) = &card.message {
         out = out.child(text(why.clone()).font(l.ty.body).color(l.c("amber-text")).wrap().role("alert").px(10.0));
-    }
-    if let Some(removing) = &card.removing {
-        let id = removing.id.clone();
-        let home = accounts(s).map(|a| a.home_for(&removing.id).display().to_string()).unwrap_or_default();
-        out = out.child(
-            col()
-                .w_full()
-                .gap(6.0)
-                .padding(10.0)
-                .radius(8.0)
-                .border(1.0, l.c("border-card"))
-                .key("account-remove-confirm")
-                .role("alertdialog")
-                .label(format!("Remove {}?", removing.name))
-                .child(text(format!("Remove {}?", removing.name)).font(l.ty.control).color(l.c("text-primary")))
-                .child(
-                    text(format!(
-                        "This deletes only {}'s agent home that Locust created: its sign-in, settings, session history and plugins. This computer's sign-in and your project files stay where they are. Teammates using this account will need another account selected.",
-                        removing.name
-                    ))
-                    .font(l.ty.body)
-                    .color(l.c("text-secondary"))
-                    .wrap(),
-                )
-                .child(text(home).font(type_::LABEL.mono()).color(l.c("text-muted")).wrap_anywhere())
-                .child(
-                    row()
-                        .gap(8.0)
-                        .child(button(&l, "Delete this account", "account-delete".into()).on_press(move |s: &mut State| {
-                            if act(s, |a| a.remove(&id)) {
-                                s.agent_accounts.removing = None;
-                            }
-                        }))
-                        .child(button(&l, "Keep account", "account-keep".into()).on_press(|s: &mut State| s.agent_accounts.removing = None)),
-                ),
-        );
     }
     Some(out)
 }

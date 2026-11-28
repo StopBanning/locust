@@ -124,3 +124,35 @@ fn an_added_account_offers_the_chip_switch_and_the_press_is_kept() {
     assert!(!locust_core::workspace_settings::load(&store).unwrap().account_on_chip);
     let _ = std::fs::remove_dir_all(root);
 }
+
+// Regression for the placement change in AgentAccountsSettings.tsx (b3e92b05); Electron adds no test here.
+#[test]
+fn the_delete_confirmation_stays_below_the_account_you_picked() {
+    let max = "account_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let work = "account_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let mut s = State::default();
+    s.agent_accounts.accounts = vec![
+        Account { id: max.into(), agent: Agent::Claude, name: "Max".into(), state: AccountState::Ready },
+        Account { id: work.into(), agent: Agent::Claude, name: "Work".into(), state: AccountState::Ready },
+    ];
+    let mut rt = Runtime::new(s, |s, _| agent_block(s, &crate::look::controls::Look::new(true), Agent::Claude, "Claude Code accounts"),
+        (1000.0, 850.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert!(rt.find("account-remove-confirm").is_none());
+    click(&mut rt, "account-remove-aaaaaaaa");
+    assert_eq!(rt.state.agent_accounts.accounts.len(), 2, "asking does not delete");
+    let ([_, y_max, _, h_max], _) = rt.presented("account-aaaaaaaa").unwrap();
+    let ([_, y_confirm, _, h_confirm], _) = rt.presented("account-remove-confirm").unwrap();
+    let ([_, y_work, _, _], _) = rt.presented("account-bbbbbbbb").unwrap();
+    assert!(y_confirm > y_max + h_max && y_confirm + h_confirm < y_work,
+        "the prompt is between Max and Work: {y_max}, {y_confirm}, {y_work}");
+    assert!(text_in(&rt, "account-remove-confirm").contains("Remove Max?"));
+    click(&mut rt, "account-keep");
+    assert!(rt.find("account-remove-confirm").is_none());
+    assert_eq!(rt.state.agent_accounts.accounts.len(), 2);
+    click(&mut rt, "account-remove-bbbbbbbb");
+    assert!(text_in(&rt, "account-remove-confirm").contains("Remove Work?"));
+    let ([_, y_work, _, h_work], _) = rt.presented("account-bbbbbbbb").unwrap();
+    let ([_, y_confirm, _, _], _) = rt.presented("account-remove-confirm").unwrap();
+    assert!(y_confirm > y_work + h_work);
+}
