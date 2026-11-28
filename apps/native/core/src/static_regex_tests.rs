@@ -44,3 +44,13 @@ fn a_static_regex_is_one_regex_for_every_call_and_every_thread() {
         assert_eq!(here, there, "another thread built its own");
     }
 }
+
+/// Lane check (28 Nov): the count the test above reads is kept. With it switched off, "no clone per call" held for any
+/// reader, clones or not, and no test noticed.
+#[test]
+fn the_count_of_handed_out_regexes_goes_up_by_one_for_each_clone() {
+    let before = crate::invariants::regexes_handed_out();
+    let _first = crate::invariants::regex(r"lane-check-[a-z]+");
+    let _second = crate::invariants::regex(r"lane-check-[a-z]+");
+    assert_eq!(crate::invariants::regexes_handed_out() - before, 2, "each call hands out a clone, and each is counted");
+}
