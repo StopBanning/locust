@@ -1,5 +1,26 @@
 use super::*;
 
+fn account_on_route<'a>(s: &'a State, teammate: &'a Teammate, conversation: &Conversation, runtime: &str, picked: Option<&'a TurnPick>) -> Option<&'a str> {
+    if let Some(explicit) = picked.and_then(|p| p.account.as_ref()) {
+        return explicit.as_deref();
+    }
+    if let Some(meta) = s.ledger.as_ref().filter(|pane| pane.conversation.conversation_id == conversation.conversation_id)
+        .and_then(|pane| pane.snapshot.turn_metas.iter().find(|m| m.mission_id == pane.snapshot.tip))
+        .filter(|meta| meta.runtime == runtime)
+    {
+        return locust_core::agent_accounts::account_from_route(&meta.resolved_route_id);
+    }
+    if teammate.runtime.as_deref() == Some(runtime) && teammate.account.is_some() {
+        return teammate.account.as_deref();
+    }
+    if conversation.conversation_id.is_none() {
+        return s.agent_accounts.accounts.iter()
+            .find(|a| a.agent.as_str() == runtime && s.agent_accounts.for_new.contains(&a.id))
+            .map(|a| a.id.as_str());
+    }
+    None
+}
+
 /// What the thread says while an opened conversation's record is read (main.rs `begin_ledger` sets the same status).
 const LOADING_CONVERSATION: &str = "Loading conversation\u{2026}";
 
@@ -356,13 +377,10 @@ pub(super) fn thread_view(s: &State, p: &Palette) -> El {
             model_name_owned.as_str()
         };
         let (chip_model_name, chip_is_free) = locust_core::route_rows::free_tag_of(model_name);
-        let active_account = match picked.and_then(|p| p.account.as_ref()) {
-            Some(explicit) => explicit.as_deref(),
-            None => teammate.account.as_deref(),
-        };
-        let account_name = active_account
-            .and_then(|acc| s.agent_accounts.accounts.iter().find(|a| a.id == acc))
-            .map(|a| a.name.as_str());
+        let active_account = account_on_route(s, teammate, conversation, rt, picked);
+        let account_name = active_account.filter(|_| s.settings_panel.settings.account_on_chip)
+            .map(|acc| s.agent_accounts.accounts.iter().find(|a| a.id == acc)
+                .map_or("Removed account", |a| a.name.as_str()));
         let base_name = if let Some(n) = account_name {
             format!("{chip_model_name} \u{b7} {n}")
         } else {
@@ -394,10 +412,7 @@ pub(super) fn thread_view(s: &State, p: &Palette) -> El {
             })
             .on_press(move |s: &mut State| open_models(s, chip_id.clone()));
         // Its usage on hover (Composer.tsx, 2026-10-30): the agent's card above the chip, aligned to its right.
-        let chip_account = match picked.and_then(|p| p.account.as_ref()) {
-            Some(explicit) => explicit.as_deref(),
-            None => teammate.account.as_deref(),
-        };
+        let chip_account = active_account;
         // From 80% the chip wears an amber dot after its chevron, and its usage is read aloud as its description
         // (`.lc-control.is-pressing::after`, `aria-description`).
         let chip_reading = s.usage_readings.get(&locust_core::agent_accounts::usage_key(runtime, chip_account)).map(String::as_str);
@@ -1962,3 +1977,7 @@ fn composer_line_height() -> f32 {
 #[cfg(test)]
 #[path = "loading_said_once_tests.rs"]
 mod loading_said_once_tests;
+
+#[cfg(test)]
+#[path = "account_on_chip_tests.rs"]
+mod account_on_chip_tests;

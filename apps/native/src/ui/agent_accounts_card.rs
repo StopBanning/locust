@@ -182,6 +182,15 @@ fn rename_submit(s: &mut State, _: &mut Tx) {
     }
 }
 
+fn choose_account_on_chip(s: &mut State) {
+    let Some(store) = &s.data else { return; };
+    let wanted = !s.settings_panel.settings.account_on_chip;
+    match locust_core::workspace_settings::write_settings(store, &serde_json::json!({ "accountOnChip": wanted })) {
+        Ok(kept) => s.settings_panel.settings.account_on_chip = kept.account_on_chip,
+        Err(why) => s.agent_accounts.message = Some(why),
+    }
+}
+
 fn agent_block(s: &State, l: &crate::look::controls::Look, agent: Agent, label: &str) -> El {
     let card = &s.agent_accounts;
     let mut block = col().w_full().gap(6.0).padding(10.0).key(format!("accounts-{}", agent.as_str())).label(format!("{} accounts", agent.as_str()));
@@ -275,6 +284,14 @@ fn agent_block(s: &State, l: &crate::look::controls::Look, agent: Agent, label: 
             s.agent_accounts.name = TextEdit::default();
             s.agent_accounts.name.focused = true;
         }));
+    }
+    if card.accounts.iter().any(|a| a.agent == agent) {
+        const WORDS: &str = "Show the account on the model chip";
+        block = block.child(row().w_full().center_y().gap(12.0)
+            .child(who(l, WORDS, "Adds its name beside the model, for every agent. The model menu names it either way."))
+            .child(crate::look::controls::switch(l, s.settings_panel.settings.account_on_chip, WORDS, false)
+                .key(format!("account-on-chip-{}", agent.as_str()))
+                .on_press(choose_account_on_chip)));
     }
     block
 }

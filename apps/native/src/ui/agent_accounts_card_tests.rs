@@ -100,3 +100,27 @@ fn a_ready_account_can_be_picked_for_new_conversations_and_back_to_this_computer
     clear_accounts();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+// case: offers the switch in the agent's accounts list once it has an added account, and not before
+#[test]
+fn an_added_account_offers_the_chip_switch_and_the_press_is_kept() {
+    let root = std::env::temp_dir().join(format!("locust-chip-account-{}-{}", std::process::id(), locust_core::invariants::unique_nanos()));
+    let store = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+    let mut s = State::default();
+    s.data = Some(store.clone());
+    let mut rt = Runtime::new(s, |s, _| agent_block(s, &crate::look::controls::Look::new(true), Agent::Claude, "Claude Code accounts"),
+        (950.0, 700.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert!(rt.find("account-on-chip-claude").is_none());
+    rt.update(|s, _| s.agent_accounts.accounts.push(Account {
+        id: "account_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), agent: Agent::Claude, name: "max".into(), state: AccountState::Ready
+    }));
+    rt.frame(0.0);
+    assert!(!rt.state.settings_panel.settings.account_on_chip);
+    click(&mut rt, "account-on-chip-claude");
+    assert!(rt.state.settings_panel.settings.account_on_chip);
+    assert!(locust_core::workspace_settings::load(&store).unwrap().account_on_chip);
+    click(&mut rt, "account-on-chip-claude");
+    assert!(!locust_core::workspace_settings::load(&store).unwrap().account_on_chip);
+    let _ = std::fs::remove_dir_all(root);
+}

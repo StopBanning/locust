@@ -45,6 +45,7 @@ pub struct WorkspaceSettings {
     pub plush: bool,
     /// `geist` (default) or `paper`: the face for code and the machine's words; read at start.
     pub code_font: String,
+    pub account_on_chip: bool,
     /// `normal` (default) or `verbose`: how a conversation's steps are drawn (transcriptView.ts). Electron keeps it in
     /// the window's storage; Rust keeps it here, beside the other ways the window looks.
     pub transcript_view: String,
@@ -75,6 +76,7 @@ impl Default for WorkspaceSettings {
             terminal_faces: true,
             plush: false,
             code_font: "geist".into(),
+            account_on_chip: false,
             transcript_view: "normal".into(),
             claude_own_skills: false,
             check_commands: BTreeMap::new(),
@@ -199,6 +201,7 @@ pub fn parse_settings(raw: &Value) -> WorkspaceSettings {
         terminal_faces: raw.get("terminalFaces") != Some(&Value::Bool(false)),
         plush: raw.get("plush") == Some(&Value::Bool(true)),
         code_font: one_of(raw.get("codeFont").unwrap_or(&Value::Null), &["geist", "paper"], "geist"),
+        account_on_chip: raw["accountOnChip"] == true,
         transcript_view: one_of(raw.get("transcriptView").unwrap_or(&Value::Null), &["normal", "verbose"], "normal"),
         claude_own_skills: raw.get("claudeOwnSkills") == Some(&Value::Bool(true)),
         check_commands: parse_check_commands(raw.get("checkCommands").unwrap_or(&Value::Null)),
@@ -230,6 +233,7 @@ pub fn settings_to_json(settings: &WorkspaceSettings) -> Value {
         "terminalFaces": settings.terminal_faces,
         "plush": settings.plush,
         "codeFont": settings.code_font,
+        "accountOnChip": settings.account_on_chip,
         "transcriptView": settings.transcript_view,
         "claudeOwnSkills": settings.claude_own_skills,
     });
