@@ -379,11 +379,7 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
     // Another app started it: a plug before the title, as a routine wears its clock, said to a screen reader and on
     // hover, and no words after the title (Sidebar.tsx `lc-conv__routine lc-conv__app`, 0.872).
     if item.app_started {
-        let key = format!("conversation-app-{}", item.mission_id);
-        let plug = row().size(14.0, 18.0).center()
-            .child(crate::look::controls::glyph(&l, &crate::look::icons::PLUG, 11.0, Some(l.c("text-muted"))))
-            .role("img").label(APP_STARTED).key(key.clone());
-        title = title.child(crate::hover::tip(s, &l, &key, APP_STARTED, plug));
+        title = title.child(app_origin_mark(s, &l, format!("conversation-app-{}", item.mission_id)));
     }
     // A routine's run wears the Routines clock before its title, said to a screen reader; the conversation it was
     // saved from does not (Sidebar.tsx `lc-conv__routine`, the 0.271 recheck). A deleted routine is still "a routine".
@@ -503,6 +499,14 @@ pub(super) const OWNER_FACE: f32 = 20.0;
 
 /// What the plug on an app-started row says (Sidebar.tsx's aria-label and title).
 const APP_STARTED: &str = "Started by another app through Locust";
+
+/// The plug is shared by the wide sidebar and the compact rail’s conversation flyout.
+pub(super) fn app_origin_mark(s: &State, l: &crate::look::controls::Look, key: String) -> El {
+    let plug = row().size(14.0, 18.0).center()
+        .child(crate::look::controls::glyph(l, &crate::look::icons::PLUG, 11.0, Some(l.c("text-muted"))))
+        .role("img").label(APP_STARTED).key(key.clone());
+    crate::hover::tip(s, l, &key, APP_STARTED, plug)
+}
 
 /// Sidebar.tsx's Conversation source menu: offered once any conversation came from another app, or while it narrows.
 fn source_menu_shown(s: &State) -> bool {

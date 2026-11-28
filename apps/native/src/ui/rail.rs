@@ -410,15 +410,18 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
                 .radius(7.0)
                 .fill(if live || active { l.c("bg-selected") } else { l.c("bg-raised-2") })
                 .hover(l.c("hover-surface"))
-                .child(el().size(6.0, 6.0).radius(3.0).fill(dot))
-                .child(
-                    text(mission.title.clone())
-                        .font(rune::TextStyle::new(13.0, 400.0))
-                        .color(if live || active { l.c("text-name") } else { l.c("text-secondary") })
-                        .grow(1.0)
-                        .shrink()
-                        .truncate(),
-                );
+                .child(el().size(6.0, 6.0).radius(3.0).fill(dot));
+            if mission.app_started {
+                line = line.child(sidebar::app_origin_mark(s, &l, format!("rail-app-{}", mission.mission_id)));
+            }
+            line = line.child(
+                text(mission.title.clone()).key(format!("rail-title-{}", mission.mission_id))
+                    .font(rune::TextStyle::new(13.0, 400.0))
+                    .color(if live || active { l.c("text-name") } else { l.c("text-secondary") })
+                    .grow(1.0)
+                    .shrink()
+                    .truncate(),
+            );
             if mission.member_ids.len() > 1 {
                 line = line.child(
                     text(mission.member_ids.len().to_string())
