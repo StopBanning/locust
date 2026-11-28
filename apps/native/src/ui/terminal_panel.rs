@@ -909,3 +909,7 @@ mod terminal_comes_back_tests;
 #[cfg(test)]
 #[path = "terminal_install_folder_refusal_tests.rs"]
 mod terminal_install_folder_refusal_tests;
+
+#[cfg(test)]
+#[path = "terminal_workspace_and_catchup_tests.rs"]
+mod terminal_workspace_and_catchup_tests;
