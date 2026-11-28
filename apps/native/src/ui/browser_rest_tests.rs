@@ -108,3 +108,25 @@ fn a_closed_browser_with_a_sign_ins_list_still_looks_again_only_once_a_second() 
     let h = crate::invariants::lock(&s.browser.host);
     assert!(h.profiles.is_empty(), "the list was read again: no teammate in this data folder has its own sign-ins");
 }
+
+#[test]
+fn other_frames_do_not_queue_a_trail_of_browser_wakes() {
+    let mut rt = rune::Runtime::new(State::default(), |_, _| col(), (300.0, 200.0), rune::Env::new(true, 1.0));
+    rt.state.browser.initialized = true;
+    // Test this browser's timing on the real Rune clock, not macOS's native view attachment.
+    rt.poll = Some(|s, now, tx| {
+        s.frame_clock = now;
+        s.browser.look_again = keep_up(s);
+        schedule_look(s, tx);
+        false
+    });
+    rt.frame(0.0);
+    let first = rt.wake_deadline().unwrap();
+    for _ in 0..19 { rt.frame(0.05); }
+    assert_eq!(rt.wake_deadline(), Some(first));
+    rt.frame(0.06);
+    assert!(rt.wake_deadline().unwrap() >= 2.0);
+    crate::invariants::lock(&rt.state.browser.host).open = true;
+    rt.frame(0.01);
+    assert!(rt.wake_deadline().unwrap() < 1.2, "an open browser needs its earlier wake");
+}
