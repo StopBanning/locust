@@ -102,6 +102,53 @@ fn a_muse_model_shows_and_is_sent_its_own_default_where_the_window_has_no_catalo
     assert_eq!(run_effort("codex", "x", &levels(&["low", "medium", "high"]), None, None).as_deref(), Some("medium"));
 }
 
+// Electron 0.880's actual cases and catalogue, exercising the same model lookup as the native chip and start.
+fn after_swarm(runtime: &str, model: &str, chosen: Option<&str>) -> (Option<String>, Option<String>) {
+    let catalog = vec![
+        json!({"id": "sol", "runtime": "codex", "displayName": "Sol",
+            "supportedEfforts": ["low", "medium", "high", "xhigh", "max", "ultra"]}),
+        json!({"id": "fable", "runtime": "claude", "displayName": "Fable (latest)",
+            "supportedEfforts": ["low", "medium", "high", "xhigh", "max"], "defaultEffort": "high"}),
+        json!({"id": "bare", "runtime": "codex", "displayName": "Bare", "supportedEfforts": []}),
+    ];
+    let family = crate::models::chip_family(&catalog, runtime, model);
+    let levels = family.as_ref().map_or(&[][..], |m| m.levels.as_slice());
+    let default = family.as_ref().and_then(|m| m.default_effort.as_deref());
+    let chip = run_effort(runtime, model, levels, default, chosen);
+    struct Clear;
+    impl Drop for Clear {
+        fn drop(&mut self) { use_catalog_on_this_thread(None); }
+    }
+    let _clear = Clear;
+    use_catalog_on_this_thread(Some(catalog));
+    (chip, run_effort_at_start(runtime, Some(model), chosen))
+}
+
+// case: uses the chosen effort
+#[test]
+fn the_chip_and_run_keep_the_chosen_effort() {
+    assert_eq!(after_swarm("codex", "sol", Some("medium")), (Some("medium".into()), Some("medium".into())));
+}
+
+// case: falls back to the level the chip shows, not to nothing
+#[test]
+fn the_chip_and_run_agree_on_the_default_effort_after_swarm() {
+    assert_eq!(after_swarm("codex", "sol", None), (Some("medium".into()), Some("medium".into())));
+}
+
+// case: still sends nothing for a model that reports no levels
+#[test]
+fn no_effort_is_sent_or_named_for_a_model_with_no_levels() {
+    assert_eq!(after_swarm("codex", "bare", None), (None, None));
+}
+
+// case: reads a Claude alias's default from the Claude entry, never a Codex one
+#[test]
+fn a_claude_alias_gets_its_own_default_never_a_codex_default() {
+    assert_eq!(after_swarm("claude", "fable", None), (Some("high".into()), Some("high".into())));
+    assert_eq!(after_swarm("codex", "fable", None), (None, None));
+}
+
 // ---- status.test.ts "the route a mission starts on": start_route (status.ts startRoute), case by case ----
 
 /// status.test.ts's catalogue for these cases: a Cursor family never listed without a level, and Claude's Sonnet.

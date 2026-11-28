@@ -676,14 +676,6 @@ pub const BROWSER_SETTINGS_PAGES: &[BrowserSettingsPage] = &[
         label: "Teammates",
         sections: &[
             BrowserSettingsSection {
-                heading: "Swarm",
-                lede: "Off. Each run uses the effort its model is set to.",
-                kind: BrowserSectionKind::Guarded {
-                    channels: &["workspace-settings:write"],
-                    control_label: "Swarm",
-                },
-            },
-            BrowserSettingsSection {
                 heading: "Auto mode",
                 lede: "Off. Teammates may change files inside the project folder and nowhere else.",
                 kind: BrowserSectionKind::Guarded {

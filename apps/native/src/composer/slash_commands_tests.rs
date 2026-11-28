@@ -77,7 +77,7 @@ fn offers_stop_only_while_something_is_running() {
     assert!(names(&every()).contains(&"stop".into()));
 }
 
-// Electron 0.880: swarm was cut, so there is no /swarm anywhere.
+// case: offers no /swarm: swarm was cut in 0.880
 #[test]
 fn offers_no_swarm_swarm_was_cut() {
     assert!(!names(&available_commands(input(&ALL_MODES, true))).contains(&"swarm".into()));
