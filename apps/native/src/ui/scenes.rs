@@ -1002,7 +1002,7 @@ pub(super) fn carry_on_scene(s: &mut State) {
         pane.after_tip = None;
     }
     s.flight = None;
-    s.carry_offer = Some(("claude".into(), None));
+    s.carry_offer = Some(("claude".into(), None, None));
 }
 pub(super) fn carry_on_light_scene(s: &mut State) {
     carry_on_scene(s);

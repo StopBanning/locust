@@ -197,6 +197,8 @@ pub fn cut_off_prompt(from: &str) -> String {
 pub struct CarryOnAlso {
     pub cut_off: bool,
     pub message: Option<String>,
+    /// An explicitly selected added account for the carried turn.
+    pub account: Option<String>,
 }
 
 /// The prompt and cut-off flag decided for a carry-on (main/carry-on.ts `carry`).
@@ -215,6 +217,12 @@ pub fn carry_decision(
     mode: &str,
     also: &CarryOnAlso,
 ) -> Result<CarryDecision, String> {
+    carry_decision_with_account(phase, events, from, to_runtime, mode, also, None)
+}
+
+pub(crate) fn carry_decision_with_account(
+    phase: Option<&str>, events: &[Value], from: &str, to_runtime: &str, mode: &str, also: &CarryOnAlso, spent_account: Option<&str>,
+) -> Result<CarryDecision, String> {
     let reason = stopped_for(phase, events);
     let cut_off = reason.is_none() && also.cut_off && cut_off_mid_turn(phase, events);
     let finished = reason.is_none()
@@ -228,7 +236,9 @@ pub fn carry_decision(
             "This turn did not stop on its plan running out or its provider or process failing, so there is nothing to carry on.".into()
         });
     }
-    if to_runtime == from && !cut_off {
+    let other_account = reason == Some(Reason::Plan) && also.account.as_deref()
+        .is_some_and(|id| crate::agent_accounts::is_account_id(id) && Some(id) != spent_account);
+    if to_runtime == from && !cut_off && !other_account {
         let name = display_name(from);
         return Err(if finished {
             format!("{name} already runs this conversation: send it the message instead.")

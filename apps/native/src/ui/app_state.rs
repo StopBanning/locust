@@ -301,7 +301,7 @@ pub(super) struct State {
     pub(super) pet_faces: crate::pet_faces::PetFaces,
     pub(super) settings_panel: crate::settings_panel::Panel,
     /// The agent (and model) a stopped turn's card offers to carry on with: the person's pick, else the first ready.
-    pub(super) carry_offer: Option<(String, Option<String>)>,
+    pub(super) carry_offer: Option<(String, Option<String>, Option<String>)>,
     pub(super) usage_panel: crate::usage_panel::Panel,
     pub(super) keyboard_sheet: crate::keyboard_sheet::Panel,
     pub(super) save_record: crate::save_record::Panel,

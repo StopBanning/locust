@@ -677,11 +677,7 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                         }
                     }
                     pane.items = snapshot.items.clone();
-                    let stopped_from = snapshot.items.iter().find_map(|i| match i {
-                        ledger::Item::CarryOn { from, .. } => Some(from.clone()),
-                        _ => None,
-                    });
-                    s.carry_offer = stopped_from.and_then(|from| carry_offer_for(s.data.as_ref(), &from));
+                    s.carry_offer = carry_offer_for(s, &snapshot);
                     let pane = s.ledger.as_mut().expect("the pane being updated");
                     pane.loading = false;
                     pane.backoff = 0.0;
@@ -1215,11 +1211,32 @@ fn send(s: &mut State, _: &mut Tx) {
 
 /// carryOnOffer for a stopped turn: the person's pick in Settings (`planRunsOut`) when it can run here, else the first
 /// agent Locust suggests that can.
-fn carry_offer_for(store: Option<&locust_core::store::Store>, from: &str) -> Option<(String, Option<String>)> {
-    let chosen = store
-        .and_then(|s| locust_core::people::team(s).ok())
+fn carry_offer_for(s: &State, snapshot: &ledger::Snapshot) -> Option<(String, Option<String>, Option<String>)> {
+    let (from, why) = snapshot.items.iter().find_map(|item| match item {
+        ledger::Item::CarryOn { from, why, .. } => Some((from.as_str(), why.as_str())),
+        _ => None,
+    })?;
+    let spent_account = snapshot.turn_metas.iter().find(|m| m.mission_id == snapshot.tip)
+        .and_then(|m| locust_core::agent_accounts::account_from_route(&m.resolved_route_id));
+    let chosen = s.data.as_ref().and_then(|store| locust_core::people::team(store).ok())
         .and_then(|team| locust_core::carry_on::parse_plan_runs_out(&team["settings"]["planRunsOut"]));
-    locust_core::carry_on::carry_on_offer(from, chosen.as_ref(), &locust_core::carry_on::installed_runtimes())
+    let ready = locust_core::carry_on::installed_runtimes();
+    carry_offer_route(s, from, why, spent_account, chosen.as_ref(), &ready)
+}
+
+fn carry_offer_route(s: &State, from: &str, why: &str, spent: Option<&str>, chosen: Option<&locust_core::carry_on::PlanRunsOut>, ready: &[String]) -> Option<(String, Option<String>, Option<String>)> {
+    let offered = locust_core::carry_on::carry_on_offer(from, chosen, ready);
+    let chosen_is_offered = chosen.is_some_and(|c| c.runtime != from && ready.contains(&c.runtime));
+    if !chosen_is_offered && why == "plan" && s.engine == Some(Kind::Native)
+        && let Some(account) = s.agent_accounts.accounts.iter().find(|a| {
+            a.agent.as_str() == from && a.state == locust_core::agent_accounts::AccountState::Ready
+                && Some(a.id.as_str()) != spent
+                && !s.limited_runtimes.contains_key(&locust_core::agent_accounts::usage_key(from, Some(&a.id)))
+        })
+    {
+        return Some((from.to_owned(), None, Some(account.id.clone())));
+    }
+    offered.map(|(runtime, model)| (runtime, model, None))
 }
 
 fn flight_teammate(s: &State, id: &str) -> Option<Teammate> {
@@ -1374,6 +1391,10 @@ fn stop(s: &mut State) {
 }
 
 fn carry(s: &mut State, id: String, runtime: String, model: String) {
+    carry_on_account(s, id, runtime, model, None);
+}
+
+fn carry_on_account(s: &mut State, id: String, runtime: String, model: String, account: Option<String>) {
     if s.flight.is_some() || s.sending.is_pending() {
         return;
     }
@@ -1405,9 +1426,15 @@ fn carry(s: &mut State, id: String, runtime: String, model: String) {
     set_status(s, &header_id, "Sending…", StatusTone::Muted);
     // On the native engine the carried turn runs here, with the agent's own default model when none was picked.
     let native = s.engine == Some(Kind::Native);
-    s.sending.request((id, runtime, model), move |(id, runtime, model)| {
+    s.sending.request((id, runtime, model, account), move |(id, runtime, model, account)| {
         if native {
-            let (_, _, mode) = locust_core::engine_api::api().carry(&id, &runtime, Some(model.as_str()).filter(|m| !m.is_empty()))?;
+            let model = Some(model.as_str()).filter(|m| !m.is_empty());
+            let (_, _, mode) = match account {
+                None => locust_core::engine_api::api().carry(&id, &runtime, model),
+                Some(account) => locust_core::engine_api::api().carry_with(
+                    &id, &runtime, model, &locust_core::carry_on::CarryOnAlso { account: Some(account), ..Default::default() },
+                ),
+            }?;
             return Ok(engine::Started { conversation_id: id, mode });
         }
         Engine::local()?.carry_on(&id, &runtime, &model)

@@ -1555,6 +1555,7 @@ impl<L: Locust> Tools<L> {
         let also = crate::carry_on::CarryOnAlso {
             cut_off: stopped_reason(&turn) == Some(StoppedReason::CutOff),
             message,
+            account: None,
         };
         let model = found;
         match self.locust.carry_on(&turn.mission_id, runtime, model, &also) {

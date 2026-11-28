@@ -1946,19 +1946,30 @@ pub fn carry_with(
     .as_str()
     .to_owned();
     // The card's Resume (ResumeCard.tsx): the turn's own agent and nothing to add, where the record offers it.
-    let resuming = also.message.is_none() && runtime == from && resume_offered(&prior);
+    let spent_account = prior.metadata["resolvedRouteId"].as_str().and_then(crate::agent_accounts::account_from_route);
+    let resuming = also.message.is_none() && also.account.is_none() && runtime == from && resume_offered(&prior);
     let decision = if resuming {
         None
     } else {
-        Some(crate::carry_on::carry_decision(
+        Some(crate::carry_on::carry_decision_with_account(
             crate::carry_on::phase_of(&prior.events),
             &prior.events,
             &from,
             runtime,
             &mode,
             also,
+            spent_account,
         )?)
     };
+    if let Some(id) = &also.account {
+        let added = accounts_for(&store).list()?.into_iter().find(|a| a.id == *id && a.agent.as_str() == runtime);
+        if added.is_none_or(|a| a.state != crate::agent_accounts::AccountState::Ready) {
+            return Err("Choose a signed-in account of this agent. Nothing was started.".into());
+        }
+        if crate::limits::limited_runtimes(&store).contains_key(&crate::agent_accounts::usage_key(runtime, Some(id))) {
+            return Err("That account is at its limit. Nothing was started.".into());
+        }
+    }
     let owner = crate::people::owner_of(&store, mission).ok_or("This conversation no longer has a teammate, so it cannot be carried on.")?;
     let mut teammate = roster_in(&store)?
         .into_iter()
@@ -1978,7 +1989,7 @@ pub fn carry_with(
         return started.map(|id| (id, folder.map(|f| f.to_string_lossy().into_owned()), mode));
     };
     teammate.model = model.map(str::to_owned);
-    teammate.account = None;
+    teammate.account = also.account.clone();
     let mut started_by = json!({"kind": "carry-on", "from": from});
     if let Some(f) = &folder {
         started_by["folder"] = json!(f.to_string_lossy());
@@ -1995,7 +2006,7 @@ pub fn carry_with(
         folder: folder.clone(),
         started_by: Some(started_by),
         runtime: Some(runtime.to_owned()),
-        account: Some(None),
+        account: Some(also.account.clone()),
         allow_cut_off: decision.cut_off,
         ..Default::default()
     };
@@ -2766,6 +2777,33 @@ pub(crate) fn use_cursor_catalog_on_this_thread(models: Option<Vec<Value>>) {
     CURSOR_CATALOG.with(|c| *c.borrow_mut() = models);
 }
 
+/// Use the account this turn names, or a ready default only for a new conversation (Electron 0.876).
+/// Called before the plan and organization checks, so they see the account that would actually run.
+fn account_at_start(
+    job: &Send, origin: &Origin, own_agent: bool, for_new: impl FnOnce(&str) -> Option<String>,
+) -> Option<String> {
+    if let Some(explicit) = &origin.account {
+        return explicit.clone();
+    }
+    if own_agent && job.teammate.account.is_some() {
+        return job.teammate.account.clone();
+    }
+    if job.conversation.is_none()
+        && origin.rewind.is_none()
+        && crate::side_question::parse_started_by(origin.started_by.as_ref()).is_none()
+    {
+        let runtime = job.teammate.runtime.as_deref().unwrap_or("codex");
+        if crate::agent_accounts::Agent::parse(runtime).is_some() {
+            return for_new(runtime);
+        }
+    }
+    None
+}
+
+fn route_id_at_start(runtime: &str, model: Option<&str>, account: Option<&str>) -> String {
+    format!("{runtime}:{}-account:{}", model.unwrap_or("account-default"), account.unwrap_or("default"))
+}
+
 /// Start (or continue) a Codex/Claude turn natively. Returns once the ledger exists and the turn is running on its own thread;
 /// the window follows the ledger file. Approvals raise cards answered through `decide_approval`.
 /// Never retried: a failure after the ledger exists is recorded in it, not tried again.
@@ -2849,24 +2887,9 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
     if !supported(&job.teammate) {
         return Err(format!("{} runs in Locust for now.", job.teammate.name));
     }
-    let mut effective_account = match &origin.account {
-        Some(explicit) => explicit.clone(),
-        None if own_agent => job.teammate.account.clone(),
-        None => None,
-    };
-    // A NEW conversation that names no account runs on the agent's `forNew` account (Electron 0.876), before the
-    // policy gate so it judges the real account. Never a reply, rewind or side question.
-    let is_new_conversation = job.conversation.is_none()
-        && origin.rewind.is_none()
-        && crate::side_question::parse_started_by(origin.started_by.as_ref()).is_none();
-    if is_new_conversation && origin.account.is_none() && effective_account.is_none() {
-        let runtime = job.teammate.runtime.as_deref().unwrap_or("codex");
-        if crate::agent_accounts::Agent::parse(runtime).is_some()
-            && let Ok(Some(for_new)) = accounts_for(&store).for_new(runtime)
-        {
-            effective_account = Some(for_new);
-        }
-    }
+    let effective_account = account_at_start(&job, &origin, own_agent, |runtime| {
+        accounts_for(&store).for_new(runtime).ok().flatten()
+    });
     // Asking Scout always runs in Ask mode (read-only) and sealed against tools/connectors,
     // with its 14-day look log brief passed via slot.instructions, before policy evaluation. An app's own work sent
     // through the door is not asking Scout (asks_scout).
@@ -3611,11 +3634,7 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
     }
     // The mode and sandbox the turn really runs in, where it stands, and who started it, as Electron records them.
     let turn_workspace_id = crate::workspace_settings::workspace_id_for(repository_root.as_deref().unwrap_or(&folder));
-    let resolved_route_id = format!(
-        "{runtime_name}:{}-account:{}",
-        model.as_deref().unwrap_or("account-default"),
-        effective_account.as_deref().unwrap_or("default")
-    );
+    let resolved_route_id = route_id_at_start(runtime_name, model.as_deref(), effective_account.as_deref());
     let mut extra = json!({
         "mode": mode.as_str(),
         "sandbox": mode.sandbox(),

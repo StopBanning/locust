@@ -83,7 +83,7 @@ fn find<'a>(drawn: &'a [rune::ElementInfo], key: &str) -> &'a rune::ElementInfo 
 }
 
 fn with_offer(s: &mut State) {
-    s.carry_offer = Some(("codex".into(), None));
+    s.carry_offer = Some(("codex".into(), None, None));
 }
 
 fn card_of(drawn: &[rune::ElementInfo]) -> &rune::ElementInfo {
@@ -275,4 +275,72 @@ fn the_receipt_line_opens_the_rest_of_the_record() {
     }
     assert!(opened.iter().any(|w| w == "8f3a91c2"), "{opened:?}");
     assert!(opened.iter().any(|w| w.ends_with("locust") && w.contains('\u{b7}')), "the folder is named: {opened:?}");
+}
+
+// Receives the actual engine request from the press, without any provider or real account.
+struct CarryAccountEngine(std::sync::mpsc::Sender<(String, String, Option<String>)>);
+
+impl locust_core::engine_api::EngineApi for CarryAccountEngine {
+    fn send(&self, _: native::Send, _: native::Origin) -> Result<engine::Started, String> { unreachable!() }
+    fn stop(&self, _: &str) -> Result<String, String> { unreachable!() }
+    fn owns(&self, _: &str) -> bool { false }
+    fn running(&self) -> Vec<String> { vec![] }
+    fn waiting(&self) -> Vec<locust_core::approval::Request> { vec![] }
+    fn decide(&self, _: &str, _: locust_core::approval::Decision, _: Option<String>) -> Result<(), String> { unreachable!() }
+    fn answer(&self, _: &str, _: Vec<(String, Vec<String>)>) -> Result<(), String> { unreachable!() }
+    fn save_rule_and_decide(&self, _: &locust_core::approval::Request, _: locust_core::approval_rules::RuleEffect) -> Result<(), String> { unreachable!() }
+    fn carry(&self, id: &str, runtime: &str, _: Option<&str>) -> Result<(String, Option<String>, String), String> {
+        self.0.send((id.into(), runtime.into(), None)).unwrap();
+        Ok(("carried".into(), None, "ask".into()))
+    }
+    fn carry_with(&self, id: &str, runtime: &str, _: Option<&str>, also: &locust_core::carry_on::CarryOnAlso) -> Result<(String, Option<String>, String), String> {
+        self.0.send((id.into(), runtime.into(), also.account.clone())).unwrap();
+        Ok(("carried".into(), None, "ask".into()))
+    }
+    fn shut_down(&self) {}
+    fn wait_for_shutdown(&self) {}
+    fn room_notices(&self) -> Vec<locust_core::room_tasks::RoomNotice> { vec![] }
+}
+
+// case: offers the card’s carry-on on another signed-in account of the same agent before any other agent
+#[test]
+fn the_limit_card_offers_the_other_signed_in_account_first() {
+    use locust_core::agent_accounts::{Account, AccountState, Agent};
+    const SPENT: &str = "account_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const WORK: &str = "account_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    // The fake engine is process-wide, so it exists only in this exact test's own child.
+    const CHILD: &str = "LOCUST_CARRY_ACCOUNT_CARD_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let name = concat!(module_path!(), "::the_limit_card_offers_the_other_signed_in_account_first");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .env(CHILD, "1").args(["--exact", name.split_once("::").unwrap().1, "--nocapture"]).output().unwrap();
+        assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    let (sent, received) = std::sync::mpsc::channel();
+    locust_core::engine_api::install(std::sync::Arc::new(CarryAccountEngine(sent))).unwrap();
+    let mut rt = window(limited_items(), |snapshot, s| {
+        s.engine = Some(Kind::Native);
+        s.agent_accounts.accounts = vec![
+            Account { id: SPENT.into(), agent: Agent::Claude, name: "Spent".into(), state: AccountState::Ready },
+            Account { id: WORK.into(), agent: Agent::Claude, name: "Work".into(), state: AccountState::Ready },
+        ];
+        snapshot.items = limited_items();
+        snapshot.turn_metas[0].resolved_route_id = format!("claude-account:{SPENT}");
+        s.carry_offer = crate::carry_offer_for(s, snapshot);
+    });
+    assert!(words(&rt.elements()).iter().any(|line| line == "Carry on with Claude Code · Work"), "{:?}", words(&rt.elements()));
+    let ready = vec!["claude".to_owned(), "codex".to_owned()];
+    let chosen = locust_core::carry_on::PlanRunsOut { runtime: "codex".into(), model: None, automatic: false };
+    assert_eq!(crate::carry_offer_route(&rt.state, "claude", "plan", Some(SPENT), Some(&chosen), &ready), Some(("codex".into(), None, None)));
+    assert_eq!(crate::carry_offer_route(&rt.state, "claude", "process", Some(SPENT), None, &ready), Some(("codex".into(), None, None)));
+    let (x, y) = rt.find("carry-on-button").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    // Rune queues a press on release; the frame delivers it to the handler.
+    rt.frame(0.0);
+    assert!(rt.state.flight.is_some(), "the button pressed the real carry action");
+    assert_eq!(received.recv_timeout(std::time::Duration::from_secs(5)).unwrap(),
+        ("mission_8f3a91c2d4".into(), "claude".into(), Some(WORK.into())));
 }

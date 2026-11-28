@@ -4330,3 +4330,6 @@ fn b07_refuses_a_forbidden_cursor_variant_before_writing_the_handoff_file() {
 
 #[path = "b07_start_route_tests.rs"]
 mod b07_start_route;
+
+#[path = "daily_account_route_tests.rs"]
+mod daily_account_route_tests;
