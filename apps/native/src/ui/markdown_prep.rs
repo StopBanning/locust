@@ -101,9 +101,9 @@ pub fn end_lists_at_margin_prose(body: &str) -> String {
 ///
 /// Nothing inside a code fence is touched.
 pub fn electron_line_shapes(body: &str) -> String {
-    let numbered = crate::invariants::regex(r"^([ \t>]*\d{1,9})\)([ \t])");
-    let deep = crate::invariants::regex(r"^( {0,3})#{4,6}([ \t])");
-    let lone = crate::invariants::regex(r"^( {0,3})(#{1,6}[ \t]*\r?)$");
+    let numbered = locust_core::static_regex!(r"^([ \t>]*\d{1,9})\)([ \t])");
+    let deep = locust_core::static_regex!(r"^( {0,3})#{4,6}([ \t])");
+    let lone = locust_core::static_regex!(r"^( {0,3})(#{1,6}[ \t]*\r?)$");
     let mut out = String::with_capacity(body.len() + 8);
     let mut fence: Option<(char, usize)> = None;
     for line in body.split_inclusive('\n') {
@@ -310,7 +310,7 @@ pub const STATUS_CHOICES: [(&str, &str); 5] = [("Not started", "quiet"), ("In pr
 
 /// ThreadItems.tsx's `plainCell`: a cell's words without emphasis or link marks, at most 80 characters, or "this row".
 pub fn plain_cell(cell: &str) -> String {
-    let link = crate::invariants::regex(r"\[([^\]]*)\]\([^)]*\)");
+    let link = locust_core::static_regex!(r"\[([^\]]*)\]\([^)]*\)");
     let words: String = link.replace_all(cell, "$1").chars().filter(|c| !matches!(c, '*' | '_' | '`' | '~')).collect();
     let kept: String = words.trim().chars().take(80).collect();
     if kept.is_empty() { "this row".into() } else { kept }
@@ -464,8 +464,8 @@ pub fn mark_table_statuses(body: &str) -> String {
 /// A colour code with its colour beside it: one written as code (`` `#7a9e8e` ``), anywhere outside a fence, and a list
 /// item that is nothing but a colour. A colour inside a sentence is text, as GitHub draws it ("fixed in #123456").
 pub fn mark_colours(body: &str) -> String {
-    let code = crate::invariants::regex(r"(^|[^`])`(#[0-9a-fA-F]{6})`([^`]|$)");
-    let item = crate::invariants::regex(r"^(\s*(?:[-*+]|\d{1,9}[.)])\s+)(#[0-9a-fA-F]{6})\s*$");
+    let code = locust_core::static_regex!(r"(^|[^`])`(#[0-9a-fA-F]{6})`([^`]|$)");
+    let item = locust_core::static_regex!(r"^(\s*(?:[-*+]|\d{1,9}[.)])\s+)(#[0-9a-fA-F]{6})\s*$");
     let mut out = String::with_capacity(body.len() + 64);
     let mut fence: Option<(char, usize)> = None;
     for line in body.split_inclusive('\n') {
@@ -514,3 +514,7 @@ pub fn reply_link_look(url: &str, dark: bool) -> Option<(rune::Span, rune::LinkP
 pub fn is_own_mark(url: &str) -> bool {
     url.starts_with(STATUS_MARK) || url.starts_with(SWATCH_MARK)
 }
+
+#[cfg(test)]
+#[path = "markdown_prep_regex_tests.rs"]
+mod regex_tests;

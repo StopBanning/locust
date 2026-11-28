@@ -104,6 +104,25 @@ fn soon(what: &str, mut done: impl FnMut() -> bool) {
 
 #[test]
 fn a_kept_connection_the_engine_closed_is_made_again_once() {
+    // This test stops an engine and starts another in the same folder at once. In a one-process run, another test's
+    // process launch can hold a copy of the first engine's lock for a moment ("Another Locust engine is already
+    // running": GitHub's Mac job on 2987f8e55, 28 Nov), so the test runs in a process of its own.
+    const CHILD: &str = "LOCUST_KEPT_ENGINE_RESTART_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let test = concat!(module_path!(), "::a_kept_connection_the_engine_closed_is_made_again_once");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test.split_once("::").unwrap().1, "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "the restart test in its own process: {stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
     let dir = dir();
     let first = Server::start_with(&dir, Named::new("first")).unwrap();
     let window = Client::with(first.socket().to_path_buf(), None, Duration::from_millis(20));
