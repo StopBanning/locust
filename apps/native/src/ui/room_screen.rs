@@ -1787,7 +1787,6 @@ fn view_post(
         }
     }
 
-    let time_ago = crate::rail::short_ago(Some(&post.at), now_ms).unwrap_or_default();
     let mut meta_parts = Vec::new();
     if !post.to.is_empty() {
         let to_names: Vec<String> = post
@@ -1797,8 +1796,8 @@ fn view_post(
             .collect();
         meta_parts.push(format!("To {}", names_said(&to_names)));
     }
-    if !time_ago.is_empty() {
-        meta_parts.push(time_ago);
+    if let Some(clock) = format_exchange_time(&post.at) {
+        meta_parts.push(clock);
     }
     meta_parts.push(post_headline(&statuses));
 
@@ -1851,6 +1850,7 @@ fn view_post(
                         .center_y()
                         .child(
                             text(meta_parts.join(" · "))
+                                .key(format!("room-post-time-{}", post.post_id))
                                 .font(l.ty.label)
                                 .color(p.muted)
                                 .grow(1.0),
@@ -2103,7 +2103,7 @@ fn room_exchange_for(
 fn format_exchange_time(iso: &str) -> Option<String> {
     DateTime::parse_from_rfc3339(iso)
         .ok()
-        .map(|dt| dt.with_timezone(&chrono::Local).format("%H:%M").to_string())
+        .map(|dt| locust_core::time_marker::clock(&dt.with_timezone(&chrono::Local), false))
 }
 
 fn live_turn_words(live: Option<&LiveTurn>) -> String {
