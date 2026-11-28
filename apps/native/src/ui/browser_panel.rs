@@ -125,8 +125,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
                 !crate::browser_mac::persistent_available();
         }
     }
-    s.browser.look_again = keep_up(s);
-    schedule_look(s, tx);
+    plan_next_look(s, tx);
     #[cfg(target_os = "macos")]
     match crate::browser_mac::sync(&s.browser.host) {
         Ok(changed) => changed,
@@ -142,6 +141,13 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         false
     }
 }
+/// The browser's next look: how soon it must look again, and one wake for it. `poll` calls it; on a Mac a window test
+/// never reaches it there (no browser view is attached headless), so the browser's own wake test calls it directly.
+pub(super) fn plan_next_look(s: &mut State, tx: &mut Tx) {
+    s.browser.look_again = keep_up(s);
+    schedule_look(s, tx);
+}
+
 fn schedule_look(s: &mut State, tx: &mut Tx) {
     let now = s.frame_clock;
     let next = now + s.browser.look_again.as_secs_f64();

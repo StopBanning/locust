@@ -116,8 +116,7 @@ fn other_frames_do_not_queue_a_trail_of_browser_wakes() {
     // Test this browser's timing on the real Rune clock, not macOS's native view attachment.
     rt.poll = Some(|s, now, tx| {
         s.frame_clock = now;
-        s.browser.look_again = keep_up(s);
-        schedule_look(s, tx);
+        plan_next_look(s, tx);
         false
     });
     rt.frame(0.0);
