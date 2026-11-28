@@ -577,7 +577,14 @@ pub(super) fn source_key(s: &mut State, event: &KeyEvent, _tx: &mut Tx) -> bool 
 
 /// The source menu's field, in the sidebar under the search.
 fn source_menu(s: &State, l: &crate::look::controls::Look) -> Option<El> {
-    source_menu_shown(s).then(|| col().w_full().pt(6.0).child(source_select(s).build(&l.k, &mut Vec::new()).on_key(source_key)))
+    source_menu_shown(s).then(|| {
+        let mut quiet = (*l.k).clone();
+        quiet.c.text_base = l.c("text-muted");
+        quiet.ty.ui_medium = l.ty.body;
+        // Search has a ten-point inset. The inline select's own padding takes eight of those points.
+        row().key("sidebar-source-row").w_full().pl(2.0).pr(10.0)
+            .child(source_select(s).trigger(&quiet).on_key(source_key))
+    })
 }
 
 /// Its open listbox, over the whole window as the right-click menu is (main.rs `view`): drawn inside the sidebar it
@@ -1060,10 +1067,6 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                     .key("refresh-recent"),
             ),
     );
-
-    if let Some(menu) = source_menu(s, &l) {
-        recent = recent.child(menu);
-    }
 
     // A source narrowing says which, before the rest of the line or the count (Sidebar.tsx `narrowing`): one sentence
     // for the face and the search together, with the count, and one Clear for both.
@@ -1557,6 +1560,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
     // `.lc-search`: 32 high, radius 8, the raised fill and a hairline, the magnifier before the words.
     let search = row().w_full().px(10.0).pb(8.0).child(
         row()
+            .key("sidebar-search-box")
             .w_full()
             .h(32.0)
             .gap(9.0)
@@ -1626,6 +1630,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                 ),
         )
         .child(search)
+        .children(source_menu(s, &l))
         .child(places)
         .children(faces_strip(s, p, &l, &owned))
         .children(clear)
