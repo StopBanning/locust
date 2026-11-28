@@ -529,6 +529,20 @@ fn agy_route_maps_tiers_and_effort_suffixes_and_defaults_gemini_to_medium() {
     assert!(args.windows(2).any(|w| w == ["--effort", "medium"]));
 }
 
+// case: sends an Orchestrator model with no effort at all, even one left over from another model
+#[test]
+fn an_orchestrator_turn_keeps_its_model_and_sends_no_effort() {
+    use crate::runtime::antigravity::print_args;
+    for (model, effort) in [
+        ("gemini-pro-orchestrator-neon", None),
+        ("gemini-pro-orchestrator-g1-pro", Some("medium")),
+    ] {
+        let args = print_args(Mode::Ask, Some(model), effort, None, &[], None);
+        assert!(args.windows(2).any(|pair| pair == ["--model", model]), "{args:?}");
+        assert!(!args.iter().any(|arg| arg == "--effort"), "{args:?}");
+    }
+}
+
 #[test]
 fn antigravity_tiers_are_named_once() {
     use crate::runtime::antigravity::{ANTIGRAVITY_TIER_NAMES, antigravity_tier_name};

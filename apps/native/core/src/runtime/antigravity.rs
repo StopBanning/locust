@@ -75,13 +75,17 @@ pub fn antigravity_tier_name(tier: &str) -> Option<&'static str> {
 
 /// Maps an app tier (`flash`, `pro`, `flash_lite`) or a model id with an optional
 /// `-(low|medium|high|max)` suffix to `(model, effort)` for `agy`.
-/// A chosen effort wins; a bare `gemini-*` id defaults to `medium`.
+/// A chosen effort wins; a bare `gemini-*` id defaults to `medium`, except Orchestrator.
 pub fn agy_route(model: Option<&str>, effort: Option<&str>) -> (Option<String>, Option<String>) {
     let model = model.map(str::trim).filter(|m| !m.is_empty());
     let effort = effort.map(str::trim).filter(|e| !e.is_empty());
     let Some(model) = model else {
         return (None, effort.map(str::to_owned));
     };
+    // agy 1.5 rejects any --effort for Orchestrator. Its own settings choose the planner and executor efforts.
+    if model.starts_with("gemini-pro-orchestrator-") {
+        return (Some(model.to_owned()), None);
+    }
     let (base, named) = match model {
         "flash" => ("gemini-3.8-flash", Some("medium")),
         "pro" => ("gemini-3.1-pro", Some("high")),
