@@ -560,16 +560,31 @@ fn a_render_is_taken_at_the_locked_time_and_one_at_zero_fails() {
     let early = render_at("empty", "0");
     let failure = taken_at_the_locked_time(&early).expect_err("a render at 0 is not the approved time");
     assert!(failure.contains("rendered at Some(0.0) s, not at the locked 1 s"), "{failure}");
-    // Why the time is checked and not left to the pixels: at 0 only what moves on the frame clock differs, the title
-    // bar's pulsing working dot and the working row's band. Without a working row (the title set aside here), only the
-    // dot is left.
-    let reference = Image::read_png(&pictures_dir().join("empty.png")).unwrap();
+    // Compare two actual renders from this renderer to isolate the animation from static raster differences
+    // against the approved PNG. Leave out only the sidebar title for this dot-specific control.
+    let scale = SCALE.parse().unwrap_or(1.0);
     let mut skip = early.skip.clone();
-    skip.extend(rects_of(&early.tree, &["conversation-title-sample-2"], SCALE.parse().unwrap_or(1.0)));
-    let d = compare(&reference, &early.image, &skip).unwrap();
-    let [left, top, right, bottom] = d.bounds.expect("the working dot pulses on the frame clock, so 0 differs");
-    assert!(left >= 1120 && right <= 1135 && top >= 10 && bottom <= 25, "only the dot moves: {:?}, {} pixels", d.bounds, d.changed);
-    assert!(d.passes(), "and it is under the share, which is why the time itself is held: {:?}", d.bounds);
+    skip.extend(rects_of(&early.tree, &["conversation-title-sample-2"], scale));
+    let motion = compare(&locked.image, &early.image, &skip).unwrap();
+    let dots = rects_of(&early.tree, &["titlebar-working-dot"], scale);
+    let [dot] = dots.as_slice() else { panic!("expected one title-bar working dot: {dots:?}") };
+    assert!(motion.changed > 0, "the working dot pulses on the frame clock");
+    assert_eq!(
+        changed_inside(&motion, early.image.width, *dot), motion.changed,
+        "only the working dot changes: bounds {:?}, dot {dot:?}", motion.bounds,
+    );
+    // The approved picture would still accept frame zero's pixels, which is why time itself is held.
+    let reference = Image::read_png(&pictures_dir().join("empty.png")).unwrap();
+    let pixels = compare(&reference, &early.image, &skip).unwrap();
+    // Keep the approved-image location check on macOS as well. Linux's comparison above
+    // isolates timing from differences between rasterizers, not from motion outside the dot.
+    #[cfg(target_os = "macos")]
+    {
+        let [left, top, right, bottom] = pixels.bounds.expect("the working dot pulses on the frame clock, so 0 differs");
+        assert!(left >= 1120 && right <= 1135 && top >= 10 && bottom <= 25,
+            "only the dot moves: {:?}, {} pixels", pixels.bounds, pixels.changed);
+    }
+    assert!(pixels.passes(), "the zero frame is under the unchanged share: {:?}", pixels.bounds);
     // So the picture test itself fails on it, before comparing a pixel.
     let dir = scratch("early");
     std::fs::copy(pictures_dir().join("empty.png"), dir.join("empty.png")).unwrap();
