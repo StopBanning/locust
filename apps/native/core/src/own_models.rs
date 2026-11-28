@@ -333,9 +333,23 @@ pub struct MacKeychain;
 
 const KEYCHAIN_SERVICE: &str = "Locust Native: your own models";
 
+static KEYCHAIN_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A headless window (a snapshot, a video, a script) reads no key from this Mac's keychain.
+pub fn keep_away_from_the_keychain() {
+    KEYCHAIN_OFF.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 impl SecretBox for MacKeychain {
     fn available(&self) -> bool {
-        cfg!(target_os = "macos") && !cfg!(test)
+        // Never the person's own keychain from a test run or a headless one. The engine's own tests are cfg(test), but
+        // the window's tests link this crate without it, and on 28 Nov a gate's window tests asked the real keychain,
+        // prompt after prompt on the person's screen. The isolated test runner sets LOCUST_TEST_ROOT for every test
+        // binary; a headless window calls keep_away_from_the_keychain.
+        cfg!(target_os = "macos")
+            && !cfg!(test)
+            && std::env::var_os("LOCUST_TEST_ROOT").is_none()
+            && !KEYCHAIN_OFF.load(std::sync::atomic::Ordering::Relaxed)
     }
     fn seal(&self, text: &str) -> Result<String, String> {
         use std::io::Write;
