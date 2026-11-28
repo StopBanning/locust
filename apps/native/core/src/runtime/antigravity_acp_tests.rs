@@ -382,3 +382,6 @@ fn antigravity_command_for_takes_agy_acp_where_agy_speaks_it_and_p_where_it_does
     assert!(print.contains(&"-p=".to_owned()) && print.windows(2).any(|w| w == ["--mode", "accept-edits"]), "{print:?}");
     antigravity::open_acp_route_in_tests(false);
 }
+
+#[path = "antigravity_acp_more_tests.rs"]
+mod more_tests;
