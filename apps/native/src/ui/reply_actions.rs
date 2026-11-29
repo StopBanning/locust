@@ -1048,7 +1048,9 @@ fn without_bare_header(body: &str) -> &str {
 /// - fenced code in mono 11.5 on a 1.6 line, 12 by 10 inside its frame (`.lc-code`), inline code 0.92em of its words
 ///   (`.lc-code--inline`);
 /// - lists 20 in with their markers outside, 4 between items, a nested list 12 in (`.lc-list`, `.lc-list--nested`);
-/// - quotes behind a 2-point hairline rule, 6 before their words, in the secondary colour (`.lc-quote`).
+/// - quotes behind a 2-point hairline rule, 6 before their words, in the secondary colour (`.lc-quote`);
+/// - a list item's own words at 13.5 on a 1.55 line (`li` text inherits the body, not `.lc-agentline p`);
+/// - blocks spaced as `REPLY_FLOW` says.
 pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
     markdown_style(p)
         .body_font(type_::prose(reply_size))
@@ -1062,7 +1064,21 @@ pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
         .list_markers_outside(true)
         .list_nested_indent(12.0, 12.0)
         .quote(p.hairline, 2.0, 6.0, p.secondary)
+        .list_font(type_::REPLY_LIST)
+        .block_flow(REPLY_FLOW)
 }
+
+/// How a reply's blocks sit: `.lc-agentline__body` is a flex column with `gap: var(--lc-space-4)` (8), and its blocks'
+/// own margins add to that: a paragraph and a list none (`.lc-agentline p`, `.lc-list`), a heading 4 above
+/// (`.lc-heading`), a code block 2 on each side (`.lc-code`), a quote 4 on each side (`.lc-quote`).
+pub(super) const REPLY_FLOW: rune_kit::markdown::BlockFlow = rune_kit::markdown::BlockFlow {
+    gap: 8.0,
+    para: [0.0, 0.0],
+    heading: [4.0, 0.0],
+    code: [2.0, 2.0],
+    list: [0.0, 0.0],
+    quote: [4.0, 4.0],
+};
 
 fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool, p: &Palette) -> El {
     let chip_reply = body_key(body);

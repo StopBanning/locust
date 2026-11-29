@@ -83,6 +83,10 @@ pub const REPLY_CODE: TextStyle = TextStyle::new(11.5, 400.0).lh(11.5 * 1.6).mon
 /// Inline code in a reply, `.lc-code--inline`: `font-size: 0.92em` of the words around it.
 pub const REPLY_INLINE_CODE_SCALE: f32 = 0.92;
 
+/// A list item's words in a reply: an `li`'s text is not a `p`, so `.lc-agentline p` never reaches it and it keeps the
+/// body's `--lc-text-body` (13.5) on `--lc-leading-prose`, at every reply size.
+pub const REPLY_LIST: TextStyle = TextStyle::new(REPLY_BASE_PX, 400.0).lh(REPLY_BASE_PX * LEADING);
+
 #[cfg(test)]
 #[path = "type_tests.rs"]
 mod type_tests;

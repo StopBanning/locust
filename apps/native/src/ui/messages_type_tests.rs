@@ -237,3 +237,114 @@ fn a_replys_quote_stands_6_in_from_its_rule() {
     let (lead, quoted) = (words(&rt, "A caution:").rect, words(&rt, "Tax is never rounded early.").rect);
     near(quoted[0] - lead[0], 2.0 + token("space-3", None), "a quote's words from the reply's edge");
 }
+
+/// The space between two drawn things, the first above the second.
+fn between(above: [f32; 4], below: [f32; 4]) -> f32 {
+    below[1] - (above[1] + above[3])
+}
+
+/// The reply body's gap between blocks: `.lc-agentline__body` is a flex column (the last rule to set `gap`), so its
+/// children's margins add to it and never collapse.
+fn body_gap() -> f32 {
+    let body = last_rule(".lc-agentline__body", "gap");
+    assert_eq!(value(body, "display"), "flex", "the reply body is a flex column");
+    assert_eq!(value(body, "gap"), "var(--lc-space-4)");
+    token("space-4", None)
+}
+
+/// A token's value, from a `var(--lc-...)` or a plain px value.
+fn px(v: &str) -> f32 {
+    match v.strip_prefix("var(--lc-").and_then(|n| n.strip_suffix(')')) {
+        Some(name) => token(name, None),
+        None => number(v),
+    }
+}
+
+/// A CSS `margin` shorthand's top and bottom.
+fn margin_top_bottom(v: &str) -> (f32, f32) {
+    let parts: Vec<&str> = v.split_whitespace().collect();
+    match parts.as_slice() {
+        [all] => (px(all), px(all)),
+        [y, _] => (px(y), px(y)),
+        [t, _, b] => (px(t), px(b)),
+        [t, _, b, _] => (px(t), px(b)),
+        _ => panic!("a margin of {v}"),
+    }
+}
+
+/// The reply block holding `inner`: the smallest element the Markdown keys as a block (`b0`, `b1`, ...) round it. A
+/// code block's is its whole frame, the app's controls row (Copy) included, which Electron draws inside `.lc-code`.
+fn block_round(rt: &rune::Runtime<State>, inner: [f32; 4]) -> [f32; 4] {
+    rt.elements()
+        .into_iter()
+        .filter(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.len() > 1 && k.starts_with('b') && k[1..].chars().all(|c| c.is_ascii_digit())))
+        .map(|e| e.rect)
+        .filter(|r| r[1] <= inner[1] && r[1] + r[3] >= inner[1] + inner[3] && r[0] <= inner[0] && r[0] + r[2] >= inner[0] + inner[2])
+        .min_by(|a, b| (a[2] * a[3]).total_cmp(&(b[2] * b[3])))
+        .expect("a block round the code")
+}
+
+// case: .lc-agentline__body is a flex column with gap --lc-space-4 (8), and .lc-agentline p has margin 0
+#[test]
+fn two_paragraphs_of_a_reply_sit_8_apart() {
+    let gap = body_gap();
+    assert_eq!(value(rule(SHELL_CSS, ".lc-agentline p", 0), "margin"), "0");
+    let rt = window("The cart adds up first.\n\nThen tax goes on top.");
+    near(between(words(&rt, "The cart adds up first.").rect, words(&rt, "Then tax goes on top.").rect), gap, "between two paragraphs");
+}
+
+// case: .lc-heading has margin var(--lc-space-2) 0 0, on top of the body's gap
+#[test]
+fn a_replys_heading_has_4_more_above_it_and_only_the_gap_below() {
+    let gap = body_gap();
+    let (top, bottom) = margin_top_bottom(value(last_rule(".lc-heading", "margin"), "margin"));
+    let rt = window("Some words.\n\n## Middle\n\nMore words.");
+    let (lead, heading, next) = (words(&rt, "Some words.").rect, words(&rt, "Middle").rect, words(&rt, "More words.").rect);
+    near(between(lead, heading), gap + top, "above a heading");
+    near(between(heading, next), gap + bottom, "under a heading");
+}
+
+// case: .lc-code has margin var(--lc-space-1) 0 (2 each side), on top of the body's gap
+#[test]
+fn a_replys_code_block_stands_10_from_the_words_either_side() {
+    let gap = body_gap();
+    let code = last_rule(".lc-code", "margin");
+    let (top, bottom) = margin_top_bottom(value(code, "margin"));
+    let rt = window("Run this:\n\n```\nlet total = cart.sum();\n```\n\nThen look.");
+    let frame = block_round(&rt, words(&rt, "let total = cart.sum();").rect);
+    near(between(words(&rt, "Run this:").rect, frame), gap + top, "above a code block");
+    near(between(frame, words(&rt, "Then look.").rect), gap + bottom, "under a code block");
+}
+
+// case: .lc-quote has margin var(--lc-space-2) 0 (4 each side), on top of the body's gap
+#[test]
+fn a_replys_quote_stands_12_from_the_words_either_side() {
+    let gap = body_gap();
+    let (top, bottom) = margin_top_bottom(value(rule(SHELL_CSS, ".lc-quote", 0), "margin"));
+    let rt = window("A caution:\n\n> Tax is never rounded early.\n\nSo round last.");
+    let quoted = words(&rt, "Tax is never rounded early.").rect;
+    near(between(words(&rt, "A caution:").rect, quoted), gap + top, "above a quote");
+    near(between(quoted, words(&rt, "So round last.").rect), gap + bottom, "under a quote");
+}
+
+// case: .lc-list has margin 0, so a list stands only the body's gap from the words either side
+#[test]
+fn a_replys_list_stands_8_from_the_words_either_side() {
+    let gap = body_gap();
+    assert_eq!(value(last_rule(".lc-list", "margin"), "margin"), "0");
+    let rt = window("Two things:\n\n- the cart\n- the tax\n\nThat is all.");
+    near(between(words(&rt, "Two things:").rect, words(&rt, "the cart").rect), gap, "above a list");
+    near(between(words(&rt, "the tax").rect, words(&rt, "That is all.").rect), gap, "under a list");
+}
+
+// case: a list item's words are an li's text, not a p: --lc-text-body (13.5) on the body's --lc-leading-prose
+#[test]
+fn a_replys_list_item_is_the_body_size_at_every_reply_size() {
+    assert!(!SHELL_CSS.contains("\n.lc-agentline li {"), "no rule sets a reply's list item size");
+    assert!(!last_rule(".lc-list li", "text-wrap").contains("font-size"), "a list item takes no size of its own");
+    let want = token("text-body", None) * token("leading-prose", None);
+    for size in ["standard", "large", "largest"] {
+        let rt = window_with("Two things:\n\n- the cart\n- the tax", 1280.0, size);
+        near(words(&rt, "the cart").rect[3], want, &format!("a list item's line at {size}"));
+    }
+}
