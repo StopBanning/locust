@@ -294,7 +294,7 @@ fn the_chip_draws_free_as_its_own_tag_outside_the_truncated_name() {
     assert_eq!(text_in(&rt, "model-chip-free"), vec!["Free"]);
     let chip_words = text_in(&rt, "model-chip");
     // Its name without the tag, then its effort: this route lists no levels, so "Fixed" (Composer.tsx effortPhrase).
-    assert!(chip_words.iter().any(|w| w == "Muse Spark 1.3 Contributor · Fixed"), "got: {chip_words:?}");
+    assert_eq!(chip_words, ["Muse Spark 1.3 Contributor", "Free", "· Fixed"]);
 }
 
 // routeChipReading.test.ts
@@ -329,14 +329,14 @@ fn the_model_and_its_effort_read_as_one_control() {
     }
     let mut rt = Runtime::new(s, view_chip, (1000.0, 800.0), Env::new(true, 1.0));
     rt.frame(0.0);
-    assert!(text_in(&rt, "model-chip").iter().any(|w| w == "Haiku 5.5 · Medium"));
+    assert_eq!(text_in(&rt, "model-chip").join(" "), "Haiku 5.5 · Medium");
 
     rt.update(|s, _| {
         s.picks.insert("tm_1".into(), TurnPick { model: "opus".into(), effort: Some("high-fast".into()), runtime: None, account: None });
         s.models.get_mut("tm_1").unwrap()[0].models.push(engine::Model { id: "opus".into(), name: "Opus 5.5".into(), efforts: vec!["high-fast".into()] });
     });
     rt.frame(0.016);
-    assert!(text_in(&rt, "model-chip").iter().any(|w| w.contains("Opus 5.5 · High · Fast")));
+    assert_eq!(text_in(&rt, "model-chip").join(" "), "Opus 5.5 · High · Fast");
 }
 
 // the-header-says-money-or-nothing.test.ts

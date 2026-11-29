@@ -223,37 +223,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .child(browser_panel::toggle(s, p))
             .children(crate::header_menu::folder_control(s, p))
             .children(crate::header_menu::control(s, p));
-        let mut status = row().w_full().center_y().gap(8.0).px(28.0).py(8.0);
-        if s.flight.is_some() || s.opening_teammate.is_some() {
-            status = status.child(
-                el().key("activity-dot")
-                    .size(6.0, 6.0)
-                    .radius(3.0)
-                    .fill(p.status(s.status_tone))
-                    .cycle(Cycle {
-                        period: 1.6,
-                        phase: 0.0,
-                        stops: &[(0.0, 0.35), (0.5, 1.0), (1.0, 0.35)],
-                        still: 1.0,
-                        fps: 30.0,
-                    }),
-            );
-        }
-        // The thread says a conversation is loading; the line over the message box does not say it again (Electron's
-        // Composer.tsx has no words there while App.tsx `openMission` draws the conversation).
-        // Nor while it rests: "Ready" is the window's own word, and Electron's composer says nothing over the box
-        // while idle (Colin's look of 28 Nov, docs/LIVE-ROWS-2026-11-28.md row 28).
-        let said = if s.status == LOADING_CONVERSATION || s.status == "Ready" { String::new() } else { s.status.clone() };
-        status = status.child(
-            text(said)
-                .font(type_::LABEL)
-                .color(p.status(s.status_tone))
-                .grow(1.0)
-                .shrink()
-                .wrap_anywhere()
-                .selectable(true),
-        );
-        // Electron shows no engine builder's label on conversation screens (LIVE2 #6); Kind::label() stays off-screen.
+        // Electron has no row above the box at rest; a real status or the activity dot may still use it.
+        let status = composer_status(s, p);
 
         // The context ring is in the box's foot, beside the model chip (Composer.tsx `lc-composer__context`).
         let placeholder = if own_command::bang(&s.draft.text).is_some() {
@@ -261,14 +232,14 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         } else {
             composer_placeholder(s)
         };
-        let field = text_input(&s.draft, type_::BODY)
+        let field = text_input(&s.draft, type_::COMPOSER_INPUT)
             .key("composer")
             .disabled(turn_running(s) && queue_front(s).is_some())
             .placeholder(placeholder, p.muted)
             .color(p.text)
             .w_full()
             // One line is as tall as the send circle (Electron: a 16-point line and 12 above and below, the send's 40).
-            .py((crate::look::controls::SEND_SIZE - composer_line_height()) / 2.0)
+            .py(12.0)
             .on_edit(|s: &mut State| &mut s.draft)
             .on_submit(|s: &mut State, tx: &mut Tx| submit_composer(s, tx, false))
             .on_input_key(composer_input_key)
@@ -305,32 +276,23 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         let send_enabled =
             (own_command::bang(&s.draft.text).is_some() || can_send(s) || queueing || stopping)
                 && !s.stopping.is_pending();
-        let send_title = if stopping {
-            "Stop the running reply".to_owned()
-        } else if queueing {
-            composer::QUEUE_SEND_TITLE.to_owned()
-        } else {
-            blocked.unwrap_or(composer::SEND_LIVE_TITLE).to_owned()
-        };
-        let button_label = if stopping {
-            "Stop"
-        } else if queueing {
-            "Queue"
-        } else {
-            "Send"
-        };
-        // The round send button (Electron's metal composer): ivory with an arrow when there is something to send or
-        // queue, a square while a reply runs and nothing waits.
-        let send_state = if stopping {
-            crate::look::controls::SendState::Stop
+        // Choose the action and its spoken name together. Queue is a deferral, not a solid Send.
+        use crate::look::controls::SendState;
+        let (send_state, button_label) = if stopping {
+            (SendState::Stop, "Stop the running reply")
+        } else if queueing && send_enabled {
+            (SendState::Queue, composer::QUEUE_SEND_TITLE)
         } else if send_enabled {
-            crate::look::controls::SendState::Ready
+            (SendState::Ready, "Send")
         } else {
-            crate::look::controls::SendState::Idle
+            (SendState::Idle, "Send")
         };
-        let mut button = crate::look::controls::send_circle(&l, send_state, button_label).key("send").disabled(!send_enabled);
-        // Rune has no title tooltip API on El in this pin; the label/status carry the why.
-        let _ = send_title;
+        let mut button = crate::look::controls::send_circle(&l, send_state, button_label)
+            .key("send").disabled(!send_enabled);
+        if !stopping {
+            button = button.help(if queueing { composer::QUEUE_SEND_TITLE }
+                else { blocked.unwrap_or(composer::SEND_LIVE_TITLE) });
+        }
         if send_enabled {
             button = if stopping {
                 button.on_press(stop)
@@ -419,7 +381,20 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         let mark = crate::chip_mark::chip_mark_el(&l, runtime, &chip_mark);
         let no_agent = chip_mark == crate::chip_mark::ChipMark::NoAgent;
         let label = if no_agent { "No AI agent".to_owned() } else { label };
-        let mut chip = crate::look::controls::composer_route_chip(&l, mark, &label, chip_is_free && !no_agent, true)
+        // Electron's container is the box and its footer, not the whole window or the transcript's maximum.
+        let narrow = cx.and_then(|cx| {
+            cx.layout_with("composer-column", |r| if r[2] - 48.0 <= 480.0 { 1.0 } else { 0.0 })
+        }).is_some_and(|value| value > 0.0);
+        let shown = if no_agent { "No AI agent" } else { base_name.as_str() };
+        let (runtime_word, model_word) = if model == locust_core::models::ACCOUNT_DEFAULT && active_account.is_none() {
+            shown.split_once(" / ").map_or((None, shown), |(runtime, model)| (Some(runtime), model))
+        } else {
+            (None, shown)
+        };
+        let mut chip = crate::look::controls::composer_route_chip(
+            &l, mark, &label, runtime_word, model_word, chip_is_free && !no_agent,
+            effort_text.as_deref().filter(|_| !no_agent), narrow,
+        )
             .key("model-chip")
             .on_hover_change(|s: &mut State, over, _| {
                 s.chip_hover = over;
@@ -1046,12 +1021,15 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .children(crate::handoff_divider::composer_omissions(s, teammate, p))
             .children(crate::edit_message::line(s, p))
             .child(
-                crate::look::controls::composer_box(&l)
+                crate::look::controls::composer_box(&l).key("composer-box")
                     // The + in a slot as tall as the send, so on the last line both share the line's centre.
                     .child(row().h(crate::look::controls::SEND_SIZE).center_y().child(plus_button(s, &l)))
                     .child(composer)
-                    .children(crate::voice_panel::controls(s, p))
-                    .child(button),
+                    .child(
+                        row().key("composer-voice-send").gap(12.0).center_y()
+                            .children(crate::voice_panel::controls(s, p))
+                            .child(button),
+                    ),
             )
             .child(footer);
         // The footer's menus open above the box, where the model picker does, taking their room from the thread: the
@@ -1179,7 +1157,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .children(crate::exchange_strip::view(s, p))
             .child(transcript_box)
             .child(terminal_panel::commands(s, p))
-            .child(column(status, width))
+            .children(status.map(|status| column(status, width)))
             .child(commit_panel::view(s, p).map_or_else(row, |panel| row().w_full().px(24.0).pb(8.0).child(panel)))
             .child(column(picker, width))
             .child(column(composer_stack, width))
@@ -1526,7 +1504,18 @@ pub(super) fn model_picker(
                 .grow(1.0)
                 .color(l.c("text-primary"))
                 .placeholder("Search runtimes and models", l.c("text-muted"))
-                .on_edit(|s: &mut State| &mut s.model_query),
+                .on_edit(|s: &mut State| &mut s.model_query)
+                // The search holds the focus while the picker is open, so Escape reaches it first: it puts the picker
+                // away, as Electron's does (Big Brother's side-by-side drive, 29 Nov).
+                .on_input_key(|s: &mut State, event: &KeyEvent, _: &mut Tx| {
+                    if event.key == Key::Escape {
+                        s.model_menu = None;
+                        s.model_query.clear();
+                        true
+                    } else {
+                        false
+                    }
+                }),
         );
     picker_card_with(l, Some(head), list, Some(foot))
 }
@@ -1746,6 +1735,19 @@ fn enable_auto_mode(s: &mut State) {
             s.settings_panel.settings.auto_mode = true;
         }
     }
+}
+
+fn composer_status(s: &State, p: &Palette) -> Option<El> {
+    let active = s.flight.is_some() || s.opening_teammate.is_some();
+    let said = (!s.status.trim().is_empty() && s.status != LOADING_CONVERSATION && s.status != "Ready")
+        .then_some(s.status.as_str());
+    if !active && said.is_none() { return None; }
+    let color = p.status(s.status_tone);
+    Some(row().key("composer-status").w_full().center_y().gap(8.0).px(28.0).py(8.0)
+        .children(active.then(|| el().key("activity-dot").size(6.0, 6.0).radius(3.0).fill(color)
+            .cycle(Cycle { period: 1.6, phase: 0.0, stops: &[(0.0, 0.35), (0.5, 1.0), (1.0, 0.35)], still: 1.0, fps: 30.0 })))
+        .children(said.map(|words| text(words.to_owned()).font(type_::LABEL).color(color)
+            .grow(1.0).shrink().wrap_anywhere().selectable(true))))
 }
 
 /// The CSS content width, before each column's 24-point gutters.
@@ -2009,11 +2011,6 @@ mod live2_engine_label_tests;
 #[path = "stop_beam_ui_tests.rs"]
 mod stop_beam_ui_tests;
 
-/// The message field's line: its own line height, or 1.25 times its size when it names none (Rune's rule).
-fn composer_line_height() -> f32 {
-    if type_::BODY.line_height > 0.0 { type_::BODY.line_height } else { type_::BODY.size * 1.25 }
-}
-
 #[cfg(test)]
 #[path = "loading_said_once_tests.rs"]
 mod loading_said_once_tests;
@@ -2025,3 +2022,18 @@ mod the_box_foot_reads_like_electrons_tests;
 #[cfg(test)]
 #[path = "account_on_chip_tests.rs"]
 mod account_on_chip_tests;
+
+#[cfg(test)]
+#[path = "composer_box_layout_tests.rs"]
+mod composer_box_layout_tests;
+
+#[cfg(test)]
+#[path = "composer_box_outline_tests.rs"]
+mod composer_box_outline_tests;
+#[cfg(test)]
+#[path = "model_chip_layout_tests.rs"]
+mod model_chip_layout_tests;
+
+#[cfg(test)]
+#[path = "composer_send_controls_tests.rs"]
+mod composer_send_controls_tests;

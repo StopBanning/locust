@@ -1,13 +1,27 @@
 //! The context ring beside the composer: how full the model's context is, drawn from the engine's reading.
 use super::*;
 
+// ContextRing.tsx: use a vector icon so the fractional stroke is not snapped
+// to a CSS border width on a 1x display.
+const DISC_SIZE: f32 = 14.0;
+static CONTEXT_TRACK: rune::Icon = rune::Icon {
+    name: "context-track",
+    view: DISC_SIZE,
+    body: r#"<circle cx="7" cy="7" r="6.25" fill="none" stroke="currentColor" stroke-width="1.5"/>"#,
+};
+
+fn slice_ink(l: &crate::look::controls::Look, percent: u64) -> Color {
+    if percent >= 80 {
+        l.c("amber")
+    } else {
+        l.c("contextring-fill")
+    }
+}
+
 pub(super) fn control(s: &State, p: &Palette) -> Option<El> {
     let reading = s.ledger.as_ref()?.snapshot.context.as_ref()?;
-    let tone = if reading.percent >= 80 {
-        p.amber
-    } else {
-        p.muted
-    };
+    let l = crate::look::controls::Look::new(p.dark);
+    let tone = slice_ink(&l, reading.percent);
     let mut shape = rune::Shape::new();
     if let Some(path) = locust_core::context_usage::pie_slice_path(reading.percent as f64, 7.0, 4.5) {
         for points in locust_core::bot_spec::parse_svg_subpaths(&path) {
@@ -22,22 +36,25 @@ pub(super) fn control(s: &State, p: &Palette) -> Option<El> {
     let sentence = locust_core::context_usage::ring_sentence(reading, s.ledger.as_ref().and_then(|ledger| ledger.snapshot.cost.as_ref()));
     // ContextRing.tsx: the ring alone in the box's foot, 14 square; what it reads is its name and its hover title
     // (`aria-label`, `title`), never words beside it (Colin's look of 28 Nov, docs/LIVE-ROWS-2026-11-28.md row 49).
-    let l = crate::look::controls::Look::new(p.dark);
     let ring = row()
         .key("context-ring")
-        .py(4.0)
-        .px(6.0)
-        .radius(l.t.px("radius-control"))
-        .center_y()
-        .child(rune::canvas(shape).size(14.0, 14.0).radius(7.0).border(1.0, p.muted).a11y_hidden())
+        .center()
+        .child(
+            row().size(DISC_SIZE, DISC_SIZE).a11y_hidden()
+                .child(crate::look::controls::glyph(&l, &CONTEXT_TRACK, DISC_SIZE, Some(l.c("contextring-track"))).key("context-ring-track"))
+                .child(rune::canvas(shape).absolute(0.0, 0.0).size(DISC_SIZE, DISC_SIZE).a11y_hidden()),
+        )
         .label(sentence.clone())
         .help(sentence);
-    // Pressing the ring opens what it says, with Compact now beneath (0.797), where the runtime can compact; that menu
-    // opens above the box (`menu`), where the footer's other menus open.
+    // Without a compact offer Electron renders the bare picture. Keep its
+    // actual 14px footprint; no button padding or hover background.
     if crate::runtime_commands_ui::offer(s).is_none() {
         return Some(ring.role("img"));
     }
-    Some(ring.role("button").hover(l.c("hover-surface")).on_press(|s: &mut State| s.runtime_commands.ring_open = !s.runtime_commands.ring_open))
+    Some(ring.role("button").min_h(26.0).py(2.0).px(6.0).radius(6.0)
+        .hover(l.c("chip-bg-hover"))
+        .expanded(s.runtime_commands.ring_open)
+        .on_press(|s: &mut State| s.runtime_commands.ring_open = !s.runtime_commands.ring_open))
 }
 
 /// What the pressed ring opens (ContextRingMenu): drawn over the box, at the foot's right, so the box never moves.
@@ -86,6 +103,10 @@ mod breakdown_tests;
 #[cfg(test)]
 #[path = "compact_from_the_ring_tests.rs"]
 mod compact_from_the_ring_tests;
+
+#[cfg(test)]
+#[path = "context_ring_look_tests.rs"]
+mod look_tests;
 
 #[cfg(test)]
 mod renderer_tests {

@@ -120,9 +120,8 @@ fn the_reply_face_hangs_beside_the_words_which_start_16_inside_the_column() {
     // Beside the words, not above them: the face's top is level with the words' line, 8 to their left.
     assert!((face.rect[1] - words.rect[1]).abs() < 6.0, "face {:?} beside words {:?}", face.rect, words.rect);
     assert!((words.rect[0] - (face.rect[0] + face.rect[2] + 8.0)).abs() < 1.0, "8 between: face {:?} words {:?}", face.rect, words.rect);
-    // The box's left edge is 16 left of its + (look::controls::composer_box `pl(16.0)`); the words start 16 inside it.
-    let plus = keyed(&rt, "plus").expect("the box's +");
-    let box_left = plus.rect[0] - 16.0;
+    // Use the box's edge, not the +, whose own inset is set by the composer.
+    let box_left = keyed(&rt, "composer-box").expect("the message box").rect[0];
     assert!((words.rect[0] - (box_left + 16.0)).abs() < 1.0, "words at {} for a box at {box_left}", words.rect[0]);
     assert!(face.rect[0] < box_left, "the face hangs in the margin: face {:?}, box at {box_left}", face.rect);
 }

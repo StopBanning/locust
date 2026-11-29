@@ -101,7 +101,7 @@ fn wears_the_beam_while_a_run_goes() {
             .expect("stop button");
         assert!(send_idx > beam_idx, "stop-beam wraps the stop button");
         assert_eq!(all[send_idx].parent, Some(beam_idx));
-        assert_eq!(all[send_idx].label.as_deref(), Some("Stop"));
+        assert_eq!(all[send_idx].label.as_deref(), Some("Stop the running reply"));
         assert!(all.iter().any(|e| e.key.as_deref() == Some("stop-square") && !e.exiting));
 
         // The wrapper keeps the Stop button's 40×40 seat; the ring sits 1.5 px outside on every side.
@@ -161,7 +161,7 @@ fn has_no_beam_when_there_is_nothing_to_stop() {
         .into_iter()
         .find(|e| e.key.as_deref() == Some("send") && !e.exiting)
         .expect("queue button");
-    assert_eq!(send.label.as_deref(), Some("Queue"));
+    assert_eq!(send.label.as_deref(), Some("Send this when the reply finishes"));
     drop(rt);
 
     // A `!` own command turns the button into Send, so no stop-beam.

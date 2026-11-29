@@ -59,18 +59,32 @@ pub struct Store {
     /// Folders native refuses to write inside besides Electron's: Codex's own.
     codex: Vec<PathBuf>,
 }
+/// Where this Locust's own data and Electron's are, from the environment and Electron's usual folder.
+///
+/// The real app reads Electron's folder beside its own (`<electron>-native`). A copy started on other data
+/// (`LOCUST_NATIVE_DATA`, as the door, the dogfood drives and the measuring scripts do) reads only its own copy: Electron's
+/// data is `LOCUST_ELECTRON_DATA` when that is set, else `<LOCUST_NATIVE_DATA>/electron`, never the person's real
+/// Electron folder (29 Nov, Big Brother's side-by-side drive: a copy listed 76 runs where its seed held 62, because it
+/// also read the real 600 MB mission-ledger).
+pub fn local_folders(
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+    usual_electron: Option<PathBuf>,
+) -> Option<(PathBuf, PathBuf)> {
+    let set = |name: &str| var(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if let Some(root) = set("LOCUST_NATIVE_DATA") {
+        let electron = set("LOCUST_ELECTRON_DATA").unwrap_or_else(|| root.join("electron"));
+        return Some((root, electron));
+    }
+    let electron = set("LOCUST_ELECTRON_DATA").or(usual_electron)?;
+    let mut native = electron.as_os_str().to_owned();
+    native.push("-native");
+    Some((PathBuf::from(native), electron))
+}
+
 impl Store {
     pub fn local() -> io::Result<Self> {
-        let electron = crate::engine::default_data_folder()
+        let (root, electron) = local_folders(|name| std::env::var_os(name), crate::engine::default_data_folder())
             .ok_or_else(|| io::Error::other("Electron data folder could not be determined"))?;
-        let root = std::env::var_os("LOCUST_NATIVE_DATA")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                let mut native = electron.as_os_str().to_owned();
-                native.push("-native");
-                PathBuf::from(native)
-            });
         Self::new(root, electron)
     }
     pub fn new(root: PathBuf, electron: PathBuf) -> io::Result<Self> {
@@ -605,6 +619,30 @@ mod reseed_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<std::ffi::OsString> + 'a {
+        move |name| pairs.iter().find(|(k, _)| *k == name).map(|(_, v)| v.into())
+    }
+
+    #[test]
+    fn a_copy_on_its_own_data_never_reads_the_real_electron_folder() {
+        let real = PathBuf::from("/Users/someone/Library/Application Support/@teammate/desktop");
+        // The real app: Electron's folder and its own beside it.
+        assert_eq!(
+            local_folders(env(&[]), Some(real.clone())),
+            Some((PathBuf::from("/Users/someone/Library/Application Support/@teammate/desktop-native"), real.clone()))
+        );
+        // A copy: its Electron data is inside the copy, whatever HOME says.
+        let (root, electron) = local_folders(env(&[("LOCUST_NATIVE_DATA", "/copy/rust")]), Some(real.clone())).unwrap();
+        assert_eq!((root, electron.clone()), (PathBuf::from("/copy/rust"), PathBuf::from("/copy/rust/electron")));
+        assert!(!electron.starts_with(&real));
+        // A copy seeded with an Electron folder of its own names it.
+        let pair = local_folders(env(&[("LOCUST_NATIVE_DATA", "/copy/rust"), ("LOCUST_ELECTRON_DATA", "/copy/electron")]), Some(real.clone()));
+        assert_eq!(pair, Some((PathBuf::from("/copy/rust"), PathBuf::from("/copy/electron"))));
+        // An empty variable counts as unset, as Electron reads it.
+        assert_eq!(local_folders(env(&[("LOCUST_NATIVE_DATA", "")]), Some(real.clone())).unwrap().1, real);
+    }
+
     fn store_for(electron: &Path, codex: Vec<PathBuf>) -> Store {
         // A store rooted somewhere harmless, to ask `check` about other paths.
         let root = electron.parent().unwrap().join("native-ok");

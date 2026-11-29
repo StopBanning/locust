@@ -43,6 +43,14 @@ fn ring(s: State) -> rune::Runtime<State> {
     rt
 }
 
+// The same ring in the real composer footer, with the app's view.
+fn window(mut s: State) -> rune::Runtime<State> {
+    s.browser.initialized = true;
+    let mut rt = rune::Runtime::new(s, crate::view, (1200.0, 900.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt
+}
+
 fn press_ring(rt: &mut rune::Runtime<State>) {
     let (x, y) = rt.find("context-ring").expect("the ring is drawn");
     rt.pointer_down(x, y);
@@ -108,13 +116,15 @@ fn shows_the_reason_in_place_of_what_it_does_when_it_waits() {
 // case: is a button that opens a menu when Compact now can be offered
 #[test]
 fn is_a_button_that_opens_a_menu_when_compact_now_can_be_offered() {
-    let mut rt = ring(conversation("claude"));
+    let mut rt = window(conversation("claude"));
     let button = element(&rt, "context-ring");
     assert_eq!(button.role, "button");
+    assert_eq!(button.expanded, Some(false));
     assert_eq!(element(&rt, "context-ring").label.as_deref(), Some("Context: 164k of 200k used, 82%"));
     assert!(rt.find("context-ring-menu").is_none(), "shut until pressed");
     press_ring(&mut rt);
     assert!(rt.find("context-ring-menu").is_some(), "pressed, it opens its menu");
+    assert_eq!(element(&rt, "context-ring").expanded, Some(true));
 }
 
 // case: is a button while a turn is still starting, before it has a route of its own
@@ -125,7 +135,7 @@ fn is_a_button_while_a_turn_is_still_starting_before_it_has_a_route_of_its_own()
     let mut s = conversation("claude");
     s.opening_teammate = Some("tm_wren".into());
     assert!(crate::composer_wiring::turn_running(&s));
-    let mut rt = ring(s);
+    let mut rt = window(s);
     assert_eq!(element(&rt, "context-ring").role, "button");
     press_ring(&mut rt);
     assert!(menu_words(&rt).iter().any(|w| w == "Compact when this turn ends"), "{:?}", menu_words(&rt));
@@ -134,9 +144,11 @@ fn is_a_button_while_a_turn_is_still_starting_before_it_has_a_route_of_its_own()
 // case: stays a picture where it cannot
 #[test]
 fn stays_a_picture_where_it_cannot() {
-    let mut rt = ring(conversation("codex"));
+    let mut rt = window(conversation("codex"));
     let picture = element(&rt, "context-ring");
-    assert_ne!(picture.role, "button");
+    assert_eq!(picture.role, "img");
+    assert!(!picture.focusable, "no padded press target");
+    assert_eq!(picture.rect[2..], [14.0, 14.0], "only Electron's 14px SVG footprint");
     assert_eq!(element(&rt, "context-ring").label.as_deref(), Some("Context: 164k of 200k used, 82%"));
     press_ring(&mut rt);
     assert!(rt.find("context-ring-menu").is_none(), "pressing a picture opens nothing");

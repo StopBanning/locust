@@ -390,6 +390,26 @@ pub fn stderr_prefix(pipe: impl Read + Send + 'static) -> (Arc<Mutex<String>>, s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Kills the processes a test started when the test ends, panicking or not. A test that fails part-way (a break of
+    /// `interrupt_process`, say) otherwise leaves its shell looping and its children running after the whole test run
+    /// (Big Brother, 29 Nov: two such shells found alive hours later). Plain pids only: the shells share the test
+    /// runner's process group, so a group kill would end the runner too.
+    struct EndOnDrop(Vec<u32>);
+
+    impl Drop for EndOnDrop {
+        fn drop(&mut self) {
+            #[cfg(unix)]
+            for &pid in &self.0 {
+                if pid > 1 {
+                    unsafe {
+                        libc::kill(pid as i32, libc::SIGKILL);
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn unterminated_output_cannot_force_unbounded_allocation() {
         let mut reader = BufReader::new(io::repeat(b'x').take(32 * 1024 * 1024));
@@ -433,6 +453,7 @@ mod tests {
         command.args(["-c", "set -m; sleep 120 & sleep 120"]);
         let mut child = spawn(&mut command, Stdio::null(), Stdio::null()).unwrap();
         let pid = child.id();
+        let mut ends = EndOnDrop(vec![pid]);
         // Both sleeps started: the shell forks them when it is scheduled, which a busy machine can put off well past
         // the 80 ms this once slept for.
         let mut kids = Vec::new();
@@ -441,6 +462,7 @@ mod tests {
             kids = snapshot.map(|s| descendants_of(&String::from_utf8_lossy(&s.stdout), pid)).unwrap_or_default();
             kids.len() >= 2
         });
+        ends.0.extend(&kids);
         end_terminal_tree(pid);
         kill_reap(&mut child);
         let listed = |id: u32| {
@@ -479,16 +501,19 @@ mod tests {
         };
 
         // 1. Polite CLI (exits immediately on SIGINT) that started a detached grandchild (own process group via `set -m`).
+        // It loops at most 90 s, past the 60 s any wait here allows, so even a test runner killed outright leaves no shell
+        // behind for long.
         let mut command = Command::new("/bin/sh");
         command.args([
             "-c",
-            "set -m; trap 'exit 0' INT; (sleep 3; echo done > \"$2\") </dev/null >/dev/null 2>&1 & echo $! > \"$1\"; while :; do sleep 0.1; done",
+            "set -m; trap 'exit 0' INT; (sleep 3; echo done > \"$2\") </dev/null >/dev/null 2>&1 & echo $! > \"$1\"; i=0; while [ $i -lt 900 ]; do sleep 0.1; i=$((i+1)); done",
             "sh",
             pid_file.to_str().unwrap(),
             marker.to_str().unwrap(),
         ]);
         let mut child = spawn(&mut command, Stdio::null(), Stdio::null()).unwrap();
         let pid = child.id();
+        let mut ends = EndOnDrop(vec![pid]);
         let mut gpid = 0u32;
         wait_for("detached grandchild pid to be written", || {
             gpid = std::fs::read_to_string(&pid_file)
@@ -497,6 +522,7 @@ mod tests {
                 .unwrap_or(0);
             gpid > 1 && listed(gpid)
         });
+        ends.0.push(gpid);
 
         interrupt_process(pid);
         assert!(confirm_exit(&mut child, Duration::from_secs(2)), "parent did not exit on SIGINT");

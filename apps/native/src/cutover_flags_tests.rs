@@ -66,6 +66,8 @@ fn seed_from_electron_copies_electrons_files_into_the_rust_folder_and_keeps_the_
         .env("HOME", &home)
         .env("XDG_CONFIG_HOME", &config)
         .env("LOCUST_NATIVE_DATA", &native)
+        // A copy on its own data reads only the Electron folder it is given (store::local_folders).
+        .env("LOCUST_ELECTRON_DATA", &electron)
         .output()
         .unwrap();
     let words = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));

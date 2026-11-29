@@ -326,34 +326,56 @@ pub fn brand_row(l: &Look) -> El {
 /// `.lc-control`: a chip under the message box (the mode, the folder, the model): no box, secondary words at the
 /// control size, an optional lead (an icon or an agent's mark) and a chevron when it opens a menu.
 pub fn composer_chip(l: &Look, lead: Option<El>, words: &str, chevron: bool) -> El {
-    composer_route_chip(l, lead, words, false, chevron)
-}
-
-/// A composer chip with an optional non-truncating `Free` tag drawn outside the truncated model text.
-pub fn composer_route_chip(l: &Look, lead: Option<El>, words: &str, free: bool, chevron: bool) -> El {
-    let mut e = row().py(4.0).px(6.0).gap(6.0).center_y().radius(l.t.px("radius-control")).hover(l.c("hover-surface"));
-    if let Some(lead) = lead {
-        e = e.child(lead);
-    }
+    let mut e = composer_chip_row(l, lead);
     if !words.is_empty() {
         e = e.child(text(words.to_owned()).font(TextStyle::new(13.0, 400.0)).color(l.c("text-secondary")).truncate().shrink());
-    }
-    if free {
-        e = e.child(
-            row()
-                .key("model-chip-free")
-                .px(5.0)
-                .py(1.0)
-                .radius(4.0)
-                .fill(l.c("hover-surface"))
-                .child(text("Free").font(TextStyle::new(10.5, 500.0)).color(l.c("text-muted"))),
-        );
     }
     if chevron {
         e = e.child(glyph(l, &super::icons::CHEVRON_DOWN, 13.0, Some(l.c("text-muted"))));
     }
-    let accessible = if free && !words.is_empty() { format!("{words} Free") } else if free { "Free".to_owned() } else { words.to_owned() };
-    e.role("button").label(accessible)
+    e.role("button").label(words)
+}
+
+fn composer_chip_row(l: &Look, lead: Option<El>) -> El {
+    row().py(4.0).px(6.0).gap(6.0).center_y().radius(l.t.px("radius-control")).hover(l.c("hover-surface"))
+        .children(lead)
+}
+
+/// The under-box model chip. Only the model can give way to the other items in this control.
+pub(crate) fn composer_route_chip(
+    l: &Look, lead: Option<El>, accessible: &str, runtime: Option<&str>, model: &str,
+    free: bool, effort: Option<&str>, narrow: bool,
+) -> El {
+    let mut e = composer_chip_row(l, lead);
+    let writing = super::type_::COMPOSER_CHIP;
+    if let Some(runtime) = runtime.filter(|_| !narrow) {
+        e = e.child(text(runtime.to_owned()).font(writing).color(l.c("text-secondary")))
+            .child(text("/").font(writing).color(l.c("text-muted")));
+    }
+    // In the footer, .lc-control__mono inherits the UI face. A CSS ch is the advance of 0 in that face.
+    let cap = rune::text::advance("0", writing) * if narrow { 9.0 } else { 24.0 };
+    e = e.child(text(model.to_owned()).key("model-chip-name").font(writing).color(l.c("text-secondary"))
+        .truncate().shrink().max_w(cap));
+    if free && !narrow {
+        e = e.child(
+            row()
+                .key("model-chip-free")
+                .ml(4.0)
+                .px(5.0)
+                .h(18.0)
+                .center_y()
+                .radius(4.0)
+                .border(1.0, l.c("border-control"))
+                .border_layout()
+                .child(text("Free").font(super::type_::COMPOSER_FREE).color(l.c("text-muted"))),
+        );
+    }
+    if let Some(words) = effort {
+        e = e.child(text(format!("· {words}")).key("model-chip-effort").font(writing).color(l.c("text-muted")));
+    }
+    e.child(glyph(l, &super::icons::CHEVRON_DOWN, 13.0, Some(l.c("text-muted"))))
+        .role("button")
+        .label(if free { format!("{accessible} Free") } else { accessible.to_owned() })
 }
 
 /// What the round send button says and does.
@@ -361,8 +383,10 @@ pub fn composer_route_chip(l: &Look, lead: Option<El>, words: &str, free: bool, 
 pub enum SendState {
     /// Nothing to send: the dim circle.
     Idle,
-    /// Something to send (or to queue): ivory, an arrow.
+    /// Something to send now: solid foreground, an arrow.
     Ready,
+    /// Send after this reply: a dark disc with its own hover.
+    Queue,
     /// A reply is running and nothing waits: a square stops it.
     Stop,
 }
@@ -380,46 +404,57 @@ pub const STOP_GLOW_BLUR: f32 = 50.0;
 
 pub fn send_circle(l: &Look, state: SendState, label: &str) -> El {
     let (fill, ink) = match state {
-        SendState::Ready => (l.c("primary-bg"), l.c("primary-fg")),
+        SendState::Ready => (l.c("text-primary"), l.c("bg-app")),
+        SendState::Queue => (l.c("circle-bg"), l.c("circle-fg")),
         SendState::Stop => (l.c("circle-bg"), l.c("text-secondary")),
         SendState::Idle => (l.c("circle-bg"), l.c("circle-fg").alpha(0.35)),
     };
     let inner = match state {
         SendState::Stop => row().key("stop-square").w(STOP_SQUARE_SIZE).h(STOP_SQUARE_SIZE).radius(STOP_SQUARE_RADIUS).fill(ink),
-        _ => glyph(l, &super::icons::ARROW_UP, SEND_ARROW_SIZE, Some(ink)).key("send-arrow"),
+        _ => {
+            let arrow = glyph(l, &super::icons::ARROW_UP, SEND_ARROW_SIZE, Some(ink)).key("send-arrow");
+            if state == SendState::Queue { arrow.group_color(l.c("lime-text")) } else { arrow }
+        }
     };
-    let mut e = row().w(SEND_SIZE).h(SEND_SIZE).center().fill(fill).child(inner);
+    let mut e = row().w(SEND_SIZE).h(SEND_SIZE).center();
+    if state != SendState::Queue { e = e.fill(fill); }
     e = match state {
         SendState::Stop => e
             .radius(999.0)
             .box_shadow(ring(1.0, l.c("border-card")))
             .box_shadow(Shadow { blur: STOP_GLOW_BLUR, color: l.c("stop-glow"), inset: true, ..Shadow::default() })
             .hover(l.c("red-tint")),
+        SendState::Ready => e.radius(SEND_SIZE / 2.0).border(SEND_BORDER, Color::TRANSPARENT),
+        SendState::Queue => {
+            // CSS replaces the backdrop on hover; don't tint an opaque resting disc.
+            let disc = |bg, border| row().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .radius(SEND_SIZE / 2.0).fill(bg).border(SEND_BORDER, border).a11y_hidden();
+            e.radius(SEND_SIZE / 2.0).hover_group()
+                .child(disc(l.c("circle-bg"), l.c("circle-border")).group_opacity(1.0, 0.0))
+                .child(disc(l.c("lime-tint-strong"), l.c("lime-border-strong")).group_opacity(0.0, 1.0))
+        }
         _ => e.radius(SEND_SIZE / 2.0).border(SEND_BORDER, l.c("circle-border")),
     };
-    if state == SendState::Ready {
-        e = e.hover(l.c("hover-surface"));
-    }
     if state != SendState::Idle {
         e = e.press_scale(0.96);
     }
-    focusable(l, e, label, state == SendState::Idle)
+    focusable(l, e.child(inner), label, state == SendState::Idle)
 }
 
 /// `.lc-composer__box`: the rounded box a message is written in, radius 20 on the chat fill. One row, as Claude Code's:
 /// the + and the buttons sit on the field's last line as it grows (`align-items: end`), and while the box has focus its
-/// edge is `--lc-focus-edge-box`, 1 point outside (`box-shadow: 0 0 0 1px`), which meets 3:1 against the page and the box.
+/// edge is `--lc-focus-edge-box`, 1 point outside with a separate 3-point glow. Hover shows only the hairline.
 pub fn composer_box(l: &Look) -> El {
     row()
         .w_full()
         .items_end()
-        .gap(10.0)
-        .pl(16.0)
-        .pr(10.0)
-        .py(10.0)
+        .gap(12.0)
+        .padding(8.0)
         .radius(20.0)
         .fill(l.c("chat-bg"))
+        .hover_outline(1.0, l.c("border-hairline"))
         .focus_within_ring(1.0, 0.0, l.c("focus-edge-box"))
+        .focus_within_glow(3.0, l.c("focus-glow"))
 }
 
 /// `.lc-ghostbutton`: an outlined choice beside the primary one, 32 high, the strong border, secondary words at 14.
