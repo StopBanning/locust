@@ -41,6 +41,43 @@ fn read_jsonl(path: &Path) -> Option<Vec<Value>> {
     )
 }
 
+/// The lines of one ledger that `usage_windows_from` reads: the mission's `mission.created` record and the two event
+/// kinds that carry a usage reading. Every other line (messages, tools, outputs: nearly all of a ledger) is passed over
+/// before it is parsed, so a reading of the usage windows holds a few records per mission, never whole ledgers
+/// (speed-4: whole ledgers held 2.4 GB at launch on about 600 MB of them).
+pub(crate) fn usage_window_lines(path: &Path) -> Option<Vec<Value>> {
+    let file = fs::File::open(path).ok()?;
+    let mut buf = String::new();
+    file.take(MAX_FILE + 1).read_to_string(&mut buf).ok()?;
+    if buf.len() as u64 > MAX_FILE {
+        return None;
+    }
+    Some(
+        buf.lines()
+            .filter(|line| {
+                line.contains("mission.created") || line.contains(".usage_window") || line.contains("temporary-rate-limit")
+            })
+            .filter_map(|line| serde_json::from_str(line.trim()).ok())
+            .collect(),
+    )
+}
+
+/// `usage_window_lines` for each mission in a ledger folder, keyed by mission id.
+fn usage_window_records(dir: &Path) -> Vec<(String, Vec<Value>)> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().and_then(|e| e.to_str()) == Some("jsonl"))
+        .filter_map(|path| {
+            let id = path.file_stem().and_then(|s| s.to_str()).filter(|id| safe_id(id))?.to_owned();
+            Some((id, usage_window_lines(&path)?))
+        })
+        .collect()
+}
+
 fn token_count(value: &Value) -> Option<u64> {
     value.as_u64().or_else(|| {
         value
@@ -463,12 +500,13 @@ pub fn usage_windows(store: &Store) -> HashMap<String, String> {
             }
         }
     }
-    if let Ok(missions) = collect_missions(store) {
-        let records: Vec<Vec<Value>> = missions.into_iter().map(|(_, r)| r).collect();
-        for (key, said) in usage_windows_from(&records) {
-            if merged.get(&key).is_none_or(|before| reading_at(&said) >= reading_at(before)) {
-                merged.insert(key, said);
-            }
+    // This app's ledger wins over Electron's for a mission both hold, as in `collect_missions`.
+    let mut missions: HashMap<String, Vec<Value>> = usage_window_records(&electron_ledger(store)).into_iter().collect();
+    missions.extend(usage_window_records(&store.root().join("mission-ledger")));
+    let records: Vec<Vec<Value>> = missions.into_values().collect();
+    for (key, said) in usage_windows_from(&records) {
+        if merged.get(&key).is_none_or(|before| reading_at(&said) >= reading_at(before)) {
+            merged.insert(key, said);
         }
     }
     if own.as_ref() != Some(&merged) && !(own.is_none() && merged.is_empty()) {
