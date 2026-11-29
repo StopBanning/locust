@@ -2891,7 +2891,11 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         && s.bot_stage.active_count() == 0
         && (!s.seen_live.is_empty() || s.flight.is_some())
     {
-        tx.wake_after(Duration::from_millis(33));
+        // The next beat, once a beat (speed-3 row 4): a wake 33 ms on from every changed poll started a deadline of its
+        // own off every grid, and while text landed faster than that it never stopped.
+        if let Some(wake) = working_shimmer::next_beat_wake(now) {
+            tx.wake_after(wake);
+        }
     }
     // A working row's band moves while the window shows and motion is wanted; it stands still otherwise.
     // The live word's sweep too (`.lc-sweep`), on the same clock and under the same rule. One wake a step, and a
@@ -4150,3 +4154,6 @@ mod minute_wake_window_tests;
 #[cfg(test)]
 #[path = "look/orb_wake_window_tests.rs"]
 mod orb_wake_window_tests;
+#[cfg(test)]
+#[path = "look/follow_up_wake_window_tests.rs"]
+mod follow_up_wake_window_tests;

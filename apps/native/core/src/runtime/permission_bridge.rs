@@ -35,7 +35,6 @@ impl Bridge {
         let dir = crate::invariants::socket_dir("lcp")?;
         let socket = dir.join("host");
         let listener = UnixListener::bind(&socket)?;
-        listener.set_nonblocking(true)?;
         let config = dir.join("mcp.json");
         let executable = bridge_executable()?;
         fs::write(&config, json!({"mcpServers":{"locust":{"command":executable,"args":["--permission-bridge",socket]}}}).to_string())?;
@@ -49,43 +48,42 @@ impl Bridge {
         let mid = mission.to_owned();
         let rid = run.to_owned();
         let folder = cwd.to_owned();
-        std::thread::spawn(move || {
-            while !end.load(Ordering::Relaxed) {
-                match listener.accept() {
-                    Ok((mut stream, _)) => {
-                        let ch = ch.clone();
-                        let mid = mid.clone();
-                        let rid = rid.clone();
-                        let folder = folder.clone();
-                        let end = end.clone();
-                        let cancel = cancel.clone();
-                        std::thread::spawn(move || {
-                            // macOS hands an accepted connection the listener's non-blocking flag: without this a
-                            // request whose line comes a moment late reads as nothing and is denied unasked.
-                            let _ = stream.set_nonblocking(false);
-                            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                            let mut line = String::new();
-                            let read = BufReader::new(&stream).take(262145).read_line(&mut line);
-                            let answer = (|| {
-                                read.ok()?;
-                                if line.len() > 262144 { return None; }
-                                let v: Value = serde_json::from_str(&line).ok()?;
-                                let name = v["tool_name"].as_str()?;
-                                let deadline = std::time::Instant::now() + Duration::from_secs(600);
-                                let cancelled = || end.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) || std::time::Instant::now() >= deadline || peer_closed(&stream);
-                                let answer = ch.ask_claude(&rid, &mid, v["tool_use_id"].as_str().unwrap_or("permission"), name, &v["input"], &folder, &cancelled).ok()?;
-                                if cancelled() { None } else { Some(answer) }
-                            })().unwrap_or_else(|| json!({"behavior":"deny","message":"Locust could not ask you: the run ended or the request was invalid."}));
-                            let _ = writeln!(stream, "{answer}");
-                        });
-                    }
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                        std::thread::sleep(Duration::from_millis(20))
-                    }
-                    Err(_) => break,
-                }
-            }
-        });
+        // Waits in `accept` until a connection comes; dropping the bridge wakes it with one of its own (speed-3 row 5:
+        // a 20 ms poll woke the Mac 50 times a second while a Claude turn ran outside Auto).
+        std::thread::Builder::new().name("locust-permission-bridge".into()).spawn(move || {
+            crate::quiet_listener::accept_until_stopped(
+                &listener,
+                || end.load(Ordering::SeqCst),
+                crate::quiet_listener::OnError::End,
+                |(mut stream, _)| {
+                    let ch = ch.clone();
+                    let mid = mid.clone();
+                    let rid = rid.clone();
+                    let folder = folder.clone();
+                    let end = end.clone();
+                    let cancel = cancel.clone();
+                    std::thread::spawn(move || {
+                        // macOS hands an accepted connection the listener's non-blocking flag: without this a
+                        // request whose line comes a moment late reads as nothing and is denied unasked.
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                        let mut line = String::new();
+                        let read = BufReader::new(&stream).take(262145).read_line(&mut line);
+                        let answer = (|| {
+                            read.ok()?;
+                            if line.len() > 262144 { return None; }
+                            let v: Value = serde_json::from_str(&line).ok()?;
+                            let name = v["tool_name"].as_str()?;
+                            let deadline = std::time::Instant::now() + Duration::from_secs(600);
+                            let cancelled = || end.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) || std::time::Instant::now() >= deadline || peer_closed(&stream);
+                            let answer = ch.ask_claude(&rid, &mid, v["tool_use_id"].as_str().unwrap_or("permission"), name, &v["input"], &folder, &cancelled).ok()?;
+                            if cancelled() { None } else { Some(answer) }
+                        })().unwrap_or_else(|| json!({"behavior":"deny","message":"Locust could not ask you: the run ended or the request was invalid."}));
+                        let _ = writeln!(stream, "{answer}");
+                    });
+                },
+            );
+        })?;
         Ok(Self {
             dir,
             config,
@@ -102,7 +100,9 @@ impl Bridge {
 }
 impl Drop for Bridge {
     fn drop(&mut self) {
-        self.stopped.store(true, Ordering::Relaxed);
+        self.stopped.store(true, Ordering::SeqCst);
+        // The listener waits in `accept`: one connection of its own wakes it to see the flag (speed-3 row 5).
+        crate::quiet_listener::wake_unix(&self.dir.join("host"));
         self.channel.release(&self.mission);
         let _ = fs::remove_dir_all(&self.dir);
     }

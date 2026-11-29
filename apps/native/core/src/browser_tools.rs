@@ -43,7 +43,9 @@ pub struct Registration {
 }
 impl Drop for Registration {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.stop.store(true, Ordering::SeqCst);
+        // The listener waits in `accept`: one connection of its own wakes it to see the flag (speed-3 row 5).
+        crate::quiet_listener::wake_unix(&self.dir.join("host"));
         crate::invariants::lock(CONFIGS.get_or_init(Default::default)).remove(&self.mission);
         let _ = std::fs::remove_dir_all(&self.dir);
     }
@@ -79,7 +81,6 @@ impl Registration {
         };
         let socket = dir.join("host");
         let listener = UnixListener::bind(&socket).map_err(|e| e.to_string())?;
-        listener.set_nonblocking(true).map_err(|e| e.to_string())?;
         let executable = std::env::current_exe().map_err(|e| e.to_string())?;
         let cfg = json!({"command":executable,"args":["--browser-bridge",socket]});
         if matches!(runtime, "claude" | "copilot") {
@@ -122,75 +123,75 @@ impl Registration {
                 .any(|(id, _)| id == teammate)
                 .then(|| teammate.into()),
         );
-        std::thread::spawn(move || {
-            while !stop.load(Ordering::Relaxed) && !cancel.load(Ordering::Relaxed) {
-                match listener.accept() {
-                    Ok((mut stream, _)) => {
-                        let host = host.clone();
-                        let profile = profile.clone();
-                        let folder = folder.clone();
-                        let channel = channel.clone();
-                        let mission = mission.clone();
-                        let stop = stop.clone();
-                        let cancel = cancel.clone();
-                        std::thread::spawn(move || {
-                            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                            let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-                            let result = (|| -> Result<Value, String> {
-                                let mut line = String::new();
-                                BufReader::new(&stream)
-                                    .take(262145)
-                                    .read_line(&mut line)
-                                    .map_err(|e| e.to_string())?;
-                                if line.len() > 262144 {
-                                    return Err(
-                                        "Malformed browser tool request. Nothing was changed."
-                                            .into(),
-                                    );
-                                }
-                                let v: Value =
-                                    serde_json::from_str(&line).map_err(|e| e.to_string())?;
-                                let deadline = Instant::now() + Duration::from_secs(300);
-                                let cancelled = || {
-                                    stop.load(Ordering::Relaxed)
-                                        || cancel.load(Ordering::Relaxed)
-                                        || Instant::now() >= deadline
-                                };
-                                let mut args = v["arguments"].clone();
-                                if v["name"] == "browser_open" {
-                                    let u = crate::browser::resolve(
-                                        args["url"].as_str().ok_or("Enter a web address.")?,
-                                        Some(&folder),
-                                    )?;
-                                    args["url"] = json!(u.as_str());
-                                }
-                                execute(
-                                    &host,
-                                    &profile,
-                                    v["name"].as_str().unwrap_or_default(),
-                                    &args,
-                                    &|title, detail| {
-                                        channel.ask_browser(&mission, title, detail, &cancelled)
-                                    },
-                                    &cancelled,
-                                )
-                            })();
-                            let answer = match result {
-                                Ok(v) => json!({"content":[{"type":"text","text":v.to_string()}]}),
-                                Err(e) => {
-                                    json!({"isError":true,"content":[{"type":"text","text":e}]})
-                                }
+        // Waits in `accept` until a connection comes; dropping the registration wakes it with one of its own
+        // (speed-3 row 5: a 20 ms poll woke the Mac 50 times a second while a turn had the browser).
+        std::thread::Builder::new().name("locust-browser-tools".into()).spawn(move || {
+            crate::quiet_listener::accept_until_stopped(
+                &listener,
+                || stop.load(Ordering::SeqCst) || cancel.load(Ordering::Relaxed),
+                crate::quiet_listener::OnError::End,
+                |(mut stream, _)| {
+                    let host = host.clone();
+                    let profile = profile.clone();
+                    let folder = folder.clone();
+                    let channel = channel.clone();
+                    let mission = mission.clone();
+                    let stop = stop.clone();
+                    let cancel = cancel.clone();
+                    std::thread::spawn(move || {
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+                        let result = (|| -> Result<Value, String> {
+                            let mut line = String::new();
+                            BufReader::new(&stream)
+                                .take(262145)
+                                .read_line(&mut line)
+                                .map_err(|e| e.to_string())?;
+                            if line.len() > 262144 {
+                                return Err(
+                                    "Malformed browser tool request. Nothing was changed."
+                                        .into(),
+                                );
+                            }
+                            let v: Value =
+                                serde_json::from_str(&line).map_err(|e| e.to_string())?;
+                            let deadline = Instant::now() + Duration::from_secs(300);
+                            let cancelled = || {
+                                stop.load(Ordering::Relaxed)
+                                    || cancel.load(Ordering::Relaxed)
+                                    || Instant::now() >= deadline
                             };
-                            let _ = writeln!(stream, "{answer}");
-                        });
-                    }
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                        std::thread::sleep(Duration::from_millis(20))
-                    }
-                    Err(_) => break,
-                }
-            }
-        });
+                            let mut args = v["arguments"].clone();
+                            if v["name"] == "browser_open" {
+                                let u = crate::browser::resolve(
+                                    args["url"].as_str().ok_or("Enter a web address.")?,
+                                    Some(&folder),
+                                )?;
+                                args["url"] = json!(u.as_str());
+                            }
+                            execute(
+                                &host,
+                                &profile,
+                                v["name"].as_str().unwrap_or_default(),
+                                &args,
+                                &|title, detail| {
+                                    channel.ask_browser(&mission, title, detail, &cancelled)
+                                },
+                                &cancelled,
+                            )
+                        })();
+                        let answer = match result {
+                            Ok(v) => json!({"content":[{"type":"text","text":v.to_string()}]}),
+                            Err(e) => {
+                                json!({"isError":true,"content":[{"type":"text","text":e}]})
+                            }
+                        };
+                        let _ = writeln!(stream, "{answer}");
+                    });
+                },
+            );
+        })
+        .map_err(|e| e.to_string())?;
         Ok(Some(registration))
     }
 }
