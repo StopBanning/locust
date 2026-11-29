@@ -114,3 +114,66 @@ fn colins_app_started_title_runs_to_six_from_the_rows_end() {
     let title = info(&rt, "conversation-title-quick").rect;
     assert!((right(title) - (right(row) - 6.0)).abs() < 0.5, "title {title:?} in row {row:?}");
 }
+
+// ---- The row's left side and the list's inset, read from Electron's stylesheets ---------------------------------
+
+const SHELL_CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+const TOKENS_CSS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
+
+/// The declaration `prop` in the first rule `selector {` of shell.css, as written.
+fn declared(selector: &str, prop: &str) -> String {
+    let at = SHELL_CSS.find(&format!("\n{selector} {{")).unwrap_or_else(|| panic!("no {selector}"));
+    let body = &SHELL_CSS[at..at + SHELL_CSS[at..].find('}').unwrap()];
+    let line = body.lines().find(|l| l.trim_start().starts_with(&format!("{prop}:"))).unwrap_or_else(|| panic!("no {prop} in {selector}"));
+    line.trim().trim_start_matches(&format!("{prop}:")).trim_end_matches(';').trim().to_owned()
+}
+
+/// A length as Electron's stylesheet resolves it: `6px`, `0`, or `var(--lc-…)` from tokens.css.
+fn points(value: &str) -> f32 {
+    if let Some(name) = value.strip_prefix("var(").and_then(|v| v.strip_suffix(')')) {
+        let at = TOKENS_CSS.find(&format!("{name}:")).unwrap_or_else(|| panic!("no {name}"));
+        return points(TOKENS_CSS[at + name.len() + 1..].split(';').next().unwrap().trim());
+    }
+    if value == "0" { 0.0 } else { value.strip_suffix("px").unwrap_or_else(|| panic!("{value}")).parse().unwrap() }
+}
+
+/// The side padding of `padding: <block> <inline> …`.
+fn inline_padding(selector: &str) -> f32 {
+    let padding = declared(selector, "padding");
+    points(padding.split_whitespace().nth(1).expect("an inline padding"))
+}
+
+/// Electron's row, from the stylesheet: how far in from the column it starts, its end padding and gap, and the dot.
+fn electrons_row() -> (f32, f32, f32, f32) {
+    let inset = inline_padding(".lc-sidebar__scroll") + inline_padding(".lc-convlist");
+    let pad = inline_padding(".lc-conv");
+    let gap = points(&declared(".lc-conv", "gap"));
+    let dot = points(&declared(".lc-dot", "width"));
+    (inset, pad, gap, dot)
+}
+
+// Measured against `.lc-sidebar__scroll`, `.lc-convlist`, `.lc-conv`, `.lc-dot` and `BOT_SIZE.conversationOwner`: a row
+// starts 14 in from the column, and its title 6 + 6 + 6 + 20 + 6 into the row; the title runs to 6 from its end.
+#[test]
+fn a_rows_title_stands_where_electrons_does() {
+    let (inset, pad, gap, dot) = electrons_row();
+    assert_eq!((inset, pad, gap, dot), (14.0, 6.0, 6.0, 6.0), "Electron's values, as read");
+    let rt = draw(colins("native", false));
+    let sidebar = info(&rt, "sidebar").rect;
+    let row = info(&rt, "recent-quick").rect;
+    let title = info(&rt, "conversation-title-quick").rect;
+    assert_eq!(row[0] - sidebar[0], inset, "the row stands in from the column");
+    assert!((right(sidebar) - right(row) - inset).abs() <= 1.0, "and from its other side (the hairline is 1): {row:?} in {sidebar:?}");
+    assert_eq!(title[0] - row[0], pad + dot + gap + OWNER_FACE + gap, "the title after the dot and the face");
+    assert!((right(title) - (right(row) - pad)).abs() < 0.5);
+}
+
+// The same, beside Colin's plug (`.lc-conv__routine`, 12 with 2 tucked back): the title has 16 less.
+#[test]
+fn colins_app_started_title_stands_where_electrons_does() {
+    let (_, pad, gap, dot) = electrons_row();
+    let rt = draw(colins("mcp", false));
+    let row = info(&rt, "recent-quick").rect;
+    let title = info(&rt, "conversation-title-quick").rect;
+    assert_eq!(title[0] - row[0], pad + dot + gap + OWNER_FACE + gap + ROW_MARK - ROW_MARK_TUCK + gap);
+}

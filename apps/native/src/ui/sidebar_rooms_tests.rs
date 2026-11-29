@@ -226,6 +226,12 @@ fn the_sidebar_draws_a_room_as_one_row_among_its_conversations_and_opens_it() {
     assert_eq!(rect(&rt, "sidebar-room-title-room_release")[0], rect(&rt, "conversation-title-mission_other_new")[0]);
     // Its dot's slot where a conversation's is, at the left (Sidebar.tsx `roomRow`: the quiet dot when nothing runs).
     assert_eq!(rect(&rt, "sidebar-room-dot-room_release")[0], rect(&rt, "conversation-dot-mission_other_new")[0]);
+    // Electron's geometry: `.lc-conv` 6 in, the dot 6, the people mark 20 (`.lc-conv__room`), 6 between each, so the
+    // title starts 44 into the row, and the row 14 in from the column (`.lc-sidebar__scroll` 8, `.lc-convlist` 6).
+    let row = rect(&rt, "sidebar-room-room_release");
+    assert_eq!(rect(&rt, "sidebar-room-dot-room_release")[0] - row[0], 6.0);
+    assert_eq!(rect(&rt, "sidebar-room-title-room_release")[0] - row[0], 6.0 + 6.0 + 6.0 + 20.0 + 6.0);
+    assert_eq!(row[0] - rect(&rt, "sidebar")[0], 14.0);
     assert_eq!(rect(&rt, "sidebar-room-mark-room_release")[2], 20.0);
     let help = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("sidebar-room-room_release")).and_then(|e| e.help);
     assert_eq!(help.as_deref(), Some("Release: a room with Wren and Booty"));

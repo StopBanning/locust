@@ -111,8 +111,9 @@ pub(super) fn room_row(s: &State, p: &Palette, room: &PublicRoom, answers: &[&Si
         .key(format!("sidebar-room-{rid}"))
         .w_full()
         .h(CONVERSATION_ROW_HEIGHT)
-        .px(10.0)
-        .gap(8.0)
+        // `.lc-conv`, as a conversation's row: 6 in at each end, 6 between its parts.
+        .px(super::ROW_END)
+        .gap(super::ROW_GAP)
         .center_y()
         .radius(8.0)
         .fill(if here { l.c("bg-selected") } else { crate::window_glass::sidebar_row_ground(s, p) })

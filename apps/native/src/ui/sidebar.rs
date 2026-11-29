@@ -353,9 +353,10 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
     let compare = undecided_comparison(s, item);
     let blind = compare.is_some_and(|compare| compare.blind);
     let picked = compare.map_or(picked, |compare| s.compare.active_id.as_deref() == Some(&compare.compare_id));
-    // `.lc-conv`: one line, 32 high, whatever the title (the-flat-sidebar-is-written-down), its right end 6 in
-    // (`padding: 0 var(--lc-space-3)`) with no strip held for the `⋯` (row 53 of Colin's 28 Nov look).
-    let mut title = row().w_full().h(CONVERSATION_ROW_HEIGHT).pl(10.0).pr(ROW_END).center_y().gap(8.0);
+    // `.lc-conv`: one line, 32 high, whatever the title (the-flat-sidebar-is-written-down), 6 in at each end and 6
+    // between its parts (`padding: 0 var(--lc-space-3)`, `gap: var(--lc-space-3)`), with no strip held for the `⋯`
+    // (row 53 of Colin's 28 Nov look).
+    let mut title = row().w_full().h(CONVERSATION_ROW_HEIGHT).px(ROW_END).center_y().gap(ROW_GAP);
     let owner = row_owner(s, item);
     let by = owner.as_deref().and_then(|id| s.teammates.iter().find(|mate| mate.id == id));
     // THE DOT, at the row's left before its face, on every row (Sidebar.tsx:976-985; row 52 of Colin's 28 Nov look).
@@ -558,8 +559,12 @@ pub(super) fn row_dot(p: &Palette, id: &str, dot: RowDot) -> El {
 
 /// `.lc-conv`'s height: one line, never two.
 pub(super) const CONVERSATION_ROW_HEIGHT: f32 = 32.0;
-/// `.lc-conv`'s padding at its right end (`var(--lc-space-3)`).
+/// `.lc-conv`'s padding at each end (`var(--lc-space-3)`).
 pub(super) const ROW_END: f32 = 6.0;
+/// `.lc-conv`'s gap between its parts (`var(--lc-space-3)`).
+pub(super) const ROW_GAP: f32 = 6.0;
+/// The list's inset from the column's sides: `.lc-sidebar__scroll`'s 8 and `.lc-convlist`'s 6.
+pub(super) const LIST_INSET: f32 = 14.0;
 /// The row's `⋯` (`.lc-teammate__missionmenu`): 22 square, `right: 4px`.
 pub(super) const ROW_MENU: f32 = 22.0;
 pub(super) const ROW_MENU_RIGHT: f32 = 4.0;
@@ -1149,7 +1154,9 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
     let groups_shown = !s.org.groups.is_empty() && !s.org.groups_unreadable;
 
     // An ungrouped list has no extra heading or refresh control (Sidebar.tsx).
-    let mut recent = col().w_full().px(10.0).pb(16.0).gap(2.0);
+    // `.lc-sidebar__scroll { padding: 0 var(--lc-space-4) }` and `.lc-convlist { padding: … var(--lc-space-3) }`: the
+    // list, its rows and its notes stand 14 in from the column's sides.
+    let mut recent = col().w_full().px(LIST_INSET).pb(16.0).gap(2.0);
 
     // A source narrowing says which, before the rest of the line or the count (Sidebar.tsx `narrowing`): one sentence
     // for the face and the search together, with the count, and one Clear for both.
