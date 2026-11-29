@@ -4,9 +4,9 @@
 #
 #   LOCUST_MARKERS=$'a string the release adds\nanother one' bash _tools/publish-ci.sh 0.844.0 0.843.0
 #
-# Run at the release commit on main, with its CHANGELOG entry and What's new already committed. In order:
+# Run on main once the release PR (its version, CHANGELOG entry and What's new) has merged and main is pulled. In order:
 #   1. ship.mjs --check-only: the typecheck, the tests, a version not yet published, a clean tree, a CHANGELOG entry;
-#   2. main pushed to StopBanning/locust and tagged NEW, because CI builds the public main;
+#   2. HEAD checked to be StopBanning's main (main takes no direct pushes) and tagged NEW, because CI builds the public main;
 #   3. win-attach-dl.sh starts one ci.yml run with the markers, requires the Windows build's checks, then publishes the
 #      installer, block map, feed and window to dl.locust.lol and promotes them;
 #   4. the differential check: electron-updater's own download from PREV's installer to NEW, over the published block
@@ -24,16 +24,20 @@ G='credential.helper=!gh auth git-credential'
 cd "$R" || exit 1
 [ "$(git rev-parse --abbrev-ref HEAD)" = main ] || { echo "publish from main"; exit 1; }
 grep -q "\"version\": \"$NEW\"" apps/desktop/package.json || { echo "apps/desktop/package.json is not $NEW"; exit 1; }
+# Main takes changes only through a pull request (29 Nov): the release commit (version, CHANGELOG, What's new) lands by
+# its PR first, and this releases that commit as it stands on StopBanning's main. It checks before anything is
+# published, so a release never goes out from a commit GitHub doesn't have (0.807's push was refused after publishing).
+git -c credential.helper= -c "$G" fetch -q stopbanning main || { echo "fetch FAILED"; exit 1; }
+[ "$(git rev-parse HEAD)" = "$(git rev-parse FETCH_HEAD)" ] || { echo "HEAD is not StopBanning's main: merge the release PR, pull, and run this on main"; exit 1; }
 
 MARKS=()
 while IFS= read -r line; do [ -n "$line" ] && MARKS+=(--marker "$line"); done <<< "${LOCUST_MARKERS:-}"
 node _tools/ship.mjs --check-only "${MARKS[@]}" > "$TEMP/ship-$NEW.log" 2>&1 || { echo "the gates FAILED"; grep -E "FAIL|failed" "$TEMP/ship-$NEW.log" | head -8; exit 1; }
 echo "gates pass"
 
-git -c credential.helper= -c "$G" push -q stopbanning HEAD:main || { echo "push FAILED"; exit 1; }
 # The tag stays local: the attach scripts read it, and github-release.mjs puts tags up its own way.
 git tag "$NEW" HEAD 2>/dev/null || echo "tag $NEW was already made"
-echo "pushed $(git log --oneline -1) to StopBanning/locust"
+echo "releasing $(git log --oneline -1), StopBanning's main"
 
 echo "Windows: see $TEMP/win-$NEW.out"
 bash "$R/_tools/win-attach-dl.sh" "$NEW" > "$TEMP/win-$NEW.out" 2>&1 < /dev/null
