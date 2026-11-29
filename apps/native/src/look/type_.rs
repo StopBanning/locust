@@ -35,6 +35,54 @@ pub const HEADING_1: TextStyle = TextStyle::new(13.0 * 1.15, 600.0).lh(13.0 * 1.
 pub const HEADING_2: TextStyle = TextStyle::new(13.0 * 1.05, 600.0).lh(13.0 * 1.05 * 1.3);
 pub const HEADING_3: TextStyle = TextStyle::new(13.0, 600.0).lh(13.0 * 1.3);
 
+// ---- The thread's own type (rows 26 and 39 of the 28 Nov look) ---------------------------------------------------
+// Electron sets a reply and the person's message apart from the app's chrome; these are those rules. The face is the
+// one Rust ships: Electron's `--lc-font-prose` is Anthropic Sans, which is not bundled here (look/mod.rs).
+
+/// A reply's paragraphs, `.lc-agentline p` (shell.css): `line-height: 1.7`.
+pub const PROSE_LEADING: f32 = 1.7;
+
+/// `--lc-text-prose` (tokens.css): 15 px, and 17 and 19 under `data-replysize='large'` and `'largest'`, which are
+/// Settings' "Reply text size" (`reply_size`); anything else is the standard size.
+pub fn prose_px(reply_size: &str) -> f32 {
+    match reply_size {
+        "large" => 17.0,
+        "largest" => 19.0,
+        _ => 15.0,
+    }
+}
+
+/// A reply's paragraph at the standard size: 15 px at weight 400 on a 25.5 line.
+pub const PROSE: TextStyle = TextStyle::new(15.0, 400.0).lh(15.0 * PROSE_LEADING);
+
+/// A reply's paragraph at the person's reply size.
+pub fn prose(reply_size: &str) -> TextStyle {
+    let px = prose_px(reply_size);
+    TextStyle::new(px, 400.0).lh(px * PROSE_LEADING)
+}
+
+/// The person's own message, `.lc-bubble` (shell.css): `--lc-text-said` (14.5, 15 or 17 by reply size), on the body's
+/// inherited `--lc-leading-prose`, as the bubble writes no line height of its own.
+pub fn said(px: f32) -> TextStyle {
+    TextStyle::new(px, 400.0).lh(px * LEADING)
+}
+
+/// What a reply's headings are a step above: `--lc-text-body`, the size `.lc-agentline__body` inherits from `body`.
+pub const REPLY_BASE_PX: f32 = 13.5;
+
+/// A reply's headings, `.lc-heading--1/2/3` (shell.css): 1.15em, 1.05em and 1em of the reply's inherited 13.5 at
+/// weight 600, line height 1.3.
+pub const REPLY_HEADING_1: TextStyle = TextStyle::new(REPLY_BASE_PX * 1.15, 600.0).lh(REPLY_BASE_PX * 1.15 * 1.3);
+pub const REPLY_HEADING_2: TextStyle = TextStyle::new(REPLY_BASE_PX * 1.05, 600.0).lh(REPLY_BASE_PX * 1.05 * 1.3);
+pub const REPLY_HEADING_3: TextStyle = TextStyle::new(REPLY_BASE_PX, 600.0).lh(REPLY_BASE_PX * 1.3);
+
+/// A fenced block in a reply, `.lc-code` (shell.css, the later rule): `--lc-text-mono-caption` (11.5) in the mono face
+/// on a 1.6 line.
+pub const REPLY_CODE: TextStyle = TextStyle::new(11.5, 400.0).lh(11.5 * 1.6).mono();
+
+/// Inline code in a reply, `.lc-code--inline`: `font-size: 0.92em` of the words around it.
+pub const REPLY_INLINE_CODE_SCALE: f32 = 0.92;
+
 #[cfg(test)]
 #[path = "type_tests.rs"]
 mod type_tests;
