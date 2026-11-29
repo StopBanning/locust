@@ -27,8 +27,13 @@ enum CaptureOpening {
 
 enum CaptureState {
     Opening(Receiver<Result<CaptureOpening, String>>),
-    Recording(Mode, Box<dyn Recording>),
+    Recording(Mode, Box<dyn Recording>, RecordingClock),
     Transcribing(Receiver<Result<String, String>>),
+}
+
+struct RecordingClock {
+    started: f64,
+    seconds: u64,
 }
 
 struct Talk {
@@ -132,7 +137,7 @@ fn mic(s: &mut State, tx: &mut Tx) {
     s.voice.note = None;
     match s.voice.capture.take() {
         Some(capture) => match capture.state {
-            CaptureState::Recording(mode, recording) => {
+            CaptureState::Recording(mode, recording, _) => {
                 let Some(http) = s.voice.transcriber.clone() else {
                     return;
                 };
@@ -238,7 +243,7 @@ pub(super) fn cancel(s: &mut State) -> bool {
     true
 }
 
-fn poll_capture(s: &mut State) -> bool {
+fn poll_capture(s: &mut State, now: f64) -> bool {
     if s.voice.consent_for.as_ref().is_some_and(|target| *target != conversation_draft_key(s)) {
         s.voice.consent_for = None;
         s.voice.note = None;
@@ -251,10 +256,10 @@ fn poll_capture(s: &mut State) -> bool {
         capture.cancel.store(true, Ordering::Release);
         return true;
     }
-    let note = match &capture.state {
+    let note = match &mut capture.state {
         CaptureState::Opening(receive) => match receive.try_recv() {
             Ok(Ok(CaptureOpening::Record(mode, recording))) => {
-                capture.state = CaptureState::Recording(mode, recording);
+                capture.state = CaptureState::Recording(mode, recording, RecordingClock { started: now, seconds: 0 });
                 s.voice.capture = Some(capture);
                 return true;
             }
@@ -297,9 +302,12 @@ fn poll_capture(s: &mut State) -> bool {
                 return false;
             }
         },
-        CaptureState::Recording(..) => {
+        CaptureState::Recording(_, _, clock) => {
+            let seconds = (now - clock.started).max(0.0).floor() as u64;
+            let changed = clock.seconds != seconds;
+            clock.seconds = seconds;
             s.voice.capture = Some(capture);
-            return false;
+            return changed;
         }
     };
     s.voice.note = note;
@@ -521,7 +529,7 @@ fn poll_call(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 }
 
 pub(super) fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
-    let capture = poll_capture(s);
+    let capture = poll_capture(s, now);
     let call = poll_call(s, now, tx);
     if s.voice.capture.is_some() || s.voice.call.is_some() {
         tx.wake_after(Duration::from_millis(25));
@@ -549,55 +557,57 @@ pub(super) fn calling(s: &State, id: &str) -> bool {
 pub(super) const VOICE_CALL_TITLE: &str =
     "Talk with ChatGPT’s voice. It can read this folder and change nothing.";
 
-pub(super) fn controls(s: &State, p: &Palette) -> Option<El> {
+pub(super) fn controls(s: &State, p: &Palette) -> Vec<El> {
     if !voice_audio::talk_runs_on(platform(s)) || s.demo || s.voice.audio.is_none() {
-        return None;
+        return Vec::new();
     }
-    let mic_label = match s.voice.capture.as_ref().map(|capture| &capture.state) {
-        Some(CaptureState::Opening(_)) => "Opening microphone…",
-        Some(CaptureState::Recording(..)) => "Stop voice typing",
-        Some(CaptureState::Transcribing(_)) => "Transcribing…",
-        None => "Voice typing",
-    };
-    let recording = matches!(s.voice.capture.as_ref().map(|capture| &capture.state), Some(CaptureState::Recording(..)));
-    // VoiceButton.tsx: the microphone's glyph (17), named for a screen reader, its hover saying what it does.
-    let mic_help = if recording { "Stop and insert the words. Esc cancels." } else { "Type with your microphone" };
-    // VoiceCall.tsx: Talk, pressed while a call is on, and its hover saying what a call can and cannot do.
-    let on = s.voice.call.is_some();
-    let (call_label, call_title) = if on {
-        ("End the voice call", "End the call")
+    let capture = s.voice.capture.as_ref().map(|capture| &capture.state);
+    let recording = matches!(capture, Some(CaptureState::Recording(..)));
+    let busy = matches!(capture, Some(CaptureState::Opening(_) | CaptureState::Transcribing(_)))
+        || s.voice.consent_for.is_some();
+    let queue_waiting = turn_running(s) && queue_key_now(s)
+        .is_some_and(|key| s.queue_rows.iter().any(|row| row.key == key));
+    let disabled = busy || queue_waiting;
+    // VoiceButton.tsx keeps the accessible name stable while opening or typing. Only recording changes the action.
+    let (mic_label, mic_help) = if recording {
+        ("Stop voice typing", "Stop and insert the words. Esc cancels.")
     } else {
-        ("Talk", VOICE_CALL_TITLE)
+        ("Voice typing", "Type with your microphone")
+    };
+    let mic_word = match capture {
+        Some(CaptureState::Opening(_)) => Some("Starting…".into()),
+        Some(CaptureState::Transcribing(_)) => Some("Typing…".into()),
+        Some(CaptureState::Recording(_, _, clock)) => Some(format!("{}:{:02}", clock.seconds / 60, clock.seconds % 60)),
+        None => None,
     };
     let l = crate::look::controls::Look::new(p.dark);
-    // VoiceButton.tsx: while it opens or types, a word beside the glyph ("Starting…", "Typing…"). Its recording clock
-    // waits for a start time this window does not keep yet.
-    let busy_word = match s.voice.capture.as_ref().map(|capture| &capture.state) {
-        Some(CaptureState::Opening(_)) => Some("Starting…"),
-        Some(CaptureState::Transcribing(_)) => Some("Typing…"),
-        _ => None,
-    };
     let mic_look = if recording { VoiceLook::Recording } else { VoiceLook::Rest };
-    let mic_button = voice_control(&l, &crate::look::icons::MIC, busy_word, mic_label, mic_help, mic_look)
+    let mic_button = voice_control(&l, &crate::look::icons::MIC, mic_word.as_deref(), mic_label, mic_help, mic_look)
         .key("voice-typing")
-        .checked(recording)
-        .on_press_tx(mic);
-    let mut controls = row().gap(2.0).center_y().child(mic_button);
-    if s.ledger
-        .as_ref()
-        .is_some_and(|pane| pane.header.folder.is_some())
+        .focusable(!disabled).checked(recording);
+    let mut controls = vec![if disabled { mic_button.disabled(true) } else { mic_button.on_press_tx(mic) }];
+    if s.ledger.as_ref().is_some_and(|pane| pane.header.folder.is_some())
         || s.home.folder_path.is_some()
         || s.voice.call.is_some()
     {
-        // The call's glyph is the waveform (VoiceCall.tsx `<Icon name="waveform" size={17} />`), never the word.
+        let on = s.voice.call.is_some();
+        let (label, help) = if on {
+            ("End the voice call", "End the call".to_owned())
+        } else if let Some((teammate, _)) =
+            selected_conversation(s).filter(|(teammate, _)| !s.home.home_open && !native::is_nobody(teammate))
+        {
+            let name = &teammate.name;
+            ("Talk", format!("Talk to {name}. What you ask goes to {name} in this conversation; the voice is ChatGPT’s."))
+        } else {
+            ("Talk", VOICE_CALL_TITLE.to_owned())
+        };
         let call_look = if on { VoiceLook::OnCall } else { VoiceLook::Rest };
-        let call_button = voice_control(&l, &crate::look::icons::WAVEFORM, None, call_label, call_title, call_look)
+        controls.push(voice_control(&l, &crate::look::icons::WAVEFORM, None, label, &help, call_look)
             .key("talk")
-            .checked(on)
-            .on_press_tx(talk);
-        controls = controls.child(call_button);
+            .focusable(true).checked(on)
+            .on_press_tx(talk));
     }
-    Some(controls)
+    controls
 }
 
 /// How a voice button stands: at rest, recording (`.lc-voice__button.is-recording`) or on a call (`.lc-call__button.is-on`).
@@ -632,7 +642,7 @@ pub(super) fn voice_control(
         .center_y()
         .radius(l.t.px("radius-control"))
         .child(crate::look::controls::glyph(l, glyph, 17.0, Some(ink)))
-        .children(busy_word.map(|word| text(word.to_owned()).font(type_::LABEL).color(ink)))
+        .children(busy_word.map(|word| text(word.to_owned()).font(l.ty.control.features("'tnum' 1")).color(ink)))
         .role("button")
         .label(label.to_owned())
         .description(help.to_owned())
@@ -642,7 +652,7 @@ pub(super) fn voice_control(
         None => button.hover(l.c("hover-surface")),
     };
     if let Some(ring) = ring {
-        button = button.border(1.0, ring);
+        button = button.box_shadow(rune::Shadow { spread: 1.0, color: ring, inset: true, ..Default::default() });
     }
     button
 }

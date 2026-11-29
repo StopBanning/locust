@@ -1,0 +1,174 @@
+//! The controls as seen through the app's actual thread composer, with no physical audio or account.
+use super::*;
+
+const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+const TOKENS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
+
+fn rule(selector: &str) -> &'static str {
+    CSS.split_once(selector).unwrap().1.split_once('}').unwrap().0
+}
+
+fn ready() -> (State, Profile) {
+    let (mut s, profile, _) = state("darwin", false, false);
+    s.browser.initialized = true;
+    s.teammates.push(Teammate {
+        id: "tm_voice_box".into(),
+        name: "Codec".into(),
+        role: "Coding".into(),
+        runtime: Some("codex".into()),
+        model: None,
+        account: None,
+        busy: false,
+        runs_in: "ask".into(),
+        folder: None,
+    });
+    s.selected = 0;
+    s.conversations.insert("tm_voice_box".into(), Conversation::default());
+    (s, profile)
+}
+
+fn thread(s: State) -> Runtime<State> {
+    let mut rt = Runtime::new(
+        s,
+        |s, cx| crate::thread_view::thread_view_with_layout(s, &Palette::new(true), Some(cx)),
+        (1250.0, 800.0),
+        Env::new(true, 1.0),
+    );
+    rt.settle_all();
+    rt.frame(0.0);
+    rt
+}
+
+fn item(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
+    rt.elements().into_iter().find(|el| el.key.as_deref() == Some(key)).unwrap()
+}
+
+fn shown<S: 'static>(rt: &Runtime<S>, word: &str) -> rune::ElementInfo {
+    rt.elements().into_iter().find(|el| el.text.as_deref() == Some(word)).unwrap()
+}
+
+// case: sits right after voice typing in the chat box
+#[test]
+fn mic_talk_and_send_share_the_composer_group_with_electron_spacing() {
+    assert!(rule(".lc-composer__group {").contains("gap: 12px;"));
+    let (s, _profile) = ready();
+    let rt = thread(s);
+    let items = rt.elements();
+    let mic = item(&rt, "voice-typing");
+    let talk = item(&rt, "talk");
+    let send = item(&rt, "send");
+    assert_eq!(items[mic.parent.unwrap()].key.as_deref(), Some("composer-voice-send"));
+    assert_eq!(talk.parent, mic.parent);
+    assert_eq!(send.parent, mic.parent);
+    for (left, right) in [(mic, talk.clone()), (talk, send)] {
+        assert!((right.rect[0] - left.rect[0] - left.rect[2] - 12.0).abs() < 0.2,
+            "12 points of air: {:?} then {:?}", left.rect, right.rect);
+    }
+}
+
+fn opening(s: &mut State) -> mpsc::Sender<Result<CaptureOpening, String>> {
+    let (send, receive) = mpsc::channel();
+    s.voice.capture = Some(Capture {
+        cancel: Arc::default(),
+        target: conversation_draft_key(s),
+        state: CaptureState::Opening(receive),
+    });
+    send
+}
+
+// Electron code decisions: VoiceButton.tsx aria-label, disabled, and phase copy; .lc-control's size token.
+#[test]
+fn the_microphone_keeps_its_name_but_can_not_be_pressed_while_it_opens_or_types() {
+    assert!(rule(".lc-control {").contains("font-size: var(--lc-text-control);"));
+    let token = "--lc-text-control:";
+    let size: f32 = TOKENS.lines().find_map(|line| line.trim().strip_prefix(token))
+        .unwrap().trim().trim_end_matches(';').trim_end_matches("px").parse().unwrap();
+    let (mut s, _profile) = ready();
+    let _opening = opening(&mut s);
+    let rt = thread(s);
+    let mic = item(&rt, "voice-typing");
+    assert_eq!(mic.label.as_deref(), Some("Voice typing"));
+    assert!(!mic.focusable, "Opening cannot be pressed");
+    let starts = shown(&rt, "Starting…");
+    let mut sample = Runtime::new(
+        size,
+        |size, _| row().child(text("Starting…").font(rune::TextStyle { size: *size, weight: 400.0, line_height: 0.0, ..type_::BODY }.features("'tnum' 1"))),
+        (450.0, 100.0),
+        Env::new(true, 1.0),
+    );
+    sample.frame(0.0);
+    assert!((starts.rect[2] - shown(&sample, "Starting…").rect[2]).abs() < 0.5, "14 point busy word");
+
+    let (mut s, _profile) = ready();
+    let (_sender, receive) = mpsc::channel();
+    s.voice.capture = Some(Capture {
+        cancel: Arc::default(),
+        target: conversation_draft_key(&s),
+        state: CaptureState::Transcribing(receive),
+    });
+    let rt = thread(s);
+    let mic = item(&rt, "voice-typing");
+    assert_eq!(mic.label.as_deref(), Some("Voice typing"));
+    assert!(!mic.focusable, "Typing cannot be pressed");
+    let _ = shown(&rt, "Typing…");
+}
+
+// Electron Composer.tsx disables VoiceButton with workingNow && queued !== undefined.
+#[test]
+fn only_the_current_conversations_waiting_reply_disables_an_idle_microphone() {
+    let (mut s, _profile) = ready();
+    let key = queue_key_now(&s).unwrap();
+    s.opening_teammate = Some("tm_voice_box".into());
+    s.queue_rows.push(composer::QueuedRow {
+        id: "queued_voice".into(), key, text: "Send after this".into(),
+        origin: composer::Origin::Person, attachments: vec![], issue: None,
+        restored: false, held: None, retry_at: None, tries: None,
+    });
+    let mut rt = thread(s);
+    assert!(!item(&rt, "voice-typing").focusable);
+    rt.update(|s, _| s.queue_rows[0].key = "somewhere-else".into());
+    rt.frame(0.0);
+    assert!(item(&rt, "voice-typing").focusable);
+}
+
+// Electron VoiceButton.tsx uses elapsed seconds, rounded down, and shows the active edge from CSS.
+#[test]
+fn recording_makes_a_stop_button_with_a_minute_clock_and_an_inset_line() {
+    let (mut s, _profile) = ready();
+    let sender = opening(&mut s);
+    assert!(sender.send(Ok(CaptureOpening::Record(Mode::OpenAi, Box::new(Mic(Arc::default()))))).is_ok());
+    let mut rt = thread(s);
+    rt.poll = Some(tick);
+    rt.frame(0.0);
+    assert_eq!(item(&rt, "voice-typing").label.as_deref(), Some("Stop voice typing"));
+    assert!(item(&rt, "voice-typing").focusable);
+    let _ = shown(&rt, "0:00");
+    rt.frame(61.75);
+    let _ = shown(&rt, "1:01");
+    assert!(rule(".lc-voice__button.is-recording {").contains("inset 0 0 0 1px currentColor"));
+    let pose = rt.presented_pose("voice-typing").unwrap();
+    let [shadow] = pose.shadows() else { panic!("one recording edge") };
+    assert!(shadow.inset);
+    assert_eq!((shadow.x, shadow.y, shadow.blur, shadow.spread), (0.0, 0.0, 0.0, 1.0));
+    assert_eq!(shadow.color, crate::look::controls::Look::new(true).c("text-primary"));
+}
+
+// Electron VoiceCall.tsx supplies the addressed teammate's name, and an in-call inset line from CSS.
+#[test]
+fn talk_names_the_addressed_teammate_and_an_active_call_has_an_inset_line() {
+    let (s, _profile) = ready();
+    let mut rt = thread(s);
+    let talk = item(&rt, "talk");
+    assert_eq!(talk.label.as_deref(), Some("Talk"));
+    assert_eq!(talk.help.as_deref(), Some("Talk to Codec. What you ask goes to Codec in this conversation; the voice is ChatGPT’s."));
+    rt.update(|s, _| { let _ = on_call(s, "voice-box", true); });
+    rt.settle_all();
+    rt.frame(0.0);
+    assert_eq!(item(&rt, "talk").help.as_deref(), Some("End the call"));
+    assert!(rule(".lc-call__button.is-on {").contains("inset 0 0 0 1px var(--lc-lime-border)"));
+    let pose = rt.presented_pose("talk").unwrap();
+    let [shadow] = pose.shadows() else { panic!("one calling edge") };
+    assert!(shadow.inset);
+    assert_eq!((shadow.x, shadow.y, shadow.blur, shadow.spread), (0.0, 0.0, 0.0, 1.0));
+    assert_eq!(shadow.color, crate::look::controls::Look::new(true).c("lime-border"));
+}

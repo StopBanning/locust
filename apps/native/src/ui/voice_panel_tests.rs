@@ -110,7 +110,7 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
     col()
         .gap(10.0)
         .padding(10.0)
-        .children(controls(s, &palette))
+        .child(row().gap(12.0).center_y().children(controls(s, &palette)))
         .children(notices(s, &palette))
         .child(
             text_input(&s.draft, type_::BODY)
@@ -384,28 +384,6 @@ fn talk_is_not_drawn_where_no_call_can_be_placed() {
     assert!(window(s).find("talk").is_none());
 }
 
-// case: sits right after voice typing in the chat box
-#[test]
-fn talk_sits_right_after_voice_typing_in_the_chat_box() {
-    let (s, _profile, _) = state("win32", false, false);
-    let rt = window(s);
-    let buttons: Vec<_> = rt
-        .elements()
-        .into_iter()
-        .filter(|item| item.role == "button")
-        .filter_map(|item| item.key)
-        .collect();
-    let mic = buttons.iter().position(|key| key == "voice-typing").unwrap();
-    assert_eq!(buttons.get(mic + 1).map(String::as_str), Some("talk"));
-    // And the box draws the pair beside the field, before its send button, as Composer.tsx does.
-    let composer = include_str!("thread_view.rs");
-    let field = composer.find(".child(composer)\n").unwrap();
-    let pair = composer.find(".children(crate::voice_panel::controls(s, p))").unwrap();
-    let send = composer[pair..].find(".child(button)").unwrap() + pair;
-    assert!(field < pair && pair < send);
-    assert!(!composer[field..send].contains("button("));
-}
-
 struct Peer;
 impl AudioPeer for Peer {
     fn offer(&self) -> &str {
@@ -528,3 +506,6 @@ fn live_state_wires_real_transcription_transport() {
     assert!(s.voice.transcriber.is_some());
     assert!(s.voice.audio.is_some());
 }
+
+#[path = "composer_voice_controls_tests.rs"]
+mod composer_voice_controls_tests;

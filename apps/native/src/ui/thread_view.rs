@@ -1025,8 +1025,11 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     // The + in a slot as tall as the send, so on the last line both share the line's centre.
                     .child(row().h(crate::look::controls::SEND_SIZE).center_y().child(plus_button(s, &l)))
                     .child(composer)
-                    .children(crate::voice_panel::controls(s, p))
-                    .child(button),
+                    .child(
+                        row().key("composer-voice-send").gap(12.0).center_y()
+                            .children(crate::voice_panel::controls(s, p))
+                            .child(button),
+                    ),
             )
             .child(footer);
         // The footer's menus open above the box, where the model picker does, taking their room from the thread: the
