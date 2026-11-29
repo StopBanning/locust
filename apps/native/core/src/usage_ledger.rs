@@ -6,7 +6,7 @@ use crate::usage::{USAGE_READ_FAIL, UsageTurn};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
 const MAX_FILE: u64 = 8 * 1024 * 1024;
@@ -20,25 +20,34 @@ fn safe_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
 }
 
-fn read_jsonl(path: &Path) -> Option<Vec<Value>> {
+/// A spend turn needs its first metadata and completion, plus the last clock in file order.
+/// Even an unfinished turn takes its date from ordinary message/tool records.
+fn usage_turn_lines(path: &Path) -> Option<Vec<Value>> {
     let file = fs::File::open(path).ok()?;
-    let mut buf = String::new();
-    file.take(MAX_FILE + 1).read_to_string(&mut buf).ok()?;
-    if buf.len() as u64 > MAX_FILE {
-        return None;
+    let mut reader = BufReader::new(file.take(MAX_FILE + 1));
+    let mut line = String::new();
+    let mut total = 0;
+    let mut metadata = None;
+    let mut completed = None;
+    let mut last = None;
+    loop {
+        line.clear();
+        let size = reader.read_line(&mut line).ok()?;
+        if size == 0 { break; }
+        total += size as u64;
+        if total > MAX_FILE { return None; }
+        let Ok(record) = serde_json::from_str::<Value>(&line) else { continue };
+        if let Some(at) = turn_clock(&record) {
+            last = Some(json!({"event":{"occurredAt":at}}));
+        }
+        if metadata.is_none() && record["recordType"] == "mission.created" && record.get("metadata").is_some() {
+            metadata = Some(record.clone());
+        }
+        if completed.is_none() && record["event"]["type"] == "run.completed" {
+            completed = Some(record);
+        }
     }
-    Some(
-        buf.lines()
-            .filter_map(|line| {
-                let line = line.trim();
-                if line.is_empty() {
-                    None
-                } else {
-                    serde_json::from_str(line).ok()
-                }
-            })
-            .collect(),
-    )
+    Some(metadata.into_iter().chain(completed).chain(last).collect())
 }
 
 /// The words that mark the lines `usage_windows_from` reads: the mission's `mission.created` record and the two event
@@ -84,7 +93,7 @@ pub(crate) fn dir_lines_with(dir: &Path, words: &[&str]) -> Vec<(String, Vec<Val
         .collect()
 }
 
-/// `dir_lines_with` over both ledgers, this app's copy of a mission winning over Electron's, as in `collect_missions`.
+/// `dir_lines_with` over both ledgers, this app's copy of a mission winning over Electron's.
 pub(crate) fn missions_with(store: &Store, words: &[&str]) -> Vec<Vec<Value>> {
     let mut missions: HashMap<String, Vec<Value>> = dir_lines_with(&electron_ledger(store), words).into_iter().collect();
     missions.extend(dir_lines_with(&store.root().join("mission-ledger"), words));
@@ -100,13 +109,31 @@ fn token_count(value: &Value) -> Option<u64> {
     })
 }
 
+/// The same precedence and file order as the full-ledger reader.
+fn turn_clock(record: &Value) -> Option<&str> {
+    record
+        .get("event")
+        .and_then(|e| e.get("occurredAt"))
+        .or_else(|| record.get("failure").and_then(|e| e.get("occurredAt")))
+        .or_else(|| record.get("checkpoint").and_then(|e| e.get("createdAt")))
+        .or_else(|| record.get("link").and_then(|e| e.get("occurredAt")))
+        .or_else(|| record.get("check").and_then(|e| e.get("occurredAt")))
+        .or_else(|| record.get("approval").and_then(|e| e.get("occurredAt")))
+        .and_then(Value::as_str)
+}
+
 struct TurnRead {
     turn: UsageTurn,
     continues: Option<String>,
     mission_id: String,
 }
 
+#[cfg(test)]
+thread_local! { static TURN_RECORD_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 fn usage_turn_of(mission_id: &str, records: &[Value]) -> Option<TurnRead> {
+    #[cfg(test)]
+    TURN_RECORD_COUNT.set(records.len());
     let metadata = records.iter().find_map(|r| {
         if r.get("recordType").and_then(Value::as_str) == Some("mission.created") {
             r.get("metadata").cloned()
@@ -133,16 +160,7 @@ fn usage_turn_of(mission_id: &str, records: &[Value]) -> Option<TurnRead> {
 
     let mut completed: Option<&Value> = None;
     for record in records {
-        if let Some(at) = record
-            .get("event")
-            .and_then(|e| e.get("occurredAt"))
-            .or_else(|| record.get("failure").and_then(|e| e.get("occurredAt")))
-            .or_else(|| record.get("checkpoint").and_then(|e| e.get("createdAt")))
-            .or_else(|| record.get("link").and_then(|e| e.get("occurredAt")))
-            .or_else(|| record.get("check").and_then(|e| e.get("occurredAt")))
-            .or_else(|| record.get("approval").and_then(|e| e.get("occurredAt")))
-            .and_then(Value::as_str)
-        {
+        if let Some(at) = turn_clock(record) {
             last_updated = at.to_owned();
         }
         if let Some(event) = record.get("event")
@@ -233,7 +251,7 @@ fn electron_ledger(store: &Store) -> PathBuf {
 /// Turns from native ledger + Electron ledger. Missing dirs are empty; unreadable → error words.
 pub fn usage_turns(store: &Store) -> Result<Vec<UsageTurn>, String> {
     let mut reads = Vec::new();
-    for (id, records) in collect_missions(store)? {
+    for (id, records) in collect_usage_missions(store)? {
         if let Some(turn) = usage_turn_of(&id, &records) {
             reads.push(turn);
         }
@@ -356,7 +374,7 @@ pub fn usage_turns_with_carried(store: &Store) -> Result<Vec<UsageTurn>, String>
     Ok(turns)
 }
 
-pub(crate) fn collect_dir_records(dir: &Path) -> Result<Vec<(String, Vec<Value>)>, String> {
+fn collect_usage_records(dir: &Path) -> Result<Vec<(String, Vec<Value>)>, String> {
     if !dir.exists() {
         return Ok(Vec::new());
     }
@@ -374,7 +392,7 @@ pub(crate) fn collect_dir_records(dir: &Path) -> Result<Vec<(String, Vec<Value>)
         if !safe_id(id) {
             continue;
         }
-        let Some(records) = read_jsonl(&path) else {
+        let Some(records) = usage_turn_lines(&path) else {
             continue;
         };
         out.push((id.to_owned(), records));
@@ -382,13 +400,13 @@ pub(crate) fn collect_dir_records(dir: &Path) -> Result<Vec<(String, Vec<Value>)
     Ok(out)
 }
 
-pub(crate) fn collect_missions(store: &Store) -> Result<Vec<(String, Vec<Value>)>, String> {
+fn collect_usage_missions(store: &Store) -> Result<Vec<(String, Vec<Value>)>, String> {
     let native_dir = store.root().join("mission-ledger");
-    let native_reads = collect_dir_records(&native_dir)?;
+    let native_reads = collect_usage_records(&native_dir)?;
     let mut unique: HashMap<String, Vec<Value>> = HashMap::new();
     let electron = electron_ledger(store);
     if electron.exists() {
-        for (id, records) in collect_dir_records(&electron)? {
+        for (id, records) in collect_usage_records(&electron)? {
             unique.insert(id, records);
         }
     }
@@ -538,6 +556,40 @@ mod tests {
         for line in lines {
             writeln!(file, "{line}").unwrap();
         }
+    }
+
+    #[test]
+    fn usage_turns_keep_only_the_lines_and_clocks_they_need() {
+        let root = std::env::temp_dir().join(format!("usage-turn-bound-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let store = Store::new(root.join("native"), root.join("electron")).unwrap();
+        let dir = store.root().join("mission-ledger");
+        let mut lines = vec![json!({"recordType":"mission.created","metadata":{"runtime":"codex","model":"old","createdAt":"created"}})];
+        for _ in 0..500 {
+            lines.push(json!({"event":{"type":"message.delta","occurredAt":"message","payload":{"text":"large reply ".repeat(40)}}}));
+        }
+        for key in ["event", "failure", "checkpoint", "link", "check", "approval"] {
+            let clock = if key == "checkpoint" { "createdAt" } else { "occurredAt" };
+            let mut records = lines.clone();
+            records.push(json!({key:{clock:key}}));
+            write_mission(&dir, "m", &records);
+            let kept = usage_turn_lines(&dir.join("m.jsonl")).unwrap();
+            assert_eq!(kept.len(), 2);
+            assert!(serde_json::to_string(&kept).unwrap().len() < 500);
+            assert_eq!(usage_turns(&store).unwrap()[0].at, key);
+        }
+        lines.push(json!({"event":{"type":"run.completed","payload":{"resolvedModel":"resolved","usage":{"inputTokens":12,"usd":0.4}}}}));
+        lines.push(json!({"event":{"type":"run.completed","occurredAt":"second","payload":{"usage":{"inputTokens":99}}}}));
+        lines.push(json!({"approval":{"occurredAt":"last"}}));
+        write_mission(&dir, "m", &lines);
+        assert_eq!(usage_turn_lines(&dir.join("m.jsonl")).unwrap().len(), 3);
+        let turn = usage_turns(&store).unwrap().remove(0);
+        assert_eq!(TURN_RECORD_COUNT.get(), 3, "production usage_turns must use the bounded reader");
+        assert_eq!(turn.at, "last");
+        assert_eq!(turn.model, "resolved");
+        assert_eq!(turn.input_tokens, Some(12));
+        assert_eq!(turn.usd, Some(0.4));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
