@@ -367,11 +367,11 @@ pub fn answer_of(turn: &Turn) -> ToolResult {
         }
     }
     let joined = messages(&turn.events);
-    let Some((_, said, _, last)) = joined.iter().rev().find(|m| m.2) else {
-        return ToolResult::ok("The AI agent finished without a text answer.");
-    };
+    let final_message = joined.iter().rev().find(|m| m.2);
+    // With no final text there is no cutoff: the whole turn can explain why it ended without an answer.
+    let after_answer = final_message.map_or(0, |m| m.3 + 1);
     let mut warned: Vec<&str> = Vec::new();
-    for e in &turn.events[last + 1..] {
+    for e in &turn.events[after_answer..] {
         let level = &e["payload"]["level"];
         if e["type"] == "adapter.diagnostic"
             && (level == "warning" || level == "error")
@@ -381,7 +381,10 @@ pub fn answer_of(turn: &Turn) -> ToolResult {
             warned.push(m);
         }
     }
-    let answer = unwrap_protocol_tags(said);
+    let answer = final_message.map_or_else(
+        || "The AI agent finished without a text answer.".to_owned(),
+        |m| unwrap_protocol_tags(&m.1),
+    );
     ToolResult::ok(if warned.is_empty() { answer } else { format!("{answer}\n\nLocust: {}", warned.join(" ")) })
 }
 
