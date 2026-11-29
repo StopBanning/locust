@@ -966,7 +966,9 @@ fn failed_turn_rows(mut messages: El, items: &[ledger::Item], s: &State, p: &Pal
         messages = messages.child(text(tv::DAMAGED_RECORD_NOTE).key("damaged-record-note").font(type_::LABEL).color(p.muted).w_full().wrap());
     }
     // The durable receipt closes the thread, under the notes and the offers (Thread.tsx `ReceiptCard`, fault 17).
-    if !turn_running(s) && let Some(card) = crate::failed_turn_cards::receipt(s, items, p) {
+    // Only on a conversation opened from its record, as Electron's `restoredMission`: a turn that has just finished in
+    // front of the person closes with nothing more until the conversation is opened again (Big Brother's review).
+    if !turn_running(s) && s.ledger_restored && let Some(card) = crate::failed_turn_cards::receipt(s, items, p) {
         messages = messages.child(card);
     }
     messages

@@ -226,6 +226,14 @@ pub(super) fn receipt_line(r: &Receipt) -> String {
     line
 }
 
+/// A run seen while the conversation is open makes it live (App.tsx: any update for a restored run sets `restored:
+/// false`), so its receipt waits until the conversation is opened again. Called from the window's poll.
+pub(super) fn note_live(s: &mut State) {
+    if s.ledger_restored && crate::composer_wiring::turn_running(s) {
+        s.ledger_restored = false;
+    }
+}
+
 /// The durable receipt under the newest turn. A routine one is the quiet "Details" link under the reply, on the reply's
 /// own edge, and pressing it puts the card in its place (Thread.tsx `routine && !open`, `.lc-receipt__quiet`). Under a
 /// usage limit the receipt is folded to "Details" too (review change 2: a limit is a wait, and the receipt folds as a
@@ -335,3 +343,7 @@ fn receipt_card(s: &State, p: &Palette) -> Option<El> {
 #[cfg(test)]
 #[path = "failed_turn_cards_tests.rs"]
 mod failed_turn_cards_tests;
+
+#[cfg(test)]
+#[path = "receipt_on_reopen_only_tests.rs"]
+mod receipt_on_reopen_only_tests;

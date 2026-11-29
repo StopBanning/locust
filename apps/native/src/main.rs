@@ -462,6 +462,8 @@ fn begin_ledger(
     after_tip: Option<String>,
     tx: &mut Tx,
 ) {
+    // App.tsx: a run built from the saved record is `restored`; one this window is waiting on is live.
+    s.ledger_restored = after_tip.is_none();
     let Some(dir) = ledger_dir() else {
         s.status = "Locust's data folder could not be found.".into();
         s.status_tone = StatusTone::Red;
@@ -2349,6 +2351,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= own_models_card::poll(s);
     changed |= key_card::poll(s);
     changed |= runtime_commands_ui::poll(s);
+    failed_turn_cards::note_live(s);
     changed |= own_commands_ui::poll(s, tx);
     // The Mac stays awake while a turn runs, or always when the person asked it to (powerSaveBlocker).
     os_hosts::keep_awake(locust_core::engine_api::api().running().len(), s.settings_panel.stay_awake);
