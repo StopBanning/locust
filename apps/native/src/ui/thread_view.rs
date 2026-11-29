@@ -390,7 +390,20 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         let mark = crate::chip_mark::chip_mark_el(&l, runtime, &chip_mark);
         let no_agent = chip_mark == crate::chip_mark::ChipMark::NoAgent;
         let label = if no_agent { "No AI agent".to_owned() } else { label };
-        let mut chip = crate::look::controls::composer_route_chip(&l, mark, &label, chip_is_free && !no_agent, true)
+        // Electron's container is the box and its footer, not the whole window or the transcript's maximum.
+        let narrow = cx.and_then(|cx| {
+            cx.layout_with("composer-column", |r| if r[2] - 48.0 <= 480.0 { 1.0 } else { 0.0 })
+        }).is_some_and(|value| value > 0.0);
+        let shown = if no_agent { "No AI agent" } else { base_name.as_str() };
+        let (runtime_word, model_word) = if model == locust_core::models::ACCOUNT_DEFAULT && active_account.is_none() {
+            shown.split_once(" / ").map_or((None, shown), |(runtime, model)| (Some(runtime), model))
+        } else {
+            (None, shown)
+        };
+        let mut chip = crate::look::controls::composer_route_chip(
+            &l, mark, &label, runtime_word, model_word, chip_is_free && !no_agent,
+            effort_text.as_deref().filter(|_| !no_agent), narrow,
+        )
             .key("model-chip")
             .on_hover_change(|s: &mut State, over, _| {
                 s.chip_hover = over;
@@ -2012,3 +2025,6 @@ mod composer_box_layout_tests;
 #[cfg(test)]
 #[path = "composer_box_outline_tests.rs"]
 mod composer_box_outline_tests;
+#[cfg(test)]
+#[path = "model_chip_layout_tests.rs"]
+mod model_chip_layout_tests;

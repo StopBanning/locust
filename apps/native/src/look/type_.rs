@@ -19,6 +19,9 @@ pub const BODY: TextStyle = TextStyle::new(13.0, 400.0).lh(13.0 * LEADING);
 
 /// The metal composer textarea uses a 14-point face on a whole 16-point line.
 pub const COMPOSER_INPUT: TextStyle = TextStyle::new(14.0, 400.0).lh(16.0);
+/// Footer controls use the inherited UI face. The Free badge has its own small style.
+pub const COMPOSER_CHIP: TextStyle = TextStyle::new(14.0, 400.0);
+pub const COMPOSER_FREE: TextStyle = TextStyle::new(11.5, 400.0).lh(16.0);
 
 /// The small supporting line: 12 px at weight 400. The toolkit's own is 500, one weight step heavier than the same
 /// words in Electron (row 2).

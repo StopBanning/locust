@@ -326,34 +326,56 @@ pub fn brand_row(l: &Look) -> El {
 /// `.lc-control`: a chip under the message box (the mode, the folder, the model): no box, secondary words at the
 /// control size, an optional lead (an icon or an agent's mark) and a chevron when it opens a menu.
 pub fn composer_chip(l: &Look, lead: Option<El>, words: &str, chevron: bool) -> El {
-    composer_route_chip(l, lead, words, false, chevron)
-}
-
-/// A composer chip with an optional non-truncating `Free` tag drawn outside the truncated model text.
-pub fn composer_route_chip(l: &Look, lead: Option<El>, words: &str, free: bool, chevron: bool) -> El {
-    let mut e = row().py(4.0).px(6.0).gap(6.0).center_y().radius(l.t.px("radius-control")).hover(l.c("hover-surface"));
-    if let Some(lead) = lead {
-        e = e.child(lead);
-    }
+    let mut e = composer_chip_row(l, lead);
     if !words.is_empty() {
         e = e.child(text(words.to_owned()).font(TextStyle::new(13.0, 400.0)).color(l.c("text-secondary")).truncate().shrink());
-    }
-    if free {
-        e = e.child(
-            row()
-                .key("model-chip-free")
-                .px(5.0)
-                .py(1.0)
-                .radius(4.0)
-                .fill(l.c("hover-surface"))
-                .child(text("Free").font(TextStyle::new(10.5, 500.0)).color(l.c("text-muted"))),
-        );
     }
     if chevron {
         e = e.child(glyph(l, &super::icons::CHEVRON_DOWN, 13.0, Some(l.c("text-muted"))));
     }
-    let accessible = if free && !words.is_empty() { format!("{words} Free") } else if free { "Free".to_owned() } else { words.to_owned() };
-    e.role("button").label(accessible)
+    e.role("button").label(words)
+}
+
+fn composer_chip_row(l: &Look, lead: Option<El>) -> El {
+    row().py(4.0).px(6.0).gap(6.0).center_y().radius(l.t.px("radius-control")).hover(l.c("hover-surface"))
+        .children(lead)
+}
+
+/// The under-box model chip. Only the model can give way to the other items in this control.
+pub(crate) fn composer_route_chip(
+    l: &Look, lead: Option<El>, accessible: &str, runtime: Option<&str>, model: &str,
+    free: bool, effort: Option<&str>, narrow: bool,
+) -> El {
+    let mut e = composer_chip_row(l, lead);
+    let writing = super::type_::COMPOSER_CHIP;
+    if let Some(runtime) = runtime.filter(|_| !narrow) {
+        e = e.child(text(runtime.to_owned()).font(writing).color(l.c("text-secondary")))
+            .child(text("/").font(writing).color(l.c("text-muted")));
+    }
+    // In the footer, .lc-control__mono inherits the UI face. A CSS ch is the advance of 0 in that face.
+    let cap = rune::text::advance("0", writing) * if narrow { 9.0 } else { 24.0 };
+    e = e.child(text(model.to_owned()).key("model-chip-name").font(writing).color(l.c("text-secondary"))
+        .truncate().shrink().max_w(cap));
+    if free && !narrow {
+        e = e.child(
+            row()
+                .key("model-chip-free")
+                .ml(4.0)
+                .px(5.0)
+                .h(18.0)
+                .center_y()
+                .radius(4.0)
+                .border(1.0, l.c("border-control"))
+                .border_layout()
+                .child(text("Free").font(super::type_::COMPOSER_FREE).color(l.c("text-muted"))),
+        );
+    }
+    if let Some(words) = effort {
+        e = e.child(text(format!("· {words}")).key("model-chip-effort").font(writing).color(l.c("text-muted")));
+    }
+    e.child(glyph(l, &super::icons::CHEVRON_DOWN, 13.0, Some(l.c("text-muted"))))
+        .role("button")
+        .label(if free { format!("{accessible} Free") } else { accessible.to_owned() })
 }
 
 /// What the round send button says and does.
