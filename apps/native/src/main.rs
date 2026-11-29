@@ -3708,6 +3708,9 @@ fn main() {
     // A real window opens the door when the person left it on; a snapshot, a video or a script never does. It opens
     // once the window knows its engine (open_door): served by the shared engine, else by this window.
     let headless = args.iter().any(|a| matches!(a.as_str(), "--snap" | "--video" | "--out" | "--script" | "--strip" | "--scene" | "--list-scenes"));
+    if headless {
+        locust_core::own_models::keep_away_from_the_keychain();
+    }
     HEADLESS.store(headless, std::sync::atomic::Ordering::Relaxed);
 
     if !headless && let Some(store) = locust_core::native::store() {
@@ -4033,6 +4036,9 @@ mod bot_stage_live_tests;
 #[cfg(test)]
 #[path = "look/lane_running_window_measure_tests.rs"]
 mod lane_running_window_measure_tests;
+#[cfg(test)]
+#[path = "no_keychain_in_tests.rs"]
+mod no_keychain_in_tests;
 #[cfg(test)]
 #[path = "look/band_steps_window_tests.rs"]
 mod band_steps_window_tests;
