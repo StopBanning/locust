@@ -722,6 +722,15 @@ fn agy_found() -> Option<crate::antigravity_usage::AgyFound> {
     })
 }
 
+/// Ask the account signed in now, even if the model catalogue was cached before an account switch.
+pub fn read_live_antigravity_usage() -> Option<String> {
+    let found = agy_found().filter(|f| f.ready && f.command_name == "agy")?;
+    let result = crate::antigravity_usage::read_antigravity_usage(&found.spec, found.version.as_ref())?;
+    // This belongs to the picker request. An answer for a closed picker
+    // must not update another window via the shared catalogue cache.
+    crate::antigravity_usage::antigravity_usage_text(&result)
+}
+
 fn codex_model_list(limit: Duration) -> Option<(Value, Option<String>)> {
     codex_list_when_ready(crate::agents::held_answer().as_deref(), limit, || {
         let path = crate::runtime::discovery::find_named("codex").ok()?;

@@ -140,14 +140,18 @@ pub fn plan_out_sentence(missions: &[Vec<Value>], key: &str, runtime_name: &str)
     plan_out_sentence_at(missions, key, runtime_name, Utc::now().timestamp_millis())
 }
 
-/// Read limited runtimes at `now_ms` from both the native and Electron mission ledgers (`store.root()` and
-/// `store.electron()`), lifting Antigravity when a cached live `/usage` reading shows quota left.
-pub fn limited_runtimes_at(store: &Store, now_ms: i64) -> HashMap<String, String> {
+/// Read the limits the ledger still records, before considering any account probe.
+pub fn recorded_limits_at(store: &Store, now_ms: i64) -> HashMap<String, String> {
     let Ok(missions) = crate::usage_ledger::collect_missions(store) else {
         return HashMap::new();
     };
     let records: Vec<Vec<Value>> = missions.into_iter().map(|(_, r)| r).collect();
-    let mut limited = limited_runtimes_from_at(&records, now_ms);
+    limited_runtimes_from_at(&records, now_ms)
+}
+
+/// Read both ledgers, lifting Antigravity when a cached live `/usage` reading shows quota left.
+pub fn limited_runtimes_at(store: &Store, now_ms: i64) -> HashMap<String, String> {
+    let mut limited = recorded_limits_at(store, now_ms);
     if let Some(reading) = crate::antigravity_usage::cached_usage_text() {
         let readings = HashMap::from([("antigravity".to_owned(), reading)]);
         lift_limits_from_readings(&mut limited, &readings);

@@ -107,6 +107,8 @@ mod effort_slider;
 #[cfg(test)]
 #[path = "ui/route_picker_tests.rs"]
 mod route_picker_tests;
+#[path = "ui/picker_limits.rs"]
+mod picker_limits;
 #[cfg(test)]
 #[path = "ui/the_chip_is_the_run_tests.rs"]
 mod the_chip_is_the_run_tests;
@@ -950,6 +952,7 @@ fn setup(s: &mut State, waker: Waker) {
     s.recents.set_waker(waker.clone());
     s.opening.set_waker(waker.clone());
     s.model_job.set_waker(waker.clone());
+    s.picker_usage_job.set_waker(waker.clone());
     s.settings_panel.agents_job.set_waker(waker.clone());
     s.runtime_commands_job.set_waker(waker.clone());
     s.own_commands_job.set_waker(waker.clone());
@@ -1302,10 +1305,8 @@ fn open_models(s: &mut State, id: String) {
         s.models.remove(&id);
     }
     agent_accounts_card::reload(s);
-    if let Some(store) = &s.data {
-        s.limited_runtimes = locust_core::limits::limited_runtimes(store);
-    }
     s.model_menu = Some(id.clone());
+    picker_limits::opened(s);
     s.model_query = TextEdit::default();
     request_models(s, id);
 }
@@ -2443,6 +2444,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= usage_line::poll(s);
     changed |= agent_card_ui::poll(s);
     changed |= take_limits(s);
+    changed |= picker_limits::poll(s, chrono::Utc::now().timestamp_millis(), tx);
     changed |= people_panel::poll(s);
     changed |= own_models_card::poll(s);
     changed |= key_card::poll(s);

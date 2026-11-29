@@ -247,6 +247,8 @@ pub(super) struct State {
     /// Which runtimes are at their usage limit, read from every ledger off the window's thread at launch (setup's
     /// `load_composer_store`), set into `limited_runtimes` by poll (main.rs `take_limits`).
     pub(super) limits_job: Latest<HashMap<String, String>>,
+    pub(super) picker_usage_job: Latest<Option<String>>,
+    pub(super) picker_reset_wake: Option<(i64, std::time::Instant)>,
     /// The pointer is on the model chip.
     pub(super) chip_hover: bool,
     pub(super) hover: crate::hover::HoverState,
@@ -644,6 +646,8 @@ impl Default for State {
             usage_readings: HashMap::new(),
             usage_readings_job: Latest::default(),
             limits_job: Latest::default(),
+            picker_usage_job: Latest::default(),
+            picker_reset_wake: None,
             chip_hover: false,
             hover: Default::default(),
             stopped_by_you: None,
