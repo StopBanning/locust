@@ -570,9 +570,19 @@ pub(super) fn controls(s: &State, p: &Palette) -> Option<El> {
         ("Talk", VOICE_CALL_TITLE)
     };
     let l = crate::look::controls::Look::new(p.dark);
-    let mic_button = crate::look::controls::head_icon(&crate::look::icons::MIC, mic_label, mic_help).on_press_tx(mic);
-    let mic_button = if recording { mic_button.state(rune_kit::State::Pressed) } else { mic_button };
-    let mut controls = row().gap(2.0).center_y().child(mic_button.build(l.k).key("voice-typing").checked(recording));
+    // VoiceButton.tsx: while it opens or types, a word beside the glyph ("Starting…", "Typing…"). Its recording clock
+    // waits for a start time this window does not keep yet.
+    let busy_word = match s.voice.capture.as_ref().map(|capture| &capture.state) {
+        Some(CaptureState::Opening(_)) => Some("Starting…"),
+        Some(CaptureState::Transcribing(_)) => Some("Typing…"),
+        _ => None,
+    };
+    let mic_look = if recording { VoiceLook::Recording } else { VoiceLook::Rest };
+    let mic_button = voice_control(&l, &crate::look::icons::MIC, busy_word, mic_label, mic_help, mic_look)
+        .key("voice-typing")
+        .checked(recording)
+        .on_press_tx(mic);
+    let mut controls = row().gap(2.0).center_y().child(mic_button);
     if s.ledger
         .as_ref()
         .is_some_and(|pane| pane.header.folder.is_some())
@@ -580,11 +590,61 @@ pub(super) fn controls(s: &State, p: &Palette) -> Option<El> {
         || s.voice.call.is_some()
     {
         // The call's glyph is the waveform (VoiceCall.tsx `<Icon name="waveform" size={17} />`), never the word.
-        let call_button = crate::look::controls::head_icon(&crate::look::icons::WAVEFORM, call_label, call_title).on_press_tx(talk);
-        let call_button = if on { call_button.state(rune_kit::State::Pressed) } else { call_button };
-        controls = controls.child(call_button.build(l.k).key("talk").checked(on).description(call_title));
+        let call_look = if on { VoiceLook::OnCall } else { VoiceLook::Rest };
+        let call_button = voice_control(&l, &crate::look::icons::WAVEFORM, None, call_label, call_title, call_look)
+            .key("talk")
+            .checked(on)
+            .on_press_tx(talk);
+        controls = controls.child(call_button);
     }
     Some(controls)
+}
+
+/// How a voice button stands: at rest, recording (`.lc-voice__button.is-recording`) or on a call (`.lc-call__button.is-on`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum VoiceLook {
+    Rest,
+    Recording,
+    OnCall,
+}
+
+/// A voice button in the box, as Electron's `.lc-control` draws it (shell.css): a 17 glyph in `text-secondary` with 4 by
+/// 6 of padding and the control's radius; recording, `text-primary` on the hover surface with a ring in the text's
+/// colour; on a call, lime text on a lime tint with a lime ring. Its words are its name for a screen reader and its
+/// hover; the glyph is all it draws, but for the word it says while busy.
+pub(super) fn voice_control(
+    l: &crate::look::controls::Look,
+    glyph: &'static rune::Icon,
+    busy_word: Option<&str>,
+    label: &str,
+    help: &str,
+    look: VoiceLook,
+) -> El {
+    let (ink, fill, ring) = match look {
+        VoiceLook::Rest => (l.c("text-secondary"), None, None),
+        VoiceLook::Recording => (l.c("text-primary"), Some(l.c("hover-surface")), Some(l.c("text-primary"))),
+        VoiceLook::OnCall => (l.c("lime-text"), Some(l.c("lime-tint")), Some(l.c("lime-border"))),
+    };
+    let mut button = row()
+        .py(4.0)
+        .px(6.0)
+        .gap(4.0)
+        .center_y()
+        .radius(l.t.px("radius-control"))
+        .child(crate::look::controls::glyph(l, glyph, 17.0, Some(ink)))
+        .children(busy_word.map(|word| text(word.to_owned()).font(type_::LABEL).color(ink)))
+        .role("button")
+        .label(label.to_owned())
+        .description(help.to_owned())
+        .help(help.to_owned());
+    button = match fill {
+        Some(fill) => button.fill(fill),
+        None => button.hover(l.c("hover-surface")),
+    };
+    if let Some(ring) = ring {
+        button = button.border(1.0, ring);
+    }
+    button
 }
 
 pub(super) fn notices(s: &State, p: &Palette) -> Vec<El> {
@@ -725,3 +785,7 @@ mod b09_live_call_tests;
 #[cfg(test)]
 #[path = "voice_connector_owner_tests.rs"]
 mod voice_connector_owner_tests;
+
+#[cfg(test)]
+#[path = "voice_buttons_look_like_electrons_tests.rs"]
+mod voice_buttons_look_like_electrons_tests;
