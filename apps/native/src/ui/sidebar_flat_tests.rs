@@ -128,7 +128,10 @@ fn lets_only_the_title_give_so_nothing_is_pushed_off_the_edge() {
     let menu = rect(&rt, "org-menu-open-m_long");
     assert!(menu[0] + menu[2] <= row[0] + row[2] + 0.5, "the actions stay inside the row: {menu:?} in {row:?}");
     assert!(row[0] + row[2] <= SIDEBAR_W, "the row stays inside the column: {row:?}");
-    assert!(title[0] + title[2] <= menu[0], "the title gives way to the actions: {title:?} then {menu:?}");
+    // No strip held for the actions: they float 4 from the row's end over its last points, as
+    // `.lc-teammate__missionmenu { position: absolute; right: 4px }` does, and the title runs to 6 from its end.
+    assert!((menu[0] + menu[2] - (row[0] + row[2] - 4.0)).abs() < 0.5, "the actions float at the row's end: {menu:?} in {row:?}");
+    assert!(title[0] + title[2] <= row[0] + row[2] - 6.0 + 0.5, "the title stops 6 from the row's end: {title:?} in {row:?}");
     assert!(title[2] < 200.0, "the title is cut, not drawn at its full length: {title:?}");
 }
 
