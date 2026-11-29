@@ -259,3 +259,33 @@ fn the_browser_tools_stop_at_once() {
     let place = unix(&browser_socket("m_quiet_stop"));
     assert!(stops_promptly(&place, move || drop(held)), "the browser tools did not stop within 200 ms");
 }
+
+/// A listener whose one connection comes after its owner has stopped it: the stop's own wake.
+struct WokenOnce {
+    stop: Arc<AtomicBool>,
+}
+
+impl super::Accepts for WokenOnce {
+    type Connection = u32;
+    fn accept_one(&self) -> std::io::Result<u32> {
+        // The owner stops, then connects to wake the waiting accept: that connection is what accept returns.
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(7)
+    }
+    fn place(&self) -> String {
+        format!("woken-once-{:p}", self)
+    }
+}
+
+// accept_until_stopped's promise: "A connection that comes once stopped (the stop's own wake) is dropped unserved".
+// My lane check of row 5 served it instead and no test noticed: the door would answer its own wake as a caller.
+#[test]
+fn the_stops_own_wake_is_dropped_unserved() {
+    let stop = Arc::new(AtomicBool::new(false));
+    let listener = WokenOnce { stop: stop.clone() };
+    let mut served = Vec::new();
+    super::accept_until_stopped(&listener, || stop.load(std::sync::atomic::Ordering::SeqCst), super::OnError::End, |c| {
+        served.push(c)
+    });
+    assert!(served.is_empty(), "the stop's own wake is not a caller: {served:?}");
+}
