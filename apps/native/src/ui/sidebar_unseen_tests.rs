@@ -66,7 +66,11 @@ fn the_dot_sits_in_the_row_of_the_conversation_it_belongs_to() {
     let title = |id: &str| drawn.iter().find(|e| e.key.as_deref() == Some(format!("conversation-title-{id}").as_str())).unwrap().rect;
     let at = dot(&drawn, "two").unwrap().rect;
     assert!((at[1] - title("two")[1]).abs() < 20.0, "beside its own title");
-    assert!(at[0] > title("two")[0], "after the title starts");
+    // In the row's left dot slot, before its face, where Electron's row draws its dot (Sidebar.tsx:976-985; row 52 of
+    // Colin's 28 Nov look), no longer after the title.
+    assert!(at[0] + at[2] < title("two")[0], "before the title: {at:?}");
+    let row = drawn.iter().find(|e| e.key.as_deref() == Some("recent-two")).unwrap().rect;
+    assert!(at[0] - row[0] <= 10.0, "at the row's left: {at:?} in {row:?}");
 }
 
 #[test]
