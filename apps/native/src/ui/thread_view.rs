@@ -261,14 +261,14 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         } else {
             composer_placeholder(s)
         };
-        let field = text_input(&s.draft, type_::BODY)
+        let field = text_input(&s.draft, type_::COMPOSER_INPUT)
             .key("composer")
             .disabled(turn_running(s) && queue_front(s).is_some())
             .placeholder(placeholder, p.muted)
             .color(p.text)
             .w_full()
             // One line is as tall as the send circle (Electron: a 16-point line and 12 above and below, the send's 40).
-            .py((crate::look::controls::SEND_SIZE - composer_line_height()) / 2.0)
+            .py(12.0)
             .on_edit(|s: &mut State| &mut s.draft)
             .on_submit(|s: &mut State, tx: &mut Tx| submit_composer(s, tx, false))
             .on_input_key(composer_input_key)
@@ -1046,7 +1046,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .children(crate::handoff_divider::composer_omissions(s, teammate, p))
             .children(crate::edit_message::line(s, p))
             .child(
-                crate::look::controls::composer_box(&l)
+                crate::look::controls::composer_box(&l).key("composer-box")
                     // The + in a slot as tall as the send, so on the last line both share the line's centre.
                     .child(row().h(crate::look::controls::SEND_SIZE).center_y().child(plus_button(s, &l)))
                     .child(composer)
@@ -2009,11 +2009,6 @@ mod live2_engine_label_tests;
 #[path = "stop_beam_ui_tests.rs"]
 mod stop_beam_ui_tests;
 
-/// The message field's line: its own line height, or 1.25 times its size when it names none (Rune's rule).
-fn composer_line_height() -> f32 {
-    if type_::BODY.line_height > 0.0 { type_::BODY.line_height } else { type_::BODY.size * 1.25 }
-}
-
 #[cfg(test)]
 #[path = "loading_said_once_tests.rs"]
 mod loading_said_once_tests;
@@ -2025,3 +2020,7 @@ mod the_box_foot_reads_like_electrons_tests;
 #[cfg(test)]
 #[path = "account_on_chip_tests.rs"]
 mod account_on_chip_tests;
+
+#[cfg(test)]
+#[path = "composer_box_layout_tests.rs"]
+mod composer_box_layout_tests;
