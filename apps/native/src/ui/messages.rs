@@ -137,6 +137,11 @@ fn cloud_marker(place: &locust_core::cloud_turns::CloudPlace, p: &Palette) -> El
 
 pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s: &State) -> El {
     let mut messages = col().w_full().max_w(super::thread_view::THREAD_MAX).gap(24.0).padding(24.0);
+    // A stitched turn already places its divider at the point the handoff happened.
+    let stitched_handoffs: std::collections::HashSet<&str> = items.iter().filter_map(|item| match item {
+        ledger::Item::Handoff { to, .. } => Some(to.mission_id.as_str()),
+        _ => None,
+    }).collect();
     if let Some(label) = s.ledger.as_ref().and_then(|pane| pane.snapshot.started_label.as_ref()) {
         messages = messages.child(thread_marker(&format!("Started {label}"), "mission-started", p));
     }
@@ -366,6 +371,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                 }
                 let before_meta = at.and_then(|i| i.checked_sub(1)).and_then(|i| s.ledger.as_ref()?.snapshot.turn_metas.get(i));
                 if let Some(to_meta) = this_meta
+                    && !stitched_handoffs.contains(to_meta.mission_id.as_str())
                     && let Some(div) = handoff_divider::view(before_meta, to_meta, p)
                 {
                     messages = messages.child(div.key(format!("{key}-handoff")));

@@ -28,7 +28,7 @@ fn one_press_starts_the_turn_on_the_agent_offered_as_a_reply_to_the_turn_that_ra
     assert_eq!(started.len(), 1);
     assert_eq!(started[0]["runtime"], "claude");
     assert_eq!(started[0]["mode"], "accept-edits");
-    assert_eq!(started[0]["startedBy"], json!({"kind": "carry-on", "from": "codex"}));
+    assert_eq!(started[0]["startedBy"], json!({"kind": "carry-on", "from": "codex", "for": "plan"}));
     let prompt = started[0]["prompt"].as_str().unwrap_or_default();
     assert!(prompt.contains(&crate::carry_on::carry_on_prompt("codex", crate::carry_on::Reason::Plan)), "{prompt}");
     // Carried: a second press is refused.
@@ -143,7 +143,7 @@ fn a_carried_turn_is_recorded_as_locusts_own_at_schema_twenty_four_or_later() {
     let path = ledgers(&t).into_iter().find(|p| records(p)[0]["metadata"]["continuesFrom"]["missionId"] == "mission_plan_record").unwrap();
     let header = &records(&path)[0];
     assert!(header["schemaVersion"].as_u64().unwrap_or(0) >= 24, "{header}");
-    assert_eq!(header["metadata"]["startedBy"], json!({"kind": "carry-on", "from": "codex"}));
+    assert_eq!(header["metadata"]["startedBy"], json!({"kind": "carry-on", "from": "codex", "for": "plan"}));
     // Read again from disk, as after a restart: still Locust's carry-on.
     let read = crate::ledger::read_metadata(&path).expect("the carried turn reads back");
     assert_eq!(read.started_by_kind.as_deref(), Some("carry-on"));

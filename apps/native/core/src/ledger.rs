@@ -554,6 +554,7 @@ pub fn metadata(record: &Record) -> Option<Metadata> {
                     .then(|| v.get("for").and_then(Value::as_str))
                     .flatten()
             })
+            .filter(|reason| matches!(*reason, "plan" | "provider" | "process"))
             .map(str::to_owned),
         cwd: m
             .get("command")
@@ -2511,7 +2512,9 @@ impl Session {
         let mut carried: Vec<PlanStep> = Vec::new();
         // What an earlier turn already said, which a later one does not say again (Thread.tsx `saidBefore`).
         let mut said: HashSet<String> = HashSet::new();
-        for (index, reader) in self.readers.iter_mut().enumerate() {
+        for index in 0..count {
+            let (earlier, rest) = self.readers.split_at_mut(index);
+            let reader = &mut rest[0];
             let is_tip = index + 1 == count;
             if index == 0 {
                 snapshot.started_at = reader.transcript.metadata.as_ref().map(|m| m.created_at.clone()).unwrap_or_default();
@@ -2526,7 +2529,18 @@ impl Session {
                 // back from every turn made each poll cost the square of its length (SOAK-NOTES row 5).
                 stitched = crate::conversation_turns::stitched_handoff(m, &by_id).is_some();
                 if stitched && let Some(from) = snapshot.turn_metas.last() {
-                    snapshot.items.push(Item::Handoff { from: Box::new(from.clone()), to: Box::new(m.clone()) });
+                    let mut to = m.clone();
+                    // Older native and Electron records leave the reason on the preceding turn.
+                    // Only read that turn when this carry-on did not record a reason of its own.
+                    if to.started_by_kind.as_deref() == Some("carry-on") && to.carried_on_for.is_none()
+                        && let Some(prior) = earlier.last().filter(|r| r.transcript.metadata.as_ref()
+                            .is_some_and(|p| Some(p.mission_id.as_str()) == to.parent.as_deref()))
+                    {
+                        let events: Vec<Value> = prior.transcript.events.values().cloned().collect();
+                        to.carried_on_for = crate::carry_on::carry_on_reason(&events)
+                            .map(|reason| reason.word().to_owned());
+                    }
+                    snapshot.items.push(Item::Handoff { from: Box::new(from.clone()), to: Box::new(to) });
                 }
             }
             let before_item = snapshot.items.len();

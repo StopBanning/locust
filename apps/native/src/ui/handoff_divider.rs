@@ -90,12 +90,14 @@ pub(super) fn view(
         .child(header);
 
     if carried_on {
-        let carried_note = if to_meta.carried_on_for.as_deref() == Some("provider") {
-            format!(
+        let carried_note = match to_meta.carried_on_for.as_deref() {
+            Some("provider") => format!(
                 "{from_label}’s provider failed before it did anything, so Locust carried the work on with {to_label}."
-            )
-        } else {
-            format!("{from_label} ran out of its plan, so Locust carried the work on with {to_label}.")
+            ),
+            Some("process") => format!(
+                "{from_label}’s process failed, so Locust carried the work on with {to_label}."
+            ),
+            _ => format!("{from_label} ran out of its plan, so Locust carried the work on with {to_label}."),
         };
         body = body.child(
             text(carried_note)
@@ -463,3 +465,7 @@ mod tests {
         assert!(refused.contains("This turn was already carried on."), "the refusal is said: {refused}");
     }
 }
+
+#[cfg(test)]
+#[path = "handoff_carry_reason_tests.rs"]
+mod handoff_carry_reason_tests;
