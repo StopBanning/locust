@@ -67,6 +67,18 @@ too (`cargo tree -i rune` shows one `rune`). The copy is in two commits, so the 
 
 Run Rune's tests in the copy with `cargo test -p rune --lib system_material` from `vendor/rune` (its own workspace).
 
+**Later changes to the copy** (each in its own commit, with its tests; `git log -- vendor/rune` lists them):
+- `9e0ada3bf` (26 Nov): a window behind another app's asks for no frames for its loops.
+- `c3451d29a` (26 Nov): a running turn still moves in a window that shows behind another app's.
+- `b714ce6d3` (27 Nov, Hover 1 row 1): the pointing hand on everything pressable.
+- `fb24da5db` (27 Nov, Hover 1 row 2): `El::hover_border`, a border that lights on hover as CSS `:hover` sets it, and
+  `f69749df7`: reaching or leaving an element whose only hover look is its border asks for a frame.
+- `1371591d1` (27 Nov): a focused window stops re-triangulating unchanged outlines and re-checking a row's owner path.
+- `56bf9b4cd` (27 Nov, Speed 2 row 1): a moving face moves with no rebuild.
+
+So the copy now differs from the pin in seven ways (57 files at 29 Nov). The two notes below were written for the first
+two; the later ones are additive in the same way.
+
 **To offer it upstream:** both changes are additive; the diff of the second commit under `vendor/rune`, without the
 "Locust patch" doc lines, is the whole proposal. **To drop it:** when the pin moves to a Rune that has a sidebar
 material and a way to read an element's material headless, delete `vendor/rune` and the `[patch]` table, switch
