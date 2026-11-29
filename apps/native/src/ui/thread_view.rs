@@ -276,32 +276,23 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         let send_enabled =
             (own_command::bang(&s.draft.text).is_some() || can_send(s) || queueing || stopping)
                 && !s.stopping.is_pending();
-        let send_title = if stopping {
-            "Stop the running reply".to_owned()
-        } else if queueing {
-            composer::QUEUE_SEND_TITLE.to_owned()
-        } else {
-            blocked.unwrap_or(composer::SEND_LIVE_TITLE).to_owned()
-        };
-        let button_label = if stopping {
-            "Stop"
-        } else if queueing {
-            "Queue"
-        } else {
-            "Send"
-        };
-        // The round send button (Electron's metal composer): ivory with an arrow when there is something to send or
-        // queue, a square while a reply runs and nothing waits.
-        let send_state = if stopping {
-            crate::look::controls::SendState::Stop
+        // Choose the action and its spoken name together. Queue is a deferral, not a solid Send.
+        use crate::look::controls::SendState;
+        let (send_state, button_label) = if stopping {
+            (SendState::Stop, "Stop the running reply")
+        } else if queueing && send_enabled {
+            (SendState::Queue, composer::QUEUE_SEND_TITLE)
         } else if send_enabled {
-            crate::look::controls::SendState::Ready
+            (SendState::Ready, "Send")
         } else {
-            crate::look::controls::SendState::Idle
+            (SendState::Idle, "Send")
         };
-        let mut button = crate::look::controls::send_circle(&l, send_state, button_label).key("send").disabled(!send_enabled);
-        // Rune has no title tooltip API on El in this pin; the label/status carry the why.
-        let _ = send_title;
+        let mut button = crate::look::controls::send_circle(&l, send_state, button_label)
+            .key("send").disabled(!send_enabled);
+        if !stopping {
+            button = button.help(if queueing { composer::QUEUE_SEND_TITLE }
+                else { blocked.unwrap_or(composer::SEND_LIVE_TITLE) });
+        }
         if send_enabled {
             button = if stopping {
                 button.on_press(stop)
@@ -2028,3 +2019,7 @@ mod composer_box_outline_tests;
 #[cfg(test)]
 #[path = "model_chip_layout_tests.rs"]
 mod model_chip_layout_tests;
+
+#[cfg(test)]
+#[path = "composer_send_controls_tests.rs"]
+mod composer_send_controls_tests;

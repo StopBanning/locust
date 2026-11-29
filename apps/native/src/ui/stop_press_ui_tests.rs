@@ -93,7 +93,7 @@ fn stop_pressed_before_the_run_is_named_stops_it_once_it_starts() {
 
     // Sent, and nothing has named the run: the composer already offers Stop, and pressing it is remembered.
     assert!(rt.state.flight.is_some(), "the send is out: {:?}", rt.state.status);
-    assert_eq!(label(&rt, "send"), "Stop", "Stop is offered while the run is starting");
+    assert_eq!(label(&rt, "send"), "Stop the running reply", "Stop is offered while the run is starting");
     click(&mut rt, "send");
     assert!(rt.state.stop_when_named.is_some(), "the press is remembered, not dropped");
     assert_eq!(rt.state.status, "Stopping…");
@@ -188,7 +188,7 @@ fn messages_stop_on_a_named_live_turn_switches_the_live_line_immediately() {
     let mut rt = Runtime::new(s, crate::view, (1400.0, 800.0), Env::new(true, 1.0));
     settle(&mut rt);
     assert_eq!(native_stop_key(&rt.state).as_deref(), Some("m_1"));
-    assert_eq!(label(&rt, "send"), "Stop");
+    assert_eq!(label(&rt, "send"), "Stop the running reply");
     click(&mut rt, "send");
     assert!(rt.state.stopping.is_pending(), "the actual Stop press must enter cancelling");
     assert!(rt.elements().into_iter().any(|e| !e.exiting && e.text.as_deref() == Some("Stopping…")));

@@ -383,8 +383,10 @@ pub(crate) fn composer_route_chip(
 pub enum SendState {
     /// Nothing to send: the dim circle.
     Idle,
-    /// Something to send (or to queue): ivory, an arrow.
+    /// Something to send now: solid foreground, an arrow.
     Ready,
+    /// Send after this reply: a dark disc with its own hover.
+    Queue,
     /// A reply is running and nothing waits: a square stops it.
     Stop,
 }
@@ -402,30 +404,41 @@ pub const STOP_GLOW_BLUR: f32 = 50.0;
 
 pub fn send_circle(l: &Look, state: SendState, label: &str) -> El {
     let (fill, ink) = match state {
-        SendState::Ready => (l.c("primary-bg"), l.c("primary-fg")),
+        SendState::Ready => (l.c("text-primary"), l.c("bg-app")),
+        SendState::Queue => (l.c("circle-bg"), l.c("circle-fg")),
         SendState::Stop => (l.c("circle-bg"), l.c("text-secondary")),
         SendState::Idle => (l.c("circle-bg"), l.c("circle-fg").alpha(0.35)),
     };
     let inner = match state {
         SendState::Stop => row().key("stop-square").w(STOP_SQUARE_SIZE).h(STOP_SQUARE_SIZE).radius(STOP_SQUARE_RADIUS).fill(ink),
-        _ => glyph(l, &super::icons::ARROW_UP, SEND_ARROW_SIZE, Some(ink)).key("send-arrow"),
+        _ => {
+            let arrow = glyph(l, &super::icons::ARROW_UP, SEND_ARROW_SIZE, Some(ink)).key("send-arrow");
+            if state == SendState::Queue { arrow.group_color(l.c("lime-text")) } else { arrow }
+        }
     };
-    let mut e = row().w(SEND_SIZE).h(SEND_SIZE).center().fill(fill).child(inner);
+    let mut e = row().w(SEND_SIZE).h(SEND_SIZE).center();
+    if state != SendState::Queue { e = e.fill(fill); }
     e = match state {
         SendState::Stop => e
             .radius(999.0)
             .box_shadow(ring(1.0, l.c("border-card")))
             .box_shadow(Shadow { blur: STOP_GLOW_BLUR, color: l.c("stop-glow"), inset: true, ..Shadow::default() })
             .hover(l.c("red-tint")),
+        SendState::Ready => e.radius(SEND_SIZE / 2.0).border(SEND_BORDER, Color::TRANSPARENT),
+        SendState::Queue => {
+            // CSS replaces the backdrop on hover; don't tint an opaque resting disc.
+            let disc = |bg, border| row().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .radius(SEND_SIZE / 2.0).fill(bg).border(SEND_BORDER, border).a11y_hidden();
+            e.radius(SEND_SIZE / 2.0).hover_group()
+                .child(disc(l.c("circle-bg"), l.c("circle-border")).group_opacity(1.0, 0.0))
+                .child(disc(l.c("lime-tint-strong"), l.c("lime-border-strong")).group_opacity(0.0, 1.0))
+        }
         _ => e.radius(SEND_SIZE / 2.0).border(SEND_BORDER, l.c("circle-border")),
     };
-    if state == SendState::Ready {
-        e = e.hover(l.c("hover-surface"));
-    }
     if state != SendState::Idle {
         e = e.press_scale(0.96);
     }
-    focusable(l, e, label, state == SendState::Idle)
+    focusable(l, e.child(inner), label, state == SendState::Idle)
 }
 
 /// `.lc-composer__box`: the rounded box a message is written in, radius 20 on the chat fill. One row, as Claude Code's:
