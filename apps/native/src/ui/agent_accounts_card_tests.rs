@@ -309,3 +309,72 @@ fn an_agent_that_is_not_installed_has_no_accounts_card() {
     clear_accounts();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+const READING: &str = "weekly window 64% used · resets 2099-11-04T06:36:18.000Z · 5-hour window 15% left · as of 2026-11-23T10:00:00.000Z";
+
+/// The element with this key, as drawn.
+fn drawn(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no element {key}"))
+}
+
+// shell.css 24701-24800 (.lc-agentaccounts): Electron has no test of the card's look, so this one reads its rules.
+#[test]
+fn the_card_is_drawn_to_electron_s_rules_in_both_themes() {
+    let _reset = test_guard();
+    let root = scratch("accounts-look");
+    let dones: Arc<Mutex<Vec<Box<dyn FnOnce(bool) + Send>>>> = Arc::default();
+    let held = dones.clone();
+    let login: Arc<locust_core::agent_accounts::Login> = Arc::new(move |_: Agent, _: &Path, _: &[(&'static str, String)], done: Box<dyn FnOnce(bool) + Send>| {
+        held.lock().unwrap().push(done);
+        Ok(Box::new(|| {}) as Cancel)
+    });
+    let added = Accounts::new(&root, login, Box::new(|| None), Box::new(|_, _| false));
+    let max = added.add("claude", "Max").unwrap().id;
+    let work = added.add("claude", "Work").unwrap().id;
+    added.login(&work).unwrap();
+    (dones.lock().unwrap().remove(0))(true);
+    // Work signed in first and took new conversations; Max is new. Work's plan has a reading.
+    let mut rt = agents_page(&root, added);
+    let (m, w) = (max[8..16].to_owned(), work[8..16].to_owned());
+    rt.update(|s, _| {
+        s.usage_readings.insert(locust_core::agent_accounts::usage_key("claude", Some(&work)), READING.into());
+        s.agent_accounts.removing = s.agent_accounts.accounts.iter().find(|a| a.id == max).cloned();
+    });
+    for dark in [true, false] {
+        rt.update(move |s, _| s.appearance = Some(dark));
+        settle(&mut rt);
+        let l = crate::look::controls::Look::new(dark);
+        // `.lc-agentaccounts .lc-button`: 28 high, 8 across.
+        for key in [format!("account-sign-in-{m}"), format!("account-rename-{w}"), "account-delete".into(), "account-add-another-claude".into()] {
+            let ([_, _, width, height], _) = rt.presented(&key).unwrap_or_else(|| panic!("no {key}"));
+            assert_eq!(height, 28.0, "{key}");
+            assert!(width < 200.0, "{key} is {width} wide");
+        }
+        // The list's top edge and each row's bottom edge: one hairline each.
+        for key in ["account-rule-top-claude".to_owned(), "account-rule-this-computer-claude".into(), format!("account-rule-{m}"), format!("account-rule-{w}")] {
+            let rule = drawn(&rt, &key);
+            assert_eq!(rule.rect[3], 1.0, "{key}");
+            assert_eq!(rule.fill, l.c("border-hairline"), "{key} dark={dark}");
+        }
+        // A row's name in the primary text, where its sign-in stands in the muted text.
+        let words = |said: &str| rt.elements().into_iter().find(|e| e.text.as_deref() == Some(said)).unwrap_or_else(|| panic!("no {said}"));
+        assert_eq!(words("Work").text_color, Some(l.c("text-primary")));
+        assert_eq!(words("Signed in. New conversations use this account.").text_color, Some(l.c("text-muted")));
+        assert_eq!(words("Ready to sign in.").text_color, Some(l.c("text-muted")));
+        // Delete this account is the danger button; Keep account is not.
+        assert_eq!(drawn(&rt, "account-delete").fill, l.c("red-tint"), "dark={dark}");
+        assert_eq!(drawn(&rt, "account-keep").fill, l.c("bg-control"));
+        // Add another account leads with its plus.
+        let ([ax, _, _, _], _) = rt.presented("account-add-another-claude").unwrap();
+        let ([px, _, pw, _], _) = rt.presented("account-add-another-claude-plus").unwrap();
+        assert!(px > ax && pw == 13.0, "the plus is 13 and inside the button");
+        // Work's plan, under its row and above its rule.
+        let ([_, row_y, _, row_h], _) = rt.presented(&format!("account-{w}")).unwrap();
+        let ([_, meter_y, _, _], _) = rt.presented(&format!("account-usage-{w}")).unwrap();
+        let ([_, rule_y, _, _], _) = rt.presented(&format!("account-rule-{w}")).unwrap();
+        assert!(meter_y >= row_y + row_h && meter_y < rule_y, "{row_y} {meter_y} {rule_y}");
+        assert!(rt.find(&format!("account-usage-{m}")).is_none(), "no reading, no meters");
+    }
+    clear_accounts();
+    let _ = std::fs::remove_dir_all(&root);
+}
