@@ -48,6 +48,8 @@ fn queue_stays_a_dark_disc_and_says_when_it_will_send() {
     let bottle = element(&rt,"send");
     assert_eq!(bottle.label.as_deref(), Some(accessible_after("className=\"send-button lc-send is-queue\"")));
     assert!(paints_disc(&rt, color(DISC,"background"), color(DISC,"border")), "Queue starts dark");
+    // Its arrow in the disc's own ink at rest (`color: var(--lc-circle-fg)`), not the solid Send's.
+    assert_eq!(element(&rt, "send-arrow").text_color, Some(color(DISC, "color")), "Queue's arrow is the disc's ink");
     assert!(bottle.focusable);
     let (x,y) = rt.find("send").unwrap();
     rt.pointer_move(x,y);
