@@ -87,6 +87,8 @@ pub(super) struct RoomsState {
     pub action_job: Latest<Result<RoomActionOutcome, String>>,
     pub last_refresh: Option<Instant>,
     answer_clock_ms: Option<i64>,
+    /// The second the running answer clocks have a wake for (`working_shimmer::next_grid_wake`).
+    answer_clock_wake: Option<i64>,
     pub create_name: TextEdit,
     pub create_picks: Vec<String>,
     pub create_error: Option<String>,
@@ -721,6 +723,9 @@ pub(super) fn room_toasts_due(s: &mut State, now: std::time::Instant, supported:
     if locust_core::attention::should_notify(s.window_focused, supported) { due } else { Vec::new() }
 }
 
+/// How long after a second begins the running answer clocks' wake comes.
+const ANSWER_CLOCK_LATE: Duration = Duration::from_millis(20);
+
 /// Sync background loads, actions, engine room notices, and elapsed timers for active runs.
 pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     poll_at(s, tx, Utc::now().timestamp_millis())
@@ -840,7 +845,12 @@ fn poll_at(s: &mut State, tx: &mut Tx, now_ms: i64) -> bool {
         if stale {
             need_refresh = true;
         }
-        tx.wake_after(Duration::from_millis(500));
+        // One wake a second, just after the next second begins, however many polls ask (speed-3 row 3): a wake
+        // 500 ms on from every poll started a chain of its own at every frame something else drew. A little after the
+        // second, as the clocks read the wall's and the window's clock may drift from it a little.
+        if let Some(wake) = crate::working_shimmer::next_grid_wake(now_ms as f64 / 1000.0, 1.0, &mut s.rooms.answer_clock_wake) {
+            tx.wake_after(wake + ANSWER_CLOCK_LATE);
+        }
     } else {
         s.rooms.answer_clock_ms = None;
     }
@@ -3055,6 +3065,10 @@ mod rooms_index_tests;
 #[cfg(test)]
 #[path = "room_quiet_tests.rs"]
 mod room_quiet_tests;
+
+#[cfg(test)]
+#[path = "room_answer_clock_wake_tests.rs"]
+mod room_answer_clock_wake_tests;
 
 #[cfg(test)]
 #[path = "room_exchange_tests.rs"]
