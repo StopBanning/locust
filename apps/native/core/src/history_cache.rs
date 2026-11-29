@@ -1,8 +1,9 @@
 //! `(size, mtime)`-cached mission history reader (Electron `main/mission-history.ts`).
 //!
 //! Avoids re-reading unchanged `.jsonl` ledger files on every history poll while keeping
-//! field-for-field parity with `ledger::try_list_recent`, preserving `event_count` and
-//! `waiting_question` on light history rows (older than the newest `MAX_FULL_MISSIONS`).
+//! field-for-field parity with `ledger::try_list_recent`. Each file is kept as what the list needs from it (its
+//! `Summary`, its event count, its damage), never as its parsed records or events: those are read, summed up and
+//! dropped (speed-4 row 1: keeping them held ~1 GB at launch).
 
 use crate::invariants::lock;
 use crate::ledger::{self, PeerLink, Summary};
@@ -14,19 +15,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// How many newest missions carry full events; older rows are light (`events: []`) while
-/// keeping their `event_count` and `waiting_question`.
-pub const MAX_FULL_MISSIONS: usize = 20;
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct HistoryRow {
     pub summary: Summary,
     pub event_count: usize,
-    pub events: Vec<Value>,
     pub waiting_question: Option<String>,
 }
 
-#[derive(Clone)]
+/// One file as the list needs it, keyed by its path and `(length, mtime)`. Never its records or events.
+#[derive(Debug)]
 struct CachedFile {
     stamp: (u64, u128),
     /// The run's own lifecycle says it is running; whether it still counts as running is decided at each read,
@@ -35,11 +32,35 @@ struct CachedFile {
     modified: SystemTime,
     summary: Option<Summary>,
     event_count: usize,
-    events: Option<Vec<Value>>,
-    /// What the strict reader found wrong with the file (`ledger::recover`).
-    issues: Vec<ledger::Issue>,
+    /// The strict reader found something wrong with the file (`ledger::recover`) ...
+    incomplete: bool,
+    /// ... and that one thing is a last line with no end (`ledger::Issue::TruncatedTail`).
+    cut_tail_only: bool,
     /// No conversation could be read from it at all (mission-store's `unreadableCount` counts these).
     unreadable: bool,
+}
+
+impl CachedFile {
+    /// Counts this file's damage into `damage`, and when it is `listing`, its row as of `now`: only the summary is
+    /// copied out, nothing else the cache holds.
+    fn row(&self, damage: &mut Damage, listing: bool, now: SystemTime) -> Option<HistoryRow> {
+        if self.unreadable {
+            damage.unreadable += 1;
+        } else if let Some(summary) = &self.summary
+            && self.incomplete
+        {
+            damage.incomplete.insert(summary.mission_id.clone());
+            if self.cut_tail_only {
+                damage.cut_tail_only.insert(summary.mission_id.clone());
+            }
+        }
+        if !listing {
+            return None;
+        }
+        let mut summary = self.summary.clone()?;
+        summary.running = self.running && fresh(self.modified, now);
+        Some(HistoryRow { waiting_question: summary.waiting_question.clone(), summary, event_count: self.event_count })
+    }
 }
 
 /// What a folder's records say about their own damage, counted over every file in it, not only the listed ones.
@@ -99,9 +120,8 @@ impl HistoryCache {
         Ok((rows.into_iter().map(|r| r.summary).collect(), damage))
     }
 
-    /// Reads mission history from `dir` with `(size, mtime)` caching, keeping full events only
-    /// on the newest `MAX_FULL_MISSIONS` rows and preserving `event_count` and `waiting_question`
-    /// on light rows. Returns `(rows, mission_ids_read_from_disk)`.
+    /// Reads mission history from `dir` with `(size, mtime)` caching: each row is a summary with its `event_count`
+    /// and `waiting_question`, never its events. Returns `(rows, mission_ids_read_from_disk)`.
     pub fn read_history_tracked(&self, dir: &Path, limit: usize) -> io::Result<(Vec<HistoryRow>, Vec<String>)> {
         self.read_history_at(dir, limit, SystemTime::now()).map(|(rows, read, _)| (rows, read))
     }
@@ -143,76 +163,38 @@ impl HistoryCache {
         // Chosen as `ledger::try_list_recent` chooses: newest file first, the first `limit` that are conversations.
         files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         let mut read_ids = Vec::new();
-        let mut all_rows: Vec<(HistoryRow, PathBuf)> = Vec::new();
+        let mut rows: Vec<HistoryRow> = Vec::new();
         let mut damage = Damage::default();
         // Every file is counted, past the list's end too: an older file that recovered is never "could not be read",
         // and one that did not is said however old it is. Each is read once, then only when its size or time moves.
         for (modified, path, id, stamp) in files {
-            let listing = all_rows.len() < limit;
-            let cached = {
+            let listing = rows.len() < limit;
+            let hit = {
                 let cache = lock(&self.entries);
-                cache.get(&path).filter(|c| c.stamp == stamp).cloned()
+                cache.get(&path).filter(|c| c.stamp == stamp).map(|c| c.row(&mut damage, listing, now))
             };
-            let entry = match cached {
-                Some(hit) => hit,
+            let row = match hit {
+                Some(row) => row,
                 None => {
+                    // Read with the lock let go: a big file never holds up another folder's list.
                     read_ids.push(id);
-                    let mut parsed = parse_file(&path, modified, stamp);
-                    if !listing {
-                        parsed.events = None;
-                    }
-                    lock(&self.entries).insert(path.clone(), parsed.clone());
-                    parsed
+                    let parsed = parse_file(&path, modified, stamp);
+                    let row = parsed.row(&mut damage, listing, now);
+                    lock(&self.entries).insert(path, parsed);
+                    row
                 }
             };
-            if entry.unreadable {
-                damage.unreadable += 1;
-            } else if let Some(summary) = &entry.summary
-                && !entry.issues.is_empty()
-            {
-                damage.incomplete.insert(summary.mission_id.clone());
-                if entry.issues == [ledger::Issue::TruncatedTail] {
-                    damage.cut_tail_only.insert(summary.mission_id.clone());
-                }
-            }
-            if !listing {
-                continue;
-            }
-            if let Some(mut summary) = entry.summary {
-                summary.running = entry.running && fresh(entry.modified, now);
-                all_rows.push((
-                    HistoryRow {
-                        waiting_question: summary.waiting_question.clone(),
-                        summary,
-                        event_count: entry.event_count,
-                        events: entry.events.unwrap_or_default(),
-                    },
-                    path,
-                ));
-            }
+            rows.extend(row);
         }
 
         // Newest updated first, tie-breaking by mission_id (matching Electron & native::list_recent).
-        all_rows.sort_by(|(a, _), (b, _)| {
+        rows.sort_by(|a, b| {
             b.summary
                 .updated
                 .cmp(&a.summary.updated)
                 .then_with(|| a.summary.mission_id.cmp(&b.summary.mission_id))
         });
-
-        // Keep full events only on the newest MAX_FULL_MISSIONS rows; older rows stay light.
-        let mut cache = lock(&self.entries);
-        let mut out = Vec::with_capacity(all_rows.len());
-        for (idx, (mut row, path)) in all_rows.into_iter().enumerate() {
-            if idx >= MAX_FULL_MISSIONS {
-                row.events.clear();
-                if let Some(c) = cache.get_mut(&path) {
-                    c.events = None;
-                }
-            }
-            out.push(row);
-        }
-        Ok((out, read_ids, damage))
+        Ok((rows, read_ids, damage))
     }
 }
 
@@ -255,8 +237,8 @@ fn parse_file(path: &Path, modified: SystemTime, stamp: (u64, u128)) -> CachedFi
         modified,
         summary: None,
         event_count: 0,
-        events: None,
-        issues,
+        incomplete: !issues.is_empty(),
+        cut_tail_only: issues == [ledger::Issue::TruncatedTail],
         unreadable,
     };
     // A file gone between listing and reading is simply not there; one that could not be opened is unreadable.
@@ -278,18 +260,21 @@ fn parse_file(path: &Path, modified: SystemTime, stamp: (u64, u128)) -> CachedFi
 
     let mut events_map: BTreeMap<u64, Value> = BTreeMap::new();
     let mut peer_links: Vec<PeerLink> = Vec::new();
-    for record in &records {
-        if let Some(link) = peer_link(record)
+    // The records are taken apart as they are read: each event is moved out, not copied, and all of it is dropped
+    // once the summary is made.
+    for record in records {
+        if let Some(link) = peer_link(&record)
             && !peer_links
                 .iter()
                 .any(|l: &PeerLink| l.direction == link.direction && l.message_id == link.message_id)
         {
             peer_links.push(link);
         }
-        if let Some(event) = record.get("event")
+        if let Value::Object(mut record) = record
+            && let Some(event) = record.remove("event")
             && let Some(seq) = event.get("sequence").and_then(Value::as_u64)
         {
-            events_map.insert(seq, event.clone());
+            events_map.insert(seq, event);
         }
     }
 
@@ -379,8 +364,8 @@ fn parse_file(path: &Path, modified: SystemTime, stamp: (u64, u128)) -> CachedFi
         modified,
         summary: Some(summary),
         event_count,
-        events: Some(ordered_events),
-        issues,
+        incomplete: !issues.is_empty(),
+        cut_tail_only: issues == [ledger::Issue::TruncatedTail],
         unreadable: false,
     }
 }
@@ -543,10 +528,62 @@ mod tests {
         few.sort();
         few_whole.sort();
         assert_eq!(few, few_whole);
-        // Premise: some rows came WITHOUT events, and still count them.
-        let light: Vec<&HistoryRow> = kept.iter().filter(|r| r.events.is_empty()).collect();
-        assert_eq!(light.len(), 5);
-        assert!(light.iter().all(|r| r.event_count > 0));
+        // No row carries its events, and every one still counts them.
+        assert_eq!(kept.len(), 25);
+        assert!(kept.iter().all(|r| r.event_count > 0));
+    }
+
+    /// speed-4 row 1: the cache once kept every history parsed (~1 GB at launch). A history of many long lines is
+    /// listed whole while what the cache keeps of it is its summary: a few hundred bytes, not the file.
+    #[test]
+    fn a_long_history_is_listed_while_the_cache_keeps_only_its_summary() {
+        let dir = temp("locust-history-long");
+        write_mission(&dir.0, 1);
+        let long = "x".repeat(4096);
+        for seq in 3..1003 {
+            append_event(&dir.0, 1, seq, 1, "message.delta", json!({"itemId": "answer_1", "operation": "append", "text": long, "final": false}));
+        }
+        // The same post said again and again (a relay retrying) is one link, however often it is written.
+        let mut f = fs::OpenOptions::new().append(true).open(dir.0.join("mission_001.jsonl")).unwrap();
+        for _ in 0..500 {
+            let link = json!({
+                "schemaVersion": 27,
+                "recordType": "mission.peer",
+                "occurredAt": at(1),
+                "link": { "direction": "posted", "messageId": "wm_1", "peerTeammateId": "tm_pip" }
+            });
+            writeln!(f, "{link}").unwrap();
+        }
+        drop(f);
+        let path = dir.0.join("mission_001.jsonl");
+        let file_len = fs::metadata(&path).unwrap().len();
+        assert!(file_len > 4_000_000, "premise: a long history ({file_len} bytes)");
+
+        let cache = HistoryCache::new();
+        let (listed, damage) = cache.list_recent_with_damage(&dir.0, 10).unwrap();
+        assert_eq!(listed, ledger::try_list_recent(&dir.0, 10).unwrap(), "listed as the whole listing lists it");
+        assert_eq!(damage, Damage::default());
+        assert_eq!(listed[0].peer_links.len(), 1);
+        let (rows, _) = cache.read_history_tracked(&dir.0, 10).unwrap();
+        assert_eq!(rows[0].event_count, 1002);
+
+        let held = format!("{:?}", lock(&cache.entries).get(&path).expect("the file is cached"));
+        assert!(held.len() < 16 * 1024, "the cache keeps {} bytes of a {file_len}-byte history: {}", held.len(), &held[..held.len().min(400)]);
+    }
+
+    /// A file deleted from the folder leaves the cache at the next list: the cache never outgrows the folder.
+    #[test]
+    fn a_deleted_history_leaves_the_cache() {
+        let dir = ledger_with_missions();
+        let cache = HistoryCache::new();
+        cache.list_recent_summaries(&dir.0, 100).unwrap();
+        assert_eq!(lock(&cache.entries).len(), 25);
+        fs::remove_file(dir.0.join("mission_007.jsonl")).unwrap();
+        let listed = cache.list_recent_summaries(&dir.0, 100).unwrap();
+        assert_eq!(listed.len(), 24);
+        let cache = lock(&cache.entries);
+        assert_eq!(cache.len(), 24);
+        assert!(!cache.keys().any(|p| p.ends_with("mission_007.jsonl")));
     }
 
     #[test]
@@ -619,7 +656,6 @@ mod tests {
                 .iter()
                 .find(|r| r.summary.mission_id == "mission_001")
                 .expect("mission_001 present");
-            assert!(old.events.is_empty(), "pass {pass}: old mission must be light");
             assert_eq!(
                 old.waiting_question.as_deref(),
                 Some("Which database?"),
