@@ -514,6 +514,8 @@ fn talk_is_pressed_and_ends_the_call_while_one_is_on() {
     // VoiceCall.tsx `aria-label={on ? 'End the voice call' : ...}` on the waveform glyph.
     assert_eq!(talk.label.as_deref(), Some("End the voice call"));
     assert_eq!(talk.text, None, "the waveform glyph, never the words");
+    // `.lc-call__button.is-on`: lime on a lime tint while the call is on.
+    assert_eq!(talk.fill, crate::look::controls::Look::new(true).c("lime-tint"));
     let tree = rt.accessibility_json();
     let node = a11y(&tree, "talk").unwrap();
     assert_eq!(node["description"], "End the call");
