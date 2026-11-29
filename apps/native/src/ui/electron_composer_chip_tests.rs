@@ -247,6 +247,8 @@ fn the_windows_poll_asks_for_the_visible_composers_catalogue() {
     s.settings_panel.agents.as_mut().unwrap()[0].ready = true;
     // A stand-in, so the poll never starts a real read of this computer's models.
     MODEL_REQUEST.with(|r| r.set(Some(|_, id| ASKED.with(|a| a.borrow_mut().push(id)))));
+    // Set up already, so the poll installs no browser tools for the whole test process (the dot's flag, 29 Nov).
+    s.browser.initialized = true;
     let mut rt = Runtime::new(s, |_, _| rune::col(), (400.0, 300.0), Env::new(true, 1.0));
     rt.update(|s, tx| {
         crate::poll(s, 0.0, tx);

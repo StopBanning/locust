@@ -92,6 +92,8 @@ fn opening_a_conversation_from_its_record_restores_it_and_one_this_window_waits_
 fn the_windows_poll_notices_a_run_while_the_conversation_is_open() {
     let mut s = state(true);
     s.ledger.as_mut().unwrap().snapshot.running = true;
+    // Set up already, so the poll installs no browser tools for the whole test process (the dot's flag, 29 Nov).
+    s.browser.initialized = true;
     let mut rt = rune::Runtime::new(s, |_, _| rune::col(), (400.0, 300.0), rune::Env::new(true, 1.0));
     rt.update(|s, tx| {
         crate::poll(s, 0.0, tx);
