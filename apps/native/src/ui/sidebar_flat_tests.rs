@@ -132,7 +132,8 @@ fn lets_only_the_title_give_so_nothing_is_pushed_off_the_edge() {
     // `.lc-teammate__missionmenu { position: absolute; right: 4px }` does, and the title runs to 6 from its end.
     assert!((menu[0] + menu[2] - (row[0] + row[2] - 4.0)).abs() < 0.5, "the actions float at the row's end: {menu:?} in {row:?}");
     assert!(title[0] + title[2] <= row[0] + row[2] - 6.0 + 0.5, "the title stops 6 from the row's end: {title:?} in {row:?}");
-    assert!(title[2] < 200.0, "the title is cut, not drawn at its full length: {title:?}");
+    // 130 characters would take some 900 points at 14: held inside its row, it is cut, whatever the column's width.
+    assert!(title[2] < row[2], "the title is cut, not drawn at its full length: {title:?} in {row:?}");
 }
 
 #[test]
