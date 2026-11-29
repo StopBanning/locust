@@ -5,12 +5,11 @@
 //! same truncated path and the work itself was cut off. So the row shows what ran: the host taken off, one layer of
 //! its quoting undone, and the doubling that quoting introduced undone too.
 
-use crate::invariants;
 
 /// The command as the shell got it, without the Windows host that ran it. A command that was never wrapped is
 /// returned as it is.
 pub fn shell_command_text(command: &str) -> String {
-    let host = invariants::regex(
+    let host = crate::static_regex!(
         r#"(?is)^\s*"?[^"]*(?:powershell|pwsh|cmd)\.exe"?\s+(?:-NoProfile\s+|-NonInteractive\s+|/d\s+|/s\s+)*(?:-Command|/c)\s+(.+)$"#,
     );
     let Some(caps) = host.captures(command) else {
@@ -37,7 +36,7 @@ pub fn shell_command_text(command: &str) -> String {
 /// after it is kept, since a strange row beats an empty one.
 pub fn without_shell_wrapper(command: &str) -> String {
     let trimmed = command.trim();
-    let wrapper = invariants::regex(
+    let wrapper = crate::static_regex!(
         r"^(?:cmd(?:\.exe)?\s+/[cCkK]|powershell(?:\.exe)?(?:\s+-\w+)*\s+-[cC]ommand|pwsh(?:\s+-\w+)*\s+-[cC]ommand|(?:/bin/)?(?:ba|z)?sh\s+-[lic]*c)\s+",
     );
     let Some(found) = wrapper.find(trimmed) else {

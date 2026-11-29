@@ -2,7 +2,6 @@
 //!
 //! One shared parser for both the door (`door_tools::unwrap_protocol_tags`) and the native thread UI.
 
-use crate::invariants::regex;
 use regex::Regex;
 use std::collections::HashSet;
 
@@ -38,7 +37,7 @@ pub fn defang_protocol_blocks(text: &str) -> String {
 
 /// Fenced blocks and inline code spans, which are quoted source and stay intact.
 fn code_spans(text: &str) -> Vec<(usize, usize)> {
-    let code = regex(r"```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`");
+    let code = crate::static_regex!(r"```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`");
     code.find_iter(text).map(|m| (m.start(), m.end())).collect()
 }
 
@@ -85,8 +84,8 @@ pub fn strip_blocks_outside_code(text: &str, block_re: &Regex) -> String {
 
 /// Take Locust's tags off anything still wearing them outside code, and strip a torn tag at the tail (`unwrapProtocolTags`).
 pub fn unwrap_protocol_tags(text: &str) -> String {
-    let code = regex(r"```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`");
-    let key = regex(r#"(?i)<locust-key\s+name\s*=\s*"([^"]{1,80})"\s*>[\s\S]*?</locust-key>"#);
+    let code = crate::static_regex!(r"```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`");
+    let key = crate::static_regex!(r#"(?i)<locust-key\s+name\s*=\s*"([^"]{1,80})"\s*>[\s\S]*?</locust-key>"#);
     let loose = &*LOOSE_TAG;
     let plain = |part: &str| -> String {
         let keyed = key.replace_all(part, |c: &regex::Captures| {
@@ -102,9 +101,9 @@ pub fn unwrap_protocol_tags(text: &str) -> String {
         at = span.end();
     }
     out.push_str(&plain(&text[at..]));
-    let torn = regex(r"(?i)\n?\s*</?(?:locu)[a-z-]*$");
+    let torn = crate::static_regex!(r"(?i)\n?\s*</?(?:locu)[a-z-]*$");
     let out = torn.replace(&out, "").into_owned();
-    let out = regex(r"\n{3,}").replace_all(&out, "\n\n").into_owned();
+    let out = crate::static_regex!(r"\n{3,}").replace_all(&out, "\n\n").into_owned();
     out.trim_start_matches('\n').trim_end().to_owned()
 }
 
@@ -184,7 +183,7 @@ fn is_bare_assent(label: &str) -> bool {
 
 /// Strip template placeholder brackets kept by small models (`withoutTemplateMarks`).
 pub fn without_template_marks(value: &str) -> String {
-    let prefix_re = regex(r"(?i)^<(?:option name|option|name|what it costs or implies)>\s*");
+    let prefix_re = crate::static_regex!(r"(?i)^<(?:option name|option|name|what it costs or implies)>\s*");
     let mut text = if let Some(m) = prefix_re.find(value) {
         let rest = &value[m.end()..];
         if rest.is_empty() {
@@ -195,11 +194,11 @@ pub fn without_template_marks(value: &str) -> String {
     } else {
         value.to_owned()
     };
-    let wrapped_re = regex(r"^<([^<>]+)>$");
+    let wrapped_re = crate::static_regex!(r"^<([^<>]+)>$");
     if let Some(caps) = wrapped_re.captures(&text) {
         text = caps[1].trim().to_owned();
     }
-    if !text.contains('<') && regex(r"[^-=\s]>$").is_match(&text) {
+    if !text.contains('<') && crate::static_regex!(r"[^-=\s]>$").is_match(&text) {
         text.pop();
         text = text.trim_end().to_owned();
     }
@@ -211,16 +210,16 @@ pub fn without_template_marks(value: &str) -> String {
 }
 
 pub fn is_placeholder_label(label: &str) -> bool {
-    regex(r"(?i)^(?:<[^>]*>|(?:the )?(?:first|second|third|fourth|1st|2nd|3rd|4th) option|option (?:[1-4]|one|two|three|four|[a-d]))$")
+    crate::static_regex!(r"(?i)^(?:<[^>]*>|(?:the )?(?:first|second|third|fourth|1st|2nd|3rd|4th) option|option (?:[1-4]|one|two|three|four|[a-d]))$")
         .is_match(label.trim())
 }
 
-fn ask_block_re() -> Regex {
-    regex(r"<locust-ask\s*>([\s\S]*?)</locust-ask>")
+fn ask_block_re() -> &'static Regex {
+    crate::static_regex!(r"<locust-ask\s*>([\s\S]*?)</locust-ask>")
 }
 
-fn option_line_re() -> Regex {
-    regex(r"^(?:[-*]|\d{1,2}[.)])\s+(.+)$")
+fn option_line_re() -> &'static Regex {
+    crate::static_regex!(r"^(?:[-*]|\d{1,2}[.)])\s+(.+)$")
 }
 
 fn read_decision_block(body: &str) -> Option<DecisionRequest> {
@@ -290,7 +289,7 @@ pub fn parse_decision(text: &str) -> Option<DecisionRequest> {
 
 fn plain_question(body: &str) -> String {
     let opt_re = option_line_re();
-    let sep_re = regex(r"\s*::\s*");
+    let sep_re = crate::static_regex!(r"\s*::\s*");
     body.lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
@@ -322,7 +321,7 @@ pub fn strip_decision_blocks(text: &str) -> String {
         from = end;
     }
     kept.push_str(&text[from..]);
-    let collapsed = regex(r"\n{3,}").replace_all(&kept, "\n\n");
+    let collapsed = crate::static_regex!(r"\n{3,}").replace_all(&kept, "\n\n");
     collapsed.trim_end().to_owned()
 }
 
@@ -350,15 +349,15 @@ pub struct NextStep {
     pub brief: String,
 }
 
-fn next_block_re() -> Regex {
-    regex(r"<locust-next\s*>([\s\S]*?)</locust-next>")
+fn next_block_re() -> &'static Regex {
+    crate::static_regex!(r"<locust-next\s*>([\s\S]*?)</locust-next>")
 }
 
 /// The tasks a reply suggests, in the order it wrote them (`parseNextSteps`).
 pub fn parse_next_steps(text: &str) -> Vec<NextStep> {
     let mut steps = Vec::new();
     let mut seen = HashSet::new();
-    let bullet_re = regex(r"^(?:[-*]\s+|\d+[.)]\s+)");
+    let bullet_re = crate::static_regex!(r"^(?:[-*]\s+|\d+[.)]\s+)");
 
     for (_, _, body) in blocks_outside_code(text, &next_block_re()) {
         for line in body.split('\n') {
@@ -393,7 +392,7 @@ pub fn parse_next_steps(text: &str) -> Vec<NextStep> {
 /// The reply without its suggested-task blocks (`stripNextBlocks`).
 pub fn strip_next_blocks(text: &str) -> String {
     let stripped = strip_blocks_outside_code(text, &next_block_re());
-    regex(r"\n{3,}")
+    crate::static_regex!(r"\n{3,}")
         .replace_all(&stripped, "\n\n")
         .trim_end()
         .to_owned()
@@ -433,8 +432,8 @@ pub struct RefusedFileLine {
     pub why: String,
 }
 
-fn file_block_re() -> Regex {
-    regex(r"<locust-file\s*>([\s\S]*?)</locust-file>")
+fn file_block_re() -> &'static Regex {
+    crate::static_regex!(r"<locust-file\s*>([\s\S]*?)</locust-file>")
 }
 
 fn has_control_char(s: &str) -> bool {
@@ -500,7 +499,7 @@ pub fn handed_file_on_disk(folder: &str, path: &str) -> String {
 pub fn parse_file_blocks(text: &str) -> Vec<HandedFile> {
     let mut files = Vec::new();
     let mut seen = HashSet::new();
-    let bullet_re = regex(r"^[-*]\s+");
+    let bullet_re = crate::static_regex!(r"^[-*]\s+");
 
     for (_, _, body) in blocks_outside_code(text, &file_block_re()) {
         for line in body.split('\n') {
@@ -540,7 +539,7 @@ pub fn parse_file_blocks(text: &str) -> Vec<HandedFile> {
 /// The lines of a file block this app would not draw a button for, and why (`refusedFileLines`).
 pub fn refused_file_lines(text: &str) -> Vec<RefusedFileLine> {
     let mut refused = Vec::new();
-    let bullet_re = regex(r"^[-*]\s+");
+    let bullet_re = crate::static_regex!(r"^[-*]\s+");
 
     for (_, _, body) in blocks_outside_code(text, &file_block_re()) {
         for line in body.split('\n') {
@@ -574,7 +573,7 @@ pub fn refused_file_lines(text: &str) -> Vec<RefusedFileLine> {
 /// The reply without its file blocks (`stripFileBlocks`).
 pub fn strip_file_blocks(text: &str) -> String {
     let stripped = strip_blocks_outside_code(text, &file_block_re());
-    regex(r"\n{3,}")
+    crate::static_regex!(r"\n{3,}")
         .replace_all(&stripped, "\n\n")
         .trim_end()
         .to_owned()
@@ -1163,3 +1162,6 @@ mod tests {
 #[cfg(test)]
 #[path = "decision_electron_tests.rs"]
 mod decision_electron_tests;
+#[cfg(test)]
+#[path = "static_regex_tests.rs"]
+mod static_regex_tests;

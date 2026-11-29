@@ -702,7 +702,7 @@ pub(super) fn title_bar_with_needs_you(
                 .gap(8.0)
                 .center_y()
                 .child(
-                    el().size(6.0, 6.0).radius(3.0).fill(p.green).cycle(Cycle {
+                    el().key("titlebar-working-dot").size(6.0, 6.0).radius(3.0).fill(p.green).cycle(Cycle {
                         period: 1.6,
                         phase: 0.0,
                         stops: &[(0.0, 0.35), (0.5, 1.0), (1.0, 0.35)],

@@ -12,6 +12,8 @@ pub(super) struct Panel {
     pub workspace_for: Option<(String, Option<String>)>,
     /// How soon the last poll asked to look again ([`BUSY`] or [`RESTING`]).
     pub look_again: Duration,
+    /// A single outstanding wake on the window's logical clock.
+    look_at: Option<f64>,
 }
 impl Default for Panel {
     fn default() -> Self {
@@ -23,6 +25,7 @@ impl Default for Panel {
             profile_refresh: None,
             workspace_for: None,
             look_again: Duration::ZERO,
+            look_at: None,
         }
     }
 }
@@ -122,8 +125,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
                 !crate::browser_mac::persistent_available();
         }
     }
-    s.browser.look_again = keep_up(s);
-    tx.wake_after(s.browser.look_again);
+    plan_next_look(s, tx);
     #[cfg(target_os = "macos")]
     match crate::browser_mac::sync(&s.browser.host) {
         Ok(changed) => changed,
@@ -139,6 +141,24 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         false
     }
 }
+/// The browser's next look: how soon it must look again, and one wake for it. `poll` calls it; on a Mac a window test
+/// never reaches it there (no browser view is attached headless), so the browser's own wake test calls it directly.
+pub(super) fn plan_next_look(s: &mut State, tx: &mut Tx) {
+    s.browser.look_again = keep_up(s);
+    schedule_look(s, tx);
+}
+
+fn schedule_look(s: &mut State, tx: &mut Tx) {
+    let now = s.frame_clock;
+    let next = now + s.browser.look_again.as_secs_f64();
+    // A face or any other animation may bring us here much sooner. Keep the existing
+    // wake unless it is due, or the browser just became busy and needs an earlier one.
+    if s.browser.look_at.is_none_or(|at| at <= now || next < at) {
+        s.browser.look_at = Some(next);
+        tx.wake_after(s.browser.look_again);
+    }
+}
+
 /// How soon the browser looks again: while it shows or holds tabs, often enough to follow its pages.
 const BUSY: Duration = Duration::from_millis(100);
 /// Closed with no tabs: a tab an agent opens shows within a second.

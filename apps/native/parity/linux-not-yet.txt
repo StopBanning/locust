@@ -10,10 +10,6 @@ chat_telegram_fmt::tests::names_each_teammate_by_a_command_telegram_allows
 # Mac only by design: the app says "Claude's cloud opens from here on Windows and macOS so far".
 claude_cloud_panel::claude_cloud_panel_rows_tests::a_follow_up_on_this_computer_runs_claude_code_for_its_receipt
 
-# Fails here as root only: mode 000/555 does not stop root, and the cloud containers run as root (they pass as nobody).
-checkpoints::tests::unreadable_paths_are_skipped_not_fatal
-edit_earlier::tests::a_write_that_fails_puts_the_ones_already_written_back_as_they_were
-
 # Flaky here: passed in one of the two whole runs (files ordered by modification time; agents list read again).
 history_cache::unreadable_count_tests::counts_a_file_whose_header_is_unreadable_and_only_that_file
 ledger::fall_off_tests::still_finds_an_ancestor_off_the_end_of_the_list
