@@ -1054,10 +1054,31 @@ fn without_bare_header(body: &str) -> &str {
 pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
     markdown_style(p)
         .body_font(type_::prose(reply_size))
+        .table_unwrapped()
+        .table_font(type_::reply_table(reply_size))
+        .table_cell_padding(6.0, 4.0)
+        .table_header_weight(500.0)
+        .table_header_text(p.secondary)
+        .table_rules(p.hairline)
+        .table_tabular_figures(true)
         .heading_font(1, type_::REPLY_HEADING_1)
         .heading_font(2, type_::REPLY_HEADING_2)
         .heading_font(3, type_::REPLY_HEADING_3)
         .code_block_font(type_::REPLY_CODE)
+        .code_block(
+            color(if p.dark { "#16191a" } else { "#f7f7f4" }),
+            if p.dark { Color::WHITE.alpha(0.07) } else { p.text.alpha(0.09) },
+        )
+        .code_block_text(p.secondary)
+        .wide_fade(0.0)
+        .code_card(rune_kit::markdown::CodeCard {
+            radius: 8.0,
+            stroke: 1.0,
+            badge_font: type_::REPLY_CODE_BADGE,
+            badge_text: p.muted,
+            badge_fill: color(if p.dark { "#1b1e1f" } else { "#fcfbf9" }),
+            badge_border: p.hairline,
+        })
         // `.lc-code`'s 10 by 12 plus its 1px border: Rune measures the padding from the card's outer edge, CSS inside the border.
         .code_block_padding(13.0, 11.0)
         .inline_code_font(type_::REPLY_INLINE_CODE_SCALE, 400.0)
@@ -1066,6 +1087,9 @@ pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
         .list_nested_indent(12.0, 12.0)
         .quote(p.hairline, 2.0, 6.0, p.secondary)
         .list_font(type_::REPLY_LIST)
+        .list_marker_font(type_::REPLY_LIST_MARKER)
+        .small_heading(p.secondary)
+        .rule_width(1.0)
         .block_flow(REPLY_FLOW)
 }
 
@@ -1079,6 +1103,9 @@ pub(super) const REPLY_FLOW: rune_kit::markdown::BlockFlow = rune_kit::markdown:
     code: [2.0, 2.0],
     list: [0.0, 0.0],
     quote: [4.0, 4.0],
+    table: [4.0, 4.0],
+    rule: [6.0, 6.0],
+    media: [0.0, 0.0],
 };
 
 fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool, p: &Palette) -> El {
@@ -1108,6 +1135,7 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
         let pictures = pictures.clone();
         let framed = framed.clone();
         Markdown::new(chunk)
+            .prose_lines()
             .streaming(live)
             .selectable(true)
             .on_link(move |s: &mut State, url| {

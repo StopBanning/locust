@@ -56,7 +56,8 @@ fn labels(rt: &Runtime<State>) -> Vec<String> {
 fn the_headers_more_menu_switches_verbose_and_normal() {
     let mut rt = window(false);
     press(&mut rt, "thread-header-more");
-    assert_eq!(labels(&rt), vec!["Verbose", "Send feedback", "Delete conversation"]);
+    // A Claude Code conversation with a turn: Ask on the side follows Verbose, as App.tsx `headerActions` adds it.
+    assert_eq!(labels(&rt), vec!["Verbose", "Ask on the side", "Send feedback", "Delete conversation"]);
     assert_eq!(rt.state.row_menu.as_ref().unwrap().target, "mission_1");
     press(&mut rt, "row-menu-item-verbose");
     assert!(rt.state.row_menu.is_none());
@@ -82,7 +83,7 @@ fn send_feedback_carries_what_was_said_in_this_conversation() {
 fn delete_conversation_is_offered_only_once_nothing_runs() {
     let mut rt = window(true);
     press(&mut rt, "thread-header-more");
-    assert_eq!(labels(&rt), vec!["Verbose", "Send feedback"]);
+    assert_eq!(labels(&rt), vec!["Verbose", "Ask on the side", "Send feedback"]);
 }
 
 // ---- Save conversation as routine (Electron `renderer/src/savable-conversations.test.ts`, the header's half) --------
@@ -112,7 +113,7 @@ fn save_as_routine_is_there_on_a_finished_conversation_with_turns_of_yours_in_it
     // case: is there on a finished conversation with turns of yours in it
     let mut rt = finished("completed", "Check the migration.");
     press(&mut rt, "thread-header-more");
-    assert_eq!(labels(&rt), vec!["Verbose", "Save conversation as routine", "Send feedback", "Delete conversation"]);
+    assert_eq!(labels(&rt), vec!["Verbose", "Ask on the side", "Save conversation as routine", "Send feedback", "Delete conversation"]);
     // Pressed, the Routines screen opens with the editor on its draft: the words the person typed, for its teammate.
     rt.state.routines.read_saved = |tip| {
         assert_eq!(tip, "mission_1");
@@ -225,8 +226,8 @@ fn ask_for_a_review_folds_reviewers_and_pair_on_two_different_agents_into_one_ro
         false,
     );
     press(&mut rt, "thread-header-more");
-    assert_eq!(labels(&rt), vec!["Verbose", "Open in terminal (Codex)", "Ask for a review", "Send feedback", "Delete conversation"]);
-    let review = rt.state.row_menu.as_ref().unwrap().items[2].clone();
+    assert_eq!(labels(&rt), vec!["Verbose", "Open in terminal (Codex)", "Ask on the side", "Ask for a review", "Send feedback", "Delete conversation"]);
+    let review = rt.state.row_menu.as_ref().unwrap().items[3].clone();
     assert_eq!(review.label, "Ask for a review");
     assert_eq!(review.action, "");
     let sub = review.submenu.expect("submenu with reviewers and pair");
@@ -254,7 +255,7 @@ fn review_pair_uses_the_authors_agent_for_one_when_the_team_has_nothing_else() {
         false,
     );
     press(&mut rt, "thread-header-more");
-    let review = rt.state.row_menu.as_ref().unwrap().items[2].clone();
+    let review = rt.state.row_menu.as_ref().unwrap().items[3].clone();
     assert_eq!(review.label, "Ask for a review");
     let sub = review.submenu.expect("submenu");
     assert_eq!(
@@ -271,8 +272,8 @@ fn lone_reviewer_is_one_row_same_agent_has_no_pair_and_running_offers_no_review(
     // case: offers no pair when every reviewer is on the same agent
     let mut rt = window_with_team("codex", vec![teammate("casper", "Casper", "claude")], false);
     press(&mut rt, "thread-header-more");
-    assert_eq!(labels(&rt), vec!["Verbose", "Open in terminal (Codex)", "Ask Casper for a review", "Send feedback", "Delete conversation"]);
-    let lone = &rt.state.row_menu.as_ref().unwrap().items[2];
+    assert_eq!(labels(&rt), vec!["Verbose", "Open in terminal (Codex)", "Ask on the side", "Ask Casper for a review", "Send feedback", "Delete conversation"]);
+    let lone = &rt.state.row_menu.as_ref().unwrap().items[3];
     assert_eq!(lone.submenu, None);
     assert_eq!(lone.action, "header:review:casper");
 
@@ -283,7 +284,7 @@ fn lone_reviewer_is_one_row_same_agent_has_no_pair_and_running_offers_no_review(
         false,
     );
     press(&mut rt, "thread-header-more");
-    let review = rt.state.row_menu.as_ref().unwrap().items[2].clone();
+    let review = rt.state.row_menu.as_ref().unwrap().items[3].clone();
     assert_eq!(review.label, "Ask for a review");
     let sub = review.submenu.expect("submenu");
     assert_eq!(sub.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), vec!["Ash", "Booty"]);
@@ -292,7 +293,7 @@ fn lone_reviewer_is_one_row_same_agent_has_no_pair_and_running_offers_no_review(
     // Nobody to ask (only the author): absent.
     let mut rt = window_with_team("codex", vec![], false);
     press(&mut rt, "thread-header-more");
-    assert_eq!(labels(&rt), vec!["Verbose", "Open in terminal (Codex)", "Send feedback", "Delete conversation"]);
+    assert_eq!(labels(&rt), vec!["Verbose", "Open in terminal (Codex)", "Ask on the side", "Send feedback", "Delete conversation"]);
 
     // While the turn is running: absent even with reviewers on the team.
     let mut rt = window_with_team(
@@ -301,7 +302,7 @@ fn lone_reviewer_is_one_row_same_agent_has_no_pair_and_running_offers_no_review(
         true,
     );
     press(&mut rt, "thread-header-more");
-    assert_eq!(labels(&rt), vec!["Verbose", "Send feedback"]);
+    assert_eq!(labels(&rt), vec!["Verbose", "Ask on the side", "Send feedback"]);
 }
 
 // Lane check 23 Nov: the author's agent is the one the newest turn ran on (`run.data?.runtime ?? run.runtime`), not the
@@ -320,7 +321,7 @@ fn review_pair_avoids_the_agent_the_newest_turn_ran_on_not_the_headers() {
         rt.frame(0.05);
     }
     press(&mut rt, "thread-header-more");
-    let review = rt.state.row_menu.as_ref().unwrap().items[2].clone();
+    let review = rt.state.row_menu.as_ref().unwrap().items[3].clone();
     let pair = review.submenu.expect("submenu").into_iter().find(|i| i.divider_above).expect("a pair");
     assert_eq!(pair.action, "header:review-pair:ash:vale", "{}", pair.label);
 }

@@ -17,9 +17,11 @@ pub struct MarkdownStyle {
     pub(super) code_bg: Color,
     pub(super) code_block_fill: Color,
     pub(super) code_block_border: Color,
+    pub(super) code_card: Option<CodeCard>,
     pub(super) quote_rule: Color,
     pub(super) quote: QuoteLook,
     pub(super) rule: Color,
+    pub(super) rule_width: f32,
     pub(super) body: TextStyle,
     /// Levels 1 to 3, then 4 and deeper.
     pub(super) headings: [TextStyle; 4],
@@ -44,9 +46,12 @@ pub struct MarkdownStyle {
     // Locust patch: blocks laid out as a flex column (`block_flow`), and a list item's own font (`list_font`).
     pub(super) flow: Option<BlockFlow>,
     pub(super) list_body: Option<TextStyle>,
+    pub(super) marker_font: Option<TextStyle>,
+    pub(super) small_heading_ink: Option<Color>,
     pub(super) strong_weight: f32,
     pub(super) table_outline: Option<Color>,
     pub(super) table_rule: Color,
+    pub(super) table_unwrapped: bool,
     pub(super) table_head_fill: Color,
     pub(super) table_head_text: Color,
     pub(super) table_head_rule: Option<Color>,
@@ -128,6 +133,17 @@ pub(super) struct ShellLook {
     pub(super) text: Color,
 }
 
+/// Optional frame and language badge for an ordinary fenced code block.
+#[derive(Clone, Copy, Debug)]
+pub struct CodeCard {
+    pub radius: f32,
+    pub stroke: f32,
+    pub badge_font: TextStyle,
+    pub badge_text: Color,
+    pub badge_fill: Color,
+    pub badge_border: Color,
+}
+
 /// A table's rounded frame (see [`MarkdownStyle::table_frame`]).
 #[derive(Clone, Copy, Debug)]
 pub(super) struct TableFrame {
@@ -137,19 +153,21 @@ pub(super) struct TableFrame {
 }
 
 /// Blocks set a fixed `gap` apart, as a flex column's children are (CSS `display: flex; flex-direction: column; gap`),
-/// each kind with its own top and bottom margin, which add to the gap and never collapse. Kinds this doesn't name
-/// (tables, rules, images, diagrams) keep the default collapsed margins. See [`MarkdownStyle::block_flow`].
+/// each kind with its own top and bottom margin, which add to the gap and never collapse. Only the outer document column uses this flow; nested blocks are not flex-column siblings. See [`MarkdownStyle::block_flow`].
 /// (Locust patch.)
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct BlockFlow {
     /// Between every two blocks.
     pub gap: f32,
-    /// `[top, bottom]` margins: paragraphs, headings, code blocks and diffs, lists, quotes.
+    /// `[top, bottom]` margins for each kind of block.
     pub para: [f32; 2],
     pub heading: [f32; 2],
     pub code: [f32; 2],
     pub list: [f32; 2],
     pub quote: [f32; 2],
+    pub table: [f32; 2],
+    pub rule: [f32; 2],
+    pub media: [f32; 2],
 }
 
 /// The card a table's body rows sit on (see [`MarkdownStyle::table_body`]).
@@ -193,9 +211,11 @@ impl MarkdownStyle {
             code_bg: k.alpha(c.text_base, 0.08),
             code_block_fill: c.layer_01,
             code_block_border: c.border_muted,
+            code_card: None,
             quote_rule: c.layer_03,
             quote: QuoteLook { width: 2.0, pad: 12.0, text: None },
             rule: c.border_base,
+            rule_width: 0.5,
             body,
             headings: [heading(17.0, 24.0), heading(15.0, 24.0), heading(13.0, 20.0), heading(13.0, 20.0)],
             code_block: TextStyle { size: 13.0, line_height: 20.0, ..k.ty.mono },
@@ -214,9 +234,12 @@ impl MarkdownStyle {
             list_gap: 4.0,
             flow: None,
             list_body: None,
+            marker_font: None,
+            small_heading_ink: None,
             strong_weight: 670.0,
             table_outline: Some(c.border_muted),
             table_rule: c.border_muted,
+            table_unwrapped: false,
             table_head_fill: c.layer_01,
             table_head_text: c.text_base,
             table_head_rule: None,
@@ -318,6 +341,13 @@ impl MarkdownStyle {
         self.code_block_border = border;
         self
     }
+
+    /// Show the fenced code card's own language, with space to scroll past its badge.
+    pub fn code_card(mut self, card: CodeCard) -> Self {
+        self.code_card = Some(card);
+        self
+    }
+
     /// Room (x, y) inside a code block's frame; 12 by 12 by default.
     pub fn code_block_padding(mut self, x: f32, y: f32) -> Self {
         self.code_block_pad = [x, y];
@@ -392,6 +422,13 @@ impl MarkdownStyle {
         self.rule = c;
         self
     }
+
+    /// Thickness of the divider made from a Markdown thematic break.
+    pub fn rule_width(mut self, width: f32) -> Self {
+        self.rule_width = width;
+        self
+    }
+
     /// Paragraphs, list items and list markers.
     pub fn body_font(mut self, f: TextStyle) -> Self {
         self.body = f;
@@ -403,6 +440,19 @@ impl MarkdownStyle {
         self.list_body = Some(f);
         self
     }
+
+    /// Separate the marker's voice from the list item's words.
+    pub fn list_marker_font(mut self, font: TextStyle) -> Self {
+        self.marker_font = Some(font);
+        self
+    }
+
+    /// Use secondary ink and balanced lines for the third heading.
+    pub fn small_heading(mut self, ink: Color) -> Self {
+        self.small_heading_ink = Some(ink);
+        self
+    }
+
     /// Blocks outside list items (at the top level and inside quotes) laid out as a flex column (see
     /// [`BlockFlow`]) instead of with collapsed margins. (Locust patch.)
     pub fn block_flow(mut self, flow: BlockFlow) -> Self {
@@ -602,9 +652,11 @@ impl std::hash::Hash for MarkdownStyle {
             code_bg,
             code_block_fill,
             code_block_border,
+            code_card,
             quote_rule,
             quote,
             rule,
+            rule_width,
             body,
             headings,
             code_block,
@@ -623,9 +675,12 @@ impl std::hash::Hash for MarkdownStyle {
             list_gap,
             flow,
             list_body,
+            marker_font,
+            small_heading_ink,
             strong_weight,
             table_outline,
             table_rule,
+            table_unwrapped,
             table_head_fill,
             table_head_text,
             table_head_rule,
@@ -663,14 +718,17 @@ impl std::hash::Hash for MarkdownStyle {
             diagram,
         } = *self;
         (text, muted, accent, link_underline, code_bg, code_block_fill, code_block_border, quote_rule, rule).hash(state);
+        code_card.map(|c| (f32_bits(c.radius), f32_bits(c.stroke), c.badge_font, c.badge_text, c.badge_fill, c.badge_border)).hash(state);
         (body, headings, code_block, (code_text, plain_code_text), shell, link_hover, list_outside, list_nested.map(|n| n.map(f32_bits)), table_align).hash(state);
         (f32_bits(quote.width), f32_bits(quote.pad), quote.text).hash(state);
-        flow.map(|BlockFlow { gap, para, heading, code, list, quote }| (f32_bits(gap), [para, heading, code, list, quote].map(|m| m.map(f32_bits)))).hash(state);
-        list_body.hash(state);
+        f32_bits(rule_width).hash(state);
+        flow.map(|BlockFlow { gap, para, heading, code, list, quote, table, rule, media }|
+            (f32_bits(gap), [para, heading, code, list, quote, table, rule, media].map(|m| m.map(f32_bits)))).hash(state);
+        (list_body, marker_font, small_heading_ink).hash(state);
         [inline_code_scale, inline_code_weight, inline_code_pad, code_block_pad[0], code_block_pad[1], list_indent, list_gap, strong_weight, table_min_column]
             .map(f32_bits)
             .hash(state);
-        (table_outline, table_rule, table_head_fill, table_head_text, table_head_rule, table_head_weight.map(f32_bits), table_tabular, table_font).hash(state);
+        (table_outline, table_rule, table_unwrapped, table_head_fill, table_head_text, table_head_rule, table_head_weight.map(f32_bits), table_tabular, table_font).hash(state);
         ([f32_bits(table_pad[0]), f32_bits(table_pad[1])], table_flush_left, table_head_pad.map(|p| p.map(f32_bits)), table_full_width, table_margin.map(f32_bits)).hash(state);
         table_frame.map(|TableFrame { fill, ring, pad }| (fill, ring, f32_bits(pad))).hash(state);
         (table_bar, text_width.map(f32_bits), f32_bits(wide_fade), link_icon.map(|l| l.map(f32_bits))).hash(state);

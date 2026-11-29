@@ -67,6 +67,7 @@ pub struct TextSpec {
     pub(crate) redacted: bool,
     pub(crate) secure_revealed: bool,
     pub(crate) wrap_anywhere: bool,
+    pub(crate) balance: bool,
     /// See [`El::exact_lines`](crate::El::exact_lines): the height is its lines' own, unrounded,
     /// unless [`El::rounded_lines`](crate::El::rounded_lines) rounds it to device pixels.
     pub(crate) exact_lines: bool,

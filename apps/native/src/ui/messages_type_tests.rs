@@ -69,8 +69,13 @@ const NEXT: &str = "And tax?";
 /// A conversation of two turns with `reply` as the first turn's answer, drawn in the whole window `w` wide at
 /// `reply_size`.
 fn window_with(reply: &str, w: f32, reply_size: &str) -> rune::Runtime<State> {
+    window_with_pref(reply, w, reply_size, "auto")
+}
+
+fn window_with_pref(reply: &str, w: f32, reply_size: &str, layout_pref: &str) -> rune::Runtime<State> {
     let mut s = State::default();
     crate::scenes::ledger_scene(&mut s, false, false);
+    s.layout_pref = layout_pref.into();
     if let Some(pane) = s.ledger.as_mut() {
         pane.items = vec![
             ledger::Item::User(ASK.into()),
@@ -368,3 +373,21 @@ fn a_replys_list_item_is_the_body_size_at_every_reply_size() {
         near(words(&rt, "the cart").rect[3], want, &format!("a list item's line at {size}"));
     }
 }
+
+#[path = "reply_code_layout_tests.rs"]
+mod reply_code_layout_tests;
+
+#[path = "reply_table_layout_tests.rs"]
+mod reply_table_layout_tests;
+
+#[path = "reply_line_layout_tests.rs"]
+mod reply_line_layout_tests;
+
+#[path = "reply_block_gap_tests.rs"]
+mod reply_block_gap_tests;
+
+#[path = "reply_heading_list_tests.rs"]
+mod reply_heading_list_tests;
+
+#[path = "reply_width_curve_tests.rs"]
+mod reply_width_curve_tests;

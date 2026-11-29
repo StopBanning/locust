@@ -59,6 +59,7 @@ pub fn text(content: impl Into<String>) -> El {
         align: Align::Start,
         spans: Vec::new(),
         wrap: false,
+        balance: false,
         reveal: -1.0,
         truncate: false,
         elide: Elide::End,

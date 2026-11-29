@@ -108,12 +108,17 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             &fallback
         };
 
+        // The CSS percentage is relative to the whole window, not the pane left by the sidebar.
+        let width = cx.and_then(|cx| {
+            let compact = s.layout_compact.get();
+            cx.layout_with("app-body", move |r| thread_width(r[2], compact))
+        })
+            .unwrap_or(THREAD_MAX - 48.0);
         let transcript = if items.is_empty() && s.ledger.is_none() {
-            let width = cx.and_then(|cx| {
-                // tokens.css: --lc-thread-max-width: clamp(760px, 68vw, 840px).
-                cx.layout_with("app-body", |r| (r[2] * 0.68).clamp(760.0, 840.0))
-            }).unwrap_or(840.0);
-            crate::idle_teammate::view(s, teammate, p, width).child(approval_card(s, p))
+            // The greeting has its own measure, even with the sidebar in rail mode.
+            let greeting_width = cx.and_then(|cx| cx.layout_with("app-body", |r| thread_width(r[2], false)))
+                .unwrap_or(THREAD_MAX - 48.0);
+            crate::idle_teammate::view(s, teammate, p, greeting_width).child(approval_card(s, p))
         } else if items.is_empty() {
             let title = if let Some(pane) = &s.ledger {
                 if pane.loading {
@@ -177,7 +182,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                         col()
                             .w_full()
                             .items_center()
-                            .child(message_column(items, &teammate.name, p, s))
+                            .child(message_column(items, &teammate.name, p, s).max_w(width + 48.0))
                             .children(crate::free_offer::view(s, p))
                             .children(crate::busy_continue::view(s, p))
                             .children(crate::failure_offers::view(s, p)),
@@ -202,22 +207,22 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             transcript_box = transcript_box.child(ask_chip);
         }
 
-        // The conversation's actions sit in its header, on the right, as Electron's thread header draws them.
-        let mut actions = row()
+        // The conversation's actions sit in its header, on the right, as Electron's thread header draws them: Activity,
+        // Terminal, Changes, Browser, the folder, then More (App.tsx 0.797, "CLAUDE CODE'S ROW OF ICONS"). No clock:
+        // Electron reads the terminal back on its own when the conversation is shown or focused (terminal_panel::poll);
+        // Ask on the side is in More (header_menu::items).
+        let actions = row()
             .gap(4.0)
             .center_y()
             .child(pull_request_chip::control(s, p))
             .child(commit_panel::control(s, p))
             .children(inspector_panel::control(s, p))
-            .child(changes_panel::controls(s, p))
-            .children(review_changes::control(s, p))
-            .child(terminal_panel::runtime_controls(s, p))
             .child(terminal_panel::toggle(s, p))
-            .child(browser_panel::toggle(s, p));
-        if let Some(btn) = side_chat::header_button(s, p) {
-            actions = actions.child(btn);
-        }
-        actions = actions.children(crate::header_menu::control(s, p));
+            .children(review_changes::control(s, p))
+            .child(changes_panel::controls(s, p))
+            .child(browser_panel::toggle(s, p))
+            .children(crate::header_menu::folder_control(s, p))
+            .children(crate::header_menu::control(s, p));
         let mut status = row().w_full().center_y().gap(8.0).px(28.0).py(8.0);
         if s.flight.is_some() || s.opening_teammate.is_some() {
             status = status.child(
@@ -464,7 +469,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             picker = picker.child(row().w_full().justify_end().child(model_picker(s, &l, &id, teammate, current, model, effort, false)));
         }
 
-        let mut composer_stack = col().w_full().gap(8.0).px(24.0).pb(24.0);
+        let mut composer_stack = col().key("composer-column").w_full().gap(8.0).px(24.0).pb(24.0);
 
         composer_stack = composer_stack.children(crate::voice_panel::notices(s, p));
         if let Some(question) = crate::folder_confirmation::view(s, p) {
@@ -1076,8 +1081,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 .shrink()
                 .h_full()
                 .child(crate::home_panel::home_view(s, p))
-                .child(column(picker))
-                .child(column(composer_stack));
+                .child(column(picker, width))
+                .child(column(composer_stack, width));
         }
         col()
             .grow(1.0)
@@ -1174,10 +1179,10 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .children(crate::exchange_strip::view(s, p))
             .child(transcript_box)
             .child(terminal_panel::commands(s, p))
-            .child(column(status))
+            .child(column(status, width))
             .child(commit_panel::view(s, p).map_or_else(row, |panel| row().w_full().px(24.0).pb(8.0).child(panel)))
-            .child(column(picker))
-            .child(column(composer_stack))
+            .child(column(picker, width))
+            .child(column(composer_stack, width))
     } else {
         col()
             .grow(1.0)
@@ -1743,12 +1748,17 @@ fn enable_auto_mode(s: &mut State) {
     }
 }
 
-/// `--lc-thread-max-width`: the thread and its message box keep to one centred column, 840 points of content at any
-/// ordinary window width (`clamp(760px, 68vw, 840px)`), with their own 24-point sides.
+/// The CSS content width, before each column's 24-point gutters.
+fn thread_width(window: f32, compact: bool) -> f32 {
+    if compact { (window * 0.84).clamp(700.0, 840.0) }
+    else { (window * 0.68).clamp(760.0, 840.0) }
+}
+
+/// The ceiling for views without a measurement yet, including a headless preview.
 pub(super) const THREAD_MAX: f32 = 840.0 + 48.0;
 
-fn column(inner: El) -> El {
-    row().w_full().justify_center().child(inner.max_w(THREAD_MAX))
+fn column(inner: El, width: f32) -> El {
+    row().w_full().justify_center().child(inner.max_w(width + 48.0))
 }
 
 /// What the conversation's header is called (App.tsx `missionOwner?.name ?? shownConversationTitle ?? missionTitle(...)`):

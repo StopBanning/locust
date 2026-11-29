@@ -89,8 +89,9 @@ pub(crate) fn sidebar_inset(s: &State) -> f32 {
     if liquid(s) { GLASS_INSET } else { 0.0 }
 }
 
-/// The sidebar's Standard width.
-pub(crate) const SIDEBAR_WIDTH: f32 = 248.0;
+/// The sidebar's Standard width (tokens.css `--lc-sidebar-width: 268px`). Liquid glass draws it the inset wider, 276
+/// (shell.css `[data-look='liquid'] { --lc-sidebar-width: 276px }`), in `sidebar_width`.
+pub(crate) const SIDEBAR_WIDTH: f32 = 268.0;
 
 
 // LIQUID GLASS (Electron 0.855: main/mac-glass.ts, renderer glassPanel.ts, shell.css `[data-look='liquid']`). On a Mac
@@ -220,3 +221,7 @@ mod window_glass_tests;
 #[cfg(test)]
 #[path = "liquid_glass_tests.rs"]
 mod liquid_glass_tests;
+
+#[cfg(test)]
+#[path = "the_sidebar_is_electrons_width_tests.rs"]
+mod the_sidebar_is_electrons_width_tests;

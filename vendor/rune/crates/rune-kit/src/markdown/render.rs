@@ -104,15 +104,17 @@ fn block_key(i: usize, keys: &[String], used: &mut Vec<String>) -> String {
     cand
 }
 
-/// A block's `[top, bottom]` margins under [`BlockFlow`], or `None` for a kind it leaves to [`margins`]. (Locust patch.)
-fn flow_margins(b: &Block, f: &BlockFlow) -> Option<[f32; 2]> {
+/// A direct child's margins in the outer flex column.
+fn flow_margins(b: &Block, f: &BlockFlow) -> [f32; 2] {
     match b {
-        Block::Para(_) => Some(f.para),
-        Block::Heading(..) => Some(f.heading),
-        Block::Code(_) | Block::Diff(_) => Some(f.code),
-        Block::List { .. } => Some(f.list),
-        Block::Quote(_) => Some(f.quote),
-        _ => None,
+        Block::Para(_) => f.para,
+        Block::Heading(..) => f.heading,
+        Block::Code(_) | Block::Diff(_) => f.code,
+        Block::List { .. } => f.list,
+        Block::Quote(_) => f.quote,
+        Block::Table(_) => f.table,
+        Block::Rule => f.rule,
+        Block::Mermaid(_) | Block::Image { .. } => f.media,
     }
 }
 
@@ -316,7 +318,8 @@ impl Renderer {
     pub(super) fn blocks_in(&self, blocks: &[Block], maps: &[BlockMap], keys: &[String], top_level: bool, in_item: bool) -> El {
         let mut c = col().w_full();
         let mut prev_mb = 0.0f32;
-        let mut prev_flowed = false;
+        let flow = if top_level { self.s.flow } else { None };
+        if let Some(f) = flow { c = c.gap(f.gap); }
         let mut after_heading = false;
         let names = rendered_keys(blocks.len(), keys);
         let empty = BlockMap::None;
@@ -330,18 +333,16 @@ impl Renderer {
                     continue;
                 }
             }
-            // Locust patch: under `block_flow`, outside a list item, two named blocks sit the gap apart plus both
-            // their margins; anything else falls back to the collapsed margins below.
-            let flowed = if in_item { None } else { self.s.flow.and_then(|f| flow_margins(b, &f).map(|m| (f, m))) };
-            let (mt, mb) = match b {
-                _ if flowed.is_some() => flowed.map_or((0.0, 0.0), |(_, [t, b])| (t, b)),
-                Block::Para(_) if in_item => (if i == 0 { 0.0 } else { 8.0 }, if i == 0 { 0.0 } else { 12.0 }),
-                Block::List { .. } if in_item => (4.0, 4.0),
-                _ => margins(b, &self.s),
+            let [mt, mb] = match (flow, b) {
+                (Some(f), b) => flow_margins(b, &f),
+                (None, Block::Para(_)) if self.s.flow.is_some() => [0.0, 0.0],
+                (None, Block::Para(_)) if in_item => if i == 0 { [0.0, 0.0] } else { [8.0, 12.0] },
+                (None, Block::List { .. }) if in_item => [4.0, 4.0],
+                _ => { let (t, b) = margins(b, &self.s); [t, b] },
             };
             let top = match b {
+                _ if flow.is_some() => mt,
                 _ if i == 0 => 0.0,
-                _ if prev_flowed && flowed.is_some() => prev_mb + flowed.map_or(0.0, |(f, _)| f.gap) + mt,
                 // An image keeps its own 24 under a heading: the page zeroes the top margin of
                 // the paragraph holding it, not the image's, which collapses through.
                 Block::Heading(..) | Block::Rule | Block::Image { .. } => mt.max(prev_mb),
@@ -362,9 +363,9 @@ impl Renderer {
                 }
                 _ => self.block(b, maps.get(i).unwrap_or(&empty)),
             };
-            c = c.child(shown.key(key).mt(top));
+            let shown = shown.key(key).mt(top);
+            c = c.child(if flow.is_some() { shown.mb(mb) } else { shown });
             prev_mb = mb;
-            prev_flowed = flowed.is_some();
             after_heading = matches!(b, Block::Heading(..));
         }
         c
@@ -382,13 +383,26 @@ impl Renderer {
         };
         let spans = if shell.is_some() { Vec::new() } else { self.syntax_spans(code, source) };
         let body = self.with_reveal(tabbed(code, spans, highlights, s.code_block).font(s.code_block).color(ink));
-        let frame = col().role("code").w_full().radius(6.0).fill(fill).border(0.5, border);
-        if self.scroll_wide {
+        let (radius, stroke) = s.code_card.map_or((6.0, 0.5), |card| (card.radius, card.stroke));
+        let frame = col().role("code").w_full().radius(radius).fill(fill).border(stroke, border);
+        let frame = if s.code_card.is_some() { frame.clip_rounded(radius) } else { frame };
+        if self.scroll_wide || s.code_card.is_some() {
             // The text sizes to its longest line inside the viewport, which scrolls under the
             // padding so lines run to the frame's edge.
             let viewport = col().key("scroll").w_full().scroll_x();
             let viewport = if s.wide_fade > 0.0 { viewport.scroll_edge_fade(s.wide_fade) } else { viewport };
-            return frame.child(viewport.child(col().px(s.code_block_pad[0]).py(s.code_block_pad[1]).child(self.select(body))));
+            let badge = s.code_card.zip(source.and_then(|src| src.lang.as_deref()));
+            let [x, y] = s.code_block_pad;
+            let viewport = viewport.child(col().pl(x).pr(x + if badge.is_some() { 96.0 } else { 0.0 })
+                .py(y).child(self.select(body.no_wrap())));
+            let mut frame = frame.child(viewport);
+            if let Some((look, lang)) = badge {
+                frame = frame.child(col().key("language").pin(None, Some(7.0), Some(9.0), None)
+                    .px(7.0).py(2.0).radius(4.0).fill(look.badge_fill).border(1.0, look.badge_border)
+                    .box_shadow(rune::Shadow { x: -14.0, blur: 10.0, spread: 2.0, color: fill, ..Default::default() })
+                    .child(text(lang.to_uppercase()).font(look.badge_font).color(look.badge_text)));
+            }
+            return frame;
         }
         frame.px(s.code_block_pad[0]).py(s.code_block_pad[1]).child(self.select(body.w_full()))
     }
@@ -534,7 +548,13 @@ impl Renderer {
         };
         match b {
             Block::Para(inl) => self.para(inl, inl_map, s.body, self.flow.get().ink.unwrap_or(s.text)),
-            Block::Heading(l, inl) => self.para(inl, inl_map, s.headings[(*l as usize).clamp(1, 4) - 1], if *l >= 4 { s.muted } else { s.text }).role("heading").level(u32::from(*l)),
+            Block::Heading(l, inl) => {
+                let secondary = s.small_heading_ink.filter(|_| *l == 3);
+                let ink = secondary.unwrap_or(if *l >= 4 { s.muted } else { s.text });
+                let heading = self.para(inl, inl_map, s.headings[(*l as usize).clamp(1, 4) - 1], ink)
+                    .role("heading").level(u32::from(*l));
+                if secondary.is_some() { heading.balance_lines() } else { heading }
+            }
             Block::Code(code) => {
                 let n = self.next_source.get();
                 self.next_source.set(n + 1);
@@ -545,7 +565,11 @@ impl Renderer {
                     None => card,
                 }
             }
-            Block::Diff(src) => self.diff(src, code_map),
+            Block::Diff(src) => match map {
+                BlockMap::Diff(m, source) if s.code_card.is_some() => self.code(src, Some(source), Some(m)),
+                BlockMap::Diff(m, _) => self.diff(src, Some(m)),
+                _ => self.diff(src, None),
+            },
             Block::Mermaid(src) => {
                 let n = self.next_source.get();
                 self.next_source.set(n + 1);
@@ -571,7 +595,8 @@ impl Renderer {
                 // Outside markers end a space's width before the text, as a browser sets "1. ".
                 // Locust patch: the marker stands in the item's own font, where `list_font` sets one.
                 let item_font = s.list_body.unwrap_or(s.body);
-                let space = if s.list_outside { rune::text::measure("x x", &[], item_font, None).0 - rune::text::measure("xx", &[], item_font, None).0 } else { 0.0 };
+                let marker_font = s.marker_font.unwrap_or(item_font);
+                let space = if s.list_outside { rune::text::measure("x x", &[], marker_font, None).0 - rune::text::measure("xx", &[], marker_font, None).0 } else { 0.0 };
                 self.flow.set(Flow { lists: flow.lists + 1, inset: flow.inset + indent, ..flow });
                 let mut c = col().role("list").w_full().gap(s.list_gap);
                 let n = items.len();
@@ -587,7 +612,7 @@ impl Renderer {
                         Some(n) => format!("{}.", n + k as u64),
                         None => "•".into(),
                     };
-                    let marker = text(marker).font(item_font).color(s.muted).exact_lines().w(indent);
+                    let marker = text(marker).font(marker_font).color(s.muted).exact_lines().w(indent);
                     let marker = if s.list_outside { marker.align(Align::End).pr(space) } else { marker.align(Align::Center) };
                     // The item's place in the list says what its marker shows.
                     c = c.child(
@@ -622,7 +647,7 @@ impl Renderer {
             // A clear rule is spacing only (`hr { border: none; height: 0 }`).
             Block::Image { src, alt, title } => self.image(src, alt, title),
             Block::Rule if s.rule.a <= 0.0 => el().w_full().h(0.0),
-            Block::Rule => el().w_full().h(0.5).fill(s.rule),
+            Block::Rule => el().role("separator").w_full().h(s.rule_width).fill(s.rule),
         }
     }
 }

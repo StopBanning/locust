@@ -819,7 +819,9 @@ fn save_the_record_cancel_writes_nothing_and_command_palette_opens_it() {
 
 #[test]
 fn long_conversation_shows_prompt_rail_time_markers_and_pressing_mark_jumps() {
-    let (dirs, store, mut rt) = window();
+    let (dirs, store, mut rt) = window_without_browser_bridge("ask");
+    // At 1100 the narrower Electron column already leaves space for the rail.
+    rt.set_viewport((1010.0, 780.0), 1.0);
     let _g = native::hooks::install(store.clone(), None);
     let ledger_dir = dirs.0.join("electron/mission-ledger");
     let work = dirs.0.join("work");
@@ -886,7 +888,7 @@ fn long_conversation_shows_prompt_rail_time_markers_and_pressing_mark_jumps() {
     });
     settle(&mut rt);
 
-    // Narrow thread with sidebar open (1100px window, 888px column): no room for the rail.
+    // At this width the open sidebar leaves too little room beyond the reply.
     assert!(rt.find("prompt-rail").is_none(), "prompt rail should withhold when room < 18");
 
     // Collapsing the sidebar gives the thread room, so the prompt rail appears with 5 marks.
@@ -1817,7 +1819,9 @@ fn selecting_text_in_a_reply_asks_on_the_side_and_keeps_main_ledger_unchanged() 
     assert!(rt.find("side-chat-panel").is_none());
     assert!(rt.find("selection-ask").is_none(), "the chip goes once used");
 
-    click(&mut rt, "ask-on-side-button");
+    // Ask on the side is an entry in the header's More, as App.tsx `headerActions` offers it.
+    click(&mut rt, "thread-header-more");
+    click(&mut rt, "row-menu-item-ask-on-the-side");
     assert!(rt.find("side-chat-panel").is_some(), "expected side chat panel");
 
     click(&mut rt, "side-chat-input");
