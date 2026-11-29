@@ -449,7 +449,7 @@ impl Runtime for Apple {
             self.finish();
             return Ok(self.queued.pop_front());
         }
-        match self.lines.recv_timeout(Duration::from_millis(50)) {
+        match self.lines.recv_timeout(super::line_wait()) {
             Ok(Ok(record)) => {
                 self.accept_record(record);
                 Ok(self.queued.pop_front())

@@ -1048,7 +1048,7 @@ impl Runtime for Serve {
             .rx
             .as_ref()
             .ok_or_else(|| err("OpenCode's event stream is unavailable"))?
-            .recv_timeout(Duration::from_millis(50));
+            .recv_timeout(super::line_wait());
         // The reader marks the stream ended only after its last record was sent, so a poll that found nothing
         // after that has read every record (Electron reads the whole stream before it sees the close).
         let drained = result.is_err();

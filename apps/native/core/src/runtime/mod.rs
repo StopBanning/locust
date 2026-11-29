@@ -56,10 +56,46 @@ pub struct Event {
     pub payload: Value,
     pub thread: Option<String>,
 }
+/// How long a runtime's `next_event` waits for its agent's next line.
+const LINE_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
+
+thread_local! {
+    /// Set while the run takes only what a runtime already holds (`Runtime::ready_event`).
+    static READY_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// How long to wait for the agent's next line: `LINE_WAIT`, or nothing while the run takes only what is ready.
+pub(crate) fn line_wait() -> std::time::Duration {
+    if READY_ONLY.with(std::cell::Cell::get) { std::time::Duration::ZERO } else { LINE_WAIT }
+}
+
+/// `READY_ONLY` for as long as it lives, put back as it was after.
+struct ReadyOnly(bool);
+
+impl ReadyOnly {
+    fn enter() -> Self {
+        Self(READY_ONLY.with(|ready| ready.replace(true)))
+    }
+}
+
+impl Drop for ReadyOnly {
+    fn drop(&mut self) {
+        READY_ONLY.with(|ready| ready.set(self.0));
+    }
+}
+
 pub trait Runtime {
     fn start(&mut self, turn: &Turn) -> io::Result<()>;
     /// A timeout returns None; terminal events are explicit.
     fn next_event(&mut self) -> io::Result<Option<Event>>;
+    /// The next event this runtime already holds, without waiting for its agent to say more: `next_event` with the
+    /// agent's line wait at nothing (`line_wait`), so what it queued, then what its reader has already passed on, comes
+    /// first, and `None` means it holds nothing now. The run takes these before writing an answered card, so the words
+    /// said before the card was asked stand before its record (speed-3 row 6).
+    fn ready_event(&mut self) -> io::Result<Option<Event>> {
+        let _ready_only = ReadyOnly::enter();
+        self.next_event()
+    }
     fn stop(&mut self) -> io::Result<()>;
     fn can_steer(&self) -> bool {
         false

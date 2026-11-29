@@ -529,7 +529,7 @@ impl Cursor {
         if let Some(message) = self.control.failure() {
             return Err(err(message));
         }
-        match self.lines.recv_timeout(Duration::from_millis(50)) {
+        match self.lines.recv_timeout(super::line_wait()) {
             Ok(v) => v.map(Some),
             Err(RecvTimeoutError::Timeout) => Ok(None),
             Err(_) => Err(err("Cursor transport disconnected")),

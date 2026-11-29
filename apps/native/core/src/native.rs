@@ -4260,15 +4260,14 @@ fn flush_approvals(writer: &mut LedgerWriter, channel: &Channel, mission_id: &st
     write_approvals(writer, mission_id, channel.take_recorded_for(mission_id));
 }
 
-/// An approval flush in a run that streams (streamed-event-batches.ts): the text that came before the card is written
-/// first, so the card's record stands after it.
+/// An approval flush in a run that streams (streamed-event-batches.ts): the text that came before the cards is written
+/// first, so their records stand after it. `drive_runtime` takes what the runtime already holds into `text` first.
 fn flush_approvals_after_text(
     writer: &mut LedgerWriter,
-    channel: &Channel,
     mission_id: &str,
     text: &mut crate::long_answer_batch::StreamBatcher,
+    recorded: Vec<crate::approval::Recorded>,
 ) -> io::Result<()> {
-    let recorded = channel.take_recorded_for(mission_id);
     if recorded.is_empty() {
         return Ok(());
     }
@@ -4634,11 +4633,30 @@ fn drive_runtime(
     let mut stopped = false;
     // Text is held up to 50 ms and written in one go; anything else writes it at once, ahead of itself.
     let mut text = crate::long_answer_batch::StreamBatcher::default();
+    // Cards answered and not yet written: each waits until the runtime holds nothing the agent said before it.
+    let mut held: Vec<crate::approval::Recorded> = Vec::new();
     loop {
-        let late = text
-            .tick(std::time::Instant::now(), |batch| write_text(writer, batch))
-            .and_then(|()| flush_approvals_after_text(writer, channel, mission_id, &mut text));
+        let mut late = text.tick(std::time::Instant::now(), |batch| write_text(writer, batch));
+        // A card answered (streamed-event-batches.ts): its record stands after everything the agent said before asking.
+        // What the runtime already holds comes first, one event a pass and without waiting for more; the cards are
+        // written once it holds nothing, or ahead of the run's end, which only comes after the answer (speed-3 row 6: a
+        // card answered at once was written while the words before it still waited in the runtime's queue).
+        held.extend(channel.take_recorded_for(mission_id));
+        let mut ahead = None;
+        if late.is_ok() && !held.is_empty() {
+            match runtime.ready_event() {
+                Ok(Some(event)) if !terminal(&event.kind) => ahead = Some(Ok(Some(event))),
+                outcome => {
+                    late = flush_approvals_after_text(writer, mission_id, &mut text, std::mem::take(&mut held));
+                    if !matches!(outcome, Ok(None)) {
+                        ahead = Some(outcome);
+                    }
+                }
+            }
+        }
         if let Err(error) = &late {
+            // Tried, and said when the ledger still refuses them (approval_record_note).
+            write_approvals(writer, mission_id, std::mem::take(&mut held));
             for line in crate::ledger_failure::lines(Some(&format!("{error}.")), None, false) {
                 push_relay_notice(mission_id, &line, "warning");
             }
@@ -4663,7 +4681,10 @@ fn drive_runtime(
                 }
             }
         }
-        let event = runtime.next_event();
+        let event = match ahead {
+            Some(event) => event,
+            None => runtime.next_event(),
+        };
         // Claude Code's own commands, announced at the start of the run, kept once outside the mission's record.
         if let Some(listed) = runtime.learned_commands() {
             crate::runtime_commands::keep_learned("claude", &listed);
@@ -4683,6 +4704,7 @@ fn drive_runtime(
                     }
                 }
                 if written.is_err() || done {
+                    write_approvals(writer, mission_id, std::mem::take(&mut held));
                     flush_approvals(writer, channel, mission_id);
                     pass_on_denials(runtime, channel, mission_id);
                     finish_steer();
@@ -4850,3 +4872,7 @@ mod last_activity_tests;
 #[cfg(test)]
 #[path = "cold_start_tests.rs"]
 mod cold_start_tests;
+
+#[cfg(test)]
+#[path = "approval_order_tests.rs"]
+mod approval_order_tests;
