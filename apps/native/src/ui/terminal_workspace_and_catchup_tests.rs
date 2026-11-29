@@ -62,9 +62,8 @@ fn showing(id: Option<&str>) -> State {
     state
 }
 
-fn bring_back(state: &mut State, by_hand: bool, from: Option<&str>) {
+fn bring_back(state: &mut State, from: Option<&str>) {
     let (landed, ready) = mpsc::channel();
-    state.terminal.asked_by_hand = by_hand;
     state.terminal.catchup_from = from.map(str::to_owned);
     state.terminal.catchup.set_waker(Arc::new(move || { let _ = landed.send(()); }));
     state.terminal.catchup.request((), |()| Ok(2));
@@ -74,23 +73,14 @@ fn bring_back(state: &mut State, by_hand: bool, from: Option<&str>) {
 }
 
 #[test]
-fn manual_terminal_catch_up_confirms_import_without_refreshing_the_open_thread() {
-    let mut state = showing(Some("mission_shown"));
-    bring_back(&mut state, true, Some("mission_shown"));
-    assert_eq!(state.composer_note.as_deref(), Some("Brought back 2 terminal turns."));
-    assert_eq!(state.ledger.as_ref().unwrap().due, f64::INFINITY,
-        "the receipt answers the button without an automatic ledger refresh");
-}
-
-#[test]
 fn terminal_catch_up_does_not_put_the_previous_conversations_receipt_in_this_one() {
     let mut state = showing(Some("mission_new_selection"));
-    bring_back(&mut state, false, Some("mission_previous_selection"));
+    bring_back(&mut state, Some("mission_previous_selection"));
     assert_eq!(state.composer_note, None, "an automatic import must not speak into another thread");
     assert_eq!(state.ledger.as_ref().unwrap().due, f64::INFINITY);
 
     // Positive control: the same import on the conversation that still owns it should show and refresh.
-    bring_back(&mut state, false, Some("mission_new_selection"));
+    bring_back(&mut state, Some("mission_new_selection"));
     assert_eq!(state.composer_note.as_deref(), Some("Brought back 2 terminal turns."));
     assert_eq!(state.ledger.as_ref().unwrap().due, 0.);
 }

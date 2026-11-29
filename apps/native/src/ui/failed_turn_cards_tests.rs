@@ -179,6 +179,8 @@ fn a_limit_turn_folds_its_receipt_to_details_and_the_press_brings_it_up() {
     rt.frame(0.0);
     let opened = words(&rt.elements());
     assert!(opened.iter().any(|x| x == "DURABLE RECEIPT") && opened.iter().any(|x| x == "FAILED"), "{opened:?}");
+    // One press, as Electron's single `open`: the card's rows show at once.
+    assert!(opened.iter().any(|x| x == "Runtime") && opened.iter().any(|x| x == "Ledger"), "{opened:?}");
 }
 
 #[test]

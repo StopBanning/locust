@@ -1819,7 +1819,9 @@ fn selecting_text_in_a_reply_asks_on_the_side_and_keeps_main_ledger_unchanged() 
     assert!(rt.find("side-chat-panel").is_none());
     assert!(rt.find("selection-ask").is_none(), "the chip goes once used");
 
-    click(&mut rt, "ask-on-side-button");
+    // Ask on the side is an entry in the header's More, as App.tsx `headerActions` offers it.
+    click(&mut rt, "thread-header-more");
+    click(&mut rt, "row-menu-item-ask-on-the-side");
     assert!(rt.find("side-chat-panel").is_some(), "expected side chat panel");
 
     click(&mut rt, "side-chat-input");

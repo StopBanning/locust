@@ -9,10 +9,9 @@ pub(super) struct Panel {
     pub commands: Vec<Entry>,
     pub preview: Option<vt100::Parser>,
     pub catchup: Latest<Result<usize, String>>,
-    /// The turn the last catch-up was asked from, whether the Catch up button asked it, and whether the window had
-    /// focus at the last poll (App.tsx 0.391: asked when a conversation is shown, and again on focus).
+    /// The turn the last catch-up was asked from, and whether the window had focus at the last poll (App.tsx 0.391:
+    /// asked when a conversation is shown, and again on focus; Electron has no button that asks).
     pub asked: Option<String>,
-    pub asked_by_hand: bool,
     pub was_focused: bool,
     focus_due: bool,
     catchup_from: Option<String>,
@@ -203,7 +202,6 @@ fn ask_terminal_back(s: &mut State, can_ask: bool) {
         s.terminal.focus_due = false;
         s.terminal.asked = Some(id.clone());
         s.terminal.catchup_from = s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.clone());
-        s.terminal.asked_by_hand = false;
         s.terminal.asks += 1;
         s.terminal.catchup.request(id, |id| runtime_terminal::catch_up(&id));
     }
@@ -214,23 +212,14 @@ pub(super) fn poll(s: &mut State) -> bool {
     // Take a landed answer before sending another request. Latest would otherwise drop it.
     let can_ask = !s.terminal.catchup.is_pending();
     if can_ask && let Some(result) = s.terminal.catchup.take() {
-        let by_hand = std::mem::take(&mut s.terminal.asked_by_hand);
         let from = s.terminal.catchup_from.take();
-        let pane = s.ledger.as_mut().filter(|pane| {
-            !by_hand && from.is_some() && from == pane.conversation.conversation_id
-        });
-        match result {
-            Ok(0) | Err(_) if !by_hand => {}
-            Ok(n) if by_hand || pane.is_some() => {
-                // The settled conversation normally stops reading its ledger. Read it again only if
-                // this is still the conversation on screen, so the imported turns can be shown in it.
-                if n != 0 && let Some(pane) = pane {
-                    pane.due = 0.;
-                }
-                s.composer_note = Some(format!("Brought back {n} terminal turns."));
-            }
-            Err(e) => s.composer_note = Some(e),
-            Ok(_) => {}
+        let pane = s.ledger.as_mut().filter(|pane| from.is_some() && from == pane.conversation.conversation_id);
+        // As App.tsx's catch-up: nothing said for none or a failed read, and only into the conversation it was asked
+        // from, still on screen.
+        if let (Ok(n @ 1..), Some(pane)) = (result, pane) {
+            // The settled conversation normally stops reading its ledger. Read it again, so the imported turns show.
+            pane.due = 0.;
+            s.composer_note = Some(format!("Brought back {n} terminal turns."));
         }
         changed = true;
     }
@@ -692,17 +681,6 @@ pub(super) fn scene(s: &mut State) {
 pub(super) fn light_scene(s: &mut State) {
     scene(s);
     s.appearance = Some(false);
-}
-
-pub(super) fn runtime_controls(s: &State, p: &Palette) -> El {
-    let Some(pane) = &s.ledger else {
-        return row();
-    };
-    let id = pane.snapshot.tip.clone();
-    // TerminalDivider.tsx's clock, as an icon button. Open in terminal is the More actions menu's (0.797: the header is
-    // a row of icons), `header_menu::items`.
-    let l = crate::look::controls::Look::new(p.dark);
-    row().gap(2.).child(crate::look::controls::head_icon(&crate::look::icons::CLOCK, "Catch up terminal", "Catch up on what happened in the terminal").on_press(move|s:&mut State|{if !turn_running(s)&&!s.terminal.catchup.is_pending(){s.terminal.asked_by_hand=true;s.terminal.catchup.request(id.clone(),|id|runtime_terminal::catch_up(&id));}}).build(l.k))
 }
 
 /// What opening the conversation in a terminal offers (OpenInTerminal.tsx `TerminalOffer`): whose interface opens, the

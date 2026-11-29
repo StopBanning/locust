@@ -182,7 +182,7 @@ fn drawn(rt: &Runtime<State>) -> Vec<String> {
         .filter(|e| !e.exiting)
         .filter_map(|e| {
             let key = e.key?;
-            (key.starts_with("recent-") || (key.starts_with("sidebar-room-") && !key.starts_with("sidebar-room-title-") && !key.starts_with("sidebar-room-mark-") && !key.starts_with("sidebar-room-working-")))
+            (key.starts_with("recent-") || (key.starts_with("sidebar-room-") && !key.starts_with("sidebar-room-title-") && !key.starts_with("sidebar-room-mark-") && !key.starts_with("sidebar-room-working-") && !key.starts_with("sidebar-room-dot-")))
                 .then_some((e.rect[1], key))
         })
         .collect();
@@ -224,6 +224,14 @@ fn the_sidebar_draws_a_room_as_one_row_among_its_conversations_and_opens_it() {
     let room = rect(&rt, "sidebar-room-room_release");
     assert_eq!(room[3], 32.0);
     assert_eq!(rect(&rt, "sidebar-room-title-room_release")[0], rect(&rt, "conversation-title-mission_other_new")[0]);
+    // Its dot's slot where a conversation's is, at the left (Sidebar.tsx `roomRow`: the quiet dot when nothing runs).
+    assert_eq!(rect(&rt, "sidebar-room-dot-room_release")[0], rect(&rt, "conversation-dot-mission_other_new")[0]);
+    // Electron's geometry: `.lc-conv` 6 in, the dot 6, the people mark 20 (`.lc-conv__room`), 6 between each, so the
+    // title starts 44 into the row, and the row 14 in from the column (`.lc-sidebar__scroll` 8, `.lc-convlist` 6).
+    let row = rect(&rt, "sidebar-room-room_release");
+    assert_eq!(rect(&rt, "sidebar-room-dot-room_release")[0] - row[0], 6.0);
+    assert_eq!(rect(&rt, "sidebar-room-title-room_release")[0] - row[0], 6.0 + 6.0 + 6.0 + 20.0 + 6.0);
+    assert_eq!(row[0] - rect(&rt, "sidebar")[0], 14.0);
     assert_eq!(rect(&rt, "sidebar-room-mark-room_release")[2], 20.0);
     let help = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("sidebar-room-room_release")).and_then(|e| e.help);
     assert_eq!(help.as_deref(), Some("Release: a room with Wren and Booty"));
@@ -243,6 +251,12 @@ fn a_room_whose_answer_is_working_works_and_stands_where_that_live_answer_does()
     assert_eq!(drawn(&rt)[0], "sidebar-room-room_release");
     assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("sidebar-room-working-room_release")));
     assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("sidebar-room-working-room_fresh")));
+    // `.lc-conv__working` keeps the dot's 6 by 6 footprint, so a run starting never moves the room's name: it starts
+    // 44 into the row, as a finished room's does.
+    let working = rect(&rt, "sidebar-room-working-room_release");
+    assert_eq!((working[2], working[3]), (6.0, 6.0));
+    let row = rect(&rt, "sidebar-room-room_release");
+    assert_eq!(rect(&rt, "sidebar-room-title-room_release")[0] - row[0], 6.0 + 6.0 + 6.0 + 20.0 + 6.0);
 }
 
 #[test]

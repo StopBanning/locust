@@ -70,7 +70,8 @@ fn stands_above_a_running_row_with_an_amber_mark_and_words_even_when_nested() {
     assert_eq!(words.text.as_deref(), Some("needs you"));
     assert_eq!(words.text_color, Some(Palette::new(true).amber));
     let dot = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("conversation-needs-you-dot-waiting")).unwrap();
-    assert_eq!(dot.fill, Palette::new(true).amber);
+    // Electron's `lc-dot lc-tone-amber`: `--lc-amber-text`.
+    assert_eq!(dot.fill, crate::look::controls::Look::new(true).c("amber-text"));
     assert_eq!(drawn(&rt, "recent-waiting"), 1);
     assert_eq!(drawn(&rt, "nested-waiting"), 0, "a waiting one is never only a nested child");
     // The running one wears neither: the mark is for what waits.

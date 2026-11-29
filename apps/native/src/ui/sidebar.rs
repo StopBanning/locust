@@ -353,10 +353,16 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
     let compare = undecided_comparison(s, item);
     let blind = compare.is_some_and(|compare| compare.blind);
     let picked = compare.map_or(picked, |compare| s.compare.active_id.as_deref() == Some(&compare.compare_id));
-    // `.lc-conv`: one line, 32 high, whatever the title (the-flat-sidebar-is-written-down).
-    let mut title = row().w_full().h(CONVERSATION_ROW_HEIGHT).px(10.0).center_y().gap(8.0);
+    // `.lc-conv`: one line, 32 high, whatever the title (the-flat-sidebar-is-written-down), 6 in at each end and 6
+    // between its parts (`padding: 0 var(--lc-space-3)`, `gap: var(--lc-space-3)`), with no strip held for the `⋯`
+    // (row 53 of Colin's 28 Nov look).
+    let mut title = row().w_full().h(CONVERSATION_ROW_HEIGHT).px(ROW_END).center_y().gap(ROW_GAP);
     let owner = row_owner(s, item);
     let by = owner.as_deref().and_then(|id| s.teammates.iter().find(|mate| mate.id == id));
+    // THE DOT, at the row's left before its face, on every row (Sidebar.tsx:976-985; row 52 of Colin's 28 Nov look).
+    let unseen = conversation_keys(item).iter().any(|id| s.home.to_look_at.contains(id));
+    let dot = row_dot_of(&item.phase, item.needs_you, item.integrity_issue_count, unseen);
+    title = title.child(row_dot(p, &item.mission_id, dot));
     // Every row's mark takes the owner's face footprint (`BOT_SIZE.conversationOwner`), so titles start on one x.
     if blind {
     } else if let Some(mate) = by {
@@ -389,7 +395,8 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
     });
     if let Some(from) = &from_routine {
         let said = format!("{}{}", from[..1].to_uppercase(), &from[1..]);
-        title = title.child(row().size(14.0, 18.0).center()
+        // `.lc-conv__routine`: 12 square, 2 drawn into the gap after it.
+        title = title.child(row().size(ROW_MARK, ROW_MARK).mr(-ROW_MARK_TUCK).center()
             .child(crate::look::controls::glyph(&l, &crate::look::icons::CLOCK, 11.0, Some(l.c("text-muted"))))
             .role("img").label(said).key(format!("conversation-routine-{}", item.mission_id)));
     }
@@ -411,33 +418,24 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
     if compare.is_some() {
         title = title.child(text("vs").font(l.ty.mono).color(p.muted).label("A comparison"));
     }
+    // What follows the title, in the age's slot (`.lc-conv__age`), which steps out of sight while the `⋯` is over it.
+    let mut tail: Vec<El> = Vec::new();
     if item.needs_you {
-        // Waiting on the person: amber words where the age goes and the amber dot, in place of the shimmer or the
-        // failed mark (Sidebar.tsx `lc-conv__age lc-tone-amber` "needs you", `lc-dot lc-tone-amber`).
-        title = title
-            .child(text("needs you").font(rune::TextStyle::new(11.5, 400.0)).color(p.amber).key(format!("conversation-needs-you-{}", item.mission_id)))
-            .child(el().size(6.0, 6.0).radius(3.0).fill(p.amber).a11y_hidden().key(format!("conversation-needs-you-dot-{}", item.mission_id)));
+        // Waiting on the person: amber words where the age goes (Sidebar.tsx `lc-conv__age lc-tone-amber` "needs you");
+        // its amber dot is the row's left one.
+        tail.push(text("needs you").font(rune::TextStyle::new(11.5, 400.0)).color(p.amber).key(format!("conversation-needs-you-{}", item.mission_id)));
     } else if conversation_keys(item).iter().any(|id| crate::voice_panel::calling(s, id)) {
-        title = title.child(text("on a call").font(type_::LABEL).color(p.secondary)
+        tail.push(text("on a call").font(type_::LABEL).color(p.secondary)
             .key(format!("conversation-on-call-{}", item.mission_id)));
     } else if working && by.is_some_and(|mate| teammate_delegating(s, &mate.id)) {
         // A subagent at work is said on the conversation that sent it (Sidebar.tsx `delegating`, Yurt's #17).
-        title = title.child(text("subagent working").font(l.ty.mono).color(p.muted).key(format!("conversation-age-{}", item.mission_id)));
+        tail.push(text("subagent working").font(l.ty.mono).color(p.muted).key(format!("conversation-age-{}", item.mission_id)));
     } else if let Some((name, step, of)) =
         by.filter(|_| working && from_routine.is_some()).and_then(|mate| routine_step_of(s, &mate.id))
     {
         // A routine's run says which step it is on while it runs, where its age would be (Sidebar.tsx `runningStep`).
-        title = title.child(text(format!("step {step} of {of}")).font(l.ty.mono).color(p.muted)
+        tail.push(text(format!("step {step} of {of}")).font(l.ty.mono).color(p.muted)
             .help(format!("{name}: step {step} of {of}")).key(format!("conversation-age-{}", item.mission_id)));
-    } else if working {
-        // The dot's footprint, kept empty, so a run starting never moves the row (`.lc-conv__working`, 6 by 6).
-        title = title.child(el().size(6.0, 6.0).a11y_hidden().key(format!("conversation-working-{}", item.mission_id)));
-    } else if item.phase == "failed" {
-        title = title.child(el().size(5.0, 5.0).radius(2.5).fill(p.red));
-    } else if conversation_keys(item).iter().any(|id| s.home.to_look_at.contains(id)) {
-        // A small solid dot until the conversation is opened (Big Brother's review of 26 Nov, change 3: Electron draws
-        // nothing for a clean finish, `Sidebar.tsx:1033-1041`; the Team board's `finishedUnseen`, `Screens.tsx:637`).
-        title = title.child(el().size(6.0, 6.0).radius(3.0).fill(p.green).role("img").label("Finished while you were away").key(format!("conversation-unseen-dot-{}", item.mission_id)));
     }
     let id = item.mission_id.clone();
     // Whose it is goes in the hover with the title, as a second line no longer says it (Sidebar.tsx `hover`).
@@ -446,7 +444,14 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
         .chain(from_routine.clone())
         .collect::<Vec<_>>()
         .join(" · ");
-    if picked || s.recent_hover.as_deref() == Some(&item.mission_id) {
+    // THE ROW'S `⋯` SHOWS, AND TAKES THE AGE'S PLACE (shell.css `.lc-teammate__missionmenu`, `.lc-convrow:hover`): 22
+    // square, 4 from the row's right end, over the age's slot rather than in a strip held for it, and the age steps out
+    // of sight while it shows, so the two never blend and the title keeps the width.
+    let menu_shown = picked || s.recent_hover.as_deref() == Some(&item.mission_id);
+    for part in tail {
+        title = title.child(if menu_shown { part.opacity(0.0).a11y_hidden() } else { part });
+    }
+    if menu_shown {
         let menu_id = item.mission_id.clone();
         let menu_key = format!("org-menu-open-{menu_id}");
         title = title.child(
@@ -454,10 +459,10 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
                 .control_size(rune_kit::ControlSize::Small)
                 .on_press(move |s: &mut State| s.org_menu_id = Some(menu_id.clone()))
                 .build(l.k)
-                .key(menu_key),
+                .key(menu_key)
+                .size(ROW_MENU, ROW_MENU)
+                .pin(None, Some((CONVERSATION_ROW_HEIGHT - ROW_MENU) / 2.0), Some(ROW_MENU_RIGHT), None),
         );
-    } else {
-        title = title.child(el().size(22.0, 22.0));
     }
     let hover_id = id.clone();
     let mission = item.clone();
@@ -492,20 +497,94 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
     row_el
 }
 
+/// What a conversation row's left dot says (Sidebar.tsx:976-985 over status.ts `missionPhaseView`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RowDot {
+    /// `lc-dot lc-tone-amber`: it waits on the person.
+    NeedsYou,
+    /// `.lc-conv__working`: the dot's footprint, empty, while the title shimmers.
+    Working,
+    /// Failed or interrupted (`lc-tone-red`).
+    Red,
+    /// Completed, but its record did not read to its end (`lc-tone-amber`, "receipt incomplete").
+    Incomplete,
+    /// Finished while it was not open: Colin's approved small solid green dot (Big Brother's review of 26 Nov, change
+    /// 3; the Team board's `finishedUnseen`, Screens.tsx:637), until it is opened. Electron has none.
+    Unseen,
+    /// Cancelled (`lc-tone-muted`).
+    Cancelled,
+    /// Completed, and nothing to say (`lc-tone-blue is-quiet`: the footprint stays, the colour goes).
+    Quiet,
+}
+
+/// Electron's order: waiting first, then running, then the phase's tone (`missionPhaseView`: interrupted and failed
+/// red, cancelled muted, an incomplete record amber, else the quiet completed). The unseen mark stands where Electron
+/// would draw a cancelled or quiet dot, never over one that says something went wrong.
+pub(super) fn row_dot_of(phase: &str, needs_you: bool, integrity_issues: u32, unseen: bool) -> RowDot {
+    if needs_you {
+        return RowDot::NeedsYou;
+    }
+    match phase {
+        "running" => RowDot::Working,
+        "interrupted" | "failed" => RowDot::Red,
+        "cancelled" if unseen => RowDot::Unseen,
+        "cancelled" => RowDot::Cancelled,
+        _ if integrity_issues > 0 => RowDot::Incomplete,
+        _ if unseen => RowDot::Unseen,
+        _ => RowDot::Quiet,
+    }
+}
+
+/// `.lc-dot` (6 round) in its row's left slot, `.lc-conv > .lc-dot { flex: none }`; a running row's is empty.
+pub(super) const ROW_DOT: f32 = 6.0;
+
+/// The row's left dot, drawn: hidden from a screen reader as Electron's spans are, except Colin's unseen mark, which
+/// says what it means.
+pub(super) fn row_dot(p: &Palette, id: &str, dot: RowDot) -> El {
+    let l = crate::look::controls::Look::new(p.dark);
+    let spot = |fill: rune::Color, key: String| {
+        el().size(ROW_DOT, ROW_DOT).radius(ROW_DOT / 2.0).fill(fill).a11y_hidden().key(key)
+    };
+    match dot {
+        RowDot::NeedsYou => spot(l.c("amber-text"), format!("conversation-needs-you-dot-{id}")),
+        RowDot::Working => el().size(ROW_DOT, ROW_DOT).a11y_hidden().key(format!("conversation-working-{id}")),
+        RowDot::Red => spot(l.c("red-text"), format!("conversation-dot-{id}")),
+        RowDot::Incomplete => spot(l.c("amber-text"), format!("conversation-dot-{id}")),
+        RowDot::Cancelled => spot(l.c("text-muted"), format!("conversation-dot-{id}")),
+        RowDot::Quiet => spot(rune::Color::TRANSPARENT, format!("conversation-dot-{id}")),
+        RowDot::Unseen => el().size(ROW_DOT, ROW_DOT).radius(ROW_DOT / 2.0).fill(p.green).role("img")
+            .label("Finished while you were away").key(format!("conversation-unseen-dot-{id}")),
+    }
+}
+
 /// `.lc-conv`'s height: one line, never two.
 pub(super) const CONVERSATION_ROW_HEIGHT: f32 = 32.0;
+/// `.lc-conv`'s padding at each end (`var(--lc-space-3)`).
+pub(super) const ROW_END: f32 = 6.0;
+/// `.lc-conv`'s gap between its parts (`var(--lc-space-3)`).
+pub(super) const ROW_GAP: f32 = 6.0;
+/// The list's inset from the column's sides: `.lc-sidebar__scroll`'s 8 and `.lc-convlist`'s 6.
+pub(super) const LIST_INSET: f32 = 14.0;
+/// The row's `⋯` (`.lc-teammate__missionmenu`): 22 square, `right: 4px`.
+pub(super) const ROW_MENU: f32 = 22.0;
+pub(super) const ROW_MENU_RIGHT: f32 = 4.0;
+/// A routine's clock and an app's plug before the title (`.lc-conv__routine`): 12 square, `margin-right: calc(-1 *
+/// var(--lc-space-1))`.
+pub(super) const ROW_MARK: f32 = 12.0;
+pub(super) const ROW_MARK_TUCK: f32 = 2.0;
 /// `BOT_SIZE.conversationOwner`: the owner's face on a row, and the footprint every stand-in for it takes.
 pub(super) const OWNER_FACE: f32 = 20.0;
 
 /// What the plug on an app-started row says (Sidebar.tsx's aria-label and title).
 const APP_STARTED: &str = "Started by another app through Locust";
 
-/// The plug is shared by the wide sidebar and the compact rail’s conversation flyout.
+/// The plug is shared by the wide sidebar and the compact rail’s conversation flyout (both `.lc-conv__routine
+/// .lc-conv__app`: 12 square, 2 drawn into the gap after it).
 pub(super) fn app_origin_mark(s: &State, l: &crate::look::controls::Look, key: String) -> El {
-    let plug = row().size(14.0, 18.0).center()
+    let plug = row().size(ROW_MARK, ROW_MARK).center()
         .child(crate::look::controls::glyph(l, &crate::look::icons::PLUG, 11.0, Some(l.c("text-muted"))))
         .role("img").label(APP_STARTED).key(key.clone());
-    crate::hover::tip(s, l, &key, APP_STARTED, plug)
+    crate::hover::tip(s, l, &key, APP_STARTED, plug).mr(-ROW_MARK_TUCK)
 }
 
 /// Sidebar.tsx's Conversation source menu: offered once any conversation came from another app, or while it narrows.
@@ -1075,7 +1154,9 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
     let groups_shown = !s.org.groups.is_empty() && !s.org.groups_unreadable;
 
     // An ungrouped list has no extra heading or refresh control (Sidebar.tsx).
-    let mut recent = col().w_full().px(10.0).pb(16.0).gap(2.0);
+    // `.lc-sidebar__scroll { padding: 0 var(--lc-space-4) }` and `.lc-convlist { padding: … var(--lc-space-3) }`: the
+    // list, its rows and its notes stand 14 in from the column's sides.
+    let mut recent = col().w_full().px(LIST_INSET).pb(16.0).gap(2.0);
 
     // A source narrowing says which, before the rest of the line or the count (Sidebar.tsx `narrowing`): one sentence
     // for the face and the search together, with the count, and one Clear for both.
@@ -2354,3 +2435,11 @@ mod sidebar_deleted_org_tests;
 #[cfg(test)]
 #[path = "sidebar_chrome_tests.rs"]
 mod sidebar_chrome_tests;
+
+#[cfg(test)]
+#[path = "sidebar_title_room_tests.rs"]
+mod sidebar_title_room_tests;
+
+#[cfg(test)]
+#[path = "sidebar_dot_slot_tests.rs"]
+mod sidebar_dot_slot_tests;
