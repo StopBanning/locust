@@ -156,3 +156,156 @@ fn the_delete_confirmation_stays_below_the_account_you_picked() {
     let ([_, y_confirm, _, _], _) = rt.presented("account-remove-confirm").unwrap();
     assert!(y_confirm > y_work + h_work);
 }
+
+/// Whether the element with this key is drawn faded, as a disabled `.lc-button` is.
+fn faded(rt: &Runtime<State>, key: &str) -> bool {
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no element {key}")).opacity < 0.9
+}
+
+/// Settings › AI agents open in the real window, on these accounts.
+fn agents_page(root: &Path, accounts: Accounts) -> Runtime<State> {
+    use_accounts(accounts);
+    let data = root.join("data");
+    std::fs::create_dir_all(data.join("electron")).unwrap();
+    let mut s = State::default();
+    s.data = Some(crate::store::Store::new(data.join("native"), data.join("electron")).unwrap());
+    let mut rt = Runtime::new(s, crate::view, (1100.0, 900.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.update(|s, _| {
+        crate::settings_panel::open(s);
+        s.settings_panel.page = crate::settings_pages::SettingsPageId::from_str("runtimes");
+    });
+    settle(&mut rt);
+    rt
+}
+
+fn scratch(name: &str) -> std::path::PathBuf {
+    let root = std::env::temp_dir().join(format!("locust-{name}-{}-{}", std::process::id(), locust_core::invariants::unique_nanos()));
+    std::fs::create_dir_all(&root).unwrap();
+    root
+}
+
+// case: shows the agent-owned sign-in card without starting a login on render
+#[test]
+fn the_card_draws_a_new_and_a_waiting_account_and_starts_no_sign_in() {
+    let _reset = test_guard();
+    let root = scratch("accounts-card");
+    let logins = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = logins.clone();
+    let login: Arc<locust_core::agent_accounts::Login> = Arc::new(move |_: Agent, _: &Path, _: &[(&'static str, String)], _done: Box<dyn FnOnce(bool) + Send>| {
+        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(Box::new(|| {}) as Cancel)
+    });
+    let added = Accounts::new(&root, login, Box::new(|| None), Box::new(|_, _| false));
+    let work = added.add("codex", "Work").unwrap().id;
+    let personal = added.add("codex", "Personal").unwrap().id;
+    // Personal's sign-in is under way: its browser is open and the agent has not answered.
+    added.login(&personal).unwrap();
+    assert_eq!(logins.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let mut rt = agents_page(&root, added);
+    for _ in 0..20 {
+        rt.frame(0.05);
+    }
+    let (w, p) = (work[8..16].to_owned(), personal[8..16].to_owned());
+    let work_row = text_in(&rt, &format!("account-{w}"));
+    assert!(work_row.contains("Work") && work_row.contains("Ready to sign in."), "{work_row}");
+    assert!(work_row.contains("Sign in") && work_row.contains("Rename") && work_row.contains("Remove"), "{work_row}");
+    let personal_row = text_in(&rt, &format!("account-{p}"));
+    assert!(personal_row.contains("Finish signing in in your browser. This waits for the agent."), "{personal_row}");
+    assert!(personal_row.contains("Cancel sign-in") && personal_row.contains("Rename"), "{personal_row}");
+    // Electron draws Remove on a waiting account, disabled: it is there, and it cannot be pressed.
+    assert!(faded(&rt, &format!("account-remove-{p}")), "Remove waits for the sign-in");
+    click(&mut rt, &format!("account-remove-{p}"));
+    assert!(rt.find("account-remove-confirm").is_none(), "a disabled Remove asks nothing");
+    assert!(!faded(&rt, &format!("account-remove-{w}")));
+    assert!(text_in(&rt, "accounts-codex").contains("Add another account"));
+    assert_eq!(logins.load(std::sync::atomic::Ordering::SeqCst), 1, "drawing the card starts no sign-in");
+    clear_accounts();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// case: hides added routes under organization policy while saying why Add is unavailable
+#[test]
+fn under_the_organization_s_policy_every_control_is_drawn_disabled_and_says_why() {
+    let _reset = test_guard();
+    let root = scratch("accounts-policy");
+    let added = Accounts::new(&root, Arc::new(|_, _, _, _| Ok(Box::new(|| {}) as Cancel)), Box::new(|| None), Box::new(|_, _| false));
+    let work = added.add("codex", "Work").unwrap().id;
+    let mut policy = locust_core::org_policy::PolicyState { path: "/policy.json".into(), present: true, policy: Default::default(), error: None };
+    policy.policy.insert("accounts".into(), serde_json::json!(false));
+    locust_core::org_policy::use_policy_on_this_thread(Some(policy));
+    let mut rt = agents_page(&root, added);
+    let w = work[8..16].to_owned();
+    let said = text_in(&rt, "accounts-codex");
+    assert!(said.contains("Set by your organization"), "{said}");
+    for key in ["account-add-another-codex".to_owned(), format!("account-sign-in-{w}"), format!("account-rename-{w}")] {
+        assert!(faded(&rt, &key), "{key} is drawn disabled");
+    }
+    // Remove is not the organization's to stop (Electron disables it only while a sign-in waits).
+    assert!(!faded(&rt, &format!("account-remove-{w}")));
+    click(&mut rt, "account-add-another-codex");
+    assert!(rt.state.agent_accounts.adding.is_none(), "a disabled Add opens no name");
+    click(&mut rt, &format!("account-rename-{w}"));
+    assert!(rt.state.agent_accounts.editing.is_none(), "a disabled Rename opens no name");
+    locust_core::org_policy::use_policy_on_this_thread(None);
+    rt.update(|_, _| {});
+    settle(&mut rt);
+    assert!(!text_in(&rt, "accounts-codex").contains("Set by your organization"));
+    assert!(!faded(&rt, "account-add-another-codex"));
+    clear_accounts();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// Electron's own test for these words reads its source for "this PC" (a-mac-says-menu-bar-and-log-in.test.tsx); this one
+// reads what the card draws.
+#[test]
+fn this_machine_s_row_names_the_machine_and_says_what_uses_it() {
+    use locust_core::machine_words::{machine_words, this_machine};
+    assert_eq!(this_sign_in(machine_words(Some("darwin"))), "This Mac's sign-in");
+    assert_eq!(this_sign_in(machine_words(Some("win32"))), "This PC's sign-in");
+    let max = "account_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let mut s = State::default();
+    s.agent_accounts.accounts = vec![Account { id: max.into(), agent: Agent::Claude, name: "Max".into(), state: AccountState::Ready }];
+    let mut rt = Runtime::new(s, |s, _| agent_block(s, &crate::look::controls::Look::new(true), Agent::Claude, "Claude Code accounts"),
+        (1000.0, 850.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let own = text_in(&rt, "account-this-computer-claude");
+    assert!(own.contains(&this_sign_in(this_machine())), "{own}");
+    assert!(own.contains("New conversations use this, and a teammate with no account picked."), "{own}");
+    rt.update(|s, _| s.agent_accounts.for_new = vec![max.into()]);
+    rt.frame(0.0);
+    let own = text_in(&rt, "account-this-computer-claude");
+    assert!(own.contains("Used when a conversation picks it.") && !own.contains("New conversations use this"), "{own}");
+    click(&mut rt, "account-remove-aaaaaaaa");
+    let asked = text_in(&rt, "account-remove-confirm");
+    assert!(asked.contains(&format!("{} and your project files stay where they are.", this_sign_in(this_machine()))), "{asked}");
+    assert!(!asked.contains("This computer's"), "{asked}");
+}
+
+// Electron draws the accounts under an agent only when it is installed (Screens.tsx `runtime.installed &&`).
+#[test]
+fn an_agent_that_is_not_installed_has_no_accounts_card() {
+    let _reset = test_guard();
+    let root = scratch("accounts-installed");
+    let added = Accounts::new(&root, Arc::new(|_, _, _, _| Ok(Box::new(|| {}) as Cancel)), Box::new(|| None), Box::new(|_, _| false));
+    let mut rt = agents_page(&root, added);
+    assert!(rt.find("accounts-claude").is_some() && rt.find("accounts-codex").is_some(), "before the agents are known, both");
+    let found = |id: &str, installed: bool| locust_core::agents::Found {
+        id: id.into(),
+        display_name: id.into(),
+        installed,
+        version: None,
+        auth: locust_core::agents::Auth::Authenticated,
+        ready: installed,
+        status: if installed { locust_core::agents::Probe::Ready } else { locust_core::agents::Probe::Missing },
+        unsupported_note: None,
+        through_cli: false,
+        checking: false,
+    };
+    rt.update(|s, _| s.settings_panel.agents = Some(vec![found("codex", true), found("claude", false)]));
+    settle(&mut rt);
+    assert!(rt.find("accounts-codex").is_some());
+    assert!(rt.find("accounts-claude").is_none(), "Claude Code is not installed");
+    clear_accounts();
+    let _ = std::fs::remove_dir_all(&root);
+}

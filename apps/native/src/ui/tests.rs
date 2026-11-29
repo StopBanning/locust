@@ -799,9 +799,12 @@ fn an_added_account_is_named_in_the_picker_and_respects_policy_and_limits() {
     for _ in 0..40 {
         rt.frame(0.05);
     }
-    assert!(rt.find("account-add-another-codex").is_none(), "policy must hide Add account");
+    // Electron draws Add disabled under the policy and says why (AgentAccountsSettings.tsx, ManagedPolicyNote).
+    assert!(rt.find("account-add-another-codex").is_some(), "Add stays, disabled");
     let accounts_text = text_in(&rt, "accounts-codex").join(" | ");
-    assert!(accounts_text.contains("This computer's sign-in") && accounts_text.contains("Work"), "{accounts_text}");
+    let own = crate::agent_accounts_card::this_sign_in(locust_core::machine_words::this_machine());
+    assert!(accounts_text.contains(&own) && accounts_text.contains("Work"), "{accounts_text}");
+    assert!(accounts_text.contains("Set by your organization"), "{accounts_text}");
     let short_work = &work.id[8..16];
     let (sx, sy) = rt.find(&format!("account-sign-in-{short_work}")).expect("Sign in button");
     rt.pointer_down(sx, sy);
