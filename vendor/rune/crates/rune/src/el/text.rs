@@ -248,6 +248,14 @@ impl El {
         }
         self
     }
+    /// Even out a short heading's wrapped lines without adding lines or changing its text.
+    pub fn balance_lines(mut self) -> Self {
+        if let Some(t) = &mut self.text {
+            t.wrap = true;
+            t.balance = true;
+        }
+        self
+    }
     /// Whether this is text that wraps (`.wrap()`), for containers that let such text shrink
     /// to their width.
     pub fn wraps(&self) -> bool {

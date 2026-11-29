@@ -82,7 +82,13 @@ Run Rune's tests in the copy with `cargo test -p rune --lib system_material` fro
   body sets them and a list item keeps the body size. Additive like the rest; to drop it, remove the copy and its patch line
   and go back to rune-kit's own margins.
 
-So the copy now differs from the pin in seven ways, plus the rune-kit copy and its one change (29 Nov). The two notes below were written for the first
+- Reply look follow-up (29 Nov): optional fenced code cards and unwrapped table scrollers,
+  opt-in prose line breaks in the saved and streaming parser, flex gaps for all outer Markdown
+  blocks, and separate list marker and small-heading styles. Rune's no-wrap and balanced-heading
+  modes are opt-in. Locust exercises them through the mounted window; other Markdown readers
+  keep their defaults.
+
+The two notes below were written for the first
 two; the later ones are additive in the same way.
 
 **To offer it upstream:** both changes are additive; the diff of the second commit under `vendor/rune`, without the

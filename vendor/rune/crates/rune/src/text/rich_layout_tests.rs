@@ -43,3 +43,25 @@ fn wrap_anywhere_keeps_word_breaks_and_defaults_match_layout_rich() {
     let with = ts.layout_rich_with(WORDS, &[], style, 2.0, Some(240.0), RichLayoutOptions::new().align(Alignment::Center));
     assert!(Rc::ptr_eq(&aligned, &with), "align matches layout_aligned");
 }
+
+#[test]
+fn balanced_headings_keep_the_line_count_and_even_their_widths() {
+    let s = "One two three four five six seven eight nine ten";
+    let mut ts = TextSystem::default();
+    let plain = crate::text(s).wrap();
+    let balanced = crate::text(s).balance_lines();
+    let widest = |l: &Layout<Ink>| l.lines().map(|line| line.metrics().advance - line.metrics().hanging_advance)
+        .fold(0.0_f32, f32::max);
+    // Try widths at the wide side of a two-line layout. At least one gives an
+    // obviously unbalanced greedy result, independent of the local font.
+    let measure = ts.layout_for_spec(plain.text.as_ref().unwrap(), 1.0, None, Alignment::Start).full_width();
+    let mut spread_shrank = false;
+    for ratio in [0.65, 0.7, 0.75, 0.8, 0.85] {
+        let w = Some(measure * ratio);
+        let a = ts.layout_for_spec(plain.text.as_ref().unwrap(), 1.0, w, Alignment::Start);
+        let b = ts.layout_for_spec(balanced.text.as_ref().unwrap(), 1.0, w, Alignment::Start);
+        assert_eq!(a.len(), b.len(), "balancing must not add lines");
+        spread_shrank |= widest(&b) + 4.0 < widest(&a);
+    }
+    assert!(spread_shrank, "balancing makes a long first line shorter");
+}

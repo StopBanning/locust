@@ -46,6 +46,8 @@ pub struct MarkdownStyle {
     // Locust patch: blocks laid out as a flex column (`block_flow`), and a list item's own font (`list_font`).
     pub(super) flow: Option<BlockFlow>,
     pub(super) list_body: Option<TextStyle>,
+    pub(super) marker_font: Option<TextStyle>,
+    pub(super) small_heading_ink: Option<Color>,
     pub(super) strong_weight: f32,
     pub(super) table_outline: Option<Color>,
     pub(super) table_rule: Color,
@@ -232,6 +234,8 @@ impl MarkdownStyle {
             list_gap: 4.0,
             flow: None,
             list_body: None,
+            marker_font: None,
+            small_heading_ink: None,
             strong_weight: 670.0,
             table_outline: Some(c.border_muted),
             table_rule: c.border_muted,
@@ -436,6 +440,19 @@ impl MarkdownStyle {
         self.list_body = Some(f);
         self
     }
+
+    /// Separate the marker's voice from the list item's words.
+    pub fn list_marker_font(mut self, font: TextStyle) -> Self {
+        self.marker_font = Some(font);
+        self
+    }
+
+    /// Use secondary ink and balanced lines for the third heading.
+    pub fn small_heading(mut self, ink: Color) -> Self {
+        self.small_heading_ink = Some(ink);
+        self
+    }
+
     /// Blocks outside list items (at the top level and inside quotes) laid out as a flex column (see
     /// [`BlockFlow`]) instead of with collapsed margins. (Locust patch.)
     pub fn block_flow(mut self, flow: BlockFlow) -> Self {
@@ -658,6 +675,8 @@ impl std::hash::Hash for MarkdownStyle {
             list_gap,
             flow,
             list_body,
+            marker_font,
+            small_heading_ink,
             strong_weight,
             table_outline,
             table_rule,
@@ -705,7 +724,7 @@ impl std::hash::Hash for MarkdownStyle {
         f32_bits(rule_width).hash(state);
         flow.map(|BlockFlow { gap, para, heading, code, list, quote, table, rule, media }|
             (f32_bits(gap), [para, heading, code, list, quote, table, rule, media].map(|m| m.map(f32_bits)))).hash(state);
-        list_body.hash(state);
+        (list_body, marker_font, small_heading_ink).hash(state);
         [inline_code_scale, inline_code_weight, inline_code_pad, code_block_pad[0], code_block_pad[1], list_indent, list_gap, strong_weight, table_min_column]
             .map(f32_bits)
             .hash(state);

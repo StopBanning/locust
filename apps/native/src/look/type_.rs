@@ -102,6 +102,8 @@ pub const REPLY_INLINE_CODE_SCALE: f32 = 0.92;
 /// A list item's words in a reply: an `li`'s text is not a `p`, so `.lc-agentline p` never reaches it and it keeps the
 /// body's `--lc-text-body` (13.5) on `--lc-leading-prose`, at every reply size.
 pub const REPLY_LIST: TextStyle = TextStyle::new(REPLY_BASE_PX, 400.0).lh(REPLY_BASE_PX * LEADING);
+/// An outside list marker uses the mono caption token on the item's own line.
+pub const REPLY_LIST_MARKER: TextStyle = TextStyle::new(11.5, 400.0).mono().lh(REPLY_LIST.line_height);
 
 #[cfg(test)]
 #[path = "type_tests.rs"]

@@ -548,7 +548,13 @@ impl Renderer {
         };
         match b {
             Block::Para(inl) => self.para(inl, inl_map, s.body, self.flow.get().ink.unwrap_or(s.text)),
-            Block::Heading(l, inl) => self.para(inl, inl_map, s.headings[(*l as usize).clamp(1, 4) - 1], if *l >= 4 { s.muted } else { s.text }).role("heading").level(u32::from(*l)),
+            Block::Heading(l, inl) => {
+                let secondary = s.small_heading_ink.filter(|_| *l == 3);
+                let ink = secondary.unwrap_or(if *l >= 4 { s.muted } else { s.text });
+                let heading = self.para(inl, inl_map, s.headings[(*l as usize).clamp(1, 4) - 1], ink)
+                    .role("heading").level(u32::from(*l));
+                if secondary.is_some() { heading.balance_lines() } else { heading }
+            }
             Block::Code(code) => {
                 let n = self.next_source.get();
                 self.next_source.set(n + 1);
@@ -589,7 +595,8 @@ impl Renderer {
                 // Outside markers end a space's width before the text, as a browser sets "1. ".
                 // Locust patch: the marker stands in the item's own font, where `list_font` sets one.
                 let item_font = s.list_body.unwrap_or(s.body);
-                let space = if s.list_outside { rune::text::measure("x x", &[], item_font, None).0 - rune::text::measure("xx", &[], item_font, None).0 } else { 0.0 };
+                let marker_font = s.marker_font.unwrap_or(item_font);
+                let space = if s.list_outside { rune::text::measure("x x", &[], marker_font, None).0 - rune::text::measure("xx", &[], marker_font, None).0 } else { 0.0 };
                 self.flow.set(Flow { lists: flow.lists + 1, inset: flow.inset + indent, ..flow });
                 let mut c = col().role("list").w_full().gap(s.list_gap);
                 let n = items.len();
@@ -605,7 +612,7 @@ impl Renderer {
                         Some(n) => format!("{}.", n + k as u64),
                         None => "•".into(),
                     };
-                    let marker = text(marker).font(item_font).color(s.muted).exact_lines().w(indent);
+                    let marker = text(marker).font(marker_font).color(s.muted).exact_lines().w(indent);
                     let marker = if s.list_outside { marker.align(Align::End).pr(space) } else { marker.align(Align::Center) };
                     // The item's place in the list says what its marker shows.
                     c = c.child(

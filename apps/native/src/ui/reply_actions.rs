@@ -1087,6 +1087,8 @@ pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
         .list_nested_indent(12.0, 12.0)
         .quote(p.hairline, 2.0, 6.0, p.secondary)
         .list_font(type_::REPLY_LIST)
+        .list_marker_font(type_::REPLY_LIST_MARKER)
+        .small_heading(p.secondary)
         .rule_width(1.0)
         .block_flow(REPLY_FLOW)
 }
