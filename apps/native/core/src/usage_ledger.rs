@@ -41,11 +41,14 @@ fn read_jsonl(path: &Path) -> Option<Vec<Value>> {
     )
 }
 
-/// The lines of one ledger that `usage_windows_from` reads: the mission's `mission.created` record and the two event
-/// kinds that carry a usage reading. Every other line (messages, tools, outputs: nearly all of a ledger) is passed over
-/// before it is parsed, so a reading of the usage windows holds a few records per mission, never whole ledgers
-/// (speed-4: whole ledgers held 2.4 GB at launch on about 600 MB of them).
-pub(crate) fn usage_window_lines(path: &Path) -> Option<Vec<Value>> {
+/// The words that mark the lines `usage_windows_from` reads: the mission's `mission.created` record and the two event
+/// kinds that carry a usage reading.
+pub(crate) const USAGE_WINDOW_WORDS: &[&str] = &["mission.created", ".usage_window", "temporary-rate-limit"];
+
+/// The lines of one ledger that hold one of `words`, parsed. Every other line (messages, tools, outputs: nearly all of
+/// a ledger) is passed over before it is parsed, so a reader that needs a few kinds of record holds a few records per
+/// mission, never whole ledgers (speed-4: whole ledgers held 2.4 GB at launch on about 600 MB of them).
+pub(crate) fn ledger_lines_with(path: &Path, words: &[&str]) -> Option<Vec<Value>> {
     let file = fs::File::open(path).ok()?;
     let mut buf = String::new();
     file.take(MAX_FILE + 1).read_to_string(&mut buf).ok()?;
@@ -54,16 +57,19 @@ pub(crate) fn usage_window_lines(path: &Path) -> Option<Vec<Value>> {
     }
     Some(
         buf.lines()
-            .filter(|line| {
-                line.contains("mission.created") || line.contains(".usage_window") || line.contains("temporary-rate-limit")
-            })
+            .filter(|line| words.iter().any(|word| line.contains(word)))
             .filter_map(|line| serde_json::from_str(line.trim()).ok())
             .collect(),
     )
 }
 
-/// `usage_window_lines` for each mission in a ledger folder, keyed by mission id.
-fn usage_window_records(dir: &Path) -> Vec<(String, Vec<Value>)> {
+/// `ledger_lines_with` the usage-window words.
+pub(crate) fn usage_window_lines(path: &Path) -> Option<Vec<Value>> {
+    ledger_lines_with(path, USAGE_WINDOW_WORDS)
+}
+
+/// `ledger_lines_with` for each mission in one ledger folder, keyed by mission id.
+pub(crate) fn dir_lines_with(dir: &Path, words: &[&str]) -> Vec<(String, Vec<Value>)> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -73,9 +79,16 @@ fn usage_window_records(dir: &Path) -> Vec<(String, Vec<Value>)> {
         .filter(|path| path.extension().and_then(|e| e.to_str()) == Some("jsonl"))
         .filter_map(|path| {
             let id = path.file_stem().and_then(|s| s.to_str()).filter(|id| safe_id(id))?.to_owned();
-            Some((id, usage_window_lines(&path)?))
+            Some((id, ledger_lines_with(&path, words)?))
         })
         .collect()
+}
+
+/// `dir_lines_with` over both ledgers, this app's copy of a mission winning over Electron's, as in `collect_missions`.
+pub(crate) fn missions_with(store: &Store, words: &[&str]) -> Vec<Vec<Value>> {
+    let mut missions: HashMap<String, Vec<Value>> = dir_lines_with(&electron_ledger(store), words).into_iter().collect();
+    missions.extend(dir_lines_with(&store.root().join("mission-ledger"), words));
+    missions.into_values().collect()
 }
 
 fn token_count(value: &Value) -> Option<u64> {
@@ -500,10 +513,7 @@ pub fn usage_windows(store: &Store) -> HashMap<String, String> {
             }
         }
     }
-    // This app's ledger wins over Electron's for a mission both hold, as in `collect_missions`.
-    let mut missions: HashMap<String, Vec<Value>> = usage_window_records(&electron_ledger(store)).into_iter().collect();
-    missions.extend(usage_window_records(&store.root().join("mission-ledger")));
-    let records: Vec<Vec<Value>> = missions.into_values().collect();
+    let records = missions_with(store, USAGE_WINDOW_WORDS);
     for (key, said) in usage_windows_from(&records) {
         if merged.get(&key).is_none_or(|before| reading_at(&said) >= reading_at(before)) {
             merged.insert(key, said);
