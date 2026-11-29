@@ -104,6 +104,18 @@ fn block_key(i: usize, keys: &[String], used: &mut Vec<String>) -> String {
     cand
 }
 
+/// A block's `[top, bottom]` margins under [`BlockFlow`], or `None` for a kind it leaves to [`margins`]. (Locust patch.)
+fn flow_margins(b: &Block, f: &BlockFlow) -> Option<[f32; 2]> {
+    match b {
+        Block::Para(_) => Some(f.para),
+        Block::Heading(..) => Some(f.heading),
+        Block::Code(_) | Block::Diff(_) => Some(f.code),
+        Block::List { .. } => Some(f.list),
+        Block::Quote(_) => Some(f.quote),
+        _ => None,
+    }
+}
+
 /// (margin-top, margin-bottom) per block, collapsed like CSS margins.
 pub(super) fn margins(b: &Block, s: &MarkdownStyle) -> (f32, f32) {
     match b {
@@ -304,6 +316,7 @@ impl Renderer {
     pub(super) fn blocks_in(&self, blocks: &[Block], maps: &[BlockMap], keys: &[String], top_level: bool, in_item: bool) -> El {
         let mut c = col().w_full();
         let mut prev_mb = 0.0f32;
+        let mut prev_flowed = false;
         let mut after_heading = false;
         let names = rendered_keys(blocks.len(), keys);
         let empty = BlockMap::None;
@@ -317,13 +330,18 @@ impl Renderer {
                     continue;
                 }
             }
+            // Locust patch: under `block_flow`, outside a list item, two named blocks sit the gap apart plus both
+            // their margins; anything else falls back to the collapsed margins below.
+            let flowed = if in_item { None } else { self.s.flow.and_then(|f| flow_margins(b, &f).map(|m| (f, m))) };
             let (mt, mb) = match b {
+                _ if flowed.is_some() => flowed.map_or((0.0, 0.0), |(_, [t, b])| (t, b)),
                 Block::Para(_) if in_item => (if i == 0 { 0.0 } else { 8.0 }, if i == 0 { 0.0 } else { 12.0 }),
                 Block::List { .. } if in_item => (4.0, 4.0),
                 _ => margins(b, &self.s),
             };
             let top = match b {
                 _ if i == 0 => 0.0,
+                _ if prev_flowed && flowed.is_some() => prev_mb + flowed.map_or(0.0, |(f, _)| f.gap) + mt,
                 // An image keeps its own 24 under a heading: the page zeroes the top margin of
                 // the paragraph holding it, not the image's, which collapses through.
                 Block::Heading(..) | Block::Rule | Block::Image { .. } => mt.max(prev_mb),
@@ -333,8 +351,20 @@ impl Renderer {
             if top_level {
                 self.current_block_key.replace(key.clone().into());
             }
-            c = c.child(self.block(b, maps.get(i).unwrap_or(&empty)).key(key).mt(top));
+            // Locust patch: a list item's first paragraph in the list font, where one is set.
+            let shown = match (b, self.s.list_body) {
+                (Block::Para(inl), Some(font)) if in_item && i == 0 => {
+                    let inl_map = match maps.get(i) {
+                        Some(BlockMap::Inline(m)) => Some(m),
+                        _ => None,
+                    };
+                    self.para(inl, inl_map, font, self.flow.get().ink.unwrap_or(self.s.text))
+                }
+                _ => self.block(b, maps.get(i).unwrap_or(&empty)),
+            };
+            c = c.child(shown.key(key).mt(top));
             prev_mb = mb;
+            prev_flowed = flowed.is_some();
             after_heading = matches!(b, Block::Heading(..));
         }
         c
@@ -461,7 +491,7 @@ impl Renderer {
             .size(t.size, t.size)
             .ml(t.left)
             .mr((indent - t.left - t.size).max(0.0))
-            .mt(t.top.unwrap_or(((self.s.body.line_height - t.size) * 0.5).max(0.0)))
+            .mt(t.top.unwrap_or(((self.s.list_body.unwrap_or(self.s.body).line_height - t.size) * 0.5).max(0.0)))
             .center()
             .radius(t.radius)
             .fill(fill)
@@ -539,7 +569,9 @@ impl Renderer {
                     _ => s.list_indent,
                 };
                 // Outside markers end a space's width before the text, as a browser sets "1. ".
-                let space = if s.list_outside { rune::text::measure("x x", &[], s.body, None).0 - rune::text::measure("xx", &[], s.body, None).0 } else { 0.0 };
+                // Locust patch: the marker stands in the item's own font, where `list_font` sets one.
+                let item_font = s.list_body.unwrap_or(s.body);
+                let space = if s.list_outside { rune::text::measure("x x", &[], item_font, None).0 - rune::text::measure("xx", &[], item_font, None).0 } else { 0.0 };
                 self.flow.set(Flow { lists: flow.lists + 1, inset: flow.inset + indent, ..flow });
                 let mut c = col().role("list").w_full().gap(s.list_gap);
                 let n = items.len();
@@ -555,7 +587,7 @@ impl Renderer {
                         Some(n) => format!("{}.", n + k as u64),
                         None => "•".into(),
                     };
-                    let marker = text(marker).font(s.body).color(s.muted).exact_lines().w(indent);
+                    let marker = text(marker).font(item_font).color(s.muted).exact_lines().w(indent);
                     let marker = if s.list_outside { marker.align(Align::End).pr(space) } else { marker.align(Align::Center) };
                     // The item's place in the list says what its marker shows.
                     c = c.child(
