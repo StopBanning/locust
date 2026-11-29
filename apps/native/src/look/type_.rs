@@ -69,6 +69,12 @@ pub fn prose(reply_size: &str) -> TextStyle {
     TextStyle::new(px, 400.0).lh(px * PROSE_LEADING)
 }
 
+/// Reply tables inherit body leading, at two points under the chosen reply size.
+pub fn reply_table(reply_size: &str) -> TextStyle {
+    let px = prose_px(reply_size) - 2.0;
+    TextStyle::new(px, 400.0).lh(px * LEADING)
+}
+
 /// The person's own message, `.lc-bubble` (shell.css): `--lc-text-said` (14.5, 15 or 17 by reply size), on the body's
 /// inherited `--lc-leading-prose`, as the bubble writes no line height of its own.
 pub fn said(px: f32) -> TextStyle {

@@ -371,3 +371,6 @@ fn a_replys_list_item_is_the_body_size_at_every_reply_size() {
 
 #[path = "reply_code_layout_tests.rs"]
 mod reply_code_layout_tests;
+
+#[path = "reply_table_layout_tests.rs"]
+mod reply_table_layout_tests;

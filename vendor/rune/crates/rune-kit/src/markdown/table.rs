@@ -74,6 +74,16 @@ impl MarkdownStyle {
         self.table_head_fill = header_fill;
         self
     }
+    /// A content-sized table in its own horizontal viewport, with no outer frame, no header
+    /// fill and a one-point rule under every row except the last body row.
+    pub fn table_unwrapped(mut self) -> Self {
+        self.table_unwrapped = true;
+        self.table_outline = None;
+        self.table_frame = None;
+        self.table_body = None;
+        self.table_head_fill = Color::TRANSPARENT;
+        self
+    }
     /// The rounded outline around a table, or `None` for none; a rule then runs under the
     /// last row too, as on a web page. A [`Self::table_frame`] draws in its place.
     pub fn table_outline(mut self, outline: Option<Color>) -> Self {
@@ -249,6 +259,19 @@ impl Renderer {
         let n = t.align.len().max(t.head.len()).max(1);
         let cols = self.columns(t, n);
         let total: f32 = cols.natural.iter().sum();
+        if s.table_unwrapped {
+            let header = self.table_row(&t.head, head_maps, t, &cols, Some(&cols.natural), self.head_font(), s.table_head_text, self.head_pad(), "columnheader").key("th");
+            let sep = |key: String| el().key(key).w_full().h(1.0).fill(s.table_rule).a11y_hidden();
+            let mut table = col().role("table").w(total).child(header).child(sep("s-head".into()));
+            for (i, cells) in t.rows.iter().enumerate() {
+                let map = row_maps.get(i).map_or(&[][..], Vec::as_slice);
+                table = table.child(self.table_row(cells, map, t, &cols, Some(&cols.natural), self.body_font(), s.text, s.table_pad, "cell").key(format!("r{i}")));
+                if i + 1 < t.rows.len() {
+                    table = table.child(sep(format!("s{i}")));
+                }
+            }
+            return col().key("scroll").w_full().scroll_x().child(table);
+        }
         // Without an outline the corners stay square, so the rules run the full width, and no
         // border inset moves the cells off the text around the table. Either way columns too
         // wide to fit stop at the frame.
@@ -389,6 +412,7 @@ impl Renderer {
                         .align(align),
                 )
                 .w_full();
+            let content = if self.s.table_unwrapped { content.no_wrap() } else { content };
             // Full width: each column's share of the row is its share of the natural width, so
             // a wider row widens columns in proportion and a narrower one shrinks them as
             // without it. A table that scrolls never shrinks a column below its content.
@@ -413,7 +437,7 @@ impl Renderer {
     /// document is whole and it counts too.
     fn columns(&self, t: &Table, n: usize) -> Rc<Columns> {
         let (head, body) = (self.head_font(), self.body_font());
-        let settled = if t.open && self.streaming { t.rows.len().saturating_sub(1) } else { t.rows.len() };
+        let settled = if t.open && self.streaming && !self.s.table_unwrapped { t.rows.len().saturating_sub(1) } else { t.rows.len() };
         let rows = &t.rows[..settled];
         let cap = self.s.table_min_column;
         let link_styles: Vec<_> = if let Some(look) = &self.link_look {

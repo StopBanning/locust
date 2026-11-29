@@ -1054,6 +1054,13 @@ fn without_bare_header(body: &str) -> &str {
 pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
     markdown_style(p)
         .body_font(type_::prose(reply_size))
+        .table_unwrapped()
+        .table_font(type_::reply_table(reply_size))
+        .table_cell_padding(6.0, 4.0)
+        .table_header_weight(500.0)
+        .table_header_text(p.secondary)
+        .table_rules(p.hairline)
+        .table_tabular_figures(true)
         .heading_font(1, type_::REPLY_HEADING_1)
         .heading_font(2, type_::REPLY_HEADING_2)
         .heading_font(3, type_::REPLY_HEADING_3)
