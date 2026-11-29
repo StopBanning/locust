@@ -74,7 +74,7 @@ fn the_face_name_and_role_start_at_the_same_left_edge_as_the_starters() {
     let _fonts = rune::text::with_families("Figtree", "Geist Mono");
     let all = drawn(1440.0, 1000.0);
     let column = only("idle-column", &all).rect;
-    let pane = only("messages", &all).rect;
+    let pane = only("idle-teammate-scroll", &all).rect;
     // shell.css:4987-5012: one centred 840px column, with its contents aligned left.
     near(column[0] + column[2] / 2.0, pane[0] + pane[2] / 2.0);
     near(column[1] + column[3] / 2.0, pane[1] + pane[3] / 2.0);

@@ -254,7 +254,10 @@ pub(super) fn view(s: &State, mate: &Teammate, p: &Palette, max_width: f32) -> E
     );
     // Equal flexible spacers match the two auto margins of lc-empty__inner.
     // They vanish in a short window so the top stays reachable and the rest scrolls.
-    col().key("messages").w_full().grow(1.0).min_h(0.0)
+    // Its own key, not the thread's "messages": Rune keeps a scroller's state by key, and this one never sticks to the
+    // bottom, so a thread that loads in its place took that state and opened above its newest message (the dot's job 36
+    // full run, window_drive_tests::scrolling_up_shows_way_down_working_says_so_and_pressing_returns_to_bottom).
+    col().key("idle-teammate-scroll").w_full().grow(1.0).min_h(0.0)
         .px(l.t.px("space-6"))
         .py(l.t.px("space-8"))
         .items_center()
