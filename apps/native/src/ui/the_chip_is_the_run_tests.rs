@@ -32,7 +32,7 @@ fn chip_reads_on(runtime: &str, model: &str, name: &str, levels: &[&str], saved:
             runtime: runtime.into(),
             model: Some(model.into()),
             effort: saved.map(str::to_owned),
-            teammate: None,
+            teammate: Some("Wren".into()),
             models: vec![Model { id: model.into(), name: name.into(), efforts: levels.iter().map(|l| (*l).to_owned()).collect() }],
         }],
     );
@@ -67,7 +67,7 @@ fn a_teammate_with_no_level_chosen_shows_the_level_its_run_is_sent() {
 // The chip's half: the level picked is the level shown, and the window sends it as the turn's (status.test.ts `high`).
 #[test]
 fn a_level_someone_chose_is_the_level_the_chip_shows() {
-    assert_eq!(chip_reads_on("claude", "sonnet", "Sonnet 5.5", &["low", "medium", "high"], None, Some("high")), "Sonnet 5.5 · High, this turn");
+    assert_eq!(chip_reads_on("claude", "sonnet", "Sonnet 5.5", &["low", "medium", "high"], None, Some("high")), "Sonnet 5.5 · High");
     // And a teammate's own saved level, which send_from reads from the team when nothing is picked.
     assert_eq!(chip_reads("sonnet", "Sonnet 5.5", &["low", "medium", "high"], Some("high")), "Sonnet 5.5 · High");
 }
@@ -82,7 +82,7 @@ fn a_cursor_family_shows_the_level_its_id_names_when_nobody_chose_one() {
         chip_reads_on("cursor", "claude-opus-5-5-medium", "Claude Opus 5.5 1M", &["low", "medium", "high", "max"], None, None),
         "Claude Opus 5.5 1M · Medium"
     );
-    assert_eq!(chip_reads_on("cursor", "grok-4.7-low", "Grok 4.7", &["low", "medium", "high"], None, Some("high")), "Grok 4.7 · High, this turn");
+    assert_eq!(chip_reads_on("cursor", "grok-4.7-low", "Grok 4.7", &["low", "medium", "high"], None, Some("high")), "Grok 4.7 · High");
 }
 
 // case: agree on a model with no levels: both say nothing, and nothing is sent

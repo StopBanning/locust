@@ -114,6 +114,9 @@ mod the_chip_is_the_run_tests;
 #[path = "ui/the_chip_names_the_route_tests.rs"]
 mod the_chip_names_the_route_tests;
 #[cfg(test)]
+#[path = "ui/electron_composer_chip_tests.rs"]
+mod electron_composer_chip_tests;
+#[cfg(test)]
 #[path = "ui/the_mode_chip_says_the_mode_tests.rs"]
 mod the_mode_chip_says_the_mode_tests;
 #[cfg(test)]
@@ -1277,6 +1280,30 @@ fn open_models(s: &mut State, id: String) {
     s.model_menu = Some(id.clone());
     s.model_query = TextEdit::default();
     request_models(s, id);
+}
+
+// Warm the composer’s catalogue when discovery says its visible route is usable.
+fn native_thread_models(s: &State) -> Option<String> {
+    if s.demo || s.engine != Some(Kind::Native) || s.data.is_none()
+        || !matches!(page_shown(s), pages::Page::Home | pages::Page::Conversation)
+    {
+        return None;
+    }
+    let (teammate, _) = selected_conversation(s)?;
+    let runtime = teammate.runtime.as_deref()?;
+    if s.models.contains_key(&teammate.id) {
+        return None;
+    }
+    s.settings_panel.agents.as_deref()?.iter()
+        .any(|agent| agent.id == runtime && agent.ready)
+        .then(|| teammate.id.clone())
+}
+
+// The request wakes this poll when it lands. Tests can supply a fixture at this seam.
+fn request_native_thread_models(s: &mut State, request: impl FnOnce(&mut State, String)) -> bool {
+    let Some(id) = native_thread_models(s) else { return false };
+    request(s, id);
+    true
 }
 
 fn request_models(s: &mut State, id: String) {
@@ -2532,7 +2559,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
     }
 
-    if !s.model_job.is_pending() && s.load_error.is_none() {
+    if !s.model_job.is_pending() && s.load_error.is_none() && !request_native_thread_models(s, request_models) {
         let id =
             selected_conversation(s).and_then(|(t, _)| t.runtime.as_ref().map(|_| t.id.clone()));
         if let Some(id) = id && !s.models.contains_key(&id) {

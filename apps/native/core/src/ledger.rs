@@ -42,6 +42,8 @@ pub struct Metadata {
     pub prompt: String,
     pub runtime: String,
     pub model: String,
+    /// Effort stamped by a native run; absent in older Electron headers.
+    pub effort: Option<String>,
     pub created_at: String,
     pub parent: Option<String>,
     /// Display-only projection of checkpoint receipts, populated while folding the ledger.
@@ -465,6 +467,7 @@ pub fn metadata(record: &Record) -> Option<Metadata> {
         prompt: string(m, "prompt"),
         runtime: string(m, "runtime"),
         model: string(m, "model"),
+        effort: m["effort"].as_str().filter(|effort| !effort.is_empty()).map(str::to_owned),
         created_at: string(m, "createdAt"),
         parent: m
             .get("continuesFrom")
