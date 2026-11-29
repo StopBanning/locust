@@ -87,6 +87,9 @@ Run Rune's tests in the copy with `cargo test -p rune --lib system_material` fro
   blocks, and separate list marker and small-heading styles. Rune's no-wrap and balanced-heading
   modes are opt-in. Locust exercises them through the mounted window; other Markdown readers
   keep their defaults.
+  Its lane check added one read-only getter, `MarkdownStyle::header_weight_drawn`, so a test can
+  hold the table header's weight to Electron's `th { font-weight: 500 }` (a sub-point width change
+  the drawn window rounds away).
 
 The two notes below were written for the first
 two; the later ones are additive in the same way.

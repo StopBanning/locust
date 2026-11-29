@@ -119,6 +119,11 @@ impl MarkdownStyle {
         self.table_head_weight = Some(w);
         self
     }
+    /// The weight the header row is drawn at: [`Self::table_header_weight`]'s, else the strong
+    /// weight (locust patch: lets an app's test hold its `th` weight to its stylesheet).
+    pub fn header_weight_drawn(&self) -> f32 {
+        self.table_head_weight.unwrap_or(self.strong_weight)
+    }
     /// Whether cells set figures at one width (OpenType `tnum`) so numbers line up down a
     /// column. On by default; only digits change.
     pub fn table_tabular_figures(mut self, on: bool) -> Self {

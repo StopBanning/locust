@@ -66,3 +66,34 @@ fn a_reply_table_keeps_the_heading_over_its_own_value() {
         assert!(words(&rt, value).rect[1] > words(&rt, h).rect[1]);
     }
 }
+
+/// How wide `words` draws alone in `style`, measured by the same text system the window uses.
+fn drawn_width(words: &'static str, style: rune::TextStyle) -> f32 {
+    let mut rt = rune::Runtime::new((words, style), |(w, st): &(&'static str, rune::TextStyle), _| rune::row().child(rune::text(*w).font(*st)), (600.0, 200.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.elements().into_iter().find(|e| e.text.as_deref() == Some(words)).expect("measured").rect[2]
+}
+
+// Electron's CSS decides these, no named case: `.lc-table th { font-weight: 500 }` and `.lc-table { font-variant-numeric:
+// tabular-nums }`. Measured on the drawn window against the same words drawn at the CSS's own values. Each measured word
+// is the widest in its column, so the column is as wide as the word.
+#[test]
+fn a_reply_tables_header_is_weight_500_and_its_figures_are_one_width() {
+    let weight = number(value(last_rule(".lc-table th", "font-weight"), "font-weight"));
+    assert_eq!(weight, 500.0);
+    assert_eq!(value(last_rule(".lc-table", "font-variant-numeric"), "font-variant-numeric"), "tabular-nums");
+    let rt = window_with("| Figure | a | b |\n| --- | --- | --- |\n| x | 1111 | 8888 |", 1280.0, "standard");
+    let plain = type_::reply_table("standard");
+    let cell = rune::TextStyle { features: "'tnum' 1", ..plain };
+    // Tabular figures: four ones take the room four eights do; the face's own figures don't, so the test can tell.
+    assert!(drawn_width("1111", plain) < drawn_width("8888", plain) - 1.0, "the face's own figures differ");
+    near(words(&rt, "1111").rect[2], words(&rt, "8888").rect[2], "tabular figures");
+    near(words(&rt, "1111").rect[2], drawn_width("1111", cell), "the ones at tabular width");
+    // The header's weight: 500 against 600 moves a word's width by under a point, which the drawn window rounds away, so
+    // the test reads the weight the reply's style hands the table, in both themes and at every reply size.
+    for dark in [true, false] {
+        for size in ["standard", "large", "largest"] {
+            assert_eq!(reply_style(&Palette::new(dark), size).header_weight_drawn(), weight, "th weight, {size}");
+        }
+    }
+}
