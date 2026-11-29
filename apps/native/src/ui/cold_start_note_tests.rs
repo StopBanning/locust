@@ -151,9 +151,11 @@ fn is_a_note_not_a_marker_the_two_registers_must_not_be_confused() {
     let time = &drawn[marker(&drawn)];
     // A marker is a full-width separator with its words centred; a note is words, left-aligned where the turn's words begin.
     assert_ne!(note.role, "separator");
-    let prompt_left = drawn.iter().filter(|e| e.text.is_some()).map(|e| e.rect[0]).fold(f32::INFINITY, f32::min);
+    // The marker spans the column, so its left is the column's left edge. (A reply's words start 16 inside it, beside
+    // their face, so the leftmost words on the page are no longer the column's edge.)
+    let column_left = time.rect[0];
     // Its words begin past its 2px rule and 10px of padding (shell.css `.lc-thread__note`), from the column's left edge.
-    assert_eq!(note.rect[0], prompt_left + 12.0, "the note starts at the column's left edge, its words past its rule");
+    assert_eq!(note.rect[0], column_left + 12.0, "the note starts at the column's left edge, its words past its rule");
     let marker_words = drawn.iter().find(|e| e.text.is_some() && e.rect[1] >= time.rect[1] && e.rect[1] <= time.rect[1] + time.rect[3]).expect("the marker's words");
     assert!(marker_words.rect[0] > note.rect[0] + 100.0, "the marker's words are centred, the note's are not");
 }

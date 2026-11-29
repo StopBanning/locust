@@ -11,11 +11,13 @@ fn drawn(items: &[ledger::Item], s: State) -> (usize, usize) {
     );
     rt.frame(0.0);
     let elements = rt.elements();
-    let names = elements.iter().filter(|e| e.text.as_deref() == Some("Codec")).count();
+    // A reply carries no name (ThreadItems.tsx `lc-agentline`: the face says who), so a run is counted by its face.
+    assert!(!elements.iter().any(|e| e.text.as_deref() == Some("Codec")), "a teammate's name over its reply");
+    let faces = elements.iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("thread-face-"))).count();
     // In sight at rest: an older turn's last reply keeps a Copy too, hidden until the pointer is on it
     // (REVIEW-ui-changes-2026-11-26.md change 8, reply_copy_tests.rs).
     let copies = elements.iter().filter(|e| e.label.as_deref() == Some("Copy reply") && e.opacity > 0.5).count();
-    (names, copies)
+    (faces, copies)
 }
 
 fn say(id: &str, words: &str) -> ledger::Item {
@@ -32,7 +34,7 @@ fn step(id: &str) -> ledger::Item {
 }
 
 #[test]
-fn a_turn_that_speaks_between_its_steps_names_its_teammate_once_and_copies_once() {
+fn a_turn_that_speaks_between_its_steps_shows_its_face_once_and_copies_once() {
     let items = [
         ledger::Item::User("Make the file.".into()),
         say("a", "Making your HELLO file."),
@@ -45,14 +47,14 @@ fn a_turn_that_speaks_between_its_steps_names_its_teammate_once_and_copies_once(
 }
 
 #[test]
-fn each_turn_names_its_teammate_and_has_its_own_copy_only_at_the_end() {
+fn each_turn_shows_its_teammates_face_and_has_its_own_copy_only_at_the_end() {
     let items = [
         ledger::Item::User("One?".into()),
         say("a", "One."),
         ledger::Item::User("Two?".into()),
         say("b", "Two."),
     ];
-    let (names, copies) = drawn(&items, State::default());
-    assert_eq!(names, 2, "the person's words start a new run");
+    let (faces, copies) = drawn(&items, State::default());
+    assert_eq!(faces, 2, "the person's words start a new run");
     assert_eq!(copies, 1, "Copy sits under the last reply only");
 }

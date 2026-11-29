@@ -1060,7 +1060,15 @@ pub(super) fn thread_view(s: &State, p: &Palette) -> El {
                     .center_y()
                     .window_drag()
                     .border_sides([0.0, 0.0, 1.0, 0.0], p.hairline)
-                    .child(crate::look::faces::face(s.image_cache.as_deref(), &teammate.id, &teammate.name, s.looks.get(&teammate.id), 36.0, s.settings_panel.settings.terminal_faces, &l))
+                    .child(if teammate.id == LEDGER_TARGET {
+                        // A conversation no teammate owns wears the plain chat's pearl ghost, 32 (App.tsx
+                        // `<AgentAvatar size={32} />`), as its replies do: never a face made up from its id.
+                        let plain = crate::messages::plain_chat_look();
+                        crate::look::faces::face(s.image_cache.as_deref(), LEDGER_TARGET, "", Some(&plain), 32.0, s.settings_panel.settings.terminal_faces, &l)
+                            .key("thread-header-plain-face")
+                    } else {
+                        crate::look::faces::face(s.image_cache.as_deref(), &teammate.id, &teammate.name, s.looks.get(&teammate.id), 36.0, s.settings_panel.settings.terminal_faces, &l)
+                    })
                     .child(
                         col()
                             .gap(3.0)
@@ -1071,7 +1079,9 @@ pub(super) fn thread_view(s: &State, p: &Palette) -> El {
                                     .gap(8.0)
                                     .center_y()
                                     .child(text(header_name(s, teammate)).font(rune::TextStyle::new(15.0, 600.0)).color(l.c("text-name")).key("thread-header-name"))
-                                    .child(text(teammate.role.clone()).font(rune::TextStyle::new(12.5, 400.0)).color(l.c("text-muted")).truncate().shrink()),
+                                    // A conversation no teammate owns has no role to say (App.tsx
+                                    // `missionOwner === undefined ? '' : roleLabelOf(missionOwner)`).
+                                    .children((teammate.id != LEDGER_TARGET).then(|| text(teammate.role.clone()).font(rune::TextStyle::new(12.5, 400.0)).color(l.c("text-muted")).truncate().shrink())),
                             )
                             .child({
                                 let mut line = row().gap(5.0).center_y();

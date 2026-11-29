@@ -6,13 +6,29 @@ pub(super) fn conversation_history_key(s: &State) -> String {
         .unwrap_or_else(|| "preview".into())
 }
 
+/// The face of a conversation no teammate owns (ThreadItems.tsx `PLAIN_CHAT_FACE`): the ghost with eyes, in pearl. Its
+/// replies wear it, and so does its header (App.tsx `<AgentAvatar size={32} />`).
+pub(super) fn plain_chat_look() -> locust_core::native::FaceLook {
+    locust_core::native::FaceLook {
+        hue: "pearl".into(), parts: None, bot: Some(("ghost".into(), "eyes".into())),
+        bot_screen: None, pet: None,
+    }
+}
+
+/// What a teammate put in the thread, beside its face (`.lc-thread__column .lc-agentline`, shell.css; ThreadItems.tsx).
+/// THE FACE HANGS; THE WORDS LINE UP WITH THE BOX (Electron 0.529): the words start 16 inside the column, where a
+/// person's typing starts in the box below, and stop 16 inside its right edge; the 24 face hangs in the margin to their
+/// left, 8 before them. No name: the face says who. With no face (what continues a run of speech, a group of steps,
+/// handed files) the gutter stays, empty, so everything the teammate said lines up.
+pub(super) fn agentline(face: Option<El>, body: El) -> El {
+    let gutter = col().w(24.0).min_w(24.0).children(face);
+    row().w_full().ml(-16.0).gap(8.0).items_start().child(gutter).child(body.grow(1.0).shrink().min_w(0.0))
+}
+
 /// A transcript's still owner face; nobody's conversation wears the pearl ghost.
 fn thread_face(s: &State, key: &str, size: f32, p: &Palette) -> El {
     let owner = selected_conversation(s).map(|(t, _)| t).filter(|t| t.id != LEDGER_TARGET);
-    let plain = locust_core::native::FaceLook {
-        hue: "pearl".into(), parts: None, bot: Some(("ghost".into(), "eyes".into())),
-        bot_screen: None, pet: None,
-    };
+    let plain = plain_chat_look();
     let id = owner.map_or(LEDGER_TARGET, |t| t.id.as_str());
     let look = owner.and_then(|t| s.looks.get(&t.id)).or_else(|| owner.is_none().then_some(&plain));
     let (shape, _, hue) = crate::look::faces::bot_of(id, look);
@@ -277,7 +293,8 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
         if let Some(lines) = steps_at.get(&index) {
             for line in lines {
                 let held: Vec<ledger::Item> = line.items.iter().map(|&i| items[i].clone()).collect();
-                messages = messages.child(activity_group(&held, p, s, conversation));
+                // Under the words, at their indent: a run's steps are part of the reply (Thread.tsx `item.type === 'steps'`).
+                messages = messages.child(agentline(None, activity_group(&held, p, s, conversation)));
             }
             continue;
         }
@@ -503,12 +520,9 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                     continue;
                 }
                 let scope = format!("{conversation}-{index}-{item_id}");
+                // One face per run of speech, beside the words and with no name (Thread.tsx `face(index)`).
+                let face = (!locust_core::speech_runs::continues_speech(items, index, said)).then(|| thread_face(s, &key, 24.0, p));
                 let mut msg = col().w_full().gap(8.0);
-                if !locust_core::speech_runs::continues_speech(items, index, said) {
-                    msg = msg.child(row().gap(8.0).center_y()
-                        .child(thread_face(s, &key, 24.0, p))
-                        .child(text(name).font(type_::LABEL).color(p.muted)));
-                }
                 if !shown.is_empty() {
                     let ask_scope = scope.clone();
                     let reply_box = col()
@@ -547,18 +561,26 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                 if let Some(steps_el) = next_steps::view(s, &steps, &scope, can_here, p) {
                     msg = msg.child(steps_el);
                 }
-                msg
+                agentline(face, msg)
             }
             // A turn that only planned (`touchedNothing`): its plan is the answer, a numbered list; with any step in the
-            // turn the plan is a record of work and keeps its outcomes card (a-plan-shows-what-happened-to-it).
+            // turn the plan is a record of work and keeps its outcomes card (a-plan-shows-what-happened-to-it). Either
+            // way it is said beside the face, as a reply is (Thread.tsx `item.type === 'plan'`, `face(index)`).
             ledger::Item::Plan { steps, .. } if {
                 let from = items[..index].iter().rposition(|i| matches!(i, ledger::Item::User(_))).map_or(0, |at| at + 1);
                 let to = items[index..].iter().position(|i| matches!(i, ledger::Item::User(_))).map_or(items.len(), |n| index + n);
                 locust_core::steps_fold::touched_nothing(&items[from..to])
-            } => plan_answer(steps, &key, p).unwrap_or_else(col),
+            } => match plan_answer(steps, &key, p) {
+                Some(list) => agentline((!locust_core::speech_runs::continues_speech(items, index, said)).then(|| thread_face(s, &key, 24.0, p)), list),
+                None => col(),
+            },
+            ledger::Item::Plan { .. } => agentline(
+                (!locust_core::speech_runs::continues_speech(items, index, said)).then(|| thread_face(s, &key, 24.0, p)),
+                activity_item(item, p, s, conversation),
+            ),
+            // Steps sit under the words, at their indent: they are part of the reply (Thread.tsx `item.type === 'steps'`).
             ledger::Item::Tool { .. }
-            | ledger::Item::Plan { .. }
-            | ledger::Item::Thought { .. } => activity_item(item, p, s, conversation),
+            | ledger::Item::Thought { .. } => agentline(None, activity_item(item, p, s, conversation)),
             // A stopped run's receipt: what this turn's record says finished, was cut off, or never started.
             ledger::Item::Note { level, text: body } if level.is_empty() && body == "Stopped" => {
                 let from_user = items[..index].iter().rposition(|i| matches!(i, ledger::Item::User(_))).map_or(0, |at| at + 1);
@@ -2051,3 +2073,7 @@ mod other_app_origin_thread_sweep_tests;
 #[cfg(test)]
 #[path = "live_plan_peek_parity_tests.rs"]
 mod live_plan_peek_parity_tests;
+
+#[cfg(test)]
+#[path = "nobodys_conversation_looks_like_electrons_tests.rs"]
+mod nobodys_conversation_looks_like_electrons_tests;
