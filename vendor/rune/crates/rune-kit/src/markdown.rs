@@ -65,7 +65,7 @@ mod table;
 
 pub use find::{Case, find};
 pub use image::ImageFrame;
-pub use style::{BlockFlow, MarkdownStyle};
+pub use style::{CodeCard, BlockFlow, MarkdownStyle};
 #[cfg(feature = "mermaid")] pub(crate) use style::DiagramPaint;
 
 use crate::budget::Budget;
@@ -178,6 +178,7 @@ pub struct Markdown {
     block_keys: Vec<(usize, String)>,
     highlights: Vec<(Vec<Range<usize>>, Highlight)>,
     autolink: bool,
+    keep_lines: bool,
     reveal: f32,
     streaming: bool,
     on_link: Option<LinkWire>,
@@ -206,7 +207,7 @@ thread_local! {
 
 impl Markdown {
     pub fn new(src: impl Into<String>) -> Markdown {
-        Markdown { src: src.into(), style: None, block_keys: Vec::new(), highlights: Vec::new(), autolink: true, reveal: -1.0, streaming: false, on_link: None, on_link_secondary: None, link_look: None, link_help: None, link_ring: None,
+        Markdown { src: src.into(), style: None, block_keys: Vec::new(), highlights: Vec::new(), autolink: true, keep_lines: false, reveal: -1.0, streaming: false, on_link: None, on_link_secondary: None, link_look: None, link_help: None, link_ring: None,
             on_task: None, tasks_read_only: false, selectable: false, copy_source: false, scroll_wide: false, highlighter: Highlighter::builtin(),
             #[cfg(feature = "mermaid")]
             diagram_frame: None, code_frame: None, link_favicon: None, images: None, on_image: None }
@@ -235,6 +236,12 @@ impl Markdown {
     pub fn highlight_key(index: usize) -> String {
         format!("md-mark-{index}")
     }
+    /// Preserve line breaks written inside prose without rewriting the Markdown source.
+    pub fn prose_lines(mut self) -> Self {
+        self.keep_lines = true;
+        self
+    }
+
     /// Whether bare `https://…`, `http://…` and `www.…` URLs in plain text are autolinked
     /// (`true` by default).
     /// This is URL-only: bare email addresses remain text; `<name@example.org>` still links.
@@ -410,6 +417,7 @@ impl Markdown {
                 &self.block_keys,
                 &self.highlights,
                 self.autolink,
+                self.keep_lines,
                 self.reveal.to_bits(),
                 self.tasks_read_only,
                 self.selectable,
@@ -423,11 +431,18 @@ impl Markdown {
     fn render_uncached(self, style: &MarkdownStyle) -> El {
         #[cfg(test)]
         RENDERS.with(|n| n.set(n.get() + 1));
-        let (blocks, sources, tasks, starts, maps) = match (self.autolink, self.streaming) {
-            (true, false) => doc_cached(&self.src),
-            (true, true) => stream_cached(&self.src),
-            (false, streaming) => {
-                let (b, s, t, _, st, m) = if streaming { parse_streaming(&self.src, false) } else { parse_doc(&self.src, false) };
+        let (blocks, sources, tasks, starts, maps) = match (self.autolink, self.streaming, self.keep_lines) {
+            (true, streaming, true) => cache::line_cached(&self.src, streaming),
+            (true, false, false) => doc_cached(&self.src),
+            (true, true, false) => stream_cached(&self.src),
+            (false, streaming, lines) => {
+                let parse = match (streaming, lines) {
+                    (true, true) => stream::parse_streaming_lines,
+                    (true, false) => parse_streaming,
+                    (false, true) => parser::parse_doc_lines,
+                    (false, false) => parse_doc,
+                };
+                let (b, s, t, _, st, m) = parse(&self.src, false);
                 (Rc::new(b), s.into(), t.into(), st.into(), m.into())
             }
         };

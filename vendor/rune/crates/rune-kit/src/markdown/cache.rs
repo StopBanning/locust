@@ -30,6 +30,8 @@ thread_local! {
     /// Sources drawn while still arriving ([`Markdown::streaming`]), parsed with their tail
     /// settled (see [`super::stream`]); kept apart, since the same string parses differently.
     pub(super) static STREAMS: RefCell<Cache> = RefCell::new(Cache::new(CACHE_BYTES / 4));
+    static LINE_DOCS: RefCell<Cache> = RefCell::new(Cache::new(CACHE_BYTES));
+    static LINE_STREAMS: RefCell<Cache> = RefCell::new(Cache::new(CACHE_BYTES / 4));
 }
 
 #[cfg(test)]
@@ -51,6 +53,14 @@ pub(super) fn doc_cached(src: &str) -> Doc {
 /// [`doc_cached`] for a source still arriving.
 pub(super) fn stream_cached(src: &str) -> Doc {
     STREAMS.with_borrow_mut(|c| cached(c, src, parse_streaming))
+}
+
+pub(super) fn line_cached(src: &str, streaming: bool) -> Doc {
+    if streaming {
+        LINE_STREAMS.with_borrow_mut(|c| cached(c, src, super::stream::parse_streaming_lines))
+    } else {
+        LINE_DOCS.with_borrow_mut(|c| cached(c, src, super::parser::parse_doc_lines))
+    }
 }
 
 fn cached(c: &mut Cache, src: &str, parse: fn(&str, bool) -> ParsedDoc) -> Doc {

@@ -119,7 +119,30 @@ impl TextSystem {
         align: Alignment,
     ) -> Rc<Layout<Ink>> {
         let shape = spec.shape_key(scale);
-        self.layout_keyed(shape, &spec.content, &spec.spans, &spec.blocks, &spec.pills, spec.style, scale, max_width, align, spec.wrap_anywhere, !spec.redacted)
+        let mut layout_at = |width| self.layout_keyed(shape, &spec.content, &spec.spans,
+            &spec.blocks, &spec.pills, spec.style, scale, width, align, spec.wrap_anywhere, !spec.redacted);
+        let mut layout = layout_at(max_width);
+        // As in Chromium's text-wrap: balance, don't add lines. Search the narrowest measure
+        // that fits the existing number, only for short wrapped text. Audit/selection still
+        // see the same byte ranges; the layout, not the string, changes.
+        if let Some(mut hi) = max_width.filter(|w| w.is_finite() && *w > 0.0)
+            && spec.balance && align == Alignment::Start && (2..=6).contains(&layout.len())
+            && !spec.redacted && !spec.content.contains('\n')
+        {
+            let lines = layout.len();
+            let mut lo = 0.0;
+            while hi - lo > 1.0 {
+                let mid = (lo + hi) * 0.5;
+                let trial = layout_at(Some(mid));
+                if trial.len() == lines && trial.full_width() <= mid + 0.5 {
+                    hi = mid;
+                    layout = trial;
+                } else {
+                    lo = mid;
+                }
+            }
+        }
+        layout
     }
 }
 

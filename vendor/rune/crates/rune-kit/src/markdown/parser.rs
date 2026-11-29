@@ -58,6 +58,7 @@ impl SpanMap {
 pub(super) enum BlockMap {
     Inline(SpanMap),
     Code(SpanMap),
+    Diff(SpanMap, Source),
     List(Vec<Vec<BlockMap>>),
     Quote(Vec<BlockMap>),
     Table { head: Vec<SpanMap>, rows: Vec<Vec<SpanMap>> },
@@ -71,7 +72,7 @@ impl BlockMap {
             return self;
         }
         match &mut self {
-            BlockMap::Inline(m) | BlockMap::Code(m) => m.shift_src(offset),
+            BlockMap::Inline(m) | BlockMap::Code(m) | BlockMap::Diff(m, _) => m.shift_src(offset),
             BlockMap::List(items) => {
                 for item in items {
                     for b in item {
@@ -177,7 +178,7 @@ enum Fence {
     /// A code block; its language as written, if it names one, and whether its closing fence
     /// has arrived.
     Plain(Option<Rc<str>>, bool),
-    Diff,
+    Diff(Rc<str>, bool),
     /// A mermaid fence; whether its closing fence has arrived.
     Mermaid(bool),
 }
@@ -227,12 +228,18 @@ impl Builder {
             }
         }
         map.truncate_out(text.len());
+        if let Fence::Diff(lang, closed) = fence {
+            let coloured = if closed || line_ended { text.len() } else { text.rfind('\n').unwrap_or(0) };
+            let source = Source { lang: Some(lang), len: text.len(), coloured, open: !closed };
+            self.push(Block::Diff(text), BlockMap::Diff(map, source));
+            return;
+        }
         let block = code_block(text, &fence);
         if let Block::Code(code) | Block::Mermaid(code) = &block {
             let (lang, closed) = match fence {
                 Fence::Plain(lang, closed) => (lang, closed),
                 Fence::Mermaid(closed) => (Some("mermaid".into()), closed),
-                Fence::Diff => (None, true),
+                Fence::Diff(..) => unreachable!("diff keeps its own source"),
             };
             let coloured = if closed || line_ended { code.len() } else { code.rfind('\n').unwrap_or(0) };
             self.sources.push(Source { lang, len: code.len(), coloured, open: !closed });
@@ -411,11 +418,15 @@ pub fn parse(src: &str) -> Vec<Block> {
 }
 
 pub(super) fn parse_doc(src: &str, autolink: bool) -> ParsedDoc {
-    parse_doc_tail(src, autolink).0
+    parse_doc_tail(src, autolink, false).0
 }
 
 /// [`parse_doc`], and what the source ends inside.
-pub(super) fn parse_doc_tail(src: &str, autolink: bool) -> (ParsedDoc, Tail) {
+pub(super) fn parse_doc_lines(src: &str, autolink: bool) -> ParsedDoc {
+    parse_doc_tail(src, autolink, true).0
+}
+
+pub(super) fn parse_doc_tail(src: &str, autolink: bool, keep_lines: bool) -> (ParsedDoc, Tail) {
     let mut b = Builder {
         stack: vec![(Container::Root, Vec::new(), Vec::new())],
         inline: None,
@@ -484,7 +495,7 @@ pub(super) fn parse_doc_tail(src: &str, autolink: bool) -> (ParsedDoc, Tail) {
                             // `rust,ignore` and `ts title="a.ts"` name their language first.
                             let word = info.split(|c: char| c.is_whitespace() || c == ',').next().unwrap_or("");
                             match word.to_ascii_lowercase().as_str() {
-                                "diff" | "patch" => Fence::Diff,
+                                "diff" | "patch" => Fence::Diff(word.into(), fence_closed(&src[range])),
                                 "mermaid" => Fence::Mermaid(fence_closed(&src[range])),
                                 _ => Fence::Plain((!word.is_empty()).then(|| word.into()), fence_closed(&src[range])),
                             }
@@ -606,13 +617,16 @@ pub(super) fn parse_doc_tail(src: &str, autolink: bool) -> (ParsedDoc, Tail) {
                 map_code_span(src, code_src, &t, start, &mut inl.3);
             }
             Event::SoftBreak => {
+                // List continuations share their item's line flow; quote and ordinary prose retain
+                // the model's line breaks, like the app's pre-line paragraphs.
+                let in_list = b.stack.last().is_some_and(|(scope, _, _)| matches!(scope, Container::Item(_)));
                 let inl = b.inline();
                 // The line after an image starts the paragraph that follows it.
                 if inl.1.text.is_empty() {
                     continue;
                 }
                 let start = inl.1.text.len();
-                inl.1.text.push(' ');
+                inl.1.text.push(if keep_lines && !in_list && matches!(inl.0, InlineKind::Para) { '\n' } else { ' ' });
                 inl.3.push(range, start..inl.1.text.len());
             }
             Event::HardBreak => {
@@ -658,7 +672,7 @@ pub(super) fn parse_doc_tail(src: &str, autolink: bool) -> (ParsedDoc, Tail) {
 fn code_block(text: String, fence: &Fence) -> Block {
     match fence {
         Fence::Plain(..) => Block::Code(text),
-        Fence::Diff => Block::Diff(text),
+        Fence::Diff(..) => Block::Diff(text),
         Fence::Mermaid(_) => Block::Mermaid(text),
     }
 }
