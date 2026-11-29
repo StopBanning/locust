@@ -1,9 +1,10 @@
-//! speed-3 row 5: the door waits in `accept` at rest (one accept tried in two seconds, where a 25 ms poll tried
-//! about 80), stops promptly (a wake connection of its own returns the waiting `accept`), and still answers a real
-//! connection. Each listener's counts are kept by where it listens, so tests running beside each other in one process
-//! never read each other's.
+//! speed-3 row 5: the door and the phone server wait in `accept` at rest (one accept tried in two seconds, where a 25 ms
+//! poll tried about 80), stop promptly (a wake connection of their own returns the waiting `accept`), and still answer a
+//! real connection. Each listener's counts are kept by where it listens, so tests running beside each other in one
+//! process never read each other's.
 use super::counted::{attempts, running, tcp};
 use crate::door::{Caller, Door, Settings};
+use crate::phone_host::{PhoneCalls, PhoneListenerFactory, PhoneRequestHandler, PhoneSent, PhoneState, PhoneTurn};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
@@ -102,4 +103,50 @@ fn a_door_closing_stops_its_listener_at_once() {
     assert!(door.set_enabled(true).settings.enabled);
     let closing = door.clone();
     assert!(stops_promptly(&tcp(door_port(&door)), move || closing.dispose()), "the door's listener did not stop within 200 ms");
+}
+
+// ---- the phone server ----------------------------------------------------------------------------------------------
+
+struct NoCalls;
+
+impl PhoneCalls for NoCalls {
+    fn state(&self) -> PhoneState {
+        PhoneState { waiting: Vec::new(), conversations: Vec::new(), scout: None }
+    }
+    fn turns(&self, _mission_id: &str) -> Option<Vec<PhoneTurn>> {
+        None
+    }
+    fn answer_card(&self, _approval_id: &str, _approve: bool) -> bool {
+        false
+    }
+    fn send(&self, _mission_id: &str, _text: &str) -> PhoneSent {
+        PhoneSent::Ok
+    }
+}
+
+fn phone() -> Box<dyn crate::phone_host::PhoneBound> {
+    let handler = PhoneRequestHandler::new(
+        Arc::new(|| Some("abcdefghijklmnopqrstuvwxyz012345".to_owned())),
+        Arc::new(|| "<html>page</html>".to_owned()),
+        Arc::new(NoCalls),
+        Arc::new(|| 1_000),
+    );
+    crate::phone_server::TcpPhoneListener.bind(0, Arc::new(handler)).unwrap()
+}
+
+#[test]
+fn the_phone_server_waits_for_a_connection_and_still_answers_one() {
+    let bound = phone();
+    let tried = tries_at_rest(&tcp(bound.port()));
+    assert!(tried <= 1, "the phone server tried {tried} accepts in two seconds at rest");
+    let status = http_status(bound.port(), "GET /api/state HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+    assert!(status.starts_with("HTTP/1.1 "), "the phone server answered: {status:?}");
+    bound.stop();
+}
+
+#[test]
+fn the_phone_server_stops_at_once() {
+    let bound = phone();
+    let place = tcp(bound.port());
+    assert!(stops_promptly(&place, move || bound.stop()), "the phone server did not stop within 200 ms");
 }

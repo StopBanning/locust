@@ -225,6 +225,7 @@ impl Write for Timed {
 pub struct TcpPhoneListener;
 
 struct TcpBound {
+    /// The listener's port, which `stop` connects to once to wake its waiting `accept`.
     port: u16,
     stop: Arc<AtomicBool>,
     thread: Mutex<Option<JoinHandle<()>>>,
@@ -236,9 +237,10 @@ impl PhoneBound for TcpBound {
     }
 
     fn stop(&self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.stop.store(true, Ordering::SeqCst);
         if let Some(thread) = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            let _ = thread.join();
+            crate::quiet_listener::wake_tcp(self.port);
+            crate::quiet_listener::join_woken(thread);
         }
     }
 }
@@ -252,43 +254,43 @@ impl Drop for TcpBound {
 impl PhoneListenerFactory for TcpPhoneListener {
     fn bind(&self, port: u16, handler: Arc<PhoneRequestHandler>) -> Result<Box<dyn PhoneBound>, String> {
         let failed = |_| "The phone listener could not start on this network.".to_owned();
-        let listener = TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port))).map_err(failed)?;
+        // A test binary listens on this computer only: listening on every network would ask the Mac's firewall.
+        let address = if cfg!(test) { [127, 0, 0, 1] } else { [0, 0, 0, 0] };
+        let listener = TcpListener::bind(SocketAddr::from((address, port))).map_err(failed)?;
         let port = listener.local_addr().map_err(failed)?.port();
-        listener.set_nonblocking(true).map_err(failed)?;
         let stop = Arc::new(AtomicBool::new(false));
         let open = Arc::new(AtomicUsize::new(0));
         let stopping = stop.clone();
         let thread = std::thread::Builder::new()
             .name("locust-phone".into())
             .spawn(move || {
-                while !stopping.load(Ordering::Relaxed) {
-                    match listener.accept() {
-                        Ok((stream, from)) => {
-                            if open.load(Ordering::Relaxed) >= MAX_OPEN || stream.set_nonblocking(false).is_err() {
-                                continue;
-                            }
-                            open.fetch_add(1, Ordering::Relaxed);
-                            let (handler, open) = (handler.clone(), open.clone());
-                            let spawned = std::thread::Builder::new().name("locust-phone-call".into()).spawn({
-                                let open = open.clone();
-                                move || {
-                                    let _ = stream.set_write_timeout(Some(REQUEST_TIMEOUT));
-                                    let mut timed = Timed { stream, started: Instant::now() };
-                                    serve(&mut timed, &from.ip().to_string(), &handler);
-                                    let _ = timed.stream.shutdown(std::net::Shutdown::Both);
-                                    open.fetch_sub(1, Ordering::Relaxed);
-                                }
-                            });
-                            if spawned.is_err() {
+                // Waits in `accept` until a connection comes; `stop` wakes it with one of its own (speed-3 row 5: a
+                // 25 ms poll woke the Mac about 40 times a second with nobody connecting).
+                crate::quiet_listener::accept_until_stopped(
+                    &listener,
+                    || stopping.load(Ordering::SeqCst),
+                    crate::quiet_listener::OnError::Pause(Duration::from_millis(100)),
+                    |(stream, from)| {
+                        if open.load(Ordering::Relaxed) >= MAX_OPEN || stream.set_nonblocking(false).is_err() {
+                            return;
+                        }
+                        open.fetch_add(1, Ordering::Relaxed);
+                        let (handler, open) = (handler.clone(), open.clone());
+                        let spawned = std::thread::Builder::new().name("locust-phone-call".into()).spawn({
+                            let open = open.clone();
+                            move || {
+                                let _ = stream.set_write_timeout(Some(REQUEST_TIMEOUT));
+                                let mut timed = Timed { stream, started: Instant::now() };
+                                serve(&mut timed, &from.ip().to_string(), &handler);
+                                let _ = timed.stream.shutdown(std::net::Shutdown::Both);
                                 open.fetch_sub(1, Ordering::Relaxed);
                             }
+                        });
+                        if spawned.is_err() {
+                            open.fetch_sub(1, Ordering::Relaxed);
                         }
-                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                            std::thread::sleep(Duration::from_millis(25))
-                        }
-                        Err(_) => std::thread::sleep(Duration::from_millis(100)),
-                    }
-                }
+                    },
+                );
             })
             .map_err(|e| failed(std::io::Error::other(e.to_string())))?;
         Ok(Box::new(TcpBound { port, stop, thread: Mutex::new(Some(thread)) }))
