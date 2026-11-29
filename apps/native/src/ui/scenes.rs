@@ -616,6 +616,66 @@ pub(super) fn ledger_scene(s: &mut State, live: bool, light: bool) {
     };
 }
 
+/// A conversation no teammate owns, started from another app, with one finished reply: what Colin looked at on 28 Nov
+/// 2026 (docs/LIVE-ROWS-2026-11-28.md rows 31, 32, 47 and 48), in synthetic words. Its header is what main.rs makes
+/// for such a conversation: named after its agent.
+pub(super) fn nobodys_conversation_scene(s: &mut State) {
+    team_scene(s);
+    s.appearance = Some(true);
+    let header = Teammate {
+        id: LEDGER_TARGET.into(),
+        name: "Claude Code".into(),
+        role: "Conversation".into(),
+        runtime: Some("claude".into()),
+        model: Some("opus".into()),
+        account: None,
+        busy: false,
+        runs_in: String::new(),
+        folder: None,
+    };
+    let items = vec![
+        ledger::Item::User("A quick check, read only: change nothing. Do you have tools whose names start with demo_?".into()),
+        ledger::Item::Assistant {
+            item_id: "nobodys-answer".into(),
+            text: "No, none of my tools start with `demo_`, so there was nothing to call.\n\nI do see 15 other tools, \
+                   such as `browser_open` and `browser_read`. I didn't call any of them."
+                .into(),
+            r#final: true,
+        },
+    ];
+    let meta = ledger::Metadata {
+        mission_id: "synthetic-nobodys".into(),
+        prompt: "A quick check".into(),
+        runtime: "claude".into(),
+        model: "opus".into(),
+        cli_version: Some("2.1.322".into()),
+        ..Default::default()
+    };
+    s.ledger = Some(LedgerPane {
+        cold_tip: None,
+        header,
+        conversation: Conversation { conversation_id: Some("synthetic-nobodys".into()), turns: Vec::new() },
+        items: items.clone(),
+        dir: std::path::PathBuf::new(),
+        worker: None,
+        snapshot: ledger::Snapshot {
+            items,
+            turn_metas: vec![meta],
+            tip: "synthetic-nobodys".into(),
+            running: false,
+            failed: false,
+            ..Default::default()
+        },
+        due: f64::INFINITY,
+        loading: false,
+        after_tip: None,
+        after_tip_deadline: None,
+        backoff: 0.0,
+    });
+    s.status = "Ready".into();
+    s.status_tone = StatusTone::Muted;
+}
+
 pub(super) fn thread_rich_scene(s: &mut State) {
     ledger_scene(s, true, false);
     let mut transcript = ledger::Transcript::default();

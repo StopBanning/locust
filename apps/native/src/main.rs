@@ -3800,6 +3800,7 @@ fn main() {
             ("ledger-live", ledger_live_scene),
             ("ledger-transcript-light", ledger_transcript_light_scene),
             ("ledger-live-light", ledger_live_light_scene),
+            ("nobodys-conversation", nobodys_conversation_scene),
             ("native", native_scene_idle),
             ("native-live", native_scene_live),
             ("approval", approval_scene_dark),
