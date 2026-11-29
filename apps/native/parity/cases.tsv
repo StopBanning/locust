@@ -6050,9 +6050,9 @@ apps/desktop/src/renderer/src/status.test.ts	a runtime whose last run ended on t
 apps/desktop/src/renderer/src/status.test.ts	never calls a half-built adapter live, even when its runtime is ready	yes
 apps/desktop/src/renderer/src/status.test.ts	keeps a planned runtime non-interactive whatever discovery says	yes
 apps/desktop/src/renderer/src/status.test.ts	separates sign-in from missing and from broken	yes
-apps/desktop/src/renderer/src/status.test.ts	counts only usable runtimes as connected	no
-apps/desktop/src/renderer/src/status.test.ts	does not count a runtime this build cannot actually run	no
-apps/desktop/src/renderer/src/status.test.ts	counts a runtime whose adapter is finished but unofficial	no
+apps/desktop/src/renderer/src/status.test.ts	counts only usable runtimes as connected	yes
+apps/desktop/src/renderer/src/status.test.ts	does not count a runtime this build cannot actually run	yes
+apps/desktop/src/renderer/src/status.test.ts	counts a runtime whose adapter is finished but unofficial	yes
 apps/desktop/src/renderer/src/status.test.ts	Antigravity through its CLI carries no Experimental tag; through its app it still does (0.541)	yes
 apps/desktop/src/renderer/src/status.test.ts	reports a blocked runtime even while a mission looks like it is running	yes
 apps/desktop/src/renderer/src/status.test.ts	puts a pending approval ahead of working	yes
