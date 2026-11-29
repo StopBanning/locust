@@ -126,9 +126,16 @@ pub(super) fn recent_as_missions(s: &State) -> Vec<SidebarMission> {
             m.nested_under = Some(parent.clone());
         }
         // Any turn of it with a question, an approval or a decision open (`home.waiting_for`, the Board's asks).
-        m.needs_you = conversation_keys(m).iter().any(|key| s.home.waiting_for.contains_key(key));
+        m.needs_you = conversation_keys(m).iter().any(|key| s.home.waiting_for.contains_key(key))
+            || recorded_waiting_question(s, m).is_some();
     }
     list
+}
+
+/// Only the newest turn can still ask a question; a follow-up answers the older one.
+pub(super) fn recorded_waiting_question<'a>(s: &'a State, mission: &SidebarMission) -> Option<&'a str> {
+    (mission.phase == "completed").then_some(())?;
+    s.ledger_summaries.get(&mission.mission_id)?.waiting_question.as_deref()
 }
 
 /// Find the comparison through any turn, including an answer that was replaced by a retry.
@@ -372,11 +379,7 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
     // Another app started it: a plug before the title, as a routine wears its clock, said to a screen reader and on
     // hover, and no words after the title (Sidebar.tsx `lc-conv__routine lc-conv__app`, 0.872).
     if item.app_started {
-        let key = format!("conversation-app-{}", item.mission_id);
-        let plug = row().size(14.0, 18.0).center()
-            .child(crate::look::controls::glyph(&l, &crate::look::icons::PLUG, 11.0, Some(l.c("text-muted"))))
-            .role("img").label(APP_STARTED).key(key.clone());
-        title = title.child(crate::hover::tip(s, &l, &key, APP_STARTED, plug));
+        title = title.child(app_origin_mark(s, &l, format!("conversation-app-{}", item.mission_id)));
     }
     // A routine's run wears the Routines clock before its title, said to a screen reader; the conversation it was
     // saved from does not (Sidebar.tsx `lc-conv__routine`, the 0.271 recheck). A deleted routine is still "a routine".
@@ -497,6 +500,14 @@ pub(super) const OWNER_FACE: f32 = 20.0;
 /// What the plug on an app-started row says (Sidebar.tsx's aria-label and title).
 const APP_STARTED: &str = "Started by another app through Locust";
 
+/// The plug is shared by the wide sidebar and the compact rail’s conversation flyout.
+pub(super) fn app_origin_mark(s: &State, l: &crate::look::controls::Look, key: String) -> El {
+    let plug = row().size(14.0, 18.0).center()
+        .child(crate::look::controls::glyph(l, &crate::look::icons::PLUG, 11.0, Some(l.c("text-muted"))))
+        .role("img").label(APP_STARTED).key(key.clone());
+    crate::hover::tip(s, l, &key, APP_STARTED, plug)
+}
+
 /// Sidebar.tsx's Conversation source menu: offered once any conversation came from another app, or while it narrows.
 fn source_menu_shown(s: &State) -> bool {
     s.sidebar_source != crate::conversation_list::ConversationSource::All || recent_as_missions(s).iter().any(|m| m.app_started)
@@ -566,7 +577,14 @@ pub(super) fn source_key(s: &mut State, event: &KeyEvent, _tx: &mut Tx) -> bool 
 
 /// The source menu's field, in the sidebar under the search.
 fn source_menu(s: &State, l: &crate::look::controls::Look) -> Option<El> {
-    source_menu_shown(s).then(|| col().w_full().pt(6.0).child(source_select(s).build(&l.k, &mut Vec::new()).on_key(source_key)))
+    source_menu_shown(s).then(|| {
+        let mut quiet = (*l.k).clone();
+        quiet.c.text_base = l.c("text-muted");
+        quiet.ty.ui_medium = l.ty.body;
+        // Search has a ten-point inset. The inline select's own padding takes eight of those points.
+        row().key("sidebar-source-row").w_full().pl(2.0).pr(10.0)
+            .child(source_select(s).trigger(&quiet).on_key(source_key))
+    })
 }
 
 /// Its open listbox, over the whole window as the right-click menu is (main.rs `view`): drawn inside the sidebar it
@@ -985,10 +1003,37 @@ pub(super) fn list_more_label(remaining: usize) -> String {
 /// noun is the list's own: it holds conversations, which the Missions screen does not filter.
 const NO_MATCH: &str = "No conversations match that.";
 
+/// `.lc-sidebar__places`: one row, each tab wide enough for its word, with a rule between them.
+fn places_tabs(l: &crate::look::controls::Look) -> El {
+    let tab = |icon: &'static rune::Icon, words: &'static str, press: fn(&mut State), first: bool| {
+        row()
+            .shrink()
+            .gap(4.0)
+            .px(3.0)
+            .py(6.0)
+            .center()
+            .border_sides([0.0, 0.0, 0.0, if first { 0.0 } else { 1.0 }], l.c("border-hairline"))
+            .child(crate::look::controls::glyph(l, icon, 14.0, Some(l.c("text-secondary"))))
+            .child(text(words).font(type_::SIDEBAR_SMALL).color(l.c("text-secondary")).min_w(0.0).shrink().truncate())
+            .role("button")
+            .label(words)
+            .key(format!("sidebar-place-{}", words.to_lowercase()))
+            .on_press(crate::pages::opening(press))
+    };
+    row()
+        .key("sidebar-places")
+        .w_full()
+        .center_y()
+        .justify_between()
+        .child(tab(&crate::look::icons::INBOX, "Conversations", crate::missions_screen::open, true))
+        .child(tab(&crate::look::icons::USERS, "Rooms", crate::room_screen::open_list, false))
+        .child(tab(&crate::look::icons::CLOCK, "Routines", crate::routines_panel::open, false))
+}
+
 pub(super) fn sidebar(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
-    // The sidebar's places, at the top, one to a line (`.lc-sidebar__places`): Conversations, Rooms and Routines are
-    // reached here whatever else the sidebar draws; the roster is reached from the faces row's Team.
+    // The three regular destinations share one bar. Optional entries below it keep their own rows.
+    let mut places = col().w_full().px(6.0).pb(6.0).gap(1.0).child(places_tabs(&l));
     let nav = |icon: &'static rune::Icon, words: &str| {
         row()
             .w_full()
@@ -1003,10 +1048,6 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
             .role("button")
             .label(words.to_owned())
     };
-    let mut places = col().key("sidebar-places").w_full().px(10.0).pb(6.0).gap(1.0)
-        .child(nav(&crate::look::icons::INBOX, "Conversations").key("sidebar-place-conversations").on_press(crate::pages::opening(crate::missions_screen::open)))
-        .child(nav(&crate::look::icons::USERS, "Rooms").key("sidebar-place-rooms").on_press(crate::pages::opening(crate::room_screen::open_list)))
-        .child(nav(&crate::look::icons::CLOCK, "Routines").key("sidebar-place-routines").on_press(crate::pages::opening(crate::routines_panel::open)));
     let cloud_count = crate::cloud_tasks::sidebar_count(s);
     if cloud_count > 0 {
         places = places.child(
@@ -1033,26 +1074,8 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
     let show_sections = !s.org.pins.is_empty();
     let groups_shown = !s.org.groups.is_empty() && !s.org.groups_unreadable;
 
-    let mut recent = col().w_full().px(10.0).pb(16.0).gap(2.0).child(
-        row()
-            .w_full()
-            .center_y()
-            .pl(10.0)
-            .pt(14.0)
-            .pb(4.0)
-            .child(crate::look::controls::label(&l, "Recent").grow(1.0))
-            .child(
-                crate::look::controls::head_icon(&crate::look::icons::REFRESH, "Refresh", "Refresh the list")
-                    .control_size(rune_kit::ControlSize::Small)
-                    .on_press(refresh_recent)
-                    .build(l.k)
-                    .key("refresh-recent"),
-            ),
-    );
-
-    if let Some(menu) = source_menu(s, &l) {
-        recent = recent.child(menu);
-    }
+    // An ungrouped list has no extra heading or refresh control (Sidebar.tsx).
+    let mut recent = col().w_full().px(10.0).pb(16.0).gap(2.0);
 
     // A source narrowing says which, before the rest of the line or the count (Sidebar.tsx `narrowing`): one sentence
     // for the face and the search together, with the count, and one Clear for both.
@@ -1546,6 +1569,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
     // `.lc-search`: 32 high, radius 8, the raised fill and a hairline, the magnifier before the words.
     let search = row().w_full().px(10.0).pb(8.0).child(
         row()
+            .key("sidebar-search-box")
             .w_full()
             .h(32.0)
             .gap(9.0)
@@ -1615,6 +1639,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                 ),
         )
         .child(search)
+        .children(source_menu(s, &l))
         .child(places)
         .children(faces_strip(s, p, &l, &owned))
         .children(clear)
@@ -1629,7 +1654,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                 })
                 .child(col().w_full().child(recent)),
         )
-        .child(footer(&l))
+        .child(footer(&l, s.settings_panel.agents.as_deref().unwrap_or_default()))
 }
 
 /// The roster, one row tall (`.lc-faces`), in the wide sidebar only: the faces being worked with, at most five, else
@@ -1649,20 +1674,23 @@ fn faces_strip(s: &State, p: &Palette, l: &crate::look::controls::Look, owned: &
         .map(|h| locust_core::bot_rig::Handoff { key: &h.key, from: &h.from, to: &h.to })
         .collect();
     let glances = locust_core::bot_rig::glances_among(&line, &handoffs, locust_core::bot_rig::GlanceAxis::Row);
-    let on_id = s.ledger.as_ref().map(|pane| pane.header.id.clone()).or_else(|| s.teammates.get(s.selected).map(|mate| mate.id.clone()));
+    // Highlight the addressed teammate, not the first index before a conversation is picked.
+    let on_id = selected_conversation(s).map(|(mate, _)| mate.id.as_str());
     let mut strip = row().key("sidebar-faces").w_full().px(10.0).pt(2.0).pb(10.0).gap(FACES_GAP).center_y();
     for teammate in order.into_iter().take(shown) {
-        let on = on_id.as_deref() == Some(teammate.id.as_str());
+        let on = on_id == Some(teammate.id.as_str());
         let filtering = s.sidebar_face_filter.as_deref() == Some(teammate.id.as_str());
         let view = views.get(&teammate.id);
         let (id, hover_id) = (teammate.id.clone(), teammate.id.clone());
+        let selected = l.c("bg-selected");
         let mut face = el()
             .key(format!("teammate-{}", teammate.id))
             .padding(1.0)
-            .radius(8.0)
+            .radius(7.0)
             .border(if filtering { 1.5 } else { 1.0 }, if on || filtering { l.c("focus-edge") } else { Color::TRANSPARENT })
-            .fill(if on { l.c("bg-selected") } else { crate::window_glass::sidebar_row_ground(s, p) })
-            .hover(l.c("hover-surface"))
+            .fill(if on { selected } else { crate::window_glass::sidebar_row_ground(s, p) })
+            // In Electron the selected rule comes after :hover. Pointing at the active face keeps its square.
+            .hover(if on { selected } else { l.c("hover-surface") })
             .child(roster_face(s, "roster", teammate, view, glances.get(&teammate.id).copied(), STRIP_FACE, l));
         if let Some(view) = view {
             face = face.child(el().absolute(STRIP_FACE - 4.0, STRIP_FACE - 4.0).size(6.0, 6.0).radius(3.0)
@@ -1716,19 +1744,23 @@ fn faces_strip(s: &State, p: &Palette, l: &crate::look::controls::Look, owned: &
 pub(super) const STRIP_FACE: f32 = 26.0;
 const FACES_GAP: f32 = 4.0;
 
-/// `.lc-sidebar__footer`: Settings and Board in equal cells under a hairline, as Electron's wide sidebar ends.
-fn footer(l: &crate::look::controls::Look) -> El {
+/// Settings and Board take the width of their words. The remaining space says what discovery found.
+fn footer(l: &crate::look::controls::Look, found: &[locust_core::agents::Found]) -> El {
+    use locust_core::agents::{Integration, Probe, integration_of};
+    let ready = found.iter().filter(|f| {
+        f.ready && f.status == Probe::Ready && integration_of(&f.id) != Integration::Planned
+    }).count();
+    let noun = if ready == 1 { "agent" } else { "agents" };
     let cell = |icon: &'static rune::Icon, words: &'static str, press: fn(&mut State)| {
         row()
-            .w(0.0)
-            .grow(1.0)
+            .px(4.0)
             .py(7.0)
-            .gap(7.0)
+            .gap(4.0)
             .center()
             .radius(7.0)
             .hover(l.c("hover-surface"))
             .child(crate::look::controls::glyph(l, icon, 14.0, Some(l.c("text-secondary"))))
-            .child(text(words).font(rune::TextStyle::new(13.0, 400.0)).color(l.c("text-secondary")))
+            .child(text(words).font(type_::SIDEBAR_SMALL).color(l.c("text-secondary")))
             .role("button")
             .label(words)
             .key(format!("sidebar-footer-{}", words.to_lowercase()))
@@ -1737,6 +1769,7 @@ fn footer(l: &crate::look::controls::Look) -> El {
     row()
         .key("sidebar-footer")
         .w_full()
+        .center_y()
         .gap(2.0)
         .pt(8.0)
         .px(10.0)
@@ -1744,6 +1777,16 @@ fn footer(l: &crate::look::controls::Look) -> El {
         .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline"))
         .child(cell(&crate::look::icons::SETTINGS, "Settings", settings_panel::open))
         .child(cell(&crate::look::icons::COLUMNS, "Board", home_panel::open_board))
+        .child(rune::spacer())
+        .child(
+            row().key("sidebar-ready").gap(7.0).center_y()
+                .label(format!("{ready} AI {noun} ready"))
+                .help(format!("{ready} AI {noun} ready"))
+                .child(el().key("sidebar-ready-dot").size(6.0, 6.0).radius(3.0)
+                    .fill(l.c(if ready == 0 { "neutral" } else { "green" })).a11y_hidden())
+                .child(text(format!("{ready} {noun} ready")).key("sidebar-ready-words")
+                    .font(type_::SIDEBAR_SMALL).color(l.c("text-muted"))),
+        )
 }
 
 #[cfg(test)]
@@ -2306,3 +2349,8 @@ fn drawn_list_built() {}
 #[cfg(test)]
 #[path = "sidebar_deleted_org_tests.rs"]
 mod sidebar_deleted_org_tests;
+
+
+#[cfg(test)]
+#[path = "sidebar_chrome_tests.rs"]
+mod sidebar_chrome_tests;

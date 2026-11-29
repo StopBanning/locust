@@ -506,26 +506,37 @@ fn keeps_what_a_write_leaves_out() {
     assert!(!workspace_settings::load(&t.store).unwrap().auto_mode);
 }
 
+// case: reads the defaults, and keeps no swarm: a write naming it, or an old file holding it, sets nothing (0.880)
 #[test]
-// case: defaults swarm off and persists a change
-fn defaults_swarm_off_and_persists_a_change() {
+fn retired_swarm_cannot_be_set_again_and_is_not_kept_on_save() {
     let t = Temp::new();
     assert_eq!(workspace_settings::load(&t.store).unwrap(), WorkspaceSettings::default());
-    assert!(!workspace_settings::load(&t.store).unwrap().swarm);
-    write_settings(&t.store, &json!({"swarm": true})).unwrap();
-    let got = workspace_settings::load(&t.store).unwrap();
-    assert_eq!(got, WorkspaceSettings { swarm: true, ..WorkspaceSettings::default() });
+
+    let patch = json!({"swarm": true});
+    assert_eq!(write_settings(&t.store, &patch).unwrap(), WorkspaceSettings::default());
+    assert!(team(&t.store).unwrap()["settings"].get("swarm").is_none());
+
+    let mut old = team(&t.store).unwrap();
+    old["settings"]["swarm"] = json!(true);
+    t.store.save_json("teammates.json", &old).unwrap();
+    let read = workspace_settings::load(&t.store).unwrap();
+    assert_eq!(read, WorkspaceSettings::default());
+    // Settings in the window writes the whole typed value through this function.
+    workspace_settings::save(&t.store, &read).unwrap();
+    assert!(team(&t.store).unwrap()["settings"].get("swarm").is_none());
 }
 
+// case: only a literal true turns Auto on
 #[test]
-// case: only a literal true turns it on
-fn only_a_literal_true_turns_it_on() {
+fn only_a_literal_true_turns_auto_on() {
     let t = Temp::new();
     for value in [json!("true"), json!(1), json!({}), json!([]), Value::Null] {
-        write_settings(&t.store, &json!({"swarm": value, "relay": false})).unwrap();
+        write_settings(&t.store, &json!({"autoMode": value, "relay": false})).unwrap();
         let got = workspace_settings::load(&t.store).unwrap();
-        assert_eq!(got, WorkspaceSettings { swarm: false, relay: false, ..WorkspaceSettings::default() });
+        assert_eq!(got, WorkspaceSettings { relay: false, ..WorkspaceSettings::default() });
     }
+    write_settings(&t.store, &json!({"autoMode": true})).unwrap();
+    assert!(workspace_settings::load(&t.store).unwrap().auto_mode);
 }
 
 #[test]
@@ -1059,7 +1070,6 @@ fn electron_teammates_json_carries_over_every_field_and_edits_only_what_changed(
     assert_eq!(roster[0].account.as_deref(), Some("account_0123456789abcdef0123456789abcdef"));
 
     let settings = workspace_settings::load(&t.store).unwrap();
-    assert!(settings.swarm);
     assert!(!settings.relay);
     assert_eq!(settings.relay_hop_cap, 18);
     assert!(settings.interrupt);
@@ -1081,7 +1091,7 @@ fn electron_teammates_json_carries_over_every_field_and_edits_only_what_changed(
     assert_eq!(settings.check_fixes.get("ws_abc").copied(), Some(3));
     assert_eq!(settings.about_you.as_deref(), Some("Prefers short answers."));
 
-    // 2. Saving settings unchanged preserves every Electron field in teammates.json.
+    // 2. Saving settings unchanged preserves every active Electron field in teammates.json.
     workspace_settings::save(&t.store, &settings).unwrap();
     let after_settings_save = team(&t.store).unwrap();
     assert_eq!(after_settings_save["teammates"], electron_file["teammates"]);
@@ -1090,6 +1100,10 @@ fn electron_teammates_json_carries_over_every_field_and_edits_only_what_changed(
     assert_eq!(after_settings_save["missionPins"], electron_file["missionPins"]);
     assert_eq!(after_settings_save["missionSettled"], electron_file["missionSettled"]);
     for (k, v) in electron_file["settings"].as_object().unwrap() {
+        if k == "swarm" {
+            assert!(after_settings_save["settings"].get(k).is_none());
+            continue;
+        }
         assert_eq!(
             after_settings_save["settings"].get(k),
             Some(v),
@@ -1124,6 +1138,10 @@ fn electron_teammates_json_carries_over_every_field_and_edits_only_what_changed(
     assert_eq!(final_file["missionPins"], electron_file["missionPins"]);
     assert_eq!(final_file["missionSettled"], electron_file["missionSettled"]);
     for (k, v) in electron_file["settings"].as_object().unwrap() {
+        if k == "swarm" {
+            assert!(final_file["settings"].get(k).is_none());
+            continue;
+        }
         assert_eq!(final_file["settings"].get(k), Some(v), "settings.{k} lost on edit");
     }
 

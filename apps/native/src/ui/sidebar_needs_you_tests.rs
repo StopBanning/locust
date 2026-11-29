@@ -42,7 +42,7 @@ fn keeps_a_waiting_parent_and_its_nested_conversations_visible_exactly_once() {
     let mut s = wren();
     add(&mut s, "waiting", "completed", None);
     add(&mut s, "child", "completed", Some("waiting"));
-    s.home.waiting_for.insert("waiting".into(), "A decision".into());
+    s.ledger_summaries.get_mut("waiting").unwrap().waiting_question = Some("Which database?".into());
     let rt = draw(s);
     assert_eq!(drawn(&rt, "recent-waiting"), 1);
     assert_eq!(drawn(&rt, "recent-child"), 1);
@@ -60,7 +60,7 @@ fn stands_above_a_running_row_with_an_amber_mark_and_words_even_when_nested() {
     let mut s = wren();
     add(&mut s, "working", "running", None);
     add(&mut s, "waiting", "completed", Some("working"));
-    s.home.waiting_for.insert("waiting".into(), "A decision".into());
+    s.ledger_summaries.get_mut("waiting").unwrap().waiting_question = Some("Which database?".into());
     let rt = draw(s);
     let (_, waiting) = rt.find("recent-waiting").unwrap();
     let (_, working) = rt.find("recent-working").unwrap();
@@ -98,4 +98,21 @@ fn a_settled_conversation_that_waits_is_still_listed_first_and_the_keys_walk_it_
     // Alt+Up/Down walk the rows in the order drawn: the waiting one first.
     let order: Vec<_> = drawn_missions(&rt.state).into_iter().map(|m| m.mission_id).collect();
     assert_eq!(order, ["settled", "newer"]);
+}
+
+#[test]
+fn needs_you_lists_a_recorded_question_elsewhere_until_a_follow_up_answers_it() {
+    let mut s = wren();
+    add(&mut s, "waiting", "completed", None);
+    s.ledger_summaries.get_mut("waiting").unwrap().waiting_question = Some("Which database?".into());
+    let waits = crate::rail::needs_you_items(&s);
+    assert!(matches!(
+        waits.as_slice(),
+        [locust_core::needs_you::NeedsYouItem::Decision { mission_id, what, .. }]
+            if mission_id == "waiting" && what == "Which database?"
+    ));
+    add(&mut s, "following", "running", None);
+    s.ledger_summaries.get_mut("following").unwrap().parent = Some("waiting".into());
+    assert!(crate::rail::needs_you_items(&s).is_empty(), "a follow-up answers the older turn");
+    assert!(!recent_as_missions(&s).iter().any(|m| m.needs_you));
 }

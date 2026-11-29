@@ -354,8 +354,12 @@ fn keeps_every_footer_cell_sharing_the_width_rather_than_claiming_it() {
     let rt = draw(state(team(1), vec![]));
     let settings = rect(&rt, "sidebar-footer-settings");
     let board = rect(&rt, "sidebar-footer-board");
-    assert_eq!(settings[2], board[2], "equal cells, whatever their words");
-    assert!(board[0] + board[2] <= SIDEBAR_W);
+    // With Board present, shell.css uses auto auto minmax(0, 1fr):
+    // reserve Settings and Board's words, then keep the readiness line inside the sidebar.
+    let ready = rect(&rt, "sidebar-ready");
+    assert!(settings[0] + settings[2] <= board[0]);
+    assert!(board[0] + board[2] <= ready[0]);
+    assert!(ready[0] + ready[2] <= SIDEBAR_W);
 }
 
 // --- the roster strip at twelve teammates ----------------------------------------------------------------------------

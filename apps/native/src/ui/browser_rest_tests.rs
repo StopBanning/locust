@@ -129,3 +129,19 @@ fn other_frames_do_not_queue_a_trail_of_browser_wakes() {
     rt.frame(0.01);
     assert!(rt.wake_deadline().unwrap() < 1.2, "an open browser needs its earlier wake");
 }
+
+// Where no browser view can live (no Mac), the panel's poll asks the window for no wake: there is nothing to follow, and a
+// look each second kept a resting window framing (122 times a minute on Linux, Speed 3's minute test on PR #13).
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn with_no_browser_view_to_follow_the_poll_asks_no_wake() {
+    let d = dirs();
+    let mut s = window(&d, "one");
+    // Set up already, so the poll installs no browser tools for the whole test process.
+    s.browser.initialized = true;
+    let mut rt = rune::Runtime::new(s, |_, _| rune::col(), (400.0, 300.0), rune::Env::new(true, 1.0));
+    rt.update(|s, tx| {
+        poll(s, tx);
+    });
+    assert_eq!(rt.wake_deadline(), None, "no wake asked for a browser with no view");
+}

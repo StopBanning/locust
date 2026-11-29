@@ -305,7 +305,7 @@ pub(super) struct State {
     pub(super) pet_faces: crate::pet_faces::PetFaces,
     pub(super) settings_panel: crate::settings_panel::Panel,
     /// The agent (and model) a stopped turn's card offers to carry on with: the person's pick, else the first ready.
-    pub(super) carry_offer: Option<(String, Option<String>)>,
+    pub(super) carry_offer: Option<(String, Option<String>, Option<String>)>,
     pub(super) usage_panel: crate::usage_panel::Panel,
     pub(super) keyboard_sheet: crate::keyboard_sheet::Panel,
     pub(super) save_record: crate::save_record::Panel,
@@ -371,6 +371,8 @@ pub(super) struct State {
     pub(crate) frame_clock: f64,
     /// The band's and the sweep's next step this window has a wake for (`working_shimmer::next_step_wake`).
     pub(crate) band_wake: Option<i64>,
+    /// The minute an open conversation's started label has a wake for (`ledger_tick`, `working_shimmer::next_grid_wake`).
+    pub(crate) minute_wake: Option<i64>,
     /// The mode chosen on the message box for the turns sent from here (Electron's composer mode); None is the
     /// teammate's own. Picking another teammate goes back to theirs.
     pub(super) composer_mode: Option<String>,
@@ -710,6 +712,7 @@ impl Default for State {
             seen_live: Vec::new(),
             frame_clock: 0.0,
             band_wake: None,
+            minute_wake: None,
             composer_mode: None,
             mode_menu: false,
             plus_menu: false,

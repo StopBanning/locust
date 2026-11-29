@@ -838,7 +838,8 @@ const UI: &str = r####"
   }
   function clock(at) {
     var then = new Date(at), now = new Date();
-    var time = then.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    var hour = then.getHours(), minute = then.getMinutes();
+    var time = (hour % 12 || 12) + ':' + String(minute).padStart(2, '0') + (hour < 12 ? ' AM' : ' PM');
     return then.toDateString() === now.toDateString() ? time : then.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }) + ', ' + time;
   }
   function conversationsSection(conversations, kept) {

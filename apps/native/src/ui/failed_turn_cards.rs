@@ -74,13 +74,18 @@ pub(super) fn carry_on_held_back(s: &State) -> bool {
 pub(super) fn carry_on_body(s: &State, conversation_id: &str, from: &str, sentence: &str, key: &str, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let mut line = row().w_full().gap(12.0).center_y().child(col().grow(1.0).child(text(sentence.to_owned()).font(l.ty.body).color(l.c("text-muted")).wrap()));
-    if let Some((runtime, model)) = &s.carry_offer {
-        let label = format!("Carry on with {}", model.clone().unwrap_or_else(|| locust_core::carry_on::display_name(runtime).to_owned()));
+    if let Some((runtime, model, account)) = &s.carry_offer {
+        let mut label = format!("Carry on with {}", model.clone().unwrap_or_else(|| locust_core::carry_on::display_name(runtime).to_owned()));
+        if let Some(account) = account {
+            let account = s.agent_accounts.accounts.iter().find(|a| a.id == *account).map_or("Removed account", |a| a.name.as_str());
+            label.push_str(&format!(" · {account}"));
+        }
+        let account = account.clone();
         let (id, runtime, model) = (conversation_id.to_owned(), runtime.clone(), model.clone().unwrap_or_default());
         line = line.child(
             crate::look::controls::button(&l, &label, crate::look::controls::Tone::Neutral, false)
                 .key("carry-on-button")
-                .on_press(move |s: &mut State| crate::carry(s, id.clone(), runtime.clone(), model.clone())),
+                .on_press(move |s: &mut State| crate::carry_on_account(s, id.clone(), runtime.clone(), model.clone(), account.clone())),
         );
     }
     let mut body = col().w_full().gap(6.0).child(line).child(

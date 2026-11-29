@@ -17,6 +17,7 @@ fn owned(words: &[&str]) -> Vec<String> {
     words.iter().map(|s| s.to_string()).collect()
 }
 
+// case: offers to make something, not to read a project that is not there
 #[test]
 fn in_an_empty_folder_offers_to_make_something_not_to_read_a_project_that_is_not_there() {
     let wren = mate("software", "Wren");
@@ -27,6 +28,7 @@ fn in_an_empty_folder_offers_to_make_something_not_to_read_a_project_that_is_not
     assert!(starters(&json!({}), "Code & Migrations", true).join(" ").contains("Make a small web page here"));
 }
 
+// case: offers its own starters once the folder holds something, and a template teammate without fresh ones keeps its own
 #[test]
 fn offers_its_own_starters_once_the_folder_holds_something_and_one_without_fresh_ones_keeps_its_own() {
     let wren = mate("software", "Wren");

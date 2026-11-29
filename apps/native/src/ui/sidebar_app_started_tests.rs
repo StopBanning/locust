@@ -30,6 +30,19 @@ fn window(s: State) -> rune::Runtime<State> {
     rt
 }
 
+fn rail_draw(mut s: State) -> rune::Runtime<State> {
+    s.teammates.push(Teammate {
+        id: "tm_wren".into(), name: "Wren".into(), role: "Custom".into(), runtime: None,
+        model: None, account: None, busy: false, runs_in: "ask".into(), folder: None,
+    });
+    s.rail_open = Some("tm_wren".into());
+    let mut rt = rune::Runtime::new(s, |s, _| el().w_full().h_full()
+        .children(crate::rail::flyout(s, &Palette::new(true), 18.0)), (600.0, 800.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.016);
+    rt
+}
+
 fn marks(rt: &rune::Runtime<State>) -> Vec<String> {
     rt.elements().into_iter().filter(|e| !e.exiting && e.role == "img" && e.key.as_deref().is_some_and(|k| k.starts_with("conversation-app-")))
         .filter_map(|e| e.key).collect()
@@ -84,6 +97,12 @@ fn has_a_quiet_accessible_origin_mark_and_offers_the_source_filter() {
     assert!(rt.elements().iter().any(|e| e.role == "listbox" && e.label.as_deref() == Some("Conversation source")));
     let options: Vec<_> = rt.elements().into_iter().filter(|e| e.role == "option").filter_map(|e| e.label.or(e.text)).collect();
     assert_eq!(options, ["All conversations", "Started here", "Via apps"]);
+    // The compact rail flyout has the same accessible mark, before the conversation words.
+    let compact = rail_draw(app_and_person());
+    let plug = compact.elements().into_iter().find(|el| el.key.as_deref() == Some("rail-app-from_app")).unwrap();
+    assert_eq!((plug.role, plug.label.as_deref()), ("img", Some("Started by another app through Locust")));
+    assert!(compact.find("rail-app-from_app").unwrap().0 < compact.find("rail-title-from_app").unwrap().0);
+    assert!(!said(&compact).contains("via app"));
 }
 
 #[test]
@@ -97,6 +116,10 @@ fn leaves_ordinary_rows_quiet_and_offers_no_unnecessary_filter() {
     assert!(!said(&rt).contains("Started by another app"));
     assert!(!said(&rt).contains("Conversation source"));
     assert!(rt.find("sidebar-source-trigger").is_none());
+    let compact = rail_draw(rt.state);
+    assert!(compact.find("rail-row-person").is_some());
+    assert!(compact.find("rail-app-person").is_none());
+    assert!(!said(&compact).contains("Started by another app"));
 }
 
 fn mission(id: &str, app_started: bool) -> crate::conversation_list::SidebarMission {
@@ -162,4 +185,43 @@ fn keeps_the_first_turn_origin_when_either_the_app_or_person_follows_up_live_and
     let rt = draw(s);
     assert_eq!(listed(&rt), ["app_reply", "person_reply"], "one row each, on its latest turn");
     assert_eq!(marks(&rt), ["conversation-app-app_reply"]);
+    let compact = rail_draw(rt.state);
+    assert!(compact.find("rail-app-app_reply").is_some());
+    assert!(compact.find("rail-row-person_reply").is_some());
+    assert!(compact.find("rail-app-person_reply").is_none());
+}
+
+// case: sits in its own row, not in the faces narrowing slab
+#[test]
+fn the_source_picker_sits_below_search_in_its_own_row() {
+    let mut s = app_and_person();
+    // Draw the narrowing slab too: the chooser must not be a part of it.
+    s.sidebar_query = TextEdit::new("Conversation");
+    let rt = draw(s);
+    let elements = rt.elements();
+    let indexed = |key: &str| elements.iter().position(|e| e.key.as_deref() == Some(key)).expect(key);
+    let trigger = &elements[indexed("sidebar-source-trigger")];
+    let source_row = indexed("sidebar-source-row");
+    let narrow = indexed("sidebar-faces-clear");
+    assert_eq!(trigger.path.rsplit_once('/').unwrap().0, elements[source_row].path, "the chooser belongs to its own row");
+    assert!(!elements[source_row].path.starts_with(&format!("{}/", elements[narrow].path)));
+    let search = &elements[indexed("sidebar-search-box")];
+    assert!(elements[source_row].rect[1] >= search.rect[1] + search.rect[3]);
+    assert!(elements[source_row].rect[1] < elements[narrow].rect[1], "the chooser is nearer to search than the narrowing slab");
+}
+
+// case: has no slab of its own and lines its words up with the search box
+#[test]
+fn the_quiet_source_picker_lines_up_with_the_search_box() {
+    let rt = draw(app_and_person());
+    let elements = rt.elements();
+    let named = |key: &str| elements.iter().find(|e| e.key.as_deref() == Some(key)).expect(key);
+    let frame = named("sidebar-source-row");
+    let trigger = named("sidebar-source-trigger");
+    let words = elements.iter().find(|e| e.text.as_deref() == Some("All conversations")).unwrap();
+    let search = named("sidebar-search-box");
+    assert_eq!(frame.fill, Color::TRANSPARENT, "the row has no filled slab");
+    assert_eq!(trigger.fill, Color::TRANSPARENT, "the resting trigger has no filled slab");
+    assert_eq!(words.rect[0], search.rect[0], "the words align with search's leading edge");
+    assert_eq!(words.text_color, Some(crate::look::controls::Look::new(true).c("text-muted")));
 }

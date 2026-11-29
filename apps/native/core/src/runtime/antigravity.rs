@@ -75,13 +75,17 @@ pub fn antigravity_tier_name(tier: &str) -> Option<&'static str> {
 
 /// Maps an app tier (`flash`, `pro`, `flash_lite`) or a model id with an optional
 /// `-(low|medium|high|max)` suffix to `(model, effort)` for `agy`.
-/// A chosen effort wins; a bare `gemini-*` id defaults to `medium`.
+/// A chosen effort wins; a bare `gemini-*` id defaults to `medium`, except Orchestrator.
 pub fn agy_route(model: Option<&str>, effort: Option<&str>) -> (Option<String>, Option<String>) {
     let model = model.map(str::trim).filter(|m| !m.is_empty());
     let effort = effort.map(str::trim).filter(|e| !e.is_empty());
     let Some(model) = model else {
         return (None, effort.map(str::to_owned));
     };
+    // agy 1.5 rejects any --effort for Orchestrator. Its own settings choose the planner and executor efforts.
+    if model.starts_with("gemini-pro-orchestrator-") {
+        return (Some(model.to_owned()), None);
+    }
     let (base, named) = match model {
         "flash" => ("gemini-3.8-flash", Some("medium")),
         "pro" => ("gemini-3.1-pro", Some("high")),
@@ -172,7 +176,24 @@ pub fn command(
     {
         return Err(err(format!("Skills folder must be an absolute path: {dir}")));
     }
-    let mut c = Command::new(super::discovery::find_named("agy")?);
+    command_at(&super::discovery::find_named("agy")?, folder, mode, model, effort, resume, references, skills)
+}
+
+/// The run's command for the agy found at `program`: exactly the arguments `print_args` builds for its route, in its
+/// folder. Split from `command` so the arguments a run is sent can be checked without agy installed (28 Nov lane check of
+/// job 35: an effort forced in here broke no test).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn command_at(
+    program: &Path,
+    folder: &Path,
+    mode: Mode,
+    model: Option<&str>,
+    effort: Option<&str>,
+    resume: Option<&str>,
+    references: &[&str],
+    skills: Option<&str>,
+) -> io::Result<Command> {
+    let mut c = Command::new(program);
     c.args(print_args(mode, model, effort, resume, references, skills))
         .current_dir(folder);
     Ok(c)

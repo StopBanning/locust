@@ -42,6 +42,8 @@ pub struct Metadata {
     pub prompt: String,
     pub runtime: String,
     pub model: String,
+    /// Effort stamped by a native run; absent in older Electron headers.
+    pub effort: Option<String>,
     pub created_at: String,
     pub parent: Option<String>,
     /// Display-only projection of checkpoint receipts, populated while folding the ledger.
@@ -111,6 +113,8 @@ pub struct Summary {
     pub running: bool,
     pub failed: bool,
     pub run_end: Option<RunEnd>,
+    /// An unanswered decision in this turn’s final reply, kept in light history.
+    pub waiting_question: Option<String>,
     /// The strict history reader recovered the turn with an integrity issue.
     pub integrity_issues: bool,
     /// Its last end was a stop (`run.cancelled`): not failed, and not a run that finished either.
@@ -463,6 +467,7 @@ pub fn metadata(record: &Record) -> Option<Metadata> {
         prompt: string(m, "prompt"),
         runtime: string(m, "runtime"),
         model: string(m, "model"),
+        effort: m["effort"].as_str().filter(|effort| !effort.is_empty()).map(str::to_owned),
         created_at: string(m, "createdAt"),
         parent: m
             .get("continuesFrom")
@@ -2153,8 +2158,13 @@ pub fn try_list_recent(dir: &Path, limit: usize) -> io::Result<Vec<Summary>> {
         }
         let updated = last_activity_at(&m.created_at, events.values().copied());
         let title = mission_title(&m.prompt);
+        let run_end = RunEnd::latest(events.values().copied());
+        let ordered_events = events.values().copied().cloned().collect::<Vec<_>>();
+        let waiting_question = if run_end == Some(RunEnd::Completed) {
+            crate::needs_you::open_question(&ordered_events)
+        } else { None };
         summaries.push(Summary {
-            reported_model: crate::model_alias::reported_model(&events.values().copied().cloned().collect::<Vec<_>>(), &m.model),
+            reported_model: crate::model_alias::reported_model(&ordered_events, &m.model),
             parent: m.parent,
             words: m.prompt,
             mission_id: m.mission_id,
@@ -2168,7 +2178,8 @@ pub fn try_list_recent(dir: &Path, limit: usize) -> io::Result<Vec<Summary>> {
             created_at: m.created_at,
             running: running && fresh(Some(modified), SystemTime::now()),
             failed,
-            run_end: RunEnd::latest(events.values().copied()),
+            run_end,
+            waiting_question,
             integrity_issues: false,
             cancelled,
             updated,

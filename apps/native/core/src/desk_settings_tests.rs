@@ -155,7 +155,7 @@ fn keeps_the_teammates_switches_that_grant_something_on_the_computer_and_lets_pl
 {
     let (host, told) = test_host();
     let html = host.settings_page("teammates", true).expect("teammates page");
-    for label in ["Swarm", "Your skills", "Auto mode"] {
+    for label in ["Your skills", "Auto mode"] {
         let disabled_prefix = format!(
             "<fieldset class=\"lc-oncomputer\" disabled=\"\"><div class=\"lc-settingline\"><div class=\"lc-settingline__text\"><h2 class=\"lc-settings__heading\">{label}</h2>"
         );
@@ -164,6 +164,7 @@ fn keeps_the_teammates_switches_that_grant_something_on_the_computer_and_lets_pl
             "expected {label} to be held on the computer in: {html}"
         );
     }
+    assert!(!html.contains(">Swarm<"), "{html}");
     let plans_disabled = "<fieldset class=\"lc-oncomputer\" disabled=\"\"><div class=\"lc-settingline\"><div class=\"lc-settingline__text\"><h2 class=\"lc-settings__heading\">Plans</h2>";
     assert!(!html.contains(plans_disabled), "Plans should change from a browser");
     assert!(html.contains("<h2 class=\"lc-settings__heading\">Plans</h2>"));

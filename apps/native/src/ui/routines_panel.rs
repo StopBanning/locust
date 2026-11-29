@@ -2680,13 +2680,14 @@ mod routine_row_lines_tests {
         assert_eq!(text_of("routine-when-rt_1").as_deref(), Some("every hour · paused"));
     }
 
-    /// a-missed-routine-says-missed-and-run-now.test.tsx: the row says Missed, 08:00 today, offers Run now, and the
+    /// a-missed-routine-says-missed-and-run-now.test.tsx: the row says Missed, 8:00 AM today, offers Run now, and the
     /// screen says routines run while Locust is open, with the login switch (Off here).
+    // case: says Missed, 08:00 today, and the row offers Run now
     #[test]
     fn a_missed_routine_says_missed_and_the_row_offers_run_now() {
         let now = chrono::Local::now();
         let missed = (now - chrono::Duration::minutes(1)).to_rfc3339();
-        let clock = locust_core::time_marker::clock(&(now - chrono::Duration::minutes(1)), false);
+        let clock = (now - chrono::Duration::minutes(1)).format("%-I:%M %p").to_string();
         let mut s = State::default();
         s.routines.file = json!({"routines":[{"routineId":"rt_1","name":"Morning digest","teammateId":"tm_wren","steps":["Say good morning."],"runs":0,
             "createdAt":"2026-10-02T08:00:00.000Z","lastRunAt":missed,"missedAt":missed,"schedule":{"kind":"daily","at":"08:00"}}]});

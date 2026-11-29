@@ -22,6 +22,7 @@ pub(super) struct Panel {
     pub team: Value,
     pub memories: Value,
     pub rules: Vec<crate::approval_rules::ApprovalRule>,
+    tried_rule: TextEdit,
     pub confirming_remove_all: bool,
     /// Forget everything, pressed once: `Some("workspace")` for this folder, `Some("all")` for every memory (MemoryScreen
     /// confirmClear), asking before it forgets.
@@ -57,6 +58,7 @@ fn field(value: &str) -> TextEdit {
 }
 pub(super) fn open(s: &mut State) {
     crate::room_screen::close(s);
+    s.people_panel.tried_rule = TextEdit::default();
     s.people_panel.open = true;
     s.people_panel.tidy_menu_open = false;
     reload(s);
@@ -575,6 +577,91 @@ fn button(label: &str, p: &Palette) -> El {
         .role("button")
         .focusable(true)
 }
+/// The same verdict a card gets, with one hypothetical context per command-rule scope.
+fn tried_rule_lines(
+    command: &str,
+    rules: &[crate::approval_rules::ApprovalRule],
+) -> Vec<(crate::approval_rules::RuleContext, crate::approval_rules::RuleVerdict)> {
+    use crate::approval_rules::{RuleContext, RuleKind, RuledAction, decide_by_rules};
+    let command = command.trim();
+    if command.is_empty() { return vec![]; }
+
+    let mut places = vec![RuleContext::default()];
+    let mut seen = std::collections::HashSet::new();
+    seen.insert((None, None));
+    for rule in rules {
+        if rule.kind == RuleKind::Command
+            && seen.insert((rule.teammate_id.as_deref(), rule.folder.as_deref()))
+        {
+            places.push(RuleContext { teammate_id: rule.teammate_id.clone(), folder: rule.folder.clone() });
+        }
+    }
+    let action = RuledAction::Command { command: command.to_owned() };
+    places.into_iter().map(|place| {
+        let verdict = decide_by_rules(&action, rules, &place);
+        (place, verdict)
+    }).collect()
+}
+
+fn tried_rule_sentence(
+    place: &crate::approval_rules::RuleContext,
+    verdict: &crate::approval_rules::RuleVerdict,
+    name: Option<&str>,
+) -> String {
+    use crate::approval_rules::{RuleVerdict, rule_sentence};
+    let who = if place.teammate_id.is_none() { "Any teammate" } else { name.unwrap_or("This teammate") };
+    let where_ = match place.folder.as_deref() {
+        Some(folder) => format!(" in {}", folder.rsplit(['/', '\\']).next().unwrap_or(folder)),
+        None if place.teammate_id.is_none() => ", anywhere".to_owned(),
+        None => String::new(),
+    };
+    match verdict {
+        RuleVerdict::Allow { rule } => format!(
+            "{who}{where_}: it runs without asking, because of the rule “{}”", rule_sentence(rule, name),
+        ),
+        RuleVerdict::Deny { rule } => format!(
+            "{who}{where_}: it is refused, because of the rule “{}”", rule_sentence(rule, name),
+        ),
+        RuleVerdict::Ask { why } => format!(
+            "{who}{where_}: it asks you first. {}", why.as_deref().unwrap_or("No saved rule speaks to it."),
+        ),
+    }
+}
+
+fn try_saved_rule(panel: &Panel, p: &Palette) -> El {
+    const LABEL: &str = "What would happen if a teammate asked to run:";
+    let command = &panel.tried_rule.text;
+    let mut body = col().key("try-saved-rule").w_full().padding(10.0).gap(6.0)
+        .child(text(LABEL).font(type_::LABEL).color(p.muted).wrap())
+        .child(text_input(&panel.tried_rule, crate::look::controls::Look::new(p.dark).ty.mono)
+            .key("try-saved-rule-command").label(LABEL).w_full().padding(8.0).fill(p.field).color(p.text)
+            .single_line().placeholder("npm run test -- --watch", p.muted)
+            .on_edit(|s: &mut State| &mut s.people_panel.tried_rule));
+    // Rune has no input maxLength. Do not give a verdict for a truncated command.
+    let too_long = command.encode_utf16().take(501).count() > 500;
+    let lines = if too_long {
+        body = body.child(text("Use 500 characters or fewer to try a saved rule.").color(p.muted).w_full().wrap());
+        Vec::new()
+    } else {
+        tried_rule_lines(command, &panel.rules)
+    };
+    if !lines.is_empty() {
+        let mut answers = col().key("try-saved-rule-answers").w_full().gap(4.0);
+        for (place, verdict) in lines {
+            let name = place.teammate_id.as_deref().and_then(|id| {
+                panel.team["teammates"].as_array()?.iter()
+                    .find(|teammate| teammate["teammateId"].as_str() == Some(id))?["name"].as_str()
+            });
+            let colour = if matches!(verdict, crate::approval_rules::RuleVerdict::Deny { .. }) { p.red } else { p.muted };
+            answers = answers.child(text(tried_rule_sentence(&place, &verdict, name))
+                .font(type_::LABEL).color(colour).w_full().wrap());
+        }
+        body = body.child(answers);
+    }
+    body.child(text("Nothing runs here. It asks the saved rules the same question a card would.")
+        .font(type_::LABEL).color(p.muted).w_full().wrap())
+}
+
 pub(super) fn view(s: &State, p: &Palette) -> El {
     let panel = &s.people_panel;
     let mut body = col()
@@ -593,6 +680,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                 .child(button("Close", p).on_press(|s: &mut State| {
                     s.people_panel.open = false;
                     s.people_panel.tidy_menu_open = false;
+                    s.people_panel.tried_rule = TextEdit::default();
                 })),
         );
     if !panel.error.is_empty() {
@@ -602,11 +690,13 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         row()
             .child(button("Teammates", p).on_press(|s: &mut State| {
                 s.people_panel.tab = 0;
+                s.people_panel.tried_rule = TextEdit::default();
                 s.people_panel.tidy_menu_open = false;
                 s.people_panel.memory_tab = false;
             }))
             .child(button("Memory", p).on_press(|s: &mut State| {
                 s.people_panel.tab = 1;
+                s.people_panel.tried_rule = TextEdit::default();
                 s.people_panel.tidy_menu_open = false;
                 s.people_panel.memory_tab = true;
             }))
@@ -752,6 +842,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                         ),
                 );
             }
+            body = body.child(try_saved_rule(panel, p));
         }
     } else if !panel.memory_tab {
         let count = panel.team["teammates"].as_array().map_or(0, Vec::len);
@@ -3201,3 +3292,7 @@ mod team_last_run_tests;
 #[cfg(test)]
 #[path = "first_hour_teammate_model_tests.rs"]
 mod first_hour_teammate_model_tests;
+
+#[cfg(test)]
+#[path = "try_saved_rule_tests.rs"]
+mod try_saved_rule_tests;

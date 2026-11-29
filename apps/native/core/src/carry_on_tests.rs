@@ -112,16 +112,32 @@ fn reads_a_turn_that_started_and_never_ended_as_cut_off_and_never_a_finished_fai
     assert!(!cut_off_mid_turn(Some("completed"), &[started.clone(), json!({"type": "run.completed"})]));
 
     // Direct carry_decision coverage for cut-off, finished-with-message, same-agent, and appended-message rules.
-    let cut_only = CarryOnAlso { cut_off: true, message: None };
+    let cut_only = CarryOnAlso { cut_off: true, message: None, account: None };
     let picked = carry_decision(None, &[started.clone()], "codex", "codex", "ask", &cut_only).unwrap();
     assert!(picked.cut_off && picked.prompt == cut_off_prompt("codex"));
     assert!(carry_decision(None, &[started.clone()], "codex", "claude", "ask", &CarryOnAlso::default()).is_err());
     let done = vec![started.clone(), json!({"type": "run.completed"})];
-    let with_msg = CarryOnAlso { cut_off: false, message: Some("Review it.".into()) };
+    let with_msg = CarryOnAlso { cut_off: false, message: Some("Review it.".into()), account: None };
     assert_eq!(carry_decision(Some("completed"), &done, "codex", "claude", "ask", &with_msg).unwrap().prompt, "Review it.");
     assert!(carry_decision(Some("completed"), &done, "codex", "claude", "ask", &CarryOnAlso::default()).is_err());
     assert!(carry_decision(Some("completed"), &done, "codex", "codex", "ask", &with_msg).is_err());
     let ran_out = vec![started, json!({"type": "route.limit_detected", "payload": {"kind": "quota-exhausted"}})];
-    let appended = carry_decision(Some("failed"), &ran_out, "codex", "claude", "ask", &CarryOnAlso { cut_off: false, message: Some("Then push it.".into()) }).unwrap();
+    let appended = carry_decision(Some("failed"), &ran_out, "codex", "claude", "ask", &CarryOnAlso { cut_off: false, message: Some("Then push it.".into()), account: None }).unwrap();
     assert!(appended.prompt.ends_with("\n\nThen push it."), "{}", appended.prompt);
+}
+
+// case: carries a turn on with the same agent only on another account than the one whose plan ran out
+#[test]
+fn the_same_agent_can_carry_on_only_with_a_different_added_account() {
+    const MAX: &str = "account_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const PRO: &str = "account_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let events = [serde_json::json!({"type":"run.failed","payload":{"kind":"quota-exhausted","message":"limit"}})];
+    let attempt = |spent, new: Option<&str>| carry_decision_with_account(
+        Some("failed"), &events, "claude", "claude", "accept-edits",
+        &CarryOnAlso { account: new.map(str::to_owned), ..Default::default() }, spent);
+    assert!(attempt(None, Some(MAX)).is_ok());
+    assert!(attempt(Some(PRO), Some(MAX)).is_ok());
+    assert_eq!(attempt(Some(MAX), Some(MAX)).unwrap_err(), "Claude Code is the agent whose plan ran out.");
+    assert_eq!(attempt(Some(PRO), None).unwrap_err(), "Claude Code is the agent whose plan ran out.");
+    assert!(attempt(None, Some("../elsewhere")).is_err());
 }

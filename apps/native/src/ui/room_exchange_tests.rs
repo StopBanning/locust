@@ -469,11 +469,18 @@ fn shows_its_time_because_otherwise_it_reads_as_inserted_into_the_past() {
         refused: BTreeMap::new(),
         to: Vec::new(),
     };
-    let rt = render(room_state(vec![base_post(), later], argument_turns(), 6, None));
+    let first = base_post();
+    let turns = argument_turns();
+    // Read the expected wall clock independently of the formatter the window calls.
+    let expected = |iso| DateTime::parse_from_rfc3339(iso).unwrap().with_timezone(&chrono::Local).format("%-I:%M %p").to_string();
+    let first_clock = expected(&first.at);
+    let late_clock = expected(turns[2].at);
+    let rt = render(room_state(vec![first, later], turns, 6, None));
+    assert!(text_of(&rt, "room-post-time-post_1").unwrap().contains(&first_clock));
     assert!(rt.presented("room-exchange-time-post_1-m_wren1").is_none());
     assert!(rt.presented("room-exchange-time-post_1-m_gem1").is_none());
-    assert!(rt.presented("room-exchange-time-post_1-m_wren2").is_some());
-    assert!(rt.presented("room-exchange-time-post_1-m_gem2").is_some());
+    assert_eq!(text_of(&rt, "room-exchange-time-post_1-m_wren2").as_deref(), Some(late_clock.as_str()));
+    assert_eq!(text_of(&rt, "room-exchange-time-post_1-m_gem2").as_deref(), Some(late_clock.as_str()));
 }
 
 // case: shows no time at all when this is the newest post

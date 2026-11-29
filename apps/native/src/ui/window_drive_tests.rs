@@ -3313,6 +3313,7 @@ fn choosing_a_theme_is_kept_after_restart() {
 
 #[test]
 fn choosing_paper_mono_is_kept_for_the_next_start_and_geist_comes_back() {
+    let _families = rune::text::with_families("Figtree", "Geist Mono");
     let (_dirs, store, mut rt) = window();
     rt.update(|s, _| {
         crate::settings_panel::open(s);
@@ -3324,7 +3325,7 @@ fn choosing_paper_mono_is_kept_for_the_next_start_and_geist_comes_back() {
     click(&mut rt, "settings-code-font-paper");
     let kept = crate::workspace_settings::load(&store).unwrap().code_font;
     assert_eq!(kept, "paper");
-    assert_eq!(crate::look::families_for(&kept).1, "Paper Mono");
+    assert_eq!(crate::look::families_for(&kept).1, "Paper Mono, Geist Mono");
 
     click(&mut rt, "settings-code-font-geist");
     let back = crate::workspace_settings::load(&store).unwrap().code_font;

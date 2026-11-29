@@ -2968,7 +2968,7 @@ apps/desktop/src/main/teammate-store.test.ts	a title that is too long, empty, or
 apps/desktop/src/main/teammate-store.test.ts	keeps the autonomy budget inside its bounds, and reads garbage as the default	yes
 apps/desktop/src/main/teammate-store.test.ts	has teammate replies on by default, and only a literal false turns them off	yes
 apps/desktop/src/main/teammate-store.test.ts	keeps what a write leaves out	yes
-apps/desktop/src/main/teammate-store.test.ts	defaults swarm off and persists a change	yes
+apps/desktop/src/main/teammate-store.test.ts	defaults swarm off and persists a change	no
 apps/desktop/src/main/teammate-store.test.ts	only a literal true turns it on	yes
 apps/desktop/src/main/teammate-store.test.ts	reads a corrupt settings block as the defaults without losing the roster	yes
 apps/desktop/src/main/teammate-store.test.ts	keeps teammates when settings are written	yes
@@ -4109,7 +4109,7 @@ apps/desktop/src/renderer/src/a-memory-says-when-it-may-be-out-of-date.test.tsx	
 apps/desktop/src/renderer/src/a-memory-says-when-it-may-be-out-of-date.test.tsx	says nothing when nothing it names changed	yes
 apps/desktop/src/renderer/src/a-memory-shows-what-it-said-before.test.tsx	shows what it said before, with Put it back, and when it changed	no
 apps/desktop/src/renderer/src/a-memory-shows-what-it-said-before.test.tsx	shows nothing extra for a memory never changed	yes
-apps/desktop/src/renderer/src/a-missed-routine-says-missed-and-run-now.test.tsx	says Missed, 08:00 today, and the row offers Run now	no
+apps/desktop/src/renderer/src/a-missed-routine-says-missed-and-run-now.test.tsx	says Missed, 08:00 today, and the row offers Run now	yes
 apps/desktop/src/renderer/src/a-model-has-one-name.test.ts	spells the id when no catalog has been read	yes
 apps/desktop/src/renderer/src/a-model-has-one-name.test.ts	takes the runtime's spelling of the same name	yes
 apps/desktop/src/renderer/src/a-model-has-one-name.test.ts	never takes an identifier for a name (seen on the probe: "nemotron-3-ultra-free" in the chip)	yes
@@ -6050,9 +6050,9 @@ apps/desktop/src/renderer/src/status.test.ts	a runtime whose last run ended on t
 apps/desktop/src/renderer/src/status.test.ts	never calls a half-built adapter live, even when its runtime is ready	yes
 apps/desktop/src/renderer/src/status.test.ts	keeps a planned runtime non-interactive whatever discovery says	yes
 apps/desktop/src/renderer/src/status.test.ts	separates sign-in from missing and from broken	yes
-apps/desktop/src/renderer/src/status.test.ts	counts only usable runtimes as connected	no
-apps/desktop/src/renderer/src/status.test.ts	does not count a runtime this build cannot actually run	no
-apps/desktop/src/renderer/src/status.test.ts	counts a runtime whose adapter is finished but unofficial	no
+apps/desktop/src/renderer/src/status.test.ts	counts only usable runtimes as connected	yes
+apps/desktop/src/renderer/src/status.test.ts	does not count a runtime this build cannot actually run	yes
+apps/desktop/src/renderer/src/status.test.ts	counts a runtime whose adapter is finished but unofficial	yes
 apps/desktop/src/renderer/src/status.test.ts	Antigravity through its CLI carries no Experimental tag; through its app it still does (0.541)	yes
 apps/desktop/src/renderer/src/status.test.ts	reports a blocked runtime even while a mission looks like it is running	yes
 apps/desktop/src/renderer/src/status.test.ts	puts a pending approval ahead of working	yes

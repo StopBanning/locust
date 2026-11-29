@@ -87,6 +87,8 @@ pub(super) struct RoomsState {
     pub action_job: Latest<Result<RoomActionOutcome, String>>,
     pub last_refresh: Option<Instant>,
     answer_clock_ms: Option<i64>,
+    /// The second the running answer clocks have a wake for (`working_shimmer::next_grid_wake`).
+    answer_clock_wake: Option<i64>,
     pub create_name: TextEdit,
     pub create_picks: Vec<String>,
     pub create_error: Option<String>,
@@ -721,6 +723,9 @@ pub(super) fn room_toasts_due(s: &mut State, now: std::time::Instant, supported:
     if locust_core::attention::should_notify(s.window_focused, supported) { due } else { Vec::new() }
 }
 
+/// How long after a second begins the running answer clocks' wake comes.
+const ANSWER_CLOCK_LATE: Duration = Duration::from_millis(20);
+
 /// Sync background loads, actions, engine room notices, and elapsed timers for active runs.
 pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     poll_at(s, tx, Utc::now().timestamp_millis())
@@ -840,7 +845,12 @@ fn poll_at(s: &mut State, tx: &mut Tx, now_ms: i64) -> bool {
         if stale {
             need_refresh = true;
         }
-        tx.wake_after(Duration::from_millis(500));
+        // One wake a second, just after the next second begins, however many polls ask (speed-3 row 3): a wake
+        // 500 ms on from every poll started a chain of its own at every frame something else drew. A little after the
+        // second, as the clocks read the wall's and the window's clock may drift from it a little.
+        if let Some(wake) = crate::working_shimmer::next_grid_wake(now_ms as f64 / 1000.0, 1.0, &mut s.rooms.answer_clock_wake) {
+            tx.wake_after(wake + ANSWER_CLOCK_LATE);
+        }
     } else {
         s.rooms.answer_clock_ms = None;
     }
@@ -1787,7 +1797,6 @@ fn view_post(
         }
     }
 
-    let time_ago = crate::rail::short_ago(Some(&post.at), now_ms).unwrap_or_default();
     let mut meta_parts = Vec::new();
     if !post.to.is_empty() {
         let to_names: Vec<String> = post
@@ -1797,8 +1806,8 @@ fn view_post(
             .collect();
         meta_parts.push(format!("To {}", names_said(&to_names)));
     }
-    if !time_ago.is_empty() {
-        meta_parts.push(time_ago);
+    if let Some(clock) = format_exchange_time(&post.at) {
+        meta_parts.push(clock);
     }
     meta_parts.push(post_headline(&statuses));
 
@@ -1851,6 +1860,7 @@ fn view_post(
                         .center_y()
                         .child(
                             text(meta_parts.join(" · "))
+                                .key(format!("room-post-time-{}", post.post_id))
                                 .font(l.ty.label)
                                 .color(p.muted)
                                 .grow(1.0),
@@ -2103,7 +2113,7 @@ fn room_exchange_for(
 fn format_exchange_time(iso: &str) -> Option<String> {
     DateTime::parse_from_rfc3339(iso)
         .ok()
-        .map(|dt| dt.with_timezone(&chrono::Local).format("%H:%M").to_string())
+        .map(|dt| locust_core::time_marker::clock(&dt.with_timezone(&chrono::Local), false))
 }
 
 fn live_turn_words(live: Option<&LiveTurn>) -> String {
@@ -3055,6 +3065,10 @@ mod rooms_index_tests;
 #[cfg(test)]
 #[path = "room_quiet_tests.rs"]
 mod room_quiet_tests;
+
+#[cfg(test)]
+#[path = "room_answer_clock_wake_tests.rs"]
+mod room_answer_clock_wake_tests;
 
 #[cfg(test)]
 #[path = "room_exchange_tests.rs"]

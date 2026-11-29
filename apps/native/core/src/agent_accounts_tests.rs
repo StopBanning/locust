@@ -295,6 +295,95 @@ fn for_new_moves_on_first_sign_in_and_respects_use_for_new_and_ready_state() {
     assert_eq!(accounts.for_new("codex").unwrap().as_deref(), Some(codex.id.as_str()));
 }
 
+fn finish_signin(accounts: &Accounts, sign: &Sign, id: &str, ok: bool) {
+    accounts.login(id).unwrap();
+    (sign.dones.lock().unwrap().remove(0))(ok);
+}
+
+// case: moves new conversations to an added account the moment its sign-in finishes
+#[test]
+fn a_finished_signin_takes_new_conversations() {
+    let scratch = scratch();
+    let (a, sign) = accounts(&scratch.0);
+    let max = a.add("claude", "max").unwrap().id;
+    assert_eq!(a.for_new("claude").unwrap(), None);
+    finish_signin(&a, &sign, &max, true);
+    assert_eq!(a.for_new("claude").unwrap().as_deref(), Some(max.as_str()));
+    assert_eq!(a.list().unwrap()[0].state, AccountState::Ready);
+}
+
+// case: leaves them where they are when the sign-in fails, or when another added account already has them
+#[test]
+fn a_failed_or_second_signin_does_not_steal_new_conversations() {
+    let scratch = scratch();
+    let (a, sign) = accounts(&scratch.0);
+    let work = a.add("claude", "Work").unwrap().id;
+    finish_signin(&a, &sign, &work, false);
+    assert_eq!(a.for_new("claude").unwrap(), None);
+    finish_signin(&a, &sign, &work, true);
+    let home = a.add("claude", "Personal").unwrap().id;
+    finish_signin(&a, &sign, &home, true);
+    assert_eq!(a.for_new("claude").unwrap().as_deref(), Some(work.as_str()));
+}
+
+// case: moves them to another signed-in account, or back to This Mac’s sign-in, with one press
+#[test]
+fn one_pick_moves_new_conversations_to_another_account_or_back_here() {
+    let scratch = scratch();
+    let (a, sign) = accounts(&scratch.0);
+    let work = a.add("claude", "Work").unwrap().id;
+    let home = a.add("claude", "Personal").unwrap().id;
+    finish_signin(&a, &sign, &work, true);
+    finish_signin(&a, &sign, &home, true);
+    a.use_for_new("claude", Some(&home)).unwrap();
+    assert_eq!(a.for_new("claude").unwrap().as_deref(), Some(home.as_str()));
+    a.use_for_new("claude", None).unwrap();
+    assert_eq!(a.for_new("claude").unwrap(), None);
+}
+
+// case: refuses an account not signed in, or another agent’s, and changes nothing
+#[test]
+fn a_wrong_or_unsigned_account_cannot_take_new_conversations() {
+    let scratch = scratch();
+    let (a, sign) = accounts(&scratch.0);
+    let work = a.add("claude", "Work").unwrap().id;
+    let fresh = a.add("claude", "Fresh").unwrap().id;
+    let codex = a.add("codex", "Codex work").unwrap().id;
+    finish_signin(&a, &sign, &work, true);
+    finish_signin(&a, &sign, &codex, true);
+    assert_eq!(a.use_for_new("claude", Some(&fresh)).unwrap_err(), "Sign in to Fresh first. New conversations are unchanged.");
+    assert!(a.use_for_new("claude", Some(&codex)).unwrap_err().contains("another agent"));
+    assert!(a.use_for_new("cursor", None).unwrap_err().contains("does not support"));
+    assert_eq!(a.for_new("claude").unwrap().as_deref(), Some(work.as_str()));
+}
+
+// case: keeps each agent’s choice its own
+#[test]
+fn a_change_for_claude_does_not_move_new_codex_conversations() {
+    let scratch = scratch();
+    let (a, sign) = accounts(&scratch.0);
+    let max = a.add("claude", "Max").unwrap().id;
+    let plus = a.add("codex", "Plus").unwrap().id;
+    finish_signin(&a, &sign, &max, true);
+    finish_signin(&a, &sign, &plus, true);
+    a.use_for_new("claude", None).unwrap();
+    assert_eq!(a.for_new("claude").unwrap(), None);
+    assert_eq!(a.for_new("codex").unwrap().as_deref(), Some(plus.as_str()));
+}
+
+// case: does not use an account whose sign-in is being redone or failed
+#[test]
+fn a_pending_or_failed_signin_does_not_take_new_conversations() {
+    let scratch = scratch();
+    let (a, sign) = accounts(&scratch.0);
+    let max = a.add("claude", "max").unwrap().id;
+    finish_signin(&a, &sign, &max, true);
+    a.login(&max).unwrap();
+    assert_eq!(a.for_new("claude").unwrap(), None);
+    (sign.dones.lock().unwrap().remove(0))(false);
+    assert_eq!(a.for_new("claude").unwrap(), None);
+}
+
 // ---- the account at work: a real start, a backup, background work (Electron's last three cases) ----
 
 /// An agent in place of the real one: it writes its arguments and the account keys of its environment as one JSON line
