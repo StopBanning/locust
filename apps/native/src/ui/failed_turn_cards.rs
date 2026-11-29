@@ -74,13 +74,18 @@ pub(super) fn carry_on_held_back(s: &State) -> bool {
 pub(super) fn carry_on_body(s: &State, conversation_id: &str, from: &str, sentence: &str, key: &str, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let mut line = row().w_full().gap(12.0).center_y().child(col().grow(1.0).child(text(sentence.to_owned()).font(l.ty.body).color(l.c("text-muted")).wrap()));
-    if let Some((runtime, model)) = &s.carry_offer {
-        let label = format!("Carry on with {}", model.clone().unwrap_or_else(|| locust_core::carry_on::display_name(runtime).to_owned()));
+    if let Some((runtime, model, account)) = &s.carry_offer {
+        let mut label = format!("Carry on with {}", model.clone().unwrap_or_else(|| locust_core::carry_on::display_name(runtime).to_owned()));
+        if let Some(account) = account {
+            let account = s.agent_accounts.accounts.iter().find(|a| a.id == *account).map_or("Removed account", |a| a.name.as_str());
+            label.push_str(&format!(" · {account}"));
+        }
+        let account = account.clone();
         let (id, runtime, model) = (conversation_id.to_owned(), runtime.clone(), model.clone().unwrap_or_default());
         line = line.child(
             crate::look::controls::button(&l, &label, crate::look::controls::Tone::Neutral, false)
                 .key("carry-on-button")
-                .on_press(move |s: &mut State| crate::carry(s, id.clone(), runtime.clone(), model.clone())),
+                .on_press(move |s: &mut State| crate::carry_on_account(s, id.clone(), runtime.clone(), model.clone(), account.clone())),
         );
     }
     let mut body = col().w_full().gap(6.0).child(line).child(
@@ -178,11 +183,15 @@ pub(super) struct Receipt {
     pub last_checkpoint: Option<u64>,
     pub unsettled: usize,
     pub ledger: &'static str,
+    /// Electron's `routine` (Thread.tsx `ReceiptCard`): finished, the record readable, nothing unverified. A receipt with
+    /// no news is a link, not a card: a quiet "Details" that opens it.
+    pub routine: bool,
 }
 
-/// The receipt of the newest turn, when it carries news: a run that failed or was cut off, a record that did not read
-/// to its end, an action that never reported back. A routine one (Electron's `routine`) draws nothing here, and a
-/// stopped run already has its own receipt (the stopped card).
+/// The receipt of the newest turn once it has finished. One that carries news (a run that failed or was cut off, a
+/// record that did not read to its end, an action that never reported back) is a card at rest; a routine one
+/// (Electron's `routine`) is the quiet "Details" link until pressed. A stopped run already has its own receipt (the
+/// stopped card).
 pub(super) fn receipt_of(snap: &locust_core::ledger::Snapshot) -> Option<Receipt> {
     if snap.running {
         return None;
@@ -194,9 +203,6 @@ pub(super) fn receipt_of(snap: &locust_core::ledger::Snapshot) -> Option<Receipt
     let unsettled = last_checkpoint.and_then(|epoch| meta.checkpoint_unsettled.get(&epoch).copied()).unwrap_or(0);
     let ledger = ledger_verification_label(usize::from(snap.damaged));
     let routine = view.tone == "blue" && ledger == "record readable" && unsettled == 0;
-    if routine {
-        return None;
-    }
     Some(Receipt {
         tag: view.tag,
         tone: view.tone,
@@ -208,6 +214,7 @@ pub(super) fn receipt_of(snap: &locust_core::ledger::Snapshot) -> Option<Receipt
         last_checkpoint,
         unsettled,
         ledger,
+        routine,
     })
 }
 
@@ -224,31 +231,54 @@ pub(super) fn receipt_line(r: &Receipt) -> String {
     line
 }
 
-/// The durable receipt under the newest turn. Under a usage limit it is folded to "Details" (review change 2: a limit is
-/// a wait, and the receipt folds as a finished turn's does); the press brings the card up under it.
+/// A run seen while the conversation is open makes it live (App.tsx: any update for a restored run sets `restored:
+/// false`), so its receipt waits until the conversation is opened again. Called from the window's poll.
+pub(super) fn note_live(s: &mut State) {
+    if s.ledger_restored && crate::composer_wiring::turn_running(s) {
+        s.ledger_restored = false;
+    }
+}
+
+/// The durable receipt under the newest turn. A routine one is the quiet "Details" link under the reply, on the reply's
+/// own edge, and pressing it puts the card in its place (Thread.tsx `routine && !open`, `.lc-receipt__quiet`). Under a
+/// usage limit the receipt is folded to "Details" too (review change 2: a limit is a wait, and the receipt folds as a
+/// finished turn's does); the press brings the card up under it.
 pub(super) fn receipt(s: &State, items: &[Item], p: &Palette) -> Option<El> {
+    let snap = &s.ledger.as_ref()?.snapshot;
+    let routine = receipt_of(snap)?.routine;
     let card = receipt_card(s, p)?;
     let newest = items.iter().rposition(|i| matches!(i, Item::User(_))).map_or(0, |at| at + 1);
-    if !items[newest..].iter().any(is_the_limit) {
+    let limit = items[newest..].iter().any(is_the_limit);
+    if !routine && !limit {
         return Some(card);
     }
     let l = crate::look::controls::Look::new(p.dark);
-    let key = format!("receipt-shown:{}", s.ledger.as_ref()?.snapshot.tip);
+    let key = format!("receipt-shown:{}", snap.tip);
     let shown = s.activity_open.get(&key).copied().unwrap_or(false);
+    if routine && !limit && shown {
+        return Some(card);
+    }
     let toggle = key.clone();
     let chevron = if shown { &crate::look::icons::CHEVRON_DOWN } else { &crate::look::icons::CHEVRON_RIGHT };
+    // `.lc-receipt__details`: muted words at the description size, 3 before an 11 chevron; its 6 of padding sits in the
+    // margin, so the word starts where the reply's words start, 16 inside the column (`.lc-receipt__quiet`).
     let details = row()
         .key("receipt-details")
         .role("button")
-        .gap(4.0)
+        .gap(3.0)
+        .py(2.0)
+        .px(6.0)
+        .radius(l.t.px("radius-control"))
+        .hover(l.c("hover-surface"))
         .center_y()
         .on_press(move |s: &mut State| {
             let now = s.activity_open.get(&toggle).copied().unwrap_or(false);
             s.activity_open.insert(toggle.clone(), !now);
         })
-        .child(text("Details").font(type_::LABEL).color(l.c("text-muted")))
+        .child(text("Details").font(type_::BODY).color(l.c("text-muted")))
         .child(crate::look::controls::glyph(&l, chevron, 11.0, Some(l.c("text-muted"))));
-    Some(if shown { col().w_full().gap(8.0).child(details).child(card) } else { col().w_full().child(details) })
+    let quiet = row().w_full().pl(16.0 - 6.0).child(details);
+    Some(if shown { col().w_full().gap(8.0).child(quiet).child(card) } else { col().w_full().child(quiet) })
 }
 
 /// The durable receipt card (`ReceiptCard`), at rest: its head and its line; the line opens the rest.
@@ -318,3 +348,7 @@ fn receipt_card(s: &State, p: &Palette) -> Option<El> {
 #[cfg(test)]
 #[path = "failed_turn_cards_tests.rs"]
 mod failed_turn_cards_tests;
+
+#[cfg(test)]
+#[path = "receipt_on_reopen_only_tests.rs"]
+mod receipt_on_reopen_only_tests;

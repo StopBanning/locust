@@ -200,3 +200,38 @@ fn names_a_computers_browser_by_its_name_and_system_as_settings_lists_it() {
     let names: Vec<String> = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(names, agents.iter().map(|(_, n)| n.to_string()).collect::<Vec<_>>());
 }
+
+#[test]
+fn the_phone_conversation_uses_am_and_pm_despite_a_twenty_four_hour_setting() {
+    // Exercise the clock from the app's actual phone page, with the computer's locale clock
+    // configured to yield a 24-hour result. No process-global environment settings in Rust.
+    let script = format!(
+        r#"
+Date.prototype.toLocaleTimeString = function () {{ return '17:34'; }};
+function FakeDate(at) {{ return at === undefined ? new Date(2026, 10, 22, 1, 0) : new Date(at); }}
+const clock = (function (Date) {{
+{}
+  return clock;
+}})(FakeDate);
+const cases = [[17, 34], [9, 5], [0, 0], [12, 0]];
+process.stdout.write(JSON.stringify(cases.map(([h, m]) => clock(new Date(2026, 10, 22, h, m)))));
+"#,
+        phone_clock_script(),
+    );
+    let output = match Command::new("node").arg("-e").arg(script).output() {
+        Ok(out) => out,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) => panic!("node failed: {e}"),
+    };
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let words: Vec<String> = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(words, ["5:34 PM", "9:05 AM", "12:00 AM", "12:00 PM"]);
+}
+
+fn phone_clock_script() -> String {
+    let html = phone_page(PhonePageVia::Lan, None);
+    let (_, after_start) = html.split_once("  function clock(at) {").expect("phone page has a conversation clock");
+    let (body, _) = after_start.split_once("\n  }").unwrap();
+    assert!(after_start.matches("clock(").count() >= 1, "phone UI calls its clock");
+    format!("function clock(at) {{{body}\n}}")
+}

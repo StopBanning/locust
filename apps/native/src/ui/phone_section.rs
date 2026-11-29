@@ -97,6 +97,8 @@ pub(crate) struct PhoneAnywhereLink {
     /// What this window draws, kept as a browser reads it (desk_snapshot.rs): written on the window's thread each poll,
     /// read on the line's when a browser asks.
     desk_view: Arc<Mutex<Option<DeskSnapshot>>>,
+    /// A saved code face from the browser, delivered to the window on its own thread.
+    desk_code_font: Arc<Mutex<Option<String>>>,
     /// The cover's turns (`cover: coverWindow`), told on the line's thread and drawn on the window's.
     desk_cover: Arc<Mutex<Vec<bool>>>,
     /// What the window had heard when a browser holding it was last told (index.ts `mirrorToDesk`).
@@ -592,6 +594,29 @@ pub(crate) fn mirror_desk(s: &mut State) {
     host.flush();
 }
 
+pub(super) fn take_desk_code_font(s: &mut State) -> Option<String> {
+    s.phone_anywhere_link.desk_code_font.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+/// The safe Appearance preference may come from the paired browser. This handler never writes any
+/// other key: in particular, an appearance change cannot grant Auto or connector access.
+fn desk_write_code_font(store: locust_core::store::Store, pending: Arc<Mutex<Option<String>>>, waker: Option<Waker>) -> DeskHandler {
+    Arc::new(move |_, args| {
+        let Some(DeskValue::Json(value)) = args.first() else {
+            return Err("Choose a code font first.".into());
+        };
+        let font = value.get("codeFont").ok_or_else(|| "Choose a code font first.".to_owned())?;
+        let mut pending = pending.lock().unwrap_or_else(|e| e.into_inner());
+        let settings = locust_core::workspace_settings::write_settings(&store, &serde_json::json!({ "codeFont": font }))?;
+        *pending = Some(settings.code_font.clone());
+        drop(pending);
+        if let Some(waker) = &waker {
+            waker();
+        }
+        Ok(DeskValue::Json(serde_json::json!({ "codeFont": settings.code_font })))
+    })
+}
+
 /// The window's desk host (index.ts `createDeskHost`): told through whichever link is live, its cover drawn by this
 /// window, its reads answered from what this window draws.
 fn desk_host(s: &mut State, computer: Arc<dyn Fn() -> Option<String> + Send + Sync>) -> Arc<DeskHost> {
@@ -601,8 +626,12 @@ fn desk_host(s: &mut State, computer: Arc<dyn Fn() -> Option<String> + Send + Sy
     publish_desk_view(s);
     let link = &s.phone_anywhere_link;
     let view = link.desk_view.clone();
-    let handlers: std::collections::HashMap<String, DeskHandler> =
+    let mut handlers: std::collections::HashMap<String, DeskHandler> =
         DESK_DRAWN.iter().map(|&channel| (channel.to_owned(), drawn_read(view.clone(), channel))).collect();
+    if let Some(store) = s.data.clone() {
+        handlers.insert("workspace-settings:change".to_owned(),
+            desk_write_code_font(store, link.desk_code_font.clone(), link.waker.clone()));
+    }
     let shared = link.shared.clone();
     let covers = link.desk_cover.clone();
     let waker = link.waker.clone();
@@ -3754,3 +3783,7 @@ mod tests {
     }
 }
 
+
+#[cfg(test)]
+#[path = "desk_code_font_tests.rs"]
+mod desk_code_font_tests;

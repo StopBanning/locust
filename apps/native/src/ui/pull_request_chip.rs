@@ -47,6 +47,8 @@ pub(super) struct PrState {
     pub watch_said: Receiver<WatchSaid>,
     /// Watch calls still running off the UI thread, so `poll` keeps coming back for what they say.
     pub watch_out: Arc<AtomicUsize>,
+    /// The 50 ms step a wake is asked for while a watch call is out (`working_shimmer::next_grid_wake`).
+    watch_wake: Option<i64>,
     pub folder: Option<PathBuf>,
     pub current: Option<(PathBuf, Option<FolderPullRequest>)>,
     pub was_running: bool,
@@ -109,6 +111,7 @@ impl Default for PrState {
             watch_target,
             watch_said,
             watch_out: Arc::new(AtomicUsize::new(0)),
+            watch_wake: None,
             folder: None,
             current: None,
             was_running: false,
@@ -198,13 +201,38 @@ fn start_folder_read(s: &mut State, folder: PathBuf) {
     });
 }
 
-/// A call into core's watch, off the UI thread: `watch(url, true)` and `look` both run `gh`.
+/// Steps a second while a watch call is out and no window waker is kept (`poll`'s fallback).
+const WATCH_STEPS: f64 = 20.0;
+
+#[cfg(test)]
+thread_local! {
+    /// A window test's clock for the chip: set, it stands in for the time since the chip's clock started.
+    pub(super) static WATCH_CLOCK: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
+}
+
+/// The chip's clock in seconds, on which a watch call's wakes keep their steps.
+fn watch_clock() -> f64 {
+    #[cfg(test)]
+    if let Some(set) = WATCH_CLOCK.with(std::cell::Cell::get) {
+        return set;
+    }
+    static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    EPOCH.get_or_init(Instant::now).elapsed().as_secs_f64()
+}
+
+/// A call into core's watch, off the UI thread: `watch(url, true)` and `look` both run `gh`. When it is done it wakes
+/// the window (the waker `setup` keeps on `pet_faces`), so `poll` reads what it said without coming back to ask while
+/// it runs (speed-3 row 4).
 fn watch_off_thread(s: &State, call: impl FnOnce(&PullRequestWatch) + Send + 'static) {
     let (watch, out) = (s.pr.watch.clone(), s.pr.watch_out.clone());
+    let waker = s.pet_faces.waker.borrow().clone();
     out.fetch_add(1, Ordering::SeqCst);
     std::thread::spawn(move || {
         call(&watch);
         out.fetch_sub(1, Ordering::SeqCst);
+        if let Some(wake) = waker {
+            wake();
+        }
     });
 }
 
@@ -395,8 +423,14 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         }
         changed = true;
     }
-    if s.pr.watch_out.load(Ordering::SeqCst) > 0 {
-        tx.wake_after(Duration::from_millis(50));
+    // A watch call wakes the window when it is done (`watch_off_thread`). With no waker kept, come back each 50 ms step
+    // while one is out: one wake a step on the chip's clock, however many polls ask (speed-3 row 4: a wake 50 ms on
+    // from every poll started a chain of its own at every frame something else drew).
+    if s.pr.watch_out.load(Ordering::SeqCst) > 0
+        && s.pet_faces.waker.borrow().is_none()
+        && let Some(wake) = crate::working_shimmer::next_grid_wake(watch_clock(), WATCH_STEPS, &mut s.pr.watch_wake)
+    {
+        tx.wake_after(wake);
     }
 
     // Conversation links: read once, refresh on focus after 1 min, poll every 3 min while running.
@@ -782,6 +816,10 @@ pub(super) fn link_chips_for_text(s: &State, body: &str, p: &Palette) -> Option<
 #[cfg(test)]
 #[path = "pull_request_news_tests.rs"]
 mod pull_request_news_tests;
+
+#[cfg(test)]
+#[path = "pull_request_watch_wake_tests.rs"]
+mod pull_request_watch_wake_tests;
 
 #[cfg(test)]
 mod tests {

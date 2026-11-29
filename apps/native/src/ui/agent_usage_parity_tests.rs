@@ -33,12 +33,11 @@ fn usage_card_orders_the_fuller_window_first_and_prints_its_reset() {
     assert_eq!(by_key("usage-meter-0-figure").text.as_deref(), Some("35%"));
     assert_eq!(by_key("usage-meter-1-name").text.as_deref(), Some("7-day"));
     assert_eq!(by_key("usage-meter-1-figure").text.as_deref(), Some("12%"));
-    assert_eq!(
-        el.iter()
-            .filter(|el| el.text.as_deref().is_some_and(|t| t.starts_with("resets ")))
-            .count(),
-        1
-    );
+    let resets: Vec<&str> = el.iter().filter_map(|el| el.text.as_deref()).filter(|t| t.starts_with("resets ")).collect();
+    let reset = chrono::DateTime::parse_from_rfc3339("2026-10-10T15:00:00Z").unwrap().with_timezone(&chrono::Local);
+    let same_day = reset.date_naive() == now().with_timezone(&chrono::Local).date_naive();
+    let expected = format!("resets {}", reset.format(if same_day { "%-I:%M %p" } else { "%a %-I:%M %p" }));
+    assert_eq!(resets, [expected.as_str()]);
 }
 
 // case: opens a card with its name, its state, and a bar for each window

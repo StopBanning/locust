@@ -41,7 +41,15 @@ fn window(label: &str) -> (State, Gone) {
 // case: names the teammate and conversation and opens exactly the card that raised it
 #[test]
 fn names_the_teammate_and_conversation_and_opens_exactly_the_card_that_raised_it() {
-    let (s, _gone) = window("card");
+    let (mut s, _gone) = window("card");
+    s.demo = true;
+    s.recent = [
+        ("approval", "Check storage", "Sage"),
+        ("question", "Choose storage", "Wren"),
+    ].map(|(id, title, teammate)| ConversationRow {
+        id: id.into(), title: title.into(), teammate: teammate.into(),
+        state: "completed".into(), started_by: "native".into(), updated: "2026-11-10T08:00:00Z".into(),
+    }).into();
     let card = locust_core::approval::Request {
         approval_id: "ap_1".into(),
         mission_id: "approval".into(),
@@ -61,8 +69,21 @@ fn names_the_teammate_and_conversation_and_opens_exactly_the_card_that_raised_it
         answer_in: None,
         questions: Vec::new(),
     };
-    let notice = card_notice(&s, &card);
-    assert_eq!((notice.title.as_str(), notice.opens.as_deref()), ("Sage needs your approval · Check storage", Some("approval")));
+    let question = turn("question", vec![
+        said("<locust-ask>\nWhich database?\n- SQLite :: local\n- Postgres :: server\n</locust-ask>"),
+        end("run.completed", None),
+    ]);
+    let mut shown = Shown::new();
+    assert!(say_ended(&s, "question", &question, true, &mut recorder(&mut shown)));
+    say_card(&mut s, &card, true, &mut recorder(&mut shown));
+    assert_eq!(shown.iter().map(|(title, _, _)| title.as_str()).collect::<Vec<_>>(), [
+        "Wren is asking you something · Choose storage", "Sage needs your approval · Check storage",
+    ]);
+    let mut rt = rune::Runtime::new(s, |_, _| el(), (600.0, 400.0), rune::Env::new(true, 1.0));
+    for ((_, _, opens), (teammate, expected)) in shown.into_iter().zip([("tm_wren", "question"), ("tm_sage", "approval")]) {
+        rt.update(|s, tx| assert!(crate::open_pressed_notification(s, tx, opens)));
+        assert_eq!(rt.state.conversations[teammate].conversation_id.as_deref(), Some(expected));
+    }
 }
 
 // case: a decision card in a completed reply is a question from the teammate
@@ -160,7 +181,7 @@ fn both_are_shown_at_once_when_the_window_is_elsewhere_and_not_at_all_when_it_ha
     ]);
     let limited = turn("question", vec![json!({"type": "route.limit_detected", "sourceAdapter": "claude", "payload": {"kind": "quota-exhausted"}})]);
     let mut shown = Shown::new();
-    assert!(!say_ended(&s, "question", &asked, true, &mut recorder(&mut shown)), "a question is said with its finish");
+    assert!(say_ended(&s, "question", &asked, true, &mut recorder(&mut shown)), "a question replaces its finish");
     assert!(say_ended(&s, "question", &limited, true, &mut recorder(&mut shown)), "a limit is said instead of the finish");
     let titles: Vec<&str> = shown.iter().map(|(t, _, _)| t.as_str()).collect();
     assert_eq!(titles, ["Wren is asking you something · Choose storage", "Wren hit the Claude Code limit"]);
@@ -224,6 +245,34 @@ fn meta(created: Option<String>, started_by: serde_json::Value) -> serde_json::V
 }
 fn end(kind: &str, message: Option<&str>) -> serde_json::Value {
     json!({"type": kind, "payload": message.map(|m| json!({"message": m})).unwrap_or(json!({}))})
+}
+
+// case: carries a recorded decision destination and the chosen conversation name into attention
+#[test]
+fn a_completed_decision_tells_you_where_to_answer_instead_of_saying_finished() {
+    let (mut s, _gone) = window("completion");
+    s.live_turns.insert("question".into());
+    let mut shown = Shown::new();
+    let records = |id: &str| {
+        assert_eq!(id, "question");
+        Some(native::TurnRecords {
+            path: std::path::PathBuf::new(),
+            metadata: meta(Some(ago(4)), serde_json::Value::Null),
+            events: vec![
+                said("<locust-ask>\nWhich database?\n- SQLite :: local\n- Postgres :: server\n</locust-ask>"),
+                end("run.completed", None),
+            ],
+            checkpoints: 0,
+            incomplete: false,
+        })
+    };
+    poll_ended(&mut s, Default::default(), true, &mut recorder(&mut shown), records);
+    assert_eq!(shown, vec![(
+        "Wren is asking you something · Choose storage".to_owned(),
+        "Which database? · the run waits for your answer.".to_owned(),
+        Some("question".to_owned()),
+    )]);
+    assert!(s.finishes.is_empty() && s.finishes_due.is_none(), "there was no regular finish to tell");
 }
 
 // case: says who finished, the first line of what they said, and how long it took

@@ -42,7 +42,7 @@ pub(super) fn poll_ended(
             continue;
         }
         // attention-reader.ts: a run that ended waiting for the person -- at its account limit, or with a card asking
-        // them something -- says so. A limit is said instead of the finish.
+        // them something -- says so instead of a finish.
         if say_ended(s, &id, &turn, tell, show) {
             continue;
         }
@@ -86,14 +86,14 @@ pub(super) fn say_card(s: &mut State, card: &locust_core::approval::Request, tel
 }
 
 /// attention-reader.ts: a turn that ended waiting for the person, with a card asking them something or at its account
-/// limit, is said at once while the window is elsewhere, and not at all while it is in front. True for a limit, which
-/// is said instead of the finish.
+/// limit, is said at once while the window is elsewhere, and not at all while it is in front. Both replace the
+/// regular finish: a person who has to answer should not also hear that the turn is done.
 pub(super) fn say_ended(s: &State, id: &str, turn: &native::TurnRecords, tell: bool, show: &mut impl FnMut(&str, &str, Option<&str>)) -> bool {
     let Some(notice) = ended_turn_notice(s, id, turn) else { return false };
     if tell {
         show(&notice.title, &notice.body, notice.opens.as_deref());
     }
-    notice.limit
+    true
 }
 
 /// Finishes gathered for four seconds, said as one, and only if the window is still elsewhere when they are due.

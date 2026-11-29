@@ -6,13 +6,29 @@ pub(super) fn conversation_history_key(s: &State) -> String {
         .unwrap_or_else(|| "preview".into())
 }
 
+/// The face of a conversation no teammate owns (ThreadItems.tsx `PLAIN_CHAT_FACE`): the ghost with eyes, in pearl. Its
+/// replies wear it, and so does its header (App.tsx `<AgentAvatar size={32} />`).
+pub(super) fn plain_chat_look() -> locust_core::native::FaceLook {
+    locust_core::native::FaceLook {
+        hue: "pearl".into(), parts: None, bot: Some(("ghost".into(), "eyes".into())),
+        bot_screen: None, pet: None,
+    }
+}
+
+/// What a teammate put in the thread, beside its face (`.lc-thread__column .lc-agentline`, shell.css; ThreadItems.tsx).
+/// THE FACE HANGS; THE WORDS LINE UP WITH THE BOX (Electron 0.529): the words start 16 inside the column, where a
+/// person's typing starts in the box below, and stop 16 inside its right edge; the 24 face hangs in the margin to their
+/// left, 8 before them. No name: the face says who. With no face (what continues a run of speech, a group of steps,
+/// handed files) the gutter stays, empty, so everything the teammate said lines up.
+pub(super) fn agentline(face: Option<El>, body: El) -> El {
+    let gutter = col().w(24.0).min_w(24.0).children(face);
+    row().w_full().ml(-16.0).gap(8.0).items_start().child(gutter).child(body.grow(1.0).shrink().min_w(0.0))
+}
+
 /// A transcript's still owner face; nobody's conversation wears the pearl ghost.
 fn thread_face(s: &State, key: &str, size: f32, p: &Palette) -> El {
     let owner = selected_conversation(s).map(|(t, _)| t).filter(|t| t.id != LEDGER_TARGET);
-    let plain = locust_core::native::FaceLook {
-        hue: "pearl".into(), parts: None, bot: Some(("ghost".into(), "eyes".into())),
-        bot_screen: None, pet: None,
-    };
+    let plain = plain_chat_look();
     let id = owner.map_or(LEDGER_TARGET, |t| t.id.as_str());
     let look = owner.and_then(|t| s.looks.get(&t.id)).or_else(|| owner.is_none().then_some(&plain));
     let (shape, _, hue) = crate::look::faces::bot_of(id, look);
@@ -135,9 +151,27 @@ fn cloud_marker(place: &locust_core::cloud_turns::CloudPlace, p: &Palette) -> El
         .child(text(which).font(l.ty.mono).color(p.muted).wrap())
 }
 
+/// `.lc-thread__column { gap: var(--lc-space-5) }` (shell.css): items inside one turn sit 12 apart.
+pub(super) const COLUMN_GAP: f32 = 12.0;
+
+/// `--lc-thread-turn-gap` (tokens.css): a new turn opens 22 down, before the person's message.
+pub(super) const TURN_GAP: f32 = 22.0;
+
+/// `.lc-bubble { max-width: 78% }`: the person's message takes at most this share of the column.
+pub(super) const BUBBLE_MAX: f32 = 0.78;
+
+/// The room a bubble keeps above it beyond the column's gap: the turn gap less that gap (`.lc-thread__column >
+/// .lc-bubble`), none when it is the column's first child or right under a note.
+pub(super) fn turn_gap_above(first_in_column: bool, after_note: bool) -> f32 {
+    if first_in_column || after_note { 0.0 } else { TURN_GAP - COLUMN_GAP }
+}
+
 pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s: &State) -> El {
-    let mut messages = col().w_full().max_w(super::thread_view::THREAD_MAX).gap(24.0).padding(24.0);
+    let mut messages = col().w_full().max_w(super::thread_view::THREAD_MAX).gap(COLUMN_GAP).padding(24.0);
+    // Whether anything is in the column above the first bubble, which then opens its turn the turn gap down.
+    let mut column_opened = false;
     if let Some(label) = s.ledger.as_ref().and_then(|pane| pane.snapshot.started_label.as_ref()) {
+        column_opened = true;
         messages = messages.child(thread_marker(&format!("Started {label}"), "mission-started", p));
     }
     if let Some(pane) = &s.ledger {
@@ -147,12 +181,14 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
         if let Some(compare) = sidebar::comparison_of(s, &ids) {
             let id = compare.compare_id.clone();
             let l = crate::look::controls::Look::new(p.dark);
+            column_opened = true;
             messages = messages.child(crate::look::controls::button(
                 &l, "Open the comparison", crate::look::controls::Tone::Neutral, false,
             ).key("open-thread-comparison").on_press(move |s: &mut State| sidebar::open_comparison(s, &id)));
         }
     }
     if s.ledger.as_ref().and_then(|pane| pane.snapshot.turn_metas.first()).is_some_and(|turn| turn.started_by_voice) {
+        column_opened = true;
         messages = messages.child(thread_marker("Started from a voice call", "started-from-a-voice-call", p));
     } else if let Some(start) = s.ledger.as_ref().and_then(|pane| pane.snapshot.turn_metas.first())
         && start.started_by_kind.as_deref() == Some("mcp")
@@ -163,6 +199,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
             Some("ask") => format!("{from} · Ask mode (read only)"),
             mode => format!("{from} · {}", locust_core::mode_facts::mode_label(mode)),
         };
+        column_opened = true;
         messages = messages.child(thread_marker(&words, "started-from-another-app", p));
     }
     use locust_core::call_log::Place;
@@ -182,6 +219,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
     if hidden_turns > 0 {
         let press_key = conversation_key.clone();
         let anchor = format!("{}/ledger-item-{first_item}", s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.as_deref()).unwrap_or("preview"));
+        column_opened = true;
         messages = messages.child(text(format!("Show {hidden_turns} earlier turn{}", if hidden_turns == 1 { "" } else { "s" }))
             .key("show-earlier-turns").font(type_::LABEL).color(p.secondary)
             .role("button").on_press(move |s: &mut State| {
@@ -277,7 +315,9 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
         if let Some(lines) = steps_at.get(&index) {
             for line in lines {
                 let held: Vec<ledger::Item> = line.items.iter().map(|&i| items[i].clone()).collect();
-                messages = messages.child(activity_group(&held, p, s, conversation));
+                // Under the words, at their indent: a run's steps are part of the reply (Thread.tsx `item.type === 'steps'`).
+                column_opened = true;
+                messages = messages.child(agentline(None, activity_group(&held, p, s, conversation)));
             }
             continue;
         }
@@ -342,6 +382,10 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
             ledger::Item::User(body) => {
                 let ui = user_index;
                 user_index += 1;
+                // `.lc-thread__column > .lc-bubble`: the bubble opens its turn the turn gap down, unless it is the
+                // column's first child or sits right under a note (`.lc-thread__note + .lc-bubble`), which governs it.
+                let first_in_column = !column_opened;
+                let mut after_note = false;
                 if ui > 0 {
                     if ui > hidden_turns {
                         messages = messages.children(cloud_readout(ui - 1));
@@ -382,6 +426,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                     && let Some(meta) = person_turn_at(&pane.snapshot.turn_metas, ui).and_then(|i| pane.snapshot.turn_metas.get(i))
                     && let Some(note) = crate::edit_message::note_above(s, meta, p)
                 {
+                    after_note = true;
                     messages = messages.child(note);
                 }
                 messages = emit_group_lines_at(
@@ -396,6 +441,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                 // Where this turn began, said where it begins (Thread.tsx): beside the time marker that opens it, above
                 // the work it explains, in the note register -- never at the end, where live and pending things are.
                 if let Some(note) = this_meta.and_then(|meta| cold_start_note(s, items, meta, at, p)) {
+                    after_note = true;
                     messages = messages.child(note);
                 }
                 if this_meta.is_some_and(|m| locust_core::conversation_turns::turn_line(m).is_none()) { continue; }
@@ -418,9 +464,9 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                 let bubble_row = if own_words.trim().is_empty() && !sent_notes.is_empty() {
                     None
                 } else {
-                    // `.lc-bubble` is set in `--lc-text-said`, which grows with the reply size.
+                    // `.lc-bubble` is set in `--lc-text-said`, which grows with the reply size, on the body's leading.
                     let said = locust_core::workspace_settings::ask_sizes(&s.settings_panel.settings.reply_size).said;
-                    let mut bubble = pull_request_chip::linked_words(&own_words, rune::TextStyle::new(said, 400.0).lh(said * 21.0 / 14.5), p)
+                    let mut bubble = pull_request_chip::linked_words(&own_words, type_::said(said), p)
                     .py(12.0)
                     .px(16.0)
                     .radius(10.0)
@@ -434,7 +480,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                             .justify_end()
                             .on_layout_tx(layout_track)
                             .children(edit)
-                            .child(row().w_frac(0.7).justify_end().child(bubble)),
+                            .child(row().w_frac(BUBBLE_MAX).justify_end().child(bubble)),
                     )
                 };
                 let bubble_row = if sent_notes.is_empty() {
@@ -466,11 +512,12 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                 } else {
                     bubble_row
                 };
-                if let Some(place) = this_meta.and_then(|m| cloud_places.get(&m.mission_id)) {
+                let bubble_row = if let Some(place) = this_meta.and_then(|m| cloud_places.get(&m.mission_id)) {
                     col().w_full().gap(8.0).child(bubble_row).child(cloud_marker(place, p))
                 } else {
                     bubble_row
-                }
+                };
+                bubble_row.mt(turn_gap_above(first_in_column, after_note))
             }
             ledger::Item::Assistant {
                 item_id,
@@ -503,12 +550,9 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                     continue;
                 }
                 let scope = format!("{conversation}-{index}-{item_id}");
+                // One face per run of speech, beside the words and with no name (Thread.tsx `face(index)`).
+                let face = (!locust_core::speech_runs::continues_speech(items, index, said)).then(|| thread_face(s, &key, 24.0, p));
                 let mut msg = col().w_full().gap(8.0);
-                if !locust_core::speech_runs::continues_speech(items, index, said) {
-                    msg = msg.child(row().gap(8.0).center_y()
-                        .child(thread_face(s, &key, 24.0, p))
-                        .child(text(name).font(type_::LABEL).color(p.muted)));
-                }
                 if !shown.is_empty() {
                     let ask_scope = scope.clone();
                     let reply_box = col()
@@ -547,18 +591,26 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                 if let Some(steps_el) = next_steps::view(s, &steps, &scope, can_here, p) {
                     msg = msg.child(steps_el);
                 }
-                msg
+                agentline(face, msg)
             }
             // A turn that only planned (`touchedNothing`): its plan is the answer, a numbered list; with any step in the
-            // turn the plan is a record of work and keeps its outcomes card (a-plan-shows-what-happened-to-it).
+            // turn the plan is a record of work and keeps its outcomes card (a-plan-shows-what-happened-to-it). Either
+            // way it is said beside the face, as a reply is (Thread.tsx `item.type === 'plan'`, `face(index)`).
             ledger::Item::Plan { steps, .. } if {
                 let from = items[..index].iter().rposition(|i| matches!(i, ledger::Item::User(_))).map_or(0, |at| at + 1);
                 let to = items[index..].iter().position(|i| matches!(i, ledger::Item::User(_))).map_or(items.len(), |n| index + n);
                 locust_core::steps_fold::touched_nothing(&items[from..to])
-            } => plan_answer(steps, &key, p).unwrap_or_else(col),
+            } => match plan_answer(steps, &key, p) {
+                Some(list) => agentline((!locust_core::speech_runs::continues_speech(items, index, said)).then(|| thread_face(s, &key, 24.0, p)), list),
+                None => col(),
+            },
+            ledger::Item::Plan { .. } => agentline(
+                (!locust_core::speech_runs::continues_speech(items, index, said)).then(|| thread_face(s, &key, 24.0, p)),
+                activity_item(item, p, s, conversation),
+            ),
+            // Steps sit under the words, at their indent: they are part of the reply (Thread.tsx `item.type === 'steps'`).
             ledger::Item::Tool { .. }
-            | ledger::Item::Plan { .. }
-            | ledger::Item::Thought { .. } => activity_item(item, p, s, conversation),
+            | ledger::Item::Thought { .. } => agentline(None, activity_item(item, p, s, conversation)),
             // A stopped run's receipt: what this turn's record says finished, was cut off, or never started.
             ledger::Item::Note { level, text: body } if level.is_empty() && body == "Stopped" => {
                 let from_user = items[..index].iter().rposition(|i| matches!(i, ledger::Item::User(_))).map_or(0, |at| at + 1);
@@ -660,6 +712,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                 )
             }
         };
+        column_opened = true;
         messages = messages.child(content.key(key));
     }
     if user_index > hidden_turns && !turn_running(s) {
@@ -944,7 +997,9 @@ fn failed_turn_rows(mut messages: El, items: &[ledger::Item], s: &State, p: &Pal
         messages = messages.child(text(tv::DAMAGED_RECORD_NOTE).key("damaged-record-note").font(type_::LABEL).color(p.muted).w_full().wrap());
     }
     // The durable receipt closes the thread, under the notes and the offers (Thread.tsx `ReceiptCard`, fault 17).
-    if !turn_running(s) && let Some(card) = crate::failed_turn_cards::receipt(s, items, p) {
+    // Only on a conversation opened from its record, as Electron's `restoredMission`: a turn that has just finished in
+    // front of the person closes with nothing more until the conversation is opened again (Big Brother's review).
+    if !turn_running(s) && s.ledger_restored && let Some(card) = crate::failed_turn_cards::receipt(s, items, p) {
         messages = messages.child(card);
     }
     messages
@@ -2051,3 +2106,7 @@ mod other_app_origin_thread_sweep_tests;
 #[cfg(test)]
 #[path = "live_plan_peek_parity_tests.rs"]
 mod live_plan_peek_parity_tests;
+
+#[cfg(test)]
+#[path = "nobodys_conversation_looks_like_electrons_tests.rs"]
+mod nobodys_conversation_looks_like_electrons_tests;

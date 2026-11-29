@@ -395,6 +395,26 @@ fn refuses_in_the_modes_own_words_when_it_is_given_them() {
     assert_eq!(ran.server.sent("/permission/").unwrap(), json!({"reply": "reject", "message": refusal}));
 }
 
+// case: words the refusal from the request when given a function, so a read outside the folder can say so (2026-11-11)
+#[test]
+fn open_code_receives_the_actual_folder_and_the_rejected_read_on_its_wire() {
+    let events = [
+        json!({"type": "permission.asked", "properties": {
+            "id": "per_external", "sessionID": SESSION, "permission": "external_directory",
+            "patterns": ["/Users/me/Documents/review/*"]
+        }}).to_string(),
+        json!({"type": "session.idle", "properties": {"sessionID": SESSION}}).to_string(),
+    ];
+    let ran = run(&events, Mode::Ask, None, |_, rt| rt);
+    assert!(ran.cards.is_empty());
+    let folder = ran.server.folder();
+    let message = format!("Locust refused this without asking anyone: in Ask mode this teammate reads only inside its folder, {}, and /Users/me/Documents/review is outside it, so nothing was read. Read files inside that folder, or ask the person to move or attach the ones you need there.", folder.display());
+    assert_eq!(
+        replies(&ran.server),
+        [("per_external/reply".into(), json!({"reply": "reject", "message": message}))],
+    );
+}
+
 #[test]
 fn still_says_the_person_declined_when_a_person_answered_with_no_reason() {
     // case: still says the person declined when a person answered with no reason

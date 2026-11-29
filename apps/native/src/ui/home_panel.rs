@@ -62,6 +62,8 @@ pub(super) struct Panel {
     cover_lit_at: Option<f64>,
     /// The lighting playing and its frame at the faces' 30 a second, or `None` at rest (PoweredLockup.tsx `lighting`).
     cover_power_frame: Option<(crate::look::lockup::Lighting, u32)>,
+    /// The frame step of the cover's clock its lighting has a wake for (`working_shimmer::next_grid_wake`).
+    cover_frame_wake: Option<i64>,
     cover_lighting_kind: Option<crate::look::lockup::Lighting>,
     /// When the next relight is due on the cover's clock: set as a lighting ends, only while Full relights and the
     /// window is in front (PoweredLockup.tsx's 7-10 s timer).
@@ -613,6 +615,12 @@ thread_local! {
     pub(super) static COVER_CLOCK: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Every frame wake the cover's lighting asked on this thread (the window's own tests).
+    pub(super) static COVER_FRAME_WAKES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 fn cover_now() -> f64 {
     #[cfg(test)]
     if let Some(frozen) = COVER_CLOCK.with(std::cell::Cell::get) {
@@ -733,8 +741,14 @@ pub(super) fn poll_cover(s: &mut State, tx: &mut Tx) -> bool {
     let frame = cover_lighting_now(s, now)
         .filter(|_| plan != LightingPlan::None)
         .map(|(kind, age)| (kind, (age * 30.0) as u32));
-    if frame.is_some() {
-        tx.wake_after(Duration::from_millis(36));
+    // The lighting's next frame, once a frame at the faces' 30 a second on the cover's clock (speed-3 row 4): a wake
+    // 36 ms on from every poll started a chain of its own at every frame something else drew.
+    if frame.is_some()
+        && let Some(wake) = crate::working_shimmer::next_grid_wake(now, 30.0, &mut s.home.cover_frame_wake)
+    {
+        tx.wake_after(wake);
+        #[cfg(test)]
+        COVER_FRAME_WAKES.with(|n| n.set(n.get() + 1));
     }
     let changed = frame != s.home.cover_power_frame || previous != s.home.cover_sleeper;
     s.home.cover_power_frame = frame;
@@ -2903,6 +2917,10 @@ mod cover_notice_tests;
 #[cfg(test)]
 #[path = "home_lockup_tests.rs"]
 mod home_lockup_tests;
+
+#[cfg(test)]
+#[path = "cover_lighting_wake_tests.rs"]
+mod cover_lighting_wake_tests;
 
 #[cfg(test)]
 #[path = "home_lockup_power_tests.rs"]

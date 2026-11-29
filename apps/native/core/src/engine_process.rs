@@ -411,6 +411,7 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
             let also = crate::carry_on::CarryOnAlso {
                 cut_off: request["cutOff"] == true,
                 message: text(request, "message"),
+                account: text(request, "account"),
             };
             let (conversation, folder, mode) = engine.carry_with(
                 &needed(request, "mission")?,
@@ -970,6 +971,9 @@ impl EngineApi for Client {
         }
         if let Some(m) = &also.message {
             req["message"] = json!(m);
+        }
+        if let Some(account) = &also.account {
+            req["account"] = json!(account);
         }
         let v = self.changing(self.call(req))?;
         Ok((needed(&v, "conversation")?, text(&v, "folder"), text(&v, "mode").unwrap_or_default()))

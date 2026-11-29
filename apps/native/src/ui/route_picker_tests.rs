@@ -208,7 +208,7 @@ fn chip_runtime(runtime: &str, model: &str, model_display: &str, resolved: Optio
             runtime: runtime.into(),
             model: None,
             effort: None,
-            teammate: None,
+            teammate: Some("Wren".into()),
             models: vec![engine::Model {
                 id: model.into(),
                 name: model_display.into(),

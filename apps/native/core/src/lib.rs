@@ -240,6 +240,7 @@ pub mod your_account;
 #[cfg(test)]
 mod your_account_tests;
 pub mod protocol_tags;
+pub(crate) mod quiet_listener;
 pub mod pull_requests;
 pub mod qr;
 pub mod question_keys;

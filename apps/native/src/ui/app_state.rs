@@ -252,6 +252,10 @@ pub(super) struct State {
     pub(super) hover: crate::hover::HoverState,
     /// The conversation whose run the person stopped from this window.
     pub(super) stopped_by_you: Option<String>,
+    /// The open conversation was opened from its record and has not run since (App.tsx `liveRun.restored`): only then
+    /// does its newest turn close with the durable receipt. Any run seen while it is open clears it
+    /// (`failed_turn_cards::note_live`), until the conversation is opened again (`begin_ledger`).
+    pub(crate) ledger_restored: bool,
     pub(super) own_models: crate::own_models_card::Card,
     pub(super) own_models_job: Latest<crate::own_models_card::TestAnswer>,
     /// Settings › AI agents › Your own agents: the saved ACP agents, the form, and a Test or Add under way.
@@ -301,7 +305,7 @@ pub(super) struct State {
     pub(super) pet_faces: crate::pet_faces::PetFaces,
     pub(super) settings_panel: crate::settings_panel::Panel,
     /// The agent (and model) a stopped turn's card offers to carry on with: the person's pick, else the first ready.
-    pub(super) carry_offer: Option<(String, Option<String>)>,
+    pub(super) carry_offer: Option<(String, Option<String>, Option<String>)>,
     pub(super) usage_panel: crate::usage_panel::Panel,
     pub(super) keyboard_sheet: crate::keyboard_sheet::Panel,
     pub(super) save_record: crate::save_record::Panel,
@@ -647,6 +651,7 @@ impl Default for State {
             chip_hover: false,
             hover: Default::default(),
             stopped_by_you: None,
+            ledger_restored: true,
             own_models: Default::default(),
             own_models_job: Latest::default(),
             own_agents: Default::default(),

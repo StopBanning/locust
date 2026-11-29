@@ -29,7 +29,7 @@ fn picks_it_up_on_its_own_agent_too_told_to_reconcile_what_it_cannot_confirm() {
         "mission_cutoff_own",
         "codex",
         None,
-        &CarryOnAlso { cut_off: true, message: None },
+        &CarryOnAlso { cut_off: true, message: None, account: None },
     )
     .unwrap();
     finished(&id);
@@ -65,7 +65,7 @@ fn sends_the_message_as_the_next_turn_on_the_other_agent_with_what_was_done_befo
         "mission_finished_move",
         "claude",
         None,
-        &CarryOnAlso { cut_off: false, message: Some("Review what Codex wrote.".into()) },
+        &CarryOnAlso { cut_off: false, message: Some("Review what Codex wrote.".into()), account: None },
     )
     .unwrap();
     finished(&id);
@@ -82,7 +82,7 @@ fn sends_the_message_as_the_next_turn_on_the_other_agent_with_what_was_done_befo
             "codex",
             "claude",
             "ask",
-            &CarryOnAlso { cut_off: false, message: Some("Review what Codex wrote.".into()) },
+            &CarryOnAlso { cut_off: false, message: Some("Review what Codex wrote.".into()), account: None },
         )
         .unwrap()
         .prompt,
@@ -108,7 +108,7 @@ fn needs_the_message_and_sends_one_on_its_own_agent_the_plain_way() {
         "mission_finished_same",
         "codex",
         None,
-        &CarryOnAlso { cut_off: false, message: Some("More.".into()) },
+        &CarryOnAlso { cut_off: false, message: Some("More.".into()), account: None },
     )
     .unwrap_err();
     assert!(same.contains("already runs this conversation"), "{same}");
@@ -127,7 +127,7 @@ fn puts_the_message_after_the_carry_on_words_of_a_turn_that_ran_out() {
         "mission_ran_out_msg",
         "claude",
         None,
-        &CarryOnAlso { cut_off: false, message: Some("Then push it.".into()) },
+        &CarryOnAlso { cut_off: false, message: Some("Then push it.".into()), account: None },
     )
     .unwrap();
     finished(&id);

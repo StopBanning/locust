@@ -1,9 +1,58 @@
 use super::*;
 
+fn account_on_route<'a>(s: &'a State, teammate: &'a Teammate, conversation: &Conversation, runtime: &str, picked: Option<&'a TurnPick>) -> Option<&'a str> {
+    if let Some(explicit) = picked.and_then(|p| p.account.as_ref()) {
+        return explicit.as_deref();
+    }
+    if let Some(meta) = s.ledger.as_ref().filter(|pane| pane.conversation.conversation_id == conversation.conversation_id)
+        .and_then(|pane| pane.snapshot.turn_metas.iter().find(|m| m.mission_id == pane.snapshot.tip))
+        .filter(|meta| meta.runtime == runtime)
+    {
+        return locust_core::agent_accounts::account_from_route(&meta.resolved_route_id);
+    }
+    if teammate.runtime.as_deref() == Some(runtime) && teammate.account.is_some() {
+        return teammate.account.as_deref();
+    }
+    if conversation.conversation_id.is_none() {
+        return s.agent_accounts.accounts.iter()
+            .find(|a| a.agent.as_str() == runtime && s.agent_accounts.for_new.contains(&a.id))
+            .map(|a| a.id.as_str());
+    }
+    None
+}
+
+// The account default is the runtime alone until a run names the model.
+fn composer_model_name(
+    runtime: &str,
+    model: &str,
+    family: Option<&locust_core::models::ChipFamily>,
+    listed: &str,
+    resolved: Option<&str>,
+    default_name: Option<&str>,
+    effort: Option<&str>,
+    added_account: bool,
+) -> (String, bool) {
+    if model == locust_core::models::ACCOUNT_DEFAULT {
+        let runtime = locust_core::teammate_tooltip::short_runtime_name(runtime);
+        return (match default_name.filter(|_| !added_account) {
+            Some(name) => format!("{runtime} / {name}"),
+            None => runtime.to_owned(),
+        }, false);
+    }
+    let name = locust_core::models::chip_model_name(runtime, model, family, Some(listed), resolved, effort);
+    let (name, free) = locust_core::route_rows::free_tag_of(&name);
+    (name.to_owned(), free)
+}
+
 /// What the thread says while an opened conversation's record is read (main.rs `begin_ledger` sets the same status).
 const LOADING_CONVERSATION: &str = "Loading conversation\u{2026}";
 
+#[cfg(test)]
 pub(super) fn thread_view(s: &State, p: &Palette) -> El {
+    thread_view_with_layout(s, p, None)
+}
+
+pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<State>>) -> El {
     // Local history remains readable even when the MCP engine is unavailable.
     let error = s.load_error.as_ref().filter(|_| s.ledger.is_none());
 
@@ -60,7 +109,11 @@ pub(super) fn thread_view(s: &State, p: &Palette) -> El {
         };
 
         let transcript = if items.is_empty() && s.ledger.is_none() {
-            crate::idle_teammate::view(s, teammate, p).child(approval_card(s, p))
+            let width = cx.and_then(|cx| {
+                // tokens.css: --lc-thread-max-width: clamp(760px, 68vw, 840px).
+                cx.layout_with("app-body", |r| (r[2] * 0.68).clamp(760.0, 840.0))
+            }).unwrap_or(840.0);
+            crate::idle_teammate::view(s, teammate, p, width).child(approval_card(s, p))
         } else if items.is_empty() {
             let title = if let Some(pane) = &s.ledger {
                 if pane.loading {
@@ -183,7 +236,9 @@ pub(super) fn thread_view(s: &State, p: &Palette) -> El {
         }
         // The thread says a conversation is loading; the line over the message box does not say it again (Electron's
         // Composer.tsx has no words there while App.tsx `openMission` draws the conversation).
-        let said = if s.status == LOADING_CONVERSATION { String::new() } else { s.status.clone() };
+        // Nor while it rests: "Ready" is the window's own word, and Electron's composer says nothing over the box
+        // while idle (Colin's look of 28 Nov, docs/LIVE-ROWS-2026-11-28.md row 28).
+        let said = if s.status == LOADING_CONVERSATION || s.status == "Ready" { String::new() } else { s.status.clone() };
         status = status.child(
             text(said)
                 .font(type_::LABEL)
@@ -195,9 +250,7 @@ pub(super) fn thread_view(s: &State, p: &Palette) -> El {
         );
         // Electron shows no engine builder's label on conversation screens (LIVE2 #6); Kind::label() stays off-screen.
 
-        if let Some(context) = context_ring::control(s, p) {
-            status = status.child(context);
-        }
+        // The context ring is in the box's foot, beside the model chip (Composer.tsx `lc-composer__context`).
         let placeholder = if own_command::bang(&s.draft.text).is_some() {
             "Type a command".to_owned()
         } else {
@@ -286,97 +339,74 @@ pub(super) fn thread_view(s: &State, p: &Palette) -> El {
         }
 
         let id = teammate.id.clone();
-        let current = s.models.get(&id).and_then(|agents| {
-            agents
-                .iter()
-                .find(|a| teammate.runtime.as_deref() == Some(a.runtime.as_str()))
-                .or_else(|| {
-                    (id != LEDGER_TARGET && teammate.runtime.is_none() && agents.len() == 1)
-                        .then(|| &agents[0])
-                })
-        });
-        let picked = s.picks.get(&id);
-        let model = picked
-            .map(|p| p.model.as_str())
-            .or_else(|| {
-                if id == LEDGER_TARGET {
-                    teammate.model.as_deref()
-                } else {
-                    current.and_then(|a| a.model.as_deref())
-                }
-            })
+        let pane = s.ledger.as_ref().filter(|pane| pane.conversation.conversation_id == conversation.conversation_id);
+        let tip = pane.and_then(|pane| pane.snapshot.turn_metas.iter().find(|m| m.mission_id == pane.snapshot.tip));
+        let running = pane.is_some_and(|pane| pane.snapshot.running);
+        let picked = (!running).then(|| s.picks.get(&id)).flatten();
+        let agents = s.models.get(&id);
+        // Composer.tsx names the running route, the next pick, or the opened conversation’s route.
+        let runtime = picked.and_then(|p| p.runtime.as_deref())
+            .or_else(|| tip.map(|m| m.runtime.as_str()).filter(|r| !r.is_empty()))
+            .or(teammate.runtime.as_deref())
+            .or_else(|| agents.filter(|a| id != LEDGER_TARGET && a.len() == 1).map(|a| a[0].runtime.as_str()))
+            .unwrap_or("codex");
+        let current = agents.and_then(|agents| agents.iter().find(|a| a.runtime == runtime));
+        let model = picked.map(|p| p.model.as_str())
+            .or_else(|| tip.map(|m| m.model.as_str()).filter(|m| !m.is_empty()))
+            .or_else(|| pane.map(|_| teammate.model.as_deref().unwrap_or(locust_core::models::ACCOUNT_DEFAULT)))
             .or(teammate.model.as_deref())
+            .or_else(|| current.and_then(|a| a.model.as_deref()))
             .filter(|m| !m.is_empty())
-            .unwrap_or("Choose model");
-        let effort = picked.and_then(|p| p.effort.as_deref()).or_else(|| {
-            if picked.is_none() {
-                current.and_then(|a| a.effort.as_deref())
-            } else {
-                None
-            }
-        });
-        let rt = picked.and_then(|p| p.runtime.as_deref()).or(teammate.runtime.as_deref()).or(current.map(|a| a.runtime.as_str())).unwrap_or("codex");
-        let resolved_id = s.resolved_model_names.get(&format!("{rt}:{model}")).map(String::as_str);
+            .unwrap_or(if teammate.runtime.is_some() { locust_core::models::ACCOUNT_DEFAULT } else { "Choose model" });
+        let saved_effort = || match s.people_panel.team["teammates"].as_array().into_iter().flatten()
+            .find(|entry| entry["teammateId"] == id && entry["route"]["runtime"] == runtime)
+        {
+            Some(entry) => entry["route"]["effort"].as_str(),
+            None => current.and_then(|a| a.effort.as_deref()),
+        };
+        let recorded = tip.filter(|m| m.runtime == runtime);
+        let effort = match picked {
+            Some(p) => p.effort.as_deref(),
+            None if running && recorded.is_some() => recorded.and_then(|m| m.effort.as_deref()),
+            // Native follow-ups retain the effort from their record. Electron headers
+            // without that field fall back to the owner’s saved route (App.tsx followRouteOf).
+            None => recorded.and_then(|m| m.effort.as_deref()).or_else(saved_effort),
+        };
+        let resolved_id = s.resolved_model_names.get(&format!("{runtime}:{model}")).map(String::as_str);
         let default_model_name = (model == locust_core::models::ACCOUNT_DEFAULT)
             .then_some(resolved_id)
             .flatten()
-            .map(|id| locust_core::teammate_tooltip::route_model_name(rt, id));
-        // Composer.tsx `shownFamily` (status.ts `modelFamily` over the whole catalogue): the window's list of every
-        // agent, which a conversation with no teammate is drawn from, carries no levels, so its rows say nothing of
-        // them and the catalogue this process read answers instead (models.rs `chip_levels`).
+            .map(|id| locust_core::teammate_tooltip::route_model_name(runtime, id));
+        // The all-agent door listing has names only. A model-specific reply can
+        // actually list no levels; that is not the same as not having a reply.
         let chip_row = current.and_then(|a| a.models.iter().find(|m| m.id == model));
-        let listed_levels = chip_row.map(|m| m.efforts.as_slice()).filter(|levels| !levels.is_empty() || id != LEDGER_TARGET);
-        let family = locust_core::models::chip_family_as_read(rt, model);
+        let listed_levels = chip_row.map(|m| m.efforts.as_slice())
+            .filter(|levels| !levels.is_empty() || current.is_some_and(|a| a.teammate.is_some()));
+        let family = locust_core::models::chip_family_as_read(runtime, model);
         let reading = locust_core::models::chip_levels(listed_levels, family.clone());
-        // Composer.tsx `effortIsGenuinelyFixed`: once the catalog has answered for this model and it lists no levels,
-        // the chip says "Fixed", whatever effort was stored; before it answers, nothing is claimed.
-        let effort_is_fixed = reading.as_ref().is_some_and(|r| r.levels.is_empty());
-        // The level the run is sent (run_effort, App.tsx runEffortFor): the chosen one, else the one a Cursor id names,
-        // else the model's default.
-        let levels_here = reading.as_ref().map_or(&[][..], |r| r.levels.as_slice());
-        let default_here = reading.as_ref().and_then(|r| r.default_effort.as_deref());
-        let shown_effort = locust_core::run_effort::run_effort(rt, model, levels_here, default_here, effort);
-        let model_name_owned: String;
-        let model_name = if model == locust_core::models::ACCOUNT_DEFAULT {
-            if let Some(ref resolved) = default_model_name {
-                resolved.as_str()
-            } else {
-                locust_core::teammate_tooltip::short_runtime_name(rt)
-            }
-        } else {
-            // Named as Electron names it (`namedModel`, `modelLabel`): never the id a run reported, as it stands.
-            model_name_owned = locust_core::models::chip_model_name(
-                rt,
-                model,
-                family.as_ref(),
-                Some(model_chip_name(model, current)),
-                resolved_id,
-                shown_effort.as_deref(),
-            );
-            model_name_owned.as_str()
-        };
-        let (chip_model_name, chip_is_free) = locust_core::route_rows::free_tag_of(model_name);
-        let active_account = match picked.and_then(|p| p.account.as_ref()) {
-            Some(explicit) => explicit.as_deref(),
-            None => teammate.account.as_deref(),
-        };
-        let account_name = active_account
-            .and_then(|acc| s.agent_accounts.accounts.iter().find(|a| a.id == acc))
-            .map(|a| a.name.as_str());
+        let levels = reading.as_ref().map_or(&[][..], |r| r.levels.as_slice());
+        let default = reading.as_ref().and_then(|r| r.default_effort.as_deref());
+        let shown_effort = locust_core::run_effort::run_effort(runtime, model, levels, default, effort);
+        let active_account = account_on_route(s, teammate, conversation, runtime, picked);
+        let (model_name, chip_is_free) = composer_model_name(
+            runtime, model, family.as_ref(), model_chip_name(model, current), resolved_id,
+            default_model_name.as_deref(), shown_effort.as_deref(), active_account.is_some(),
+        );
+        let account_name = active_account.filter(|_| s.settings_panel.settings.account_on_chip)
+            .map(|acc| s.agent_accounts.accounts.iter().find(|a| a.id == acc)
+                .map_or("Removed account", |a| a.name.as_str()));
         let base_name = if let Some(n) = account_name {
-            format!("{chip_model_name} \u{b7} {n}")
+            format!("{model_name} · {n}")
         } else {
-            chip_model_name.to_owned()
+            model_name
         };
-        let effort_text = if effort_is_fixed { Some("Fixed".to_owned()) } else { shown_effort.as_deref().map(locust_core::effort_levels::effort_phrase) };
-        let chip_reading = locust_core::effort_levels::route_chip_reading(&base_name, effort_text.as_deref());
-        let label = format!("{chip_reading}{}", if picked.is_some() { ", this turn" } else { "" });
+        let effort_text = match reading {
+            Some(r) if r.levels.is_empty() => Some("Fixed".to_owned()),
+            Some(_) => shown_effort.as_deref().map(locust_core::effort_levels::effort_phrase),
+            None => None,
+        };
+        let label = locust_core::effort_levels::route_chip_reading(&base_name, effort_text.as_deref());
         let chip_id = id.clone();
-        let runtime = picked
-            .and_then(|p| p.runtime.as_deref())
-            .or(teammate.runtime.as_deref())
-            .or(current.map(|a| a.runtime.as_str()))
-            .unwrap_or("codex");
         // The runtime's mark where the ready dot was, greyed when it cannot take work; a dot for a model of the
         // person's own; "No AI agent" when nothing can take work (chip_mark.rs).
         let found = crate::chip_mark::found_agents(s);
@@ -394,10 +424,7 @@ pub(super) fn thread_view(s: &State, p: &Palette) -> El {
             })
             .on_press(move |s: &mut State| open_models(s, chip_id.clone()));
         // Its usage on hover (Composer.tsx, 2026-10-30): the agent's card above the chip, aligned to its right.
-        let chip_account = match picked.and_then(|p| p.account.as_ref()) {
-            Some(explicit) => explicit.as_deref(),
-            None => teammate.account.as_deref(),
-        };
+        let chip_account = active_account;
         // From 80% the chip wears an amber dot after its chevron, and its usage is read aloud as its description
         // (`.lc-control.is-pressing::after`, `aria-description`).
         let chip_reading = s.usage_readings.get(&locust_core::agent_accounts::usage_key(runtime, chip_account)).map(String::as_str);
@@ -419,6 +446,7 @@ pub(super) fn thread_view(s: &State, p: &Palette) -> El {
                 locust_core::failure_words::runtime_display_name(runtime),
                 default_model_name
                     .as_deref()
+                    .filter(|_| active_account.is_none())
                     .map(|n| format!(", {n} on its last run"))
                     .unwrap_or_default()
             );
@@ -963,7 +991,7 @@ pub(super) fn thread_view(s: &State, p: &Palette) -> El {
         let folder = teammate.folder.as_deref().or(s.home.folder_path.as_deref());
         let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).ok();
         let system = std::env::var("SystemRoot").ok();
-        let mode_btn = crate::look::controls::composer_chip(&l, None, mode_word, false)
+        let mode_btn = crate::look::controls::composer_chip(&l, None, mode_word, true)
             .key("mode-chip")
             .role("button")
             .label(format!("Mode: {}", locust_core::mode_facts::fact(&mode_now).name))
@@ -976,13 +1004,16 @@ pub(super) fn thread_view(s: &State, p: &Palette) -> El {
             .center_y()
             .gap(10.0)
             .px(6.0)
+            // Composer.tsx `lc-composer__under`: the chat mode first, then the permission mode, then the folder.
+            .child(crate::compare_view::composer_mode_chip(s, &l))
             .child(crate::hover::tip(s, &l, "mode-chip-tip", &mode_tip, el().child(mode_btn)))
             .child(
                 folder_chip(&l, folder, home.as_deref(), cfg!(windows), system.as_deref())
                     .on_press(|s: &mut State| s.reference_menu = !s.reference_menu),
             )
-            .child(crate::compare_view::composer_mode_chip(s, &l))
             .child(rune::spacer())
+            // ContextRing.tsx: how full the model's context is, a ring just before the model chip.
+            .children(context_ring::control(s, p))
             .child(chip);
         if let Some(chips) = crate::reference_chips::view(s, &l, teammate) {
             composer_stack = composer_stack.child(chips);
@@ -1026,6 +1057,10 @@ pub(super) fn thread_view(s: &State, p: &Palette) -> El {
         if s.mode_menu {
             picker = picker.child(row().w_full().px(6.0).child(mode_menu(s, &l, teammate, &mode_now)));
         }
+        if let Some(menu) = context_ring::menu(s, p) {
+            // Over the ring, at the foot's right (ContextRingMenu opens upward from its ring).
+            picker = picker.child(row().w_full().px(6.0).justify_end().child(menu));
+        }
         if let Some(cmenu) = crate::compare_view::composer_mode_menu(s, &l) {
             picker = picker.child(row().w_full().px(6.0).child(cmenu));
         }
@@ -1060,7 +1095,15 @@ pub(super) fn thread_view(s: &State, p: &Palette) -> El {
                     .center_y()
                     .window_drag()
                     .border_sides([0.0, 0.0, 1.0, 0.0], p.hairline)
-                    .child(crate::look::faces::face(s.image_cache.as_deref(), &teammate.id, &teammate.name, s.looks.get(&teammate.id), 36.0, s.settings_panel.settings.terminal_faces, &l))
+                    .child(if teammate.id == LEDGER_TARGET {
+                        // A conversation no teammate owns wears the plain chat's pearl ghost, 32 (App.tsx
+                        // `<AgentAvatar size={32} />`), as its replies do: never a face made up from its id.
+                        let plain = crate::messages::plain_chat_look();
+                        crate::look::faces::face(s.image_cache.as_deref(), LEDGER_TARGET, "", Some(&plain), 32.0, s.settings_panel.settings.terminal_faces, &l)
+                            .key("thread-header-plain-face")
+                    } else {
+                        crate::look::faces::face(s.image_cache.as_deref(), &teammate.id, &teammate.name, s.looks.get(&teammate.id), 36.0, s.settings_panel.settings.terminal_faces, &l)
+                    })
                     .child(
                         col()
                             .gap(3.0)
@@ -1071,7 +1114,9 @@ pub(super) fn thread_view(s: &State, p: &Palette) -> El {
                                     .gap(8.0)
                                     .center_y()
                                     .child(text(header_name(s, teammate)).font(rune::TextStyle::new(15.0, 600.0)).color(l.c("text-name")).key("thread-header-name"))
-                                    .child(text(teammate.role.clone()).font(rune::TextStyle::new(12.5, 400.0)).color(l.c("text-muted")).truncate().shrink()),
+                                    // A conversation no teammate owns has no role to say (App.tsx
+                                    // `missionOwner === undefined ? '' : roleLabelOf(missionOwner)`).
+                                    .children((teammate.id != LEDGER_TARGET).then(|| text(teammate.role.clone()).font(rune::TextStyle::new(12.5, 400.0)).color(l.c("text-muted")).truncate().shrink())),
                             )
                             .child({
                                 let mut line = row().gap(5.0).center_y();
@@ -1962,3 +2007,11 @@ fn composer_line_height() -> f32 {
 #[cfg(test)]
 #[path = "loading_said_once_tests.rs"]
 mod loading_said_once_tests;
+
+#[cfg(test)]
+#[path = "the_box_foot_reads_like_electrons_tests.rs"]
+mod the_box_foot_reads_like_electrons_tests;
+
+#[cfg(test)]
+#[path = "account_on_chip_tests.rs"]
+mod account_on_chip_tests;

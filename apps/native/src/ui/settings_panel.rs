@@ -20,6 +20,7 @@ pub(super) struct Panel {
     pub page: Option<SettingsPageId>,
     pub search: TextEdit,
     pub settings: workspace_settings::WorkspaceSettings,
+    code_font_refresh: bool,
     pub theme: ThemeChoice,
     pub look: LookChoice,
     pub glass_ground: GlassGround,
@@ -185,6 +186,7 @@ fn reload(s: &mut State) {
                         .cloned()
                         .unwrap_or_default();
                     s.settings_panel.check_command.replace_text(saved_cmd);
+                    s.settings_panel.code_font_refresh |= s.settings_panel.settings.code_font != settings.code_font;
                     s.settings_panel.settings = settings;
                     s.settings_panel.error.clear();
                 }
@@ -248,6 +250,45 @@ fn persist(s: &mut State) {
         }
         Err(e) => s.settings_panel.error = e,
     }
+}
+
+fn apply_code_font(font: &str, tx: &mut Tx) {
+    let (sans, mono) = crate::look::families_for(font);
+    tx.set_font_families(sans, mono);
+}
+
+/// Apply a new reading when the person looks at Settings again, or a paired browser writes it.
+pub(super) fn sync_code_font(s: &mut State, tx: &mut Tx) -> bool {
+    let mut refresh = std::mem::take(&mut s.settings_panel.code_font_refresh);
+    if let Some(font) = crate::phone_section::take_desk_code_font(s) {
+        s.settings_panel.settings.code_font = font;
+        refresh = true;
+    }
+    if refresh {
+        apply_code_font(&s.settings_panel.settings.code_font, tx);
+    }
+    refresh
+}
+
+fn set_code_font(s: &mut State, font: &str, tx: &mut Tx) {
+    let result = s.data.as_ref().ok_or_else(|| "Native data folder could not be determined.".to_owned())
+        .and_then(|store| workspace_settings::write_settings(store, &serde_json::json!({ "codeFont": font })));
+    match result {
+        Ok(settings) => {
+            s.settings_panel.error.clear();
+            s.settings_panel.settings.code_font = settings.code_font;
+            apply_code_font(&s.settings_panel.settings.code_font, tx);
+        }
+        Err(error) => s.settings_panel.error = error,
+    }
+}
+
+fn code_font_option(label: &'static str, css_family: &'static str, key: &'static str, p: &Palette, chosen: bool) -> El {
+    active_button(label, p, chosen)
+        .font(type_::LABEL.family(rune::Family::Named(css_family)))
+        .role("radio")
+        .checked(chosen)
+        .key(key)
 }
 
 fn set_theme(s: &mut State, theme: ThemeChoice) {
@@ -1380,21 +1421,17 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
                             .gap(6.0)
                             .child(text("Code font".to_owned()).role("heading").level(2).font(type_::TITLE).color(p.text))
                             .child(
-                                text("The face for code, paths and commands. Takes effect the next time Locust starts.".to_owned())
+                                text("The face for code, paths and commands. Replies and the rest of the app keep theirs.".to_owned())
                                     .font(type_::LABEL)
                                     .color(p.secondary)
                                     .wrap(),
                             ),
                                 row()
                                     .gap(6.0)
-                                    .child(active_button("Geist Mono", p, !paper).key("settings-code-font-geist").on_press(|s: &mut State| {
-                                        s.settings_panel.settings.code_font = "geist".into();
-                                        persist(s);
-                                    }))
-                                    .child(active_button("Paper Mono", p, paper).key("settings-code-font-paper").on_press(|s: &mut State| {
-                                        s.settings_panel.settings.code_font = "paper".into();
-                                        persist(s);
-                                    })),
+                                    .child(code_font_option("Geist Mono", "Geist Mono", "settings-code-font-geist", p, !paper)
+                                        .on_press_tx(|s: &mut State, tx| set_code_font(s, "geist", tx)))
+                                    .child(code_font_option("Paper Mono", "Paper Mono", "settings-code-font-paper", p, paper)
+                                        .on_press_tx(|s: &mut State, tx| set_code_font(s, "paper", tx))),
                     ));
                 } else if heading == "Terminal faces" {
                     body = body.child(line(
@@ -2773,3 +2810,7 @@ mod settings_switch_more_tests;
 #[cfg(test)]
 #[path = "settings_install_update_state_tests.rs"]
 mod settings_install_update_state_tests;
+
+#[cfg(test)]
+#[path = "code_font_tests.rs"]
+mod code_font_tests;

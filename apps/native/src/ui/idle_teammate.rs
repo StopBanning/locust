@@ -138,7 +138,7 @@ fn description(role: &str) -> Option<&'static str> {
         _ => return None,
     })
 }
-pub(super) fn view(s: &State, mate: &Teammate, p: &Palette) -> El {
+pub(super) fn view(s: &State, mate: &Teammate, p: &Palette, max_width: f32) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let entry = s.people_panel.team["teammates"]
         .as_array()
@@ -160,14 +160,15 @@ pub(super) fn view(s: &State, mate: &Teammate, p: &Palette) -> El {
     let about = description(role)
         .map(|d| format!(" · {d}"))
         .unwrap_or_default();
-    let mut body = col()
-        .key("messages")
+    // IdleTeammate.tsx uses a plain h1: Chromium's 2em bold heading with .67em block
+    // margins. Its face stays on the preceding line, against the same left edge.
+    let space = l.t.px("space-5");
+    let body = col()
+        .key("idle-column")
         .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .center()
-        .padding(24.0)
-        .gap(10.0)
+        .max_w(max_width)
+        .items_start()
+        .gap(space)
         .child(crate::look::faces::face(
             s.image_cache.as_deref(),
             &mate.id,
@@ -177,13 +178,22 @@ pub(super) fn view(s: &State, mate: &Teammate, p: &Palette) -> El {
             s.settings_panel.settings.terminal_faces,
             &l,
         ))
-        .child(text(mate.name.clone()).font(type_::TITLE).color(p.text))
+        .child(text(mate.name.clone())
+            .key("idle-name")
+            .role("heading")
+            .level(1)
+            .font(type_::IDLE_GREETING)
+            .my(0.67 * type_::IDLE_GREETING.size)
+            .color(p.text)
+            .wrap())
         .child(
             text(format!(
                 "{label}{about}. {}",
                 locust_core::mode_facts::mode_sentence(s.composer_mode.as_deref().unwrap_or(&mate.runs_in))
             ))
-            .color(p.secondary)
+            .key("idle-description")
+            .font(type_::BODY)
+            .color(l.c("text-muted"))
             .wrap(),
         );
     let blocked = s
@@ -197,6 +207,7 @@ pub(super) fn view(s: &State, mate: &Teammate, p: &Palette) -> El {
             Some("needs-signin") => Some("Sign-in needed"),
             _ => None,
         });
+    let mut choices = col().key("idle-starters").w_full().gap(l.t.px("space-4"));
     for (i, prompt) in starters(entry, role, folder_holds_nothing_yet(s, mate))
         .into_iter()
         .enumerate()
@@ -204,11 +215,12 @@ pub(super) fn view(s: &State, mate: &Teammate, p: &Palette) -> El {
         let enabled = !mate.busy && blocked.is_none() && !turn_running(s);
         let mut button = row()
             .w_full()
-            .max_w(640.0)
-            .min_h(32.0)
-            .padding(10.0)
-            .radius(l.t.px("radius-control"))
-            .border(1.0, l.c("border-strong"))
+            // Rune draws its border without taking space; CSS includes it in the inset.
+            .padding(space + 1.0)
+            .radius(l.t.px("radius-card"))
+            .border(1.0, l.c("border-card"))
+            .fill(l.c("bg-raised"))
+            .opacity(if enabled { 1.0 } else { 0.5 })
             .focusable(enabled)
             .focus_ring(2.0, 2.0, l.c("focus-ring"))
             .role("button")
@@ -216,26 +228,48 @@ pub(super) fn view(s: &State, mate: &Teammate, p: &Palette) -> El {
             .key(format!("idle-starter-{i}"))
             .child(
                 text(prompt.clone())
-                    .font(l.ty.control)
+                    .font(type_::BODY)
                     .color(l.c("text-secondary"))
                     .w_full()
                     .wrap(),
             );
         if enabled {
-            button = button.hover(l.c("hover-surface")).press_scale(0.98);
+            button = button.hover(l.c("bg-control"));
             button = button.on_press_tx(move |s: &mut State, tx: &mut Tx| {
                 s.draft.replace_text(prompt.clone());
                 send(s, tx);
             });
         }
-        body = body.child(button);
+        choices = choices.child(button);
     }
-    body.child(
-        text(blocked.unwrap_or(crate::starters::PICK_ONE).to_owned())
-            .color(if blocked.is_some() { p.red } else { p.muted })
-            .wrap(),
-    )
+    let body = body.child(choices).child(
+        row().w_full().justify_center().child(
+            text(blocked.unwrap_or(crate::starters::PICK_ONE).to_owned())
+                .key("idle-hint")
+                .font(type_::IDLE_HINT)
+                .color(if blocked.is_some() { p.red } else { l.c("text-muted") })
+                .align(Align::Center)
+                .wrap(),
+        )
+    );
+    // Equal flexible spacers match the two auto margins of lc-empty__inner.
+    // They vanish in a short window so the top stays reachable and the rest scrolls.
+    // Its own key, not the thread's "messages": Rune keeps a scroller's state by key, and this one never sticks to the
+    // bottom, so a thread that loads in its place took that state and opened above its newest message (the dot's job 36
+    // full run, window_drive_tests::scrolling_up_shows_way_down_working_says_so_and_pressing_returns_to_bottom).
+    col().key("idle-teammate-scroll").w_full().grow(1.0).min_h(0.0)
+        .px(l.t.px("space-6"))
+        .py(l.t.px("space-8"))
+        .items_center()
+        .scroll(ScrollSpec { stick_bottom: false })
+        .child(el().grow(1.0))
+        .child(body)
+        .child(el().grow(1.0))
 }
+
+#[cfg(test)]
+#[path = "idle_teammate_layout_tests.rs"]
+mod layout_tests;
 
 #[cfg(test)]
 #[path = "new_person_tests.rs"]
@@ -294,6 +328,7 @@ mod tests {
             "{s}"
         );
     }
+    // case: offers a template teammate's own first messages
     #[test]
     fn offers_a_template_teammates_own_first_messages() {
         for template in &TEAM_TEMPLATES {
@@ -305,6 +340,7 @@ mod tests {
             }
         }
     }
+    // case: never offers code to the money or the writing team
     #[test]
     fn never_offers_code_to_the_money_or_the_writing_team() {
         for template in TEAM_TEMPLATES
@@ -323,6 +359,7 @@ mod tests {
             }
         }
     }
+    // case: never asks a non-coder for a page the app would only show as code
     #[test]
     fn never_asks_a_non_coder_for_a_page_the_app_would_only_show_as_code() {
         let pattern = regex::Regex::new(r"(?i)\b(HTML|CSS|JavaScript|website|web page)\b").unwrap();
@@ -337,6 +374,7 @@ mod tests {
             }
         }
     }
+    // case: says what the role is for, not that every role reads the workspace
     #[test]
     fn says_what_the_role_is_for_not_that_every_role_reads_the_workspace() {
         assert!(
@@ -345,6 +383,7 @@ mod tests {
         );
         assert!(words(made(&TEAM_TEMPLATES[2].teammates[0])).contains("Writer. Edit is on"));
     }
+    // case: offers a hand-made teammate its role's, and speaks of code only for the roles that are code
     #[test]
     fn offers_a_hand_made_teammate_its_roles_and_speaks_of_code_only_for_the_roles_that_are_code() {
         let hand = |role| serde_json::json!({"teammateId":"tm_hand","name":"Hand","hue":"lime","role":role,"createdAt":"2026-09-26T09:00:00.000Z"});

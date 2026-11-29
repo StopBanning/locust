@@ -77,6 +77,7 @@ mod mission_start_tests {
     fn label(iso: &str) -> Option<String> {
         started_label(iso, chrono::NaiveDateTime::parse_from_str("2026-09-03T14:00:00", "%Y-%m-%dT%H:%M:%S").unwrap())
     }
+    // case: shows the bare time for a mission started today
     #[test]
     fn shows_the_bare_time_for_a_mission_started_today() {
         let label = label("2026-09-03T09:15:00").unwrap();
@@ -262,16 +263,33 @@ mod tests {
         assert!(short.is_empty());
     }
 
+    // case: is 12-hour, with no leading zero, and midnight and noon are 12
     #[test]
-    fn rail_clock_formats_valid_iso_and_rejects_invalid() {
+    fn clock_says_am_pm_and_uses_twelve_at_midnight_and_noon() {
+        let at = |h, m, s| chrono::NaiveTime::from_hms_opt(h, m, s).unwrap();
+        assert_eq!(clock(&at(17, 34, 0), false), "5:34 PM");
+        assert_eq!(clock(&at(9, 5, 0), false), "9:05 AM");
+        assert_eq!(clock(&at(0, 0, 0), false), "12:00 AM");
+        assert_eq!(clock(&at(12, 0, 0), false), "12:00 PM");
+        assert_eq!(clock(&at(23, 59, 7), true), "11:59:07 PM");
+    }
+
+    // case: says the time 12-hour, with its seconds, whatever the computer's own clock setting
+    #[test]
+    fn rail_clock_always_shows_am_pm_and_seconds() {
         for iso in [
             "2026-09-22T00:00:00.000Z",
             "2026-09-22T12:34:56.000Z",
             "2026-12-31T23:59:59.999Z",
         ] {
             let parsed = DateTime::parse_from_rfc3339(iso).unwrap().with_timezone(&Local);
-            assert_eq!(clock_of(iso), clock(&parsed, true));
+            assert_eq!(clock_of(iso), parsed.format("%-I:%M:%S %p").to_string());
         }
+    }
+
+    // case: says nothing for a time that is not one
+    #[test]
+    fn rail_clock_says_nothing_for_an_invalid_time() {
         assert_eq!(clock_of("not a time"), "");
         assert_eq!(clock_time("not a time"), "--:--");
     }

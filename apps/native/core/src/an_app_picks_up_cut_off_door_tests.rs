@@ -64,7 +64,7 @@ fn carries_it_on_through_locusts_carry_on_saying_it_was_cut_off() {
     assert!(!r.is_error, "{}", r.text);
     assert_eq!(
         f.locust.carried.lock().unwrap().as_slice(),
-        [("mission_lane".to_owned(), "claude".to_owned(), Some("opus".to_owned()), CarryOnAlso { cut_off: true, message: None })]
+        [("mission_lane".to_owned(), "claude".to_owned(), Some("opus".to_owned()), CarryOnAlso { cut_off: true, message: None, account: None })]
     );
 }
 
@@ -76,7 +76,7 @@ fn passes_the_message_through_the_door() {
     assert!(!r.is_error, "{}", r.text);
     assert_eq!(
         f.locust.carried.lock().unwrap().as_slice(),
-        [("mission_lane".to_owned(), "claude".to_owned(), None, CarryOnAlso { cut_off: false, message: Some("Review it.".into()) })]
+        [("mission_lane".to_owned(), "claude".to_owned(), None, CarryOnAlso { cut_off: false, message: Some("Review it.".into()), account: None })]
     );
     // An invalid message (blank or over 8,000 chars) is refused in words and starts nothing.
     let blank = f.call("carry_on", &json!({"conversation_id": "mission_lane", "runtime": "claude", "message": "   "}));

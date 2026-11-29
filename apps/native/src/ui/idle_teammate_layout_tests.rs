@@ -1,0 +1,122 @@
+//! The rendered window, not the layout builder. Electron's idle-teammate tests pin the words,
+//! not the CSS; the expected measurements here come from IdleTeammate.tsx and shell.css.
+use super::*;
+use rune::{ElementInfo, Env, Runtime, TextStyle, text::TextSystem};
+
+fn drawn(width: f32, height: f32) -> Vec<ElementInfo> {
+    drawn_with_mono(width, height, "Geist Mono")
+}
+
+fn drawn_with_mono(width: f32, height: f32, mono: &str) -> Vec<ElementInfo> {
+    let mut s = State::default();
+    s.demo = true;
+    s.selected = 0;
+    s.teammates = vec![Teammate {
+        id: "tm_codec".into(),
+        name: "Codec".into(),
+        role: "Code & Migrations".into(),
+        runtime: Some("codex".into()),
+        model: None,
+        account: None,
+        busy: false,
+        runs_in: "accept-edits".into(),
+        folder: None,
+    }];
+    s.conversations.insert("tm_codec".into(), Conversation::default());
+
+    let text = TextSystem::new(crate::look::FONTS, ("Figtree", mono));
+    let mut rt = Runtime::with_text(s, crate::view, (width, height), Env::new(true, 2.0), text);
+    rt.frame(0.0);
+    // The real window reads its width from the first layout.
+    for _ in 0..16 {
+        rt.frame(0.05);
+    }
+    rt.elements()
+}
+
+fn only(key: &str, all: &[ElementInfo]) -> ElementInfo {
+    all.iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some(key) && e.visible[3] > 0.0)
+        .unwrap_or_else(|| panic!("no visible {key}"))
+        .clone()
+}
+
+fn near(actual: f32, expected: f32) {
+    // Coordinates are snapped to half-point device pixels at the fixture's scale.
+    assert!((actual - expected).abs() <= 0.5, "{actual} instead of {expected}");
+}
+
+fn rendered_words_match(found: &ElementInfo, words: &str, style: TextStyle) {
+    assert_eq!(found.text.as_deref(), Some(words));
+    let mut typesetter = TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono"));
+    let (width, height) = typesetter.measure(words, style, 2.0);
+    near(found.rect[2], width);
+    near(found.rect[3], height);
+}
+
+#[test]
+fn the_empty_thread_puts_a_large_bold_name_under_the_face() {
+    let _fonts = rune::text::with_families("Figtree", "Geist Mono");
+    let all = drawn(1440.0, 1000.0);
+    let title = only("idle-name", &all);
+    let face = only("bot-static-tm_codec-56", &all);
+    // IdleTeammate.tsx:164-165: 56px face, then an h1.
+    // Chromium's plain h1 is 2em bold; tokens.css:500,570 gives the body 13.5px and 1.55 leading.
+    assert_eq!((face.rect[2], face.rect[3]), (56.0, 56.0));
+    assert_eq!(title.role, "heading");
+    rendered_words_match(&title, "Codec", TextStyle { size: 27.0, weight: 700.0, line_height: 41.85, ..type_::BODY });
+    // h1's block margin (.67em) adds to the parent's 12px gap (shell.css:5010).
+    near(title.rect[1] - (face.rect[1] + 56.0), 12.0 + 0.67 * 27.0);
+}
+
+#[test]
+fn the_face_name_and_role_start_at_the_same_left_edge_as_the_starters() {
+    let _fonts = rune::text::with_families("Figtree", "Geist Mono");
+    let all = drawn(1440.0, 1000.0);
+    let column = only("idle-column", &all).rect;
+    let pane = only("idle-teammate-scroll", &all).rect;
+    // shell.css:4987-5012: one centred 840px column, with its contents aligned left.
+    near(column[0] + column[2] / 2.0, pane[0] + pane[2] / 2.0);
+    near(column[1] + column[3] / 2.0, pane[1] + pane[3] / 2.0);
+    near(column[2], 840.0);
+    for key in ["bot-static-tm_codec-56", "idle-name", "idle-description", "idle-starters"] {
+        near(only(key, &all).rect[0], column[0]);
+    }
+}
+
+#[test]
+fn the_three_starter_buttons_fill_the_column_and_leave_eight_points_between_them() {
+    let _fonts = rune::text::with_families("Figtree", "Geist Mono");
+    let all = drawn(1130.0, 1000.0);
+    let starter_list = only("idle-starters", &all).rect;
+    // tokens.css:679 supplies 68vw between 760px and 840px, not a fraction of the workroom.
+    near(starter_list[2], 768.4);
+    for i in 0..3 {
+        let button = only(&format!("idle-starter-{i}"), &all);
+        assert_eq!(button.role, "button");
+        near(button.rect[0], starter_list[0]);
+        near(button.rect[2], starter_list[2]);
+        if i > 0 {
+            let prev = only(&format!("idle-starter-{}", i - 1), &all).rect;
+            // shell.css:15349-15364 and tokens.css:576: all full width, with an 8px grid gap.
+            near(button.rect[1] - (prev[1] + prev[3]), 8.0);
+        }
+    }
+}
+
+#[test]
+fn the_hint_is_centred_in_geist_even_with_paper_mono_for_code() {
+    // Electron's footnote uses --lc-font-mono, not the code font preference.
+    let _fonts = rune::text::with_families("Figtree", "Paper Mono, Geist Mono");
+    let all = drawn_with_mono(1440.0, 1000.0, "Paper Mono, Geist Mono");
+    let hint = only("idle-hint", &all);
+    let column = only("idle-column", &all).rect;
+    near(hint.rect[0] + hint.rect[2] / 2.0, column[0] + column[2] / 2.0);
+    // shell.css:8613-8620: mono, with tracking 0.02em; .lc-empty p at :5776-5781
+    // wins on size (13px beats the class's 10.5px), but does not set family or tracking.
+    rendered_words_match(
+        &hint,
+        "Pick one, or say what you need below.",
+        TextStyle { size: 13.0, weight: 400.0, line_height: 20.15, tracking: 0.26, ..type_::BODY }.mono(),
+    );
+}

@@ -299,6 +299,7 @@ mod tests {
             prompt: "Ask".into(),
             runtime: runtime.into(),
             model: model.into(),
+            effort: None,
             created_at: "2026-10-16T14:05:00.000Z".into(),
             parent: None,
             checkpoint_epoch: None,

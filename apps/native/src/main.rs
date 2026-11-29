@@ -114,6 +114,9 @@ mod the_chip_is_the_run_tests;
 #[path = "ui/the_chip_names_the_route_tests.rs"]
 mod the_chip_names_the_route_tests;
 #[cfg(test)]
+#[path = "ui/electron_composer_chip_tests.rs"]
+mod electron_composer_chip_tests;
+#[cfg(test)]
 #[path = "ui/the_mode_chip_says_the_mode_tests.rs"]
 mod the_mode_chip_says_the_mode_tests;
 #[cfg(test)]
@@ -462,6 +465,8 @@ fn begin_ledger(
     after_tip: Option<String>,
     tx: &mut Tx,
 ) {
+    // App.tsx: a run built from the saved record is `restored`; one this window is waiting on is live.
+    s.ledger_restored = after_tip.is_none();
     let Some(dir) = ledger_dir() else {
         s.status = "Locust's data folder could not be found.".into();
         s.status_tone = StatusTone::Red;
@@ -701,11 +706,7 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                         }
                     }
                     pane.items = snapshot.items.clone();
-                    let stopped_from = snapshot.items.iter().find_map(|i| match i {
-                        ledger::Item::CarryOn { from, .. } => Some(from.clone()),
-                        _ => None,
-                    });
-                    s.carry_offer = stopped_from.and_then(|from| carry_offer_for(s.data.as_ref(), &from));
+                    s.carry_offer = carry_offer_for(s, &snapshot);
                     let pane = s.ledger.as_mut().expect("the pane being updated");
                     pane.loading = false;
                     pane.backoff = 0.0;
@@ -1000,6 +1001,10 @@ fn setup(s: &mut State, waker: Waker) {
         restored_folders_card::show(s);
     }
     load_team(s);
+    // Discovery feeds the sidebar from launch, even before opening Home or Settings.
+    if !s.demo && !HEADLESS.load(std::sync::atomic::Ordering::Relaxed) && s.settings_panel.agents.is_none() {
+        agents_section::request(s);
+    }
     sync_draft_key(s);
     // Home shows the folder Locust has open: --workspace, launch folder (unless unsafe), else remembered/default.
     if !s.demo && s.home.folder_path.is_none() {
@@ -1239,11 +1244,32 @@ fn send(s: &mut State, _: &mut Tx) {
 
 /// carryOnOffer for a stopped turn: the person's pick in Settings (`planRunsOut`) when it can run here, else the first
 /// agent Locust suggests that can.
-fn carry_offer_for(store: Option<&locust_core::store::Store>, from: &str) -> Option<(String, Option<String>)> {
-    let chosen = store
-        .and_then(|s| locust_core::people::team(s).ok())
+fn carry_offer_for(s: &State, snapshot: &ledger::Snapshot) -> Option<(String, Option<String>, Option<String>)> {
+    let (from, why) = snapshot.items.iter().find_map(|item| match item {
+        ledger::Item::CarryOn { from, why, .. } => Some((from.as_str(), why.as_str())),
+        _ => None,
+    })?;
+    let spent_account = snapshot.turn_metas.iter().find(|m| m.mission_id == snapshot.tip)
+        .and_then(|m| locust_core::agent_accounts::account_from_route(&m.resolved_route_id));
+    let chosen = s.data.as_ref().and_then(|store| locust_core::people::team(store).ok())
         .and_then(|team| locust_core::carry_on::parse_plan_runs_out(&team["settings"]["planRunsOut"]));
-    locust_core::carry_on::carry_on_offer(from, chosen.as_ref(), &locust_core::carry_on::installed_runtimes())
+    let ready = locust_core::carry_on::installed_runtimes();
+    carry_offer_route(s, from, why, spent_account, chosen.as_ref(), &ready)
+}
+
+fn carry_offer_route(s: &State, from: &str, why: &str, spent: Option<&str>, chosen: Option<&locust_core::carry_on::PlanRunsOut>, ready: &[String]) -> Option<(String, Option<String>, Option<String>)> {
+    let offered = locust_core::carry_on::carry_on_offer(from, chosen, ready);
+    let chosen_is_offered = chosen.is_some_and(|c| c.runtime != from && ready.contains(&c.runtime));
+    if !chosen_is_offered && why == "plan" && s.engine == Some(Kind::Native)
+        && let Some(account) = s.agent_accounts.accounts.iter().find(|a| {
+            a.agent.as_str() == from && a.state == locust_core::agent_accounts::AccountState::Ready
+                && Some(a.id.as_str()) != spent
+                && !s.limited_runtimes.contains_key(&locust_core::agent_accounts::usage_key(from, Some(&a.id)))
+        })
+    {
+        return Some((from.to_owned(), None, Some(account.id.clone())));
+    }
+    offered.map(|(runtime, model)| (runtime, model, None))
 }
 
 fn flight_teammate(s: &State, id: &str) -> Option<Teammate> {
@@ -1284,6 +1310,45 @@ fn open_models(s: &mut State, id: String) {
     s.model_menu = Some(id.clone());
     s.model_query = TextEdit::default();
     request_models(s, id);
+}
+
+// Warm the composer’s catalogue when discovery says its visible route is usable.
+fn native_thread_models(s: &State) -> Option<String> {
+    if s.demo || s.engine != Some(Kind::Native) || s.data.is_none()
+        || !matches!(page_shown(s), pages::Page::Home | pages::Page::Conversation)
+    {
+        return None;
+    }
+    let (teammate, _) = selected_conversation(s)?;
+    let runtime = teammate.runtime.as_deref()?;
+    if s.models.contains_key(&teammate.id) {
+        return None;
+    }
+    s.settings_panel.agents.as_deref()?.iter()
+        .any(|agent| agent.id == runtime && agent.ready)
+        .then(|| teammate.id.clone())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's stand-in for `request_models` in `poll`, which never starts a real read of this computer's models.
+    static POLL_MODEL_REQUEST: std::cell::Cell<Option<fn(&mut State, String)>> = const { std::cell::Cell::new(None) };
+}
+
+/// The models read `poll` asks for: `request_models`, or a test's stand-in.
+fn poll_model_request() -> fn(&mut State, String) {
+    #[cfg(test)]
+    if let Some(stand_in) = POLL_MODEL_REQUEST.with(std::cell::Cell::get) {
+        return stand_in;
+    }
+    request_models
+}
+
+// The request wakes this poll when it lands. Tests can supply a fixture at this seam.
+fn request_native_thread_models(s: &mut State, request: impl FnOnce(&mut State, String)) -> bool {
+    let Some(id) = native_thread_models(s) else { return false };
+    request(s, id);
+    true
 }
 
 fn request_models(s: &mut State, id: String) {
@@ -1398,6 +1463,10 @@ fn stop(s: &mut State) {
 }
 
 fn carry(s: &mut State, id: String, runtime: String, model: String) {
+    carry_on_account(s, id, runtime, model, None);
+}
+
+fn carry_on_account(s: &mut State, id: String, runtime: String, model: String, account: Option<String>) {
     if s.flight.is_some() || s.sending.is_pending() {
         return;
     }
@@ -1429,9 +1498,15 @@ fn carry(s: &mut State, id: String, runtime: String, model: String) {
     set_status(s, &header_id, "Sending…", StatusTone::Muted);
     // On the native engine the carried turn runs here, with the agent's own default model when none was picked.
     let native = s.engine == Some(Kind::Native);
-    s.sending.request((id, runtime, model), move |(id, runtime, model)| {
+    s.sending.request((id, runtime, model, account), move |(id, runtime, model, account)| {
         if native {
-            let (_, _, mode) = locust_core::engine_api::api().carry(&id, &runtime, Some(model.as_str()).filter(|m| !m.is_empty()))?;
+            let model = Some(model.as_str()).filter(|m| !m.is_empty());
+            let (_, _, mode) = match account {
+                None => locust_core::engine_api::api().carry(&id, &runtime, model),
+                Some(account) => locust_core::engine_api::api().carry_with(
+                    &id, &runtime, model, &locust_core::carry_on::CarryOnAlso { account: Some(account), ..Default::default() },
+                ),
+            }?;
             return Ok(engine::Started { conversation_id: id, mode });
         }
         Engine::local()?.carry_on(&id, &runtime, &model)
@@ -2312,8 +2387,8 @@ fn land_reply(s: &mut State, teammate_id: &str, result: Result<Reply, String>, t
 
 /// A pressed notification opens its conversation (main/attention.ts). Its row may not be in the list yet: the list is
 /// read again and the open waits for it, for up to ten seconds.
-fn open_pressed_notification(s: &mut State, tx: &mut Tx) -> bool {
-    if let Some(id) = notify::take_clicked() {
+fn open_pressed_notification(s: &mut State, tx: &mut Tx, clicked: Option<String>) -> bool {
+    if let Some(id) = clicked {
         s.open_when_listed = Some((id, std::time::Instant::now() + Duration::from_secs(10)));
         refresh_recent(s);
     }
@@ -2365,6 +2440,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= remote_control_card::poll(s);
     changed |= remote_mcp_card::poll(s);
     changed |= phone_section::poll(s);
+    changed |= settings_panel::sync_code_font(s, tx);
     changed |= agent_accounts_card::poll(s);
     changed |= usage_line::poll(s);
     changed |= agent_card_ui::poll(s);
@@ -2373,6 +2449,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= own_models_card::poll(s);
     changed |= key_card::poll(s);
     changed |= runtime_commands_ui::poll(s);
+    failed_turn_cards::note_live(s);
     changed |= own_commands_ui::poll(s, tx);
     // The Mac stays awake while a turn runs, or always when the person asked it to (powerSaveBlocker).
     os_hosts::keep_awake(locust_core::engine_api::api().running().len(), s.settings_panel.stay_awake);
@@ -2384,7 +2461,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= claude_cloud_panel::poll(s, now);
     changed |= tag_send::poll(s);
     changed |= rail::poll(s);
-    changed |= open_pressed_notification(s, tx);
+    changed |= open_pressed_notification(s, tx, notify::take_clicked());
     bench_opened(s);
     changed |= browser_panel::poll(s, tx);
     changed |= page_points_ui::poll(s);
@@ -2528,7 +2605,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
     }
 
-    if !s.model_job.is_pending() && s.load_error.is_none() {
+    if !s.model_job.is_pending() && s.load_error.is_none() && !request_native_thread_models(s, poll_model_request()) {
         let id =
             selected_conversation(s).and_then(|(t, _)| t.runtime.as_ref().map(|_| t.id.clone()));
         if let Some(id) = id && !s.models.contains_key(&id) {
@@ -2814,7 +2891,11 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         && s.bot_stage.active_count() == 0
         && (!s.seen_live.is_empty() || s.flight.is_some())
     {
-        tx.wake_after(Duration::from_millis(33));
+        // The next beat, once a beat (speed-3 row 4): a wake 33 ms on from every changed poll started a deadline of its
+        // own off every grid, and while text landed faster than that it never stopped.
+        if let Some(wake) = working_shimmer::next_beat_wake(now) {
+            tx.wake_after(wake);
+        }
     }
     // A working row's band moves while the window shows and motion is wanted; it stands still otherwise.
     // The live word's sweep too (`.lc-sweep`), on the same clock and under the same rule. One wake a step, and a
@@ -3030,7 +3111,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         pages::Page::Boot => home_panel::boot_view_ui(s, &p),
         pages::Page::Board => home_panel::board_view(s, &p),
         // With a conversation to send in, Home is drawn inside the thread column, above its message box.
-        pages::Page::Home if selected_conversation(s).is_some() => thread_view(s, &p),
+        pages::Page::Home if selected_conversation(s).is_some() => thread_view_with_layout(s, &p, Some(cx)),
         pages::Page::Home => home_panel::home_view(s, &p),
         pages::Page::Settings => settings_panel::view(s, &p),
         pages::Page::Team => people_panel::view(s, &p),
@@ -3043,7 +3124,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         pages::Page::Compare => compare_view::view(s, &p),
         pages::Page::Rooms => room_screen::view(s, &p),
-        pages::Page::Conversation => thread_view(s, &p),
+        pages::Page::Conversation => thread_view_with_layout(s, &p, Some(cx)),
     };
     if let Some(find) = thread_find_bar(s, &p) {
         thread = col()
@@ -3824,6 +3905,7 @@ fn main() {
             ("ledger-live", ledger_live_scene),
             ("ledger-transcript-light", ledger_transcript_light_scene),
             ("ledger-live-light", ledger_live_light_scene),
+            ("nobodys-conversation", nobodys_conversation_scene),
             ("native", native_scene_idle),
             ("native-live", native_scene_live),
             ("approval", approval_scene_dark),
@@ -4072,3 +4154,6 @@ mod minute_wake_window_tests;
 #[cfg(test)]
 #[path = "look/orb_wake_window_tests.rs"]
 mod orb_wake_window_tests;
+#[cfg(test)]
+#[path = "look/follow_up_wake_window_tests.rs"]
+mod follow_up_wake_window_tests;

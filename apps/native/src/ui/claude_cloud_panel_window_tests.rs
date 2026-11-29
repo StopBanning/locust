@@ -148,7 +148,7 @@ fn the_chat_type_menu_offers_cloud_for_a_claude_model_and_choosing_it_opens_the_
     click(&mut rt, "compare-mode-cloud");
     assert!(rt.state.cloud.on);
     assert!(rt.find("cloud-tasks-beside").is_some(), "the panel opens beside the conversation");
-    assert!(words(&rt).contains("Comparison: Cloud"), "the chip says the chat type");
+    assert!(words(&rt).contains("Chat mode: Cloud"), "the chip says the chat type");
     assert!(rt.find("cloud-environment").is_some(), "the Claude start form gains the environment field");
     // Where a send goes is read off the window's thread and lands through the window's poll: this folder is not on
     // GitHub, so the panel says a task from here starts with no project.

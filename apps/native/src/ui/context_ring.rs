@@ -19,31 +19,30 @@ pub(super) fn control(s: &State, p: &Palette) -> Option<El> {
             shape = shape.fill_path(&path.close(), tone);
         }
     }
+    let sentence = locust_core::context_usage::ring_sentence(reading, s.ledger.as_ref().and_then(|ledger| ledger.snapshot.cost.as_ref()));
+    // ContextRing.tsx: the ring alone in the box's foot, 14 square; what it reads is its name and its hover title
+    // (`aria-label`, `title`), never words beside it (Colin's look of 28 Nov, docs/LIVE-ROWS-2026-11-28.md row 49).
+    let l = crate::look::controls::Look::new(p.dark);
     let ring = row()
-            .key("context-ring")
-            .gap(6.0)
-            .center_y()
-            .child(
-                rune::canvas(shape)
-                    .size(14.0, 14.0)
-                    .radius(7.0)
-                    .border(1.0, p.muted),
-            )
-            .child(
-                text(locust_core::context_usage::ring_sentence(reading, s.ledger.as_ref().and_then(|ledger| ledger.snapshot.cost.as_ref())))
-                    .font(type_::LABEL)
-                    .color(tone)
-                    .wrap_anywhere(),
-            );
-    // Pressing the ring opens what it says, with Compact now beneath (0.797), where the runtime can compact.
+        .key("context-ring")
+        .py(4.0)
+        .px(6.0)
+        .radius(l.t.px("radius-control"))
+        .center_y()
+        .child(rune::canvas(shape).size(14.0, 14.0).radius(7.0).border(1.0, p.muted).a11y_hidden())
+        .label(sentence.clone())
+        .help(sentence);
+    // Pressing the ring opens what it says, with Compact now beneath (0.797), where the runtime can compact; that menu
+    // opens above the box (`menu`), where the footer's other menus open.
     if crate::runtime_commands_ui::offer(s).is_none() {
-        return Some(ring);
+        return Some(ring.role("img"));
     }
-    let ring = ring.role("button").label("Context").on_press(|s: &mut State| s.runtime_commands.ring_open = !s.runtime_commands.ring_open);
-    Some(match crate::runtime_commands_ui::menu(s, p) {
-        Some(menu) => col().gap(6.0).child(menu).child(ring),
-        None => ring,
-    })
+    Some(ring.role("button").hover(l.c("hover-surface")).on_press(|s: &mut State| s.runtime_commands.ring_open = !s.runtime_commands.ring_open))
+}
+
+/// What the pressed ring opens (ContextRingMenu): drawn over the box, at the foot's right, so the box never moves.
+pub(super) fn menu(s: &State, p: &Palette) -> Option<El> {
+    crate::runtime_commands_ui::menu(s, p)
 }
 
 /// `ContextRingMenu`'s breakdown: Claude Code's estimate by category, said to be its estimate, each row with how much
@@ -113,9 +112,11 @@ mod renderer_tests {
             (600.0, 100.0), rune::Env::new(true, 1.0));
         rt.frame(0.0);
         let words = |rt: &rune::Runtime<State>| rt.elements().into_iter().filter_map(|e| e.text).collect::<Vec<_>>().join(" ");
-        assert_eq!(words(&rt), "Context: 237k of 1.0M used, 24%");
+        let said = |rt: &rune::Runtime<State>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some("context-ring")).and_then(|e| e.label).unwrap_or_default();
+        assert_eq!(said(&rt), "Context: 237k of 1.0M used, 24%");
+        assert_eq!(words(&rt), "", "the ring says it as its name and its hover, never words beside it");
         rt.update(|s, _| s.ledger.as_mut().unwrap().snapshot.cost.as_mut().unwrap().usd = Some(0.4));
         rt.frame(0.0);
-        assert_eq!(words(&rt), "Context: 237k of 1.0M used, 24% — This conversation: $0.40");
+        assert_eq!(said(&rt), "Context: 237k of 1.0M used, 24% — This conversation: $0.40");
     }
 }

@@ -43,7 +43,7 @@ To refresh the copy before moving the pin: `git -C ~/Archive/rune-mirror-2026-11
 
 Since 23 Nov 2026 the app builds `rune`, `rune-motion`, `rune-staging` and `rune-taffy` from a copy of the pinned
 commit at `vendor/rune` (repository root), through a `[patch."https://github.com/anomalyco/rune"]` table at the end of
-`Cargo.toml`; `rune-kit` and `rune-mermaid` still come from git at the pin, and the patch points their `rune` at the copy
+`Cargo.toml`; `rune-mermaid` still comes from git at the pin (rune-kit is in the copy since 29 Nov, below), and the patch points its `rune` at the copy
 too (`cargo tree -i rune` shows one `rune`). The copy is in two commits, so the patch reads on its own:
 
 1. `Vendor Rune 39301f67 for a local patch (unpatched)`: the archive of the pinned commit, those crates and `procwatch`,
@@ -66,6 +66,24 @@ too (`cargo tree -i rune` shows one `rune`). The copy is in two commits, so the 
    `themes/opencode/assets/fonts` sit at their usual paths under `vendor/rune`, with no crate around them.
 
 Run Rune's tests in the copy with `cargo test -p rune --lib system_material` from `vendor/rune` (its own workspace).
+
+**Later changes to the copy** (each in its own commit, with its tests; `git log -- vendor/rune` lists them):
+- `9e0ada3bf` (26 Nov): a window behind another app's asks for no frames for its loops.
+- `c3451d29a` (26 Nov): a running turn still moves in a window that shows behind another app's.
+- `b714ce6d3` (27 Nov, Hover 1 row 1): the pointing hand on everything pressable.
+- `fb24da5db` (27 Nov, Hover 1 row 2): `El::hover_border`, a border that lights on hover as CSS `:hover` sets it, and
+  `f69749df7`: reaching or leaving an element whose only hover look is its border asks for a frame.
+- `1371591d1` (27 Nov): a focused window stops re-triangulating unchanged outlines and re-checking a row's owner path.
+- `56bf9b4cd` (27 Nov, Speed 2 row 1): a moving face moves with no rebuild.
+
+- rune-kit, 29 Nov (Type 1): copied in unchanged at the pin (`b21daf760`) and added to the `[patch]` table (`bc0a35683`), so the
+  Markdown renderer is built from `vendor/rune/crates/rune-kit` too (its manifest still names rune-mermaid from git). Then one
+  change on top (`ac8af631a`): `MarkdownStyle::block_flow` and `list_font`, so a reply's blocks sit 8 apart as Electron's
+  body sets them and a list item keeps the body size. Additive like the rest; to drop it, remove the copy and its patch line
+  and go back to rune-kit's own margins.
+
+So the copy now differs from the pin in seven ways, plus the rune-kit copy and its one change (29 Nov). The two notes below were written for the first
+two; the later ones are additive in the same way.
 
 **To offer it upstream:** both changes are additive; the diff of the second commit under `vendor/rune`, without the
 "Locust patch" doc lines, is the whole proposal. **To drop it:** when the pin moves to a Rune that has a sidebar

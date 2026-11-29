@@ -70,7 +70,7 @@ fn is_read_the_same_way_by_start_handoff_and_resume() {
     assert_eq!((mode.as_str(), &carried_from(&t, "mission_mode_handoff")[0]["mode"]), ("plan", &json!("plan")), "a handoff");
     stopped_in(&t, "mission_mode_resume", "codex", "ask", &[started_ev()]);
     let (id, _, mode) =
-        carry_with("mission_mode_resume", "codex", None, &CarryOnAlso { cut_off: true, message: None }).unwrap();
+        carry_with("mission_mode_resume", "codex", None, &CarryOnAlso { cut_off: true, message: None, account: None }).unwrap();
     finished(&id);
     assert_eq!((mode.as_str(), &carried_from(&t, "mission_mode_resume")[0]["mode"]), ("ask", &json!("ask")), "a resume");
 
@@ -83,8 +83,8 @@ fn is_read_the_same_way_by_start_handoff_and_resume() {
     let mut header: Value = serde_json::from_str(first).unwrap();
     header["metadata"]["mode"] = json!("full-access");
     fs::write(&path, format!("{header}\n{rest}")).unwrap();
-    assert!(carry_with("mission_mode_bad", "claude", None, &CarryOnAlso { cut_off: true, message: None }).is_err(), "a handoff");
-    assert!(carry_with("mission_mode_bad", "codex", None, &CarryOnAlso { cut_off: true, message: None }).is_err(), "a resume");
+    assert!(carry_with("mission_mode_bad", "claude", None, &CarryOnAlso { cut_off: true, message: None, account: None }).is_err(), "a handoff");
+    assert!(carry_with("mission_mode_bad", "codex", None, &CarryOnAlso { cut_off: true, message: None, account: None }).is_err(), "a resume");
     assert!(carried_from(&t, "mission_mode_bad").is_empty());
 }
 

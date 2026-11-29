@@ -198,7 +198,9 @@ pub(super) fn composer_placeholder(s: &State) -> String {
     {
         return format!("{} runs in Locust for now", teammate.name);
     }
-    let teammate_name = selected_conversation(s).map(|(t, _)| t.name.as_str());
+    // A conversation no teammate owns is nobody's: the box says "Write a message…", never the agent's name as if it
+    // were a teammate's (App.tsx `teammateName={pickedTeammate?.name}`, undefined for such a conversation).
+    let teammate_name = selected_conversation(s).map(|(t, _)| t).filter(|t| t.id != LEDGER_TARGET).map(|t| t.name.as_str());
     let agents = s.settings_panel.agents.as_deref().unwrap_or(&[]);
     // Something else here can run, though the box does not point at it (`readyElsewhere`).
     let ready_elsewhere = agents

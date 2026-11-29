@@ -148,3 +148,50 @@ fn reads_on_a_card() {
     assert_eq!(label(&json!({"kind": "every", "hours": 8})), "every 8 hours");
     assert_eq!(label(&json!({"kind": "daily", "at": "07:45"})), "daily at 7:45 AM");
 }
+
+// case: and counts its next time from a resume
+#[test]
+fn a_resumed_routine_reports_its_next_time_in_am_pm() {
+    let row = json!({
+        "createdAt": at(2026, 10, 2, 8, 0, 0).to_rfc3339(),
+        "lastRunAt": at(2026, 10, 2, 8, 0, 0).to_rfc3339(),
+        "resumedAt": at(2026, 10, 3, 8, 30, 0).to_rfc3339(),
+        "schedule": {"kind": "every", "hours": 1}
+    });
+    assert_eq!(super::schedule::summary(&row, at(2026, 10, 3, 9, 0, 0)).as_deref(), Some("every hour · next 9:30 AM"));
+}
+
+// case: names the rule and the next run in local clock words: today, tomorrow, a weekday, or due now
+#[test]
+fn the_routine_row_names_next_times_in_am_pm_without_changing_the_schedule() {
+    let now = at(2026, 9, 5, 8, 0, 0);
+    let made = at(2026, 9, 4, 9, 0, 0).to_rfc3339();
+    let say = |schedule, last_run: Option<DateTime<Local>>| {
+        let row = json!({"createdAt": made, "schedule": schedule, "lastRunAt": last_run.map(|d| d.to_rfc3339())});
+        super::schedule::summary(&row, now).unwrap()
+    };
+    assert_eq!(say(json!({"kind": "daily", "at": "09:30"}), None), "daily at 9:30 AM · next 9:30 AM");
+    assert_eq!(say(json!({"kind": "daily", "at": "07:00"}), Some(at(2026, 9, 5, 7, 1, 0))),
+        "daily at 7:00 AM · next tomorrow 7:00 AM");
+    assert_eq!(say(json!({"kind": "every", "hours": 4}), Some(at(2026, 9, 5, 6, 0, 0))), "every 4 hours · next 10:00 AM");
+    let last_weekly = at(2026, 9, 5, 6, 0, 0);
+    // The stored interval is elapsed hours. A real timezone transition that week can shift the local display.
+    let weekly_wall_time = last_weekly + chrono::Duration::hours(168);
+    assert_eq!(say(json!({"kind": "every", "hours": 168}), Some(last_weekly)),
+        format!("every 168 hours · next {}", weekly_wall_time.format("%a %-I:%M %p")));
+    assert_eq!(say(json!({"kind": "every", "hours": 1}), None), "every hour · due now");
+}
+
+// case: says waiting for your OK on the routine row
+#[test]
+fn a_waiting_routine_keeps_its_schedule_time_and_asks_for_your_ok() {
+    let waiting = json!({
+        "steps": ["Fix the failing test.", "Push the branch and open a pull request."],
+        "runs": 3,
+        "execution": {"status": "held", "waitsForOk": true},
+        "schedule": {"kind": "daily", "at": "09:00"}
+    });
+    assert_eq!(crate::routines::run_summary(&waiting), "2 steps · waiting for your OK · 3 completed runs");
+    assert_eq!(super::schedule::summary(&waiting, at(2026, 10, 28, 10, 0, 0)).as_deref(),
+        Some("daily at 9:00 AM · waiting for your OK"));
+}

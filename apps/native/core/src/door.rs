@@ -287,6 +287,8 @@ fn handle(mut stream: TcpStream, token: &Mutex<Option<String>>, call: &(dyn Fn(&
 
 struct Listening {
     stop: Arc<AtomicBool>,
+    /// The listener's port, which `stop` connects to once to wake its waiting `accept`.
+    port: u16,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -483,9 +485,10 @@ impl Door {
         let theirs = self.another_door_owns_the_file();
         *self.token.lock().unwrap_or_else(|e| e.into_inner()) = None;
         if let Some(mut listening) = self.listening.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            listening.stop.store(true, Ordering::Relaxed);
+            listening.stop.store(true, Ordering::SeqCst);
+            crate::quiet_listener::wake_tcp(listening.port);
             if let Some(thread) = listening.thread.take() {
-                let _ = thread.join();
+                crate::quiet_listener::join_woken(thread);
             }
         }
         if !theirs {
@@ -522,7 +525,6 @@ impl Door {
         std::fs::create_dir_all(&self.dir).map_err(|_| failed())?;
         let listener = TcpListener::bind("127.0.0.1:0").map_err(|_| failed())?;
         let port = listener.local_addr().map_err(|_| failed())?.port();
-        listener.set_nonblocking(true).map_err(|_| failed())?;
         let next = random_hex(32).map_err(|_| failed())?;
         let connection = json!({"url": format!("http://127.0.0.1:{port}/tools/call"), "token": next});
         if write_private_with(&self.connection_path(), &connection.to_string(), self.protect_file.as_deref()).is_err() {
@@ -535,22 +537,23 @@ impl Door {
         let thread = std::thread::Builder::new()
             .name("locust-door".into())
             .spawn(move || {
-                while !stopping.load(Ordering::Relaxed) {
-                    match listener.accept() {
-                        Ok((stream, _)) => {
-                            let _ = stream.set_nonblocking(false);
-                            let (token, call) = (token.clone(), call.clone());
-                            let _ = std::thread::Builder::new()
-                                .name("locust-door-call".into())
-                                .spawn(move || handle(stream, &token, call.as_ref()));
-                        }
-                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(25)),
-                        Err(_) => std::thread::sleep(Duration::from_millis(100)),
-                    }
-                }
+                // Waits in `accept` until a connection comes; `stop` wakes it with one of its own (speed-3 row 5: a
+                // 25 ms poll woke the Mac about 40 times a second with nobody connecting).
+                crate::quiet_listener::accept_until_stopped(
+                    &listener,
+                    || stopping.load(Ordering::SeqCst),
+                    crate::quiet_listener::OnError::Pause(Duration::from_millis(100)),
+                    |(stream, _)| {
+                        let _ = stream.set_nonblocking(false);
+                        let (token, call) = (token.clone(), call.clone());
+                        let _ = std::thread::Builder::new()
+                            .name("locust-door-call".into())
+                            .spawn(move || handle(stream, &token, call.as_ref()));
+                    },
+                );
             })
             .map_err(|_| failed())?;
-        *self.listening.lock().unwrap_or_else(|e| e.into_inner()) = Some(Listening { stop, thread: Some(thread) });
+        *self.listening.lock().unwrap_or_else(|e| e.into_inner()) = Some(Listening { stop, port, thread: Some(thread) });
         Ok(())
     }
 

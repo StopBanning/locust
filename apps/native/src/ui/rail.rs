@@ -410,15 +410,18 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
                 .radius(7.0)
                 .fill(if live || active { l.c("bg-selected") } else { l.c("bg-raised-2") })
                 .hover(l.c("hover-surface"))
-                .child(el().size(6.0, 6.0).radius(3.0).fill(dot))
-                .child(
-                    text(mission.title.clone())
-                        .font(rune::TextStyle::new(13.0, 400.0))
-                        .color(if live || active { l.c("text-name") } else { l.c("text-secondary") })
-                        .grow(1.0)
-                        .shrink()
-                        .truncate(),
-                );
+                .child(el().size(6.0, 6.0).radius(3.0).fill(dot));
+            if mission.app_started {
+                line = line.child(sidebar::app_origin_mark(s, &l, format!("rail-app-{}", mission.mission_id)));
+            }
+            line = line.child(
+                text(mission.title.clone()).key(format!("rail-title-{}", mission.mission_id))
+                    .font(rune::TextStyle::new(13.0, 400.0))
+                    .color(if live || active { l.c("text-name") } else { l.c("text-secondary") })
+                    .grow(1.0)
+                    .shrink()
+                    .truncate(),
+            );
             if mission.member_ids.len() > 1 {
                 line = line.child(
                     text(mission.member_ids.len().to_string())
@@ -516,8 +519,20 @@ pub(super) fn needs_you_items(s: &State) -> Vec<locust_core::needs_you::NeedsYou
         .as_ref()
         .map(|p| p.snapshot.tip.as_str())
         .filter(|id| !id.is_empty());
-    let mut conversations: Vec<ConversationInput<'_>> = Vec::new();
-    if let (Some(mission_id), Some((_, _, req))) = (active_mission, active_q.as_ref()) {
+    // Use the collapsed rows only while there could be a recorded decision, not on each animation frame.
+    let missions = if active_q.is_some() || s.ledger_summaries.values().any(|turn| turn.waiting_question.is_some()) {
+        sidebar::recent_as_missions(s)
+    } else {
+        Vec::new()
+    };
+    let mut conversations: Vec<ConversationInput<'_>> = missions.iter().filter_map(|mission| {
+        let question = sidebar::recorded_waiting_question(s, mission)?;
+        Some(ConversationInput { mission_id: &mission.mission_id, phase: "completed", waiting_question: Some(question) })
+    }).collect();
+    if let (Some(mission_id), Some((_, _, req))) = (active_mission, active_q.as_ref())
+        && !conversations.iter().any(|row| row.mission_id == mission_id)
+        && !missions.iter().any(|row| row.mission_id != mission_id && row.member_ids.iter().any(|id| id == mission_id))
+    {
         conversations.push(ConversationInput {
             mission_id,
             phase: "completed",
