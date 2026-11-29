@@ -136,3 +136,41 @@ fn the_footer_says_how_many_are_ready_and_the_dot_is_green_only_when_some_are_re
     assert!(board[0] + board[2] <= status[0]);
     assert!(status[0] + status[2] <= footer[0] + footer[2]);
 }
+
+fn teammate(id: &str, name: &str) -> Teammate {
+    Teammate {
+        id: id.into(), name: name.into(), role: "Custom".into(), runtime: None, model: None,
+        account: None, busy: false, runs_in: "ask".into(), folder: None,
+    }
+}
+
+#[test]
+fn only_the_teammate_i_open_has_a_rounded_square_even_while_i_point_at_it() {
+    // No Electron paint case. App.tsx passes the actual pick; Sidebar.tsx and shell.css
+    // apply the selected color and rounded corner to that face, even on hover.
+    let mut s = State::default();
+    s.teammates = vec![teammate("tm_first", "First"), teammate("tm_codec", "Codec")];
+    s.conversations.insert("tm_codec".into(), Conversation::default());
+    s.sidebar_face_filter = Some("tm_first".into());
+    let mut rt = window(s, true);
+    let select = rune::color::hex("#1e2223").unwrap();
+    assert_ne!(element(&rt, "teammate-tm_first").fill, select, "a filter and a fallback index are not a pick");
+    assert_ne!(element(&rt, "teammate-tm_codec").fill, select);
+    press(&mut rt, "teammate-tm_codec");
+    assert_eq!(selected_conversation(&rt.state).unwrap().0.name, "Codec");
+    let (x, y) = rt.find("teammate-tm_codec").unwrap();
+    rt.pointer_move(x, y);
+    rt.frame(1.0);
+    let picked = element(&rt, "teammate-tm_codec");
+    assert_eq!(picked.fill, select);
+    assert!(picked.hover > 0.5, "the real backing is under the pointer");
+    assert_eq!(picked.rect[2], picked.rect[3], "the selected backing is square");
+    // ElementInfo.fill is only the base color. The compositor applies hover later.
+    let painted = rt.instances.iter().find(|i| {
+        i.radii == [7.0; 4] && i.fill[3] > 0.0
+            && i.rect.iter().zip(picked.rect).all(|(a, b)| (a - b).abs() < 0.5)
+    }).expect("the selected face paints a 7px rounded square");
+    assert!(painted.fill.iter().zip(select.premul(1.0)).all(|(a, b)| (a - b).abs() < 0.002),
+            "the selected backing stays selected while hovered, paint was {:?}", painted.fill);
+    assert_ne!(element(&rt, "teammate-tm_first").fill, select);
+}

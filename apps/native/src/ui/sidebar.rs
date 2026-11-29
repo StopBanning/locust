@@ -1674,20 +1674,23 @@ fn faces_strip(s: &State, p: &Palette, l: &crate::look::controls::Look, owned: &
         .map(|h| locust_core::bot_rig::Handoff { key: &h.key, from: &h.from, to: &h.to })
         .collect();
     let glances = locust_core::bot_rig::glances_among(&line, &handoffs, locust_core::bot_rig::GlanceAxis::Row);
-    let on_id = s.ledger.as_ref().map(|pane| pane.header.id.clone()).or_else(|| s.teammates.get(s.selected).map(|mate| mate.id.clone()));
+    // Highlight the addressed teammate, not the first index before a conversation is picked.
+    let on_id = selected_conversation(s).map(|(mate, _)| mate.id.as_str());
     let mut strip = row().key("sidebar-faces").w_full().px(10.0).pt(2.0).pb(10.0).gap(FACES_GAP).center_y();
     for teammate in order.into_iter().take(shown) {
-        let on = on_id.as_deref() == Some(teammate.id.as_str());
+        let on = on_id == Some(teammate.id.as_str());
         let filtering = s.sidebar_face_filter.as_deref() == Some(teammate.id.as_str());
         let view = views.get(&teammate.id);
         let (id, hover_id) = (teammate.id.clone(), teammate.id.clone());
+        let selected = l.c("bg-selected");
         let mut face = el()
             .key(format!("teammate-{}", teammate.id))
             .padding(1.0)
-            .radius(8.0)
+            .radius(7.0)
             .border(if filtering { 1.5 } else { 1.0 }, if on || filtering { l.c("focus-edge") } else { Color::TRANSPARENT })
-            .fill(if on { l.c("bg-selected") } else { crate::window_glass::sidebar_row_ground(s, p) })
-            .hover(l.c("hover-surface"))
+            .fill(if on { selected } else { crate::window_glass::sidebar_row_ground(s, p) })
+            // In Electron the selected rule comes after :hover. Pointing at the active face keeps its square.
+            .hover(if on { selected } else { l.c("hover-surface") })
             .child(roster_face(s, "roster", teammate, view, glances.get(&teammate.id).copied(), STRIP_FACE, l));
         if let Some(view) = view {
             face = face.child(el().absolute(STRIP_FACE - 4.0, STRIP_FACE - 4.0).size(6.0, 6.0).radius(3.0)
