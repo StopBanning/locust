@@ -176,7 +176,24 @@ pub fn command(
     {
         return Err(err(format!("Skills folder must be an absolute path: {dir}")));
     }
-    let mut c = Command::new(super::discovery::find_named("agy")?);
+    command_at(&super::discovery::find_named("agy")?, folder, mode, model, effort, resume, references, skills)
+}
+
+/// The run's command for the agy found at `program`: exactly the arguments `print_args` builds for its route, in its
+/// folder. Split from `command` so the arguments a run is sent can be checked without agy installed (28 Nov lane check of
+/// job 35: an effort forced in here broke no test).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn command_at(
+    program: &Path,
+    folder: &Path,
+    mode: Mode,
+    model: Option<&str>,
+    effort: Option<&str>,
+    resume: Option<&str>,
+    references: &[&str],
+    skills: Option<&str>,
+) -> io::Result<Command> {
+    let mut c = Command::new(program);
     c.args(print_args(mode, model, effort, resume, references, skills))
         .current_dir(folder);
     Ok(c)

@@ -30,6 +30,8 @@ fn window(busy: bool) -> Runtime<State> {
             folder: None,
         }],
     );
+    // No browser tools are needed to draw a face. Do not install a bridge shared by other tests.
+    s.browser.initialized = true;
     s.window_focused = true;
     let mut rt = Runtime::new(s, view, (1100.0, 780.0), Env::new(true, 1.0));
     rt.poll = Some(poll);

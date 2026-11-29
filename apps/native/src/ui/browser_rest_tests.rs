@@ -108,3 +108,40 @@ fn a_closed_browser_with_a_sign_ins_list_still_looks_again_only_once_a_second() 
     let h = crate::invariants::lock(&s.browser.host);
     assert!(h.profiles.is_empty(), "the list was read again: no teammate in this data folder has its own sign-ins");
 }
+
+#[test]
+fn other_frames_do_not_queue_a_trail_of_browser_wakes() {
+    let mut rt = rune::Runtime::new(State::default(), |_, _| col(), (300.0, 200.0), rune::Env::new(true, 1.0));
+    rt.state.browser.initialized = true;
+    // Test this browser's timing on the real Rune clock, not macOS's native view attachment.
+    rt.poll = Some(|s, now, tx| {
+        s.frame_clock = now;
+        plan_next_look(s, tx);
+        false
+    });
+    rt.frame(0.0);
+    let first = rt.wake_deadline().unwrap();
+    for _ in 0..19 { rt.frame(0.05); }
+    assert_eq!(rt.wake_deadline(), Some(first));
+    rt.frame(0.06);
+    assert!(rt.wake_deadline().unwrap() >= 2.0);
+    crate::invariants::lock(&rt.state.browser.host).open = true;
+    rt.frame(0.01);
+    assert!(rt.wake_deadline().unwrap() < 1.2, "an open browser needs its earlier wake");
+}
+
+// Where no browser view can live (no Mac), the panel's poll asks the window for no wake: there is nothing to follow, and a
+// look each second kept a resting window framing (122 times a minute on Linux, Speed 3's minute test on PR #13).
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn with_no_browser_view_to_follow_the_poll_asks_no_wake() {
+    let d = dirs();
+    let mut s = window(&d, "one");
+    // Set up already, so the poll installs no browser tools for the whole test process.
+    s.browser.initialized = true;
+    let mut rt = rune::Runtime::new(s, |_, _| rune::col(), (400.0, 300.0), rune::Env::new(true, 1.0));
+    rt.update(|s, tx| {
+        poll(s, tx);
+    });
+    assert_eq!(rt.wake_deadline(), None, "no wake asked for a browser with no view");
+}

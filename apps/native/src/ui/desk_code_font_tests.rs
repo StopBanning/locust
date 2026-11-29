@@ -33,3 +33,22 @@ fn a_browser_changes_the_code_face_without_changing_what_agents_may_do() {
     assert!(!saved.auto_mode && saved.ask_connectors);
     assert_eq!(take_desk_code_font(&mut state).as_deref(), Some("paper"));
 }
+
+#[test]
+// The window's own poll applies a code face a paired browser wrote (main.rs `poll` ->
+// `settings_panel::sync_code_font`): my lane check of job 35 removed that call and no test noticed.
+fn the_windows_poll_applies_a_code_face_a_browser_wrote() {
+    let _families = rune::text::with_families("Figtree", "Geist Mono");
+    let state = State::default();
+    *state.phone_anywhere_link.desk_code_font.lock().unwrap() = Some("paper".into());
+    let mut rt = rune::Runtime::new(state, |_, _| rune::col(), (400.0, 300.0), rune::Env::new(true, 1.0));
+    rt.set_font_families("Figtree", "Geist Mono"); // as the app starts on Geist Mono
+    rt.frame(0.0);
+    assert_eq!(rt.font_families(), ("Figtree", "Geist Mono"));
+    rt.update(|s, tx| {
+        crate::poll(s, 0.0, tx);
+    });
+    rt.frame(0.016);
+    assert_eq!(rt.font_families(), ("Figtree", "Paper Mono, Geist Mono"), "the poll applied the browser's code face");
+    assert_eq!(rt.state.settings_panel.settings.code_font, "paper");
+}

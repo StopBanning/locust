@@ -81,6 +81,19 @@ fn a_section_inside_a_screen_is_a_sentence_one_step_above_its_text() {
 }
 
 #[test]
+fn the_code_font_line_says_what_electrons_says() {
+    // Electron main 3f8b2e0b2, Screens.tsx:3137, word for word. Job 35 (28 Nov) took out "Takes effect the next time
+    // Locust starts." when the face began to switch at once, and the second sentence went with it: the test above
+    // reads only the lede's start.
+    let mut s = State::default();
+    s.settings_panel.open = true;
+    s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Appearance);
+    let all = drawn(s, crate::view);
+    let lede = "The face for code, paths and commands. Replies and the rest of the app keep theirs.";
+    assert!(words(&all).iter().any(|w| w == lede), "no Code font lede reading {lede:?}: {:?}", words(&all));
+}
+
+#[test]
 fn a_section_label_below_a_title_stays_a_label_not_a_second_title() {
     // case: a section label below a title stays a label, not a second title
     // `.lc-settings__heading--section` restates every property the heading sets: mono, the label size, tracked,
