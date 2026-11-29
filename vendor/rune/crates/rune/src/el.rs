@@ -1176,6 +1176,18 @@ impl El {
         self.focus.ring_off = false;
         self
     }
+    /// An outer glow behind the focus-within edge. Both start outside the box and take
+    /// up no layout space. The smaller edge is painted over the glow.
+    pub fn focus_within_glow(mut self, width: f32, color: Color) -> Self {
+        self.focus.within_glow = Some(Outline { width, offset: 0.0, color });
+        self
+    }
+    /// An outline while hovered, without a border that takes layout space. If a focus
+    /// ring is drawn on the same box, it takes precedence.
+    pub fn hover_outline(mut self, width: f32, color: Color) -> Self {
+        self.focus.hover_ring = Some(Outline { width, offset: 0.0, color });
+        self.hover_group()
+    }
     /// While focus is on this element or anywhere inside it, from the pointer or the keyboard,
     /// it draws none of its [`El::box_shadow`]s and no [`El::hover`] fill, as a CSS field whose
     /// `:focus-within` rule sets `box-shadow: none` and whose hover rule is

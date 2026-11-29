@@ -408,7 +408,7 @@ pub fn send_circle(l: &Look, state: SendState, label: &str) -> El {
 
 /// `.lc-composer__box`: the rounded box a message is written in, radius 20 on the chat fill. One row, as Claude Code's:
 /// the + and the buttons sit on the field's last line as it grows (`align-items: end`), and while the box has focus its
-/// edge is `--lc-focus-edge-box`, 1 point outside (`box-shadow: 0 0 0 1px`), which meets 3:1 against the page and the box.
+/// edge is `--lc-focus-edge-box`, 1 point outside with a separate 3-point glow. Hover shows only the hairline.
 pub fn composer_box(l: &Look) -> El {
     row()
         .w_full()
@@ -417,7 +417,9 @@ pub fn composer_box(l: &Look) -> El {
         .padding(8.0)
         .radius(20.0)
         .fill(l.c("chat-bg"))
+        .hover_outline(1.0, l.c("border-hairline"))
         .focus_within_ring(1.0, 0.0, l.c("focus-edge-box"))
+        .focus_within_glow(3.0, l.c("focus-glow"))
 }
 
 /// `.lc-ghostbutton`: an outlined choice beside the primary one, 32 high, the strong border, secondary words at 14.

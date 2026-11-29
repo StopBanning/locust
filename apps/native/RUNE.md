@@ -91,6 +91,9 @@ Run Rune's tests in the copy with `cargo test -p rune --lib system_material` fro
   hold the table header's weight to Electron's `th { font-weight: 500 }` (a sub-point width change
   the drawn window rounds away).
 
+- Composer outlines use opt-in hover and focus-within paint. The hover ring takes no layout
+  space, and a separate glow sits behind the focused edge. Existing outlines keep their behavior.
+
 The two notes below were written for the first
 two; the later ones are additive in the same way.
 

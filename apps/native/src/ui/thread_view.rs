@@ -223,37 +223,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             actions = actions.child(btn);
         }
         actions = actions.children(crate::header_menu::control(s, p));
-        let mut status = row().w_full().center_y().gap(8.0).px(28.0).py(8.0);
-        if s.flight.is_some() || s.opening_teammate.is_some() {
-            status = status.child(
-                el().key("activity-dot")
-                    .size(6.0, 6.0)
-                    .radius(3.0)
-                    .fill(p.status(s.status_tone))
-                    .cycle(Cycle {
-                        period: 1.6,
-                        phase: 0.0,
-                        stops: &[(0.0, 0.35), (0.5, 1.0), (1.0, 0.35)],
-                        still: 1.0,
-                        fps: 30.0,
-                    }),
-            );
-        }
-        // The thread says a conversation is loading; the line over the message box does not say it again (Electron's
-        // Composer.tsx has no words there while App.tsx `openMission` draws the conversation).
-        // Nor while it rests: "Ready" is the window's own word, and Electron's composer says nothing over the box
-        // while idle (Colin's look of 28 Nov, docs/LIVE-ROWS-2026-11-28.md row 28).
-        let said = if s.status == LOADING_CONVERSATION || s.status == "Ready" { String::new() } else { s.status.clone() };
-        status = status.child(
-            text(said)
-                .font(type_::LABEL)
-                .color(p.status(s.status_tone))
-                .grow(1.0)
-                .shrink()
-                .wrap_anywhere()
-                .selectable(true),
-        );
-        // Electron shows no engine builder's label on conversation screens (LIVE2 #6); Kind::label() stays off-screen.
+        // Electron has no row above the box at rest; a real status or the activity dot may still use it.
+        let status = composer_status(s, p);
 
         // The context ring is in the box's foot, beside the model chip (Composer.tsx `lc-composer__context`).
         let placeholder = if own_command::bang(&s.draft.text).is_some() {
@@ -1179,7 +1150,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .children(crate::exchange_strip::view(s, p))
             .child(transcript_box)
             .child(terminal_panel::commands(s, p))
-            .child(column(status, width))
+            .children(status.map(|status| column(status, width)))
             .child(commit_panel::view(s, p).map_or_else(row, |panel| row().w_full().px(24.0).pb(8.0).child(panel)))
             .child(column(picker, width))
             .child(column(composer_stack, width))
@@ -1748,6 +1719,19 @@ fn enable_auto_mode(s: &mut State) {
     }
 }
 
+fn composer_status(s: &State, p: &Palette) -> Option<El> {
+    let active = s.flight.is_some() || s.opening_teammate.is_some();
+    let said = (!s.status.trim().is_empty() && s.status != LOADING_CONVERSATION && s.status != "Ready")
+        .then_some(s.status.as_str());
+    if !active && said.is_none() { return None; }
+    let color = p.status(s.status_tone);
+    Some(row().key("composer-status").w_full().center_y().gap(8.0).px(28.0).py(8.0)
+        .children(active.then(|| el().key("activity-dot").size(6.0, 6.0).radius(3.0).fill(color)
+            .cycle(Cycle { period: 1.6, phase: 0.0, stops: &[(0.0, 0.35), (0.5, 1.0), (1.0, 0.35)], still: 1.0, fps: 30.0 })))
+        .children(said.map(|words| text(words.to_owned()).font(type_::LABEL).color(color)
+            .grow(1.0).shrink().wrap_anywhere().selectable(true))))
+}
+
 /// The CSS content width, before each column's 24-point gutters.
 fn thread_width(window: f32, compact: bool) -> f32 {
     if compact { (window * 0.84).clamp(700.0, 840.0) }
@@ -2024,3 +2008,7 @@ mod account_on_chip_tests;
 #[cfg(test)]
 #[path = "composer_box_layout_tests.rs"]
 mod composer_box_layout_tests;
+
+#[cfg(test)]
+#[path = "composer_box_outline_tests.rs"]
+mod composer_box_outline_tests;

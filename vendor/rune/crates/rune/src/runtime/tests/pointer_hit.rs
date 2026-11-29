@@ -426,3 +426,28 @@ fn overlay_pointer_reaching_a_border_only_hover_asks_for_a_frame() {
     assert!(!rt.observe_pointer(6.0, 5.0), "moving within it changes nothing");
     assert!(rt.observe_pointer(90.0, 90.0), "leaving it changes its look back");
 }
+
+#[test]
+fn focus_edge_and_glow_replace_a_hover_outline_without_moving_the_box() {
+    fn view(_: &(), _: &mut Cx<()>) -> El {
+        col().padding(10.0).child(el().key("box").size(40.0, 20.0).fill(Color::BLACK)
+            .hover_outline(1.0, Color::WHITE)
+            .focus_within_ring(1.0, 0.0, Color::BLACK)
+            .focus_within_glow(3.0, Color::WHITE)
+            .child(el().key("press").size(20.0, 14.0).focusable(true).no_focus_ring().on_press(|_: &mut ()| {})))
+    }
+    let mut rt = Runtime::new((), view, (100.0, 100.0), Env::new(true, 1.0));
+    let rings = |rt: &Runtime<()>| rt.instances.iter().filter(|i| i.fill == [0.0; 4] && i.params[0] > 0.0)
+        .map(|i| (i.params[0], i.border)).collect::<Vec<_>>();
+    rt.frame(0.0);
+    let box_at = rt.presented("box").unwrap().0;
+    assert!(rings(&rt).is_empty());
+    rt.pointer_move(15.0, 15.0);
+    rt.frame(0.12);
+    assert_eq!(rings(&rt), vec![(1.0, Color::WHITE.premul(1.0))]);
+    rt.pointer_down(15.0, 15.0);
+    rt.pointer_up(15.0, 15.0);
+    rt.frame(0.12);
+    assert_eq!(rings(&rt), vec![(3.0, Color::WHITE.premul(1.0)), (1.0, Color::BLACK.premul(1.0))]);
+    assert_eq!(rt.presented("box").unwrap().0, box_at);
+}

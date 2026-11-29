@@ -1096,8 +1096,20 @@ impl<S: 'static> Runtime<S> {
                 let focus_ring = if default_ring == Some(i) { Some(self.default_focus_ring()) }
                     else if n.focus.within { n.focus.ring.filter(|_| self.focus_within(i)) }
                     else { self.focus_ring_visible(i).then_some(n.focus.ring).flatten() };
-                if let Some(ol) = focus_ring.or(n.vis.outline) {
-                    let c = if focus_ring.is_some() { ol.color } else { self.color(n.id, P_OUTLINE, ol.color) };
+                let glow = n.focus.within_glow.filter(|_| self.focus_within(i));
+                let hover_ring = n.focus.hover_ring.filter(|_| focus_ring.is_none() && glow.is_none())
+                    .and_then(|mut edge| {
+                        let hover = self.scene.get(n.id, P_HOVER).unwrap_or(0.0).clamp(0.0, 1.0);
+                        edge.color = edge.color.alpha(edge.color.a * hover);
+                        (hover > 0.0).then_some(edge)
+                    });
+                let active = focus_ring.or(hover_ring);
+                let static_outline = n.vis.outline.map(|mut edge| {
+                    edge.color = self.color(n.id, P_OUTLINE, edge.color);
+                    edge
+                });
+                for ol in glow.into_iter().chain(active.or(static_outline)) {
+                    let c = ol.color;
                     let ow = pixel_snap::line_width(ol.width * s) * sc;
                     let g = pixel_snap::line_width(ol.offset * s) * sc + ow;
                     if c.a > 0.0 && ol.width > 0.0 {
