@@ -78,6 +78,9 @@ fn wait(rt: &mut Runtime<State>, key: &str) {
         );
         std::thread::sleep(Duration::from_millis(5));
     }
+    // The card is there from its first frame, while it still slides in; a press that early can miss its button
+    // (Linux CI on PR #11, 28 Nov). A person sees it settled, so the window's clock moves on until it has.
+    rt.frame(0.3);
 }
 
 // case: asks to allow OpenAI there, as ever

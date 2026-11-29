@@ -1,4 +1,30 @@
 //! Assertions for program data, never for filesystem, network, or runtime output.
+/// A source regex built once for the whole process on first use, handed out as `&'static Regex` (speed-3 row 2).
+///
+/// Use it where a regex is searched often, on a frame or on every reply: [`regex`] hands out a clone, and a clone of a
+/// `Regex` starts with an empty search cache, so each search through one rebuilt its lazy DFA from nothing (the thread
+/// view did that for every reply on every rebuild of the window). One `Regex` shared keeps its cache warm across calls
+/// and threads.
+#[macro_export]
+macro_rules! static_regex {
+    ($pattern:expr $(,)?) => {{
+        static BUILT: std::sync::LazyLock<regex::Regex> =
+            std::sync::LazyLock::new(|| regex::Regex::new($pattern).expect("valid source regex"));
+        &*BUILT
+    }};
+}
+
+thread_local! {
+    static HANDED_OUT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many regexes [`regex`] has handed out on this thread. Each is a clone with an empty search cache, so a path
+/// searched on every rebuild of a window takes none (its regexes are [`static_regex!`]s): tests read this before and
+/// after such a path.
+pub fn regexes_handed_out() -> usize {
+    HANDED_OUT.with(std::cell::Cell::get)
+}
+
 pub fn regex(pattern: &'static str) -> regex::Regex {
     // Callers supply only source literals (or entries in literal arrays), exercised by tests.
     // A bad pattern is a programming error; no external input can make compilation fail.
@@ -9,6 +35,7 @@ pub fn regex(pattern: &'static str) -> regex::Regex {
     thread_local! {
         static BUILT: std::cell::RefCell<std::collections::HashMap<&'static str, regex::Regex>> = Default::default();
     }
+    HANDED_OUT.with(|n| n.set(n.get() + 1));
     BUILT.with(|built| {
         built
             .borrow_mut()

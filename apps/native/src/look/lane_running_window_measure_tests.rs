@@ -58,6 +58,11 @@ fn earlier_items() -> Vec<ledger::Item> {
 /// The window: Wren and Codec at rest (their faces still: a moving face adds frames, not commits), the wide sidebar
 /// with 60 finished rows and `running_row` running, and conversation m_1 open, running (`live`) or idle.
 pub(crate) fn window(running_row: &str, live: bool) -> Runtime<State> {
+    window_drawn_by(running_row, live, view)
+}
+
+/// `window`, drawn by `draw` (the window's own `view`, or one that times it).
+fn window_drawn_by(running_row: &str, live: bool, draw: fn(&State, &mut rune::Cx<State>) -> rune::El) -> Runtime<State> {
     let mut s = crate::messages::tests_live_state();
     s.layout_pref = "wide".into();
     let codec = s.ledger.as_ref().unwrap().header.clone();
@@ -93,7 +98,7 @@ pub(crate) fn window(running_row: &str, live: bool) -> Runtime<State> {
     pane.items = items.clone();
     pane.snapshot.items = items;
     s.window_focused = true;
-    let mut rt = Runtime::new(s, view, (1100.0, 780.0), Env::new(true, 1.0));
+    let mut rt = Runtime::new(s, draw, (1100.0, 780.0), Env::new(true, 1.0));
     rt.poll = Some(poll);
     rt.frame(0.0);
     rt
@@ -376,4 +381,81 @@ fn measure_what_moves_after_text_lands() {
             rt.update(|s, _| land_text(s));
         }
     }
+}
+
+thread_local! {
+    /// Nanoseconds spent in the window's `view` since the last take.
+    static VIEW_NS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The window's own view, timed.
+fn timed_view(s: &State, cx: &mut rune::Cx<State>) -> rune::El {
+    let t0 = Instant::now();
+    let built = view(s, cx);
+    VIEW_NS.with(|ns| ns.set(ns.get() + t0.elapsed().as_nanos() as u64));
+    built
+}
+
+/// Why a rebuild costs more after a longer gap (speed-3 row 2), run by hand: state A rebuilt (an `update` that changes
+/// nothing the view reads, so the view and layout run whole) 60 times in each of these, and the medians printed:
+/// - after a gap on the window's clock with no wall time passing (work that depends on time passed: faces, springs,
+///   loops catching up),
+/// - at the same window clock after wall time asleep (a cold start: caches, the core's clock, the scheduler),
+/// - at the same window clock after touching 32 MB with no sleep (caches only).
+#[test]
+#[ignore = "a measure, run by hand: speed-3 row 2"]
+fn measure_what_a_rebuild_costs_after_a_gap() {
+    let _engine = locust_core::native::hooks::no_saved_rules();
+    let mut rt = window_drawn_by("m_other", false, timed_view);
+    let (mut clock, mut animating) = (0.0, false);
+    while clock < 2.0 {
+        let at = next_frame(&rt, clock, animating);
+        animating = step(&mut rt, &mut clock, at).2;
+    }
+    let mut churn = vec![0u8; 32 << 20];
+    let cases: [(&str, f64, u64, bool); 11] = [
+        ("back-to-back", 0.0, 0, false),
+        ("clock+25ms", 0.025, 0, false),
+        ("clock+50ms", 0.05, 0, false),
+        ("clock+100ms", 0.1, 0, false),
+        ("asleep 5ms", 0.0, 5, false),
+        ("asleep 15ms", 0.0, 15, false),
+        ("asleep 25ms", 0.0, 25, false),
+        ("asleep 50ms", 0.0, 50, false),
+        ("asleep 100ms", 0.0, 100, false),
+        ("32MB touched", 0.0, 0, true),
+        ("clock+50ms asleep 50ms", 0.05, 50, false),
+    ];
+    for (name, gap, asleep, touch) in cases {
+        let (mut total, mut drawn) = (Vec::new(), Vec::new());
+        for n in 0..60u8 {
+            if asleep > 0 {
+                std::thread::sleep(Duration::from_millis(asleep));
+            }
+            if touch {
+                for at in (0..churn.len()).step_by(64) {
+                    churn[at] = churn[at].wrapping_add(n);
+                }
+            }
+            rt.update(|_, _| {});
+            VIEW_NS.with(|ns| ns.set(0));
+            let at = clock + gap;
+            // A gap past the window's own wakes is stepped through them (Rune's headless `frame_split`), each a frame
+            // that may rebuild: the cost is per rebuild.
+            let (ms, commits, _) = step(&mut rt, &mut clock, at);
+            assert!(commits >= 1, "{name}: the update rebuilt");
+            total.push(ms / commits as f64);
+            drawn.push(VIEW_NS.with(std::cell::Cell::get) as f64 / 1e6 / commits as f64);
+        }
+        total.sort_by(f64::total_cmp);
+        drawn.sort_by(f64::total_cmp);
+        println!(
+            "rebuild-cost case={name:24} frame_ms_median={:.2} view_ms_median={:.2} rest_ms_median={:.2} frame_ms_p90={:.2}",
+            quantile(&total, 0.5),
+            quantile(&drawn, 0.5),
+            quantile(&total, 0.5) - quantile(&drawn, 0.5),
+            quantile(&total, 0.9),
+        );
+    }
+    std::hint::black_box(&churn);
 }

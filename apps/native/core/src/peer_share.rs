@@ -4,7 +4,6 @@
 //! against the roster, bounds the text, attributes it, and posts it to the workroom. Nothing in a block grants
 //! anything; it is a claim from one agent to another, shown as one.
 
-use crate::invariants::regex;
 use crate::protocol_tags::{blocks_outside_code, defang_protocol_blocks, strip_blocks_outside_code};
 
 pub const SHARE_TAG: &str = "locust-share";
@@ -28,7 +27,7 @@ pub struct ShareBlock {
 
 /// One attribute of an open tag, in either quoting style, any order.
 fn attributes_of(open: &str) -> std::collections::HashMap<String, String> {
-    regex(r#"(?i)([a-z-]{1,20})=(?:"([^"<>\n]{0,60})"|'([^'<>\n]{0,60})')"#)
+    crate::static_regex!(r#"(?i)([a-z-]{1,20})=(?:"([^"<>\n]{0,60})"|'([^'<>\n]{0,60})')"#)
         .captures_iter(open)
         .map(|c| (c[1].to_ascii_lowercase(), c.get(2).or_else(|| c.get(3)).map_or("", |m| m.as_str()).to_owned()))
         .collect()
@@ -36,12 +35,12 @@ fn attributes_of(open: &str) -> std::collections::HashMap<String, String> {
 
 /// `Gem (Custom)` to `Gem`: the roster prints the role; the parser wants the name. Only a trailing role goes.
 fn without_role(name: &str) -> String {
-    regex(r"\s*\([^()]*\)\s*$").replace(name, "").trim().to_owned()
+    crate::static_regex!(r"\s*\([^()]*\)\s*$").replace(name, "").trim().to_owned()
 }
 
 /// Complete, well-formed blocks in transcript order, none inside code. Empty bodies are dropped.
 pub fn parse_share_blocks(text: &str) -> Vec<ShareBlock> {
-    let block = regex(BLOCK);
+    let block = crate::static_regex!(BLOCK);
     blocks_outside_code(text, &block)
         .into_iter()
         .filter_map(|(start, _, _)| {
@@ -62,8 +61,8 @@ pub fn parse_share_blocks(text: &str) -> Vec<ShareBlock> {
 
 /// The transcript without its share blocks: what was shared shows in the peer card, never twice.
 pub fn strip_share_blocks(text: &str) -> String {
-    let stripped = strip_blocks_outside_code(text, &regex(BLOCK));
-    regex(r"\n{3,}").replace_all(&stripped, "\n\n").trim_end().to_owned()
+    let stripped = strip_blocks_outside_code(text, crate::static_regex!(BLOCK));
+    crate::static_regex!(r"\n{3,}").replace_all(&stripped, "\n\n").trim_end().to_owned()
 }
 
 /// A received message quoted into another agent's prompt cannot carry a block the recipient could echo back and have
