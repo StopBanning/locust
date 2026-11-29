@@ -377,3 +377,6 @@ mod reply_table_layout_tests;
 
 #[path = "reply_line_layout_tests.rs"]
 mod reply_line_layout_tests;
+
+#[path = "reply_block_gap_tests.rs"]
+mod reply_block_gap_tests;

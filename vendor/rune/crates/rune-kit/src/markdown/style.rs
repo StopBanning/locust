@@ -21,6 +21,7 @@ pub struct MarkdownStyle {
     pub(super) quote_rule: Color,
     pub(super) quote: QuoteLook,
     pub(super) rule: Color,
+    pub(super) rule_width: f32,
     pub(super) body: TextStyle,
     /// Levels 1 to 3, then 4 and deeper.
     pub(super) headings: [TextStyle; 4],
@@ -150,19 +151,21 @@ pub(super) struct TableFrame {
 }
 
 /// Blocks set a fixed `gap` apart, as a flex column's children are (CSS `display: flex; flex-direction: column; gap`),
-/// each kind with its own top and bottom margin, which add to the gap and never collapse. Kinds this doesn't name
-/// (tables, rules, images, diagrams) keep the default collapsed margins. See [`MarkdownStyle::block_flow`].
+/// each kind with its own top and bottom margin, which add to the gap and never collapse. Only the outer document column uses this flow; nested blocks are not flex-column siblings. See [`MarkdownStyle::block_flow`].
 /// (Locust patch.)
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct BlockFlow {
     /// Between every two blocks.
     pub gap: f32,
-    /// `[top, bottom]` margins: paragraphs, headings, code blocks and diffs, lists, quotes.
+    /// `[top, bottom]` margins for each kind of block.
     pub para: [f32; 2],
     pub heading: [f32; 2],
     pub code: [f32; 2],
     pub list: [f32; 2],
     pub quote: [f32; 2],
+    pub table: [f32; 2],
+    pub rule: [f32; 2],
+    pub media: [f32; 2],
 }
 
 /// The card a table's body rows sit on (see [`MarkdownStyle::table_body`]).
@@ -210,6 +213,7 @@ impl MarkdownStyle {
             quote_rule: c.layer_03,
             quote: QuoteLook { width: 2.0, pad: 12.0, text: None },
             rule: c.border_base,
+            rule_width: 0.5,
             body,
             headings: [heading(17.0, 24.0), heading(15.0, 24.0), heading(13.0, 20.0), heading(13.0, 20.0)],
             code_block: TextStyle { size: 13.0, line_height: 20.0, ..k.ty.mono },
@@ -414,6 +418,13 @@ impl MarkdownStyle {
         self.rule = c;
         self
     }
+
+    /// Thickness of the divider made from a Markdown thematic break.
+    pub fn rule_width(mut self, width: f32) -> Self {
+        self.rule_width = width;
+        self
+    }
+
     /// Paragraphs, list items and list markers.
     pub fn body_font(mut self, f: TextStyle) -> Self {
         self.body = f;
@@ -628,6 +639,7 @@ impl std::hash::Hash for MarkdownStyle {
             quote_rule,
             quote,
             rule,
+            rule_width,
             body,
             headings,
             code_block,
@@ -690,7 +702,9 @@ impl std::hash::Hash for MarkdownStyle {
         code_card.map(|c| (f32_bits(c.radius), f32_bits(c.stroke), c.badge_font, c.badge_text, c.badge_fill, c.badge_border)).hash(state);
         (body, headings, code_block, (code_text, plain_code_text), shell, link_hover, list_outside, list_nested.map(|n| n.map(f32_bits)), table_align).hash(state);
         (f32_bits(quote.width), f32_bits(quote.pad), quote.text).hash(state);
-        flow.map(|BlockFlow { gap, para, heading, code, list, quote }| (f32_bits(gap), [para, heading, code, list, quote].map(|m| m.map(f32_bits)))).hash(state);
+        f32_bits(rule_width).hash(state);
+        flow.map(|BlockFlow { gap, para, heading, code, list, quote, table, rule, media }|
+            (f32_bits(gap), [para, heading, code, list, quote, table, rule, media].map(|m| m.map(f32_bits)))).hash(state);
         list_body.hash(state);
         [inline_code_scale, inline_code_weight, inline_code_pad, code_block_pad[0], code_block_pad[1], list_indent, list_gap, strong_weight, table_min_column]
             .map(f32_bits)

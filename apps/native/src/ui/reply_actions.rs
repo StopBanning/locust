@@ -1087,6 +1087,7 @@ pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
         .list_nested_indent(12.0, 12.0)
         .quote(p.hairline, 2.0, 6.0, p.secondary)
         .list_font(type_::REPLY_LIST)
+        .rule_width(1.0)
         .block_flow(REPLY_FLOW)
 }
 
@@ -1100,6 +1101,9 @@ pub(super) const REPLY_FLOW: rune_kit::markdown::BlockFlow = rune_kit::markdown:
     code: [2.0, 2.0],
     list: [0.0, 0.0],
     quote: [4.0, 4.0],
+    table: [4.0, 4.0],
+    rule: [6.0, 6.0],
+    media: [0.0, 0.0],
 };
 
 fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool, p: &Palette) -> El {

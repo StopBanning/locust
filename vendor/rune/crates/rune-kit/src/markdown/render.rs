@@ -104,15 +104,17 @@ fn block_key(i: usize, keys: &[String], used: &mut Vec<String>) -> String {
     cand
 }
 
-/// A block's `[top, bottom]` margins under [`BlockFlow`], or `None` for a kind it leaves to [`margins`]. (Locust patch.)
-fn flow_margins(b: &Block, f: &BlockFlow) -> Option<[f32; 2]> {
+/// A direct child's margins in the outer flex column.
+fn flow_margins(b: &Block, f: &BlockFlow) -> [f32; 2] {
     match b {
-        Block::Para(_) => Some(f.para),
-        Block::Heading(..) => Some(f.heading),
-        Block::Code(_) | Block::Diff(_) => Some(f.code),
-        Block::List { .. } => Some(f.list),
-        Block::Quote(_) => Some(f.quote),
-        _ => None,
+        Block::Para(_) => f.para,
+        Block::Heading(..) => f.heading,
+        Block::Code(_) | Block::Diff(_) => f.code,
+        Block::List { .. } => f.list,
+        Block::Quote(_) => f.quote,
+        Block::Table(_) => f.table,
+        Block::Rule => f.rule,
+        Block::Mermaid(_) | Block::Image { .. } => f.media,
     }
 }
 
@@ -316,7 +318,8 @@ impl Renderer {
     pub(super) fn blocks_in(&self, blocks: &[Block], maps: &[BlockMap], keys: &[String], top_level: bool, in_item: bool) -> El {
         let mut c = col().w_full();
         let mut prev_mb = 0.0f32;
-        let mut prev_flowed = false;
+        let flow = if top_level { self.s.flow } else { None };
+        if let Some(f) = flow { c = c.gap(f.gap); }
         let mut after_heading = false;
         let names = rendered_keys(blocks.len(), keys);
         let empty = BlockMap::None;
@@ -330,18 +333,16 @@ impl Renderer {
                     continue;
                 }
             }
-            // Locust patch: under `block_flow`, outside a list item, two named blocks sit the gap apart plus both
-            // their margins; anything else falls back to the collapsed margins below.
-            let flowed = if in_item { None } else { self.s.flow.and_then(|f| flow_margins(b, &f).map(|m| (f, m))) };
-            let (mt, mb) = match b {
-                _ if flowed.is_some() => flowed.map_or((0.0, 0.0), |(_, [t, b])| (t, b)),
-                Block::Para(_) if in_item => (if i == 0 { 0.0 } else { 8.0 }, if i == 0 { 0.0 } else { 12.0 }),
-                Block::List { .. } if in_item => (4.0, 4.0),
-                _ => margins(b, &self.s),
+            let [mt, mb] = match (flow, b) {
+                (Some(f), b) => flow_margins(b, &f),
+                (None, Block::Para(_)) if self.s.flow.is_some() => [0.0, 0.0],
+                (None, Block::Para(_)) if in_item => if i == 0 { [0.0, 0.0] } else { [8.0, 12.0] },
+                (None, Block::List { .. }) if in_item => [4.0, 4.0],
+                _ => { let (t, b) = margins(b, &self.s); [t, b] },
             };
             let top = match b {
+                _ if flow.is_some() => mt,
                 _ if i == 0 => 0.0,
-                _ if prev_flowed && flowed.is_some() => prev_mb + flowed.map_or(0.0, |(f, _)| f.gap) + mt,
                 // An image keeps its own 24 under a heading: the page zeroes the top margin of
                 // the paragraph holding it, not the image's, which collapses through.
                 Block::Heading(..) | Block::Rule | Block::Image { .. } => mt.max(prev_mb),
@@ -362,9 +363,9 @@ impl Renderer {
                 }
                 _ => self.block(b, maps.get(i).unwrap_or(&empty)),
             };
-            c = c.child(shown.key(key).mt(top));
+            let shown = shown.key(key).mt(top);
+            c = c.child(if flow.is_some() { shown.mb(mb) } else { shown });
             prev_mb = mb;
-            prev_flowed = flowed.is_some();
             after_heading = matches!(b, Block::Heading(..));
         }
         c
@@ -639,7 +640,7 @@ impl Renderer {
             // A clear rule is spacing only (`hr { border: none; height: 0 }`).
             Block::Image { src, alt, title } => self.image(src, alt, title),
             Block::Rule if s.rule.a <= 0.0 => el().w_full().h(0.0),
-            Block::Rule => el().w_full().h(0.5).fill(s.rule),
+            Block::Rule => el().role("separator").w_full().h(s.rule_width).fill(s.rule),
         }
     }
 }
