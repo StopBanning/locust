@@ -73,8 +73,6 @@ struct Orbs {
     tick: u64,
     /// Every redraw, for the window's own tests.
     drawn: u64,
-    /// The beat this window has a wake for (`working_shimmer::next_grid_wake`).
-    asked: Option<i64>,
     /// Every wake asked, for the window's own tests.
     #[cfg(test)]
     wakes: u64,
@@ -96,15 +94,13 @@ pub(crate) fn tick(s: &crate::State, now: f64) -> Option<std::time::Duration> {
     if !advance(crate::messages::live_sweeping(s) && moving(s), now) {
         return None;
     }
-    ORBS.with(|orbs| {
-        let mut orbs = orbs.borrow_mut();
-        let wake = crate::working_shimmer::next_grid_wake(now, FPS, &mut orbs.asked);
-        #[cfg(test)]
-        if wake.is_some() {
-            orbs.wakes += 1;
-        }
-        wake
-    })
+    // The window's 30-a-second beat, shared with the poll's follow-up wake (speed-3 row 4).
+    let wake = crate::working_shimmer::next_beat_wake(now);
+    #[cfg(test)]
+    if wake.is_some() {
+        ORBS.with(|orbs| orbs.borrow_mut().wakes += 1);
+    }
+    wake
 }
 
 /// How many beat wakes the orbs have asked on this thread (the window's own tests).

@@ -41,6 +41,41 @@ pub(crate) fn next_grid_wake(now: f64, rate: f64, asked: &mut Option<i64>) -> Op
     Some(std::time::Duration::from_secs_f64((next as f64 / rate - now).max(0.0)))
 }
 
+/// The window's 30-a-second beat (Electron's frame beat), for an asker with no state of its own to keep.
+const BEATS: f64 = 30.0;
+
+thread_local! {
+    /// The beat this window thread has a follow-up wake for (`next_beat_wake`).
+    static BEAT_ASKED: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+    /// Every beat wake asked on this thread, for the window's own tests.
+    #[cfg(test)]
+    static BEAT_WAKES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The wake for the window's next 30-a-second beat on its own clock, once a beat however many polls ask
+/// (`next_grid_wake`). The window's poll asks it after a poll that changed what shows while a turn runs, and a turning
+/// orb each beat (speed-3 rows 3 and 4). A beat asked past the coming one is a clock that started again (another window
+/// on this thread), and is forgotten.
+pub(crate) fn next_beat_wake(now: f64) -> Option<std::time::Duration> {
+    let wake = BEAT_ASKED.with(|asked| {
+        let mut step = asked.get().filter(|&step| step <= grid_step(now, BEATS) + 1);
+        let wake = next_grid_wake(now, BEATS, &mut step);
+        asked.set(step);
+        wake
+    });
+    #[cfg(test)]
+    if wake.is_some() {
+        BEAT_WAKES.with(|n| n.set(n.get() + 1));
+    }
+    wake
+}
+
+/// How many beat wakes `next_beat_wake` has asked on this thread (the window's own tests).
+#[cfg(test)]
+pub(crate) fn beat_wakes_asked() -> u64 {
+    BEAT_WAKES.with(std::cell::Cell::get)
+}
+
 /// The step the window's clock `now` stands in.
 pub(crate) fn step(now: f64) -> i64 {
     grid_step(now, STEPS)
