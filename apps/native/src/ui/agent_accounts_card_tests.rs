@@ -378,3 +378,33 @@ fn the_card_is_drawn_to_electron_s_rules_in_both_themes() {
     clear_accounts();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+// The pictures are judged by eye (`--scene settings-accounts`, `settings-accounts-light`); this says they draw the card
+// on screen with every state it is there to show.
+#[test]
+fn the_accounts_scenes_draw_every_state_on_screen_in_both_themes() {
+    let _reset = test_guard();
+    // `--scene` reads main's own list, which no test can call: its two lines are read here.
+    let main = include_str!("../main.rs");
+    for line in [r#"("settings-accounts", agent_accounts_card::scene),"#, r#"("settings-accounts-light", agent_accounts_card::light_scene),"#] {
+        assert!(main.contains(line), "main.rs's --scene list has {line}");
+    }
+    for (light, scene_fn) in [(false, scene as fn(&mut State)), (true, light_scene)] {
+        let mut s = State::default();
+        scene_fn(&mut s);
+        assert!(!light || s.appearance == Some(false), "the light scene is light");
+        // The headless window's size (main.rs, `placement` when headless).
+        let mut rt = Runtime::new(s, crate::view, (1215.0, 800.0), Env::new(true, 1.0));
+        settle(&mut rt);
+        let ([_, y, _, h], _) = rt.presented("accounts-claude").expect("the Claude Code accounts");
+        assert!(y >= 0.0 && y + h <= 800.0, "the card is on screen: {y} {h}");
+        let claude = text_in(&rt, "accounts-claude");
+        for said in ["Signed in. New conversations use this account.", "Finish signing in in your browser. This waits for the agent.", "Cancel sign-in", "Add another account", "Show the account on the model chip"] {
+            assert!(claude.contains(said), "{said}: {claude}");
+        }
+        assert!(rt.elements().iter().any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("account-usage-"))), "Max's plan is read");
+        assert!(text_in(&rt, "accounts-codex").contains("Sign-in did not finish. Your other accounts are unchanged."));
+        assert!(rt.state.agent_accounts.message.is_none(), "{:?}", rt.state.agent_accounts.message);
+    }
+    let _ = std::fs::remove_dir_all(std::env::temp_dir().join(format!("locust-accounts-scene-{}", std::process::id())));
+}

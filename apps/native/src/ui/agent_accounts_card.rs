@@ -440,6 +440,56 @@ pub(super) fn section(s: &State, p: &Palette) -> Option<El> {
     Some(out)
 }
 
+/// `--scene settings-accounts`: Settings › AI agents with each state an added account can be in -- signed in and taking
+/// new conversations with its plan read, a sign-in waiting on the browser, one that did not finish -- under the two
+/// agents that take accounts. The accounts are a folder of the scene's own under the temp folder; nothing signs in.
+pub(super) fn scene(s: &mut State) {
+    crate::agents_section::scene(s);
+    if let Some(found) = &mut s.settings_panel.agents {
+        found.retain(|f| f.id == "claude" || f.id == "codex");
+        // Both signed in, as they are for a person adding a second account: the rows above the card stay short.
+        for f in found.iter_mut() {
+            f.auth = locust_core::agents::Auth::Authenticated;
+            f.status = locust_core::agents::Probe::Ready;
+            f.ready = true;
+        }
+    }
+    let root = std::env::temp_dir().join(format!("locust-accounts-scene-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let login: Arc<locust_core::agent_accounts::Login> = Arc::new(|_, _, _, _| Ok(Box::new(|| {}) as locust_core::agent_accounts::Cancel));
+    let accounts = Accounts::new(&root, login, Box::new(|| None), Box::new(|_, _| false));
+    let made = (|| -> Result<String, String> {
+        let max = accounts.add("claude", "Max")?.id;
+        let work = accounts.add("claude", "Work")?.id;
+        let personal = accounts.add("codex", "Personal")?.id;
+        let list = serde_json::json!([
+            { "id": max, "runtime": "claude", "name": "Max", "state": "ready", "forNew": true },
+            { "id": work, "runtime": "claude", "name": "Work", "state": "new" },
+            { "id": personal, "runtime": "codex", "name": "Personal", "state": "failed" },
+        ]);
+        std::fs::write(accounts.root().join("accounts.json"), serde_json::to_vec_pretty(&list).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        accounts.login(&work)?;
+        Ok(max)
+    })();
+    *ACCOUNTS.lock().unwrap_or_else(|e| e.into_inner()) = Some(locust_core::agent_accounts::register(Arc::new(accounts)));
+    reload(s);
+    match made {
+        Ok(max) => {
+            s.usage_readings.insert(
+                locust_core::agent_accounts::usage_key("claude", Some(&max)),
+                "weekly window 64% used · resets 2099-11-04T06:36:18.000Z · 5-hour window 15% left · as of 2026-11-23T10:00:00.000Z".into(),
+            );
+        }
+        Err(why) => s.agent_accounts.message = Some(why),
+    }
+}
+
+/// `--scene settings-accounts-light`: the same, in the light theme.
+pub(super) fn light_scene(s: &mut State) {
+    scene(s);
+    s.appearance = Some(false);
+}
+
 #[cfg(test)]
 #[path = "agent_accounts_card_tests.rs"]
 mod agent_accounts_card_tests;
