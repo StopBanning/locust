@@ -1327,6 +1327,21 @@ fn native_thread_models(s: &State) -> Option<String> {
         .then(|| teammate.id.clone())
 }
 
+#[cfg(test)]
+thread_local! {
+    /// A test's stand-in for `request_models` in `poll`, which never starts a real read of this computer's models.
+    static POLL_MODEL_REQUEST: std::cell::Cell<Option<fn(&mut State, String)>> = const { std::cell::Cell::new(None) };
+}
+
+/// The models read `poll` asks for: `request_models`, or a test's stand-in.
+fn poll_model_request() -> fn(&mut State, String) {
+    #[cfg(test)]
+    if let Some(stand_in) = POLL_MODEL_REQUEST.with(std::cell::Cell::get) {
+        return stand_in;
+    }
+    request_models
+}
+
 // The request wakes this poll when it lands. Tests can supply a fixture at this seam.
 fn request_native_thread_models(s: &mut State, request: impl FnOnce(&mut State, String)) -> bool {
     let Some(id) = native_thread_models(s) else { return false };
@@ -2587,7 +2602,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
     }
 
-    if !s.model_job.is_pending() && s.load_error.is_none() && !request_native_thread_models(s, request_models) {
+    if !s.model_job.is_pending() && s.load_error.is_none() && !request_native_thread_models(s, poll_model_request()) {
         let id =
             selected_conversation(s).and_then(|(t, _)| t.runtime.as_ref().map(|_| t.id.clone()));
         if let Some(id) = id && !s.models.contains_key(&id) {

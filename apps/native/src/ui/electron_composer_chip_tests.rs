@@ -226,3 +226,31 @@ fn the_visible_composer_requests_a_catalogue_only_until_the_worker_has_read_it()
     assert!(!request_native_thread_models(&mut s, |_, _| panic!("the worker answered")));
     assert_eq!(draw(s, &read), ["Claude · Medium"]);
 }
+
+// The window's own poll asks for that catalogue (main.rs `poll` -> request_native_thread_models). My lane check of job 36
+// removed the call there, and the test above, which calls the seam itself, still passed.
+#[test]
+fn the_windows_poll_asks_for_the_visible_composers_catalogue() {
+    struct Root(std::path::PathBuf);
+    impl Drop for Root {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+    thread_local! {
+        static ASKED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    let dir = Root(std::env::temp_dir().join(format!("locust-poll-catalogue-{}", locust_core::invariants::unique_nanos())));
+    std::fs::create_dir_all(dir.0.join("desktop")).unwrap();
+    let mut s = ownerless("claude", "account-default", None, false);
+    s.engine = Some(Kind::Native);
+    s.data = Some(store::Store::new(dir.0.join("native"), dir.0.join("desktop")).unwrap());
+    s.settings_panel.agents.as_mut().unwrap()[0].ready = true;
+    // A stand-in, so the poll never starts a real read of this computer's models.
+    POLL_MODEL_REQUEST.with(|r| r.set(Some(|_, id| ASKED.with(|a| a.borrow_mut().push(id)))));
+    let mut rt = Runtime::new(s, |_, _| rune::col(), (400.0, 300.0), Env::new(true, 1.0));
+    rt.update(|s, tx| {
+        crate::poll(s, 0.0, tx);
+    });
+    POLL_MODEL_REQUEST.with(|r| r.set(None));
+    assert_eq!(ASKED.with(|a| a.borrow().clone()), [LEDGER_TARGET.to_owned()], "the poll asked for the composer's catalogue");
+}
