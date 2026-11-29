@@ -593,11 +593,31 @@ fn select_teammate(s: &mut State, id: &str, tx: &mut Tx) {
     tx.scroll_to_bottom("messages");
 }
 
+#[cfg(test)]
+thread_local! {
+    /// A window test's wall clock: this base plus the window's own clock, so a minute passes as the test steps it.
+    pub(crate) static LABEL_WALL_BASE: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
+}
+
+/// How long after a minute begins the started label's wake comes: the window's clock and the wall's may drift apart a
+/// little, and a wake a moment early would find the old minute and ask for nothing more.
+const MINUTE_LATE: Duration = Duration::from_millis(50);
+
+/// The wall clock in seconds, where a conversation's started label reads its minute.
+fn label_wall_seconds(now: f64) -> f64 {
+    #[cfg(test)]
+    if let Some(base) = LABEL_WALL_BASE.with(std::cell::Cell::get) {
+        return base + now;
+    }
+    let _ = now;
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
+}
+
 fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
     // Ended ledgers stop reading disk. Refresh their date label on the clock alone.
     if let Some(pane) = s.ledger.as_mut() {
-        let minute = clock_seconds().div_euclid(60);
+        let minute = (label_wall_seconds(now).floor() as i64).div_euclid(60);
         if pane.snapshot.started_label.is_some() {
             if pane.snapshot.started_label_minute != minute {
                 let label = locust_core::time_marker::started_label(&pane.snapshot.started_at, chrono::Local::now().naive_local());
@@ -605,7 +625,11 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 pane.snapshot.started_label = label;
                 pane.snapshot.started_label_minute = minute;
             }
-            tx.wake_after(Duration::from_secs(60));
+            // One wake a minute, just after the next minute begins, however many polls ask (speed-3 row 3): a wake
+            // 60 s on from every poll brought every frame of a busy minute back the next minute, and the next.
+            if let Some(wake) = working_shimmer::next_grid_wake(label_wall_seconds(now), 1.0 / 60.0, &mut s.minute_wake) {
+                tx.wake_after(wake + MINUTE_LATE);
+            }
         }
     }
     if let Some(result) = s.ledger_job.take() {
@@ -4042,3 +4066,6 @@ mod no_keychain_in_tests;
 #[cfg(test)]
 #[path = "look/band_steps_window_tests.rs"]
 mod band_steps_window_tests;
+#[cfg(test)]
+#[path = "look/minute_wake_window_tests.rs"]
+mod minute_wake_window_tests;

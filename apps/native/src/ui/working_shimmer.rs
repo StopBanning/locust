@@ -21,9 +21,29 @@ const STEPS: f64 = 1000.0 / FRAME_MS as f64;
 /// A clock within this of a step is at it: a wake asked for a step lands there to within Rune's clock arithmetic.
 const AT_STEP: f64 = 1e-6;
 
+/// The step a clock at `now` stands in, on a grid of `rate` steps a second.
+pub(crate) fn grid_step(now: f64, rate: f64) -> i64 {
+    ((now + AT_STEP) * rate).floor() as i64
+}
+
+/// The wake for the next step of a grid of `rate` steps a second, on a clock now at `now`, unless one is asked for
+/// already (`asked`, the step it was asked for). A window's poll asks for its wakes on every poll; a wake of fixed
+/// length asked from each poll started a chain of its own at every frame something else drew (a hover, a landing
+/// reply, the rail's dot), and the chains never met (speed-3 rows 0 and 3). Asked here, every poll in a step shares the
+/// one wake at the step's end. The band and the sweep (20 a second), the orb (30), a room's answer clocks (1) and a
+/// conversation's started label (one a minute) take their wakes from it.
+pub(crate) fn next_grid_wake(now: f64, rate: f64, asked: &mut Option<i64>) -> Option<std::time::Duration> {
+    let next = grid_step(now, rate) + 1;
+    if asked.is_some_and(|step| step >= next) {
+        return None;
+    }
+    *asked = Some(next);
+    Some(std::time::Duration::from_secs_f64((next as f64 / rate - now).max(0.0)))
+}
+
 /// The step the window's clock `now` stands in.
 pub(crate) fn step(now: f64) -> i64 {
-    ((now + AT_STEP) * STEPS).floor() as i64
+    grid_step(now, STEPS)
 }
 
 /// Where the band and the sweep stand at `now`: the start of its step, on the window's own clock.
@@ -31,17 +51,10 @@ pub(crate) fn on_step(now: f64) -> f64 {
     step(now) as f64 / STEPS
 }
 
-/// The wake for the next step, unless one is asked for already (`asked`, the step it was asked for). Every poll while
-/// the band moves comes here, but the window holds one wake a step: a wake asked 50 ms from each poll started a chain
-/// of its own at every frame between two steps (a hover, a landing reply), and the chains never met, so a running row
-/// framed and rebuilt the window up to 60 times a second (speed-3 row 0).
+/// The wake for the band's and the sweep's next step (`next_grid_wake` at 20 steps a second): the window holds one
+/// wake a step however many polls ask (speed-3 row 1).
 pub(crate) fn next_step_wake(now: f64, asked: &mut Option<i64>) -> Option<std::time::Duration> {
-    let next = step(now) + 1;
-    if asked.is_some_and(|step| step >= next) {
-        return None;
-    }
-    *asked = Some(next);
-    Some(std::time::Duration::from_secs_f64((next as f64 / STEPS - now).max(0.0)))
+    next_grid_wake(now, STEPS, asked)
 }
 
 /// The gradient at `u` across its image (`dim 0%, dim 32%, primary 50%, dim 68%, dim 100%`).
