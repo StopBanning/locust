@@ -1991,6 +1991,9 @@ pub fn carry_with(
     teammate.model = model.map(str::to_owned);
     teammate.account = also.account.clone();
     let mut started_by = json!({"kind": "carry-on", "from": from});
+    if let Some(reason) = decision.reason {
+        started_by["for"] = json!(reason.word());
+    }
     if let Some(f) = &folder {
         started_by["folder"] = json!(f.to_string_lossy());
     }

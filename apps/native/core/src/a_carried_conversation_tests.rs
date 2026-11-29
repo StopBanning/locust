@@ -37,6 +37,7 @@ struct Fake {
     open: &'static str,
     /// The host holds the carried turn's route (`followUpRoute`); otherwise only its record is known.
     holds: bool,
+    real_carry: bool,
 }
 
 fn fixture() -> Fake {
@@ -60,6 +61,7 @@ fn fixture() -> Fake {
         started: Mutex::default(),
         open: "/wrong",
         holds: true,
+        real_carry: false,
     }
 }
 
@@ -118,9 +120,15 @@ impl Locust for Fake {
         true
     }
     fn models(&self) -> Vec<Value> {
+        if self.real_carry {
+            return vec![json!({"id": "gpt-6.1-sol", "runtime": "codex", "displayName": "GPT-6.1-Sol", "description": "", "supportedEfforts": []})];
+        }
         vec![json!({"id": "grok", "runtime": "cursor", "displayName": "Grok", "description": "", "supportedEfforts": ["low", "high"]})]
     }
-    fn carry_on(&self, _: &str, _: &str, _: Option<&str>, _: &crate::carry_on::CarryOnAlso) -> Result<(String, Option<String>), String> {
+    fn carry_on(&self, mission: &str, runtime: &str, model: Option<&str>, also: &crate::carry_on::CarryOnAlso) -> Result<(String, Option<String>), String> {
+        if self.real_carry {
+            return crate::engine_api::api().carry_with(mission, runtime, model, also).map(|(id, folder, _)| (id, folder));
+        }
         Err("not here".into())
     }
     // index.ts `followUpRoute`: the route the carried turn ran on, as the host holds it.
@@ -279,6 +287,17 @@ fn keeps_readable_text_beside_machine_status_for_working_approval_done_failed_an
 // case: offers a process crash after tools ran through the same card and door reason, without replaying uncertain actions
 #[test]
 fn offers_a_process_crash_after_tools_ran_through_the_same_card_and_door_reason_without_replaying_uncertain_actions() {
+    const CHILD: &str = "LOCUST_TEST_CARRY_PROCESS_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let name = concat!(module_path!(), "::offers_a_process_crash_after_tools_ran_through_the_same_card_and_door_reason_without_replaying_uncertain_actions");
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name.split_once("::").unwrap().1, "--nocapture"])
+            .env(CHILD, "1")
+            .output().unwrap();
+        let said = String::from_utf8_lossy(&result.stdout);
+        assert!(result.status.success() && said.contains("1 passed"), "{said}\n{}", String::from_utf8_lossy(&result.stderr));
+        return;
+    }
     let ran = vec![json!({"type": "tool.started", "payload": {}}), crash()];
     assert_eq!(stopped_for(Some("failed"), &ran), Some(Reason::Process));
     let refused = json!({"type": "run.failed", "payload": {"kind": "process-failed", "message": "connection refused"}});
@@ -302,6 +321,54 @@ fn offers_a_process_crash_after_tools_ran_through_the_same_card_and_door_reason_
         ];
         assert_eq!(stopped_for(Some("failed"), &events), None, "{kind}");
     }
+    let root = std::env::temp_dir().join(format!(
+        "locust-door-carry-process-{}-{}", std::process::id(), crate::invariants::unique_nanos()
+    ));
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+    let _scratch = Scratch(root.clone());
+    let store = Store::new(root.join("native"), root.join("electron")).unwrap();
+    let work = root.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let _engine = crate::native::hooks::install(store.clone(), Some((
+        PathBuf::from("python3"),
+        vec![concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/fixtures/m1-app-server.py").into(), "success".into()],
+    )));
+    store.save_json("teammates.json", &json!({
+        "schemaVersion": 1,
+        "teammates": [{"teammateId": "tm_carry", "name": "Carry", "hue": "lime", "role": "Custom",
+            "createdAt": "2026-11-20T00:00:00Z", "folder": work,
+            "route": {"runtime": "codex", "model": "gpt-6.1-sol", "mode": "ask"}}],
+        "missionOwners": {"tip": "tm_carry"}, "settings": {}
+    })).unwrap();
+    let mut writer = crate::ledger_write::LedgerWriter::create_runtime_with(
+        &store, "tip", "Fix it", "grok", "opencode", "opencode", &[], None,
+        &json!({"mode": "ask", "sandbox": "read-only"}),
+    ).unwrap();
+    writer.append("tool.started", json!({
+        "itemId": "c1", "toolKind": "command", "name": "shell", "command": "git status", "phase": "started"
+    }), None).unwrap();
+    writer.append("run.failed", json!({
+        "kind": "process-failed", "message": CRASH, "runtimeTerminal": "failed",
+        "process": {"exitCode":1,"signal":null,"stderr":"","stderrTruncated":false,"recordCount":1,
+            "inputDeliveryFailed":false,"outputLimitExceeded":false,"oversizedRecordsDropped":0,
+            "forcedTerminationAttempted":false,"terminationUnconfirmed":false,
+            "startedAt":"2026-11-20T00:00:00Z","finishedAt":"2026-11-20T00:00:01Z"}
+    }), None).unwrap();
+    drop(writer);
+    let mut host = fixture();
+    host.real_carry = true;
+    host.turns.get_mut().unwrap().get_mut("tip").unwrap().runtime = Some("opencode".into());
+    let door = Tools::new(host);
+    let answer = door.call("carry_on", &json!({"conversation_id":"root","runtime":"codex","model":"gpt-6.1-sol"}));
+    let id = reply(&answer)["conversation_id"].as_str().unwrap().to_owned();
+    let path = store.ledger_dir().unwrap().join(format!("{id}.jsonl"));
+    let written = crate::ledger::read_metadata(&path).expect("the actual carried turn reads back from disk");
+    assert_eq!(written.carried_on_for.as_deref(), Some("process"));
+    assert!(written.prompt.contains("never retry an irreversible action with an uncertain result."), "{}", written.prompt);
+    assert_eq!(written.mode.as_deref(), Some("ask"));
 }
 
 // The engine itself asks for the held route first: the effort a turn ran at lives nowhere else.

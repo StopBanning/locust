@@ -209,6 +209,46 @@ fn a_launch_held_to_free_routes_starts_a_free_route() {
     assert!(host.store.write_path(&started.conversation_id).unwrap().is_file(), "its turn is recorded");
 }
 
+// case: says it may not touch files, commands or the web
+#[test]
+fn a_free_only_window_starts_the_on_device_apple_model_but_not_a_paid_route() {
+    // The existing engine fake chooses its store/command for the process. Keep it in this test's own process.
+    const CHILD: &str = "LOCUST_APPLE_FREE_GATE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let checked = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "model_lists_tests::a_free_only_window_starts_the_on_device_apple_model_but_not_a_paid_route", "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&checked.stdout);
+        let stderr = String::from_utf8_lossy(&checked.stderr);
+        assert!(checked.status.success() && stdout.contains("1 passed"), "{stdout}\n{stderr}");
+        return;
+    }
+    let fake_apple = (
+        std::path::PathBuf::from("python3"),
+        vec![concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/fixtures/apple-model.py").into(), "echo".into()],
+    );
+    let host = host(Some(fake_apple));
+    let _held = hold_free_routes_for_test(true);
+    let refused = crate::native::send_from(job(&host, "claude", Some("sonnet")), Default::default()).err();
+    assert_eq!(
+        refused.as_deref(),
+        Some("This window was opened by a test drive that may only use free routes, and this route is not one. Nothing was started.")
+    );
+    assert_eq!(ledgers(&host), 0, "the paid ask must leave no turn");
+
+    let started = crate::native::send_from(job(&host, "apple", Some("apple-on-device")), Default::default())
+        .expect("the on-device model is free");
+    let path = host.store.write_path(&started.conversation_id).unwrap();
+    let ledger = std::fs::read_to_string(path).unwrap();
+    let record: serde_json::Value = serde_json::from_str(ledger.lines().next().unwrap()).unwrap();
+    assert_eq!(record["metadata"]["runtime"], "apple");
+    assert_eq!(record["metadata"]["model"], "apple-on-device");
+    // Electron's free-routes.ts counts the Apple runtime even without a named model.
+    assert!(is_free_route("apple", None));
+}
+
 // ---- a model of your own is unpriced, not free ----
 
 #[test]

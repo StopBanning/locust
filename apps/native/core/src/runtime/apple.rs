@@ -286,10 +286,16 @@ impl AppleNormalizer {
 
 // ---- the process ----------------------------------------------------------------------------------------------------
 
+/// An invalid JSON record is recoverable. Pipe/read errors and oversized records remain fatal.
+enum HelperRecord {
+    Json(Value),
+    Malformed,
+}
+
 pub struct Apple {
     child: Child,
     control: Arc<Control>,
-    lines: Receiver<io::Result<Value>>,
+    lines: Receiver<io::Result<HelperRecord>>,
     normal: AppleNormalizer,
     queued: VecDeque<Event>,
     stopping: Option<Instant>,
@@ -326,9 +332,12 @@ impl Apple {
                         if trimmed.is_empty() {
                             continue;
                         }
-                        let value = serde_json::from_str::<Value>(trimmed)
-                            .map_err(|_| err("Apple's on-device model helper sent malformed json"));
-                        match tx.try_send(value) {
+                        let record = match serde_json::from_str::<Value>(trimmed) {
+                            Ok(value) => HelperRecord::Json(value),
+                            // Keep the position, not the unreadable output or the parser's error.
+                            Err(_) => HelperRecord::Malformed,
+                        };
+                        match tx.try_send(Ok(record)) {
                             Ok(()) => {}
                             Err(mpsc::TrySendError::Full(_)) => {
                                 reader_control.fail(OVERFLOW_MESSAGE);
@@ -384,6 +393,22 @@ impl Apple {
         self.poll_exit();
     }
 
+    fn accept_record(&mut self, record: HelperRecord) {
+        match record {
+            HelperRecord::Json(value) => self.queued.extend(self.normal.accept(&value)),
+            HelperRecord::Malformed => {
+                self.normal.records += 1;
+                self.queued.push_back(AppleNormalizer::event("adapter.diagnostic", json!({
+                    "level": "warning",
+                    "code": "apple.malformed_record",
+                    "message": "A line from Apple's on-device model could not be read.",
+                    "terminal": false,
+                    "evidence": evidence_of("malformed", None),
+                })));
+            }
+        }
+    }
+
     fn finish(&mut self) {
         let cancelled = self.stopping.is_some() || self.cancelled();
         let control_failure = self.control.failure();
@@ -425,14 +450,14 @@ impl Runtime for Apple {
             return Ok(self.queued.pop_front());
         }
         match self.lines.recv_timeout(Duration::from_millis(50)) {
-            Ok(Ok(v)) => {
-                self.queued.extend(self.normal.accept(&v));
+            Ok(Ok(record)) => {
+                self.accept_record(record);
                 Ok(self.queued.pop_front())
             }
             Err(RecvTimeoutError::Timeout) => Ok(None),
             Ok(Err(_)) | Err(RecvTimeoutError::Disconnected) => {
-                while let Ok(Ok(v)) = self.lines.try_recv() {
-                    self.queued.extend(self.normal.accept(&v));
+                while let Ok(Ok(record)) = self.lines.try_recv() {
+                    self.accept_record(record);
                 }
                 self.await_exit(Duration::from_millis(500));
                 self.finish();

@@ -63,7 +63,7 @@ fn one_press_starts_the_task_from_the_start_on_the_agent_offered_told_why() {
     assert_eq!(started.len(), 1);
     assert_eq!(started[0]["runtime"], "codex");
     assert_eq!(started[0]["mode"], "accept-edits");
-    assert_eq!(started[0]["startedBy"], json!({"kind": "carry-on", "from": "claude"}));
+    assert_eq!(started[0]["startedBy"], json!({"kind": "carry-on", "from": "claude", "for": "provider"}));
     let prompt = started[0]["prompt"].as_str().unwrap_or_default();
     assert!(prompt.contains(&crate::carry_on::carry_on_prompt("claude", crate::carry_on::Reason::Provider)), "{prompt}");
 
