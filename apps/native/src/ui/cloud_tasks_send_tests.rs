@@ -230,7 +230,7 @@ fn chat_type_menu_offers_codex_cloud_and_choosing_it_opens_panel_without_org_env
         "choosing Cloud opens the panel beside the conversation"
     );
     assert!(
-        words(&rt).contains("Comparison: Cloud"),
+        words(&rt).contains("Chat mode: Cloud"),
         "chip should say Cloud"
     );
     assert_eq!(
@@ -246,7 +246,7 @@ fn chat_type_menu_offers_codex_cloud_and_choosing_it_opens_panel_without_org_env
     click(&mut rt, "compare-mode-chip");
     click(&mut rt, "compare-mode-direct");
     assert!(!rt.state.cloud.codex.on);
-    assert!(words(&rt).contains("Comparison: Direct"));
+    assert!(words(&rt).contains("Chat mode: Direct"));
 }
 
 #[test]

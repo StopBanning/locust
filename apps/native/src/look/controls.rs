@@ -335,7 +335,9 @@ pub fn composer_route_chip(l: &Look, lead: Option<El>, words: &str, free: bool, 
     if let Some(lead) = lead {
         e = e.child(lead);
     }
-    e = e.child(text(words.to_owned()).font(TextStyle::new(13.0, 400.0)).color(l.c("text-secondary")).truncate().shrink());
+    if !words.is_empty() {
+        e = e.child(text(words.to_owned()).font(TextStyle::new(13.0, 400.0)).color(l.c("text-secondary")).truncate().shrink());
+    }
     if free {
         e = e.child(
             row()

@@ -2288,10 +2288,23 @@ pub(super) fn asking_label(s: &State) -> Option<String> {
 pub(super) fn composer_mode_chip(s: &State, l: &crate::look::controls::Look) -> El {
     let cloud_on = s.cloud.on || s.cloud.codex.on;
     let label = if cloud_on { "Cloud" } else { s.compare.composer_mode.label() };
-    crate::look::controls::composer_chip(l, None, label, cloud_on || s.compare.composer_mode != CompareComposerMode::Direct)
+    // Composer.tsx `lc-control--chatmode`: the mode's glyph at 14 (a speech bubble for Direct), its name beside it only
+    // when it is not Direct, and a chevron; named "Chat mode: ..." for a screen reader (Colin's look of 28 Nov, row 51).
+    let glyph = if cloud_on {
+        &crate::look::icons::CLOUD
+    } else {
+        match s.compare.composer_mode {
+            CompareComposerMode::Direct => &crate::look::icons::MESSAGE,
+            CompareComposerMode::Compare => &crate::look::icons::COLUMNS,
+            CompareComposerMode::Blind => &crate::look::icons::EYE_OFF,
+        }
+    };
+    let words = if !cloud_on && s.compare.composer_mode == CompareComposerMode::Direct { "" } else { label };
+    let lead = crate::look::controls::glyph(l, glyph, 14.0, Some(l.c("text-secondary")));
+    crate::look::controls::composer_chip(l, Some(lead), words, true)
         .key("compare-mode-chip")
         .role("button")
-        .label(format!("Comparison: {label}"))
+        .label(format!("Chat mode: {label}"))
         .on_press(|s: &mut State| {
             s.compare.mode_menu = !s.compare.mode_menu;
             s.mode_menu = false;

@@ -67,7 +67,7 @@ fn ring_on(runtime: &str) -> rune::Runtime<State> {
     });
     let compact = locust_core::runtime_commands::CommandInfo { name: "compact".into(), description: String::new(), argument_hint: String::new() };
     s.runtime_commands.by_runtime.insert(runtime.into(), vec![compact]);
-    let mut rt = rune::Runtime::new(s, |s, _| control(s, &Palette::new(true)).unwrap(), (500.0, 900.0), rune::Env::new(true, 1.0));
+    let mut rt = rune::Runtime::new(s, |s, _| col().children(menu(s, &Palette::new(true))).children(control(s, &Palette::new(true))), (500.0, 900.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     rt
 }

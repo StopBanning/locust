@@ -183,7 +183,9 @@ pub(super) fn thread_view(s: &State, p: &Palette) -> El {
         }
         // The thread says a conversation is loading; the line over the message box does not say it again (Electron's
         // Composer.tsx has no words there while App.tsx `openMission` draws the conversation).
-        let said = if s.status == LOADING_CONVERSATION { String::new() } else { s.status.clone() };
+        // Nor while it rests: "Ready" is the window's own word, and Electron's composer says nothing over the box
+        // while idle (Colin's look of 28 Nov, docs/LIVE-ROWS-2026-11-28.md row 28).
+        let said = if s.status == LOADING_CONVERSATION || s.status == "Ready" { String::new() } else { s.status.clone() };
         status = status.child(
             text(said)
                 .font(type_::LABEL)
@@ -195,9 +197,7 @@ pub(super) fn thread_view(s: &State, p: &Palette) -> El {
         );
         // Electron shows no engine builder's label on conversation screens (LIVE2 #6); Kind::label() stays off-screen.
 
-        if let Some(context) = context_ring::control(s, p) {
-            status = status.child(context);
-        }
+        // The context ring is in the box's foot, beside the model chip (Composer.tsx `lc-composer__context`).
         let placeholder = if own_command::bang(&s.draft.text).is_some() {
             "Type a command".to_owned()
         } else {
@@ -963,7 +963,7 @@ pub(super) fn thread_view(s: &State, p: &Palette) -> El {
         let folder = teammate.folder.as_deref().or(s.home.folder_path.as_deref());
         let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).ok();
         let system = std::env::var("SystemRoot").ok();
-        let mode_btn = crate::look::controls::composer_chip(&l, None, mode_word, false)
+        let mode_btn = crate::look::controls::composer_chip(&l, None, mode_word, true)
             .key("mode-chip")
             .role("button")
             .label(format!("Mode: {}", locust_core::mode_facts::fact(&mode_now).name))
@@ -976,13 +976,16 @@ pub(super) fn thread_view(s: &State, p: &Palette) -> El {
             .center_y()
             .gap(10.0)
             .px(6.0)
+            // Composer.tsx `lc-composer__under`: the chat mode first, then the permission mode, then the folder.
+            .child(crate::compare_view::composer_mode_chip(s, &l))
             .child(crate::hover::tip(s, &l, "mode-chip-tip", &mode_tip, el().child(mode_btn)))
             .child(
                 folder_chip(&l, folder, home.as_deref(), cfg!(windows), system.as_deref())
                     .on_press(|s: &mut State| s.reference_menu = !s.reference_menu),
             )
-            .child(crate::compare_view::composer_mode_chip(s, &l))
             .child(rune::spacer())
+            // ContextRing.tsx: how full the model's context is, a ring just before the model chip.
+            .children(context_ring::control(s, p))
             .child(chip);
         if let Some(chips) = crate::reference_chips::view(s, &l, teammate) {
             composer_stack = composer_stack.child(chips);
@@ -1025,6 +1028,10 @@ pub(super) fn thread_view(s: &State, p: &Palette) -> El {
         }
         if s.mode_menu {
             picker = picker.child(row().w_full().px(6.0).child(mode_menu(s, &l, teammate, &mode_now)));
+        }
+        if let Some(menu) = context_ring::menu(s, p) {
+            // Over the ring, at the foot's right (ContextRingMenu opens upward from its ring).
+            picker = picker.child(row().w_full().px(6.0).justify_end().child(menu));
         }
         if let Some(cmenu) = crate::compare_view::composer_mode_menu(s, &l) {
             picker = picker.child(row().w_full().px(6.0).child(cmenu));
@@ -1972,3 +1979,7 @@ fn composer_line_height() -> f32 {
 #[cfg(test)]
 #[path = "loading_said_once_tests.rs"]
 mod loading_said_once_tests;
+
+#[cfg(test)]
+#[path = "the_box_foot_reads_like_electrons_tests.rs"]
+mod the_box_foot_reads_like_electrons_tests;

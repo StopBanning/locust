@@ -38,7 +38,7 @@ fn conversation(listed: &str) -> State {
 }
 
 fn ring(s: State) -> rune::Runtime<State> {
-    let mut rt = rune::Runtime::new(s, |s, _| col().children(crate::context_ring::control(s, &Palette::new(true))), (500.0, 900.0), rune::Env::new(true, 1.0));
+    let mut rt = rune::Runtime::new(s, |s, _| col().children(crate::context_ring::menu(s, &Palette::new(true))).children(crate::context_ring::control(s, &Palette::new(true))), (500.0, 900.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     rt
 }
@@ -111,7 +111,7 @@ fn is_a_button_that_opens_a_menu_when_compact_now_can_be_offered() {
     let mut rt = ring(conversation("claude"));
     let button = element(&rt, "context-ring");
     assert_eq!(button.role, "button");
-    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Context: 164k of 200k used, 82%")));
+    assert_eq!(element(&rt, "context-ring").label.as_deref(), Some("Context: 164k of 200k used, 82%"));
     assert!(rt.find("context-ring-menu").is_none(), "shut until pressed");
     press_ring(&mut rt);
     assert!(rt.find("context-ring-menu").is_some(), "pressed, it opens its menu");
@@ -137,7 +137,7 @@ fn stays_a_picture_where_it_cannot() {
     let mut rt = ring(conversation("codex"));
     let picture = element(&rt, "context-ring");
     assert_ne!(picture.role, "button");
-    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Context: 164k of 200k used, 82%")));
+    assert_eq!(element(&rt, "context-ring").label.as_deref(), Some("Context: 164k of 200k used, 82%"));
     press_ring(&mut rt);
     assert!(rt.find("context-ring-menu").is_none(), "pressing a picture opens nothing");
 }
@@ -185,7 +185,7 @@ fn ring_after(dir: &Dir, tip: &str) -> Option<String> {
     pane.snapshot = snapshot;
     let rt = ring(s);
     rt.find("context-ring")?;
-    rt.elements().into_iter().filter_map(|e| e.text).find(|t| t.starts_with("Context:")).map(|t| t.split(" — ").next().unwrap_or_default().to_owned())
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some("context-ring")).and_then(|e| e.label).map(|t| t.split(" — ").next().unwrap_or_default().to_owned())
 }
 
 fn dir() -> Dir {
