@@ -100,3 +100,31 @@ fn the_windows_poll_notices_a_run_while_the_conversation_is_open() {
     });
     assert!(!rt.state.ledger_restored, "the window's poll saw the run and the conversation is live");
 }
+
+fn press(rt: &mut rune::Runtime<State>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} is drawn"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.016);
+}
+
+fn words(rt: &rune::Runtime<State>) -> Vec<String> {
+    rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| e.text).collect()
+}
+
+// One press on Details opens the receipt with its rows showing, as Electron's ReceiptCard does with its single `open`
+// state (Thread.tsx: `routine && !open` draws Details; the card's rows draw under `open`). The dot's job 39 found Rust
+// took two presses; pressing the summary folds it back to Details.
+#[test]
+fn one_press_on_details_opens_the_receipt_and_its_summary_folds_it_back() {
+    let mut rt = rune::Runtime::new(state(true), |s, _| crate::thread_view(s, &Palette::new(true)), (1000.0, 800.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    press(&mut rt, "receipt-details");
+    let shown = words(&rt);
+    for label in ["Runtime", "Ran on", "Run", "Checkpoints", "Ledger"] {
+        assert!(shown.iter().any(|w| w == label), "{label} shows after one press on Details: {shown:?}");
+    }
+    press(&mut rt, "receipt-summary");
+    let drawn = rt.elements();
+    assert!(has(&drawn, "receipt-details") && !has(&drawn, "durable-receipt"), "the summary folds it back to Details");
+}

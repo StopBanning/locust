@@ -253,7 +253,10 @@ pub(super) fn receipt(s: &State, items: &[Item], p: &Palette) -> Option<El> {
         return Some(card);
     }
     let l = crate::look::controls::Look::new(p.dark);
-    let key = format!("receipt-shown:{}", snap.tip);
+    // ONE open state, as Electron's ReceiptCard has (`open`): "Details" opens the card with its rows already showing, and
+    // the card's summary folds it back to "Details" (the dot's job 39: Rust took two presses). The same under a limit,
+    // where the receipt folds to Details too (review change 2).
+    let key = format!("receipt:{}", snap.tip);
     let shown = s.activity_open.get(&key).copied().unwrap_or(false);
     if routine && !limit && shown {
         return Some(card);
