@@ -182,7 +182,7 @@ fn drawn(rt: &Runtime<State>) -> Vec<String> {
         .filter(|e| !e.exiting)
         .filter_map(|e| {
             let key = e.key?;
-            (key.starts_with("recent-") || (key.starts_with("sidebar-room-") && !key.starts_with("sidebar-room-title-") && !key.starts_with("sidebar-room-mark-") && !key.starts_with("sidebar-room-working-")))
+            (key.starts_with("recent-") || (key.starts_with("sidebar-room-") && !key.starts_with("sidebar-room-title-") && !key.starts_with("sidebar-room-mark-") && !key.starts_with("sidebar-room-working-") && !key.starts_with("sidebar-room-dot-")))
                 .then_some((e.rect[1], key))
         })
         .collect();
@@ -224,6 +224,8 @@ fn the_sidebar_draws_a_room_as_one_row_among_its_conversations_and_opens_it() {
     let room = rect(&rt, "sidebar-room-room_release");
     assert_eq!(room[3], 32.0);
     assert_eq!(rect(&rt, "sidebar-room-title-room_release")[0], rect(&rt, "conversation-title-mission_other_new")[0]);
+    // Its dot's slot where a conversation's is, at the left (Sidebar.tsx `roomRow`: the quiet dot when nothing runs).
+    assert_eq!(rect(&rt, "sidebar-room-dot-room_release")[0], rect(&rt, "conversation-dot-mission_other_new")[0]);
     assert_eq!(rect(&rt, "sidebar-room-mark-room_release")[2], 20.0);
     let help = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("sidebar-room-room_release")).and_then(|e| e.help);
     assert_eq!(help.as_deref(), Some("Release: a room with Wren and Booty"));

@@ -120,6 +120,14 @@ pub(super) fn room_row(s: &State, p: &Palette, room: &PublicRoom, answers: &[&Si
         .role("button")
         .label(room.name.clone())
         .help(format!("{}: a room with {}", room.name, members.join(" and ")))
+        // The dot's slot at the left, as a conversation's (Sidebar.tsx `roomRow`): its footprint kept empty while an
+        // answer runs (`.lc-conv__working`), else the quiet completed dot (`lc-dot lc-tone-blue is-quiet`).
+        .child(if running {
+            el().size(super::ROW_DOT, super::ROW_DOT).a11y_hidden().key(format!("sidebar-room-working-{rid}"))
+        } else {
+            el().size(super::ROW_DOT, super::ROW_DOT).radius(super::ROW_DOT / 2.0).fill(rune::Color::TRANSPARENT).a11y_hidden()
+                .key(format!("sidebar-room-dot-{rid}"))
+        })
         .child(
             row().key(format!("sidebar-room-mark-{rid}")).size(OWNER_FACE, OWNER_FACE).center().a11y_hidden()
                 .child(crate::look::controls::glyph(&l, &crate::look::icons::USERS, 13.0, Some(l.c("text-muted")))),
@@ -132,8 +140,6 @@ pub(super) fn room_row(s: &State, p: &Palette, room: &PublicRoom, answers: &[&Si
                 .truncate()
                 .key(format!("sidebar-room-title-{rid}")),
         )
-        // The working footprint while it works (`.lc-conv__working`), kept empty as a conversation's is.
-        .children(running.then(|| el().size(6.0, 6.0).a11y_hidden().key(format!("sidebar-room-working-{rid}"))))
         .on_press(move |s: &mut State| crate::room_screen::open_room(s, rid.clone()))
 }
 
