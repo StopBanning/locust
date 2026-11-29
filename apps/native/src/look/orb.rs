@@ -40,13 +40,13 @@ fn preset(state: &str, surface: Surface) -> Option<Preset> {
     Some(Preset { shape, size, speed })
 }
 
+/// How often a turning orb is redrawn: Electron's frame beat (frameBeat.ts:41, Orb.tsx:219), 30 a second, on a grid of
+/// the window's own clock.
 const FPS: f64 = 30.0;
 const STILL_TIME: f64 = 0.6;
 const PAINT_DOWN_FACTOR: usize = 4;
 const PIXELS_PER_POINT: usize = 2;
 
-/// How often a turning orb is redrawn: Electron's frame beat (frameBeat.ts:41, Orb.tsx:219), 30 a second.
-pub(crate) const FRAME_MS: u64 = 33;
 
 fn sample_time(preset: &Preset, tick: Option<u64>) -> f64 {
     tick.map_or(STILL_TIME, |tick| tick as f64 * preset.speed / FPS)
@@ -73,6 +73,11 @@ struct Orbs {
     tick: u64,
     /// Every redraw, for the window's own tests.
     drawn: u64,
+    /// The beat this window has a wake for (`working_shimmer::next_grid_wake`).
+    asked: Option<i64>,
+    /// Every wake asked, for the window's own tests.
+    #[cfg(test)]
+    wakes: u64,
 }
 
 thread_local! {
@@ -84,10 +89,28 @@ thread_local! {
 /// behind; the Rust orb was given a clock only while the window was in front and otherwise drew one still pose, so side
 /// by side it froze (REVIEW-visual-live-rust-2026-11-26.md, Motion). Each orb is now one image redrawn in place on a
 /// 33 ms beat while a turn runs (`Pixels::set` wakes only what shows it), never by rebuilding the window's view. At rest
-/// the set is empty: nothing is drawn and no beat is asked for. Called from the window's poll; true while an orb turns,
-/// so the poll asks to be woken for the next beat.
-pub(crate) fn tick(s: &crate::State, now: f64) -> bool {
-    advance(crate::messages::live_sweeping(s) && moving(s), now)
+/// the set is empty: nothing is drawn and no beat is asked for. Called from the window's poll: while an orb turns, the
+/// wake for its next beat, once a beat however many polls come in it (speed-3 row 3: a wake 33 ms on from every poll
+/// started a chain of its own at every frame something else drew).
+pub(crate) fn tick(s: &crate::State, now: f64) -> Option<std::time::Duration> {
+    if !advance(crate::messages::live_sweeping(s) && moving(s), now) {
+        return None;
+    }
+    ORBS.with(|orbs| {
+        let mut orbs = orbs.borrow_mut();
+        let wake = crate::working_shimmer::next_grid_wake(now, FPS, &mut orbs.asked);
+        #[cfg(test)]
+        if wake.is_some() {
+            orbs.wakes += 1;
+        }
+        wake
+    })
+}
+
+/// How many beat wakes the orbs have asked on this thread (the window's own tests).
+#[cfg(test)]
+pub(crate) fn wakes_asked() -> u64 {
+    ORBS.with(|orbs| orbs.borrow().wakes)
 }
 
 /// Whether an orb on screen moves: not under reduced motion, and not once Stop is pressed and the stop has not landed
@@ -104,7 +127,7 @@ fn advance(turning: bool, now: f64) -> bool {
             orbs.turning.clear();
             return false;
         }
-        let tick = (now.max(0.0) * FPS) as u64;
+        let tick = crate::working_shimmer::grid_step(now.max(0.0), FPS).max(0) as u64;
         orbs.tick = tick;
         let mut drawn = 0;
         for orb in orbs.turning.values_mut().filter(|orb| orb.tick != tick) {
