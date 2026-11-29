@@ -215,6 +215,26 @@ fn a_replys_code_block_is_mono_caption_on_its_own_line() {
     near(words(&rt, "let total = cart.sum();").rect[3], token("text-mono-caption", None) * leading, "a line of code");
 }
 
+// The other half of the case above: the padding, which that test never measured (my lane check of Type 1 changed the
+// block's padding and only an unrelated test noticed). Electron's later `.lc-code` rule: `padding: 10px var(--lc-space-5)`
+// inside a 1px border, so the code's words stand 11 down and 13 in from the card's outer edge.
+#[test]
+fn a_replys_code_block_is_padded_10_by_12_inside_its_border() {
+    let code = last_rule(".lc-code", "padding");
+    assert_eq!(value(code, "padding"), "10px var(--lc-space-5)");
+    assert_eq!(value(code, "border"), "1px solid var(--lc-border-card)");
+    let rt = window("Run this:\n\n```\nlet total = cart.sum();\n```");
+    let line = words(&rt, "let total = cart.sum();").rect;
+    // The card: the smallest painted element around the code's words.
+    let card = rt.elements().into_iter()
+        .filter(|e| e.fill.a > 0.0 && e.radius > 0.0 && e.rect[0] <= line[0] && e.rect[1] <= line[1]
+            && e.rect[0] + e.rect[2] >= line[0] + line[2] && e.rect[1] + e.rect[3] >= line[1] + line[3])
+        .min_by(|a, b| (a.rect[2] * a.rect[3]).total_cmp(&(b.rect[2] * b.rect[3])))
+        .expect("a painted card around the code");
+    near(line[0] - card.rect[0], 1.0 + token("space-5", None), "the code's words in from the card's edge");
+    near(line[1] - card.rect[1], 1.0 + 10.0, "the code's first line down from the card's edge");
+}
+
 // case: .lc-list is 20 in, its items 4 apart
 #[test]
 fn a_replys_list_is_20_in_and_its_items_4_apart() {
