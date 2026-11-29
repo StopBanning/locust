@@ -264,6 +264,40 @@ fn sends_the_prompt_on_its_input_and_writes_the_answer_into_the_ledger() {
     reads_back(&store, "apple_turn", "completed", Some("You said: What is a rebase?"));
 }
 
+// case: a line it cannot read is said, not dropped
+#[test]
+fn the_helper_names_an_unreadable_line_and_keeps_the_answer_that_follows() {
+    let temp = Temp::new();
+    let store = Store::new(temp.0.join("native"), temp.0.join("electron")).unwrap();
+    std::fs::create_dir_all(store.electron()).unwrap();
+    let mut command = Command::new("python3");
+    command.arg(fake()).arg("malformed").current_dir(&temp.0);
+    let mut rt = Apple::spawn(&mut command).unwrap();
+    let t = turn(temp.0.clone(), "What happened?", Mode::Ask);
+    let mut writer =
+        LedgerWriter::create_runtime(&store, "apple_turn", &t.prompt, apple::APPLE_MODEL, "fake-apple", "apple", &[], None)
+            .unwrap();
+    rt.start(&t).unwrap();
+    let events = drive(&mut rt, &mut writer);
+    assert_eq!(kinds(&events), [
+        "step.started", "message.delta", "adapter.diagnostic", "message.delta",
+        "message.delta", "step.completed", "run.completed",
+    ]);
+    assert_eq!(events[1].payload["text"], "Still ");
+    assert_eq!(events[2].payload["level"], "warning");
+    assert_eq!(events[2].payload["code"], "apple.malformed_record");
+    assert_eq!(events[2].payload["message"], "A line from Apple's on-device model could not be read.");
+    assert_eq!(events[2].payload["terminal"], false);
+    assert_eq!(events[3].payload["text"], "here.");
+    assert_eq!(events[4].payload["text"], "Still here.");
+    assert_eq!(events[4].payload["final"], true);
+    assert_eq!(events[6].payload["process"]["recordCount"], 4);
+    let record = std::fs::read_to_string(store.write_path("apple_turn").unwrap()).unwrap();
+    assert!(record.contains("apple.malformed_record"));
+    assert!(!record.contains("PRIVATE_UNREADABLE_FIXTURE"));
+    reads_back(&store, "apple_turn", "completed", Some("Still here."));
+}
+
 #[test]
 fn a_refusal_from_the_helper_ends_the_turn_with_its_words() {
     let temp = Temp::new();

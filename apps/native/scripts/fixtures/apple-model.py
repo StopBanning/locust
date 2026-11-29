@@ -4,6 +4,7 @@
 argv[1] picks the answer:
   echo         the prompt it was sent, back, in two deltas, then done
   replace      a delta, then a replace that rewrites it, then done
+  malformed    an invalid record between two valid deltas, then done
   error:KIND   an error line of that kind (unavailable takes a reason after a second colon), exit 1
   silent       exits 3 having said nothing
   slow         one delta, then waits to be stopped
@@ -29,6 +30,11 @@ if mode == "echo":
     say(type="delta", text=answer[:half])
     say(type="delta", text=answer[half:])
     say(type="done", text=answer)
+elif mode == "malformed":
+    say(type="delta", text="Still ")
+    print("not json: PRIVATE_UNREADABLE_FIXTURE", flush=True)
+    say(type="delta", text="here.")
+    say(type="done", text="Still here.")
 elif mode == "replace":
     say(type="delta", text="Red, blue")
     say(type="replace", text="Red, yellow, blue.")
