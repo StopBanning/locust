@@ -89,7 +89,7 @@ fn opus_row() -> serde_json::Value {
 #[test]
 fn a_conversation_with_no_teammate_on_opus_reads_the_version_and_its_level() {
     let words = chip_reads("claude", "opus", &[("opus", "Opus 5.5")], Some("claude-opus-5-5-20260901"), &[opus_row()]);
-    assert_eq!(words, ["Opus 5.5 · Medium"]);
+    assert_eq!(words, ["Opus 5.5", "· Medium"]);
 }
 
 // case: is the version the alias means, until a run on it says otherwise
@@ -97,7 +97,7 @@ fn a_conversation_with_no_teammate_on_opus_reads_the_version_and_its_level() {
 #[test]
 fn the_id_a_run_reported_is_said_as_its_version() {
     let words = chip_reads("claude", "opus", &[("opus", "Opus 5.5")], Some("claude-opus-5-5"), &[opus_row()]);
-    assert_eq!(words, ["Opus 5.5 · Medium"]);
+    assert_eq!(words, ["Opus 5.5", "· Medium"]);
     // A route stored on the resolved id itself, which the catalogue folds under its alias: Electron's `modelFamily`
     // finds no row, so the version alone, with no level claimed (Composer.tsx `effortPhrase`).
     let words = chip_reads("claude", "claude-opus-5-5", &[("opus", "Opus 5.5")], None, &[opus_row()]);
@@ -112,7 +112,7 @@ fn a_codex_route_reads_its_name_and_level_not_the_id_its_run_reported() {
     let row = json!({"id": "gpt-6.2-sol", "runtime": "codex", "displayName": "gpt-6.2-sol", "description": "",
         "supportedEfforts": ["low", "medium", "high", "xhigh"]});
     let words = chip_reads("codex", "gpt-6.2-sol", &[("gpt-6.2-sol", "gpt-6.2-sol")], Some("gpt-6.2-sol-2026-11-01"), &[row]);
-    assert_eq!(words, ["GPT-6.2 Sol · Medium"]);
+    assert_eq!(words, ["GPT-6.2 Sol", "· Medium"]);
 }
 
 // case: never takes an identifier for a name (seen on the probe: "nemotron-3-ultra-free" in the chip)
@@ -123,7 +123,7 @@ fn an_opencode_free_route_is_spelt_with_free_as_its_own_tag() {
         "description": "Free · no sign-in", "supportedEfforts": ["low", "medium", "high"]});
     let listed = [("opencode/nemotron-3-ultra-free", "nemotron-3-ultra-free")];
     let words = chip_reads("opencode", "opencode/nemotron-3-ultra-free", &listed, None, &[row]);
-    assert_eq!(words, ["Nemotron 3 Ultra · Medium", "Free"]);
+    assert_eq!(words, ["Nemotron 3 Ultra", "Free", "· Medium"]);
 }
 
 // case: has nothing to show when the model reports no levels
@@ -133,7 +133,7 @@ fn fixed_is_said_only_when_the_catalogue_lists_no_levels() {
     let row = json!({"id": "claude-opus-4-5", "runtime": "claude", "displayName": "Opus 4.5", "description": "This version, always",
         "supportedEfforts": [], "older": true});
     let words = chip_reads("claude", "claude-opus-4-5", &[("claude-opus-4-5", "Opus 4.5")], None, &[opus_row(), row]);
-    assert_eq!(words, ["Opus 4.5 · Fixed"]);
+    assert_eq!(words, ["Opus 4.5", "· Fixed"]);
 }
 
 // Composer.tsx `effortIsGenuinelyFixed` ("Only true once the catalog has actually answered for THIS model"): before this
@@ -154,5 +154,5 @@ fn the_level_shown_is_the_catalogues_own_default_where_it_names_one() {
     let row = json!({"id": "gpt-6.2-sol", "runtime": "codex", "displayName": "gpt-6.2-sol", "description": "",
         "supportedEfforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "high"});
     let words = chip_reads("codex", "gpt-6.2-sol", &[("gpt-6.2-sol", "gpt-6.2-sol")], None, &[row]);
-    assert_eq!(words, ["GPT-6.2 Sol · High"]);
+    assert_eq!(words, ["GPT-6.2 Sol", "· High"]);
 }

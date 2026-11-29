@@ -83,7 +83,7 @@ fn codex_model() -> Value {
 fn a_conversation_without_a_teammate_names_claude_and_the_runs_high_effort() {
     let mut s = ownerless("claude", "account-default", Some("high"), true);
     catalogue(&mut s, &claude_default(), false);
-    assert_eq!(draw(s, &[claude_default()]), ["Claude · High"]);
+    assert_eq!(draw(s, &[claude_default()]), ["Claude", "· High"]);
 }
 
 // case: names the model the default turned out to be, once a run has said
@@ -92,7 +92,7 @@ fn a_conversation_without_a_teammate_names_claude_and_the_runs_high_effort() {
 fn a_default_that_has_answered_names_the_runtime_and_its_model() {
     let mut s = ownerless("claude", "account-default", Some("high"), false);
     s.resolved_model_names.insert("claude:account-default".into(), "claude-opus-5-5".into());
-    assert_eq!(draw(s, &[claude_default()]), ["Claude / Opus 5.5 · High"]);
+    assert_eq!(draw(s, &[claude_default()]), ["Claude", "/", "Opus 5.5", "· High"]);
 }
 
 // case: takes the runtime's spelling of the same name
@@ -105,7 +105,7 @@ fn codec_names_its_own_model_and_the_level_it_was_given() {
         "runtime":"codex", "model":"gpt-6.1-sol", "mode":"ask", "effort":"high"
     }}]});
     catalogue(&mut s, &model, true);
-    assert_eq!(draw(s, &[model]), ["GPT-6.1-Sol · High"]);
+    assert_eq!(draw(s, &[model]), ["GPT-6.1-Sol", "· High"]);
 }
 
 // case: joins them the way the reference does
@@ -113,11 +113,11 @@ fn codec_names_its_own_model_and_the_level_it_was_given() {
 #[test]
 fn the_composer_draws_the_named_model_with_the_turns_level_and_fast() {
     let haiku = json!({"runtime":"claude", "id":"haiku", "displayName":"Haiku 5.5", "supportedEfforts":LEVELS});
-    assert_eq!(draw(ready("claude", "haiku"), &[haiku]), ["Haiku 5.5 · Medium"]);
+    assert_eq!(draw(ready("claude", "haiku"), &[haiku]), ["Haiku 5.5", "· Medium"]);
     let opus = json!({"runtime":"claude", "id":"opus", "displayName":"Opus 5.5", "supportedEfforts":["medium","high","high-fast"]});
     let mut s = ready("claude", "opus");
     s.picks.insert("tm_codec".into(), TurnPick { model: "opus".into(), effort: Some("high-fast".into()), runtime: None, account: None });
-    assert_eq!(draw(s, &[opus]), ["Opus 5.5 · High · Fast"]);
+    assert_eq!(draw(s, &[opus]), ["Opus 5.5", "· High · Fast"]);
 }
 
 // case: leaves the name alone when there is no effort to state
@@ -134,7 +134,7 @@ fn the_chip_does_not_claim_a_level_before_the_catalogue_answers() {
 fn a_catalogue_that_answers_with_no_levels_says_fixed() {
     let model = json!({"runtime":"claude", "id":"claude-opus-4-5", "displayName":"Opus 4.5", "supportedEfforts":[]});
     let s = ownerless("claude", "claude-opus-4-5", Some("high"), true);
-    assert_eq!(draw(s, &[model]), ["Opus 4.5 · Fixed"]);
+    assert_eq!(draw(s, &[model]), ["Opus 4.5", "· Fixed"]);
 }
 
 // case: splits a trailing Free off the name
@@ -143,7 +143,7 @@ fn a_catalogue_that_answers_with_no_levels_says_fixed() {
 fn free_is_a_separate_tag_next_to_the_name() {
     let id = "opencode/muse-spark-1.3-contributor-free";
     let model = json!({"runtime":"opencode", "id":id, "displayName":"Muse Spark 1.3 Contributor Free", "supportedEfforts":[]});
-    assert_eq!(draw(ownerless("opencode", id, None, false), &[model]), ["Muse Spark 1.3 Contributor · Fixed", "Free"]);
+    assert_eq!(draw(ownerless("opencode", id, None, false), &[model]), ["Muse Spark 1.3 Contributor", "Free", "· Fixed"]);
 }
 
 // No separate Electron case. Composer.tsx:3013–3018 does not put a different sign-in's model on an added account.
@@ -156,7 +156,7 @@ fn an_added_account_does_not_borrow_the_default_model_of_the_computer() {
     s.agent_accounts.accounts.push(Account { id: account.into(), agent: Agent::Claude, name: "max".into(), state: AccountState::Ready });
     s.settings_panel.settings.account_on_chip = true;
     s.resolved_model_names.insert("claude:account-default".into(), "claude-opus-5-5".into());
-    assert_eq!(draw(s, &[claude_default()]), ["Claude · max · Medium"]);
+    assert_eq!(draw(s, &[claude_default()]), ["Claude · max", "· Medium"]);
 }
 
 // No separate Electron case. Composer.tsx:1613–1617 follows the live route.
@@ -164,7 +164,7 @@ fn an_added_account_does_not_borrow_the_default_model_of_the_computer() {
 fn the_chip_reads_the_running_route_even_if_the_next_turn_was_picked() {
     let mut s = ownerless("claude", "account-default", Some("high"), true);
     s.picks.insert(LEDGER_TARGET.into(), TurnPick { model: "haiku".into(), effort: Some("low".into()), runtime: None, account: None });
-    assert_eq!(draw(s, &[claude_default()]), ["Claude · High"]);
+    assert_eq!(draw(s, &[claude_default()]), ["Claude", "· High"]);
 }
 
 fn owned_with_prior(effort: Option<&str>, running: bool) -> State {
@@ -183,11 +183,11 @@ fn a_finished_conversation_keeps_its_effort_ahead_of_the_teammates_next_default(
     let model = codex_model();
     let mut native = owned_with_prior(Some("high"), false);
     catalogue(&mut native, &model, true);
-    assert_eq!(draw(native, &[model.clone()]), ["GPT-6.1-Sol · High"]);
+    assert_eq!(draw(native, &[model.clone()]), ["GPT-6.1-Sol", "· High"]);
 
     let mut electron = owned_with_prior(None, false);
     catalogue(&mut electron, &model, true);
-    assert_eq!(draw(electron, &[model]), ["GPT-6.1-Sol · Low"]);
+    assert_eq!(draw(electron, &[model]), ["GPT-6.1-Sol", "· Low"]);
 }
 
 // No separate Electron case. Composer.tsx:1617,1653–1655.
@@ -196,7 +196,7 @@ fn the_teammates_next_level_is_not_shown_for_the_running_model() {
     let model = codex_model();
     let mut s = owned_with_prior(None, true);
     catalogue(&mut s, &model, true);
-    assert_eq!(draw(s, &[model]), ["GPT-6.1-Sol · Medium"]);
+    assert_eq!(draw(s, &[model]), ["GPT-6.1-Sol", "· Medium"]);
 }
 
 // No separate Electron case. App.tsx:2705–2722 requests the catalogue on discovery.
@@ -224,7 +224,7 @@ fn the_visible_composer_requests_a_catalogue_only_until_the_worker_has_read_it()
         read.push(model);
     }));
     assert!(!request_native_thread_models(&mut s, |_, _| panic!("the worker answered")));
-    assert_eq!(draw(s, &read), ["Claude · Medium"]);
+    assert_eq!(draw(s, &read), ["Claude", "· Medium"]);
 }
 
 // The window's own poll asks for that catalogue (main.rs `poll` -> request_native_thread_models). My lane check of job 36

@@ -40,7 +40,7 @@ fn send_circle_source() -> &'static str {
 fn is_a_disc_with_no_border_its_ring_and_glow_drawn_inside_the_edge() {
     let body = send_circle_source();
     let stop_arm = body.split("SendState::Stop =>").nth(3).expect("stop styling arm");
-    let stop_arm = stop_arm.split("_ =>").next().expect("stop arm before fallback");
+    let stop_arm = stop_arm.split("SendState::Ready =>").next().expect("stop arm before fallback");
     assert!(!stop_arm.contains(".border("), "the stop disc draws no border: {stop_arm}");
     assert!(stop_arm.contains(".radius(999.0)"), "a pill/disc radius: {stop_arm}");
     assert!(stop_arm.contains(r#"ring(1.0, l.c("border-card"))"#), "inset 1px card ring: {stop_arm}");
