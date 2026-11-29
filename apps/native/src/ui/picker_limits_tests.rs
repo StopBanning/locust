@@ -112,3 +112,50 @@ fn a_closed_pickers_positive_answer_cannot_clear_the_reopened_picker() {
     tick(&mut rt, ms("2026-11-17T20:11:00Z"));
     assert!(at_limit(&rt, AGY_ROW), "not an answer for the new request");
 }
+
+// The window's own poll lifts a badge whose reset has passed (main.rs `poll` -> picker_limits::poll). My lane check of
+// job 38 removed that call, and the tests above, which call poll themselves, still passed.
+#[test]
+fn the_windows_poll_lifts_a_badge_whose_reset_has_passed() {
+    let mut rt = open(OUT);
+    // Set up already, so the poll installs no browser tools for the whole test process.
+    rt.state.browser.initialized = true;
+    assert!(at_limit(&rt, AGY_ROW));
+    rt.update(|s, tx| {
+        crate::poll(s, 0.0, tx);
+    });
+    rt.frame(0.0);
+    assert!(!at_limit(&rt, AGY_ROW), "the window's poll took off a badge whose reset passed on 22 Nov");
+}
+
+// Opening the picker for real reads the store's limits (main.rs `open_models` -> picker_limits::opened). My lane check
+// of job 38 removed that call and no test noticed. Codex, not Antigravity: opening on an Antigravity limit also starts a
+// live usage read, which a test must not.
+#[test]
+fn opening_the_picker_reads_the_stores_limits() {
+    let dir = std::env::temp_dir().join(format!("locust-picker-open-{}", locust_core::invariants::unique_nanos()));
+    let ledger = dir.join("native/mission-ledger");
+    std::fs::create_dir_all(&ledger).unwrap();
+    std::fs::create_dir_all(dir.join("desktop")).unwrap();
+    let records = [
+        serde_json::json!({"schemaVersion": 27, "recordType": "mission.created", "metadata": {
+            "missionId": "mission_1", "runId": "run_1", "prompt": "Look.", "runtime": "codex", "model": "account-default",
+            "requestedRouteId": "codex", "resolvedRouteId": "codex-account:default", "workspaceId": "ws_test",
+            "createdAt": "2026-11-27T05:00:00.000Z"}}),
+        serde_json::json!({"schemaVersion": 27, "recordType": "mission.event", "event": {"id": "limit-1", "runId": "run_1",
+            "missionId": "mission_1", "sequence": 1, "type": "route.limit_detected", "occurredAt": "2026-11-27T05:01:00.000Z",
+            "sourceAdapter": "codex", "payload": {"kind": "quota-exhausted", "message": "You have hit your usage limit.",
+            "evidence": {"redacted": true}}}}),
+    ];
+    std::fs::write(ledger.join("mission_1.jsonl"), records.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
+    let mut s = State::default();
+    s.data = Some(locust_core::store::Store::new(dir.join("native"), dir.join("desktop")).unwrap());
+    s.conversations.insert(TARGET.into(), Conversation::default());
+    // A stand-in for the model read the opener asks for.
+    crate::MODEL_REQUEST.with(|r| r.set(Some(|_, _| {})));
+    crate::open_models(&mut s, TARGET.into());
+    crate::MODEL_REQUEST.with(|r| r.set(None));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(s.model_menu.as_deref(), Some(TARGET));
+    assert!(s.limited_runtimes.contains_key("codex"), "the opened picker read the store's limits: {:?}", s.limited_runtimes);
+}

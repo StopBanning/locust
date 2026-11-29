@@ -246,11 +246,11 @@ fn the_windows_poll_asks_for_the_visible_composers_catalogue() {
     s.data = Some(store::Store::new(dir.0.join("native"), dir.0.join("desktop")).unwrap());
     s.settings_panel.agents.as_mut().unwrap()[0].ready = true;
     // A stand-in, so the poll never starts a real read of this computer's models.
-    POLL_MODEL_REQUEST.with(|r| r.set(Some(|_, id| ASKED.with(|a| a.borrow_mut().push(id)))));
+    MODEL_REQUEST.with(|r| r.set(Some(|_, id| ASKED.with(|a| a.borrow_mut().push(id)))));
     let mut rt = Runtime::new(s, |_, _| rune::col(), (400.0, 300.0), Env::new(true, 1.0));
     rt.update(|s, tx| {
         crate::poll(s, 0.0, tx);
     });
-    POLL_MODEL_REQUEST.with(|r| r.set(None));
+    MODEL_REQUEST.with(|r| r.set(None));
     assert_eq!(ASKED.with(|a| a.borrow().clone()), [LEDGER_TARGET.to_owned()], "the poll asked for the composer's catalogue");
 }

@@ -1308,7 +1308,7 @@ fn open_models(s: &mut State, id: String) {
     s.model_menu = Some(id.clone());
     picker_limits::opened(s);
     s.model_query = TextEdit::default();
-    request_models(s, id);
+    model_request()(s, id);
 }
 
 // Warm the composer’s catalogue when discovery says its visible route is usable.
@@ -1330,14 +1330,15 @@ fn native_thread_models(s: &State) -> Option<String> {
 
 #[cfg(test)]
 thread_local! {
-    /// A test's stand-in for `request_models` in `poll`, which never starts a real read of this computer's models.
-    static POLL_MODEL_REQUEST: std::cell::Cell<Option<fn(&mut State, String)>> = const { std::cell::Cell::new(None) };
+    /// A test's stand-in for `request_models` in `poll` and `open_models`, which never starts a real read of this
+    /// computer's models.
+    static MODEL_REQUEST: std::cell::Cell<Option<fn(&mut State, String)>> = const { std::cell::Cell::new(None) };
 }
 
-/// The models read `poll` asks for: `request_models`, or a test's stand-in.
-fn poll_model_request() -> fn(&mut State, String) {
+/// The models read `poll` and `open_models` ask for: `request_models`, or a test's stand-in.
+fn model_request() -> fn(&mut State, String) {
     #[cfg(test)]
-    if let Some(stand_in) = POLL_MODEL_REQUEST.with(std::cell::Cell::get) {
+    if let Some(stand_in) = MODEL_REQUEST.with(std::cell::Cell::get) {
         return stand_in;
     }
     request_models
@@ -2604,7 +2605,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
     }
 
-    if !s.model_job.is_pending() && s.load_error.is_none() && !request_native_thread_models(s, poll_model_request()) {
+    if !s.model_job.is_pending() && s.load_error.is_none() && !request_native_thread_models(s, model_request()) {
         let id =
             selected_conversation(s).and_then(|(t, _)| t.runtime.as_ref().map(|_| t.id.clone()));
         if let Some(id) = id && !s.models.contains_key(&id) {
