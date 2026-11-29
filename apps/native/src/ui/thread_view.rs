@@ -1526,7 +1526,18 @@ pub(super) fn model_picker(
                 .grow(1.0)
                 .color(l.c("text-primary"))
                 .placeholder("Search runtimes and models", l.c("text-muted"))
-                .on_edit(|s: &mut State| &mut s.model_query),
+                .on_edit(|s: &mut State| &mut s.model_query)
+                // The search holds the focus while the picker is open, so Escape reaches it first: it puts the picker
+                // away, as Electron's does (Big Brother's side-by-side drive, 29 Nov).
+                .on_input_key(|s: &mut State, event: &KeyEvent, _: &mut Tx| {
+                    if event.key == Key::Escape {
+                        s.model_menu = None;
+                        s.model_query.clear();
+                        true
+                    } else {
+                        false
+                    }
+                }),
         );
     picker_card_with(l, Some(head), list, Some(foot))
 }

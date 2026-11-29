@@ -7156,3 +7156,44 @@ fn home_keeps_the_message_box_at_its_foot() {
     assert!(rt.find("composer").is_some(), "the message box is under it");
     assert!(rt.find("thread-header-name").is_none(), "no conversation header over Home");
 }
+
+// Big Brother's side-by-side drive, 29 Nov: the model picker stayed open over Home and the greeting after Escape. Electron
+// closes it on Escape, from the window or from its own search, and on a press outside it.
+#[test]
+fn escape_and_a_press_outside_put_the_model_picker_away() {
+    let (_dirs, _store, mut rt) = window();
+    let open = |rt: &mut Runtime<State>| {
+        click(rt, "model-chip");
+        // As the model job lands (the real one reads this computer's agents, which a test cannot rely on).
+        let model = engine::Model { id: "synthetic-model".into(), name: "Synthetic".into(), efforts: vec![] };
+        let lists = vec![engine::Models { teammate: Some("tm_codec".into()), runtime: "codex".into(), model: Some("synthetic-model".into()), effort: None, models: vec![model] }];
+        rt.update(move |s, _| {
+            s.models.insert("tm_codec".into(), lists);
+        });
+        rt.frame(0.016);
+        assert!(rt.state.model_menu.is_some(), "the chip opens the picker");
+    };
+    // Nothing focused: the window's own keys, as the app sends them.
+    open(&mut rt);
+    rt.update(|s, tx| {
+        assert!(on_key(s, &KeyEvent::from(Key::Escape), tx), "Escape is taken");
+    });
+    rt.frame(0.016);
+    rt.frame(0.3);
+    assert!(rt.state.model_menu.is_none(), "Escape puts the picker away");
+    assert!(rt.find("model-menu").is_none(), "and nothing of it is left drawn");
+    // Typing in its search: the field has the key first.
+    open(&mut rt);
+    click(&mut rt, "model-search");
+    rt.frame(0.016);
+    rt.key(Key::Escape.into());
+    rt.frame(0.016);
+    assert!(rt.state.model_menu.is_none(), "Escape from the search puts the picker away");
+    // A press outside it.
+    open(&mut rt);
+    rt.pointer_down(40.0, 300.0);
+    rt.pointer_up(40.0, 300.0);
+    rt.frame(0.016);
+    rt.frame(0.3);
+    assert!(rt.state.model_menu.is_none(), "a press outside puts the picker away");
+}
