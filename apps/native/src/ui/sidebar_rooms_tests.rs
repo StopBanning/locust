@@ -251,6 +251,12 @@ fn a_room_whose_answer_is_working_works_and_stands_where_that_live_answer_does()
     assert_eq!(drawn(&rt)[0], "sidebar-room-room_release");
     assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("sidebar-room-working-room_release")));
     assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("sidebar-room-working-room_fresh")));
+    // `.lc-conv__working` keeps the dot's 6 by 6 footprint, so a run starting never moves the room's name: it starts
+    // 44 into the row, as a finished room's does.
+    let working = rect(&rt, "sidebar-room-working-room_release");
+    assert_eq!((working[2], working[3]), (6.0, 6.0));
+    let row = rect(&rt, "sidebar-room-room_release");
+    assert_eq!(rect(&rt, "sidebar-room-title-room_release")[0] - row[0], 6.0 + 6.0 + 6.0 + 20.0 + 6.0);
 }
 
 #[test]
