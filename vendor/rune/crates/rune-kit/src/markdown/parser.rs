@@ -418,11 +418,15 @@ pub fn parse(src: &str) -> Vec<Block> {
 }
 
 pub(super) fn parse_doc(src: &str, autolink: bool) -> ParsedDoc {
-    parse_doc_tail(src, autolink).0
+    parse_doc_tail(src, autolink, false).0
 }
 
 /// [`parse_doc`], and what the source ends inside.
-pub(super) fn parse_doc_tail(src: &str, autolink: bool) -> (ParsedDoc, Tail) {
+pub(super) fn parse_doc_lines(src: &str, autolink: bool) -> ParsedDoc {
+    parse_doc_tail(src, autolink, true).0
+}
+
+pub(super) fn parse_doc_tail(src: &str, autolink: bool, keep_lines: bool) -> (ParsedDoc, Tail) {
     let mut b = Builder {
         stack: vec![(Container::Root, Vec::new(), Vec::new())],
         inline: None,
@@ -613,13 +617,16 @@ pub(super) fn parse_doc_tail(src: &str, autolink: bool) -> (ParsedDoc, Tail) {
                 map_code_span(src, code_src, &t, start, &mut inl.3);
             }
             Event::SoftBreak => {
+                // List continuations share their item's line flow; quote and ordinary prose retain
+                // the model's line breaks, like the app's pre-line paragraphs.
+                let in_list = b.stack.last().is_some_and(|(scope, _, _)| matches!(scope, Container::Item(_)));
                 let inl = b.inline();
                 // The line after an image starts the paragraph that follows it.
                 if inl.1.text.is_empty() {
                     continue;
                 }
                 let start = inl.1.text.len();
-                inl.1.text.push(' ');
+                inl.1.text.push(if keep_lines && !in_list && matches!(inl.0, InlineKind::Para) { '\n' } else { ' ' });
                 inl.3.push(range, start..inl.1.text.len());
             }
             Event::HardBreak => {

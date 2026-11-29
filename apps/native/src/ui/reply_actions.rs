@@ -1129,6 +1129,7 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
         let pictures = pictures.clone();
         let framed = framed.clone();
         Markdown::new(chunk)
+            .prose_lines()
             .streaming(live)
             .selectable(true)
             .on_link(move |s: &mut State, url| {

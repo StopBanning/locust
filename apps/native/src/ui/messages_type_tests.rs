@@ -374,3 +374,6 @@ mod reply_code_layout_tests;
 
 #[path = "reply_table_layout_tests.rs"]
 mod reply_table_layout_tests;
+
+#[path = "reply_line_layout_tests.rs"]
+mod reply_line_layout_tests;
