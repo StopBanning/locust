@@ -16,6 +16,11 @@ pub(super) fn items(s: &State) -> Vec<Item> {
     if let Some(offer) = crate::terminal_panel::shown_terminal(s).filter(|offer| offer.disabled.is_none()) {
         items.push(Item::new(&format!("Open in terminal ({})", offer.runtime_name), "header:terminal"));
     }
+    // Ask on the side (0.461), next: where the runtime can copy its session and there is a turn to copy. An entry here,
+    // not a header icon of its own.
+    if crate::side_chat::can_ask_on_the_side(s) {
+        items.push(Item::new("Ask on the side", "header:ask-on-side"));
+    }
     if let Some(review) = crate::review_action::menu_item(s) {
         items.push(review);
     }
@@ -104,6 +109,7 @@ pub(super) fn run(s: &mut State, action: &str) -> bool {
     match action {
         "header:verbose" => settings_panel::toggle_transcript_view(s),
         "header:terminal" => crate::terminal_panel::open_in_terminal(s),
+        "header:ask-on-side" => crate::side_chat::open_from_state(s),
         "header:save-routine" => {
             if let Some(tip) = save_as_routine_id(s) {
                 crate::routines_panel::save_conversation(s, &tip);
@@ -146,6 +152,75 @@ pub(super) fn control(s: &State, p: &Palette) -> Option<El> {
     }))
 }
 
+/// What the folder button says when the folder is gone (main/index.ts WORKSPACE_OPEN_CHANNEL).
+pub(super) const FOLDER_GONE: &str = "That folder is not there any more. Choose it again in the chat box.";
+/// What it says when the file manager would not open it (Electron returns `shell.openPath`'s own words; the opener here
+/// has none).
+pub(super) const FOLDER_NOT_OPENED: &str = "The file manager could not open that folder.";
+
+/// The folder button's name for screen readers (App.tsx `aria-label`): "Open <the folder's name> in the file manager".
+pub(super) fn folder_label(path: &str) -> String {
+    let name = locust_core::folders::folder_name(path);
+    format!("Open {} in the file manager", if name.is_empty() { "the folder" } else { name.as_str() })
+}
+
+/// The folder Locust has open, handed to `open` (main/index.ts WORKSPACE_OPEN_CHANNEL): a folder that is no longer
+/// there is said as Electron says it and nothing opens; what `open` says when it fails is the answer.
+pub(super) fn open_workspace_folder(path: &str, open: &mut dyn FnMut(&std::path::Path) -> Result<(), String>) -> Result<(), String> {
+    let dir = std::path::Path::new(path);
+    if !dir.is_dir() {
+        return Err(FOLDER_GONE.to_owned());
+    }
+    open(dir)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The folders a test's presses handed to the file manager, on this test's thread; a test opens no Finder.
+    pub(super) static OPENED_FOLDERS: std::cell::RefCell<Vec<std::path::PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The computer's file manager (Electron `shell.openPath`): Finder on a Mac, the desktop's opener on Linux. A folder
+/// opens, it cannot run.
+fn file_manager(dir: &std::path::Path) -> Result<(), String> {
+    #[cfg(test)]
+    {
+        OPENED_FOLDERS.with(|opened| opened.borrow_mut().push(dir.to_path_buf()));
+        Ok(())
+    }
+    #[cfg(not(test))]
+    {
+        let opener = if cfg!(target_os = "macos") { "/usr/bin/open" } else { "xdg-open" };
+        let mut cmd = std::process::Command::new(opener);
+        cmd.arg(dir);
+        locust_core::runtime::process::own_group(&mut cmd);
+        match cmd.status() {
+            Ok(status) if status.success() => Ok(()),
+            Ok(_) => Err(FOLDER_NOT_OPENED.to_owned()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+}
+
+/// THE FOLDER BUTTON (App.tsx 0.797, 0.850): after Browser, before More, the folder Locust has open, opened in the
+/// file manager; its hover names the path. Only while a folder is open. Electron shows a failure in the button's
+/// tooltip; the window says it on the line over the message box, where its other notes are.
+pub(super) fn folder_control(s: &State, p: &Palette) -> Option<El> {
+    let path = s.home.folder_path.clone()?;
+    let l = crate::look::controls::Look::new(p.dark);
+    let button = crate::look::controls::head_icon(&crate::look::icons::FOLDER, &folder_label(&path), &format!("Open the folder: {path}"))
+        .on_press(move |s: &mut State| {
+            if let Err(problem) = open_workspace_folder(&path, &mut file_manager) {
+                s.composer_note = Some(problem);
+            }
+        });
+    Some(button.build(l.k).key("thread-header-folder"))
+}
+
 #[cfg(test)]
 #[path = "header_menu_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "the_header_is_a_row_of_icons_tests.rs"]
+mod the_header_is_a_row_of_icons_tests;

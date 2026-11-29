@@ -202,22 +202,22 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             transcript_box = transcript_box.child(ask_chip);
         }
 
-        // The conversation's actions sit in its header, on the right, as Electron's thread header draws them.
-        let mut actions = row()
+        // The conversation's actions sit in its header, on the right, as Electron's thread header draws them: Activity,
+        // Terminal, Changes, Browser, the folder, then More (App.tsx 0.797, "CLAUDE CODE'S ROW OF ICONS"). No clock:
+        // Electron reads the terminal back on its own when the conversation is shown or focused (terminal_panel::poll);
+        // Ask on the side is in More (header_menu::items).
+        let actions = row()
             .gap(4.0)
             .center_y()
             .child(pull_request_chip::control(s, p))
             .child(commit_panel::control(s, p))
             .children(inspector_panel::control(s, p))
-            .child(changes_panel::controls(s, p))
-            .children(review_changes::control(s, p))
-            .child(terminal_panel::runtime_controls(s, p))
             .child(terminal_panel::toggle(s, p))
-            .child(browser_panel::toggle(s, p));
-        if let Some(btn) = side_chat::header_button(s, p) {
-            actions = actions.child(btn);
-        }
-        actions = actions.children(crate::header_menu::control(s, p));
+            .children(review_changes::control(s, p))
+            .child(changes_panel::controls(s, p))
+            .child(browser_panel::toggle(s, p))
+            .children(crate::header_menu::folder_control(s, p))
+            .children(crate::header_menu::control(s, p));
         let mut status = row().w_full().center_y().gap(8.0).px(28.0).py(8.0);
         if s.flight.is_some() || s.opening_teammate.is_some() {
             status = status.child(
