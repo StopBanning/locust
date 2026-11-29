@@ -69,8 +69,13 @@ const NEXT: &str = "And tax?";
 /// A conversation of two turns with `reply` as the first turn's answer, drawn in the whole window `w` wide at
 /// `reply_size`.
 fn window_with(reply: &str, w: f32, reply_size: &str) -> rune::Runtime<State> {
+    window_with_pref(reply, w, reply_size, "auto")
+}
+
+fn window_with_pref(reply: &str, w: f32, reply_size: &str, layout_pref: &str) -> rune::Runtime<State> {
     let mut s = State::default();
     crate::scenes::ledger_scene(&mut s, false, false);
+    s.layout_pref = layout_pref.into();
     if let Some(pane) = s.ledger.as_mut() {
         pane.items = vec![
             ledger::Item::User(ASK.into()),
@@ -383,3 +388,6 @@ mod reply_block_gap_tests;
 
 #[path = "reply_heading_list_tests.rs"]
 mod reply_heading_list_tests;
+
+#[path = "reply_width_curve_tests.rs"]
+mod reply_width_curve_tests;
