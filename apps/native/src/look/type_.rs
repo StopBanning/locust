@@ -35,6 +35,14 @@ pub const HEADING_1: TextStyle = TextStyle::new(13.0 * 1.15, 600.0).lh(13.0 * 1.
 pub const HEADING_2: TextStyle = TextStyle::new(13.0 * 1.05, 600.0).lh(13.0 * 1.05 * 1.3);
 pub const HEADING_3: TextStyle = TextStyle::new(13.0, 600.0).lh(13.0 * 1.3);
 
+/// Chromium’s default h1 at twice the 13.5px body size, in the idle greeting.
+pub const IDLE_GREETING: TextStyle = TextStyle::new(27.0, 700.0).lh(27.0 * LEADING);
+/// The idle hint inherits the 13px paragraph size but keeps the footnote’s mono face.
+pub const IDLE_HINT: TextStyle = BODY.family(rune::Family::Named("Geist Mono")).tracking(0.02 * 13.0);
+
+/// Sidebar tabs and footer use the small UI face.
+pub const SIDEBAR_SMALL: TextStyle = TextStyle::new(12.0, 400.0);
+
 #[cfg(test)]
 #[path = "type_tests.rs"]
 mod type_tests;

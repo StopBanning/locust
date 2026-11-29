@@ -47,7 +47,12 @@ fn composer_model_name(
 /// What the thread says while an opened conversation's record is read (main.rs `begin_ledger` sets the same status).
 const LOADING_CONVERSATION: &str = "Loading conversation\u{2026}";
 
+#[cfg(test)]
 pub(super) fn thread_view(s: &State, p: &Palette) -> El {
+    thread_view_with_layout(s, p, None)
+}
+
+pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<State>>) -> El {
     // Local history remains readable even when the MCP engine is unavailable.
     let error = s.load_error.as_ref().filter(|_| s.ledger.is_none());
 
@@ -104,7 +109,11 @@ pub(super) fn thread_view(s: &State, p: &Palette) -> El {
         };
 
         let transcript = if items.is_empty() && s.ledger.is_none() {
-            crate::idle_teammate::view(s, teammate, p).child(approval_card(s, p))
+            let width = cx.and_then(|cx| {
+                // tokens.css: --lc-thread-max-width: clamp(760px, 68vw, 840px).
+                cx.layout_with("app-body", |r| (r[2] * 0.68).clamp(760.0, 840.0))
+            }).unwrap_or(840.0);
+            crate::idle_teammate::view(s, teammate, p, width).child(approval_card(s, p))
         } else if items.is_empty() {
             let title = if let Some(pane) = &s.ledger {
                 if pane.loading {

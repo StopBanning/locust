@@ -3061,7 +3061,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         pages::Page::Boot => home_panel::boot_view_ui(s, &p),
         pages::Page::Board => home_panel::board_view(s, &p),
         // With a conversation to send in, Home is drawn inside the thread column, above its message box.
-        pages::Page::Home if selected_conversation(s).is_some() => thread_view(s, &p),
+        pages::Page::Home if selected_conversation(s).is_some() => thread_view_with_layout(s, &p, Some(cx)),
         pages::Page::Home => home_panel::home_view(s, &p),
         pages::Page::Settings => settings_panel::view(s, &p),
         pages::Page::Team => people_panel::view(s, &p),
@@ -3074,7 +3074,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         pages::Page::Compare => compare_view::view(s, &p),
         pages::Page::Rooms => room_screen::view(s, &p),
-        pages::Page::Conversation => thread_view(s, &p),
+        pages::Page::Conversation => thread_view_with_layout(s, &p, Some(cx)),
     };
     if let Some(find) = thread_find_bar(s, &p) {
         thread = col()
