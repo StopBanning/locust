@@ -368,3 +368,6 @@ fn a_replys_list_item_is_the_body_size_at_every_reply_size() {
         near(words(&rt, "the cart").rect[3], want, &format!("a list item's line at {size}"));
     }
 }
+
+#[path = "reply_code_layout_tests.rs"]
+mod reply_code_layout_tests;

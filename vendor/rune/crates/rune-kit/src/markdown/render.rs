@@ -382,13 +382,26 @@ impl Renderer {
         };
         let spans = if shell.is_some() { Vec::new() } else { self.syntax_spans(code, source) };
         let body = self.with_reveal(tabbed(code, spans, highlights, s.code_block).font(s.code_block).color(ink));
-        let frame = col().role("code").w_full().radius(6.0).fill(fill).border(0.5, border);
-        if self.scroll_wide {
+        let (radius, stroke) = s.code_card.map_or((6.0, 0.5), |card| (card.radius, card.stroke));
+        let frame = col().role("code").w_full().radius(radius).fill(fill).border(stroke, border);
+        let frame = if s.code_card.is_some() { frame.clip_rounded(radius) } else { frame };
+        if self.scroll_wide || s.code_card.is_some() {
             // The text sizes to its longest line inside the viewport, which scrolls under the
             // padding so lines run to the frame's edge.
             let viewport = col().key("scroll").w_full().scroll_x();
             let viewport = if s.wide_fade > 0.0 { viewport.scroll_edge_fade(s.wide_fade) } else { viewport };
-            return frame.child(viewport.child(col().px(s.code_block_pad[0]).py(s.code_block_pad[1]).child(self.select(body))));
+            let badge = s.code_card.zip(source.and_then(|src| src.lang.as_deref()));
+            let [x, y] = s.code_block_pad;
+            let viewport = viewport.child(col().pl(x).pr(x + if badge.is_some() { 96.0 } else { 0.0 })
+                .py(y).child(self.select(body.no_wrap())));
+            let mut frame = frame.child(viewport);
+            if let Some((look, lang)) = badge {
+                frame = frame.child(col().key("language").pin(None, Some(7.0), Some(9.0), None)
+                    .px(7.0).py(2.0).radius(4.0).fill(look.badge_fill).border(1.0, look.badge_border)
+                    .box_shadow(rune::Shadow { x: -14.0, blur: 10.0, spread: 2.0, color: fill, ..Default::default() })
+                    .child(text(lang.to_uppercase()).font(look.badge_font).color(look.badge_text)));
+            }
+            return frame;
         }
         frame.px(s.code_block_pad[0]).py(s.code_block_pad[1]).child(self.select(body.w_full()))
     }
@@ -545,7 +558,11 @@ impl Renderer {
                     None => card,
                 }
             }
-            Block::Diff(src) => self.diff(src, code_map),
+            Block::Diff(src) => match map {
+                BlockMap::Diff(m, source) if s.code_card.is_some() => self.code(src, Some(source), Some(m)),
+                BlockMap::Diff(m, _) => self.diff(src, Some(m)),
+                _ => self.diff(src, None),
+            },
             Block::Mermaid(src) => {
                 let n = self.next_source.get();
                 self.next_source.set(n + 1);

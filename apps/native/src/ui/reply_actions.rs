@@ -1058,6 +1058,20 @@ pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
         .heading_font(2, type_::REPLY_HEADING_2)
         .heading_font(3, type_::REPLY_HEADING_3)
         .code_block_font(type_::REPLY_CODE)
+        .code_block(
+            color(if p.dark { "#16191a" } else { "#f7f7f4" }),
+            if p.dark { Color::WHITE.alpha(0.07) } else { p.text.alpha(0.09) },
+        )
+        .code_block_text(p.secondary)
+        .wide_fade(0.0)
+        .code_card(rune_kit::markdown::CodeCard {
+            radius: 8.0,
+            stroke: 1.0,
+            badge_font: type_::REPLY_CODE_BADGE,
+            badge_text: p.muted,
+            badge_fill: color(if p.dark { "#1b1e1f" } else { "#fcfbf9" }),
+            badge_border: p.hairline,
+        })
         // `.lc-code`'s 10 by 12 plus its 1px border: Rune measures the padding from the card's outer edge, CSS inside the border.
         .code_block_padding(13.0, 11.0)
         .inline_code_font(type_::REPLY_INLINE_CODE_SCALE, 400.0)

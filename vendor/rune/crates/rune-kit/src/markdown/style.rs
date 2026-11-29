@@ -17,6 +17,7 @@ pub struct MarkdownStyle {
     pub(super) code_bg: Color,
     pub(super) code_block_fill: Color,
     pub(super) code_block_border: Color,
+    pub(super) code_card: Option<CodeCard>,
     pub(super) quote_rule: Color,
     pub(super) quote: QuoteLook,
     pub(super) rule: Color,
@@ -128,6 +129,17 @@ pub(super) struct ShellLook {
     pub(super) text: Color,
 }
 
+/// Optional frame and language badge for an ordinary fenced code block.
+#[derive(Clone, Copy, Debug)]
+pub struct CodeCard {
+    pub radius: f32,
+    pub stroke: f32,
+    pub badge_font: TextStyle,
+    pub badge_text: Color,
+    pub badge_fill: Color,
+    pub badge_border: Color,
+}
+
 /// A table's rounded frame (see [`MarkdownStyle::table_frame`]).
 #[derive(Clone, Copy, Debug)]
 pub(super) struct TableFrame {
@@ -193,6 +205,7 @@ impl MarkdownStyle {
             code_bg: k.alpha(c.text_base, 0.08),
             code_block_fill: c.layer_01,
             code_block_border: c.border_muted,
+            code_card: None,
             quote_rule: c.layer_03,
             quote: QuoteLook { width: 2.0, pad: 12.0, text: None },
             rule: c.border_base,
@@ -318,6 +331,13 @@ impl MarkdownStyle {
         self.code_block_border = border;
         self
     }
+
+    /// Show the fenced code card's own language, with space to scroll past its badge.
+    pub fn code_card(mut self, card: CodeCard) -> Self {
+        self.code_card = Some(card);
+        self
+    }
+
     /// Room (x, y) inside a code block's frame; 12 by 12 by default.
     pub fn code_block_padding(mut self, x: f32, y: f32) -> Self {
         self.code_block_pad = [x, y];
@@ -602,6 +622,7 @@ impl std::hash::Hash for MarkdownStyle {
             code_bg,
             code_block_fill,
             code_block_border,
+            code_card,
             quote_rule,
             quote,
             rule,
@@ -663,6 +684,7 @@ impl std::hash::Hash for MarkdownStyle {
             diagram,
         } = *self;
         (text, muted, accent, link_underline, code_bg, code_block_fill, code_block_border, quote_rule, rule).hash(state);
+        code_card.map(|c| (f32_bits(c.radius), f32_bits(c.stroke), c.badge_font, c.badge_text, c.badge_fill, c.badge_border)).hash(state);
         (body, headings, code_block, (code_text, plain_code_text), shell, link_hover, list_outside, list_nested.map(|n| n.map(f32_bits)), table_align).hash(state);
         (f32_bits(quote.width), f32_bits(quote.pad), quote.text).hash(state);
         flow.map(|BlockFlow { gap, para, heading, code, list, quote }| (f32_bits(gap), [para, heading, code, list, quote].map(|m| m.map(f32_bits)))).hash(state);

@@ -65,7 +65,7 @@ mod table;
 
 pub use find::{Case, find};
 pub use image::ImageFrame;
-pub use style::{BlockFlow, MarkdownStyle};
+pub use style::{CodeCard, BlockFlow, MarkdownStyle};
 #[cfg(feature = "mermaid")] pub(crate) use style::DiagramPaint;
 
 use crate::budget::Budget;

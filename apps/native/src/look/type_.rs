@@ -87,6 +87,8 @@ pub const REPLY_HEADING_3: TextStyle = TextStyle::new(REPLY_BASE_PX, 600.0).lh(R
 /// A fenced block in a reply, `.lc-code` (shell.css, the later rule): `--lc-text-mono-caption` (11.5) in the mono face
 /// on a 1.6 line.
 pub const REPLY_CODE: TextStyle = TextStyle::new(11.5, 400.0).lh(11.5 * 1.6).mono();
+/// The upper-right code label: the mono label token and 0.14em letter spacing.
+pub const REPLY_CODE_BADGE: TextStyle = TextStyle::new(10.5, 400.0).mono().lh(10.5 * 1.6).tracking(10.5 * 0.14);
 
 /// Inline code in a reply, `.lc-code--inline`: `font-size: 0.92em` of the words around it.
 pub const REPLY_INLINE_CODE_SCALE: f32 = 0.92;

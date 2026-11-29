@@ -219,6 +219,14 @@ impl El {
         // Replace links generated from `Mark::Link` while keeping any explicit `.link(...)` calls.
         t.links = rich_links;
     }
+    /// Keep each authored line intact even when the available width is smaller.
+    pub fn no_wrap(mut self) -> Self {
+        if let Some(t) = &mut self.text {
+            t.wrap = false;
+            t.wrap_anywhere = false;
+        }
+        self
+    }
     /// Wrap text at the element's width.
     pub fn wrap(mut self) -> Self {
         if let Some(t) = &mut self.text {
