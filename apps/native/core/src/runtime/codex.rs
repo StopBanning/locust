@@ -254,7 +254,7 @@ impl Codex {
         if let Some(message) = self.control.failure() {
             return Err(err(message));
         }
-        match self.lines.recv_timeout(Duration::from_millis(50)) {
+        match self.lines.recv_timeout(super::line_wait()) {
             Ok(Ok(Wire::Message(v))) => Ok(Some(v)),
             Ok(Ok(Wire::Malformed(line))) => {
                 let event = self.normal.malformed(&line);

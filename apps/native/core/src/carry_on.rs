@@ -41,6 +41,16 @@ pub enum Reason {
     Process,
 }
 
+impl Reason {
+    pub(crate) const fn word(self) -> &'static str {
+        match self {
+            Self::Plan => "plan",
+            Self::Provider => "provider",
+            Self::Process => "process",
+        }
+    }
+}
+
 fn kind(event: &Value) -> Option<&str> {
     event["payload"]["kind"].as_str()
 }
@@ -206,6 +216,8 @@ pub struct CarryOnAlso {
 pub struct CarryDecision {
     pub prompt: String,
     pub cut_off: bool,
+    /// The name shared by the prompt, the card and the saved carry-on divider.
+    pub(crate) reason: Option<Reason>,
 }
 
 /// Decide whether a turn may be carried on to `to_runtime` in `mode`, and what prompt it gets (main/carry-on.ts).
@@ -264,7 +276,7 @@ pub(crate) fn carry_decision_with_account(
         (Some(s), Some(msg)) => format!("{s}\n\n{msg}"),
         (None, None) => unreachable!("finished requires a message"),
     };
-    Ok(CarryDecision { prompt, cut_off })
+    Ok(CarryDecision { prompt, cut_off, reason })
 }
 
 /// howTurnEnded: how a turn that did not finish ended, in the brief's words.

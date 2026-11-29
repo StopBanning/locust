@@ -107,6 +107,8 @@ mod effort_slider;
 #[cfg(test)]
 #[path = "ui/route_picker_tests.rs"]
 mod route_picker_tests;
+#[path = "ui/picker_limits.rs"]
+mod picker_limits;
 #[cfg(test)]
 #[path = "ui/the_chip_is_the_run_tests.rs"]
 mod the_chip_is_the_run_tests;
@@ -952,6 +954,7 @@ fn setup(s: &mut State, waker: Waker) {
     s.recents.set_waker(waker.clone());
     s.opening.set_waker(waker.clone());
     s.model_job.set_waker(waker.clone());
+    s.picker_usage_job.set_waker(waker.clone());
     s.settings_panel.agents_job.set_waker(waker.clone());
     s.runtime_commands_job.set_waker(waker.clone());
     s.own_commands_job.set_waker(waker.clone());
@@ -1304,12 +1307,10 @@ fn open_models(s: &mut State, id: String) {
         s.models.remove(&id);
     }
     agent_accounts_card::reload(s);
-    if let Some(store) = &s.data {
-        s.limited_runtimes = locust_core::limits::limited_runtimes(store);
-    }
     s.model_menu = Some(id.clone());
+    picker_limits::opened(s);
     s.model_query = TextEdit::default();
-    request_models(s, id);
+    model_request()(s, id);
 }
 
 // Warm the composer’s catalogue when discovery says its visible route is usable.
@@ -1331,14 +1332,15 @@ fn native_thread_models(s: &State) -> Option<String> {
 
 #[cfg(test)]
 thread_local! {
-    /// A test's stand-in for `request_models` in `poll`, which never starts a real read of this computer's models.
-    static POLL_MODEL_REQUEST: std::cell::Cell<Option<fn(&mut State, String)>> = const { std::cell::Cell::new(None) };
+    /// A test's stand-in for `request_models` in `poll` and `open_models`, which never starts a real read of this
+    /// computer's models.
+    static MODEL_REQUEST: std::cell::Cell<Option<fn(&mut State, String)>> = const { std::cell::Cell::new(None) };
 }
 
-/// The models read `poll` asks for: `request_models`, or a test's stand-in.
-fn poll_model_request() -> fn(&mut State, String) {
+/// The models read `poll` and `open_models` ask for: `request_models`, or a test's stand-in.
+fn model_request() -> fn(&mut State, String) {
     #[cfg(test)]
-    if let Some(stand_in) = POLL_MODEL_REQUEST.with(std::cell::Cell::get) {
+    if let Some(stand_in) = MODEL_REQUEST.with(std::cell::Cell::get) {
         return stand_in;
     }
     request_models
@@ -2445,6 +2447,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= usage_line::poll(s);
     changed |= agent_card_ui::poll(s);
     changed |= take_limits(s);
+    changed |= picker_limits::poll(s, chrono::Utc::now().timestamp_millis(), tx);
     changed |= people_panel::poll(s);
     changed |= own_models_card::poll(s);
     changed |= key_card::poll(s);
@@ -2605,7 +2608,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
     }
 
-    if !s.model_job.is_pending() && s.load_error.is_none() && !request_native_thread_models(s, poll_model_request()) {
+    if !s.model_job.is_pending() && s.load_error.is_none() && !request_native_thread_models(s, model_request()) {
         let id =
             selected_conversation(s).and_then(|(t, _)| t.runtime.as_ref().map(|_| t.id.clone()));
         if let Some(id) = id && !s.models.contains_key(&id) {

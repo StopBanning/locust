@@ -170,6 +170,11 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
     let mut messages = col().w_full().max_w(super::thread_view::THREAD_MAX).gap(COLUMN_GAP).padding(24.0);
     // Whether anything is in the column above the first bubble, which then opens its turn the turn gap down.
     let mut column_opened = false;
+    // A stitched turn already places its divider at the point the handoff happened.
+    let stitched_handoffs: std::collections::HashSet<&str> = items.iter().filter_map(|item| match item {
+        ledger::Item::Handoff { to, .. } => Some(to.mission_id.as_str()),
+        _ => None,
+    }).collect();
     if let Some(label) = s.ledger.as_ref().and_then(|pane| pane.snapshot.started_label.as_ref()) {
         column_opened = true;
         messages = messages.child(thread_marker(&format!("Started {label}"), "mission-started", p));
@@ -410,6 +415,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                 }
                 let before_meta = at.and_then(|i| i.checked_sub(1)).and_then(|i| s.ledger.as_ref()?.snapshot.turn_metas.get(i));
                 if let Some(to_meta) = this_meta
+                    && !stitched_handoffs.contains(to_meta.mission_id.as_str())
                     && let Some(div) = handoff_divider::view(before_meta, to_meta, p)
                 {
                     messages = messages.child(div.key(format!("{key}-handoff")));

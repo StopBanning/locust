@@ -144,6 +144,10 @@ fn parsed_acp_route_model(model: &str) -> Option<&str> {
 
 /// Port of `free-routes.ts` `isFreeRoute`: true when `runtime` + `model` is a known free route.
 pub fn is_free_route(runtime: &str, model: Option<&str>) -> bool {
+    // Apple's model runs on this Mac and has no account to bill (free-routes.ts).
+    if runtime == crate::runtime::apple::APPLE_RUNTIME {
+        return true;
+    }
     let Some(model) = model else {
         return false;
     };

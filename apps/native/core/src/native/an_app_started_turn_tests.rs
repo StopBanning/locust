@@ -93,7 +93,7 @@ fn stays_in_the_folder_an_app_named_for_the_conversation_not_the_teammates_own()
     finished(&id);
     assert_eq!(folder.as_deref(), Some(named.as_str()));
     let started = carried_from(&t, "mission_app");
-    assert_eq!(started[0]["startedBy"], json!({"kind": "carry-on", "from": "codex", "folder": named}));
+    assert_eq!(started[0]["startedBy"], json!({"kind": "carry-on", "from": "codex", "folder": named, "for": "plan"}));
     assert_eq!(started[0]["command"]["cwd"], json!(named));
     // A carried turn carried on again keeps it: the carried turn records the folder too.
     ran_out_started_by(&t, "mission_again", Some(json!({"kind": "carry-on", "from": "claude", "folder": named})));

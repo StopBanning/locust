@@ -39,7 +39,9 @@ fn a_browser_changes_the_code_face_without_changing_what_agents_may_do() {
 // `settings_panel::sync_code_font`): my lane check of job 35 removed that call and no test noticed.
 fn the_windows_poll_applies_a_code_face_a_browser_wrote() {
     let _families = rune::text::with_families("Figtree", "Geist Mono");
-    let state = State::default();
+    let mut state = State::default();
+    // Set up already, so the poll installs no browser tools for the whole test process (the dot's flag, 29 Nov).
+    state.browser.initialized = true;
     *state.phone_anywhere_link.desk_code_font.lock().unwrap() = Some("paper".into());
     let mut rt = rune::Runtime::new(state, |_, _| rune::col(), (400.0, 300.0), rune::Env::new(true, 1.0));
     rt.set_font_families("Figtree", "Geist Mono"); // as the app starts on Geist Mono

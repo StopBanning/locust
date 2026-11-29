@@ -325,6 +325,79 @@ fn read_reply_says_working_waiting_or_the_answer_with_warnings_after_it() {
     assert_eq!(done.structured.as_ref().unwrap()["status"], "done");
 }
 
+// Electron's an-app-hears-why-a-turn-stopped-short.test.ts, through the same tool call the app uses.
+fn reply_note(level: &str, message: &str) -> Value {
+    ev("adapter.diagnostic", json!({"level": level, "code": "x", "message": message, "terminal": false}))
+}
+
+fn reply_fragment(words: &str, is_final: bool) -> Value {
+    ev("message.delta", json!({"itemId": "m1", "operation": "append", "text": words, "final": is_final}))
+}
+
+fn assert_finished_door_reply(mut events: Vec<Value>, expected: &str) {
+    events.push(ev("run.completed", json!({})));
+    let fake = Fake::default();
+    fake.turns.lock().unwrap().insert("mission_1".into(), turn("mission_1", true, events));
+    let response = Tools::new(fake).call("read_reply", &json!({"conversation_id": "mission_1"})).to_json();
+    assert_eq!(response["content"][0]["text"].as_str(), Some(expected), "{response}");
+    assert_eq!(response["structuredContent"]["message"].as_str(), Some(expected), "{response}");
+    assert_eq!(response["structuredContent"]["status"], "done");
+    assert!(response.get("isError").is_none(), "{response}");
+}
+
+// case: gets the warning Locust recorded after the last words
+#[test]
+fn the_door_reply_gives_the_warning_recorded_after_the_last_words() {
+    const REFUSED: &str = "Antigravity was not allowed to run a command in this mode. Edit lets it change files but not run commands; Auto lets it do both.";
+    assert_finished_door_reply(
+        vec![
+            reply_fragment("I will read the three files to begin the review.", true),
+            reply_note("warning", REFUSED),
+            reply_note("info", "Started in 2.2 s."),
+        ],
+        &format!("I will read the three files to begin the review.\n\nLocust: {REFUSED}"),
+    );
+}
+
+// case: gets the answer alone when nothing was refused, and no warning from before the answer
+#[test]
+fn the_door_reply_leaves_out_warnings_from_before_the_answer() {
+    assert_finished_door_reply(
+        vec![reply_note("warning", "An earlier hiccup."), reply_fragment("All set.", true), reply_note("info", "Usage 50%.")],
+        "All set.",
+    );
+}
+
+// case: finds the end of an answer that arrived in pieces
+#[test]
+fn the_door_reads_the_whole_answer_then_the_warning_after_its_last_piece() {
+    assert_finished_door_reply(
+        vec![
+            reply_fragment("Half ", false),
+            reply_note("warning", "Too early to count."),
+            reply_fragment("and whole.", true),
+            reply_note("error", "Then it stopped."),
+        ],
+        "Half and whole.\n\nLocust: Then it stopped.",
+    );
+}
+
+// Electron's answerOf also scans the whole record when there is no final message.
+#[test]
+fn the_door_explains_a_finished_turn_with_no_text_answer() {
+    assert_finished_door_reply(
+        vec![
+            reply_note("warning", "Reading stopped at the folder boundary."),
+            reply_fragment("I will read ", false),
+            reply_note("info", "Usage 50%."),
+            reply_note("warning", "Reading stopped at the folder boundary."),
+            reply_note("error", "Then it stopped."),
+        ],
+        "The AI agent finished without a text answer.\n\nLocust: Reading stopped at the folder boundary. Then it stopped.",
+    );
+    assert_finished_door_reply(vec![reply_note("info", "Usage 50%.")], "The AI agent finished without a text answer.");
+}
+
 #[test]
 fn a_failed_turn_says_its_failure_and_an_unfinished_one_says_so() {
     let fake = Fake::default();

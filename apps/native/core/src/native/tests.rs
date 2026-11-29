@@ -1564,7 +1564,7 @@ fn real_carry_on_from_a_plan_that_ran_out() {
     assert_eq!(meta["runtime"], "opencode");
     assert_eq!(meta["mode"], "auto");
     assert_eq!(meta["continuesFrom"]["reason"], "route-switch");
-    assert_eq!(meta["startedBy"], json!({"kind": "carry-on", "from": "codex"}));
+    assert_eq!(meta["startedBy"], json!({"kind": "carry-on", "from": "codex", "for": "plan"}));
     let reply = crate::carry_on::latest_final(&records.iter().filter_map(|r| r.get("event").cloned()).collect::<Vec<_>>()).unwrap_or_default();
     println!("reply: {reply}");
     let answer = fs::read_to_string(work.join("answer.txt")).unwrap_or_default();

@@ -407,7 +407,7 @@ impl Acp {
         }
         let next = match self.held.pop_front() {
             Some(record) => Ok(record),
-            None => self.lines.recv_timeout(Duration::from_millis(50)),
+            None => self.lines.recv_timeout(super::line_wait()),
         };
         match next {
             Ok(Err(e)) => Err(self.lost(e)),

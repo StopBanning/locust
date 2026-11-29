@@ -93,36 +93,42 @@ fn out_on(at: &str, message: &str) -> Vec<Value> {
 
 // ---- a-limit-lifts-when-the-account-says-so.test.ts ----
 
+// case: lifts on Antigravity's reading of the account signed in now when every window has some left
 #[test]
 fn lifts_on_antigravitys_reading_of_the_account_signed_in_now_when_every_window_has_some_left() {
     assert!(reading_has_quota_left(&reading(1.0, 1.0)));
     assert!(reading_has_quota_left(&reading(0.4, 1.0)));
 }
 
+// case: stays while any window the reading names is used up, Claude and GPT too
 #[test]
 fn stays_while_any_window_the_reading_names_is_used_up_claude_and_gpt_too() {
     assert!(!reading_has_quota_left(&reading(0.0, 1.0)));
     assert!(!reading_has_quota_left(&reading(1.0, 0.0)));
 }
 
+// case: stays when the reading names no window at all
 #[test]
 fn stays_when_the_reading_names_no_window_at_all() {
     assert!(!reading_has_quota_left(""));
     assert!(!reading_has_quota_left("as of 2026-11-18T01:00:00.000Z"));
 }
 
+// case: lifts once the reset it named has passed, and not a moment before
 #[test]
 fn lifts_once_the_reset_it_named_has_passed_and_not_a_moment_before() {
     assert!(!limit_has_reset(OUT, parse_ms("2026-11-22T05:28:21Z")));
     assert!(limit_has_reset(OUT, parse_ms("2026-11-22T05:28:22Z")));
 }
 
+// case: never lifts on a reset it cannot read as a time
 #[test]
 fn never_lifts_on_a_reset_it_cannot_read_as_a_time() {
     assert!(!limit_has_reset("weekly limit reached, resets 01:48", parse_ms("2030-01-01T00:00:00Z")));
     assert!(!limit_has_reset("You have hit your usage limit.", parse_ms("2030-01-01T00:00:00Z")));
 }
 
+// case: is read back from the record until its reset, then not, as on Colin's account
 #[test]
 fn is_read_back_from_the_record_until_its_reset_then_not_as_on_colins_account() {
     let missions = vec![out_on("2026-11-16T04:29:59.050Z", OUT)];
@@ -130,6 +136,7 @@ fn is_read_back_from_the_record_until_its_reset_then_not_as_on_colins_account() 
     assert!(limited_runtimes_from_at(&missions, parse_ms("2026-11-22T06:00:00Z")).is_empty());
 }
 
+// case: CONTROL: a limit with no time it can read stays until a run finishes
 #[test]
 fn control_a_limit_with_no_time_it_can_read_stays_until_a_run_finishes() {
     let missions = vec![out_on("2026-11-16T04:29:59Z", "weekly limit reached, resets 01:48")];
