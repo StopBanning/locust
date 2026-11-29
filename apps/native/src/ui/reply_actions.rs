@@ -1041,6 +1041,45 @@ fn without_bare_header(body: &str) -> &str {
     if (at > 0 && piped(above_line)) || in_fence { body } else { &body[..at] }
 }
 
+/// A reply's Markdown in the thread's own type (Electron's `.lc-agentline` rules, shell.css; rows 26 and 39 of the 28
+/// Nov look): the app's Markdown colours (`markdown_style`), with
+/// - paragraphs and list items at `--lc-text-prose` on a 1.7 line (`.lc-agentline p`), by the person's reply size;
+/// - headings 1.15em, 1.05em and 1em of 13.5 at 600 on a 1.3 line (`.lc-heading--1/2/3`);
+/// - fenced code in mono 11.5 on a 1.6 line, 12 by 10 inside its frame (`.lc-code`), inline code 0.92em of its words
+///   (`.lc-code--inline`);
+/// - lists 20 in with their markers outside, 4 between items, a nested list 12 in (`.lc-list`, `.lc-list--nested`);
+/// - quotes behind a 2-point hairline rule, 6 before their words, in the secondary colour (`.lc-quote`);
+/// - a list item's own words at 13.5 on a 1.55 line (`li` text inherits the body, not `.lc-agentline p`);
+/// - blocks spaced as `REPLY_FLOW` says.
+pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
+    markdown_style(p)
+        .body_font(type_::prose(reply_size))
+        .heading_font(1, type_::REPLY_HEADING_1)
+        .heading_font(2, type_::REPLY_HEADING_2)
+        .heading_font(3, type_::REPLY_HEADING_3)
+        .code_block_font(type_::REPLY_CODE)
+        .code_block_padding(12.0, 10.0)
+        .inline_code_font(type_::REPLY_INLINE_CODE_SCALE, 400.0)
+        .list(20.0, 4.0)
+        .list_markers_outside(true)
+        .list_nested_indent(12.0, 12.0)
+        .quote(p.hairline, 2.0, 6.0, p.secondary)
+        .list_font(type_::REPLY_LIST)
+        .block_flow(REPLY_FLOW)
+}
+
+/// How a reply's blocks sit: `.lc-agentline__body` is a flex column with `gap: var(--lc-space-4)` (8), and its blocks'
+/// own margins add to that: a paragraph and a list none (`.lc-agentline p`, `.lc-list`), a heading 4 above
+/// (`.lc-heading`), a code block 2 on each side (`.lc-code`), a quote 4 on each side (`.lc-quote`).
+pub(super) const REPLY_FLOW: rune_kit::markdown::BlockFlow = rune_kit::markdown::BlockFlow {
+    gap: 8.0,
+    para: [0.0, 0.0],
+    heading: [4.0, 0.0],
+    code: [2.0, 2.0],
+    list: [0.0, 0.0],
+    quote: [4.0, 4.0],
+};
+
 fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool, p: &Palette) -> El {
     let chip_reply = body_key(body);
     let feedback = s.copy_feedback.clone();
@@ -1054,7 +1093,7 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
     let image_cache = s.image_cache.clone();
     let pictures = crate::step_pictures::reply_pictures(s, &prepared);
     let framed: std::collections::HashSet<String> = pictures.keys().cloned().collect();
-    let style = markdown_style(p);
+    let style = reply_style(p, &s.settings_panel.settings.reply_size);
     let dark = p.dark;
 
     let render_md_chunk = |chunk: String| -> El {
@@ -1634,3 +1673,7 @@ mod blockers1_diagram_tabs_tests;
 #[cfg(test)]
 #[path = "blockers1_office_view_tests.rs"]
 mod blockers1_office_view_tests;
+
+#[cfg(test)]
+#[path = "messages_type_tests.rs"]
+mod messages_type_tests;
