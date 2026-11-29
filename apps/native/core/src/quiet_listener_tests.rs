@@ -1,14 +1,16 @@
-//! speed-3 row 5: the door and the phone server wait in `accept` at rest (one accept tried in two seconds, where a 25 ms
-//! poll tried about 80), stop promptly (a wake connection of their own returns the waiting `accept`), and still answer a
-//! real connection. Each listener's counts are kept by where it listens, so tests running beside each other in one
-//! process never read each other's.
-use super::counted::{attempts, running, tcp};
+//! speed-3 row 5: the door, the phone server, the browser tools and the permission bridge wait in `accept` at rest
+//! (one accept tried in two seconds, where a 20-25 ms poll tried 80-100), stop promptly (their own wake connection
+//! returns the waiting `accept`), and still answer a real connection. Each listener's counts are kept by where it
+//! listens, so tests running beside each other in one process never read each other's.
+use super::counted::{attempts, running, tcp, unix};
 use crate::door::{Caller, Door, Settings};
 use crate::phone_host::{PhoneCalls, PhoneListenerFactory, PhoneRequestHandler, PhoneSent, PhoneState, PhoneTurn};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
-use std::path::PathBuf;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -149,4 +151,111 @@ fn the_phone_server_stops_at_once() {
     let bound = phone();
     let place = tcp(bound.port());
     assert!(stops_promptly(&place, move || bound.stop()), "the phone server did not stop within 200 ms");
+}
+
+// ---- the permission bridge -----------------------------------------------------------------------------------------
+
+/// The bridge's socket, as its MCP config names it.
+fn bridge_place(bridge: &crate::runtime::permission_bridge::Bridge) -> String {
+    let config: Value = serde_json::from_str(&std::fs::read_to_string(bridge.config()).unwrap()).unwrap();
+    unix(Path::new(config["mcpServers"]["locust"]["args"][1].as_str().unwrap()))
+}
+
+fn bridge() -> crate::runtime::permission_bridge::Bridge {
+    crate::runtime::permission_bridge::Bridge::prepare(
+        crate::approval::Channel::new(),
+        "m_quiet",
+        "run_quiet",
+        "/tmp",
+        Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap()
+}
+
+#[test]
+fn the_permission_bridge_waits_for_a_connection() {
+    let held = bridge();
+    let tried = tries_at_rest(&bridge_place(&held));
+    assert!(tried <= 1, "the permission bridge tried {tried} accepts in two seconds at rest");
+    drop(held);
+}
+
+#[test]
+fn the_permission_bridge_stops_at_once() {
+    let held = bridge();
+    let place = bridge_place(&held);
+    assert!(stops_promptly(&place, move || drop(held)), "the bridge did not stop within 200 ms");
+}
+
+// ---- the browser tools ---------------------------------------------------------------------------------------------
+
+/// The browser host is installed for the whole process: each browser test runs in a child of its own.
+fn in_a_child(test: &str) -> bool {
+    const CHILD: &str = "LOCUST_QUIET_BROWSER_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        crate::browser_tools::install(Arc::new(Mutex::new(Default::default())));
+        return true;
+    }
+    let name = format!("{}::{test}", module_path!().split_once("::").unwrap().1);
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &name, "--nocapture", "--test-threads", "1"])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
+}
+
+/// The browser tools' socket for `mission`, as their MCP config names it.
+fn browser_socket(mission: &str) -> PathBuf {
+    PathBuf::from(crate::browser_tools::config(mission).unwrap()["args"][1].as_str().unwrap())
+}
+
+fn browser(mission: &str) -> crate::browser_tools::Registration {
+    let mut command = std::process::Command::new("true");
+    crate::browser_tools::Registration::prepare(
+        &mut command,
+        "claude",
+        mission,
+        "tm_quiet",
+        Path::new("/tmp"),
+        crate::approval::Channel::new(),
+        Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap()
+    .expect("the browser host is installed")
+}
+
+#[test]
+fn the_browser_tools_wait_for_a_connection_and_still_answer_one() {
+    if !in_a_child("the_browser_tools_wait_for_a_connection_and_still_answer_one") {
+        return;
+    }
+    let held = browser("m_quiet_rest");
+    let socket = browser_socket("m_quiet_rest");
+    let tried = tries_at_rest(&unix(&socket));
+    assert!(tried <= 1, "the browser tools tried {tried} accepts in two seconds at rest");
+    // A real connection is still answered: a request it cannot read gets an error back.
+    let mut stream = UnixStream::connect(&socket).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    stream.write_all(b"not a request\n").unwrap();
+    let mut answer = String::new();
+    BufReader::new(&stream).read_line(&mut answer).unwrap();
+    assert!(answer.contains("\"isError\":true"), "{answer:?}");
+    drop(held);
+}
+
+#[test]
+fn the_browser_tools_stop_at_once() {
+    if !in_a_child("the_browser_tools_stop_at_once") {
+        return;
+    }
+    let held = browser("m_quiet_stop");
+    let place = unix(&browser_socket("m_quiet_stop"));
+    assert!(stops_promptly(&place, move || drop(held)), "the browser tools did not stop within 200 ms");
 }
