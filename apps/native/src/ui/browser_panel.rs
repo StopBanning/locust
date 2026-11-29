@@ -12,7 +12,8 @@ pub(super) struct Panel {
     pub workspace_for: Option<(String, Option<String>)>,
     /// How soon the last poll asked to look again ([`BUSY`] or [`RESTING`]).
     pub look_again: Duration,
-    /// A single outstanding wake on the window's logical clock.
+    /// A single outstanding wake on the window's logical clock (only a Mac has a browser view to wake for).
+    #[cfg(any(target_os = "macos", test))]
     look_at: Option<f64>,
 }
 impl Default for Panel {
@@ -25,6 +26,7 @@ impl Default for Panel {
             profile_refresh: None,
             workspace_for: None,
             look_again: Duration::ZERO,
+            #[cfg(any(target_os = "macos", test))]
             look_at: None,
         }
     }
@@ -125,7 +127,17 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
                 !crate::browser_mac::persistent_available();
         }
     }
+    // A page reads its folder and sign-ins from the host, so they are kept up to date everywhere. Only a Mac has a
+    // browser view to follow, so only there does the browser ask to look again: elsewhere a look each second woke the
+    // window for nothing (a resting window framed 122 times a minute on Linux, Speed 3's minute test, PR #13), and
+    // leaving out keep_up with the wake left every page outside its folder (four page tests, PR #13's second run).
+    #[cfg(target_os = "macos")]
     plan_next_look(s, tx);
+    #[cfg(not(target_os = "macos"))]
+    {
+        s.browser.look_again = keep_up(s);
+        let _ = tx;
+    }
     #[cfg(target_os = "macos")]
     match crate::browser_mac::sync(&s.browser.host) {
         Ok(changed) => changed,
@@ -141,13 +153,16 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         false
     }
 }
-/// The browser's next look: how soon it must look again, and one wake for it. `poll` calls it; on a Mac a window test
-/// never reaches it there (no browser view is attached headless), so the browser's own wake test calls it directly.
+/// The browser's next look: how soon it must look again, and one wake for it. A Mac's `poll` calls it (elsewhere there
+/// is no view to wake for, and `poll` only keeps the host up to date); a window test never reaches it there (no browser
+/// view is attached headless), so the browser's own wake test calls it directly, on every platform.
+#[cfg(any(target_os = "macos", test))]
 pub(super) fn plan_next_look(s: &mut State, tx: &mut Tx) {
     s.browser.look_again = keep_up(s);
     schedule_look(s, tx);
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn schedule_look(s: &mut State, tx: &mut Tx) {
     let now = s.frame_clock;
     let next = now + s.browser.look_again.as_secs_f64();
