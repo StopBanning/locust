@@ -1654,7 +1654,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                 })
                 .child(col().w_full().child(recent)),
         )
-        .child(footer(&l))
+        .child(footer(&l, s.settings_panel.agents.as_deref().unwrap_or_default()))
 }
 
 /// The roster, one row tall (`.lc-faces`), in the wide sidebar only: the faces being worked with, at most five, else
@@ -1741,19 +1741,23 @@ fn faces_strip(s: &State, p: &Palette, l: &crate::look::controls::Look, owned: &
 pub(super) const STRIP_FACE: f32 = 26.0;
 const FACES_GAP: f32 = 4.0;
 
-/// `.lc-sidebar__footer`: Settings and Board in equal cells under a hairline, as Electron's wide sidebar ends.
-fn footer(l: &crate::look::controls::Look) -> El {
+/// Settings and Board take the width of their words. The remaining space says what discovery found.
+fn footer(l: &crate::look::controls::Look, found: &[locust_core::agents::Found]) -> El {
+    use locust_core::agents::{Integration, Probe, integration_of};
+    let ready = found.iter().filter(|f| {
+        f.ready && f.status == Probe::Ready && integration_of(&f.id) != Integration::Planned
+    }).count();
+    let noun = if ready == 1 { "agent" } else { "agents" };
     let cell = |icon: &'static rune::Icon, words: &'static str, press: fn(&mut State)| {
         row()
-            .w(0.0)
-            .grow(1.0)
+            .px(4.0)
             .py(7.0)
-            .gap(7.0)
+            .gap(4.0)
             .center()
             .radius(7.0)
             .hover(l.c("hover-surface"))
             .child(crate::look::controls::glyph(l, icon, 14.0, Some(l.c("text-secondary"))))
-            .child(text(words).font(rune::TextStyle::new(13.0, 400.0)).color(l.c("text-secondary")))
+            .child(text(words).font(type_::SIDEBAR_SMALL).color(l.c("text-secondary")))
             .role("button")
             .label(words)
             .key(format!("sidebar-footer-{}", words.to_lowercase()))
@@ -1762,6 +1766,7 @@ fn footer(l: &crate::look::controls::Look) -> El {
     row()
         .key("sidebar-footer")
         .w_full()
+        .center_y()
         .gap(2.0)
         .pt(8.0)
         .px(10.0)
@@ -1769,6 +1774,16 @@ fn footer(l: &crate::look::controls::Look) -> El {
         .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline"))
         .child(cell(&crate::look::icons::SETTINGS, "Settings", settings_panel::open))
         .child(cell(&crate::look::icons::COLUMNS, "Board", home_panel::open_board))
+        .child(rune::spacer())
+        .child(
+            row().key("sidebar-ready").gap(7.0).center_y()
+                .label(format!("{ready} AI {noun} ready"))
+                .help(format!("{ready} AI {noun} ready"))
+                .child(el().key("sidebar-ready-dot").size(6.0, 6.0).radius(3.0)
+                    .fill(l.c(if ready == 0 { "neutral" } else { "green" })).a11y_hidden())
+                .child(text(format!("{ready} {noun} ready")).key("sidebar-ready-words")
+                    .font(type_::SIDEBAR_SMALL).color(l.c("text-muted"))),
+        )
 }
 
 #[cfg(test)]

@@ -975,6 +975,10 @@ fn setup(s: &mut State, waker: Waker) {
         restored_folders_card::show(s);
     }
     load_team(s);
+    // Discovery feeds the sidebar from launch, even before opening Home or Settings.
+    if !s.demo && !HEADLESS.load(std::sync::atomic::Ordering::Relaxed) && s.settings_panel.agents.is_none() {
+        agents_section::request(s);
+    }
     sync_draft_key(s);
     // Home shows the folder Locust has open: --workspace, launch folder (unless unsafe), else remembered/default.
     if !s.demo && s.home.folder_path.is_none() {

@@ -63,3 +63,76 @@ fn the_three_places_share_one_row_above_an_ungrouped_list_with_no_refresh() {
         assert_eq!(crate::page_shown(&rt.state), page);
     }
 }
+
+fn found(id: &str, ready: bool, status: locust_core::agents::Probe) -> locust_core::agents::Found {
+    use locust_core::agents::{Auth, Found};
+    Found {
+        id: id.into(), display_name: id.into(), installed: true, ready, status,
+        version: None, auth: Auth::Authenticated, unsupported_note: None, through_cli: false, checking: false,
+    }
+}
+
+fn agents(agents: Vec<locust_core::agents::Found>) -> Runtime<State> {
+    let mut s = State::default();
+    s.settings_panel.agents = Some(agents);
+    window(s, true)
+}
+
+fn ready_words(rt: &Runtime<State>) -> String {
+    element(rt, "sidebar-ready-words").text.unwrap()
+}
+
+// case: counts only usable runtimes as connected
+#[test]
+fn counts_only_usable_runtimes_as_connected_in_the_footer() {
+    use locust_core::agents::Probe;
+    let mut missing = found("omniroute", false, Probe::Missing);
+    missing.installed = false;
+    let rt = agents(vec![found("codex", true, Probe::Ready), found("claude", false, Probe::AuthRequired), missing]);
+    assert_eq!(ready_words(&rt), "1 agent ready");
+    assert_eq!(element(&rt, "sidebar-ready").help.as_deref(), Some("1 AI agent ready"));
+}
+
+// case: does not count a runtime this build cannot actually run
+#[test]
+fn does_not_count_a_runtime_this_build_cannot_actually_run_in_the_footer() {
+    use locust_core::agents::Probe;
+    let rt = agents(vec![found("codex", true, Probe::Ready), found("gemini", true, Probe::Ready)]);
+    assert_eq!(ready_words(&rt), "1 agent ready");
+}
+
+// case: counts a runtime whose adapter is finished but unofficial
+#[test]
+fn counts_a_runtime_whose_adapter_is_finished_but_unofficial_in_the_footer() {
+    use locust_core::agents::Probe;
+    let rt = agents(vec![found("antigravity", true, Probe::Ready)]);
+    assert_eq!(ready_words(&rt), "1 agent ready");
+}
+
+#[test]
+fn the_footer_says_how_many_are_ready_and_the_dot_is_green_only_when_some_are_ready() {
+    // No Electron layout case. Read the words and paint from Sidebar.tsx's footer and tokens.css.
+    use locust_core::agents::Probe;
+    let mut rt = agents(vec![found("codex", true, Probe::Offline)]);
+    assert_eq!(ready_words(&rt), "0 agents ready");
+    assert_eq!(element(&rt, "sidebar-ready").help.as_deref(), Some("0 AI agents ready"));
+    assert_eq!(element(&rt, "sidebar-ready-dot").fill, rune::color::hex("#4a4f4f").unwrap());
+    rt.update(|s, _| {
+        s.settings_panel.agents = Some(
+            ["codex", "claude", "cursor", "opencode", "copilot", "muse", "antigravity", "kilo"]
+                .into_iter().map(|id| found(id, true, Probe::Ready)).collect(),
+        );
+    });
+    rt.frame(0.1);
+    // Let the paint transition finish on the virtual clock. The words are already updated.
+    assert_eq!(ready_words(&rt), "8 agents ready");
+    rt.frame(1.0);
+    let dot = element(&rt, "sidebar-ready-dot");
+    let status = element(&rt, "sidebar-ready").rect;
+    let board = element(&rt, "sidebar-footer-board").rect;
+    let footer = element(&rt, "sidebar-footer").rect;
+    assert_eq!(dot.fill, rune::color::hex("#7fc97f").unwrap());
+    assert_eq!([dot.rect[2], dot.rect[3], dot.radius], [6.0, 6.0, 3.0]);
+    assert!(board[0] + board[2] <= status[0]);
+    assert!(status[0] + status[2] <= footer[0] + footer[2]);
+}
