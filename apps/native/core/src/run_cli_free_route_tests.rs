@@ -108,6 +108,8 @@ fn headless_acp_refuses_a_named_model_that_the_saved_agent_cannot_select() {
         .env("HOME", &home.0)
         .env("XDG_CONFIG_HOME", &config)
         .env("LOCUST_NATIVE_DATA", &native)
+        // A copy on its own data reads only the Electron folder it is given (store::local_folders).
+        .env("LOCUST_ELECTRON_DATA", &profile)
         .env("LOCUST_POLICY_FILE", &policy)
         .env("LOCUST_TEST_ROOT", &home.0)
         .env("TMPDIR", &home.0)
