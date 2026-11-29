@@ -120,7 +120,9 @@ fn composer_uses_voice(profile: &Profile, expected: &str) {
         Env::new(true, 1.0),
     );
     composer.frame(0.05);
-    assert!(words(&composer, "Talk"));
+    // The waveform button named Talk (VoiceCall.tsx `aria-label`), not the word drawn in the box.
+    assert!(composer.elements().iter().any(|el| !el.exiting && el.key.as_deref() == Some("talk") && el.label.as_deref() == Some("Talk")));
+    assert!(!words(&composer, "Talk"));
     assert!(composer.find("voice-typing").is_some());
     // Run the actual Talk button, but never poll the peer result or open any network.
     click(&mut composer, "talk");

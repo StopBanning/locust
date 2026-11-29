@@ -559,6 +559,9 @@ pub(super) fn controls(s: &State, p: &Palette) -> Option<El> {
         Some(CaptureState::Transcribing(_)) => "Transcribing…",
         None => "Voice typing",
     };
+    let recording = matches!(s.voice.capture.as_ref().map(|capture| &capture.state), Some(CaptureState::Recording(..)));
+    // VoiceButton.tsx: the microphone's glyph (17), named for a screen reader, its hover saying what it does.
+    let mic_help = if recording { "Stop and insert the words. Esc cancels." } else { "Type with your microphone" };
     // VoiceCall.tsx: Talk, pressed while a call is on, and its hover saying what a call can and cannot do.
     let on = s.voice.call.is_some();
     let (call_label, call_title) = if on {
@@ -566,23 +569,20 @@ pub(super) fn controls(s: &State, p: &Palette) -> Option<El> {
     } else {
         ("Talk", VOICE_CALL_TITLE)
     };
-    let mut controls = row().gap(6.0).center_y().child(
-        text(mic_label)
-            .key("voice-typing")
-            .role("button")
-            .font(type_::LABEL)
-            .color(p.secondary)
-            .on_press_tx(mic),
-    );
+    let l = crate::look::controls::Look::new(p.dark);
+    let mic_button = crate::look::controls::head_icon(&crate::look::icons::MIC, mic_label, mic_help).on_press_tx(mic);
+    let mic_button = if recording { mic_button.state(rune_kit::State::Pressed) } else { mic_button };
+    let mut controls = row().gap(2.0).center_y().child(mic_button.build(l.k).key("voice-typing").checked(recording));
     if s.ledger
         .as_ref()
         .is_some_and(|pane| pane.header.folder.is_some())
         || s.home.folder_path.is_some()
         || s.voice.call.is_some()
     {
-        controls = controls.child(text(call_label).key("talk").role("button").checked(on).font(type_::LABEL).color(p.secondary)
-            .description(call_title)
-            .on_press_tx(talk));
+        // The call's glyph is the waveform (VoiceCall.tsx `<Icon name="waveform" size={17} />`), never the word.
+        let call_button = crate::look::controls::head_icon(&crate::look::icons::WAVEFORM, call_label, call_title).on_press_tx(talk);
+        let call_button = if on { call_button.state(rune_kit::State::Pressed) } else { call_button };
+        controls = controls.child(call_button.build(l.k).key("talk").checked(on).description(call_title));
     }
     Some(controls)
 }

@@ -351,7 +351,9 @@ fn talk_is_a_button_saying_what_a_call_can_and_cannot_do() {
         .find(|item| item.key.as_deref() == Some("talk"))
         .unwrap();
     assert_eq!(talk.role, "button");
-    assert_eq!(talk.text.as_deref(), Some("Talk"));
+    // Named Talk for a screen reader, drawn as the waveform (VoiceCall.tsx `<Icon name="waveform" size={17} />`).
+    assert_eq!(talk.label.as_deref(), Some("Talk"));
+    assert_eq!(talk.text, None, "the waveform glyph, never the word");
     let tree = rt.accessibility_json();
     let node = a11y(&tree, "talk").unwrap();
     assert_eq!(
@@ -509,7 +511,9 @@ fn talk_is_pressed_and_ends_the_call_while_one_is_on() {
     let _call = on_call(&mut s, "m_typed", true);
     let rt = window(s);
     let talk = rt.elements().into_iter().find(|item| item.key.as_deref() == Some("talk")).unwrap();
-    assert_eq!(talk.text.as_deref(), Some("End the voice call"));
+    // VoiceCall.tsx `aria-label={on ? 'End the voice call' : ...}` on the waveform glyph.
+    assert_eq!(talk.label.as_deref(), Some("End the voice call"));
+    assert_eq!(talk.text, None, "the waveform glyph, never the words");
     let tree = rt.accessibility_json();
     let node = a11y(&tree, "talk").unwrap();
     assert_eq!(node["description"], "End the call");
