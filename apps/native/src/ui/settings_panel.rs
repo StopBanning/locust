@@ -1421,7 +1421,7 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
                             .gap(6.0)
                             .child(text("Code font".to_owned()).role("heading").level(2).font(type_::TITLE).color(p.text))
                             .child(
-                                text("The face for code, paths and commands.".to_owned())
+                                text("The face for code, paths and commands. Replies and the rest of the app keep theirs.".to_owned())
                                     .font(type_::LABEL)
                                     .color(p.secondary)
                                     .wrap(),
