@@ -1003,10 +1003,37 @@ pub(super) fn list_more_label(remaining: usize) -> String {
 /// noun is the list's own: it holds conversations, which the Missions screen does not filter.
 const NO_MATCH: &str = "No conversations match that.";
 
+/// `.lc-sidebar__places`: one row, each tab wide enough for its word, with a rule between them.
+fn places_tabs(l: &crate::look::controls::Look) -> El {
+    let tab = |icon: &'static rune::Icon, words: &'static str, press: fn(&mut State), first: bool| {
+        row()
+            .shrink()
+            .gap(4.0)
+            .px(3.0)
+            .py(6.0)
+            .center()
+            .border_sides([0.0, 0.0, 0.0, if first { 0.0 } else { 1.0 }], l.c("border-hairline"))
+            .child(crate::look::controls::glyph(l, icon, 14.0, Some(l.c("text-secondary"))))
+            .child(text(words).font(type_::SIDEBAR_SMALL).color(l.c("text-secondary")).min_w(0.0).shrink().truncate())
+            .role("button")
+            .label(words)
+            .key(format!("sidebar-place-{}", words.to_lowercase()))
+            .on_press(crate::pages::opening(press))
+    };
+    row()
+        .key("sidebar-places")
+        .w_full()
+        .center_y()
+        .justify_between()
+        .child(tab(&crate::look::icons::INBOX, "Conversations", crate::missions_screen::open, true))
+        .child(tab(&crate::look::icons::USERS, "Rooms", crate::room_screen::open_list, false))
+        .child(tab(&crate::look::icons::CLOCK, "Routines", crate::routines_panel::open, false))
+}
+
 pub(super) fn sidebar(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
-    // The sidebar's places, at the top, one to a line (`.lc-sidebar__places`): Conversations, Rooms and Routines are
-    // reached here whatever else the sidebar draws; the roster is reached from the faces row's Team.
+    // The three regular destinations share one bar. Optional entries below it keep their own rows.
+    let mut places = col().w_full().px(6.0).pb(6.0).gap(1.0).child(places_tabs(&l));
     let nav = |icon: &'static rune::Icon, words: &str| {
         row()
             .w_full()
@@ -1021,10 +1048,6 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
             .role("button")
             .label(words.to_owned())
     };
-    let mut places = col().key("sidebar-places").w_full().px(10.0).pb(6.0).gap(1.0)
-        .child(nav(&crate::look::icons::INBOX, "Conversations").key("sidebar-place-conversations").on_press(crate::pages::opening(crate::missions_screen::open)))
-        .child(nav(&crate::look::icons::USERS, "Rooms").key("sidebar-place-rooms").on_press(crate::pages::opening(crate::room_screen::open_list)))
-        .child(nav(&crate::look::icons::CLOCK, "Routines").key("sidebar-place-routines").on_press(crate::pages::opening(crate::routines_panel::open)));
     let cloud_count = crate::cloud_tasks::sidebar_count(s);
     if cloud_count > 0 {
         places = places.child(
@@ -1051,22 +1074,8 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
     let show_sections = !s.org.pins.is_empty();
     let groups_shown = !s.org.groups.is_empty() && !s.org.groups_unreadable;
 
-    let mut recent = col().w_full().px(10.0).pb(16.0).gap(2.0).child(
-        row()
-            .w_full()
-            .center_y()
-            .pl(10.0)
-            .pt(14.0)
-            .pb(4.0)
-            .child(crate::look::controls::label(&l, "Recent").grow(1.0))
-            .child(
-                crate::look::controls::head_icon(&crate::look::icons::REFRESH, "Refresh", "Refresh the list")
-                    .control_size(rune_kit::ControlSize::Small)
-                    .on_press(refresh_recent)
-                    .build(l.k)
-                    .key("refresh-recent"),
-            ),
-    );
+    // An ungrouped list has no extra heading or refresh control (Sidebar.tsx).
+    let mut recent = col().w_full().px(10.0).pb(16.0).gap(2.0);
 
     // A source narrowing says which, before the rest of the line or the count (Sidebar.tsx `narrowing`): one sentence
     // for the face and the search together, with the count, and one Clear for both.
@@ -2322,3 +2331,8 @@ fn drawn_list_built() {}
 #[cfg(test)]
 #[path = "sidebar_deleted_org_tests.rs"]
 mod sidebar_deleted_org_tests;
+
+
+#[cfg(test)]
+#[path = "sidebar_chrome_tests.rs"]
+mod sidebar_chrome_tests;
