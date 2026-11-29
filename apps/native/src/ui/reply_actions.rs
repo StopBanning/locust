@@ -1058,7 +1058,8 @@ pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
         .heading_font(2, type_::REPLY_HEADING_2)
         .heading_font(3, type_::REPLY_HEADING_3)
         .code_block_font(type_::REPLY_CODE)
-        .code_block_padding(12.0, 10.0)
+        // `.lc-code`'s 10 by 12 plus its 1px border: Rune measures the padding from the card's outer edge, CSS inside the border.
+        .code_block_padding(13.0, 11.0)
         .inline_code_font(type_::REPLY_INLINE_CODE_SCALE, 400.0)
         .list(20.0, 4.0)
         .list_markers_outside(true)
