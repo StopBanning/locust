@@ -125,7 +125,12 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
                 !crate::browser_mac::persistent_available();
         }
     }
+    // Only where a browser view can live: elsewhere there is none to follow, and a look each second would wake the
+    // window for nothing (a resting window framed 122 times a minute on Linux, Speed 3's minute test, PR #13).
+    #[cfg(target_os = "macos")]
     plan_next_look(s, tx);
+    #[cfg(not(target_os = "macos"))]
+    let _ = tx;
     #[cfg(target_os = "macos")]
     match crate::browser_mac::sync(&s.browser.host) {
         Ok(changed) => changed,
