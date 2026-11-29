@@ -643,3 +643,25 @@ fn an_empty_function_call_while_a_tool_was_still_going_is_still_a_failure() {
     assert_eq!(events.last().unwrap().kind, "run.failed");
     assert_eq!(said(&events, "antigravity.malformed_call_after_answer"), None);
 }
+
+
+// The command a run is sent carries exactly the route's own arguments: no effort nobody chose, the default where the route
+// names one (job 35's lane check: an effort forced in at `command` broke no test).
+#[test]
+fn the_run_is_sent_exactly_the_arguments_its_route_builds() {
+    let folder = std::env::temp_dir();
+    let args = |model: Option<&str>, effort: Option<&str>| -> Vec<String> {
+        crate::runtime::antigravity::command_at(std::path::Path::new("/bin/echo"), &folder, Mode::Ask, model, effort, None, &[], None)
+            .unwrap()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    };
+    let none = args(None, None);
+    assert_eq!(none, crate::runtime::antigravity::print_args(Mode::Ask, None, None, None, &[], None));
+    assert!(!none.iter().any(|a| a == "--effort"), "no effort the person did not choose: {none:?}");
+    let named = args(Some("gemini-3.1-pro"), None);
+    assert_eq!(named, crate::runtime::antigravity::print_args(Mode::Ask, Some("gemini-3.1-pro"), None, None, &[], None));
+    let orchestrator = args(Some("gemini-pro-orchestrator-preview"), Some("high"));
+    assert!(!orchestrator.iter().any(|a| a == "--effort"), "Orchestrator takes no effort: {orchestrator:?}");
+}
