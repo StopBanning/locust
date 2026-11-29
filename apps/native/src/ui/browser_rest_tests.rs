@@ -144,4 +144,6 @@ fn with_no_browser_view_to_follow_the_poll_asks_no_wake() {
         poll(s, tx);
     });
     assert_eq!(rt.wake_deadline(), None, "no wake asked for a browser with no view");
+    // It still kept the host up to date (keep_up), which a page reads its folder through.
+    assert_eq!(rt.state.browser.look_again, RESTING, "the poll looked, it only asked no wake");
 }
