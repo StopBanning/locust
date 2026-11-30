@@ -348,6 +348,13 @@ pub struct Folder {
     pub files: Vec<File>,
     pub truncated: bool,
     pub commits: Vec<(String, String)>,
+    pub commit_details: std::collections::HashMap<String, CommitDetail>,
+}
+#[derive(Clone, Debug)]
+pub struct CommitDetail {
+    pub short: String,
+    pub author: String,
+    pub at: String,
 }
 pub fn read(folder: &Path, sha: Option<&str>) -> Result<Folder, String> {
     if !repository(folder) {
@@ -394,6 +401,7 @@ pub fn read(folder: &Path, sha: Option<&str>) -> Result<Folder, String> {
             }
         }
     }
+    let mut commit_details = std::collections::HashMap::new();
     let commits = if since == "HEAD" {
         vec![]
     } else {
@@ -406,7 +414,15 @@ pub fn read(folder: &Path, sha: Option<&str>) -> Result<Folder, String> {
         .lines()
         .filter_map(|l| {
             let p: Vec<_> = l.split('\u{1f}').collect();
-            (p.len() == 5).then(|| (p[0].into(), p[2].chars().take(200).collect()))
+            if p.len() != 5 || !matches!(p[0].len(), 40..=64) || !p[0].bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            commit_details.insert(p[0].into(), CommitDetail {
+                short: p[1].to_owned(),
+                author: p[3].chars().take(100).collect(),
+                at: p[4].to_owned(),
+            });
+            Some((p[0].into(), p[2].chars().take(200).collect()))
         })
         .collect::<Vec<_>>()
     };
@@ -493,6 +509,7 @@ pub fn read(folder: &Path, sha: Option<&str>) -> Result<Folder, String> {
         files,
         truncated,
         commits,
+        commit_details,
     })
 }
 fn hunk_word(count: usize) -> String {
@@ -1091,3 +1108,7 @@ mod new_document_tests {
 #[cfg(test)]
 #[path = "changes_diff_tests.rs"]
 mod changes_diff_tests;
+
+#[cfg(test)]
+#[path = "changes_commit_details_port_tests.rs"]
+mod changes_commit_details_port_tests;
