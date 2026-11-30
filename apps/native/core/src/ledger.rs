@@ -2251,6 +2251,8 @@ pub struct Session {
     folder: Option<String>,
     checkpoints: Option<(crate::store::Store, PathBuf)>,
     anchor: String,
+    replay_now: Option<chrono::DateTime<chrono::Utc>>,
+    assume_live: bool,
     readers: Vec<Reader>,
     scanned: Option<Instant>,
     headers: HashMap<PathBuf, (u64, Metadata)>,
@@ -2277,6 +2279,8 @@ impl Session {
             folder: None,
             checkpoints: None,
             anchor: mission_id,
+            replay_now: None,
+            assume_live: false,
             readers: Vec::new(),
             scanned: None,
             headers: HashMap::new(),
@@ -2290,6 +2294,13 @@ impl Session {
             #[cfg(test)]
             builds: 0,
         }
+    }
+
+    /// Apply the clock and engine-presence assumption for an isolated headless replay.
+    pub fn with_headless_replay(mut self, now: Option<chrono::DateTime<chrono::Utc>>, assume_live: bool) -> Self {
+        self.replay_now = now;
+        self.assume_live = assume_live;
+        self
     }
 
     /// Also list `dir` when scanning. A folder that cannot be listed is skipped as long as another one can.
@@ -2489,13 +2500,14 @@ impl Session {
                 }
             }
         }
+        let now = self.replay_now.unwrap_or_else(chrono::Utc::now);
         // Nothing new, and nothing the snapshot shows that changes with the clock alone (a tip still running goes quiet
         // or loses its engine; a turn's diff waits for its checkpoint; the start's label is to the minute): the last
         // snapshot stands. An open conversation is polled continuously, and rebuilding it from every turn's records
         // made each idle poll cost the whole conversation (SOAK-NOTES row 5).
         if !changed
             && let Some(last) = &self.last
-            && last.started_label_minute == chrono::Utc::now().timestamp().div_euclid(60)
+            && last.started_label_minute == now.timestamp().div_euclid(60)
             && self.readers.last().is_some_and(|r| !r.transcript.running)
             && self.readers.iter().all(|r| r.edits.is_some())
         {
@@ -2518,9 +2530,9 @@ impl Session {
             let is_tip = index + 1 == count;
             if index == 0 {
                 snapshot.started_at = reader.transcript.metadata.as_ref().map(|m| m.created_at.clone()).unwrap_or_default();
-                snapshot.started_label_minute = chrono::Utc::now().timestamp().div_euclid(60);
+                snapshot.started_label_minute = now.timestamp().div_euclid(60);
                 snapshot.started_label = reader.transcript.metadata.as_ref().and_then(|m|
-                    crate::time_marker::started_label(&m.created_at, chrono::Local::now().naive_local()));
+                    crate::time_marker::started_label(&m.created_at, now.with_timezone(&chrono::Local).naive_local()));
             }
             let mut stitched = false;
             if let Some(m) = &reader.transcript.metadata {
@@ -2612,8 +2624,8 @@ impl Session {
             // Not running once its engine is gone (E5): a turn whose process died has no ending, and its ledger may
             // have been written a moment ago, so the quiet window alone would show it running for fifteen minutes.
             snapshot.running = reader.transcript.running
-                && fresh(reader.tail.modified, SystemTime::now())
-                && !crate::native::orphaned(&reader.id);
+                && ((is_tip && self.assume_live)
+                    || (fresh(reader.tail.modified, SystemTime::now()) && !crate::native::orphaned(&reader.id)));
             snapshot.interrupted = !snapshot.running && reader.transcript.running;
             let turn_edits = if is_tip && snapshot.running {
                 reader.edits = None;
@@ -2887,6 +2899,7 @@ mod tests {
     mod plan_card_turns_tests { include!("plan_card_turns_tests.rs"); }
     mod conversation_cost_tests { include!("conversation_cost_tests.rs"); }
     mod notice_once_tests { include!("notice_once_tests.rs"); }
+    mod headless_replay_tests { include!("headless_replay_tests.rs"); }
 
     fn synthetic_transcript(rows: Vec<Value>) -> Transcript {
         // Exercise the JSONL boundary, including raw-evidence removal.

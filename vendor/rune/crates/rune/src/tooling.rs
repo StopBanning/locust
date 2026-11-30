@@ -170,7 +170,7 @@ mod trace;
 
 pub use args::{Args, is_headless};
 pub(crate) use args::*;
-pub use headless::headless;
+pub use headless::{headless, headless_until};
 pub(crate) use headless::*;
 pub(crate) use key_names::{key_named, script_key_base, script_mods};
 use script::parse_script;
