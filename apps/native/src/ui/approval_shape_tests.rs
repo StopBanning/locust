@@ -54,7 +54,7 @@ fn the_head_has_the_shield_and_amber_title_left_and_who_asks_at_the_right() {
     let l = crate::look::controls::Look::new(true);
     let card = find(&els, "approval-ap_shape").rect;
     let shield = find(&els, "approval-shield").rect;
-    let title = els.iter().find(|e| e.text.as_deref() == Some("Codex CLI wants to run a command")).expect("the title");
+    let title = els.iter().find(|e| e.text.as_deref() == Some("Approval required — exact action")).expect("the title");
     let mark = find(&els, "approval-mark-codex").rect;
     let name = find(&els, "approval-runtime");
     assert_eq!(&shield[2..], &[13.0, 13.0], "`<Icon name=shield size={{13}} />`");
@@ -65,7 +65,8 @@ fn the_head_has_the_shield_and_amber_title_left_and_who_asks_at_the_right() {
     assert_eq!(name.text.as_deref(), Some("Codex CLI"));
     assert_eq!(name.text_color, Some(l.c("text-muted")));
     let right = card[0] + card[2];
-    assert!((right - 12.0 - (name.rect[0] + name.rect[2])).abs() < 1.5, "who asks sits at the card's right, 12 in: {} vs {}", name.rect[0] + name.rect[2], right);
+    // shell.css:1891–1905: 12px head padding after the 1px outer border.
+    assert!((right - 13.0 - (name.rect[0] + name.rect[2])).abs() < 1.5, "who asks sits at the card's right, 13 in: {} vs {}", name.rect[0] + name.rect[2], right);
 }
 
 #[test]
@@ -73,7 +74,11 @@ fn the_receipt_is_a_label_column_then_the_values_from_one_edge() {
     let els = drawn(asked());
     let l = crate::look::controls::Look::new(true);
     let card = find(&els, "approval-ap_shape").rect;
-    let facts = [("Exact", "approval-exact"), ("In short", "approval-plain"), ("Where", "approval-where")];
+    // ApprovalCard.tsx:394–419 puts Action first and keeps a single unknown Effects row.
+    let facts = [
+        ("Action", "approval-action"), ("Exact", "approval-exact"), ("In short", "approval-plain"),
+        ("Where", "approval-where"), ("Effects", "approval-effects"),
+    ];
     let mut label_x = Vec::new();
     let mut value_x = Vec::new();
     let mut tops = Vec::new();
@@ -87,11 +92,14 @@ fn the_receipt_is_a_label_column_then_the_values_from_one_edge() {
         value_x.push(value.rect[0]);
         tops.push(value.rect[1]);
     }
-    assert!(label_x.iter().all(|x| (x - card[0] - 12.0).abs() < 0.5), "labels start 12 in: {label_x:?}");
+    // shell.css:1891–1895,2826–2836: keep the 12px pad inside the card's 1px border.
+    assert!(label_x.iter().all(|x| (x - card[0] - 13.0).abs() < 0.5), "labels start 13 in: {label_x:?}");
     assert!(value_x.windows(2).all(|w| w[0] == w[1]), "every value starts at one edge: {value_x:?}");
     assert!(tops.windows(2).all(|w| w[0] < w[1]), "one fact per row, in Electron's order: {tops:?}");
     // The column is as wide as its widest label (`max-content`) plus the 16 gap (`--lc-space-6`).
-    let widest = rune::text::measure("In short", &[], crate::look::type_::FACT_LABEL, None).0;
+    let widest = facts.iter()
+        .map(|(label, _)| rune::text::advance(label, crate::look::type_::FACT_LABEL))
+        .fold(0.0, f32::max);
     assert!((value_x[0] - label_x[0] - widest - 16.0).abs() < 1.0, "label column {} for widest {widest}", value_x[0] - label_x[0]);
     assert_eq!(find(&els, "approval-exact").text.as_deref(), Some("touch hello.txt"));
 }
@@ -105,35 +113,32 @@ fn an_empty_exact_has_no_row() {
     assert!(els.iter().all(|e| e.text.as_deref() != Some("—")));
 }
 
-/// REVIEW-ui-changes-2026-11-26.md change 5 (Colin's yes, 26 Nov), over ApprovalCard.tsx:366 and :387-434: the title is
-/// "<Teammate> wants to run a command", the command directly under it, and no "Action" row saying it again.
+/// ApprovalCard.tsx:364–366,387–399: the real app caller draws the exact title, Action and command.
 #[test]
-fn the_title_says_who_wants_what_and_the_command_is_right_under_it() {
+fn the_window_draws_the_titles_action_and_exact_command_in_electron_order() {
     let mut s = State::default();
     crate::scenes::approval_scene_dark(&mut s);
     let mut rt = Runtime::new(s, |s, cx| crate::view(s, cx), (1215.0, 800.0), Env::new(true, 1.0));
     rt.frame(0.0);
     let els = rt.elements();
-    let title = els.iter().find(|e| e.text.as_deref() == Some("Codec wants to run a command")).expect("the teammate and what it wants");
+    let title = els.iter().find(|e| e.text.as_deref() == Some("Approval required — exact action")).expect("the approval title");
     let rows: Vec<&rune::ElementInfo> = els.iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("approval-row-"))).collect();
     let first = rows.iter().min_by(|a, b| a.rect[1].total_cmp(&b.rect[1])).expect("receipt rows");
-    assert_eq!(first.key.as_deref(), Some("approval-row-exact"), "the command is the first thing under the title");
+    assert_eq!(first.key.as_deref(), Some("approval-row-action"), "Action is first where there is no helper");
     assert!(first.rect[1] > title.rect[1]);
-    assert!(els.iter().all(|e| e.key.as_deref() != Some("approval-action")), "no Action row repeating the title");
+    assert!(find(&els, "approval-row-exact").rect[1] > first.rect[1], "the exact command follows Action");
 }
 
-/// Change 5: one verb on the buttons, "Allow once", "Always allow this session", "Deny…" (ApprovalCard.tsx:534, :546,
-/// :555 use Approve, Allow and Yes).
+/// ApprovalCard.tsx:534,546,551,555: the action choices keep the exact Electron names.
 #[test]
-fn the_buttons_use_one_verb() {
+fn action_buttons_keep_approving_once_session_and_rule_distinct() {
     let els = drawn(asked());
     let said: Vec<&str> = els.iter().filter_map(|e| e.text.as_deref()).collect();
-    for button in ["Allow once", "Always allow this session", "Deny…"] {
+    for button in ["Approve once", "Always allow this session", "Yes, and don’t ask again", "Deny…"] {
         assert!(said.contains(&button), "{button}: {said:?}");
     }
-    assert!(!said.iter().any(|t| t.starts_with("Approve") || t.starts_with("Yes")), "{said:?}");
+    assert!(!said.contains(&"Allow once"), "that label is only for an unstructured question, not an action");
     // The note under the buttons says "Always" lasts until this run ends (approval::card_note): only the session's
     // button may say Always; the saved rule, which outlasts the run, says so in its own words.
     assert_eq!(said.iter().filter(|t| t.starts_with("Always")).count(), 1, "{said:?}");
-    assert!(said.contains(&"Allow this command from now on"), "{said:?}");
 }

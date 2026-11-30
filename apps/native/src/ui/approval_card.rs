@@ -21,8 +21,7 @@ pub(super) fn sync_approvals(s: &mut State) -> bool {
     if changed {
         s.pending_approval = next;
         s.approval_shown = std::time::Instant::now();
-        s.approval_denying = false;
-        s.approval_reason.clear();
+        close_denial(s);
         s.question_answers = crate::question_card::Answers::default();
         if s.pending_approval.is_some() {
             let id = selected_conversation(s)
@@ -69,12 +68,14 @@ pub(super) fn decide_pending(s: &mut State, decision: approval::Decision) {
     };
     match locust_core::engine_api::api().decide(&card.approval_id, decision, reason) {
         Ok(()) => {
+            close_denial(s);
             s.pending_approval = None;
             s.approval_notice = None;
             s.status = "Working…".into();
             s.status_tone = StatusTone::Green;
         }
         Err(words) => {
+            close_denial(s);
             s.pending_approval = None;
             s.approval_notice = Some(words.clone());
             s.status = words;
@@ -153,17 +154,9 @@ pub(super) fn approval_card(s: &State, p: &Palette) -> El {
     // `.lc-card__head` (ApprovalCard.tsx): the shield and the title in amber on the left; on the right which program is
     // asking, its mark then its name in the code face (`lc-rail__meta`), so a card says who asks at a glance.
     let amber = l.c("amber-text");
-    // THE CARD SAYS WHO WANTS WHAT, IN PLAIN WORDS (REVIEW-ui-changes-2026-11-26.md change 5, Colin's yes 26 Nov).
-    // Electron titles every card "Approval required — exact action" and repeats itself with "Action: Run a command"
-    // (ApprovalCard.tsx:366, :387-434); here the title is the teammate and what it wants, the command right under it.
-    let who = s.ledger.as_ref().map(|pane| pane.header.name.trim().to_owned()).filter(|name| !name.is_empty())
-        .unwrap_or_else(|| runtime_display_name(&card.runtime).to_owned());
-    let title = match card.kind {
-        approval::Kind::Question => format!("{who} is asking you something"),
-        approval::Kind::Command => format!("{who} wants to run a command"),
-        approval::Kind::FileChange => format!("{who} wants to change files"),
-        approval::Kind::Connector => format!("{who} wants to use a connector"),
-    };
+    // ApprovalCard.tsx:364–366: the requester sits on the right, separate from the action title.
+    let is_question = card.kind == approval::Kind::Question;
+    let title = if is_question { "The runtime is asking you something" } else { "Approval required — exact action" };
     let mut asker = row().key("approval-asker").gap(5.0).center_y().shrink();
     if let Some(mark) = crate::look::controls::agent_mark(&l, &card.runtime, 12.0, l.c("text-muted")) {
         asker = asker.child(mark.key(format!("approval-mark-{}", card.runtime)));
@@ -171,7 +164,7 @@ pub(super) fn approval_card(s: &State, p: &Palette) -> El {
     asker = asker.child(
         text(format!("{}{}", runtime_display_name(&card.runtime), if card.cwd.is_none() { " · this workspace" } else { "" }))
             .key("approval-runtime")
-            .font(l.ty.mono)
+            .font(l.ty.mono.lh(l.ty.mono.size * type_::LEADING))
             .color(l.c("text-muted"))
             .shrink()
             .wrap_anywhere(),
@@ -192,8 +185,9 @@ pub(super) fn approval_card(s: &State, p: &Palette) -> El {
                 .shrink()
                 .child(crate::look::controls::glyph(&l, &crate::look::icons::SHIELD, 13.0, Some(amber)).key("approval-shield"))
                 .child(
-                    text(title)
-                        .font(l.ty.control)
+                    text(title.to_owned())
+                        .key("approval-title-text")
+                        .font(l.ty.control.lh(l.ty.control.size * type_::LEADING))
                         .color(amber)
                         .shrink()
                         .wrap(),
@@ -205,34 +199,27 @@ pub(super) fn approval_card(s: &State, p: &Palette) -> El {
     // face, sentence case, a weight up and a shade down (shell.css 0.862, which retired the spaced mono capitals); the
     // exact command and the folder are in the code face (`lc-mono`).
     let secondary = l.c("text-secondary");
-    let words = |said: String, ink: rune::Color| text(said).font(l.ty.body).color(ink).wrap_anywhere();
+    let value_face = type_::BODY;
+    let words = |said: String, ink: rune::Color| text(said).font(value_face).color(ink).wrap_anywhere();
     let mut facts: Vec<(&'static str, String, El, String)> = Vec::new();
     let asked_by = s.ledger.as_ref().and_then(|pane| {
         approval::helper_asked_by(approval::tool_use_of(&card.approval_id).as_deref(), &pane.items, Some(pane.header.name.as_str()))
     });
-    // A command's title already says what it is, so the command itself is the first row and no "Action" row repeats
-    // the title; any other card keeps Electron's order (Asked by, Action, Exact).
-    let command_first = card.kind == approval::Kind::Command && !card.detail.is_empty();
-    if !command_first {
-        if let Some(asked_by) = asked_by.clone() {
-            facts.push(("Asked by", "approval-asked-by".into(), words(asked_by.clone(), secondary), asked_by));
-        }
-        facts.push(("Action", "approval-action".into(), words(card.summary.clone(), secondary), card.summary.clone()));
+    // ApprovalCard.tsx:387–400: the helper when known, then the action, then what will actually happen.
+    if let Some(asked_by) = asked_by {
+        facts.push(("Asked by", "approval-asked-by".into(), words(asked_by.clone(), secondary), asked_by));
     }
+    facts.push(("Action", "approval-action".into(), words(card.summary.clone(), secondary), card.summary.clone()));
     if !card.detail.is_empty() {
         // A command is drawn held at its flags (ApprovalCard.tsx `CommandText`); a connector call's detail as it is.
         let exact = if card.kind == approval::Kind::Command { command_text("", &card.detail) } else { text(card.detail.clone()) };
         facts.push((
             if card.kind == approval::Kind::Question { "Question" } else { "Exact" },
             "approval-exact".into(),
-            exact.font(l.ty.body.mono()).color(secondary).wrap_anywhere(),
+            exact.font(value_face.mono()).color(secondary).wrap_anywhere(),
             card.detail.clone(),
         ));
     }
-    if command_first && let Some(asked_by) = asked_by {
-        facts.push(("Asked by", "approval-asked-by".into(), words(asked_by.clone(), secondary), asked_by));
-    }
-    let careful = plain_action_for(card).is_some_and(|plain| plain.careful);
     if let Some(plain) = plain_action_for(card) {
         let ink = if plain.careful { amber } else { secondary };
         facts.push(("In short", "approval-plain".into(), words(plain.said.clone(), ink), plain.said));
@@ -241,18 +228,18 @@ pub(super) fn approval_card(s: &State, p: &Palette) -> El {
         facts.push(("Reaches", "approval-reach".into(), words(reach.said.clone(), amber), reach.said));
     }
     let place = card.cwd.clone().unwrap_or_else(|| "the project folder".into());
-    facts.push(("Where", "approval-where".into(), text(place.clone()).font(l.ty.body.mono()).color(secondary).wrap_anywhere(), place));
-    // The two lines of "Effects: Unknown…" on every command are boilerplate a person learns to skip, and then skips the
-    // rows that matter beside them (change 5): they show only for a command the card already calls careful. Known
-    // effects (what is sent, whether it can be undone) always show.
-    for (label, said) in approval::effect_lines(card).into_iter().filter(|(label, _)| *label != "Effects" || careful) {
+    facts.push(("Where", "approval-where".into(), text(place.clone()).font(value_face.mono()).color(secondary).wrap_anywhere(), place));
+    // ApprovalCard.tsx:416–433 collects unknown command effects into one row and has no Reversible row for questions.
+    for (label, said) in approval::effect_lines(card).into_iter().filter(|(label, _)| !is_question || *label != "Reversible") {
         let key = format!("approval-{}", label.to_lowercase().replace(' ', "-"));
         facts.push((label, key, words(said.clone(), secondary), said));
     }
-    let label_face = crate::look::type_::FACT_LABEL;
-    let label_column = facts.iter().map(|(label, ..)| rune::text::measure(label, &[], label_face, None).0).fold(0.0, f32::max);
-    let value_cap = rune::text::measure("0", &[], l.ty.body, None).0 * 60.0;
-    let mut receipt = col().key("approval-receipt").w_full().gap(6.0).px(12.0).pb(12.0);
+    let label_face = type_::FACT_LABEL.lh(type_::FACT_LABEL.size * type_::LEADING);
+    let label_column = facts.iter().map(|(label, ..)| rune::text::advance(label, label_face)).fold(0.0, f32::max);
+    let value_cap = rune::text::advance("0", value_face) * 60.0;
+    // ApprovalCard.tsx:387 renders a dl. shell.css:2826–2845 keeps Chromium's block margins of 1em.
+    let mut receipt = col().key("approval-receipt").w_full().my(value_face.size)
+        .gap(l.t.px("space-3")).px(l.t.px("space-5")).pb(l.t.px("space-5"));
     for (label, key, value, said) in facts {
         receipt = receipt.child(
             row()
@@ -264,18 +251,20 @@ pub(super) fn approval_card(s: &State, p: &Palette) -> El {
                 .child(value.key(key).grow(1.0).shrink().max_w(value_cap)),
         );
     }
-    let mut body = col().key("approval-body").w_full().gap(8.0).px(12.0).pb(12.0);
+    let mut body = col().key("approval-body").w_full();
     // `.lc-card.is-pending.is-amber`: raised toward the reader on the pending fill, a translucent amber edge, a 3-point
     // amber ring and the pending shadow (shell.css).
     let shadows = l.t.shadows("shadow-pending");
     let (card_key, radius, fill, edge, glow) =
         (format!("approval-{}", card.approval_id), l.t.px("radius-card"), l.c("bg-pending"), l.c("amber-border"), l.c("amber-tint"));
-    let finish = move |body: El| -> El {
+    let finish = move |patch: El, body: El| -> El {
         let mut card_box = col()
             .key(card_key)
             .w_full()
             .radius(radius)
             .fill(fill)
+            // The CSS border takes a point inside the card before the children's own insets (shell.css:1891–1895).
+            .padding(1.0)
             .border(1.0, edge)
             .box_shadow(rune::Shadow { spread: 3.0, color: glow, ..rune::Shadow::default() })
             .role("group")
@@ -283,32 +272,28 @@ pub(super) fn approval_card(s: &State, p: &Palette) -> El {
         for shadow in shadows {
             card_box = card_box.box_shadow(shadow);
         }
-        card_box.child(head).child(receipt).child(body)
+        card_box.child(head).child(receipt).child(patch).child(body)
     };
-    if let Some(patch) = &card.patch {
+    let patch = if let Some(patch) = &card.patch {
         let who = runtime_display_name(&card.runtime);
-        let mut patch_box = col()
-            .w_full()
-            .gap(4.0)
-            .padding(8.0)
-            .radius(6.0)
-            .fill(p.bg)
-            .border(1.0, p.hairline)
+        // shell.css:3945–3964; LineCounts.tsx:14–20: one divider, no inset box, no zero counts.
+        let patch_caption = rune::TextStyle { size: 11.0, ..l.ty.mono }.lh(11.0 * type_::LEADING);
+        let count_face = type_::SIDEBAR_MONO_CAPTION;
+        let mut counts = row().key("approval-patch-counts").gap(l.t.px("space-4")).shrink();
+        if patch.added > 0 {
+            counts = counts.child(text(format!("+{}", patch.added)).font(count_face).color(l.c("diff-add-mark")));
+        }
+        if patch.removed > 0 {
+            counts = counts.child(text(format!("−{}", patch.removed)).font(count_face).color(l.c("diff-del-mark")));
+        }
+        // The patch's 6px margin collapses with the receipt's larger 1em bottom margin.
+        let mut patch_box = col().key("approval-patch").w_full().gap(l.t.px("space-2"))
+            .child(row().key("approval-patch-rule").w_full().h(1.0).fill(l.c("border-hairline")))
             .child(
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .child(
-                        text(format!("The change, as {who} would apply it"))
-                            .font(type_::LABEL)
-                            .color(p.text)
-                            .wrap(),
-                    )
-                    .child(
-                        text(format!("+{} −{}", patch.added, patch.removed))
-                            .font(type_::LABEL)
-                            .color(p.muted),
-                    ),
+                row().key("approval-patch-head").w_full().px(l.t.px("space-5")).pt(2.0).gap(l.t.px("space-4")).center_y()
+                    .child(text(format!("The change, as {who} would apply it"))
+                        .font(patch_caption).color(l.c("text-muted")).grow(1.0).shrink().wrap())
+                    .child(counts),
             );
         let files = locust_core::changes::parse(&patch.text);
         if files.is_empty() {
@@ -321,12 +306,16 @@ pub(super) fn approval_card(s: &State, p: &Palette) -> El {
             );
         } else {
             for file in files {
+                // ApprovalCard.tsx:455–458, shell.css:2127–2141, 2233–2244, 2332–2337.
                 patch_box = patch_box.child(
-                    text(format!("{} · {}", file.path, file.status))
-                        .font(type_::LABEL)
-                        .color(p.secondary)
-                        .w_full()
-                        .wrap_anywhere(),
+                    row().key(format!("approval-patch-file/{}", file.path)).w_full().center_y()
+                        .gap(l.t.px("space-5")).px(l.t.px("space-5")).py(l.t.px("space-4"))
+                        .child(crate::look::controls::glyph(&l, &crate::look::icons::FILE, 14.0, Some(l.c("text-muted"))))
+                        .child(text(file.path.clone()).font(count_face).color(l.c("text-secondary"))
+                            .min_w(0.0).shrink().truncate())
+                        .child(text(file.status.to_string())
+                            .font(rune::TextStyle { size: 10.5, ..l.ty.mono }.tracking(10.5 * 0.14))
+                            .color(l.c("text-muted"))),
                 );
                 // DiffView.tsx draws the change (diff_view.rs): the first two hunks, the unchanged lines folded, what
                 // changed within a line marked, and a closing statement of completeness.
@@ -344,39 +333,43 @@ pub(super) fn approval_card(s: &State, p: &Palette) -> El {
                 ));
             }
         }
-        body = body.child(patch_box);
-    }
+        patch_box
+    } else {
+        col()
+    };
     // A question is answered, never approved: its choices take the buttons' place.
     if card.kind == approval::Kind::Question && !card.questions.is_empty() {
-        body = body.child(crate::question_card::questions(s, card, p));
+        body = body.px(12.0).pb(12.0).gap(8.0).child(crate::question_card::questions(s, card, p));
         if let Some(notice) = &s.approval_notice {
             body = body.child(text(notice.clone()).font(type_::LABEL).color(p.amber).w_full().wrap());
         }
-        return finish(body);
+        return finish(patch, body);
     }
     if !s.approval_denying {
         body = body.child(
             row()
+                .key("approval-actions")
                 .w_full()
-                .gap(8.0)
+                .gap(l.t.px("space-4"))
+                .flex_wrap()
+                .px(l.t.px("space-5"))
+                .pb(l.t.px("space-4"))
                 .child(
-                    crate::look::controls::primary_button(&l, "Allow once", false)
+                    crate::look::controls::primary_button(&l, if is_question { "Allow once" } else { "Approve once" }, false)
                         .key("approve-once")
                         .on_press(|s: &mut State| {
                             decide_pending(s, approval::Decision::ApproveOnce)
                         }),
                 )
-                .child(if approval::asks_every_time(card) {
-                    col()
-                } else {
+                .children((!approval::asks_every_time(card)).then(|| {
                     crate::look::controls::ghost_button(&l, "Always allow this session")
                         .key("approve-always")
                         .on_press(|s: &mut State| {
                             decide_pending(s, approval::Decision::ApproveAlways)
                         })
-                })
-                .child(if approval::can_save_allow_rule(card) {
-                    crate::look::controls::ghost_button(&l, "Allow this command from now on")
+                }))
+                .children(approval::can_save_allow_rule(card).then(|| {
+                    crate::look::controls::ghost_button(&l, "Yes, and don’t ask again")
                         .key("dont-ask-again")
                         .on_press(|s: &mut State| {
                             if let Some(card) = active_approval(s).cloned() {
@@ -391,103 +384,108 @@ pub(super) fn approval_card(s: &State, p: &Palette) -> El {
                                 }
                             }
                         })
-                } else {
-                    col()
-                })
+                }))
                 .child(
                     crate::look::controls::deny_button(&l, "Deny…")
                         .key("deny")
                         .on_press(|s: &mut State| {
                             s.approval_denying = true;
+                            s.approval_reason.focused = true;
                         }),
                 ),
         );
     }
     if s.approval_denying {
-        body = body
-            .child(
-                text_input(&s.approval_reason, type_::BODY)
-                    .key("approval-reason")
-                    .single_line()
-                    .placeholder(
-                        "Why? Optional. The teammate reads it and can change course.",
-                        p.muted,
+        // shell.css:10821–10830,15223–15246: a 34px field with a 260px basis beside the actions, wrapping if needed.
+        body = body.child(
+            row().key("approval-denial").w_full().flex_wrap().center_y()
+                .gap(l.t.px("space-4")).px(l.t.px("space-5")).pb(l.t.px("space-4"))
+                .child(
+                    text_input(&s.approval_reason, l.ty.control)
+                        .key("approval-reason")
+                        .label("Why you are denying it")
+                        .single_line()
+                        .placeholder("Why? Optional. The teammate reads it and can change course.", p.muted)
+                        .color(l.c("text-primary"))
+                        .fill(l.c("bg-raised"))
+                        .border(1.0, l.c("border-card"))
+                        .radius(l.t.px("radius-button"))
+                        .px(11.0)
+                        .w(260.0)
+                        .min_w(0.0)
+                        .grow(1.0)
+                        .shrink()
+                        .h(34.0)
+                        .on_edit(|s: &mut State| &mut s.approval_reason)
+                        .on_submit(|s: &mut State, _: &mut Tx| {
+                            decide_pending(s, approval::Decision::Deny)
+                        })
+                        .on_input_key(|s: &mut State, event: &KeyEvent, _: &mut Tx| {
+                            if event.key == Key::Escape {
+                                close_denial(s);
+                                true
+                            } else {
+                                false
+                            }
+                        }),
+                )
+                .child(
+                    crate::look::controls::deny_button(
+                        &l,
+                        if s.approval_reason.text.trim().is_empty() { "Deny" } else { "Deny and say why" },
                     )
-                    .w_full()
-                    .h(36.0)
-                    .on_edit(|s: &mut State| &mut s.approval_reason)
-                    .on_submit(|s: &mut State, _: &mut Tx| {
-                        decide_pending(s, approval::Decision::Deny)
-                    })
-                    .on_input_key(|s: &mut State, event: &KeyEvent, _: &mut Tx| {
-                        if event.key == Key::Escape {
-                            s.approval_denying = false;
-                            s.approval_reason.clear();
-                            true
-                        } else {
-                            false
-                        }
-                    }),
-            )
-            .child(
-                row()
-                    .gap(8.0)
-                    .child(
-                        crate::look::controls::deny_button(
-                            &l,
-                            if s.approval_reason.text.trim().is_empty() { "Deny" } else { "Deny and say why" },
-                        )
-                        .on_press(|s: &mut State| decide_pending(s, approval::Decision::Deny)),
-                    )
-                    .child(
-                        crate::look::controls::ghost_button(&l, "Back")
+                    .key("approval-confirm-denial")
+                    .on_press(|s: &mut State| decide_pending(s, approval::Decision::Deny)),
+                )
+                .child(
+                    if s.pending_approval
+                        .as_ref()
+                        .is_some_and(approval::can_save_allow_rule)
+                    {
+                        crate::look::controls::deny_button(&l, "Never allow this (saves a rule)")
+                            .key("approval-save-deny")
                             .on_press(|s: &mut State| {
-                                s.approval_denying = false;
-                                s.approval_reason.clear();
-                            }),
-                    )
-                    .child(
-                        if s.pending_approval
-                            .as_ref()
-                            .is_some_and(approval::can_save_allow_rule)
-                        {
-                            crate::look::controls::deny_button(&l, "Never allow this (saves a rule)")
-                                .on_press(|s: &mut State| {
-                                    if let Some(card) = active_approval(s).cloned() {
-                                        match locust_core::engine_api::api().save_rule_and_decide(
-                                            &card,
-                                            crate::approval_rules::RuleEffect::Deny,
-                                        ) {
-                                            Ok(()) => decide_pending(s, approval::Decision::Deny),
-                                            Err(words) => {
-                                                s.approval_notice = Some(words);
-                                            }
+                                if let Some(card) = active_approval(s).cloned() {
+                                    match locust_core::engine_api::api().save_rule_and_decide(
+                                        &card,
+                                        crate::approval_rules::RuleEffect::Deny,
+                                    ) {
+                                        Ok(()) => decide_pending(s, approval::Decision::Deny),
+                                        Err(words) => {
+                                            s.approval_notice = Some(words);
                                         }
                                     }
-                                })
-                        } else {
-                            col()
-                        },
-                    ),
-            );
-    }
-    body = body.child(
-        text(approval::card_note(card))
-            .font(type_::LABEL)
-            .color(p.muted)
-            .w_full()
-            .wrap(),
-    );
-    if let Some(notice) = &s.approval_notice {
-        body = body.child(
-            text(notice.clone())
-                .font(type_::LABEL)
-                .color(p.amber)
-                .w_full()
-                .wrap(),
+                                }
+                            })
+                    } else {
+                        col()
+                    },
+                )
+                .child(
+                    crate::look::controls::ghost_button(&l, "Back")
+                        .key("approval-denial-back")
+                        .on_press(|s: &mut State| close_denial(s)),
+                ),
         );
     }
-    finish(body)
+    body = body.child(approval_note(approval::card_note(card), "approval-note", l.c("text-muted"), &l));
+    if let Some(notice) = &s.approval_notice {
+        body = body.child(approval_note(notice.clone(), "approval-notice", l.c("text-muted"), &l).role("status"));
+    }
+    finish(patch, body)
+}
+
+fn close_denial(s: &mut State) {
+    s.approval_denying = false;
+    s.approval_reason.clear();
+    s.approval_reason.focused = false;
+}
+
+/// shell.css:15317–15323: the text-description face and 0 12px 12px insets under the actions.
+fn approval_note(words: String, key: &'static str, ink: rune::Color, l: &crate::look::controls::Look) -> El {
+    col().w_full().px(l.t.px("space-5")).pb(l.t.px("space-5"))
+        .child(text(words).key(key).font(type_::BODY).color(ink).w_full().wrap())
+
 }
 
 #[cfg(test)]
@@ -539,6 +537,7 @@ mod tests {
             .join("\n")
     }
 
+    // case: is headed by the runtime asking, not by Codex
     #[test]
     fn is_headed_by_the_runtime_asking_not_by_codex() {
         let opencode = card_text("opencode");
@@ -548,7 +547,7 @@ mod tests {
         assert!(claude.contains("The change, as Claude Code would apply it"), "{claude}");
     }
 
-    /// the-runtimes-wear-their-marks.test.tsx: "an approval card says which program is asking with its mark".
+    // case: an approval card says which program is asking with its mark
     #[test]
     fn an_approval_card_says_which_program_is_asking_with_its_mark() {
         let mut s = State::default();
@@ -562,6 +561,7 @@ mod tests {
         assert!(mark < name, "the mark, then its name");
     }
 
+    // case: still says Codex for a request recorded before runtimes were named on it
     #[test]
     fn still_says_codex_for_a_request_recorded_before_runtimes_were_named_on_it() {
         let recorded = card_text("");
@@ -588,3 +588,7 @@ mod approval_active_thread_tests;
 #[cfg(test)]
 #[path = "approval_secret_rule_tests.rs"]
 mod approval_secret_rule_tests;
+
+#[cfg(test)]
+#[path = "approval_port_tests.rs"]
+mod approval_port_tests;

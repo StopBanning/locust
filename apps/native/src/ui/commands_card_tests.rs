@@ -56,15 +56,15 @@ fn receipt_words(els: &[rune::ElementInfo]) -> String {
         .join("\n")
 }
 
-/// REVIEW-ui-changes-2026-11-26.md change 5: "Show Effects only when something is known or risky." An ordinary command
-/// about which nothing is known draws no Effects row at all; a careful one keeps the single "Unknown…" row.
+// case: are one row when Locust can tell nothing about them
+// ApprovalCard.tsx:416–433 keeps a single Effects row, including for an ordinary command.
 #[test]
-fn draw_no_effects_row_when_nothing_is_known_and_nothing_is_risky() {
-    let said = drawn(asked("touch hello.txt"));
-    assert!(!said.contains("Effects:"), "{said}");
+fn draws_one_unknown_effects_row_when_locust_cannot_tell() {
+    let said = drawn(asked("echo LOCUST-ACP-OK > approved.txt"));
+    assert!(said.contains("Effects: Unknown. Locust cannot tell what a command sends or undo what it does; it can do anything the sandbox allows."), "{said}");
     assert!(!said.contains("Data sent:"));
     assert!(!said.contains("Reversible:"));
-    assert!(!said.contains("Unknown"), "{said}");
+    assert_eq!(said.matches("Unknown").count(), 1, "{said}");
 }
 
 #[test]
@@ -74,6 +74,7 @@ fn keep_the_one_unknown_row_for_a_careful_command() {
     assert_eq!(said.matches("Unknown").count(), 1);
 }
 
+// case: stay two rows whenever either row knows something
 #[test]
 fn stay_two_rows_whenever_either_row_knows_something() {
     let network = drawn(asked("curl https://example.com -o page.html"));
@@ -96,6 +97,7 @@ fn stay_two_rows_whenever_either_row_knows_something() {
     assert!(!edit.contains("Effects:"));
 }
 
+// case: says what a forced push does, under the command, in amber
 #[test]
 fn says_what_a_forced_push_does_under_the_command() {
     let mut req = asked("git push --force origin main");
@@ -110,6 +112,7 @@ fn says_what_a_forced_push_does_under_the_command() {
     assert!(plain_command("git push --force origin main").unwrap().careful);
 }
 
+// case: says it plainly, without amber, for one that only looks
 #[test]
 fn says_it_plainly_for_one_that_only_looks() {
     let said = drawn(asked("git status"));
@@ -117,6 +120,7 @@ fn says_it_plainly_for_one_that_only_looks() {
     assert!(!plain_command("git status").unwrap().careful);
 }
 
+// case: has no such row for a command it cannot read all of, or for a file change
 #[test]
 fn has_no_such_row_for_a_command_it_cannot_read_all_of_or_for_a_file_change() {
     assert!(!drawn(asked("npm test && ./deploy.sh")).contains("In short:"));
