@@ -377,6 +377,7 @@ mod team_board;
 mod quick;
 mod buddy;
 mod buddy_dot;
+mod buddy_open;
 mod buddy_view;
 mod starters;
 

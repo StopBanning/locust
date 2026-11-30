@@ -85,8 +85,7 @@ fn open_button(p: &Palette, key: Key) -> El {
         .hover(p.hairline)
         .child(text("Open").font(type_::LABEL).color(p.text))
         .on_press(move |s: &mut State| {
-            // Bringing the session's own app forward needs the app that owns its pid; until then Open marks it seen.
-            let _pid = buddy::open_pressed(s, &key);
+            buddy::open_session(s, &key);
         })
 }
 
@@ -152,28 +151,36 @@ fn list(s: &State, p: &Palette) -> El {
     panel("buddy-list", p).max_h(LIST_MAX_H).child(rows).child(setup_row)
 }
 
+fn plain_button(p: &Palette, key: &str, label: &str) -> El {
+    row().key(key.to_owned()).h(28.0).px(12.0).center_y().radius(8.0).fill(p.selected).hover(p.hairline).child(text(label.to_owned()).font(type_::LABEL).color(p.text))
+}
+
+/// The setup panel: exactly what would be added, where, and the one press that adds it. Mouse only; the overlay takes no
+/// key focus.
 fn setup(s: &State, p: &Palette) -> El {
-    let lines = hook_setup::shown_to_the_person(s.settings.port, &s.header_file);
-    let back = row()
-        .h(28.0)
-        .px(12.0)
-        .center_y()
-        .radius(8.0)
-        .fill(p.selected)
-        .hover(p.hairline)
-        .child(text("Back").font(type_::LABEL).color(p.text))
-        .on_press(buddy::back_pressed);
-    panel("buddy-setup", p)
+    let present = matches!(s.hooks, Status::Present { .. } | Status::Partly);
+    let usable = hook_setup::header_file_is_usable(&s.paths.header_file);
+    let shown = match &usable {
+        Ok(()) => text(hook_setup::shown_to_the_person(s.settings.port, &s.paths.header_file)).font(MONO).color(p.secondary).w_full().wrap_anywhere().selectable(true),
+        Err(error) => text(error.clone()).font(type_::LABEL).color(p.red).w_full().wrap(),
+    };
+    let title = if present { "Remove from Claude Code" } else { "Set up Claude Code" };
+    let mut panel = panel("buddy-setup", p)
         .h(SETUP_H)
         .gap(8.0)
-        .child(text("Set up Claude Code").font(type_::TITLE).color(p.text))
-        .child(
-            col()
-                .w_full()
-                .grow(1.0)
-                .shrink()
-                .scroll(ScrollSpec { stick_bottom: false })
-                .child(text(lines).font(MONO).color(p.secondary).w_full().wrap_anywhere().selectable(true)),
-        )
-        .child(row().w_full().justify_end().child(back))
+        .child(text(title).font(type_::TITLE).color(p.text))
+        .child(col().key("buddy-setup-lines").w_full().grow(1.0).shrink().scroll(ScrollSpec { stick_bottom: false }).child(shown))
+        .child(text(format!("Settings file: {}", s.paths.settings.display())).font(type_::LABEL).color(p.muted).w_full().wrap_anywhere())
+        .child(text(buddy::CLOUD_LINE).font(type_::LABEL).color(p.secondary).w_full().wrap());
+    if let Some(error) = &s.setup_error {
+        panel = panel.child(text(error.clone()).key("buddy-setup-error").font(type_::LABEL).color(p.red).w_full().wrap());
+    }
+    let cancel = plain_button(p, "buddy-setup-cancel", "Cancel").on_press(buddy::back_pressed);
+    let mut buttons = row().w_full().justify_end().gap(8.0).child(cancel);
+    if present {
+        buttons = buttons.child(plain_button(p, "buddy-setup-remove", "Remove them").on_press(buddy::remove_pressed));
+    } else if usable.is_ok() {
+        buttons = buttons.child(plain_button(p, "buddy-setup-add", "Add these lines").on_press(buddy::add_pressed));
+    }
+    panel.child(buttons)
 }

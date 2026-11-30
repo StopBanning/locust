@@ -14,6 +14,7 @@ use locust_core::buddy::{
     BuddyState, Key, StartError, SWEEP_EVERY_MS,
 };
 use locust_core::pet_motion::{pet_cell_at, pet_next_change_in, pet_state_for, PetCell};
+use crate::buddy_open;
 use crate::buddy_dot::{dot_colour, dot_menu, dot_picked, dot_tooltip, DotEffect, DotHost, DotItem};
 use rune::{
     App, AppSpec, ImageCache, KeyPolicy, Latest, OverlayHandle, OverlayInput, OverlayOptions, OverlayPlacement, OverlaySpec, RunOptions, ScreenEdge, Tx, Waker,
@@ -40,13 +41,40 @@ pub const GAP: f32 = 8.0;
 pub const ROW_H: f32 = 40.0;
 pub const PANEL_PAD: f32 = 8.0;
 pub const LIST_MAX_H: f32 = 420.0;
-pub const SETUP_H: f32 = 360.0;
+pub const SETUP_H: f32 = 400.0;
 /// How far the overlay sits in from the screen's edges.
 const EDGE_MARGIN: f32 = 16.0;
 /// The scenes' canvas: room for the pet, a bubble beside it, and a panel above.
 pub const SCENE_SIZE: (f32, f32) = (PET + GAP + BUBBLE_W, 480.0);
 /// The file in the store's root that holds the hooks' `Authorization` line.
 pub const HEADER_FILE: &str = "buddy-hook-header";
+/// The folder in the store's root where a copy of Claude Code's settings is kept before the buddy changes them.
+pub const BACKUPS_DIR: &str = "buddy-backups";
+/// The line the setup panel always shows: hooks in a settings file do not reach sessions that run in the cloud.
+pub const CLOUD_LINE: &str = "Cloud sessions are not covered: they do not read this file.";
+
+/// The three places setting up Claude Code touches. Tests pass their own, in a temp folder.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SetupPaths {
+    /// Claude Code's settings file.
+    pub settings: PathBuf,
+    /// The hooks' header file, with the login token.
+    pub header_file: PathBuf,
+    /// Where the settings' original is copied before every change.
+    pub backups: PathBuf,
+}
+
+impl SetupPaths {
+    /// The real ones: Claude Code's own settings (it honours `CLAUDE_CONFIG_DIR`), and the buddy's files in the store's
+    /// root. Without a store the files are relative, which the setup panel refuses to use.
+    fn production(store_root: Option<&Path>) -> SetupPaths {
+        let settings = std::env::var_os("HOME")
+            .map(|home| hook_setup::settings_path(Path::new(&home), std::env::var("CLAUDE_CONFIG_DIR").ok().as_deref()))
+            .unwrap_or_else(|| PathBuf::from("settings.json"));
+        let root = store_root.unwrap_or_else(|| Path::new(""));
+        SetupPaths { settings, header_file: root.join(HEADER_FILE), backups: root.join(BACKUPS_DIR) }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Panel {
@@ -87,8 +115,12 @@ pub struct State {
     pub sheet: PetSheet,
     /// Whether Claude Code's settings hold the buddy's hooks.
     pub hooks: Status,
-    /// The hooks' header file, named in the setup panel.
-    pub header_file: PathBuf,
+    /// The files setting up Claude Code reads and writes, named in the setup panel.
+    pub paths: SetupPaths,
+    /// What the last press of Add or Remove said went wrong, shown in the setup panel.
+    pub setup_error: Option<String>,
+    /// Restarts the listener with a new token: the running helper's wiring. `None` where there is no listener.
+    pub restart_listener: Option<Box<dyn Fn(&str) -> Result<(), String> + Send>>,
     /// The system's reduced-motion setting as the last view read it.
     reduced_motion: Cell<bool>,
     /// Milliseconds since the Unix epoch at the last poll: the pet's clock.
@@ -122,7 +154,9 @@ impl State {
             panel: Panel::None,
             sheet: PetSheet::None,
             hooks: Status::Absent,
-            header_file: PathBuf::from(HEADER_FILE),
+            paths: SetupPaths { settings: PathBuf::from("settings.json"), header_file: PathBuf::from(HEADER_FILE), backups: PathBuf::from(BACKUPS_DIR) },
+            setup_error: None,
+            restart_listener: None,
             reduced_motion: Cell::new(false),
             now_ms: 0,
             pet_since: (BuddyState::Idle, 0),
@@ -171,12 +205,14 @@ impl Default for State {
     }
 }
 
-/// The time an event is handled at. `front_app` is the frontmost app's pid, when known (not yet looked up: `None`).
+/// The time an event is handled at. `front_app` is the frontmost app's pid, and `owner_app` the app that owns the
+/// session the event is about; each is `None` when not known (and not looked up).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Moment {
     pub now_ms: u64,
     pub minute_of_day: u16,
     pub front_app: Option<i32>,
+    pub owner_app: Option<i32>,
 }
 
 impl Moment {
@@ -185,7 +221,7 @@ impl Moment {
         use chrono::{TimeZone, Timelike};
         let local = i64::try_from(now_ms).ok().and_then(|ms| chrono::Local.timestamp_millis_opt(ms).single());
         let minute_of_day = local.map_or(0, |t| (t.hour() * 60 + t.minute()) as u16);
-        Moment { now_ms, minute_of_day, front_app: None }
+        Moment { now_ms, minute_of_day, front_app: None, owner_app: None }
     }
 }
 
@@ -229,7 +265,10 @@ pub fn on_event(s: &mut State, body: Value, pid: Option<i32>, at: &Moment) -> Ef
     if let Some(pop) = popped.filter(|_| may_pop(&s.settings, at.minute_of_day))
         && let Some(session) = s.board.get(&pop.key)
     {
-        if let Some(bubble) = bubble_for(session, at.now_ms) {
+        // A finish does not pop while its own app is in front. Only the app is known, not which tab or window of it, so
+        // an ask or a stuck turn always pops: missing one is worse than one bubble too many.
+        let seen_already = pop.state == BuddyState::Ready && at.owner_app.is_some() && at.owner_app == at.front_app;
+        if !seen_already && let Some(bubble) = bubble_for(session, at.now_ms) {
             if may_speak(&s.settings, at.minute_of_day) {
                 effects.speak = Some(spoken_line(&bubble));
             }
@@ -278,9 +317,149 @@ pub fn pet_pressed(s: &mut State) {
     }
 }
 
-/// The list's last row: what setting up Claude Code adds, for the person to read.
+/// Open, in the session's own app: the app that owns the session's process is brought forward, and the session counts
+/// as opened ([`open_pressed`]). When there is no pid, no app, or the app would not come forward, the session stays as
+/// it was and a bubble on show for it gains a line saying which folder it is in; with no bubble, it is opened as before.
+/// `owner` and `bring` are the real ones in the running helper. Whether an app came forward.
+pub fn open_in_app(s: &mut State, key: &Key, owner: &dyn Fn(i32) -> Option<i32>, bring: &dyn Fn(i32) -> bool) -> bool {
+    let session = s.board.get(key);
+    let folder = session.map(|session| session.folder.display().to_string()).unwrap_or_default();
+    let brought = session.and_then(|session| session.pid).and_then(owner).is_some_and(bring);
+    if brought {
+        open_pressed(s, key);
+        return true;
+    }
+    match s.bubble.as_mut().filter(|shown| &shown.key == key) {
+        Some(shown) => {
+            let line = format!("In {folder}");
+            if !folder.is_empty() && !shown.bubble.body.lines().any(|existing| existing == line) {
+                shown.bubble.body = if shown.bubble.body.is_empty() { line } else { format!("{}\n{line}", shown.bubble.body) };
+            }
+        }
+        None => {
+            open_pressed(s, key);
+        }
+    }
+    false
+}
+
+/// The Open button and a list row: [`open_in_app`] with the real process table and applications.
+pub fn open_session(s: &mut State, key: &Key) {
+    open_in_app(s, key, &buddy_open::owner_of, &buddy_open::bring_forward);
+}
+
+/// The list's last row: what setting up Claude Code adds, for the person to read. Nothing is written. Where Claude
+/// Code's settings stand is read again, off the UI thread, for the panel's buttons.
 pub fn setup_pressed(s: &mut State) {
     s.panel = Panel::Setup;
+    s.setup_error = None;
+    if s.overlay.is_some() {
+        let settings = s.paths.settings.clone();
+        s.hooks_job.request(settings, |settings| read_hook_status(&settings));
+    }
+}
+
+/// Writes `text` to `path` for its owner only (mode 0600 where the system has modes), through a temp file and a rename,
+/// so a reader never sees half of it.
+fn write_owner_only(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(folder) = path.parent().filter(|folder| !folder.as_os_str().is_empty()) {
+        std::fs::create_dir_all(folder)?;
+    }
+    let temp = path.with_extension(format!("tmp-{}", locust_core::invariants::unique_nanos()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let written = options.open(&temp).and_then(|mut file| {
+        file.write_all(text.as_bytes())?;
+        file.sync_all()
+    });
+    let done = written.and_then(|()| std::fs::rename(&temp, path));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    done
+}
+
+/// Gives the header file its earlier text back, or removes it when there was none, and points the listener at the
+/// token that text holds.
+fn put_header_file_back(s: &State, header_file: &Path, earlier: Option<&str>) {
+    match earlier {
+        Some(text) => {
+            let _ = write_owner_only(header_file, text);
+        }
+        None => {
+            let _ = std::fs::remove_file(header_file);
+        }
+    }
+    if let (Some(restart), Some(token)) = (&s.restart_listener, earlier.and_then(|text| text.trim().strip_prefix("Authorization: Bearer "))) {
+        let _ = restart(token.trim());
+    }
+}
+
+fn add_hooks(s: &State, paths: &SetupPaths, now: &str) -> Result<(), String> {
+    hook_setup::header_file_is_usable(&paths.header_file)?;
+    let earlier = std::fs::read_to_string(&paths.header_file).ok();
+    let token = new_token();
+    write_owner_only(&paths.header_file, &hook_setup::header_file_text(&token)).map_err(|error| format!("The buddy could not write its header file: {error}. Nothing was changed."))?;
+    if let Some(restart) = &s.restart_listener
+        && let Err(error) = restart(&token)
+    {
+        put_header_file_back(s, &paths.header_file, earlier.as_deref());
+        return Err(error);
+    }
+    if let Err(error) = hook_setup::install(&paths.settings, s.settings.port, &paths.header_file, &paths.backups, now) {
+        put_header_file_back(s, &paths.header_file, earlier.as_deref());
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// The person pressed **Add these lines**: a fresh token goes in the header file and the listener, then the lines go
+/// into Claude Code's settings (the original copied first). On an error the panel stays and says it, the header file
+/// is as it was, and nothing in the settings changed.
+pub fn setup_confirmed(s: &mut State, paths: &SetupPaths, now: &str) -> Result<(), String> {
+    let result = add_hooks(s, paths, now);
+    finish_setup(s, paths, &result);
+    result
+}
+
+/// The person pressed **Remove them**: exactly the buddy's lines leave the settings, the original copied first, and the
+/// header file goes.
+pub fn removal_confirmed(s: &mut State, paths: &SetupPaths, now: &str) -> Result<(), String> {
+    let result = hook_setup::remove(&paths.settings, &paths.backups, now).map(|()| {
+        let _ = std::fs::remove_file(&paths.header_file);
+    });
+    finish_setup(s, paths, &result);
+    result
+}
+
+fn finish_setup(s: &mut State, paths: &SetupPaths, result: &Result<(), String>) {
+    match result {
+        Ok(()) => {
+            s.setup_error = None;
+            s.panel = Panel::List;
+            s.hooks = read_hook_status(&paths.settings);
+        }
+        Err(error) => s.setup_error = Some(error.clone()),
+    }
+}
+
+fn stamp() -> String {
+    chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string()
+}
+
+/// **Add these lines**, in the running helper.
+pub fn add_pressed(s: &mut State) {
+    let paths = s.paths.clone();
+    let _ = setup_confirmed(s, &paths, &stamp());
+}
+
+/// **Remove them**, in the running helper.
+pub fn remove_pressed(s: &mut State) {
+    let paths = s.paths.clone();
+    let _ = removal_confirmed(s, &paths, &stamp());
 }
 
 /// Back from the setup panel to the list.
@@ -345,7 +524,7 @@ fn scene_event(s: &mut State, event: &str, extra: Value, at_ms: u64) {
     if let (Some(body), Value::Object(extra)) = (body.as_object_mut(), extra) {
         body.extend(extra);
     }
-    on_event(s, body, None, &Moment { now_ms: at_ms, minute_of_day: 12 * 60, front_app: None });
+    on_event(s, body, None, &Moment { now_ms: at_ms, minute_of_day: 12 * 60, front_app: None, owner_app: None });
 }
 
 fn idle_scene(_: &mut State) {}
@@ -363,13 +542,17 @@ fn finished_scene(s: &mut State) {
 fn list_scene(s: &mut State) {
     asking_scene(s);
     let other = json!({ "session_id": "scene-2", "cwd": "/Users/you/locust", "hook_event_name": "UserPromptSubmit" });
-    on_event(s, other, None, &Moment { now_ms: 2_000, minute_of_day: 12 * 60, front_app: None });
+    on_event(s, other, None, &Moment { now_ms: 2_000, minute_of_day: 12 * 60, front_app: None, owner_app: None });
     bubble_pressed(s);
     s.panel = Panel::List;
 }
 
 fn setup_scene(s: &mut State) {
-    s.header_file = PathBuf::from("/Users/you/Library/Application Support/Locust/native").join(HEADER_FILE);
+    s.paths = SetupPaths {
+        settings: PathBuf::from("/Users/you/.claude/settings.json"),
+        header_file: PathBuf::from("/Users/you/Library/Application Support/Locust/native").join(HEADER_FILE),
+        backups: PathBuf::from("/Users/you/Library/Application Support/Locust/native").join(BACKUPS_DIR),
+    };
     s.panel = Panel::Setup;
 }
 
@@ -406,10 +589,8 @@ fn listener_token(header_file: &Path) -> String {
     token_in_header_file(header_file).unwrap_or_else(new_token)
 }
 
-/// Where Claude Code's settings say the buddy's hooks are, read once at start.
-fn read_hook_status() -> Status {
-    let Some(home) = std::env::var_os("HOME") else { return Status::Absent };
-    let path = hook_setup::settings_path(Path::new(&home), std::env::var("CLAUDE_CONFIG_DIR").ok().as_deref());
+/// Where Claude Code's settings say the buddy's hooks are.
+fn read_hook_status(path: &Path) -> Status {
     std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()).map_or(Status::Absent, |settings| hook_setup::status(&settings))
 }
 
@@ -512,6 +693,16 @@ fn stop_listening() {
 
 /// A pick from the dot's menu, on the UI thread.
 fn dot_pick(s: &mut State, id: &str) {
+    // A session's row brings its own app forward; the menu's logic alone only marks it seen.
+    if let Some(i) = id.strip_prefix("row:").and_then(|i| i.parse::<usize>().ok()) {
+        if let Some(key) = s.board.rows().get(i).map(|session| session.key.clone()) {
+            open_session(s, &key);
+        }
+        keep_bubble_current(s);
+        apply_window(s);
+        refresh_dot(s);
+        return;
+    }
     let store = locust_core::native::store();
     match dot_picked(s, id, store.as_ref()) {
         DotEffect::Quit => {
@@ -546,7 +737,8 @@ fn setup(s: &mut State, waker: Waker) {
     s.sheet_job.set_waker(waker.clone());
     s.hooks_job.set_waker(waker.clone());
     s.images = Some(Arc::new(ImageCache::new(waker)));
-    s.hooks_job.request((), |()| read_hook_status());
+    let settings = s.paths.settings.clone();
+    s.hooks_job.request(settings, |settings| read_hook_status(&settings));
     match crate::buddy_dot::mac_dot(|id| {
         if let Some(overlay) = PICKS.get() {
             let id = id.to_owned();
@@ -607,6 +799,23 @@ fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
     changed
 }
 
+/// Listens for the hooks on `port`. Each post is queued on the overlay, in the order it arrived, and applied on the UI
+/// thread one at a time; which app is in front and which owns the session are looked up there, as the event is handled.
+fn listen(port: u16, token: &str, feed: OverlayHandle<State>) -> Result<locust_core::buddy::Listening, StartError> {
+    start_listener(port, token, move |body, pid| {
+        let mut at = Moment::at(epoch_ms());
+        feed.update(move |s, _| {
+            at.front_app = buddy_open::front_app();
+            at.owner_app = pid.and_then(buddy_open::owner_of);
+            if let Some(line) = on_event(s, body, pid, &at).speak {
+                say(line);
+            }
+            apply_window(s);
+            refresh_dot(s);
+        });
+    })
+}
+
 /// Runs the helper until it is quit. Exits quietly when another buddy already listens.
 pub fn run() {
     if rune::is_headless() {
@@ -615,28 +824,17 @@ pub fn run() {
     }
     let store = locust_core::native::store();
     let settings = store.as_ref().map(settings::load).unwrap_or_default();
-    let header_file = store.as_ref().map_or_else(|| PathBuf::from(HEADER_FILE), |store| store.root().join(HEADER_FILE));
-    let token = listener_token(&header_file);
+    let paths = SetupPaths::production(store.as_ref().map(|store| store.root()));
+    let token = listener_token(&paths.header_file);
 
     let host = AppSpec { fonts: crate::look::FONTS, families: crate::look::FAMILIES, ..AppSpec::new("Locust Buddy", (1.0, 1.0), || (), |_, _| rune::el()) };
     let mut app = App::new(host).args(Vec::new()).windowless();
     let options = OverlayOptions { placement: Some(placement(settings.corner)), input: OverlayInput::Regions, keys: KeyPolicy::None, ..OverlayOptions::default() };
     let spec = OverlaySpec::new("Locust Buddy", (PET, PET), crate::buddy_view::view).options(options).setup(setup).poll(poll);
     let port = settings.port;
-    let overlay = app.overlay(spec, State { header_file, ..State::new(settings) });
+    let overlay = app.overlay(spec, State { paths, ..State::new(settings) });
 
-    // Each post is queued on the overlay, in the order it arrived, and applied on the UI thread one at a time.
-    let feed = overlay.clone();
-    match start_listener(port, &token, move |body, pid| {
-        let at = Moment::at(epoch_ms());
-        feed.update(move |s, _| {
-            if let Some(line) = on_event(s, body, pid, &at).speak {
-                say(line);
-            }
-            apply_window(s);
-            refresh_dot(s);
-        });
-    }) {
+    match listen(port, &token, overlay.clone()) {
         Ok(listening) => *LISTENING.lock().unwrap() = Some(listening),
         Err(StartError::InUse) => std::process::exit(0),
         Err(StartError::Other(error)) => {
@@ -644,10 +842,24 @@ pub fn run() {
             std::process::exit(1);
         }
     };
+    // Setting up Claude Code gives the listener a new token; it is restarted through this.
+    let restarting = overlay.clone();
+    let restart = move |token: &str| -> Result<(), String> {
+        stop_listening();
+        match listen(port, token, restarting.clone()) {
+            Ok(listening) => {
+                *LISTENING.lock().unwrap() = Some(listening);
+                Ok(())
+            }
+            Err(StartError::InUse) => Err(format!("Another program holds port {port}, so the buddy could not restart its listener. Nothing was changed.")),
+            Err(StartError::Other(error)) => Err(format!("The buddy could not restart its listener on port {port}: {error}. Nothing was changed.")),
+        }
+    };
     let _ = PICKS.set(overlay.clone());
     let own = overlay.clone();
     overlay.update(move |s, _| {
         s.overlay = Some(own);
+        s.restart_listener = Some(Box::new(restart));
         apply_window(s);
     });
     rune::run_windows_with_args(RunOptions { accessory: true }, Vec::<String>::new(), move |_| vec![WindowSpec::from_app("buddy", app)]);

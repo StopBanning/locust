@@ -26,7 +26,7 @@ fn as_session(text: &str, id: &str, folder: &str) -> Value {
 }
 
 fn at(now_ms: u64, minute_of_day: u16) -> Moment {
-    Moment { now_ms, minute_of_day, front_app: None }
+    Moment { now_ms, minute_of_day, front_app: None, owner_app: None }
 }
 
 fn key(id: &str) -> Key {
@@ -415,4 +415,283 @@ fn the_dot_is_told_only_what_changed() {
     refresh_dot(&mut s);
     assert_eq!((shown.borrow().len(), menus.borrow().len()), (2, 2));
     assert_eq!(shown.borrow()[1], ([246, 166, 35], "1 needs you".to_owned()));
+}
+
+// ---- Open, and setting up Claude Code ----
+
+use crate::buddy_open::owner_app;
+use std::cell::Cell as StdCell;
+
+/// `at` with the front app and the session's owning app known.
+fn at_with(now_ms: u64, front: Option<i32>, owner: Option<i32>) -> Moment {
+    Moment { front_app: front, owner_app: owner, ..at(now_ms, NOON) }
+}
+
+/// A temp folder with the three setup paths in it, and a settings file holding `settings` when given.
+fn temp_paths(settings: Option<&str>) -> (TempDir, SetupPaths) {
+    let root = std::env::temp_dir().join(format!("locust-buddy-setup-{}-{}", std::process::id(), locust_core::invariants::unique_nanos()));
+    std::fs::create_dir_all(&root).unwrap();
+    let paths = SetupPaths { settings: root.join("claude").join("settings.json"), header_file: root.join("native").join(HEADER_FILE), backups: root.join("native").join("buddy-backups") };
+    if let Some(text) = settings {
+        std::fs::create_dir_all(root.join("claude")).unwrap();
+        std::fs::write(&paths.settings, text).unwrap();
+    }
+    (TempDir(root), paths)
+}
+
+const MINE: &str = "{\n  \"model\": \"opus\",\n  \"hooks\": { \"Stop\": [ { \"hooks\": [ { \"type\": \"command\", \"command\": \"echo mine\" } ] } ] }\n}\n";
+const NOW: &str = "20271231T120000Z";
+
+fn setup_state(paths: &SetupPaths) -> State {
+    let mut s = new_state();
+    s.paths = paths.clone();
+    s
+}
+
+fn json_of(path: &Path) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+#[test]
+fn the_app_that_owns_a_session_is_found_up_the_process_tree() {
+    let parent = |pid: i32| match pid {
+        5 => Some(4),
+        4 => Some(3),
+        3 => Some(1),
+        _ => None,
+    };
+    assert_eq!(owner_app(5, &parent, &|pid| pid == 3), Some(3));
+    // Control: no app anywhere in the chain gives None, and an app that is the pid itself is found at once.
+    assert_eq!(owner_app(5, &parent, &|_| false), None);
+    assert_eq!(owner_app(5, &parent, &|pid| pid == 5), Some(5));
+    // Control: the first app up the chain wins, not a later one.
+    assert_eq!(owner_app(5, &parent, &|pid| pid == 4 || pid == 3), Some(4));
+}
+
+#[test]
+fn the_search_for_an_owner_gives_up() {
+    assert_eq!(owner_app(5, &|pid| Some(pid), &|_| false), None, "a process that is its own parent");
+    // A chain with no end: 5 -> 6 -> 7 ... The app is thirteen parents up, one too far.
+    let endless = |pid: i32| Some(pid + 1);
+    assert_eq!(owner_app(5, &endless, &|pid| pid == 5 + 13), None);
+    // Control: twelve parents up is still found.
+    assert_eq!(owner_app(5, &endless, &|pid| pid == 5 + 12), Some(17));
+}
+
+#[test]
+fn nothing_is_written_until_the_person_presses_add() {
+    let (_dir, paths) = temp_paths(Some(MINE));
+    let mut s = setup_state(&paths);
+    on_event(&mut s, fixture(PERMISSION), Some(4242), &at(T0, NOON));
+    setup_pressed(&mut s);
+    assert_eq!(s.panel, Panel::Setup);
+    assert_eq!(std::fs::read_to_string(&paths.settings).unwrap(), MINE, "byte for byte");
+    assert!(!paths.header_file.exists() && !paths.backups.exists());
+    let _ = drawn(s);
+    assert_eq!(std::fs::read_to_string(&paths.settings).unwrap(), MINE, "drawing the panel writes nothing either");
+
+    // Control: pressing Add changes the file, makes a backup, and the header file is for its owner alone.
+    let mut s = setup_state(&paths);
+    setup_confirmed(&mut s, &paths, NOW).expect("installs");
+    assert_ne!(std::fs::read_to_string(&paths.settings).unwrap(), MINE);
+    assert_eq!(std::fs::read_to_string(paths.backups.join(format!("claude-settings-{NOW}.json"))).unwrap(), MINE);
+    assert!(matches!(s.hooks, Status::Present { .. }));
+    assert_eq!(s.panel, Panel::List);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&paths.header_file).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    assert_eq!(token_in_header_file(&paths.header_file).map(|t| t.len()), Some(64));
+}
+
+#[test]
+fn the_setup_panel_shows_the_exact_lines() {
+    let (_dir, paths) = temp_paths(Some(MINE));
+    let mut s = setup_state(&paths);
+    setup_pressed(&mut s);
+    let all = drawn(s);
+    let lines = locust_core::buddy::hook_setup::shown_to_the_person(BuddySettings::default().port, &paths.header_file);
+    assert!(has(&all, &lines), "{:?}", words_in(&all));
+    assert!(has(&all, &format!("Settings file: {}", paths.settings.display())), "{:?}", words_in(&all));
+    assert!(has(&all, "Add these lines") && has(&all, "Cancel") && !has(&all, "Remove them"));
+
+    // Control: with the lines already there the panel offers to remove them, not to add.
+    let mut present = setup_state(&paths);
+    setup_confirmed(&mut present, &paths, NOW).unwrap();
+    setup_pressed(&mut present);
+    present.panel = Panel::Setup;
+    let all = drawn(present);
+    assert!(has(&all, "Remove them") && has(&all, "Cancel") && !has(&all, "Add these lines"), "{:?}", words_in(&all));
+
+    // Control: a header file path that cannot be used shows why, the lines not, and no Add button.
+    let mut odd = setup_state(&paths);
+    odd.paths.header_file = PathBuf::from("/Users/o'neil/buddy-hook-header");
+    setup_pressed(&mut odd);
+    let all = drawn(odd);
+    assert!(!has(&all, "Add these lines") && !has(&all, &lines));
+    assert!(words_in(&all).iter().any(|w| w.contains("Nothing was changed")), "{:?}", words_in(&all));
+}
+
+#[test]
+fn a_refused_install_says_why_and_leaves_no_header_file() {
+    let (_dir, paths) = temp_paths(Some("{ not json"));
+    let mut s = setup_state(&paths);
+    setup_pressed(&mut s);
+    let error = setup_confirmed(&mut s, &paths, NOW).expect_err("a settings file that is not JSON is refused");
+    assert!(error.contains("not valid JSON"), "{error}");
+    assert!(!paths.header_file.exists(), "the header file is removed again");
+    assert_eq!(std::fs::read_to_string(&paths.settings).unwrap(), "{ not json");
+    assert_eq!(s.panel, Panel::Setup, "the panel stays open");
+    assert_eq!(s.setup_error.as_deref(), Some(error.as_str()));
+    let all = drawn(s);
+    assert!(has(&all, &error), "the panel says it in the error's own words: {:?}", words_in(&all));
+
+    // Control: with a header file from an earlier setup, a refused install leaves that one as it was.
+    let (_dir, paths) = temp_paths(Some(MINE));
+    let mut s = setup_state(&paths);
+    setup_confirmed(&mut s, &paths, NOW).unwrap();
+    let before = std::fs::read_to_string(&paths.header_file).unwrap();
+    std::fs::write(&paths.settings, "{ not json").unwrap();
+    assert!(setup_confirmed(&mut s, &paths, "20271231T120001Z").is_err());
+    assert_eq!(std::fs::read_to_string(&paths.header_file).unwrap(), before);
+}
+
+#[test]
+fn removing_puts_the_file_back() {
+    let (_dir, paths) = temp_paths(Some(MINE));
+    let original = json_of(&paths.settings);
+    let mut s = setup_state(&paths);
+    setup_confirmed(&mut s, &paths, NOW).unwrap();
+    assert_ne!(json_of(&paths.settings), original, "control: it did change");
+    assert!(paths.header_file.exists());
+    setup_pressed(&mut s);
+    removal_confirmed(&mut s, &paths, "20271231T120005Z").expect("removes");
+    assert_eq!(json_of(&paths.settings), original);
+    assert!(!paths.header_file.exists(), "the header file goes with the lines");
+    assert_eq!(s.hooks, Status::Absent);
+    assert_eq!(s.panel, Panel::List);
+}
+
+#[test]
+fn the_listener_is_restarted_with_the_new_token_before_the_settings_change() {
+    let (_dir, paths) = temp_paths(Some(MINE));
+    let (header, settings) = (paths.header_file.clone(), paths.settings.clone());
+    // `restart_listener` is Send, so what it records goes through a Mutex.
+    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, String, String)>::new()));
+    let log_in = log.clone();
+    let mut s = setup_state(&paths);
+    s.restart_listener = Some(Box::new(move |token| {
+        let in_header = std::fs::read_to_string(&header).unwrap_or_default();
+        log_in.lock().unwrap().push((token.to_owned(), in_header, std::fs::read_to_string(&settings).unwrap()));
+        Ok(())
+    }));
+    setup_confirmed(&mut s, &paths, NOW).unwrap();
+    let log = log.lock().unwrap();
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].1, locust_core::buddy::hook_setup::header_file_text(&log[0].0), "the header file already holds that token");
+    assert_eq!(log[0].2, MINE, "the settings had not changed yet");
+}
+
+#[test]
+fn a_listener_that_will_not_restart_changes_nothing() {
+    let (_dir, paths) = temp_paths(Some(MINE));
+    let mut s = setup_state(&paths);
+    s.restart_listener = Some(Box::new(|_| Err("Another program holds port 47615.".to_owned())));
+    let error = setup_confirmed(&mut s, &paths, NOW).expect_err("refused");
+    assert_eq!(error, "Another program holds port 47615.");
+    assert_eq!(std::fs::read_to_string(&paths.settings).unwrap(), MINE);
+    assert!(!paths.header_file.exists() && !paths.backups.exists());
+    assert_eq!(s.setup_error.as_deref(), Some(error.as_str()));
+}
+
+#[test]
+fn a_finish_does_not_pop_while_its_own_app_is_in_front() {
+    let run = |front: Option<i32>, owner: Option<i32>, ask: bool| {
+        let mut s = new_state();
+        on_event(&mut s, fixture(PROMPT), Some(4242), &at_with(T0, front, owner));
+        let body = if ask { fixture(PERMISSION) } else { fixture(STOP) };
+        on_event(&mut s, body, Some(4242), &at_with(T0 + 61_000, front, owner));
+        s
+    };
+    let s = run(Some(3), Some(3), false);
+    assert!(s.bubble.is_none(), "its own app is in front");
+    assert_eq!(state_of(&s, SESSION), Some(BuddyState::Ready), "the state still changes");
+    // Control: another app in front pops.
+    assert!(run(Some(9), Some(3), false).bubble.is_some());
+    // Control: nothing known about the owner pops.
+    assert!(run(Some(3), None, false).bubble.is_some());
+    // Control: an ask still pops with its own app in front.
+    let s = run(Some(3), Some(3), true);
+    assert!(s.bubble.is_some());
+    assert_eq!(state_of(&s, SESSION), Some(BuddyState::NeedsYou));
+
+    // Nothing is spoken for the finish that did not pop; control: it is spoken when it pops.
+    let speaking = |front: Option<i32>| {
+        let mut s = new_state();
+        s.settings.speak = true;
+        on_event(&mut s, fixture(PROMPT), Some(4242), &at_with(T0, front, Some(3)));
+        on_event(&mut s, fixture(STOP), Some(4242), &at_with(T0 + 61_000, front, Some(3))).speak
+    };
+    assert_eq!(speaking(Some(3)), None);
+    assert!(speaking(Some(9)).is_some());
+}
+
+#[test]
+fn the_setup_panel_says_cloud_sessions_are_not_covered() {
+    let mut s = new_state();
+    s.panel = Panel::Setup;
+    let all = drawn(s);
+    assert!(has(&all, "Cloud sessions are not covered: they do not read this file."), "{:?}", words_in(&all));
+    // Control: the list does not say it.
+    let mut s = new_state();
+    s.panel = Panel::List;
+    assert!(!has(&drawn(s), "Cloud sessions are not covered: they do not read this file."));
+}
+
+#[test]
+fn an_ask_with_no_app_to_open_says_where_it_is() {
+    let body_of = |s: &State| s.bubble.as_ref().map(|shown| shown.bubble.body.clone()).unwrap();
+    let mut s = new_state();
+    on_event(&mut s, fixture(PERMISSION), Some(4242), &at(T0, NOON));
+    let first = body_of(&s);
+    assert_eq!(first.lines().count(), 1);
+    assert!(!open_in_app(&mut s, &key(SESSION), &|_| None, &|_| panic!("no app, nothing to bring forward")));
+    let body = body_of(&s);
+    assert_eq!(body.lines().nth(1), Some("In /Users/someone/now-coding"), "{body}");
+    assert_eq!(body.lines().next(), first.lines().next());
+    // Pressed again, the line is not added twice.
+    open_in_app(&mut s, &key(SESSION), &|_| None, &|_| false);
+    assert_eq!(body_of(&s), body);
+
+    // Control: with no pid at all the same line is there.
+    let mut s = new_state();
+    on_event(&mut s, fixture(PERMISSION), None, &at(T0, NOON));
+    open_in_app(&mut s, &key(SESSION), &|_| panic!("no pid, no walk"), &|_| false);
+    assert_eq!(body_of(&s).lines().nth(1), Some("In /Users/someone/now-coding"));
+
+    // Control: an app that comes forward is the one brought forward.
+    let mut s = new_state();
+    on_event(&mut s, fixture(PERMISSION), Some(4242), &at(T0, NOON));
+    let brought = StdCell::new(None);
+    assert!(open_in_app(&mut s, &key(SESSION), &|pid| (pid == 4242).then_some(77), &|pid| {
+        brought.set(Some(pid));
+        true
+    }));
+    assert_eq!(brought.get(), Some(77));
+    assert!(s.bubble.is_none(), "an ask that was opened has been seen: its bubble goes");
+
+    // Control: a finished session whose app cannot be found keeps its bubble, with where it is, and is not marked seen.
+    let mut s = new_state();
+    finished_after(&mut s, 61_000);
+    assert!(!open_in_app(&mut s, &key(SESSION), &|_| None, &|_| false));
+    assert_eq!(state_of(&s, SESSION), Some(BuddyState::Ready));
+    assert!(body_of(&s).ends_with("In /Users/someone/now-coding"), "{}", body_of(&s));
+    // Control: with no bubble on show (a list row), a failed Open marks it seen as it always did.
+    bubble_pressed(&mut s);
+    on_event(&mut s, fixture(PROMPT), Some(4242), &at(T0 + 200_000, NOON));
+    on_event(&mut s, fixture(STOP), Some(4242), &at(T0 + 300_000, NOON));
+    s.bubble = None;
+    open_in_app(&mut s, &key(SESSION), &|_| None, &|_| false);
+    assert_eq!(state_of(&s, SESSION), Some(BuddyState::Idle));
 }
