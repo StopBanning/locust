@@ -122,6 +122,17 @@ fn puts_no_card_around_a_setting_rows_sit_on_the_pane_with_a_hairline_between() 
         let all = shown(&window(*page));
         let line = keyed(&all, key);
         let row = keyed(&all, &format!("{key}-row"));
+        // Electron shell.css:25614–25624 supersedes the 0.393 flat first pass. Only the inner row is bare.
+        if *name == "Voice typing" {
+            assert_eq!(line.fill, crate::look::tokens(true).color("text-primary").alpha(0.035));
+            assert_eq!(line.radius, 12.0);
+            assert_eq!(line.rect[2], 680.0);
+            assert_eq!(row.rect[0] - line.rect[0], 16.0);
+            assert_eq!(row.rect[1] - line.rect[1], 14.0);
+            assert_eq!(row.fill.a, 0.0);
+            assert_eq!(row.radius, 0.0);
+            continue;
+        }
         let first = *name == "Auto mode";
         for (what, e) in [("line", line), ("row", row)] {
             assert_eq!(e.fill.a, 0.0, "{name}: no card, the {what} sits on the pane");
@@ -167,7 +178,14 @@ fn puts_no_card_around_a_setting_rows_sit_on_the_pane_with_a_hairline_between() 
             .filter(|e| e.rect[0] >= pane[0] + pane[2] && e.rect[2] > 400.0 && e.rect[3] > 40.0 && e.radius > 0.0 && e.fill.a > 0.0)
             .map(|e| (e.key.clone(), e.rect))
             .collect();
-        assert!(cards.is_empty(), "{}: a card around a setting {cards:?}", page.id.as_str());
+        // Round 3 (Electron shell.css:25614–25624) draws these real boxes. Nothing else may add one.
+        let expected: &[&str] = match page.id {
+            SettingsPageId::Appearance => &["settings-theme"],
+            SettingsPageId::App => &["settings-line-voice-typing"],
+            _ => &[],
+        };
+        let actual: Vec<_> = cards.iter().map(|(key, _)| key.as_deref().unwrap_or("unkeyed")).collect();
+        assert_eq!(actual, expected, "{}: the expected Settings boxes", page.id.as_str());
     }
 }
 

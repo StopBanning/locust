@@ -75,6 +75,7 @@ pub(super) struct Panel {
     pub update_service: Option<locust_core::updates::UpdateService<Box<dyn locust_core::updates::UpdaterLike>>>,
     /// "Voice typing": the model picked, whether a key is kept, and the key field.
     pub voice: crate::voice_settings::Line,
+    pub select: components::SelectState,
 }
 
 fn button(label: impl Into<String>, p: &Palette) -> El {
@@ -129,6 +130,7 @@ pub(super) fn read_login_item(s: &mut State) {
 pub(super) fn open(s: &mut State) {
     crate::room_screen::close(s);
     s.settings_panel.open = true;
+    s.settings_panel.select = Default::default();
     // Electron Screens.tsx 1943: Settings opens on General (`app`) unless a caller names another page.
     s.settings_panel.page = SettingsPageId::from_str("app");
     reload(s);
@@ -1238,7 +1240,7 @@ fn face_legend(s: &State, p: &Palette, l: &crate::look::controls::Look, first: b
 }
 
 /// Screens.tsx:3068–3073 puts Theme first in Appearance.
-fn theme_line(s: &State, p: &Palette) -> El {
+pub(super) fn theme_line(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let theme = s.settings_panel.theme;
     let words = components::line_words(&l, THEME_HEADING, &workspace_settings::theme_lede(theme, Some(p.dark)));
@@ -2040,6 +2042,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                         .color(if selected { p.text } else { p.secondary }),
                 )
                 .on_press(move |s: &mut State| {
+                    s.settings_panel.select = Default::default();
                     s.settings_panel.page = Some(id);
                 }),
         );
@@ -2115,7 +2118,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                 .padding(12.0),
         );
     }
-    shell.child(
+    let shell = shell.child(
         row()
             .w_full()
             .grow(1.0)
@@ -2126,7 +2129,12 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             .pt(14.0)
             .child(nav.fill(p.sidebar).h_full())
             .child(content.fill(p.bg).pr(css.px("space-6")).pb(22.0).h_full()),
-    )
+    );
+    let l = crate::look::controls::Look::new(p.dark);
+    if page == Some(SettingsPageId::App) && let Some(menu) = crate::voice_settings::typing_menu(s, &l) {
+        return shell.child(menu);
+    }
+    shell
 }
 
 pub(super) fn scene(s: &mut State) {

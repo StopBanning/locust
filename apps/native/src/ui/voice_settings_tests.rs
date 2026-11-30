@@ -31,8 +31,8 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
 /// Settings opened as the app opens it (`settings_panel::open`, which reads voice typing), on `platform`.
 fn window(root: &std::path::Path, platform: &'static str) -> (Runtime<State>, Arc<Keychain>) {
     let keychain = Arc::new(Keychain(Mutex::new(vec![])));
-    locust_core::own_models::use_secrets(keychain.clone());
     let mut s = State::default();
+    s.settings_panel.voice.test_box = Some(keychain.clone());
     s.data = Some(crate::store::Store::new(root.join("native"), root.join("electron")).unwrap());
     s.settings_panel.voice.platform = Some(platform);
     crate::settings_panel::open(&mut s);
@@ -92,11 +92,14 @@ fn saved(root: &std::path::Path, platform: &str, keychain: &Keychain) -> locust_
 #[test]
 fn on_a_mac_only_your_openai_account_can_be_picked_and_the_key_is_asked_for() {
     let root = dir("mac");
-    let (rt, _) = window(&root, "darwin");
+    let (mut rt, _) = window(&root, "darwin");
     let all = said(&rt);
     assert!(all.iter().any(|t| t == HEADING) && all.iter().any(|t| t == LEDE), "{all:?}");
     let picker = shown(&rt).into_iter().find(|e| e.label.as_deref() == Some("Voice typing model")).expect("the model picker");
-    assert_eq!(picker.role, "radiogroup");
+    // VoiceSettings.tsx:34 and Select.tsx:327–352: a combobox; its options draw only when opened.
+    assert_eq!(picker.role, "combobox");
+    assert_eq!(picker.expanded, Some(false));
+    press(&mut rt, "settings-voice-mode");
     for (key, words, off) in [
         ("settings-voice-mode-fast", "Fast \u{2014} 41 MB (Windows only for now)", true),
         ("settings-voice-mode-accurate", "Accurate \u{2014} 69 MB, slower (Windows only for now)", true),
@@ -160,16 +163,69 @@ fn a_saved_key_goes_to_the_keychain_and_the_file_keeps_only_its_handle() {
 fn on_windows_a_pick_is_saved_where_voice_typing_reads_it() {
     let root = dir("win");
     let (mut rt, keychain) = window(&root, "win32");
+    press(&mut rt, "settings-voice-mode");
     assert!(has_state(&rt, "settings-voice-mode-fast", "checked"));
     assert_eq!(keyed(&rt, "settings-voice-mode-fast").unwrap().label.as_deref(), Some("Fast \u{2014} 41 MB"));
     assert!(!has_state(&rt, "settings-voice-mode-accurate", "disabled"));
     assert!(keyed(&rt, "settings-voice-key").is_none(), "no key field until Your OpenAI account is picked");
     press(&mut rt, "settings-voice-mode-accurate");
     assert_eq!(saved(&root, "win32", &keychain).mode, locust_core::voice_typing::Mode::Accurate);
+    press(&mut rt, "settings-voice-mode");
     press(&mut rt, "settings-voice-mode-openai");
     assert_eq!(saved(&root, "win32", &keychain).mode, locust_core::voice_typing::Mode::OpenAi);
-    assert!(has_state(&rt, "settings-voice-mode-openai", "checked"));
     assert!(keyed(&rt, "settings-voice-key").is_some(), "the key is asked for");
+    press(&mut rt, "settings-voice-mode");
+    assert!(has_state(&rt, "settings-voice-mode-openai", "checked"));
     assert!(said(&rt).iter().any(|t| t == "Add your OpenAI API key. A ChatGPT subscription does not include API usage."));
     let _ = std::fs::remove_dir_all(&root);
+}
+
+// Code-only: VoiceSettings.tsx:34–46 and the pinned style for the picker, key box and note.
+#[test]
+fn voice_typing_draws_the_electron_field_and_quieter_note() {
+    const CSS: &str = include_str!("../../tests/fixtures/settings-theme-voice-3f8b2e0b2.css");
+    let prop = |selector: &str, name: &str| {
+        CSS.split_once(selector).unwrap().1.split('}').next().unwrap().lines().map(str::trim)
+            .find_map(|line| line.strip_prefix(name).and_then(|v| v.strip_prefix(':')))
+            .unwrap().trim().trim_end_matches(';')
+    };
+    let px = |selector: &str, name: &str| prop(selector, name).trim_end_matches("px").parse::<f32>().unwrap();
+    let root = dir("css");
+    let (rt, _) = window(&root, "darwin");
+    let field = keyed(&rt, "settings-voice-key").unwrap();
+    let picker = keyed(&rt, "settings-voice-mode").unwrap();
+    let tip = keyed(&rt, "settings-voice-key-note").unwrap();
+    let save = keyed(&rt, "settings-voice-save-key").unwrap();
+    let colours = crate::look::tokens(true);
+    assert_eq!(field.rect[3], px(".lc-input {", "height"));
+    assert_eq!(picker.rect[2], px(".lc-voice-settings {", "width"));
+    assert_eq!(field.rect[2], picker.rect[2]);
+    assert_eq!(field.border, colours.color("border-card"));
+    assert_eq!(field.fill, colours.color("bg-raised"));
+    assert_eq!(tip.text_color, Some(colours.color("text-secondary")));
+    assert_eq!(prop(".lc-settings__note {", "font-size"), "12px");
+    assert_eq!(save.border_width, 1.0);
+    assert!(tip.rect[1] < field.rect[1] && field.rect[1] < save.rect[1]);
+    assert!(keyed(&rt, "settings-voice-mode-openai").is_none(), "collapsed");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+// case: says where a saved voice key is locked on each machine
+#[test]
+fn a_saved_voice_key_names_the_machines_secret_store() {
+    let root = dir("named-key-box");
+    for (platform, expected) in [
+        ("darwin", "API key saved. It is locked to this Mac's keychain."),
+        ("win32", "API key saved. It is locked to your Windows account."),
+    ] {
+        let (mut rt, keychain) = window(&root, platform);
+        let store = rt.state.data.as_ref().unwrap();
+        VoiceSettings::new(store, keychain.as_ref(), platform)
+            .save(&serde_json::json!({"key": MADE_UP, "mode": "openai"})).unwrap();
+        rt.update(|s, _| read(s));
+        rt.frame(0.05);
+        assert_eq!(keyed(&rt, "settings-voice-key-note").unwrap().text.as_deref(), Some(expected));
+        assert!(!said(&rt).iter().any(|t| t.contains(MADE_UP)));
+    }
+    let _ = std::fs::remove_dir_all(root);
 }

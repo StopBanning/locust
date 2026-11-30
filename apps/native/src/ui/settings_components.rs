@@ -80,3 +80,143 @@ pub(crate) fn segmented_choice(l: &Look, key: &str, words: &str, checked: bool) 
     }
     choice
 }
+
+/// .lc-control and .lc-control--boxed (shell.css:9095–9156).
+pub(crate) fn control(l: &Look, key: &str, words: &str, boxed: bool, disabled: bool) -> El {
+    let mut button = row().key(key.to_owned()).role("button").label(words.to_owned()).focusable(!disabled)
+        .disabled(disabled).center_y().gap(l.t.px("space-3"))
+        .px(l.t.px("space-3")).py(l.t.px("space-2")).radius(l.t.px("radius-control"))
+        .focus_ring(3.0, 0.0, l.c("focus-glow"))
+        .child(text(words.to_owned()).font(l.ty.control.lh(l.ty.control.size * 1.55))
+            .color(l.c(if disabled { "text-muted" } else { "text-secondary" })));
+    if boxed {
+        // Rune's border draws inside the box. CSS's automatic box height adds its 1px on each edge.
+        button = button.px(l.t.px("space-3") + 1.0).py(l.t.px("space-2") + 1.0).border(1.0, l.c(if disabled { "border-hairline" } else { "border-control" }))
+            .fill(l.c("bg-control"));
+    }
+    if !disabled {
+        button = button.hover(l.c("hover-surface"));
+        if boxed { button = button.hover_border(l.c("border-hover")); }
+    }
+    button
+}
+
+#[derive(Default)]
+pub(crate) struct SelectState {
+    open: Option<&'static str>,
+    active: i64,
+    typed: (String, Option<std::time::Instant>),
+}
+
+pub(crate) struct SelectOption {
+    pub key: String,
+    pub words: String,
+    pub disabled: bool,
+}
+
+pub(crate) struct Select<'a> {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub current: Option<usize>,
+    pub options: &'a [SelectOption],
+    pub disabled: bool,
+    pub width: f32,
+    pub choose: fn(&mut State, usize),
+}
+
+fn key_input(
+    s: &mut State, event: &KeyEvent, key: &'static str, labels: &[String], enabled: &[i64],
+    current: Option<usize>, choose: fn(&mut State, usize),
+) -> bool {
+    use crate::look::select_keys::{SelectKeyInput, TYPEAHEAD_SECONDS, apply_select_key, dom_key};
+    let Some(dom) = dom_key(&event.key) else { return false; };
+    let state = &mut s.settings_panel.select;
+    let now = std::time::Instant::now();
+    let live = state.typed.1.is_some_and(|at| now.saturating_duration_since(at).as_secs_f64() < TYPEAHEAD_SECONDS);
+    let labels: Vec<_> = labels.iter().map(String::as_str).collect();
+    let open = state.open == Some(key);
+    let outcome = apply_select_key(&SelectKeyInput {
+        open, active: state.active, selected: current.map_or(-1, |i| i as i64), enabled, labels: &labels,
+        key: &dom, alt: event.mods.alt, ctrl: event.mods.ctrl, meta: event.mods.cmd, query: &state.typed.0,
+        query_live: live,
+    });
+    if outcome.prevent || outcome.open != open {
+        state.open = outcome.open.then_some(key);
+        state.active = outcome.active;
+        state.typed = (outcome.query, Some(now));
+        if outcome.choose && let Ok(i) = usize::try_from(outcome.active) && Some(i) != current {
+            choose(s, i);
+        }
+    }
+    outcome.prevent
+}
+
+/// The Select.tsx trigger keeps focus, while the list is mounted over the pane.
+pub(crate) fn select(l: &Look, s: &State, spec: Select<'_>) -> El {
+    let Select { key, label, current, options, disabled, width, choose } = spec;
+    let open = !disabled && s.settings_panel.select.open == Some(key);
+    let words = current.and_then(|i| options.get(i)).map(|option| option.words.as_str()).unwrap_or("");
+    let colour = l.c(if disabled { "text-muted" } else { "text-secondary" });
+    let enabled: Vec<_> = options.iter().enumerate().filter(|(_, o)| !o.disabled).map(|(i, _)| i as i64).collect();
+    let selected = current.filter(|&i| enabled.contains(&(i as i64))).map(|i| i as i64);
+    let first = selected.or_else(|| enabled.first().copied()).unwrap_or(-1);
+    let all_words: Vec<_> = options.iter().map(|o| o.words.clone()).collect();
+    // Select.tsx:352's ChevronGlyph is a 16px right chevron, turned down by shell.css:21938.
+    static CHEVRON: rune::Icon = rune::Icon {
+        name: "settings-select-chevron", view: 16.0,
+        body: r#"<path d="M5 7L8 10L11 7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+    };
+    let control_font = l.ty.control.lh(l.ty.control.size * 1.55);
+    let mut button = row().key(key).role("combobox").label(label).a11y_value(words.to_owned()).expanded(open)
+        .disabled(disabled).focusable(!disabled).focus_ring(3.0, 0.0, l.c("focus-glow"))
+        .px(l.t.px("space-3")).py(l.t.px("space-2")).gap(8.0).radius(l.t.px("radius-control")).center_y()
+        .child(text(words.to_owned()).font(control_font).color(colour).grow(1.0).shrink().min_w(0.0).truncate())
+        .child(rune::icon(&CHEVRON, 16.0).color(l.c("chip-chevron")).a11y_hidden());
+    if width > 0.0 { button = button.w(width); }
+    if !disabled {
+        button = button.hover(l.c("hover-surface"))
+            .on_press(move |s: &mut State| {
+                let state = &mut s.settings_panel.select;
+                state.open = (state.open != Some(key)).then_some(key);
+                state.active = first;
+                state.typed = Default::default();
+            })
+            .on_key(move |s: &mut State, event, _| key_input(s, event, key, &all_words, &enabled, current, choose));
+    }
+    button
+}
+
+pub(crate) fn select_menu(l: &Look, s: &State, spec: Select<'_>) -> Option<El> {
+    let Select { key, label, current, options, disabled, width, choose } = spec;
+    if disabled || s.settings_panel.select.open != Some(key) { return None; }
+    // Select.tsx: the fixed portal, bounded by viewport and list maximum. The scrim has no paint.
+    let mut list = col().role("listbox").label(label).items_stretch().min_w(width.max(192.0))
+        .max_w(360.0).max_h(320.0).min_h(0.0).shrink().scroll(ScrollSpec { stick_bottom: false });
+    for (i, option) in options.iter().enumerate() {
+        let checked = Some(i) == current;
+        let disabled = option.disabled;
+        let active = !disabled && s.settings_panel.select.active == i as i64;
+        let mut e = row().key(option.key.clone()).role("option").label(option.words.clone())
+            .checked(checked).focus_selected(checked).disabled(disabled).w_full().px(12.0).py(10.0).gap(8.0).center_y()
+            .child(text(option.words.clone()).font(l.ty.control)
+                .color(l.c(if disabled { "text-muted" } else { "text-secondary" })).a11y_hidden());
+        if checked { e = e.child(rune::icon(&crate::look::icons::CHECK, 13.0).color(l.c("text-secondary")).a11y_hidden()); }
+        if active { e = e.fill(l.c("hover-surface-strong")); }
+        if !disabled {
+            e = e.hover(l.c("hover-surface-strong")).on_hover(move |s: &mut State| s.settings_panel.select.active = i as i64)
+                .on_press(move |s: &mut State| {
+                    s.settings_panel.select.open = None;
+                    if !checked { choose(s, i); }
+                });
+        }
+        list = list.child(e);
+    }
+    let mut surface = col().key(format!("{key}-menu")).radius(11.0).clip_rounded(11.0)
+        .fill(l.c("bg-raised-2")).border(1.0, l.c("border-strong")).child(list)
+        .anchored_fit(key, rune::Side::Bottom, rune::Align::Start, 4.0);
+    for shadow in l.t.shadows("shadow-menu") { surface = surface.box_shadow(shadow); }
+    Some(col().key("settings-select-layer").absolute(0.0, 0.0).w_full().h_full()
+        .child(el().key("settings-select-scrim").absolute(0.0, 0.0).w_full().h_full()
+            .role("presentation").on_press(|s: &mut State| s.settings_panel.select.open = None))
+        .child(surface))
+}
