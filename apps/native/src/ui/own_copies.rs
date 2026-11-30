@@ -59,8 +59,13 @@ fn remove(s: &mut State, teammate_id: &str, discard: Option<Vec<String>>) {
     match manager.remove(teammate_id, discard.as_deref()) {
         Ok(()) => reload(s, Some(folder)),
         Err(message) => {
-            // Uncommitted work: named, so the person can keep it or delete exactly that.
-            let changes = manager.uncommitted(teammate_id).ok().filter(|c| !c.is_empty());
+            // Uncommitted work: named, so the person can keep it or delete exactly that. Only the refusal that says so is
+            // that answer (index.ts:9745-9747 `WorktreeHasChangesError`); any other failure on a copy that happens to have
+            // changes is shown as itself (index.ts:9749).
+            let changes = manager
+                .uncommitted(teammate_id)
+                .ok()
+                .filter(|c| !c.is_empty() && message == locust_core::worktrees::has_changes_message(c));
             if let Some(copies) = &mut s.settings_panel.own_copies {
                 copies.answers.insert(teammate_id.to_owned(), Answer { message, changes });
             }
@@ -110,6 +115,31 @@ pub(super) fn changes_note(who: &str, branch: &str, changes: &[String]) -> Strin
     )
 }
 
+/// `.lc-ghostbutton` (shell.css:11272-11288 at 3f8b2e0b2): 32 high, 15 across, the control radius, a 1-point strong
+/// edge on nothing, secondary words at `--lc-text-control` (14); under the pointer the strong hover surface and the
+/// hover edge. `--danger` (shell.css:4025-4027) words it in red. Disabled it draws the same (no rule changes it) and
+/// presses nothing. Every box is `border-box` (shell.css:11-14), so the words sit inside the edge as well as the 15,
+/// and the 32 holds the edge: one element, its words centred in it.
+fn ghost(l: &crate::look::controls::Look, key: String, words: &str, danger: bool, disabled: bool) -> El {
+    let line = rune::text::measure(words, &[], l.ty.control, None).1;
+    text(words.to_owned())
+        .font(l.ty.control)
+        .color(l.c(if danger { "red-text" } else { "text-secondary" }))
+        .key(key)
+        .h(32.0)
+        .px(1.0 + 15.0)
+        .py(((32.0 - line) / 2.0).max(0.0))
+        .radius(l.t.px("radius-control"))
+        .border(1.0, l.c("border-strong"))
+        .hover(l.c("hover-surface-strong"))
+        .hover_border(l.c("hover-border"))
+        .cursor(rune::Cursor::Pointer)
+        .role("button")
+        .label(words.to_owned())
+        .focusable(!disabled)
+        .disabled(disabled)
+}
+
 pub(super) fn section(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let Some(copies) = &s.settings_panel.own_copies else { return el() };
@@ -127,76 +157,96 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
         .padding(10.0)
         .child(text("OWN COPIES").font(type_::TITLE).color(p.text))
         .child(text(note).font(type_::LABEL).color(p.secondary).wrap());
+    // `.lc-worktreelist` (shell.css:3981-3987): the cards 2 apart (`--lc-space-1`), 4 under what is above
+    // (`--lc-space-2`).
+    let mut list = col().key("own-copy-list").w_full().gap(l.t.px("space-1")).mt(l.t.px("space-2"));
     for tree in &copies.list {
         let id = tree.teammate_id.clone();
         let who = name_of(s, &id);
         let answer = copies.answers.get(&id);
         let in_use = busy(s, &id);
+        // `.lc-worktreerow` (shell.css:3989-3994): the name, the branch and the actions on 1 : 1.4 : their own width, 6
+        // apart; the name in primary at the body's 13.5, the branch muted at 11 in the code font, on one line, its
+        // folder on hover (WorktreeRow.tsx:51).
         let mut line = row()
             .key(format!("own-copy-{id}"))
-            .gap(10.0)
+            .w_full()
+            .gap(l.t.px("space-3"))
             .center_y()
-            .child(text(who.clone()).font(l.ty.control).color(l.c("text-primary")))
-            .child(text(tree.branch.clone()).font(l.ty.mono).color(l.c("text-muted")).label(tree.path.clone()));
+            .child(row().key(format!("own-copy-who-{id}")).grow(1.0).min_w(0.0).child(text(who.clone()).font(type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING)).color(l.c("text-primary")).truncate()))
+            .child(
+                row()
+                    .key(format!("own-copy-branch-{id}"))
+                    .grow(1.4)
+                    .min_w(0.0)
+                    .child(text(tree.branch.clone()).font(type_::WORKTREE_BRANCH).color(l.c("text-muted")).truncate())
+                    .help(tree.path.clone())
+                    .label(tree.path.clone()),
+            );
         match answer.and_then(|a| a.changes.clone()) {
             None => {
                 let remove_id = id.clone();
-                let mut button = text(if in_use { "In use" } else { "Remove" })
-                    .font(l.ty.label)
-                    .color(l.c("text-secondary"))
-                    .px(6.0)
-                    .py(2.0)
-                    .radius(4.0)
-                    .key(format!("own-copy-remove-{id}"))
-                    .role("button")
-                    .label(if in_use { "A run is live in this worktree".to_owned() } else { format!("Remove the worktree; the branch {} stays", tree.branch) });
+                let mut button = ghost(&l, format!("own-copy-remove-{id}"), if in_use { "In use" } else { "Remove" }, false, in_use)
+                    .help(if in_use { "A run is live in this worktree".to_owned() } else { format!("Remove the worktree; the branch {} stays", tree.branch) });
                 if !in_use {
-                    button = button.hover(l.c("hover-surface")).on_press(move |s: &mut State| remove(s, &remove_id, None));
+                    button = button.on_press(move |s: &mut State| remove(s, &remove_id, None));
                 }
                 line = line.child(button);
             }
             Some(changes) => {
                 let keep_id = id.clone();
                 let drop_id = id.clone();
-                line = line
-                    .child(
-                        text("Keep it")
-                            .font(l.ty.label)
-                            .color(l.c("text-secondary"))
-                            .px(6.0)
-                            .py(2.0)
-                            .radius(4.0)
-                            .hover(l.c("hover-surface"))
-                            .key(format!("own-copy-keep-{id}"))
-                            .role("button")
-                            .on_press(move |s: &mut State| {
-                                if let Some(c) = &mut s.settings_panel.own_copies {
-                                    c.answers.remove(&keep_id);
-                                }
-                            }),
-                    )
-                    .child(
-                        text("Delete the changes and remove")
-                            .font(l.ty.label)
-                            .color(l.c("red-text"))
-                            .px(6.0)
-                            .py(2.0)
-                            .radius(4.0)
-                            .hover(l.c("hover-surface"))
-                            .key(format!("own-copy-delete-{id}"))
-                            .role("button")
-                            .on_press(move |s: &mut State| remove(s, &drop_id, Some(changes.clone()))),
-                    );
+                // `.lc-worktreerow__confirm` (shell.css:4013-4016): the two answers 4 apart, a group named for whose copy.
+                line = line.child(
+                    row()
+                        .key(format!("own-copy-confirm-{id}"))
+                        .gap(l.t.px("space-2"))
+                        .role("group")
+                        .label(format!("Remove {who}'s copy"))
+                        .child(ghost(&l, format!("own-copy-keep-{id}"), "Keep it", false, false).on_press(move |s: &mut State| {
+                            if let Some(c) = &mut s.settings_panel.own_copies {
+                                c.answers.remove(&keep_id);
+                            }
+                        }))
+                        .child(
+                            ghost(&l, format!("own-copy-delete-{id}"), "Delete the changes and remove", true, false)
+                                .on_press(move |s: &mut State| remove(s, &drop_id, Some(changes.clone()))),
+                        ),
+                );
             }
         }
-        column = column.child(line);
+        // In Settings the card has no edge and the control fill (`.lc-settingcard .lc-worktreerow`, shell.css:12549-
+        // 12552), the card radius (tokens.css:585) and 4 by 6 of padding (shell.css:3995).
+        let mut card = col()
+            .key(format!("own-copy-card-{id}"))
+            .w_full()
+            .gap(l.t.px("space-3"))
+            .py(l.t.px("space-2"))
+            .px(l.t.px("space-3"))
+            .radius(l.t.px("radius-card"))
+            .fill(l.c("bg-control"))
+            .child(line);
         if let Some(a) = answer {
+            // `.lc-worktreerow__note` (shell.css:4018-4023): across the card, secondary at 13; a status beside the
+            // confirmation, an alert for anything else (WorktreeRow.tsx:73).
             let said = match &a.changes {
                 Some(changes) => changes_note(&who, &tree.branch, changes),
                 None => a.message.clone(),
             };
-            column = column.child(text(said).font(type_::LABEL).color(p.secondary).wrap());
+            card = card.child(
+                text(said)
+                    .font(type_::BODY)
+                    .color(l.c("text-secondary"))
+                    .w_full()
+                    .wrap()
+                    .key(format!("own-copy-note-{id}"))
+                    .role(if a.changes.is_some() { "status" } else { "alert" }),
+            );
         }
+        list = list.child(card);
+    }
+    if !copies.list.is_empty() {
+        column = column.child(list);
     }
     column
 }
@@ -204,3 +254,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
 #[cfg(test)]
 #[path = "own_copies_live_tests.rs"]
 mod live_tests;
+
+#[cfg(test)]
+#[path = "own_copies_row_tests.rs"]
+mod row_tests;
