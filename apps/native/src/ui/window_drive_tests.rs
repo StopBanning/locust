@@ -797,6 +797,10 @@ fn save_the_record_cancel_writes_nothing_and_command_palette_opens_it() {
         assert!(on_key(s, &KeyEvent::from(Key::Command('k')), tx));
     });
     settle(&mut rt);
+    // App.tsx:11488-11516 lists Save the record last, after the Activity panel, in group 'Conversation', below the
+    // list's max-height 380 (shell.css:13326): it is found by typing, as a person would.
+    rt.update(|s, _| s.palette_query.replace_text("Save the record"));
+    settle(&mut rt);
     click(&mut rt, "palette-save-record");
     assert!(rt.state.save_record.open);
 
