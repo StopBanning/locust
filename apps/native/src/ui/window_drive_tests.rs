@@ -3997,7 +3997,7 @@ fn slash_tune_opens_drafts_two_setups_and_saves_nothing() {
     assert!(modal.contains("How it works"), "{modal}");
     assert!(modal.contains("What it knows"), "{modal}");
     let card = rt.state.tune_card.as_ref().expect("tune modal open");
-    assert_eq!(card.current_instructions, "Original saved instructions.");
+    assert_eq!(card.current_instructions.text, "Original saved instructions.");
     assert_eq!(card.work_inst.text, "Check tests first.");
     assert_eq!(card.know_inst.text, "Quote file paths.");
 

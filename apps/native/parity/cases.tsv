@@ -6549,11 +6549,11 @@ apps/desktop/src/renderer/src/tool-vocabulary.test.ts	never calls a connector to
 apps/desktop/src/renderer/src/transcriptView.test.ts	reads Normal until Verbose was chosen, and ignores anything else	yes
 apps/desktop/src/renderer/src/transcriptView.test.ts	stays usable when storage refuses	yes
 apps/desktop/src/renderer/src/tuning-never-applies-instructions-by-itself.test.tsx	explains why tuning needs a finished teammate conversation and a model	no
-apps/desktop/src/renderer/src/tuning-never-applies-instructions-by-itself.test.tsx	starts one disclosed draft turn on /tune, while only the button starts the three trials	no
-apps/desktop/src/renderer/src/tuning-never-applies-instructions-by-itself.test.tsx	keeps the ask and all three instruction boxes editable with the teammate cap	no
+apps/desktop/src/renderer/src/tuning-never-applies-instructions-by-itself.test.tsx	starts one disclosed draft turn on /tune, while only the button starts the three trials	yes
+apps/desktop/src/renderer/src/tuning-never-applies-instructions-by-itself.test.tsx	keeps the ask and all three instruction boxes editable with the teammate cap	yes
 apps/desktop/src/renderer/src/tuning-never-applies-instructions-by-itself.test.tsx	does not lose a completed draft when the person edits the ask at the same moment	no
 apps/desktop/src/renderer/src/tuning-never-applies-instructions-by-itself.test.tsx	bounds JSON drafts and leaves copies of Current on missing, malformed or untrusted shapes	no
-apps/desktop/src/renderer/src/tuning-never-applies-instructions-by-itself.test.tsx	keeps the same model and account on three explicit candidates, including Current and empty instructions	no
+apps/desktop/src/renderer/src/tuning-never-applies-instructions-by-itself.test.tsx	keeps the same model and account on three explicit candidates, including Current and empty instructions	yes
 apps/desktop/src/renderer/src/tuning-never-applies-instructions-by-itself.test.tsx	does not turn a model’s votes against its own setups into model leaderboard results	no
 apps/desktop/src/renderer/src/tuning-never-applies-instructions-by-itself.test.tsx	offers the kept draft, never an unkept column, Current or another teammate’s words	no
 apps/desktop/src/renderer/src/tuning-never-applies-instructions-by-itself.test.tsx	never applies instructions on render or Not now; only the explicit button calls the save path	no
