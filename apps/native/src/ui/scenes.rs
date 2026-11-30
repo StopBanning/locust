@@ -1427,6 +1427,10 @@ pub(super) fn live_after_send_scene(s: &mut State) {
 #[path = "live_scenes_tests.rs"]
 mod live_scenes_tests;
 
+#[cfg(test)]
+#[path = "thread_stop_scene_tests.rs"]
+mod thread_stop_scene_tests;
+
 /// The words of the `thread-next` scene's reply: a finished answer that ends in two suggested tasks, the second with a
 /// brief long enough to be cut at two lines. scripts/electron-refs.mjs's `thread-next` turn carries the same words.
 pub(super) const THREAD_NEXT_PROMPT: &str = "Clean up the update images.";
@@ -1505,6 +1509,16 @@ pub(super) fn thread_quiet_scene(s: &mut State) {
         pane.snapshot.timings =
             vec![locust_core::time_marker::TurnTiming { before_item: 0, first_at: Some(began.clone()), last_at: Some(ago(7)) }];
     }
+}
+
+/// The quiet turn as this window runs it: the same thread, with the turn this window sent, so `can_stop` offers Stop
+/// (no demo, a flight from ledger_scene, and an own turn on the pane's conversation at its tip). electron-refs.mjs's
+/// `thread-stop` opens the same `quiet` turn, whose run Electron holds live, so its composer shows `.lc-send.is-stop`.
+pub(super) fn thread_stop_scene(s: &mut State) {
+    thread_quiet_scene(s);
+    // A demo never stops a turn (can_stop's first test); this scene is the window's own run, as stop_beam_ui_tests'.
+    s.demo = false;
+    s.own_turn = Some(OwnTurn { conversation: "synthetic-ledger".into(), tip: Some("synthetic-ledger".into()), before: None });
 }
 
 /// A finished turn of words, steps and words, then its receipt, dark: the thread's left edges (electron-refs.mjs's

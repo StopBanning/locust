@@ -3902,6 +3902,7 @@ fn main() {
             ("thread-rich-light", thread_rich_light_scene),
             ("thread-next", thread_next_scene),
             ("thread-quiet", thread_quiet_scene),
+            ("thread-stop", thread_stop_scene),
             ("thread-steps", thread_steps_scene),
             ("menu-model", menu_model_scene),
             ("menu-mode", menu_mode_scene),
