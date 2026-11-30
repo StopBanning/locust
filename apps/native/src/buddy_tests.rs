@@ -258,7 +258,7 @@ fn the_buddy_mode_is_asked_for_by_flag_or_by_name() {
 use crate::buddy_dot::{dot_colour, dot_menu, dot_picked, dot_tooltip, DotEffect, DotHost, DotItem};
 use locust_core::buddy::hook_setup::Status;
 use locust_core::buddy::settings::Corner;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// A dot that records what it was told, in place of the Mac's status item.
@@ -376,25 +376,25 @@ fn a_row_pick_acts_like_open_on_that_session() {
 #[test]
 fn the_menu_lists_each_session_then_the_switches() {
     let s = busy_state(1);
-    let menu = dot_menu(&s.board, &s.settings, false, &Status::Absent);
+    let menu = dot_menu(&s.board, &s.settings, Some(false), &Status::Absent);
     assert_eq!(ids(&menu), ["row:0", "row:1", "pet", "corner", "speak", "quiet", "login", "setup", "quit"]);
     let checked = |id: &str| menu.iter().find(|item| item.id == id).unwrap().checked;
     assert!(checked("pet"));
     // Control: spoken alerts, quiet hours and start at login are off to begin with, and on once they are.
     assert!(!checked("speak") && !checked("quiet") && !checked("login"));
     let on = BuddySettings { speak: true, quiet: Some(QUIET_DEFAULT), look: Look::DotOnly, ..BuddySettings::default() };
-    let menu = dot_menu(&s.board, &on, true, &Status::Absent);
+    let menu = dot_menu(&s.board, &on, Some(true), &Status::Absent);
     let checked = |id: &str| menu.iter().find(|item| item.id == id).unwrap().checked;
     assert!(checked("speak") && checked("quiet") && checked("login") && !checked("pet"));
     assert_eq!(menu[0].label, row_line(s.board.rows()[0]));
     // With nothing on the board there are only the switches.
-    assert_eq!(ids(&dot_menu(&Board::new(), &BuddySettings::default(), false, &Status::Absent))[0], "pet");
+    assert_eq!(ids(&dot_menu(&Board::new(), &BuddySettings::default(), Some(false), &Status::Absent))[0], "pet");
 }
 
 #[test]
 fn the_setup_item_offers_removal_once_installed() {
     let board = Board::new();
-    let label = |hooks: &Status| dot_menu(&board, &BuddySettings::default(), false, hooks).into_iter().find(|item| item.id == "setup").unwrap().label;
+    let label = |hooks: &Status| dot_menu(&board, &BuddySettings::default(), Some(false), hooks).into_iter().find(|item| item.id == "setup").unwrap().label;
     assert!(label(&Status::Present { port: 47_615 }).starts_with("Remove from Claude Code"));
     // Control: absent or partly there it offers setting up.
     assert!(label(&Status::Absent).starts_with("Set up Claude Code"));
@@ -789,4 +789,79 @@ fn the_front_app_is_looked_up_only_when_a_finish_pops() {
     finished_after(&mut s2, 61_000);
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert!(s2.bubble.is_none());
+}
+
+// ---- start at login ----
+
+use crate::buddy::{LoginSwitch, LOGIN_LABEL};
+use locust_core::login_item::{HostLoginItemSettings, LoginItemHost, LoginItemQuery};
+
+/// A login item that records every `set` and holds what it was last given, in place of the LaunchAgent.
+#[derive(Default)]
+struct FakeLoginHost {
+    sets: Rc<RefCell<Vec<bool>>>,
+    on: Rc<Cell<bool>>,
+}
+
+impl LoginItemHost for FakeLoginHost {
+    fn set_login_item_settings(&mut self, open_at_login: bool, _query: Option<&LoginItemQuery>) {
+        self.sets.borrow_mut().push(open_at_login);
+        self.on.set(open_at_login);
+    }
+    fn get_login_item_settings(&self, _query: Option<&LoginItemQuery>) -> HostLoginItemSettings {
+        HostLoginItemSettings { open_at_login: self.on.get(), status: None }
+    }
+}
+
+fn login_of(s: &State) -> Option<bool> {
+    dot_menu(&s.board, &s.settings, s.login.as_ref().map(LoginSwitch::on), &Status::Absent).into_iter().find(|item| item.id == "login").map(|item| item.checked)
+}
+
+#[test]
+fn the_buddy_never_adds_itself_at_login() {
+    let sets = Rc::new(RefCell::new(Vec::new()));
+    let mut s = new_state();
+    s.login = Some(LoginSwitch::new(Box::new(FakeLoginHost { sets: sets.clone(), ..FakeLoginHost::default() })));
+    // Starting up, and looking at the menu, never set it.
+    on_event(&mut s, fixture(PROMPT), Some(4242), &at(T0, NOON));
+    assert_eq!(login_of(&s), Some(false));
+    assert!(sets.borrow().is_empty(), "{:?}", sets.borrow());
+
+    // Control: the person's own pick sets it once, on, and the menu shows it checked.
+    dot_picked(&mut s, "login", None);
+    assert_eq!(*sets.borrow(), [true]);
+    assert_eq!(login_of(&s), Some(true));
+    // Another pick turns it off again.
+    dot_picked(&mut s, "login", None);
+    assert_eq!(*sets.borrow(), [true, false]);
+    assert_eq!(login_of(&s), Some(false));
+}
+
+#[test]
+fn start_at_login_is_not_offered_from_a_bare_binary() {
+    let (board, settings) = (Board::new(), BuddySettings::default());
+    let offered = |login: Option<bool>| dot_menu(&board, &settings, login, &Status::Absent).into_iter().find(|item| item.id == "login");
+    assert!(offered(None).is_none());
+    // Control: from the app it is there, unchecked.
+    assert_eq!(offered(Some(false)).map(|item| item.checked), Some(false));
+    // And a pick with nothing behind it changes nothing and does not fail.
+    let mut s = new_state();
+    assert!(s.login.is_none());
+    assert_eq!(dot_picked(&mut s, "login", None), DotEffect::Nothing);
+    assert_eq!(LOGIN_LABEL, "lol.locust.buddy");
+}
+
+#[test]
+fn the_buddys_launch_agent_is_its_own_and_carries_no_arguments() {
+    let dir = std::env::temp_dir().join(format!("locust-buddy-agent-{}-{}", std::process::id(), locust_core::invariants::unique_nanos()));
+    let mut agent = crate::buddy::BuddyAgent(crate::os_hosts::LaunchAgent { file: dir.join(format!("{LOGIN_LABEL}.plist")) });
+    agent.set_login_item_settings(true, None);
+    let plist = std::fs::read_to_string(&agent.0.file).unwrap();
+    assert!(plist.contains("<key>RunAtLoad</key><true/>"), "{plist}");
+    assert!(plist.contains(&format!("<key>Label</key><string>{LOGIN_LABEL}</string>")), "{plist}");
+    assert!(!plist.contains("--background") && plist.matches("<string>").count() == 2, "{plist}");
+    assert!(agent.get_login_item_settings(None).open_at_login);
+    agent.set_login_item_settings(false, None);
+    assert!(!agent.0.file.exists());
+    let _ = std::fs::remove_dir_all(&dir);
 }

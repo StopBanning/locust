@@ -50,8 +50,9 @@ fn item(id: &str, label: &str, checked: bool) -> DotItem {
     DotItem { id: id.to_owned(), label: label.to_owned(), checked }
 }
 
-/// The menu: each session, then the switches. `login` is whether the helper starts at login.
-pub fn dot_menu(board: &Board, settings: &BuddySettings, login: bool, hooks: &Status) -> Vec<DotItem> {
+/// The menu: each session, then the switches. `login` is whether the helper starts at login, or `None` when it cannot
+/// (not run from its app), and the item is left out.
+pub fn dot_menu(board: &Board, settings: &BuddySettings, login: Option<bool>, hooks: &Status) -> Vec<DotItem> {
     let mut menu: Vec<DotItem> = board.rows().into_iter().enumerate().map(|(i, session)| DotItem { id: format!("row:{i}"), label: row_line(session), checked: false }).collect();
     let setup = if matches!(hooks, Status::Present { .. }) { "Remove from Claude Code…" } else { "Set up Claude Code…" };
     menu.extend([
@@ -59,10 +60,9 @@ pub fn dot_menu(board: &Board, settings: &BuddySettings, login: bool, hooks: &St
         item("corner", "Move to the next corner", false),
         item("speak", "Speak alerts", settings.speak),
         item("quiet", "Quiet from 10 PM to 8 AM", settings.quiet.is_some()),
-        item("login", "Start at login", login),
-        item("setup", setup, false),
-        item("quit", "Quit Locust Buddy", false),
     ]);
+    menu.extend(login.map(|checked| item("login", "Start at login", checked)));
+    menu.extend([item("setup", setup, false), item("quit", "Quit Locust Buddy", false)]);
     menu
 }
 
@@ -101,8 +101,13 @@ pub fn dot_picked(s: &mut State, id: &str, store: Option<&Store>) -> DotEffect {
             return DotEffect::Nothing;
         }
         "quit" => return DotEffect::Quit,
-        // Start at login is wired where the helper learns whether it is on.
-        "login" => return DotEffect::Nothing,
+        // The person's own pick is the only thing that ever sets it. Not run from the app, there is nothing to flip.
+        "login" => {
+            if let Some(login) = s.login.as_mut() {
+                login.toggle();
+            }
+            return DotEffect::Nothing;
+        }
         row => {
             if let Some(i) = row.strip_prefix("row:").and_then(|i| i.parse::<usize>().ok())
                 && let Some(key) = s.board.rows().get(i).map(|session| session.key.clone())

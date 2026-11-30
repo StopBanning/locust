@@ -13,6 +13,7 @@ use locust_core::buddy::{
     bubble as bubble_for, changes_from_hook, may_pop, may_speak, new_token, process, speak, spoken_line, start_listener, sweep, Board, Bubble, BuddySettings,
     BuddyState, Key, StartError, SWEEP_EVERY_MS,
 };
+use locust_core::login_item::{HostLoginItemSettings, LoginItem, LoginItemHost, LoginItemQuery};
 use locust_core::pet_motion::{pet_cell_at, pet_next_change_in, pet_state_for, PetCell};
 use crate::buddy_open;
 use crate::buddy_dot::{dot_colour, dot_menu, dot_picked, dot_tooltip, DotEffect, DotHost, DotItem};
@@ -145,8 +146,8 @@ pub struct State {
     dot: Option<Box<dyn DotHost>>,
     dot_shown: Option<([u8; 3], String)>,
     dot_menu_shown: Option<Vec<DotItem>>,
-    /// Whether the helper starts at login, for the menu's check mark.
-    login: bool,
+    /// Start at login: `None` unless run from its app, where the menu offers it.
+    pub login: Option<LoginSwitch>,
 }
 
 impl State {
@@ -177,7 +178,7 @@ impl State {
             dot: None,
             dot_shown: None,
             dot_menu_shown: None,
-            login: false,
+            login: None,
         }
     }
 
@@ -236,6 +237,47 @@ impl Moment {
 #[derive(Debug, Default, PartialEq)]
 pub struct Effects {
     pub speak: Option<String>,
+}
+
+/// The launch agent's label, and so its file's name in the person's LaunchAgents folder: its own, beside Locust's.
+pub const LOGIN_LABEL: &str = "lol.locust.buddy";
+
+/// A launch agent that opens the helper at login with no arguments: the executable's name, `locust-buddy`, is what
+/// makes it the buddy (`wanted`), so Locust's own `--background` is left off.
+pub struct BuddyAgent(pub crate::os_hosts::LaunchAgent);
+
+impl LoginItemHost for BuddyAgent {
+    fn set_login_item_settings(&mut self, open_at_login: bool, _query: Option<&LoginItemQuery>) {
+        let bare = LoginItemQuery { path: String::new(), args: Vec::new() };
+        self.0.set_login_item_settings(open_at_login, Some(&bare));
+    }
+    fn get_login_item_settings(&self, query: Option<&LoginItemQuery>) -> HostLoginItemSettings {
+        self.0.get_login_item_settings(query)
+    }
+}
+
+/// Whether the helper starts at login, and the one way to change it: the person's pick in the menu.
+pub struct LoginSwitch {
+    item: LoginItem<Box<dyn LoginItemHost>>,
+    on: bool,
+}
+
+impl LoginSwitch {
+    /// Reads where the host stands now. Sets nothing.
+    pub fn new(host: Box<dyn LoginItemHost>) -> Self {
+        let item = LoginItem::new(host, true, "", "darwin");
+        let on = item.read().open_at_login;
+        LoginSwitch { item, on }
+    }
+
+    pub fn on(&self) -> bool {
+        self.on
+    }
+
+    /// Turns it the other way and shows what the host now says.
+    pub fn toggle(&mut self) {
+        self.on = self.item.set(!self.on).open_at_login;
+    }
 }
 
 /// The buddy is asked for with `--buddy`, or by running a binary named `locust-buddy`.
@@ -734,7 +776,7 @@ fn refresh_dot(s: &mut State) {
         dot.show(shown.0, &shown.1);
         s.dot_shown = Some(shown);
     }
-    let menu = dot_menu(&s.board, &s.settings, s.login, &s.hooks);
+    let menu = dot_menu(&s.board, &s.settings, s.login.as_ref().map(LoginSwitch::on), &s.hooks);
     if s.dot_menu_shown.as_ref() != Some(&menu) {
         dot.set_menu(&menu);
         s.dot_menu_shown = Some(menu);
@@ -920,6 +962,10 @@ pub fn run() {
     overlay.update(move |s, _| {
         s.overlay = Some(own);
         s.restart_listener = Some(Box::new(restart));
+        // Offered only from the app (a bare binary has no bundle to open at login). Reading it sets nothing.
+        if crate::os_hosts::packaged() {
+            s.login = crate::os_hosts::LaunchAgent::named(LOGIN_LABEL).map(|agent| LoginSwitch::new(Box::new(BuddyAgent(agent))));
+        }
         s.app_lookup = Some(Box::new(|pid| (buddy_open::front_app(), pid.and_then(buddy_open::owner_of))));
         apply_window(s);
     });
