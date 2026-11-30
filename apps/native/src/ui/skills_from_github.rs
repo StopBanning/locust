@@ -26,7 +26,9 @@ pub(super) struct Shelf {
     pub busy: Option<&'static str>,
     pub said: Option<(String, bool)>,
     /// The kept pack whose Remove was pressed once and now asks to be sure.
-    pub arming: Option<String>,
+    arming: Option<(String, std::time::Instant)>,
+    #[cfg(test)]
+    remove_clock: Option<std::time::Instant>,
     /// Pages a tile opened, kept instead of opened in tests.
     pub opened: Vec<String>,
     /// The box under the shelf: a repository of the person's own (`owner/repo` or its github.com link).
@@ -75,6 +77,7 @@ fn library(s: &State) -> Option<SkillLibrary> {
 
 /// What is kept, read from the profile when Settings opens: no request.
 pub(super) fn reload(s: &mut State) {
+    s.skills_from_github.arming = None;
     if let Some(data) = s.data.as_ref() {
         s.skills_from_github.kept = SkillLibrary::for_store(data, Box::new(Shared(Arc::new(Offline)))).list();
     }
@@ -116,6 +119,35 @@ fn keep(s: &mut State) {
     let request = preview.keep(&chosen.iter().map(String::as_str).collect::<Vec<_>>());
     let (count, source) = (chosen.len(), preview.source.clone());
     s.skills_job.request((), move |()| Answer::Kept(lib.install(&request), count, source));
+}
+
+// Electron ArmedButton.tsx counts the second press only after it is a distinct decision.
+const REMOVE_SETTLE: std::time::Duration = std::time::Duration::from_millis(400);
+
+fn press_remove(s: &mut State, source: &str, tx: &Tx) {
+    #[cfg(test)]
+    let override_clock = s.skills_from_github.remove_clock;
+    #[cfg(not(test))]
+    let override_clock = None;
+    // Use the arrival time, not how late a frame happened to run its input handlers.
+    let now = override_clock.or_else(|| tx.input_time()).unwrap_or_else(std::time::Instant::now);
+    match &s.skills_from_github.arming {
+        Some((armed, since)) if armed == source => {
+            if now.saturating_duration_since(*since) >= REMOVE_SETTLE {
+                remove(s, source);
+            }
+        }
+        _ => s.skills_from_github.arming = Some((source.to_owned(), now)),
+    }
+}
+
+fn disarm_remove(s: &mut State, source: &str) -> bool {
+    if s.skills_from_github.arming.as_ref().is_some_and(|(armed, _)| armed == source) {
+        s.skills_from_github.arming = None;
+        true
+    } else {
+        false
+    }
 }
 
 fn remove(s: &mut State, source: &str) {
@@ -337,8 +369,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
     for kept in &shelf.kept {
         let (source, reference, sha) = (kept.source.clone(), kept.reference.clone(), kept.sha.clone());
         let again = if reference == sha { source.clone() } else { format!("https://github.com/{source}/tree/{reference}") };
-        let arming = shelf.arming.as_deref() == Some(kept.source.as_str());
-        let gone = source.clone();
+        let arming = shelf.arming.as_ref().is_some_and(|(armed, _)| armed == &kept.source);
         let mut actions = row().gap(8.0);
         if !busy {
             let named = source.clone();
@@ -346,16 +377,21 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                 s.skills_from_github.link = TextEdit::new(&named);
                 look(s, &again, false)
             }));
+            let confirm = format!("Remove {}?", plural(kept.skills.len(), "skill"));
+            let blur = source.clone();
+            let escape = source.clone();
+            let gone = source.clone();
             actions = actions.child(
-                button(if arming { "Remove?" } else { "Remove" }, format!("skills-remove-{source}"), false, p)
-                    .label(if arming { format!("Remove {}?", plural(kept.skills.len(), "skill")) } else { format!("Remove the skills kept from {source}") })
-                    .on_press(move |s: &mut State| {
-                        if s.skills_from_github.arming.as_deref() == Some(gone.as_str()) {
-                            remove(s, &gone);
-                        } else {
-                            s.skills_from_github.arming = Some(gone.clone());
-                        }
-                    }),
+                button(if arming { &confirm } else { "Remove" }, format!("skills-remove-{source}"), false, p)
+                    .label(if arming { confirm } else { format!("Remove the skills kept from {source}") })
+                    .focusable(true)
+                    .on_physical_input(move |s: &mut State, event, _| {
+                        matches!(event, rune::PhysicalInput::FocusLost) && disarm_remove(s, &blur)
+                    })
+                    .on_key(move |s: &mut State, event, _| {
+                        event.key == Key::Escape && disarm_remove(s, &escape)
+                    })
+                    .on_press_tx(move |s: &mut State, tx| press_remove(s, &gone, tx)),
             );
         }
         body = body.child(
@@ -446,3 +482,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
 #[cfg(test)]
 #[path = "skills_from_github_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "skill_remove_tests.rs"]
+mod skill_remove_tests;
