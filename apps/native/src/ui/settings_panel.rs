@@ -227,6 +227,7 @@ fn reload(s: &mut State) {
     crate::chat_apps_section::reload(s);
     crate::claude_app_card::request(s);
     crate::agent_accounts_card::reload(s);
+    crate::people_panel::reload_rules(s);
     crate::own_models_card::reload(s);
     crate::connectors_section::request(s, false);
     crate::backup_section::reload(s);
@@ -1572,32 +1573,7 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
             for heading in headings {
                 let first = std::mem::replace(&mut first_section, false);
                 match heading {
-                    "Saved approvals" => {
-                        body = body
-                            .child(
-                                text(
-                                    crate::approval_rule_store::SAVED_APPROVALS_HEADING.to_owned(),
-                                )
-                                .role("heading")
-                                .level(2)
-                                .font(type_::TITLE)
-                                .color(p.text)
-                                .padding(10.0),
-                            )
-                            .child(
-                                text(crate::approval_rule_store::SAVED_APPROVALS_LEDE.to_owned())
-                                    .font(type_::LABEL)
-                                    .color(p.secondary)
-                                    .wrap()
-                                    .padding(10.0),
-                            )
-                            .child(button("Open saved approvals", p).on_press(|s: &mut State| {
-                                s.settings_panel.open = false;
-                                crate::people_panel::open(s);
-                                s.people_panel.tab = 2;
-                                s.people_panel.memory_tab = false;
-                            }));
-                    }
+                    "Saved approvals" => body = body.child(crate::people_panel::saved_approvals(s, p)),
                     "Auto mode" => body = body.child(auto_mode_section(s, p, first)),
                     "Plans" => body = body.child(plans_line(s, p, first)).child(more(s, p, "plans")),
                     "Your skills" => body = body.child(own_skills_line(s, p, first)).child(more(s, p, "own-skills")),
