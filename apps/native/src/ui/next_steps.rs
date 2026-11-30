@@ -7,7 +7,8 @@ use locust_core::protocol_tags::{self, NextStep};
 
 /// The card's words inherit the reply's `--lc-text-body` (tokens.css, 13.5) on `--lc-leading-prose` (1.55): the count,
 /// the title and the ×. Only the buttons set their own size (`.lc-button`'s `--lc-text-description`).
-const WORDS: rune::TextStyle = rune::TextStyle::new(type_::REPLY_BASE_PX, 400.0).lh(type_::REPLY_BASE_PX * type_::LEADING);
+/// That is `type_::REPLY_LIST`: the body's `--lc-text-body` on `--lc-leading-prose`, as a reply's list items keep it.
+const WORDS: rune::TextStyle = type_::REPLY_LIST;
 /// The brief under a suggested task's title: the inherited 13.5 on Electron's 1.45 lines (`.lc-nextstep__brief`).
 const BRIEF: rune::TextStyle = WORDS.lh(type_::REPLY_BASE_PX * 1.45);
 /// Lines of it shown before "…" (`-webkit-line-clamp: 2`).
