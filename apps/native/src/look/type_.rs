@@ -132,6 +132,12 @@ pub const HEAT_LABEL: TextStyle = TextStyle::new(10.5, 400.0).lh(12.0);
 /// `.lc-heat__weekdays` (shell.css:24198-24207): 10 px on a 13 px line.
 pub const HEAT_WEEKDAY: TextStyle = TextStyle::new(10.0, 400.0).lh(13.0);
 
+/// `.lc-teamcard__brand` (shell.css:22300-22305): the title tokens, 17 px at 700 tracked 0.14em (tokens.css:449-451).
+pub const TEAM_CARD_BRAND: TextStyle = TextStyle::new(17.0, 700.0).tracking(0.14 * 17.0);
+
+/// The control size at 600: `.lc-teamcard__name` (shell.css:22333-22337) and `.lc-primarybutton` (11317-11328).
+pub const CONTROL_STRONG: TextStyle = TextStyle::new(14.0, 600.0);
+
 #[cfg(test)]
 #[path = "type_tests.rs"]
 mod type_tests;

@@ -40,6 +40,10 @@ pub(super) struct Panel {
     pub share_card_open: bool,
     /// Routines snapshot for the Share your team card preview.
     pub share_card_routines: Value,
+    /// What the Share your team dialog said of the last save (TeamCard.tsx:62 `said`): where it went, or that it failed.
+    pub share_card_said: Option<String>,
+    /// Save image was pressed and the save has not answered (TeamCard.tsx:61 `busy`).
+    pub share_card_busy: bool,
     /// A1.3: for each memory id, the files it names that changed since it was written, checked in the open folder
     /// when the screen loads (never per frame).
     pub changed_since: std::collections::HashMap<String, Vec<String>>,
@@ -2012,115 +2016,183 @@ fn current_workspace_id(s: &State) -> Option<String> {
         .map(people::workspace_id)
 }
 
-/// Share your team (`TeamCard.tsx`): a dialog over the window that holds the keyboard (`useModal(box, onClose)`), drawn by
-/// `view` above everything else as the other dialogs are.
+/// Share your team (TeamCard.tsx:53-110): Electron's 640-wide dialog (`.lc-shareteam`, shell.css:22259-22261) over the
+/// window, holding the keyboard (`useModal(box, onClose)`): the head, the card as the image shows it, what the image
+/// carries, what saving said, and Close beside Save image in the foot.
 pub(super) fn share_card_dialog(s: &State, p: &Palette) -> El {
-    el().w(480.0).key("team-card-dialog").child(share_card_view(s, p)).modal(true, |s: &mut State| {
-        s.people_panel.share_card_open = false;
-    })
+    share_card_view(s, p).modal(true, close_share_card)
 }
+
+/// The dialog unmounts in Electron, so what it said and whether it was saving go with it.
+fn close_share_card(s: &mut State) {
+    s.people_panel.share_card_open = false;
+    s.people_panel.share_card_said = None;
+    s.people_panel.share_card_busy = false;
+}
+
+const SHARE_CARD_WIDTH: f32 = 640.0; // shell.css:22260 `.lc-shareteam { width: 640px }`
+
+/// TeamCard.tsx:92-97, word for word.
+const SHARE_CARD_CLAIM: &str = "The image carries each teammate\u{2019}s name, role, look and model, the instructions they work by and the first messages they offer, and their routines in this folder, so anyone with Locust can add the team from it with Add team from image. Routines arrive paused, and a path on this computer becomes something they fill in. Nothing else goes with it: no conversations, memories, folders, limits, schedules or keys, and not a model of your own.";
+
+/// index.ts:5228 and TeamCard.tsx:73: what a save that failed says.
+const SHARE_CARD_NOT_SAVED: &str = "The team card could not be saved. Nothing was written.";
 
 fn share_card_view(s: &State, p: &Palette) -> El {
-    let ws = current_workspace_id(s);
-    let team_arr = s.people_panel.team["teammates"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    let routines_arr = s.people_panel.share_card_routines["routines"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    let card = locust_core::team_card::team_card_of(team_arr);
-    let card_mates = card["teammates"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    let routines = locust_core::team_card::team_card_routines(
-        team_arr,
-        routines_arr,
-        ws.as_deref(),
-        &[],
-    );
-    let count = card_mates.len();
-    let routine_count = routines.len();
-    let mut box_el = col()
+    let l = crate::look::controls::Look::new(p.dark);
+    let teammates = s.people_panel.team["teammates"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    // `.lc-dialog__head`: the title, and the X pushed to the end (`margin-left: auto`).
+    let head = crate::usage_panel::dialog_head(&l, "Share your team", None)
+        .child(el().grow(1.0))
+        .child(crate::usage_panel::dialog_close(&l, "team-card-close", close_share_card));
+    // `.lc-dialog__body.lc-shareteam__body`: 18 around, `--lc-space-4` between; the card's frame centred.
+    let mut body = col()
         .w_full()
-        .padding(14.0)
-        .gap(8.0)
-        .fill(p.field)
-        .radius(10.0)
-        .child(
-            row()
-                .w_full()
-                .child(text("Share your team").font(type_::TITLE).color(p.text).grow(1.0))
-                .child(button("Close", p).key("team-card-close").on_press(|s: &mut State| {
-                    s.people_panel.share_card_open = false;
-                })),
-        )
-        .child(
-            text(format!(
-                "{count} {} · team card PNG (secrets and credentials are never included)",
-                if count == 1 { "teammate" } else { "teammates" }
-            ))
-            .font(type_::LABEL)
-            .color(p.muted)
-            .wrap(),
-        );
-    for mate in card_mates {
-        let name = mate["name"].as_str().unwrap_or("Teammate");
-        let role = mate["role"].as_str().unwrap_or("");
-        let mode = mate["route"]["mode"].as_str().unwrap_or("ask");
-        box_el = box_el.child(
-            text(format!("{name} — {role} ({mode})"))
-                .font(type_::LABEL)
-                .color(p.text),
-        );
+        .padding(18.0)
+        .gap(l.t.px("space-4"))
+        .child(row().w_full().justify_center().child(team_card_view(s, &l, teammates)))
+        .child(text(SHARE_CARD_CLAIM).key("team-card-claim").font(type_::BODY).color(l.c("text-muted")).wrap());
+    if let Some(said) = &s.people_panel.share_card_said {
+        // `.lc-shareteam__said`, role status: the claim's size in secondary ink.
+        body = body.child(text(said.clone()).key("team-card-said").font(type_::BODY).color(l.c("text-secondary")).wrap().role("status"));
     }
-    if routine_count > 0 {
-        box_el = box_el.child(
-            text(format!(
-                "Also carries {routine_count} {}",
-                if routine_count == 1 { "routine" } else { "routines" }
-            ))
-            .font(type_::LABEL)
-            .color(p.secondary),
-        );
-    }
-    box_el.child(text("You can add the team from it with Add team from image").font(type_::LABEL).color(p.secondary).wrap()).child(
-        row()
-            .gap(8.0)
-            .child(button("Save image", p).key("team-card-save").on_press_tx(|_s: &mut State, tx: &mut Tx| {
-                export_team_to_image(tx);
-            })),
-    )
+    let busy = s.people_panel.share_card_busy;
+    let foot = crate::usage_panel::dialog_foot(&l)
+        .child(crate::usage_panel::plain_button(&l, "team-card-foot-close", "Close", close_share_card))
+        .child({
+            let save = crate::usage_panel::dialog_primary(&l, "team-card-save", "Save image", busy);
+            if busy { save } else { save.on_press_tx(|s: &mut State, tx: &mut Tx| save_share_card(s, tx)) }
+        });
+    crate::usage_panel::dialog_frame(&l, "team-card-dialog", SHARE_CARD_WIDTH, "Share your team", head, body, Some(foot))
 }
 
+/// TeamCardView (TeamCard.tsx:22-49; shell.css:22284-22361): 560 wide on the raised fill, a card edge, radius 16 and
+/// `--lc-space-7` inside; LOCUST and the count at either end, the teammates two to a row, and the way to add it.
+fn team_card_view(s: &State, l: &crate::look::controls::Look, teammates: &[Value]) -> El {
+    let count = teammates.len();
+    let head = row()
+        .w_full()
+        .items_end()
+        .child(text("LOCUST").key("share-card-brand").font(type_::TEAM_CARD_BRAND).color(l.c("text-primary")))
+        .child(el().grow(1.0))
+        .child(text(format!("{count} {}", if count == 1 { "teammate" } else { "teammates" })).key("share-card-count").font(l.ty.mono).color(l.c("text-muted")));
+    // `.lc-teamcard__grid`: two equal columns, `--lc-space-6` between rows and `--lc-space-7` between columns.
+    let mut grid = col().w_full().gap(l.t.px("space-6")).key("share-card-grid");
+    for pair in teammates.chunks(2) {
+        let mut line = row().w_full().gap(l.t.px("space-7"));
+        for mate in pair {
+            line = line.child(team_card_member(s, l, mate).w(0.0).grow(1.0));
+        }
+        if pair.len() == 1 {
+            line = line.child(el().w(0.0).grow(1.0));
+        }
+        grid = grid.child(line);
+    }
+    col()
+        .key("share-card")
+        .w(560.0)
+        .gap(l.t.px("space-6"))
+        .padding(l.t.px("space-7") + 1.0)
+        .border(1.0, l.c("border-card"))
+        .radius(16.0)
+        .fill(l.c("bg-raised"))
+        .child(head)
+        .child(grid)
+        .child(
+            text("To add this team, open this image in Locust with Add team from image.")
+                .key("share-card-foot")
+                .font(type_::CAPTION)
+                .color(l.c("text-muted"))
+                .wrap()
+                .w_full()
+                .pt(l.t.px("space-5"))
+                .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")),
+        )
+}
+
+/// `.lc-teamcard__member`: the face at 44, `--lc-space-5`, then the name, the role (its title for a custom one) and the
+/// model with its agent's mark at 11, 2 apart; no model for one of the person's own (`own-…`) or none set.
+fn team_card_member(s: &State, l: &crate::look::controls::Look, mate: &Value) -> El {
+    let id = mate["teammateId"].as_str().unwrap_or_default();
+    let name = mate["name"].as_str().unwrap_or_default();
+    let role = if mate["role"].as_str() == Some("Custom") {
+        mate["roleTitle"].as_str().filter(|t| !t.trim().is_empty()).unwrap_or("Custom")
+    } else {
+        mate["role"].as_str().unwrap_or_default()
+    };
+    let key = format!("share-card-member-{id}");
+    let mut words = col()
+        .gap(2.0)
+        .min_w(0.0)
+        .shrink()
+        .child(text(name.to_owned()).key(format!("{key}-name")).font(type_::CONTROL_STRONG).color(l.c("text-primary")).wrap())
+        .child(text(role.to_owned()).key(format!("{key}-role")).font(type_::BODY).color(l.c("text-secondary")).wrap());
+    let route = &mate["route"];
+    if let (Some(runtime), Some(model)) = (route["runtime"].as_str(), route["model"].as_str()) {
+        if !model.to_ascii_lowercase().starts_with("own-") {
+            words = words.child(
+                row()
+                    .key(format!("{key}-model"))
+                    .gap(l.t.px("space-2"))
+                    .center_y()
+                    .min_w(0.0)
+                    .children(crate::look::controls::agent_mark(l, runtime, 11.0, l.c("text-muted")))
+                    .child(text(locust_core::teammate_tooltip::route_model_name(runtime, model)).font(l.ty.mono).color(l.c("text-muted")).shrink().truncate()),
+            );
+        }
+    }
+    row()
+        .key(key)
+        .gap(l.t.px("space-5"))
+        .center_y()
+        .min_w(0.0)
+        .child(crate::look::faces::face(None, id, name, s.looks.get(id), 44.0, s.settings_panel.settings.terminal_faces, l))
+        .child(words)
+}
+
+/// Save image (TeamCard.tsx:63-77): busy while it saves, what it said before cleared.
+fn save_share_card(s: &mut State, tx: &mut Tx) {
+    if s.people_panel.share_card_busy {
+        return;
+    }
+    s.people_panel.share_card_busy = true;
+    s.people_panel.share_card_said = None;
+    export_team_to_image(tx);
+}
+
+fn share_card_downloads() -> Option<std::path::PathBuf> {
+    std::env::var_os("HOME").filter(|h| !h.is_empty()).map(|h| std::path::PathBuf::from(h).join("Downloads")).filter(|p| p.is_dir())
+}
+
+/// index.ts:5217-5222: "Save your team as an image", `Locust team.png` in Downloads. The dialog stays up and says where it
+/// went and that anyone with Locust can add the team from it (TeamCard.tsx:72); a cancel says nothing.
 pub(super) fn export_team_to_image(tx: &mut Tx) {
     let options = rune::FileDialogOptions {
-        title: "Save team card".into(),
-        file_name: Some("locust-team.png".into()),
+        title: "Save your team as an image".into(),
+        directory: share_card_downloads(),
+        file_name: Some("Locust team.png".into()),
         ..Default::default()
     }
     .filter("PNG image", &["png"]);
     tx.save_file(options, |s: &mut State, answer, _tx| {
-        let Ok(Some(path)) = answer else { return };
-        let Some(store) = s.data.clone() else { return };
+        s.people_panel.share_card_busy = false;
+        let path = match answer {
+            Ok(Some(path)) => path,
+            Ok(None) => return,
+            Err(_) => {
+                s.people_panel.share_card_said = Some(SHARE_CARD_NOT_SAVED.into());
+                return;
+            }
+        };
         let ws = current_workspace_id(s);
-        match locust_core::team_card::export_team_card(&store, Some(&store), ws.as_deref(), &[])
-            .and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| e.to_string()))
-        {
-            Ok(()) => {
-                s.people_panel.share_card_open = false;
-                s.people_panel.error.clear();
-                s.status = format!("Saved team card to {}.", path.display());
-                s.status_tone = StatusTone::Green;
-            }
-            Err(e) => {
-                s.people_panel.error = e.clone();
-                s.status = e;
-                s.status_tone = StatusTone::Amber;
-            }
-        }
+        let written = s.data.clone().ok_or_else(String::new).and_then(|store| {
+            locust_core::team_card::export_team_card(&store, Some(&store), ws.as_deref(), &[])
+                .and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| e.to_string()))
+        });
+        s.people_panel.share_card_said = Some(match written {
+            Ok(()) => format!("Saved to {}. Anyone with Locust can add this team from it.", path.display()),
+            Err(_) => SHARE_CARD_NOT_SAVED.into(),
+        });
     });
 }
 
@@ -3296,3 +3368,7 @@ mod first_hour_teammate_model_tests;
 #[cfg(test)]
 #[path = "try_saved_rule_tests.rs"]
 mod try_saved_rule_tests;
+
+#[cfg(test)]
+#[path = "share_team_card_tests.rs"]
+mod share_team_card_tests;

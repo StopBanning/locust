@@ -188,6 +188,24 @@ pub(crate) fn plain_button<S: 'static>(l: &crate::look::controls::Look, key: &st
         .on_press(press)
 }
 
+/// shell.css:11317-11340 `.lc-primarybutton`: the one filled control in a dialog, 32 high, `--lc-space-6` across inside
+/// its 1px transparent edge (Rune's edge takes no room, so the 1 is in the padding), radius button, the primary fill
+/// with its words at the control size, 600; brighter under the pointer and 0.98 pressed; disabled, at 0.38 and inert.
+pub(crate) fn dialog_primary(l: &crate::look::controls::Look, key: &str, words: &str, disabled: bool) -> El {
+    let button = row()
+        .key(key)
+        .h(32.0)
+        .px(l.t.px("space-6") + 1.0)
+        .center_y()
+        .radius(l.t.px("radius-button"))
+        .border(1.0, Color::TRANSPARENT)
+        .fill(l.c("primary-bg"))
+        .child(text(words.to_owned()).font(type_::CONTROL_STRONG).color(l.c("primary-fg")))
+        .role("button")
+        .label(words.to_owned());
+    if disabled { button.opacity(0.38).disabled(true) } else { button.hover(l.c("primary-bg-hover")).press_scale(0.98) }
+}
+
 // ---- Usage ---------------------------------------------------------------------------------------------------------
 
 /// shell.css:3612-3622 `.lc-segmented`: 2 between and around, radius 9, the segment track with a hairline ring; each
