@@ -124,6 +124,12 @@ pub const REPLY_LIST: TextStyle = TextStyle::new(REPLY_BASE_PX, 400.0).lh(REPLY_
 /// An outside list marker uses the mono caption token on the item's own line.
 pub const REPLY_LIST_MARKER: TextStyle = TextStyle::new(11.5, 400.0).mono().lh(REPLY_LIST.line_height);
 
+/// One of the cover sleeper's z's, `.lc-cover__zzz` (shell.css:5183 at 3f8b2e0b2): `font-family: var(--lc-font-mono);
+/// font-weight: 700; line-height: 1`, at `px` (`.lc-cover__zzz i`'s 12, 15 or 18 times `--lc-cover-k`).
+pub fn cover_zzz(px: f32) -> TextStyle {
+    TextStyle::new(px, 700.0).mono().lh(px)
+}
+
 #[cfg(test)]
 #[path = "type_tests.rs"]
 mod type_tests;
