@@ -4,12 +4,12 @@ use super::*;
 const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
 const TOKENS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
 
-fn declaration(css: &'static str, selector: &str, property: &str) -> &'static str {
+pub(super) fn declaration(css: &'static str, selector: &str, property: &str) -> &'static str {
     let rule = css.split_once(&format!("\n{selector} {{")).expect(selector).1.split('}').next().unwrap();
     rule.split(';').find_map(|piece| piece.trim().strip_prefix(&format!("{property}:")).map(str::trim)).expect(property)
 }
 
-fn points(value: &str) -> f32 {
+pub(super) fn points(value: &str) -> f32 {
     let value = if let Some(token) = value.strip_prefix("var(").and_then(|v| v.strip_suffix(')')) {
         TOKENS.split_once(&format!("{token}:")).expect(token).1.split(';').next().unwrap().trim()
     } else { value };
@@ -20,7 +20,7 @@ fn fixture(s: &State, _: &mut Cx<State>) -> El {
     crate::settings_panel::view(s, &Palette::new(true))
 }
 
-fn window(seed: impl FnOnce(&mut State)) -> rune::Runtime<State> {
+pub(super) fn window(seed: impl FnOnce(&mut State)) -> rune::Runtime<State> {
     let mut s = State::default();
     s.settings_panel.open = true;
     s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::App);

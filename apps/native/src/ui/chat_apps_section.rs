@@ -10,6 +10,9 @@ use locust_core::chat_slack_fmt::slack_manifest_link;
 
 /// TelegramSettings.tsx: the code a phone's camera reads to open the bot and pair, before a chat is paired and after.
 const TELEGRAM_QR_PAIR: &str = "A code for your phone\u{2019}s camera. It opens your bot in Telegram to pair your chat.";
+// shell.css:25733 (58ch). Chromium’s 12px Figtree line resolves this to 446.125 CSS px.
+const CHAT_NOTE_CAP: f32 = 446.125;
+
 const TELEGRAM_QR_PAIR_AGAIN: &str = "A code for your phone\u{2019}s camera. It pairs another Telegram chat in place of this one.";
 
 #[derive(Default)]
@@ -96,39 +99,30 @@ pub(super) fn chat_status(state: &ChatAppSettings) -> String {
 
 pub(super) fn section(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
-    let mut box_ = col()
-        .w_full()
-        .gap(8.0)
-        .padding(10.0)
-        .child(text("Chat apps".to_owned()).role("heading").level(2).font(type_::TITLE).color(p.text));
-
+    // ChatAppsSettings.tsx:176–190; shell.css:25722–25754. The label and note remain under a policy.
+    let head = text("Chat apps").key("chat-apps-heading").role("heading").level(2)
+        .font(rune::TextStyle { weight: 500.0, ..type_::BODY }).color(l.c("text-primary"));
+    let note = if s.chat_apps.managed {
+        "Set by your organization"
+    } else {
+        "Write to your teammates from Discord, Slack or Telegram, get their answers there, and answer their approval cards, while Locust is open on this computer."
+    };
+    // .lc-settings__lede/.lc-settings__note: 12px/1.42, at most 58ch.
+    let note = text(note).key("chat-apps-lede").font(type_::LABEL.lh(12.0 * 1.42))
+        .color(l.c("text-secondary")).max_w(CHAT_NOTE_CAP).wrap();
+    let line = col().key("chat-apps-heading-line").w_full().min_h(24.0).gap(1.0).child(head).child(note);
+    let box_ = col().key("chat-apps-section").w_full().child(line);
     if s.chat_apps.managed {
-        return box_.child(
-            text("Managed by your organization.".to_owned())
-                .font(type_::LABEL)
-                .color(p.secondary)
-                .wrap(),
-        );
+        box_
+    } else {
+        box_.child(chat_rows(s, p, &l).mt(l.t.px("space-3")))
     }
-
-    box_ = box_
-        .child(
-            text(
-                "Write to your teammates from Discord, Slack or Telegram, get their answers there, and answer their approval cards, while Locust is open on this computer.".to_owned(),
-            )
-            .font(type_::LABEL)
-            .color(p.secondary)
-            .wrap(),
-        )
-        .child(chat_rows(s, p, &l));
-
-    box_
 }
 
 // ChatAppsSettings.tsx:185–189 and shell.css:24641.
 fn chat_rows(s: &State, p: &Palette, l: &crate::look::controls::Look) -> El {
     col().key("chat-apps-list").role("list").label("Chat apps").w_full()
-        .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline"))
+        .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).pt(1.0)
         .child(app_row(s, p, l, ChatAppId::Discord))
         .child(app_row(s, p, l, ChatAppId::Slack))
         .child(app_row(s, p, l, ChatAppId::Telegram))
@@ -147,9 +141,9 @@ fn app_row(s: &State, p: &Palette, l: &crate::look::controls::Look, app: ChatApp
     let mut head = row().key(format!("chat-app-head-{id}")).w_full().center_y().flex_wrap().gaps(l.t.px("space-3"), l.t.px("space-4"))
         .child(col().grow(1.0).min_w(0.0).gap(2.0)
             .child(text(app.display_name().to_owned()).key(format!("chat-app-name-{id}"))
-                .font(l.ty.control).color(l.c("text-primary")))
+                .font(l.ty.control.lh(l.ty.control.size * 1.55)).color(l.c("text-primary")))
             .child(text(chat_status(state)).key(format!("chat-app-state-{id}"))
-                .font(l.ty.body).color(l.c("text-muted")).wrap()));
+                .font(l.ty.body.lh(l.ty.body.size * 1.55)).color(l.c("text-muted")).wrap()));
     if !set {
         head = head.child(
             btn(l, if open { "Hide" } else { "Set up" }, false)
@@ -158,7 +152,7 @@ fn app_row(s: &State, p: &Palette, l: &crate::look::controls::Look, app: ChatApp
         );
     }
     let mut card = col().key(format!("chat-app-{id}")).role("listitem").w_full().gap(l.t.px("space-2"))
-        .py(l.t.px("space-3")).border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
+        .py(l.t.px("space-3")).pb(l.t.px("space-3") + 1.0).border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
         .child(head);
     if let Some(msg) = &state.message {
         card = card.child(text(msg.clone()).font(type_::LABEL.lh(12.0 * 1.42)).color(l.c("text-secondary"))
@@ -176,9 +170,9 @@ fn pairing_code(s: &State, l: &crate::look::controls::Look, app: ChatAppId, code
     let raw = code.to_owned();
     let label = if app == ChatAppId::Slack { "The code to send the Locust app" } else { "The code to send the bot" };
     // shell.css:24657–24658: 22px tabular mono, .12em tracking, 4×10 padding and an 8px radius.
-    let digits = rune::TextStyle::new(22.0, 400.0).mono().tracking(22.0 * 0.12).features("tnum");
+    let digits = rune::TextStyle { size: 22.0, ..l.ty.mono }.lh(22.0 * 1.55).tracking(22.0 * 0.12).features("tnum");
     row().key(format!("chat-app-code-{}", app.as_str())).center_y().flex_wrap().gap(l.t.px("space-3"))
-        .child(col().key(format!("chat-app-digits-{}", app.as_str())).px(10.0).py(4.0).radius(8.0)
+        .child(col().key(format!("chat-app-digits-{}", app.as_str())).px(11.0).py(5.0).radius(8.0)
             .fill(l.c("bg-field")).border(1.0, l.c("border-hairline")).label(label)
             .child(text(spaced_code(code)).key(format!("chat-app-code-text-{}", app.as_str())).font(digits).color(l.c("text-primary")).selectable(true)))
         .child(boxed(l, if s.chat_apps.copied == Some(app) { "Copied" } else { "Copy the code" })
@@ -191,11 +185,11 @@ fn pairing_code(s: &State, l: &crate::look::controls::Look, app: ChatAppId, code
 
 // .lc-control and .lc-control--boxed, shell.css:9095–9129. Not a taller .lc-button.
 fn boxed(l: &crate::look::controls::Look, label: &str) -> El {
-    row().center_y().px(l.t.px("space-3")).py(l.t.px("space-2")).radius(l.t.px("radius-control"))
+    row().center_y().px(l.t.px("space-3") + 1.0).py(l.t.px("space-2") + 1.0).radius(l.t.px("radius-control"))
         .fill(l.c("bg-control")).border(1.0, l.c("border-control"))
         .hover(l.c("hover-surface")).hover_border(l.c("border-hover"))
         .role("button").label(label).focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
-        .child(text(label.to_owned()).font(l.ty.control).color(l.c("text-secondary")))
+        .child(text(label.to_owned()).font(l.ty.control.lh(l.ty.control.size * 1.55)).color(l.c("text-secondary")))
 }
 
 fn remove_button(s: &State, l: &crate::look::controls::Look, app: ChatAppId, label: &str) -> El {
@@ -240,7 +234,7 @@ fn open_url(url: &str) {
 }
 
 fn chat_note(p: &Palette, words: impl Into<String>) -> El {
-    text(words.into()).font(type_::LABEL.lh(12.0 * 1.42)).color(p.secondary).max_w(58.0 * 7.02).wrap()
+    text(words.into()).font(type_::LABEL.lh(12.0 * 1.42)).color(p.secondary).max_w(CHAT_NOTE_CAP).wrap()
 }
 
 fn token_steps(s: &State, p: &Palette, l: &crate::look::controls::Look, app: ChatAppId) -> El {
@@ -248,11 +242,11 @@ fn token_steps(s: &State, p: &Palette, l: &crate::look::controls::Look, app: Cha
     match app {
         ChatAppId::Discord => {
             body = body
-                .child(text("1. In Discord\u{2019}s Developer Portal, press New Application, name it (Locust will do), and press Create.".to_owned()).font(type_::LABEL).color(p.secondary).wrap())
+                .child(text("1. In Discord\u{2019}s Developer Portal, press New Application, name it (Locust will do), and press Create.".to_owned()).font(type_::LABEL.lh(12.0 * 1.42)).color(p.secondary).max_w(CHAT_NOTE_CAP).wrap())
                 .child(boxed(l, "Open the Developer Portal").on_press(|_: &mut State| {
                     open_url(DISCORD_DEVELOPER_PORTAL);
                 }))
-                .child(text("2. On its Bot page, press Reset Token (Discord may ask for your password) and copy the token. Paste it here. It is kept encrypted on this computer and sent only to Discord.".to_owned()).font(type_::LABEL).color(p.secondary).wrap())
+                .child(text("2. On its Bot page, press Reset Token (Discord may ask for your password) and copy the token. Paste it here. It is kept encrypted on this computer and sent only to Discord.".to_owned()).font(type_::LABEL.lh(12.0 * 1.42)).color(p.secondary).max_w(CHAT_NOTE_CAP).wrap())
                 .child(
                     row()
                         .w_full()
@@ -270,13 +264,13 @@ fn token_steps(s: &State, p: &Palette, l: &crate::look::controls::Look, app: Cha
         ChatAppId::Slack => {
             let link = slack_manifest_link();
             body = body
-                .child(text("1. Make the app in Slack. This opens Slack with everything filled in: pick your workspace, press Next, then Create.".to_owned()).font(type_::LABEL).color(p.secondary).wrap())
+                .child(text("1. Make the app in Slack. This opens Slack with everything filled in: pick your workspace, press Next, then Create.".to_owned()).font(type_::LABEL.lh(12.0 * 1.42)).color(p.secondary).max_w(CHAT_NOTE_CAP).wrap())
                 .child(boxed(l, "Create the app in Slack").on_press(move |_: &mut State| {
                     open_url(&link);
                 }))
-                .child(text("2. In the app\u{2019}s settings, open Install App, install it to your workspace, and press Allow. Copy the Bot User OAuth Token and paste it here.".to_owned()).font(type_::LABEL).color(p.secondary).wrap())
+                .child(text("2. In the app\u{2019}s settings, open Install App, install it to your workspace, and press Allow. Copy the Bot User OAuth Token and paste it here.".to_owned()).font(type_::LABEL.lh(12.0 * 1.42)).color(p.secondary).max_w(CHAT_NOTE_CAP).wrap())
                 .child(token_input(&s.chat_apps.slack_bot_token, p, "xoxb-\u{2026}", "chat-slack-bot-token", "The bot\u{2019}s token from Slack", |s| &mut s.chat_apps.slack_bot_token))
-                .child(text("3. Then open Basic Information. Under App-Level Tokens, press Generate Token and Scopes, add the scope connections:write, and press Generate. Paste that token here. Both are kept encrypted on this computer and sent only to Slack.".to_owned()).font(type_::LABEL).color(p.secondary).wrap())
+                .child(text("3. Then open Basic Information. Under App-Level Tokens, press Generate Token and Scopes, add the scope connections:write, and press Generate. Paste that token here. Both are kept encrypted on this computer and sent only to Slack.".to_owned()).font(type_::LABEL.lh(12.0 * 1.42)).color(p.secondary).max_w(CHAT_NOTE_CAP).wrap())
                 .child(
                     row()
                         .w_full()
@@ -301,11 +295,11 @@ fn token_steps(s: &State, p: &Palette, l: &crate::look::controls::Look, app: Cha
         }
         ChatAppId::Telegram => {
             body = body
-                .child(text("1. In Telegram, open @BotFather and send /newbot. Give your bot any name; BotFather answers with its token.".to_owned()).font(type_::LABEL).color(p.secondary).wrap())
+                .child(text("1. In Telegram, open @BotFather and send /newbot. Give your bot any name; BotFather answers with its token.".to_owned()).font(type_::LABEL.lh(12.0 * 1.42)).color(p.secondary).max_w(CHAT_NOTE_CAP).wrap())
                 .child(boxed(l, "Open BotFather").on_press(|_: &mut State| {
                     open_url("https://t.me/BotFather");
                 }))
-                .child(text("2. Paste the token here. It is kept encrypted on this computer and sent only to Telegram.".to_owned()).font(type_::LABEL).color(p.secondary).wrap())
+                .child(text("2. Paste the token here. It is kept encrypted on this computer and sent only to Telegram.".to_owned()).font(type_::LABEL.lh(12.0 * 1.42)).color(p.secondary).max_w(CHAT_NOTE_CAP).wrap())
                 .child(
                     row()
                         .w_full()
@@ -366,14 +360,14 @@ fn pairing_steps(
             };
             body = body
                 .child(chat_note(p, status_line).role("status"))
-                .child(text("3. Add the bot to a server of yours. If you have none, make one first: in Discord, the + under your servers, then Create My Own.".to_owned()).font(type_::LABEL).color(p.secondary).wrap());
+                .child(text("3. Add the bot to a server of yours. If you have none, make one first: in Discord, the + under your servers, then Create My Own.".to_owned()).font(type_::LABEL.lh(12.0 * 1.42)).color(p.secondary).max_w(CHAT_NOTE_CAP).wrap());
             if let Some(ref invite) = bot.invite {
                 let inv = invite.clone();
                 body = body.child(boxed(l, "Add the bot to a server").on_press(move |_: &mut State| {
                     open_url(&inv);
                 }));
             }
-            body = body.child(text("4. In that server, click the bot in the members list and send it this code in a message. It pairs your account, once, within ten minutes.".to_owned()).font(type_::LABEL).color(p.secondary).wrap());
+            body = body.child(text("4. In that server, click the bot in the members list and send it this code in a message. It pairs your account, once, within ten minutes.".to_owned()).font(type_::LABEL.lh(12.0 * 1.42)).color(p.secondary).max_w(CHAT_NOTE_CAP).wrap());
             if let Some(ref code) = state.code {
                 body = body.child(pairing_code(s, l, ChatAppId::Discord, &code.code));
             } else {
@@ -401,7 +395,7 @@ fn pairing_steps(
             };
             body = body
                 .child(chat_note(p, status_line).role("status"))
-                .child(text("4. In Slack, open Locust under Apps in the sidebar, or search for it, and send it this code. It pairs your account, once, within ten minutes.".to_owned()).font(type_::LABEL).color(p.secondary).wrap());
+                .child(text("4. In Slack, open Locust under Apps in the sidebar, or search for it, and send it this code. It pairs your account, once, within ten minutes.".to_owned()).font(type_::LABEL.lh(12.0 * 1.42)).color(p.secondary).max_w(CHAT_NOTE_CAP).wrap());
             if let Some(ref code) = state.code {
                 body = body.child(pairing_code(s, l, ChatAppId::Slack, &code.code));
             } else {
@@ -435,7 +429,7 @@ fn pairing_steps(
                     body = body.child(code);
                 }
                 body = body
-                    .child(text("3. Scan the code with your phone, or open the link here, and press Start. It pairs one chat, once, within ten minutes.".to_owned()).font(type_::LABEL).color(p.secondary).wrap())
+                    .child(text("3. Scan the code with your phone, or open the link here, and press Start. It pairs one chat, once, within ten minutes.".to_owned()).font(type_::LABEL.lh(12.0 * 1.42)).color(p.secondary).max_w(CHAT_NOTE_CAP).wrap())
                     .child(
                         row()
                             .gap(8.0)
@@ -485,12 +479,13 @@ fn paired_steps(
     let another_label = if app == ChatAppId::Telegram { "Pair another chat" } else { "Pair another account" };
 
     // ChatAppsSettings.tsx:22–34; shell.css:24629–24633,24649. A zero-margin list with its own rules.
-    let devices = col().w_full().role("list").label(if app == ChatAppId::Telegram { "Your Telegram chat" } else { "The paired account" }).border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline"))
+    let devices = col().w_full().role("list").label(if app == ChatAppId::Telegram { "Your Telegram chat" } else { "The paired account" })
+        .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).pt(1.0)
         .child(row().key(format!("chat-app-paired-{}", app.as_str())).role("listitem").w_full().center_y().flex_wrap()
-            .gap(l.t.px("space-4")).py(l.t.px("space-3")).border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
+            .gap(l.t.px("space-4")).py(l.t.px("space-3")).pb(l.t.px("space-3") + 1.0).border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
             .child(col().grow(1.0).min_w(0.0).gap(2.0)
-                .child(text(who).font(l.ty.control).color(l.c("text-primary")).wrap())
-                .child(text(paired_state).font(l.ty.body).color(l.c("text-muted")).wrap()))
+                .child(text(who).font(l.ty.control.lh(l.ty.control.size * 1.55)).color(l.c("text-primary")).wrap())
+                .child(text(paired_state).font(l.ty.body.lh(l.ty.body.size * 1.55)).color(l.c("text-muted")).wrap()))
             .child(if s.chat_apps.busy {
                 btn(l, another_label, true)
             } else {
@@ -506,7 +501,7 @@ fn paired_steps(
         let target = if app == ChatAppId::Slack { "the Locust app" } else { "the bot" };
         body = body.child(col().w_full().gap(8.0)
             .child(text(format!("Send this code to {target} from the account that should take {}’s place, within ten minutes.", chat.name))
-                .font(type_::LABEL).color(p.secondary).wrap())
+                .font(type_::LABEL.lh(12.0 * 1.42)).color(p.secondary).max_w(CHAT_NOTE_CAP).wrap())
             .child(pairing_code(s, l, app, &code.code)));
     } else if let Some(ref link) = state.link {
         let u = link.url.clone();
@@ -545,11 +540,11 @@ fn paired_steps(
         });
     }
     body = body.child(
-        row().w_full().center_y().gap(24.0).mt(l.t.px("space-2")).pt(l.t.px("space-3"))
+        row().w_full().center_y().gap(24.0).mt(l.t.px("space-2")).pt(l.t.px("space-3") + 1.0)
             .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline"))
             .child(col().grow(1.0).min_w(0.0).gap(1.0)
                 .child(text("Tell me here when something needs me").role("heading").level(3)
-                    .font(rune::TextStyle::new(13.0, 500.0)).color(p.text))
+                    .font(rune::TextStyle { weight: 500.0, ..type_::BODY }).color(p.text))
                 .child(chat_note(p, format!("While you are away from this window, the cards that wait on you come here with Allow once and Deny, and so do Scout’s urgent finds and a teammate that hits its limit, by your phone’s rules: merged, a few a day, held in quiet hours. {}’s servers can read who is asking, what the card asks to do and the first line of its file or command, with anything shaped like a key taken out.", app.display_name()))))
             .child(switch),
     );
@@ -661,3 +656,7 @@ mod qr_tests;
 #[cfg(test)]
 #[path = "chat_app_row_port_tests.rs"]
 mod chat_app_row_port_tests;
+
+#[cfg(test)]
+#[path = "chat_apps_section_port_tests.rs"]
+mod chat_apps_section_port_tests;
