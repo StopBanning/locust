@@ -4,7 +4,6 @@ pub(super) struct Panel {
     pub open: bool,
     pub tabs: Vec<terminal::Terminal>,
     pub active: usize,
-    pub width: f32,
     pub error: Option<String>,
     pub commands: Vec<Entry>,
     pub preview: Option<vt100::Parser>,
@@ -731,6 +730,8 @@ fn head_action(l: &crate::look::controls::Look, icon: &'static rune::Icon, key: 
         .focusable(!disabled)
         .disabled(disabled)
 }
+/// The panel with the window's width unknown: the clamp's least (tests; the app passes the window, `view_in`).
+#[cfg(test)]
 pub(super) fn view(s: &State, p: &Palette) -> El {
     view_in(s, p, None)
 }

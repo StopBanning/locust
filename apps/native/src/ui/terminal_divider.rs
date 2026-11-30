@@ -33,6 +33,7 @@ pub(super) fn brought_in_from_background(s: &State, mission_id: &str) -> bool {
     s.background_runs.runs.iter().any(|run| run.brought_in.as_deref() == Some(mission_id))
 }
 
+#[cfg(test)]
 pub(super) fn view(seam: &TerminalSeam, p: &Palette) -> El {
     view_with(seam, false, p)
 }
