@@ -133,11 +133,41 @@ pub fn opening_placement(
         width,
         height,
         x: home.map(|_| saved.x),
-        y: home.map(|_| saved.y),
+        // Electron returns `saved.y`, and AppKit's `constrainFrameRect:toScreen:` then moves its NSWindow down so the
+        // title bar is not above the work area, under the menu bar. winit sets the frame without that, so it is here.
+        y: home.map(|d| saved.y.max(d.y)),
         maximized: saved.maximized,
         min_width: floor.width,
         min_height: floor.height,
     }
+}
+
+/// AppKit's `visibleFrame` (points, bottom-up from the primary screen's bottom edge) as Electron's `display.workArea`:
+/// top-down from the primary screen's top, the menu bar and Dock left out.
+pub fn work_area_from_bottom_up(frame: [f64; 4], primary_height: f64) -> Rect {
+    Rect {
+        x: frame[0].round() as i32,
+        y: (primary_height - frame[1] - frame[3]).round() as i32,
+        width: frame[2].round() as i32,
+        height: frame[3].round() as i32,
+    }
+}
+
+/// What the file keeps, in points as Electron's `getNormalBounds()` is, from a placement in physical pixels at `scale`.
+pub fn saved_in_points(position: (i32, i32), size: (u32, u32), scale: f64, maximized: bool) -> SavedWindow {
+    let point = |v: f64| (v / scale).round() as i32;
+    SavedWindow {
+        x: point(f64::from(position.0)),
+        y: point(f64::from(position.1)),
+        width: point(f64::from(size.0)),
+        height: point(f64::from(size.1)),
+        maximized,
+    }
+}
+
+/// A position in points as the physical pixels `set_position` takes for a window at `scale`.
+pub fn to_physical(x: i32, y: i32, scale: f64) -> (i32, i32) {
+    ((f64::from(x) * scale).round() as i32, (f64::from(y) * scale).round() as i32)
 }
 
 /// Read saved window bounds from disk, returning `None` if missing or malformed.

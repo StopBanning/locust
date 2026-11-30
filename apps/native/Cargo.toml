@@ -57,7 +57,7 @@ codegen-units = 16
 # sandboxed pdf.js).
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSData", "NSDictionary", "NSGeometry", "NSProcessInfo", "NSString", "NSURL", "NSURLRequest", "NSUUID"] }
-objc2-app-kit = { version = "0.3", features = ["NSBitmapImageRep", "NSImage", "NSResponder", "NSView", "NSWindow"] }
+objc2-app-kit = { version = "0.3", features = ["NSBitmapImageRep", "NSImage", "NSResponder", "NSScreen", "NSView", "NSWindow"] }
 objc2-web-kit = { version = "0.3", features = ["WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKUserContentController", "WKUserScript", "WKScriptMessageHandler", "WKScriptMessage", "WKNavigationDelegate", "WKNavigationAction", "WKContentRuleListStore", "WKContentRuleList", "WKURLSchemeHandler", "WKURLSchemeTask", "WKFrameInfo", "WKUIDelegate", "WKWindowFeatures"] }
 block2 = "0.6"
 # Whether macOS lets voice typing have the microphone, asked before the device opens (voice_hw.rs).

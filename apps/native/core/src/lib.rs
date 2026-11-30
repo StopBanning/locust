@@ -606,6 +606,8 @@ pub mod voice_preview;
 pub mod talk_shortcut;
 #[cfg(test)]
 mod window_bounds_tests;
+#[cfg(test)]
+mod window_bounds_screen_tests;
 pub mod workspace_launch;
 pub mod workspace_files;
 #[cfg(test)]
