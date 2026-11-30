@@ -60,9 +60,27 @@ pub enum Change {
     Active { key: Key },
     Asked { key: Key, ask: Ask },
     Answered { key: Key },
+    /// The turn was refused or cancelled at a prompt: Claude Code says nothing more, so the sweep infers it.
+    Interrupted { key: Key },
     Finished { key: Key, last_said: Option<String> },
     Failed { key: Key, error: String },
     Ended { key: Key },
+}
+
+impl Change {
+    fn key(&self) -> &Key {
+        match self {
+            Change::Seen { key, .. }
+            | Change::TurnBegan { key }
+            | Change::Active { key }
+            | Change::Asked { key, .. }
+            | Change::Answered { key }
+            | Change::Interrupted { key }
+            | Change::Finished { key, .. }
+            | Change::Failed { key, .. }
+            | Change::Ended { key } => key,
+        }
+    }
 }
 
 /// A change worth a bubble: the session and the state it just entered.
@@ -119,22 +137,13 @@ impl Board {
     }
 
     pub fn apply(&mut self, change: Change, now_ms: u64) -> Option<Pop> {
-        if let Change::Ended { key } = &change {
-            if let Some(i) = self.position(key) {
+        let key = change.key().clone();
+        if matches!(change, Change::Ended { .. }) {
+            if let Some(i) = self.position(&key) {
                 self.entries.remove(i);
             }
             return None;
         }
-        let key = match &change {
-            Change::Seen { key, .. }
-            | Change::TurnBegan { key }
-            | Change::Active { key }
-            | Change::Asked { key, .. }
-            | Change::Answered { key }
-            | Change::Finished { key, .. }
-            | Change::Failed { key, .. }
-            | Change::Ended { key } => key.clone(),
-        };
         let i = self.index_or_create(&key, now_ms);
         let entry = &mut self.entries[i];
         let session = &mut entry.session;
@@ -181,27 +190,40 @@ impl Board {
                 set_state(session, BuddyState::Working);
                 None
             }
+            Change::Interrupted { .. } => {
+                // Only a waiting session is cleared; this is not an answer and does not set the "over" flag.
+                if session.state == BuddyState::NeedsYou {
+                    session.ask = None;
+                    set_state(session, BuddyState::Idle);
+                }
+                None
+            }
             Change::Asked { ask, .. } => {
+                // An ask means the turn is live again, so a following `Answered` counts.
+                entry.over = false;
                 session.ask = Some(ask);
                 set_state(session, BuddyState::NeedsYou);
                 Some(Pop { key, state: BuddyState::NeedsYou })
             }
             Change::Finished { last_said, .. } => {
+                let worth_it = session.turn_began_ms.is_some_and(|began| now_ms.saturating_sub(began) >= FINISH_WORTH_A_BUBBLE_MS);
                 entry.over = true;
+                session.turn_began_ms = None;
                 session.ask = None;
                 session.last_said = last_said;
                 set_state(session, BuddyState::Ready);
-                let worth_it = session.turn_began_ms.is_some_and(|began| now_ms.saturating_sub(began) >= FINISH_WORTH_A_BUBBLE_MS);
                 worth_it.then_some(Pop { key, state: BuddyState::Ready })
             }
             Change::Failed { error, .. } => {
                 entry.over = true;
+                session.turn_began_ms = None;
                 session.ask = None;
                 session.error = Some(error);
                 set_state(session, BuddyState::Blocked);
                 Some(Pop { key, state: BuddyState::Blocked })
             }
-            Change::Ended { .. } => unreachable!("handled above"),
+            // Ended returned above.
+            Change::Ended { .. } => None,
         }
     }
 

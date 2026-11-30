@@ -209,3 +209,43 @@ fn nothing_is_live_when_every_session_is_idle_or_finished() {
     b.apply(asked(k("n")), 3);
     assert!(b.live());
 }
+
+#[test]
+fn an_interrupted_ask_goes_idle_without_a_bubble() {
+    let mut b = Board::new();
+    b.apply(began(k("a")), 0);
+    b.apply(asked(k("a")), 10);
+    assert_eq!(b.apply(Change::Interrupted { key: k("a") }, 20), None);
+    assert_eq!(b.get(&k("a")).unwrap().state, Idle);
+    assert_eq!(b.get(&k("a")).unwrap().ask, None);
+    // Control: on a working session it changes nothing.
+    b.apply(began(k("w")), 0);
+    b.apply(Change::Interrupted { key: k("w") }, 20);
+    assert_eq!(b.get(&k("w")).unwrap().state, Working);
+}
+
+#[test]
+fn an_ask_after_a_finish_makes_the_next_answer_count() {
+    let mut b = Board::new();
+    b.apply(began(k("a")), 0);
+    b.apply(finished(k("a")), 5);
+    b.apply(asked(k("a")), 10);
+    b.apply(Change::Answered { key: k("a") }, 20);
+    assert_eq!(b.get(&k("a")).unwrap().state, Working);
+    // Control: with no ask in between, an answer after a finish is ignored.
+    b.apply(began(k("c")), 0);
+    b.apply(finished(k("c")), 5);
+    b.apply(Change::Answered { key: k("c") }, 20);
+    assert_eq!(b.get(&k("c")).unwrap().state, Ready);
+}
+
+#[test]
+fn a_second_finish_with_no_new_turn_does_not_pop_again() {
+    let mut b = Board::new();
+    b.apply(began(k("a")), 0);
+    assert_eq!(b.apply(finished(k("a")), 60_000), Some(Pop { key: k("a"), state: Ready }));
+    assert_eq!(b.apply(finished(k("a")), 120_000), None);
+    // Control: a new turn that runs a minute pops again.
+    b.apply(began(k("a")), 130_000);
+    assert_eq!(b.apply(finished(k("a")), 190_000), Some(Pop { key: k("a"), state: Ready }));
+}
