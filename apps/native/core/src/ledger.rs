@@ -2899,6 +2899,7 @@ mod tests {
     mod plan_card_turns_tests { include!("plan_card_turns_tests.rs"); }
     mod conversation_cost_tests { include!("conversation_cost_tests.rs"); }
     mod notice_once_tests { include!("notice_once_tests.rs"); }
+    mod headless_replay_tests { include!("headless_replay_tests.rs"); }
 
     fn synthetic_transcript(rows: Vec<Value>) -> Transcript {
         // Exercise the JSONL boundary, including raw-evidence removal.

@@ -4282,3 +4282,5 @@ mod window_placement_tests;
 
 #[cfg(test)]
 mod bench_replay_tests;
+#[cfg(test)]
+mod main_headless_replay_tests;
