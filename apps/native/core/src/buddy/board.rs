@@ -47,6 +47,8 @@ pub struct Session {
     /// When the session entered its current state.
     pub since_ms: u64,
     pub turn_began_ms: Option<u64>,
+    /// How long the turn that just finished or failed ran, when its start was known. Cleared when a turn begins.
+    pub took_ms: Option<u64>,
     pub last_said: Option<String>,
     pub error: Option<String>,
     pub pid: Option<i32>,
@@ -126,6 +128,7 @@ impl Board {
                 ask: None,
                 since_ms: now_ms,
                 turn_began_ms: None,
+                took_ms: None,
                 last_said: None,
                 error: None,
                 pid: None,
@@ -169,6 +172,7 @@ impl Board {
             Change::TurnBegan { .. } => {
                 entry.over = false;
                 session.turn_began_ms = Some(now_ms);
+                session.took_ms = None;
                 session.ask = None;
                 session.error = None;
                 set_state(session, BuddyState::Working);
@@ -208,7 +212,8 @@ impl Board {
                 Some(Pop { key, state: BuddyState::NeedsYou })
             }
             Change::Finished { last_said, .. } => {
-                let worth_it = session.turn_began_ms.is_some_and(|began| now_ms.saturating_sub(began) >= FINISH_WORTH_A_BUBBLE_MS);
+                session.took_ms = session.turn_began_ms.map(|began| now_ms.saturating_sub(began));
+                let worth_it = session.took_ms.is_some_and(|took| took >= FINISH_WORTH_A_BUBBLE_MS);
                 entry.over = true;
                 session.turn_began_ms = None;
                 session.ask = None;
@@ -218,6 +223,7 @@ impl Board {
             }
             Change::Failed { error, .. } => {
                 entry.over = true;
+                session.took_ms = session.turn_began_ms.map(|began| now_ms.saturating_sub(began));
                 session.turn_began_ms = None;
                 session.ask = None;
                 session.error = Some(error);

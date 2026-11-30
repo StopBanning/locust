@@ -249,3 +249,15 @@ fn a_second_finish_with_no_new_turn_does_not_pop_again() {
     b.apply(began(k("a")), 130_000);
     assert_eq!(b.apply(finished(k("a")), 190_000), Some(Pop { key: k("a"), state: Ready }));
 }
+
+#[test]
+fn a_finished_turn_keeps_how_long_it_took() {
+    let mut board = Board::new();
+    board.apply(began(k("a")), 0);
+    board.apply(finished(k("a")), 840_000);
+    let session = board.get(&k("a")).unwrap();
+    assert_eq!((session.took_ms, session.turn_began_ms), (Some(840_000), None));
+    // Control: a Finished with no known start gives no length.
+    board.apply(finished(k("b")), 840_000);
+    assert_eq!(board.get(&k("b")).unwrap().took_ms, None);
+}

@@ -46,7 +46,7 @@ fn ask_body(ask: &Ask) -> String {
 }
 
 /// What the bubble says for a session; `None` for one that is Working or Idle.
-pub fn bubble(session: &Session, now_ms: u64) -> Option<Bubble> {
+pub fn bubble(session: &Session, _now_ms: u64) -> Option<Bubble> {
     let name = name_of(session);
     match session.state {
         BuddyState::NeedsYou => {
@@ -66,8 +66,7 @@ pub fn bubble(session: &Session, now_ms: u64) -> Option<Bubble> {
         }
         BuddyState::Ready => {
             let said = session.last_said.as_deref().and_then(|t| t.lines().map(str::trim).find(|l| !l.is_empty())).map(|l| cut(l, NEEDS_YOU_TEXT).0);
-            let took_ms = session.turn_began_ms.map(|began| now_ms.saturating_sub(began));
-            if let Some((title, body)) = took_ms.and_then(|took| finished_toast(true, false, true, took, Some(&name), said.as_deref(), None)) {
+            if let Some((title, body)) = session.took_ms.and_then(|took| finished_toast(true, false, true, took, Some(&name), said.as_deref(), None)) {
                 return Some(Bubble { title, body });
             }
             // A turn too short or of unknown length has no "took": just the first line it said.

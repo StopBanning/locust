@@ -12,6 +12,7 @@ fn session(folder: &str, state: BuddyState, ask: Option<Ask>) -> Session {
         ask,
         since_ms: 0,
         turn_began_ms: None,
+        took_ms: None,
         last_said: None,
         error: None,
         pid: None,
@@ -52,9 +53,20 @@ fn a_long_command_is_cut_and_says_so() {
 }
 
 #[test]
+fn a_finish_through_a_real_board_says_how_long_it_took() {
+    use crate::buddy::board::{Board, Change};
+    let key = Key { source: Source::ClaudeCode, id: "s1".into() };
+    let mut board = Board::new();
+    board.apply(Change::TurnBegan { key: key.clone() }, 0);
+    board.apply(Change::Finished { key: key.clone(), last_said: Some("All green.".into()) }, 14 * 60_000);
+    let b = bubble(board.get(&key).unwrap(), 14 * 60_000).unwrap();
+    assert!(b.body.ends_with("took 14 min"), "{}", b.body);
+}
+
+#[test]
 fn a_finish_says_how_long_it_took() {
     let mut s = session("/Users/someone/now-coding", BuddyState::Ready, None);
-    s.turn_began_ms = Some(1_000);
+    s.took_ms = Some(14 * 60_000);
     s.last_said = Some("All green.\nMore detail".into());
     let b = bubble(&s, 1_000 + 14 * 60_000).unwrap();
     assert_eq!(b.title, "Claude Code · now-coding finished");
@@ -65,14 +77,15 @@ fn a_finish_says_how_long_it_took() {
 fn a_finish_with_no_length_says_what_it_said() {
     // Too short for Locust's finish words: the first line it said, no "took".
     let mut s = session("/a/now-coding", BuddyState::Ready, None);
-    s.turn_began_ms = Some(0);
+    s.took_ms = Some(5_000);
     s.last_said = Some("\n  Fixed it.\nSecond line".into());
     let b = bubble(&s, 5_000).unwrap();
     assert_eq!(said(&b), ("Claude Code · now-coding finished", "Fixed it."));
     // Control: the same session after 14 minutes uses Locust's words.
-    assert!(bubble(&s, 14 * 60_000).unwrap().body.ends_with("took 14 min"));
+    s.took_ms = Some(14 * 60_000);
+    assert!(bubble(&s, 5_000).unwrap().body.ends_with("took 14 min"));
     // Nothing known about the turn, nothing said: "Done."
-    s.turn_began_ms = None;
+    s.took_ms = None;
     s.last_said = None;
     assert_eq!(bubble(&s, 5_000).unwrap().body, "Done.");
 }
@@ -143,7 +156,7 @@ fn a_command_is_shown_exactly_with_its_line_breaks_joined() {
 #[test]
 fn a_finish_cuts_the_first_line_it_said_not_the_whole_text() {
     let mut s = session("/a/b", BuddyState::Ready, None);
-    s.turn_began_ms = Some(0);
+    s.took_ms = Some(5_000);
     s.last_said = Some(format!("Short line.\n{}", "x".repeat(300)));
     assert_eq!(bubble(&s, 5_000).unwrap().body, "Short line.");
     // Control: a long first line is cut to a row's width.

@@ -11,7 +11,7 @@ use locust_core::buddy::hook_setup::{self, Status};
 use locust_core::buddy::settings::{self, Corner, Look};
 use locust_core::buddy::{
     bubble as bubble_for, changes_from_hook, may_pop, may_speak, new_token, process, speak, spoken_line, start_listener, sweep, Board, Bubble, BuddySettings,
-    BuddyState, Key, Source, StartError, SWEEP_EVERY_MS,
+    BuddyState, Key, StartError, SWEEP_EVERY_MS,
 };
 use locust_core::pet_motion::{pet_cell_at, pet_next_change_in, pet_state_for, PetCell};
 use rune::{
@@ -208,9 +208,6 @@ pub fn pet_cell(state: BuddyState, elapsed_ms: f64, rows: u8, still: bool) -> Pe
 /// Applies one hook post. A change worth a bubble pops one, unless it is quiet; it is said aloud only when that is
 /// switched on too.
 pub fn on_event(s: &mut State, body: Value, pid: Option<i32>, at: &Moment) -> Effects {
-    let key = body.get("session_id").and_then(Value::as_str).map(|id| Key { source: Source::ClaudeCode, id: id.to_owned() });
-    // `Finished` clears when the turn began, but a finish's bubble says how long the turn took.
-    let began = key.as_ref().and_then(|key| s.board.get(key)).and_then(|session| session.turn_began_ms);
     let mut popped = None;
     for change in changes_from_hook(&body, pid) {
         if let Some(pop) = s.board.apply(change, at.now_ms) {
@@ -221,11 +218,7 @@ pub fn on_event(s: &mut State, body: Value, pid: Option<i32>, at: &Moment) -> Ef
     if let Some(pop) = popped.filter(|_| may_pop(&s.settings, at.minute_of_day))
         && let Some(session) = s.board.get(&pop.key)
     {
-        let mut session = session.clone();
-        if pop.state == BuddyState::Ready && session.turn_began_ms.is_none() {
-            session.turn_began_ms = began;
-        }
-        if let Some(bubble) = bubble_for(&session, at.now_ms) {
+        if let Some(bubble) = bubble_for(session, at.now_ms) {
             if may_speak(&s.settings, at.minute_of_day) {
                 effects.speak = Some(spoken_line(&bubble));
             }
