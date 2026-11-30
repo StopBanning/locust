@@ -57,6 +57,8 @@ pub(super) struct Panel {
     pub memory_everywhere: bool,
     /// What About you's last save said, and whether it was a refusal (AboutYouCard `said`, `refused`).
     pub about_said: Option<(String, bool)>,
+    /// What a Custom teammate does, in its own words (NewTeammateDialog.tsx `roleTitle`).
+    pub role_title: TextEdit,
 }
 fn field(value: &str) -> TextEdit {
     let mut edit = TextEdit::default();
@@ -220,7 +222,7 @@ fn changed_in_folder(memories: &Value, folder: Option<&str>) -> std::collections
         .collect()
 }
 pub(super) fn edit(s: &mut State, id: Option<&str>) {
-    let mut entry = id.and_then(|id|s.people_panel.team["teammates"].as_array()?.iter().find(|t|t["teammateId"] == id)).cloned().unwrap_or_else(||json!({"teammateId":"","role":"Custom"}));
+    let mut entry = id.and_then(|id|s.people_panel.team["teammates"].as_array()?.iter().find(|t|t["teammateId"] == id)).cloned().unwrap_or_else(||json!({"teammateId":"","role":"Research & Briefs"}));
     if id.is_none() {
         let taken: Vec<&str> = s.people_panel.team["teammates"].as_array().into_iter().flatten().filter_map(|t| t["hue"].as_str()).collect();
         entry["hue"] = json!(people::fresh_hue(&taken));
@@ -246,6 +248,7 @@ pub(super) fn edit(s: &mut State, id: Option<&str>) {
         .as_str()
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
+    s.people_panel.role_title = field(entry["roleTitle"].as_str().unwrap_or(""));
     s.people_panel.limit = field(&entry["monthlyLimitUsd"].as_f64().map(|n| format!("{n:.2}")).unwrap_or_default());
     s.people_panel.model_open = false;
     s.people_panel.route_changed = false;
@@ -293,6 +296,13 @@ fn build_entry_from_form(s: &State) -> Option<Value> {
     }
     for (i, key) in [(0, "name"), (1, "role"), (2, "instructions"), (7, "folder")] {
         entry[key] = json!(fields[i].text.trim());
+    }
+    // NewTeammateDialog.tsx:390: a Custom teammate's own words for what it does, when it has some.
+    let title = s.people_panel.role_title.text.trim();
+    if fields[1].text.trim() == "Custom" && !title.is_empty() {
+        entry["roleTitle"] = json!(title);
+    } else if let Some(obj) = entry.as_object_mut() {
+        obj.remove("roleTitle");
     }
     if fields[7].text.trim().is_empty()
         && let Some(obj) = entry.as_object_mut()
@@ -399,9 +409,12 @@ fn teammate_folder_row(s: &State, p: &Palette) -> Option<El> {
     let id = panel.entry["teammateId"].as_str().filter(|id| !id.is_empty())?;
     s.engine.as_ref()?;
     let folder = panel.fields.get(7)?.text.trim();
+    let l = crate::look::controls::Look::new(p.dark);
+    // `.lc-folderrow` with its `__path` in mono (`.is-default` when it is the project folder) and `.lc-button`s.
     let mut choices = row().w_full().gap(8.0).center_y()
-        .child(text(if folder.is_empty() { "The project folder" } else { folder }.to_owned()).grow(1.0).shrink().wrap().color(p.text))
-        .child(button(if folder.is_empty() { "Choose folder" } else { "Change" }, p)
+        .child(text(if folder.is_empty() { "The project folder" } else { folder }.to_owned()).key("team-folder-path").font(l.ty.mono)
+            .color(l.c(if folder.is_empty() { "text-muted" } else { "text-primary" })).grow(1.0).shrink().min_w(0.0).wrap())
+        .child(crate::look::controls::button(&l, if folder.is_empty() { "Choose folder" } else { "Change" }, crate::look::controls::Tone::Neutral, false)
             .key("team-folder-choose").on_press_tx({
                 let id = id.to_owned();
                 move |s: &mut State, tx: &mut Tx| {
@@ -417,39 +430,57 @@ fn teammate_folder_row(s: &State, p: &Palette) -> Option<El> {
             }));
     if !folder.is_empty() {
         let id = id.to_owned();
-        choices = choices.child(button("Use the project folder", p).key("team-folder-reset")
+        choices = choices.child(crate::look::controls::button(&l, "Use the project folder", crate::look::controls::Tone::Neutral, false).key("team-folder-reset")
             .on_press(move |s: &mut State| reset_saved_folder(s, &id)));
     }
-    Some(col().key("team-folder-row").w_full().gap(6.0)
-        .child(text("Works in").font(type_::LABEL).color(p.secondary))
+    // `.lc-field--folder` (shell.css:16153-16158).
+    Some(col().key("team-folder-row").w_full().gap(l.t.px("space-3")).mt(l.t.px("space-5"))
+        .child(field_label(&l, "Works in"))
         .child(choices)
-        .child(text("Its conversations run here instead of the project folder, which is also how it reaches a connector (an MCP server) set up for that folder. History and memory stay with the project either way.")
-            .font(type_::LABEL).color(p.secondary).wrap()))
+        .child(field_hint(&l, "Its conversations run here instead of the project folder, which is also how it reaches a connector (an MCP server) set up for that folder. History and memory stay with the project either way.".to_owned())))
 }
 
+/// The teammate's own model (NewTeammateDialog.tsx:575-622, `.lc-teammatemodel`, shell.css:11178-11216): the name on one
+/// line with Change (Cancel while the picker is open) at its right, the chat box's picker opening under it, the effort,
+/// and what the model is used for.
 fn model_row(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let route = shown_route(s);
     let catalog = s.models.get(LEDGER_TARGET);
-    let mut row_ = col().w_full().gap(6.0).child(text("Model").font(type_::LABEL).color(p.secondary));
+    let mut row_ = col().key("team-model").w_full().gap(l.t.px("space-2")).child(field_label(&l, "Model"));
     let label = route.as_ref().map(|r| {
         let name = catalog.into_iter().flatten().filter(|a| a.runtime == r.runtime)
             .flat_map(|a| &a.models).find(|m| m.id == r.model).map(|m|m.name.clone())
             .unwrap_or_else(|| model_fallback_name(&r.model));
         format!("{} / {}", engine::runtime_name(&r.runtime), name)
     }).unwrap_or_else(|| "The chat box’s, when they start".into());
-    row_ = row_.child(text(label).key("team-model-name").color(p.text));
-    if !s.people_panel.route_changed && !s.people_panel.entry["route"].is_object() && route.is_some() {
-        row_ = row_.child(text("the chat box's, until you pick one").color(p.muted));
+    // The account first, when the route names one (`accountName(shownRoute.account) · `).
+    let account = route.as_ref().and_then(|r| r.account.as_deref()).map(|id| {
+        s.agent_accounts.accounts.iter().find(|a| a.id == id).map(|a| a.name.clone()).unwrap_or_else(|| id.to_owned())
+    });
+    let mut name = row().key("team-model-line").grow(1.0).shrink().min_w(0.0).flex_wrap();
+    if let Some(account) = account {
+        name = name.child(text(format!("{account} \u{b7} ")).key("team-model-account").font(l.ty.body).color(l.c("text-primary")));
     }
+    name = name.child(text(label).key("team-model-name").font(l.ty.body).color(l.c("text-primary")));
+    if !s.people_panel.route_changed && !s.people_panel.entry["route"].is_object() && route.is_some() {
+        name = name.child(text(" · the chat box's, until you pick one".to_owned()).key("team-model-whose").font(l.ty.body).color(l.c("text-muted")));
+    }
+    let mut line = row().key("team-model-row").w_full().center_y().gap(l.t.px("space-3")).child(name);
     // Native always has a model provider when its engine is connected.
     if s.engine.is_some() {
-        row_ = row_.child(button("Change", p).key("team-model-change").on_press(|s: &mut State| {
-            crate::open_models(s, LEDGER_TARGET.into());
-            s.model_menu = None;
-            s.people_panel.model_open = !s.people_panel.model_open;
-        }));
+        let open = s.people_panel.model_open;
+        line = line.child(
+            crate::look::controls::button(&l, if open { "Cancel" } else { "Change" }, crate::look::controls::Tone::Neutral, false)
+                .key("team-model-change")
+                .on_press(|s: &mut State| {
+                    crate::open_models(s, LEDGER_TARGET.into());
+                    s.model_menu = None;
+                    s.people_panel.model_open = !s.people_panel.model_open;
+                }),
+        );
     }
+    row_ = row_.child(line);
     if route.is_some() || s.people_panel.model_open {
         // A new team can have no composer route yet. The picker still offers every
         // discovered model; this display fallback is never saved unless picked.
@@ -481,7 +512,14 @@ fn model_row(s: &State, p: &Palette) -> El {
             row_ = row_.child(stops);
         }
     }
-    row_
+    row_.child(
+        text("Their messages, rooms and routines run on it. Picking another model in a chat with them changes it too.".to_owned())
+            .key("team-model-hint")
+            .font(l.ty.body)
+            .color(l.c("text-muted"))
+            .w_full()
+            .wrap(),
+    )
 }
 
 fn form_name_clash(s: &State) -> Option<String> {
@@ -873,14 +911,12 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                     s.people_panel.share_card_open = true;
                 })),
         );
-        if panel.form_open {
-            body = body.child(edit_form(s, p));
-        }
         body = body.child(team_grid(s, p));
     } else {
         body = body.child(memory_screen(s, p));
     }
-    col()
+    let teammates_shown = panel.tab != 2 && !panel.memory_tab;
+    let scroll = col()
         .key("people-scroll")
         .grow(1.0)
         .h_full()
@@ -888,7 +924,15 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
-        .child(body)
+        .child(body);
+    // New teammate and Edit open a dialog over the screen (NewTeammateDialog.tsx:497), not a card in its flow.
+    col()
+        .key("people-screen")
+        .grow(1.0)
+        .h_full()
+        .min_w(0.0)
+        .child(scroll)
+        .children((panel.form_open && teammates_shown).then(|| teammate_dialog_layer(s, p)))
 }
 
 /// Electron's agoLabel: "just now", "5 minutes ago", "1 week ago".
@@ -912,44 +956,182 @@ fn ago_label_at(iso: &str, now: chrono::DateTime<chrono::Utc>) -> Option<String>
 }
 
 /// The teammate's edit form (create or change), as a card above the grid while it is open.
+/// NewTeammateDialog.tsx's ROLES (160-162), each with its ROLE_DESCRIPTIONS line (shared/ipc.ts:4354-4362).
+pub(super) const ROLE_CARDS: [(&str, &str); 7] = [
+    ("Code & Migrations", "Repo work, refactors, test runs"),
+    ("Research & Briefs", "Reading, comparing, summarising"),
+    ("Ops & Scheduling", "Routine jobs and reminders"),
+    ("Docs & QA", "Written output and checking"),
+    ("Data & Reporting", "Spreadsheets, figures, digests"),
+    ("Chief of Staff", "Routes work to the team, reports back"),
+    ("Custom", "Describe the work yourself"),
+];
+
+/// `.lc-fieldlabel` (shell.css:10815-10819): a field's name in the reading face, the description size at 600, secondary.
+pub(crate) fn field_label(l: &crate::look::controls::Look, words: &str) -> El {
+    text(words.to_owned()).font(field_label_style(l)).color(l.c("text-secondary"))
+}
+
+pub(super) fn field_label_style(l: &crate::look::controls::Look) -> rune::TextStyle {
+    rune::TextStyle { weight: 600.0, ..l.ty.body }
+}
+
+/// `.lc-dialog__title` (shell.css:10729-10735): 15 at 600.
+pub(super) fn dialog_title_style(l: &crate::look::controls::Look) -> rune::TextStyle {
+    rune::TextStyle { size: 15.0, weight: 600.0, line_height: 0.0, ..l.ty.body }
+}
+
+/// `.lc-summarycard__label` (shell.css:11241-11245): the mono label size.
+pub(super) fn summary_label_style(l: &crate::look::controls::Look) -> rune::TextStyle {
+    rune::TextStyle { size: l.t.px("text-mono-label"), weight: 400.0, line_height: 0.0, ..l.ty.mono }
+}
+
+/// `.lc-field__hint` (shell.css:16079-16082): the description size, muted.
+fn field_hint(l: &crate::look::controls::Look, words: String) -> El {
+    text(words).font(l.ty.body).color(l.c("text-muted")).w_full().wrap()
+}
+
+/// NewTeammateDialog.tsx `connectorLabel` (189-198): a plugin's connector by the words a person reads.
+fn connector_label(name: &str) -> String {
+    let bare = name.strip_prefix("claude.ai ").unwrap_or(name);
+    let Some(rest) = bare.strip_prefix("plugin:") else { return bare.to_owned() };
+    let Some((_, tail)) = rest.split_once(':').filter(|(head, tail)| !head.is_empty() && !tail.is_empty()) else { return bare.to_owned() };
+    tail.split(['-', '_'])
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut c = w.chars();
+            c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A tick on one connector turns it on for this teammate at once; the last untick turns them off (NewTeammateDialog.tsx
+/// 905-908, the host's `setConnectors`).
+fn set_teammate_connectors(s: &mut State, id: &str, names: Vec<String>) {
+    let result = s.data.as_ref().ok_or("Native data folder could not be determined.".into())
+        .and_then(|store| people::set_connectors(store, id, &json!(names)));
+    if result.is_ok() {
+        if names.is_empty() {
+            if let Some(entry) = s.people_panel.entry.as_object_mut() { entry.remove("connectors"); }
+        } else {
+            s.people_panel.entry["connectors"] = json!(names);
+        }
+    }
+    done(s, result.map(|_| ()));
+}
+
+/// Own browser sign-ins, written onto the record at once as Electron's `onSetOwnBrowser` does (NewTeammateDialog.tsx
+/// 941); the form keeps the same answer so Save does not put the old one back.
+fn set_own_browser(s: &mut State, id: &str, on: bool) {
+    let result = s.data.as_ref().ok_or("Native data folder could not be determined.".into()).and_then(|store| {
+        let team = people::team(store)?;
+        let mut record = team["teammates"].as_array().and_then(|rows| rows.iter().find(|r| r["teammateId"] == id)).cloned().ok_or("Unknown teammate")?;
+        if on { record["ownBrowser"] = json!(true); } else if let Some(obj) = record.as_object_mut() { obj.remove("ownBrowser"); }
+        people::save_teammate(store, record)
+    });
+    if result.is_ok() {
+        if on { s.people_panel.entry["ownBrowser"] = json!(true); } else if let Some(obj) = s.people_panel.entry.as_object_mut() { obj.remove("ownBrowser"); }
+    }
+    done(s, result);
+}
+
+fn close_form(s: &mut State) {
+    s.people_panel.form_open = false;
+    s.people_panel.model_open = false;
+}
+
+/// The dialog over the Team screen: the screen's own dim (`--lc-overlay-scrim` and its blur, `.lc-scrim`,
+/// shell.css:10661-10671), the dialog centred in it. The dialog holds the keyboard as `useModal` does; pressing the dim
+/// does nothing, as in Electron (its scrim has no handler).
+fn teammate_dialog_layer(s: &State, p: &Palette) -> El {
+    let l = crate::look::controls::Look::new(p.dark);
+    col()
+        .key("team-dialog-scrim")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .fill(l.c("overlay-scrim"))
+        .backdrop_blur(l.t.px("scrim-blur"))
+        // `max-width` and `max-height: calc(100% - var(--lc-space-8))` (shell.css:10707-10708): half of it on each side.
+        .padding(l.t.px("space-8") / 2.0)
+        .center()
+        .child(edit_form(s, p).modal(false, close_form))
+}
+
 pub(super) fn edit_form(s: &State, p: &Palette) -> El {
     let panel = &s.people_panel;
     let l = crate::look::controls::Look::new(p.dark);
     let creating = panel.entry["teammateId"].as_str().unwrap_or("").is_empty();
-    let heading = if creating { "New teammate".to_owned() } else { format!("Edit {}", panel.entry["name"].as_str().unwrap_or("teammate")) };
-    let mut form = col()
-        .key("team-form")
+    // NewTeammateDialog.tsx:497-506: the dialog's name, "lives on this machine" beside it, and the × at the right.
+    let title = if creating { "New teammate" } else { "Edit teammate" };
+    let close = row()
+        .key("team-dialog-close")
+        .w(28.0)
+        .h(28.0)
+        .center()
+        .radius(l.t.px("radius-button"))
+        .hover(l.c("hover-surface-strong"))
+        .hover_group()
+        .role("button")
+        .label("Close")
+        .focusable(true)
+        .child(crate::look::controls::glyph(&l, &crate::look::icons::CLOSE, 14.0, Some(l.c("text-muted"))).group_color(l.c("text-primary")))
+        .on_press(close_form);
+    let head = row()
+        .key("team-dialog-head")
         .w_full()
-        .gap(8.0)
-        .padding(16.0)
-        .radius(10.0)
-        .border(1.0, l.c("border-hairline"))
-        .fill(l.c("bg-raised"))
-        .child(text(heading).font(rune::TextStyle::new(14.5, 500.0)).color(l.c("text-name")));
+        .center_y()
+        .gap(10.0)
+        .min_h(56.0)
+        .pt(12.0)
+        .pr(12.0)
+        .pb(12.0)
+        .pl(20.0)
+        .child(text(title.to_owned()).key("team-dialog-title").font(dialog_title_style(&l)).color(l.c("text-name")))
+        .child(text("lives on this machine".to_owned()).key("team-dialog-sub").font(l.ty.body).color(l.c("text-muted")).grow(1.0).shrink().min_w(0.0))
+        .child(close);
     let taken_names: Vec<&str> = panel.team["teammates"].as_array().into_iter().flatten()
         .filter(|t| t["teammateId"] != panel.entry["teammateId"])
         .filter_map(|t| t["name"].as_str()).collect();
     let clash = people::taken_name(panel.fields.first().map(|f| f.text.as_str()).unwrap_or(""), &taken_names);
-    let field = |i: usize, label: &'static str| {
-        let edit = &panel.fields[i];
-        text_input(edit, type_::BODY)
-            .placeholder(if i == 0 { people::suggested_name(&taken_names) } else { "" }, p.muted)
-            .key(format!("person-field-{i}"))
-            .label(label)
+    let name_now = panel.fields.first().map(|f| f.text.trim().to_owned()).unwrap_or_default();
+    let who = if name_now.is_empty() { "this teammate".to_owned() } else { name_now.clone() };
+    let limit_error = locust_core::teammate_month::parsed_limit(&panel.limit.text).err();
+    // NewTeammateDialog.tsx:415 `canCreate`: a name, not taken, and a limit that reads.
+    let can_create = !name_now.is_empty() && clash.is_none() && limit_error.is_none();
+    let mut body = col().key("team-dialog-fields").w_full().padding(18.0).gap(18.0);
+    // `.lc-dialog__note` (shell.css:11248-11254), first in the body (NewTeammateDialog.tsx:509-511).
+    body = body.child(
+        text("A teammate is a name, a face and a place to keep conversations. It grants no new access.".to_owned())
+            .key("team-dialog-note")
+            .font(l.ty.body)
+            .color(l.c("text-muted"))
             .w_full()
-            .padding(8.0)
-            .fill(p.field)
-            .color(p.text)
-            .on_edit(move |s: &mut State| &mut s.people_panel.fields[i])
-    };
-    // NewTeammateDialog.tsx `.lc-dialog__identity` (511-559): the preview that moves on the left, and beside it a column
-    // of Name, its box, the name-taken line and the colour swatches under them (`.lc-dialog__fields`, gap space-4).
-    let mut identity_fields = col().key("team-identity-fields").grow(1.0).shrink().gap(l.t.px("space-4"));
+            .wrap(),
+    );
+    // `.lc-dialog__identity` (511-559): the preview that moves on the left, and beside it a column of Name, its box,
+    // the name-taken line and the colour swatches under them (`.lc-dialog__fields`, gap space-4).
+    let mut identity_fields = col().key("team-identity-fields").grow(1.0).shrink().min_w(0.0).gap(l.t.px("space-4"));
     if !panel.fields.is_empty() {
-        identity_fields = identity_fields.child(text("Name").font(type_::LABEL).color(p.secondary)).child(field(0, "Name"));
+        // `.lc-input` (shell.css:10821-10831): 34 high, 11 across, radius-button, the card edge on the raised ground.
+        let name_box = text_input(&panel.fields[0], rune::TextStyle { size: l.t.px("text-control"), weight: 400.0, line_height: 0.0, ..l.ty.body })
+            .placeholder(people::suggested_name(&taken_names), l.c("text-faint"))
+            .key("person-field-0")
+            .label("Name")
+            .w_full()
+            .h(34.0)
+            .px(11.0)
+            .radius(l.t.px("radius-button"))
+            .border(1.0, l.c("border-card"))
+            .fill(l.c("bg-raised"))
+            .color(l.c("text-primary"))
+            .on_edit(|s: &mut State| &mut s.people_panel.fields[0]);
+        identity_fields = identity_fields.child(field_label(&l, "Name").key("team-label-name")).child(name_box);
         if let Some(taken) = clash {
+            // `.lc-dialog__error` (shell.css:11256-11260).
             identity_fields = identity_fields
-                .child(text(format!("Another teammate is already called {taken}.")).key("team-name-clash").color(p.secondary));
+                .child(text(format!("Another teammate is already called {taken}.")).key("team-name-clash").font(l.ty.body).color(l.c("red-text")).wrap());
         }
         // NewTeammateDialog.tsx `agentMatch`: a name an AI agent also has is said, and does not stop the save; the
         // roster tells the other teammates this one is a teammate (briefing::describe_peer).
@@ -957,12 +1139,14 @@ pub(super) fn edit_form(s: &State, p: &Palette) -> El {
             identity_fields = identity_fields.child(
                 text(format!("{agent} is also an AI agent's name. Your other teammates will be told this {agent} is a teammate."))
                     .key("team-name-agent")
-                    .color(p.secondary),
+                    .font(l.ty.body)
+                    .color(l.c("text-muted"))
+                    .wrap(),
             );
         }
     }
     identity_fields = identity_fields.child(crate::look_picker::swatches(s, &l));
-    form = form.child(
+    body = body.child(
         row()
             .key("team-identity")
             .w_full()
@@ -971,236 +1155,442 @@ pub(super) fn edit_form(s: &State, p: &Palette) -> El {
             .child(crate::look_picker::preview(s, &l))
             .child(identity_fields),
     );
-    // Choose the new teammate's model before adjusting its look.
-    if creating {
-        form = form.child(model_row(s, p));
+    // The model first, under the name (NewTeammateDialog.tsx:561-622), for a new teammate and an edit alike.
+    body = body.child(model_row(s, p));
+    if let Some(account) = account_row(s, p) {
+        body = body.child(account);
     }
-    // The look comes before the role, as in Electron's dialog.
-    form = form.child(crate::look_picker::section(s, &l));
-    for (i, label) in ["Name", "Role", "Instructions", "Runtime", "Model", "Effort", "Mode", "Folder"].into_iter().enumerate().skip(1) {
-        if !matches!(i, 3..=5 | 7) && panel.fields.get(i).is_some() {
-            form = form.child(text(label).font(type_::LABEL).color(p.secondary)).child(field(i, label));
-        }
-    }
-    if !creating {
-        form = form.child(model_row(s, p));
-    }
-    if let Some(folder) = teammate_folder_row(s, p) { form = form.child(folder); }
-    form = form.child(text(locust_core::mode_facts::mode_summary(shown_route(s).as_ref().map(|r| r.mode.as_str()).unwrap_or("ask"))).key("team-permissions").font(type_::LABEL).color(p.secondary).wrap());
-    let limit_error = locust_core::teammate_month::parsed_limit(&panel.limit.text).err();
-    let effective_route = shown_route(s);
-    let runtime_now = effective_route.as_ref().map(|r|r.runtime.as_str()).unwrap_or("");
-    if let Some(agent) = locust_core::agent_accounts::Agent::parse(runtime_now) {
-        let policy = locust_core::org_policy::current();
-        let allowed = locust_core::org_policy::feature_refusal(Some(&policy), "accounts").is_none();
-        let matches: Vec<&locust_core::agent_accounts::Account> = if allowed {
-            s.agent_accounts.accounts.iter().filter(|a| a.agent == agent).collect()
-        } else {
-            Vec::new()
-        };
-        if !matches.is_empty() || panel.account.is_some() {
-            let mut choices = row().w_full().gap(6.0).center_y();
-            let pick_btn = |title: String, key: String, selected: bool, p: &Palette| {
-                row()
-                    .child(
-                        text(title)
-                            .font(type_::LABEL)
-                            .color(if selected { p.text } else { p.secondary }),
-                    )
-                    .padding(6.0)
-                    .fill(if selected { p.selected } else { p.field })
-                    .radius(6.0)
-                    .key(key)
-            };
-            choices = choices.child(
-                pick_btn(
-                    "This computer's sign-in".to_owned(),
-                    "team-account-default".to_owned(),
-                    panel.account.is_none(),
-                    p,
-                )
-                .on_press(|s: &mut State| set_form_account(s, None)),
-            );
-            for acc in matches {
-                let acc_id = acc.id.clone();
-                let selected = panel.account.as_deref() == Some(acc.id.as_str());
-                let label = if acc.state == locust_core::agent_accounts::AccountState::Ready {
-                    acc.name.clone()
-                } else {
-                    format!("{} (sign in)", acc.name)
-                };
-                choices = choices.child(
-                    pick_btn(label, format!("team-account-{}", acc.id), selected, p)
-                        .on_press(move |s: &mut State| set_form_account(s, Some(acc_id.clone()))),
-                );
-            }
-            form = form
-                .child(text("Account").font(type_::LABEL).color(p.secondary))
-                .child(choices);
-        }
-    }
-    // Own copy (Electron NewTeammateDialog): the teammate's turns run in its own worktree of the folder, on its branch.
+    // The look and its pets (NewTeammateDialog.tsx:624-766).
+    body = body.child(crate::look_picker::section(s, &l));
+    // Role (768-801): a grid of cards, and for Custom what they do.
+    body = body.child(role_section(s, &l));
+    // Own copy (803-829), `.lc-field--switch` (shell.css:3965-3975).
     let own_copy = panel.entry["worktree"] == true;
-    let name_now = panel.fields.first().map(|f| f.text.trim().to_owned()).unwrap_or_default();
     let branch = locust_core::worktrees::branch_name_for(if name_now.is_empty() { "teammate" } else { &name_now }, None);
-    form = form.child(
-        row()
-            .gap(10.0)
-            .center_y()
-            .child(crate::look::controls::switch(&l, own_copy, "Own copy", false).key("team-own-copy").on_press(toggle_own_copy))
-            .child(
-                col()
-                    .gap(2.0)
-                    .grow(1.0)
-                    .shrink()
-                    .child(text("Own copy").font(type_::LABEL).color(p.text))
-                    .child(
-                        text(format!(
-                            "Works in its own copy of the folder, on branch {branch}. Needs the folder to be a git repository. Merging back is yours to do."
-                        ))
-                        .font(type_::LABEL)
-                        .color(p.secondary)
-                        .wrap(),
-                    ),
-            ),
-    );
-    let spent = month_spend(s, panel.entry["teammateId"].as_str().unwrap_or(""));
-    let org_cap = locust_core::org_policy::current()
-        .policy
-        .get("monthlyLimitUsd")
-        .and_then(serde_json::Value::as_f64);
-    let mut limit_label = row().gap(8.0).center_y().child(text("Monthly limit").font(type_::LABEL).color(p.secondary));
-    if org_cap.is_some() {
-        limit_label = limit_label.child(text("Set by your organization").font(type_::LABEL).color(p.muted));
+    body = body.child(switch_field(
+        &l,
+        "team-own-copy",
+        own_copy,
+        "Own copy",
+        format!("Works in its own copy of the folder, on branch {branch}. Needs the folder to be a git repository. Merging back is yours to do."),
+        toggle_own_copy,
+    ));
+    if let Some(folder) = teammate_folder_row(s, p) { body = body.child(folder); }
+    if let Some(connectors) = connectors_field(s, &l) { body = body.child(connectors); }
+    if let Some(id) = panel.entry["teammateId"].as_str().filter(|id| !id.is_empty()) {
+        let on = panel.entry["ownBrowser"] == true;
+        let said = if on {
+            format!("On. In the browser panel, {who} signs in to sites apart from you and every other teammate, and its tabs carry its color. To sign it in, press + in the browser panel and pick {}. Turning this off forgets those sign-ins.", if name_now.is_empty() { "its name" } else { &name_now })
+        } else {
+            format!("Off. {} uses the browser panel's shared sign-ins, as every teammate does. Turn this on to give it its own, so two teammates can be in two accounts on one site.", if name_now.is_empty() { "This teammate" } else { &name_now })
+        };
+        let id = id.to_owned();
+        body = body.child(switch_field(&l, "team-own-browser", on, "Own browser sign-ins", said, move |s: &mut State| set_own_browser(s, &id, !on)));
     }
-    let limit_note = match org_cap {
-        Some(cap) => format!("Maximum {cap:.2} USD. You can set a lower amount."),
-        None => locust_core::teammate_month::limit_hint(panel.fields.first().map(|f|f.text.as_str()).unwrap_or("Teammate"), spent.as_ref(), !creating),
-    };
-    form = form.child(limit_label)
-        .child(text_input(&panel.limit, type_::BODY).key("team-monthly-limit").label("Monthly limit").w_full().padding(8.0).fill(p.field).color(p.text)
-            .on_edit(|s: &mut State| &mut s.people_panel.limit))
-        .child(text(limit_note).font(type_::LABEL).color(p.muted).w_full().wrap());
-    if let Some(error) = limit_error { form = form.child(text(error).color(p.red)); }
-    if let Some(error) = &panel.month_error { form = form.child(text(format!("This month's spending could not be read: {error}")).color(p.red).w_full().wrap()); }
+    body = body.child(limit_field(s, &l, creating, &name_now, limit_error.is_some()));
+    // Instructions (983-996): a textarea of three rows with its example, and what it is for.
+    body = body.child(
+        col()
+            .key("team-instructions")
+            .w_full()
+            .gap(l.t.px("space-3"))
+            .mt(l.t.px("space-5"))
+            .child(field_label(&l, "Instructions"))
+            .children(panel.fields.get(2).map(|edit| {
+                text_input(edit, rune::TextStyle { size: l.t.px("text-control"), weight: 400.0, line_height: 0.0, ..l.ty.body }.lh(l.t.px("text-control") * 1.6))
+                    .placeholder("Answer in short bullet points. Ask before adding a dependency.", l.c("text-faint"))
+                    .key("person-field-2")
+                    .label("Instructions for this teammate")
+                    .w_full()
+                    .min_h(72.0)
+                    .py(7.0)
+                    .px(11.0)
+                    .radius(l.t.px("radius-button"))
+                    .border(1.0, l.c("border-card"))
+                    .fill(l.c("bg-raised"))
+                    .color(l.c("text-primary"))
+                    .on_edit(|s: &mut State| &mut s.people_panel.fields[2])
+            }))
+            .child(field_hint(&l, format!("Optional. Every turn {who} takes is given these, after a group's instructions."))),
+    );
+    // The interview (997-1005): `.lc-field--interview`, a `.lc-button` and its note.
+    let who_pronoun = if name_now.is_empty() { "it" } else { &name_now };
+    let interview_label = if creating { format!("Let {who} interview you instead") } else { format!("Let {who} interview you again") };
+    body = body.child(
+        col()
+            .key("team-interview-field")
+            .gap(l.t.px("space-2"))
+            .child(crate::look::controls::button(&l, &interview_label, crate::look::controls::Tone::Neutral, !can_create).key("team-interview").on_press_tx(save_and_interview))
+            .child(field_hint(&l, format!(
+                "{} {who}, then opens a conversation where {who_pronoun} asks you a few short questions and writes its instructions for you to keep. The interview only asks: nothing is changed in the folder.",
+                if creating { "Creates" } else { "Saves" }
+            ))),
+    );
     // Its keys (KeyCard.tsx TeammateKeysField), for a teammate that exists: a new one has no id to keep them under yet.
     if let Some(id) = panel.editing.as_deref().filter(|_| !creating) {
-        form = form.child(crate::key_card::field(s, p, id, if name_now.is_empty() { "this teammate" } else { &name_now }));
+        body = body.child(crate::key_card::field(s, p, id, &who));
     }
-    let who = if name_now.is_empty() { "this teammate" } else { &name_now };
-    let who_pronoun = if name_now.is_empty() { "it" } else { &name_now };
-    let interview_label = if creating {
-        format!("Let {who} interview you instead")
-    } else {
-        format!("Let {who} interview you again")
-    };
-    let interview_note = format!(
-        "{} {who}, then opens a conversation where {who_pronoun} asks you a few short questions and writes its instructions for you to keep. The interview only asks: nothing is changed in the folder.",
-        if creating { "Creates" } else { "Saves" }
-    );
-    form = form.child(
-        col()
-            .gap(4.0)
-            .pt(4.0)
-            .child(button(&interview_label, p).key("team-interview").disabled(clash.is_some() || limit_error.is_some()).on_press_tx(save_and_interview))
-            .child(text(interview_note).font(type_::LABEL).color(p.secondary).wrap()),
-    );
     if !creating
         && let Some(tm_id) = panel.entry["teammateId"].as_str().filter(|s| !s.is_empty())
         && let Some(store) = s.data.as_ref()
     {
-        let lessons = locust_core::tune_lesson_store::list(store, Some(tm_id));
-        if !lessons.is_empty() {
-            let mut lcol = col()
-                .key("team-tune-lessons")
-                .w_full()
-                .gap(4.0)
-                .pt(4.0)
-                .child(text("Tune lessons").font(type_::LABEL).color(p.text));
-            for lesson in lessons {
-                let lid = lesson.lesson_id.clone();
-                lcol = lcol.child(
-                    row()
-                        .w_full()
-                        .gap(8.0)
-                        .center_y()
-                        .child(
-                            text(locust_core::tune::tune_lesson_line(&lesson.when, &lesson.r#do))
-                                .font(type_::LABEL)
-                                .color(p.secondary)
-                                .grow(1.0)
-                                .wrap(),
-                        )
-                        .child(
-                            button("Remove", p)
-                                .key(format!("team-lesson-remove-{}", lesson.lesson_id))
-                                .on_press(move |s: &mut State| {
-                                    if let Some(st) = s.data.as_ref() {
-                                        let _ = locust_core::tune_lesson_store::remove(st, &lid);
-                                    }
-                                    reload(s);
-                                }),
-                        ),
-                );
-            }
-            form = form.child(lcol);
-        }
-        let skills = locust_core::teammate_skills::list(store, Some(tm_id));
-        if !skills.is_empty() {
-            let rt = panel.fields.get(3).map(|f| f.text.trim().to_owned()).or_else(|| {
-                panel.entry["route"]["runtime"].as_str().map(str::to_owned)
-            });
-            let skill_note = if locust_core::skill_runtimes::takes_skills(rt.as_deref()) {
-                "Kept from tunes. A run loads one only when the work matches when to use it.".to_owned()
-            } else {
-                format!(
-                    "Only {} run is handed these",
-                    locust_core::skill_runtimes::SKILL_RUNTIME_ANY
-                )
-            };
-            let mut scol = col()
-                .key("team-tune-skills")
-                .w_full()
-                .gap(4.0)
-                .pt(4.0)
-                .child(text("Skills").font(type_::LABEL).color(p.text))
-                .child(text(skill_note).font(type_::LABEL).color(p.muted).wrap());
-            for sk in skills {
-                let sid = sk.skill_id.clone();
-                scol = scol.child(
-                    row()
-                        .w_full()
-                        .gap(8.0)
-                        .center_y()
-                        .child(
-                            text(format!("{} — {}", sk.name, sk.description))
-                                .font(type_::LABEL)
-                                .color(p.secondary)
-                                .grow(1.0)
-                                .wrap(),
-                        )
-                        .child(
-                            button("Remove", p)
-                                .key(format!("team-skill-remove-{}", sk.skill_id))
-                                .on_press(move |s: &mut State| {
-                                    if let Some(st) = s.data.as_ref() {
-                                        let _ = locust_core::teammate_skills::remove(st, &sid);
-                                    }
-                                    reload(s);
-                                }),
-                        ),
-                );
-            }
-            form = form.child(scol);
-        }
+        if let Some(lessons) = lessons_field(store, tm_id, &l) { body = body.child(lessons); }
+        if let Some(skills) = skills_field(s, store, tm_id, &l) { body = body.child(skills); }
     }
-    form.child(
+    // `.lc-dialog__summary` / `.lc-summarycard` (1086-1099; shell.css:11218-11246): the mode the next run takes, and APPROVALS.
+    let summary = locust_core::mode_facts::mode_summary(shown_route(s).as_ref().map(|r| r.mode.as_str()).unwrap_or("ask"));
+    body = body.child(
         row()
-            .gap(8.0)
-            .pt(4.0)
-            .child(button(if creating { "Create teammate" } else { "Save changes" }, p).key("team-save").disabled(clash.is_some() || limit_error.is_some()).on_press(save))
-            .child(button("Cancel", p).on_press(|s: &mut State| s.people_panel.form_open = false)),
+            .key("team-summary")
+            .w_full()
+            .center_y()
+            .gap(9.0)
+            .py(11.0)
+            .px(13.0)
+            .radius(9.0)
+            .border(1.0, l.c("border-card"))
+            .border_layout()
+            .fill(l.c("bg-raised"))
+            .child(text(summary).key("team-permissions").font(l.ty.body).color(l.c("text-secondary")).grow(1.0).shrink().min_w(0.0).wrap())
+            .child(text("APPROVALS".to_owned()).key("team-summary-label").font(summary_label_style(&l)).color(l.c("text-muted"))),
+    );
+    if !panel.error.is_empty() {
+        body = body.child(text(panel.error.clone()).key("team-dialog-error").font(l.ty.body).color(l.c("red-text")).w_full().wrap());
+    }
+    // `.lc-dialog__foot` (shell.css:11262-11270): Cancel, the ghost, then the primary, at the right (1104-1116).
+    let save_label = if creating { "Create teammate" } else { "Save changes" };
+    let mut save_button = crate::look::controls::primary_button(&l, save_label, !can_create).key("team-save");
+    if can_create {
+        save_button = save_button.on_press(save);
+    }
+    let foot = row()
+        .key("team-dialog-foot")
+        .w_full()
+        .center_y()
+        .gap(10.0)
+        .pt(12.0)
+        .pr(16.0)
+        .pb(12.0)
+        .pl(20.0)
+        .fill(l.c("bg-raised"))
+        .child(el().grow(1.0))
+        .child(crate::look::controls::ghost_button(&l, "Cancel").key("team-cancel").on_press(close_form))
+        .child(save_button);
+    // `.lc-dialog` (shell.css:10705-10717): 560 wide, raised-2, the dialog edge, radius 14, the top highlight and the
+    // palette's shadow; the head and the foot stay, the body between them scrolls.
+    let mut dialog = col()
+        .key("team-form")
+        .role("dialog")
+        .label(title)
+        .w(560.0)
+        .shrink()
+        .min_h(0.0)
+        .radius(14.0)
+        .clip_rounded(14.0)
+        .fill(l.c("bg-raised-2"))
+        .border(1.0, l.c("dialog-edge"))
+        .border_layout()
+        .box_shadow(rune::Shadow { y: 1.0, inset: true, color: l.c("dialog-highlight"), ..rune::Shadow::default() });
+    for shadow in l.t.shadows("shadow-palette") {
+        dialog = dialog.box_shadow(shadow);
+    }
+    dialog
+        .child(head)
+        .child(el().key("team-dialog-head-edge").w_full().h(1.0).fill(l.c("border-hairline")))
+        .child(col().key("team-dialog-body").w_full().shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(body))
+        .child(el().key("team-dialog-foot-edge").w_full().h(1.0).fill(l.c("border-hairline")))
+        .child(foot)
+}
+
+/// `.lc-field--switch` (shell.css:3965-3975): the switch, then its name and what it means in a column 2 apart.
+fn switch_field(l: &crate::look::controls::Look, key: &str, on: bool, name: &str, said: String, press: impl Fn(&mut State) + 'static) -> El {
+    row()
+        .key(format!("{key}-field"))
+        .w_full()
+        .gap(l.t.px("space-3"))
+        .child(crate::look::controls::switch(l, on, name, false).key(key.to_owned()).mt(1.0).on_press(press))
+        .child(col().gap(2.0).grow(1.0).shrink().min_w(0.0).child(field_label(l, name)).child(field_hint(l, said)))
+}
+
+/// Role (NewTeammateDialog.tsx:768-801): `.lc-rolegrid` of `.lc-rolecard`s (shell.css:11134-11170), the chosen one
+/// lime; for Custom, "What they do" (`.lc-field--roletitle`, shell.css:16062-16077).
+fn role_section(s: &State, l: &crate::look::controls::Look) -> El {
+    let panel = &s.people_panel;
+    let chosen = panel.fields.get(1).map(|f| f.text.trim().to_owned()).unwrap_or_default();
+    let gap = l.t.px("space-4");
+    let card = |role: &'static str, desc: &'static str| {
+        let on = chosen == role;
+        row()
+            .key(format!("team-role-{role}"))
+            .w_full()
+            .min_w(0.0)
+            .py(10.0)
+            .px(12.0)
+            .radius(9.0)
+            .border(1.0, l.c(if on { "lime-border" } else { "border-card" }))
+            .fill(l.c(if on { "lime-tint" } else { "bg-raised" }))
+            .hover_border(if on { l.c("lime-border") } else { l.c("hover-border") })
+            .role("radio")
+            .checked(on)
+            .label(role)
+            .focusable(true)
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .child(text(role.to_owned()).key(format!("team-role-name-{role}")).font(rune::TextStyle { size: l.t.px("text-control"), weight: 400.0, line_height: 0.0, ..l.ty.body }).color(l.c("text-primary")))
+                    .child(
+                        text(desc.to_owned())
+                            .key(format!("team-role-desc-{role}"))
+                            .font(rune::TextStyle { size: l.t.px("text-description"), weight: 400.0, line_height: 0.0, ..l.ty.body }.lh(l.t.px("text-description") * 1.4))
+                            .color(l.c("text-muted"))
+                            .mt(3.0)
+                            .wrap(),
+                    ),
+            )
+            .on_press(move |s: &mut State| {
+                if let Some(f) = s.people_panel.fields.get_mut(1) {
+                    *f = field(role);
+                }
+            })
+    };
+    let mut grid = col().key("team-roles").role("radiogroup").label("Role").w_full().gap(gap);
+    for pair in ROLE_CARDS.chunks(2) {
+        // `grid-template-columns: repeat(2, minmax(0, 1fr))`: two equal columns, the odd one out in the first.
+        let mut line = row().w_full().equal_columns(2).gap(gap);
+        for (role, desc) in pair {
+            line = line.child(card(role, desc));
+        }
+        grid = grid.child(line);
+    }
+    let mut section = col().key("team-role-section").w_full().gap(l.t.px("space-4")).child(field_label(l, "Role")).child(grid);
+    if chosen == "Custom" {
+        section = section.child(
+            col()
+                .key("team-role-title-field")
+                .w_full()
+                .gap(l.t.px("space-3"))
+                .mt(l.t.px("space-5"))
+                .child(field_label(l, "What they do"))
+                .child(
+                    text_input(&panel.role_title, rune::TextStyle { size: l.t.px("text-control"), weight: 400.0, line_height: 0.0, ..l.ty.body })
+                        .placeholder("e.g. Release manager, or Reviews every PR for security", l.c("text-faint"))
+                        .key("team-role-title")
+                        .label("What they do")
+                        .w_full()
+                        .py(l.t.px("space-4"))
+                        .px(l.t.px("space-5"))
+                        .radius(l.t.px("radius-control"))
+                        .border(1.0, l.c("border-control"))
+                        .fill(l.c("bg-field"))
+                        .color(l.c("text-primary"))
+                        .on_edit(|s: &mut State| &mut s.people_panel.role_title),
+                )
+                .child(field_hint(l, "Shown beside their name, and told to their AI agent as their role.".to_owned())),
+        );
+    }
+    section
+}
+
+/// Connectors (NewTeammateDialog.tsx:888-930), for a teammate that exists, once Claude Code has said which it has.
+fn connectors_field(s: &State, l: &crate::look::controls::Look) -> Option<El> {
+    let panel = &s.people_panel;
+    let id = panel.entry["teammateId"].as_str().filter(|id| !id.is_empty())?.to_owned();
+    let found = s.connectors.connectors.as_ref().filter(|c| !c.is_empty())?;
+    let narrowed: Vec<String> = panel.entry["connectors"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+    // `.lc-connectorgrid` (shell.css:16171-16175) of `.lc-connectorpick`s (16177-16201).
+    let mut grid = row().key("team-connectors").role("group").label("Connectors this teammate may use").w_full().flex_wrap().gap(l.t.px("space-3"));
+    for connector in found {
+        let on = narrowed.contains(&connector.name);
+        let ready = connector.status == locust_core::connector_reader::Status::Connected;
+        let title = if ready {
+            format!("{} — {}", connector.name, connector.location)
+        } else {
+            format!("{} — {}", connector.name, if connector.status == locust_core::connector_reader::Status::NeedsAuth { "not signed in yet" } else { "not responding" })
+        };
+        let next: Vec<String> = if on { narrowed.iter().filter(|n| **n != connector.name).cloned().collect() } else { narrowed.iter().cloned().chain([connector.name.clone()]).collect() };
+        let id = id.clone();
+        let mut pick = row()
+            .key(format!("team-connector-{}", connector.name))
+            .h(26.0)
+            .px(10.0)
+            .center_y()
+            .radius(l.t.px("radius-control"))
+            .border(1.0, l.c(if on { "lime-border" } else { "border-control" }))
+            .fill(l.c(if on { "lime-tint" } else { "bg-control" }))
+            .role("checkbox")
+            .checked(on)
+            .label(connector_label(&connector.name))
+            .help(title)
+            .focusable(true)
+            .child(text(connector_label(&connector.name)).font(l.ty.body).color(l.c(if on { "text-primary" } else { "text-muted" })))
+            .on_press(move |s: &mut State| set_teammate_connectors(s, &id, next.clone()));
+        if !ready {
+            pick = pick.opacity(0.55);
+        }
+        grid = grid.child(pick);
+    }
+    Some(
+        col()
+            .key("team-connectors-field")
+            .w_full()
+            .gap(l.t.px("space-3"))
+            .mt(l.t.px("space-5"))
+            .child(field_label(l, "Connectors"))
+            .child(grid)
+            .child(field_hint(l, if narrowed.is_empty() {
+                "Off. This teammate works without your connectors, which keeps each Claude Code turn about ten times lighter. Tick the ones it may use.".to_owned()
+            } else {
+                "On. The ticked ones work without asking. While any is ticked, Claude Code loads all your connectors, and a call to one not ticked asks you first.".to_owned()
+            })),
     )
+}
+
+/// Monthly limit (NewTeammateDialog.tsx:952-981): `.lc-field--limit` with the `$` drawn inside a 168-wide box
+/// (`.lc-limitinput`, shell.css:16110-16146), amber-edged and said in amber when it does not read.
+fn limit_field(s: &State, l: &crate::look::controls::Look, creating: bool, name_now: &str, invalid: bool) -> El {
+    let panel = &s.people_panel;
+    let spent = month_spend(s, panel.entry["teammateId"].as_str().unwrap_or(""));
+    let org_cap = locust_core::org_policy::current().policy.get("monthlyLimitUsd").and_then(serde_json::Value::as_f64);
+    let mut out = col().key("team-limit-field").w_full().gap(l.t.px("space-3")).mt(l.t.px("space-5")).child(field_label(l, "Monthly limit"));
+    if let Some(cap) = org_cap {
+        out = out
+            .child(text("Set by your organization".to_owned()).font(l.ty.body).color(l.c("text-muted")))
+            .child(field_hint(l, format!("Maximum {cap:.2} USD. You can set a lower amount.")));
+    }
+    let control = rune::TextStyle { size: l.t.px("text-control"), weight: 400.0, line_height: 0.0, ..l.ty.body };
+    let pad = l.t.px("space-5");
+    let input = text_input(&panel.limit, control)
+        .placeholder(org_cap.map(|c| format!("{c:.2}")).unwrap_or_else(|| "No limit".to_owned()), l.c("text-faint"))
+        .key("team-monthly-limit")
+        .label("Monthly limit")
+        .invalid(invalid)
+        .w_full()
+        .py(l.t.px("space-4"))
+        .pr(pad)
+        .pl(pad + 12.0)
+        .radius(l.t.px("radius-control"))
+        .border(1.0, l.c(if invalid { "amber-border" } else { "border-control" }))
+        .fill(l.c("bg-field"))
+        .color(l.c("text-primary"))
+        .on_edit(|s: &mut State| &mut s.people_panel.limit);
+    out = out.child(
+        row()
+            .key("team-limit-box")
+            .w(168.0)
+            .center_y()
+            .child(input)
+            .child(row().absolute(pad, 0.0).h_full().center_y().child(text("$".to_owned()).key("team-limit-currency").font(control.mono()).color(l.c("text-muted")))),
+    );
+    let who = if name_now.is_empty() { "This teammate" } else { name_now };
+    out = out.child(if invalid {
+        text("Enter an amount like 5 or 12.50, or leave it empty for no limit.".to_owned()).key("team-limit-hint").font(l.ty.body).color(l.c("amber-text")).w_full().wrap()
+    } else {
+        field_hint(l, locust_core::teammate_month::limit_hint(who, spent.as_ref(), !creating)).key("team-limit-hint")
+    });
+    if let Some(error) = &panel.month_error {
+        out = out.child(text(format!("This month's spending could not be read: {error}")).font(l.ty.body).color(l.c("red-text")).w_full().wrap());
+    }
+    out
+}
+
+/// Tune lessons (NewTeammateDialog.tsx:1013-1033): `.lc-field--lessons` (shell.css:25073-25074), each line with a ghost Remove.
+fn lessons_field(store: &locust_core::store::Store, tm_id: &str, l: &crate::look::controls::Look) -> Option<El> {
+    let lessons = locust_core::tune_lesson_store::list(store, Some(tm_id));
+    if lessons.is_empty() {
+        return None;
+    }
+    let mut list = col().w_full().gap(l.t.px("space-2"));
+    for lesson in lessons {
+        let lid = lesson.lesson_id.clone();
+        list = list.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(text(locust_core::tune::tune_lesson_line(&lesson.when, &lesson.r#do)).font(l.ty.body).color(l.c("text-primary")).grow(1.0).shrink().min_w(0.0).wrap())
+                .child(crate::look::controls::ghost_button(l, "Remove").key(format!("team-lesson-remove-{}", lesson.lesson_id)).on_press(move |s: &mut State| {
+                    if let Some(st) = s.data.as_ref() {
+                        let _ = locust_core::tune_lesson_store::remove(st, &lid);
+                    }
+                    reload(s);
+                })),
+        );
+    }
+    Some(col().key("team-tune-lessons").w_full().gap(l.t.px("space-3")).mt(l.t.px("space-5")).child(field_label(l, "Tune lessons")).child(list))
+}
+
+/// Skills (NewTeammateDialog.tsx:1035-1068): each skill's name in mono and when to use it, a ghost Remove, then the note.
+fn skills_field(s: &State, store: &locust_core::store::Store, tm_id: &str, l: &crate::look::controls::Look) -> Option<El> {
+    let skills = locust_core::teammate_skills::list(store, Some(tm_id));
+    if skills.is_empty() {
+        return None;
+    }
+    let mut list = col().w_full().gap(l.t.px("space-2"));
+    for sk in skills {
+        let sid = sk.skill_id.clone();
+        list = list.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .child(text(sk.name.clone()).font(l.ty.mono).color(l.c("text-primary")))
+                        .child(text(sk.description.clone()).font(l.ty.body).color(l.c("text-muted")).wrap()),
+                )
+                .child(crate::look::controls::ghost_button(l, "Remove").key(format!("team-skill-remove-{}", sk.skill_id)).on_press(move |s: &mut State| {
+                    if let Some(st) = s.data.as_ref() {
+                        let _ = locust_core::teammate_skills::remove(st, &sid);
+                    }
+                    reload(s);
+                })),
+        );
+    }
+    let runtime = shown_route(s).map(|r| r.runtime);
+    let note = if locust_core::skill_runtimes::takes_skills(runtime.as_deref()) {
+        "Kept from tunes. A run loads one only when the work matches when to use it.".to_owned()
+    } else {
+        format!("Kept from tunes. Only a {} run is handed these, so they wait until this teammate runs on one of them again.", locust_core::skill_runtimes::SKILL_RUNTIME_NAMES)
+    };
+    Some(col().key("team-tune-skills").w_full().gap(l.t.px("space-3")).mt(l.t.px("space-5")).child(field_label(l, "Skills")).child(list).child(field_hint(l, note)))
+}
+
+/// Rust's own account choice for Claude Code and Codex teammates (Electron picks the account inside the RoutePicker and
+/// names it in the model's line): kept until the owner decides, because a window test drives it.
+fn account_row(s: &State, p: &Palette) -> Option<El> {
+    let panel = &s.people_panel;
+    let route = shown_route(s);
+    let runtime_now = route.as_ref().map(|r| r.runtime.as_str()).unwrap_or("");
+    let agent = locust_core::agent_accounts::Agent::parse(runtime_now)?;
+    let policy = locust_core::org_policy::current();
+    let allowed = locust_core::org_policy::feature_refusal(Some(&policy), "accounts").is_none();
+    let matches: Vec<&locust_core::agent_accounts::Account> =
+        if allowed { s.agent_accounts.accounts.iter().filter(|a| a.agent == agent).collect() } else { Vec::new() };
+    if matches.is_empty() && panel.account.is_none() {
+        return None;
+    }
+    let l = crate::look::controls::Look::new(p.dark);
+    let pick_btn = |title: String, key: String, selected: bool| {
+        row()
+            .child(text(title).font(type_::LABEL).color(if selected { p.text } else { p.secondary }))
+            .padding(6.0)
+            .fill(if selected { p.selected } else { p.field })
+            .radius(6.0)
+            .key(key)
+    };
+    let mut choices = row().w_full().gap(6.0).center_y();
+    choices = choices.child(pick_btn("This computer's sign-in".to_owned(), "team-account-default".to_owned(), panel.account.is_none()).on_press(|s: &mut State| set_form_account(s, None)));
+    for acc in matches {
+        let acc_id = acc.id.clone();
+        let selected = panel.account.as_deref() == Some(acc.id.as_str());
+        let label = if acc.state == locust_core::agent_accounts::AccountState::Ready { acc.name.clone() } else { format!("{} (sign in)", acc.name) };
+        choices = choices.child(pick_btn(label, format!("team-account-{}", acc.id), selected).on_press(move |s: &mut State| set_form_account(s, Some(acc_id.clone()))));
+    }
+    Some(col().w_full().gap(6.0).child(field_label(&l, "Account")).child(choices))
 }
 
 /// Screens.tsx's roster (`.lc-rostergrid`, `.lc-rostercard`): a card per teammate with its face, name and role, the
@@ -3480,6 +3870,10 @@ mod team_last_run_tests;
 #[cfg(test)]
 #[path = "first_hour_teammate_model_tests.rs"]
 mod first_hour_teammate_model_tests;
+
+#[cfg(test)]
+#[path = "new_teammate_dialog_ported_tests.rs"]
+mod new_teammate_dialog_ported_tests;
 
 #[cfg(test)]
 #[path = "try_saved_rule_tests.rs"]

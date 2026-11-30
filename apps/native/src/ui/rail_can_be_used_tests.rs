@@ -73,6 +73,11 @@ fn add_menu_offers_what_the_plus_adds_with_keys_and_no_new_group() {
     assert!(rt.state.people_panel.open && rt.state.people_panel.form_open, "t opens New teammate");
     assert!(rt.state.row_menu.is_none());
 
+    // The dialog is modal and its scrim covers the rail (NewTeammateDialog.tsx:484-498, `aria-modal`, Escape closes;
+    // `.lc-scrim` inset below the title bar only, shell.css:10669-10671): close it, as a person would, before the +.
+    rt.key(Key::Escape.into());
+    rt.frame(0.016);
+    assert!(!rt.state.people_panel.form_open, "Escape closes New teammate");
     click(&mut rt, "rail-add-button");
     rt.key(Key::Text("r".into()).into());
     rt.frame(0.016);
