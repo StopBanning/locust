@@ -170,16 +170,40 @@ pub(super) fn close_tab(s: &mut State, i: usize) {
         s.terminal.active -= 1;
     }
 }
-/// TerminalToggle.tsx: the terminal glyph in the toolbar.
+/// TerminalToggle.tsx: the terminal glyph in the toolbar, as `.lc-headicon` (shell.css:15856-15889 at 3f8b2e0b2) draws
+/// it: 30 square with a 15 glyph (TerminalToggle.tsx:16) and the control radius (tokens.css:583), transparent in muted
+/// ink; under the pointer the hover surface and primary ink; open, the strong hover surface and primary ink; refused,
+/// at 40% and not pressable; on keyboard focus a 2-point ring in the strong border, 1 out.
 pub(super) fn toggle(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let refusal = locust_core::org_policy::feature_refusal(Some(&locust_core::org_policy::current()), "terminal");
     let open = s.terminal.open && refusal.is_none();
-    crate::look::controls::head_toggle(&crate::look::icons::TERMINAL, "Terminal", "Terminal (Ctrl+`)", open, refusal.as_deref())
-        .on_press(toggle_open)
-        .build(l.k)
+    let primary = l.c("text-primary");
+    let mut e = row()
         .key("terminal-toggle")
+        .w(30.)
+        .h(30.)
+        .center()
+        .radius(l.t.px("radius-control"))
+        .child(crate::look::controls::glyph(&l, &crate::look::icons::TERMINAL, 15., Some(if open { primary } else { l.c("text-muted") })).group_color(primary))
+        .role("button")
+        .label(match refusal {
+            None => "Terminal".to_owned(),
+            Some(_) => "Terminal, set by your organization".to_owned(),
+        })
+        .help(refusal.clone().unwrap_or_else(|| "Terminal (Ctrl+`)".into()))
+        // `aria-keyshortcuts="Control+`"` (TerminalToggle.tsx:12).
+        .shortcut_hint("Control+`")
         .checked(open)
+        .focus_ring(2., 1., l.c("border-strong"))
+        .disabled(refusal.is_some());
+    if open {
+        e = e.fill(l.c("hover-surface-strong"));
+    }
+    match refusal {
+        Some(_) => e.opacity(0.4).focusable(false),
+        None => e.hover(l.c("hover-surface")).hover_group().cursor(rune::Cursor::Pointer).focusable(true).on_press(toggle_open),
+    }
 }
 /// The toggle's press, and Ctrl+` from anywhere in the window (App.tsx `toggleTerminal`): nothing while the
 /// organization has turned the terminal off.
@@ -1147,3 +1171,7 @@ mod terminal_workspace_and_catchup_tests;
 #[cfg(test)]
 #[path = "terminal_panel_port_tests.rs"]
 mod terminal_panel_port_tests;
+
+#[cfg(test)]
+#[path = "terminal_toggle_port_tests.rs"]
+mod terminal_toggle_port_tests;
