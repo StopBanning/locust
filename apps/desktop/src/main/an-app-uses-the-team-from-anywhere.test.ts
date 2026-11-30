@@ -53,6 +53,7 @@ async function world(computer?: string) {
     call: async (name, args) => { calls.push([name, args]); return { ...mcpText(JSON.stringify([{ id: 'tm_wren', name: 'Wren' }])), structuredContent: { status: 'working', runtime: 'cursor', model: 'grok', folder: '/work/conversation', can_carry_on: false } } },
     address: () => 'https://app.locust.lol/v1/room/r/mcp',
     open: async (on) => { await core.message(pc, JSON.stringify({ t: on ? 'mcp-open' : 'mcp-close', id: 'o' })); return true },
+    share: async (keys) => { await core.message(pc, JSON.stringify({ t: 'mcp-keys', id: 'k', keys })) },
     now: () => now,
     ...(computer === undefined ? {} : { computer: () => computer })
   })
@@ -239,6 +240,48 @@ describe('an app from anywhere', () => {
     const file = await readFile(join(room.folder, 'remote-mcp.json'), 'utf8')
     expect(file).not.toContain(keys.refresh_token)
     expect(file).not.toContain(got.refresh_token)
+  })
+
+  it('gives the replaced refresh key ten minutes, and a retry with it never stretches them', async () => {
+    const room = await world()
+    await room.remote.setEnabled(true)
+    const { keys } = await connected(room)
+    const renew = async (refresh: string) => room.held('token', new URLSearchParams({ grant_type: 'refresh_token', refresh_token: refresh }).toString())
+    expect((await renew(keys.refresh_token!)).status).toBe(200)
+    room.tick(6 * 60_000)
+    // A retry with the old key, six minutes on, still renews, but keeps the first deadline.
+    expect((await renew(keys.refresh_token!)).status).toBe(200)
+    room.tick(5 * 60_000)
+    expect((await renew(keys.refresh_token!)).status).toBe(400)
+  })
+
+  it('tells the relay its live keys, so the relay answers a hello only for those, and Remove ends it at once', async () => {
+    const room = await world('Mac mini (Mac)')
+    await room.remote.setEnabled(true)
+    const { keys } = await connected(room)
+    // The PC answers a hello once; the relay keeps that answer for when the computer is off.
+    const init = await room.rpc(keys.access_token!, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claude' } })
+    await room.core.mcp.noteAnswer(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' }), 200, JSON.stringify(init.json))
+    const offline = JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'initialize' })
+    expect(JSON.parse((await room.core.mcp.standIn(keys.access_token!, offline))!.body).result.serverInfo.title).toBe('Locust on Mac mini (Mac)')
+    // A renewal: the new key is listed, the old one is not.
+    const renewed = JSON.parse((await room.held('token', new URLSearchParams({ grant_type: 'refresh_token', refresh_token: keys.refresh_token! }).toString())).body) as Record<string, string>
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(await room.core.mcp.standIn(keys.access_token!, offline)).toBeUndefined()
+    expect(await room.core.mcp.standIn(renewed.access_token!, offline)).toBeDefined()
+    // Remove: the relay stops answering that app, even if the computer is off from now on.
+    await room.remote.remove(room.remote.settings().apps[0]!.id)
+    expect(await room.core.mcp.standIn(renewed.access_token!, offline)).toBeUndefined()
+  })
+
+  it('lists no key that ran out when it next tells the relay its keys', async () => {
+    const room = await world()
+    await room.remote.setEnabled(true)
+    const { keys } = await connected(room)
+    room.tick(30 * 24 * 60 * 60_000 + 1)
+    await room.remote.setEnabled(true)
+    const listed = room.stored.get('mcp-hello') as { keys: { h: string }[] }
+    expect(listed.keys.map((key) => key.h)).not.toContain(hash(keys.access_token!))
   })
 
   it('keeps only hashes of the keys, and Remove or Off takes them away at once', async () => {

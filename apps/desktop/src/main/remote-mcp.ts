@@ -15,8 +15,8 @@ import { replaceFile } from './replace-file.js'
  *     where it sends the person back to, and six digits the sign-in page shows too. Only Allow there makes a code.
  *   - The code, and the keys the app trades it for, are made here and kept here as hashes. The relay passes keys on
  *     and never holds one: it cannot let an app in. A key lasts thirty days; the app renews it with its refresh key,
- *     which lasts ninety days of not being used, and is replaced each time. The one it replaced still renews until the
- *     app uses what it got, so a renewal whose answer was lost on the way (a frozen Locust, the relay's wait run out)
+ *     which lasts ninety days of not being used, and is replaced each time. The one it replaced still renews for ten minutes or until
+ *     the app uses what it got, so a renewal whose answer was lost on the way (a frozen Locust, the relay's wait run out)
  *     does not cost the app its sign-in.
  *   - The tools are exactly what an app on this computer gets (locust-mcp-tools.ts, resources/locust-mcp-bridge.mjs):
  *     Ask mode unless the person turned on each teammate's own mode, and every approval card answered only in Locust.
@@ -34,6 +34,8 @@ export const REFRESH_MS = 90 * 24 * 60 * 60_000
 /** How long the person has to answer the card, and a code to be traded once allowed. */
 export const ASKING_MS = 5 * 60_000
 export const CODE_MS = 5 * 60_000
+/** How long the refresh key a renewal replaced still renews: a retry after a lost answer comes within minutes. */
+export const BEFORE_MS = 10 * 60_000
 /** Apps connected at once: the one used longest ago goes, past this. */
 export const MAX_APPS = 10
 /** The longest answer sent back through the relay; a tool's answer past it is said to be too long. */
@@ -85,8 +87,9 @@ interface Grant {
   readonly accessUntil: number
   readonly refresh: string
   readonly refreshUntil: number
-  /** The refresh key this one replaced, by hash: it still renews until the app uses what it was given. */
+  /** The refresh key this one replaced, by hash: it still renews until the app uses what it was given, or BEFORE_MS. */
   readonly before?: string
+  readonly beforeUntil?: number
 }
 interface Saved { readonly v: 1; readonly enabled: boolean; readonly grants: readonly Grant[] }
 interface Code { readonly hash: string; readonly clientId: string; readonly redirect: string; readonly challenge: string; readonly name: string; readonly host: string; readonly until: number }
@@ -128,6 +131,11 @@ export function createRemoteMcp(options: {
   readonly address: () => string | undefined
   /** The relay is told it may take apps, or no longer. */
   readonly open: (on: boolean) => Promise<boolean>
+  /**
+   * The relay is told the apps' live keys, by hash, with when each runs out (30 Nov 2026): it answers an app's hello for
+   * these only while this computer is off, so Remove, a renewal or Off ends that at once.
+   */
+  readonly share?: (keys: readonly { readonly h: string; readonly until: number }[]) => Promise<unknown>
   readonly refusal?: () => string | undefined
   /** Told whenever what Settings and the card show changed. */
   readonly changed?: (state: RemoteMcpState) => void
@@ -193,7 +201,13 @@ export function createRemoteMcp(options: {
     return reply(200, { code })
   }
 
-  const keys = async (grant: Omit<Grant, 'access' | 'accessUntil' | 'refresh' | 'refreshUntil' | 'before'> & { readonly before?: string }): Promise<RemoteMcpReply> => {
+  /** The relay's list of live keys: told after every change, and on every line to it (sync). */
+  const shareKeys = async (): Promise<void> => {
+    const at = now()
+    await options.share?.(saved.enabled ? saved.grants.filter((grant) => grant.accessUntil > at).map((grant) => ({ h: grant.access, until: grant.accessUntil })) : [])?.catch(() => undefined)
+  }
+
+  const keys = async (grant: Omit<Grant, 'access' | 'accessUntil' | 'refresh' | 'refreshUntil' | 'before' | 'beforeUntil'> & { readonly before?: string; readonly beforeUntil?: number }): Promise<RemoteMcpReply> => {
     const access = randomBytes(32).toString('base64url')
     const refresh = randomBytes(32).toString('base64url')
     const made: Grant = { ...grant, access: hashOf(access), accessUntil: now() + ACCESS_MS, refresh: hashOf(refresh), refreshUntil: now() + REFRESH_MS }
@@ -203,6 +217,7 @@ export function createRemoteMcp(options: {
     saved = { ...saved, grants: [...saved.grants.filter((one) => kept.includes(one)), made] }
     await persist()
     tell()
+    void shareKeys()
     return reply(200, { access_token: access, token_type: 'Bearer', expires_in: Math.floor(ACCESS_MS / 1000), refresh_token: refresh, scope: 'locust' })
   }
 
@@ -230,11 +245,13 @@ export function createRemoteMcp(options: {
     if (grantType === 'refresh_token') {
       const presented = hashOf(fields.get('refresh_token') ?? '')
       // The current key, or the one it replaced while the app has not yet used what replaced it (an answer lost on the way).
-      const grant = saved.grants.find((one) => sameHash(one.refresh, presented)) ?? saved.grants.find((one) => one.before !== undefined && sameHash(one.before, presented))
+      const grant = saved.grants.find((one) => sameHash(one.refresh, presented)) ?? saved.grants.find((one) => one.before !== undefined && (one.beforeUntil ?? 0) > now() && sameHash(one.before, presented))
       if (grant === undefined || grant.refreshUntil <= now()) return oauthError('invalid_grant', 'That refresh key is not one this Locust holds. Connect again from the app.')
       if (fields.get('client_id') !== null && fields.get('client_id') !== grant.clientId) return oauthError('invalid_grant', 'That refresh key was made for another app.')
-      const { access: _a, accessUntil: _b, refresh: _c, refreshUntil: _d, before: _e, ...rest } = grant
-      return keys({ ...rest, used: now(), before: presented })
+      const { access: _a, accessUntil: _b, refresh: _c, refreshUntil: _d, before: _e, beforeUntil: _f, ...rest } = grant
+      // A renewal with the replaced key keeps that key's first deadline: retrying never stretches it.
+      const again = grant.before !== undefined && sameHash(grant.before, presented)
+      return keys({ ...rest, used: now(), before: presented, beforeUntil: again ? grant.beforeUntil : now() + BEFORE_MS })
     }
     return reply(400, { error: 'unsupported_grant_type' })
   }
@@ -243,9 +260,7 @@ export function createRemoteMcp(options: {
   const noteUse = (grant: Grant): void => {
     const at = now()
     // The app has what the last renewal gave it: the refresh key that renewal replaced renews nothing any more.
-    const retires = grant.before !== undefined
-    saved = { ...saved, grants: saved.grants.map((one) => (one.id === grant.id ? (({ before: _gone, ...kept }) => ({ ...kept, used: at }))(one) : one)) }
-    if (retires) { void persist().catch(() => undefined); tell() }
+    saved = { ...saved, grants: saved.grants.map((one) => (one.id === grant.id ? (({ before: _gone, beforeUntil: _until, ...kept }) => ({ ...kept, used: at }))(one) : one)) }
     if (usedTimer !== undefined) return
     usedTimer = setTimeout(() => { usedTimer = undefined; void persist().catch(() => undefined); tell() }, 60_000)
     usedTimer.unref?.()
@@ -312,7 +327,7 @@ export function createRemoteMcp(options: {
     },
     settings: (): RemoteMcpState => state(),
     /** The relay is told again, as the PC connects: it answers apps only while this says so. */
-    sync: async (): Promise<void> => { await options.open(saved.enabled).catch(() => false) },
+    sync: async (): Promise<void> => { await options.open(saved.enabled).catch(() => false); await shareKeys() },
     async setEnabled(next: unknown): Promise<RemoteMcpState> {
       message = undefined
       if (typeof next !== 'boolean') return state()
@@ -330,12 +345,15 @@ export function createRemoteMcp(options: {
         await options.open(false).catch(() => false)
       }
       await persist().catch(() => { message = 'The setting could not be saved. It may change back when Locust restarts.' })
+      if (saved.enabled) await shareKeys()
       tell()
       return state()
     },
     async remove(id: unknown): Promise<RemoteMcpState> {
       saved = { ...saved, grants: saved.grants.filter((grant) => grant.id !== id) }
       await persist().catch(() => undefined)
+      // The relay stops answering this app's hello too, even if the computer is off from now on.
+      await shareKeys()
       tell()
       return state()
     },

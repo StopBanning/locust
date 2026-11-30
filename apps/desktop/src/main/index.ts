@@ -10696,6 +10696,7 @@ if (!ownsSingleInstanceLock) {
       call: (name, args) => mcpTools(name, args),
       address: () => phoneAnywhere.mcpAddress(),
       open: (on) => phoneAnywhere.mcpOpen(on),
+      share: (keys) => phoneAnywhere.mcpKeys(keys),
       computer: () => computerLabel(hostname(), process.platform),
       refusal: () => policyFeatureRefusal(organizationPolicy, 'otherApps') ?? policyFeatureRefusal(organizationPolicy, 'phone'),
       changed: (state) => { if (approvalWindow !== undefined && !approvalWindow.isDestroyed() && !approvalWindow.webContents.isDestroyed()) approvalWindow.webContents.send(REMOTE_MCP_CHANGED, state) },

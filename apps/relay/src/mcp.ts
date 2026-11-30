@@ -1,5 +1,5 @@
 import type { Peer, RoomHost } from './room-core.js'
-import { TOKEN, type RelayFrame } from './protocol.js'
+import { TOKEN, type McpKey, type RelayFrame } from './protocol.js'
 
 /**
  * OTHER APPS, FROM ANYWHERE (0.841). Claude on the web, Claude Duet, and any app that takes a remote MCP server, reach
@@ -20,7 +20,8 @@ import { TOKEN, type RelayFrame } from './protocol.js'
  *   - While the computer is off (30 Nov 2026): an app's hello (initialize, tools/list, ping, a notification) is answered
  *     here with what the PC last answered it, so the app keeps Locust connected instead of giving up on it for good;
  *     a tool call still says the computer is off. Kept for that: the PC's last two answers, which name the computer and
- *     the tools, and the SHA-256 of keys the PC accepted, never a key. A key the PC refuses is forgotten here at once.
+ *     the tools, and the list of live keys the PC sends (`mcp-keys`): their SHA-256 and when each runs out, never a
+ *     key. Only a key on that list is answered, so Remove, a renewal or Off on the PC ends it here at once.
  */
 
 /** An ask the PC answers by name: 12 random bytes. */
@@ -45,9 +46,12 @@ const HOUR_MS = 60 * 60_000
 const KEY = 'mcp'
 /** The PC's last hello answers and the keys it accepted, by hash: what stands in for it while it is off. */
 const HELLO = 'mcp-hello'
-/** Keys remembered at once: one per app session's key, the oldest goes first. */
-export const MAX_HELLO_KEYS = 20
-interface McpHello { readonly keys: readonly string[]; readonly initialize?: unknown; readonly tools?: unknown }
+/** How long an app's hello waits for the PC before the relay answers it, for a key the PC listed: an app gives up on a
+ * hello well before a tool call's MCP_ASK_MS, and a frozen Locust would cost it the connector. */
+export const HELLO_WAIT_MS = 4_000
+/** The methods of an app's hello: what the relay may answer for the PC. */
+export const HELLO_METHODS: readonly string[] = ['initialize', 'tools/list', 'ping']
+interface McpHello { readonly keys: readonly McpKey[]; readonly initialize?: unknown; readonly tools?: unknown }
 
 /** A JSON-RPC request's method and id, or undefined when it is not one. */
 function rpcOf(body: string): { readonly method: string; readonly id: unknown } | undefined {
@@ -139,38 +143,51 @@ export function mcpRoom(host: RoomHost & { readonly exists: () => Promise<boolea
       await host.store.delete([KEY, HELLO])
     },
 
-    /**
-     * The PC's answer to an app's request, seen on its way back: a key it accepted is remembered by hash, with its hello
-     * answers; a key it refused is forgotten. Written only when something changed, so a call is not a storage write.
-     */
-    async noteAnswer(auth: string, body: string, status: number, answer: string): Promise<void> {
-      if (status !== 200 && status !== 202 && status !== 401) return
-      const hash = await host.sha256(auth)
+    /** The PC's list of live keys: the only ones the relay answers a hello for. Kept only while it is on. */
+    async keys(keys: readonly McpKey[]): Promise<void> {
+      if ((await read()) === undefined) return
       const held = await readHello()
-      if (status === 401) {
-        if (held.keys.includes(hash)) await host.store.put(HELLO, { ...held, keys: held.keys.filter((one) => one !== hash) })
-        return
-      }
-      let next: McpHello = held.keys.includes(hash) ? held : { ...held, keys: [...held.keys, hash].slice(-MAX_HELLO_KEYS) }
+      await host.store.put(HELLO, { ...held, keys })
+    },
+
+    /**
+     * How long a request waits for the PC: a hello (initialize, tools/list, ping, a notification) for a key the PC listed
+     * waits HELLO_WAIT_MS, since an app gives up on it sooner than on a tool call and the relay can answer it; anything
+     * else waits MCP_ASK_MS.
+     */
+    async waitFor(auth: string, body: string): Promise<number> {
+      const method = rpcOf(body)?.method ?? ''
+      if (!HELLO_METHODS.includes(method) && !method.startsWith('notifications/')) return MCP_ASK_MS
+      const hash = await host.sha256(auth)
+      return (await readHello()).keys.some((key) => key.h === hash && key.until > host.now()) ? HELLO_WAIT_MS : MCP_ASK_MS
+    },
+
+
+    /**
+     * The PC's answer to an app's hello, seen on its way back: kept, to answer the next one while the PC is off. Written
+     * only when it changed, so a call is not a storage write.
+     */
+    async noteAnswer(body: string, status: number, answer: string): Promise<void> {
       const method = rpcOf(body)?.method
-      if (status === 200 && (method === 'initialize' || method === 'tools/list')) {
-        let result: unknown
-        try { result = (JSON.parse(answer) as Record<string, unknown>).result } catch { result = undefined }
-        const field = method === 'initialize' ? 'initialize' : 'tools'
-        if (result !== undefined && JSON.stringify(next[field]) !== JSON.stringify(result)) next = { ...next, [field]: result }
-      }
-      if (next !== held) await host.store.put(HELLO, next)
+      if (status !== 200 || (method !== 'initialize' && method !== 'tools/list') || (await read()) === undefined) return
+      let result: unknown
+      try { result = (JSON.parse(answer) as Record<string, unknown>).result } catch { result = undefined }
+      if (result === undefined) return
+      const held = await readHello()
+      const field = method === 'initialize' ? 'initialize' : 'tools'
+      if (JSON.stringify(held[field]) !== JSON.stringify(result)) await host.store.put(HELLO, { ...held, [field]: result })
     },
 
     /**
      * The computer is off or did not answer: an app's hello is answered with what the PC last said, for a key the PC
-     * accepted. Anything else, and any key it never accepted, is left to be told the computer is off.
+     * listed. Anything else, and any other key, is left to be told the computer is off.
      */
     async standIn(auth: string, body: string): Promise<{ readonly status: number; readonly body: string } | undefined> {
       const request = rpcOf(body)
       if (request === undefined) return undefined
+      const hash = await host.sha256(auth)
       const held = await readHello()
-      if (!held.keys.includes(await host.sha256(auth))) return undefined
+      if (!held.keys.some((key) => key.h === hash && key.until > host.now())) return undefined
       if (request.id === undefined) return request.method.startsWith('notifications/') ? { status: 202, body: '' } : undefined
       const result = request.method === 'initialize' ? held.initialize : request.method === 'tools/list' ? held.tools : request.method === 'ping' ? {} : undefined
       if (result === undefined) return undefined
