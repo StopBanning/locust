@@ -21,13 +21,15 @@ pub fn changes_from_hook(body: &Value, pid: Option<i32>) -> Vec<Change> {
         "PreToolUse" => Some(Some(Change::Active { key })),
         "PostToolUse" | "PostToolUseFailure" | "PermissionDenied" => Some(Some(Change::Answered { key })),
         "PermissionRequest" => Some(Some(Change::Asked { key, ask: permission_ask(body) })),
-        // `idle_prompt` gives nothing: Claude Code sends it 60 s after every Stop, so an ask would nag after every turn.
+        // `idle_prompt` is never an ask: Claude Code sends it 60 s after every Stop, so an ask would nag after every turn.
+        // It only lets a session stuck on Working (Esc mid-turn sends no Stop) fall back to Idle.
         // `permission_prompt` repeats the `PermissionRequest` that already asked.
         "Notification" => Some(match text(body, "notification_type") {
             Some("agent_needs_input" | "elicitation_dialog" | "elicitation_url_dialog") => {
                 let what = text(body, "message").unwrap_or_default().to_owned();
                 Some(Change::Asked { key, ask: Ask { kind: AskKind::Question, what } })
             }
+            Some("idle_prompt") => Some(Change::WaitingForInput { key }),
             _ => None,
         }),
         "Stop" => Some(Some(Change::Finished { key, last_said: text(body, "last_assistant_message").map(str::to_owned) })),
@@ -67,3 +69,7 @@ fn failure_text(body: &Value) -> String {
 #[cfg(test)]
 #[path = "a_claude_code_event_becomes_one_change_tests.rs"]
 mod a_claude_code_event_becomes_one_change_tests;
+
+#[cfg(test)]
+#[path = "an_esc_mid_turn_falls_back_to_idle_without_a_bubble_tests.rs"]
+mod an_esc_mid_turn_falls_back_to_idle_without_a_bubble_tests;

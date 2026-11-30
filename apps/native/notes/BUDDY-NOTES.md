@@ -37,7 +37,7 @@ Fields that differ from the plan's table, or that it does not mention:
 - `SessionEnd.reason` is `prompt_input_exit` for `/exit` and `other` for a closed terminal or a `--print` run.
 - Every event carries `session_id`, `transcript_path`, `cwd`; most also carry `prompt_id`, `permission_mode`,
   `effort`, `scratchpad_dir`. `SessionStart` carries `source` and `model`.
-- `idle_prompt` gives nothing beyond `Seen` and `StopFailure` shows `last_assistant_message` before `error` (controller rulings R9, R10).
+- `idle_prompt` is never an ask (it only drops a session stuck on Working to Idle), and `StopFailure` shows `last_assistant_message` before `error` (controller rulings R9, R10).
 
 ### Spike A, the closed port: PASS
 
@@ -130,20 +130,20 @@ folder. This lane does not touch `~/.claude`, so they are still there; they are 
 
 - Board: one row per session (`core/src/buddy/board.rs`), order Needs you, Blocked, Ready, Working, Idle; it keeps how long a turn took.
 - Words: the bubble title and body for each state, cut to fit (`words.rs`); a finish earns a bubble only after 60 s or more.
-- Events: each Claude Code hook payload becomes a board change (`events.rs`), tested on the recorded payloads.
+- Events: each Claude Code hook payload becomes a board change (`claude_events.rs`), tested on the recorded payloads.
 - Listener: a loopback-only server on 127.0.0.1:47615 that wants the token header and answers with an empty body.
-- Sweep: while something is Working or Needs you, a check every few seconds that clears dead sessions and answered asks.
+- Sweep: while something is Working or Needs you, a check every 5 s that clears dead sessions, and sets refused or cancelled asks to Idle (an allowed ask clears on its `PostToolUse`).
 - Hook setup: adds and removes the buddy's hooks in Claude Code's settings file, only when the person presses Add; backs the file up first.
 - Settings, quiet hours, speech: corner, pet or dot, quiet hours and spoken alerts, all saved, spoken alerts and quiet hours off by default.
 - Pet, bubble and list: the overlay draws the pet, one bubble, and a list of sessions with an Open button on each row.
 - Dot: a menu bar dot that takes the colour of what needs you most, with a menu of sessions and the switches.
 - Open and setup: Open brings the app that owns a session forward; the setup panel shows what is and is not installed.
 - App and login: `locust-native --buddy` (or the app launched by the buddy's name), plus an optional login item.
-- Nothing runs at rest: `next_wake_ms` returns nothing when no session is Working or Needs you and the pet has settled.
+- Nothing runs at rest: `next_wake_ms` returns nothing when no session is Working or Needs you and the pet has settled. A session left Working by an Esc in the middle of a turn counts as live until it falls back (see Known limits).
 
 ## Decisions made while building
 
-- R9: `idle_prompt` is ignored. It fires 60 s after every Stop, so using it would nag after every finish.
+- R9: `idle_prompt` is never an ask and never a bubble. It fires 60 s after every Stop, so using it would nag after every finish. The one thing it does: a session still shown Working falls back to Idle (an Esc in the middle of a turn sends no Stop); any other state is left as it is.
 - R10: for a failed turn the text is the last thing Claude said, else the error code (the code alone reads as "rate_limit").
 - R11: Esc or No at a prompt fires no hook, so the sweep sees the transcript move and sets the session to Idle (never to Working, which would stick).
 - R13: each task ran the focused tests, nextest and a release build; the full release test run happened once, at the end.
@@ -160,6 +160,8 @@ folder. This lane does not touch `~/.claude`, so they are still there; they are 
 - Cloud sessions are not covered; the hooks only run on this Mac.
 - The buddy's login item holds the app's path, so moving the app leaves it stale.
 - The sweep runs only while something is live; a Ready or Blocked session with a dead process is swept when the list opens.
+- Esc in the middle of a turn: Claude Code sends no Stop, so the session reads Working until `idle_prompt` arrives (in the spikes it came about 60 s after a Stop; not yet seen after a mid-turn Esc), or until the next prompt or exit. Until then the 5 s sweep keeps running, so "nothing runs at rest" holds only once that session falls back. Not checked either: whether a prompt sent within 60 s of a Stop still gets that Stop's `idle_prompt`; if so, a Working session reads Idle until its next tool event.
+- An allowed long command (a 10 min build, say) keeps the ask showing until it finishes: pressing Allow fires no hook, and the transcript does not move until `PostToolUse`. The buttons plan's held reply may fix this.
 
 ## Design to aim for (Colin, 30 Nov)
 
@@ -180,6 +182,8 @@ Nothing here was shown on Colin's screen; each of these needs his go-ahead.
 - The LaunchAgent on a real login.
 - The bubble's height with a two-line title and a long body.
 - The list when it has many sessions (rows may overflow).
+- A real wakeup measurement at rest (spec 6.8), measured the way the plan measured wakeups; to run during the screen trial. Only `next_wake_ms` is unit-tested.
+- Esc in the middle of a turn on a real session: whether `idle_prompt` follows, and how soon.
 
 ## How it was checked
 
@@ -187,4 +191,4 @@ Nothing here was shown on Colin's screen; each of these needs his go-ahead.
   recorded payloads from the spikes, with a control beside every negative assertion.
 - Headless view tests in `src/buddy_tests.rs`: the view drawn with `rune::Runtime` and read back, no window opened.
 - The idle test: `an_idle_buddy_schedules_nothing` and the settled-pet test.
-- The full gate on the last commit: see `task-12-report.md` for the nextest, release test and release build lines.
+- The full gate on each commit: nextest on the whole workspace and a release build; the full release test run once, at the last task. The lines are in the lane's own reports, not in this repo.

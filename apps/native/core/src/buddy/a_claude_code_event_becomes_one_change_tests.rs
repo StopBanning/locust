@@ -144,12 +144,16 @@ fn the_permission_notification_does_not_ask_twice() {
 }
 
 #[test]
-fn the_idle_notification_gives_nothing_beyond_seen() {
+fn the_idle_notification_is_never_an_ask() {
     // Claude Code sends it 60 s after every Stop, so an ask would nag after every turn.
-    only_seen(&fixture("Notification-idle_prompt"));
+    let body = fixture("Notification-idle_prompt");
+    let changes = changes_from_hook(&body, Some(7));
+    assert_eq!(changes.len(), 2, "{changes:?}");
+    assert_seen(&changes[0], &body, Some(7));
+    assert_eq!(changes[1], Change::WaitingForInput { key: key_of(&body) });
     // Control: a notification that is an ask does ask.
     let body = written("Notification", json!({"notification_type": "agent_needs_input", "message": "Pick one"}));
-    assert_eq!(changes_from_hook(&body, None).len(), 2);
+    assert!(matches!(changes_from_hook(&body, None)[1], Change::Asked { .. }));
 }
 
 #[test]

@@ -682,11 +682,12 @@ fn epoch_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
-/// The token in the hooks' header file (`Authorization: Bearer <token>`), when there is one.
+/// The token in the hooks' header file (`Authorization: Bearer <token>`), when it is one the listener can match: 64
+/// lowercase hex characters, as `new_token` makes. Anything else counts as no token, the same as a missing file.
 pub fn token_in_header_file(header_file: &Path) -> Option<String> {
     let text = std::fs::read_to_string(header_file).ok()?;
     let token = text.trim().strip_prefix("Authorization: Bearer ")?.trim();
-    (!token.is_empty() && token.chars().all(|c| c.is_ascii_hexdigit())).then(|| token.to_owned())
+    (token.len() == 64 && token.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))).then(|| token.to_owned())
 }
 
 /// The listener's token: the header file's, so hooks already set up reach this buddy; else a new one, kept in memory.

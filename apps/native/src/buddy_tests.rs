@@ -541,6 +541,26 @@ fn nothing_is_written_until_the_person_presses_add() {
 }
 
 #[test]
+fn a_header_token_the_listener_could_never_match_counts_as_none() {
+    let (_dir, paths) = temp_paths(None);
+    std::fs::create_dir_all(paths.header_file.parent().unwrap()).unwrap();
+    let with = |token: &str| {
+        std::fs::write(&paths.header_file, format!("Authorization: Bearer {token}\n")).unwrap();
+        token_in_header_file(&paths.header_file)
+    };
+    let good = "0123456789abcdef".repeat(4);
+    for bad in ["ABCDEF".repeat(10) + "ABCD", good.to_uppercase(), good[..63].to_owned(), format!("{good}0"), "abc123".into(), String::new()] {
+        assert_eq!(with(&bad), None, "{bad}");
+    }
+    // Control: 64 lowercase hex characters, the shape `new_token` makes and `bearer` accepts, are kept.
+    assert_eq!(with(&good), Some(good.clone()));
+    assert_eq!(with(&new_token()).map(|t| t.len()), Some(64));
+    // A missing file is no token, the same as a bad one.
+    std::fs::remove_file(&paths.header_file).unwrap();
+    assert_eq!(token_in_header_file(&paths.header_file), None);
+}
+
+#[test]
 fn the_setup_panel_shows_the_exact_lines() {
     let (_dir, paths) = temp_paths(Some(MINE));
     let mut s = setup_state(&paths);

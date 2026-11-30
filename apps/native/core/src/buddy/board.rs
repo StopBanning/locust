@@ -64,6 +64,9 @@ pub enum Change {
     Answered { key: Key },
     /// The turn was refused or cancelled at a prompt: Claude Code says nothing more, so the sweep infers it.
     Interrupted { key: Key },
+    /// Claude Code says it is waiting for the person (`idle_prompt`). On a Working session that means the turn ended
+    /// with no `Stop` (Esc in the middle of a turn); on any other state it is the usual reminder after a turn.
+    WaitingForInput { key: Key },
     Finished { key: Key, last_said: Option<String> },
     Failed { key: Key, error: String },
     Ended { key: Key },
@@ -78,6 +81,7 @@ impl Change {
             | Change::Asked { key, .. }
             | Change::Answered { key }
             | Change::Interrupted { key }
+            | Change::WaitingForInput { key }
             | Change::Finished { key, .. }
             | Change::Failed { key, .. }
             | Change::Ended { key } => key,
@@ -198,6 +202,14 @@ impl Board {
                 // Only a waiting session is cleared; this is not an answer and does not set the "over" flag.
                 if session.state == BuddyState::NeedsYou {
                     session.ask = None;
+                    set_state(session, BuddyState::Idle);
+                }
+                None
+            }
+            Change::WaitingForInput { .. } => {
+                // Never an ask and never a bubble: it comes after every turn. Only a session still shown Working falls
+                // back to Idle. The turn is not marked over, so a tool event that does follow wakes it again.
+                if session.state == BuddyState::Working {
                     set_state(session, BuddyState::Idle);
                 }
                 None
