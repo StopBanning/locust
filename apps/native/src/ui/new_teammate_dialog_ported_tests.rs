@@ -570,3 +570,20 @@ fn the_team_screen_opens_the_dialog_over_itself() {
     assert!(near(dialog.rect[0] + dialog.rect[2] / 2.0, scrim.rect[0] + scrim.rect[2] / 2.0), "centred");
     assert!(!rt.elements().into_iter().any(|e| e.key.as_deref() == Some("team-form") && e.rect[1] > scrim.rect[1] + scrim.rect[3]));
 }
+
+#[test]
+fn create_stays_off_while_the_name_is_another_teammates_in_any_case() {
+    // NewTeammateDialog.tsx:412-414 at 3f8b2e0b2: `taken` matches another teammate's name trimmed and in any case, and
+    // `canCreate` needs `taken === undefined`: a second Wren would make both unreachable by name (A2.18).
+    let mut s = state(None);
+    s.people_panel.team = json!({ "teammates": [wren()] });
+    s.people_panel.fields[0] = field(" wREN ");
+    let rt = draw(s);
+    assert!(in_state(&rt, "team-save", "disabled"), "Create stays off for a name another teammate has");
+    // The same dialog with a free name can create: the check is the name, not the dialog.
+    let mut s = state(None);
+    s.people_panel.team = json!({ "teammates": [wren()] });
+    s.people_panel.fields[0] = field("Ada");
+    let rt = draw(s);
+    assert!(!in_state(&rt, "team-save", "disabled"), "Create is on for a free name");
+}
