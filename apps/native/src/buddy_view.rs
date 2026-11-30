@@ -159,7 +159,10 @@ fn plain_button(p: &Palette, key: &str, label: &str) -> El {
 /// key focus.
 fn setup(s: &State, p: &Palette) -> El {
     let present = matches!(s.hooks, Status::Present { .. } | Status::Partly);
-    let usable = hook_setup::header_file_is_usable(&s.paths.header_file);
+    let usable = match buddy::setup_blocker(&s.paths) {
+        Some(blocker) => Err(blocker),
+        None => hook_setup::header_file_is_usable(&s.paths.header_file),
+    };
     let shown = match &usable {
         Ok(()) => text(hook_setup::shown_to_the_person(s.settings.port, &s.paths.header_file)).font(MONO).color(p.secondary).w_full().wrap_anywhere().selectable(true),
         Err(error) => text(error.clone()).font(type_::LABEL).color(p.red).w_full().wrap(),

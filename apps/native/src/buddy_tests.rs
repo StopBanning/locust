@@ -660,9 +660,12 @@ fn an_ask_with_no_app_to_open_says_where_it_is() {
     let body = body_of(&s);
     assert_eq!(body.lines().nth(1), Some("In /Users/someone/now-coding"), "{body}");
     assert_eq!(body.lines().next(), first.lines().next());
-    // Pressed again, the line is not added twice.
-    open_in_app(&mut s, &key(SESSION), &|_| None, &|_| false);
-    assert_eq!(body_of(&s), body);
+    assert_eq!(state_of(&s, SESSION), Some(BuddyState::NeedsYou));
+    // Pressed again, Open is not a dead button: the line is not added twice, and the bubble is opened away.
+    assert!(!open_in_app(&mut s, &key(SESSION), &|_| None, &|_| false));
+    assert!(s.bubble.is_none());
+    // Control: an ask stays asking when opened.
+    assert_eq!(state_of(&s, SESSION), Some(BuddyState::NeedsYou));
 
     // Control: with no pid at all the same line is there.
     let mut s = new_state();
@@ -687,6 +690,10 @@ fn an_ask_with_no_app_to_open_says_where_it_is() {
     assert!(!open_in_app(&mut s, &key(SESSION), &|_| None, &|_| false));
     assert_eq!(state_of(&s, SESSION), Some(BuddyState::Ready));
     assert!(body_of(&s).ends_with("In /Users/someone/now-coding"), "{}", body_of(&s));
+    // The second press clears the finish.
+    open_in_app(&mut s, &key(SESSION), &|_| None, &|_| false);
+    assert!(s.bubble.is_none());
+    assert_eq!(state_of(&s, SESSION), Some(BuddyState::Idle));
     // Control: with no bubble on show (a list row), a failed Open marks it seen as it always did.
     bubble_pressed(&mut s);
     on_event(&mut s, fixture(PROMPT), Some(4242), &at(T0 + 200_000, NOON));
@@ -694,4 +701,92 @@ fn an_ask_with_no_app_to_open_says_where_it_is() {
     s.bubble = None;
     open_in_app(&mut s, &key(SESSION), &|_| None, &|_| false);
     assert_eq!(state_of(&s, SESSION), Some(BuddyState::Idle));
+}
+
+#[test]
+fn a_failed_restart_never_leaves_the_buddy_deaf() {
+    use std::sync::Mutex;
+    let live = Mutex::new("old".to_owned());
+    let events = RefCell::new(Vec::<String>::new());
+    // The system will not give the port to the new token (but will to the old one).
+    let start = |token: &str| {
+        events.borrow_mut().push(format!("listen {token}"));
+        if token == "new" { Err("Another program holds port 47615.".to_owned()) } else { Ok(()) }
+    };
+    let stop = || events.borrow_mut().push("stopped".to_owned());
+    let error = restart_with(&live, "new", &stop, &start).expect_err("the new token could not be bound");
+    assert_eq!(*events.borrow(), ["stopped", "listen new", "listen old"], "a listener is back, on the old token");
+    assert!(error.contains("Another program holds port") && error.contains("still listening with its old login token"), "{error}");
+    assert!(!error.contains("Nothing was changed"));
+    assert_eq!(*live.lock().unwrap(), "old");
+
+    // Control: a restart that works keeps the new token as the live one, and listens once.
+    events.borrow_mut().clear();
+    assert!(restart_with(&live, "fine", &stop, &start).is_ok());
+    assert_eq!(*events.borrow(), ["stopped", "listen fine"]);
+    assert_eq!(*live.lock().unwrap(), "fine");
+
+    // Control: when going back fails too, it says so.
+    let none = |_: &str| Err("no port".to_owned());
+    let error = restart_with(&live, "x", &stop, &none).expect_err("neither binds");
+    assert!(error.contains("not listening until it is started again"), "{error}");
+}
+
+#[test]
+fn a_relative_settings_path_is_refused() {
+    let (_dir, mut paths) = temp_paths(Some(MINE));
+    let good = paths.settings.clone();
+    paths.settings = PathBuf::from("settings.json");
+    let mut s = setup_state(&paths);
+    let error = setup_confirmed(&mut s, &paths, NOW).expect_err("a relative path is refused");
+    assert!(error.contains("no home folder"), "{error}");
+    assert!(!paths.header_file.exists() && !Path::new("settings.json").exists());
+    s.panel = Panel::Setup;
+    let all = drawn(s);
+    assert!(has(&all, &error) && !has(&all, "Add these lines"), "{:?}", words_in(&all));
+    assert!(removal_confirmed(&mut setup_state(&paths), &paths, NOW).is_err());
+    // Control: the same state with a full path installs.
+    paths.settings = good;
+    assert!(setup_confirmed(&mut setup_state(&paths), &paths, NOW).is_ok());
+}
+
+#[test]
+fn an_older_read_of_the_settings_cannot_undo_a_press() {
+    let (_dir, paths) = temp_paths(Some(MINE));
+    let mut s = setup_state(&paths);
+    let asked_at = s.hooks_gen;
+    setup_confirmed(&mut s, &paths, NOW).unwrap();
+    assert!(matches!(s.hooks, Status::Present { .. }));
+    // The read that was asked for before the press comes back, saying Absent.
+    assert!(!hooks_read_done(&mut s, asked_at, Status::Absent));
+    assert!(matches!(s.hooks, Status::Present { .. }), "still present");
+    // Control: a read asked for after the press is taken.
+    let now_at = s.hooks_gen;
+    assert!(hooks_read_done(&mut s, now_at, Status::Absent));
+    assert_eq!(s.hooks, Status::Absent);
+}
+
+#[test]
+fn the_front_app_is_looked_up_only_when_a_finish_pops() {
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = calls.clone();
+    let mut s = new_state();
+    s.app_lookup = Some(Box::new(move |_| {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        (Some(3), Some(3))
+    }));
+    on_event(&mut s, fixture(PROMPT), Some(4242), &at(T0, NOON));
+    on_event(&mut s, fixture(PERMISSION), Some(4242), &at(T0 + 1_000, NOON));
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0, "prompts and asks ask nothing");
+    assert!(s.bubble.is_some());
+    // Control: a long finish looks it up once, and its own app in front keeps the bubble away.
+    let mut s2 = new_state();
+    let count = calls.clone();
+    s2.app_lookup = Some(Box::new(move |_| {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        (Some(3), Some(3))
+    }));
+    finished_after(&mut s2, 61_000);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(s2.bubble.is_none());
 }
