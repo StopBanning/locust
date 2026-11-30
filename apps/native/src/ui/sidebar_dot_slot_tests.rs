@@ -3,7 +3,8 @@
 //! the tone status.ts `missionPhaseView` gives its phase: amber while it needs you, the footprint empty while it runs,
 //! red failed or interrupted, muted cancelled, amber for an incomplete record, and the completed one quiet
 //! (`.lc-conv .lc-dot.is-quiet { background: transparent }`). No Electron test pins the drawing; these measure it.
-//! Colin's approved green "finished while you were away" dot takes the same slot.
+//! Round 22 ("a port is a port") took out the green "finished while you were away" dot Rust had added: Electron's
+//! Sidebar.tsx:976-985 draws only the amber, working and phase-tone dots, so an unseen finish wears the quiet dot.
 use super::*;
 use rune::{Env, Runtime};
 
@@ -94,22 +95,24 @@ fn the_dots_colour_is_the_tone_electron_gives_the_phase() {
     assert_eq!(live.fill.a, 0.0, "running: the footprint, empty, while the title shimmers");
 }
 
-// The order Sidebar.tsx and `missionPhaseView` decide it in, with Colin's unseen mark where Electron draws nothing to
-// say (a quiet or cancelled dot), never over red or amber.
+// The order Sidebar.tsx:976-985 and `missionPhaseView` decide it in. (The fourth argument, whether the finish had been
+// seen, went with Rust's own unseen mark in round 22: Electron's choice never reads it.)
 #[test]
 fn which_dot_a_row_wears() {
-    assert_eq!(row_dot_of("running", true, 0, true), RowDot::NeedsYou);
-    assert_eq!(row_dot_of("running", false, 2, true), RowDot::Working);
-    assert_eq!(row_dot_of("failed", false, 0, true), RowDot::Red);
-    assert_eq!(row_dot_of("interrupted", false, 0, false), RowDot::Red);
-    assert_eq!(row_dot_of("completed", false, 1, true), RowDot::Incomplete);
-    assert_eq!(row_dot_of("completed", false, 0, true), RowDot::Unseen);
-    assert_eq!(row_dot_of("cancelled", false, 0, true), RowDot::Unseen);
-    assert_eq!(row_dot_of("cancelled", false, 0, false), RowDot::Cancelled);
-    assert_eq!(row_dot_of("completed", false, 0, false), RowDot::Quiet);
+    assert_eq!(row_dot_of("running", true, 0), RowDot::NeedsYou);
+    assert_eq!(row_dot_of("running", false, 2), RowDot::Working);
+    assert_eq!(row_dot_of("failed", false, 0), RowDot::Red);
+    assert_eq!(row_dot_of("interrupted", false, 0), RowDot::Red);
+    assert_eq!(row_dot_of("completed", false, 1), RowDot::Incomplete);
+    // Sidebar.tsx:976-985: a completed row is the quiet dot and a cancelled one muted, seen or not.
+    assert_eq!(row_dot_of("completed", false, 0), RowDot::Quiet);
+    assert_eq!(row_dot_of("cancelled", false, 0), RowDot::Cancelled);
+    assert_eq!(row_dot_of("cancelled", false, 0), RowDot::Cancelled);
+    assert_eq!(row_dot_of("completed", false, 0), RowDot::Quiet);
 }
 
-// Colin's approved mark (sidebar_unseen_tests.rs), in the left slot: green and said, where the quiet dot would be.
+// Sidebar.tsx:976-985 (round 22): a finish not yet seen keeps the quiet dot in the left slot, as Electron's row does;
+// no green mark, nothing said.
 #[test]
 fn colins_unseen_dot_takes_the_left_slot() {
     let mut s = wren();
@@ -119,8 +122,8 @@ fn colins_unseen_dot_takes_the_left_slot() {
     let rt = draw(s);
     let away = dot_of(&rt, "away");
     let here = dot_of(&rt, "here");
-    assert_eq!(away.key.as_deref(), Some("conversation-unseen-dot-away"));
-    assert_eq!(away.fill, Palette::new(true).green);
-    assert_eq!(away.label.as_deref(), Some("Finished while you were away"));
+    assert_eq!(away.key.as_deref(), Some("conversation-dot-away"));
+    assert_eq!(away.fill.a, 0.0, "the quiet dot: the footprint stays, the colour goes");
+    assert_eq!(away.label, None);
     assert_eq!(away.rect[0], here.rect[0], "the slot the quiet dot holds on the next row");
 }

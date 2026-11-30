@@ -116,7 +116,7 @@ const WRITES_ITS_OWN_SIZE: &[(&str, usize)] = &[
     ("scout_cards.rs", 28),
     ("scout_setting.rs", 3),
     ("setup_card.rs", 1),
-    ("sidebar.rs", 8),
+    ("sidebar.rs", 4),
     ("sidebar_rooms.rs", 1),
     ("terminal_panel.rs", 1),
     ("thread_view.rs", 3),
