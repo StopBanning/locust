@@ -465,16 +465,19 @@ fn plan_card(s: &State, id: &str, steps: &[ledger::PlanStep], finished: bool, st
     use crate::look::orb::{Surface, view as orb};
     let underway = underway && !finished;
     let head_orb = underway.then(|| orb(format!("{id}/plan-head-orb"), "solving", Surface::PlanHead, s, p.dark)).flatten();
+    // `.lc-plancard__head { justify-content: space-between; gap: var(--lc-space-4) }`: its children spread across the
+    // card, so with the orb (three children) "PLAN" stands in the middle, and without it "PLAN" is left, the count right.
     let head = row()
         .w_full()
         .center_y()
+        .justify_between()
         .py(8.0)
         .px(12.0)
         .gap(8.0)
         .children(head_orb)
         .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
-        .child(text("PLAN").font(mono(11.5).tracking(0.9)).color(l.c("text-muted")).grow(1.0))
-        .child(counts);
+        .child(text("PLAN").font(mono(11.5).tracking(0.9)).color(l.c("text-muted")).key(format!("{id}/plan-head-word")))
+        .child(counts.key(format!("{id}/plan-head-counts")));
     let mut list = col().w_full().gap(8.0).pt(12.0).px(12.0).pb(12.0);
     for (index, step) in steps.iter().enumerate() {
         let running = step.state == "running" && !finished;

@@ -1614,3 +1614,27 @@ pub(super) fn thread_failed_scene(s: &mut State) {
     }
     s.flight = None;
 }
+
+/// The rich turn with its live line up, dark: a planned step running ("Check the result · step 2 of 3", missionView.ts
+/// `planAction`/`planAside`) and the plan card's head underway (its orb, PLAN, the count). Electron's `thread-rich`
+/// turn is live, so electron-refs.mjs's `thread-plan` is that turn. The line is read from the turn's opening events:
+/// every later row finishes what it starts, so it leaves no call open and no step running.
+///
+/// The plan rides as `{"plan": {"plan": [...]}}` here: core's live line (thread_view.rs `plan_step`) reads only that
+/// shape, where Electron's `readPlan` (missionView.ts:1397) also takes the bare list thread_rich_scene's row carries.
+/// That core gap is outside this lane; the scene shows what the window draws once core has the step.
+pub(super) fn thread_plan_scene(s: &mut State) {
+    thread_rich_scene(s);
+    let began = (chrono::Utc::now() - chrono::Duration::seconds(3)).to_rfc3339();
+    let events = [
+        serde_json::json!({"type": "run.started", "occurredAt": began, "payload": {}}),
+        serde_json::json!({"type": "plan.updated", "occurredAt": began, "payload": {"itemId": "plan", "plan": {"plan": [
+            {"step": "Read the fixture", "status": "completed"},
+            {"step": "Check the result", "status": "in_progress"},
+            {"step": "Write the report", "status": "pending"},
+        ]}}}),
+    ];
+    if let Some(pane) = s.ledger.as_mut() {
+        pane.snapshot.live = locust_core::thread_view::live_line(&events, true, &began, false);
+    }
+}
