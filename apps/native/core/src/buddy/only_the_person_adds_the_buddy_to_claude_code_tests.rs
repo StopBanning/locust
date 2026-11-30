@@ -163,6 +163,75 @@ fn the_token_is_never_in_the_settings_file() {
     let settings = dir.join("settings.json");
     assert!(install(&settings, 47_615, &quoted, &dir.join("backups"), "t1").is_err());
     assert!(!settings.exists());
+    // A relative header file path is refused too; Control: the absolute one is fine.
+    assert!(install(&settings, 47_615, Path::new("header"), &dir.join("backups"), "t1").is_err());
+    assert!(!settings.exists());
+    assert!(header_file_is_usable(&header).is_ok());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn the_backup_and_the_new_file_are_private_and_no_earlier_backup_is_lost() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_folder();
+    let settings = dir.join("settings.json");
+    let backups = dir.join("backups");
+    let header = dir.join("header");
+    std::fs::write(&settings, "{\"model\": \"first\"}").unwrap();
+    std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let first = install(&settings, 47_615, &header, &backups, "same").unwrap();
+    assert_eq!(std::fs::metadata(&first).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(std::fs::metadata(&settings).unwrap().permissions().mode() & 0o777, 0o640);
+    // The same stamp again must not overwrite the first original.
+    let second = install(&settings, 47_616, &header, &backups, "same").unwrap();
+    assert_ne!(first, second);
+    assert_eq!(std::fs::read_to_string(&first).unwrap(), "{\"model\": \"first\"}");
+    // Control: a created file is owner-only.
+    let fresh = dir.join("fresh.json");
+    install(&fresh, 47_615, &header, &backups, "t").unwrap();
+    assert_eq!(std::fs::metadata(&fresh).unwrap().permissions().mode() & 0o777, 0o600);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_settings_file_stays_a_link() {
+    let dir = temp_folder();
+    let target = dir.join("dotfiles").join("settings.json");
+    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+    std::fs::write(&target, serde_json::to_string(&persons_own()).unwrap()).unwrap();
+    let link = dir.join("settings.json");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let header = dir.join("header");
+    let backups = dir.join("backups");
+    install(&link, 47_615, &header, &backups, "t1").unwrap();
+    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    // Control: the target's content is what changed.
+    let in_target: Value = serde_json::from_slice(&std::fs::read(&target).unwrap()).unwrap();
+    assert_eq!(status(&in_target), Status::Present { port: 47_615 });
+    remove(&link, &backups, "t2").unwrap();
+    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    let in_target: Value = serde_json::from_slice(&std::fs::read(&target).unwrap()).unwrap();
+    assert_eq!(in_target, persons_own());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn taking_out_what_is_not_there_writes_nothing() {
+    let dir = temp_folder();
+    let settings = dir.join("settings.json");
+    let backups = dir.join("backups");
+    std::fs::write(&settings, "{\"hooks\": {}}").unwrap();
+    remove(&settings, &backups, "t1").unwrap();
+    assert_eq!(std::fs::read(&settings).unwrap(), b"{\"hooks\": {}}");
+    assert!(!backups.exists());
+    // Control: with one of ours present, remove does rewrite and back up.
+    let header = dir.join("header");
+    std::fs::write(&settings, serde_json::to_string(&with_ours(&json!({"hooks": {}}), 47_615, &header)).unwrap()).unwrap();
+    remove(&settings, &backups, "t2").unwrap();
+    assert!(backups.exists());
+    assert_eq!(status(&serde_json::from_slice::<Value>(&std::fs::read(&settings).unwrap()).unwrap()), Status::Absent);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

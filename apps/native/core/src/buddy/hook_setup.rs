@@ -43,11 +43,12 @@ pub fn header_file_text(token: &str) -> String {
     format!("Authorization: Bearer {token}\n")
 }
 
-/// A header file path is placed inside single quotes in a shell command, so it may hold spaces but no single quote.
+/// A header file path is placed inside single quotes in a shell command, so it may hold spaces but no single quote;
+/// it must be absolute, because the hook runs from whatever folder Claude Code is in.
 pub fn header_file_is_usable(header_file: &Path) -> Result<(), String> {
     match header_file.to_str() {
-        Some(text) if !text.contains('\'') => Ok(()),
-        _ => Err("The buddy's header file path has a quote mark or an odd character in it. Nothing was changed.".to_string()),
+        Some(text) if !text.contains('\'') && header_file.is_absolute() => Ok(()),
+        _ => Err("The buddy's header file path has a quote mark or an odd character in it, or is not a full path. Nothing was changed.".to_string()),
     }
 }
 
@@ -209,60 +210,117 @@ fn read_settings(path: &Path) -> Result<(Value, Option<Vec<u8>>), String> {
     Ok((value, bytes))
 }
 
-fn backup_path(backups: &Path, now: &str) -> PathBuf {
-    let safe: String = now.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '-' }).collect();
-    backups.join(format!("claude-settings-{safe}.json"))
+/// Creates a new file that nobody else can read before it is complete: `create_new` refuses an existing file or a
+/// planted symlink at the name, and on unix the file is made with `mode` from the start.
+fn create_private(path: &Path, mode: u32) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(mode);
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    options.open(path)
 }
 
-/// Copies the original bytes aside, then replaces the file through a temp file in the same folder and a rename,
-/// keeping the original's permissions.
-fn write_safely(path: &Path, original: Option<&[u8]>, new: &Value, backup: &Path) -> Result<(), String> {
-    let fail = |what: &str, e: std::io::Error| format!("Claude Code's settings file could not be written ({what}: {e}). Nothing was changed.");
-    if let Some(original) = original {
-        if let Some(dir) = backup.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| fail("backup folder", e))?;
+/// Copies the original bytes to `<backups>/claude-settings-<now>.json` (owner-only); when that name is taken, a
+/// numeric suffix is added so an earlier original is never overwritten. Returns the path made.
+fn write_backup(backups: &Path, now: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+    std::fs::create_dir_all(backups)?;
+    let safe: String = now.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '-' }).collect();
+    for n in 0u32.. {
+        let name = if n == 0 { format!("claude-settings-{safe}.json") } else { format!("claude-settings-{safe}-{n}.json") };
+        let path = backups.join(name);
+        match create_private(&path, 0o600) {
+            Ok(mut file) => {
+                if let Err(e) = file.write_all(bytes) {
+                    let _ = std::fs::remove_file(&path);
+                    return Err(e);
+                }
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
         }
-        std::fs::write(backup, original).map_err(|e| fail("backup", e))?;
     }
-    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    unreachable!("the suffix loop only ends by returning")
+}
+
+/// The file to replace: a symlinked settings file (a dotfile manager's) is written through to its target, so the link
+/// survives.
+fn real_target(path: &Path) -> std::io::Result<PathBuf> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => std::fs::canonicalize(path),
+        _ => Ok(path.to_path_buf()),
+    }
+}
+
+/// Copies the original bytes aside (when there is an original), then replaces the file through a private temp file in
+/// the same folder and a rename, keeping the original's permissions. Returns the backup path, or `None` without one.
+fn write_safely(path: &Path, original: Option<&[u8]>, new: &Value, backups: &Path, now: &str) -> Result<Option<PathBuf>, String> {
+    use std::io::Write;
+    static NEXT_TEMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let fail = |what: &str, e: std::io::Error| format!("Claude Code's settings file could not be written ({what}: {e}). Nothing was changed.");
+    let target = real_target(path).map_err(|e| fail("symlink", e))?;
+    let backup = match original {
+        Some(bytes) => Some(write_backup(backups, now, bytes).map_err(|e| fail("backup", e))?),
+        None => None,
+    };
+    let dir = target.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir).map_err(|e| fail("settings folder", e))?;
     let mut text = serde_json::to_string_pretty(new).map_err(|e| format!("The settings could not be written: {e}"))?;
     text.push('\n');
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let temp = dir.join(format!(".{name}.locust-buddy-{}.tmp", std::process::id()));
+    let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+    let unique = NEXT_TEMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let temp = dir.join(format!(".{name}.locust-buddy-{}-{unique}-{nanos}.tmp", std::process::id()));
+    let original_permissions = std::fs::metadata(&target).ok().map(|m| m.permissions());
+    #[cfg(unix)]
+    let mode = {
+        use std::os::unix::fs::PermissionsExt;
+        original_permissions.as_ref().map_or(0o600, |p| p.mode() & 0o777)
+    };
+    #[cfg(not(unix))]
+    let mode = 0o600;
     let result = (|| {
-        std::fs::write(&temp, text)?;
-        if let Ok(meta) = std::fs::metadata(path) {
-            std::fs::set_permissions(&temp, meta.permissions())?;
+        create_private(&temp, mode)?.write_all(text.as_bytes())?;
+        if let Some(permissions) = original_permissions {
+            std::fs::set_permissions(&temp, permissions)?;
         }
-        std::fs::rename(&temp, path)
+        std::fs::rename(&temp, &target)
     })();
-    result.map_err(|e| {
-        let _ = std::fs::remove_file(&temp);
-        fail("write", e)
-    })
+    match result {
+        Ok(()) => Ok(backup),
+        Err(e) => {
+            let _ = std::fs::remove_file(&temp);
+            Err(fail("write", e))
+        }
+    }
 }
 
-/// Adds our lines to the settings file at `path`. The original is copied to `<backups>/claude-settings-<now>.json`
-/// first and that path is returned. When the file did not exist there is nothing to copy, so no backup is made
-/// (the returned path then names a file that does not exist) and the file is created holding only our lines.
+/// Adds our lines to the settings file at `path`. The original is copied (owner-only) to
+/// `<backups>/claude-settings-<now>.json`, with a numeric suffix if that name is taken, and the path made is returned.
+/// When the file did not exist there is nothing to copy, so no backup is made (the returned path then names a file
+/// that does not exist) and the file is created, owner-only, holding only our lines. A symlinked settings file is
+/// written through to its target.
 pub fn install(path: &Path, port: u16, header_file: &Path, backups: &Path, now: &str) -> Result<PathBuf, String> {
     header_file_is_usable(header_file)?;
     let (settings, original) = read_settings(path)?;
-    let backup = backup_path(backups, now);
-    write_safely(path, original.as_deref(), &with_ours(&settings, port, header_file), &backup)?;
-    Ok(backup)
+    let made = write_safely(path, original.as_deref(), &with_ours(&settings, port, header_file), backups, now)?;
+    Ok(made.unwrap_or_else(|| backups.join(format!("claude-settings-{now}.json"))))
 }
 
-/// Takes exactly our lines out of the settings file at `path`, after copying the original to
-/// `<backups>/claude-settings-<now>.json`. A missing file, or one with none of ours, is left alone.
+/// Takes exactly our lines out of the settings file at `path`, after copying the original to the backups folder as
+/// [`install`] does. Nothing is written, and no backup made, unless at least one of our lines is there.
 pub fn remove(path: &Path, backups: &Path, now: &str) -> Result<(), String> {
     let (settings, original) = read_settings(path)?;
-    let cleaned = without_ours(&settings);
-    if original.is_none() || cleaned == settings {
+    if original.is_none() || status(&settings) == Status::Absent {
         return Ok(());
     }
-    write_safely(path, original.as_deref(), &cleaned, &backup_path(backups, now))
+    write_safely(path, original.as_deref(), &without_ours(&settings), backups, now).map(|_| ())
 }
 
 #[cfg(test)]
