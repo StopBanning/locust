@@ -63,18 +63,19 @@ pub(super) fn ability_heading(name: &str, said: &serde_json::Value, now: chrono:
 
 /// Ask every agent again, in the background. Tests never run real agents: they set the results themselves.
 pub(super) fn request(s: &mut State) {
-    if let Some(store) = &s.data {
-        let from_store = locust_core::limits::limited_runtimes(store);
-        if !from_store.is_empty()
-            || !cfg!(test)
-            || store.root().join("mission-ledger").exists()
-            || store.electron().join("mission-ledger").exists()
-        {
-            s.limited_runtimes = from_store;
-        }
+    if !s.limits_job.is_pending() && let Some(store) = &s.data {
+        s.limits_job.request_opt(store.clone(), |store| {
+            let limited = locust_core::limits::limited_runtimes(&store);
+            (!limited.is_empty()
+                || !cfg!(test)
+                || store.root().join("mission-ledger").exists()
+                || store.electron().join("mission-ledger").exists())
+                .then_some(limited)
+        });
     }
+    let now = chrono::Utc::now().timestamp_millis();
     s.limited_runtimes.retain(|_, said| {
-        !locust_core::limits::limit_has_reset(said, chrono::Utc::now().timestamp_millis())
+        !locust_core::limits::limit_has_reset(said, now)
     });
     let Some(service) = discovery() else { return };
     if !s.settings_panel.agents_job.is_pending() {
@@ -1287,11 +1288,18 @@ mod tests {
         write_out(future_out);
 
         let mut s = State::default();
+        s.demo = true;
         s.data = Some(store);
+        let (wake, woke) = std::sync::mpsc::channel();
+        s.limits_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
+        crate::home_panel::open_home(&mut s);
+        assert!(s.home.home_open, "the Home press selects its page immediately");
+        assert!(s.limited_runtimes.is_empty(), "the Home press completed a quota ledger read on the window thread");
         s.settings_panel.agents = Some(vec![found_agent("antigravity", "Antigravity")]);
-        request(&mut s);
 
         let mut rt = rune::Runtime::new(s, |s, _| section(s, &Palette::new(true)), (1100.0, 780.0), rune::Env::new(true, 1.0));
+        rt.poll = Some(|s, _, _| crate::take_limits(s));
+        woke.recv_timeout(std::time::Duration::from_secs(20)).expect("the quota read wakes the window");
         rt.frame(0.0);
         let texts = |rt: &rune::Runtime<State>| -> String {
             rt.elements().into_iter().filter_map(|e| e.text).collect::<Vec<_>>().join(" | ")
@@ -1303,11 +1311,34 @@ mod tests {
         // Once the reset time the limit named is in the past, refreshing lifts AT LIMIT back to READY.
         write_out("Antigravity's quota is used up · resets 2020-11-22T05:28:22Z");
         rt.update(|s, _| request(s));
+        woke.recv_timeout(std::time::Duration::from_secs(20)).expect("the refreshed quota read wakes the window");
         rt.frame(0.05);
         let drawn = texts(&rt);
         assert!(!drawn.contains("AT LIMIT"), "{drawn}");
         assert!(drawn.contains("READY"), "{drawn}");
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_agents_refresh_keeps_the_pending_quota_read() {
+        let root = std::env::temp_dir().join(format!("locust-agents-limit-pending-{}", locust_core::invariants::unique_nanos()));
+        let store = locust_core::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        store.ledger_dir().unwrap();
+        let mut s = State::default();
+        s.data = Some(store);
+        let (wake, woke) = std::sync::mpsc::channel();
+        s.limits_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
+        let (release, wait) = std::sync::mpsc::channel();
+        s.limits_job.request((), move |()| {
+            wait.recv().unwrap();
+            HashMap::from([("codex".into(), "Account usage limit".into())])
+        });
+        request(&mut s);
+        release.send(()).unwrap();
+        woke.recv_timeout(std::time::Duration::from_secs(20)).expect("the original quota read wakes the window");
+        assert!(crate::take_limits(&mut s));
+        assert_eq!(s.limited_runtimes.get("codex").map(String::as_str), Some("Account usage limit"));
         let _ = std::fs::remove_dir_all(&root);
     }
 

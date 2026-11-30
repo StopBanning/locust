@@ -269,6 +269,8 @@ mod idle_teammate;
 use thread_view::*;
 #[path = "ui/app_state.rs"]
 mod app_state;
+#[path = "ui/window_fallback.rs"]
+mod window_fallback;
 use app_state::*;
 
 mod boot_view;
@@ -628,24 +630,6 @@ fn label_wall_seconds(now: f64) -> f64 {
 
 fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
-    // Ended ledgers stop reading disk. Refresh their date label on the clock alone.
-    if let Some(pane) = s.ledger.as_mut() {
-        let minute = (label_wall_seconds(now).floor() as i64).div_euclid(60);
-        if pane.snapshot.started_label.is_some() {
-            if pane.snapshot.started_label_minute != minute {
-                let local_now = bench_now().map_or_else(chrono::Local::now, |now| now.with_timezone(&chrono::Local));
-                let label = locust_core::time_marker::started_label(&pane.snapshot.started_at, local_now.naive_local());
-                changed |= pane.snapshot.started_label != label;
-                pane.snapshot.started_label = label;
-                pane.snapshot.started_label_minute = minute;
-            }
-            // One wake a minute, just after the next minute begins, however many polls ask (speed-3 row 3): a wake
-            // 60 s on from every poll brought every frame of a busy minute back the next minute, and the next.
-            if let Some(wake) = working_shimmer::next_grid_wake(label_wall_seconds(now), 1.0 / 60.0, &mut s.minute_wake) {
-                tx.wake_after(wake + MINUTE_LATE);
-            }
-        }
-    }
     if let Some(result) = s.ledger_job.take() {
         match result {
             Ok((worker, mut snapshot, cold, calls)) => {
@@ -732,9 +716,6 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     pane.worker = Some(worker);
                     pane.snapshot = snapshot;
                     pane.cold_tip = Some((pane.snapshot.tip.clone(), cold));
-                    if pane.snapshot.started_label.is_some() {
-                        tx.wake_after(Duration::from_secs(60));
-                    }
 
                     if timed_out {
                         s.status = "No new reply yet".into();
@@ -809,6 +790,22 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     pane.worker = Some(worker);
                 }
             }
+        }
+    }
+
+    // The first read arms the same minute boundary as later polls, even after the ledger stops reading disk.
+    if let Some(pane) = s.ledger.as_mut().filter(|pane| pane.snapshot.started_label.is_some()) {
+        let wall = label_wall_seconds(now);
+        let minute = (wall.floor() as i64).div_euclid(60);
+        if pane.snapshot.started_label_minute != minute {
+            let local_now = bench_now().map_or_else(chrono::Local::now, |now| now.with_timezone(&chrono::Local));
+            let label = locust_core::time_marker::started_label(&pane.snapshot.started_at, local_now.naive_local());
+            changed |= pane.snapshot.started_label != label;
+            pane.snapshot.started_label = label;
+            pane.snapshot.started_label_minute = minute;
+        }
+        if let Some(wake) = working_shimmer::next_grid_wake(wall, 1.0 / 60.0, &mut s.minute_wake) {
+            tx.wake_after(wake + MINUTE_LATE);
         }
     }
 
@@ -888,10 +885,14 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 
 // Item 1: pick the engine. `LOCUST_NATIVE_ENGINE=1` forces native; otherwise the Electron door is used while it
 // answers, and native takes over only when the door is unreachable (a door that answered and refused is not down).
+fn door_roster() -> Result<Vec<Teammate>, String> {
+    Engine::local().and_then(|engine| engine.teammates())
+}
+
 fn choose_engine() -> Result<(Kind, Vec<Teammate>), String> {
     let chosen = native::choose(
         native::forced(),
-        || Engine::local().and_then(|engine| engine.teammates()),
+        door_roster,
         native::load_roster,
     )?;
     if chosen.0 == Kind::Native {
@@ -926,17 +927,33 @@ pub(crate) fn join_engine() {
 pub(crate) fn join_engine() {}
 
 fn load_team(s: &mut State) {
+    load_team_for(s, None);
+}
+
+fn load_team_for(s: &mut State, held_engine: Option<Kind>) {
     if s.demo || s.team.is_pending() || s.flight.is_some() {
         return;
     }
     s.load_error = None;
     s.status = "Loading teammates…".into();
     s.status_tone = StatusTone::Muted;
-    s.team.request((), |()| choose_engine());
+    s.team.request(held_engine, |kind| match kind {
+        Some(Kind::Native) => native::load_roster().map(|team| (Kind::Native, team)),
+        Some(Kind::Door) => door_roster().map(|team| (Kind::Door, team)),
+        None => choose_engine(),
+    });
     refresh_recent(s);
 }
 
 fn setup(s: &mut State, waker: Waker) {
+    // The shared engine's client wakes the window when a card or a running turn changes (speed-1).
+    locust_core::engine_api::on_change(waker.clone());
+    setup_presentation(s, waker, true);
+}
+
+/// Wire jobs and reread the profile. Recovering only the view must not repeat startup-only host work.
+fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
+    s.window_fallback.set_waker(waker.clone());
     s.mac_glass = window_glass::marks_glass(std::env::consts::OS, HEADLESS.load(std::sync::atomic::Ordering::Relaxed));
     s.settings_panel.liquid_offered = window_glass::liquid_offered(
         std::env::consts::OS,
@@ -944,8 +961,6 @@ fn setup(s: &mut State, waker: Waker) {
         window_glass::mac_has_glass_view(),
     );
     s.changes_job.set_waker(waker.clone());
-    // The shared engine's client wakes the window when a card or a running turn changes (speed-1).
-    locust_core::engine_api::on_change(waker.clone());
     s.tag_job.set_waker(waker.clone());
     s.review_job.set_waker(waker.clone());
     s.github_job.set_waker(waker.clone());
@@ -977,6 +992,7 @@ fn setup(s: &mut State, waker: Waker) {
     s.import_dialog.import_job.set_waker(waker.clone());
     s.image_cache = Some(Arc::new(ImageCache::new(waker.clone())));
     s.ledger_job.set_waker(waker.clone());
+    s.limits_job.set_waker(waker.clone());
     s.pet_picks.thumbs_job.set_waker(waker.clone());
     s.pet_picks.list_job.set_waker(waker.clone());
     s.pet_picks.add_job.set_waker(waker.clone());
@@ -1002,18 +1018,21 @@ fn setup(s: &mut State, waker: Waker) {
         if let Ok(settings) = locust_core::workspace_settings::load(store) {
             s.settings_panel.settings = settings;
         }
-        if s.last_restore.is_none() {
+        if startup && s.last_restore.is_none() {
             s.last_restore = locust_core::profile_backup::take_last_restore(store.root());
             // After a restore, the folders it named that are not on this computer are looked for (App.tsx).
             look_for_folders = s.last_restore.is_some();
         }
-        locust_core::cursor_config::recover_on_startup(store.root());
+        if startup {
+            locust_core::cursor_config::recover_on_startup(store.root());
+        }
         background_runs::setup(s);
     }
     if look_for_folders {
         restored_folders_card::show(s);
     }
-    load_team(s);
+    let held_engine = if startup { None } else { s.engine };
+    load_team_for(s, held_engine);
     // Discovery feeds the sidebar from launch, even before opening Home or Settings.
     if !s.demo && !HEADLESS.load(std::sync::atomic::Ordering::Relaxed) && s.settings_panel.agents.is_none() {
         agents_section::request(s);
@@ -1022,7 +1041,7 @@ fn setup(s: &mut State, waker: Waker) {
     // Home shows the folder Locust has open: --workspace, launch folder (unless unsafe), else remembered/default.
     if !s.demo && s.home.folder_path.is_none() {
         open_startup_folder(s, |remembered| {
-            if cfg!(test) {
+            if !startup || cfg!(test) {
                 remembered.map(str::to_owned)
             } else {
                 locust_core::workspace_launch::resolve_startup_workspace(remembered)
@@ -1297,10 +1316,11 @@ fn take_turn_pick(s: &mut State, teammate: &str) -> Option<TurnPick> {
     s.picks.remove(teammate)
 }
 
-/// Setup's read of which runtimes are at their limit (`limits_job`, started in `load_composer_store`), once it lands.
-/// Until then the composer treats no runtime as limited, as it does with no ledger.
+/// A quota read from setup or an AI agents refresh, once the worker has finished.
 fn take_limits(s: &mut State) -> bool {
-    let Some(limited) = s.limits_job.take() else { return false };
+    let Some(mut limited) = s.limits_job.take() else { return false };
+    let now = chrono::Utc::now().timestamp_millis();
+    limited.retain(|_, said| !locust_core::limits::limit_has_reset(said, now));
     s.limited_runtimes = limited;
     true
 }
@@ -1923,6 +1943,9 @@ fn fresh_conversation(s: &mut State) {
 }
 
 fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.window_fallback.failed() {
+        return false;
+    }
     if quit_guard_dialog::handle_key(s, event, tx) {
         return true;
     }
@@ -2433,6 +2456,9 @@ fn open_pressed_notification(s: &mut State, tx: &mut Tx, clicked: Option<String>
 }
 
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    if s.window_fallback.failed() {
+        return false;
+    }
     // Busy until this returns: work that runs on too long is written down as the window not answering.
     let _answering = locust_core::diagnostic_log::answering();
     // The band and the sweep stand where this window's clock puts them, on their step (`working_shimmer::on_step`).
@@ -3131,6 +3157,8 @@ fn page_shown(s: &State) -> pages::Page {
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
+    #[cfg(test)]
+    s.window_fallback.throw_if_asked();
     s.reduced_motion.set(cx.is_reduced_motion());
     s.bot_stage.begin_frame();
     if s.icon_gallery {
@@ -3972,9 +4000,6 @@ fn main() {
 
     main_window_look(App::new(AppSpec {
         min_size: Some((placement.min_width as f32, placement.min_height as f32)),
-        setup: Some(setup),
-        poll: Some(poll),
-        on_key: Some(on_key),
         scenes: &[
             ("kit", kit_scene),
             ("kit-light", kit_light_scene),
@@ -4121,7 +4146,7 @@ fn main() {
         families: look::families_for(
             &locust_core::workspace_settings::startup_code_font(locust_core::native::store().as_ref()),
         ),
-        ..AppSpec::new("Locust", (placement.width as f32, placement.height as f32), State::default, view)
+        ..window_fallback::main_window_spec((placement.width as f32, placement.height as f32))
     })
     .maximized(placement.maximized))
     .on_close(on_close)
@@ -4287,3 +4312,5 @@ mod window_placement_tests;
 mod bench_replay_tests;
 #[cfg(test)]
 mod main_headless_replay_tests;
+#[cfg(test)]
+mod main_ledger_wake_tests;
