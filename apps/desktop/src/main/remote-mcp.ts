@@ -14,16 +14,22 @@ import { replaceFile } from './replace-file.js'
  *   - An app signs in the way MCP asks (OAuth 2.1 with PKCE). Its sign-in becomes a card in Locust's window naming it,
  *     where it sends the person back to, and six digits the sign-in page shows too. Only Allow there makes a code.
  *   - The code, and the keys the app trades it for, are made here and kept here as hashes. The relay passes keys on
- *     and never holds one: it cannot let an app in. A key lasts a day; the app renews it with its refresh key, which
- *     lasts ninety days of not being used, and is replaced each time.
+ *     and never holds one: it cannot let an app in. A key lasts thirty days; the app renews it with its refresh key,
+ *     which lasts ninety days of not being used, and is replaced each time. The one it replaced still renews until the
+ *     app uses what it got, so a renewal whose answer was lost on the way (a frozen Locust, the relay's wait run out)
+ *     does not cost the app its sign-in.
  *   - The tools are exactly what an app on this computer gets (locust-mcp-tools.ts, resources/locust-mcp-bridge.mjs):
  *     Ask mode unless the person turned on each teammate's own mode, and every approval card answered only in Locust.
  *   - Remove takes one app's keys away at once. Turning this off takes every app's.
  */
 
 export const REMOTE_MCP_FILE = 'remote-mcp.json'
-/** An access key's life: renewed by the app with its refresh key, while this computer is on. */
-export const ACCESS_MS = 24 * 60 * 60_000
+/**
+ * An access key's life: renewed by the app with its refresh key, while this computer is on. Thirty days, not one
+ * (30 Nov 2026): every renewal that met a closed or frozen Locust cost the person a fresh sign-in, and a key is
+ * checked here on every call, so Remove still takes it away at once.
+ */
+export const ACCESS_MS = 30 * 24 * 60 * 60_000
 export const REFRESH_MS = 90 * 24 * 60 * 60_000
 /** How long the person has to answer the card, and a code to be traded once allowed. */
 export const ASKING_MS = 5 * 60_000
@@ -79,6 +85,8 @@ interface Grant {
   readonly accessUntil: number
   readonly refresh: string
   readonly refreshUntil: number
+  /** The refresh key this one replaced, by hash: it still renews until the app uses what it was given. */
+  readonly before?: string
 }
 interface Saved { readonly v: 1; readonly enabled: boolean; readonly grants: readonly Grant[] }
 interface Code { readonly hash: string; readonly clientId: string; readonly redirect: string; readonly challenge: string; readonly name: string; readonly host: string; readonly until: number }
@@ -185,7 +193,7 @@ export function createRemoteMcp(options: {
     return reply(200, { code })
   }
 
-  const keys = async (grant: Omit<Grant, 'access' | 'accessUntil' | 'refresh' | 'refreshUntil'>): Promise<RemoteMcpReply> => {
+  const keys = async (grant: Omit<Grant, 'access' | 'accessUntil' | 'refresh' | 'refreshUntil' | 'before'> & { readonly before?: string }): Promise<RemoteMcpReply> => {
     const access = randomBytes(32).toString('base64url')
     const refresh = randomBytes(32).toString('base64url')
     const made: Grant = { ...grant, access: hashOf(access), accessUntil: now() + ACCESS_MS, refresh: hashOf(refresh), refreshUntil: now() + REFRESH_MS }
@@ -221,11 +229,12 @@ export function createRemoteMcp(options: {
     }
     if (grantType === 'refresh_token') {
       const presented = hashOf(fields.get('refresh_token') ?? '')
-      const grant = saved.grants.find((one) => sameHash(one.refresh, presented))
+      // The current key, or the one it replaced while the app has not yet used what replaced it (an answer lost on the way).
+      const grant = saved.grants.find((one) => sameHash(one.refresh, presented)) ?? saved.grants.find((one) => one.before !== undefined && sameHash(one.before, presented))
       if (grant === undefined || grant.refreshUntil <= now()) return oauthError('invalid_grant', 'That refresh key is not one this Locust holds. Connect again from the app.')
       if (fields.get('client_id') !== null && fields.get('client_id') !== grant.clientId) return oauthError('invalid_grant', 'That refresh key was made for another app.')
-      const { access: _a, accessUntil: _b, refresh: _c, refreshUntil: _d, ...rest } = grant
-      return keys({ ...rest, used: now() })
+      const { access: _a, accessUntil: _b, refresh: _c, refreshUntil: _d, before: _e, ...rest } = grant
+      return keys({ ...rest, used: now(), before: presented })
     }
     return reply(400, { error: 'unsupported_grant_type' })
   }
@@ -233,7 +242,10 @@ export function createRemoteMcp(options: {
   /** The app's last use, kept at most once a minute: a call is not a disk write. */
   const noteUse = (grant: Grant): void => {
     const at = now()
-    saved = { ...saved, grants: saved.grants.map((one) => (one.id === grant.id ? { ...one, used: at } : one)) }
+    // The app has what the last renewal gave it: the refresh key that renewal replaced renews nothing any more.
+    const retires = grant.before !== undefined
+    saved = { ...saved, grants: saved.grants.map((one) => (one.id === grant.id ? (({ before: _gone, ...kept }) => ({ ...kept, used: at }))(one) : one)) }
+    if (retires) { void persist().catch(() => undefined); tell() }
     if (usedTimer !== undefined) return
     usedTimer = setTimeout(() => { usedTimer = undefined; void persist().catch(() => undefined); tell() }, 60_000)
     usedTimer.unref?.()

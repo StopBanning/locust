@@ -189,7 +189,7 @@ describe('an app from anywhere', () => {
     const room = await world()
     await room.remote.setEnabled(true)
     const { keys } = await connected(room)
-    expect(keys).toMatchObject({ token_type: 'Bearer', expires_in: 86_400, scope: 'locust' })
+    expect(keys).toMatchObject({ token_type: 'Bearer', expires_in: 2_592_000, scope: 'locust' })
     const init = await room.rpc(keys.access_token!, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claude' } })
     expect(init.json?.result).toMatchObject({ protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'locust' } })
     expect((await room.rpc(keys.access_token!, 'notifications/initialized', undefined, null)).status).toBe(202)
@@ -203,13 +203,42 @@ describe('an app from anywhere', () => {
     expect((await room.rpc(keys.access_token!, 'tools/call', { name: 'cli/start', arguments: {} })).json?.error.code).toBe(-32602)
     expect(room.calls).toHaveLength(1)
     expect((await room.rpc(randomBytes(32).toString('base64url'), 'tools/list')).status).toBe(401)
-    // A day on, the key is spent; the refresh key makes new ones, and the old refresh key is gone.
-    room.tick(24 * 60 * 60_000 + 1)
+    // Thirty days on (a day until 30 Nov 2026), the key is spent; the refresh key makes new ones, and once the app has
+    // used them the old refresh key is gone.
+    room.tick(30 * 24 * 60 * 60_000 - 60_000)
+    expect((await room.rpc(keys.access_token!, 'tools/list')).status).toBe(200)
+    room.tick(60_001)
     expect((await room.rpc(keys.access_token!, 'tools/list')).status).toBe(401)
     const renewed = await room.held('token', new URLSearchParams({ grant_type: 'refresh_token', refresh_token: keys.refresh_token! }).toString())
     const fresh = JSON.parse(renewed.body) as Record<string, string>
     expect((await room.rpc(fresh.access_token!, 'tools/list')).status).toBe(200)
     expect((await room.held('token', new URLSearchParams({ grant_type: 'refresh_token', refresh_token: keys.refresh_token! }).toString())).status).toBe(400)
+  })
+
+  it('keeps an app signed in when a renewal’s answer was lost on the way, until the app uses what it got', async () => {
+    // 30 Nov 2026: a frozen Locust renewed the key after the relay had stopped waiting; the app never got the new keys,
+    // its own refresh key no longer renewed, and the person had to connect Claude again by hand.
+    const room = await world()
+    await room.remote.setEnabled(true)
+    const { keys } = await connected(room)
+    const renew = async (refresh: string) => room.held('token', new URLSearchParams({ grant_type: 'refresh_token', refresh_token: refresh }).toString())
+    const lost = await renew(keys.refresh_token!)
+    expect(lost.status).toBe(200)
+    // The app never saw that answer: its old refresh key still renews.
+    const retried = await renew(keys.refresh_token!)
+    expect(retried.status).toBe(200)
+    const got = JSON.parse(retried.body) as Record<string, string>
+    // The keys the lost answer carried are spent by the retry: one app, one set of keys.
+    expect((await room.rpc(JSON.parse(lost.body).access_token, 'tools/list')).status).toBe(401)
+    expect((await renew(JSON.parse(lost.body).refresh_token)).status).toBe(400)
+    // Once the app uses what it got, the refresh key it replaced renews nothing.
+    expect((await room.rpc(got.access_token!, 'tools/list')).status).toBe(200)
+    expect((await renew(keys.refresh_token!)).status).toBe(400)
+    expect((await renew(got.refresh_token!)).status).toBe(200)
+    // Nothing of a key is written: the replaced one is kept as a hash too, and gone once retired.
+    const file = await readFile(join(room.folder, 'remote-mcp.json'), 'utf8')
+    expect(file).not.toContain(keys.refresh_token)
+    expect(file).not.toContain(got.refresh_token)
   })
 
   it('keeps only hashes of the keys, and Remove or Off takes them away at once', async () => {

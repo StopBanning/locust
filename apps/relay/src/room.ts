@@ -228,6 +228,12 @@ export class Room {
     const body = await hookBody(request)
     if (body === undefined || body.length > MAX_MCP_BODY) return json(413, { error: 'too-big' })
     const reply = await this.held('call', body, bearer)
+    await this.serial(() => this.core.mcp.noteAnswer(bearer, body, reply.status, reply.body)).catch(() => undefined)
+    if (reply.status === 503 || reply.status === 504) {
+      // The computer off: the app's hello is still answered, so it keeps Locust connected for when it is back (30 Nov).
+      const stood = await this.serial(() => this.core.mcp.standIn(bearer, body)).catch(() => undefined)
+      if (stood !== undefined) return stood.status === 202 ? new Response(null, { status: 202, headers: { 'cache-control': 'no-store' } }) : new Response(stood.body, { status: 200, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } })
+    }
     if (reply.status === 401) return new Response(reply.body, { status: 401, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', 'www-authenticate': mcpChallenge(url, room) } })
     // The computer off, or slow: the app is told in its own terms, so its person reads why.
     if (reply.status === 503 || reply.status === 504) {
