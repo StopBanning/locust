@@ -336,7 +336,7 @@ mod mapping {
             .iter()
             .find(|e| e.key.as_deref() == Some("live-step-peek"))
             .unwrap();
-        assert_eq!(server.text.as_deref(), Some(" · gmail"));
+        assert_eq!(server.text.as_deref(), Some("· gmail"));
     }
 
     // case: an unclassified open tool is the generic tool orb, never a specific one

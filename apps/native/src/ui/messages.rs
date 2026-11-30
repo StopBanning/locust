@@ -817,22 +817,20 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
             );
         }
         if let Some(step) = &live.detail {
-            let words = format!(" · {step}");
             let look = crate::look::controls::Look::new(p.dark);
+            // ThreadItems.tsx:1139: "step N of M" with the turn's plan is the plan's control (`peek`, PlanPeek); any other
+            // aside is the line's note (`rest`, `.lc-livestep__note .lc-livestep__meta`).
             if !stopping && let Some(steps) = live.plan.as_deref().filter(|steps| !steps.is_empty()) {
                 let tip = s.ledger.as_ref().map_or("", |pane| pane.snapshot.tip.as_str());
                 let conversation = s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.as_deref()).unwrap_or("");
                 let state_key = format!("live-plan/{conversation}/{tip}/{}", live.started_at);
                 let open = s.activity_open.get(&state_key).copied().unwrap_or(false);
                 let toggle_key = state_key.clone();
-                line = line.child(text(words).key("live-step-peek").font(type_::LABEL).color(p.muted)
-                    .role("button").label(format!("Show the plan, {step}"))
-                    .focusable(true).expanded(open).hover(look.c("hover-surface"))
-                    .on_press(move |s: &mut State| {
-                        if s.activity_open.remove(&toggle_key).is_none() {
-                            s.activity_open.insert(toggle_key.clone(), true);
-                        }
-                    }));
+                line = line.child(plan_peek(step, open, &look, p).on_press(move |s: &mut State| {
+                    if s.activity_open.remove(&toggle_key).is_none() {
+                        s.activity_open.insert(toggle_key.clone(), true);
+                    }
+                }));
                 shown_plan = Some(state_key.clone());
                 if open {
                     // Rune owns Escape and click-away while this disclosure is mounted. Its
@@ -844,7 +842,10 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                     messages = messages.child(line);
                 }
             } else {
-                messages = messages.child(line.child(text(words).key("live-step-peek").font(type_::LABEL).color(p.muted)));
+                // `.lc-livestep__note` takes the row's gap back (`margin-left: calc(-1 * var(--lc-space-4))`) and its
+                // `.lc-livestep__meta` gives it again (`margin-left: var(--lc-space-4)`): the note sits one gap after the
+                // clock, in the rail's mono caption (`.lc-rail__meta`), led by `::before { content: '· ' }`.
+                messages = messages.child(line.child(text(format!("· {step}")).key("live-step-peek").font(RAIL_META).color(p.muted)));
             }
         } else {
             messages = messages.child(line);
@@ -879,6 +880,36 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
 }
 
 /// A compact plan, with each step announced as it is now, not as tool results guessed from the log.
+/// `.lc-livestep__peek { margin-left: calc(-1 * var(--lc-space-4) + var(--lc-space-3)) }`: the control sits a
+/// `--lc-space-3` after the clock, not the row's `--lc-space-4`.
+pub(super) const PEEK_ML: f32 = -8.0 + 6.0;
+/// `.lc-livestep__step.is-control { gap: 3px }`, between the words and the chevron.
+pub(super) const PEEK_GAP: f32 = 3.0;
+/// `.lc-livestep__step.is-control { padding: 1px 6px 1px 8px }` (top, right, bottom, left).
+pub(super) const PEEK_PAD: [f32; 4] = [1.0, 6.0, 1.0, 8.0];
+/// `.lc-livestep__step.is-control { border: 1px solid var(--lc-border-button) }`. CSS lays the ring outside the padding;
+/// rune draws it inside the box, so each side's padding carries its width too.
+pub(super) const PEEK_BORDER: f32 = 1.0;
+/// `.lc-livestep__step.is-control { line-height: 1.4 }`, over the rail's mono caption it inherits (`font: inherit`).
+pub(super) const PEEK_LEADING: f32 = 1.4;
+/// PlanPeek's `<Icon name="chevron-down" size={10} />`.
+pub(super) const PEEK_CHEVRON: f32 = 10.0;
+
+/// PlanPeek's control (ThreadItems.tsx:997-1009, `.lc-livestep__step.is-control`): "step N of M" and a chevron in a
+/// pill, `1px solid var(--lc-border-button)` at `border-radius: 999px`, the rail's muted mono caption; under the
+/// pointer or open, the words go `--lc-text-primary` and the edge `--lc-border-hover`.
+fn plan_peek(step: &str, open: bool, look: &crate::look::controls::Look, p: &Palette) -> El {
+    let lit = look.c("text-primary");
+    let (ink, edge) = if open { (lit, look.c("border-hover")) } else { (p.muted, look.c("border-button")) };
+    let [top, right, bottom, left] = PEEK_PAD;
+    row().key("live-step-peek").center_y().gap(PEEK_GAP).ml(PEEK_ML)
+        .pt(top + PEEK_BORDER).pr(right + PEEK_BORDER).pb(bottom + PEEK_BORDER).pl(left + PEEK_BORDER)
+        .radius(999.0).border(PEEK_BORDER, edge).hover_border(look.c("border-hover")).hover_group()
+        .child(text(step.to_owned()).key("live-step-peek-words").font(RAIL_META.lh(RAIL_META.size * PEEK_LEADING)).color(ink).group_color(lit))
+        .child(crate::look::controls::glyph(look, &crate::look::icons::CHEVRON_DOWN, PEEK_CHEVRON, Some(ink)).key("live-step-peek-chevron").group_color(lit))
+        .role("button").label(format!("Show the plan, {step}")).focusable(true).expanded(open)
+}
+
 fn live_plan_card(
     steps: &[locust_core::thread_view::PlanStepView],
     look: &crate::look::controls::Look,
@@ -904,6 +935,10 @@ fn live_plan_card(
 #[cfg(test)]
 #[path = "live_plan_peek_ui_tests.rs"]
 mod live_plan_peek_ui_tests;
+
+#[cfg(test)]
+#[path = "live_step_peek_look_tests.rs"]
+mod live_step_peek_look_tests;
 
 /// Under a run stopped before any tool ran: Send again, the same words sent again (Thread.tsx `onSendAgain`). On OpenCode
 /// the card above already says to check the folder, so the line beside the press says nothing (0.696).
@@ -1698,7 +1733,7 @@ mod tests {
         let drawn = thread_text(&items, &mut s);
         // ThreadItems.tsx (0.631): the words, then the clock, then the plan's step.
         let action_at = drawn.find("Running npm test").expect("live action");
-        let step_at = drawn.find(" · step 2 of 3").expect("plan step");
+        let step_at = drawn.find("step 2 of 3").expect("plan step");
         assert!(action_at < step_at, "{drawn}");
         let between = &drawn[action_at + "Running npm test".len()..step_at];
         // The clock's own "· " (`.lc-livestep__clock::before`).
