@@ -110,7 +110,16 @@ Locust starts Claude Code as `claude [--restricted] --print --input-format strea
 
 ### Spike F, the Claude app's Code tab
 
-(pending: waiting for Colin to open the temp folder in the Code tab and type "hi")
+PASS. A Code tab session started in the temp folder (Claude Code 2.1.331 inside the Claude app) posted
+`SessionStart` (source `startup`), `UserPromptSubmit` and `Stop` to the listener, with `X-Claude-Pid` set, from the
+folder's project-level hooks. The Claude app starts Code tab sessions with `--setting-sources=user,project,local`, so
+user-level hooks are read there too.
+
+Its process chain: the `claude` binary (inside a `claude.app` bundle under
+`~/Library/Application Support/Claude/claude-code/<version>/`) → `/Applications/Claude.app/Contents/Helpers/disclaimer`
+→ `/Applications/Claude.app/Contents/MacOS/Claude`. So Open's walk up the parents reaches the Claude app in two steps;
+the inner `claude.app` bundle is not a regular app with windows and must not count as the owner (Task 10's `is_app`
+checks for a regular activation policy).
 
 ### Left behind by the spikes
 
