@@ -1,0 +1,185 @@
+//! The buddy's overlay: the pet in its corner, the bubble beside it, and the list or the setup panel on the side away
+//! from the screen's edge. The root has no fill, so whatever the parts leave clear stays transparent; only the parts
+//! are hit regions, so clicks anywhere else reach the apps underneath.
+use crate::buddy::{self, Panel, Shown, State, BUBBLE_W, GAP, LIST_MAX_H, PANEL_PAD, PET, PET_KEY, ROW_H, SETUP_H};
+use crate::look::type_;
+use crate::Palette;
+use locust_core::buddy::hook_setup::{self, Status};
+use locust_core::buddy::settings::{Corner, Look};
+use locust_core::buddy::{row_line, BuddyState, Key};
+use rune::{col, el, row, text, Color, Cx, El, ScrollSpec, TextStyle};
+
+/// The setup panel's block of exact lines.
+const MONO: TextStyle = type_::LABEL.family(rune::Family::Named("Geist Mono"));
+
+/// Each state's colour, the menu bar dot's too.
+fn state_colour(state: BuddyState) -> Color {
+    let [r, g, b] = match state {
+        BuddyState::NeedsYou => [246, 166, 35],
+        BuddyState::Blocked => [197, 48, 48],
+        BuddyState::Ready => [31, 157, 85],
+        BuddyState::Working => [59, 130, 246],
+        BuddyState::Idle => [140, 148, 163],
+    };
+    let channel = |v: u8| rune::color::srgb_decode(f32::from(v) / 255.0);
+    Color { r: channel(r), g: channel(g), b: channel(b), a: 1.0 }
+}
+
+pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    s.note_reduced_motion(cx.is_reduced_motion());
+    let p = Palette::new(cx.system_dark());
+    let bottom = matches!(s.settings.corner, Corner::BottomRight | Corner::BottomLeft);
+    let right = matches!(s.settings.corner, Corner::BottomRight | Corner::TopRight);
+
+    // The pet sits in the corner and the bubble beside it, on the inner side.
+    let pet = (s.settings.look == Look::Pet).then(|| pet(s));
+    let bubble = s.bubble.as_ref().map(|shown| bubble(shown, &p));
+    let mut line = row().key("buddy-line").gap(GAP);
+    line = if bottom { line.items_end() } else { line.items_start() };
+    let parts = if right { [bubble, pet] } else { [pet, bubble] };
+    let mut has_line = false;
+    for part in parts.into_iter().flatten() {
+        line = line.child(part);
+        has_line = true;
+    }
+    let panel = match s.panel {
+        Panel::None => None,
+        Panel::List => Some(list(s, &p)),
+        Panel::Setup => Some(setup(s, &p)),
+    };
+
+    let mut stack = col().key("buddy").w_full().h_full().gap(GAP);
+    stack = if bottom { stack.justify_end() } else { stack };
+    stack = if right { stack.items_end() } else { stack.items_start() };
+    // A panel opens away from the screen's edge.
+    let line = has_line.then_some(line);
+    let ordered = if bottom { [panel, line] } else { [line, panel] };
+    for part in ordered.into_iter().flatten() {
+        stack = stack.child(part);
+    }
+    stack
+}
+
+/// The chosen pet playing the top state, or a plain round face in the top state's colour.
+fn pet(s: &State) -> El {
+    let drawing = match s.pet_image() {
+        Some(image) => el().size(PET, PET).pixels_fit(image.pixels(), rune::SurfaceFit::Fit),
+        None => plain_face(state_colour(s.board.top())),
+    };
+    el().key(PET_KEY).size(PET, PET).child(drawing).label("Locust Buddy").hit().on_press(buddy::pet_pressed)
+}
+
+fn plain_face(colour: Color) -> El {
+    let eye = |left: f32| el().size(8.0, 8.0).radius(4.0).fill(Color::WHITE).absolute(left, 24.0);
+    el().key("buddy-face")
+        .size(PET, PET)
+        .radius(PET / 2.0)
+        .fill(colour)
+        .child(eye(20.0))
+        .child(eye(36.0))
+        .child(el().size(16.0, 3.0).radius(1.5).fill(Color::WHITE.alpha(0.9)).absolute(24.0, 40.0))
+        .a11y_hidden()
+}
+
+fn open_button(p: &Palette, key: Key) -> El {
+    row()
+        .h(28.0)
+        .px(12.0)
+        .center_y()
+        .radius(8.0)
+        .fill(p.selected)
+        .hover(p.hairline)
+        .child(text("Open").font(type_::LABEL).color(p.text))
+        .on_press(move |s: &mut State| {
+            // Bringing the session's own app forward needs the app that owns its pid; until then Open marks it seen.
+            let _pid = buddy::open_pressed(s, &key);
+        })
+}
+
+fn bubble(shown: &Shown, p: &Palette) -> El {
+    let mut words = col()
+        .key("buddy-bubble-words")
+        .w_full()
+        .gap(4.0)
+        .child(text(shown.bubble.title.clone()).font(type_::TITLE).color(p.text).w_full().wrap())
+        .on_press(buddy::bubble_pressed);
+    if !shown.bubble.body.is_empty() {
+        words = words.child(text(shown.bubble.body.clone()).font(type_::BODY).color(p.secondary).w_full().wrap_anywhere().max_lines(4));
+    }
+    col()
+        .key("buddy-bubble")
+        .w(BUBBLE_W)
+        .padding(12.0)
+        .gap(8.0)
+        .radius(14.0)
+        .fill(p.raised)
+        .border(1.0, p.hairline)
+        .shadow(4.0, 16.0, Color::BLACK.alpha(0.18))
+        .hit()
+        .child(words)
+        .child(row().w_full().justify_end().child(open_button(p, shown.key.clone())))
+}
+
+fn panel(key: &str, p: &Palette) -> El {
+    col().key(key.to_owned()).w(BUBBLE_W).padding(PANEL_PAD).gap(2.0).radius(14.0).fill(p.raised).border(1.0, p.hairline).shadow(4.0, 16.0, Color::BLACK.alpha(0.18)).hit()
+}
+
+fn list(s: &State, p: &Palette) -> El {
+    let mut rows = col().key("buddy-rows").w_full().gap(2.0).shrink().scroll(ScrollSpec { stick_bottom: false });
+    let sessions = s.board.rows();
+    if sessions.is_empty() {
+        rows = rows.child(row().w_full().h(ROW_H).px(8.0).center_y().child(text("No Claude Code sessions yet").font(type_::LABEL).color(p.muted)));
+    }
+    for session in sessions {
+        let dot = el().size(8.0, 8.0).radius(4.0).fill(state_colour(session.state));
+        rows = rows.child(
+            row()
+                .w_full()
+                .h(ROW_H)
+                .px(8.0)
+                .gap(8.0)
+                .center_y()
+                .child(dot)
+                .child(text(row_line(session)).font(type_::LABEL).color(p.text).grow(1.0).shrink().truncate())
+                .child(open_button(p, session.key.clone())),
+        );
+    }
+    let setup_label = if matches!(s.hooks, Status::Present { .. }) { "Remove from Claude Code…" } else { "Set up Claude Code…" };
+    let setup_row = row()
+        .key("buddy-setup-row")
+        .w_full()
+        .h(ROW_H)
+        .px(8.0)
+        .center_y()
+        .radius(8.0)
+        .hover(p.hairline)
+        .child(text(setup_label).font(type_::LABEL).color(p.secondary))
+        .on_press(buddy::setup_pressed);
+    panel("buddy-list", p).max_h(LIST_MAX_H).child(rows).child(setup_row)
+}
+
+fn setup(s: &State, p: &Palette) -> El {
+    let lines = hook_setup::shown_to_the_person(s.settings.port, &s.header_file);
+    let back = row()
+        .h(28.0)
+        .px(12.0)
+        .center_y()
+        .radius(8.0)
+        .fill(p.selected)
+        .hover(p.hairline)
+        .child(text("Back").font(type_::LABEL).color(p.text))
+        .on_press(buddy::back_pressed);
+    panel("buddy-setup", p)
+        .h(SETUP_H)
+        .gap(8.0)
+        .child(text("Set up Claude Code").font(type_::TITLE).color(p.text))
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .shrink()
+                .scroll(ScrollSpec { stick_bottom: false })
+                .child(text(lines).font(MONO).color(p.secondary).w_full().wrap_anywhere().selectable(true)),
+        )
+        .child(row().w_full().justify_end().child(back))
+}

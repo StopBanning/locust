@@ -1,0 +1,594 @@
+//! Locust Buddy: a small always-on helper that tells the person when a Claude Code session needs them. `--buddy` (or
+//! a binary named `locust-buddy`) runs it as an accessory: no Dock icon, no window, one overlay in a corner of the
+//! screen that never takes key focus. The pet there plays what the most urgent session is doing; a bubble beside it
+//! says who needs the person and what for, with one **Open**; clicking the pet lists every session.
+//!
+//! The top of this file is the helper's state and what each event or press does to it, with no window and no I/O, so
+//! it is tested headless. The window, the listener and the background jobs are wired up at the bottom (`run`).
+use locust_core::bot_rig::FaceActivity;
+use locust_core::bot_spec::PetSource;
+use locust_core::buddy::hook_setup::{self, Status};
+use locust_core::buddy::settings::{self, Corner, Look};
+use locust_core::buddy::{
+    bubble as bubble_for, changes_from_hook, may_pop, may_speak, new_token, process, speak, spoken_line, start_listener, sweep, Board, Bubble, BuddySettings,
+    BuddyState, Key, Source, StartError, SWEEP_EVERY_MS,
+};
+use locust_core::pet_motion::{pet_cell_at, pet_next_change_in, pet_state_for, PetCell};
+use rune::{
+    App, AppSpec, ImageCache, KeyPolicy, Latest, OverlayHandle, OverlayInput, OverlayOptions, OverlayPlacement, OverlaySpec, RunOptions, ScreenEdge, Tx, Waker,
+    WindowSpec,
+};
+use serde_json::{json, Value};
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// The pet's element key: tests and tools find the pet by it.
+pub const PET_KEY: &str = "buddy-pet";
+/// The pet, square, in points.
+pub const PET: f32 = 64.0;
+/// The bubble's and the panels' width, in points.
+pub const BUBBLE_W: f32 = 320.0;
+/// The tallest bubble: a title, four lines of body and the Open button. The overlay is sized for it; what the bubble
+/// leaves clear stays transparent and lets clicks through.
+pub const BUBBLE_H: f32 = 184.0;
+pub const GAP: f32 = 8.0;
+/// One row of the list.
+pub const ROW_H: f32 = 40.0;
+pub const PANEL_PAD: f32 = 8.0;
+pub const LIST_MAX_H: f32 = 420.0;
+pub const SETUP_H: f32 = 360.0;
+/// How far the overlay sits in from the screen's edges.
+const EDGE_MARGIN: f32 = 16.0;
+/// The scenes' canvas: room for the pet, a bubble beside it, and a panel above.
+pub const SCENE_SIZE: (f32, f32) = (PET + GAP + BUBBLE_W, 480.0);
+/// The file in the store's root that holds the hooks' `Authorization` line.
+pub const HEADER_FILE: &str = "buddy-hook-header";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Panel {
+    None,
+    List,
+    Setup,
+}
+
+/// The bubble on show: the session, the state it popped for, and its words as they were when it popped.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shown {
+    pub key: Key,
+    pub state: BuddyState,
+    pub bubble: Bubble,
+}
+
+/// A pet sheet cut into cells: (row, column) to its pixels' size and bytes, and how many rows it has.
+type Cells = (Vec<((u32, u32), u32, u32, Vec<u8>)>, u8);
+
+/// The chosen pet's cells, ready to draw; `None` draws the plain round face.
+pub enum PetSheet {
+    None,
+    Ready { cells: HashMap<(u32, u32), rune::Image>, rows: u8 },
+}
+
+/// What the sweep needs to know from outside, gathered off the UI thread: which pids are still running, and when each
+/// waiting session's transcript was last written (milliseconds since the Unix epoch).
+struct Facts {
+    alive: HashMap<i32, bool>,
+    modified: HashMap<PathBuf, Option<u64>>,
+}
+
+pub struct State {
+    pub board: Board,
+    pub settings: BuddySettings,
+    pub bubble: Option<Shown>,
+    pub panel: Panel,
+    pub sheet: PetSheet,
+    /// Whether Claude Code's settings hold the buddy's hooks.
+    pub hooks: Status,
+    /// The hooks' header file, named in the setup panel.
+    pub header_file: PathBuf,
+    /// The system's reduced-motion setting as the last view read it.
+    reduced_motion: Cell<bool>,
+    /// Milliseconds since the Unix epoch at the last poll: the pet's clock.
+    now_ms: u64,
+    /// The top state the pet is playing, and when it began.
+    pet_since: (BuddyState, u64),
+    /// When the next sweep is due, while anything is live.
+    sweep_due_ms: Option<u64>,
+    // What only the running helper has: its overlay, the size last given to it (None while hidden), and its jobs.
+    overlay: Option<OverlayHandle<State>>,
+    applied: Option<(f32, f32)>,
+    images: Option<Arc<ImageCache>>,
+    sweep_job: Latest<Facts>,
+    sheet_job: Latest<Option<Cells>>,
+    hooks_job: Latest<Status>,
+}
+
+impl State {
+    /// A helper with nothing on its board. Reads nothing: `run` loads the settings and passes them in.
+    pub fn new(settings: BuddySettings) -> Self {
+        State {
+            board: Board::new(),
+            settings,
+            bubble: None,
+            panel: Panel::None,
+            sheet: PetSheet::None,
+            hooks: Status::Absent,
+            header_file: PathBuf::from(HEADER_FILE),
+            reduced_motion: Cell::new(false),
+            now_ms: 0,
+            pet_since: (BuddyState::Idle, 0),
+            sweep_due_ms: None,
+            overlay: None,
+            applied: None,
+            images: None,
+            sweep_job: Latest::default(),
+            sheet_job: Latest::default(),
+            hooks_job: Latest::default(),
+        }
+    }
+
+    /// Whether the pet stands still: the system asks for less motion.
+    pub fn still(&self) -> bool {
+        self.reduced_motion.get()
+    }
+
+    pub(crate) fn note_reduced_motion(&self, reduced: bool) {
+        self.reduced_motion.set(reduced);
+    }
+
+    /// The cell the pet shows now, when a pet sheet is ready.
+    fn drawn_cell(&self) -> Option<PetCell> {
+        let PetSheet::Ready { rows, .. } = &self.sheet else { return None };
+        let top = self.board.top();
+        let elapsed = if self.pet_since.0 == top { self.now_ms.saturating_sub(self.pet_since.1) } else { 0 };
+        Some(pet_cell(top, elapsed as f64, *rows, self.still()))
+    }
+
+    /// The chosen pet's picture for now; `None` draws the plain face.
+    pub(crate) fn pet_image(&self) -> Option<rune::Image> {
+        let cell = self.drawn_cell()?;
+        let PetSheet::Ready { cells, .. } = &self.sheet else { return None };
+        cells.get(&(cell.row, cell.column)).or_else(|| cells.get(&(0, 0))).cloned()
+    }
+}
+
+impl Default for State {
+    fn default() -> Self {
+        State::new(BuddySettings::default())
+    }
+}
+
+/// The time an event is handled at. `front_app` is the frontmost app's pid, when known (not yet looked up: `None`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Moment {
+    pub now_ms: u64,
+    pub minute_of_day: u16,
+    pub front_app: Option<i32>,
+}
+
+impl Moment {
+    /// `now_ms` (milliseconds since the Unix epoch), with its minute of the local day.
+    pub fn at(now_ms: u64) -> Moment {
+        use chrono::{TimeZone, Timelike};
+        let local = i64::try_from(now_ms).ok().and_then(|ms| chrono::Local.timestamp_millis_opt(ms).single());
+        let minute_of_day = local.map_or(0, |t| (t.hour() * 60 + t.minute()) as u16);
+        Moment { now_ms, minute_of_day, front_app: None }
+    }
+}
+
+/// What the caller must do after an event: say a line aloud.
+#[derive(Debug, Default, PartialEq)]
+pub struct Effects {
+    pub speak: Option<String>,
+}
+
+/// The buddy is asked for with `--buddy`, or by running a binary named `locust-buddy`.
+pub fn wanted(args: &[String], exe_name: Option<&str>) -> bool {
+    args.get(1).map(String::as_str) == Some("--buddy") || exe_name == Some("locust-buddy")
+}
+
+/// What the pet plays for the most urgent state on the board.
+pub fn face_for(state: BuddyState) -> FaceActivity {
+    match state {
+        BuddyState::NeedsYou => FaceActivity::Waiting,
+        BuddyState::Blocked => FaceActivity::Blocked,
+        BuddyState::Ready => FaceActivity::Done,
+        BuddyState::Working => FaceActivity::Working,
+        BuddyState::Idle => FaceActivity::Idle,
+    }
+}
+
+/// The pet's cell `elapsed_ms` after the board's top state became `state`, on a sheet of `rows` rows.
+pub fn pet_cell(state: BuddyState, elapsed_ms: f64, rows: u8, still: bool) -> PetCell {
+    pet_cell_at(pet_state_for(face_for(state)), elapsed_ms, rows, still)
+}
+
+/// Applies one hook post. A change worth a bubble pops one, unless it is quiet; it is said aloud only when that is
+/// switched on too.
+pub fn on_event(s: &mut State, body: Value, pid: Option<i32>, at: &Moment) -> Effects {
+    let key = body.get("session_id").and_then(Value::as_str).map(|id| Key { source: Source::ClaudeCode, id: id.to_owned() });
+    // `Finished` clears when the turn began, but a finish's bubble says how long the turn took.
+    let began = key.as_ref().and_then(|key| s.board.get(key)).and_then(|session| session.turn_began_ms);
+    let mut popped = None;
+    for change in changes_from_hook(&body, pid) {
+        if let Some(pop) = s.board.apply(change, at.now_ms) {
+            popped = Some(pop);
+        }
+    }
+    let mut effects = Effects::default();
+    if let Some(pop) = popped.filter(|_| may_pop(&s.settings, at.minute_of_day))
+        && let Some(session) = s.board.get(&pop.key)
+    {
+        let mut session = session.clone();
+        if pop.state == BuddyState::Ready && session.turn_began_ms.is_none() {
+            session.turn_began_ms = began;
+        }
+        if let Some(bubble) = bubble_for(&session, at.now_ms) {
+            if may_speak(&s.settings, at.minute_of_day) {
+                effects.speak = Some(spoken_line(&bubble));
+            }
+            s.bubble = Some(Shown { key: pop.key, state: pop.state, bubble });
+        }
+    }
+    keep_bubble_current(s);
+    effects
+}
+
+/// A bubble stays until it is pressed or its own session's state changes.
+fn keep_bubble_current(s: &mut State) {
+    if let Some(shown) = &s.bubble
+        && s.board.get(&shown.key).is_none_or(|session| session.state != shown.state)
+    {
+        s.bubble = None;
+    }
+}
+
+/// The person pressed Open for `key`: a finished or stuck session has been seen, and its bubble goes. Gives the pid to
+/// bring forward.
+pub fn open_pressed(s: &mut State, key: &Key) -> Option<i32> {
+    let pid = s.board.get(key)?.pid;
+    s.board.dismiss(key);
+    if s.bubble.as_ref().is_some_and(|shown| &shown.key == key) {
+        s.bubble = None;
+    }
+    keep_bubble_current(s);
+    pid
+}
+
+/// The person pressed the bubble away: it hides, and a finished or stuck session counts as seen.
+pub fn bubble_pressed(s: &mut State) {
+    if let Some(shown) = s.bubble.take() {
+        s.board.dismiss(&shown.key);
+    }
+}
+
+/// Clicking the pet opens or closes the list; opening it checks for sessions that ended unannounced.
+pub fn pet_pressed(s: &mut State) {
+    if s.panel == Panel::List {
+        s.panel = Panel::None;
+    } else {
+        s.panel = Panel::List;
+        request_sweep(s);
+    }
+}
+
+/// The list's last row: what setting up Claude Code adds, for the person to read.
+pub fn setup_pressed(s: &mut State) {
+    s.panel = Panel::Setup;
+}
+
+/// Back from the setup panel to the list.
+pub fn back_pressed(s: &mut State) {
+    s.panel = Panel::List;
+}
+
+/// Whether the overlay shows anything: the pet, or in the dot look only a bubble or a panel.
+pub fn overlay_shown(s: &State) -> bool {
+    s.settings.look == Look::Pet || s.bubble.is_some() || s.panel != Panel::None
+}
+
+/// The overlay's size for what it shows: the pet in its corner, the bubble beside it, a panel above (or below, at a
+/// top corner). Generous rather than tight: the view leaves what it does not use transparent.
+pub fn overlay_size(s: &State) -> (f32, f32) {
+    let pet = s.settings.look == Look::Pet;
+    let bubble = s.bubble.is_some();
+    let line_w = if pet { PET } else { 0.0 } + if bubble { BUBBLE_W + if pet { GAP } else { 0.0 } } else { 0.0 };
+    let line_h = if bubble { BUBBLE_H } else if pet { PET } else { 0.0 };
+    let panel_h = match s.panel {
+        Panel::None => 0.0,
+        // Every session, the empty-list line when there are none, and the setup row.
+        Panel::List => (PANEL_PAD * 2.0 + (s.board.rows().len().max(1) + 1) as f32 * ROW_H).min(LIST_MAX_H),
+        Panel::Setup => SETUP_H,
+    };
+    let panel_w = if panel_h > 0.0 { BUBBLE_W } else { 0.0 };
+    let between = if line_h > 0.0 && panel_h > 0.0 { GAP } else { 0.0 };
+    (line_w.max(panel_w).max(1.0), (line_h + between + panel_h).max(1.0))
+}
+
+/// When the helper next has anything to do, or `None` when nothing is live and the pet has settled: at rest it runs no
+/// timer at all.
+pub fn next_wake_ms(s: &State, now_ms: u64) -> Option<u64> {
+    let sweep = s.board.live().then(|| s.sweep_due_ms.unwrap_or(now_ms + SWEEP_EVERY_MS));
+    let pet = s.drawn_cell().filter(|_| s.settings.look == Look::Pet).and_then(|_| {
+        let top = s.board.top();
+        let elapsed = now_ms.saturating_sub(s.pet_since.1);
+        pet_next_change_in(pet_state_for(face_for(top)), elapsed as f64, s.still()).map(|ms| now_ms + (ms.ceil() as u64).max(1))
+    });
+    [sweep, pet].into_iter().flatten().min()
+}
+
+/// Where the overlay sits for a corner: the screen's top or bottom edge, at its start or end.
+pub fn placement(corner: Corner) -> OverlayPlacement {
+    let (edge, align) = match corner {
+        Corner::BottomRight => (ScreenEdge::Bottom, rune::Align::End),
+        Corner::BottomLeft => (ScreenEdge::Bottom, rune::Align::Start),
+        Corner::TopRight => (ScreenEdge::Top, rune::Align::End),
+        Corner::TopLeft => (ScreenEdge::Top, rune::Align::Start),
+    };
+    OverlayPlacement::Edge { edge, margin: EDGE_MARGIN, align, inset: EDGE_MARGIN }
+}
+
+// ---- scenes: the helper drawn headless, for snapshots ----
+
+fn scene_event(s: &mut State, event: &str, extra: Value, at_ms: u64) {
+    let mut body = json!({
+        "session_id": "scene-1",
+        "cwd": "/Users/you/now-coding",
+        "hook_event_name": event,
+    });
+    if let (Some(body), Value::Object(extra)) = (body.as_object_mut(), extra) {
+        body.extend(extra);
+    }
+    on_event(s, body, None, &Moment { now_ms: at_ms, minute_of_day: 12 * 60, front_app: None });
+}
+
+fn idle_scene(_: &mut State) {}
+
+fn asking_scene(s: &mut State) {
+    scene_event(s, "UserPromptSubmit", json!({}), 1_000);
+    scene_event(s, "PermissionRequest", json!({ "tool_name": "Bash", "tool_input": { "command": "npm test -- --watch=false" } }), 5_000);
+}
+
+fn finished_scene(s: &mut State) {
+    scene_event(s, "UserPromptSubmit", json!({}), 1_000);
+    scene_event(s, "Stop", json!({ "last_assistant_message": "All 42 tests pass, and the fix is in src/board.rs." }), 1_000 + 4 * 60_000);
+}
+
+fn list_scene(s: &mut State) {
+    asking_scene(s);
+    let other = json!({ "session_id": "scene-2", "cwd": "/Users/you/locust", "hook_event_name": "UserPromptSubmit" });
+    on_event(s, other, None, &Moment { now_ms: 2_000, minute_of_day: 12 * 60, front_app: None });
+    bubble_pressed(s);
+    s.panel = Panel::List;
+}
+
+fn setup_scene(s: &mut State) {
+    s.header_file = PathBuf::from("/Users/you/Library/Application Support/Locust/native").join(HEADER_FILE);
+    s.panel = Panel::Setup;
+}
+
+pub fn scenes() -> AppSpec<State> {
+    AppSpec {
+        scenes: &[
+            ("buddy-idle", idle_scene),
+            ("buddy-asking", asking_scene),
+            ("buddy-finished", finished_scene),
+            ("buddy-list", list_scene),
+            ("buddy-setup", setup_scene),
+        ],
+        fonts: crate::look::FONTS,
+        families: crate::look::FAMILIES,
+        ..AppSpec::new("Locust Buddy", SCENE_SIZE, State::default, crate::buddy_view::view)
+    }
+}
+
+// ---- the running helper: overlay, listener and background jobs ----
+
+fn epoch_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// The token in the hooks' header file (`Authorization: Bearer <token>`), when there is one.
+pub fn token_in_header_file(header_file: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(header_file).ok()?;
+    let token = text.trim().strip_prefix("Authorization: Bearer ")?.trim();
+    (!token.is_empty() && token.chars().all(|c| c.is_ascii_hexdigit())).then(|| token.to_owned())
+}
+
+/// The listener's token: the header file's, so hooks already set up reach this buddy; else a new one, kept in memory.
+fn listener_token(header_file: &Path) -> String {
+    token_in_header_file(header_file).unwrap_or_else(new_token)
+}
+
+/// Where Claude Code's settings say the buddy's hooks are, read once at start.
+fn read_hook_status() -> Status {
+    let Some(home) = std::env::var_os("HOME") else { return Status::Absent };
+    let path = hook_setup::settings_path(Path::new(&home), std::env::var("CLAUDE_CONFIG_DIR").ok().as_deref());
+    std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()).map_or(Status::Absent, |settings| hook_setup::status(&settings))
+}
+
+fn pet_source(name: &str) -> Option<PetSource> {
+    match name {
+        "gallery" => Some(PetSource::Gallery),
+        "codex" => Some(PetSource::Codex),
+        "bundled" => Some(PetSource::Bundled),
+        _ => None,
+    }
+}
+
+/// The chosen pet's sheet, read and cut into cells (off the UI thread).
+fn read_sheet(library: &locust_core::pet_library::PetLibrary, source: PetSource, id: &str) -> Option<Cells> {
+    let (bytes, rows) = library.sheet(source, id).ok()?;
+    let (width, height, rgba) = crate::pet_picks::decode_webp(&bytes)?;
+    Some((crate::pet_faces::cut_sheet(width, height, &rgba, rows), rows))
+}
+
+fn modified_ms(path: &Path) -> Option<u64> {
+    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+    modified.duration_since(UNIX_EPOCH).ok().map(|d| d.as_millis() as u64)
+}
+
+/// Asks, off the UI thread, what the sweep needs to know. Only the running helper sweeps.
+fn request_sweep(s: &mut State) {
+    if s.overlay.is_none() || s.sweep_job.is_pending() {
+        return;
+    }
+    let rows = s.board.rows();
+    let pids: Vec<i32> = rows.iter().filter_map(|session| session.pid).collect();
+    let transcripts: Vec<PathBuf> = rows.iter().filter(|session| session.state == BuddyState::NeedsYou).filter_map(|session| session.transcript.clone()).collect();
+    s.sweep_job.request((pids, transcripts), |(pids, transcripts)| Facts {
+        alive: pids.into_iter().map(|pid| (pid, process::alive(pid))).collect(),
+        modified: transcripts
+            .into_iter()
+            .map(|path| {
+                let at = modified_ms(&path);
+                (path, at)
+            })
+            .collect(),
+    });
+}
+
+fn apply_sweep(s: &mut State, now_ms: u64, facts: &Facts) -> bool {
+    // A session that arrived after the facts were gathered is left alone this time.
+    let changed = sweep(&mut s.board, now_ms, &|pid| facts.alive.get(&pid).copied().unwrap_or(true), &|path| facts.modified.get(path).copied().flatten());
+    if changed {
+        keep_bubble_current(s);
+    }
+    changed
+}
+
+/// Shows, hides and resizes the overlay to what the state shows; nothing when that has not changed.
+fn apply_window(s: &mut State) {
+    let Some(overlay) = &s.overlay else { return };
+    let want = overlay_shown(s).then(|| overlay_size(s));
+    if want == s.applied {
+        return;
+    }
+    match want {
+        Some(size) => {
+            overlay.resize(size);
+            if s.applied.is_none() {
+                overlay.show();
+            }
+        }
+        None => overlay.hide(),
+    }
+    s.applied = want;
+}
+
+/// Says `line` aloud off the UI thread, and waits for it so no finished process is left behind.
+fn say(line: String) {
+    std::thread::spawn(move || {
+        if let Some(mut command) = speak::speak_command(std::env::consts::OS, &line)
+            && let Ok(mut child) = command.spawn()
+        {
+            let _ = child.wait();
+        }
+    });
+}
+
+fn setup(s: &mut State, waker: Waker) {
+    s.sweep_job.set_waker(waker.clone());
+    s.sheet_job.set_waker(waker.clone());
+    s.hooks_job.set_waker(waker.clone());
+    s.images = Some(Arc::new(ImageCache::new(waker)));
+    s.hooks_job.request((), |()| read_hook_status());
+    let chosen = s.settings.pet.as_ref().and_then(|(source, id)| Some((pet_source(source)?, id.clone())));
+    if let Some((source, id)) = chosen
+        && let Some(store) = locust_core::native::store()
+    {
+        let library = crate::pet_picks::library_for(&store);
+        s.sheet_job.request((), move |()| read_sheet(&library, source, &id));
+    }
+}
+
+fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
+    let now = epoch_ms();
+    let mut changed = false;
+    if let Some(cut) = s.sheet_job.take() {
+        if let (Some((cells, rows)), Some(images)) = (cut, s.images.as_ref()) {
+            let cells = cells.into_iter().map(|(at, width, height, rgba)| (at, images.rgba(width, height, rgba))).collect();
+            s.sheet = PetSheet::Ready { cells, rows };
+        }
+        changed = true;
+    }
+    if let Some(status) = s.hooks_job.take() {
+        s.hooks = status;
+        changed = true;
+    }
+    if let Some(facts) = s.sweep_job.take() {
+        changed |= apply_sweep(s, now, &facts);
+    }
+    if s.board.live() {
+        let due = *s.sweep_due_ms.get_or_insert(now + SWEEP_EVERY_MS);
+        if now >= due {
+            request_sweep(s);
+            s.sweep_due_ms = Some(now + SWEEP_EVERY_MS);
+        }
+    } else {
+        s.sweep_due_ms = None;
+    }
+    let before = s.drawn_cell();
+    s.now_ms = now;
+    let top = s.board.top();
+    if s.pet_since.0 != top {
+        s.pet_since = (top, now);
+    }
+    changed |= s.drawn_cell() != before;
+    apply_window(s);
+    if let Some(at) = next_wake_ms(s, now) {
+        tx.wake_after(Duration::from_millis(at.saturating_sub(now)));
+    }
+    changed
+}
+
+/// Runs the helper until it is quit. Exits quietly when another buddy already listens.
+pub fn run() {
+    if rune::is_headless() {
+        rune::run(scenes());
+        return;
+    }
+    let store = locust_core::native::store();
+    let settings = store.as_ref().map(settings::load).unwrap_or_default();
+    let header_file = store.as_ref().map_or_else(|| PathBuf::from(HEADER_FILE), |store| store.root().join(HEADER_FILE));
+    let token = listener_token(&header_file);
+
+    let host = AppSpec { fonts: crate::look::FONTS, families: crate::look::FAMILIES, ..AppSpec::new("Locust Buddy", (1.0, 1.0), || (), |_, _| rune::el()) };
+    let mut app = App::new(host).args(Vec::new()).windowless();
+    let options = OverlayOptions { placement: Some(placement(settings.corner)), input: OverlayInput::Regions, keys: KeyPolicy::None, ..OverlayOptions::default() };
+    let spec = OverlaySpec::new("Locust Buddy", (PET, PET), crate::buddy_view::view).options(options).setup(setup).poll(poll);
+    let port = settings.port;
+    let overlay = app.overlay(spec, State { header_file, ..State::new(settings) });
+
+    // Each post is queued on the overlay, in the order it arrived, and applied on the UI thread one at a time.
+    let feed = overlay.clone();
+    let listening = match start_listener(port, &token, move |body, pid| {
+        let at = Moment::at(epoch_ms());
+        feed.update(move |s, _| {
+            if let Some(line) = on_event(s, body, pid, &at).speak {
+                say(line);
+            }
+            apply_window(s);
+        });
+    }) {
+        Ok(listening) => listening,
+        Err(StartError::InUse) => std::process::exit(0),
+        Err(StartError::Other(error)) => {
+            eprintln!("Locust Buddy could not listen on port {port}: {error}");
+            std::process::exit(1);
+        }
+    };
+    let own = overlay.clone();
+    overlay.update(move |s, _| {
+        s.overlay = Some(own);
+        apply_window(s);
+    });
+    rune::run_windows_with_args(RunOptions { accessory: true }, Vec::<String>::new(), move |_| vec![WindowSpec::from_app("buddy", app)]);
+    listening.stop();
+}
+
+#[cfg(test)]
+#[path = "buddy_tests.rs"]
+mod buddy_tests;
