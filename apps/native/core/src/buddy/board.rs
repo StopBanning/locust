@@ -203,6 +203,8 @@ impl Board {
                 entry.over = false;
                 session.ask = Some(ask);
                 set_state(session, BuddyState::NeedsYou);
+                // A newer ask restarts the clock even when the session was already waiting.
+                session.since_ms = now_ms;
                 Some(Pop { key, state: BuddyState::NeedsYou })
             }
             Change::Finished { last_said, .. } => {

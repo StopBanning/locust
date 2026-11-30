@@ -76,11 +76,25 @@ fn this_process_is_alive_and_has_a_parent() {
     let me = std::process::id() as i32;
     assert!(alive(me));
     #[cfg(target_os = "macos")]
-    assert!(parent(me).is_some());
+    assert_eq!(parent(me), Some(std::os::unix::process::parent_id() as i32));
     #[cfg(not(target_os = "macos"))]
     assert_eq!(parent(me), None);
     // Control: a pid that cannot exist is not alive, and pid 1 has no parent.
     assert!(!alive(i32::MAX));
     assert!(!alive(0));
     assert_eq!(parent(1), None);
+}
+
+#[test]
+fn a_newer_ask_is_timed_from_itself_not_from_the_first_one() {
+    let ask = || Ask { kind: AskKind::Run, what: "ls".into() };
+    let mut b = Board::new();
+    b.apply(seen("a", None, Some("/t.jsonl")), 0);
+    b.apply(Change::Asked { key: k("a"), ask: ask() }, 0);
+    b.apply(Change::Asked { key: k("a"), ask: ask() }, 10_000);
+    assert!(!sweep(&mut b, 12_000, &|_| true, &|_| Some(11_000)));
+    assert_eq!(state(&b, "a"), BuddyState::NeedsYou);
+    // Control: modified more than 2 s after the newer ask clears it.
+    assert!(sweep(&mut b, 13_000, &|_| true, &|_| Some(12_001)));
+    assert_eq!(state(&b, "a"), BuddyState::Idle);
 }
