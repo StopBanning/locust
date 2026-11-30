@@ -139,13 +139,12 @@ mod mac {
     use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel};
     use objc2_app_kit::NSImage;
     use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
-    use std::cell::RefCell;
     use std::sync::Arc;
 
-    /// What a pick needs: where to send the id, and which id each menu tag stands for.
+    /// What a pick needs: where to send the id. Each menu item carries its own id (its `representedObject`), so a menu
+    /// that is replaced while it is open can never send a newer menu's id for an older item.
     pub struct Picks {
         send: Arc<dyn Fn(&str) + Send + Sync>,
-        ids: RefCell<Vec<String>>,
     }
 
     define_class!(
@@ -158,12 +157,11 @@ mod mac {
         impl DotTarget {
             #[unsafe(method(dotPick:))]
             fn dot_pick(&self, sender: &AnyObject) {
-                // SAFETY: `sender` is the NSMenuItem the menu sent this action for, and `tag` returns an NSInteger.
-                let tag: isize = unsafe { msg_send![sender, tag] };
-                let picks = self.ivars();
-                let id = usize::try_from(tag).ok().and_then(|i| picks.ids.borrow().get(i).cloned());
+                // SAFETY: `sender` is the NSMenuItem the menu sent this action for; its `representedObject` is the NSString
+                // `set_menu` put there, or nil.
+                let id: Option<Retained<NSString>> = unsafe { msg_send![sender, representedObject] };
                 if let Some(id) = id {
-                    (picks.send)(&id);
+                    (self.ivars().send)(&id.to_string());
                 }
             }
         }
@@ -206,7 +204,7 @@ mod mac {
     impl Dot {
         pub fn new(on_pick: impl Fn(&str) + Send + Sync + 'static) -> Result<Self, String> {
             let mtm = MainThreadMarker::new().ok_or("the menu bar dot is made on the main thread")?;
-            let target = DotTarget::new(mtm, Picks { send: Arc::new(on_pick), ids: RefCell::new(Vec::new()) });
+            let target = DotTarget::new(mtm, Picks { send: Arc::new(on_pick) });
             // SAFETY: the system status bar and a variable-length item (-1.0 is NSVariableStatusItemLength).
             let item = unsafe {
                 let bar: Retained<AnyObject> = msg_send![class!(NSStatusBar), systemStatusBar];
@@ -241,23 +239,22 @@ mod mac {
         }
 
         fn set_menu(&mut self, items: &[DotItem]) {
-            *self.target.ivars().ids.borrow_mut() = items.iter().map(|item| item.id.clone()).collect();
             // SAFETY: a new NSMenu filled with new NSMenuItems whose target is `self.target`, which lives as long as the
             // status item; their action is the target's `dotPick:`.
             unsafe {
                 let menu: Retained<AnyObject> = msg_send![class!(NSMenu), new];
                 let _: () = msg_send![&*menu, setAutoenablesItems: false];
-                for (tag, item) in items.iter().enumerate() {
+                for (at, item) in items.iter().enumerate() {
                     let entry: Retained<AnyObject> = msg_send![class!(NSMenuItem), new];
                     let _: () = msg_send![&*entry, setTitle: &*NSString::from_str(&item.label)];
-                    let _: () = msg_send![&*entry, setTag: tag as isize];
+                    let _: () = msg_send![&*entry, setRepresentedObject: &*NSString::from_str(&item.id)];
                     // NSControlStateValueOn is 1, Off is 0.
                     let _: () = msg_send![&*entry, setState: isize::from(item.checked)];
                     let _: () = msg_send![&*entry, setTarget: &*self.target];
                     let _: () = msg_send![&*entry, setAction: sel!(dotPick:)];
                     let _: () = msg_send![&*menu, addItem: &*entry];
                     // Rows and switches are told apart by a rule above the first switch.
-                    if item.id.starts_with("row:") && items.get(tag + 1).is_some_and(|next| !next.id.starts_with("row:")) {
+                    if item.id.starts_with("row:") && items.get(at + 1).is_some_and(|next| !next.id.starts_with("row:")) {
                         let rule: Retained<AnyObject> = msg_send![class!(NSMenuItem), separatorItem];
                         let _: () = msg_send![&*menu, addItem: &*rule];
                     }

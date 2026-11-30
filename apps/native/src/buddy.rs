@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The pet's element key: tests and tools find the pet by it.
@@ -500,11 +500,24 @@ fn refresh_dot(s: &mut State) {
 /// The overlay the dot's menu acts on, for picks that arrive from the system's menu.
 static PICKS: OnceLock<OverlayHandle<State>> = OnceLock::new();
 
+/// The hook listener, kept where a quit can stop it before the process exits.
+static LISTENING: Mutex<Option<locust_core::buddy::Listening>> = Mutex::new(None);
+
+/// Stops the listener, if it is still up.
+fn stop_listening() {
+    if let Some(listening) = LISTENING.lock().ok().and_then(|mut held| held.take()) {
+        listening.stop();
+    }
+}
+
 /// A pick from the dot's menu, on the UI thread.
 fn dot_pick(s: &mut State, id: &str) {
     let store = locust_core::native::store();
     match dot_picked(s, id, store.as_ref()) {
-        DotEffect::Quit => std::process::exit(0),
+        DotEffect::Quit => {
+            stop_listening();
+            std::process::exit(0)
+        }
         DotEffect::Moved(corner) => {
             if let Some(overlay) = &s.overlay {
                 overlay.set_placement(Some(placement(corner)));
@@ -614,7 +627,7 @@ pub fn run() {
 
     // Each post is queued on the overlay, in the order it arrived, and applied on the UI thread one at a time.
     let feed = overlay.clone();
-    let listening = match start_listener(port, &token, move |body, pid| {
+    match start_listener(port, &token, move |body, pid| {
         let at = Moment::at(epoch_ms());
         feed.update(move |s, _| {
             if let Some(line) = on_event(s, body, pid, &at).speak {
@@ -624,7 +637,7 @@ pub fn run() {
             refresh_dot(s);
         });
     }) {
-        Ok(listening) => listening,
+        Ok(listening) => *LISTENING.lock().unwrap() = Some(listening),
         Err(StartError::InUse) => std::process::exit(0),
         Err(StartError::Other(error)) => {
             eprintln!("Locust Buddy could not listen on port {port}: {error}");
@@ -638,7 +651,7 @@ pub fn run() {
         apply_window(s);
     });
     rune::run_windows_with_args(RunOptions { accessory: true }, Vec::<String>::new(), move |_| vec![WindowSpec::from_app("buddy", app)]);
-    listening.stop();
+    stop_listening();
 }
 
 #[cfg(test)]
