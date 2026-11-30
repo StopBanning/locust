@@ -3906,6 +3906,7 @@ fn main() {
             ("thread-steps", thread_steps_scene),
             ("thread-failed", thread_failed_scene),
             ("thread-plan", thread_plan_scene),
+            ("thread-command", thread_command_scene),
             ("menu-model", menu_model_scene),
             ("menu-mode", menu_mode_scene),
             ("menu-folder", menu_folder_scene),

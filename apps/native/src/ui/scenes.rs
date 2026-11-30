@@ -1638,3 +1638,39 @@ pub(super) fn thread_plan_scene(s: &mut State) {
         pane.snapshot.live = locust_core::thread_view::live_line(&events, true, &began, false);
     }
 }
+
+/// The words of the `thread-command` scene's turn: a live turn whose one command has run for 7m 54s (Colin, 29 Nov
+/// 22:33, item 4: "Running export CARGO_TARGET_DIR=… · 7m 53s"). scripts/electron-refs.mjs's `command` turn carries the
+/// same events at the same ages.
+pub(super) const THREAD_COMMAND_PROMPT: &str = "Build the release and run its tests.";
+pub(super) const THREAD_COMMAND_LINE: &str = "export CARGO_TARGET_DIR=/tmp/locust-target && cargo test --release";
+
+/// The command is Codex's own shape (runtime/events.rs: `toolKind` commandExecution, name `shell`), as Colin's Codex turn.
+/// A live turn with a command running, dark: the running-tool row and the live line under it (ThreadItems.tsx's
+/// `.lc-livestep` with a tool open, missionView.ts `liveActionLine`), beside electron-refs.mjs's `command` turn.
+pub(super) fn thread_command_scene(s: &mut State) {
+    ledger_scene(s, true, false);
+    let ago = |seconds: i64| (chrono::Utc::now() - chrono::Duration::seconds(seconds)).to_rfc3339();
+    let began = ago(480);
+    let rows = [
+        ("run.started", serde_json::json!({}), began.clone()),
+        ("message.delta", serde_json::json!({"itemId": "m1", "operation": "replace", "text": "Building the release first.", "final": true}), ago(477)),
+        ("tool.started", serde_json::json!({"itemId": "c1", "toolKind": "commandExecution", "name": "shell", "command": THREAD_COMMAND_LINE}), ago(474)),
+    ];
+    let events: Vec<serde_json::Value> = rows.iter().map(|(kind, payload, at)| serde_json::json!({"type": kind, "occurredAt": at, "payload": payload})).collect();
+    let mut transcript = ledger::Transcript::default();
+    transcript.apply(
+        rows.iter()
+            .enumerate()
+            .map(|(n, (kind, payload, at))| serde_json::json!({"event": {"sequence": n, "type": kind, "occurredAt": at, "payload": payload}}))
+            .collect(),
+    );
+    if let Some(pane) = s.ledger.as_mut() {
+        pane.items = vec![ledger::Item::User(THREAD_COMMAND_PROMPT.into())];
+        pane.items.extend(transcript.items);
+        pane.snapshot.items = pane.items.clone();
+        pane.snapshot.live = locust_core::thread_view::live_line(&events, true, &began, false);
+        pane.snapshot.timings =
+            vec![locust_core::time_marker::TurnTiming { before_item: 0, first_at: Some(began.clone()), last_at: Some(ago(474)) }];
+    }
+}

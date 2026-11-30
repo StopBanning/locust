@@ -939,6 +939,9 @@ mod live_plan_peek_ui_tests;
 #[cfg(test)]
 #[path = "live_step_peek_look_tests.rs"]
 mod live_step_peek_look_tests;
+#[cfg(test)]
+#[path = "live_command_row_tests.rs"]
+mod live_command_row_tests;
 
 /// Under a run stopped before any tool ran: Send again, the same words sent again (Thread.tsx `onSendAgain`). On OpenCode
 /// the card above already says to check the folder, so the line beside the press says nothing (0.696).
