@@ -180,7 +180,7 @@ fn node(rt: &Runtime<State>, key: &str) -> Value {
     walk(&rt.accessibility_json(), key).unwrap_or_else(|| panic!("no {key} in the accessibility tree"))
 }
 
-fn is(rt: &Runtime<State>, key: &str, state: &str) -> bool {
+fn in_state(rt: &Runtime<State>, key: &str, state: &str) -> bool {
     node(rt, key)["states"].as_array().into_iter().flatten().any(|s| s == state)
 }
 
@@ -199,19 +199,19 @@ fn press(rt: &mut Runtime<State>, key: &str) {
 fn keep_is_offered_on_a_finished_answer_and_a_failed_one_offers_try_again() {
     let rt = screen(|_| {});
     // One Keep, pressable, under the answer that finished.
-    assert!(has(&rt, "compare-keep-a") && !is(&rt, "compare-keep-a", "disabled"));
+    assert!(has(&rt, "compare-keep-a") && !in_state(&rt, "compare-keep-a", "disabled"));
     assert!(!has(&rt, "compare-keep-b"), "the failed column has no Keep");
     // Try again where Keep would be, saying what it does.
     let again = info(&rt, "compare-retry-b");
     let title = said(VIEW_TSX, "title=\"Ask it again, on the same model.", "\"");
     assert_eq!(again.help.as_deref(), Some(format!("Ask it again, on the same model.{title}").as_str()));
-    assert!(!is(&rt, "compare-retry-b", "disabled"));
+    assert!(!in_state(&rt, "compare-retry-b", "disabled"));
     assert!(!has(&rt, "compare-retry-a"));
     // Copy is there for both, and pressable only where there are words.
     assert_eq!(info(&rt, "compare-copy-a").label.as_deref(), Some("Copy Nemotron 3 Ultra Free's answer"));
     assert_eq!(info(&rt, "compare-copy-b").label.as_deref(), Some("Copy Ling 3.0 Flash Fin Free's answer"));
-    assert!(!is(&rt, "compare-copy-a", "disabled"));
-    assert!(is(&rt, "compare-copy-b", "disabled"));
+    assert!(!in_state(&rt, "compare-copy-a", "disabled"));
+    assert!(in_state(&rt, "compare-copy-b", "disabled"));
     // (Its Focus tools are not ported: see the report.)
     assert_eq!(
         info(&rt, "compare-bar-said").text.as_deref().map(|t| t.split(". ").next().unwrap().to_owned()),

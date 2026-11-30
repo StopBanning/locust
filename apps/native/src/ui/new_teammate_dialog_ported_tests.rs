@@ -137,7 +137,7 @@ fn node(rt: &Runtime<State>, key: &str) -> Value {
     walk(&rt.accessibility_json(), key).unwrap_or_else(|| panic!("no {key} in the accessibility tree"))
 }
 
-fn is(rt: &Runtime<State>, key: &str, state: &str) -> bool {
+fn in_state(rt: &Runtime<State>, key: &str, state: &str) -> bool {
     node(rt, key)["states"].as_array().into_iter().flatten().any(|s| s == state)
 }
 
@@ -188,7 +188,7 @@ fn connectors() -> Vec<Connector> {
 }
 
 fn checked_boxes(rt: &Runtime<State>, on: bool) -> usize {
-    connectors().iter().filter(|c| is(rt, &format!("team-connector-{}", c.name), if on { "checked" } else { "unchecked" })).count()
+    connectors().iter().filter(|c| in_state(rt, &format!("team-connector-{}", c.name), if on { "checked" } else { "unchecked" })).count()
 }
 
 // case: offers every connector the host reported, none ticked and off when the teammate has no list (0.798)
@@ -415,7 +415,7 @@ fn a_role_is_a_card_in_a_grid_of_two_and_custom_asks_what_they_do() {
     // Electron's opening role is Research & Briefs (NewTeammateDialog.tsx:321), the chosen card lime.
     let opening = said("useState<TeammateRole>(initial?.role ?? '", "'");
     let chosen = info(&rt, &format!("team-role-{opening}"));
-    assert!(is(&rt, &format!("team-role-{opening}"), "checked"));
+    assert!(in_state(&rt, &format!("team-role-{opening}"), "checked"));
     assert!(same(chosen.fill, colour(&l, ".lc-rolecard.is-selected", "background")) && same(chosen.border, l.c(token(decl(".lc-rolecard.is-selected", "border-color")))));
     let other = info(&rt, "team-role-Docs & QA");
     assert!(same(other.fill, colour(&l, ".lc-rolecard", "background")) && same(other.border, edge(&l, ".lc-rolecard", "border")));
@@ -500,12 +500,12 @@ fn the_limit_is_a_narrow_box_with_the_dollar_inside_and_says_no_limit() {
         rt.frame(0.05);
     }
     let input = info(&rt, "team-monthly-limit");
-    assert!(same(input.border, l.c(token(decl(".lc-limitinput input[aria-invalid='true']", "border-color")))), "amber-edged: {:?} for {:?}, invalid {}", input.border, rt.state.people_panel.limit.text, is(&rt, "team-monthly-limit", "invalid"));
+    assert!(same(input.border, l.c(token(decl(".lc-limitinput input[aria-invalid='true']", "border-color")))), "amber-edged: {:?} for {:?}, invalid {}", input.border, rt.state.people_panel.limit.text, in_state(&rt, "team-monthly-limit", "invalid"));
     let hint = info(&rt, "team-limit-hint");
     assert_eq!(hint.text.as_deref(), Some(said("? 'Enter an amount like", "'").as_str()).map(|rest| format!("Enter an amount like {rest}")).as_deref());
     assert!(same(hint.text_color.unwrap(), l.c("amber-text")), "lc-tone-amber");
-    assert!(is(&rt, "team-save", "disabled"), "Create stays off");
-    assert!(is(&rt, "team-monthly-limit", "invalid"), "aria-invalid");
+    assert!(in_state(&rt, "team-save", "disabled"), "Create stays off");
+    assert!(in_state(&rt, "team-monthly-limit", "invalid"), "aria-invalid");
 }
 
 #[test]

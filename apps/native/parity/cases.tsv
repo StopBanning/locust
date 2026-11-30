@@ -3920,7 +3920,7 @@ apps/desktop/src/renderer/src/a-face-says-its-state-in-words.test.tsx	is what th
 apps/desktop/src/renderer/src/a-face-says-its-state-in-words.test.tsx	tells a screen reader what each face is doing, and keeps the name the drives find it by	yes
 apps/desktop/src/renderer/src/a-face-says-its-state-in-words.test.tsx	says the state its hidden row would have shown	yes
 apps/desktop/src/renderer/src/a-failed-column-cannot-be-kept.test.tsx	shows its approval card in the column, answerable there	no
-apps/desktop/src/renderer/src/a-failed-column-cannot-be-kept.test.tsx	is offered on a finished answer and refused on a failed one, saying why	no
+apps/desktop/src/renderer/src/a-failed-column-cannot-be-kept.test.tsx	is offered on a finished answer and refused on a failed one, saying why	yes
 apps/desktop/src/renderer/src/a-file-git-shows-without-lines-is-listed.test.ts	lists every one, with or without text lines, as git said it changed	yes
 apps/desktop/src/renderer/src/a-file-git-shows-without-lines-is-listed.test.ts	still reads a file with lines after one without, and a diff of one header alone	yes
 apps/desktop/src/renderer/src/a-file-row-says-a-word.test.ts	says Codex's change as a word	yes
@@ -4684,8 +4684,8 @@ apps/desktop/src/renderer/src/a-tune-can-give-a-claude-teammate-a-skill.test.tsx
 apps/desktop/src/renderer/src/a-tune-can-give-a-claude-teammate-a-skill.test.tsx	is offered with Use this skill for the teammate, its words to review, and used only when pressed	no
 apps/desktop/src/renderer/src/a-tune-can-give-a-claude-teammate-a-skill.test.tsx	with How it works kept, offers the other setup’s skill beside the kept instructions	no
 apps/desktop/src/renderer/src/a-tune-can-give-a-claude-teammate-a-skill.test.tsx	is not offered once used from this tune, when Current was kept, or for a teammate off Claude Code	no
-apps/desktop/src/renderer/src/a-tune-can-give-a-claude-teammate-a-skill.test.tsx	lists the skills a teammate keeps, each with Remove	no
-apps/desktop/src/renderer/src/a-tune-can-give-a-claude-teammate-a-skill.test.tsx	says when they wait for Claude Code, and shows nothing when there are none	no
+apps/desktop/src/renderer/src/a-tune-can-give-a-claude-teammate-a-skill.test.tsx	lists the skills a teammate keeps, each with Remove	yes
+apps/desktop/src/renderer/src/a-tune-can-give-a-claude-teammate-a-skill.test.tsx	says when they wait for Claude Code, and shows nothing when there are none	yes
 apps/desktop/src/renderer/src/a-tune-is-measured-on-screen.test.tsx	keeps a row a setup, by its column, though all three are one model	yes
 apps/desktop/src/renderer/src/a-tune-is-measured-on-screen.test.tsx	reads as setups, with nothing to use for the teammate but Keep	yes
 apps/desktop/src/renderer/src/a-tune-is-measured-on-screen.test.tsx	says it reads the setups without their names, and that one run of each can be luck	yes
@@ -6186,10 +6186,10 @@ apps/desktop/src/renderer/src/teammate-folder-row.test.tsx	shows the folder it w
 apps/desktop/src/renderer/src/teammate-folder-row.test.tsx	says why the folder is worth setting, in the person's terms	yes
 apps/desktop/src/renderer/src/teammate-folder-row.test.tsx	does not promise a permission the next mission will not have	yes
 apps/desktop/src/renderer/src/teammate-folder-row.test.tsx	is absent while a teammate is being created, because there is nothing to write it onto	yes
-apps/desktop/src/renderer/src/teammate-folder-row.test.tsx	offers every connector the host reported, none ticked and off when the teammate has no list (0.798)	no
-apps/desktop/src/renderer/src/teammate-folder-row.test.tsx	shows a teammate with one ticked as on, exactly its list, and says the rest will ask	no
-apps/desktop/src/renderer/src/teammate-folder-row.test.tsx	still offers a connector the person has not finished signing into, dimmed	no
-apps/desktop/src/renderer/src/teammate-folder-row.test.tsx	is absent while creating, and absent when the host reported nothing	no
+apps/desktop/src/renderer/src/teammate-folder-row.test.tsx	offers every connector the host reported, none ticked and off when the teammate has no list (0.798)	yes
+apps/desktop/src/renderer/src/teammate-folder-row.test.tsx	shows a teammate with one ticked as on, exactly its list, and says the rest will ask	yes
+apps/desktop/src/renderer/src/teammate-folder-row.test.tsx	still offers a connector the person has not finished signing into, dimmed	yes
+apps/desktop/src/renderer/src/teammate-folder-row.test.tsx	is absent while creating, and absent when the host reported nothing	yes
 apps/desktop/src/renderer/src/teammateTooltip.test.ts	gives the name, the role and the model	yes
 apps/desktop/src/renderer/src/teammateTooltip.test.ts	names the model as the chip does, never by its id	yes
 apps/desktop/src/renderer/src/teammateTooltip.test.ts	stops after the role when the teammate has never run	yes
