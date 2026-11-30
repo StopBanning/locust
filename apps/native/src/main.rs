@@ -482,7 +482,7 @@ fn begin_ledger(
     }
     let folder = header.folder.clone();
     // Preserve existing Session and transcript items when continuing the same ledger conversation.
-    let (mut items, worker, snapshot, cold_tip) = match s.ledger.take() {
+    let (mut items, mut worker, snapshot, cold_tip) = match s.ledger.take() {
         Some(mut prev) if prev.conversation.conversation_id.as_deref() == Some(id.as_str()) => {
             let worker = prev
                 .worker
@@ -497,6 +497,9 @@ fn begin_ledger(
             None,
         ),
     };
+    if let Some(replay) = BENCH_REPLAY.get().filter(|replay| replay.conversation == id) {
+        worker = worker.with_headless_replay(replay.now, replay.assume_live);
+    }
     if after_tip.is_some() {
         items.retain(|item| !matches!(item, ledger::Item::CarryOn { .. }));
     }
@@ -617,6 +620,9 @@ fn label_wall_seconds(now: f64) -> f64 {
         return base + now;
     }
     let _ = now;
+    if let Some(clock) = bench_now() {
+        return clock.timestamp_millis() as f64 / 1000.0;
+    }
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }
 
@@ -627,7 +633,8 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         let minute = (label_wall_seconds(now).floor() as i64).div_euclid(60);
         if pane.snapshot.started_label.is_some() {
             if pane.snapshot.started_label_minute != minute {
-                let label = locust_core::time_marker::started_label(&pane.snapshot.started_at, chrono::Local::now().naive_local());
+                let local_now = bench_now().map_or_else(chrono::Local::now, |now| now.with_timezone(&chrono::Local));
+                let label = locust_core::time_marker::started_label(&pane.snapshot.started_at, local_now.naive_local());
                 changed |= pane.snapshot.started_label != label;
                 pane.snapshot.started_label = label;
                 pane.snapshot.started_label_minute = minute;
@@ -3399,37 +3406,74 @@ fn bench_opened(s: &State) {
     }
 }
 
-fn bench_options(args: &[String]) -> Result<(std::path::PathBuf, Duration), String> {
+#[derive(Default)]
+struct BenchOptions {
+    conversation: String,
+    snap: Option<std::path::PathBuf>,
+    tree: Option<std::path::PathBuf>,
+    now: Option<chrono::DateTime<chrono::Utc>>,
+    assume_live: bool,
+}
+
+static BENCH_REPLAY: std::sync::OnceLock<BenchOptions> = std::sync::OnceLock::new();
+
+fn bench_now() -> Option<chrono::DateTime<chrono::Utc>> {
+    BENCH_REPLAY.get().and_then(|replay| replay.now)
+}
+
+fn parse_bench(
+    args: &[String],
+    headless: bool,
+) -> Result<(std::path::PathBuf, Duration, BenchOptions), String> {
     let mut out = None;
     let mut seconds = 30_u64;
+    let mut options = BenchOptions::default();
     let mut args = args.iter();
     while let Some(flag) = args.next() {
+        let mut value = || args.next().filter(|value| !value.is_empty() && !value.starts_with("--"))
+            .ok_or_else(|| format!("{flag} requires a value"));
         match flag.as_str() {
-            "--bench" => out = Some(args.next().ok_or("--bench requires an output path")?.into()),
+            "--bench" if !headless => out = Some(value()?.into()),
+            "--bench-headless" if headless => out = Some(value()?.into()),
             "--bench-conversation" => {
-                let id = args.next().ok_or("--bench-conversation requires a conversation id")?;
+                let id = value()?;
                 if !locust_core::ledger::safe_id(id) {
                     return Err("--bench-conversation requires a conversation id".into());
                 }
-                let _ = BENCH_CONVERSATION.set(id.clone());
+                options.conversation.clone_from(id);
             }
             "--bench-seconds" => {
-                seconds = args
-                    .next()
-                    .ok_or("--bench-seconds requires a positive integer")?
-                    .parse()
-                    .map_err(|_| "--bench-seconds requires a positive integer")?;
+                seconds = value()?.parse().map_err(|_| "--bench-seconds requires a positive integer")?;
                 if seconds == 0 {
                     return Err("--bench-seconds must be positive".into());
                 }
             }
+            "--snap" if headless => options.snap = Some(value()?.into()),
+            "--tree" if headless => options.tree = Some(value()?.into()),
+            "--now" if headless => {
+                options.now = Some(value()?.parse().ok().and_then(chrono::DateTime::from_timestamp_millis)
+                    .ok_or("--now requires valid Unix milliseconds")?);
+            }
+            "--assume-live" if headless => options.assume_live = true,
             _ => return Err(format!("unsupported benchmark argument: {flag}")),
         }
     }
-    Ok((
-        out.ok_or("--bench <out.json> is required")?,
-        Duration::from_secs(seconds),
-    ))
+    if headless && options.conversation.is_empty() {
+        return Err("--bench-headless requires --bench-conversation <id>".into());
+    }
+    Ok((out.ok_or("benchmark output path is required")?, Duration::from_secs(seconds), options))
+}
+
+fn bench_options(args: &[String]) -> Result<(std::path::PathBuf, Duration), String> {
+    let (out, duration, options) = parse_bench(args, false)?;
+    if !options.conversation.is_empty() {
+        let _ = BENCH_CONVERSATION.set(options.conversation);
+    }
+    Ok((out, duration))
+}
+
+fn benchmark_app(spec: AppSpec<State>) -> App<State> {
+    App::new(spec).chrome(WINDOW_CHROME)
 }
 
 fn run_bench(args: &[String], process_start: std::time::Instant) {
@@ -3470,16 +3514,15 @@ fn run_bench(args: &[String], process_start: std::time::Instant) {
             view,
         )
     };
-    let app = App::new(spec)
-    .args(Vec::<String>::new())
-    .accessory()
-    .open_inactive()
-    .macos_window(rune::MacWindowOptions::default().level(-1))
-    .window_options(rune::WindowOptions {
-        click_through: true,
-        ..Default::default()
-    })
-    .chrome(WINDOW_CHROME);
+    let app = benchmark_app(spec)
+        .args(Vec::<String>::new())
+        .accessory()
+        .open_inactive()
+        .macos_window(rune::MacWindowOptions::default().level(-1))
+        .window_options(rune::WindowOptions {
+            click_through: true,
+            ..Default::default()
+        });
     let handle = app.handle();
     let mut recorded = false;
     app.on_frame_drawn(move |_| {
@@ -3506,6 +3549,23 @@ fn run_bench(args: &[String], process_start: std::time::Instant) {
     .run();
 }
 
+fn bench_headless_state() -> State {
+    let mut state = State::default();
+    if let Some(id) = BENCH_CONVERSATION.get() {
+        state.open_when_listed = Some((id.clone(), std::time::Instant::now() + Duration::from_secs(60)));
+    }
+    state
+}
+
+fn bench_capture_ready(s: &State) -> bool {
+    static OPENED_AT: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let opened = matches!((BENCH_CONVERSATION.get(), s.ledger.as_ref()), (Some(id), Some(pane))
+        if !pane.loading && pane.conversation.conversation_id.as_ref() == Some(id));
+    // The opened marker is written during poll, while the new page can still be invisible.
+    // Let the window's entrance transition settle over the same frozen ledger prefix.
+    opened && OPENED_AT.get_or_init(std::time::Instant::now).elapsed() >= Duration::from_secs(1)
+}
+
 /// `--bench-headless <out.json> --bench-conversation <id> [--bench-seconds n]`: the real app's setup, poll and view
 /// over the data the environment names, opening that conversation as `--bench-conversation` does, with no window at
 /// all (speed-2: measured while the Mac is in use, nothing on its screen). A `rune::Runtime` is stepped on the wall
@@ -3513,24 +3573,35 @@ fn run_bench(args: &[String], process_start: std::time::Instant) {
 /// `first_frame_ms`, `listed_ms` (the row was listed and the open began) and `opened_ms`, each from process start,
 /// once the conversation shows or the time runs out.
 fn run_bench_headless(args: &[String], process_start: std::time::Instant) {
-    let args: Vec<String> =
-        args.iter().map(|a| if a == "--bench-headless" { "--bench".to_owned() } else { a.clone() }).collect();
-    let (out, duration) = bench_options(&args).unwrap_or_else(|error| {
+    let (out, duration, replay) = parse_bench(args, true).unwrap_or_else(|error| {
         eprintln!("{error}");
         std::process::exit(2);
     });
-    let Some(id) = BENCH_CONVERSATION.get().cloned() else {
-        eprintln!("--bench-headless requires --bench-conversation <id>");
-        std::process::exit(2);
-    };
+    let _ = BENCH_CONVERSATION.set(replay.conversation.clone());
     HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
     let opened = out.with_extension("opened");
     let _ = std::fs::remove_file(&opened);
     let _ = BENCH_OPENED.set(opened.clone());
+    let mut snapshot = rune::tooling::Args::parse_from(vec!["--scale".into(), "1".into()]);
+    snapshot.snap.clone_from(&replay.snap);
+    snapshot.tree.clone_from(&replay.tree);
+    let _ = BENCH_REPLAY.set(replay);
+    if snapshot.snap.is_some() || snapshot.tree.is_some() {
+        let spec = AppSpec {
+            setup: Some(setup),
+            poll: Some(poll),
+            ..AppSpec::new("Locust — headless replay", (1100.0, 780.0), bench_headless_state, view)
+        };
+        rune::tooling::headless_until(benchmark_app(spec), snapshot, duration, bench_capture_ready);
+        let result = serde_json::json!({"opened_ms": process_start.elapsed().as_secs_f64() * 1000.0});
+        if let Err(error) = std::fs::write(&out, result.to_string()) {
+            eprintln!("cannot write {}: {error}", out.display());
+            std::process::exit(1);
+        }
+        return;
+    }
     let ms = || process_start.elapsed().as_secs_f64() * 1000.0;
-    let mut state = State::default();
-    state.open_when_listed = Some((id, std::time::Instant::now() + Duration::from_secs(60)));
-    let mut rt = rune::Runtime::new(state, view, (1100.0, 780.0), rune::Env::new(true, 2.0));
+    let mut rt = rune::Runtime::new(bench_headless_state(), view, (1100.0, 780.0), rune::Env::new(true, 2.0));
     rt.poll = Some(poll);
     let waker: Waker = Arc::new(|| {});
     rt.set_live_waker(waker.clone());
@@ -3822,6 +3893,10 @@ fn main() {
     {
         run_bench(&args[1..], process_start);
         return;
+    }
+    if args.get(1).is_some_and(|arg| matches!(arg.as_str(), "--now" | "--assume-live")) {
+        eprintln!("--now and --assume-live require --bench-headless");
+        std::process::exit(2);
     }
     if args.get(1).map(String::as_str) == Some("--ask") {
         let (who, message) = (
@@ -4204,3 +4279,6 @@ mod follow_up_wake_window_tests;
 #[cfg(test)]
 #[path = "window_placement_tests.rs"]
 mod window_placement_tests;
+
+#[cfg(test)]
+mod bench_replay_tests;
