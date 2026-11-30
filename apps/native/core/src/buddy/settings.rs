@@ -1,0 +1,155 @@
+//! The buddy's own settings: one small JSON file in Locust's native data folder.
+//! The buddy has no Electron counterpart, so nothing here is ever seeded from Electron's folder.
+
+use super::listener::DEFAULT_PORT;
+use crate::store::Store;
+use serde_json::{json, Map, Value};
+use std::io::Read;
+
+pub const FILE: &str = "buddy.json";
+const MAX_FILE_BYTES: u64 = 64 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Look {
+    Pet,
+    DotOnly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Corner {
+    BottomRight,
+    BottomLeft,
+    TopRight,
+    TopLeft,
+}
+
+/// Quiet hours as minutes of the day. They run across midnight when `from_min` is after `to_min`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Quiet {
+    pub from_min: u16,
+    pub to_min: u16,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BuddySettings {
+    pub look: Look,
+    pub corner: Corner,
+    /// (source, id) as the pet library names a pet.
+    pub pet: Option<(String, String)>,
+    pub speak: bool,
+    pub quiet: Option<Quiet>,
+    pub port: u16,
+}
+
+impl Default for BuddySettings {
+    fn default() -> Self {
+        BuddySettings { look: Look::Pet, corner: Corner::BottomRight, pet: None, speak: false, quiet: None, port: DEFAULT_PORT }
+    }
+}
+
+/// Ten at night to eight in the morning: what the settings offer when the person turns quiet hours on.
+pub const QUIET_DEFAULT: Quiet = Quiet { from_min: 22 * 60, to_min: 8 * 60 };
+
+const MINUTES_IN_A_DAY: u16 = 24 * 60;
+
+impl Look {
+    fn name(self) -> &'static str {
+        match self {
+            Look::Pet => "pet",
+            Look::DotOnly => "dot",
+        }
+    }
+    fn from_name(name: &str) -> Option<Look> {
+        match name {
+            "pet" => Some(Look::Pet),
+            "dot" => Some(Look::DotOnly),
+            _ => None,
+        }
+    }
+}
+
+impl Corner {
+    fn name(self) -> &'static str {
+        match self {
+            Corner::BottomRight => "bottom-right",
+            Corner::BottomLeft => "bottom-left",
+            Corner::TopRight => "top-right",
+            Corner::TopLeft => "top-left",
+        }
+    }
+    fn from_name(name: &str) -> Option<Corner> {
+        match name {
+            "bottom-right" => Some(Corner::BottomRight),
+            "bottom-left" => Some(Corner::BottomLeft),
+            "top-right" => Some(Corner::TopRight),
+            "top-left" => Some(Corner::TopLeft),
+            _ => None,
+        }
+    }
+}
+
+/// Reads the settings. A missing or unreadable file gives the defaults; so does each field that is missing or the
+/// wrong kind of value, while the other fields keep what was saved.
+pub fn load(store: &Store) -> BuddySettings {
+    read_file(store).map(|value| from_json(&value)).unwrap_or_default()
+}
+
+fn read_file(store: &Store) -> Option<Value> {
+    let file = std::fs::File::open(store.root().join(FILE)).ok()?;
+    let mut text = String::new();
+    file.take(MAX_FILE_BYTES + 1).read_to_string(&mut text).ok()?;
+    if text.len() as u64 > MAX_FILE_BYTES {
+        return None;
+    }
+    serde_json::from_str(&text).ok()
+}
+
+fn from_json(value: &Value) -> BuddySettings {
+    let default = BuddySettings::default();
+    let field = |name: &str| value.get(name);
+    BuddySettings {
+        look: field("look").and_then(Value::as_str).and_then(Look::from_name).unwrap_or(default.look),
+        corner: field("corner").and_then(Value::as_str).and_then(Corner::from_name).unwrap_or(default.corner),
+        pet: field("pet").and_then(pet_from_json),
+        speak: field("speak").and_then(Value::as_bool).unwrap_or(default.speak),
+        quiet: field("quiet").and_then(quiet_from_json),
+        port: field("port").and_then(Value::as_u64).filter(|port| (1..=u64::from(u16::MAX)).contains(port)).map_or(default.port, |port| port as u16),
+    }
+}
+
+fn pet_from_json(value: &Value) -> Option<(String, String)> {
+    let source = value.get("source")?.as_str()?;
+    let id = value.get("id")?.as_str()?;
+    Some((source.to_string(), id.to_string()))
+}
+
+fn quiet_from_json(value: &Value) -> Option<Quiet> {
+    let minute = |name: &str| value.get(name)?.as_u64().filter(|m| *m < u64::from(MINUTES_IN_A_DAY)).map(|m| m as u16);
+    Some(Quiet { from_min: minute("from")?, to_min: minute("to")? })
+}
+
+pub fn save(store: &Store, settings: &BuddySettings) -> Result<(), String> {
+    let mut object = Map::new();
+    object.insert("look".into(), json!(settings.look.name()));
+    object.insert("corner".into(), json!(settings.corner.name()));
+    object.insert("pet".into(), settings.pet.as_ref().map_or(Value::Null, |(source, id)| json!({ "source": source, "id": id })));
+    object.insert("speak".into(), json!(settings.speak));
+    object.insert("quiet".into(), settings.quiet.map_or(Value::Null, |q| json!({ "from": q.from_min, "to": q.to_min })));
+    object.insert("port".into(), json!(settings.port));
+    store.save_json(FILE, &Value::Object(object))
+}
+
+/// Whether `minute_of_day` (0..1440) falls inside the quiet hours. No quiet hours, or the same minute for both ends,
+/// is never quiet. The start is inside and the end is outside: 22:00-08:00 is quiet at 22:00 and not at 08:00.
+pub fn quiet_now(quiet: Option<Quiet>, minute_of_day: u16) -> bool {
+    let Some(Quiet { from_min, to_min }) = quiet else { return false };
+    match from_min.cmp(&to_min) {
+        std::cmp::Ordering::Equal => false,
+        std::cmp::Ordering::Less => (from_min..to_min).contains(&minute_of_day),
+        std::cmp::Ordering::Greater => minute_of_day >= from_min || minute_of_day < to_min,
+    }
+}
+
+#[cfg(test)]
+#[path = "the_buddy_is_quiet_unless_asked_tests.rs"]
+mod the_buddy_is_quiet_unless_asked_tests;
