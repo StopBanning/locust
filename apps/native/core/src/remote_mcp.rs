@@ -29,14 +29,21 @@ pub const REMOTE_MCP_REMOVE: &str = "remote-mcp:remove";
 pub const REMOTE_MCP_DECIDE: &str = "remote-mcp:decide";
 pub const REMOTE_MCP_CHANGED: &str = "remote-mcp:changed";
 
-/// An access key's life: renewed by the app with its refresh key, while this computer is on.
-pub const ACCESS_MS: i64 = 24 * 60 * 60_000;
+/// An access key's life: renewed by the app with its refresh key, while this computer is on. Thirty days, not one
+/// (30 Nov 2026, Electron's remote-mcp.ts too): every renewal that met a closed or frozen Locust cost the person a fresh
+/// sign-in, and a key is checked here on every call, so Remove still takes it away at once.
+pub const ACCESS_MS: i64 = 30 * 24 * 60 * 60_000;
 pub const REFRESH_MS: i64 = 90 * 24 * 60 * 60_000;
 /// How long the person has to answer the card, and a code to be traded once allowed.
 pub const ASKING_MS: i64 = 5 * 60_000;
 pub const CODE_MS: i64 = 5 * 60_000;
+/// How long the refresh key a renewal replaced still renews: a retry after a lost answer comes within minutes.
+pub const BEFORE_MS: i64 = 10 * 60_000;
 /// Apps connected at once: the one used longest ago goes, past this.
 pub const MAX_APPS: usize = 10;
+/// The most keys the relay takes in one list (apps/relay/src/protocol.ts MAX_MCP_KEYS): a longer list is refused whole,
+/// and the relay keeps the old one, so a Remove would not reach it. Never more are sent, the most lately used first.
+pub const RELAY_MAX_KEYS: usize = 10;
 /// The longest answer sent back through the relay; a tool's answer past it is said to be too long.
 pub const MAX_ANSWER_CHARS: usize = 240 * 1024;
 /// An app's last use is kept at most once a minute: a call is not a disk write.
@@ -184,6 +191,10 @@ pub trait McpRelay: Send + Sync {
     fn address(&self) -> Option<String>;
     /// The relay is told it may take apps, or no longer. `false` when it could not be reached.
     fn open(&self, on: bool) -> bool;
+    /// The relay is told the apps' live keys, by hash, with when each runs out (30 Nov 2026, Electron's `share`): it
+    /// answers an app's hello for these only while this computer is off, so Remove, a renewal or Off ends that at once.
+    /// `keys` is `[{"h": <hash>, "until": <ms>}]`. Never blocks the caller on the relay.
+    fn share(&self, _keys: Value) {}
 }
 
 /// The live relay transport is not here yet: Apple's NSURLSession transport (the chat-apps lane) is not in
@@ -259,6 +270,11 @@ struct Grant {
     access_until: i64,
     refresh: String,
     refresh_until: i64,
+    /// The refresh key this one replaced, by hash: it still renews until the app uses what it was given, so a renewal
+    /// whose answer was lost on the way (a frozen Locust, the relay's wait run out) does not cost the app its sign-in.
+    before: Option<String>,
+    /// When `before` stops renewing: BEFORE_MS after the renewal that replaced it, never stretched by a retry.
+    before_until: Option<i64>,
 }
 impl Grant {
     fn to_json(&self) -> Value {
@@ -270,6 +286,12 @@ impl Grant {
         one["accessUntil"] = json!(self.access_until);
         one["refresh"] = json!(self.refresh);
         one["refreshUntil"] = json!(self.refresh_until);
+        if let Some(before) = &self.before {
+            one["before"] = json!(before);
+        }
+        if let Some(until) = self.before_until {
+            one["beforeUntil"] = json!(until);
+        }
         one
     }
     fn from_json(value: &Value) -> Option<Self> {
@@ -286,6 +308,8 @@ impl Grant {
             access_until: number("accessUntil").unwrap_or(0),
             refresh: text("refresh")?,
             refresh_until: number("refreshUntil").unwrap_or(0),
+            before: text("before"),
+            before_until: number("beforeUntil"),
         })
     }
 }
@@ -528,6 +552,7 @@ impl RemoteMcp {
             inner.used_due = None;
         }
         self.tell();
+        self.share_keys();
         reply(200, json!({"access_token": access, "token_type": "Bearer", "expires_in": ACCESS_MS / 1000, "refresh_token": refresh, "scope": "locust"}))
     }
 
@@ -567,18 +592,25 @@ impl RemoteMcp {
                     return oauth_error("invalid_grant", "The app could not prove it started this sign-in.");
                 }
                 let Ok(id) = random_base64url(9) else { return reply(500, json!({"error": "server_error"})) };
-                self.keys(Grant { id, name: found.name, client_id: found.client_id, host: found.host, added: now, used: None, access: String::new(), access_until: 0, refresh: String::new(), refresh_until: 0 })
+                self.keys(Grant { id, name: found.name, client_id: found.client_id, host: found.host, added: now, used: None, access: String::new(), access_until: 0, refresh: String::new(), refresh_until: 0, before: None, before_until: None })
             }
             Some("refresh_token") => {
                 let presented = sha256_base64url(field("refresh_token").unwrap_or(""));
-                let grant = self.lock().grants.iter().find(|one| same_hash(&one.refresh, &presented)).cloned();
+                // The current key, or the one it replaced while the app has not yet used what replaced it.
+                let grant = {
+                    let inner = self.lock();
+                    inner.grants.iter().find(|one| same_hash(&one.refresh, &presented)).or_else(|| inner.grants.iter().find(|one| one.before_until.is_some_and(|until| until > now) && one.before.as_deref().is_some_and(|before| same_hash(before, &presented)))).cloned()
+                };
                 let Some(grant) = grant.filter(|one| one.refresh_until > now) else {
                     return oauth_error("invalid_grant", "That refresh key is not one this Locust holds. Connect again from the app.");
                 };
                 if field("client_id").is_some_and(|given| given != grant.client_id) {
                     return oauth_error("invalid_grant", "That refresh key was made for another app.");
                 }
-                self.keys(Grant { used: Some(now), ..grant })
+                // A renewal with the replaced key keeps that key's first deadline: retrying never stretches it.
+                let again = grant.before.as_deref().is_some_and(|before| same_hash(before, &presented));
+                let before_until = if again { grant.before_until } else { Some(now + BEFORE_MS) };
+                self.keys(Grant { used: Some(now), before: Some(presented), before_until, ..grant })
             }
             _ => reply(400, json!({"error": "unsupported_grant_type"})),
         }
@@ -590,6 +622,9 @@ impl RemoteMcp {
         let mut inner = self.lock();
         for one in inner.grants.iter_mut().filter(|one| one.id == id) {
             one.used = Some(at);
+            // The app has what the last renewal gave it: the refresh key that renewal replaced renews nothing any more.
+            one.before = None;
+            one.before_until = None;
         }
         if inner.used_due.is_none() {
             inner.used_due = Some(at + USED_SAVE_MS);
@@ -687,6 +722,23 @@ impl RemoteMcp {
         let _transition = self.relay_transition.lock().unwrap_or_else(|p| p.into_inner());
         let enabled = self.lock().enabled;
         self.options.relay.open(enabled);
+        self.share_keys();
+    }
+
+    /// The relay's list of live keys: told after every change, and on every line to it (`sync`).
+    fn share_keys(&self) {
+        let now = self.now();
+        let keys: Vec<Value> = {
+            let inner = self.lock();
+            if !inner.enabled {
+                Vec::new()
+            } else {
+                let mut live: Vec<&Grant> = inner.grants.iter().filter(|g| g.access_until > now).collect();
+                live.sort_by_key(|g| std::cmp::Reverse(g.used.unwrap_or(g.added)));
+                live.into_iter().take(RELAY_MAX_KEYS).map(|g| json!({"h": g.access, "until": g.access_until})).collect()
+            }
+        };
+        self.options.relay.share(Value::Array(keys));
     }
 
     pub fn set_enabled(&self, next: &Value) -> RemoteMcpState {
@@ -725,6 +777,9 @@ impl RemoteMcp {
         if self.persist().is_err() {
             self.lock().message = Some(NOT_SAVED.into());
         }
+        if self.lock().enabled {
+            self.share_keys();
+        }
         drop(transition);
         self.tell();
         self.settings()
@@ -733,6 +788,8 @@ impl RemoteMcp {
     pub fn remove(&self, id: &str) -> RemoteMcpState {
         self.lock().grants.retain(|grant| grant.id != id);
         let _ = self.persist();
+        // The relay stops answering this app's hello too, even if the computer is off from now on.
+        self.share_keys();
         self.tell();
         self.settings()
     }

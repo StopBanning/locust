@@ -143,6 +143,8 @@ pub(crate) struct SharedLink {
     live: Arc<Mutex<Option<PhoneAnywhere>>>,
     hooks: Arc<Mutex<Option<Weak<RoutineHooks>>>>,
     mcp: Arc<Mutex<Option<Weak<RemoteMcp>>>>,
+    /// The newest key list not yet sent, and whether a sender is at work: the relay always ends on the newest list.
+    keys: Arc<Mutex<(Option<serde_json::Value>, bool)>>,
 }
 
 /// Other apps reach this computer at the live link's room (index.ts `address: () => phoneAnywhere.mcpAddress()`,
@@ -153,6 +155,34 @@ impl McpRelay for SharedLink {
     }
     fn open(&self, on: bool) -> bool {
         self.live().map_or(!on, |link| link.mcp_open(on))
+    }
+    /// Sent off the caller's thread (Remove is pressed on the window's), one at a time, the newest list last.
+    fn share(&self, keys: serde_json::Value) {
+        let mut held = self.keys.lock().unwrap_or_else(|e| e.into_inner());
+        held.0 = Some(keys);
+        if held.1 {
+            return;
+        }
+        held.1 = true;
+        drop(held);
+        let link = self.clone();
+        std::thread::spawn(move || {
+            loop {
+                let next = {
+                    let mut held = link.keys.lock().unwrap_or_else(|e| e.into_inner());
+                    match held.0.take() {
+                        Some(next) => next,
+                        None => {
+                            held.1 = false;
+                            return;
+                        }
+                    }
+                };
+                if let Some(live) = link.live() {
+                    live.mcp_keys(next);
+                }
+            }
+        });
     }
 }
 
