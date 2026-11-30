@@ -139,5 +139,8 @@ fn only_a_mac_gets_a_say_command() {
     // Control: macOS gets /usr/bin/say with the line as one argument, built but never run here.
     let command = speak_command("macos", "a b; rm -rf ~").unwrap();
     assert_eq!(command.get_program(), OsStr::new("/usr/bin/say"));
-    assert_eq!(command.get_args().collect::<Vec<_>>(), [OsStr::new("a b; rm -rf ~")]);
+    assert_eq!(command.get_args().collect::<Vec<_>>(), [OsStr::new("--"), OsStr::new("a b; rm -rf ~")]);
+    // A line that starts with a dash still comes after the `--`, so `say` cannot read it as an option.
+    let dashed = speak_command("macos", "-v Bad").unwrap();
+    assert_eq!(dashed.get_args().collect::<Vec<_>>(), [OsStr::new("--"), OsStr::new("-v Bad")]);
 }

@@ -237,6 +237,41 @@ fn a_still_pet_when_motion_is_reduced() {
 }
 
 #[test]
+fn an_idle_buddy_schedules_nothing() {
+    // One session Ready (finished, not yet looked at), one Idle (finished, then opened).
+    let mut s = new_state();
+    on_event(&mut s, as_session(PROMPT, "ready-one", "/Users/you/api"), None, &at(T0, NOON));
+    on_event(&mut s, as_session(STOP, "ready-one", "/Users/you/api"), None, &at(T0 + 5_000, NOON));
+    finished_after(&mut s, 61_000);
+    bubble_pressed(&mut s);
+    assert_eq!(state_of(&s, "ready-one"), Some(BuddyState::Ready));
+    assert_eq!(state_of(&s, SESSION), Some(BuddyState::Idle));
+    assert_eq!(next_wake_ms(&s, T0 + 70_000), None);
+    // Control: one Working session wakes the helper for the next sweep.
+    on_event(&mut s, as_session(PROMPT, "working-one", "/Users/you/web"), None, &at(T0 + 70_000, NOON));
+    assert_eq!(next_wake_ms(&s, T0 + 70_000), Some(T0 + 70_000 + SWEEP_EVERY_MS));
+}
+
+#[test]
+fn a_settled_pet_schedules_nothing_and_a_moving_one_does() {
+    let mut s = new_state();
+    s.sheet = PetSheet::Ready { cells: HashMap::new(), rows: 9 };
+    on_event(&mut s, fixture(PROMPT), Some(4242), &at(T0, NOON));
+    on_event(&mut s, fixture(STOP), Some(4242), &at(T0 + 5_000, NOON));
+    assert_eq!(s.board.top(), BuddyState::Ready);
+    s.pet_since = (BuddyState::Ready, T0 + 5_000);
+    // Control: a moving pet names its next frame.
+    assert!(next_wake_ms(&s, T0 + 5_000).is_some_and(|at| at > T0 + 5_000));
+    // Asked for less motion, the same pet is settled and nothing is scheduled.
+    s.reduced_motion.set(true);
+    assert_eq!(next_wake_ms(&s, T0 + 5_000), None);
+    // The look with no pet draws nothing to animate either.
+    s.reduced_motion.set(false);
+    s.settings.look = Look::DotOnly;
+    assert_eq!(next_wake_ms(&s, T0 + 5_000), None);
+}
+
+#[test]
 fn installing_keeps_the_files_own_key_order() {
     let mine = json!({ "model": "opus", "permissions": { "allow": [] } });
     let out = with_ours(&mine, 47_615, Path::new("/Users/someone/buddy-hook-header"));

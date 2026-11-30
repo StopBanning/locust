@@ -125,3 +125,66 @@ checks for a regular activation policy).
 
 Claude Code itself wrote, under `~/.claude`, a transcript for each spike session and a folder-trust entry for the temp
 folder. This lane does not touch `~/.claude`, so they are still there; they are harmless and Colin can delete them.
+
+## What was built (slice 1)
+
+- Board: one row per session (`core/src/buddy/board.rs`), order Needs you, Blocked, Ready, Working, Idle; it keeps how long a turn took.
+- Words: the bubble title and body for each state, cut to fit (`words.rs`); a finish earns a bubble only after 60 s or more.
+- Events: each Claude Code hook payload becomes a board change (`events.rs`), tested on the recorded payloads.
+- Listener: a loopback-only server on 127.0.0.1:47615 that wants the token header and answers with an empty body.
+- Sweep: while something is Working or Needs you, a check every few seconds that clears dead sessions and answered asks.
+- Hook setup: adds and removes the buddy's hooks in Claude Code's settings file, only when the person presses Add; backs the file up first.
+- Settings, quiet hours, speech: corner, pet or dot, quiet hours and spoken alerts, all saved, spoken alerts and quiet hours off by default.
+- Pet, bubble and list: the overlay draws the pet, one bubble, and a list of sessions with an Open button on each row.
+- Dot: a menu bar dot that takes the colour of what needs you most, with a menu of sessions and the switches.
+- Open and setup: Open brings the app that owns a session forward; the setup panel shows what is and is not installed.
+- App and login: `locust-native --buddy` (or the app launched by the buddy's name), plus an optional login item.
+- Nothing runs at rest: `next_wake_ms` returns nothing when no session is Working or Needs you and the pet has settled.
+
+## Decisions made while building
+
+- R9: `idle_prompt` is ignored. It fires 60 s after every Stop, so using it would nag after every finish.
+- R10: for a failed turn the text is the last thing Claude said, else the error code (the code alone reads as "rate_limit").
+- R11: Esc or No at a prompt fires no hook, so the sweep sees the transcript move and sets the session to Idle (never to Working, which would stick).
+- R13: each task ran the focused tests, nextest and a release build; the full release test run happened once, at the end.
+- R18: removing our hooks leaves `{}` where the file had `"hooks": {}`, since Claude Code reads both the same.
+- R19: a spoken alert keeps seven words, because the plan's own example has seven.
+- R20: Open with no owning app first shows the folder, and a second press clears it, so the button is never dead.
+- The board keeps `took_ms` after a finish so "took 4 min" still shows later.
+
+## Known limits
+
+- `PermissionRequest` carries no tool-call id. With tools running side by side, one tool finishing can clear another's ask until that one's next event.
+- The transcript rule clears an ask if something else writes the transcript while a prompt waits (parallel tools, subagents).
+- Locust's own Claude turns fire hooks only in Auto mode (the other modes run `--restricted`, which ignores settings files), and nothing marks them as Locust's yet.
+- Cloud sessions are not covered; the hooks only run on this Mac.
+- The buddy's login item holds the app's path, so moving the app leaves it stale.
+- The sweep runs only while something is live; a Ready or Blocked session with a dead process is swept when the list opens.
+
+## Design to aim for (Colin, 30 Nov)
+
+Codex's pet bubble is a glass pill above the pet: a bold title, a grey second line, a small ✕ at the top left, and one
+round button at the right. Aim the buddy's bubble there and use the locust-glass repo for the glass. Polish after Colin
+has seen it working.
+
+## Not checked
+
+Nothing here was shown on Colin's screen; each of these needs his go-ahead.
+
+- The real overlay on a real screen, and its placement in each of the four corners.
+- Clicks passing through the overlay outside the pet and the bubble.
+- The real menu bar dot and its menu.
+- A real `say`.
+- `bring_forward` against a real app (macOS 14 and later may ignore the activation).
+- The setup panel's look.
+- The LaunchAgent on a real login.
+- The bubble's height with a two-line title and a long body.
+- The list when it has many sessions (rows may overflow).
+
+## How it was checked
+
+- Unit tests for each piece in `locust-core` (board, words, events, listener, sweep, hook setup, settings, speech), on the
+  recorded payloads from the spikes, with a control beside every negative assertion.
+- Headless view tests in `src/buddy_tests.rs`: the view drawn with `rune::Runtime` and read back, no window opened.
+- The idle test: `an_idle_buddy_schedules_nothing` and the settled-pet test.
+- The full gate on the last commit: see `task-12-report.md` for the nextest, release test and release build lines.

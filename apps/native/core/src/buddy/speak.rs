@@ -17,13 +17,13 @@ pub fn spoken_line(bubble: &Bubble) -> String {
 }
 
 /// The command that speaks `line` on this platform, or `None` where the buddy does not speak. The line is one
-/// argument and never goes through a shell. The caller decides when to run it; this only builds it.
+/// argument after `--` (so a line starting with "-" is never read as an option) and never goes through a shell. The caller decides when to run it; this only builds it.
 pub fn speak_command(platform: &str, line: &str) -> Option<Command> {
     if platform != "macos" {
         return None;
     }
     let mut command = Command::new("/usr/bin/say");
-    command.arg(line);
+    command.arg("--").arg(line);
     Some(command)
 }
 
