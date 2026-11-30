@@ -183,6 +183,8 @@ fn puts_no_card_around_a_setting_rows_sit_on_the_pane_with_a_hairline_between() 
             SettingsPageId::Appearance => &["settings-theme"],
             SettingsPageId::App => &["your-account-settings-box", "phone-settings-box", "settings-line-voice-typing", "scout-setting"],
             SettingsPageId::Teammates => &["saved-approvals"],
+            // OwnModels.tsx:122 and shell.css:12665–12680: this exact form is a card.
+            SettingsPageId::Models => &["own-model-form"],
             _ => &[],
         };
         let actual: Vec<_> = cards.iter().map(|(key, _)| key.as_deref().unwrap_or("unkeyed")).collect();

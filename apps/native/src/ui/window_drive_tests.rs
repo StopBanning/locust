@@ -4450,7 +4450,7 @@ fn a_model_of_your_own_is_added_with_its_key_kept_out_of_sight_and_removed() {
         }
     }
     let endpoint = Arc::new(Endpoint(Mutex::new(vec![])));
-    crate::own_models_card::use_fetch(endpoint.clone());
+    rt.update(|s, _| crate::own_models_card::use_fetch(s, endpoint.clone()));
     click(&mut rt, &format!("own-model-test-{id}"));
     pump(&mut rt, "Test's answer", |s| s.own_models.tested.get(&s.own_models.models[0].own_id).is_some_and(|(said, _)| !said.starts_with("Testing")));
     settle(&mut rt);
