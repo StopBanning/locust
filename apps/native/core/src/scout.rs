@@ -1972,9 +1972,18 @@ impl Scout {
     }
 
     pub fn set(self: &Arc<Self>, change: &ScoutChange) -> ScoutState {
+        self.set_settings(change, false).unwrap_or_else(|_| self.state())
+    }
+
+    /// The Settings switch must not appear to save a change the profile refused.
+    pub fn set_from_settings(self: &Arc<Self>, change: &ScoutChange) -> Result<ScoutState, String> {
+        self.set_settings(change, true)
+    }
+
+    fn set_settings(self: &Arc<Self>, change: &ScoutChange, must_write: bool) -> Result<ScoutState, String> {
         let before = self.load().settings;
         let at = iso_string(self.deps.now());
-        let state = self.mutate(|latest| {
+        let change_kept = |latest: &Kept| {
             let mut next = latest.clone();
             let preserved_id = latest.settings.teammate_id.clone();
             next.settings = apply_settings_change(&latest.settings, change);
@@ -1986,7 +1995,12 @@ impl Scout {
                 next.comments = Some(CommentWatch::at(&at));
             }
             next
-        });
+        };
+        let state = if must_write {
+            self.try_mutate(|latest| Ok(change_kept(latest)), true)?
+        } else {
+            self.mutate(change_kept)
+        };
         if before.watches.comments && !state.settings.watches.comments {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             st.held_comments.clear();
@@ -2000,7 +2014,7 @@ impl Scout {
         }
         if before.on && !state.settings.on {
             self.stop_looks(OFF_SAYS);
-            return self.state();
+            return Ok(self.state());
         }
         let before_fixes_on = before.fixes.as_ref().is_some_and(|f| f.on);
         let after_fixes_on = state.settings.fixes.as_ref().is_some_and(|f| f.on);
@@ -2016,7 +2030,7 @@ impl Scout {
             self.deps
                 .fix_stop("Scout was turned off, so the fix stopped.");
         }
-        state
+        Ok(state)
     }
 
     fn fix_of(

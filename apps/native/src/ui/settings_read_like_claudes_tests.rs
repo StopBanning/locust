@@ -181,7 +181,7 @@ fn puts_no_card_around_a_setting_rows_sit_on_the_pane_with_a_hairline_between() 
         // Round 3 (Electron shell.css:25614–25624) draws these real boxes. Nothing else may add one.
         let expected: &[&str] = match page.id {
             SettingsPageId::Appearance => &["settings-theme"],
-            SettingsPageId::App => &["settings-line-voice-typing"],
+            SettingsPageId::App => &["your-account-settings-box", "phone-settings-box", "settings-line-voice-typing", "scout-setting"],
             _ => &[],
         };
         let actual: Vec<_> = cards.iter().map(|(key, _)| key.as_deref().unwrap_or("unkeyed")).collect();

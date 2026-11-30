@@ -62,6 +62,8 @@ fn no_line_opens_with_its_state(rt: &Runtime<State>) {
             // Electron PhoneSettings.tsx:107–113 and RemoteMcpSettings.tsx:57–66 put their state in the lede.
             || t.starts_with(crate::phone_section::OFF)
             || t.starts_with(crate::remote_mcp_card::LEDE_OFF)
+            // ScoutSetting.tsx:227–249 follows the same state-in-lede rule.
+            || t == locust_core::scout::view::SCOUT_OFF_LEDE
         {
             continue;
         }
@@ -227,13 +229,11 @@ fn scout_says_what_it_does_and_its_more_holds_what_off_used_to_say() {
         today: None,
         notes: vec![],
     });
-    let mut rt = window(s, SettingsPageId::App);
-    no_line_opens_with_its_state(&rt);
-    assert!(says(&rt, crate::scout_setting::SCOUT_LINE));
-    assert!(!says(&rt, "Turn it on and Scout joins your team"));
-    press(&mut rt, "more-scout");
-    assert_eq!(text_in(&rt, "more-scout-text"), without_state(locust_core::scout::view::SCOUT_OFF_LEDE));
-    assert!(text_in(&rt, "more-scout-text").starts_with("Turn it on and Scout joins your team"));
+    let rt = window(s, SettingsPageId::App);
+    // ScoutSetting.tsx:227–249: the exact Off sentence belongs with the switch, without More.
+    assert!(says(&rt, locust_core::scout::view::SCOUT_OFF_LEDE));
+    assert!(!has_key(&rt, "more-scout"));
+    assert!(!has_key(&rt, "more-scout-text"));
 }
 
 // Electron YourAccountSettings.tsx:93–103 renders the signed-in lede and status together.

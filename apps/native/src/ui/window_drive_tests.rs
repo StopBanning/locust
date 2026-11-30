@@ -5900,7 +5900,10 @@ fn scout_settings_saves_goal_hours_and_loads_log_only_on_press() {
     });
 
     // Pick Quiet hours (index 1 -> first choice in SCOUT_QUIET_CHOICES) & Morning brief (7 AM).
-    rt.update(|_, tx| tx.scroll_key_to("scout-quiet-1", 0.5));
+    // ScoutSetting.tsx:339–348: options appear only after the Select is opened.
+    rt.update(|_, tx| tx.scroll_key_to("scout-quiet", 0.5));
+    settle(&mut rt);
+    click(&mut rt, "scout-quiet");
     settle(&mut rt);
     click(&mut rt, "scout-quiet-1");
     pump(&mut rt, "quiet hours saved", |s| {
@@ -5911,7 +5914,10 @@ fn scout_settings_saves_goal_hours_and_loads_log_only_on_press() {
                 .and_then(|st| st.settings.quiet)
                 == Some(locust_core::scout::types::SCOUT_QUIET_CHOICES[0])
     });
-    rt.update(|_, tx| tx.scroll_key_to("scout-brief-7", 0.5));
+    // ScoutSetting.tsx:330–332: options appear only after the Select is opened.
+    rt.update(|_, tx| tx.scroll_key_to("scout-brief", 0.5));
+    settle(&mut rt);
+    click(&mut rt, "scout-brief");
     settle(&mut rt);
     click(&mut rt, "scout-brief-7");
     pump(&mut rt, "morning brief hour saved", |s| {
@@ -6184,7 +6190,10 @@ fn scout_fixes_settings_apply_and_skip_work_from_window_in_isolated_fix_root() {
                 .and_then(|st| st.settings.fixes.as_ref())
                 .is_some_and(|f| f.on)
     });
-    rt.update(|_, tx| tx.scroll_key_to("scout-fixes-day-3", 0.5));
+    // ScoutSetting.tsx:44–46: options appear only after the Select is opened.
+    rt.update(|_, tx| tx.scroll_key_to("scout-fixes-day", 0.5));
+    settle(&mut rt);
+    click(&mut rt, "scout-fixes-day");
     settle(&mut rt);
     click(&mut rt, "scout-fixes-day-3");
     pump(&mut rt, "fixes per_day set to 3", |s| {

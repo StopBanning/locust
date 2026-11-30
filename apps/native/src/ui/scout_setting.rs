@@ -81,47 +81,151 @@ fn save_notes_draft(s: &mut State) {
     scout_cards::save_notes(s, text);
 }
 
-fn option_chip(label: impl Into<String>, key: impl Into<String>, selected: bool, disabled: bool, l: &Look) -> El {
-    let label = label.into();
-    let mut btn = controls::button(
-        l,
-        &label,
-        if selected { Tone::Active } else { Tone::Neutral },
-        disabled,
-    )
-    .role("button")
-    .label(label)
-    .key(key.into());
-    if disabled {
-        btn = btn.disabled(true);
-    }
-    btn
+// ScoutSetting.tsx uses the Settings pane's same subrow for watches and dropdowns.
+fn scout_heading(l: &Look, heading: impl Into<String>) -> El {
+    text(heading.into()).font(rune::TextStyle { weight: 500.0, ..type_::BODY }).color(l.c("text-primary"))
+}
+
+fn scout_note(l: &Look, words: impl Into<String>) -> El {
+    let style = type_::LABEL.lh(12.0 * 1.42);
+    let measure = rune::text::advance("0", style) * 58.0;
+    text(words.into()).font(style).color(l.c("text-secondary")).max_w(measure).wrap()
+}
+
+fn scout_subline(l: &Look, words: El, control: El) -> El {
+    col().w_full().mt(14.0)
+        .child(el().w_full().h(1.0).fill(l.c("text-primary").alpha(0.08)))
+        .child(row().key("scout-subline-body").w_full().pt(13.0).min_h(24.0).gap(24.0).center_y()
+            .child(words.key("scout-subline-copy").grow(1.0).shrink().min_w(0.0))
+            .child(control))
+}
+
+fn scout_text_subline(l: &Look, content: El) -> El {
+    col().w_full().mt(14.0)
+        .child(el().w_full().h(1.0).fill(l.c("text-primary").alpha(0.08)))
+        .child(content.pt(13.0))
 }
 
 fn setting_line(heading: impl Into<String>, lede: impl Into<String>, control: El, l: &Look) -> El {
-    row()
-        .w_full()
-        .gap(12.0)
-        .center_y()
-        .padding(10.0)
-        .child(
-            col()
-                .grow(1.0)
-                .shrink()
-                .gap(4.0)
-                .child(
-                    text(heading.into())
-                        .font(type_::TITLE)
-                        .color(l.c("text-primary")),
-                )
-                .child(
-                    text(lede.into())
-                        .font(type_::LABEL)
-                        .color(l.c("text-secondary"))
-                        .wrap(),
-                ),
-        )
-        .child(control)
+    scout_subline(l, col().gap(1.0).child(scout_heading(l, heading)).child(scout_note(l, lede)), control)
+}
+
+use crate::settings_panel::components::{self, Select, SelectOption};
+
+struct ScoutSelect {
+    key: &'static str,
+    label: &'static str,
+    current: Option<usize>,
+    options: Vec<SelectOption>,
+    disabled: bool,
+    choose: fn(&mut State, usize),
+}
+
+impl ScoutSelect {
+    fn spec(&self, l: &Look) -> Select<'_> {
+        // .lc-select__button is content-sized: its value, the 8px gap and 16px chevron,
+        // with .lc-control's horizontal padding on either side.
+        let words = self.current.and_then(|i| self.options.get(i)).map_or("", |o| o.words.as_str());
+        let width = rune::text::measure(words, &[], l.ty.control, None).0.ceil() + 24.0 + l.t.px("space-3") * 2.0;
+        Select { key: self.key, label: self.label, current: self.current, options: &self.options,
+            disabled: self.disabled, width, choose: self.choose }
+    }
+}
+
+fn scout_option(key: impl Into<String>, words: impl Into<String>) -> SelectOption {
+    SelectOption { key: key.into(), words: words.into(), disabled: false }
+}
+
+fn scout_selects(s: &State) -> Vec<ScoutSelect> {
+    let Some(st) = &s.scout.state else { return Vec::new(); };
+    let cfg = &st.settings;
+    if !cfg.on { return Vec::new(); }
+    let busy = s.scout.setting_busy;
+    let quiet = view::quiet_choices_with_saved(cfg.quiet);
+    let mut selects = vec![
+        ScoutSelect {
+            key: "scout-every", label: "How often Scout looks", disabled: busy,
+            current: SCOUT_EVERY_MINUTES.iter().position(|&minutes| minutes == cfg.every_minutes),
+            options: SCOUT_EVERY_MINUTES.iter().map(|&minutes| scout_option(
+                format!("scout-every-{minutes}"),
+                if minutes == 60 { "Every hour".to_owned() } else { format!("Every {minutes} minutes") },
+            )).collect(),
+            choose: |s, i| {
+                if let Some(&minutes) = SCOUT_EVERY_MINUTES.get(i) {
+                    scout_cards::apply_change(s, ScoutChange { every_minutes: Some(minutes), ..Default::default() });
+                }
+            },
+        },
+        ScoutSelect {
+            key: "scout-brief", label: "Scout’s morning brief", disabled: busy,
+            current: cfg.brief_at.and_then(|hour| SCOUT_BRIEF_HOURS.iter().position(|&value| value == hour).map(|i| i + 1))
+                .or(Some(0)),
+            options: std::iter::once(scout_option("scout-brief-off", "Off")).chain(SCOUT_BRIEF_HOURS.iter().map(|&hour|
+                scout_option(format!("scout-brief-{hour}"), format!("At {}", hour_words(hour))))).collect(),
+            choose: |s, i| {
+                let hour = i.checked_sub(1).and_then(|i| SCOUT_BRIEF_HOURS.get(i).copied());
+                scout_cards::apply_change(s, ScoutChange { brief_at: Some(hour), ..Default::default() });
+            },
+        },
+        ScoutSelect {
+            key: "scout-quiet", label: "Scout’s quiet hours", disabled: busy,
+            current: quiet.iter().position(|(choice, _)| *choice == cfg.quiet),
+            options: quiet.iter().enumerate().map(|(i, (_, label))|
+                scout_option(format!("scout-quiet-{i}"), label.as_str())).collect(),
+            choose: |s, i| {
+                let current = s.scout.state.as_ref().and_then(|st| st.settings.quiet);
+                if let Some((choice, _)) = view::quiet_choices_with_saved(current).get(i) {
+                    scout_cards::apply_change(s, ScoutChange { quiet: Some(*choice), ..Default::default() });
+                }
+            },
+        },
+    ];
+    if let Some(fixes) = cfg.fixes.as_ref().filter(|f| f.on) {
+        let scout = cfg.teammate_id.as_deref();
+        let mates: Vec<_> = s.teammates.iter().filter(|t| Some(t.id.as_str()) != scout).collect();
+        let picked = mates.iter().position(|t| Some(t.id.as_str()) == fixes.teammate_id.as_deref());
+        let mut options = Vec::new();
+        if picked.is_none() {
+            options.push(scout_option("scout-fixes-mate-placeholder",
+                if mates.is_empty() { "Add a teammate first" } else { "Pick a teammate" }));
+        }
+        options.extend(mates.iter().map(|mate| scout_option(format!("scout-fixes-mate-{}", mate.id), mate.name.as_str())));
+        selects.push(ScoutSelect {
+            key: "scout-fixes-mate", label: "Who prepares Scout’s fixes", disabled: busy || mates.is_empty(),
+            current: Some(picked.unwrap_or(0)), options,
+            choose: |s, i| {
+                let Some(cfg) = s.scout.state.as_ref().map(|st| &st.settings) else { return; };
+                let scout = cfg.teammate_id.as_deref();
+                let mates: Vec<_> = s.teammates.iter().filter(|t| Some(t.id.as_str()) != scout).collect();
+                let picked = cfg.fixes.as_ref().and_then(|f| f.teammate_id.as_deref());
+                let index = if mates.iter().any(|t| Some(t.id.as_str()) == picked) { Some(i) } else { i.checked_sub(1) };
+                if let Some(mate) = index.and_then(|i| mates.get(i)) {
+                    let teammate_id = mate.id.clone();
+                    scout_cards::apply_change(s, ScoutChange { fixes: Some(ScoutFixSettingsPatch {
+                        teammate_id: Some(Some(teammate_id)), ..Default::default()
+                    }), ..Default::default() });
+                }
+            },
+        });
+        selects.push(ScoutSelect {
+            key: "scout-fixes-day", label: "Fixes a day", disabled: busy,
+            current: SCOUT_FIXES_PER_DAY.iter().position(|&n| n == fixes.per_day),
+            options: SCOUT_FIXES_PER_DAY.iter().map(|&n| scout_option(format!("scout-fixes-day-{n}"),
+                format!("At most {n} a day"))).collect(),
+            choose: |s, i| {
+                if let Some(&count) = SCOUT_FIXES_PER_DAY.get(i) {
+                    scout_cards::apply_change(s, ScoutChange { fixes: Some(ScoutFixSettingsPatch {
+                        per_day: Some(count), ..Default::default()
+                    }), ..Default::default() });
+                }
+            },
+        });
+    }
+    selects
+}
+
+pub(super) fn settings_select_menu(s: &State, l: &Look) -> Option<El> {
+    scout_selects(s).into_iter().find_map(|select| components::select_menu(l, s, select.spec(l)))
 }
 
 fn toggle_line(
@@ -142,30 +246,15 @@ fn toggle_line(
 }
 
 fn scout_saw_section(s: &State, p: &Palette, l: &Look, tz: FixedOffset) -> El {
-    let mut sec = col()
-        .w_full()
-        .gap(6.0)
-        .padding(10.0)
-        .key("scout-saw")
-        .child(
-            text(SCOUT_SAW_HEADING)
-                .font(type_::TITLE)
-                .color(l.c("text-primary")),
-        )
-        .child(
-            text(SCOUT_SAW_LEDE)
-                .font(type_::LABEL)
-                .color(l.c("text-secondary"))
-                .wrap(),
-        );
+    let mut sec = col().w_full().gap(1.0).key("scout-saw")
+        .child(scout_heading(l, SCOUT_SAW_HEADING))
+        .child(scout_note(l, SCOUT_SAW_LEDE));
 
     if !s.scout.log_open {
         return sec.child(
             row().w_full().child(
-                controls::button(l, "Show what Scout saw", Tone::Neutral, false)
-                    .role("button")
-                    .label("Show what Scout saw")
-                    .key("scout-saw-open")
+                components::control(l, "scout-saw-open", "Show what Scout saw", true, false)
+                    .mt(l.t.px("space-2"))
                     .on_press(|s: &mut State| {
                         s.scout.log_open = true;
                         s.scout.log_shown = SCOUT_SAW_PAGE;
@@ -295,7 +384,7 @@ fn away_line(s: &State, l: &Look, now: chrono::DateTime<FixedOffset>) -> El {
     use locust_core::scout_away::{ScoutAwaySet, ScoutAwayStatus};
     let (status, busy) = crate::phone_section::scout_away_view(s);
     let mut words = Vec::new();
-    let mut actions = row().gap(8.0).center_y();
+    let mut actions = row().mt(l.t.px("space-2")).gap(l.t.px("space-2")).center_y();
     let (on, can_switch) = match status {
         None => (false, false),
         Some(ScoutAwayStatus::Off { blocked, message }) => {
@@ -315,7 +404,7 @@ fn away_line(s: &State, l: &Look, now: chrono::DateTime<FixedOffset>) -> El {
             (false, false)
         }
         Some(ScoutAwayStatus::Waiting { repo, pr, message }) => {
-            words.push(format!("Merge the pull request in {repo}. Scout starts looking from there once it’s merged."));
+            words.push(format!("Merge the pull request in {repo} to start. Locust notices once it is merged."));
             if let Some(message) = message { words.push(message.clone()); }
             let (repo, pr) = (repo.clone(), pr.clone());
             actions = actions.child(controls::button(l, "Open the pull request", Tone::Neutral, false)
@@ -323,9 +412,10 @@ fn away_line(s: &State, l: &Look, now: chrono::DateTime<FixedOffset>) -> El {
             (true, true)
         }
         Some(ScoutAwayStatus::On { repo, last_look, outdated, update, message, .. }) => {
-            if let Some(last) = last_look {
-                words.push(format!("Last away look: {}.", view::ago(last, now.timestamp_millis())));
-            }
+            words.push(last_look.as_ref().map_or_else(
+                || "No away look yet: the first comes once your computer is off.".into(),
+                |last| format!("Last away look: {}.", view::ago(last, now.timestamp_millis())),
+            ));
             if let Some(pr) = update {
                 words.push(format!("Merge the update in {repo}. The away look goes on as it was until then."));
                 let (repo, pr) = (repo.clone(), pr.clone());
@@ -349,10 +439,23 @@ fn away_line(s: &State, l: &Look, now: chrono::DateTime<FixedOffset>) -> El {
             crate::phone_section::set_scout_away(s, if on { ScoutAwaySet::Off } else { ScoutAwaySet::On });
         });
     }
-    let lede = if words.is_empty() {
-        "Scout can look at this GitHub repository while Locust is closed and leave what it finds for your phone.".into()
-    } else { words.join(" ") };
-    setting_line("Look while my computer is off", lede, actions.child(toggle), l).key("scout-away-setting")
+    let lede = match status {
+        Some(ScoutAwayStatus::On { repo, every, private, .. }) => {
+            let cadence = if *every == 1 { "every hour" } else { "every two hours" };
+            let budget = if *private {
+                "It uses about 360 of the 2,000 free Actions minutes your private repository gets each month."
+            } else {
+                "Actions are free on a public repository."
+            };
+            format!("On for {repo}. A workflow there looks {cadence} while your computer is off and leaves what it found for your phone; with Locust open it does nothing more. {budget}")
+        }
+        _ => "When your computer is off, a workflow in this folder’s GitHub repository looks for Scout and your phone shows what it found. Locust adds it with a pull request you merge; it reads with the workflow’s own read-only token, and what it finds is sealed for your devices.".into(),
+    };
+    let mut copy = col().gap(1.0).child(scout_heading(l, "Look while my computer is off")).child(scout_note(l, lede));
+    for note in words {
+        copy = copy.child(scout_note(l, note).role("status"));
+    }
+    scout_subline(l, copy.child(actions), toggle).key("scout-away-setting")
 }
 
 pub(super) fn section(s: &State, p: &Palette, check_command: Option<&str>) -> El {
@@ -439,19 +542,8 @@ pub(super) fn section_at(
     }
     header_keys = header_keys.child(main_sw);
 
-    let mut head_text = col()
-        .grow(1.0)
-        .shrink()
-        .gap(4.0)
-        .child(
-            text(SCOUT_SETTING_HEADING)
-                .role("heading")
-                .level(2)
-                .font(type_::TITLE)
-                .color(p.text),
-        )
-        .child(text(SCOUT_LINE).font(type_::LABEL).color(p.secondary).wrap())
-        .child(crate::settings_panel::switch_more(s, &l, "scout", &[crate::settings_panel::without_state(&lede)]));
+    // ScoutSetting.tsx:227–249 keeps the state lede on the row, not in a second disclosure.
+    let mut head_text = crate::settings_panel::components::line_words(&l, SCOUT_SETTING_HEADING, &lede);
 
     if let Some(st) = st {
         if st.settings.on {
@@ -481,24 +573,19 @@ pub(super) fn section_at(
         .filter(|m| !m.is_empty())
     {
         head_text = head_text.child(
-            text(msg.to_owned())
-                .font(type_::LABEL)
-                .color(l.c("amber-text"))
-                .wrap(),
+            scout_note(&l, msg).role("status"),
         );
     }
 
-    let mut root = col()
-        .w_full()
-        .gap(8.0)
-        .key("scout-setting")
-        .child(row().w_full().gap(12.0).center_y().padding(10.0).child(head_text).child(header_keys));
+    let mut root = col().w_full().child(crate::settings_panel::components::setting_row(
+        "scout-setting-line", head_text, header_keys,
+    ));
 
     let Some(st) = st else {
-        return root;
+        return crate::settings_panel::components::settings_box(&l, "scout-setting", root);
     };
     if !st.settings.on {
-        return root;
+        return crate::settings_panel::components::settings_box(&l, "scout-setting", root);
     }
 
     // 1. Goal ("What to keep watch for")
@@ -521,25 +608,22 @@ pub(super) fn section_at(
         .goal_draft
         .as_ref()
         .is_some_and(|e| e.text.trim() != saved_goal);
-    let mut goal_col = col()
-        .w_full()
-        .gap(6.0)
-        .padding(10.0)
-        .child(text(SCOUT_GOAL_HEADING).font(type_::TITLE).color(p.text))
+    let mut goal_col = col().w_full().gap(1.0)
+        .child(scout_heading(&l, SCOUT_GOAL_HEADING))
+        .child(scout_note(&l, SCOUT_GOAL_LEDE))
         .child(
-            text(SCOUT_GOAL_LEDE)
-                .font(type_::LABEL)
-                .color(p.secondary)
-                .wrap(),
-        )
-        .child(
-            text_input(goal_edit, type_::BODY)
+            text_input(goal_edit, type_::BODY.lh(l.t.px("text-body") * 1.5))
                 .key("scout-goal-input")
                 .w_full()
-                .padding(8.0)
-                .radius(6.0)
-                .fill(p.field)
-                .color(p.text)
+                .min_h((l.t.px("text-body") * 1.5 * 2.0 + 18.0).max(64.0))
+                .mt(l.t.px("space-2"))
+                .px(11.0)
+                .py(8.0)
+                .radius(l.t.px("radius-button"))
+                .border(1.0, l.c("border-card"))
+                .border_layout()
+                .fill(l.c("bg-raised"))
+                .color(l.c("text-primary"))
                 .placeholder(SCOUT_GOAL_PLACEHOLDER, p.muted)
                 .role("textbox")
                 .label(if saved_goal.is_empty() {
@@ -585,7 +669,7 @@ pub(super) fn section_at(
                 ),
         );
     }
-    root = root.child(goal_col);
+    root = root.child(scout_text_subline(&l, goal_col));
 
     // 2. Notes ("Scout’s notes")
     let saved_notes = s
@@ -606,31 +690,24 @@ pub(super) fn section_at(
         .notes_draft
         .as_ref()
         .is_some_and(|e| e.text != saved_notes);
-    let mut notes_col = col()
-        .w_full()
-        .gap(6.0)
-        .padding(10.0)
+    let mut notes_col = col().w_full().gap(1.0)
+        .child(scout_heading(&l, view::notes_heading(st.notes.len())))
+        .child(scout_note(&l, format!(
+            "What Scout keeps from its looks, one line each, and reads on every look. Change or clear them here. It keeps the newest {MAX_SCOUT_NOTES} lines, each up to {MAX_SCOUT_NOTE} characters."
+        )))
         .child(
-            text(view::notes_heading(st.notes.len()))
-                .font(type_::TITLE)
-                .color(p.text),
-        )
-        .child(
-            text(format!(
-                "What Scout keeps from its looks, one line each, and reads on every look. Change or clear them here. It keeps the newest {MAX_SCOUT_NOTES} lines, each up to {MAX_SCOUT_NOTE} characters."
-            ))
-            .font(type_::LABEL)
-            .color(p.secondary)
-            .wrap(),
-        )
-        .child(
-            text_input(notes_edit, type_::BODY)
+            text_input(notes_edit, type_::BODY.lh(l.t.px("text-body") * 1.5))
                 .key("scout-notes-input")
                 .w_full()
-                .padding(8.0)
-                .radius(6.0)
-                .fill(p.field)
-                .color(p.text)
+                .min_h((l.t.px("text-body") * 1.5 * 4.0 + 18.0).max(64.0))
+                .mt(l.t.px("space-2"))
+                .px(11.0)
+                .py(8.0)
+                .radius(l.t.px("radius-button"))
+                .border(1.0, l.c("border-card"))
+                .border_layout()
+                .fill(l.c("bg-raised"))
+                .color(l.c("text-primary"))
                 .placeholder(SCOUT_NOTES_PLACEHOLDER, p.muted)
                 .role("textbox")
                 .label(if saved_notes.is_empty() {
@@ -675,12 +752,10 @@ pub(super) fn section_at(
                 ),
         );
     }
-    root = root.child(notes_col);
+    root = root.child(scout_text_subline(&l, notes_col));
 
     // 3. What Scout saw (read lazily on press)
-    root = root.child(scout_saw_section(s, p, &l, *now.offset()));
-
-    root = root.child(away_line(s, &l, now));
+    root = root.child(scout_text_subline(&l, scout_saw_section(s, p, &l, *now.offset())));
 
     // 4. Watches (GitHub, Your /locust comments, Teammates, Folder check)
     let watches = st.settings.watches;
@@ -795,235 +870,48 @@ pub(super) fn section_at(
         },
     ));
 
-    // 4b. Prepare fixes before I look
+    // FixesLine keeps its selects inside the words column, beside neither each other’s headings nor the switch.
     let fixes = st.settings.fixes.clone().unwrap_or_default();
     let check_on = watches.check && check_command.is_some();
     let fixes_disabled = busy || (!check_on && !fixes.on);
-    let fixes_lede = if check_on {
-        view::SCOUT_FIXES_LEDE.to_owned()
-    } else {
-        format!("{} {}", view::SCOUT_FIXES_LEDE, view::SCOUT_FIXES_NEED_CHECK)
-    };
-    root = root.child(toggle_line(
-        view::SCOUT_FIXES_HEADING,
-        fixes_lede,
-        fixes.on,
-        fixes_disabled,
-        "scout-fixes-toggle",
-        &l,
-        |s| {
+    let selects = scout_selects(s);
+    let mut fixes_text = col().gap(1.0).child(scout_heading(&l, view::SCOUT_FIXES_HEADING))
+        .child(scout_note(&l, view::SCOUT_FIXES_LEDE));
+    if !check_on {
+        fixes_text = fixes_text.child(scout_note(&l, view::SCOUT_FIXES_NEED_CHECK));
+    }
+    if fixes.on {
+        fixes_text = fixes_text.child(row().mt(l.t.px("space-2")).gap(l.t.px("space-2")).flex_wrap()
+            .child(components::select(&l, s, selects[3].spec(&l)))
+            .child(components::select(&l, s, selects[4].spec(&l))));
+    }
+    let mut fixes_switch = controls::switch(&l, fixes.on, view::SCOUT_FIXES_HEADING, fixes_disabled).key("scout-fixes-toggle");
+    if !fixes_disabled {
+        fixes_switch = fixes_switch.on_press(|s: &mut State| {
             let change = toggle_fixes_change(s);
             scout_cards::apply_change(s, change);
-        },
-    ));
-    if fixes.on {
-        let scout_id = st.settings.teammate_id.as_deref();
-        let candidates: Vec<&Teammate> = s
-            .teammates
-            .iter()
-            .filter(|t| Some(t.id.as_str()) != scout_id)
-            .collect();
-        let mut who_row = row().gap(6.0).flex_wrap().center_y();
-        if candidates.is_empty() {
-            who_row = who_row.child(
-                text(view::SCOUT_FIXES_ADD_TEAMMATE)
-                    .font(rune::TextStyle::new(12.0, 400.0))
-                    .color(l.c("text-muted")),
-            );
-        } else {
-            if fixes.teammate_id.is_none() {
-                who_row = who_row.child(
-                    text(view::SCOUT_FIXES_PICK_TEAMMATE)
-                        .font(rune::TextStyle::new(12.0, 400.0))
-                        .color(l.c("text-muted")),
-                );
-            }
-            for tm in candidates {
-                let selected = fixes.teammate_id.as_deref() == Some(tm.id.as_str());
-                let tm_id = tm.id.clone();
-                let mut btn = option_chip(
-                    &tm.name,
-                    format!("scout-fixes-mate-{}", tm.id),
-                    selected,
-                    busy,
-                    &l,
-                );
-                if !busy {
-                    btn = btn.on_press(move |s: &mut State| {
-                        scout_cards::apply_change(
-                            s,
-                            ScoutChange {
-                                fixes: Some(ScoutFixSettingsPatch {
-                                    teammate_id: Some(Some(tm_id.clone())),
-                                    ..Default::default()
-                                }),
-                                ..ScoutChange::default()
-                            },
-                        );
-                    });
-                }
-                who_row = who_row.child(btn);
-            }
-        }
-        let mut days_row = row().gap(6.0).flex_wrap();
-        for per_day in SCOUT_FIXES_PER_DAY {
-            let selected = fixes.per_day == per_day;
-            let mut btn = option_chip(
-                view::fix_per_day_label(per_day),
-                format!("scout-fixes-day-{per_day}"),
-                selected,
-                busy,
-                &l,
-            );
-            if !busy {
-                btn = btn.on_press(move |s: &mut State| {
-                    scout_cards::apply_change(
-                        s,
-                        ScoutChange {
-                            fixes: Some(ScoutFixSettingsPatch {
-                                per_day: Some(per_day),
-                                ..Default::default()
-                            }),
-                            ..ScoutChange::default()
-                        },
-                    );
-                });
-            }
-            days_row = days_row.child(btn);
-        }
-        root = root.child(
-            col()
-                .w_full()
-                .gap(8.0)
-                .padding(8.0)
-                .radius(6.0)
-                .fill(l.c("bg-window"))
-                .border(1.0, l.c("border-hairline"))
-                .child(setting_line(
-                    view::SCOUT_FIXES_WHO_HEADING,
-                    "Only teammates other than Scout can edit your folder’s files.",
-                    who_row,
-                    &l,
-                ))
-                .child(days_row),
-        );
+        });
     }
+    root = root.child(scout_subline(&l, fixes_text, fixes_switch));
 
-    // 5. How often it looks
-    let mut every_row = row().gap(6.0).flex_wrap();
-    for minutes in SCOUT_EVERY_MINUTES {
-        let label = if minutes == 60 {
-            "Every hour".to_owned()
-        } else {
-            format!("Every {minutes} minutes")
-        };
-        let mut btn = option_chip(
-            label,
-            format!("scout-every-{minutes}"),
-            st.settings.every_minutes == minutes,
-            busy,
-            &l,
-        );
-        if !busy {
-            btn = btn.on_press(move |s: &mut State| {
-                scout_cards::apply_change(
-                    s,
-                    ScoutChange {
-                        every_minutes: Some(minutes),
-                        ..ScoutChange::default()
-                    },
-                );
-            });
-        }
-        every_row = every_row.child(btn);
-    }
+    root = root.child(away_line(s, &l, now));
+
     root = root.child(setting_line(
         "How often it looks",
         "Only while Locust is running. Its model is asked only when something is new.",
-        every_row,
+        components::select(&l, s, selects[0].spec(&l)),
         &l,
-    ));
-
-    // 6. Morning brief
-    let mut brief_row = row().gap(6.0).flex_wrap();
-    let mut off_btn = option_chip(
-        "Off",
-        "scout-brief-off",
-        st.settings.brief_at.is_none(),
-        busy,
-        &l,
-    );
-    if !busy {
-        off_btn = off_btn.on_press(|s: &mut State| {
-            scout_cards::apply_change(
-                s,
-                ScoutChange {
-                    brief_at: Some(None),
-                    ..ScoutChange::default()
-                },
-            );
-        });
-    }
-    brief_row = brief_row.child(off_btn);
-    for hour in SCOUT_BRIEF_HOURS {
-        let label = format!("At {}", hour_words(hour));
-        let mut btn = option_chip(
-            label,
-            format!("scout-brief-{hour}"),
-            st.settings.brief_at == Some(hour),
-            busy,
-            &l,
-        );
-        if !busy {
-            btn = btn.on_press(move |s: &mut State| {
-                scout_cards::apply_change(
-                    s,
-                    ScoutChange {
-                        brief_at: Some(Some(hour)),
-                        ..ScoutChange::default()
-                    },
-                );
-            });
-        }
-        brief_row = brief_row.child(btn);
-    }
+    ).key("scout-cadence-line"));
     root = root.child(setting_line(
         "Morning brief",
         "One card on Home each morning: who waits on you, what finished or failed since yesterday, and how the check stands. The first look from that hour on brings it.",
-        brief_row,
+        components::select(&l, s, selects[1].spec(&l)),
         &l,
     ));
-
-    // 7. Quiet hours
-    let mut quiet_row = row().gap(6.0).flex_wrap();
-    for (idx, (choice, label)) in view::quiet_choices_with_saved(st.settings.quiet)
-        .into_iter()
-        .enumerate()
-    {
-        let mut btn = option_chip(
-            label,
-            format!("scout-quiet-{idx}"),
-            st.settings.quiet == choice,
-            busy,
-            &l,
-        );
-        if !busy {
-            btn = btn.on_press(move |s: &mut State| {
-                scout_cards::apply_change(
-                    s,
-                    ScoutChange {
-                        quiet: Some(choice),
-                        ..ScoutChange::default()
-                    },
-                );
-            });
-        }
-        quiet_row = quiet_row.child(btn);
-    }
     root = root.child(setting_line(
         "Quiet hours",
-        "No looks on its own and no desktop notifications. The first look after them catches up on everything.",
-        quiet_row,
+        "No looks on its own and nothing in Windows. The first look after them catches up on everything.",
+        components::select(&l, s, selects[2].spec(&l)),
         &l,
     ));
 
@@ -1051,9 +939,9 @@ pub(super) fn section_at(
         },
     ));
 
-    // 9. Desktop notifications
+    // 9. The same label on every platform (ScoutSetting.tsx:359).
     root = root.child(toggle_line(
-        "Desktop notifications",
+        "Tell me in Windows",
         view::notify_setting_lede(platform_name()),
         st.settings.notify,
         busy,
@@ -1075,7 +963,7 @@ pub(super) fn section_at(
         },
     ));
 
-    root
+    crate::settings_panel::components::settings_box(&l, "scout-setting", root)
 }
 
 fn l_ref(l: &Look) -> &Look {
@@ -1159,17 +1047,19 @@ mod tests {
     }
 
     fn draw_no_cmd(s: &State, _cx: &mut Cx<State>) -> El {
-        let p = Palette::new(true);
-        section_at(s, &p, None, fixed_now())
+        test_section(s, None)
     }
 
     fn draw_npm_cmd(s: &State, _cx: &mut Cx<State>) -> El {
+        test_section(s, Some("npm test"))
+    }
+
+    fn test_section(s: &State, cmd: Option<&str>) -> El {
         let p = Palette::new(true);
-        col()
-            .w_full()
-            .h_full()
-            .scroll(ScrollSpec { stick_bottom: false })
-            .child(section_at(s, &p, Some("npm test"), fixed_now()))
+        let shell = col().w_full().h_full()
+            .child(col().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false })
+                .child(section_at(s, &p, cmd, fixed_now())));
+        if let Some(menu) = settings_select_menu(s, &Look::new(true)) { shell.child(menu) } else { shell }
     }
 
     fn draw_home_sec(s: &State, _cx: &mut Cx<State>) -> El {
@@ -1207,10 +1097,15 @@ mod tests {
         let mut rt = render_state(away_test_state(false, Some(url)), draw_no_cmd);
         assert!(collect_rt_text(&rt).contains("Merge the update in acme/app. The away look goes on as it was until then."));
         assert!(rt.find("scout-away-update").is_none());
+        // ScoutSetting.tsx renders Away after the local watches. Scroll the nested Settings pane to its button.
+        rt.update(|_, tx| tx.scroll_into_view("scout-away-open-pr"));
+        rt.frame(0.0);
         click_key(&mut rt, "scout-away-open-pr");
         assert_eq!(rt.state.opened_links, [url]);
 
         let mut wrong = render_state(away_test_state(false, Some("https://github.com/other/repo/pull/13")), draw_no_cmd);
+        wrong.update(|_, tx| tx.scroll_into_view("scout-away-open-pr"));
+        wrong.frame(0.0);
         click_key(&mut wrong, "scout-away-open-pr");
         assert!(wrong.state.opened_links.is_empty());
     }
@@ -1230,8 +1125,9 @@ mod tests {
     fn the_off_setting_explains_what_turning_scout_on_does() {
         let mut s = State::default();
         s.scout.state = Some(on_state(|cfg| cfg.on = false, |_| {}));
-        let mut rt = render_state(s, draw_no_cmd);
-        click_key(&mut rt, "more-scout");
+        let rt = render_state(s, draw_no_cmd);
+        // ScoutSetting.tsx:228–247: this is in the primary section, with no More fold.
+        assert!(rt.find("more-scout").is_none());
         let rendered = collect_rt_text(&rt);
         assert!(rendered.contains("Turn it on and Scout joins your team"), "{rendered}");
         assert!(rt.find("scout-setting-change-model").is_none());
@@ -1255,7 +1151,8 @@ mod tests {
             folder: None,
         });
         let mut rt = render_state(s, draw_npm_cmd);
-        click_key(&mut rt, "more-scout");
+        // ScoutSetting.tsx:228–247: this is in the primary section, with no More fold.
+        assert!(rt.find("more-scout").is_none());
         let rendered = collect_rt_text(&rt);
         for words in [
             "It reads with Space Bunny Free through OpenCode.",
@@ -1270,6 +1167,8 @@ mod tests {
         assert!(rt.find("scout-setting-look-now").is_some());
         rt.set_viewport((960.0, 2000.0), 1.0);
         rt.frame(0.0);
+        // ScoutSetting.tsx:321–323 puts the existing choice behind a closed Select.
+        click_key(&mut rt, "scout-every");
         assert!(rt.find("scout-every-10").is_some());
         assert!(rt.find("scout-notify").is_some());
     }
@@ -1289,6 +1188,7 @@ mod tests {
 
     // --- 1:1 ports of `scout-settings-say-its-goal-hours-and-day.test.tsx` (7 Part-2a cases) ---
 
+    // case: show what it keeps watch for, in the person’s words, with no Save until it is changed
     #[test]
     fn shows_what_it_keeps_watch_for_with_no_save_until_changed() {
         let mut s = State::default();
@@ -1345,6 +1245,7 @@ mod tests {
         assert!(collect_rt_text(&empty_rt).contains(SCOUT_NOTES_PLACEHOLDER));
     }
 
+    // case: offer the folder’s check only once the folder has a check command, and say which
     #[test]
     fn offers_the_folders_check_only_once_folder_has_check_command() {
         let mut s = State::default();
@@ -1396,6 +1297,7 @@ mod tests {
         assert!(states.contains(&"checked".to_owned()) && !states.contains(&"unchecked".to_owned()), "{states:?}");
     }
 
+    // case: offer a morning brief at an hour of the morning
     #[test]
     fn offers_morning_brief_at_an_hour_of_the_morning() {
         let mut s = State::default();
@@ -1409,6 +1311,7 @@ mod tests {
         assert!(words.contains("At 7 AM"));
     }
 
+    // case: draw a morning brief as one card, its lines under its sentence
     #[test]
     fn draws_morning_brief_as_one_card_its_lines_under_its_sentence() {
         let mut s = State::default();
@@ -1443,6 +1346,7 @@ mod tests {
         assert!(words.contains("Since yesterday: 4 turns finished, 1 failed."));
     }
 
+    // case: say what today’s looks used
     #[test]
     fn says_what_todays_looks_used() {
         let mut s = State::default();
@@ -1661,18 +1565,26 @@ mod tests {
                 });
             },
         ));
-        let rt = render_state(on_fixes, draw_npm_cmd);
+        let mut rt = render_state(on_fixes, draw_npm_cmd);
+        rt.set_viewport((960.0, 2200.0), 1.0);
+        rt.frame(0.0);
         let words = collect_rt_text(&rt);
         assert!(!words.contains("Turn on This folder’s check first."));
         assert!(toggle_states(&rt, "scout-fixes-toggle").contains(&"checked".to_owned()));
         assert!(words.contains("Who prepares Scout’s fixes"));
-        assert!(words.contains("At most 1 a day"));
-        assert!(words.contains("At most 2 a day"));
-        assert!(words.contains("At most 3 a day"));
-        assert!(words.contains("At most 5 a day"));
         assert!(words.contains("2 of 3 fixes prepared."));
+        // ScoutSetting.tsx:40–46 makes these options visible after opening each Select.
+        click_key(&mut rt, "scout-fixes-mate");
         assert!(rt.find("scout-fixes-mate-tm_wren").is_some());
         assert!(rt.find("scout-fixes-mate-tm_scout").is_none());
+        rt.update(|s, _| s.settings_panel.select = Default::default());
+        rt.frame(0.0);
+        click_key(&mut rt, "scout-fixes-day");
+        let menu_words = collect_rt_text(&rt);
+        assert!(menu_words.contains("At most 1 a day"));
+        assert!(menu_words.contains("At most 2 a day"));
+        assert!(menu_words.contains("At most 3 a day"));
+        assert!(menu_words.contains("At most 5 a day"));
         assert!(rt.find("scout-fixes-day-3").is_some());
 
         // Without any non-Scout teammate, says to add a teammate first.
@@ -1724,3 +1636,7 @@ mod tests {
         assert!(off_rt.find("scout-watch-comments").is_some());
     }
 }
+
+#[cfg(test)]
+#[path = "scout_setting_port_tests.rs"]
+mod scout_setting_port_tests;
