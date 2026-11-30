@@ -3998,6 +3998,8 @@ fn main() {
             ("settings-sidebar", rail::sidebar_setting_scene),
             ("settings-agents", agents_section::scene),
             ("settings-agents-light", agents_section::light_scene),
+            ("settings-accounts", agent_accounts_card::scene),
+            ("settings-accounts-light", agent_accounts_card::light_scene),
             ("home-light", home_panel::home_light_scene),
             ("board", home_panel::board_scene),
             ("missions", missions_scene),

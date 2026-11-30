@@ -3799,7 +3799,7 @@ fn another_account_is_added_signed_in_renamed_and_removed_from_settings() {
     });
     settle(&mut rt);
     let codex = text_in(&rt, "accounts-codex").join(" | ");
-    assert!(codex.contains("Codex accounts") && codex.contains("This computer's sign-in") && codex.contains("Used when a teammate has no account picked.") && codex.contains("Add another account"), "{codex}");
+    assert!(codex.contains("Codex accounts") && codex.contains(&crate::agent_accounts_card::this_sign_in(locust_core::machine_words::this_machine())) && codex.contains("New conversations use this, and a teammate with no account picked.") && codex.contains("Add another account"), "{codex}");
 
     click(&mut rt, "account-add-another-codex");
     rt.paste("Work");
