@@ -48,6 +48,19 @@ pub const IDLE_HINT: TextStyle = BODY.family(rune::Family::Named("Geist Mono")).
 
 /// Sidebar tabs and footer use the small UI face.
 pub const SIDEBAR_SMALL: TextStyle = TextStyle::new(12.0, 400.0);
+/// The sidebar's list headings and group names, `.lc-project__head` (shell.css:20415 at 3f8b2e0b2):
+/// `font-size: var(--lc-text-control)` (tokens.css: 14px).
+pub const SIDEBAR_HEAD: TextStyle = TextStyle::new(14.0, 400.0);
+/// The sidebar's caption words in the UI face, `.lc-faces__team` (shell.css:20145 at 3f8b2e0b2) and `.lc-faces__clear`
+/// (:20190): `font-size: var(--lc-text-mono-caption)` (tokens.css: 11.5px).
+pub const SIDEBAR_CAPTION: TextStyle = TextStyle::new(11.5, 400.0);
+/// The sidebar's mono captions ("on a call", the faces' +N), `--lc-text-mono-caption` (tokens.css: 11.5px).
+pub const SIDEBAR_MONO_CAPTION: TextStyle = TextStyle::new(11.5, 400.0).mono();
+/// A comparison's boxed "vs", `.lc-conv__vs` (shell.css:15157 at 3f8b2e0b2): 10px mono.
+pub const SIDEBAR_VS: TextStyle = TextStyle::new(10.0, 400.0).mono();
+/// The sidebar footer's words, `.lc-sidebar__footer button` (shell.css:16994 at 3f8b2e0b2):
+/// `font-size: var(--lc-text-description)` (tokens.css: 13px).
+pub const SIDEBAR_FOOTER: TextStyle = TextStyle::new(13.0, 400.0);
 
 // ---- The thread's own type (rows 26 and 39 of the 28 Nov look) ---------------------------------------------------
 // Electron sets a reply and the person's message apart from the app's chrome; these are those rules. The face is the

@@ -665,6 +665,17 @@ pub(super) fn run_needs_you_action(s: &mut State, action: &str, tx: &mut Tx) -> 
     false
 }
 
+/// `.lc-runstate` and `.lc-needsyou`: `gap: var(--lc-space-3)` (6), `--lc-text-mono-caption` (11.5); `.lc-dot` 6.
+pub(super) const TITLE_STATE_GAP: f32 = 6.0;
+pub(super) const TITLE_STATE_SIZE: f32 = 11.5;
+pub(super) const TITLE_DOT: f32 = 6.0;
+/// `.lc-needsyou`: `padding: 3px var(--lc-space-2)`, `border-radius: var(--lc-radius-control)`.
+pub(super) const NEEDS_YOU_PAD_X: f32 = 4.0;
+pub(super) const NEEDS_YOU_PAD_Y: f32 = 3.0;
+pub(super) const NEEDS_YOU_RADIUS: f32 = 7.0;
+/// `border: 1px solid transparent`: Rune draws the edge inside the box, so its room is added to the padding.
+pub(super) const NEEDS_YOU_EDGE: f32 = 1.0;
+
 /// TitleBar.tsx: the folder's name (or `Locust` and the build with none), the toggles while no conversation is open,
 /// what needs you (before what is running), and how many turns are running.
 pub(super) fn title_bar(s: &State, p: &Palette, toggles: bool, running: usize) -> El {
@@ -694,38 +705,49 @@ pub(super) fn title_bar_with_needs_you(
         right = right.child(browser_panel::toggle(s, p)).child(terminal_panel::toggle(s, p));
     }
     if needs_you > 0 && has_list {
+        // `.lc-needsyou` (shell.css:107 at 3f8b2e0b2): the running line's mono caption in `--lc-amber-text`, gap 6,
+        // padding 3 4 drawn 4 out each side (`margin: 0 calc(-1 * var(--lc-space-2))`), a 1 edge that is transparent
+        // at rest and `--lc-border-strong` under the pointer (:123), radius 7. Its dot is `.lc-dot lc-tone-amber`.
         let chip = locust_core::needs_you::needs_you_chip(needs_you);
         right = right.child(
             row()
                 .key("titlebar-needs-you")
-                .gap(6.0)
-                .px(8.0)
-                .py(3.0)
-                .radius(6.0)
+                .gap(TITLE_STATE_GAP)
+                .mx(-NEEDS_YOU_PAD_X)
+                .px(NEEDS_YOU_PAD_X + NEEDS_YOU_EDGE)
+                .py(NEEDS_YOU_PAD_Y + NEEDS_YOU_EDGE)
+                .radius(NEEDS_YOU_RADIUS)
+                .border(NEEDS_YOU_EDGE, Color::TRANSPARENT)
+                .hover_border(l.c("border-strong"))
                 .center_y()
-                .hover(l.c("hover-surface"))
-                .child(el().size(6.0, 6.0).radius(3.0).fill(p.amber))
-                .child(text(chip.clone()).font(rune::TextStyle::new(11.5, 500.0).mono()).color(l.c("text-primary")))
+                .child(el().key("titlebar-needs-you-dot").size(TITLE_DOT, TITLE_DOT).radius(TITLE_DOT / 2.0).fill(l.c("amber-text")))
+                .child(text(chip.clone()).font(rune::TextStyle::new(TITLE_STATE_SIZE, 400.0).mono()).color(l.c("amber-text"))
+                    .key("titlebar-needs-you-words"))
                 .role("button")
                 .label(chip)
                 .on_press(|s: &mut State| open_needs_you_menu(s)),
         );
     }
     if running > 0 {
+        // `.lc-runstate` (shell.css:92 at 3f8b2e0b2): gap 6, mono caption, muted; its dot `.lc-dot is-pulsing
+        // lc-tone-live` is text-primary (:19011) and pulses `lcPulse 1.6s` (:478), shell.css's own keyframes (:7641, the
+        // later of the two, so they win over tokens.css's): 1, 0.28 at half way, 1.
         right = right.child(
             row()
-                .gap(8.0)
+                .key("titlebar-running")
+                .gap(TITLE_STATE_GAP)
                 .center_y()
                 .child(
-                    el().key("titlebar-working-dot").size(6.0, 6.0).radius(3.0).fill(p.green).cycle(Cycle {
+                    el().key("titlebar-working-dot").size(TITLE_DOT, TITLE_DOT).radius(TITLE_DOT / 2.0).fill(l.c("text-primary")).cycle(Cycle {
                         period: 1.6,
                         phase: 0.0,
-                        stops: &[(0.0, 0.35), (0.5, 1.0), (1.0, 0.35)],
+                        stops: &[(0.0, 1.0), (0.5, 0.28), (1.0, 1.0)],
                         still: 1.0,
                         fps: 30.0,
                     }),
                 )
-                .child(text(format!("{running} running")).font(rune::TextStyle::new(11.5, 400.0).mono()).color(l.c("text-muted"))),
+                .child(text(format!("{running} running")).font(rune::TextStyle::new(TITLE_STATE_SIZE, 400.0).mono()).color(l.c("text-muted"))
+                    .key("titlebar-running-words")),
         );
     }
     row()
@@ -749,6 +771,10 @@ mod rail_flyout_tests;
 #[cfg(test)]
 #[path = "title_bar_needs_you_tests.rs"]
 mod title_bar_needs_you_tests;
+
+#[cfg(test)]
+#[path = "title_bar_port_tests.rs"]
+mod title_bar_port_tests;
 
 #[cfg(test)]
 mod tests {
