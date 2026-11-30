@@ -111,6 +111,27 @@ pub const REPLY_LIST: TextStyle = TextStyle::new(REPLY_BASE_PX, 400.0).lh(REPLY_
 /// An outside list marker uses the mono caption token on the item's own line.
 pub const REPLY_LIST_MARKER: TextStyle = TextStyle::new(11.5, 400.0).mono().lh(REPLY_LIST.line_height);
 
+// ---- Dialogs and the Usage dialog (round 23) -------------------------------------------------------------------
+
+/// `.lc-dialog__title` (shell.css:10729-10735): 15 px, weight 600, tracked -0.01em.
+pub const DIALOG_TITLE: TextStyle = TextStyle::new(15.0, 600.0).tracking(-0.01 * 15.0);
+/// 13 px at weight 500: `.lc-segmented > .lc-button` (shell.css:3624-3634, the `.lc-button` size at 686-699) and
+/// `.lc-usage__percent` (24131-24139).
+pub const MEDIUM: TextStyle = TextStyle::new(13.0, 500.0);
+/// `.lc-usage__heading` (shell.css:24045-24050): `--lc-text-body` (13.5 px), weight 600.
+pub const SECTION_HEADING: TextStyle = TextStyle::new(13.5, 600.0);
+/// `.lc-usage__stats dd` (shell.css:24291-24302): 17 px, weight 600, -0.01em, line height 1.2, tabular figures.
+pub const STAT_FIGURE: TextStyle = TextStyle::new(17.0, 600.0).tracking(-0.01 * 17.0).lh(17.0 * 1.2).features("'tnum' 1");
+/// `--lc-text-mono-caption` (11.5 px) in the reading face: `.lc-usage__resets`, `.lc-usage__read`, `.lc-usage__runtime`
+/// (shell.css:24141-24157, 24363-24367).
+pub const CAPTION: TextStyle = TextStyle::new(11.5, 400.0);
+/// `.lc-usage__models th` (shell.css:24311-24319): 11.5 px at weight 500.
+pub const CAPTION_MEDIUM: TextStyle = TextStyle::new(11.5, 500.0);
+/// `.lc-heat__months` and `.lc-heat__legend` (shell.css:24175-24186, 24252-24259): 10.5 px on a 12 px line.
+pub const HEAT_LABEL: TextStyle = TextStyle::new(10.5, 400.0).lh(12.0);
+/// `.lc-heat__weekdays` (shell.css:24198-24207): 10 px on a 13 px line.
+pub const HEAT_WEEKDAY: TextStyle = TextStyle::new(10.0, 400.0).lh(13.0);
+
 #[cfg(test)]
 #[path = "type_tests.rs"]
 mod type_tests;
