@@ -2941,17 +2941,47 @@ fn save_window_bounds() {
     let Some(handle) = WINDOW_HANDLE.get() else { return };
     let Some(place) = handle.placement() else { return };
     let Some(store) = locust_core::native::store() else { return };
-    let saved = locust_core::window_bounds::SavedWindow {
-        x: place.position.0,
-        y: place.position.1,
-        width: place.content_size.0 as i32,
-        height: place.content_size.1 as i32,
-        maximized: place.maximized,
-    };
     let _ = locust_core::window_bounds::write_saved_window_file(
         &store.root().join("window-bounds.json"),
-        &saved,
+        &saved_record(&place),
     );
+}
+
+/// What window-bounds.json keeps: Electron's `getNormalBounds()` is in points, and rune's placement is in pixels.
+fn saved_record(place: &rune::WindowPlacement) -> locust_core::window_bounds::SavedWindow {
+    locust_core::window_bounds::saved_in_points(place.position, place.content_size, place.scale, place.maximized)
+}
+
+/// Electron's `createWindow`: `openingPlacement(saved, every display's workArea, the primary's workAreaSize)`. The
+/// screens come primary first (`screen_work_areas`); with none known, one 1920x1080 screen, as before.
+fn launch_placement(
+    saved: Option<&locust_core::window_bounds::SavedWindow>,
+    screens: &[locust_core::window_bounds::Rect],
+) -> locust_core::window_bounds::OpeningPlacement {
+    use locust_core::window_bounds::{Rect, Size, opening_placement};
+    let guess = [Rect { x: 0, y: 0, width: 1920, height: 1080 }];
+    let screens = if screens.is_empty() { &guess[..] } else { screens };
+    opening_placement(saved, screens, Size { width: screens[0].width, height: screens[0].height })
+}
+
+/// Each screen's work area (Electron's `display.workArea`), the primary first: on a Mac, NSScreen's `visibleFrame`.
+#[cfg(target_os = "macos")]
+fn screen_work_areas() -> Vec<locust_core::window_bounds::Rect> {
+    let Some(mtm) = objc2::MainThreadMarker::new() else { return Vec::new() };
+    let screens = objc2_app_kit::NSScreen::screens(mtm);
+    let Some(primary) = screens.iter().next().map(|s| s.frame().size.height) else { return Vec::new() };
+    screens
+        .iter()
+        .map(|s| {
+            let v = s.visibleFrame();
+            locust_core::window_bounds::work_area_from_bottom_up([v.origin.x, v.origin.y, v.size.width, v.size.height], primary)
+        })
+        .collect()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn screen_work_areas() -> Vec<locust_core::window_bounds::Rect> {
+    Vec::new()
 }
 
 fn on_quit(s: &mut State, _: &mut Tx) {
@@ -3859,9 +3889,7 @@ fn main() {
         let saved = locust_core::native::store().and_then(|st| {
             locust_core::window_bounds::read_saved_window_file(&st.root().join("window-bounds.json"))
         });
-        let primary = locust_core::window_bounds::Size { width: 1920, height: 1080 };
-        let display = locust_core::window_bounds::Rect { x: 0, y: 0, width: primary.width, height: primary.height };
-        locust_core::window_bounds::opening_placement(saved.as_ref(), &[display], primary)
+        launch_placement(saved.as_ref(), &screen_work_areas())
     };
 
     main_window_look(App::new(AppSpec {
@@ -4024,7 +4052,9 @@ fn main() {
     .on_window(move |window| {
         let _ = WINDOW_HANDLE.set(window.clone());
         if !headless && let (Some(x), Some(y)) = (placement.x, placement.y) {
-            window.set_position((x, y));
+            // The placement is in points; set_position takes the window's pixels.
+            let scale = window.placement().map_or(1.0, |p| p.scale);
+            window.set_position(locust_core::window_bounds::to_physical(x, y, scale));
         }
         #[cfg(target_os = "macos")]
         browser_mac::attach(window);
@@ -4171,3 +4201,6 @@ mod orb_wake_window_tests;
 #[cfg(test)]
 #[path = "look/follow_up_wake_window_tests.rs"]
 mod follow_up_wake_window_tests;
+#[cfg(test)]
+#[path = "window_placement_tests.rs"]
+mod window_placement_tests;

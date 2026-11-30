@@ -612,7 +612,7 @@ pub(super) fn npm_missing() -> bool {
 
 /// Whether Home defers agents that are not installed and not the free-start runtime (FirstLaunch.tsx `deferOthers`).
 pub(super) fn home_should_defer(found: &[Found], installing: bool, others_open: bool) -> bool {
-    let connected = found.iter().filter(|f| f.ready && agents::integration_of(&f.id) != agents::Integration::Planned).count();
+    let connected = agents::connected_count(found);
     let checking_any = found.iter().any(|f| f.installed && f.checking);
     connected == 0 && !checking_any && !installing && !others_open
 }

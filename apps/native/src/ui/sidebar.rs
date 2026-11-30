@@ -1827,10 +1827,7 @@ const FACES_GAP: f32 = 4.0;
 
 /// Settings and Board take the width of their words. The remaining space says what discovery found.
 fn footer(l: &crate::look::controls::Look, found: &[locust_core::agents::Found]) -> El {
-    use locust_core::agents::{Integration, Probe, integration_of};
-    let ready = found.iter().filter(|f| {
-        f.ready && f.status == Probe::Ready && integration_of(&f.id) != Integration::Planned
-    }).count();
+    let ready = locust_core::agents::connected_count(found);
     let noun = if ready == 1 { "agent" } else { "agents" };
     let cell = |icon: &'static rune::Icon, words: &'static str, press: fn(&mut State)| {
         row()

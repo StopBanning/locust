@@ -4,7 +4,7 @@ use locust_core::agents::{Auth, Found, Probe};
 fn drawn(width: f32) -> rune::Runtime<State> {
     let mut state = State::default();
     state.settings_panel.agents = Some(
-        ["codex", "claude", "opencode", "gemini"]
+        ["codex", "claude", "opencode", "cursor"]
             .into_iter()
             .map(|id| Found {
                 id: id.into(),
@@ -53,7 +53,7 @@ fn narrow_home_wraps_the_header_before_stacking_account_marks() {
     let bounds = |rt: &rune::Runtime<State>| rect(rt, "home-agents");
     for rt in [&wide, &narrow] {
         let [x, _, width, _] = bounds(rt);
-        let rects: Vec<_> = ["codex", "claude", "opencode", "gemini"]
+        let rects: Vec<_> = ["codex", "claude", "opencode", "cursor"]
             .into_iter()
             .map(|id| rect(rt, &format!("home-agents-mark-{id}")))
             .collect();
