@@ -79,37 +79,24 @@ impl<'a> From<&'a str> for MeterReading<'a> {
     }
 }
 
-/// UsageMeters.tsx: one meter per window and the whole reading as its tooltip. The chip card gives each meter
-/// one line across its width and keeps the runtime's reading source and reset time.
+/// UsageMeters.tsx: one meter per window and the whole reading as its tooltip. Inline (Settings > AI agents' rows and
+/// the added accounts) it is `.lc-meters`' small table; the chip card gives each meter one line across its width and
+/// keeps the runtime's reading source and reset time.
 pub(crate) fn usage_meters<'a>(
     l: &crate::look::controls::Look,
     reading: impl Into<MeterReading<'a>>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> El {
-    use locust_core::usage_words::{ReadOf, usage_read_of, usage_window_label, usage_window_sentence};
-
-    let inline_card;
-    let (said, card, inline) = match reading.into() {
-        MeterReading::Inline(said) => {
-            inline_card = agent_card("", "", Some(said), now);
-            (said, &inline_card, true)
-        }
-        MeterReading::Card(said, card) => (said, card, false),
+    let (said, card) = match reading.into() {
+        MeterReading::Inline(said) => return inline_meters(l, said, now),
+        MeterReading::Card(said, card) => (said, card),
     };
-    let mut meters = if inline {
-        row().flex_wrap().gap(10.0).center_y()
-    } else {
-        col().w_full().gap(9.0)
-    }.key("usage-meters").help(usage_window_sentence(said, now));
-
+    let mut meters = col().w_full().gap(9.0).key("usage-meters").help(locust_core::usage_words::usage_window_sentence(said, now));
     for (i, window) in card.windows.iter().enumerate() {
         let meter_key = format!("usage-meter-{i}");
-        let label = window.label();
-        let label = if inline { label.strip_suffix(" window").unwrap_or(label).to_owned() } else { card_label(label) };
-        let name = text(label)
+        let name = text(card_label(window.label()))
             .key(format!("{meter_key}-name")).font(l.ty.body).color(l.c("text-secondary"));
-        let mut meter = if inline { row().gap(6.0).center_y() } else { col().w_full().gap(3.0) };
-        meter = meter.key(&meter_key);
+        let mut meter = col().w_full().gap(3.0).key(&meter_key);
         match window {
             CardWindow::Reset { .. } => {
                 meter = meter.child(name).child(
@@ -118,41 +105,118 @@ pub(crate) fn usage_meters<'a>(
             }
             CardWindow::Bar { value, fill, tone, .. } => {
                 let colour = bar_colour(l, *tone);
-                let figure = if inline && !value.ends_with(" left") {
-                    format!("{}% left", 100u32.saturating_sub(*fill))
-                } else {
-                    value.clone()
-                };
-                let figure = text(figure).key(format!("{meter_key}-figure")).font(l.ty.body).color(colour);
+                let figure = text(value.clone()).key(format!("{meter_key}-figure")).font(l.ty.body).color(colour);
                 let fraction = (*fill).min(100) as f32 / 100.0;
                 let bar = el().h(4.0).radius(2.0).fill(l.c("border-hairline")).a11y_hidden()
                     .child(el().w_frac(fraction).h(4.0).radius(2.0).fill(colour));
-                meter = if inline {
-                    meter.child(name).child(bar.w(48.0)).child(figure)
-                } else {
-                    meter
-                        .child(row().gap(8.0).child(name.grow(1.0).shrink().truncate()).child(figure))
-                        .child(bar.w_full())
-                        .children(window.resets_line().map(|said| text(said).font(l.ty.body).color(l.c("text-muted"))))
-                };
+                meter = meter
+                    .child(row().gap(8.0).child(name.grow(1.0).shrink().truncate()).child(figure))
+                    .child(bar.w_full())
+                    .children(window.resets_line().map(|said| text(said).font(l.ty.body).color(l.c("text-muted"))));
             }
         }
         meters = meters.child(meter);
     }
-
-    let read = if inline {
-        usage_read_of(said).map(|read| {
-            let at = match read {
-                ReadOf::Run(at) | ReadOf::Account(at) => at,
-            };
-            format!("as of {}", usage_window_label(&at, now))
-        })
-    } else {
-        card.read.clone()
-    };
-    meters.children(read.map(|read| {
+    meters.children(card.read.clone().map(|read| {
         text(read).key("usage-meters-read").font(l.ty.body).color(l.c("text-muted")).wrap()
     }))
+}
+
+/// shell.css `.lc-meter__figure` (24586): Geist Mono at `--lc-text-mono-caption`, tabular figures, on the line height
+/// the page inherits from `body` (shell.css:29 `line-height: var(--lc-leading-prose)`).
+pub(crate) fn meter_figure_type(l: &crate::look::controls::Look) -> rune::TextStyle {
+    let size = l.ty.mono.size;
+    l.ty.mono.features("'tnum' 1").lh(size * type_::LEADING)
+}
+
+/// shell.css `.lc-meter.is-pressing .lc-meter__figure` / `.is-spent` (24597-24607): the figure's own ink, lighter than
+/// the bar in dark and darker in light; muted while the window is calm (`.lc-meter__figure`).
+pub(crate) fn meter_figure_ink(l: &crate::look::controls::Look, tone: Tone) -> Color {
+    match tone {
+        Tone::Spent => l.c("red-text"),
+        Tone::Pressing => l.c("amber-text"),
+        Tone::Calm => l.c("text-muted"),
+    }
+}
+
+/// `.lc-meters` (shell.css:24549-24555): a grid of `max-content 44px max-content`, 3 between rows and 10 across, 3 above.
+/// Each `.lc-meter` is `display: contents`, so the windows' names share one column, the bars start after the longest
+/// name and the figures after them. Rune has no max-content grid, so the columns are each as wide as their widest cell.
+const METERS_BAR_W: f32 = 44.0; // shell.css:24551 `grid-template-columns: max-content 44px max-content`, :24572 `.lc-meter__bar { width: 44px }`
+const METERS_ROW_GAP: f32 = 3.0; // shell.css:24553 `gap: 3px 10px`
+const METERS_COL_GAP: f32 = 10.0; // shell.css:24553 `gap: 3px 10px`
+const METERS_TOP: f32 = 3.0; // shell.css:24554 `margin-top: 3px`
+const METER_BAR_H: f32 = 4.0; // shell.css:24573 `height: 4px`
+const METER_BAR_RADIUS: f32 = 2.0; // shell.css:24575 `border-radius: 2px`
+
+fn inline_meters(l: &crate::look::controls::Look, said: &str, now: chrono::DateTime<chrono::Utc>) -> El {
+    use locust_core::usage_words::{ReadOf, usage_read_of, usage_window_label, usage_window_sentence};
+
+    let card = agent_card("", "", Some(said), now);
+    // `.lc-meter__name`: `--lc-text-description`, secondary, on the inherited body line. The figure: mono caption, tabular.
+    let name_type = type_::BODY;
+    let figure_type = meter_figure_type(l);
+    let labels: Vec<String> = card.windows.iter().map(|w| card_label(w.label())).collect();
+    let figures: Vec<Option<String>> = card
+        .windows
+        .iter()
+        .map(|w| match w {
+            CardWindow::Reset { .. } => None,
+            // UsageMeters.tsx:38: `${remaining ?? max(0, 100 - percent)}% left`.
+            CardWindow::Bar { value, fill, .. } => {
+                Some(if value.ends_with(" left") { value.clone() } else { format!("{}% left", 100u32.saturating_sub(*fill)) })
+            }
+        })
+        .collect();
+    let widest = |words: &mut dyn Iterator<Item = &str>, style: rune::TextStyle| {
+        words.map(|w| rune::text::content_widths(w, &[], style).1.ceil()).fold(0.0f32, f32::max)
+    };
+    let name_w = widest(&mut labels.iter().map(String::as_str), name_type);
+    let figure_w = widest(&mut figures.iter().flatten().map(String::as_str), figure_type);
+    // A reset window's words take the bar's place too (`.lc-meter.is-reset .lc-meter__figure { grid-column: 2 / -1 }`).
+    let tail_w = METERS_BAR_W + METERS_COL_GAP + figure_w;
+
+    let mut meters = col().gap(METERS_ROW_GAP).mt(METERS_TOP).key("usage-meters").help(usage_window_sentence(said, now));
+    for (i, window) in card.windows.iter().enumerate() {
+        let meter_key = format!("usage-meter-{i}");
+        let name = text(labels[i].clone()).key(format!("{meter_key}-name")).font(name_type).color(l.c("text-secondary")).w(name_w);
+        let mut meter = row().gap(METERS_COL_GAP).center_y().key(&meter_key).child(name);
+        match window {
+            CardWindow::Reset { .. } => {
+                // UsageMeters.tsx:27: "reset since", in secondary; the reset time is the tooltip's.
+                meter = meter.child(
+                    text("reset since").key(format!("{meter_key}-figure")).font(figure_type).color(l.c("text-secondary")).w(tail_w.max(METERS_BAR_W)),
+                );
+            }
+            CardWindow::Bar { fill, tone, .. } => {
+                let fraction = (*fill).min(100) as f32 / 100.0;
+                let bar = el()
+                    .key(format!("{meter_key}-bar"))
+                    .w(METERS_BAR_W)
+                    .h(METER_BAR_H)
+                    .radius(METER_BAR_RADIUS)
+                    .clip_rounded(METER_BAR_RADIUS)
+                    .fill(l.c("border-card"))
+                    .a11y_hidden()
+                    .child(el().key(format!("{meter_key}-fill")).w_frac(fraction).h(METER_BAR_H).radius(METER_BAR_RADIUS).fill(bar_colour(l, *tone)));
+                let figure = text(figures[i].clone().unwrap_or_default())
+                    .key(format!("{meter_key}-figure"))
+                    .font(figure_type)
+                    .color(meter_figure_ink(l, *tone))
+                    .w(figure_w);
+                meter = meter.child(bar).child(figure);
+            }
+        }
+        meters = meters.child(meter);
+    }
+    // `.lc-meters__read`: its own row across every column, mono caption, muted.
+    let read = usage_read_of(said).map(|read| {
+        let at = match read {
+            ReadOf::Run(at) | ReadOf::Account(at) => at,
+        };
+        format!("as of {}", usage_window_label(&at, now))
+    });
+    meters.children(read.map(|read| text(read).key("usage-meters-read").font(figure_type).color(l.c("text-muted"))))
 }
 
 /// AgentMark.tsx's `cardLabel`: a window on the card is named without a trailing " window", first letter capital, so
@@ -170,3 +234,7 @@ mod meters_tests;
 #[cfg(test)]
 #[path = "agent_usage_parity_tests.rs"]
 mod agent_usage_parity_tests;
+
+#[cfg(test)]
+#[path = "usage_meters_grid_tests.rs"]
+mod usage_meters_grid_tests;

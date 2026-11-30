@@ -1017,6 +1017,11 @@ fn section_inner(s: &State, p: &Palette, for_home: bool) -> El {
         if let Some(line) = s.agent_updates.lines.get(&f.id) {
             words = words.child(text(line.clone()).font(l.ty.body).color(l.c("text-secondary")).wrap().key(format!("agents-update-line-{}", f.id)));
         }
+        // Screens.tsx:2407-2411: the agent's own sign-in's reading, a meter a window, under its update line
+        // (`.lc-runtimerow__detail.lc-runtimerow__usage`).
+        if let Some(said) = s.usage_readings.get(&locust_core::agent_accounts::usage_key(&f.id, None)) {
+            words = words.child(crate::agent_card_ui::usage_meters(&l, said.as_str(), chrono::Utc::now()).key(format!("agents-usage-{}", f.id)));
+        }
         // A newer version is out: the download is the person's to start (0.303).
         if updates::offers_update(s.agent_updates.state.view(&f.id)) {
             let id = f.id.clone();

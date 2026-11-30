@@ -87,7 +87,9 @@ fn usage_meters_draw_one_per_window_with_tooltip_and_only_pressing_amber() {
                 .iter()
                 .find(|e| e.key.as_deref() == Some(key.as_str()))
                 .and_then(|e| e.text_color)
-                == Some(l.c("amber"))
+                // shell.css:24597-24599 `.lc-meter.is-pressing .lc-meter__figure { color: var(--lc-amber-text) }`: the
+                // figure wears the amber text ink; the bar keeps the saturated amber (24593-24595).
+                == Some(l.c("amber-text"))
         })
         .count();
     assert_eq!(pressing_count, 1, "only the pressing window is amber");
