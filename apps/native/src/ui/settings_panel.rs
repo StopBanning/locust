@@ -1489,7 +1489,6 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
                     if let Some(remote) = crate::remote_mcp_card::section(s, p) {
                         body = body.child(remote);
                     }
-                    body = body.child(more(s, p, "phone"));
                 } else if heading == crate::voice_settings::HEADING {
                     body = body.child(crate::voice_settings::section(s, p, first));
                 } else if heading == "Startup" {
