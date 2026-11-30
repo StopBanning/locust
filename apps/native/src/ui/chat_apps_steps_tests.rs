@@ -48,6 +48,7 @@ fn sam(username: &str) -> ChatAppChat {
     ChatAppChat { name: "Sam".into(), username: Some(username.into()), paired_at: "2026-11-18T00:00:00Z".into() }
 }
 
+// case: names Discord, Slack and Telegram in that order, each off with Set up
 #[test]
 fn names_discord_slack_and_telegram_in_that_order_each_off_with_set_up() {
     let d = drawn(|_| {});
@@ -58,6 +59,7 @@ fn names_discord_slack_and_telegram_in_that_order_each_off_with_set_up() {
     assert!(d.secure_fields.is_empty(), "off and not opened, no steps show: {:?}", d.secure_fields);
 }
 
+// case: walks Discord from the Developer Portal to the code sent to the bot
 #[test]
 fn walks_discord_from_the_developer_portal_to_the_code_sent_to_the_bot() {
     let off = drawn(|c| c.discord_open = true);
@@ -105,6 +107,7 @@ fn walks_discord_from_the_developer_portal_to_the_code_sent_to_the_bot() {
     }
 }
 
+// case: walks Slack from the app it makes in one step to its two tokens and the code
 #[test]
 fn walks_slack_from_the_app_it_makes_in_one_step_to_its_two_tokens_and_the_code() {
     let off = drawn(|c| c.slack_open = true);
@@ -148,6 +151,7 @@ fn walks_slack_from_the_app_it_makes_in_one_step_to_its_two_tokens_and_the_code(
     }
 }
 
+// case: walks Telegram from BotFather to the link that pairs a chat
 #[test]
 fn walks_telegram_from_botfather_to_the_link_that_pairs_a_chat() {
     let off = drawn(|c| c.telegram_open = true);
@@ -174,6 +178,7 @@ fn walks_telegram_from_botfather_to_the_link_that_pairs_a_chat() {
     }
 }
 
+// case: offers, once paired, to tell you there when something needs you: off until turned on, saying what is sent (0.837)
 #[test]
 fn offers_once_paired_to_tell_you_there_when_something_needs_you_off_until_turned_on_saying_what_is_sent_0_837() {
     let off = drawn(|c| c.discord = ChatAppSettings { connected: true, bot: Some(discord_bot()), chat: Some(sam("sam_here")), ..Default::default() });

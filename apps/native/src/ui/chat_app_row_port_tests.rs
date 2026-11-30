@@ -1,0 +1,126 @@
+//! ChatAppRow.tsx and shell.css:24641–24658, using the real named sections in the window.
+use super::*;
+
+const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+const TOKENS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
+
+fn declaration(css: &'static str, selector: &str, property: &str) -> &'static str {
+    let rule = css.split_once(&format!("\n{selector} {{")).expect(selector).1.split('}').next().unwrap();
+    rule.split(';').find_map(|piece| piece.trim().strip_prefix(&format!("{property}:")).map(str::trim)).expect(property)
+}
+
+fn points(value: &str) -> f32 {
+    let value = if let Some(token) = value.strip_prefix("var(").and_then(|v| v.strip_suffix(')')) {
+        TOKENS.split_once(&format!("{token}:")).expect(token).1.split(';').next().unwrap().trim()
+    } else { value };
+    value.trim_end_matches("px").parse().expect(value)
+}
+
+fn fixture(s: &State, _: &mut Cx<State>) -> El {
+    crate::settings_panel::view(s, &Palette::new(true))
+}
+
+fn window(seed: impl FnOnce(&mut State)) -> rune::Runtime<State> {
+    let mut s = State::default();
+    s.settings_panel.open = true;
+    s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::App);
+    s.settings_panel.search.text = "Chat apps".into();
+    seed(&mut s);
+    let mut rt = rune::Runtime::new(s, fixture, (1215.0, 1900.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt
+}
+
+fn press(rt: &mut rune::Runtime<State>, key: &str) {
+    let (x, y) = rt.find(key).expect(key);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+}
+
+fn bot() -> locust_core::chat_apps::ChatAppBot {
+    locust_core::chat_apps::ChatAppBot { username: "Locust#4242".into(), name: "Locust".into(),
+        invite: None, team: None, open: None }
+}
+
+pub(super) fn element(rt: &rune::Runtime<State>, key: &str) -> rune::ElementInfo {
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).unwrap_or_else(|| panic!("{key} missing"))
+}
+
+fn font_size(rt: &rune::Runtime<State>, key: &str) -> f32 {
+    let tree: Vec<serde_json::Value> = serde_json::from_str(&rt.a11y_json()).unwrap();
+    let real = element(rt, key);
+    tree.iter().find(|n| n["p"] == real.path).unwrap_or_else(|| panic!("no drawn text for {key}"))["s"]
+        .as_f64().expect("used font size") as f32
+}
+
+#[test]
+fn chat_apps_use_the_electron_row_inset_type_colour_and_order() {
+    let rt = window(|_| {});
+    let list = element(&rt, "chat-apps-list");
+    let rows = ["discord", "slack", "telegram"].map(|app| element(&rt, &format!("chat-app-{app}")));
+    assert!(rows.windows(2).all(|pair| pair[0].rect[1] < pair[1].rect[1]));
+    let padding = points(declaration(CSS, ".lc-chatapp", "padding-block"));
+    let head = element(&rt, "chat-app-head-discord");
+    let ink = |rule| declaration(CSS, rule, "color").strip_prefix("var(--lc-").unwrap().trim_end_matches(')');
+    let l = crate::look::controls::Look::new(true);
+    assert_eq!(head.rect[0], rows[0].rect[0], "no side padding");
+    assert_eq!(head.rect[1] - rows[0].rect[1], padding);
+    assert_eq!(head.rect[0], list.rect[0]);
+    assert_eq!(font_size(&rt, "chat-app-name-discord"), points(declaration(CSS, ".lc-chatapp__name", "font-size")));
+    assert_eq!(font_size(&rt, "chat-app-state-discord"), points(declaration(CSS, ".lc-chatapp__state", "font-size")));
+    assert_eq!(element(&rt, "chat-app-name-discord").text_color, Some(l.c(ink(".lc-chatapp__name"))));
+    assert_eq!(element(&rt, "chat-app-state-discord").text_color, Some(l.c(ink(".lc-chatapp__state"))));
+}
+
+#[test]
+fn set_up_expands_only_its_row_and_the_pairing_code_draws_in_an_electron_box() {
+    let mut rt = window(|s| s.chat_apps.slack = ChatAppSettings { connected: true, bot: Some(bot()),
+        code: Some(locust_core::chat_apps::ChatAppCode { code: "12345678".into(), until: "2099-01-01T00:00:00Z".into() }),
+        ..Default::default() });
+    let key = "chat-app-toggle-discord";
+    assert_eq!(element(&rt, key).expanded, Some(false));
+    press(&mut rt, key);
+    assert_eq!(element(&rt, key).expanded, Some(true));
+    assert!(rt.find("chat-discord-token").is_some());
+    assert!(rt.find("chat-app-toggle-slack").is_none());
+    assert!(rt.find("chat-telegram-token").is_none());
+
+    let digits = element(&rt, "chat-app-digits-slack");
+    assert_eq!(digits.radius, points(declaration(CSS, ".lc-chatapp__digits", "border-radius")));
+    assert_eq!(digits.border_width, 1.0);
+    assert_eq!(digits.fill, crate::look::tokens(true).color("bg-field"));
+    let code = rt.elements().into_iter().find(|e| e.text.as_deref() == Some("1234 5678")).expect("grouped digits");
+    assert_eq!(font_size(&rt, "chat-app-code-text-slack"), points(declaration(CSS, ".lc-chatapp__digits", "font-size")));
+    assert_eq!(code.rect[0] - digits.rect[0], 11.0); // 10px CSS padding inside a 1px border.
+}
+
+#[test]
+fn removing_any_chat_app_is_disabled_while_busy_and_only_removes_that_app() {
+    for app in [ChatAppId::Discord, ChatAppId::Slack, ChatAppId::Telegram] {
+        for paired in [false, true] {
+            let mut rt = window(|s| {
+                s.chat_apps.busy = true;
+                s.chat_apps.remove_for_test = Some(|removed| ChatAppSettings {
+                    message: Some(format!("Removed {}", removed.as_str())), ..Default::default()
+                });
+                for one in [ChatAppId::Discord, ChatAppId::Slack, ChatAppId::Telegram] {
+                    s.chat_apps.set_settings(one, ChatAppSettings { connected: true, bot: Some(bot()),
+                        chat: paired.then(|| locust_core::chat_apps::ChatAppChat { name: "Sam".into(),
+                            username: Some("sam".into()), paired_at: "2026-11-18T00:00:00Z".into() }),
+                        ..Default::default() });
+                }
+            });
+            let key = format!("chat-app-remove-{}", app.as_str());
+            press(&mut rt, &key);
+            assert!(rt.state.chat_apps.settings_for(app).bot.is_some(), "busy never removes");
+            rt.update(|s, _| s.chat_apps.busy = false);
+            rt.frame(0.0);
+            press(&mut rt, &key);
+            assert_eq!(rt.state.chat_apps.settings_for(app).message, Some(format!("Removed {}", app.as_str())));
+            for other in [ChatAppId::Discord, ChatAppId::Slack, ChatAppId::Telegram] {
+                assert_eq!(rt.state.chat_apps.settings_for(other).bot.is_some(), app != other);
+            }
+        }
+    }
+}
