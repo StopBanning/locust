@@ -14,6 +14,7 @@ use locust_core::buddy::{
     BuddyState, Key, StartError, SWEEP_EVERY_MS,
 };
 use locust_core::pet_motion::{pet_cell_at, pet_next_change_in, pet_state_for, PetCell};
+use crate::buddy_dot::{dot_colour, dot_menu, dot_picked, dot_tooltip, DotEffect, DotHost, DotItem};
 use rune::{
     App, AppSpec, ImageCache, KeyPolicy, Latest, OverlayHandle, OverlayInput, OverlayOptions, OverlayPlacement, OverlaySpec, RunOptions, ScreenEdge, Tx, Waker,
     WindowSpec,
@@ -22,7 +23,7 @@ use serde_json::{json, Value};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The pet's element key: tests and tools find the pet by it.
@@ -103,6 +104,12 @@ pub struct State {
     sweep_job: Latest<Facts>,
     sheet_job: Latest<Option<Cells>>,
     hooks_job: Latest<Status>,
+    /// The menu bar dot and what it last showed: its colour and tooltip, and its menu.
+    dot: Option<Box<dyn DotHost>>,
+    dot_shown: Option<([u8; 3], String)>,
+    dot_menu_shown: Option<Vec<DotItem>>,
+    /// Whether the helper starts at login, for the menu's check mark.
+    login: bool,
 }
 
 impl State {
@@ -126,6 +133,10 @@ impl State {
             sweep_job: Latest::default(),
             sheet_job: Latest::default(),
             hooks_job: Latest::default(),
+            dot: None,
+            dot_shown: None,
+            dot_menu_shown: None,
+            login: false,
         }
     }
 
@@ -471,6 +482,41 @@ fn apply_window(s: &mut State) {
     s.applied = want;
 }
 
+/// Shows the dot and its menu as the state now has them, and only what changed.
+fn refresh_dot(s: &mut State) {
+    let Some(dot) = s.dot.as_mut() else { return };
+    let shown = (dot_colour(s.board.top()), dot_tooltip(&s.board));
+    if s.dot_shown.as_ref() != Some(&shown) {
+        dot.show(shown.0, &shown.1);
+        s.dot_shown = Some(shown);
+    }
+    let menu = dot_menu(&s.board, &s.settings, s.login, &s.hooks);
+    if s.dot_menu_shown.as_ref() != Some(&menu) {
+        dot.set_menu(&menu);
+        s.dot_menu_shown = Some(menu);
+    }
+}
+
+/// The overlay the dot's menu acts on, for picks that arrive from the system's menu.
+static PICKS: OnceLock<OverlayHandle<State>> = OnceLock::new();
+
+/// A pick from the dot's menu, on the UI thread.
+fn dot_pick(s: &mut State, id: &str) {
+    let store = locust_core::native::store();
+    match dot_picked(s, id, store.as_ref()) {
+        DotEffect::Quit => std::process::exit(0),
+        DotEffect::Moved(corner) => {
+            if let Some(overlay) = &s.overlay {
+                overlay.set_placement(Some(placement(corner)));
+            }
+        }
+        DotEffect::Nothing => {}
+    }
+    keep_bubble_current(s);
+    apply_window(s);
+    refresh_dot(s);
+}
+
 /// Says `line` aloud off the UI thread, and waits for it so no finished process is left behind.
 fn say(line: String) {
     std::thread::spawn(move || {
@@ -488,6 +534,16 @@ fn setup(s: &mut State, waker: Waker) {
     s.hooks_job.set_waker(waker.clone());
     s.images = Some(Arc::new(ImageCache::new(waker)));
     s.hooks_job.request((), |()| read_hook_status());
+    match crate::buddy_dot::mac_dot(|id| {
+        if let Some(overlay) = PICKS.get() {
+            let id = id.to_owned();
+            overlay.update(move |s, _| dot_pick(s, &id));
+        }
+    }) {
+        Ok(dot) => s.dot = Some(dot),
+        Err(error) => eprintln!("Locust Buddy has no menu bar dot: {error}"),
+    }
+    refresh_dot(s);
     let chosen = s.settings.pet.as_ref().and_then(|(source, id)| Some((pet_source(source)?, id.clone())));
     if let Some((source, id)) = chosen
         && let Some(store) = locust_core::native::store()
@@ -531,6 +587,7 @@ fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
     }
     changed |= s.drawn_cell() != before;
     apply_window(s);
+    refresh_dot(s);
     if let Some(at) = next_wake_ms(s, now) {
         tx.wake_after(Duration::from_millis(at.saturating_sub(now)));
     }
@@ -564,6 +621,7 @@ pub fn run() {
                 say(line);
             }
             apply_window(s);
+            refresh_dot(s);
         });
     }) {
         Ok(listening) => listening,
@@ -573,6 +631,7 @@ pub fn run() {
             std::process::exit(1);
         }
     };
+    let _ = PICKS.set(overlay.clone());
     let own = overlay.clone();
     overlay.update(move |s, _| {
         s.overlay = Some(own);

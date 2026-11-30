@@ -252,3 +252,167 @@ fn the_buddy_mode_is_asked_for_by_flag_or_by_name() {
     assert!(!wanted(&["x".into()], Some("locust-native")));
     assert!(!wanted(&["x".into(), "--quick".into()], None));
 }
+
+// ---- the menu bar dot ----
+
+use crate::buddy_dot::{dot_colour, dot_menu, dot_picked, dot_tooltip, DotEffect, DotHost, DotItem};
+use locust_core::buddy::hook_setup::Status;
+use locust_core::buddy::settings::Corner;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// A dot that records what it was told, in place of the Mac's status item.
+#[derive(Default)]
+struct FakeDot {
+    shown: Rc<RefCell<Vec<([u8; 3], String)>>>,
+    menus: Rc<RefCell<Vec<Vec<DotItem>>>>,
+}
+
+impl DotHost for FakeDot {
+    fn show(&mut self, colour: [u8; 3], tooltip: &str) {
+        self.shown.borrow_mut().push((colour, tooltip.to_owned()));
+    }
+    fn set_menu(&mut self, items: &[DotItem]) {
+        self.menus.borrow_mut().push(items.to_vec());
+    }
+}
+
+/// A board with `asking` sessions waiting on the person and one more working.
+fn busy_state(asking: usize) -> State {
+    let mut s = new_state();
+    on_event(&mut s, as_session(PROMPT, "working-one", "/Users/you/api"), None, &at(T0, NOON));
+    for i in 0..asking {
+        on_event(&mut s, as_session(PERMISSION, &format!("asking-{i}"), &format!("/Users/you/app{i}")), None, &at(T0 + 1_000 + i as u64, NOON));
+    }
+    s
+}
+
+struct TempDir(std::path::PathBuf);
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn temp_store() -> (TempDir, locust_core::store::Store) {
+    let root = std::env::temp_dir().join(format!("locust-buddy-dot-{}-{}", std::process::id(), locust_core::invariants::unique_nanos()));
+    std::fs::create_dir_all(root.join("electron")).unwrap();
+    let store = locust_core::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+    (TempDir(root), store)
+}
+
+fn ids(menu: &[DotItem]) -> Vec<&str> {
+    menu.iter().map(|item| item.id.as_str()).collect()
+}
+
+#[test]
+fn the_dot_takes_the_colour_of_what_most_needs_you() {
+    let s = busy_state(1);
+    assert_eq!(dot_colour(s.board.top()), [246, 166, 35]);
+    // Control: with only the working session the dot is the working blue, not the waiting amber.
+    let only_working = busy_state(0);
+    assert_eq!(dot_colour(only_working.board.top()), [59, 130, 246]);
+    assert_eq!(dot_colour(new_state().board.top()), [140, 148, 163]);
+    assert_eq!(dot_colour(BuddyState::Blocked), [197, 48, 48]);
+    assert_eq!(dot_colour(BuddyState::Ready), [31, 157, 85]);
+}
+
+#[test]
+fn the_tooltip_counts_what_needs_you() {
+    assert_eq!(dot_tooltip(&busy_state(0).board), "Nothing needs you");
+    assert_eq!(dot_tooltip(&busy_state(1).board), "1 needs you");
+    assert_eq!(dot_tooltip(&busy_state(2).board), "2 need you");
+    // A finished session is named, once it has run long enough to be worth saying.
+    let mut s = new_state();
+    finished_after(&mut s, 5 * 60_000);
+    assert_eq!(s.board.top(), BuddyState::Ready);
+    assert!(dot_tooltip(&s.board).ends_with(" finished"), "{}", dot_tooltip(&s.board));
+}
+
+#[test]
+fn the_corner_item_goes_round_all_four() {
+    let (_temp, store) = temp_store();
+    let mut s = new_state();
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        let effect = dot_picked(&mut s, "corner", Some(&store));
+        assert_eq!(effect, DotEffect::Moved(s.settings.corner));
+        assert_eq!(locust_core::buddy::settings::load(&store).corner, s.settings.corner, "each pick is saved");
+        seen.push(s.settings.corner);
+    }
+    assert_eq!(seen, [Corner::BottomLeft, Corner::TopLeft, Corner::TopRight, Corner::BottomRight]);
+}
+
+#[test]
+fn the_switches_flip_and_are_saved() {
+    let (_temp, store) = temp_store();
+    let mut s = new_state();
+    dot_picked(&mut s, "speak", Some(&store));
+    dot_picked(&mut s, "quiet", Some(&store));
+    dot_picked(&mut s, "pet", Some(&store));
+    let saved = locust_core::buddy::settings::load(&store);
+    assert_eq!((saved.speak, saved.quiet, saved.look), (true, Some(QUIET_DEFAULT), Look::DotOnly));
+    // Control: a second pick turns each back.
+    for id in ["speak", "quiet", "pet"] {
+        dot_picked(&mut s, id, Some(&store));
+    }
+    assert_eq!(locust_core::buddy::settings::load(&store), BuddySettings::default());
+    assert_eq!(dot_picked(&mut s, "quit", Some(&store)), DotEffect::Quit);
+}
+
+#[test]
+fn a_row_pick_acts_like_open_on_that_session() {
+    let mut s = new_state();
+    finished_after(&mut s, 5 * 60_000);
+    assert_eq!(state_of(&s, SESSION), Some(BuddyState::Ready));
+    assert_eq!(dot_picked(&mut s, "row:0", None), DotEffect::Nothing);
+    assert_eq!(state_of(&s, SESSION), Some(BuddyState::Idle));
+    // Control: a row that is not there changes nothing.
+    assert_eq!(dot_picked(&mut s, "row:9", None), DotEffect::Nothing);
+    assert_eq!(dot_picked(&mut s, "setup", None), DotEffect::Nothing);
+    assert_eq!(s.panel, Panel::Setup);
+}
+
+#[test]
+fn the_menu_lists_each_session_then_the_switches() {
+    let s = busy_state(1);
+    let menu = dot_menu(&s.board, &s.settings, false, &Status::Absent);
+    assert_eq!(ids(&menu), ["row:0", "row:1", "pet", "corner", "speak", "quiet", "login", "setup", "quit"]);
+    let checked = |id: &str| menu.iter().find(|item| item.id == id).unwrap().checked;
+    assert!(checked("pet"));
+    // Control: spoken alerts, quiet hours and start at login are off to begin with, and on once they are.
+    assert!(!checked("speak") && !checked("quiet") && !checked("login"));
+    let on = BuddySettings { speak: true, quiet: Some(QUIET_DEFAULT), look: Look::DotOnly, ..BuddySettings::default() };
+    let menu = dot_menu(&s.board, &on, true, &Status::Absent);
+    let checked = |id: &str| menu.iter().find(|item| item.id == id).unwrap().checked;
+    assert!(checked("speak") && checked("quiet") && checked("login") && !checked("pet"));
+    assert_eq!(menu[0].label, row_line(s.board.rows()[0]));
+    // With nothing on the board there are only the switches.
+    assert_eq!(ids(&dot_menu(&Board::new(), &BuddySettings::default(), false, &Status::Absent))[0], "pet");
+}
+
+#[test]
+fn the_setup_item_offers_removal_once_installed() {
+    let board = Board::new();
+    let label = |hooks: &Status| dot_menu(&board, &BuddySettings::default(), false, hooks).into_iter().find(|item| item.id == "setup").unwrap().label;
+    assert!(label(&Status::Present { port: 47_615 }).starts_with("Remove from Claude Code"));
+    // Control: absent or partly there it offers setting up.
+    assert!(label(&Status::Absent).starts_with("Set up Claude Code"));
+    assert!(label(&Status::Partly).starts_with("Set up Claude Code"));
+}
+
+#[test]
+fn the_dot_is_told_only_what_changed() {
+    let dot = FakeDot::default();
+    let (shown, menus) = (dot.shown.clone(), dot.menus.clone());
+    let mut s = busy_state(0);
+    s.dot = Some(Box::new(dot));
+    refresh_dot(&mut s);
+    refresh_dot(&mut s);
+    assert_eq!((shown.borrow().len(), menus.borrow().len()), (1, 1), "nothing changed the second time");
+    assert_eq!(shown.borrow()[0], ([59, 130, 246], "Nothing needs you".to_owned()));
+    on_event(&mut s, as_session(PERMISSION, "asking-0", "/Users/you/app0"), None, &at(T0 + 1_000, NOON));
+    refresh_dot(&mut s);
+    assert_eq!((shown.borrow().len(), menus.borrow().len()), (2, 2));
+    assert_eq!(shown.borrow()[1], ([246, 166, 35], "1 needs you".to_owned()));
+}

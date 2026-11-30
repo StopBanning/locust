@@ -14,13 +14,7 @@ const MONO: TextStyle = type_::LABEL.family(rune::Family::Named("Geist Mono"));
 
 /// Each state's colour, the menu bar dot's too.
 fn state_colour(state: BuddyState) -> Color {
-    let [r, g, b] = match state {
-        BuddyState::NeedsYou => [246, 166, 35],
-        BuddyState::Blocked => [197, 48, 48],
-        BuddyState::Ready => [31, 157, 85],
-        BuddyState::Working => [59, 130, 246],
-        BuddyState::Idle => [140, 148, 163],
-    };
+    let [r, g, b] = crate::buddy_dot::dot_colour(state);
     let channel = |v: u8| rune::color::srgb_decode(f32::from(v) / 255.0);
     Color { r: channel(r), g: channel(g), b: channel(b), a: 1.0 }
 }
