@@ -7,9 +7,9 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { roomCore, type Attachment, type Peer, type RoomHost } from '../../../relay/src/room-core.js'
-import type { RelayFrame } from '../../../relay/src/protocol.js'
+import { MAX_MCP_KEYS, type RelayFrame } from '../../../relay/src/protocol.js'
 import { mcpText } from './locust-mcp-host.js'
-import { computerLabel, createRemoteMcp, REMOTE_MCP_TOOLS } from './remote-mcp.js'
+import { computerLabel, createRemoteMcp, MAX_APPS, REMOTE_MCP_TOOLS } from './remote-mcp.js'
 
 /**
  * AN APP USES THE TEAM FROM ANYWHERE (0.841). Claude on the web connects to Locust through the relay the way MCP signs
@@ -53,6 +53,7 @@ async function world(computer?: string) {
     call: async (name, args) => { calls.push([name, args]); return { ...mcpText(JSON.stringify([{ id: 'tm_wren', name: 'Wren' }])), structuredContent: { status: 'working', runtime: 'cursor', model: 'grok', folder: '/work/conversation', can_carry_on: false } } },
     address: () => 'https://app.locust.lol/v1/room/r/mcp',
     open: async (on) => { await core.message(pc, JSON.stringify({ t: on ? 'mcp-open' : 'mcp-close', id: 'o' })); return true },
+    share: async (keys) => { await core.message(pc, JSON.stringify({ t: 'mcp-keys', id: 'k', keys })) },
     now: () => now,
     ...(computer === undefined ? {} : { computer: () => computer })
   })
@@ -189,7 +190,7 @@ describe('an app from anywhere', () => {
     const room = await world()
     await room.remote.setEnabled(true)
     const { keys } = await connected(room)
-    expect(keys).toMatchObject({ token_type: 'Bearer', expires_in: 86_400, scope: 'locust' })
+    expect(keys).toMatchObject({ token_type: 'Bearer', expires_in: 2_592_000, scope: 'locust' })
     const init = await room.rpc(keys.access_token!, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claude' } })
     expect(init.json?.result).toMatchObject({ protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'locust' } })
     expect((await room.rpc(keys.access_token!, 'notifications/initialized', undefined, null)).status).toBe(202)
@@ -203,13 +204,88 @@ describe('an app from anywhere', () => {
     expect((await room.rpc(keys.access_token!, 'tools/call', { name: 'cli/start', arguments: {} })).json?.error.code).toBe(-32602)
     expect(room.calls).toHaveLength(1)
     expect((await room.rpc(randomBytes(32).toString('base64url'), 'tools/list')).status).toBe(401)
-    // A day on, the key is spent; the refresh key makes new ones, and the old refresh key is gone.
-    room.tick(24 * 60 * 60_000 + 1)
+    // Thirty days on (a day until 30 Nov 2026), the key is spent; the refresh key makes new ones, and once the app has
+    // used them the old refresh key is gone.
+    room.tick(30 * 24 * 60 * 60_000 - 60_000)
+    expect((await room.rpc(keys.access_token!, 'tools/list')).status).toBe(200)
+    room.tick(60_001)
     expect((await room.rpc(keys.access_token!, 'tools/list')).status).toBe(401)
     const renewed = await room.held('token', new URLSearchParams({ grant_type: 'refresh_token', refresh_token: keys.refresh_token! }).toString())
     const fresh = JSON.parse(renewed.body) as Record<string, string>
     expect((await room.rpc(fresh.access_token!, 'tools/list')).status).toBe(200)
     expect((await room.held('token', new URLSearchParams({ grant_type: 'refresh_token', refresh_token: keys.refresh_token! }).toString())).status).toBe(400)
+  })
+
+  it('keeps an app signed in when a renewal’s answer was lost on the way, until the app uses what it got', async () => {
+    // 30 Nov 2026: a frozen Locust renewed the key after the relay had stopped waiting; the app never got the new keys,
+    // its own refresh key no longer renewed, and the person had to connect Claude again by hand.
+    const room = await world()
+    await room.remote.setEnabled(true)
+    const { keys } = await connected(room)
+    const renew = async (refresh: string) => room.held('token', new URLSearchParams({ grant_type: 'refresh_token', refresh_token: refresh }).toString())
+    const lost = await renew(keys.refresh_token!)
+    expect(lost.status).toBe(200)
+    // The app never saw that answer: its old refresh key still renews.
+    const retried = await renew(keys.refresh_token!)
+    expect(retried.status).toBe(200)
+    const got = JSON.parse(retried.body) as Record<string, string>
+    // The keys the lost answer carried are spent by the retry: one app, one set of keys.
+    expect((await room.rpc(JSON.parse(lost.body).access_token, 'tools/list')).status).toBe(401)
+    expect((await renew(JSON.parse(lost.body).refresh_token)).status).toBe(400)
+    // Once the app uses what it got, the refresh key it replaced renews nothing.
+    expect((await room.rpc(got.access_token!, 'tools/list')).status).toBe(200)
+    expect((await renew(keys.refresh_token!)).status).toBe(400)
+    expect((await renew(got.refresh_token!)).status).toBe(200)
+    // Nothing of a key is written: the replaced one is kept as a hash too, and gone once retired.
+    const file = await readFile(join(room.folder, 'remote-mcp.json'), 'utf8')
+    expect(file).not.toContain(keys.refresh_token)
+    expect(file).not.toContain(got.refresh_token)
+  })
+
+  it('gives the replaced refresh key ten minutes, and a retry with it never stretches them', async () => {
+    const room = await world()
+    await room.remote.setEnabled(true)
+    const { keys } = await connected(room)
+    const renew = async (refresh: string) => room.held('token', new URLSearchParams({ grant_type: 'refresh_token', refresh_token: refresh }).toString())
+    expect((await renew(keys.refresh_token!)).status).toBe(200)
+    room.tick(6 * 60_000)
+    // A retry with the old key, six minutes on, still renews, but keeps the first deadline.
+    expect((await renew(keys.refresh_token!)).status).toBe(200)
+    room.tick(5 * 60_000)
+    expect((await renew(keys.refresh_token!)).status).toBe(400)
+  })
+
+  it('tells the relay its live keys, so the relay answers a hello only for those, and Remove ends it at once', async () => {
+    const room = await world('Mac mini (Mac)')
+    await room.remote.setEnabled(true)
+    const { keys } = await connected(room)
+    // The PC answers a hello once; the relay keeps that answer for when the computer is off.
+    const init = await room.rpc(keys.access_token!, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claude' } })
+    await room.core.mcp.noteAnswer(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' }), 200, JSON.stringify(init.json))
+    const offline = JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'initialize' })
+    expect(JSON.parse((await room.core.mcp.standIn(keys.access_token!, offline))!.body).result.serverInfo.title).toBe('Locust on Mac mini (Mac)')
+    // A renewal: the new key is listed, the old one is not.
+    const renewed = JSON.parse((await room.held('token', new URLSearchParams({ grant_type: 'refresh_token', refresh_token: keys.refresh_token! }).toString())).body) as Record<string, string>
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(await room.core.mcp.standIn(keys.access_token!, offline)).toBeUndefined()
+    expect(await room.core.mcp.standIn(renewed.access_token!, offline)).toBeDefined()
+    // Remove: the relay stops answering that app, even if the computer is off from now on.
+    await room.remote.remove(room.remote.settings().apps[0]!.id)
+    expect(await room.core.mcp.standIn(renewed.access_token!, offline)).toBeUndefined()
+  })
+
+  it('never has more apps than the relay takes keys for: a longer list would be refused whole, and a Remove lost', () => {
+    expect(MAX_APPS).toBeLessThanOrEqual(MAX_MCP_KEYS)
+  })
+
+  it('lists no key that ran out when it next tells the relay its keys', async () => {
+    const room = await world()
+    await room.remote.setEnabled(true)
+    const { keys } = await connected(room)
+    room.tick(30 * 24 * 60 * 60_000 + 1)
+    await room.remote.setEnabled(true)
+    const listed = room.stored.get('mcp-hello') as { keys: { h: string }[] }
+    expect(listed.keys.map((key) => key.h)).not.toContain(hash(keys.access_token!))
   })
 
   it('keeps only hashes of the keys, and Remove or Off takes them away at once', async () => {
