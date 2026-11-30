@@ -1,0 +1,143 @@
+//! Geometry and real presses for the AcpAgentsSettings.tsx rows. Electron has no component-specific geometry test.
+use super::*;
+
+fn drawn(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).unwrap_or_else(|| panic!("{key}"))
+}
+
+#[test]
+fn saved_agents_are_clear_rows_and_the_add_form_stays_unboxed() {
+    // AcpAgentsSettings.tsx:40–44,71–99. shell.css:12665–12673,12945–12970,25775–25794.
+    let (_dirs, _data, rt) = window(Some(goose()));
+    let l = crate::look::controls::Look::new(true);
+    let kept = drawn(&rt, "acp-agent-kept");
+    assert_eq!(kept.fill, rune::Color::TRANSPARENT);
+    assert_eq!(kept.border_width, 0.0);
+    let row = drawn(&rt, "acp-agent-acp_goose");
+    assert!(row.rect[3] >= 44.0);
+    assert_eq!(row.fill, rune::Color::TRANSPARENT);
+    let meta = drawn(&rt, "acp-agent-meta-acp_goose");
+    assert_eq!(meta.text_color, Some(l.c("text-muted")));
+    let form = drawn(&rt, "acp-agent-form");
+    // The outer form paint is blocked by settings_read_like_claudes_tests.rs:160–170.
+    assert_eq!(form.fill, rune::Color::TRANSPARENT);
+    assert_eq!(form.border_width, 0.0);
+    assert_eq!(form.radius, 0.0);
+}
+
+#[test]
+fn command_spans_the_form_and_actions_end_at_its_right_edge() {
+    // AcpAgentsSettings.tsx:95–128 and shell.css:10815–10830,12665–12687,12703–12707.
+    let (_dirs, _data, rt) = window(None);
+    let l = crate::look::controls::Look::new(true);
+    let [x, y, w, _] = drawn(&rt, "acp-agent-form").rect;
+    let name = drawn(&rt, "acp-agent-name");
+    let command = drawn(&rt, "acp-agent-command");
+    let test = drawn(&rt, "acp-agent-test");
+    let add = drawn(&rt, "acp-agent-add");
+    assert!(name.rect[2] < command.rect[2] * 0.51);
+    assert!((name.rect[0] - command.rect[0]).abs() < 1.0);
+    assert!(name.rect[1] > y && command.rect[1] > name.rect[1] + name.rect[3]);
+    assert!((name.rect[0] - x - (1.0 + l.t.px("space-5"))).abs() < 1.0);
+    assert_eq!(name.rect[3], 34.0);
+    assert_eq!(command.rect[3], 34.0);
+    assert_eq!((command.border, command.fill), (l.c("border-card"), l.c("bg-raised")));
+    assert!((add.rect[0] - test.rect[0] - test.rect[2] - l.t.px("space-3")).abs() < 1.0);
+    assert!((x + w - add.rect[0] - add.rect[2] - (1.0 + l.t.px("space-5"))).abs() < 1.0);
+}
+
+#[test]
+fn escape_disarms_remove_without_changing_the_saved_list() {
+    let (_dirs, data, mut rt) = window(Some(goose()));
+    let key = "acp-agent-remove-acp_goose";
+    click(&mut rt, key);
+    assert!(text_in(&rt, "acp-agent-acp_goose").contains("Remove Goose?"));
+    // Arm at a fixed earlier time rather than sleep. Escape must cancel even a settled confirmation.
+    rt.update(|s, _| {
+        if let Some((_, at)) = &mut s.own_agents.armed {
+            *at -= Duration::from_secs(1);
+        }
+    });
+    rt.key(Key::Escape.into());
+    rt.frame(0.016);
+    assert!(!text_in(&rt, "acp-agent-acp_goose").contains("Remove Goose?"));
+    click(&mut rt, key);
+    assert!(text_in(&rt, "acp-agent-acp_goose").contains("Remove Goose?"), "the next press must ask again");
+    assert!(!data.root().join(locust_core::acp_agents::ACP_AGENTS_FILE).exists(), "neither press removed anything");
+}
+
+#[test]
+fn a_failed_add_does_not_clear_or_replace_the_list() {
+    // AcpAgentsSettings.tsx:91; main/acp-agents.ts:128–132,162. A persistence failure rejects the call.
+    let (dirs, data, mut rt) = window(Some(goose()));
+    let file = data.root().join(locust_core::acp_agents::ACP_AGENTS_FILE);
+    std::fs::create_dir(&file).unwrap(); // Writing the staged file is safe; replacing this directory must fail.
+    type_into(&mut rt, "acp-agent-name", "Stub");
+    type_into(&mut rt, "acp-agent-command", &stub_command(&dirs));
+    click(&mut rt, "acp-agent-add");
+    pump(&mut rt, settled);
+    assert_eq!(said(&rt), "That agent could not be added. Your list is as it was.");
+    assert_eq!(rt.state.own_agents.name.text, "Stub");
+    assert!(rt.find("acp-agent-acp_goose").is_some());
+    assert!(rt.find("acp-agent-acp_stub").is_none());
+    assert!(file.is_dir(), "the original path was not replaced");
+}
+
+#[test]
+fn job47_render_acp_agents() {
+    let Some(dir) = std::env::var_os("JOB47_RENDER_DIR") else { return };
+    let dir = std::path::PathBuf::from(dir);
+    let fixture = rune::tooling::AppSpec {
+        scenes: &[("acp-agents", |s: &mut State| {
+            s.own_agents.agents = Some(locust_core::acp_agents::parsed_acp_agents(&goose()));
+        })],
+        fonts: crate::look::FONTS,
+        families: crate::look::families_for("geist"),
+        ..rune::tooling::AppSpec::new("Your own agents", (642.0, 420.0), State::default, |s, _| {
+            let p = Palette::new(true);
+            col().w_full().h_full().fill(crate::look::tokens(true).color("bg-app"))
+                .child(rows(s, &crate::look::controls::Look::new(p.dark)))
+        })
+    };
+    let args = vec![
+        "--scene".to_owned(), "acp-agents".to_owned(), "--scale".to_owned(), "1".to_owned(),
+        "--snap".to_owned(), dir.join("acp-agents.png").to_string_lossy().into_owned(),
+        "--crop".to_owned(), "acp-agent-fields".to_owned(),
+    ];
+    rune::tooling::headless(rune::App::new(fixture), rune::tooling::Args::parse_from(args));
+}
+
+#[test]
+fn remove_asks_and_requires_a_settled_second_press_on_that_agent() {
+    // AcpAgentsSettings.tsx:53–65, ArmedButton.tsx:17,54–68. Inject time, not a sleep.
+    let (_dirs, data, mut rt) = window(Some(goose()));
+    let key = "acp-agent-remove-acp_goose";
+    click(&mut rt, key);
+    assert!(text_in(&rt, "acp-agent-acp_goose").contains("Remove Goose?"));
+    assert!(!data.root().join(locust_core::acp_agents::ACP_AGENTS_FILE).exists());
+    rt.update(|s, _| {
+        // The press reads the armed time, not whether the button still happens to be there.
+        if let Some((_, at)) = &mut s.own_agents.armed {
+            *at -= Duration::from_secs(1);
+        }
+    });
+    click(&mut rt, key);
+    let kept = locust_core::acp_agents::read_saved_agents(data.root());
+    assert_eq!(kept.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["acp_kimi"]);
+    assert!(rt.find("acp-agent-acp_goose").is_none());
+    assert!(rt.find("acp-agent-acp_kimi").is_some());
+}
+
+#[test]
+fn moving_focus_away_disarms_remove() {
+    // ArmedButton.tsx:48–58. Moving into a different control is a blur, not confirmation.
+    let (_dirs, data, mut rt) = window(Some(goose()));
+    let key = "acp-agent-remove-acp_goose";
+    click(&mut rt, key);
+    assert!(text_in(&rt, "acp-agent-acp_goose").contains("Remove Goose?"));
+    click(&mut rt, "acp-agent-name");
+    assert!(!text_in(&rt, "acp-agent-acp_goose").contains("Remove Goose?"));
+    click(&mut rt, key);
+    assert!(text_in(&rt, "acp-agent-acp_goose").contains("Remove Goose?"), "the next press asks again");
+    assert!(!data.root().join(locust_core::acp_agents::ACP_AGENTS_FILE).exists());
+}
