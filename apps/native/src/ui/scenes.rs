@@ -1426,3 +1426,28 @@ pub(super) fn live_after_send_scene(s: &mut State) {
 #[cfg(test)]
 #[path = "live_scenes_tests.rs"]
 mod live_scenes_tests;
+
+/// The words of the `thread-next` scene's reply: a finished answer that ends in two suggested tasks, the second with a
+/// brief long enough to be cut at two lines. scripts/electron-refs.mjs's `thread-next` turn carries the same words.
+pub(super) const THREAD_NEXT_PROMPT: &str = "Clean up the update images.";
+pub(super) const THREAD_NEXT_REPLY: &str = "Done: the update images are cleaned up after an install.\n\n<locust-next>\n\
+Clean the Linux cache too :: Do the same for the AppImage cache, keeping the one waiting to install.\n\
+Tell people in What's new :: Add a line to the next changelog saying old updates no longer pile up after an install, \
+which folders were touched, how much space each one gave back, and that the one waiting to install is always kept.\n\
+</locust-next>";
+
+/// A finished turn whose reply suggests two tasks (NextSteps.tsx's cards), dark: the suggested-task card's scene.
+pub(super) fn thread_next_scene(s: &mut State) {
+    ledger_scene(s, false, false);
+    let items = vec![
+        ledger::Item::User(THREAD_NEXT_PROMPT.into()),
+        ledger::Item::Assistant { item_id: "reply-next".into(), r#final: true, text: THREAD_NEXT_REPLY.into() },
+    ];
+    if let Some(pane) = s.ledger.as_mut() {
+        pane.items = items.clone();
+        pane.snapshot.items = items;
+        pane.snapshot.running = false;
+        pane.after_tip = None;
+    }
+    s.flight = None;
+}

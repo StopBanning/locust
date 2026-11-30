@@ -3900,6 +3900,7 @@ fn main() {
             ("thread-rich-open", thread_rich_open_scene),
             ("thread-rich-open-light", thread_rich_open_light_scene),
             ("thread-rich-light", thread_rich_light_scene),
+            ("thread-next", thread_next_scene),
             ("people", people_scene),
             ("people-light", people_light_scene),
             ("team-look", team_look_scene),

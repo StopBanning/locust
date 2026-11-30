@@ -86,6 +86,22 @@ const THREAD_RICH = {
 }
 
 /*
+ * FINISHED TURNS a scene opens with `turn: NAME`: Codec's newest conversation, opened by a click on its sidebar row. Each is the Rust scene's items as the events Electron reads (src/ui/scenes.rs, named beside each).
+ */
+const reply = (itemId, text) => ['message.delta', { itemId, operation: 'replace', text, final: true }]
+const TURNS = {
+  // scenes.rs thread_next_scene (THREAD_NEXT_PROMPT, THREAD_NEXT_REPLY).
+  next: {
+    prompt: 'Clean up the update images.',
+    events: [
+      ['run.started', {}],
+      reply('reply-next', "Done: the update images are cleaned up after an install.\n\n<locust-next>\nClean the Linux cache too :: Do the same for the AppImage cache, keeping the one waiting to install.\nTell people in What's new :: Add a line to the next changelog saying old updates no longer pile up after an install, which folders were touched, how much space each one gave back, and that the one waiting to install is always kept.\n</locust-next>"),
+      ['run.completed', {}]
+    ]
+  }
+}
+
+/*
  * THE SCENES: each Rust scene's name, its theme, and where the Electron window is put. `go` is run in the page once
  * it has drawn, as a person's clicks would be; `note` says how close the two made-up states are.
  */
@@ -97,7 +113,8 @@ const SCENES = {
   people: { theme: 'dark', open: 'codec', go: ['team'] },
   'people-light': { theme: 'light', open: 'codec', go: ['team'] },
   settings: { theme: 'dark', open: 'codec', go: ['settings-appearance'] },
-  'settings-light': { theme: 'light', open: 'codec', go: ['settings-appearance'] }
+  'settings-light': { theme: 'light', open: 'codec', go: ['settings-appearance'] },
+  'thread-next': { theme: 'dark', turn: 'next', go: ['open-next'] }
 }
 const only = option('--only')?.split(',')
 const wanted = Object.keys(SCENES).filter((name) => only === undefined || only.includes(name))
@@ -114,6 +131,7 @@ const SCENES = ${JSON.stringify(SCENES)}
 const TEAM = ${JSON.stringify(TEAM)}
 const RECENT = ${JSON.stringify(RECENT)}
 const THREAD_RICH = ${JSON.stringify(THREAD_RICH)}
+const TURNS = ${JSON.stringify(TURNS)}
 const sceneName = new URLSearchParams(location.search).get('scene')
 const scene = SCENES[sceneName]
 const HUES = ['lime', 'blue', 'violet', 'clay', 'teal', 'butter', 'rose', 'slate', 'pearl', 'indigo', 'coral']
@@ -160,6 +178,11 @@ if (scene.thread) {
   // Stamped as the page loads: the live turn has just started, so no elapsed clock (Rust's scene draws none).
   missions.unshift(mission('synthetic-ledger', 'codec', THREAD_RICH.prompt, 'interrupted', new Date().toISOString(), THREAD_RICH.events))
   live.push('synthetic-ledger')
+}
+if (scene.turn) {
+  // A finished turn, the newest of Codec's conversations: opened by the scene's "open their conversation" click.
+  const turn = TURNS[scene.turn]
+  missions.unshift(mission('synthetic-ledger', 'codec', turn.prompt, 'completed', new Date().toISOString(), turn.events))
 }
 const owners = Object.fromEntries(missions.map((m) => [m.missionId, RECENT.find((r) => r[0] === m.missionId)?.[1] ?? 'codec']))
 const titles = Object.fromEntries(RECENT.map(([id, , title]) => [id, title]))
@@ -313,7 +336,9 @@ const click = (label) => \`(() => {
 })()\`
 const STEPS = {
   team: ['Team'],
-  'settings-appearance': ['Settings', 'Appearance']
+  'settings-appearance': ['Settings', 'Appearance'],
+  // A finished turn's sidebar row, by its title (TURNS above).
+  'open-next': ['Clean up the update images.']
 }
 const NAMES = { codec: 'Codec' }
 
