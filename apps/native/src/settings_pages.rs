@@ -233,6 +233,7 @@ pub const SETTINGS_PAGES: &[SettingsPage] = &[
         group: SettingsGroup::Locust,
         icon: &crate::look::icons::PALETTE,
         headings: &[
+            "Theme",
             "Reply text size",
             "Code font",
             "Terminal faces",
@@ -243,9 +244,10 @@ pub const SETTINGS_PAGES: &[SettingsPage] = &[
             "Boot screen",
         ],
         also_known_as: &[
+            ("Theme", &["dark", "light", "match computer"]),
             (
                 "Sidebar",
-                &["theme", "dark", "light", "colour", "color", "width"],
+                &["colour", "color", "width"],
             ),
             (
                 "Send button",
