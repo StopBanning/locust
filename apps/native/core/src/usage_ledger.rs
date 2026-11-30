@@ -592,6 +592,59 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    fn created(runtime: &str, model: &str) -> Value {
+        json!({"recordType":"mission.created","metadata":{"runtime":runtime,"model":model,"createdAt":"2026-11-01T00:00:00Z"}})
+    }
+
+    fn completed(tokens: u64) -> Value {
+        json!({"event":{"type":"run.completed","occurredAt":"2026-11-02T00:00:00Z","payload":{"usage":{"inputTokens":tokens}}}})
+    }
+
+    #[test]
+    fn a_ledger_with_two_metadata_lines_reports_the_first() {
+        let root = std::env::temp_dir().join(format!("usage-first-metadata-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let store = Store::new(root.join("native"), root.join("electron")).unwrap();
+        let dir = store.root().join("mission-ledger");
+        write_mission(&dir, "m", &[created("codex", "first-model"), created("claude", "second-model"), completed(7)]);
+        let turns = usage_turns(&store).unwrap();
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].runtime, "codex");
+        assert_eq!(turns[0].model, "first-model");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_ledger_over_the_file_cap_is_skipped() {
+        let root = std::env::temp_dir().join(format!("usage-over-cap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let store = Store::new(root.join("native"), root.join("electron")).unwrap();
+        let dir = store.root().join("mission-ledger");
+        write_mission(&dir, "m", &[created("codex", "gpt"), completed(5)]);
+        let path = dir.join("m.jsonl");
+        assert_eq!(usage_turns(&store).unwrap().len(), 1, "under the cap the turn is read");
+        // A sparse tail of zero bytes takes the file just past the cap without writing 8 MB.
+        fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(MAX_FILE + 1).unwrap();
+        assert!(usage_turn_lines(&path).is_none());
+        assert!(usage_turns(&store).unwrap().is_empty(), "a file over MAX_FILE must be skipped");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn this_apps_ledger_wins_over_electrons_for_the_same_mission() {
+        let root = std::env::temp_dir().join(format!("usage-native-wins-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let store = Store::new(root.join("native"), root.join("electron")).unwrap();
+        write_mission(&store.root().join("mission-ledger"), "same", &[created("claude", "native-model"), completed(11)]);
+        write_mission(&root.join("electron/mission-ledger"), "same", &[created("codex", "electron-model"), completed(99)]);
+        let turns = usage_turns(&store).unwrap();
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].runtime, "claude");
+        assert_eq!(turns[0].model, "native-model");
+        assert_eq!(turns[0].input_tokens, Some(11));
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn remembered_limits_use_electron_filename_and_newest_reading() {
         let root = std::env::temp_dir().join(format!("usage-windows-{}", std::process::id()));
