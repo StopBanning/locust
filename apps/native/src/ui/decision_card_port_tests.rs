@@ -1,0 +1,261 @@
+//! DecisionCard.tsx and the pinned Electron rules copied verbatim next to this test.
+use super::*;
+use rune::{Color, Env, Runtime, TextStyle};
+
+const CSS: &str = include_str!("decision_card_port.css");
+const ASK: &str =
+    "<locust-ask>\nWhich file is right?\n- Keep notes.md :: the newer one\n- Keep NOTES.txt\n</locust-ask>";
+
+fn declaration(selector: &str, name: &str) -> &'static str {
+    let (_, after) = CSS
+        .split_once(&format!("\n{selector} {{"))
+        .unwrap_or_else(|| panic!("{selector}"));
+    after.split('}').next().unwrap().lines()
+        .find_map(|line| line.trim().strip_prefix(name)?.strip_prefix(':'))
+        .unwrap_or_else(|| panic!("{selector}: {name}"))
+        .trim()
+        .trim_end_matches(';')
+}
+
+fn variable(token: &str, dark: bool) -> String {
+    let name = token.trim().strip_prefix("var(--lc-").unwrap().strip_suffix(')').unwrap();
+    crate::look::tokens(dark).raw(name)
+}
+
+fn px(value: &str) -> f32 {
+    let value = if value.starts_with("var(") { variable(value, true) } else { value.into() };
+    value.strip_suffix("px").unwrap().parse().unwrap()
+}
+
+fn ink(value: &str, dark: bool) -> Color {
+    let name = value.strip_prefix("var(--lc-").unwrap().strip_suffix(')').unwrap();
+    crate::look::tokens(dark).color(name)
+}
+
+fn close(got: f32, wanted: f32) {
+    assert!((got - wanted).abs() < 0.08, "got {got}, wanted {wanted}");
+}
+
+fn asked() -> State {
+    let mut s = State::default();
+    s.teammates.push(Teammate {
+        id: "tm".into(), name: "Wren".into(), role: "Custom".into(), account: None, model: None,
+        runtime: Some("claude".into()), runs_in: "ask".into(), folder: Some("/decision-unused".into()), busy: false,
+    });
+    s.selected = 0;
+    s.route_can_run = false; // The real submit path is reached but this fixture can never start a run.
+    s.conversations.insert("tm".into(), Conversation {
+        conversation_id: None,
+        turns: vec![("You".into(), "Which one?".into()), ("Wren".into(), ASK.into())],
+    });
+    s
+}
+
+/// The same message column entry point that Thread uses; no process-wide engine or browser setup.
+fn window(s: State, dark: bool) -> Runtime<State> {
+    let build = if dark { dark_thread } else { light_thread };
+    let text = rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono"));
+    let mut rt = Runtime::with_text(s, build, (800.0, 600.0), Env::new(dark, 1.0), text);
+    rt.frame(0.0);
+    rt
+}
+
+fn dark_thread(s: &State, _: &mut Cx<State>) -> El {
+    crate::messages::message_column(&[], "Wren", &Palette::new(true), s)
+}
+
+fn light_thread(s: &State, _: &mut Cx<State>) -> El {
+    crate::messages::message_column(&[], "Wren", &Palette::new(false), s)
+}
+
+fn keyed<'a>(elements: &'a [rune::ElementInfo], key: &str) -> &'a rune::ElementInfo {
+    elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("Missing {key}"))
+}
+
+fn said<'a>(elements: &'a [rune::ElementInfo], words: &str) -> &'a rune::ElementInfo {
+    elements.iter().find(|e| e.text.as_deref() == Some(words)).unwrap_or_else(|| panic!("Missing {words}"))
+}
+
+fn press(rt: &mut Runtime<State>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("Missing {key}"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.02);
+}
+
+// Code-only measurements: shell.css:1681–1718, 1771–1779, 1819–1823 and inherited body styles at :24–29.
+#[test]
+fn decision_copy_uses_the_cards_own_face_weights_sizes_and_ink() {
+    let _fonts = rune::text::with_families("Figtree", "Geist Mono");
+    fn reference((words, style): &(&'static str, TextStyle), _: &mut Cx<(&'static str, TextStyle)>) -> El {
+        col().items_start().child(text(*words).key("css-copy").font(*style).wrap())
+    }
+    let leading: f32 = crate::look::tokens(true).raw("leading-prose").parse().unwrap();
+    for dark in [true, false] {
+        let elements = window(asked(), dark).elements();
+        let expectation = [
+            ("Wren needs a decision to continue", ".lc-decision__title", "var(--lc-text-body)", true, false),
+            ("Which file is right?", ".lc-decision__question", "var(--lc-text-ask)", false, false),
+            ("Keep notes.md", ".lc-decision__label", "var(--lc-text-said)", true, false),
+            ("the newer one", ".lc-decision__note", "var(--lc-text-ask)", false, false),
+            ("Or reply below — you are not limited to these", ".lc-decision__foot", "var(--lc-text-ask-foot)", false, true),
+        ];
+        for (words, selector, size, bold, mono) in expectation {
+            let size = px(if selector == ".lc-decision__title" { size } else { declaration(selector, "font-size") });
+            let weight = if bold { declaration(selector, "font-weight").parse().unwrap() } else { 400.0 };
+            let mut style = TextStyle { size, weight, line_height: size * leading, ..type_::BODY };
+            if mono {
+                let tracking: f32 = declaration(selector, "letter-spacing").strip_suffix("em").unwrap().parse().unwrap();
+                style = style.mono().tracking(size * tracking);
+            }
+            let got = said(&elements, words);
+            assert_eq!(got.text_color, Some(ink(declaration(selector, "color"), dark)), "{words}");
+            // TextSystem::measure returns raster heights rounded up to whole pixels. The presented
+            // Rune layout boxes under test have fractional heights from the CSS line-height.
+            let fonts = rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono"));
+            let mut expected = Runtime::with_text((words, style), reference, (800.0, 600.0), Env::new(dark, 1.0), fonts);
+            expected.frame(0.0);
+            let reference = expected.elements();
+            let [_, _, width, height] = keyed(&reference, "css-copy").rect;
+            close(got.rect[3], height);
+            // The question deliberately stretches the available measure. Body rows may also stretch.
+            if selector == ".lc-decision__title" {
+                close(got.rect[2], width);
+            }
+        }
+    }
+}
+
+// Code-only measurements: shell.css:1681–1689, 1729–1754, 1801–1816.
+#[test]
+fn decision_spacing_and_keycaps_use_the_pinned_card_rules() {
+    let elements = window(asked(), true).elements();
+    let root = keyed(&elements, "decision-card");
+    let head = keyed(&elements, "decision-head");
+    let question = keyed(&elements, "decision-question");
+    let first = keyed(&elements, "decision-option-1");
+    let second = keyed(&elements, "decision-option-2");
+    let cap = keyed(&elements, "decision-key-1");
+    let card_edge = px(declaration(".lc-decision", "border").split_whitespace().next().unwrap());
+    let card_padding = px(declaration(".lc-decision", "padding"));
+    close(head.rect[0] - root.rect[0], card_edge + card_padding);
+    close(head.rect[1] - root.rect[1], card_edge + card_padding);
+    close(question.rect[1] - head.rect[1] - head.rect[3], px(declaration(".lc-decision", "gap")));
+    close(second.rect[1] - first.rect[1] - first.rect[3], px(declaration(".lc-decision__options", "gap")));
+    let rule = ".lc-decision__key,\n.lc-question__key";
+    close(cap.rect[2], px(declaration(rule, "min-width")));
+    close(cap.rect[3], px(declaration(rule, "height")));
+    close(cap.radius, px(declaration(rule, "border-radius")));
+    close(cap.border_width, px(declaration(rule, "border-bottom-width")));
+    let padding: Vec<_> = declaration(".lc-decision__option", "padding").split_whitespace().collect();
+    close(cap.rect[0] - first.rect[0], first.border_width + px(padding[1]));
+}
+
+// Code-only state: shell.css:1740–1764. No unhovered option is nominated by a background.
+#[test]
+fn decision_options_stay_transparent_and_only_the_hovered_option_takes_hover_ink() {
+    for dark in [true, false] {
+        let mut rt = window(asked(), dark);
+        let norm = rt.elements();
+        for key in ["decision-option-1", "decision-option-2"] {
+            let part = keyed(&norm, key);
+            assert_eq!(part.fill, Color::TRANSPARENT);
+            assert_eq!(part.border, ink("var(--lc-border-card)", dark));
+            close(part.radius, px(declaration(".lc-decision__option", "border-radius")));
+        }
+        let (x, y) = rt.find("decision-option-2").unwrap();
+        rt.pointer_move(x, y);
+        for _ in 0..40 { rt.frame(0.02); }
+        let hover = rt.elements();
+        let part = keyed(&hover, "decision-option-2");
+        let rule = ".lc-decision__option:hover:not(:disabled)";
+        // ElementInfo only reports the standing colours. Rune composites hover in a paint instance.
+        let near_color = |a: [f32; 4], want: Color| {
+            a.iter().zip(want.premul(1.0)).all(|(x, y)| (x - y).abs() < 0.002)
+        };
+        let matches_rect = |paint: [f32; 4], target: [f32; 4]| {
+            paint.iter().zip(target).all(|(a, b)| (a - b).abs() < 0.75)
+        };
+        assert!(part.hover > 0.99);
+        let surface = ink(declaration(rule, "background"), dark);
+        let border = ink(declaration(rule, "border-color"), dark);
+        assert!(rt.instances.iter().any(|i| matches_rect(i.rect, part.rect) && near_color(i.fill, surface)),
+            "the hovered option paints the chip background");
+        assert!(rt.instances.iter().any(|i| matches_rect(i.rect, part.rect) && near_color(i.border, border)),
+            "the hovered option paints the hover border");
+        let other = keyed(&hover, "decision-option-1");
+        assert_eq!(other.hover, 0.0);
+        assert!(!rt.instances.iter().any(|i| matches_rect(i.rect, other.rect) && near_color(i.fill, surface)),
+            "the other option does not paint the chip background");
+    }
+}
+
+// Code-only real press: DecisionCard.tsx:107–118; App.tsx:10629–10637; shared/decision.ts decisionReply.
+// Both options answer in the same conversation, but neither authorizes a pending action.
+#[test]
+fn a_decision_option_reaches_the_same_composer_send_path_as_the_options_own_words() {
+    for (key, words) in [
+        ("decision-option-1", "Keep notes.md (the newer one). Continue with that."),
+        ("decision-option-2", "Keep NOTES.txt. Continue with that."),
+    ] {
+        let mut rt = window(asked(), true);
+        assert!(rt.state.composer_note.is_none());
+        press(&mut rt, key);
+        assert_eq!(rt.state.draft.text, words);
+        assert!(rt.state.composer_note.is_some(), "the route guard in the real composer must run");
+        assert!(rt.state.flight.is_none(), "the blocked fixture cannot start a run");
+    }
+}
+
+#[test]
+fn a_decision_cannot_replace_the_draft_when_a_reply_is_already_being_sent() {
+    let mut rt = window(asked(), true);
+    let (x, y) = rt.find("decision-option-1").unwrap();
+    rt.pointer_down(x, y);
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    rt.state.draft.replace_text("my words");
+    rt.state.sending.request((), move |()| {
+        let _ = held.recv();
+        Err("first send still pending".into())
+    });
+    // The old button was drawn before the send began. Its own press handler must recheck.
+    rt.pointer_up(x, y);
+    rt.frame(0.02);
+    assert_eq!(rt.state.draft.text, "my words");
+    assert!(rt.state.composer_note.is_none());
+    assert!(rt.find("decision-card").is_none());
+    drop(release);
+}
+
+/// Opt-in evidence only; the GPU capture and Rune's headless instrumentation live in a separate test process.
+#[test]
+fn render_job47_decision_card_evidence() {
+    let Some(dir) = std::env::var_os("JOB47_RENDER_DIR") else { return };
+    const NAME: &str = "decision_card::decision_card_port_tests::render_job47_decision_card_evidence";
+    const CHILD: &str = "JOB47_DECISION_RENDER_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", NAME, "--nocapture"])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success(), "{status}");
+        return;
+    }
+    fn fixture(s: &State, _: &mut Cx<State>) -> El {
+        col().w_full().padding(20.0).child(card(s, &Palette::new(true)).expect("decision"))
+    }
+    let out = std::path::PathBuf::from(dir).join("decision-card.png");
+    let app = crate::main_window_look(rune::App::new(rune::AppSpec {
+        fonts: crate::look::FONTS,
+        families: ("Figtree", "Geist Mono"),
+        ..rune::AppSpec::new("Decision card fixture", (600.0, 440.0), asked, fixture)
+    }));
+    let args = vec![
+        "locust-native".into(), "--snap".into(), out.to_string_lossy().into_owned(), "--crop".into(),
+        "decision-card".into(), "--size".into(), "600x440".into(), "--theme".into(), "dark".into(),
+        "--scale".into(), "1".into(), "--at".into(), "1".into(),
+    ];
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(args));
+    assert!(out.is_file(), "capture was not written: {out:?}");
+}

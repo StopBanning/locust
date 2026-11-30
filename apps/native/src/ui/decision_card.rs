@@ -143,63 +143,75 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
     let sizes = locust_core::workspace_settings::ask_sizes(&s.settings_panel.settings.reply_size);
     let title = decision_title(teammate_name.as_deref());
 
+    // shell.css:1697–1711, 9461–9466. Rune's row API can wrap, but does not expose baseline alignment.
+    let card_gap = l.t.px("space-4");
     let head = row()
+        .key("decision-head")
         .w_full()
-        .gap(8.0)
-        .center_y()
+        .gap(card_gap)
+        .justify_between()
+        .items_end()
+        .flex_wrap()
         .child(
             row()
-                .gap(6.0)
+                .key("decision-title-group")
+                .gap(l.t.px("space-3"))
                 .center_y()
-                .grow(1.0)
-                .child(rune::icon(&crate::look::icons::DIFF, 13.0).color(l.c("text-secondary")))
-                .child(text(title).font(l.ty.label).color(l.c("text-primary"))),
+                .min_w(0.0)
+                .child(rune::icon(&crate::look::icons::DIFF, 13.0).color(l.c("text-primary")).a11y_hidden())
+                .child(text(title).font(rune::TextStyle { weight: 600.0, ..decision_text(l.t.px("text-body")) })
+                    .color(l.c("text-primary")).wrap().shrink()),
         )
-        .child(text(standing).font(l.ty.label).color(l.c("text-muted")));
+        .child(text(standing).font(decision_text(l.t.px("text-mono-caption")).mono())
+            .color(l.c("text-muted")).wrap_anywhere().shrink());
 
-    let mut options_col = col().w_full().gap(6.0);
+    let mut options_col = col().key("decision-options").w_full().gap(l.t.px("space-3"));
     for (index, option) in request.options.iter().enumerate() {
         let opt = option.clone();
-        let num = (index + 1).to_string();
-        let key_badge = row()
-            .w(20.0)
-            .h(20.0)
-            .center()
-            .radius(4.0)
-            .fill(l.c("bg-window"))
-            .border(1.0, l.c("border-control"))
-            .child(
-                text(num)
-                    .font(rune::TextStyle::new(11.0, 500.0).mono())
-                    .color(l.c("text-secondary")),
-            );
-        let mut body = col()
-            .grow(1.0)
-            .gap(2.0)
-            .child(text(option.label.clone()).font(sized(l.ty.body, sizes.said)).color(l.c("text-primary")).wrap());
+        let number = (index + 1).to_string();
+        let mut body = col().grow(1.0).min_w(0.0).gap(2.0)
+            .child(text(option.label.clone())
+                .font(rune::TextStyle { weight: 600.0, ..decision_text(sizes.said) })
+                .color(l.c("text-primary")).wrap());
         if let Some(note) = &option.note {
-            body = body.child(
-                text(note.clone())
-                    .font(sized(l.ty.label, sizes.ask))
-                    .color(l.c("text-secondary"))
-                    .wrap(),
-            );
+            body = body.child(text(note.clone()).font(decision_text(sizes.ask)).color(l.c("text-muted")).wrap());
         }
-        let btn = row()
+        // shell.css:1740–1796. The key and the body line up on their first line; the note starts under the label.
+        let mut btn = if index < 9 {
+            let key_size = l.t.px("text-mono-label");
+            let badge = row()
+                .key(format!("decision-key-{number}"))
+                .min_w(18.0)
+                .h(18.0)
+                .px(4.0)
+                .center()
+                .self_start()
+                .mt(((decision_text(sizes.said).line_px() - 19.0) / 2.0).max(0.0))
+                .radius(5.0)
+                .fill(l.c("bg-window"))
+                .border_sides([1.0, 1.0, 2.0, 1.0], l.c("border-control"))
+                .border_layout()
+                .a11y_hidden()
+                .child(text(number.clone()).font(decision_text(key_size).mono().lh(key_size))
+                    .color(l.c("text-secondary")));
+            row().gap(card_gap).items_start().child(badge).shortcut_hint(number)
+        } else {
+            col().gap(2.0).items_start()
+        };
+        btn = btn
             .key(format!("decision-option-{}", index + 1))
             .w_full()
-            .gap(10.0)
-            .padding(10.0)
-            .center_y()
-            .radius(6.0)
-            .fill(l.c("bg-control"))
-            .border(1.0, l.c("border-control"))
-            .hover(l.c("hover-surface"))
+            .px(l.t.px("space-5"))
+            .py(card_gap)
+            .radius(l.t.px("radius-control"))
+            .border(1.0, l.c("border-card"))
+            .border_layout()
+            .hover(l.c("chip-bg"))
+            .hover_border(l.c("hover-border"))
             .focusable(true)
             .focus_ring(2.0, 2.0, l.c("focus-ring"))
             .role("button")
             .label(option.label.clone())
-            .child(key_badge)
             .child(body)
             .on_press_tx(move |s: &mut State, tx: &mut Tx| answer_decision(s, &opt, tx));
         options_col = options_col.child(btn);
@@ -210,11 +222,17 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
     let mut card = col()
         .key("decision-card")
         .w_full()
-        .gap(10.0)
-        .padding(14.0)
+        .gap(card_gap)
+        .padding(l.t.px("space-5"))
         .radius(l.t.px("radius-card"))
         .fill(l.c("bg-pending"))
-        .border(1.0, l.c("border-card"));
+        .border(1.0, l.c("border-card"))
+        .border_layout()
+        .role("group")
+        .label("A decision is needed to continue")
+        .focusable(true)
+        .tab_index(-1)
+        .no_focus_ring();
     for shadow in l.t.shadows("shadow-pending") {
         card = card.box_shadow(shadow);
     }
@@ -223,18 +241,26 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
             .child(head)
             .child(
                 text(request.question)
-                    .font(sized(l.ty.body, sizes.ask))
-                    .color(l.c("text-primary"))
+                    .key("decision-question")
+                    .font(decision_text(sizes.ask))
+                    .color(l.c("text-secondary"))
                     .w_full()
                     .wrap(),
             )
             .child(options_col)
             .child(
                 text("Or reply below — you are not limited to these")
-                    .font(sized(rune::TextStyle::new(11.0, 400.0).mono(), sizes.ask_foot))
+                    .key("decision-foot")
+                    .font(decision_text(sizes.ask_foot).mono().tracking(sizes.ask_foot * 0.04))
+                    .wrap()
                     .color(l.c("text-muted")),
             ),
     )
+}
+
+fn decision_text(size: f32) -> rune::TextStyle {
+    // shell.css:24–29: the card inherits the UI face and the body line height, not the reply prose face.
+    type_::said(size)
 }
 
 /// A style at another size, its line height kept in proportion.
@@ -261,14 +287,20 @@ mod decision_card_reply_size_tests;
 #[cfg(test)]
 mod renderer_tests {
     use super::*;
+    // case: says a decision is needed, and no word for the machinery, when nobody asked by name
     #[test]
     fn says_a_decision_is_needed_and_no_word_for_the_machinery_when_nobody_asked_by_name() {
         let title = decision_title(None);
         assert_eq!(title, "A decision is needed to continue");
         assert!(!title.contains("runtime"));
     }
+    // case: names the teammate who asked
     #[test]
     fn names_the_teammate_who_asked() {
         assert_eq!(decision_title(Some("Wren")), "Wren needs a decision to continue");
     }
 }
+
+#[cfg(test)]
+#[path = "decision_card_port_tests.rs"]
+mod decision_card_port_tests;

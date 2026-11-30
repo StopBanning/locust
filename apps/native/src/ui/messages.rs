@@ -430,7 +430,9 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                     before_meta.and_then(locust_core::conversation_turns::in_terminal),
                     this_meta.and_then(locust_core::conversation_turns::in_terminal),
                 ) {
-                    messages = messages.child(crate::terminal_divider::view(&seam, p).key(format!("{key}-terminal-seam")));
+                    // Brought in from a background run, it says so (TerminalDivider.tsx `from`).
+                    let background = this_meta.is_some_and(|m| crate::terminal_divider::brought_in_from_background(s, &m.mission_id));
+                    messages = messages.child(crate::terminal_divider::view_with(&seam, background, p).key(format!("{key}-terminal-seam")));
                 }
                 // An edit this turn began, or one that touched it, says so above it (0.498).
                 if let Some(pane) = s.ledger.as_ref()

@@ -172,6 +172,9 @@ mod voice_settings;
 #[path = "ui/terminal_panel.rs"]
 mod terminal_panel;
 #[cfg(test)]
+#[path = "ui/terminal_window_tests.rs"]
+mod terminal_window_tests;
+#[cfg(test)]
 mod door_calls;
 #[cfg(test)]
 mod engine_calls;
@@ -3215,11 +3218,19 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(thread);
     }
     // The conversation keeps room for its message box; side panels (terminal, beside, viewer) shrink first.
-    let thread = col().grow(1.0).h_full().min_w(380.0).child(thread);
+    // The terminal shows on the workroom only, at its share of the window (App.tsx:11144, shell.css:7885-7887); in the
+    // compact layout it floats over the right edge, and the conversation keeps clear of it (shell.css:9816).
+    let terminal_shown = s.terminal.open && page_shown(s) == pages::Page::Conversation;
+    let window = if terminal_shown { cx.layout_with("app-window", |r| r[2]) } else { None };
+    let mut thread = col().grow(1.0).h_full().min_w(380.0).child(thread);
+    if terminal_shown && s.layout_compact.get() {
+        thread = thread.pr(terminal_panel::panel_width(window));
+    }
+    let thread = thread;
     let mut right = row().key("app-panes").grow(1.0).h_full().min_w(0.0).fill(window_glass::pane_ground(s, &p)).child(thread);
     if let Some(browser) = browser_panel::view(s, &p) { right = right.child(browser); }
-    if s.terminal.open {
-        right = right.child(terminal_panel::view(s, &p));
+    if terminal_shown {
+        right = right.child(terminal_panel::view_in(s, &p, window));
     }
     if let Some(beside) = beside_panel(s, &p) {
         right = right.child(beside);
