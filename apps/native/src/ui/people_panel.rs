@@ -1490,8 +1490,8 @@ fn memory_screen(s: &State, p: &Palette) -> El {
             .border(0.5, ink.alpha(ink.a * 0.07))
     };
     // The heading 13/600, 4 above what follows (shell.css:26096-26100); lede and notes 12.5/1.45 secondary (26102-26107).
-    let heading = |words: String| text(words).font(rune::TextStyle::new(13.0, 600.0)).color(l.c("text-primary")).mb(4.0);
-    let small = rune::TextStyle::new(12.5, 400.0).lh(12.5 * 1.45);
+    let heading = |words: String| text(words).font(rune::TextStyle { size: 13.0, weight: 600.0, line_height: 0.0, ..l.ty.body }).color(l.c("text-primary")).mb(4.0);
+    let small = rune::TextStyle { size: 12.5, weight: 400.0, line_height: 0.0, ..l.ty.body }.lh(12.5 * 1.45);
     let lede = |words: &str| text(words.to_owned()).font(small).color(l.c("text-secondary")).w_full().wrap().mb(l.t.px("space-4"));
     let note = |words: &str| text(words.to_owned()).font(small).color(l.c("text-secondary")).w_full().wrap();
     let memories: Vec<&Value> = panel.memories["memories"].as_array().into_iter().flatten().collect();
@@ -1815,7 +1815,7 @@ fn memory_screen(s: &State, p: &Palette) -> El {
 /// The memory section's box: (max width, gap under, padding down, padding across, radius), shell.css:26086-26094.
 const MEMORY_SECTION: (f32, f32, f32, f32, f32) = (680.0, 20.0, 14.0, 16.0, 12.0);
 /// `.lc-memory__meta` as the later rule draws it (shell.css:26111-26116): the interface face at 12.
-const MEMORY_META: rune::TextStyle = rune::TextStyle::new(12.0, 400.0);
+const MEMORY_META: rune::TextStyle = rune::TextStyle { size: 12.0, weight: 400.0, line_height: 0.0, ..type_::BODY };
 /// `MAX_ABOUT_YOU` (shared/about-you.ts).
 const ABOUT_YOU_MAX: usize = 2000;
 /// `BOT_SIZE.memoryAuthor` (botSizes.ts:47).
@@ -1823,18 +1823,18 @@ const MEMORY_AUTHOR: f32 = 18.0;
 
 /// `.lc-memory__text`: no size of its own, so the screen's body (`--lc-text-body`, shell.css:28).
 fn memory_text(l: &crate::look::controls::Look) -> rune::TextStyle {
-    rune::TextStyle::new(l.t.px("text-body"), 400.0)
+    rune::TextStyle { size: l.t.px("text-body"), weight: 400.0, line_height: 0.0, ..l.ty.body }
 }
 
 /// `.lc-memory__was` (shell.css:3739-3743): the description size.
 fn memory_was(l: &crate::look::controls::Look) -> rune::TextStyle {
-    rune::TextStyle::new(l.t.px("text-description"), 400.0)
+    rune::TextStyle { size: l.t.px("text-description"), weight: 400.0, line_height: 0.0, ..l.ty.body }
 }
 
 /// `.lc-input:where(textarea)` (shell.css:10821-10844): 7 down and 11 across, 18 a line, the control size, radius-button,
 /// the card edge on the raised ground.
 fn memory_textarea(l: &crate::look::controls::Look, edit: &TextEdit) -> El {
-    text_input(edit, rune::TextStyle::new(l.t.px("text-control"), 400.0).lh(18.0))
+    text_input(edit, rune::TextStyle { size: l.t.px("text-control"), weight: 400.0, line_height: 0.0, ..l.ty.body }.lh(18.0))
         .w_full()
         .py(7.0)
         .px(11.0)
@@ -1892,7 +1892,7 @@ fn length_left(length: usize, l: &crate::look::controls::Look) -> Option<El> {
         return None;
     }
     let (words, ink) = if length >= 300 { ("300 of 300: a memory is one or two sentences".to_owned(), l.c("amber")) } else { (format!("{length} of 300"), l.c("text-muted")) };
-    Some(row().w_full().mt(4.0).justify_end().child(text(words).key("memory-count").font(rune::TextStyle::new(l.t.px("text-mono-label"), 400.0).mono()).color(ink)))
+    Some(row().w_full().mt(4.0).justify_end().child(text(words).key("memory-count").font(rune::TextStyle { size: l.t.px("text-mono-label"), weight: 400.0, line_height: 0.0, ..l.ty.mono }).color(ink)))
 }
 
 /// `.lc-segmented` (shell.css:3608-3645): a track padded 2, radius 9, inset with a hairline; its segments 24 high, radius 7,
@@ -1921,7 +1921,7 @@ fn segmented(l: &crate::look::controls::Look, name: &str, track_key: &str, key: 
             .px(l.t.px("space-5"))
             .center()
             .radius(7.0)
-            .child(text(label.to_owned()).font(rune::TextStyle::new(l.t.px("text-description"), 500.0)).color(if on { l.c("text-primary") } else { l.c("text-muted") }));
+            .child(text(label.to_owned()).font(rune::TextStyle { size: l.t.px("text-description"), weight: 500.0, line_height: 0.0, ..l.ty.body }).color(if on { l.c("text-primary") } else { l.c("text-muted") }));
         segment = if on { l.t.shadows("segment-thumb-shadow").into_iter().fold(segment.fill(l.c("segment-thumb")), El::box_shadow) } else { segment.hover(l.c("hover-surface")) };
         track = track.child(segment.on_press(move |s: &mut State| pick(s, value)));
     }

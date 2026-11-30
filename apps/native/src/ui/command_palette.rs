@@ -142,7 +142,7 @@ pub(super) fn command_palette(s: &State, p: &Palette) -> El {
         list = list.child(
             text("Nothing matches that.")
                 .key("palette-empty")
-                .font(rune::TextStyle::new(l.t.px("text-description"), 400.0))
+                .font(rune::TextStyle { size: l.t.px("text-description"), weight: 400.0, line_height: 0.0, ..l.ty.body })
                 .color(l.c("text-muted"))
                 .w_full()
                 .padding(10.0),
@@ -155,7 +155,7 @@ pub(super) fn command_palette(s: &State, p: &Palette) -> El {
                 list = list.child(
                     text(action.group.clone())
                         .key(format!("palette-group-{}", action.group))
-                        .font(rune::TextStyle::new(l.t.px("text-mono-caption"), 600.0))
+                        .font(rune::TextStyle { size: l.t.px("text-mono-caption"), weight: 600.0, line_height: 0.0, ..l.ty.body })
                         .color(l.c("text-muted"))
                         .w_full()
                         .pt(l.t.px("space-5"))
@@ -176,9 +176,9 @@ pub(super) fn command_palette(s: &State, p: &Palette) -> El {
                 .radius(l.t.px("radius-button"))
                 .role("button")
                 .label(label.clone())
-                .child(text(label).key(format!("palette-label-{id}")).font(rune::TextStyle::new(l.t.px("text-body"), 400.0)).color(l.c("text-primary")).grow(1.0).truncate());
+                .child(text(label).key(format!("palette-label-{id}")).font(rune::TextStyle { size: l.t.px("text-body"), weight: 400.0, line_height: 0.0, ..l.ty.body }).color(l.c("text-primary")).grow(1.0).truncate());
             if let Some(hint) = &action.hint {
-                item = item.child(text(hint.clone()).key(format!("palette-hint-{id}")).font(rune::TextStyle::new(l.t.px("text-description"), 400.0)).color(l.c("text-muted")));
+                item = item.child(text(hint.clone()).key(format!("palette-hint-{id}")).font(rune::TextStyle { size: l.t.px("text-description"), weight: 400.0, line_height: 0.0, ..l.ty.body }).color(l.c("text-muted")));
             }
             item = if selected { item.fill(l.c("hover-surface-strong")) } else { item.hover(l.c("hover-surface-strong")) };
             list = list.child(item.on_press_tx(move |s: &mut State, tx| {
@@ -230,7 +230,7 @@ pub(super) fn command_palette(s: &State, p: &Palette) -> El {
                         .pl(l.t.px("space-6"))
                         .child(crate::look::controls::glyph(&l, &crate::look::icons::SEARCH, 14.0, Some(l.c("text-muted"))).key("palette-search-mark"))
                         .child(
-                            text_input(&s.palette_query, rune::TextStyle::new(14.0, 400.0))
+                            text_input(&s.palette_query, rune::TextStyle { size: 14.0, weight: 400.0, line_height: 0.0, ..l.ty.body })
                                 .key("palette-query")
                                 .no_focus_ring()
                                 .on_input_key(on_key)

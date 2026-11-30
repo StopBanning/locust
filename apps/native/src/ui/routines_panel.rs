@@ -273,7 +273,7 @@ pub(super) fn login_note_on(s: &State, p: &Palette, platform: &str) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let log_in = locust_core::machine_words::machine_words(Some(platform)).log_in;
     let on = s.settings_panel.login_item.open_at_login;
-    let size = TextStyle::new(l.t.px("text-description"), 400.0);
+    let size = TextStyle { size: l.t.px("text-description"), weight: 400.0, line_height: 0.0, ..l.ty.body };
     // `.lc-screen__note` (AutomationsScreen.tsx:481-490, shell.css:11614-11621): a 12 clock, then the sentence at 13
     // muted, 16 under the list; On/Off a `.lc-linkbutton` (shell.css:4019-4027), lime and underlined.
     row()
@@ -960,7 +960,7 @@ fn routine_row(s: &State, r: &Value, known: &[std::path::PathBuf], last: bool, l
     let name = r["name"].as_str().unwrap_or("Routine").to_owned();
     let owner = s.teammates.iter().find(|t| r["teammateId"] == t.id.as_str());
     let (gap, pad_y, pad_x) = (l.t.px("space-3"), l.t.px("space-3"), l.t.px("space-4"));
-    let description = TextStyle::new(l.t.px("text-description"), 400.0);
+    let description = TextStyle { size: l.t.px("text-description"), weight: 400.0, line_height: 0.0, ..l.ty.body };
     let steps = r["steps"].as_array().map(|steps| steps.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n\n")).unwrap_or_default();
     // The name (14, 500, the name ink) over its meta (13 mono muted, one line), then what its last run left.
     let mut meta = row().w_full().min_w(0.0).child(
@@ -974,8 +974,8 @@ fn routine_row(s: &State, r: &Value, known: &[std::path::PathBuf], last: bool, l
     if let Some((folder, path)) = crate::routines::routine_folder(r, known) {
         meta = meta.child(text(format!(" · in {folder}")).key(format!("routine-folder-{id}")).help(path).font(description.mono()).color(l.c("text-muted")).truncate().shrink());
     }
-    let control = TextStyle::new(l.t.px("text-control"), 500.0);
-    let failed_ink = TextStyle::new(l.t.px("text-control"), 400.0);
+    let control = TextStyle { size: l.t.px("text-control"), weight: 500.0, line_height: 0.0, ..l.ty.body };
+    let failed_ink = TextStyle { size: l.t.px("text-control"), weight: 400.0, line_height: 0.0, ..l.ty.body };
     let mut name_col = col()
         .key(format!("routine-name-{id}"))
         .gap(2.0)
@@ -1062,7 +1062,7 @@ fn routine_row(s: &State, r: &Value, known: &[std::path::PathBuf], last: bool, l
         .label(if armed { REMOVE_ARMED.to_owned() } else { format!("Remove {name}") })
         .help(remove_help.to_owned());
     remove = if armed {
-        remove.child(text(REMOVE_ARMED).key(format!("routine-remove-armed-{id}")).font(TextStyle::new(l.t.px("text-control"), 400.0)).color(l.c("text-muted")).group_color(l.c("red-text")).single_line())
+        remove.child(text(REMOVE_ARMED).key(format!("routine-remove-armed-{id}")).font(TextStyle { size: l.t.px("text-control"), weight: 400.0, line_height: 0.0, ..l.ty.body }).color(l.c("text-muted")).group_color(l.c("red-text")).single_line())
     } else {
         remove.child(crate::look::controls::glyph(l, &crate::look::icons::CLOSE, 14.0, Some(l.c("text-muted"))).group_color(l.c("red-text")))
     };
@@ -1116,7 +1116,7 @@ fn routine_row(s: &State, r: &Value, known: &[std::path::PathBuf], last: bool, l
 /// `.lc-routinerow.lc-routineadd` (AutomationsScreen.tsx:446-478, shell.css:17765-17790): a row of the same card, a
 /// card-colour line on top, an 18 box holding a 14 +, the title over its meta in mono; the raised-2 fill on hover.
 fn add_row(l: &crate::look::controls::Look, key: &str, title_key: &str, title: &str, meta: &str, meta_key: Option<&str>, last: bool) -> El {
-    let description = TextStyle::new(l.t.px("text-description"), 400.0);
+    let description = TextStyle { size: l.t.px("text-description"), weight: 400.0, line_height: 0.0, ..l.ty.body };
     let mut meta_text = text(meta.to_owned()).font(description.mono()).color(l.c("text-muted")).truncate();
     if let Some(k) = meta_key {
         meta_text = meta_text.key(k.to_owned());
@@ -1150,7 +1150,7 @@ fn add_row(l: &crate::look::controls::Look, key: &str, title_key: &str, title: &
                 .gap(2.0)
                 .grow(1.0)
                 .min_w(0.0)
-                .child(text(title.to_owned()).key(title_key.to_owned()).font(TextStyle::new(l.t.px("text-control"), 500.0)).color(l.c("text-name")).truncate())
+                .child(text(title.to_owned()).key(title_key.to_owned()).font(TextStyle { size: l.t.px("text-control"), weight: 500.0, line_height: 0.0, ..l.ty.body }).color(l.c("text-name")).truncate())
                 .child(meta_text),
         )
 }
@@ -1273,7 +1273,7 @@ fn empty_shelf(s: &State, p: &Palette) -> El {
                 // App.tsx's menu says why on a conversation with nothing typed in it; here the button says it.
                 None => save.help("Nothing here was typed by you"),
             };
-            let caption = TextStyle::new(l.t.px("text-mono-caption"), 400.0).mono();
+            let caption = TextStyle { size: l.t.px("text-mono-caption"), weight: 400.0, line_height: 0.0, ..l.ty.mono };
             let mut line = row()
                 .key(format!("routine-savable-row-{id}"))
                 .gap(l.t.px("space-3"))
@@ -1298,7 +1298,7 @@ fn empty_shelf(s: &State, p: &Palette) -> El {
                     open_button(&item.row.title, id.clone(), p)
                         .key(format!("routine-savable-{id}"))
                         .help(item.row.title.clone())
-                        .font(TextStyle::new(l.t.px("text-control"), 400.0))
+                        .font(TextStyle { size: l.t.px("text-control"), weight: 400.0, line_height: 0.0, ..l.ty.body })
                         .color(l.c("text-primary"))
                         .padding(0.0)
                         .truncate()

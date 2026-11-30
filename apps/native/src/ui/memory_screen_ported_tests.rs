@@ -383,7 +383,7 @@ fn what_a_suggestion_asks_and_the_lines_under_it_are_muted() {
     assert!(same(stale.text_color.unwrap(), colour(&l, ".lc-memory__stale", "color")));
     assert!(near(memory_was(&l).size, length(&l, decl(".lc-memory__was", "font-size"))));
     let meta = rule(".lc-convcard__meta");
-    assert!(meta.contains("font-size: 12px") && near(MEMORY_META.size, 12.0) && MEMORY_META.family != rune::TextStyle::new(12.0, 400.0).mono().family);
+    assert!(meta.contains("font-size: 12px") && near(MEMORY_META.size, 12.0) && MEMORY_META.family != crate::look::type_::BODY.mono().family);
     assert!(near(memory_text(&l).size, l.t.px("text-body")), "the memory's words at the screen's body size");
 }
 

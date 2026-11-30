@@ -250,7 +250,7 @@ fn a_groups_name_is_the_mono_caption_muted_padded_as_electrons() {
     let group = info(&rt, "palette-group-Go to");
     assert!(same(group.text_color.unwrap(), colour(&l, ".lc-palette__group", "color")));
     let [top, x, bottom, _] = sides(&l, ".lc-palette__group");
-    let style = rune::TextStyle::new(length(&l, decl(".lc-palette__group", "font-size")), decl(".lc-palette__group", "font-weight").parse().unwrap());
+    let style = rune::TextStyle { size: length(&l, decl(".lc-palette__group", "font-size")), weight: decl(".lc-palette__group", "font-weight").parse().unwrap(), line_height: 0.0, ..crate::look::type_::BODY };
     assert!(near(group.rect[3], top + style.line_px() + bottom), "{top} above and {bottom} under: {:?}", group.rect);
     assert!(near(group.rect[0] - list.rect[0], length(&l, decl(".lc-palette__list", "padding"))));
     let first = info(&rt, "palette-label-go-missions");
@@ -286,7 +286,7 @@ fn nothing_matches_is_the_inspectors_empty_line_padded_10() {
     assert_eq!(empty.text.as_deref(), Some("Nothing matches that."));
     assert!(same(empty.text_color.unwrap(), colour(&l, ".lc-inspector__empty", "color")));
     let pad: f32 = PALETTE_TSX.split("style={{ padding: '").nth(1).unwrap().split("px").next().unwrap().parse().unwrap();
-    let style = rune::TextStyle::new(length(&l, decl(".lc-inspector__empty", "font-size")), 400.0);
+    let style = rune::TextStyle { size: length(&l, decl(".lc-inspector__empty", "font-size")), weight: 400.0, line_height: 0.0, ..crate::look::type_::BODY };
     assert!(near(empty.rect[3], 2.0 * pad + style.line_px()), "padded {pad}: {:?}", empty.rect);
 }
 

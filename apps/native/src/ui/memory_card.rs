@@ -65,7 +65,7 @@ pub(crate) fn view(s: &crate::State, mission: Option<&str>, p: &crate::Palette) 
         .child(
             text(summary.clone())
                 .key(format!("memory-card-summary-{mission}"))
-                .font(rune::TextStyle::new(l.t.px("text-description"), 400.0))
+                .font(rune::TextStyle { size: l.t.px("text-description"), weight: 400.0, line_height: 0.0, ..l.ty.body })
                 .color(l.c("text-secondary"))
                 .grow(1.0)
                 .shrink()
