@@ -138,6 +138,9 @@ pub const TEAM_CARD_BRAND: TextStyle = TextStyle::new(17.0, 700.0).tracking(0.14
 /// The control size at 600: `.lc-teamcard__name` (shell.css:22333-22337) and `.lc-primarybutton` (11317-11328).
 pub const CONTROL_STRONG: TextStyle = TextStyle::new(14.0, 600.0);
 
+/// `.lc-release__date` (shell.css:6071-6076): `--lc-text-prose` (15 px, tokens.css:520) at 600, on the body's 1.55 line.
+pub const RELEASE_DATE: TextStyle = TextStyle::new(15.0, 600.0).lh(15.0 * LEADING);
+
 #[cfg(test)]
 #[path = "type_tests.rs"]
 mod type_tests;

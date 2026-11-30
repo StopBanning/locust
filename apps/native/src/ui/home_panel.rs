@@ -2270,111 +2270,104 @@ const TEMPLATES_NOTE: &str = "Each is an ordinary teammate: rename them, change 
 /// AwayList's `SHOWN`: rows of each kind drawn before the rest are counted.
 const AWAY_SHOWN: usize = 6;
 
+/// WhatsNew.tsx `WhatsNew` (shell.css:6045-6049, 6106-6109): a page of builds `--lc-space-4` under the lede, then Show
+/// older versions, a `.lc-button` on the left `--lc-space-6` under the last; shipped without its changelog, the settings
+/// note (`.lc-settings__note`, 12872-12876: the description size in secondary ink). The 10 across keeps the lede's
+/// left edge (settings_panel.rs draws the lede 10 in), one edge as Electron's pane has it.
 pub(super) fn whats_new_settings(s: &State, p: &Palette) -> El {
-    let mut body = col().w_full().gap(8.0).padding(12.0);
+    let l = crate::look::controls::Look::new(p.dark);
     if s.home.changelog.is_empty() {
-        return body.child(
-            text(changelog::EMPTY.to_owned())
-                .font(type_::LABEL)
-                .color(p.muted)
-                .wrap(),
-        );
+        return text(changelog::EMPTY.to_owned()).key("whats-new-empty").font(type_::BODY).color(l.c("text-secondary")).wrap().px(10.0);
     }
-    for entry in s.home.changelog.iter().take(s.home.changelog_shown) {
-        body = body.child(release_notes(entry, p));
+    let mut list = col().w_full().px(10.0).mt(l.t.px("space-4")).key("whats-new");
+    for (index, entry) in s.home.changelog.iter().take(s.home.changelog_shown).enumerate() {
+        list = list.child(release_notes(entry, &l, p, index == 0));
     }
     if s.home.changelog_shown < s.home.changelog.len() {
-        body = body.child(button(changelog::SHOW_OLDER, p).on_press(|s: &mut State| {
-            s.home.changelog_shown =
-                (s.home.changelog_shown + changelog::WHATS_NEW_MORE).min(s.home.changelog.len());
-        }));
+        list = list.child(row().mt(l.t.px("space-6")).child(crate::usage_panel::plain_button(&l, "whats-new-more", changelog::SHOW_OLDER, |s: &mut State| {
+            s.home.changelog_shown = (s.home.changelog_shown + changelog::WHATS_NEW_MORE).min(s.home.changelog.len());
+        })));
     }
-    body
+    list
 }
 
-/// WhatsNew.tsx `ReleaseNotes`: the build's date as its heading (its version when it has none), the version beside it
-/// as a badge, then each group under its label, if it has one, drawn as Markdown.
-fn release_notes(entry: &ChangelogEntry, p: &Palette) -> El {
+/// WhatsNew.tsx `ReleaseNotes` (shell.css:6051-6104): `--lc-space-7` above and under, a hairline over every build but
+/// the first (which starts `--lc-space-4` down); the date (prose size, 600, primary) and the version's mono badge at
+/// either end, `--lc-space-6` apart at least; then each group, its label (12/600 secondary, `--lc-space-2` down, the
+/// round-1 override at 25923-25952) over its Markdown in secondary ink, `--lc-space-2` between them. Rune has no
+/// baseline alignment: the date and the badge stand on one bottom line.
+fn release_notes(entry: &ChangelogEntry, l: &crate::look::controls::Look, p: &Palette, first: bool) -> El {
     let version = entry.version.clone();
-    let heading = entry
-        .date
-        .as_deref()
-        .and_then(changelog::changelog_date)
-        .unwrap_or_else(|| format!("Version {version}"));
-    let mut notes = col().w_full().gap(4.0).key(format!("release-{version}")).child(
-        row()
-            .w_full()
-            .gap(8.0)
-            .center_y()
-            .child(text(heading).font(type_::TITLE).color(p.text).key(format!("release-date-{version}")))
-            .child(
-                text(version.clone())
-                    .font(type_::LABEL.mono())
-                    .color(p.secondary)
-                    .px(6.0)
-                    .py(1.0)
-                    .radius(4.0)
-                    .fill(p.field)
-                    .key(format!("release-version-{version}")),
-            ),
-    );
+    let heading = entry.date.as_deref().and_then(changelog::changelog_date).unwrap_or_else(|| format!("Version {version}"));
+    let head = row()
+        .w_full()
+        .gap(l.t.px("space-6"))
+        .items_end()
+        .child(text(heading).font(type_::RELEASE_DATE).color(l.c("text-primary")).key(format!("release-date-{version}")).shrink().wrap())
+        .child(el().grow(1.0))
+        .child(
+            // `.lc-release__version.lc-mono`: 2 by `--lc-space-3`, a card edge, radius control, the raised fill.
+            text(version.clone())
+                .font(type_::BODY.mono())
+                .color(l.c("text-secondary"))
+                .py(2.0)
+                .px(l.t.px("space-3"))
+                .border(1.0, l.c("border-card"))
+                .radius(l.t.px("radius-control"))
+                .fill(l.c("bg-raised"))
+                .key(format!("release-version-{version}")),
+        );
+    let mut notes = col()
+        .w_full()
+        .gap(l.t.px("space-4"))
+        .pt(l.t.px(if first { "space-4" } else { "space-7" }))
+        .pb(l.t.px("space-7"))
+        .key(format!("release-{version}"))
+        .child(head);
+    if !first {
+        notes = notes.border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline"));
+    }
+    let style = markdown_style(p).text(l.c("text-secondary"));
     for (index, group) in entry.groups.iter().enumerate() {
+        let mut part = col().w_full().gap(l.t.px("space-2")).key(format!("release-group-{version}-{index}"));
         if let Some(label) = &group.label {
-            notes = notes.child(
-                text(label.clone())
-                    .font(type_::LABEL.mono())
-                    .color(p.secondary)
-                    .padding(2.0)
-                    .key(format!("release-label-{version}-{index}")),
-            );
+            part = part.child(text(label.clone()).font(type_::FACT_LABEL).color(l.c("text-secondary")).mt(l.t.px("space-2")).key(format!("release-label-{version}-{index}")));
         }
         // WhatsNew.tsx draws each group through AgentText: its Markdown, never the raw `**`.
-        notes = notes.child(col().w_full().padding(2.0).child(rune_kit::Markdown::new(group.text.clone()).selectable(true).render(&markdown_style(p)).w_full()));
+        part = part.child(rune_kit::Markdown::new(group.text.clone()).selectable(true).render(&style).w_full().key(format!("release-text-{version}-{index}")));
+        notes = notes.child(part);
     }
     notes
 }
 
+/// The splash after a big update (WhatsNew.tsx `WhatsNewSplash`, 86-124): the dialog at `min(620px, 100% - 32px)`
+/// (shell.css:6112-6114), its head with the X, the builds in the body (18 around, 18 between: `.lc-dialog__body`,
+/// 10785-10793), which alone scrolls, and See every version beside Got it in the foot.
 pub(super) fn splash_view(s: &State, p: &Palette) -> El {
-    let mut body = col()
-        .key("whats-new-splash")
-        .label(changelog::SPLASH_TITLE)
-        .w(420.0)
-        .gap(10.0)
-        .padding(16.0)
-        .fill(p.raised)
-        .radius(10.0)
-        .child(
-            row()
-                .w_full()
-                .child(
-                    text(changelog::SPLASH_TITLE.to_owned())
-                        .font(type_::TITLE)
-                        .color(p.text)
-                        .grow(1.0),
-                )
-                .child(button("Close", p).on_press(|s: &mut State| {
-                    s.home.splash_open = false;
-                    s.home.seen_version = Some(s.home.current_version.clone());
-                })),
-        );
-    for entry in &s.home.splash_entries {
-        body = body.child(release_notes(entry, p));
+    let l = crate::look::controls::Look::new(p.dark);
+    let head = crate::usage_panel::dialog_head(&l, changelog::SPLASH_TITLE, None)
+        .child(el().grow(1.0))
+        .child(crate::usage_panel::dialog_close(&l, "whats-new-close", |s: &mut State| {
+            s.home.splash_open = false;
+            s.home.seen_version = Some(s.home.current_version.clone());
+        }));
+    let mut body = col().w_full().padding(18.0).gap(18.0);
+    for (index, entry) in s.home.splash_entries.iter().enumerate() {
+        body = body.child(release_notes(entry, &l, p, index == 0));
     }
-    body.child(
-        row()
-            .gap(8.0)
-            .child(button(changelog::SEE_EVERY, p).on_press(|s: &mut State| {
-                s.home.splash_open = false;
-                s.home.seen_version = Some(s.home.current_version.clone());
-                crate::settings_panel::open(s);
-                s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::WhatsNew);
-                refresh_changelog(s);
-            }))
-            .child(primary(changelog::GOT_IT, p).on_press(|s: &mut State| {
-                s.home.splash_open = false;
-                s.home.seen_version = Some(s.home.current_version.clone());
-            })),
-    )
+    let foot = crate::usage_panel::dialog_foot(&l)
+        .child(crate::usage_panel::plain_button(&l, "whats-new-see-every", changelog::SEE_EVERY, |s: &mut State| {
+            s.home.splash_open = false;
+            s.home.seen_version = Some(s.home.current_version.clone());
+            crate::settings_panel::open(s);
+            s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::WhatsNew);
+            refresh_changelog(s);
+        }))
+        .child(crate::usage_panel::dialog_primary(&l, "whats-new-got-it", changelog::GOT_IT, false).on_press(|s: &mut State| {
+            s.home.splash_open = false;
+            s.home.seen_version = Some(s.home.current_version.clone());
+        }));
+    crate::usage_panel::dialog_frame(&l, "whats-new-splash", 620.0, changelog::SPLASH_TITLE, head, body, Some(foot))
 }
 
 pub(super) fn home_scene(s: &mut State) {
@@ -3106,3 +3099,7 @@ mod home_account_marks_case_tests;
 #[cfg(test)]
 #[path = "home_ready_count_tests.rs"]
 mod home_ready_count_tests;
+
+#[cfg(test)]
+#[path = "whats_new_look_tests.rs"]
+mod whats_new_look_tests;
