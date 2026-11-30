@@ -630,24 +630,6 @@ fn label_wall_seconds(now: f64) -> f64 {
 
 fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
-    // Ended ledgers stop reading disk. Refresh their date label on the clock alone.
-    if let Some(pane) = s.ledger.as_mut() {
-        let minute = (label_wall_seconds(now).floor() as i64).div_euclid(60);
-        if pane.snapshot.started_label.is_some() {
-            if pane.snapshot.started_label_minute != minute {
-                let local_now = bench_now().map_or_else(chrono::Local::now, |now| now.with_timezone(&chrono::Local));
-                let label = locust_core::time_marker::started_label(&pane.snapshot.started_at, local_now.naive_local());
-                changed |= pane.snapshot.started_label != label;
-                pane.snapshot.started_label = label;
-                pane.snapshot.started_label_minute = minute;
-            }
-            // One wake a minute, just after the next minute begins, however many polls ask (speed-3 row 3): a wake
-            // 60 s on from every poll brought every frame of a busy minute back the next minute, and the next.
-            if let Some(wake) = working_shimmer::next_grid_wake(label_wall_seconds(now), 1.0 / 60.0, &mut s.minute_wake) {
-                tx.wake_after(wake + MINUTE_LATE);
-            }
-        }
-    }
     if let Some(result) = s.ledger_job.take() {
         match result {
             Ok((worker, mut snapshot, cold, calls)) => {
@@ -734,9 +716,6 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     pane.worker = Some(worker);
                     pane.snapshot = snapshot;
                     pane.cold_tip = Some((pane.snapshot.tip.clone(), cold));
-                    if pane.snapshot.started_label.is_some() {
-                        tx.wake_after(Duration::from_secs(60));
-                    }
 
                     if timed_out {
                         s.status = "No new reply yet".into();
@@ -811,6 +790,22 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     pane.worker = Some(worker);
                 }
             }
+        }
+    }
+
+    // The first read arms the same minute boundary as later polls, even after the ledger stops reading disk.
+    if let Some(pane) = s.ledger.as_mut().filter(|pane| pane.snapshot.started_label.is_some()) {
+        let wall = label_wall_seconds(now);
+        let minute = (wall.floor() as i64).div_euclid(60);
+        if pane.snapshot.started_label_minute != minute {
+            let local_now = bench_now().map_or_else(chrono::Local::now, |now| now.with_timezone(&chrono::Local));
+            let label = locust_core::time_marker::started_label(&pane.snapshot.started_at, local_now.naive_local());
+            changed |= pane.snapshot.started_label != label;
+            pane.snapshot.started_label = label;
+            pane.snapshot.started_label_minute = minute;
+        }
+        if let Some(wake) = working_shimmer::next_grid_wake(wall, 1.0 / 60.0, &mut s.minute_wake) {
+            tx.wake_after(wake + MINUTE_LATE);
         }
     }
 
@@ -997,6 +992,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.import_dialog.import_job.set_waker(waker.clone());
     s.image_cache = Some(Arc::new(ImageCache::new(waker.clone())));
     s.ledger_job.set_waker(waker.clone());
+    s.limits_job.set_waker(waker.clone());
     s.pet_picks.thumbs_job.set_waker(waker.clone());
     s.pet_picks.list_job.set_waker(waker.clone());
     s.pet_picks.add_job.set_waker(waker.clone());
@@ -1320,10 +1316,11 @@ fn take_turn_pick(s: &mut State, teammate: &str) -> Option<TurnPick> {
     s.picks.remove(teammate)
 }
 
-/// Setup's read of which runtimes are at their limit (`limits_job`, started in `load_composer_store`), once it lands.
-/// Until then the composer treats no runtime as limited, as it does with no ledger.
+/// A quota read from setup or an AI agents refresh, once the worker has finished.
 fn take_limits(s: &mut State) -> bool {
-    let Some(limited) = s.limits_job.take() else { return false };
+    let Some(mut limited) = s.limits_job.take() else { return false };
+    let now = chrono::Utc::now().timestamp_millis();
+    limited.retain(|_, said| !locust_core::limits::limit_has_reset(said, now));
     s.limited_runtimes = limited;
     true
 }
@@ -4315,3 +4312,5 @@ mod window_placement_tests;
 mod bench_replay_tests;
 #[cfg(test)]
 mod main_headless_replay_tests;
+#[cfg(test)]
+mod main_ledger_wake_tests;
