@@ -65,6 +65,7 @@ pub struct TextEdit {
     revealed: bool,
     /// Mirrors the field's `El::single_line()`; the runtime sets it before each edit.
     line_mode: LineMode,
+    max_utf16: Option<usize>,
     /// Formatting keys and rich paste are on (see [`TextEdit::rich`]).
     rich: bool,
     /// The mark kinds this field keeps, one bit per [`Mark::kind_order`]; `None` keeps all.
@@ -163,6 +164,7 @@ impl TextEdit {
             secure: false,
             revealed: false,
             line_mode: LineMode::Default,
+            max_utf16: None,
             rich: false,
             allowed_marks: None,
             allowed_blocks: None,
@@ -715,6 +717,24 @@ impl TextEdit {
         self.replace(self.range(), s, false);
     }
 
+    /// Limits plain text input in UTF-16 code units, as HTML's `maxlength` does.
+    /// Existing app-provided values and undo history are not rewritten.
+    pub fn max_utf16(mut self, limit: usize) -> Self {
+        self.max_utf16 = Some(limit);
+        self
+    }
+
+    fn bounded_insert<'a>(&self, a: usize, b: usize, s: &'a str) -> &'a str {
+        let Some(limit) = self.max_utf16 else { return s };
+        let held = self.text[..a].encode_utf16().count() + self.text[b..].encode_utf16().count();
+        let mut left = limit.saturating_sub(held);
+        for (i, c) in s.char_indices() {
+            let Some(rest) = left.checked_sub(c.len_utf16()) else { return &s[..i] };
+            left = rest;
+        }
+        s
+    }
+
     pub(crate) fn set_single_line(&mut self, single_line: bool) {
         self.line_mode = if single_line { LineMode::Single } else { LineMode::Multi };
     }
@@ -940,6 +960,9 @@ impl TextEdit {
             (a, b) = (0, self.text.len());
         }
         if self.secure {
+            let bounded = self.bounded_insert(a, b, s);
+            if !s.is_empty() && bounded.is_empty() { return; }
+            let s = bounded;
             let mut next = String::with_capacity(self.text.len() - (b - a) + s.len());
             next.push_str(&self.text[..a]);
             next.push_str(s);
@@ -953,6 +976,9 @@ impl TextEdit {
         self.sync_invariants();
         // Backspace or Delete next to a pill, or a selection into one, takes it whole.
         let (a, b) = self.cover_pills(a, b);
+        let bounded = self.bounded_insert(a, b, s);
+        if !s.is_empty() && bounded.is_empty() { return; }
+        let s = bounded;
         if !typing { self.break_history_group(); }
         if &self.text[a..b] == s
             && self.pending.is_none()

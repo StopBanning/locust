@@ -7,10 +7,11 @@
 use super::*;
 use locust_core::compare::{CompareRoute, shuffled_columns};
 use locust_core::engine_api::api;
+use locust_core::interview::MAX_TEAMMATE_INSTRUCTIONS;
 use locust_core::native::{self, Origin, SlotOrigin};
 use locust_core::skill_runtimes::takes_skills;
 use locust_core::tune::{
-    TUNE_DRAFT_COST, TUNE_FALLBACK, TUNE_SKILL_INCOMPLETE, TuneEdit, TuneSkill, current_drafts,
+    TUNE_FALLBACK, TUNE_SKILL_INCOMPLETE, TuneEdit, TuneSkill, current_drafts,
     parse_tune_drafts, repeats_of, tune_draft_prompt, tune_refusal, tune_routes, validate_tune_skill,
 };
 use locust_core::tune_lesson_store;
@@ -24,7 +25,7 @@ pub(super) struct TuneCardState {
     pub(super) account: Option<String>,
     pub(super) effort: Option<String>,
     pub(super) mode: String,
-    pub(super) current_instructions: String,
+    pub(super) current_instructions: TextEdit,
     pub(super) takes_skills: bool,
     pub(super) ask: TextEdit,
     pub(super) summary: String,
@@ -47,6 +48,10 @@ fn text_edit(val: &str) -> TextEdit {
     let mut t = TextEdit::default();
     t.replace_text(val);
     t
+}
+
+fn instruction_edit(value: &str) -> TextEdit {
+    text_edit(value).max_utf16(MAX_TEAMMATE_INSTRUCTIONS)
 }
 
 pub(super) fn read_teammate_saved(
@@ -295,13 +300,13 @@ pub(super) fn open_from_composer(s: &mut State) {
         account,
         effort,
         mode,
-        current_instructions: current_inst,
+        current_instructions: instruction_edit(&current_inst),
         takes_skills: skills,
-        ask: text_edit(&ask_seed),
+        ask: text_edit(&ask_seed).max_utf16(native::MAX_PROMPT_LENGTH),
         summary: drafts.summary,
-        work_inst: text_edit(&drafts.work.instructions),
+        work_inst: instruction_edit(&drafts.work.instructions),
         work_why: drafts.work.why,
-        know_inst: text_edit(&drafts.know.instructions),
+        know_inst: instruction_edit(&drafts.know.instructions),
         know_why: drafts.know.why,
         know_skill_mode: false,
         skill_name: text_edit(""),
@@ -363,13 +368,16 @@ pub(super) fn poll(s: &mut State) -> bool {
             card.skill_name.replace_text(sk.name);
             card.skill_desc.replace_text(sk.description);
             card.skill_body.replace_text(sk.body);
-            card.know_inst.replace_text(&card.current_instructions);
+            card.know_inst.replace_text(&card.current_instructions.text);
         } else {
             card.know_skill_mode = false;
             card.know_inst.replace_text(parsed.know.instructions);
         }
         card.draft_note = None;
     } else {
+        // Electron's fallback copies the current value, even if it was edited during drafting.
+        card.work_inst.replace_text(&card.current_instructions.text);
+        card.know_inst.replace_text(&card.current_instructions.text);
         card.draft_note = Some(TUNE_FALLBACK.to_owned());
     }
     card.drafting = false;
@@ -414,8 +422,8 @@ pub(super) fn build_tune_routes(card: &TuneCardState) -> Result<(String, Vec<Com
         return Err("Write what you want all three setups to answer.".into());
     }
     let work_txt = card.work_inst.text.trim().to_owned();
-    if work_txt.is_empty() || work_txt.contains('\0') || work_txt.chars().count() > 4_000 {
-        return Err("How it works instructions must be 1 to 4,000 characters.".into());
+    if work_txt.contains('\0') || work_txt.encode_utf16().count() > MAX_TEAMMATE_INSTRUCTIONS {
+        return Err("How it works instructions must be at most 4,000 characters and contain no NUL.".into());
     }
     let work = TuneEdit {
         instructions: work_txt,
@@ -432,14 +440,14 @@ pub(super) fn build_tune_routes(card: &TuneCardState) -> Result<(String, Vec<Com
             return Err(why);
         }
         TuneEdit {
-            instructions: card.current_instructions.clone(),
+            instructions: card.current_instructions.text.clone(),
             why: card.know_why.clone(),
             skill: Some(sk),
         }
     } else {
         let know_txt = card.know_inst.text.trim().to_owned();
-        if know_txt.is_empty() || know_txt.contains('\0') || know_txt.chars().count() > 4_000 {
-            return Err("What it knows instructions must be 1 to 4,000 characters.".into());
+        if know_txt.contains('\0') || know_txt.encode_utf16().count() > MAX_TEAMMATE_INSTRUCTIONS {
+            return Err("What it knows instructions must be at most 4,000 characters and contain no NUL.".into());
         }
         TuneEdit {
             instructions: know_txt,
@@ -453,7 +461,7 @@ pub(super) fn build_tune_routes(card: &TuneCardState) -> Result<(String, Vec<Com
         card.account.as_deref(),
         card.effort.as_deref(),
         Some(&card.mode),
-        &card.current_instructions,
+        &card.current_instructions.text,
         &work,
         &know,
     );
@@ -464,6 +472,9 @@ pub(super) fn run_all_three(s: &mut State) {
     let Some(card) = s.tune_card.clone() else {
         return;
     };
+    if card.drafting {
+        return;
+    }
     let (ask, routes) = match build_tune_routes(&card) {
         Ok(ok) => ok,
         Err(why) => {
@@ -488,6 +499,22 @@ pub(super) fn run_all_three(s: &mut State) {
     }
 }
 
+// shared/tune.ts TUNE_DRAFT_COST.
+const TUNE_DRAFT_COST: &str = "Opening /tune starts one side turn on this model to draft the edits. The three comparison runs start only when you press Run all three.";
+
+fn instruction_count(l: &crate::look::controls::Look, words: &TextEdit, limit: usize) -> El {
+    text(format!("{} / {limit}", words.text.encode_utf16().count())).font(l.ty.body).color(l.c("text-muted"))
+}
+
+fn trial_warning(card: &TuneCardState) -> String {
+    let model = locust_core::teammate_tooltip::route_model_name(&card.runtime, &card.model);
+    // App.tsx:4935: only OpenCode's free model IDs make the up-front free promise.
+    let tail = card.model.rsplit(['-', '/']).next();
+    let free = card.runtime == "opencode" && tail.is_some_and(|word| word.eq_ignore_ascii_case("free"));
+    let cost = if free { "free." } else { "counts against your plan three times." };
+    format!("Three runs of {model} — {cost} Each works in its own copy where Compare supports one; you choose what to keep.")
+}
+
 pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     let card = s.tune_card.as_ref()?;
     let l = crate::look::controls::Look::new(p.dark);
@@ -502,12 +529,12 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
         None
     };
     let setups = vec![
-        ("Current".to_owned(), Some(card.current_instructions.clone()), None),
+        ("Current".to_owned(), Some(card.current_instructions.text.clone()), None),
         ("How it works".to_owned(), Some(card.work_inst.text.clone()), None),
         (
             "What it knows".to_owned(),
             if know_skill.is_some() {
-                Some(card.current_instructions.clone())
+                Some(card.current_instructions.text.clone())
             } else {
                 Some(card.know_inst.text.clone())
             },
@@ -548,17 +575,8 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
                         s.tune_card = None;
                     }),
                 ),
-        )
-        .child(text(TUNE_DRAFT_COST).font(l.ty.label).color(p.muted).wrap());
-
-    if card.drafting {
-        modal = modal.child(
-            text("Drafting two ideas…")
-                .key("tune-drafting")
-                .font(l.ty.body)
-                .color(p.amber),
         );
-    }
+
     if let Some(note) = &card.draft_note {
         modal = modal.child(
             text(note.clone())
@@ -589,16 +607,18 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
                 .fill(p.field)
                 .color(p.text)
                 .on_edit(|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").ask),
+        )
+        .child(
+            text(format!("{TUNE_DRAFT_COST} {}", if card.drafting {
+                "Drafting the two edits…"
+            } else {
+                "Review and edit all three before running. Keeping Current is a valid outcome."
+            }))
+            .font(l.ty.body.lh(19.5)).color(p.muted).wrap(),
         );
 
     let mut cols = row().w_full().gap(10.0);
 
-    // Column 1: Current (read-only display)
-    let cur_text = if card.current_instructions.trim().is_empty() {
-        "No standing instructions saved yet.".to_owned()
-    } else {
-        card.current_instructions.clone()
-    };
     cols = cols.child(
         col()
             .key("tune-current-box")
@@ -609,8 +629,22 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
             .fill(p.bg)
             .border(1.0, p.hairline)
             .child(text("Current").font(rune::TextStyle::new(13.0, 600.0)).color(p.text))
-            .child(text("Unchanged baseline").font(l.ty.label).color(p.muted))
-            .child(text(cur_text).font(l.ty.body).color(p.secondary).wrap()),
+            .child(text("The teammate’s own standing instructions. Empty is allowed.").font(l.ty.body).color(p.muted).wrap())
+            .child(
+                rune::auto_grow(text_input(&card.current_instructions, type_::BODY)
+                    .key("tune-current-input")
+                    .label("Current instructions")
+                    .w_full()
+                    .padding(8.0)
+                    .fill(p.field)
+                    .color(p.text)
+                    .on_edit(|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").current_instructions)
+                    .on_submit(|s: &mut State, _| {
+                        if let Some(card) = &mut s.tune_card { card.current_instructions.insert("\n"); }
+                    })
+                    .wrap_anywhere(), 2, 8),
+            )
+            .child(instruction_count(&l, &card.current_instructions, MAX_TEAMMATE_INSTRUCTIONS)),
     );
 
     // Column 2: How it works
@@ -644,16 +678,18 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
         work_col = work_col.child(text(card.work_why.clone()).font(l.ty.label).color(p.muted).wrap());
     }
     work_col = work_col.child(
-        text_input(&card.work_inst, type_::BODY)
+        rune::auto_grow(text_input(&card.work_inst, type_::BODY)
             .key("tune-work-input")
             .label("How it works instructions")
+            .disabled(card.drafting)
             .w_full()
             .padding(8.0)
             .fill(p.field)
             .color(p.text)
-            .on_edit(|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").work_inst),
+            .on_edit(|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").work_inst)
+            .wrap_anywhere(), 2, 8),
     );
-    cols = cols.child(work_col);
+    cols = cols.child(work_col.child(instruction_count(&l, &card.work_inst, MAX_TEAMMATE_INSTRUCTIONS)));
 
     // Column 3: What it knows (instructions or skill)
     let mut know_hdr = row()
@@ -744,19 +780,28 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
             );
     } else {
         know_col = know_col.child(
-            text_input(&card.know_inst, type_::BODY)
+            rune::auto_grow(text_input(&card.know_inst, type_::BODY)
                 .key("tune-know-input")
                 .label("What it knows instructions")
+                .disabled(card.drafting)
                 .w_full()
                 .padding(8.0)
                 .fill(p.field)
                 .color(p.text)
-                .on_edit(|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").know_inst),
+                .on_edit(|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").know_inst)
+                .wrap_anywhere(), 2, 8),
         );
     }
-    cols = cols.child(know_col);
+    let (counted, limit) = if card.know_skill_mode && card.takes_skills {
+        (&card.skill_body, locust_core::tune::MAX_SKILL_BODY)
+    } else {
+        (&card.know_inst, MAX_TEAMMATE_INSTRUCTIONS)
+    };
+    cols = cols.child(know_col.child(instruction_count(&l, counted, limit)));
 
-    modal = modal.child(cols);
+    modal = modal.child(cols).child(
+        text(trial_warning(card)).font(l.ty.control.lh(21.0)).color(p.secondary).wrap(),
+    );
     if let Some(prob) = &card.problem {
         modal = modal.child(text(prob.clone()).key("tune-problem").font(l.ty.body).color(p.red).wrap());
     }
@@ -802,13 +847,13 @@ pub(super) fn sample_card(runtime: &str) -> TuneCardState {
         account: None,
         effort: None,
         mode: "ask".into(),
-        current_instructions: "Be concise.".into(),
+        current_instructions: instruction_edit("Be concise."),
         takes_skills: takes_skills(Some(runtime)),
-        ask: text_edit("Check this patch."),
+        ask: text_edit("Check this patch.").max_utf16(native::MAX_PROMPT_LENGTH),
         summary: String::new(),
-        work_inst: text_edit("Step 1: check tests."),
+        work_inst: instruction_edit("Step 1: check tests."),
         work_why: "process".into(),
-        know_inst: text_edit("Remember edge cases."),
+        know_inst: instruction_edit("Remember edge cases."),
         know_why: "domain".into(),
         know_skill_mode: false,
         skill_name: text_edit(""),
@@ -907,3 +952,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+#[path = "tune_current_tests.rs"]
+mod current_tests;
