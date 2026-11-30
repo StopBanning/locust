@@ -26,6 +26,8 @@ impl Default for ElementInfo {
             blur: 0.0,
             radius: 0.0,
             fill: Color::TRANSPARENT,
+            border: Color::TRANSPARENT,
+            border_width: 0.0,
             text_color: None,
             hover: 0.0,
             press: 0.0,

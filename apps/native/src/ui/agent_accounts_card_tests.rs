@@ -408,3 +408,82 @@ fn the_accounts_scenes_draw_every_state_on_screen_in_both_themes() {
     }
     let _ = std::fs::remove_dir_all(std::env::temp_dir().join(format!("locust-accounts-scene-{}", std::process::id())));
 }
+
+const SHELL_CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+
+/// The declaration `name` in Electron's rule for `selector`, read from shell.css.
+fn electron_rule(selector: &str, name: &str) -> &'static str {
+    let start = SHELL_CSS.rfind(&format!("\n{selector} {{")).unwrap_or_else(|| panic!("no {selector} in shell.css")) + selector.len() + 3;
+    let rule = SHELL_CSS[start..].split('}').next().unwrap();
+    rule.lines().map(str::trim).find_map(|l| l.strip_prefix(&format!("{name}:"))).unwrap_or_else(|| panic!("no {name} in {selector}")).trim().trim_end_matches(';')
+}
+
+/// The token a `var(--lc-NAME)` names.
+fn token(value: &str) -> &str {
+    let at = value.find("var(--lc-").unwrap_or_else(|| panic!("no var in {value}")) + "var(--lc-".len();
+    value[at..].split(')').next().unwrap()
+}
+
+fn a11y_node<'a>(node: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+    if node["key"] == key {
+        return Some(node);
+    }
+    node["children"].as_array()?.iter().find_map(|child| a11y_node(child, key))
+}
+
+fn said_disabled(rt: &Runtime<State>, key: &str) -> bool {
+    let tree = rt.accessibility_json();
+    let node = a11y_node(&tree, key).unwrap_or_else(|| panic!("{key} is not in the accessibility tree"));
+    node["states"].as_array().is_some_and(|states| states.iter().any(|s| s == "disabled"))
+}
+
+// Under the same Electron case as the test above: Electron's Add is a `<button disabled>`: a screen reader hears it as unavailable, not only sees it faded.
+#[test]
+fn under_the_organization_s_policy_add_another_account_tells_a_screen_reader_it_is_unavailable() {
+    let _reset = test_guard();
+    let root = scratch("accounts-policy-a11y");
+    let added = Accounts::new(&root, Arc::new(|_, _, _, _| Ok(Box::new(|| {}) as Cancel)), Box::new(|| None), Box::new(|_, _| false));
+    added.add("codex", "Work").unwrap();
+    let mut rt = agents_page(&root, added);
+    assert!(!said_disabled(&rt, "account-add-another-codex"), "without a policy Add is available");
+    let mut policy = locust_core::org_policy::PolicyState { path: "/policy.json".into(), present: true, policy: Default::default(), error: None };
+    policy.policy.insert("accounts".into(), serde_json::json!(false));
+    locust_core::org_policy::use_policy_on_this_thread(Some(policy));
+    rt.update(|_, _| {});
+    settle(&mut rt);
+    assert!(said_disabled(&rt, "account-add-another-codex"), "under the policy Add says it is unavailable");
+    locust_core::org_policy::use_policy_on_this_thread(None);
+    clear_accounts();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// shell.css `.lc-agentaccounts__confirm` and `.lc-agentaccounts__add`, read here rather than retyped.
+#[test]
+fn the_remove_question_s_edge_and_the_gap_above_add_are_electron_s() {
+    let edge = electron_rule(".lc-agentaccounts__confirm", "border");
+    assert!(edge.starts_with("1px solid"), "{edge}");
+    for dark in [true, false] {
+        let l = crate::look::controls::Look::new(dark);
+        assert_eq!(super::confirm_edge(&l), l.c(token(edge)), "dark={dark}");
+    }
+    let _reset = test_guard();
+    let root = scratch("accounts-add-gap");
+    let added = Accounts::new(&root, Arc::new(|_, _, _, _| Ok(Box::new(|| {}) as Cancel)), Box::new(|| None), Box::new(|_, _| false));
+    let work = added.add("codex", "Work").unwrap().id;
+    let mut rt = agents_page(&root, added);
+    let want = crate::look::controls::Look::new(true).t.px(token(electron_rule(".lc-agentaccounts__add", "margin-top")));
+    let ([_, rule_y, _, rule_h], _) = rt.presented(&format!("account-rule-{}", &work[8..16])).unwrap();
+    let ([_, add_y, _, _], _) = rt.presented("account-add-another-codex").unwrap();
+    assert!((add_y - (rule_y + rule_h) - want).abs() < 0.5, "gap {} where Electron's is {want}", add_y - (rule_y + rule_h));
+    // The question as drawn: its ring is the edge above, one point wide, in both themes.
+    click(&mut rt, &format!("account-remove-{}", &work[8..16]));
+    for dark in [true, false] {
+        rt.update(move |s, _| s.appearance = Some(dark));
+        settle(&mut rt);
+        let l = crate::look::controls::Look::new(dark);
+        let asked = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("account-remove-confirm")).expect("the question is drawn");
+        assert_eq!((asked.border, asked.border_width), (l.c(token(edge)), 1.0), "dark={dark}");
+    }
+    clear_accounts();
+    let _ = std::fs::remove_dir_all(&root);
+}

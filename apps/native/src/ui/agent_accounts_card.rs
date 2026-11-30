@@ -171,7 +171,7 @@ fn add_another(l: &crate::look::controls::Look, key: String, disabled: bool) -> 
         let ease = rune::Curve::tween(0.14, rune::Easing::EASE);
         e = e.hover(l.c("hover-surface")).hover_border(l.c("hover-border")).hover_motion(ease, ease).press_scale(0.98);
     }
-    e.focusable(!disabled).focus_ring(2.0, 2.0, l.c("focus-ring")).role("button").label(WORDS).disabled(disabled).key(key).self_start().mt(8.0)
+    e.focusable(!disabled).focus_ring(2.0, 2.0, l.c("focus-ring")).role("button").label(WORDS).disabled(disabled).key(key).self_start().mt(l.t.px("space-4")) // shell.css .lc-agentaccounts__add margin-top
 }
 
 /// A button that can be refused (`disabled={busy || blocked}`): drawn faded and given nothing to do, as a disabled
@@ -242,6 +242,11 @@ fn choose_account_on_chip(s: &mut State) {
     }
 }
 
+/// shell.css `.lc-agentaccounts__confirm` border: 1px solid var(--lc-border-hairline).
+pub(super) fn confirm_edge(l: &crate::look::controls::Look) -> rune::Color {
+    l.c("border-hairline")
+}
+
 fn remove_confirmation(s: &State, l: &crate::look::controls::Look, removing: &Account) -> El {
     let id = removing.id.clone();
     let home = accounts(s).map(|a| a.home_for(&removing.id).display().to_string());
@@ -250,7 +255,7 @@ fn remove_confirmation(s: &State, l: &crate::look::controls::Look, removing: &Ac
         .gap(6.0)
         .padding(12.0)
         .radius(8.0)
-        .border(1.0, l.c("border-hairline"))
+        .border(1.0, confirm_edge(l))
         .key("account-remove-confirm")
         .role("alertdialog")
         .label(format!("Remove {}?", removing.name))
