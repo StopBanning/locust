@@ -1568,3 +1568,49 @@ pub(super) fn thread_steps_scene(s: &mut State) {
     }
     s.flight = None;
 }
+
+/// The words of the `thread-failed` scene's turn: a step of two commands, one of them failing, then a lone command that
+/// fails with a description. scripts/electron-refs.mjs's `failed` turn carries the same events.
+pub(super) const THREAD_FAILED_PROMPT: &str = "Run the tests and the build.";
+
+/// A finished turn whose steps failed, dark: the step lines' outcomes ("1 failed") and a lone failure's "Failed to …"
+/// (ActivityCard.tsx `.lc-steps__extra`, `.lc-steps__text.is-amber`), beside electron-refs.mjs's `failed` turn.
+pub(super) fn thread_failed_scene(s: &mut State) {
+    ledger_scene(s, false, false);
+    let say = |id: &str, words: &str| serde_json::json!({"itemId": id, "operation": "replace", "text": words, "final": true});
+    let rows = [
+        ("run.started", serde_json::json!({})),
+        ("message.delta", say("m1", "Running the tests first.")),
+        ("tool.started", serde_json::json!({"itemId": "c1", "name": "Bash", "command": "npm test"})),
+        ("tool.failed", serde_json::json!({"itemId": "c1", "name": "Bash", "output": "1 failing", "exitCode": 1, "durationMs": 4200})),
+        ("tool.started", serde_json::json!({"itemId": "c2", "name": "Bash", "command": "npm run lint"})),
+        ("tool.completed", serde_json::json!({"itemId": "c2", "name": "Bash", "output": "no problems", "exitCode": 0, "durationMs": 1800})),
+        ("message.delta", say("m2", "One test fails. Now the build.")),
+        ("tool.started", serde_json::json!({"itemId": "c3", "name": "Bash", "title": "Build the release", "command": "npm run build"})),
+        ("tool.failed", serde_json::json!({"itemId": "c3", "name": "Bash", "output": "build failed", "exitCode": 2, "durationMs": 900})),
+        ("message.delta", say("m3", "The build fails too.")),
+        ("run.completed", serde_json::json!({})),
+    ];
+    let mut transcript = ledger::Transcript::default();
+    transcript.apply(
+        rows.into_iter()
+            .enumerate()
+            .map(|(n, (kind, payload))| serde_json::json!({"event": {"sequence": n, "type": kind, "occurredAt": "2026-01-01T00:00:00Z", "payload": payload}}))
+            .collect(),
+    );
+    if let Some(pane) = s.ledger.as_mut() {
+        pane.items = vec![ledger::Item::User(THREAD_FAILED_PROMPT.into())];
+        pane.items.extend(transcript.items);
+        pane.snapshot.items = pane.items.clone();
+        pane.snapshot.running = false;
+        pane.snapshot.turn_metas = vec![ledger::Metadata {
+            mission_id: "synthetic-ledger".into(),
+            prompt: THREAD_FAILED_PROMPT.into(),
+            runtime: "codex".into(),
+            model: "gpt-6.1-sol".into(),
+            ..Default::default()
+        }];
+        pane.after_tip = None;
+    }
+    s.flight = None;
+}

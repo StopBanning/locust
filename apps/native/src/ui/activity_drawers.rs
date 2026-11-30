@@ -5,6 +5,34 @@ use super::*;
 pub(super) const STEP_LINE_PAD_Y: f32 = 2.0;
 
 pub(super) fn disclosure(key: String, label: String, open: bool, p: &Palette) -> El {
+    steps_disclosure(key, label, None, Vec::new(), open, p)
+}
+
+/// `.lc-steps__line`'s gap, `var(--lc-space-3)`: between the words, each outcome, and the arrow.
+pub(super) const STEP_LINE_GAP: f32 = 6.0;
+
+/// A step line's outcomes after its words (ActivityCard.tsx `shownTrace.slice(1)` as `.lc-steps__extra`): each in the
+/// line's own type, never giving way (`flex: none`), led by a muted "·" `--lc-space-3` before it (`::before`), amber
+/// when it says something went wrong (`.lc-steps__extra.is-amber`), else the line's muted ink.
+fn step_extras(key: &str, rest: &[&locust_core::steps_line::Segment], l: &crate::look::controls::Look) -> Vec<El> {
+    rest.iter()
+        .map(|seg| {
+            // A quiet outcome inherits the line's ink, so brightens with it under the pointer; the dot keeps its own.
+            let said = text(seg.text.clone()).font(l.ty.control);
+            let said = if seg.amber { said.color(l.c("amber-text")) } else { said.color(l.c("text-muted")).group_color(l.c("text-secondary")) };
+            row()
+                .key(format!("fold-extra/{key}/{}", seg.key))
+                .center_y()
+                .gap(STEP_LINE_GAP)
+                .child(text("\u{b7}").font(l.ty.control).color(l.c("text-muted")))
+                .child(said)
+        })
+        .collect()
+}
+
+/// The folded step line with its outcomes: the words (amber when the line itself says what failed,
+/// `.lc-steps__text.is-amber`), the outcomes, then the arrow.
+fn steps_disclosure(key: String, label: String, amber: Option<rune::Color>, extras: Vec<El>, open: bool, p: &Palette) -> El {
     // ActivityCard.tsx's folded line (`.lc-steps__line`): the words, then the arrow after them, the line only as wide
     // as what it says, muted, and brighter under the pointer (`:hover { color: var(--lc-text-secondary) }`). The arrow
     // led the words here, so a row read as a tree, and nothing changed under the pointer (REVIEW-visual finding 10).
@@ -12,14 +40,18 @@ pub(super) fn disclosure(key: String, label: String, open: bool, p: &Palette) ->
     let l = crate::look::controls::Look::new(p.dark);
     let chevron = if open { &crate::look::icons::CHEVRON_DOWN } else { &crate::look::icons::CHEVRON_RIGHT };
     let lit = l.c("text-secondary");
+    let words = text(label.clone()).key(format!("fold-words/{key}")).font(l.ty.control).color(amber.unwrap_or(l.c("text-muted")));
+    // Amber words keep their ink under the pointer (`.lc-steps__text.is-amber` outranks the line's hover colour).
+    let words = if amber.is_some() { words } else { words.group_color(lit) };
     row()
         .key(format!("fold/{key}"))
         .self_start()
         .center_y()
-        .gap(6.0)
+        .gap(STEP_LINE_GAP)
         .py(STEP_LINE_PAD_Y)
         .hover_group()
-        .child(text(label.clone()).key(format!("fold-words/{key}")).font(l.ty.control).color(l.c("text-muted")).group_color(lit).shrink().truncate())
+        .child(words.shrink().truncate())
+        .children(extras)
         .child(crate::look::controls::glyph(&l, chevron, 12.0, Some(l.c("text-muted"))).key(format!("fold-arrow/{key}")).group_color(lit))
         .role("button")
         .label(label)
@@ -962,7 +994,11 @@ pub(super) fn activity_group(items: &[ledger::Item], p: &Palette, s: &State, sco
         label.push_str(&locust_core::changes::line_counts(added, removed));
     }
     let rest: Vec<&locust_core::steps_line::Segment> = line.segments[1..].iter().collect();
-    let outcome = (!rest.is_empty()).then(|| (rest.iter().map(|seg| seg.text.as_str()).collect::<Vec<_>>().join(" \u{b7} "), rest.iter().any(|seg| seg.amber) || line.segments[0].amber));
+    let l = crate::look::controls::Look::new(p.dark);
+    // The outcomes ride the line, after its words (`.lc-steps__extra`), never a caption under it (Colin, 29 Nov 22:33:
+    // "tiny captions under rows"); a line that is itself the failure is amber (`.lc-steps__text.is-amber`).
+    let extras = step_extras(&key, &rest, &l);
+    let amber = line.segments[0].amber.then(|| l.c("amber-text"));
     // A thought that is only its headline has nothing to open onto (ActivityCard 0.875, Colin's frame of 13 Nov:
     // "Waiting for script output" opened onto an empty quote bar). The headline is already the line, so such a
     // thought draws nothing inside the step, and a step with nothing else inside is a line with no chevron.
@@ -974,18 +1010,15 @@ pub(super) fn activity_group(items: &[ledger::Item], p: &Palette, s: &State, sco
         // `.lc-steps__line.is-static` (shell.css, 0.875): the same line as the button form, `padding: 2px 0` and the
         // control size, muted, on the reply's edge; only the chevron and the press are gone (Colin, 29 Nov: rows
         // staggered, a static step sat 2 right of the others in smaller type).
-        let l = crate::look::controls::Look::new(p.dark);
-        row().key(format!("fold/{key}")).self_start().py(STEP_LINE_PAD_Y)
-            .child(text(label).key(format!("fold-words/{key}")).font(l.ty.control).color(l.c("text-muted")).shrink().truncate())
+        row().key(format!("fold/{key}")).self_start().center_y().gap(STEP_LINE_GAP).py(STEP_LINE_PAD_Y)
+            .child(text(label).key(format!("fold-words/{key}")).font(l.ty.control).color(amber.unwrap_or(l.c("text-muted"))).shrink().truncate())
+            .children(extras)
     } else {
-        disclosure(key, label, open, p)
+        steps_disclosure(key, label, amber, extras, open, p)
     };
     // Every name whole on hover whenever the line says less than them: a cut name, a count (ActivityCard `hoverTitle`).
     let heading = if line.title != line.segments[0].text { heading.help(line.title.clone()) } else { heading };
     let mut group = col().w_full().gap(4.0).key(group_key).child(heading);
-    if let Some((said, amber)) = &outcome {
-        group = group.child(text(said).font(type_::LABEL).color(if *amber { p.amber } else { p.muted }).w_full());
-    }
     // The pictures the step read or made, under its line whether or not it is open (ThreadImage, laid out as Claude's
     // app shows a turn's screenshots).
     if let Some(strip) = crate::step_pictures::step_picture_strip(s, items, scope, p) {
@@ -1717,3 +1750,7 @@ mod activity_shell_output_sweep_tests;
 #[cfg(test)]
 #[path = "narrow_file_row_case_tests.rs"]
 mod narrow_file_row_case_tests;
+
+#[cfg(test)]
+#[path = "step_extras_tests.rs"]
+mod step_extras_tests;
