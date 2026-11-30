@@ -615,19 +615,25 @@ fn render_file_tree(
     for &i in &folder.files {
         let f = &files[i];
         let (a, d) = f.counts();
-        let badge = kind(&f.path);
+        let path = f.path.clone();
         let display_name = f.path.rsplit('/').next().unwrap_or(&f.path);
+        let l = crate::look::controls::Look::new(p.dark);
+        // ChangesPanel.tsx:357–373 and shell.css:7983–8014. FileTypeIcon is an activity-row detail;
+        // this tree has only a file name and counts.
         out.push(
-            row()
-                .pl(8.0 + depth as f32 * 12.0)
-                .gap(8.0)
-                .center_y()
-                .child(button(format!("{badge}  {display_name}"), p).on_press(
-                    move |s: &mut State| {
-                        s.changes.folded.remove(&i);
-                    },
-                ))
-                .child(line_count_marks_at(a, d, p, 11.0, type_::LEADING)),
+            row().w_full().pl(20.0 + depth as f32 * 12.0).pr(8.0).py(3.0).gap(6.0).center_y()
+                .focusable(true).role("button").label(display_name.to_owned()).help(path.clone())
+                .key(format!("changes-tree-file-{i}"))
+                .hover(l.c("hover-surface"))
+                .child(text(display_name.to_owned()).font(l.ty.body).color(l.c("text-secondary")).grow(1.0).truncate())
+                .child(line_count_marks_at(a, d, p, 11.0, type_::LEADING))
+                .on_press_tx(move |s: &mut State, tx| {
+                    // A refresh can reorder rows between drawing the tree and pressing it.
+                    let Some(Ok(diff)) = &s.changes.diff else { return };
+                    let Some(active) = diff.files.iter().position(|file| file.path == path) else { return };
+                    s.changes.folded.remove(&active);
+                    tx.scroll_into_view_in("changes-diffs", format!("changes-file-{active}"));
+                }),
         );
     }
 }
@@ -1068,59 +1074,6 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             body.key("changes-diffs").grow(1.0).min_w(0.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }),
         ))
 }
-fn kind(path: &str) -> &'static str {
-    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-    let Some((stem, ext)) = name.rsplit_once('.') else {
-        return "▫";
-    };
-    if stem.is_empty() {
-        return "▫";
-    }
-    match ext.to_lowercase().as_str() {
-        "js" => "JS",
-        "mjs" => "JS",
-        "cjs" => "JS",
-        "jsx" => "JS",
-        "ts" => "TS",
-        "mts" => "TS",
-        "cts" => "TS",
-        "tsx" => "TS",
-        "py" => "PY",
-        "rs" => "RS",
-        "go" => "GO",
-        "java" => "JV",
-        "kt" => "KT",
-        "swift" => "SW",
-        "rb" => "RB",
-        "php" => "PH",
-        "cs" => "C#",
-        "c" => "C",
-        "h" => "H",
-        "cpp" => "C+",
-        "hpp" => "H+",
-        "html" => "<>",
-        "htm" => "<>",
-        "vue" => "V",
-        "svelte" => "S",
-        "css" => "#",
-        "scss" => "#",
-        "sass" => "#",
-        "json" => "{}",
-        "jsonl" => "{}",
-        "yml" => "YM",
-        "yaml" => "YM",
-        "toml" => "TM",
-        "sh" => "$",
-        "bash" => "$",
-        "ps1" => "$",
-        "bat" => "$",
-        "cmd" => "$",
-        "sql" => "SQ",
-        "md" | "mdx" | "txt" | "rst" | "csv" | "log" => "▤",
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "ico" | "bmp" | "avif" => "▧",
-        _ => "▫",
-    }
-}
 pub(super) fn scene(s: &mut State) {
     team_scene(s);
     s.changes = Panel {
@@ -1295,3 +1248,7 @@ mod line_counts_ported_tests;
 #[cfg(test)]
 #[path = "document_change_port_tests.rs"]
 mod document_change_port_tests;
+
+#[cfg(test)]
+#[path = "changes_tree_file_ported_tests.rs"]
+mod changes_tree_file_ported_tests;
