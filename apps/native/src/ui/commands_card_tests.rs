@@ -57,14 +57,16 @@ fn receipt_words(els: &[rune::ElementInfo]) -> String {
 }
 
 // case: are one row when Locust can tell nothing about them
-// ApprovalCard.tsx:416–433 keeps a single Effects row, including for an ordinary command.
+// Deliberate difference (REVIEW-ui-changes-2026-11-26.md change 5, Colin's yes 26 Nov): Electron keeps a single "Effects:
+// Unknown…" row on every command (ApprovalCard.tsx:416–433); here an ordinary command about which nothing is known draws
+// no Effects row at all, and a careful one keeps the single "Unknown…" row (the next test).
 #[test]
-fn draws_one_unknown_effects_row_when_locust_cannot_tell() {
-    let said = drawn(asked("echo LOCUST-ACP-OK > approved.txt"));
-    assert!(said.contains("Effects: Unknown. Locust cannot tell what a command sends or undo what it does; it can do anything the sandbox allows."), "{said}");
+fn draw_no_effects_row_when_nothing_is_known_and_nothing_is_risky() {
+    let said = drawn(asked("touch hello.txt"));
+    assert!(!said.contains("Effects:"), "{said}");
     assert!(!said.contains("Data sent:"));
     assert!(!said.contains("Reversible:"));
-    assert_eq!(said.matches("Unknown").count(), 1, "{said}");
+    assert!(!said.contains("Unknown"), "{said}");
 }
 
 #[test]

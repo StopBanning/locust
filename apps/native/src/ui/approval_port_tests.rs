@@ -151,7 +151,10 @@ fn the_note_uses_description_size_and_the_cards_twelve_point_insets() {
 fn receipt_keeps_the_definition_lists_margins_and_exact_value_column() {
     // Keep Rune’s measured font on this test thread while the window lays out.
     let _font = rune::text::with_families("Inter", "Inter");
-    let rt = window(render_state(), 800.0);
+    // Change 5 (Colin's yes, 26 Nov) shows the unknown Effects row only for a careful command, so measure one.
+    let mut careful = State::default();
+    careful.pending_approval = Some(request("rm -rf build"));
+    let rt = window(careful, 800.0);
     let head = item(&rt, "approval-head").rect;
     let receipt = item(&rt, "approval-receipt").rect;
     let actions = item(&rt, "approval-actions").rect;
