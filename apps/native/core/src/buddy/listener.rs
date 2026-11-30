@@ -4,10 +4,9 @@
 //! token as a bearer, no `Origin` (a web page), the right method and path. Every accepted request is answered `200`
 //! with an empty body before the buddy's own work runs, so the hook's curl never waits on the buddy. A body too big, or
 //! not a JSON object, is answered the same way and dropped. The accept loop waits in `accept`: no timer, no poll.
-use crate::door::{read_head, refuse, respond, same};
+use crate::door::{bearer, body_length, read_body, read_head, refuse, respond, same};
 use crate::quiet_listener::{accept_until_stopped, join_woken, wake_tcp, OnError};
 use serde_json::Value;
-use std::io::Read;
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -81,11 +80,7 @@ fn handle(mut stream: TcpStream, token: &str, on_event: &(dyn Fn(Value, Option<i
         respond(&mut stream, "400 Bad Request", None);
         return;
     };
-    let supplied = request
-        .header("authorization")
-        .and_then(|a| a.strip_prefix("Bearer "))
-        .filter(|t| t.len() == 64 && t.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
-        .unwrap_or("");
+    let supplied = bearer(&request);
     if !same(supplied, token) {
         refuse(&mut stream, "401 Unauthorized");
         return;
@@ -96,27 +91,14 @@ fn handle(mut stream: TcpStream, token: &str, on_event: &(dyn Fn(Value, Option<i
     }
     let pid = request.header("x-claude-pid").and_then(|p| p.parse::<i32>().ok()).filter(|p| *p > 0);
     // Decided from the header, before any body is read: a body over the limit is answered and dropped.
-    let length = request.header("content-length").and_then(|l| l.parse::<usize>().ok());
-    let Some(length) = length.filter(|l| *l <= BODY_LIMIT && request.header("transfer-encoding").is_none()) else {
+    let Some(length) = body_length(&request, BODY_LIMIT) else {
         refuse(&mut stream, "200 OK");
         return;
     };
-    let mut body = request.rest;
-    let mut chunk = [0u8; 8192];
-    while body.len() < length {
-        if started.elapsed() > Duration::from_secs(30) {
-            respond(&mut stream, "200 OK", None);
-            return;
-        }
-        match stream.read(&mut chunk) {
-            Ok(0) | Err(_) => {
-                respond(&mut stream, "200 OK", None);
-                return;
-            }
-            Ok(n) => body.extend_from_slice(&chunk[..n]),
-        }
-    }
-    body.truncate(length);
+    let Some(body) = read_body(&mut stream, request.rest, length, started) else {
+        respond(&mut stream, "200 OK", None);
+        return;
+    };
     // Answered first: the hook's curl never waits on what the buddy does with the event.
     respond(&mut stream, "200 OK", None);
     let _ = stream.shutdown(Shutdown::Write);

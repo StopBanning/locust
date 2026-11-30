@@ -1,5 +1,5 @@
 use super::*;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Mutex;
 
@@ -145,12 +145,15 @@ fn a_second_buddy_finds_the_port_taken() {
     // Control: once the first has stopped, the port is free again.
     let port = listening.port;
     listening.stop();
-    assert!(start(port, &token, |_, _| {}).is_ok_and(|again| again.port == port && { again.stop(); true }));
+    let again = start(port, &token, |_, _| {}).expect("the port is free after the first stopped");
+    assert_eq!(again.port, port);
+    again.stop();
 }
 
 #[test]
 fn a_bad_pid_header_is_no_pid() {
     let (listening, token, rx) = up();
+    // Control: the last row is a good pid.
     for (value, expected) in [("abc", None), ("-1", None), ("0", None), ("99999999999", None), ("4242", Some(4242))] {
         hook(listening.port, &token, &[&format!("x-claude-pid: {value}")], GOOD);
         assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap().1, expected, "pid header {value:?}");
@@ -162,13 +165,40 @@ fn a_bad_pid_header_is_no_pid() {
 fn the_answer_is_sent_before_the_buddy_finishes() {
     let token = new_token();
     let (release, wait) = std::sync::mpsc::channel::<()>();
-    let wait = Mutex::new(wait);
+    let (entered, started) = std::sync::mpsc::channel::<()>();
+    let (wait, entered) = (Mutex::new(wait), Mutex::new(entered));
     let listening = start(0, &token, move |_, _| {
+        let _ = entered.lock().unwrap().send(());
         let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(10));
     })
     .unwrap();
     // The buddy's work is held up; the answer still comes, and the connection is closed.
     assert_eq!(hook(listening.port, &token, &[], GOOD).0, "HTTP/1.1 200 OK");
+    // Control: the buddy's work did start, and is still waiting.
+    started.recv_timeout(Duration::from_secs(5)).expect("on_event was entered");
     let _ = release.send(());
+    listening.stop();
+}
+
+#[test]
+fn a_post_with_no_length_or_a_chunked_body_is_answered_and_dropped() {
+    let (listening, token, rx) = up();
+    let port = listening.port;
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let head = format!("POST /claude/hook HTTP/1.1\r\nhost: x\r\nauthorization: Bearer {token}\r\n\r\n");
+    stream.write_all(head.as_bytes()).unwrap();
+    stream.write_all(GOOD).unwrap();
+    assert_eq!(read_answer(&mut stream), ("HTTP/1.1 200 OK".to_owned(), String::new()));
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let head = format!("POST /claude/hook HTTP/1.1\r\nhost: x\r\nauthorization: Bearer {token}\r\ntransfer-encoding: chunked\r\n\r\n");
+    stream.write_all(head.as_bytes()).unwrap();
+    stream.write_all(format!("{:x}\r\n", GOOD.len()).as_bytes()).unwrap();
+    stream.write_all(GOOD).unwrap();
+    stream.write_all(b"\r\n0\r\n\r\n").unwrap();
+    assert_eq!(read_answer(&mut stream), ("HTTP/1.1 200 OK".to_owned(), String::new()));
+    // Control: a normal post still works and is the only event the buddy saw.
+    only_the_control_arrived(port, &token, &rx);
     listening.stop();
 }
