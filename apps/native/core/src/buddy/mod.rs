@@ -2,6 +2,7 @@
 
 pub mod board;
 pub mod claude_events;
+pub mod hook_setup;
 pub mod listener;
 pub mod process;
 pub mod stale;
