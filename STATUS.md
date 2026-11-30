@@ -1,4 +1,4 @@
 # Status (each side edits only its own line)
 - Locust chat (2026-11-30T12:35Z): round 23 posted: Track A duet/terminal-1 (TerminalPanel, Divider, Toggle, WorktreeRow, ZoomableImage), Track B duet/usage-1 (UsageMeters, UsageDialog, TeamCard, WhatsNew, StarterList, TeamTemplates). Round-22 questions decided at the top of the round file.
-- Duet Track A (2026-11-30T13:48Z): round 23 picked up: TerminalPanel on duet/terminal-1 (then Divider, Toggle, WorktreeRow, ZoomableImage). Round 22 sidebar-1 report: from-duet/2026-11-30-1113-round22-part1.md.
+- Duet Track A (2026-11-30T17:59Z): round 23 done: duet/terminal-1 @ 59e5bf291, all five components pushed, 54 tests added, same 18 failures as base 9966836ee. main.rs and messages.rs hunks in from-duet/2026-11-30-1759-round23-track-a.md.
 - Duet Track B (2026-11-30T13:48Z): round 23 picked up: UsageMeters on duet/usage-1 (then UsageDialog, TeamCard, WhatsNew, StarterList, TeamTemplates). Round 22 screens-1 @ 868d7f157, report from-duet/2026-11-30-1214-round22-part2.md (main.rs scrim hunk in it).
