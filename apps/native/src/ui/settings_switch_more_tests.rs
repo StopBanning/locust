@@ -228,19 +228,20 @@ fn scout_says_what_it_does_and_its_more_holds_what_off_used_to_say() {
     assert!(text_in(&rt, "more-scout-text").starts_with("Turn it on and Scout joins your team"));
 }
 
+// Electron YourAccountSettings.tsx:93–103 renders the signed-in lede and status together.
 #[test]
-fn your_account_off_says_what_the_switch_does_and_folds_what_off_went_on_to_say() {
+fn your_account_off_keeps_the_status_with_the_switch_without_a_second_fold() {
     use locust_core::your_account::{AccountSyncState, SignedInAccount};
     let mut s = State::default();
     s.settings_panel.account.status.signed_in = Some(SignedInAccount { login: "colin".into() });
     s.settings_panel.account.status.sync = AccountSyncState::Off;
     s.settings_panel.account.status.has_key = true;
-    let mut rt = window(s, SettingsPageId::App);
-    no_line_opens_with_its_state(&rt);
-    assert!(says(&rt, "Keep a copy of this Locust on Locust\u{2019}s relay."));
-    assert!(!says(&rt, crate::your_account_section::SYNC_OFF));
-    press(&mut rt, "more-account-sync");
-    assert_eq!(text_in(&rt, "more-account-sync-text"), crate::your_account_section::SYNC_OFF);
+    let rt = window(s, SettingsPageId::App);
+    let line = text_in(&rt, "account-sync-line");
+    assert!(line.contains("Signed in with GitHub as colin. Keep a copy of this Locust on Locust’s relay."));
+    assert!(line.contains("Off. Your copy stays as it was; turning sync on again needs no new code."));
+    assert!(!has_key(&rt, "more-account-sync"));
+    assert!(!has_key(&rt, "more-account-sync-text"));
 }
 
 #[test]
