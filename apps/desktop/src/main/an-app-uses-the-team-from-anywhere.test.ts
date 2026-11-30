@@ -7,9 +7,9 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { roomCore, type Attachment, type Peer, type RoomHost } from '../../../relay/src/room-core.js'
-import type { RelayFrame } from '../../../relay/src/protocol.js'
+import { MAX_MCP_KEYS, type RelayFrame } from '../../../relay/src/protocol.js'
 import { mcpText } from './locust-mcp-host.js'
-import { computerLabel, createRemoteMcp, REMOTE_MCP_TOOLS } from './remote-mcp.js'
+import { computerLabel, createRemoteMcp, MAX_APPS, REMOTE_MCP_TOOLS } from './remote-mcp.js'
 
 /**
  * AN APP USES THE TEAM FROM ANYWHERE (0.841). Claude on the web connects to Locust through the relay the way MCP signs
@@ -272,6 +272,10 @@ describe('an app from anywhere', () => {
     // Remove: the relay stops answering that app, even if the computer is off from now on.
     await room.remote.remove(room.remote.settings().apps[0]!.id)
     expect(await room.core.mcp.standIn(renewed.access_token!, offline)).toBeUndefined()
+  })
+
+  it('never has more apps than the relay takes keys for: a longer list would be refused whole, and a Remove lost', () => {
+    expect(MAX_APPS).toBeLessThanOrEqual(MAX_MCP_KEYS)
   })
 
   it('lists no key that ran out when it next tells the relay its keys', async () => {
