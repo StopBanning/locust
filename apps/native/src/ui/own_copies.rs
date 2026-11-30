@@ -22,6 +22,8 @@ pub(super) struct OwnCopies {
     pub reason: Option<String>,
     pub list: Vec<WorktreeInfo>,
     pub answers: std::collections::HashMap<String, Answer>,
+    #[cfg(test)]
+    live_fixture: Option<std::sync::Arc<std::sync::Mutex<Vec<String>>>>,
 }
 
 /// Read the folder's copies again (git's own list; a few bounded git calls).
@@ -29,11 +31,25 @@ pub(super) fn reload(s: &mut State, folder: Option<String>) {
     s.settings_panel.own_copies = folder.map(|folder| {
         let manager = Manager::new(std::path::Path::new(&folder));
         let probe = manager.probe();
-        OwnCopies { reason: probe.reason, list: manager.list(), answers: Default::default(), folder }
+        OwnCopies {
+            reason: probe.reason, list: manager.list(), answers: Default::default(), folder,
+            #[cfg(test)]
+            live_fixture: None,
+        }
     });
 }
 
 fn remove(s: &mut State, teammate_id: &str, discard: Option<Vec<String>>) {
+    // A run may start after the row was drawn or after we asked about uncommitted changes.
+    if busy(s, teammate_id) {
+        if let Some(copies) = &mut s.settings_panel.own_copies {
+            copies.answers.insert(teammate_id.to_owned(), Answer {
+                message: "A run is live in that worktree. Stop it first.".into(),
+                changes: None,
+            });
+        }
+        return;
+    }
     let Some(copies) = &s.settings_panel.own_copies else { return };
     let folder = copies.folder.clone();
     let manager = Manager::new(std::path::Path::new(&folder));
@@ -56,10 +72,17 @@ fn name_of(s: &State, teammate_id: &str) -> String {
 /// A run is live in this copy: its teammate owns a running turn.
 pub(super) fn busy(s: &State, teammate_id: &str) -> bool {
     let Some(store) = &s.data else { return false };
-    locust_core::engine_api::api()
-        .running()
+    running_missions(s)
         .iter()
         .any(|mission| locust_core::people::owner_of(store, mission).as_deref() == Some(teammate_id))
+}
+
+fn running_missions(_s: &State) -> Vec<String> {
+    #[cfg(test)]
+    if let Some(live) = _s.settings_panel.own_copies.as_ref().and_then(|c| c.live_fixture.as_ref()) {
+        return live.lock().unwrap().clone();
+    }
+    locust_core::engine_api::api().running()
 }
 
 /// The note under a row whose Remove found uncommitted work (Electron's WorktreeRow, word for word).
@@ -167,3 +190,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
     }
     column
 }
+
+#[cfg(test)]
+#[path = "own_copies_live_tests.rs"]
+mod live_tests;
