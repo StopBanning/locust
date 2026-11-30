@@ -1253,6 +1253,22 @@ impl PhoneAnywhere {
         accepted
     }
 
+    /// The apps' live keys, by hash (remote_mcp's `share`): the relay answers their hello while this computer is off.
+    /// `false` with no room or no line; the next connect tells it again.
+    pub fn mcp_keys(&self, keys: Value) -> bool {
+        let connection = {
+            let st = self.inner.state.lock().unwrap();
+            if !st.saved.as_ref().is_some_and(|held| !held.closing) || !st.connected {
+                return false;
+            }
+            let Some((connection, _)) = st.socket.as_ref() else {
+                return false;
+            };
+            *connection
+        };
+        matches!(self.inner.answer_of_on(json!({ "t": "mcp-keys", "keys": keys }), Some(connection)), CommandAnswer::Ok)
+    }
+
     pub fn hook_open(&self, hook: &str, hash: &str) -> bool {
         if self
             .inner
