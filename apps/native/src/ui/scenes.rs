@@ -1475,3 +1475,51 @@ pub(super) fn thread_quiet_scene(s: &mut State) {
             vec![locust_core::time_marker::TurnTiming { before_item: 0, first_at: Some(began.clone()), last_at: Some(ago(7)) }];
     }
 }
+
+/// A finished turn of words, steps and words, then its receipt, dark: the thread's left edges (electron-refs.mjs's
+/// `steps` turn carries the same events). The items come from the events by the reader's own Transcript.
+pub(super) fn thread_steps_scene(s: &mut State) {
+    ledger_scene(s, false, false);
+    let say = |id: &str, words: &str| serde_json::json!({"itemId": id, "operation": "replace", "text": words, "final": true});
+    let run = |id: &str, command: &str| serde_json::json!({"itemId": id, "name": "Bash", "command": command});
+    let ran = |id: &str, output: &str, ms: u64| serde_json::json!({"itemId": id, "name": "Bash", "output": output, "exitCode": 0, "durationMs": ms});
+    let rows = [
+        ("run.started", serde_json::json!({})),
+        ("message.delta", say("m1", "I'll look at the project first.")),
+        ("tool.started", run("c1", "ls src")),
+        ("tool.completed", ran("c1", "main.rs\nlib.rs", 200)),
+        ("tool.started", run("c2", "cat README.md")),
+        ("tool.completed", ran("c2", "A small command-line tool.", 200)),
+        ("step.started", serde_json::json!({"itemId": "t1", "stepKind": "reasoning"})),
+        ("step.completed", serde_json::json!({"itemId": "t1", "stepKind": "reasoning", "message": "**Planning the checks**", "durationMs": 3000})),
+        ("message.delta", say("m2", "Now the tests and the lint.")),
+        ("tool.started", run("c3", "npm test")),
+        ("tool.completed", ran("c3", "12 passing", 4200)),
+        ("tool.started", run("c4", "npm run lint")),
+        ("tool.completed", ran("c4", "no problems", 1800)),
+        ("message.delta", say("m3", "Both pass. The project is a small command-line tool, and its tests and lint are clean.")),
+        ("run.completed", serde_json::json!({})),
+    ];
+    let mut transcript = ledger::Transcript::default();
+    transcript.apply(
+        rows.into_iter()
+            .enumerate()
+            .map(|(n, (kind, payload))| serde_json::json!({"event": {"sequence": n, "type": kind, "occurredAt": "2026-01-01T00:00:00Z", "payload": payload}}))
+            .collect(),
+    );
+    if let Some(pane) = s.ledger.as_mut() {
+        pane.items = vec![ledger::Item::User("What does this project do? Check its tests.".into())];
+        pane.items.extend(transcript.items);
+        pane.snapshot.items = pane.items.clone();
+        pane.snapshot.running = false;
+        pane.snapshot.turn_metas = vec![ledger::Metadata {
+            mission_id: "synthetic-ledger".into(),
+            prompt: "What does this project do? Check its tests.".into(),
+            runtime: "codex".into(),
+            model: "gpt-6.1-sol".into(),
+            ..Default::default()
+        }];
+        pane.after_tip = None;
+    }
+    s.flight = None;
+}

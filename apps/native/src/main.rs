@@ -3902,6 +3902,7 @@ fn main() {
             ("thread-rich-light", thread_rich_light_scene),
             ("thread-next", thread_next_scene),
             ("thread-quiet", thread_quiet_scene),
+            ("thread-steps", thread_steps_scene),
             ("people", people_scene),
             ("people-light", people_light_scene),
             ("team-look", team_look_scene),

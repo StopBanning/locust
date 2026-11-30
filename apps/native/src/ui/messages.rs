@@ -346,16 +346,21 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                 // Beside the browser (~418px, the-thread-beside-the-browser-keeps-its-parts-whole, 0.867) the line wraps
                 // by whole parts, each with the "·" before it, and a part longer than the line gives way to its own
                 // ellipsis rather than being cut mid-word at the column's edge.
-                let mut line = row().w_full().flex_wrap().key(format!("{conversation}/trace/{index}"));
+                // `.lc-trace` (shell.css:12355): its parts `--lc-space-3` (6) apart, each after the first led by a muted
+                // "·" 6 before it; the first (the time) in the mono caption at `--lc-text-secondary`, the rest at
+                // `.lc-turnfoot__trace`'s `--lc-text-description` (13), muted.
+                let l = crate::look::controls::Look::new(p.dark);
+                let mut line = row().w_full().flex_wrap().gap(TRACE_GAP).key(format!("{conversation}/trace/{index}"));
                 let file_count = locust_core::activity_entries::file_count(&trace.changed_paths, selected_conversation(s).and_then(|(t,_)|t.folder.as_deref()));
                 let mut first = true;
                 for segment in &trace.segments {
                     if segment.key == "files" && foot.is_some() { continue; }
                     let shown = if segment.key == "files" && file_count > 0 { format!("{file_count} file{}", if file_count==1 {""} else {"s"}) } else {segment.text.clone()};
-                    let mut part = row().shrink().key(format!("{conversation}/trace/{index}/{}", segment.key)).pr(5.0);
-                    if !first { part = part.child(text("· ").font(type_::LABEL).color(p.muted)); }
+                    let mut part = row().shrink().gap(TRACE_GAP).key(format!("{conversation}/trace/{index}/{}", segment.key));
+                    let (font, ink) = if first { (RAIL_META, l.c("text-secondary")) } else { (type_::BODY, l.c("text-muted")) };
+                    if !first { part = part.child(text("·").font(type_::BODY).color(l.c("text-muted"))); }
                     first = false;
-                    part = part.child(text(shown).font(type_::LABEL).color(if segment.tone.as_deref() == Some("amber") {p.amber} else {p.muted}).shrink().truncate());
+                    part = part.child(text(shown).font(font).color(if segment.tone.as_deref() == Some("amber") { l.c("amber-text") } else { ink }).shrink().truncate());
                     line = line.child(part);
                 }
                 let mut body = col().w_full().gap(4.0).children(foot).child(line);
@@ -940,6 +945,8 @@ fn run_with_edits_row(prompt: String, p: &Palette) -> El {
         )
 }
 
+/// `.lc-trace { gap: var(--lc-space-3) }` and its "·"'s `margin-right: var(--lc-space-3)` (shell.css:12355, 6px).
+const TRACE_GAP: f32 = 6.0;
 /// `.lc-livestep { gap: var(--lc-space-4) }` (shell.css:10052, tokens.css 8px).
 const LIVE_GAP: f32 = 8.0;
 /// `.lc-livestep__stop { margin-left: var(--lc-space-2) }` (shell.css:10186, tokens.css 4px).
@@ -2170,3 +2177,7 @@ mod the_start_time_is_said_tests;
 #[cfg(test)]
 #[path = "live_line_quiet_tests.rs"]
 mod live_line_quiet_tests;
+
+#[cfg(test)]
+#[path = "thread_left_edges_tests.rs"]
+mod thread_left_edges_tests;

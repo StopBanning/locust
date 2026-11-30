@@ -100,6 +100,27 @@ const TURNS = {
       ['message.delta', { itemId: 'm1', operation: 'replace', text: 'ONE', final: true }, 7]
     ]
   },
+  // scenes.rs thread_steps_scene (THREAD_STEPS_EVENTS): a finished turn of words, steps and words, then its receipt.
+  steps: {
+    prompt: 'What does this project do? Check its tests.',
+    events: [
+      ['run.started', {}],
+      reply('m1', "I'll look at the project first."),
+      ['tool.started', { itemId: 'c1', name: 'Bash', command: 'ls src' }],
+      ['tool.completed', { itemId: 'c1', name: 'Bash', output: 'main.rs\nlib.rs', exitCode: 0, durationMs: 200 }],
+      ['tool.started', { itemId: 'c2', name: 'Bash', command: 'cat README.md' }],
+      ['tool.completed', { itemId: 'c2', name: 'Bash', output: 'A small command-line tool.', exitCode: 0, durationMs: 200 }],
+      ['step.started', { itemId: 't1', stepKind: 'reasoning' }],
+      ['step.completed', { itemId: 't1', stepKind: 'reasoning', message: '**Planning the checks**', durationMs: 3000 }],
+      reply('m2', 'Now the tests and the lint.'),
+      ['tool.started', { itemId: 'c3', name: 'Bash', command: 'npm test' }],
+      ['tool.completed', { itemId: 'c3', name: 'Bash', output: '12 passing', exitCode: 0, durationMs: 4200 }],
+      ['tool.started', { itemId: 'c4', name: 'Bash', command: 'npm run lint' }],
+      ['tool.completed', { itemId: 'c4', name: 'Bash', output: 'no problems', exitCode: 0, durationMs: 1800 }],
+      reply('m3', 'Both pass. The project is a small command-line tool, and its tests and lint are clean.'),
+      ['run.completed', {}]
+    ]
+  },
   // scenes.rs thread_next_scene (THREAD_NEXT_PROMPT, THREAD_NEXT_REPLY).
   next: {
     prompt: 'Clean up the update images.',
@@ -125,7 +146,8 @@ const SCENES = {
   settings: { theme: 'dark', open: 'codec', go: ['settings-appearance'] },
   'settings-light': { theme: 'light', open: 'codec', go: ['settings-appearance'] },
   'thread-next': { theme: 'dark', turn: 'next', go: ['open-next'] },
-  'thread-quiet': { theme: 'dark', turn: 'quiet', go: [] }
+  'thread-quiet': { theme: 'dark', turn: 'quiet', go: [] },
+  'thread-steps': { theme: 'dark', turn: 'steps', go: ['open-steps'] }
 }
 const only = option('--only')?.split(',')
 const wanted = Object.keys(SCENES).filter((name) => only === undefined || only.includes(name))
@@ -351,7 +373,8 @@ const STEPS = {
   team: ['Team'],
   'settings-appearance': ['Settings', 'Appearance'],
   // A finished turn's sidebar row, by its title (TURNS above).
-  'open-next': ['Clean up the update images.']
+  'open-next': ['Clean up the update images.'],
+  'open-steps': ['What does this project do? Check its tests.']
 }
 const NAMES = { codec: 'Codec' }
 

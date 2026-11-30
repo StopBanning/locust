@@ -1,6 +1,9 @@
 use super::*;
 
 /// `.lc-steps__line`: a quiet line that opens what it names, its words in the reading face and the arrow after them.
+/// `.lc-steps__line { padding: 2px 0 }` (shell.css:2018): a step line's padding, static or a button.
+pub(super) const STEP_LINE_PAD_Y: f32 = 2.0;
+
 pub(super) fn disclosure(key: String, label: String, open: bool, p: &Palette) -> El {
     // ActivityCard.tsx's folded line (`.lc-steps__line`): the words, then the arrow after them, the line only as wide
     // as what it says, muted, and brighter under the pointer (`:hover { color: var(--lc-text-secondary) }`). The arrow
@@ -14,7 +17,7 @@ pub(super) fn disclosure(key: String, label: String, open: bool, p: &Palette) ->
         .self_start()
         .center_y()
         .gap(6.0)
-        .py(2.0)
+        .py(STEP_LINE_PAD_Y)
         .hover_group()
         .child(text(label.clone()).key(format!("fold-words/{key}")).font(l.ty.control).color(l.c("text-muted")).group_color(lit).shrink().truncate())
         .child(crate::look::controls::glyph(&l, chevron, 12.0, Some(l.c("text-muted"))).key(format!("fold-arrow/{key}")).group_color(lit))
@@ -968,7 +971,12 @@ pub(super) fn activity_group(items: &[ledger::Item], p: &Palette, s: &State, sco
     // The line's place in the thread, kept as it grows (missionView's steps key).
     let group_key = key.clone();
     let heading = if listed.is_empty() {
-        el().w_full().py(4.0).px(2.0).child(text(label).font(type_::LABEL).color(p.muted).w_full().shrink().wrap_anywhere())
+        // `.lc-steps__line.is-static` (shell.css, 0.875): the same line as the button form, `padding: 2px 0` and the
+        // control size, muted, on the reply's edge; only the chevron and the press are gone (Colin, 29 Nov: rows
+        // staggered, a static step sat 2 right of the others in smaller type).
+        let l = crate::look::controls::Look::new(p.dark);
+        row().key(format!("fold/{key}")).self_start().py(STEP_LINE_PAD_Y)
+            .child(text(label).key(format!("fold-words/{key}")).font(l.ty.control).color(l.c("text-muted")).shrink().truncate())
     } else {
         disclosure(key, label, open, p)
     };
