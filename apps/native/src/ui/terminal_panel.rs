@@ -120,10 +120,6 @@ pub(super) const MOST_TABS: usize = 8;
 fn add(s: &mut State) {
     add_shell(s, None);
 }
-#[cfg(test)]
-pub(super) fn add_for_test(s: &mut State) {
-    add(s);
-}
 /// TerminalPanel.tsx `create(shell?)`: a tab in the conversation's folder, on the named shell or the first one.
 fn add_shell(s: &mut State, id: Option<&str>) {
     if s.terminal.tabs.len() >= MOST_TABS {
