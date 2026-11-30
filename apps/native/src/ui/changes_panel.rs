@@ -408,96 +408,99 @@ fn more_menu(s: &State, p: &Palette) -> El {
     )
 }
 
-/// A Markdown document's change as passages: old words struck (del mark) and new words marked (add mark),
-/// matching Electron's `DocumentChange.tsx`.
-fn document_change_view(file_index: usize, f: &changes::File, p: &Palette) -> El {
+/// A Markdown document's change as passages, `DocumentChange.tsx` / shell.css:21554–21608.
+fn document_change_view(file_index: usize, f: &changes::File, reply_size: &str, p: &Palette) -> El {
+    use locust_core::document_change::ChangedPassage;
+
+    let l = crate::look::controls::Look::new(p.dark);
+    let outer_pad = l.t.px("space-5");
+    let key = format!("changes-doc-{file_index}");
     let passages = locust_core::document_change::document_changes(f);
     if passages.is_empty() {
         return text("No words changed: only spacing or layout did.")
-            .color(p.muted)
+            .color(l.c("text-muted"))
             .wrap()
-            .key(format!("changes-doc-{file_index}"));
+            .px(outer_pad)
+            .pb(outer_pad)
+            .key(key);
     }
-    let del_bg = if p.dark { color("#4a2429") } else { color("#f2c9c4") };
-    let add_bg = if p.dark { color("#1f4029") } else { color("#c5e5cb") };
+
+    let prose_px = crate::look::type_::prose_px(reply_size);
+    let prose = crate::look::type_::prose(reply_size).lh(prose_px * 1.6);
+    // The final group rule overrides the earlier mono, wide tracked uppercase (shell.css:25942–25952).
+    let label = rune::TextStyle { size: 12.0, weight: 600.0, ..l.ty.body.lh(12.0 * 1.55) };
+    let card_gap = l.t.px("space-4");
+    let word = |words: String| text(words).font(prose).color(l.c("text-primary")).wrap_anywhere();
+    let marked = |words: String, idx: usize, removed: bool| {
+        let len = words.len();
+        let (kind, ground, ink) = if removed {
+            ("del", "diff-del-word", "diff-del-mark")
+        } else {
+            ("add", "diff-add-word", "diff-add-mark")
+        };
+        let word = word(words)
+            .fill(l.c(ground))
+            .color(l.c(ink))
+            .radius(3.0)
+            .px(2.0)
+            .key(format!("changes-doc-{file_index}-{kind}-{idx}"));
+        if removed { word.strike(0, len, None) } else { word }
+    };
+
     let mut list = col()
         .w_full()
-        .gap(6.0)
-        .px(8.0)
-        .py(4.0)
-        .key(format!("changes-doc-{file_index}"))
+        .gap(card_gap)
+        .px(outer_pad)
+        .pb(outer_pad)
+        .key(key)
+        .role("list")
         .label("What changed, in the document's words");
     for (idx, passage) in passages.into_iter().enumerate() {
-        let (what, mut words) = match passage {
-            locust_core::document_change::ChangedPassage::Changed {
-                before,
-                removed,
-                added,
-                after,
-            } => {
-                let mut w = row().gap(0.0).shrink();
+        let mut words = row().w_full().flex_wrap().items_start().key(format!("changes-doc-words-{file_index}-{idx}"));
+        let what = match passage {
+            ChangedPassage::Changed { before, removed, added, after } => {
                 if !before.is_empty() {
-                    w = w.child(text(before).color(p.text));
+                    words = words.child(word(before));
                 }
                 if !removed.is_empty() {
-                    w = w.child(
-                        text(removed)
-                            .color(p.red)
-                            .fill(del_bg)
-                            .radius(2.0)
-                            .px(2.0)
-                            .key(format!("changes-doc-{file_index}-del-{idx}")),
-                    );
+                    words = words.child(marked(removed, idx, true));
                 }
                 if !added.is_empty() {
-                    w = w.child(
-                        text(added)
-                            .color(p.green)
-                            .fill(add_bg)
-                            .radius(2.0)
-                            .px(2.0)
-                            .key(format!("changes-doc-{file_index}-add-{idx}")),
-                    );
+                    words = words.child(marked(added, idx, false));
                 }
                 if !after.is_empty() {
-                    w = w.child(text(after).color(p.text));
+                    words = words.child(word(after));
                 }
-                ("Changed", w)
+                "Changed"
             }
-            locust_core::document_change::ChangedPassage::Added { text: body } => {
-                let w = row().gap(0.0).shrink().child(
-                    text(body)
-                        .color(p.green)
-                        .fill(add_bg)
-                        .radius(2.0)
-                        .px(2.0)
-                        .key(format!("changes-doc-{file_index}-add-{idx}")),
-                );
-                ("Added", w)
+            ChangedPassage::Added { text: body } => {
+                words = words.child(marked(body, idx, false));
+                "Added"
             }
-            locust_core::document_change::ChangedPassage::Removed { text: body } => {
-                let w = row().gap(0.0).shrink().child(
-                    text(body)
-                        .color(p.red)
-                        .fill(del_bg)
-                        .radius(2.0)
-                        .px(2.0)
-                        .key(format!("changes-doc-{file_index}-del-{idx}")),
-                );
-                ("Removed", w)
+            ChangedPassage::Removed { text: body } => {
+                words = words.child(marked(body, idx, true));
+                "Removed"
             }
         };
-        words = words.center_y();
         list = list.child(
-            row()
+            col()
                 .w_full()
-                .gap(8.0)
-                .py(2.0)
-                .center_y()
+                .role("listitem")
+                .gap(l.t.px("space-2"))
+                // CSS's padding begins at the inside edge of its 1px border.
+                .px(outer_pad)
+                .py(card_gap)
+                .border(1.0, l.c("border-card"))
+                .border_layout()
+                .radius(l.t.px("radius-card"))
+                .fill(l.c("bg-raised"))
+                .key(format!("changes-doc-passage-{file_index}-{idx}"))
                 .child(
                     text(what)
-                        .font(rune::TextStyle::new(11.0, 500.0).mono())
-                        .color(p.muted),
+                        .self_start()
+                        .font(label)
+                        .color(l.c("text-secondary"))
+                        .key(format!("changes-doc-label-{file_index}-{idx}")),
                 )
                 .child(words),
         );
@@ -988,7 +991,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                                 }
                                 file = file.child(note_row);
                                 if is_doc && !panel.as_lines.contains(&i) {
-                                    file = file.child(document_change_view(i, &version.file, p));
+                                    file = file.child(document_change_view(i, &version.file, &s.settings_panel.settings.reply_size, p));
                                 } else {
                                     for h in &version.file.hunks {
                                         file = file.child(
@@ -1004,7 +1007,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                     } else {
                         let show_words = is_doc && !panel.as_lines.contains(&i);
                         if show_words {
-                            file = file.child(document_change_view(i, f, p));
+                            file = file.child(document_change_view(i, f, &s.settings_panel.settings.reply_size, p));
                             file = file.child(
                                 button("Show the lines that changed", p)
                                     .key(format!("changes-doc-lines-{i}"))
@@ -1288,3 +1291,7 @@ mod port_tests;
 #[cfg(test)]
 #[path = "line_counts_ported_tests.rs"]
 mod line_counts_ported_tests;
+
+#[cfg(test)]
+#[path = "document_change_port_tests.rs"]
+mod document_change_port_tests;
