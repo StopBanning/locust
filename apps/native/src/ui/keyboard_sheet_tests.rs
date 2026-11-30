@@ -82,7 +82,23 @@ fn leaves_no_ctrl_written_into_a_palette_hint_or_a_button_title() {
     s.palette_open = true;
     let mut rt = Runtime::new(s, |s, _| command_palette(s, &Palette::new(true)), (600.0, 500.0), Env::new(true, 1.0));
     rt.frame(0.0);
-    let said = all_words(&rt);
+    // THE ONE NAMED EXCEPTION (round 23, decision 2): CommandPalette.tsx:168 draws a shortcut hint as keycaps with
+    // `mac={typeof window !== 'undefined' && window.desktop?.platform === 'darwin'}`, so off a Mac a cap keeps the
+    // word, as Electron's own PC palette does. Only a cap (role "kbd") inside a palette hint that says exactly "Ctrl"
+    // is excused; every other word, label and help in the palette still may not say Ctrl.
+    let els = rt.elements();
+    let in_palette_hint = |mut at: usize| loop {
+        if els[at].key.as_deref().is_some_and(|k| k.starts_with("palette-hint-")) {
+            break true;
+        }
+        match els[at].parent {
+            Some(up) => at = up,
+            None => break false,
+        }
+    };
+    let pc_cap = |at: usize| els[at].role == "kbd" && els[at].text.as_deref() == Some("Ctrl") && in_palette_hint(at);
+    let said: Vec<String> =
+        els.iter().enumerate().filter(|(at, _)| !pc_cap(*at)).flat_map(|(_, e)| [e.text.clone(), e.label.clone(), e.help.clone()]).flatten().collect();
     assert!(said.iter().any(|w| w == "Command palette"), "{said:?}");
     assert!(!said.iter().any(|w| w.contains("Ctrl")), "{said:?}");
     // The button titles of the sidebar and the screens, and the message box's hint, as Electron reads its sources.

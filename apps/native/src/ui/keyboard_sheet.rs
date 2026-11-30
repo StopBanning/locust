@@ -28,9 +28,18 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
     view_on(s, p, platform)
 }
 
-/// A shortcut's keys as keycaps (Keycaps.tsx): a cap to a key, "or" between chords, a Mac's marks on a Mac.
-fn caps(keys: &str, mac: bool, at: String, p: &Palette) -> El {
-    let mut line = row().key(at).gap(4.0).center_y().flex_wrap().w(220.0);
+/// Keycaps.tsx `isChord`: a hint that is a chord to press ("Ctrl 1", "Cmd+/"), not words about the action ("every agent
+/// and model"): it starts with a modifier's word and a space or "+" (`/^(Ctrl|Cmd|Alt|Option|Shift)[ +]/`).
+pub(super) fn is_chord(hint: &str) -> bool {
+    ["Ctrl", "Cmd", "Alt", "Option", "Shift"]
+        .iter()
+        .any(|word| hint.strip_prefix(word).is_some_and(|rest| rest.starts_with([' ', '+'])))
+}
+
+/// A shortcut's keys as keycaps (Keycaps.tsx): a cap to a key, "or" between chords, a Mac's marks on a Mac. The
+/// shortcuts sheet and the command palette draw them alike.
+pub(super) fn caps(keys: &str, mac: bool, at: String, p: &Palette) -> El {
+    let mut line = row().key(at).gap(4.0).center_y().flex_wrap();
     for (n, chord) in keycaps(keys, mac).into_iter().enumerate() {
         if n > 0 {
             line = line.child(text("or".to_owned()).font(type_::LABEL).color(p.muted));
@@ -74,7 +83,7 @@ pub(super) fn view_on(_s: &State, p: &Palette, platform: &str) -> El {
                 row()
                     .w_full()
                     .gap(12.0)
-                    .child(caps(&keys, platform == "darwin", at, p))
+                    .child(caps(&keys, platform == "darwin", at, p).w(220.0))
                     .child(
                         text(shortcut.does.to_owned())
                             .font(type_::LABEL)
