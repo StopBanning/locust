@@ -1452,6 +1452,37 @@ pub(super) fn thread_next_scene(s: &mut State) {
     s.flight = None;
 }
 
+/// The composer's footer menus, each open over thread-next's finished turn: scripts/electron-refs.mjs `menu-*` opens
+/// Electron's by a click on its chip in the same state.
+pub(super) fn menu_model_scene(s: &mut State) {
+    thread_next_scene(s);
+    let Some(id) = s.ledger.as_ref().map(|pane| pane.header.id.clone()) else {
+        return;
+    };
+    // The made-up state electron-refs gives Electron: every runtime with only its account's default model.
+    let listed = serde_json::json!(["codex", "opencode", "antigravity", "claude", "copilot"]
+        .iter()
+        .map(|runtime| serde_json::json!({"runtime": runtime, "models": [{"id": "account-default", "name": "Account default", "efforts": []}]}))
+        .collect::<Vec<_>>());
+    s.models.insert(id.clone(), engine::parse_models(&listed.to_string()).unwrap_or_default());
+    s.model_menu = Some(id);
+}
+
+pub(super) fn menu_mode_scene(s: &mut State) {
+    thread_next_scene(s);
+    s.mode_menu = true;
+}
+
+pub(super) fn menu_folder_scene(s: &mut State) {
+    thread_next_scene(s);
+    s.reference_menu = true;
+}
+
+pub(super) fn menu_plus_scene(s: &mut State) {
+    thread_next_scene(s);
+    s.plus_menu = true;
+}
+
 /// Electron's quiet-turn case (a-turn-that-goes-quiet-says-so.test.tsx), dark: a running turn that began 10 minutes ago
 /// and last said anything ("ONE") 7 minutes ago, so its live line reads "Working… · 10m … · no word for 7 min Stop".
 /// scripts/electron-refs.mjs's `quiet` turn carries the same events at the same ages.
