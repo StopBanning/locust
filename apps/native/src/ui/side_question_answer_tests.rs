@@ -160,3 +160,29 @@ fn a_side_question_only_shows_skip_when_the_runtime_accepts_it() {
     rt.frame(0.0);
     assert!(rt.find("skip-answers").is_some());
 }
+
+// Code-only: App.tsx:11332 answers only a question still waiting on a live side turn. A card drawn while the turn
+// ran can be pressed after it settled or after the question moved elsewhere: that press must not reach the engine.
+#[test]
+fn an_answer_pressed_after_the_side_turn_settled_or_the_question_moved_is_not_sent() {
+    let engine = Arc::new(QuestionEngine { requests: vec![], answers: Mutex::default() });
+    let answers = || vec![("database".to_string(), vec!["SQLite".to_string()])];
+    let mut s = State::default();
+    s.side_chat = Some(tests::sample_side("running", vec![question("late", "side", None)]));
+    s.side_chat.as_mut().unwrap().turns[0].mission_id = "side".into();
+    s.side_question_engine = Some(engine.clone());
+    let card = question("late", "side", None);
+
+    s.side_chat.as_mut().unwrap().turns[0].phase = "completed".into();
+    answer_question(&mut s, &card, answers());
+    assert!(engine.answers.lock().unwrap().is_empty(), "a settled side turn's question is not answered");
+
+    s.side_chat.as_mut().unwrap().turns[0].phase = "running".into();
+    s.side_chat.as_mut().unwrap().approvals = vec![question("late", "side", Some("Antigravity"))];
+    answer_question(&mut s, &card, answers());
+    assert!(engine.answers.lock().unwrap().is_empty(), "a question now answered in another app is not answered here");
+
+    s.side_chat.as_mut().unwrap().approvals = vec![question("late", "side", None)];
+    answer_question(&mut s, &card, answers());
+    assert_eq!(engine.answers.lock().unwrap().len(), 1, "the same press on the live question is sent");
+}
