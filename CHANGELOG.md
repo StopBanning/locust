@@ -11,6 +11,16 @@ Settings shows this file as What's new. An entry may group its changes under
 about when they arrive on it carries `<!-- big -->` on the line under its
 heading: the home screen then shows it once, as a splash.
 
+## 0.883.0 - 2026-11-30
+
+### Fixed
+
+- **Claude stays connected to Locust when Locust closes or freezes.** If Locust was closed, restarting or busy when
+  Claude (or another app using Locust from anywhere) said hello, the app gave up on Locust and you had to connect it
+  again by hand. Now the app stays connected: while Locust is off, it is told so when it asks for something, and it
+  works again as soon as Locust is back. An app's sign-in also lasts thirty days between renewals instead of one, and
+  a renewal interrupted by a frozen Locust no longer signs it out. Remove in Settings still cuts an app off at once.
+
 ## 0.882.0 - 2026-11-24
 
 ### New
