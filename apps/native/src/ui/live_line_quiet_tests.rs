@@ -131,3 +131,29 @@ fn the_live_clock_counts_whole_minutes_and_unpadded_seconds_never_hours() {
     assert_eq!(live_clock(4_263_000), "71m 3s");
     assert_eq!(live_clock(59_600), "1m 0s");
 }
+
+/// The quiet note's Stop is the turn's real Stop (`.lc-livestep__stop`, ThreadItems.tsx): pressing it asks the run to
+/// stop, as the send seat's Stop does.
+#[test]
+fn the_quiet_notes_stop_stops_the_turn() {
+    let mut s = State::default();
+    crate::scenes::ledger_scene(&mut s, true, false);
+    let began = ago(10.0);
+    let pane = s.ledger.as_mut().expect("a conversation");
+    pane.snapshot.live = locust_core::thread_view::live_line(&[started(), message("ONE", true)], true, &began, false);
+    pane.snapshot.timings = vec![locust_core::time_marker::TurnTiming { before_item: 0, first_at: Some(began.clone()), last_at: Some(ago(7.0)) }];
+    // A turn this window sent and whose run has no name yet: Stop is answered by remembering it (stop_press_ui), which
+    // needs no engine, so the press is seen without stopping anything real.
+    let (teammate, conversation) = (pane.header.id.clone(), pane.conversation.conversation_id.clone());
+    s.demo = false; // a scene is a demo, which offers no Stop at all (main.rs can_stop)
+    s.flight = Some(Flight { teammate_id: teammate, conversation_id: conversation, header: None, after_tip: None, message: Some("Go".into()) });
+    let mut rt = Runtime::new(s, crate::view, (1215.0, 800.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.05);
+    assert!(rt.state.stop_when_named.is_none());
+    let (x, y) = rt.find("live-step-quiet-stop").expect("Stop on the quiet line");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.1);
+    assert!(rt.state.stop_when_named.is_some(), "the press reached Stop: {:?}", rt.state.status);
+}
