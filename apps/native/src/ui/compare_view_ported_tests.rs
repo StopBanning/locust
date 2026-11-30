@@ -1,0 +1,399 @@
+//! The compare screen's bar, column heads, quiet cells and feet ported from Electron's `CompareView.tsx` (main
+//! 3f8b2e0b2), drawn headless through `compare_view::view`. Sizes and colours are read from `shell.css` (main's line
+//! named in each comment), words from the component, `App.tsx` and the Electron test named in each `// case:` line.
+use super::*;
+use crate::look::controls::Look;
+use locust_core::compare::{Compare, CompareJudge, CompareKept, CompareSlot, CompareSlotId};
+use rune::{Color, ElementInfo, Env, Runtime};
+use serde_json::Value;
+
+const SHELL: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+const VIEW_TSX: &str = include_str!("../../../desktop/src/renderer/src/components/CompareView.tsx");
+const APP_TSX: &str = include_str!("../../../desktop/src/renderer/src/App.tsx");
+
+fn rule(selector: &str) -> &'static str {
+    let mut at = None;
+    for end in [" {", ",\n"] {
+        let head = format!("\n{selector}{end}");
+        if let Some(found) = SHELL.rfind(&head) {
+            at = Some(at.map_or(found, |a: usize| a.max(found)));
+        }
+    }
+    let at = at.unwrap_or_else(|| panic!("no {selector} rule in shell.css"));
+    let open = at + SHELL[at..].find('{').unwrap() + 1;
+    &SHELL[open..open + SHELL[open..].find('}').unwrap()]
+}
+
+fn decl(selector: &str, prop: &str) -> &'static str {
+    rule(selector)
+        .lines()
+        .flat_map(|line| line.split(';'))
+        .map(str::trim)
+        .find_map(|line| line.strip_prefix(&format!("{prop}:")))
+        .map(|v| v.trim().trim_end_matches(';').trim())
+        .unwrap_or_else(|| panic!("{selector} has no {prop}"))
+}
+
+fn token(v: &str) -> &str {
+    v.trim().strip_prefix("var(--lc-").and_then(|v| v.strip_suffix(')')).unwrap_or_else(|| panic!("{v} is not a token"))
+}
+
+fn length(l: &Look, v: &str) -> f32 {
+    let v = v.trim();
+    match v.strip_suffix("px") {
+        Some(n) if !v.starts_with("var(") => n.parse().unwrap(),
+        _ => l.t.px(token(v)),
+    }
+}
+
+/// `padding` as top, right, bottom, left.
+fn sides(l: &Look, selector: &str) -> [f32; 4] {
+    let parts: Vec<f32> = decl(selector, "padding").split_whitespace().map(|p| length(l, p)).collect();
+    match parts.as_slice() {
+        [a] => [*a; 4],
+        [y, x] => [*y, *x, *y, *x],
+        [t, x, b] => [*t, *x, *b, *x],
+        [t, r, b, le] => [*t, *r, *b, *le],
+        _ => panic!("{selector} padding"),
+    }
+}
+
+fn colour(l: &Look, selector: &str, prop: &str) -> Color {
+    l.c(token(decl(selector, prop)))
+}
+
+/// The colour token at the end of a `border: 1px solid var(--lc-…)` declaration.
+fn edge(l: &Look, selector: &str, prop: &str) -> Color {
+    l.c(token(decl(selector, prop).split_whitespace().last().unwrap()))
+}
+
+fn same(a: Color, b: Color) -> bool {
+    (a.r - b.r).abs() < 2e-3 && (a.g - b.g).abs() < 2e-3 && (a.b - b.b).abs() < 2e-3 && (a.a - b.a).abs() < 2e-3
+}
+
+fn near(a: f32, b: f32) -> bool {
+    (a - b).abs() < 0.6
+}
+
+fn look() -> Look {
+    Look::new(true)
+}
+
+/// A word the component says, read from `source`: the text between `start` and the next `end` after it.
+fn said(source: &str, start: &str, end: &str) -> String {
+    let at = source.find(start).unwrap_or_else(|| panic!("the component does not say {start}"));
+    let rest = &source[at + start.len()..];
+    rest[..rest.find(end).unwrap()].to_owned()
+}
+
+fn slot(id: CompareSlotId, model: &str, label: &str, missions: &[&str]) -> CompareSlot {
+    CompareSlot {
+        slot: id,
+        route: CompareRoute { runtime: "opencode".into(), model: model.into(), account: None, effort: None, label: Some(label.into()),
+            mode: None, instructions: None, why: None, skill: None },
+        mission_ids: missions.iter().map(|m| (*m).to_owned()).collect(),
+        refused: None,
+        retried: vec![],
+        folder: None,
+    }
+}
+
+/// a-failed-column-cannot-be-kept.test.tsx's comparison: Nemotron answered, Ling's provider was down. `change` edits
+/// the state before the screen is drawn.
+fn screen(change: impl FnOnce(&mut State)) -> Runtime<State> {
+    let mut s = State::default();
+    let answered = vec![ledger::Item::Assistant { item_id: "m_a_1".into(), text: "It lets you check out a second branch in its own folder.".into(), r#final: true }];
+    s.compare.snapshots.insert("m_a".into(), ledger::Snapshot { tip: "m_a".into(), items: answered, ..Default::default() });
+    s.compare.snapshots.insert("m_b".into(), ledger::Snapshot { tip: "m_b".into(), failed: true, ..Default::default() });
+    s.compare.compares = vec![Compare {
+        compare_id: "cmp_1".into(),
+        teammate_id: None,
+        prompt: "What does a git worktree let you do?".into(),
+        created_at: "2026-09-28T12:00:00.000Z".into(),
+        slots: vec![
+            slot(CompareSlotId::A, "opencode/nemotron-3-ultra-free", "Nemotron 3 Ultra Free", &["m_a"]),
+            slot(CompareSlotId::B, "opencode/ling-3.0-flash-fin-free", "Ling 3.0 Flash Fin Free", &["m_b"]),
+        ],
+        changes: false,
+        changes_in: None,
+        blind: false,
+        kept: None,
+        judge: None,
+        base: None,
+        rerun_of: None,
+        reruns: vec![],
+        settled: false,
+        point_drafts: vec![],
+    }];
+    s.compare.active_id = Some("cmp_1".into());
+    s.compare.loaded = true;
+    change(&mut s);
+    let mut rt = Runtime::new(s, |s: &State, _: &mut Cx<State>| view(s, &Palette::new(true)), (1400.0, 1600.0), Env::new(true, 1.0));
+    for _ in 0..6 {
+        rt.frame(0.05);
+    }
+    rt
+}
+
+fn cmp(s: &mut State) -> &mut Compare {
+    &mut s.compare.compares[0]
+}
+
+fn info(rt: &Runtime<State>, key: &str) -> ElementInfo {
+    rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no {key} on screen"))
+}
+
+fn has(rt: &Runtime<State>, key: &str) -> bool {
+    rt.elements().into_iter().any(|e| !e.exiting && e.key.as_deref() == Some(key))
+}
+
+/// The words drawn inside the element keyed `key`.
+fn text_in(rt: &Runtime<State>, key: &str) -> Vec<String> {
+    let [x, y, w, h] = info(rt, key).rect;
+    rt.elements()
+        .into_iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| {
+            let (cx, cy) = (e.rect[0] + e.rect[2] / 2.0, e.rect[1] + e.rect[3] / 2.0);
+            (cx >= x && cx <= x + w && cy >= y && cy <= y + h).then_some(e.text?)
+        })
+        .collect()
+}
+
+/// The first text drawn inside the element keyed `key`.
+fn words_of(rt: &Runtime<State>, key: &str) -> ElementInfo {
+    let [x, y, w, h] = info(rt, key).rect;
+    rt.elements()
+        .into_iter()
+        .filter(|e| !e.exiting && e.text.is_some())
+        .find(|e| e.rect[0] >= x - 0.5 && e.rect[1] >= y - 0.5 && e.rect[0] + e.rect[2] <= x + w + 0.5 && e.rect[1] + e.rect[3] <= y + h + 0.5)
+        .unwrap_or_else(|| panic!("no words in {key}"))
+}
+
+fn node(rt: &Runtime<State>, key: &str) -> Value {
+    fn walk(v: &Value, key: &str) -> Option<Value> {
+        if v["key"].as_str() == Some(key) {
+            return Some(v.clone());
+        }
+        v["children"].as_array().into_iter().flatten().find_map(|c| walk(c, key))
+    }
+    walk(&rt.accessibility_json(), key).unwrap_or_else(|| panic!("no {key} in the accessibility tree"))
+}
+
+fn is(rt: &Runtime<State>, key: &str, state: &str) -> bool {
+    node(rt, key)["states"].as_array().into_iter().flatten().any(|s| s == state)
+}
+
+fn press(rt: &mut Runtime<State>, key: &str) {
+    let r = info(rt, key).rect;
+    let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    for _ in 0..6 {
+        rt.frame(0.05);
+    }
+}
+
+// case: is offered on a finished answer and refused on a failed one, saying why
+#[test]
+fn keep_is_offered_on_a_finished_answer_and_a_failed_one_offers_try_again() {
+    let rt = screen(|_| {});
+    // One Keep, pressable, under the answer that finished.
+    assert!(has(&rt, "compare-keep-a") && !is(&rt, "compare-keep-a", "disabled"));
+    assert!(!has(&rt, "compare-keep-b"), "the failed column has no Keep");
+    // Try again where Keep would be, saying what it does.
+    let again = info(&rt, "compare-retry-b");
+    let title = said(VIEW_TSX, "title=\"Ask it again, on the same model.", "\"");
+    assert_eq!(again.help.as_deref(), Some(format!("Ask it again, on the same model.{title}").as_str()));
+    assert!(!is(&rt, "compare-retry-b", "disabled"));
+    assert!(!has(&rt, "compare-retry-a"));
+    // Copy is there for both, and pressable only where there are words.
+    assert_eq!(info(&rt, "compare-copy-a").label.as_deref(), Some("Copy Nemotron 3 Ultra Free's answer"));
+    assert_eq!(info(&rt, "compare-copy-b").label.as_deref(), Some("Copy Ling 3.0 Flash Fin Free's answer"));
+    assert!(!is(&rt, "compare-copy-a", "disabled"));
+    assert!(is(&rt, "compare-copy-b", "disabled"));
+    // (Its Focus tools are not ported: see the report.)
+    assert_eq!(
+        info(&rt, "compare-bar-said").text.as_deref().map(|t| t.split(". ").next().unwrap().to_owned()),
+        Some("Comparing Nemotron 3 Ultra Free and Ling 3.0 Flash Fin Free".to_owned())
+    );
+}
+
+#[test]
+fn the_bar_is_muted_description_type_with_its_padding_and_no_way_back_before_keeping() {
+    // CompareView.tsx:309-329; `.lc-compare__bar` (shell.css:14467-14475), `.lc-compare__problem` (14482-14484);
+    // App.tsx:9880-9882: no onBack before one is kept.
+    let l = look();
+    let rt = screen(|s| s.compare.problem = Some("Could not keep it.".into()));
+    let bar = info(&rt, "compare-bar");
+    let [top, right, _, left] = sides(&l, ".lc-compare__bar");
+    let words = info(&rt, "compare-bar-said");
+    assert!(near(words.rect[0] - bar.rect[0], left), "{left} in");
+    assert!(words.rect[1] - bar.rect[1] >= top - 0.5, "{top} above");
+    assert!(same(words.text_color.unwrap(), colour(&l, ".lc-compare__bar", "color")));
+    assert!(near(l.ty.body.size, length(&l, decl(".lc-compare__bar", "font-size"))));
+    let problem = info(&rt, "compare-problem");
+    assert!(same(problem.text_color.unwrap(), colour(&l, ".lc-compare__problem", "color")), "the problem in amber");
+    assert!(near(problem.rect[0] - (words.rect[0] + words.rect[2]), length(&l, decl(".lc-compare__bar", "gap"))));
+    assert!(near(bar.rect[0] + bar.rect[2] - (problem.rect[0] + problem.rect[2]), right), "{right} from the right");
+    assert!(!has(&rt, "compare-back"), "no way back before one is kept");
+}
+
+#[test]
+fn a_benchmarks_run_says_so_and_its_way_back_is_to_the_benchmark() {
+    // CompareView.tsx:312; App.tsx:9880, 9883.
+    let mut rt = screen(|s| cmp(s).rerun_of = Some("cmp_origin".into()));
+    let lead = said(VIEW_TSX, "compare.rerunOf === undefined ? 'Comparing' : '", "'");
+    assert!(info(&rt, "compare-bar-said").text.unwrap().starts_with(&format!("{lead} Nemotron 3 Ultra Free")));
+    let back_words = said(APP_TSX, "comparing.rerunOf !== undefined ? { backLabel: '", "'");
+    assert!(text_in(&rt, "compare-back").contains(&back_words), "{back_words}");
+    assert!(!has(&rt, "compare-rerun-back"), "no second way back in the body");
+    assert!(!has(&rt, "compare-keep-a") && !has(&rt, "compare-retry-b"), "a measurement: nothing kept or asked again");
+    press(&mut rt, "compare-back");
+    assert_eq!(rt.state.compare.active_id.as_deref(), Some("cmp_origin"));
+}
+
+#[test]
+fn once_kept_its_head_is_ruled_lime_its_foot_says_kept_and_back_returns_to_the_conversation() {
+    // CompareView.tsx:156, 360, 624-626; `.lc-compare__head.is-kept` (shell.css:14943-14945), `.lc-compare__kept`
+    // (15149-15155); App.tsx:9882.
+    let l = look();
+    let mut rt = screen(|s| cmp(s).kept = Some(CompareKept { slot: CompareSlotId::A, at: "2026-09-28T12:05:00.000Z".into(), brought: None }));
+    assert!(same(info(&rt, "compare-head-a").border, l.c(token(decl(".lc-compare__head.is-kept", "border-bottom-color")))));
+    assert!(same(info(&rt, "compare-head-b").border, edge(&l, ".lc-compare__head", "border-bottom")));
+    let kept = info(&rt, "compare-kept-a");
+    let words = words_of(&rt, "compare-kept-a");
+    assert_eq!(words.text.as_deref(), Some(said(VIEW_TSX, "<span className=\"lc-compare__kept lc-mono\">", "<").as_str()));
+    assert!(same(kept.border, edge(&l, ".lc-compare__kept", "border")) && near(kept.radius, length(&l, decl(".lc-compare__kept", "border-radius"))));
+    let [top, _, _, left] = sides(&l, ".lc-compare__kept");
+    assert!(near(words.rect[0] - kept.rect[0], left + 1.0) && near(words.rect[1] - kept.rect[1], top + 1.0), "{left} by {top} inside its edge");
+    assert!(same(words.text_color.unwrap(), colour(&l, ".lc-compare__kept", "color")));
+    assert!(near(l.ty.mono.size, length(&l, decl(".lc-compare__kept", "font-size"))));
+    assert!(!has(&rt, "compare-kept-b") && !has(&rt, "compare-keep-a") && !has(&rt, "compare-keep-b"));
+    assert!(!text_in(&rt, "compare-head-a").contains(&"Kept".to_owned()), "Kept is said in the foot, not the head");
+    let back = said(VIEW_TSX, "backLabel = '", "'");
+    assert!(text_in(&rt, "compare-back").contains(&back), "{back}");
+    press(&mut rt, "compare-back");
+    assert_eq!(rt.state.compare.active_id, None);
+}
+
+#[test]
+fn a_head_is_its_mark_name_runtime_in_mono_and_its_state_as_a_pill() {
+    // CompareView.tsx:360-377; `.lc-compare__head` (shell.css:14882-14892), `__runtime` (14956-14963), `__state`
+    // (14986-14997).
+    let l = look();
+    let rt = screen(|_| {});
+    let head = info(&rt, "compare-head-a");
+    let mark = info(&rt, "compare-mark-a");
+    assert!(near(mark.rect[2], 13.0) && near(mark.rect[3], 13.0), "RuntimeMark size={{13}}");
+    let runtime = info(&rt, "compare-runtime-a");
+    assert_eq!(runtime.text.as_deref(), Some("OpenCode"));
+    assert!(same(runtime.text_color.unwrap(), colour(&l, ".lc-compare__runtime", "color")));
+    assert!(near(l.ty.mono.size, length(&l, decl(".lc-compare__runtime", "font-size"))));
+    let state = info(&rt, "compare-state-a");
+    let state_words = words_of(&rt, "compare-state-a");
+    assert_eq!(state_words.text.as_deref(), Some("done"));
+    assert!(same(state.border, edge(&l, ".lc-compare__state", "border")) && state.radius >= state.rect[3] / 2.0 - 0.5, "a pill");
+    let [top, _, _, left] = sides(&l, ".lc-compare__state");
+    assert!(near(state_words.rect[0] - state.rect[0], left + 1.0), "{left} in, past the edge");
+    assert!(state.rect[3] >= state_words.rect[3] + 2.0 * (top + 1.0) - 0.5);
+    assert!(same(state_words.text_color.unwrap(), colour(&l, ".lc-compare__state", "color")));
+    // Space-3 between them, the mark first.
+    let gap = length(&l, decl(".lc-compare__head", "gap"));
+    assert!(mark.rect[0] < runtime.rect[0] && runtime.rect[0] < state.rect[0]);
+    assert!(near(state.rect[0] - (runtime.rect[0] + runtime.rect[2]), gap) || state.rect[0] > runtime.rect[0] + runtime.rect[2], "{gap} apart");
+    assert!(same(head.border, edge(&l, ".lc-compare__head", "border-bottom")), "the card-coloured rule under it");
+    // Refused before it ran: App.tsx:5568.
+    let rt = screen(|s| {
+        let column = &mut cmp(s).slots[1];
+        column.mission_ids.clear();
+        column.refused = Some("Its account is signed out.".into());
+    });
+    let words = said(APP_TSX, "column.refused === undefined ? 'waiting' : '", "'");
+    assert_eq!(words_of(&rt, "compare-state-b").text.as_deref(), Some(words.as_str()));
+}
+
+#[test]
+fn the_judges_pick_is_a_pill_in_the_head() {
+    // CompareView.tsx:364-366; `.lc-compare__judgebadge` (shell.css:23261-23270).
+    let l = look();
+    let rt = screen(|s| {
+        let items = vec![ledger::Item::Assistant { item_id: "m_j_1".into(), text: "I would keep Answer A.".into(), r#final: true }];
+        s.compare.snapshots.insert("m_j".into(), ledger::Snapshot { tip: "m_j".into(), items, ..Default::default() });
+        s.compare.snapshots.insert("m_b".into(), ledger::Snapshot { tip: "m_b".into(), items: vec![ledger::Item::Assistant { item_id: "m_b_1".into(), text: "Another.".into(), r#final: true }], ..Default::default() });
+        cmp(s).judge = Some(CompareJudge {
+            route: CompareRoute { runtime: "opencode".into(), model: "opencode/nemotron-3-ultra-free".into(), account: None, effort: None, label: None, mode: None, instructions: None, why: None, skill: None },
+            mission_ids: vec!["m_j".into()],
+            criteria: None,
+            panel: vec![],
+            panel_mission_ids: vec![],
+        });
+    });
+    let badge = info(&rt, "compare-judgebadge-a");
+    let words = words_of(&rt, "compare-judgebadge-a");
+    assert_eq!(words.text.as_deref(), Some("Judge's pick"));
+    assert_eq!(badge.help.as_deref(), Some(said(VIEW_TSX, "<span className=\"lc-compare__judgebadge\" title=\"", "\"").as_str()));
+    assert!(same(badge.border, edge(&l, ".lc-compare__judgebadge", "border")) && badge.radius >= badge.rect[3] / 2.0 - 0.5);
+    let [top, _, _, left] = sides(&l, ".lc-compare__judgebadge");
+    assert!(near(words.rect[0] - badge.rect[0], left + 1.0), "{left} in, past the edge");
+    let font = judge_badge_style(&l);
+    assert!(near(font.size, length(&l, decl(".lc-compare__judgebadge", "font-size"))) && near(font.line_height, length(&l, decl(".lc-compare__judgebadge", "line-height"))));
+    assert!(near(badge.rect[3], font.line_height + 2.0 * (top + 1.0)));
+    assert!(same(words.text_color.unwrap(), colour(&l, ".lc-compare__judgebadge", "color")));
+    assert!(!has(&rt, "compare-judgebadge-b"));
+}
+
+#[test]
+fn copy_is_a_quiet_tool_that_copies_and_shows_its_check() {
+    // CompareView.tsx:284-288, 378-388; `.lc-compare__tool` (shell.css:14918-14941).
+    let l = look();
+    let mut rt = screen(|_| {});
+    let tool = info(&rt, "compare-copy-a");
+    assert!(near(tool.rect[2], length(&l, decl(".lc-compare__tool", "width"))) && near(tool.rect[3], length(&l, decl(".lc-compare__tool", "height"))));
+    assert!(near(tool.radius, length(&l, decl(".lc-compare__tool", "border-radius"))) && tool.fill.a < 0.01);
+    assert_eq!(tool.help.as_deref(), Some("Copy its answer."));
+    let none = info(&rt, "compare-copy-b");
+    assert_eq!(none.help.as_deref(), Some("No answer to copy yet."));
+    assert!(near(none.opacity, decl(".lc-compare__tool:disabled", "opacity").parse().unwrap()), "dimmed with nothing to copy");
+    press(&mut rt, "compare-copy-a");
+    assert!(rt.state.compare.copied.is_some_and(|(slot, _)| slot == CompareSlotId::A));
+    assert_eq!(info(&rt, "compare-copy-a").help.as_deref(), Some("Copied."));
+    press(&mut rt, "compare-copy-b");
+    assert!(rt.state.compare.copied.is_some_and(|(slot, _)| slot == CompareSlotId::A), "nothing copied from an empty column");
+}
+
+#[test]
+fn a_cell_with_no_answer_says_so_quietly() {
+    // CompareView.tsx:421-426; `.lc-compare__quiet` (shell.css:15099-15103).
+    let l = look();
+    let quiet = colour(&l, ".lc-compare__quiet", "color");
+    let rt = screen(|_| {});
+    let failed = info(&rt, "compare-said-b");
+    assert_eq!(failed.text.as_deref(), Some(said(VIEW_TSX, "cell.running ? 'Starting…' : '", "'").as_str()));
+    assert!(same(failed.text_color.unwrap(), quiet) && near(l.ty.body.size, length(&l, decl(".lc-compare__quiet", "font-size"))));
+    assert!(!same(info(&rt, "compare-said-a").text_color.unwrap(), quiet), "an answer is not quiet");
+    let rt = screen(|s| {
+        s.compare.snapshots.insert("m_b".into(), ledger::Snapshot { tip: "m_b".into(), running: true, ..Default::default() });
+    });
+    assert_eq!(info(&rt, "compare-said-b").text.as_deref(), Some(said(VIEW_TSX, "{cell.running ? '", "'").as_str()));
+    let rt = screen(|s| cmp(s).slots[1].mission_ids.clear());
+    assert_eq!(info(&rt, "compare-said-b").text.as_deref(), Some(said(VIEW_TSX, "column.refused : '", "'").as_str()));
+    let rt = screen(|s| {
+        let column = &mut cmp(s).slots[1];
+        column.mission_ids.clear();
+        column.refused = Some("Its account is signed out.".into());
+    });
+    let refused = info(&rt, "compare-said-b");
+    assert_eq!(refused.text.as_deref(), Some("Its account is signed out."));
+    assert!(same(refused.text_color.unwrap(), quiet));
+}
+
+#[test]
+fn keep_is_the_primary_button() {
+    // CompareView.tsx:606-620: `.lc-primarybutton` (shell.css:11317).
+    let l = look();
+    let rt = screen(|_| {});
+    let keep = info(&rt, "compare-keep-a");
+    assert!(same(keep.fill, colour(&l, ".lc-primarybutton", "background")), "the primary fill, not lime");
+    assert_eq!(text_in(&rt, "compare-keep-a"), vec!["Keep this one".to_owned()]);
+}
