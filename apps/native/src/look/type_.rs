@@ -52,6 +52,9 @@ pub const TERMINAL_SCREEN: TextStyle = TextStyle::new(13.0, 400.0).mono();
 /// A teammate's branch in Settings: `.lc-worktreerow__branch { font-size: 11px }` in `.lc-mono`, the code font
 /// (shell.css:4004-4010 and :54-56 at 3f8b2e0b2).
 pub const WORKTREE_BRANCH: TextStyle = TextStyle::new(11.0, 400.0).mono();
+/// The zoom tools' figures: `--lc-text-description` (13, tokens.css:545) with `font-variant-numeric: tabular-nums`
+/// (`.lc-zoomimage__percent`, shell.css:21654-21665 at 3f8b2e0b2), so "Fit", "125%" and "100%" keep one width per digit.
+pub const ZOOM_FIGURES: TextStyle = BODY.features("'tnum' 1");
 /// The idle hint inherits the 13px paragraph size but keeps the footnote’s mono face.
 pub const IDLE_HINT: TextStyle = BODY.family(rune::Family::Named("Geist Mono")).tracking(0.02 * 13.0);
 
