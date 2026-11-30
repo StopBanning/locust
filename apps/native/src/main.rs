@@ -3182,6 +3182,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     let compact = rail::compact_for(&s.layout_pref, width);
     s.layout_compact.set(compact);
+    terminal_panel::read_command_cap(s, cx);
     let sidebar = if compact { rail::rail(s, &p) } else { sidebar(s, &p) };
     let flyout_top = if compact {
         s.rail_open.as_ref().and_then(|id| cx.layout(&format!("rail-{id}"))).map(|r| r[1])

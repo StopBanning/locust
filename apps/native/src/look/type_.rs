@@ -34,6 +34,9 @@ pub const TITLE: TextStyle = TextStyle::new(13.0, 600.0);
 /// (shell.css 0.862's receipt labels; approval_card.rs says where).
 pub const FACT_LABEL: TextStyle = TextStyle::new(12.0, 600.0);
 
+/// The optional omitted-output line, shell.css .lc-command__note, inherits the UI face.
+pub const COMMAND_NOTE: TextStyle = TextStyle::new(11.5, 400.0).lh(11.5 * LEADING);
+
 /// Headings inside a reply, and inside a Word or PowerPoint file read as one (DocumentView.tsx: "the reply's own heading
 /// sizes"): shell.css .lc-heading--1/2/3 are 1.15em, 1.05em and 1em of the running text at weight 600, line height 1.3.
 /// A slide's title (.lc-docview__slide) is 1.05em, as HEADING_2.
