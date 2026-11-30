@@ -123,3 +123,39 @@ fn a_row_names_the_session_and_its_state() {
     let long = row_line(&asking("/a/b", AskKind::Run, &"x".repeat(300)));
     assert_eq!((long.chars().count(), long.ends_with('…')), (NEEDS_YOU_TEXT, true));
 }
+
+#[test]
+fn a_command_is_shown_exactly_with_its_line_breaks_joined() {
+    let b = bubble(&asking("/a/b", AskKind::Run, "echo \"a  b\""), 0).unwrap();
+    assert_eq!(b.body, "Wants to run: echo \"a  b\"");
+    let b = bubble(&asking("/a/b", AskKind::Run, "cd x\nmake"), 0).unwrap();
+    assert_eq!(b.body, "Wants to run: cd x ↵ make");
+    let b = bubble(&asking("/a/b", AskKind::Run, "cd x\r\nmake"), 0).unwrap();
+    assert_eq!(b.body, "Wants to run: cd x ↵ make");
+    // Control: a one-line command has no break mark.
+    assert!(!bubble(&asking("/a/b", AskKind::Run, "make"), 0).unwrap().body.contains('↵'));
+    // The same for an error.
+    let mut s = session("/a/b", BuddyState::Blocked, None);
+    s.error = Some("not signed in\nrun login".into());
+    assert_eq!(bubble(&s, 0).unwrap().body, "not signed in ↵ run login");
+}
+
+#[test]
+fn a_finish_cuts_the_first_line_it_said_not_the_whole_text() {
+    let mut s = session("/a/b", BuddyState::Ready, None);
+    s.turn_began_ms = Some(0);
+    s.last_said = Some(format!("Short line.\n{}", "x".repeat(300)));
+    assert_eq!(bubble(&s, 5_000).unwrap().body, "Short line.");
+    // Control: a long first line is cut to a row's width.
+    s.last_said = Some("y".repeat(300));
+    let body = bubble(&s, 5_000).unwrap().body;
+    assert_eq!((body.chars().count(), body.ends_with('…')), (NEEDS_YOU_TEXT, true));
+}
+
+#[test]
+fn a_session_that_needs_you_without_an_ask_is_waiting() {
+    let b = bubble(&session("/a/b", BuddyState::NeedsYou, None), 0).unwrap();
+    assert_eq!(said(&b), ("Claude Code · b is waiting for you", ""));
+    // Control: an idle session with no ask still has no bubble.
+    assert_eq!(bubble(&session("/a/b", BuddyState::Idle, None), 0), None);
+}

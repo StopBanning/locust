@@ -28,9 +28,10 @@ pub fn cut(text: &str, limit: usize) -> (String, bool) {
     (format!("{kept}…"), true)
 }
 
-/// One line, cut to the width of a list row.
+/// The text exactly as given, except that line breaks become " ↵ " so a multi-line command shows on one line; cut to
+/// the width of a list row.
 fn short(text: &str) -> String {
-    cut(&text.split_whitespace().collect::<Vec<_>>().join(" "), NEEDS_YOU_TEXT).0
+    cut(&text.replace("\r\n", "\n").replace('\n', " ↵ "), NEEDS_YOU_TEXT).0
 }
 
 fn ask_body(ask: &Ask) -> String {
@@ -49,7 +50,9 @@ pub fn bubble(session: &Session, now_ms: u64) -> Option<Bubble> {
     let name = name_of(session);
     match session.state {
         BuddyState::NeedsYou => {
-            let ask = session.ask.as_ref()?;
+            // A session that needs the person without saying what for is simply waiting.
+            let waiting = Ask { kind: AskKind::Waiting, what: String::new() };
+            let ask = session.ask.as_ref().unwrap_or(&waiting);
             let title = match ask.kind {
                 AskKind::Question => format!("{name} has a question"),
                 AskKind::Waiting => format!("{name} is waiting for you"),
@@ -62,14 +65,13 @@ pub fn bubble(session: &Session, now_ms: u64) -> Option<Bubble> {
             Some(Bubble { title: format!("{name} is stuck"), body })
         }
         BuddyState::Ready => {
-            let said = session.last_said.as_deref().map(|t| cut(t, NEEDS_YOU_TEXT).0);
+            let said = session.last_said.as_deref().and_then(|t| t.lines().map(str::trim).find(|l| !l.is_empty())).map(|l| cut(l, NEEDS_YOU_TEXT).0);
             let took_ms = session.turn_began_ms.map(|began| now_ms.saturating_sub(began));
             if let Some((title, body)) = took_ms.and_then(|took| finished_toast(true, false, true, took, Some(&name), said.as_deref(), None)) {
                 return Some(Bubble { title, body });
             }
             // A turn too short or of unknown length has no "took": just the first line it said.
-            let first = said.as_deref().and_then(|t| t.lines().map(str::trim).find(|l| !l.is_empty())).unwrap_or("Done.");
-            Some(Bubble { title: format!("{name} finished"), body: first.to_owned() })
+            Some(Bubble { title: format!("{name} finished"), body: said.unwrap_or_else(|| "Done.".to_owned()) })
         }
         BuddyState::Working | BuddyState::Idle => None,
     }
