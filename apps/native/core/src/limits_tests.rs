@@ -426,3 +426,28 @@ fn lift_limits_from_readings_lifts_antigravity_only_when_every_window_has_quota_
     assert!(!limited.contains_key("antigravity"));
     assert!(limited.contains_key("codex"));
 }
+
+/// Speed 4 (29 Nov): the limits were read by parsing every ledger whole, 443 MB held at launch on a copy of real data.
+/// Only the lines a limit is made of are parsed now, and a limit behind 500 message lines still reads.
+#[test]
+fn a_limit_is_read_from_only_its_own_lines_in_a_long_ledger() {
+    let t = temp();
+    let dir = t.0.join("mission-ledger");
+    fs::create_dir_all(&dir).unwrap();
+    let [created, out] = <[Value; 2]>::try_from(out_on("2026-11-21T00:00:00.000Z", OUT)).unwrap();
+    let mut text = format!("{created}\n");
+    for index in 0..500 {
+        let said = json!({"schemaVersion": 27, "recordType": "mission.event", "event": {"id": format!("m{index}"),
+            "type": "message.delta", "occurredAt": "2026-11-20T23:00:00.000Z", "payload": {"text": "a long reply ".repeat(40)}}});
+        text.push_str(&format!("{said}\n"));
+    }
+    text.push_str(&format!("{out}\n"));
+    let path = dir.join("mission_out.jsonl");
+    fs::write(&path, text).unwrap();
+    let kept = crate::usage_ledger::ledger_lines_with(&path, LIMIT_WORDS).unwrap();
+    assert_eq!(kept.len(), 2, "the 500 message lines are passed over");
+    let now = parse_ms("2026-11-21T01:00:00Z");
+    assert_eq!(limited_runtimes_in_dir(&dir, now), only("antigravity", OUT));
+    let store = Store::new(t.0.clone(), t.0.join("electron")).unwrap();
+    assert_eq!(recorded_limits_at(&store, now), only("antigravity", OUT));
+}
