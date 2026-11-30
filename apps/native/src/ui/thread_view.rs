@@ -2141,6 +2141,10 @@ mod free_answered_tests {
 mod composer_menus_tests;
 
 #[cfg(test)]
+#[path = "working_row_states_tests.rs"]
+mod working_row_states_tests;
+
+#[cfg(test)]
 #[path = "plus_menu_words_tests.rs"]
 mod plus_menu_words_tests;
 
