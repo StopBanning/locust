@@ -238,6 +238,10 @@ pub(super) struct State {
     pub(super) opened_links: Vec<String>,
     /// What the person has chosen and typed on a question card.
     pub(super) question_answers: crate::question_card::Answers,
+    /// Side answers belong to the side turn and card, not even to another card with the same question id.
+    pub(super) side_question_answers: HashMap<(String, String), crate::question_card::Answers>,
+    #[cfg(test)]
+    pub(super) side_question_engine: Option<Arc<dyn locust_core::engine_api::EngineApi>>,
     /// Home's usage line: the last 30 days, read when Home opens.
     pub(super) usage_line: Option<locust_core::usage::UsageSummary>,
     pub(super) usage_line_job: Latest<Option<locust_core::usage::UsageSummary>>,
@@ -645,6 +649,9 @@ impl Default for State {
             link_refusal: None,
             opened_links: Vec::new(),
             question_answers: Default::default(),
+            side_question_answers: Default::default(),
+            #[cfg(test)]
+            side_question_engine: None,
             usage_line: None,
             usage_line_job: Latest::default(),
             usage_readings: HashMap::new(),

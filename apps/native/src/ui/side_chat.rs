@@ -201,6 +201,7 @@ pub(super) fn open_from_state(s: &mut State) {
 }
 
 pub(super) fn close(s: &mut State) {
+    s.side_question_answers.clear();
     let Some(side) = s.side_chat.take() else {
         return;
     };
@@ -303,6 +304,9 @@ pub(super) fn stop_latest(s: &mut State) {
 }
 
 pub(super) fn poll(s: &mut State) -> bool {
+    let engine = api();
+    #[cfg(test)]
+    let engine = s.side_question_engine.as_deref().unwrap_or(engine);
     let Some(side) = s.side_chat.as_mut() else {
         return false;
     };
@@ -340,12 +344,45 @@ pub(super) fn poll(s: &mut State) -> bool {
     let raw_waiting: Vec<Request> = side
         .turns
         .iter()
-        .flat_map(|t| api().waiting_for(&t.mission_id))
+        .flat_map(|t| engine.waiting_for(&t.mission_id))
         .collect();
     if apply_waiting_approvals(side, raw_waiting) {
         changed = true;
     }
+    s.side_question_answers.retain(|(mission, id), _| {
+        live_question_on(side, mission, id).is_some_and(|request| request.answer_in.is_none())
+    });
     changed
+}
+
+fn live_question_on<'a>(side: &'a SideChatState, mission: &str, id: &str) -> Option<&'a Request> {
+    if !side.turns.iter().any(|turn| turn.mission_id == mission && is_going(&turn.phase)) {
+        return None;
+    }
+    side.approvals.iter().find(|card| card.mission_id == mission && card.approval_id == id && card.kind == approval::Kind::Question && !card.questions.is_empty())
+}
+
+pub(super) fn live_question<'a>(s: &'a State, mission: &str, id: &str) -> Option<&'a Request> {
+    live_question_on(s.side_chat.as_ref()?, mission, id)
+}
+
+pub(super) fn answer_question(s: &mut State, card: &Request, answers: Vec<(String, Vec<String>)>) {
+    if !live_question(s, &card.mission_id, &card.approval_id).is_some_and(|current| current.answer_in.is_none()) {
+        return;
+    }
+    let engine = api();
+    #[cfg(test)]
+    let engine = s.side_question_engine.as_deref().unwrap_or(engine);
+    let answer = engine.answer(&card.approval_id, answers);
+    let Some(side) = s.side_chat.as_mut() else { return };
+    match answer {
+        Ok(()) => {
+            side.approvals.retain(|request| request.approval_id != card.approval_id || request.mission_id != card.mission_id);
+            s.side_question_answers.remove(&(card.mission_id.clone(), card.approval_id.clone()));
+            side.problem = None;
+        }
+        Err(why) => side.problem = Some(why),
+    }
 }
 
 fn apply_waiting_approvals(side: &mut SideChatState, raw_waiting: Vec<Request>) -> bool {
@@ -367,7 +404,8 @@ fn apply_waiting_approvals(side: &mut SideChatState, raw_waiting: Vec<Request>) 
         && waiting
             .iter()
             .zip(side.approvals.iter())
-            .all(|(a, b)| a.approval_id == b.approval_id);
+            .all(|(a, b)| a.approval_id == b.approval_id && a.mission_id == b.mission_id && a.kind == b.kind
+                && a.questions == b.questions && a.skippable == b.skippable && a.answer_in == b.answer_in);
     if !same_approvals {
         side.approvals = waiting;
         return true;
@@ -422,10 +460,10 @@ pub(super) fn selection_ask_chip(s: &State, p: &Palette) -> Option<El> {
 
 pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
     let side = s.side_chat.as_ref()?;
-    Some(render_panel(side, p))
+    Some(render_panel(s, side, p))
 }
 
-pub(crate) fn render_panel(side: &SideChatState, p: &Palette) -> El {
+fn render_panel(s: &State, side: &SideChatState, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let latest = side.turns.last();
     let answering = latest.is_some_and(|t| is_going(&t.phase));
@@ -518,6 +556,10 @@ pub(crate) fn render_panel(side: &SideChatState, p: &Palette) -> El {
     }
 
     for req in &side.approvals {
+        let is_question = req.kind == approval::Kind::Question && !req.questions.is_empty();
+        if is_question && live_question_on(side, &req.mission_id, &req.approval_id).is_none() {
+            continue;
+        }
         let approval_id = req.approval_id.clone();
         let deny_id = req.approval_id.clone();
         let mut card = col()
@@ -542,6 +584,11 @@ pub(crate) fn render_panel(side: &SideChatState, p: &Palette) -> El {
                     .w_full()
                     .wrap_anywhere(),
             );
+        }
+        if is_question {
+            thread = thread.child(card.key(format!("side-question-{}", req.approval_id))
+                .child(crate::question_card::side_questions(s, req, p)));
+            continue;
         }
         card = card.child(
             row()
@@ -712,11 +759,15 @@ pub(crate) fn render_panel(side: &SideChatState, p: &Palette) -> El {
 mod ask_about_a_part_tests;
 
 #[cfg(test)]
+#[path = "side_question_answer_tests.rs"]
+mod side_question_answer_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use rune::{Env, Runtime};
 
-    fn sample_side(phase: &str, approvals: Vec<Request>) -> SideChatState {
+    pub(super) fn sample_side(phase: &str, approvals: Vec<Request>) -> SideChatState {
         SideChatState {
             of: "mission_convo".into(),
             runtime: "claude".into(),

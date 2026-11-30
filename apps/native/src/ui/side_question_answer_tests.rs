@@ -1,0 +1,162 @@
+use super::*;
+use std::sync::Mutex;
+use locust_core::{approval::{Kind, Question, QuestionOption}, approval_rules::RuleEffect, engine_api::EngineApi};
+
+type Delivery = (String, Vec<(String, Vec<String>)>);
+
+struct QuestionEngine {
+    requests: Vec<Request>,
+    answers: Mutex<Vec<Delivery>>,
+}
+
+impl EngineApi for QuestionEngine {
+    fn send(&self, _: Send, _: Origin) -> Result<locust_core::engine::Started, String> { panic!("a question answer is not a new turn") }
+    fn stop(&self, _: &str) -> Result<String, String> { panic!("a question answer is not Stop") }
+    fn owns(&self, _: &str) -> bool { true }
+    fn running(&self) -> Vec<String> { vec!["side".into(), "main".into()] }
+    fn waiting(&self) -> Vec<Request> { self.requests.clone() }
+    fn decide(&self, _: &str, _: Decision, _: Option<String>) -> Result<(), String> { panic!("a question answer is not a grant") }
+    fn answer(&self, id: &str, words: Vec<(String, Vec<String>)>) -> Result<(), String> {
+        self.answers.lock().unwrap().push((id.into(), words));
+        Ok(())
+    }
+    fn save_rule_and_decide(&self, _: &Request, _: RuleEffect) -> Result<(), String> { panic!("a question cannot save a grant") }
+    fn carry(&self, _: &str, _: &str, _: Option<&str>) -> Result<(String, Option<String>, String), String> { unreachable!() }
+    fn shut_down(&self) {}
+    fn wait_for_shutdown(&self) {}
+    fn room_notices(&self) -> Vec<locust_core::room_tasks::RoomNotice> { vec![] }
+}
+
+fn question(id: &str, mission: &str, place: Option<&str>) -> Request {
+    Request {
+        approval_id: id.into(), mission_id: mission.into(), runtime: "codex".into(),
+        kind: Kind::Question, summary: "Needs an answer".into(), detail: String::new(),
+        cwd: None, requested_at: String::new(), always_covers: None, always_key: None,
+        data_sent_says: None, reversible_says: None, patch: None, claude_input: None,
+        skippable: false, answer_in: place.map(str::to_owned),
+        questions: vec![Question {
+            id: "database".into(), question: "Which database?".into(),
+            options: vec![QuestionOption { label: "SQLite".into(), description: None }],
+            ..Question::default()
+        }],
+    }
+}
+
+fn window(requests: Vec<Request>) -> rune::Runtime<State> {
+    let mut s = State::default();
+    s.browser.initialized = true;
+    s.side_chat = Some(tests::sample_side("running", requests));
+    s.side_chat.as_mut().unwrap().turns[0].mission_id = "side".into();
+    let mut rt = rune::Runtime::new(s, |s, _| panel(s, &Palette::new(true)).unwrap_or_else(el), (500.0, 720.0), rune::Env::new(true, 1.0));
+    rt.on_key = Some(crate::on_key);
+    rt.frame(0.0);
+    rt
+}
+
+fn press(rt: &mut rune::Runtime<State>, key: &str) {
+    // Draw the real hit target at rest, including the scroll panel's bottom pin.
+    rt.frame(0.3);
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no {key} in the side thread"));
+    let hit = rt.element_at(x, y).unwrap_or_else(|| panic!("{key} at {x},{y} is outside the side panel"));
+    assert!(hit.key() == Some(key) || hit.path().contains(&format!("/{key}")), "{key} is under {:?}", hit.path());
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.3);
+}
+
+fn words(rt: &rune::Runtime<State>, word: &str) -> bool {
+    rt.elements().iter().any(|elem| elem.text.as_deref().is_some_and(|text| text.contains(word)))
+}
+
+// Code-only: SideChat.tsx:115–128 passes the question handler into Thread.tsx:1917–1934.
+#[test]
+fn a_side_question_sends_its_answer_to_the_side_turn_not_the_main_turn() {
+    let side_request = question("ask-side", "side", None);
+    let main_request = question("ask-main", "main", None);
+    let engine = Arc::new(QuestionEngine { requests: vec![main_request.clone(), side_request], answers: Mutex::default() });
+    let mut rt = window(vec![]);
+    rt.update(|s, _| {
+        s.side_question_engine = Some(engine.clone());
+        s.pending_approval = Some(main_request);
+        s.question_answers.chosen.insert("database".into(), "Parent’s pick".into());
+        assert!(poll(s), "the side panel reads its own outstanding requests");
+    });
+    rt.frame(0.0);
+    assert!(words(&rt, "Which database?"));
+    assert!(!words(&rt, "Allow once") && !words(&rt, "Deny"), "a question is not a grant");
+    press(&mut rt, "send-answers");
+    assert!(engine.answers.lock().unwrap().is_empty(), "the parent’s answer cannot ready the side question");
+    press(&mut rt, "question-database-option-0");
+    assert_eq!(
+        rt.state.side_question_answers.get(&("side".into(), "ask-side".into())).and_then(|answers| answers.chosen.get("database")).map(String::as_str),
+        Some("SQLite"),
+        "pressing a choice remembers it on the side request",
+    );
+    press(&mut rt, "send-answers");
+    assert_eq!(*engine.answers.lock().unwrap(), vec![("ask-side".into(), vec![("database".into(), vec!["SQLite".into()])])]);
+    assert!(rt.state.side_chat.as_ref().unwrap().approvals.is_empty(), "the answered card leaves the side panel");
+    assert_eq!(rt.state.pending_approval.as_ref().unwrap().approval_id, "ask-main");
+    assert_eq!(rt.state.question_answers.chosen.get("database").map(String::as_str), Some("Parent’s pick"));
+
+    let mut secret = question("ask-secret", "side", None);
+    secret.questions[0].is_other = true;
+    secret.questions[0].is_secret = true;
+    rt.update(|s, _| s.side_chat.as_mut().unwrap().approvals = vec![secret]);
+    rt.frame(0.0);
+    press(&mut rt, "question-database-free");
+    rt.key(Key::Text("1".into()).into());
+    rt.frame(0.016);
+    assert_eq!(rt.state.question_answers.chosen.get("database").map(String::as_str), Some("Parent’s pick"), "a digit typed in the side field must not pick a parent option");
+    rt.paste(" side-only answer  ");
+    rt.frame(0.016);
+    assert!(!words(&rt, "side-only answer"), "secret answers are not shown");
+    press(&mut rt, "send-answers");
+    assert_eq!(engine.answers.lock().unwrap()[1], ("ask-secret".into(), vec![("database".into(), vec!["1 side-only answer".into()])]));
+    assert!(rt.state.question_answers.typed.get("database").is_none());
+
+    let mut can_skip = question("ask-skip", "side", None);
+    can_skip.skippable = true;
+    rt.update(|s, _| s.side_chat.as_mut().unwrap().approvals = vec![can_skip]);
+    rt.frame(0.0);
+    press(&mut rt, "skip-answers");
+    assert_eq!(engine.answers.lock().unwrap()[2], ("ask-skip".into(), vec![("database".into(), vec![])]));
+}
+
+// Code-only: App.tsx:11332 uses the side panel's run IDs to decide which card belongs here.
+#[test]
+fn a_side_question_needs_a_live_side_turn_even_if_a_stale_card_remains() {
+    let mut rt = window(vec![question("wrong-thread", "main", None)]);
+    assert!(!words(&rt, "Which database?"), "the side panel never paints a main-turn question");
+    rt.update(|s, _| {
+        let side = s.side_chat.as_mut().unwrap();
+        side.approvals = vec![question("stale", "side", None)];
+        side.turns[0].phase = "completed".into();
+    });
+    rt.frame(0.0);
+    assert!(!words(&rt, "Which database?"), "a settled side turn cannot still be answered");
+}
+
+// case: shows the question and its options, says where to answer, and has no buttons
+#[test]
+fn a_question_the_side_panel_cannot_answer_stays_read_only() {
+    let rt = window(vec![question("elsewhere", "side", Some("Antigravity"))]);
+    assert!(words(&rt, "Which database?"));
+    assert!(words(&rt, "SQLite"));
+    assert!(words(&rt, "Answer it in Antigravity"));
+    for key in ["send-answers", "skip-answers", "side-approve-elsewhere", "side-deny-elsewhere"] {
+        assert!(rt.find(key).is_none(), "the card must not offer {key}");
+    }
+}
+
+// case: offers no Skip where the runtime takes none
+#[test]
+fn a_side_question_only_shows_skip_when_the_runtime_accepts_it() {
+    let mut rt = window(vec![question("only-answer", "side", None)]);
+    assert!(rt.find("send-answers").is_some());
+    assert!(rt.find("skip-answers").is_none());
+    let mut can_skip = question("can-skip", "side", None);
+    can_skip.skippable = true;
+    rt.update(|s, _| s.side_chat.as_mut().unwrap().approvals = vec![can_skip]);
+    rt.frame(0.0);
+    assert!(rt.find("skip-answers").is_some());
+}
