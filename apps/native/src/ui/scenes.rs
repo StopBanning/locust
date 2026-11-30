@@ -1451,3 +1451,27 @@ pub(super) fn thread_next_scene(s: &mut State) {
     }
     s.flight = None;
 }
+
+/// Electron's quiet-turn case (a-turn-that-goes-quiet-says-so.test.tsx), dark: a running turn that began 10 minutes ago
+/// and last said anything ("ONE") 7 minutes ago, so its live line reads "Working… · 10m … · no word for 7 min Stop".
+/// scripts/electron-refs.mjs's `quiet` turn carries the same events at the same ages.
+pub(super) fn thread_quiet_scene(s: &mut State) {
+    ledger_scene(s, true, false);
+    let ago = |minutes: i64| (chrono::Utc::now() - chrono::Duration::minutes(minutes)).to_rfc3339();
+    let began = ago(10);
+    let events = [
+        serde_json::json!({"type": "run.started", "occurredAt": began, "payload": {}}),
+        serde_json::json!({"type": "message.delta", "occurredAt": ago(7), "payload": {"itemId": "m1", "text": "ONE", "final": true}}),
+    ];
+    let items = vec![
+        ledger::Item::User("Create notes/a.txt containing the word ALPHA. Then say ONE.".into()),
+        ledger::Item::Assistant { item_id: "m1".into(), r#final: true, text: "ONE".into() },
+    ];
+    if let Some(pane) = s.ledger.as_mut() {
+        pane.items = items.clone();
+        pane.snapshot.items = items;
+        pane.snapshot.live = locust_core::thread_view::live_line(&events, true, &began, false);
+        pane.snapshot.timings =
+            vec![locust_core::time_marker::TurnTiming { before_item: 0, first_at: Some(began.clone()), last_at: Some(ago(7)) }];
+    }
+}

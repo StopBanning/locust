@@ -37,7 +37,7 @@ fn live_line(rt: &rune::Runtime<State>) -> (&'static str, String, bool) {
     // Drawn at the box, 26 (Orb.tsx ORB_BOX), or at a 20-point preset's own size inside it.
     assert!(orb.2 == [26.0, 26.0] || orb.2 == [20.0, 20.0], "the live orb's size {:?}", orb.2);
     let label = keyed(rt, "live-step-label").expect("the live step's words");
-    let time = keyed(rt, "live-step-time").is_some_and(|t| t.text.as_deref().is_some_and(|t| t.starts_with(" · ") && t.len() > 3));
+    let time = keyed(rt, "live-step-time").is_some_and(|t| t.text.as_deref().is_some_and(|t| t.starts_with("· ") && t.len() > 3));
     (orb.1, label.text.or(label.label).unwrap_or_default(), time)
 }
 

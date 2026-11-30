@@ -90,6 +90,16 @@ const THREAD_RICH = {
  */
 const reply = (itemId, text) => ['message.delta', { itemId, operation: 'replace', text, final: true }]
 const TURNS = {
+  // scenes.rs thread_quiet_scene: running, begun 10 minutes ago, its last word 7 minutes ago (an event's third entry
+  // is how many minutes ago it happened).
+  quiet: {
+    prompt: 'Create notes/a.txt containing the word ALPHA. Then say ONE.',
+    live: true,
+    events: [
+      ['run.started', {}, 10],
+      ['message.delta', { itemId: 'm1', operation: 'replace', text: 'ONE', final: true }, 7]
+    ]
+  },
   // scenes.rs thread_next_scene (THREAD_NEXT_PROMPT, THREAD_NEXT_REPLY).
   next: {
     prompt: 'Clean up the update images.',
@@ -114,7 +124,8 @@ const SCENES = {
   'people-light': { theme: 'light', open: 'codec', go: ['team'] },
   settings: { theme: 'dark', open: 'codec', go: ['settings-appearance'] },
   'settings-light': { theme: 'light', open: 'codec', go: ['settings-appearance'] },
-  'thread-next': { theme: 'dark', turn: 'next', go: ['open-next'] }
+  'thread-next': { theme: 'dark', turn: 'next', go: ['open-next'] },
+  'thread-quiet': { theme: 'dark', turn: 'quiet', go: [] }
 }
 const only = option('--only')?.split(',')
 const wanted = Object.keys(SCENES).filter((name) => only === undefined || only.includes(name))
@@ -168,7 +179,7 @@ const mission = (missionId, owner, prompt, phase, at, events) => ({
   runtime: teammates.find((t) => t.teammateId === owner).route.runtime,
   model: teammates.find((t) => t.teammateId === owner).route.model,
   requestedRouteId: 'made-up', resolvedRouteId: 'made-up', cliVersion: null, createdAt: at, lastUpdatedAt: at, phase,
-  events: events.map(([type, payload], n) => ({ id: missionId + '_' + n, missionId, runId: 'run_' + missionId, sequence: n + 1, occurredAt: at, sourceAdapter: 'made-up', type, payload: { runtimeThreadId: 'thread_' + missionId, evidence: { redacted: true }, ...payload } })),
+  events: events.map(([type, payload, minutesAgo], n) => ({ id: missionId + '_' + n, missionId, runId: 'run_' + missionId, sequence: n + 1, occurredAt: minutesAgo === undefined ? at : new Date(Date.now() - minutesAgo * 60000).toISOString(), sourceAdapter: 'made-up', type, payload: { runtimeThreadId: 'thread_' + missionId, evidence: { redacted: true }, ...payload } })),
   eventCount: events.length, eventsTruncated: false, integrityIssueCount: 0, sandbox: 'read-only', mode: 'ask', checkpoints: [], peerMessages: []
 })
 const PHASE = { completed: 'completed', failed: 'failed', running: 'interrupted' }
@@ -182,7 +193,9 @@ if (scene.thread) {
 if (scene.turn) {
   // A finished turn, the newest of Codec's conversations: opened by the scene's "open their conversation" click.
   const turn = TURNS[scene.turn]
-  missions.unshift(mission('synthetic-ledger', 'codec', turn.prompt, 'completed', new Date().toISOString(), turn.events))
+  const began = turn.events[0][2] === undefined ? new Date() : new Date(Date.now() - turn.events[0][2] * 60000)
+  missions.unshift(mission('synthetic-ledger', 'codec', turn.prompt, turn.live ? 'interrupted' : 'completed', began.toISOString(), turn.events))
+  if (turn.live) live.push('synthetic-ledger')
 }
 const owners = Object.fromEntries(missions.map((m) => [m.missionId, RECENT.find((r) => r[0] === m.missionId)?.[1] ?? 'codec']))
 const titles = Object.fromEntries(RECENT.map(([id, , title]) => [id, title]))

@@ -1737,17 +1737,18 @@ fn enable_auto_mode(s: &mut State) {
     }
 }
 
+/// A status of the window's own over the box: only words worth reading (an error, a refusal). Electron draws no row
+/// there while a turn runs: its live line in the thread is the one that says "Working…" (missionView.ts `live-step`,
+/// ThreadItems.tsx), so neither a pulsing dot nor the window's "Working…" is drawn here (Colin, 29 Nov: "random
+/// working in the corner").
 fn composer_status(s: &State, p: &Palette) -> Option<El> {
-    let active = s.flight.is_some() || s.opening_teammate.is_some();
-    let said = (!s.status.trim().is_empty() && s.status != LOADING_CONVERSATION && s.status != "Ready")
-        .then_some(s.status.as_str());
-    if !active && said.is_none() { return None; }
+    let working = locust_core::thread_view::sweep_text("working");
+    let said = (!s.status.trim().is_empty() && s.status != LOADING_CONVERSATION && s.status != "Ready" && s.status != working)
+        .then_some(s.status.as_str())?;
     let color = p.status(s.status_tone);
     Some(row().key("composer-status").w_full().center_y().gap(8.0).px(28.0).py(8.0)
-        .children(active.then(|| el().key("activity-dot").size(6.0, 6.0).radius(3.0).fill(color)
-            .cycle(Cycle { period: 1.6, phase: 0.0, stops: &[(0.0, 0.35), (0.5, 1.0), (1.0, 0.35)], still: 1.0, fps: 30.0 })))
-        .children(said.map(|words| text(words.to_owned()).font(type_::LABEL).color(color)
-            .grow(1.0).shrink().wrap_anywhere().selectable(true))))
+        .child(text(said.to_owned()).font(type_::LABEL).color(color)
+            .grow(1.0).shrink().wrap_anywhere().selectable(true)))
 }
 
 /// The CSS content width, before each column's 24-point gutters.

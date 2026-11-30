@@ -780,9 +780,10 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
         // Beside the browser the column is ~418px (the-thread-beside-the-browser-keeps-its-parts-whole, 0.867): the
         // words give way to their ellipsis, and the plan's "step 2 of 3" and the time stay whole after them
         // (lc-livestep__label `min-width: 0; overflow: hidden`, lc-livestep__peek `flex: none`).
-        let mut line = row().w_full().center_y()
+        // `.lc-livestep` (shell.css:10052): one row, its parts `--lc-space-4` (8) apart: the face, the orb and word, the
+        // clock, the quiet note, the plan's step.
+        let mut line = row().w_full().center_y().gap(LIVE_GAP)
             .child(thread_face(s, "live", 34.0, p))
-            .child(el().w(8.0))
             // The same live projection supplies the register, words and orb.
             .children(crate::look::orb::view(
                 "live-step-orb".into(), live.orb, crate::look::orb::Surface::Live, s, p.dark,
@@ -791,9 +792,24 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
             // The word sweeps (`.lc-sweep`): a painted word with a highlight passing over it, so it is never stale text.
             .child(crate::working_shimmer::live_word(&words, s.frame_clock, p.muted, crate::look::controls::Look::new(p.dark).c("text-name"), s.reduced_motion.get() || stopping)
                 .key("live-step-label").shrink().truncate().help(headline));
-        // ThreadItems.tsx (0.631): the clock sits right after the words, before the plan's "step N of M".
+        // ThreadItems.tsx (0.631): the clock sits right after the words, before the plan's "step N of M";
+        // `.lc-rail__meta.lc-livestep__clock` (shell.css:9470, 10166): mono caption, muted, "· " before it, never cut.
         if let Some(ms) = elapsed {
-            line = line.child(text(format!(" · {}", ledger::duration_text(ms))).key("live-step-time").font(type_::LABEL).color(p.muted));
+            line = line.child(text(format!("· {}", live_clock(ms))).key("live-step-time").font(RAIL_META).color(p.muted));
+        }
+        // GONE QUIET (ThreadItems.tsx 0.758, quiet.ts): five whole minutes since the runtime last said anything, right
+        // after the clock in amber (`.lc-livestep__quiet`, shell.css:10176), with Stop beside it (`.lc-livestep__stop`,
+        // 10186: an underlined link, `--lc-space-2` to its left).
+        if !stopping && let Some(mins) = quiet_minutes(s, &live, chrono::Utc::now().timestamp_millis()) {
+            let amber = crate::look::controls::Look::new(p.dark).c("amber-text");
+            line = line.child(
+                row().key("live-step-quiet").center_y().gap(STOP_GAP)
+                    .child(text(format!("· no word for {mins} min")).font(RAIL_META).color(amber))
+                    .child(text("Stop").key("live-step-quiet-stop").font(RAIL_META).color(amber)
+                        .spans(vec![rune::Span::new(0, 4).underline(amber)])
+                        .role("button").label("Stop").focusable(true)
+                        .on_press(stop)),
+            );
         }
         if let Some(step) = &live.detail {
             let words = format!(" · {step}");
@@ -922,6 +938,35 @@ fn run_with_edits_row(prompt: String, p: &Palette) -> El {
                     s.draft.replace_text(kept);
                 }),
         )
+}
+
+/// `.lc-livestep { gap: var(--lc-space-4) }` (shell.css:10052, tokens.css 8px).
+const LIVE_GAP: f32 = 8.0;
+/// `.lc-livestep__stop { margin-left: var(--lc-space-2) }` (shell.css:10186, tokens.css 4px).
+const STOP_GAP: f32 = 4.0;
+/// `.lc-rail__meta` (shell.css:9470): the mono face at `--lc-text-mono-caption` (11.5), on the inherited prose leading.
+const RAIL_META: rune::TextStyle = type_::REPLY_CODE.lh(type_::REPLY_CODE.size * type_::LEADING);
+
+/// The live line's clock (ThreadItems.tsx `elapsedLabel`): seconds to the nearest, "42s" under a minute, else
+/// "71m 3s": whole minutes and unpadded seconds, never hours (a tool's own duration is `ledger::duration_text`).
+pub(super) fn live_clock(ms: u64) -> String {
+    let seconds = (ms + 500) / 1000;
+    if seconds < 60 {
+        return format!("{seconds}s");
+    }
+    format!("{}m {}s", seconds / 60, seconds % 60)
+}
+
+/// Whole minutes the running turn has said nothing, once there are five (quiet.ts `quietMinutes`), counted from its
+/// newest event of any kind (missionView.ts `lastHeardAt = events.at(-1)?.occurredAt`; the ledger's
+/// `TurnTiming.last_at`), never from the turn's start. None on a line naming an open call (`tool`, `connector`) and
+/// before the runtime has spoken (`starting`): missionView.ts gives those branches no `lastHeardAt`.
+pub(super) fn quiet_minutes(s: &State, live: &locust_core::thread_view::LiveLine, now_ms: i64) -> Option<i64> {
+    if matches!(live.register.as_str(), "tool" | "connector" | "starting") {
+        return None;
+    }
+    let heard = s.ledger.as_ref()?.snapshot.timings.last()?.last_at.as_deref();
+    locust_core::route_rows::quiet_minutes(heard, now_ms)
 }
 
 /// The live line for the thread: the ledger snapshot's live projection when a ledger pane is open,
@@ -1649,7 +1694,8 @@ mod tests {
         let step_at = drawn.find(" · step 2 of 3").expect("plan step");
         assert!(action_at < step_at, "{drawn}");
         let between = &drawn[action_at + "Running npm test".len()..step_at];
-        assert!(between.contains(" · "), "clock sits between action and step: {drawn}");
+        // The clock's own "· " (`.lc-livestep__clock::before`).
+        assert!(between.contains("· "), "clock sits between action and step: {drawn}");
     }
 
     #[test]
@@ -2120,3 +2166,7 @@ mod nobodys_conversation_looks_like_electrons_tests;
 #[cfg(test)]
 #[path = "the_start_time_is_said_tests.rs"]
 mod the_start_time_is_said_tests;
+
+#[cfg(test)]
+#[path = "live_line_quiet_tests.rs"]
+mod live_line_quiet_tests;
