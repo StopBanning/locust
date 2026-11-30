@@ -1250,13 +1250,17 @@ pub(super) fn last_worked_at(s: &State, teammate: &str) -> Option<String> {
 /// how many are ready, their marks and Show all -- so a returning Home fits its team on one screen (FirstLaunch.tsx).
 fn home_agents(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
+    use locust_core::agents::{Integration, connected, integration_of};
+    // FirstLaunch.tsx's `shown`: a planned agent is in neither the count nor the panel, and a row is `connected` as
+    // connectedRuntimeCount asks it, so this line and the sidebar's foot say one number.
     let found = s.settings_panel.agents.as_deref().unwrap_or_default();
-    let rows: Vec<locust_core::home_order::AgentRow> = found.iter().map(|f| locust_core::home_order::AgentRow { installed: f.installed, ready: f.ready, checking: f.checking }).collect();
+    let shown: Vec<&locust_core::agents::Found> = found.iter().filter(|f| integration_of(&f.id) != Integration::Planned).collect();
+    let rows: Vec<locust_core::home_order::AgentRow> = shown.iter().map(|f| locust_core::home_order::AgentRow { installed: f.installed, ready: connected(f), checking: f.checking }).collect();
     if s.settings_panel.agents.is_none() || !locust_core::home_order::agents_fold(&rows, s.teammates.len(), s.home.agents_open) {
         return crate::agents_section::home_section(s, p).key("home-agents");
     }
-    let ready: Vec<&locust_core::agents::Found> = found.iter().filter(|f| f.ready).collect();
-    let checking: Vec<&locust_core::agents::Found> = found.iter().filter(|f| f.installed && f.checking && !f.ready).collect();
+    let ready: Vec<&locust_core::agents::Found> = shown.iter().copied().filter(|f| connected(f)).collect();
+    let checking: Vec<&locust_core::agents::Found> = shown.iter().copied().filter(|f| f.installed && f.checking && !connected(f)).collect();
     let mut line = row()
         .key("home-agents")
         .w_full()
@@ -3098,3 +3102,7 @@ mod free_promise_window_tests;
 #[cfg(test)]
 #[path = "home_account_marks_case_tests.rs"]
 mod home_account_marks_case_tests;
+
+#[cfg(test)]
+#[path = "home_ready_count_tests.rs"]
+mod home_ready_count_tests;
