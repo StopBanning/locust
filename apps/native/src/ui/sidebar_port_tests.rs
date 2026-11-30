@@ -1,0 +1,619 @@
+//! The sidebar rows of the 30 Nov redraw audit (`reference/redraw-audit/half-2.md`, "### Sidebar"), measured on the
+//! sidebar as drawn against Electron's stylesheet. The expected numbers and colours are read from `shell.css`,
+//! `tokens.css` and `botSizes.ts` beside this app. Those files differ from 3f8b2e0b2 elsewhere (swarm, ruletry and type
+//! rules), but every rule read here is 3f8b2e0b2's, word for word, at a shifted line; each is named by its selector and
+//! its 3f8b2e0b2 line. Words and icon sizes Electron writes in Sidebar.tsx are literals with that file's 3f8b2e0b2 line.
+use super::*;
+use rune::{Env, Runtime};
+
+const SHELL_CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+const TOKENS_CSS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
+const BOT_SIZES: &str = include_str!("../../../desktop/src/renderer/src/botSizes.ts");
+const AT: &str = "2026-11-28T07:31:07.919Z";
+
+/// What `prop` is in the last rule written exactly `selector { … }` that sets it (a later rule wins, as in the cascade).
+fn css(selector: &str, prop: &str) -> String {
+    let head = format!("\n{selector} {{");
+    let mut before = SHELL_CSS.len();
+    while let Some(at) = SHELL_CSS[..before].rfind(&head) {
+        let rest = &SHELL_CSS[at + head.len()..];
+        let mut body = rest[..rest.find('}').unwrap()].to_owned();
+        while let Some(open) = body.find("/*") {
+            let close = body[open..].find("*/").map_or(body.len(), |c| open + c + 2);
+            body.replace_range(open..close, "");
+        }
+        if let Some(value) = body.split(';').map(str::trim).find_map(|d| d.strip_prefix(&format!("{prop}:"))) {
+            return value.trim().to_owned();
+        }
+        before = at;
+    }
+    panic!("no {prop} in {selector}")
+}
+
+/// A token's dark value: the `:root` block comes first in tokens.css.
+fn token(name: &str) -> String {
+    let key = format!("--lc-{name}:");
+    let at = TOKENS_CSS.find(&key).unwrap_or_else(|| panic!("no {key}"));
+    TOKENS_CSS[at + key.len()..].split(';').next().unwrap().trim().to_owned()
+}
+
+fn var(value: &str) -> Option<&str> {
+    value.strip_prefix("var(--lc-").and_then(|v| v.strip_suffix(')'))
+}
+
+/// A length as the stylesheet resolves it: `6px`, `0`, or a token.
+fn length(value: &str) -> f32 {
+    if let Some(name) = var(value) {
+        return length(&token(name));
+    }
+    if value == "0" { 0.0 } else { value.strip_suffix("px").unwrap_or_else(|| panic!("{value}")).parse().unwrap() }
+}
+
+/// A shorthand's four sides, top, right, bottom, left.
+fn sides(value: &str) -> [f32; 4] {
+    let v: Vec<f32> = value.split_whitespace().map(length).collect();
+    match v.len() {
+        1 => [v[0]; 4],
+        2 => [v[0], v[1], v[0], v[1]],
+        3 => [v[0], v[1], v[2], v[1]],
+        _ => [v[0], v[1], v[2], v[3]],
+    }
+}
+
+/// A colour as the stylesheet resolves it, in tokens.css's dark values.
+fn colour(value: &str) -> Color {
+    if let Some(name) = var(value) {
+        return colour(&token(name));
+    }
+    crate::look::parse_color(value).unwrap_or_else(|| panic!("{value} is not a colour"))
+}
+
+fn conversation<'a>(s: &'a mut State, id: &str, title: &str) -> &'a mut ledger::Summary {
+    s.recent.push(ConversationRow { id: id.into(), title: title.into(), teammate: String::new(),
+        started_by: "native".into(), state: "completed".into(), updated: AT.into() });
+    s.ledger_summaries.entry(id.into()).or_insert(ledger::Summary {
+        mission_id: id.into(), title: title.into(), created_at: AT.into(), updated: AT.into(), ..Default::default()
+    })
+}
+
+fn one(id: &str, title: &str) -> State {
+    let mut s = State::default();
+    s.demo = true;
+    conversation(&mut s, id, title);
+    s
+}
+
+fn fonts() -> rune::text::TextSystem {
+    rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono"))
+}
+
+/// The sidebar alone, dark, in Electron's faces, at the column's width.
+fn draw(s: State) -> Runtime<State> {
+    let mut rt = Runtime::with_text(s, |s, _| sidebar(s, &Palette::new(true)),
+        (crate::window_glass::SIDEBAR_WIDTH, 900.0), Env::new(true, 1.0), fonts());
+    rt.frame(0.0);
+    rt.frame(0.016);
+    rt
+}
+
+fn info(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
+    rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no {key}"))
+}
+
+/// The text element saying exactly `words` inside `within`.
+fn words_in(rt: &Runtime<State>, words: &str, within: [f32; 4]) -> rune::ElementInfo {
+    rt.elements().into_iter()
+        .find(|e| !e.exiting && e.text.as_deref() == Some(words) && inside(e.rect, within))
+        .unwrap_or_else(|| panic!("no {words:?} in {within:?}"))
+}
+
+fn inside(r: [f32; 4], within: [f32; 4]) -> bool {
+    r[0] >= within[0] - 0.5 && r[1] >= within[1] - 0.5 && right(r) <= right(within) + 0.5 && bottom(r) <= bottom(within) + 0.5
+}
+
+fn right(r: [f32; 4]) -> f32 {
+    r[0] + r[2]
+}
+
+fn bottom(r: [f32; 4]) -> f32 {
+    r[1] + r[3]
+}
+
+fn close(a: f32, b: f32, what: &str) {
+    assert!((a - b).abs() < 0.5, "{what}: {a:.3} against Electron's {b:.3}");
+}
+
+/// A text's laid-out width against the width its words measure: the layout keeps whole points, up to one under.
+fn as_wide(a: f32, b: f32, what: &str) {
+    assert!(a >= b - 1.0 && a < b + 0.5, "{what}: {a:.3} against Electron's {b:.3}");
+}
+
+/// How wide `words` set in `font` are.
+fn measured(words: &str, font: rune::TextStyle) -> f32 {
+    fonts().measure(words, font, 1.0).0
+}
+
+fn ui(size: f32, weight: f32) -> rune::TextStyle {
+    rune::TextStyle::new(size, weight)
+}
+
+/// The colour the first glyph inside `rect` is painted in (premultiplied, as instances carry it).
+fn ink(rt: &Runtime<State>, rect: [f32; 4]) -> [f32; 4] {
+    rt.instances.iter()
+        .find(|i| i.params[1] == rune::render::KIND_GLYPH && i.rect[0] >= rect[0] - 0.5 && i.rect[0] < right(rect)
+            && i.rect[1] >= rect[1] - 2.0 && i.rect[1] < bottom(rect))
+        .map(|i| i.fill)
+        .unwrap_or_else(|| panic!("no glyph in {rect:?}"))
+}
+
+fn near(a: [f32; 4], b: Color, what: &str) {
+    let b = b.premul(1.0);
+    assert!(a.iter().zip(b).all(|(x, y)| (x - y).abs() < 4e-3), "{what}: {a:?} against Electron's {b:?}");
+}
+
+/// The box an element's own fill and border draw in, if it draws one: (fill, border).
+fn painted(rt: &Runtime<State>, rect: [f32; 4]) -> Option<([f32; 4], [f32; 4])> {
+    rt.instances.iter()
+        .find(|i| (0..4).all(|k| (i.rect[k] - rect[k]).abs() < 0.75) && i.params[1] != rune::render::KIND_GLYPH
+            && (i.fill[3] > 0.0 || i.border[3] > 0.0))
+        .map(|i| (i.fill, i.border))
+}
+
+fn point_at(rt: &mut Runtime<State>, rect: [f32; 4]) {
+    rt.pointer_move(rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+    settle(rt);
+}
+
+fn settle(rt: &mut Runtime<State>) {
+    for _ in 0..40 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+// `.lc-project__head` (shell.css:20415 at 3f8b2e0b2) around `.lc-project__name` (:20437), Sidebar.tsx:685-788: a
+// heading is 14 UI words, weight 400, in its own case, 8 16 4 around it; muted, and Needs you amber (`lc-tone-amber`).
+#[test]
+fn the_list_headings_are_electrons_project_heads() {
+    let pad = sides(&css(".lc-project__head", "padding"));
+    let size = length(&css(".lc-project__head", "font-size"));
+    let weight: f32 = css(".lc-project__name", "font-weight").parse().unwrap();
+    assert_eq!((pad, size, weight), ([8.0, 16.0, 4.0, 16.0], 14.0, 400.0), "Electron's values, as read");
+    let muted = colour(&css(".lc-project__head", "color"));
+    let amber = colour(&css(".lc-tone-amber.lc-tone-amber", "color"));
+    let mut s = one("m_a", "Alpha");
+    conversation(&mut s, "m_b", "Bravo");
+    conversation(&mut s, "m_w", "Waiting one").waiting_question = Some("Which folder?".into());
+    s.org.pins = vec!["m_b".into()];
+    let rt = draw(s);
+    for (key, words, ink) in [("sidebar-needs-you", "Needs you", amber), ("sidebar-head-pinned", "Pinned", muted),
+        ("sidebar-head-rest", "Recents", muted)]
+    {
+        let head = info(&rt, key).rect;
+        let said = words_in(&rt, words, head);
+        close(said.rect[0] - head[0], pad[3], &format!("{words}: in from the left"));
+        close(said.rect[1] - head[1], pad[0], &format!("{words}: under the top"));
+        close(bottom(head) - bottom(said.rect), pad[2], &format!("{words}: over the bottom"));
+        as_wide(said.rect[2], measured(words, ui(size, weight)), &format!("{words}: 14 UI words"));
+        assert_eq!(said.text_color, Some(ink), "{words}");
+    }
+}
+
+// `.lc-conv { color: var(--lc-text-secondary) }` (shell.css:19913 at 3f8b2e0b2), `:hover` raises it to text-name
+// (:19933): an idle title is the quieter grey until the pointer is on its row.
+#[test]
+fn an_idle_title_is_text_secondary_until_the_pointer_is_on_its_row() {
+    let rest = colour(&css(".lc-conv", "color"));
+    let lit = colour(&css(".lc-conv:hover", "color"));
+    assert_eq!((rest, lit), (colour("var(--lc-text-secondary)"), colour("var(--lc-text-name)")), "as read");
+    let mut rt = draw(one("quick", "A quick check"));
+    let title = info(&rt, "conversation-title-quick");
+    assert_eq!(title.text_color, Some(rest));
+    near(ink(&rt, title.rect), rest, "at rest");
+    let target = info(&rt, "recent-quick").rect;
+    point_at(&mut rt, target);
+    near(ink(&rt, info(&rt, "conversation-title-quick").rect), lit, "under the pointer");
+}
+
+// `.lc-conv { border-radius: var(--lc-radius-control) }` (shell.css:19913 at 3f8b2e0b2).
+#[test]
+fn a_row_rounds_at_the_control_radius() {
+    let radius = length(&css(".lc-conv", "border-radius"));
+    assert_eq!(radius, 7.0, "as read");
+    let rt = draw(one("quick", "A quick check"));
+    assert_eq!(info(&rt, "recent-quick").radius, radius);
+}
+
+fn comparison(id: &str, a: &str, b: &str) -> locust_core::compare::Compare {
+    use locust_core::compare::{Compare, CompareRoute, CompareSlot, CompareSlotId};
+    let slot = |slot, route, mission: &str| CompareSlot { slot, route, mission_ids: vec![mission.into()], refused: None,
+        retried: Vec::new(), folder: None };
+    Compare { compare_id: id.into(), teammate_id: None, prompt: "Add a discount code field.".into(), created_at: AT.into(),
+        slots: vec![slot(CompareSlotId::A, CompareRoute::new("claude", "fable"), a),
+            slot(CompareSlotId::B, CompareRoute::new("codex", "gpt-6-astra"), b)],
+        changes: false, changes_in: None, blind: false, kept: None, judge: None, base: None, rerun_of: None,
+        reruns: Vec::new(), settled: false, point_drafts: Vec::new() }
+}
+
+// `.lc-conv__vs` (shell.css:15157 at 3f8b2e0b2), Sidebar.tsx:1016 `<span className="lc-conv__vs lc-mono">vs</span>`:
+// a boxed mono "vs" before the title, 10, text-primary, a 1 lime-border edge, radius 4, 0 4 inside it.
+#[test]
+fn a_comparison_wears_a_boxed_vs_before_its_title() {
+    let size = length(&css(".lc-conv__vs", "font-size"));
+    let ink = colour(&css(".lc-conv__vs", "color"));
+    let edge = css(".lc-conv__vs", "border");
+    let (edge_width, edge_colour) = edge.split_once(" solid ").unwrap();
+    let radius = length(&css(".lc-conv__vs", "border-radius"));
+    let pad = sides(&css(".lc-conv__vs", "padding"));
+    let mut s = one("m_vs", "Add a discount code field.");
+    conversation(&mut s, "m_vs_b", "Add a discount code field.");
+    s.compare.compares.push(comparison("cmp_one", "m_vs", "m_vs_b"));
+    let rt = draw(s);
+    let vs = info(&rt, "conversation-vs-m_vs");
+    let title = info(&rt, "conversation-title-m_vs").rect;
+    assert_eq!(vs.text.as_deref(), Some("vs"));
+    assert_eq!(vs.label.as_deref(), Some("A comparison"), "Sidebar.tsx:1016 aria-label");
+    assert!(right(vs.rect) <= title[0], "before the title: {:?}, {title:?}", vs.rect);
+    assert_eq!(vs.text_color, Some(ink));
+    assert_eq!((vs.border_width, vs.border), (length(edge_width), colour(edge_colour)));
+    assert_eq!(vs.radius, radius);
+    let font = ui(size, 400.0).mono();
+    as_wide(vs.rect[2], measured("vs", font) + pad[1] + pad[3] + 2.0 * length(edge_width), "10 mono, 4 a side, the edge");
+}
+
+// Sidebar.tsx:1011-1026: before the title, a routine's clock, then "vs", then an app's plug.
+#[test]
+fn the_marks_before_a_title_go_clock_then_vs_then_plug() {
+    let mut s = one("m_rt", "A routine's comparison");
+    {
+        let run = s.ledger_summaries.get_mut("m_rt").unwrap();
+        run.started_by_kind = Some("routine".into());
+        run.started_by_routine = Some("rt_gone".into());
+    }
+    conversation(&mut s, "m_rt_b", "A routine's comparison");
+    conversation(&mut s, "m_app", "An app's comparison").started_by_kind = Some("mcp".into());
+    conversation(&mut s, "m_app_b", "An app's comparison").started_by_kind = Some("mcp".into());
+    s.compare.compares.push(comparison("cmp_rt", "m_rt", "m_rt_b"));
+    s.compare.compares.push(comparison("cmp_app", "m_app", "m_app_b"));
+    let rt = draw(s);
+    let clock = info(&rt, "conversation-routine-m_rt").rect;
+    let vs = info(&rt, "conversation-vs-m_rt").rect;
+    assert!(right(clock) <= vs[0] + 2.5 && vs[0] < info(&rt, "conversation-title-m_rt").rect[0], "clock, vs, title");
+    let vs = info(&rt, "conversation-vs-m_app").rect;
+    let plug = info(&rt, "conversation-app-m_app").rect;
+    assert!(right(vs) <= plug[0] && plug[0] < info(&rt, "conversation-title-m_app").rect[0], "vs, plug, title");
+}
+
+// Sidebar.tsx:1034 `<span className="lc-conv__age lc-mono lc-conv__oncall"><Icon name="waveform" size={11} />on a
+// call</span>`; `.lc-conv__age` (shell.css:19958 at 3f8b2e0b2) mono caption, muted; `.lc-conv__oncall` (:19972) gap 4.
+// The row puts this in its age's slot while a call is in it (b09_live_call_tests.rs and voice_panel_tests.rs draw that
+// on a live call); a call can only be made inside voice_panel.rs, so the mark is drawn here as the row builds it.
+#[test]
+fn on_a_call_is_a_waveform_and_mono_caption_words() {
+    let size = length(&css(".lc-conv__age", "font-size"));
+    let ink = colour(&css(".lc-conv__age", "color"));
+    let gap = length(&css(".lc-conv__oncall", "gap"));
+    let mut rt = Runtime::with_text((), |_, _| on_a_call(&crate::look::controls::Look::new(true), "m_x"),
+        (200.0, 40.0), Env::new(true, 1.0), fonts());
+    rt.frame(0.0);
+    let find = |key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
+    let icon = find("conversation-call-icon-m_x");
+    let words = find("conversation-on-call-m_x");
+    assert_eq!((icon.rect[2], icon.rect[3]), (11.0, 11.0), "Sidebar.tsx:1034 size={{11}}");
+    assert_eq!(words.text.as_deref(), Some("on a call"));
+    close(words.rect[0] - right(icon.rect), gap, "4 between");
+    as_wide(words.rect[2], measured("on a call", ui(size, 400.0).mono()), "mono caption");
+    assert_eq!(words.text_color, Some(ink));
+}
+
+// Sidebar.tsx:1048 `title="Actions — including Save as routine"`.
+#[test]
+fn the_rows_menu_names_save_as_routine_on_hover() {
+    let mut s = one("quick", "A quick check");
+    s.recent_hover = Some("quick".into());
+    let rt = draw(s);
+    assert_eq!(info(&rt, "org-menu-open-quick").help.as_deref(), Some("Actions — including Save as routine"));
+}
+
+fn background_run(id: &str, state: locust_core::claude_background::BackgroundState) -> locust_core::claude_background::BackgroundRun {
+    locust_core::claude_background::BackgroundRun { account: None, id: id.into(), session_id: None, folder: "/work".into(),
+        prompt: "Tidy the docs".into(), started_at: AT.into(), conversation: None, teammate_id: None, model: None, state,
+        waiting_for: None, name: None, brought_in: None, not_brought_in: None }
+}
+
+fn with_background() -> State {
+    use locust_core::claude_background::BackgroundState::{Blocked, Done, Unknown, Working};
+    let mut s = one("quick", "A quick check");
+    s.background_runs.runs = vec![background_run("bg_1", Working), background_run("bg_2", Blocked),
+        background_run("bg_3", Unknown), background_run("bg_4", Done)];
+    s
+}
+
+// Sidebar.tsx:1190-1198 and App.tsx:9401-9402: while any background run is kept, "In the background" sits under the
+// places with the runs still working, blocked or unknown counted, and opens the workroom's background panel.
+#[test]
+fn in_the_background_counts_the_live_runs_and_opens_their_panel() {
+    let mut rt = draw(with_background());
+    let place = info(&rt, "sidebar-place-background");
+    assert_eq!(place.help.as_deref(), Some("In the background -- Claude turns that keep going if you close Locust"));
+    words_in(&rt, "In the background", place.rect);
+    assert_eq!(info(&rt, "sidebar-background-count").text.as_deref(), Some("3"), "working, blocked, unknown");
+    rt.update(|s, _| s.cloud.open = true);
+    rt.frame(0.1);
+    let (x, y) = rt.find("sidebar-place-background").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.2);
+    assert!(rt.state.background_runs.open, "the panel opens");
+    assert!(!rt.state.cloud.open, "the cloud panel shuts");
+    assert!(draw(one("quick", "A quick check")).find("sidebar-place-background").is_none(), "no runs, no place");
+}
+
+// `.lc-sidebar__nav.lc-sidebar__places` (shell.css:9562 at 3f8b2e0b2) 4 6 6, whose padding-top beats
+// `.lc-sidebar__places--pinned`'s 0 (:9623, one class against two); `.lc-sidebar__places button` (:9589) 6 3, gap 4,
+// text-secondary; `--pinned button` (:9631) 6 on the left; `> button` (:25957) 12 words; a 14 icon (Sidebar.tsx:1194);
+// `.lc-sidebar__count` (:9638) muted, 4 from the end; `:hover` (:9617) text-primary and no fill.
+#[test]
+fn a_pinned_place_is_a_places_button() {
+    let bar = sides(&css(".lc-sidebar__nav.lc-sidebar__places", "padding"));
+    let pad = sides(&css(".lc-sidebar__places button", "padding"));
+    let left = length(&css(".lc-sidebar__places--pinned button", "padding-left"));
+    let gap = length(&css(".lc-sidebar__places button", "gap"));
+    let size = length(&css(".lc-sidebar__nav.lc-sidebar__places > button", "font-size"));
+    let rest = colour(&css(".lc-sidebar__places button", "color"));
+    let lit = colour(&css(".lc-sidebar__places button:hover", "color"));
+    let count_ink = colour(&css(".lc-sidebar__count", "color"));
+    let count_right = length(&css(".lc-sidebar__count", "padding-right"));
+    assert_eq!(css(".lc-sidebar__places button", "background"), "transparent");
+    let mut rt = draw(with_background());
+    let row = info(&rt, "sidebar-place-background-row").rect;
+    let button = info(&rt, "sidebar-place-background").rect;
+    close(button[0] - row[0], bar[3], "6 in");
+    close(button[1] - row[1], bar[0], "4 above");
+    close(bottom(row) - bottom(button), bar[2], "6 under");
+    let words = words_in(&rt, "In the background", button);
+    let icon = rt.elements().into_iter().find(|e| e.role == "icon" && inside(e.rect, button))
+        .or_else(|| rt.elements().into_iter().find(|e| e.text.is_none() && e.key.is_none() && inside(e.rect, button)
+            && e.rect[2] == e.rect[3] && e.rect[2] > 0.0 && e.rect[0] < words.rect[0]))
+        .expect("an icon before the words");
+    assert_eq!((icon.rect[2], icon.rect[3]), (14.0, 14.0), "Sidebar.tsx:1194 size={{14}}");
+    close(icon.rect[0] - button[0], left, "6 before the icon");
+    close(words.rect[0] - right(icon.rect), gap, "4 between icon and words");
+    close(bottom(button) - bottom(icon.rect).max(bottom(words.rect)), pad[2], "6 under the words");
+    as_wide(words.rect[2], measured("In the background", ui(size, 400.0)), "12 words");
+    assert_eq!(words.text_color, Some(rest));
+    assert_eq!(icon.text_color.or(Some(icon.fill)), Some(rest), "the icon in the words' colour");
+    let count = info(&rt, "sidebar-background-count");
+    assert_eq!(count.text_color, Some(count_ink));
+    close(right(button) - right(count.rect), pad[1], "the count at the button's end");
+    as_wide(count.rect[2], measured("3", ui(size, 400.0)) + count_right, "the count's own 4 after it");
+    point_at(&mut rt, button);
+    near(ink(&rt, info(&rt, "sidebar-place-background").rect), lit, "under the pointer");
+    assert!(painted(&rt, info(&rt, "sidebar-place-background").rect).is_none(), "no fill under the pointer");
+}
+
+// Sidebar.tsx:1200-1208 and App.tsx:9400: Benchmarks, counted, once a comparison has been run again.
+#[test]
+fn benchmarks_say_how_many_comparisons_were_run_again() {
+    let mut s = one("quick", "A quick check");
+    assert!(draw(one("quick", "A quick check")).find("sidebar-place-benchmarks").is_none(), "none run again, no place");
+    let mut first = comparison("cmp_first", "m_x", "m_y");
+    first.reruns = vec!["cmp_again".into()];
+    let mut again = comparison("cmp_again", "m_x2", "m_y2");
+    again.rerun_of = Some("cmp_first".into());
+    s.compare.compares = vec![first, again];
+    let rt = draw(s);
+    assert_eq!(info(&rt, "sidebar-place-benchmarks").help.as_deref(),
+        Some("Benchmarks -- every comparison you ran again, and which model leads it"));
+    assert_eq!(info(&rt, "sidebar-benchmarks-count").text.as_deref(), Some("1"));
+}
+
+// `.lc-sidebar__nav.lc-sidebar__places` (shell.css:9562 at 3f8b2e0b2) 4 6 6, straight under `.lc-search` (no margin
+// under it, :276); `.lc-sidebar__places button:hover` (:9617) text-primary.
+#[test]
+fn the_places_stand_4_under_the_search_and_brighten_under_the_pointer() {
+    let bar = sides(&css(".lc-sidebar__nav.lc-sidebar__places", "padding"));
+    assert_eq!(sides(&css(".lc-search", "margin"))[2], 0.0, "no margin under the search");
+    let rest = colour(&css(".lc-sidebar__places button", "color"));
+    let lit = colour(&css(".lc-sidebar__places button:hover", "color"));
+    let mut rt = draw(one("quick", "A quick check"));
+    let search = info(&rt, "sidebar-search-box").rect;
+    let places = info(&rt, "sidebar-places").rect;
+    let conversations = info(&rt, "sidebar-place-conversations").rect;
+    close(places[1], bottom(search), "the bar starts where the search ends");
+    close(conversations[1] - places[1], bar[0], "4 above the places");
+    close(bottom(places) - bottom(conversations), bar[2], "6 under");
+    // `flex: 1 1 auto` (:9592): each place gets a third of the spare room, its word centred in it, 6 in at each end.
+    assert_eq!(css(".lc-sidebar__places button", "flex"), "1 1 auto");
+    let rooms = info(&rt, "sidebar-place-rooms").rect;
+    let routines = info(&rt, "sidebar-place-routines").rect;
+    let first = conversations[0] - (places[0] + bar[3]);
+    let last = right(places) - bar[1] - right(routines);
+    close(first, last, "a sixth of the spare room at each end");
+    close(rooms[0] - right(conversations), first + last, "a third between places");
+    close(routines[0] - right(rooms), first + last, "a third between places");
+    near(ink(&rt, words_in(&rt, "Rooms", rooms).rect), rest, "at rest");
+    point_at(&mut rt, rooms);
+    near(ink(&rt, words_in(&rt, "Rooms", info(&rt, "sidebar-place-rooms").rect).rect), lit, "under the pointer");
+}
+
+// `.lc-search` (shell.css:276 at 3f8b2e0b2): 14 in from each side; Sidebar.tsx:1098 `<Icon name="search" size={13} />`.
+#[test]
+fn the_search_stands_14_in_with_a_13_magnifier() {
+    let margin = sides(&css(".lc-search", "margin"));
+    let rt = draw(one("quick", "A quick check"));
+    let column = info(&rt, "sidebar-places").rect;
+    let search = info(&rt, "sidebar-search-box").rect;
+    close(search[0] - column[0], margin[3], "14 from the left");
+    close(right(column) - right(search), margin[1], "14 from the right");
+    let field = info(&rt, "sidebar-search").rect;
+    assert!(rt.elements().into_iter().any(|e| inside(e.rect, search) && e.rect[2] == 13.0 && e.rect[3] == 13.0
+        && right(e.rect) <= field[0]), "a 13 magnifier before the field");
+}
+
+// case: ${wrapper} shows focus
+// case: shows focus as a glow on the two fields, not a hard outline
+// case: lets focus win over hover, which needs source order at equal specificity
+// `.lc-search:hover` (shell.css:301 at 3f8b2e0b2) `--lc-border-hover`; `:focus-within` (:305) `--lc-focus-edge` and
+// `0 0 0 3px var(--lc-focus-glow)`, written after the hover rule so it wins while the pointer is there too.
+#[test]
+fn the_search_edge_lifts_on_hover_and_glows_with_focus() {
+    let rest = colour(&css(".lc-search", "border").split_once(" solid ").unwrap().1.to_owned());
+    let hover = colour(&css(".lc-search:hover", "border-color"));
+    let focus = colour(&css(".lc-search:focus-within", "border-color"));
+    let shadow = css(".lc-search:focus-within", "box-shadow");
+    let glow = shadow.trim_start_matches("0 0 0 ");
+    let (glow_width, glow_colour) = glow.split_once(' ').unwrap();
+    let (glow_width, glow_colour) = (length(glow_width), colour(glow_colour));
+    assert!(SHELL_CSS.find("\n.lc-search:hover {").unwrap() < SHELL_CSS.find("\n.lc-search:focus-within {").unwrap());
+    let glows = |rt: &Runtime<State>| rt.instances.iter()
+        .any(|i| i.fill == [0.0; 4] && i.params[0] == glow_width && i.border == glow_colour.premul(1.0));
+    let mut rt = draw(one("quick", "A quick check"));
+    let edge = |rt: &Runtime<State>| painted(rt, info(rt, "sidebar-search-box").rect).expect("the box").1;
+    near(edge(&rt), rest, "at rest");
+    assert!(!glows(&rt), "no glow at rest");
+    let search = info(&rt, "sidebar-search-box").rect;
+    point_at(&mut rt, search);
+    near(edge(&rt), hover, "under the pointer");
+    let (x, y) = rt.find("sidebar-search").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(&mut rt);
+    assert!(rt.state.sidebar_query.focused, "the field has focus");
+    near(edge(&rt), focus, "with focus, the pointer still on it");
+    assert!(glows(&rt), "a 3 glow of --lc-focus-glow");
+    rt.pointer_move(1.0, 899.0);
+    settle(&mut rt);
+    near(edge(&rt), focus, "with focus, the pointer gone");
+}
+
+fn mate(id: &str, name: &str) -> Teammate {
+    Teammate { id: id.into(), name: name.into(), role: "Custom".into(), runtime: None, model: None, account: None,
+        busy: false, runs_in: "ask".into(), folder: None }
+}
+
+/// The number botSizes.ts gives `name`.
+fn bot_size(name: &str) -> f32 {
+    let key = format!("{name}:");
+    let at = BOT_SIZES.find(&key).unwrap_or_else(|| panic!("no {name}"));
+    BOT_SIZES[at + key.len()..].split(',').next().unwrap().trim().parse().unwrap()
+}
+
+// botSizes.ts:27 `sidebarFaces: 32` in `.lc-faces__one` (shell.css:20119 at 3f8b2e0b2: padding 1, a 1 edge); `.lc-faces`
+// (:20109) padding 4 6 6, gap 4.
+#[test]
+fn the_faces_are_32_in_a_strip_padded_4_6_6() {
+    let face = bot_size("sidebarFaces");
+    let one_pad = length(&css(".lc-faces__one", "padding"));
+    let one_edge = length(css(".lc-faces__one", "border").split_whitespace().next().unwrap());
+    let pad = sides(&css(".lc-faces", "padding"));
+    let gap = length(&css(".lc-faces", "gap"));
+    assert_eq!((face, pad, gap), (32.0, [4.0, 6.0, 6.0, 6.0], 4.0), "as read");
+    let mut s = one("quick", "A quick check");
+    s.teammates = vec![mate("tm_wren", "Wren"), mate("tm_ada", "Ada")];
+    let rt = draw(s);
+    let strip = info(&rt, "sidebar-faces").rect;
+    let first = info(&rt, "teammate-tm_wren").rect;
+    let second = info(&rt, "teammate-tm_ada").rect;
+    let outer = face + 2.0 * (one_pad + one_edge);
+    assert_eq!((first[2], first[3]), (outer, outer), "a 32 face, 1 inside a 1 edge");
+    close(first[0] - strip[0], pad[3], "6 in");
+    close(first[1] - strip[1], pad[0], "4 above");
+    close(bottom(strip) - bottom(first), pad[2], "6 under");
+    close(second[0] - right(first), gap, "4 between");
+}
+
+// Sidebar.tsx:1313 and `.lc-faces__team` (shell.css:20145 at 3f8b2e0b2): padding 4 4, gap 4, radius 7, 11.5 UI words,
+// muted; `:hover` (:20162) the hover surface and text-secondary; `[aria-current='page']` (:20168) on the Team page, the
+// selected surface and text-primary.
+#[test]
+fn the_team_pill_lifts_on_hover_and_stays_chosen_on_the_team_page() {
+    let pad = sides(&css(".lc-faces__team", "padding"));
+    let gap = length(&css(".lc-faces__team", "gap"));
+    let radius = length(&css(".lc-faces__team", "border-radius"));
+    let size = length(&css(".lc-faces__team", "font-size"));
+    let rest = colour(&css(".lc-faces__team", "color"));
+    let lit = colour(&css(".lc-faces__team:hover", "color"));
+    let lit_ground = colour(&css(".lc-faces__team:hover", "background"));
+    let chosen = colour(&css(".lc-faces__team[aria-current='page']", "color"));
+    let chosen_ground = colour(&css(".lc-faces__team[aria-current='page']", "background"));
+    let mut s = one("quick", "A quick check");
+    s.teammates = vec![mate("tm_wren", "Wren")];
+    let mut rt = draw(s);
+    let team = info(&rt, "sidebar-faces-team");
+    let words = info(&rt, "sidebar-faces-team-words");
+    assert_eq!(team.help, Some(format!("Team ({})", window_keys("Ctrl 2"))), "Sidebar.tsx:1313 title");
+    assert_eq!(team.radius, radius);
+    close(right(team.rect) - right(words.rect), pad[1], "4 after the words");
+    let icon = rt.elements().into_iter().find(|e| inside(e.rect, team.rect) && e.rect[2] == 13.0 && e.rect[3] == 13.0)
+        .expect("Sidebar.tsx:1314 a 13 icon");
+    close(team.rect[3], pad[0] + icon.rect[3].max(words.rect[3]) + pad[2], "4 above and under");
+    close(icon.rect[0] - team.rect[0], pad[3], "4 before the icon");
+    close(words.rect[0] - right(icon.rect), gap, "4 between");
+    as_wide(words.rect[2], measured("Team", ui(size, 400.0)), "11.5 UI words");
+    assert_eq!(words.text_color, Some(rest));
+    point_at(&mut rt, team.rect);
+    near(ink(&rt, info(&rt, "sidebar-faces-team-words").rect), lit, "words under the pointer");
+    near(painted(&rt, info(&rt, "sidebar-faces-team").rect).expect("a surface").0, lit_ground, "surface under the pointer");
+    let mut s = one("quick", "A quick check");
+    s.teammates = vec![mate("tm_wren", "Wren")];
+    crate::people_panel::open(&mut s);
+    assert_eq!(crate::page_shown(&s), crate::pages::Page::Team);
+    let rt = draw(s);
+    assert_eq!(info(&rt, "sidebar-faces-team-words").text_color, Some(chosen), "on the Team page");
+    assert_eq!(info(&rt, "sidebar-faces-team").fill, chosen_ground, "the selected surface");
+}
+
+// `.lc-faces__clear` (shell.css:20190 at 3f8b2e0b2): margin 0 6 4, padding 4 6, gap 6, radius 7, the hover surface,
+// mono caption size in the UI face; `.lc-faces__clearlink:hover` (:20219) text-name.
+#[test]
+fn the_narrowing_line_is_electrons_and_clear_lifts_under_the_pointer() {
+    let margin = sides(&css(".lc-faces__clear", "margin"));
+    let pad = sides(&css(".lc-faces__clear", "padding"));
+    let radius = length(&css(".lc-faces__clear", "border-radius"));
+    let ground = colour(&css(".lc-faces__clear", "background"));
+    let size = length(&css(".lc-faces__clear", "font-size"));
+    let lit = colour(&css(".lc-faces__clearlink:hover", "color"));
+    let mut s = one("m_alpha", "Alpha");
+    conversation(&mut s, "m_bravo", "Bravo");
+    s.sidebar_query = TextEdit::new("Alpha");
+    let mut rt = draw(s);
+    let column = info(&rt, "sidebar-places").rect;
+    let line = info(&rt, "sidebar-faces-clear");
+    let said = info(&rt, "sidebar-faces-clearsaid").rect;
+    let link = info(&rt, "sidebar-faces-clearlink");
+    close(line.rect[0] - column[0], margin[3], "6 in");
+    close(right(column) - right(line.rect), margin[1], "6 from the right");
+    close(said[0] - line.rect[0], pad[3], "6 inside");
+    close(right(line.rect) - right(link.rect), pad[1], "6 after Clear");
+    assert_eq!((line.radius, line.fill), (radius, ground));
+    as_wide(link.rect[2], measured("Clear", ui(size, 400.0)), "Clear at 11.5");
+    point_at(&mut rt, link.rect);
+    near(ink(&rt, info(&rt, "sidebar-faces-clearlink").rect), lit, "Clear under the pointer");
+}
+
+// `.lc-sidebar__footer` (shell.css:16975 at 3f8b2e0b2) a 1 hairline over padding 6 8 8; its buttons (:16994) padding
+// 7 4, gap 5, 13 words (`--lc-text-description`), radius 7; Sidebar.tsx:2021-2028 14 icons and their titles.
+#[test]
+fn the_footer_buttons_are_electrons() {
+    let pad = sides(&css(".lc-sidebar__footer", "padding"));
+    let edge = length(css(".lc-sidebar__footer", "border-top").split_whitespace().next().unwrap());
+    let button = sides(&css(".lc-sidebar__footer button", "padding"));
+    let gap = length(&css(".lc-sidebar__footer button", "gap"));
+    let size = length(&css(".lc-sidebar__footer button", "font-size"));
+    let radius = length(&css(".lc-sidebar__footer button", "border-radius"));
+    assert_eq!((pad, button, gap, size), ([6.0, 8.0, 8.0, 8.0], [7.0, 4.0, 7.0, 4.0], 5.0, 13.0), "as read");
+    let rt = draw(one("quick", "A quick check"));
+    let footer = info(&rt, "sidebar-footer").rect;
+    let settings = info(&rt, "sidebar-footer-settings");
+    let board = info(&rt, "sidebar-footer-board");
+    assert_eq!(settings.help, Some(format!("Settings ({})", window_keys("Ctrl 3"))));
+    assert_eq!(board.help.as_deref(), Some("Board — every conversation by what it needs from you"));
+    close(settings.rect[0] - footer[0], pad[3], "8 in");
+    close(settings.rect[1] - footer[1], edge + pad[0], "the hairline and 6 above");
+    close(bottom(footer) - bottom(settings.rect), pad[2], "8 under");
+    assert_eq!(settings.radius, radius);
+    let words = words_in(&rt, "Settings", settings.rect);
+    close(words.rect[0] - settings.rect[0], button[3] + 14.0 + gap, "4, a 14 icon, 5");
+    as_wide(words.rect[2], measured("Settings", ui(size, 400.0)), "13 words");
+    close(settings.rect[3], button[0] + words.rect[3].max(14.0) + button[2], "7 above and under");
+}
