@@ -1152,7 +1152,7 @@ export function Composer({
   // One column left answering (the others could not start) is asked as one.
   const placeholder = background?.on === true && asking === undefined ? 'Say what Claude should keep working on…' : cloud?.computer?.on === true && asking === undefined ? 'Describe a task for your cloud computer…' : cloud?.on === true && asking === undefined ? (cloud.where === 'claude' ? 'Describe a task for Claude’s cloud…' : cloud.where === 'computer' ? 'Describe a task for your cloud computer…' : 'Describe a task for Codex Cloud…') : asking !== undefined ? (asking.columns <= 1 ? 'Ask a follow-up…' : `Ask ${asking.columns === 2 ? 'both' : `all ${String(asking.columns)}`}…`) : workingNow
     ? queued === undefined
-      ? `Say what is next — it goes to ${workingName} when this finishes…`
+      ? `Queue a message for ${workingName}…`
       : 'Edit the queued message to change it…'
     : !routeCanRun
       ? `Locust cannot run ${selected?.displayName ?? 'that AI agent'} fully yet — pick another model to start…`
