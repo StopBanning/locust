@@ -904,9 +904,12 @@ fn choose_engine() -> Result<(Kind, Vec<Teammate>), String> {
 
 /// Plan E3: this process joins the one engine, starting it when none answers, so a turn begun in the window, Quick Ask,
 /// `--ask` or the door shows its card and its Stop in every one. If it cannot, turns run in this process as before.
+/// A headless run (`--bench-headless` replays and snapshots) never joins or starts one: it runs no turns, and an engine
+/// it started outlived it (`--engine`, orphaned to launchd), one per capture, 29 Nov. With no engine it has nothing to
+/// end, however the run stops (`exit` skips drops, and rune's own errors exit inside the vendored crate).
 #[cfg(not(test))]
 pub(crate) fn join_engine() {
-    if locust_core::engine_api::shared() {
+    if HEADLESS.load(std::sync::atomic::Ordering::Relaxed) || locust_core::engine_api::shared() {
         return;
     }
     let (Some(store), Ok(exe)) = (native::store(), std::env::current_exe()) else { return };
