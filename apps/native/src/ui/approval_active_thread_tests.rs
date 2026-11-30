@@ -58,6 +58,11 @@ fn drawn(rt: &Runtime<State>, key: &str) -> bool {
     rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some(key))
 }
 
+// These rendered tests share the already allowed native test fixture, only while they hold the engine's test lock.
+fn real_approval_test_channel() -> Arc<Channel> {
+    native::approvals_channel()
+}
+
 struct Stop(Arc<AtomicBool>);
 impl Drop for Stop {
     fn drop(&mut self) { self.0.store(true, Ordering::SeqCst); }
@@ -67,7 +72,7 @@ impl Drop for Stop {
 #[test]
 fn approval_routes_a_denial_to_the_active_thread_and_only_its_request() {
     let _engine = locust_core::native::hooks::no_saved_rules();
-    let ch = native::approvals_channel();
+    let ch = real_approval_test_channel();
     let stop = Stop(Arc::new(AtomicBool::new(false)));
     let suffix = locust_core::invariants::unique_nanos();
     let first = format!("approval_wren_{suffix}");
@@ -176,4 +181,87 @@ fn approval_a_question_sends_its_answers_only_from_its_own_thread() {
     assert_eq!(record.len(), 1);
     assert_eq!(record[0].approval_id, card.approval_id);
     assert_eq!(record[0].answer, "answered");
+}
+
+/// A fake request that can record an answer but cannot run the command. Use the existing engine test lock and temp store.
+fn a_command_button(key: &str, answer: &str, saved: Option<crate::approval_rules::RuleEffect>) {
+    let _engine = locust_core::native::hooks::no_saved_rules();
+    let ch = real_approval_test_channel();
+    let stop = Stop(Arc::new(AtomicBool::new(false)));
+    let mission = format!("approval_command_{}", locust_core::invariants::unique_nanos());
+    ch.register_teammate(&mission, "tm_codec");
+    let handle = {
+        let (ch, mission, stop) = (ch.clone(), mission.clone(), stop.0.clone());
+        std::thread::spawn(move || ch.ask_codex(
+            &mission, &mission, "item/commandExecution/requestApproval",
+            &json!({ "command": "touch hello.txt", "cwd": "/work/app" }), json!(5),
+            &|| stop.load(Ordering::SeqCst),
+        ))
+    };
+    let card = wait_for_card(&ch, &mission);
+    let mut s = State::default();
+    s.engine = Some(Kind::Native);
+    s.ledger = Some(pane(&mission, "Codec"));
+    sync_approvals(&mut s);
+    let mut rt =
+        Runtime::new(s, |s, _| approval_card(s, &Palette::new(true)), (1200., 1200.), Env::new(true, 1.));
+    settle(&mut rt);
+    if key == "approve-once" || key == "approve-always" {
+        // A double click meant for the old card must not approve the new one (ApprovalCard.tsx:286–298).
+        rt.update(|s, _| s.approval_shown = Instant::now() + Duration::from_secs(60));
+        press(&mut rt, key);
+        assert_eq!(ch.waiting_for_mission(&mission).len(), 1, "nothing approved a fresh card");
+    }
+    rt.update(|s, _| s.approval_shown = Instant::now() - Duration::from_secs(2));
+    if key == "approval-save-deny" {
+        press(&mut rt, "deny");
+        assert_eq!(ch.waiting_for_mission(&mission).len(), 1, "opening the reason does not deny");
+    }
+    press(&mut rt, key);
+    assert!(ch.waiting_for_mission(&mission).is_empty(), "the clicked action answered the request");
+    assert_eq!(handle.join().unwrap().unwrap(), json!({ "decision": answer }));
+    let records = ch.take_recorded_for(&mission);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].approval_id, card.approval_id);
+    assert_eq!(records[0].answer, match key {
+        "approve-always" => "allowed-always",
+        "approval-save-deny" => "denied",
+        _ => "allowed",
+    });
+    let store = native::store().expect("the engine test uses its own store");
+    let rules = crate::approval_rule_store::list(&store).unwrap();
+    if let Some(effect) = saved {
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].effect, effect);
+        assert_eq!(rules[0].pattern, "touch hello.txt");
+        assert_eq!(rules[0].folder.as_deref(), Some("/work/app"));
+        assert_eq!(rules[0].teammate_id.as_deref(), Some("tm_codec"));
+    } else {
+        assert!(rules.is_empty(), "no rule was asked for");
+    }
+}
+
+// ApprovalCard.tsx:292–298,528–535. The referee has no focused renderer test for this ordinary press.
+#[test]
+fn approving_once_waits_for_the_guard_and_does_not_save_a_rule() {
+    a_command_button("approve-once", "accept", None);
+}
+
+// ApprovalCard.tsx:544–547: the session choice. Codex's grant is recorded in Locust and
+// leaves the runtime asking on its wire. The receipt distinguishes it from Approve once.
+#[test]
+fn approving_this_session_sends_the_sessions_decision_and_does_not_save_a_rule() {
+    a_command_button("approve-always", "accept", None);
+}
+
+// ApprovalCard.tsx:260–273,549–552; the chosen approval applies to this request and later matching ones.
+#[test]
+fn the_saved_allow_press_keeps_only_the_exact_scoped_rule() {
+    a_command_button("dont-ask-again", "accept", Some(crate::approval_rules::RuleEffect::Allow));
+}
+
+// Retained native press while the protected app state prevents porting Electron's two-step checkbox.
+#[test]
+fn the_saved_deny_press_keeps_a_refusal_not_a_grant() {
+    a_command_button("approval-save-deny", "decline", Some(crate::approval_rules::RuleEffect::Deny));
 }

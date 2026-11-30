@@ -6,7 +6,9 @@
 
 use super::*;
 use locust_core::claude_app::{self, Connection, Connector, Entry};
-use std::{path::PathBuf, sync::{Arc, Mutex}};
+#[cfg(not(test))]
+use std::{path::PathBuf, sync::Mutex};
+use std::sync::Arc;
 
 #[derive(Default)]
 pub(super) struct Card {
@@ -23,12 +25,17 @@ pub(super) enum Answer {
     Pressed(Connection, Option<String>),
 }
 
+#[cfg(not(test))]
 static CONNECTOR: Mutex<Option<Arc<Connector>>> = Mutex::new(None);
 
-/// Turns the door on for Add; tests answer for it themselves.
+#[cfg(test)]
 type DoorOn = dyn Fn() -> Option<locust_core::door::State> + Send + Sync;
-static DOOR_ON: Mutex<Option<Arc<DoorOn>>> = Mutex::new(None);
+#[cfg(test)]
+thread_local! {
+    static TEST_HOST: std::cell::RefCell<Option<(Arc<Connector>, Arc<DoorOn>)>> = const { std::cell::RefCell::new(None) };
+}
 
+#[cfg(not(test))]
 fn platform() -> &'static str {
     match std::env::consts::OS {
         "macos" => "darwin",
@@ -38,6 +45,7 @@ fn platform() -> &'static str {
 }
 
 /// This machine's Claude app, pointed at this program's door bridge.
+#[cfg(not(test))]
 fn real_connector() -> Option<Connector> {
     let store = locust_core::store::Store::local().ok()?;
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)?;
@@ -54,29 +62,33 @@ fn real_connector() -> Option<Connector> {
     })
 }
 
-/// Tests never touch the real Claude app's settings: without a stand-in of their own, the card reads nothing.
+#[cfg(not(test))]
 fn connector() -> Option<Arc<Connector>> {
     let mut held = CONNECTOR.lock().unwrap_or_else(|e| e.into_inner());
-    if cfg!(test) {
-        return held.clone();
-    }
     if held.is_none() {
         *held = real_connector().map(Arc::new);
     }
     held.clone()
 }
 
+/// Tests never touch the real app's config. A fake belongs to its test's thread, not the whole window suite.
 #[cfg(test)]
-pub(super) fn use_connector(connector: Connector, door_on: Arc<DoorOn>) {
-    *CONNECTOR.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(connector));
-    *DOOR_ON.lock().unwrap_or_else(|e| e.into_inner()) = Some(door_on);
+fn connector() -> Option<Arc<Connector>> {
+    TEST_HOST.with_borrow(|host| host.as_ref().map(|(connector, _)| connector.clone()))
 }
 
+#[cfg(test)]
+pub(super) fn use_connector(connector: Connector, door_on: Arc<DoorOn>) {
+    TEST_HOST.with_borrow_mut(|host| *host = Some((Arc::new(connector), door_on)));
+}
+
+#[cfg(test)]
 fn door_on() -> Option<locust_core::door::State> {
-    if cfg!(test) {
-        let held = DOOR_ON.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        return held.and_then(|on| on());
-    }
+    TEST_HOST.with_borrow(|host| host.as_ref().and_then(|(_, on)| on()))
+}
+
+#[cfg(not(test))]
+fn door_on() -> Option<locust_core::door::State> {
     crate::door_now(locust_core::engine_api::DoorChange::Enabled(true))
 }
 
@@ -114,7 +126,11 @@ fn press(s: &mut State, what: Press) {
     if s.claude_app.busy || (s.claude_app.managed && matches!(what, Press::Add)) {
         return;
     }
-    let Some(connector) = connector() else { return };
+    let Some(connector) = connector() else {
+        // LocustMcpSettings.tsx:36–48: a press the host could not handle must not look successful.
+        s.claude_app.said = "The Claude app was not changed.".into();
+        return;
+    };
     s.claude_app.said.clear();
     if matches!(what, Press::Add) {
         // Add turns the door on first; when it cannot, the Claude app is not changed.
@@ -140,10 +156,35 @@ fn press(s: &mut State, what: Press) {
     });
 }
 
-fn button(l: &crate::look::controls::Look, label: &str, key: &str, boxed: bool, disabled: bool) -> El {
-    use crate::look::controls::{self, Tone};
-    let b = if boxed { controls::button(l, label, Tone::Neutral, disabled) } else { controls::ghost_button(l, label) };
-    b.key(key.to_owned())
+// This row uses .lc-control rather than the shared .lc-button / .lc-ghostbutton. In particular, Remove is unboxed.
+fn button(l: &crate::look::controls::Look, label: &str, key: &str, boxed: bool, disabled: bool, what: Press) -> El {
+    let style = l.ty.control.lh(0.0);
+    let style = style.lh(style.size * type_::LEADING);
+    // Electron shell.css:9095–9129,9149–9155. The boxed control's border also takes space.
+    let mut control = row()
+        .px(l.t.px("space-3"))
+        .py(l.t.px("space-2"))
+        .center_y()
+        .radius(l.t.px("radius-control"))
+        .key(key.to_owned())
+        .role("button")
+        .label(label.to_owned())
+        .focusable(!disabled)
+        .focus_ring(2.0, 2.0, l.c("focus-ring"))
+        .disabled(disabled)
+        .child(text(label.to_owned()).font(style).color(l.c(if disabled { "text-muted" } else { "text-secondary" })));
+    if boxed {
+        control = control.fill(l.c("bg-control"))
+            .border(1.0, l.c(if disabled { "border-hairline" } else { "border-control" }))
+            .border_layout();
+        if !disabled {
+            control = control.hover_border(l.c("border-hover"));
+        }
+    }
+    if !disabled {
+        control = control.hover(l.c("hover-surface")).on_press(move |s: &mut State| press(s, what));
+    }
+    control
 }
 
 /// The card, under the door's switches; nothing where the Claude app is not installed.
@@ -155,28 +196,50 @@ pub(super) fn section(s: &State, p: &Palette) -> Option<El> {
         return None;
     }
     let l = crate::look::controls::Look::new(p.dark);
+    Some(claude_app_line(s, &l, connection, added))
+}
+
+fn claude_app_line(s: &State, l: &crate::look::controls::Look, connection: &Connection, added: bool) -> El {
+    let card = &s.claude_app;
+    // Electron shell.css:25722–25754. ch is the advance of “0” in this font, not an estimate in points.
+    let heading = rune::TextStyle { weight: 500.0, ..type_::BODY };
+    let note = type_::LABEL.lh(12.0 * 1.42);
+    let measure = rune::text::advance("0", note) * 58.0;
     let mut words = col()
         .grow(1.0)
-        .gap(4.0)
-        .child(text("The Claude app").font(l.ty.control).color(l.c("text-primary")))
-        .child(text(claude_app::connection_words(connection)).font(l.ty.body).color(l.c("text-secondary")).wrap());
+        .min_w(0.0)
+        .gap(1.0)
+        .key("claude-app-words")
+        .child(text("The Claude app").font(heading).color(l.c("text-primary"))
+            .role("heading").level(3).key("claude-app-heading"))
+        .child(text(claude_app::connection_words(connection)).font(note).color(l.c("text-secondary"))
+            .max_w(measure).wrap().key("claude-app-lede"));
     if !card.said.is_empty() {
-        words = words.child(text(card.said.clone()).font(l.ty.body).color(l.c("amber-text")).wrap().key("claude-app-said"));
+        // LocustMcpSettings.tsx:113. Unlike the lede, this paragraph keeps its browser block margins (1em).
+        words = words.child(text(card.said.clone()).font(note).color(l.c("text-secondary")).max_w(measure).wrap()
+            .mt(note.size).mb(note.size).role("status").live_region(rune::LiveRegion::Polite).key("claude-app-said"));
     }
     let restart = matches!(connection, Connection::Added { restart: true, .. } | Connection::NotAdded { restart: true });
-    let mut acts = row().gap(8.0).center_y();
+    let mut acts = row().gap(l.t.px("space-2")).center_y().key("claude-app-acts");
     let locked = card.managed || card.busy;
     if matches!(connection, Connection::NotAdded { .. }) {
-        acts = acts.child(button(&l, "Add to the Claude app", "claude-app-add", true, locked).on_press(|s: &mut State| press(s, Press::Add)));
+        acts = acts.child(button(l, "Add to the Claude app", "claude-app-add", true, locked, Press::Add));
     }
     if matches!(connection, Connection::Added { stale: true, .. }) {
-        acts = acts.child(button(&l, "Update", "claude-app-update", true, locked).on_press(|s: &mut State| press(s, Press::Add)));
+        acts = acts.child(button(l, "Update", "claude-app-update", true, locked, Press::Add));
     }
     if restart {
-        acts = acts.child(button(&l, "Restart Claude", "claude-app-restart", true, card.busy).on_press(|s: &mut State| press(s, Press::Restart)));
+        acts = acts.child(button(l, "Restart Claude", "claude-app-restart", true, card.busy, Press::Restart));
     }
     if added {
-        acts = acts.child(button(&l, "Remove", "claude-app-remove", false, card.busy).on_press(|s: &mut State| press(s, Press::Remove)));
+        acts = acts.child(button(l, "Remove", "claude-app-remove", false, card.busy, Press::Remove));
     }
-    Some(row().w_full().gap(16.0).padding(10.0).center_y().key("claude-app-card").label("The Claude app").child(words).child(acts))
+    // shell.css:13221–13225 is the scoped margin, padding and hairline; :23685 spaces the controls themselves.
+    row().w_full().gap(24.0).min_h(24.0).mt(14.0).pt(14.0).center_y()
+        .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout()
+        .key("claude-app-card").label("The Claude app").child(words).child(acts)
 }
+
+#[cfg(test)]
+#[path = "locust_mcp_settings_port_tests.rs"]
+mod locust_mcp_settings_port_tests;

@@ -38,6 +38,7 @@ fn names_whom_it_went_back_to_when_the_conversation_has_a_teammate() {
     assert!(second.contains("still failed, so Locust sent it back to Wren again"), "{second}");
 }
 
+// case: a pass after a fix is the fix's; after the person's own turn it is the turn's
 #[test]
 fn a_pass_after_a_fix_is_the_fixs_after_the_persons_own_turn_it_is_the_turns() {
     let after_fix = words(|s, p| card("m_fix2", "npm test", EditCheckOutcome::Passed, &[], false, false, Some(2), true, Some("Wren"), p, s));
