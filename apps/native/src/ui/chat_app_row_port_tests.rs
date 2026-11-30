@@ -124,3 +124,22 @@ fn removing_any_chat_app_is_disabled_while_busy_and_only_removes_that_app() {
         }
     }
 }
+
+// ChatAppsSettings.tsx:176–190 hides the apps when the organization sets them. A Remove press that lands after the
+// policy arrives, before the next frame, must still not remove the bot.
+#[test]
+fn a_remove_press_after_the_organization_takes_over_removes_nothing() {
+    let mut rt = window(|s| {
+        s.chat_apps.remove_for_test = Some(|removed| ChatAppSettings {
+            message: Some(format!("Removed {}", removed.as_str())), ..Default::default()
+        });
+        s.chat_apps.set_settings(ChatAppId::Discord, ChatAppSettings { connected: true, bot: Some(bot()), ..Default::default() });
+    });
+    let (x, y) = rt.find("chat-app-remove-discord").expect("the remove button");
+    rt.update(|s, _| s.chat_apps.managed = true);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    assert!(rt.state.chat_apps.settings_for(ChatAppId::Discord).bot.is_some(), "a managed setting is never removed");
+    assert_eq!(rt.state.chat_apps.settings_for(ChatAppId::Discord).message, None);
+}
