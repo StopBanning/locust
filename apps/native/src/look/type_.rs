@@ -124,6 +124,19 @@ pub const REPLY_LIST: TextStyle = TextStyle::new(REPLY_BASE_PX, 400.0).lh(REPLY_
 /// An outside list marker uses the mono caption token on the item's own line.
 pub const REPLY_LIST_MARKER: TextStyle = TextStyle::new(11.5, 400.0).mono().lh(REPLY_LIST.line_height);
 
+/// Home's section names, `.lc-agenthead__label, .lc-hometeam__head` (shell.css:26060 at 3f8b2e0b2: 13px) over the 0.862
+/// group rule (shell.css:25913: the interface face at 600, sentence case, no tracking).
+pub const HOME_SECTION_HEAD: TextStyle = TextStyle::new(13.0, 600.0);
+/// `.lc-chipbutton` (shell.css:21846 at 3f8b2e0b2): `font-size: 12px; line-height: 14px`.
+pub const CHIP_BUTTON: TextStyle = TextStyle::new(12.0, 400.0).lh(14.0);
+/// `.lc-hometeam__name` (shell.css:7455 at 3f8b2e0b2): `font-size: var(--lc-text-teammate-name)` (tokens.css: 14.5px),
+/// `font-weight: 600`, on the body's inherited line.
+pub const TEAMMATE_NAME: TextStyle = TextStyle::new(14.5, 600.0).lh(14.5 * LEADING);
+/// `.lc-hometeam__state` (shell.css:7467 at 3f8b2e0b2): `font-size: 11px; font-weight: 500; line-height: 16px`.
+pub const STATE_PILL: TextStyle = TextStyle::new(11.0, 500.0).lh(16.0);
+/// `.lc-hometeam__route` (shell.css:25961 at 3f8b2e0b2, over 7532's `--lc-text-description`): 12px.
+pub const HOME_ROUTE: TextStyle = LABEL;
+
 /// One of the cover sleeper's z's, `.lc-cover__zzz` (shell.css:5183 at 3f8b2e0b2): `font-family: var(--lc-font-mono);
 /// font-weight: 700; line-height: 1`, at `px` (`.lc-cover__zzz i`'s 12, 15 or 18 times `--lc-cover-k`).
 pub fn cover_zzz(px: f32) -> TextStyle {
