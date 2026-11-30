@@ -402,7 +402,7 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
     if compare.is_some() {
         title = title.child(
             text("vs")
-                .font(rune::TextStyle::new(VS_SIZE, 400.0).mono())
+                .font(type_::SIDEBAR_VS)
                 .color(l.c("text-primary"))
                 .border(VS_EDGE, l.c("lime-border"))
                 .radius(VS_RADIUS)
@@ -572,7 +572,7 @@ pub(super) fn on_a_call(l: &crate::look::controls::Look, id: &str) -> El {
     row().gap(ONCALL_GAP).center_y()
         .child(crate::look::controls::glyph(l, &crate::look::icons::WAVEFORM, ONCALL_ICON, Some(l.c("text-muted")))
             .key(format!("conversation-call-icon-{id}")))
-        .child(text("on a call").font(rune::TextStyle::new(AGE_SIZE, 400.0).mono()).color(l.c("text-muted"))
+        .child(text("on a call").font(type_::SIDEBAR_MONO_CAPTION).color(l.c("text-muted"))
             .key(format!("conversation-on-call-{id}")))
         .key(format!("conversation-call-{id}"))
 }
@@ -583,14 +583,14 @@ pub(super) const CONVERSATION_ROW_HEIGHT: f32 = 32.0;
 /// 7px`).
 pub(super) const ROW_RADIUS: f32 = 7.0;
 /// `.lc-conv__vs` (shell.css:15157): 10px mono, a 1px lime-border box, radius 4, padding 0 4.
-pub(super) const VS_SIZE: f32 = 10.0;
+pub(super) const VS_SIZE: f32 = type_::SIDEBAR_VS.size;
 pub(super) const VS_RADIUS: f32 = 4.0;
 pub(super) const VS_PAD: f32 = 4.0;
 /// `border: 1px solid`. Rune draws an edge inside the box, taking no room, where a CSS edge adds to it; the room is
 /// given back as padding wherever an edge is ported.
 pub(super) const VS_EDGE: f32 = 1.0;
 /// `.lc-conv__age { font-size: var(--lc-text-mono-caption) }` (shell.css:20050; tokens.css: 11.5px).
-pub(super) const AGE_SIZE: f32 = 11.5;
+pub(super) const AGE_SIZE: f32 = type_::SIDEBAR_MONO_CAPTION.size;
 /// `.lc-conv__oncall { gap: 4px }` (shell.css:20064) and its `<Icon name="waveform" size={11} />` (Sidebar.tsx:1034).
 pub(super) const ONCALL_GAP: f32 = 4.0;
 pub(super) const ONCALL_ICON: f32 = 11.0;
@@ -1041,13 +1041,13 @@ pub(super) fn shimmering(s: &State) -> bool {
 pub(super) const HEAD_TOP: f32 = 8.0;
 pub(super) const HEAD_SIDE: f32 = 16.0;
 pub(super) const HEAD_BOTTOM: f32 = 4.0;
-pub(super) const HEAD_SIZE: f32 = 14.0;
+pub(super) const HEAD_SIZE: f32 = type_::SIDEBAR_HEAD.size;
 
 /// A list heading as Sidebar.tsx:685-788 draws it (`lc-project__head is-plain` around `lc-project__name`): Needs you
 /// (`lc-tone-amber`), Pinned, Ungrouped, Recents.
 fn section_name(l: &crate::look::controls::Look, words: &str, colour: Color) -> El {
     row().w_full().pt(HEAD_TOP).px(HEAD_SIDE).pb(HEAD_BOTTOM).center_y()
-        .child(text(words.to_owned()).font(rune::TextStyle::new(HEAD_SIZE, 400.0)).color(colour).min_w(0.0).shrink().truncate())
+        .child(text(words.to_owned()).font(type_::SIDEBAR_HEAD).color(colour).min_w(0.0).shrink().truncate())
 }
 
 /// Same nesting order for drawing and keyboard navigation; folded groups never enter it.
@@ -1136,7 +1136,7 @@ pub(super) const PLACE_PAD_X: f32 = 3.0;
 pub(super) const PLACE_PINNED_LEFT: f32 = 6.0;
 pub(super) const PLACE_GAP: f32 = 4.0;
 pub(super) const PLACE_RADIUS: f32 = 7.0;
-pub(super) const PLACE_WORDS: f32 = 12.0;
+pub(super) const PLACE_WORDS: f32 = type_::SIDEBAR_SMALL.size;
 pub(super) const PLACE_ICON: f32 = 14.0;
 /// `.lc-sidebar__count` (:9638): pushed to the end, 4 from it, muted.
 pub(super) const COUNT_RIGHT: f32 = 4.0;
@@ -1157,7 +1157,7 @@ fn place_button(l: &crate::look::controls::Look, icon: &'static rune::Icon, word
         .radius(PLACE_RADIUS)
         .hover_group()
         .child(crate::look::controls::glyph(l, icon, PLACE_ICON, Some(l.c("text-secondary"))).group_color(l.c("text-primary")))
-        .child(text(words.to_owned()).font(rune::TextStyle::new(PLACE_WORDS, 400.0)).color(l.c("text-secondary"))
+        .child(text(words.to_owned()).font(type_::SIDEBAR_SMALL).color(l.c("text-secondary"))
             .group_color(l.c("text-primary")).min_w(0.0).shrink().truncate())
         .role("button")
         .label(words.to_owned())
@@ -1216,7 +1216,7 @@ fn pinned_place(
                 .key(format!("sidebar-place-{key}"))
                 .on_press(press)
                 .child(rune::spacer())
-                .child(text(count.to_string()).font(rune::TextStyle::new(PLACE_WORDS, 400.0)).color(l.c("text-muted"))
+                .child(text(count.to_string()).font(type_::SIDEBAR_SMALL).color(l.c("text-muted"))
                     .pr(COUNT_RIGHT).key(format!("sidebar-{key}-count"))),
         )
 }
@@ -1292,10 +1292,10 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
         row().key("sidebar-faces-clear").mx(CLEAR_SIDE).mb(CLEAR_BOTTOM).px(CLEAR_PAD_X).py(CLEAR_PAD_Y).gap(CLEAR_GAP)
             .center_y().radius(CLEAR_RADIUS)
             .fill(l.c("hover-surface"))
-            .child(text(line).font(rune::TextStyle::new(CLEAR_SIZE, 400.0)).color(l.c("text-secondary")).grow(1.0).shrink()
+            .child(text(line).font(type_::SIDEBAR_CAPTION).color(l.c("text-secondary")).grow(1.0).shrink()
                 .min_w(0.0).truncate().key("sidebar-faces-clearsaid"))
             .child(row().hover_group().role("button").label("Clear").key("sidebar-faces-clearlink")
-                .child(text("Clear").font(rune::TextStyle::new(CLEAR_SIZE, 400.0)).color(l.c("text-muted"))
+                .child(text("Clear").font(type_::SIDEBAR_CAPTION).color(l.c("text-muted"))
                     .group_color(l.c("text-name")))
                 .on_press(|s: &mut State| {
                     s.sidebar_face_filter = None;
@@ -1513,7 +1513,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                                             s.folded_groups.insert(fold_gid.clone());
                                         }
                                     })
-                                    .child(text(gname.clone()).font(rune::TextStyle::new(HEAD_SIZE, 400.0))
+                                    .child(text(gname.clone()).font(type_::SIDEBAR_HEAD)
                                         .color(l.c("text-muted")).group_color(l.c("text-secondary"))
                                         .min_w(0.0).shrink().truncate().key(format!("group-name-{gid}"))),
                             )
@@ -1947,7 +1947,7 @@ fn faces_strip(s: &State, p: &Palette, l: &crate::look::controls::Look, owned: &
             // text-secondary on the hover surface under the pointer.
             row().key("sidebar-faces-more").h(26.0).px(TEAM_PAD).center().radius(TEAM_RADIUS).border(1.0, l.c("border-hairline"))
                 .hover(l.c("hover-surface")).hover_group()
-                .child(text(format!("+{rest}")).font(rune::TextStyle::new(TEAM_SIZE, 400.0).mono()).color(l.c("text-muted"))
+                .child(text(format!("+{rest}")).font(type_::SIDEBAR_MONO_CAPTION).color(l.c("text-muted"))
                     .group_color(l.c("text-secondary")))
                 .role("button")
                 .label(format!("{rest} more on the team — open the roster"))
@@ -1968,14 +1968,15 @@ fn faces_strip(s: &State, p: &Palette, l: &crate::look::controls::Look, owned: &
         team.hover(l.c("hover-surface")).hover_group()
     };
     let lit = if on_team { l.c("text-primary") } else { l.c("text-secondary") };
+    let team_title = format!("Team ({})", window_keys("Ctrl 2"));
     // `margin-left: auto`: the pill takes the strip's end, one gap after the last face.
     strip = strip.child(row().grow(1.0).justify_end().child(
         team.child(crate::look::controls::glyph(l, &crate::look::icons::USERS, 13.0, Some(team_ink)).group_color(lit))
-            .child(text("Team").font(rune::TextStyle::new(TEAM_SIZE, 400.0)).color(team_ink).group_color(lit)
+            .child(text("Team").font(type_::SIDEBAR_CAPTION).color(team_ink).group_color(lit)
                 .key("sidebar-faces-team-words"))
             .role("button")
             .label("Team")
-            .help(format!("Team ({})", window_keys("Ctrl 2")))
+            .help(team_title)
             .on_press(crate::pages::opening(crate::people_panel::open)),
     ));
     Some(strip)
@@ -1995,7 +1996,7 @@ pub(super) const FACES_BOTTOM: f32 = 6.0;
 pub(super) const TEAM_PAD: f32 = 4.0;
 pub(super) const TEAM_GAP: f32 = 4.0;
 pub(super) const TEAM_RADIUS: f32 = 7.0;
-pub(super) const TEAM_SIZE: f32 = 11.5;
+pub(super) const TEAM_SIZE: f32 = type_::SIDEBAR_CAPTION.size;
 /// `.lc-faces__clear`: `margin: 0 var(--lc-space-3) var(--lc-space-2)`, `padding: 4px var(--lc-space-3)`,
 /// `gap: var(--lc-space-3)`, `--lc-radius-control`, `--lc-text-mono-caption`.
 pub(super) const CLEAR_SIDE: f32 = 6.0;
@@ -2004,7 +2005,7 @@ pub(super) const CLEAR_PAD_X: f32 = 6.0;
 pub(super) const CLEAR_PAD_Y: f32 = 4.0;
 pub(super) const CLEAR_GAP: f32 = 6.0;
 pub(super) const CLEAR_RADIUS: f32 = 7.0;
-pub(super) const CLEAR_SIZE: f32 = 11.5;
+pub(super) const CLEAR_SIZE: f32 = type_::SIDEBAR_CAPTION.size;
 /// `.lc-search`: `margin: 0 14px`, the magnifier `size={13}`, the focus glow `0 0 0 3px`.
 pub(super) const SEARCH_SIDE: f32 = 14.0;
 pub(super) const SEARCH_ICON: f32 = 13.0;
@@ -2022,7 +2023,7 @@ pub(super) const FOOTER_BOTTOM: f32 = 8.0;
 pub(super) const FOOTER_GAP: f32 = 5.0;
 pub(super) const FOOTER_PAD_X: f32 = 4.0;
 pub(super) const FOOTER_PAD_Y: f32 = 7.0;
-pub(super) const FOOTER_WORDS: f32 = 13.0;
+pub(super) const FOOTER_WORDS: f32 = type_::SIDEBAR_FOOTER.size;
 pub(super) const FOOTER_RADIUS: f32 = 7.0;
 pub(super) const FOOTER_ROW_GAP: f32 = 2.0;
 /// `border-top: 1px solid var(--lc-border-hairline)`, drawn by Rune inside the box, so its room is added to the top.
@@ -2041,7 +2042,7 @@ fn footer(l: &crate::look::controls::Look, found: &[locust_core::agents::Found])
             .radius(FOOTER_RADIUS)
             .hover(l.c("hover-surface"))
             .child(crate::look::controls::glyph(l, icon, 14.0, Some(l.c("text-secondary"))))
-            .child(text(words).font(rune::TextStyle::new(FOOTER_WORDS, 400.0)).color(l.c("text-secondary")))
+            .child(text(words).font(type_::SIDEBAR_FOOTER).color(l.c("text-secondary")))
             .role("button")
             .label(words)
             .help(help)

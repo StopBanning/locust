@@ -83,7 +83,7 @@ fn as_wide(a: f32, b: f32, what: &str) {
 }
 
 fn mono(size: f32) -> rune::TextStyle {
-    rune::TextStyle::new(size, 400.0).mono()
+    rune::TextStyle { size, weight: 400.0, ..crate::look::type_::BODY }.mono()
 }
 
 /// The instance an element's own box draws in: (fill, border), premultiplied.

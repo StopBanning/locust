@@ -134,7 +134,7 @@ fn measured(words: &str, font: rune::TextStyle) -> f32 {
 }
 
 fn ui(size: f32, weight: f32) -> rune::TextStyle {
-    rune::TextStyle::new(size, weight)
+    rune::TextStyle { size, weight, ..type_::BODY }
 }
 
 /// The colour the first glyph inside `rect` is painted in (premultiplied, as instances carry it).
