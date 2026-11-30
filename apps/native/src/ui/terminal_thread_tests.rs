@@ -14,6 +14,10 @@ fn meta(id: &str, prompt: &str, terminal: bool) -> ledger::Metadata {
 /// Who takes what? (here), two turns typed in Claude Code's terminal, then the turn on screen: back here, or the
 /// terminal's own when `newest_in_terminal`.
 fn thread(newest_in_terminal: bool) -> String {
+    thread_with(newest_in_terminal, None)
+}
+/// The same, with a background run that brought `brought_in` in (App.tsx:2220 `backgroundTurnIds`).
+fn thread_with(newest_in_terminal: bool, brought_in: Option<&str>) -> String {
     let newest = if newest_in_terminal { meta("mission_4", "Push it.", true) } else { meta("mission_4", "What changed?", false) };
     let metas = vec![meta("mission_1", "Who takes what?", false), meta("mission_2", "Now add tests.", true), meta("mission_3", "Commit them.", true), newest];
     let mut items = Vec::new();
@@ -22,6 +26,14 @@ fn thread(newest_in_terminal: bool) -> String {
         items.push(ledger::Item::Assistant { item_id: format!("a{i}"), text: format!("Answer {i}."), r#final: true });
     }
     let mut s = State::default();
+    if let Some(id) = brought_in {
+        use locust_core::claude_background::{BackgroundRun, BackgroundState};
+        s.background_runs.runs.push(BackgroundRun {
+            account: None, id: "bg_1".into(), session_id: None, folder: "/tmp".into(), prompt: "p".into(), started_at: "1".into(),
+            conversation: None, teammate_id: None, model: None, state: BackgroundState::Done, waiting_for: None, name: None,
+            brought_in: Some(id.into()), not_brought_in: None,
+        });
+    }
     s.ledger = Some(LedgerPane {
         cold_tip: None,
         header: Teammate { id: "tm_wren".into(), name: "Wren".into(), role: "Engineer".into(), runtime: None, model: None, account: None, busy: false, runs_in: "local".into(), folder: None },
@@ -66,4 +78,14 @@ fn opens_on_a_conversation_whose_newest_turn_was_the_terminals_with_the_seam_goi
     let html = thread(true);
     assert_eq!(html.matches("In Claude Code's terminal").count(), 1);
     assert!(!html.contains("Back in Locust"));
+}
+
+/// Thread.tsx:1738: the seam above a turn a background run brought in says so, not "In Claude Code's terminal".
+#[test]
+fn the_seam_above_a_turn_brought_in_from_a_background_run_says_so() {
+    let (title, _) = crate::terminal_divider::background_words("claude");
+    let html = thread_with(false, Some("mission_2"));
+    assert!(html.contains(&title), "the background seam: {title:?} in\n{html}");
+    assert!(!html.contains("In Claude Code's terminal"));
+    assert!(!thread(false).contains(&title));
 }

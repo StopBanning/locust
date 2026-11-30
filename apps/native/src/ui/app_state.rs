@@ -513,6 +513,10 @@ pub(super) struct State {
     pub(super) file_view: Option<(reply_actions::FileTarget, Result<String, String>)>,
     /// Current zoom and pan of a picture open in the file viewer (ZoomableImage.tsx `view`).
     pub(super) viewer_image_view: Option<crate::step_pictures::ImageView>,
+    /// The picture pane's size as it was last laid out (ZoomableImage.tsx `size`, which a ResizeObserver keeps).
+    pub(super) viewer_pane: Option<(f32, f32)>,
+    /// Where the picture stood when a drag to pan it began (ZoomableImage.tsx `drag`).
+    pub(super) viewer_grab: Option<(f64, f64)>,
     /// Last Copy press feedback (`Copied` / `Not copied`), keyed by body.
     pub(super) copy_feedback: Option<reply_actions::CopyFeedback>,
     /// ReplyDiagram Code tab is selected when true; keyed by fence source hash.
@@ -833,6 +837,8 @@ impl Default for State {
             group_settings: crate::group_settings_dialog::Panel::default(),
             file_view: None,
             viewer_image_view: None,
+            viewer_pane: None,
+            viewer_grab: None,
             copy_feedback: None,
             diagram_code_tab: HashMap::new(),
             image_cache: None,
