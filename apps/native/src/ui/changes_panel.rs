@@ -248,19 +248,29 @@ pub(super) fn poll(s: &mut State) -> bool {
 }
 
 pub(super) fn line_count_marks(added: usize, removed: usize, p: &Palette) -> El {
+    // The shared review file header inherits .lc-review__path's mono caption, shell.css:21065–21071.
+    let size = crate::look::tokens(p.dark).px("text-mono-caption");
+    line_count_marks_at(added, removed, p, size, type_::LEADING)
+}
+
+pub(super) fn line_count_marks_at(added: usize, removed: usize, p: &Palette, size: f32, leading: f32) -> El {
+    let style = rune::TextStyle { size, line_height: size * leading, ..type_::SIDEBAR_MONO_CAPTION };
+    let t = crate::look::tokens(p.dark);
+    let added_ink = t.color("diff-add-mark");
+    let removed_ink = t.color("diff-del-mark");
     if added > 0 && removed == 0 {
-        return text(changes::line_counts(added, 0)).color(p.green);
+        return text(changes::line_counts(added, 0)).font(style).color(added_ink);
     }
     if removed > 0 && added == 0 {
-        return text(changes::line_counts(0, removed)).color(p.red);
+        return text(changes::line_counts(0, removed)).font(style).color(removed_ink);
     }
     if added > 0 && removed > 0 {
         // Same zero-free words as `line_counts`, split so + is green and − is red.
         return row()
             .gap(0.0)
-            .child(text(format!("+{added}")).color(p.green))
-            .child(text(" "))
-            .child(text(format!("−{removed}")).color(p.red));
+            .child(text(format!("+{added}")).font(style).color(added_ink))
+            .child(text(" ").font(style))
+            .child(text(format!("−{removed}")).font(style).color(removed_ink));
     }
     row()
 }
@@ -313,7 +323,8 @@ fn head(s: &State, p: &Palette) -> El {
         && !diff.files.is_empty()
     {
         let (a, d) = diff.files.iter().map(|f| f.counts()).fold((0, 0), |(x, y), (a, d)| (x + a, y + d));
-        row_ = row_.child(line_count_marks(a, d, p));
+        // .lc-changes__count, shell.css:7911–7914.
+        row_ = row_.child(line_count_marks_at(a, d, p, l.t.px("text-description"), type_::LEADING));
     }
     // Walk me through it: for the conversation on screen, when there is a change, and no walk shown or under way.
     if let Some((teammate, _)) = selected_conversation(s)
@@ -613,7 +624,7 @@ fn render_file_tree(
                         s.changes.folded.remove(&i);
                     },
                 ))
-                .child(line_count_marks(a, d, p)),
+                .child(line_count_marks_at(a, d, p, 11.0, type_::LEADING)),
         );
     }
 }
@@ -832,7 +843,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                 }
                 let file_head = file_head
                     .child(rune::spacer())
-                    .child(line_count_marks(a, d, p))
+                    .child(line_count_marks_at(a, d, p, 11.0, type_::LEADING))
                     .key(format!("changes-file-{i}"))
                     .expanded(open)
                     .role("button")
@@ -1273,3 +1284,7 @@ mod changes_files_highlight_tests;
 #[cfg(test)]
 #[path = "changes_panel_port_tests.rs"]
 mod port_tests;
+
+#[cfg(test)]
+#[path = "line_counts_ported_tests.rs"]
+mod line_counts_ported_tests;
