@@ -1946,7 +1946,9 @@ fn fresh_conversation(s: &mut State) {
 }
 
 fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
-    if s.window_fallback.failed() { return false; }
+    if s.window_fallback.failed() {
+        return false;
+    }
     if quit_guard_dialog::handle_key(s, event, tx) {
         return true;
     }
@@ -2457,7 +2459,9 @@ fn open_pressed_notification(s: &mut State, tx: &mut Tx, clicked: Option<String>
 }
 
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
-    if s.window_fallback.failed() { return false; }
+    if s.window_fallback.failed() {
+        return false;
+    }
     // Busy until this returns: work that runs on too long is written down as the window not answering.
     let _answering = locust_core::diagnostic_log::answering();
     // The band and the sweep stand where this window's clock puts them, on their step (`working_shimmer::on_step`).

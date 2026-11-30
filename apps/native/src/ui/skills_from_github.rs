@@ -388,9 +388,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                     .on_physical_input(move |s: &mut State, event, _| {
                         matches!(event, rune::PhysicalInput::FocusLost) && disarm_remove(s, &blur)
                     })
-                    .on_key(move |s: &mut State, event, _| {
-                        event.key == Key::Escape && disarm_remove(s, &escape)
-                    })
+                    .on_key(move |s: &mut State, event, _| event.key == Key::Escape && disarm_remove(s, &escape))
                     .on_press_tx(move |s: &mut State, tx| press_remove(s, &gone, tx)),
             );
         }

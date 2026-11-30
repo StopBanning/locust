@@ -729,7 +729,9 @@ impl TextEdit {
         let held = self.text[..a].encode_utf16().count() + self.text[b..].encode_utf16().count();
         let mut left = limit.saturating_sub(held);
         for (i, c) in s.char_indices() {
-            let Some(rest) = left.checked_sub(c.len_utf16()) else { return &s[..i] };
+            let Some(rest) = left.checked_sub(c.len_utf16()) else {
+                return &s[..i];
+            };
             left = rest;
         }
         s
@@ -961,7 +963,9 @@ impl TextEdit {
         }
         if self.secure {
             let bounded = self.bounded_insert(a, b, s);
-            if !s.is_empty() && bounded.is_empty() { return; }
+            if !s.is_empty() && bounded.is_empty() {
+                return;
+            }
             let s = bounded;
             let mut next = String::with_capacity(self.text.len() - (b - a) + s.len());
             next.push_str(&self.text[..a]);
@@ -977,7 +981,9 @@ impl TextEdit {
         // Backspace or Delete next to a pill, or a selection into one, takes it whole.
         let (a, b) = self.cover_pills(a, b);
         let bounded = self.bounded_insert(a, b, s);
-        if !s.is_empty() && bounded.is_empty() { return; }
+        if !s.is_empty() && bounded.is_empty() {
+            return;
+        }
         let s = bounded;
         if !typing { self.break_history_group(); }
         if &self.text[a..b] == s

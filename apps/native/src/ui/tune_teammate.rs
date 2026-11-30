@@ -512,7 +512,9 @@ fn trial_warning(card: &TuneCardState) -> String {
     let tail = card.model.rsplit(['-', '/']).next();
     let free = card.runtime == "opencode" && tail.is_some_and(|word| word.eq_ignore_ascii_case("free"));
     let cost = if free { "free." } else { "counts against your plan three times." };
-    format!("Three runs of {model} — {cost} Each works in its own copy where Compare supports one; you choose what to keep.")
+    format!(
+        "Three runs of {model} — {cost} Each works in its own copy where Compare supports one; you choose what to keep."
+    )
 }
 
 pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
@@ -609,12 +611,17 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
                 .on_edit(|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").ask),
         )
         .child(
-            text(format!("{TUNE_DRAFT_COST} {}", if card.drafting {
-                "Drafting the two edits…"
-            } else {
-                "Review and edit all three before running. Keeping Current is a valid outcome."
-            }))
-            .font(l.ty.body.lh(19.5)).color(p.muted).wrap(),
+            text(format!(
+                "{TUNE_DRAFT_COST} {}",
+                if card.drafting {
+                    "Drafting the two edits…"
+                } else {
+                    "Review and edit all three before running. Keeping Current is a valid outcome."
+                }
+            ))
+            .font(l.ty.body.lh(19.5))
+            .color(p.muted)
+            .wrap(),
         );
 
     let mut cols = row().w_full().gap(10.0);
@@ -629,9 +636,14 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
             .fill(p.bg)
             .border(1.0, p.hairline)
             .child(text("Current").font(rune::TextStyle::new(13.0, 600.0)).color(p.text))
-            .child(text("The teammate’s own standing instructions. Empty is allowed.").font(l.ty.body).color(p.muted).wrap())
             .child(
-                rune::auto_grow(text_input(&card.current_instructions, type_::BODY)
+                text("The teammate’s own standing instructions. Empty is allowed.")
+                    .font(l.ty.body)
+                    .color(p.muted)
+                    .wrap(),
+            )
+            .child(rune::auto_grow(
+                text_input(&card.current_instructions, type_::BODY)
                     .key("tune-current-input")
                     .label("Current instructions")
                     .w_full()
@@ -640,10 +652,14 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
                     .color(p.text)
                     .on_edit(|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").current_instructions)
                     .on_submit(|s: &mut State, _| {
-                        if let Some(card) = &mut s.tune_card { card.current_instructions.insert("\n"); }
+                        if let Some(card) = &mut s.tune_card {
+                            card.current_instructions.insert("\n");
+                        }
                     })
-                    .wrap_anywhere(), 2, 8),
-            )
+                    .wrap_anywhere(),
+                2,
+                8,
+            ))
             .child(instruction_count(&l, &card.current_instructions, MAX_TEAMMATE_INSTRUCTIONS)),
     );
 
@@ -799,9 +815,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     };
     cols = cols.child(know_col.child(instruction_count(&l, counted, limit)));
 
-    modal = modal.child(cols).child(
-        text(trial_warning(card)).font(l.ty.control.lh(21.0)).color(p.secondary).wrap(),
-    );
+    modal = modal.child(cols).child(text(trial_warning(card)).font(l.ty.control.lh(21.0)).color(p.secondary).wrap());
     if let Some(prob) = &card.problem {
         modal = modal.child(text(prob.clone()).key("tune-problem").font(l.ty.body).color(p.red).wrap());
     }

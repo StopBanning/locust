@@ -359,7 +359,12 @@ fn live_question_on<'a>(side: &'a SideChatState, mission: &str, id: &str) -> Opt
     if !side.turns.iter().any(|turn| turn.mission_id == mission && is_going(&turn.phase)) {
         return None;
     }
-    side.approvals.iter().find(|card| card.mission_id == mission && card.approval_id == id && card.kind == approval::Kind::Question && !card.questions.is_empty())
+    side.approvals.iter().find(|card| {
+        card.mission_id == mission
+            && card.approval_id == id
+            && card.kind == approval::Kind::Question
+            && !card.questions.is_empty()
+    })
 }
 
 pub(super) fn live_question<'a>(s: &'a State, mission: &str, id: &str) -> Option<&'a Request> {
@@ -377,7 +382,8 @@ pub(super) fn answer_question(s: &mut State, card: &Request, answers: Vec<(Strin
     let Some(side) = s.side_chat.as_mut() else { return };
     match answer {
         Ok(()) => {
-            side.approvals.retain(|request| request.approval_id != card.approval_id || request.mission_id != card.mission_id);
+            side.approvals
+                .retain(|request| request.approval_id != card.approval_id || request.mission_id != card.mission_id);
             s.side_question_answers.remove(&(card.mission_id.clone(), card.approval_id.clone()));
             side.problem = None;
         }
@@ -586,8 +592,10 @@ fn render_panel(s: &State, side: &SideChatState, p: &Palette) -> El {
             );
         }
         if is_question {
-            thread = thread.child(card.key(format!("side-question-{}", req.approval_id))
-                .child(crate::question_card::side_questions(s, req, p)));
+            thread = thread.child(
+                card.key(format!("side-question-{}", req.approval_id))
+                    .child(crate::question_card::side_questions(s, req, p)),
+            );
             continue;
         }
         card = card.child(

@@ -1,7 +1,10 @@
 //! The main view boundary (Electron's WindowFallback.tsx). This catches unwindable view construction panics,
 //! not handler, layout, GPU, or process faults.
 use super::*;
-use std::{cell::Cell, panic::{AssertUnwindSafe, catch_unwind}};
+use std::{
+    cell::Cell,
+    panic::{AssertUnwindSafe, catch_unwind},
+};
 
 #[derive(Default)]
 pub(super) struct Boundary {
@@ -30,17 +33,19 @@ impl Boundary {
 
 /// The live main window and its window tests use the same draw entry.
 pub(super) fn main_window_spec(size: (f32, f32)) -> AppSpec<State> {
-    AppSpec { setup: Some(super::setup), poll: Some(super::poll), on_key: Some(super::on_key),
-        ..AppSpec::new("Locust", size, State::default, draw) }
+    AppSpec {
+        setup: Some(super::setup),
+        poll: Some(super::poll),
+        on_key: Some(super::on_key),
+        ..AppSpec::new("Locust", size, State::default, draw)
+    }
 }
 
 /// The real AppSpec view, and only the view. Once the normal tree throws, do not ask it to
 /// draw again until the person reloads. Rust's panic hook logs the fault out of band.
 pub(super) fn draw(s: &State, cx: &mut Cx<State>) -> El {
     if !s.window_fallback.failed() {
-        let attempt = catch_unwind(AssertUnwindSafe(|| {
-            super::view(s, cx)
-        }));
+        let attempt = catch_unwind(AssertUnwindSafe(|| super::view(s, cx)));
         if let Ok(tree) = attempt {
             // The old window must not linger as exit art under the recovery screen.
             return tree.transition(rune::Transition::none());
@@ -53,7 +58,9 @@ pub(super) fn draw(s: &State, cx: &mut Cx<State>) -> El {
 }
 
 fn reload(s: &mut State) {
-    let Some(waker) = s.window_fallback.waker.clone() else { return; };
+    let Some(waker) = s.window_fallback.waker.clone() else {
+        return;
+    };
     // Discard the failed presentation, not the engine. The browser and phone hosts are already
     // registered in this process and may serve running turns. Keep them, with the browser hidden.
     // The shell and own-command host is also window-owned here; Reload must not kill its processes.
@@ -84,23 +91,62 @@ fn failed(dark: bool) -> El {
     let measure = 44.0 * rune::text::measure("0", &[], body_font, None).0;
     const RELOAD: &str = "Reload the window";
     let now = rune::Transition::none();
-    col().key("window-failed").role("alert").w_full().h_full()
+    col()
+        .key("window-failed")
+        .role("alert")
+        .w_full()
+        .h_full()
         .transition(now)
-        .center().gap(l.t.px("space-4")).padding(l.t.px("space-7")).fill(l.c("bg-app"))
-        .child(text("Locust could not draw this window").key("window-failed-title")
-            .transition(now).role("heading").level(1).color(l.c("text-primary"))
-            .font(heading_font).align(rune::Align::Center).wrap())
-        .child(text("Your conversations and teammates are saved. Reloading draws the window again.")
-            .key("window-failed-body").transition(now).max_w(measure)
-            .color(l.c("text-secondary")).font(body_font).align(rune::Align::Center).wrap())
-        .child(row().key("window-reload").transition(now).px(14.0).py(6.0).center()
-            .radius(l.t.px("radius-control")).border(1.0, l.c("border-control"))
-            .hover_border(l.c("border-hover")).fill(l.c("bg-control"))
-            .hover_group().focus_ring(2.0, 2.0, l.c("focus-ring"))
-            .role("button").label(RELOAD).focusable(true)
-            .child(text(RELOAD).transition(now).font(button_font)
-                .color(l.c("text-control-fg")).group_color(l.c("text-primary")))
-            .on_press(reload))
+        .center()
+        .gap(l.t.px("space-4"))
+        .padding(l.t.px("space-7"))
+        .fill(l.c("bg-app"))
+        .child(
+            text("Locust could not draw this window")
+                .key("window-failed-title")
+                .transition(now)
+                .role("heading")
+                .level(1)
+                .color(l.c("text-primary"))
+                .font(heading_font)
+                .align(rune::Align::Center)
+                .wrap(),
+        )
+        .child(
+            text("Your conversations and teammates are saved. Reloading draws the window again.")
+                .key("window-failed-body")
+                .transition(now)
+                .max_w(measure)
+                .color(l.c("text-secondary"))
+                .font(body_font)
+                .align(rune::Align::Center)
+                .wrap(),
+        )
+        .child(
+            row()
+                .key("window-reload")
+                .transition(now)
+                .px(14.0)
+                .py(6.0)
+                .center()
+                .radius(l.t.px("radius-control"))
+                .border(1.0, l.c("border-control"))
+                .hover_border(l.c("border-hover"))
+                .fill(l.c("bg-control"))
+                .hover_group()
+                .focus_ring(2.0, 2.0, l.c("focus-ring"))
+                .role("button")
+                .label(RELOAD)
+                .focusable(true)
+                .child(
+                    text(RELOAD)
+                        .transition(now)
+                        .font(button_font)
+                        .color(l.c("text-control-fg"))
+                        .group_color(l.c("text-primary")),
+                )
+                .on_press(reload),
+        )
 }
 
 #[cfg(test)]

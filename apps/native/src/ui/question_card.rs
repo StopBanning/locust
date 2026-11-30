@@ -58,7 +58,9 @@ impl Target {
     fn inputs_mut<'s>(&self, s: &'s mut State) -> &'s mut Answers {
         match self {
             Self::Main => &mut s.question_answers,
-            Self::Side { mission, approval_id } => s.side_question_answers.entry((mission.clone(), approval_id.clone())).or_default(),
+            Self::Side { mission, approval_id } => {
+                s.side_question_answers.entry((mission.clone(), approval_id.clone())).or_default()
+            }
         }
     }
 }
@@ -76,7 +78,10 @@ fn answers_for(inputs: &Answers, question: &approval::Question) -> Vec<String> {
 }
 
 fn send(s: &mut State, target: &Target) {
-    let Some(card) = target.current(s).cloned().filter(|card| !card.questions.is_empty() && card.answer_in.is_none()) else { return };
+    let Some(card) = target.current(s).cloned().filter(|card| !card.questions.is_empty() && card.answer_in.is_none())
+    else {
+        return;
+    };
     let Some(inputs) = target.inputs(s) else { return };
     let answers: Vec<_> = card.questions.iter().map(|q| (q.id.clone(), answers_for(inputs, q))).collect();
     if answers.iter().any(|(_, values)| values.is_empty()) {
@@ -87,7 +92,13 @@ fn send(s: &mut State, target: &Target) {
 
 /// Skip, where the runtime takes one: every question left alone, and the runtime is told it was skipped.
 fn skip(s: &mut State, target: &Target) {
-    let Some(card) = target.current(s).cloned().filter(|card| card.skippable && !card.questions.is_empty() && card.answer_in.is_none()) else { return };
+    let Some(card) = target
+        .current(s)
+        .cloned()
+        .filter(|card| card.skippable && !card.questions.is_empty() && card.answer_in.is_none())
+    else {
+        return;
+    };
     let answers = card.questions.iter().map(|q| (q.id.clone(), Vec::new())).collect();
     answer_to(s, target, &card, answers);
 }
@@ -123,7 +134,12 @@ pub(super) fn questions(s: &State, card: &approval::Request, p: &Palette) -> El 
 }
 
 pub(super) fn side_questions(s: &State, card: &approval::Request, p: &Palette) -> El {
-    question_fields(s, card, p, Target::Side { mission: card.mission_id.clone(), approval_id: card.approval_id.clone() })
+    question_fields(
+        s,
+        card,
+        p,
+        Target::Side { mission: card.mission_id.clone(), approval_id: card.approval_id.clone() },
+    )
 }
 
 fn question_fields(s: &State, card: &approval::Request, p: &Palette, target: Target) -> El {
@@ -202,9 +218,18 @@ fn question_fields(s: &State, card: &approval::Request, p: &Palette, target: Tar
     let ready = card.questions.iter().all(|q| !answers_for(inputs, q).is_empty());
     let label = if card.questions.len() > 1 { "Send answers" } else { "Send answer" };
     let submit = target.clone();
-    let mut buttons = row().gap(8.0).child(crate::look::controls::primary_button(&l, label, !ready).key("send-answers").on_press(move |s| send(s, &submit)));
+    let mut buttons = row().gap(8.0).child(
+        crate::look::controls::primary_button(&l, label, !ready)
+            .key("send-answers")
+            .on_press(move |s| send(s, &submit)),
+    );
     if card.skippable {
-        buttons = buttons.child(crate::look::controls::ghost_button(&l, "Skip").key("skip-answers").role("button").on_press(move |s| skip(s, &target)));
+        buttons = buttons.child(
+            crate::look::controls::ghost_button(&l, "Skip")
+                .key("skip-answers")
+                .role("button")
+                .on_press(move |s| skip(s, &target)),
+        );
     }
     out = out.child(buttons);
     out.child(

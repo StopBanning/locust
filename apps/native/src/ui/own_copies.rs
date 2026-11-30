@@ -32,7 +32,10 @@ pub(super) fn reload(s: &mut State, folder: Option<String>) {
         let manager = Manager::new(std::path::Path::new(&folder));
         let probe = manager.probe();
         OwnCopies {
-            reason: probe.reason, list: manager.list(), answers: Default::default(), folder,
+            reason: probe.reason,
+            list: manager.list(),
+            answers: Default::default(),
+            folder,
             #[cfg(test)]
             live_fixture: None,
         }
@@ -43,10 +46,10 @@ fn remove(s: &mut State, teammate_id: &str, discard: Option<Vec<String>>) {
     // A run may start after the row was drawn or after we asked about uncommitted changes.
     if busy(s, teammate_id) {
         if let Some(copies) = &mut s.settings_panel.own_copies {
-            copies.answers.insert(teammate_id.to_owned(), Answer {
-                message: "A run is live in that worktree. Stop it first.".into(),
-                changes: None,
-            });
+            copies.answers.insert(
+                teammate_id.to_owned(),
+                Answer { message: "A run is live in that worktree. Stop it first.".into(), changes: None },
+            );
         }
         return;
     }
@@ -77,12 +80,19 @@ pub(super) fn busy(s: &State, teammate_id: &str) -> bool {
         .any(|mission| locust_core::people::owner_of(store, mission).as_deref() == Some(teammate_id))
 }
 
-fn running_missions(_s: &State) -> Vec<String> {
-    #[cfg(test)]
-    if let Some(live) = _s.settings_panel.own_copies.as_ref().and_then(|c| c.live_fixture.as_ref()) {
-        return live.lock().unwrap().clone();
-    }
+#[cfg(not(test))]
+fn running_missions(_: &State) -> Vec<String> {
     locust_core::engine_api::api().running()
+}
+
+/// Tests name the running missions on the state instead of installing a fake engine, which would hold for the whole
+/// test process.
+#[cfg(test)]
+fn running_missions(s: &State) -> Vec<String> {
+    match s.settings_panel.own_copies.as_ref().and_then(|c| c.live_fixture.as_ref()) {
+        Some(live) => live.lock().unwrap().clone(),
+        None => locust_core::engine_api::api().running(),
+    }
 }
 
 /// The note under a row whose Remove found uncommitted work (Electron's WorktreeRow, word for word).
