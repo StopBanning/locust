@@ -73,6 +73,8 @@ pub(super) struct Panel {
     pub cover_replays: u32,
     /// The deferred-agents button pressed while nothing is connected (FirstLaunch.tsx `othersOpen`).
     pub others_open: bool,
+    /// Why the template team pressed could not be made (TeamTemplates.tsx `problem`), said under the cards.
+    pub template_problem: Option<String>,
 }
 
 /// Home's own measure: the pane it scrolls in, the cover's card, the column as drawn, and what they decided.
@@ -552,35 +554,108 @@ pub(super) fn maybe_switch_named_folder(s: &mut State, text: &str) {
     let _ = named_folder::repository_of(&current_path, &files);
 }
 
+/// Each template teammate's bot (team-templates.ts:60, 76, 92, 115, 126, 137, 156, 168, 189): TemplateTeammate here
+/// carries no bot, so the card's faces read it from this table, Electron's own choices.
+fn template_bot(name: &str) -> Option<(&'static str, &'static str)> {
+    Some(match name {
+        "Wren" => ("droid", "eyes"),
+        "Juno" => ("cat", "mouth"),
+        "Atlas" => ("hexagon", "eyes"),
+        "Sable" => ("alien", "eyes"),
+        "Penny" => ("pill", "mouth"),
+        "Rook" => ("mech", "eyes"),
+        "Quill" => ("flower", "mouth"),
+        "Iris" => ("cloud", "eyes"),
+        "Moss" => ("pebble", "mouth"),
+        _ => return None,
+    })
+}
+
+/// A template card (TeamTemplates.tsx:53-93; `.lc-hometeam__card.lc-teamtemplate`, shell.css:7339-7354, 7394-7397,
+/// 7409-7436, 7448-7460, 7533-7547, 25961-25963): one column, 10 between its parts, 14 inside, at least 76 tall, a card
+/// edge, radius card, the raised fill; the hover edge and surface under the pointer. Its three faces at 30, 6 apart
+/// (each `templateAvatar`: the chosen bot on the face seeded `template_{id}_{name}`, in the teammate's hue), then the
+/// team's name (teammate-name size, 600), its line (the description size on 1.45, secondary) and who is on it (12,
+/// muted, cut short at the end). The whole card is the button. Rune's border takes no room, so the padding is 1 more.
+fn template_card(s: &State, l: &crate::look::controls::Look, template: &starters::TeamTemplate) -> El {
+    let id = template.template_id;
+    let names = template.teammates.iter().map(|mate| mate.name).collect::<Vec<_>>();
+    let mut faces = row().gap(6.0).center_y().key(format!("home-template-faces-{id}"));
+    for mate in template.teammates {
+        let look = locust_core::native::FaceLook {
+            hue: mate.hue.to_owned(),
+            parts: None,
+            bot: template_bot(mate.name).map(|(shape, face)| (shape.to_owned(), face.to_owned())),
+            ..Default::default()
+        };
+        faces = faces.child(crate::look::faces::face(None, &format!("template_{id}_{}", mate.name), mate.name, Some(&look), 30.0, s.settings_panel.settings.terminal_faces, l));
+    }
+    let words = col()
+        .w_full()
+        .min_w(0.0)
+        .gap(2.0)
+        .child(text(template.title.to_owned()).key(format!("home-template-title-{id}")).font(type_::TEMPLATE_NAME).color(l.c("text-primary")))
+        .child(text(template.line.to_owned()).key(format!("home-template-line-{id}")).font(type_::TEMPLATE_LINE).color(l.c("text-secondary")).wrap())
+        .child(text(names.join(" · ")).key(format!("home-template-names-{id}")).font(type_::LABEL).color(l.c("text-muted")).min_w(0.0).truncate());
+    // `.lc-empty.is-tight .lc-hometeam__card` (23842-23846): 66 tall at least and 8 over and under when Home is short.
+    let tight = s.home.fit.tight;
+    let pad_y = if tight { 8.0 } else { 14.0 } + 1.0;
+    col()
+        .key(format!("home-template-{id}"))
+        .min_h(if tight { 66.0 } else { 76.0 })
+        .gap(10.0)
+        .px(14.0 + 1.0)
+        .pt(pad_y)
+        .pb(pad_y)
+        .border(1.0, l.c("border-card"))
+        .radius(l.t.px("radius-card"))
+        .fill(l.c("bg-raised"))
+        .hover(l.c("hover-surface"))
+        .hover_border(l.c("hover-border"))
+        .role("button")
+        .label(format!("Start with the {} team: {}", template.title, names.join(", ")))
+        .child(faces)
+        .child(words)
+        .on_press(move |s: &mut State| apply_template(s, id))
+}
+
+/// App.tsx `makeTeamFrom` (6674-6702): each teammate made with its name, hue, role, title, starters and its
+/// `templateAvatar` (the bot the card showed, on the face seeded `template_{id}_{name}`); the first that will not save
+/// stops it, and why is said under the cards (TeamTemplates.tsx:95-99), as is a team that cannot be made here at all.
 fn apply_template(s: &mut State, template_id: &str) {
     let Some(template) = starters::template_by_id(template_id) else {
         return;
     };
     let Some(store) = s.data.clone() else {
-        s.status = "No native data folder for the starter team.".into();
-        s.status_tone = StatusTone::Amber;
+        s.home.template_problem = Some(TEMPLATE_NOT_HERE.to_owned());
         return;
     };
+    s.home.template_problem = None;
     for mate in template.teammates {
+        let parts = crate::look::faces::seed_parts(&format!("template_{template_id}_{}", mate.name));
+        let mut avatar = serde_json::json!({ "headwear": parts[0], "accessory": parts[1], "mouth": parts[2] });
+        if let Some((shape, face)) = template_bot(mate.name) {
+            avatar["bot"] = serde_json::json!({ "shape": shape, "face": face });
+        }
         let mut entry = serde_json::json!({
             "name": mate.name,
             "role": mate.role,
             "instructions": "",
             "hue": mate.hue,
             "starters": mate.starters,
+            "avatar": avatar,
         });
         if let Some(title) = mate.role_title {
             entry["roleTitle"] = serde_json::json!(title);
         }
         if let Err(e) = people::save_teammate(&store, entry) {
-            s.status = e;
-            s.status_tone = StatusTone::Amber;
+            s.home.template_problem = Some(e);
+            s.team = Latest::default();
             return;
         }
     }
+    // Made: the section gives way to the team, with nothing said (App.tsx:6695-6701).
     s.home.first_launch_done = true;
-    s.status = format!("Added the {} team.", template.title);
-    s.status_tone = StatusTone::Green;
     s.team = Latest::default();
 }
 
@@ -1635,62 +1710,44 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
                 .child(text(ROSTER_SAFE.to_owned()).font(type_::LABEL.mono()).color(p.muted).wrap()),
         );
     } else if s.teammates.is_empty() {
-        // TeamTemplates.tsx: the heading, with Team from an image and New teammate beside it as the chips the team's
-        // own head carries.
-        body = body
+        // TeamTemplates.tsx (39-102): the section the team will fill (`.lc-hometeam`, `--lc-space-3` between its parts),
+        // its head with Team from an image and New teammate as the team's own head carries them, a card per team three
+        // across, why one could not be made, and the note.
+        let mut grid = row().w_full().gap(l.t.px("space-3")).key("home-templates-grid");
+        for template in &TEAM_TEMPLATES {
+            grid = grid.child(template_card(s, &l, template).w(0.0).grow(1.0));
+        }
+        let mut section = col()
+            .key("home-templates")
+            .w_full()
+            .gap(l.t.px("space-3"))
+            .label(START_WITH_A_TEAM)
             .child(
                 row()
                     .key("home-templates-top")
                     .w_full()
-                    .gap(8.0)
+                    .gap(l.t.px("space-4"))
                     .center_y()
-                    .child(
-                        text(START_WITH_A_TEAM.to_owned())
-                            .font(type_::TITLE)
-                            .color(p.text)
-                            .grow(1.0),
-                    )
+                    // `.lc-hometeam__head` (shell.css:7311-7319, 25928-25949, 26059-26063): 13 at 600 in secondary ink.
+                    .child(text(START_WITH_A_TEAM.to_owned()).key("home-templates-head").font(type_::TITLE).color(l.c("text-secondary")))
+                    // `.lc-teamtemplates__image { margin-left: auto }` (22369-22371).
+                    .child(rune::spacer())
                     .child(crate::look::controls::ghost_button(&l, TEAM_FROM_IMAGE).key("home-team-from-image").on_press_tx(|_s: &mut State, tx: &mut Tx| {
                         crate::people_panel::import_team_from_image(tx);
                     }))
-                    .child(crate::look::controls::ghost_button(&l, &format!("+  {NEW_TEAMMATE}")).key("home-templates-new-teammate").on_press(|s: &mut State| {
+                    // `.lc-teamtemplates__image + .lc-chipbutton { margin-left: var(--lc-space-3) }` (22373-22375).
+                    .child(crate::look::controls::ghost_button(&l, &format!("+  {NEW_TEAMMATE}")).key("home-templates-new-teammate").ml(l.t.px("space-3")).on_press(|s: &mut State| {
                         crate::people_panel::open(s);
                         s.home.home_open = false;
                     })),
-            );
-        for template in &TEAM_TEMPLATES {
-            let id = template.template_id;
-            let title = template.title;
-            let line = template.line;
-            body = body.child(
-                col()
-                    .w_full()
-                    .gap(4.0)
-                    .padding(10.0)
-                    .fill(p.field)
-                    .radius(8.0)
-                    .child(text(title.to_owned()).font(type_::BODY).color(p.text))
-                    .child(
-                        text(line.to_owned())
-                            .font(type_::LABEL)
-                            .color(p.muted)
-                            .wrap(),
-                    )
-                    // Who is on it, by name (TeamTemplates' route line).
-                    .child(
-                        text(template.teammates.iter().map(|mate| mate.name).collect::<Vec<_>>().join(" · "))
-                            .key(format!("home-template-names-{id}"))
-                            .font(type_::LABEL.mono())
-                            .color(p.secondary),
-                    )
-                    .child(
-                        primary("Add this team", p)
-                            .key(format!("home-template-{id}"))
-                            .on_press(move |s: &mut State| apply_template(s, id)),
-                    ),
-            );
+            )
+            .child(grid);
+        if let Some(problem) = &s.home.template_problem {
+            // `.lc-teamtemplates__problem.lc-tone-amber` (7438-7442, 19019-19021), said as an alert.
+            section = section.child(text(problem.clone()).key("home-templates-problem").font(type_::BODY).color(l.c("amber-text")).role("alert").wrap());
         }
-        body = body.child(text(TEMPLATES_NOTE.to_owned()).key("home-templates-note").font(type_::LABEL).color(p.muted).wrap());
+        // `.lc-teamtemplates__note` (7438-7446): the description size, muted.
+        body = body.child(section.child(text(TEMPLATES_NOTE.to_owned()).key("home-templates-note").font(type_::BODY).color(l.c("text-muted")).wrap()));
     } else {
         let add = crate::look::controls::ghost_button(&l, &format!("+  {NEW_TEAMMATE}")).on_press(|s: &mut State| {
             crate::people_panel::open(s);
@@ -2362,6 +2419,8 @@ fn home_card_label(name: &str, role: &str, spoken: Option<&str>, working: bool, 
 const ROSTER_UNREADABLE: &str = "Your teammates file could not be read, so your team is not shown.";
 const ROSTER_SAFE: &str = "Nothing was changed. The file is kept as it is and nothing is saved over it until it reads again.";
 /// TeamTemplates.tsx's note under the teams.
+/// App.tsx:6677: a team with nowhere to be made.
+const TEMPLATE_NOT_HERE: &str = "That team could not be made here.";
 const TEMPLATES_NOTE: &str = "Each is an ordinary teammate: rename them, change their face or model, or remove them. They run on the model you pick.";
 
 /// AwayList's `SHOWN`: rows of each kind drawn before the rest are counted.
@@ -3204,3 +3263,7 @@ mod whats_new_look_tests;
 #[cfg(test)]
 #[path = "starter_list_look_tests.rs"]
 mod starter_list_look_tests;
+
+#[cfg(test)]
+#[path = "team_templates_look_tests.rs"]
+mod team_templates_look_tests;

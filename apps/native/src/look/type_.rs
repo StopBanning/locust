@@ -144,6 +144,11 @@ pub const RELEASE_DATE: TextStyle = TextStyle::new(15.0, 600.0).lh(15.0 * LEADIN
 /// `.lc-homestart__name` (shell.css:6589-6596): 13.5 at 500, on the body's 1.55 line.
 pub const STARTER_NAME: TextStyle = TextStyle::new(13.5, 500.0).lh(13.5 * LEADING);
 
+/// `.lc-hometeam__name` (shell.css:7455-7461): `--lc-text-teammate-name` (14.5 px, tokens.css:499) at 600, on 1.55.
+pub const TEMPLATE_NAME: TextStyle = TextStyle::new(14.5, 600.0).lh(14.5 * LEADING);
+/// `.lc-teamtemplate__line` (shell.css:7423-7427): the description size (13 px) on 1.45.
+pub const TEMPLATE_LINE: TextStyle = TextStyle::new(13.0, 400.0).lh(13.0 * 1.45);
+
 #[cfg(test)]
 #[path = "type_tests.rs"]
 mod type_tests;
