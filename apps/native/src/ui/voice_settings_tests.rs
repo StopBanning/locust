@@ -229,3 +229,34 @@ fn a_saved_voice_key_names_the_machines_secret_store() {
     }
     let _ = std::fs::remove_dir_all(root);
 }
+
+// Code-only: TalkVoice.tsx:21,31–41 and shell.css:13457–13535.
+#[test]
+fn talk_voice_closes_to_its_full_choice_and_says_when_it_could_not_be_read() {
+    const CSS: &str = include_str!("../../tests/fixtures/settings-theme-voice-3f8b2e0b2.css");
+    assert!(CSS.contains(".lc-select__menu.lc-menu {\n  position: fixed;"));
+    let root = dir("talk-css");
+    let (mut rt, _) = window(&root, "darwin");
+    let trigger = keyed(&rt, "settings-talk-voice").unwrap();
+    assert_eq!(trigger.role, "combobox");
+    assert_eq!(trigger.expanded, Some(false));
+    assert!(said(&rt).iter().any(|v| v == "Cove — Composed and direct"));
+    assert!(keyed(&rt, "settings-talk-voice-cove").is_none());
+    press(&mut rt, "settings-talk-voice");
+    let menu = keyed(&rt, "settings-talk-voice-menu").unwrap();
+    assert_eq!(menu.radius, 11.0, "the .lc-menu card");
+    assert!(keyed(&rt, "settings-talk-voice-cove").is_some());
+    press(&mut rt, "settings-talk-voice-sol");
+    assert_eq!(keyed(&rt, "settings-talk-voice").unwrap().expanded, Some(false));
+    assert!(said(&rt).iter().any(|v| v == "Sol — Savvy and relaxed"));
+    let saved_path = rt.state.data.as_ref().unwrap().root().join("voice-call.json");
+    std::fs::remove_file(&saved_path).unwrap();
+    std::fs::create_dir(&saved_path).unwrap(); // Same read path with a file the computer cannot read.
+    rt.update(|s, _| read(s));
+    rt.frame(0.05);
+    assert!(has_state(&rt, "settings-talk-voice", "disabled"));
+    let note = keyed(&rt, "settings-talk-voice-message").unwrap();
+    assert_eq!(note.role, "status");
+    assert_eq!(note.text.as_deref(), Some("Talk’s voice could not be read. Calls use ChatGPT’s default."));
+    let _ = std::fs::remove_dir_all(root);
+}

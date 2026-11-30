@@ -27,8 +27,13 @@ pub(super) struct Line {
     #[cfg(test)]
     test_box: Option<std::sync::Arc<dyn locust_core::own_models::SecretBox>>,
     talk_choice: Option<String>,
+    reference_talk: bool,
     talk_error: String,
-    talk_open: bool,
+}
+
+pub(super) fn seed_talk_reference(s: &mut State) {
+    s.settings_panel.voice.reference_talk = true;
+    s.settings_panel.voice.talk_choice = Some(DEFAULT_TALK_VOICE.into());
 }
 
 fn platform(s: &State) -> &'static str {
@@ -51,7 +56,13 @@ fn secrets(_line: &Line) -> std::sync::Arc<dyn locust_core::own_models::SecretBo
 pub(super) fn read(s: &mut State) {
     s.settings_panel.voice.talk_error.clear();
     let Some(store) = s.data.clone() else { return };
-    s.settings_panel.voice.talk_choice = locust_core::talk_shortcut::chosen_voice(&store);
+    match locust_core::talk_shortcut::read_chosen_voice(&store) {
+        Ok(choice) => s.settings_panel.voice.talk_choice = Some(choice.unwrap_or_else(|| DEFAULT_TALK_VOICE.to_owned())),
+        Err(_) => {
+            s.settings_panel.voice.talk_choice = None;
+            s.settings_panel.voice.talk_error = TALK_READ_FAILED.into();
+        }
+    }
     let box_ = secrets(&s.settings_panel.voice);
     s.settings_panel.voice.settings = Some(VoiceSettings::new(&store, box_.as_ref(), platform(s)).settings());
 }
@@ -162,63 +173,68 @@ pub(super) fn typing_section(s: &State, p: &Palette) -> El {
 
 pub(super) fn section(s: &State, p: &Palette, _first: bool) -> El {
     let typing = typing_section(s, p);
-    if !locust_core::voice_audio::talk_runs_on(platform(s)) || s.demo || s.data.is_none() {
+    if !show_talk(s) {
         return typing;
     }
     let l = Look::new(p.dark);
     col().w_full().child(typing).child(talk_section(s, &l))
 }
 
-fn talk_section(s: &State, l: &crate::look::controls::Look) -> El {
-    use crate::look::controls::{button, Tone};
-    use locust_core::{talk_shortcut, voice_call_rules::VOICES};
-    let line = &s.settings_panel.voice;
-    let chosen = line.talk_choice.as_deref().unwrap_or(DEFAULT_TALK_VOICE);
-    let display = |id: &str| {
-        // Valid voice IDs are ASCII, and the same nine display names are used in Electron.
+fn show_talk(s: &State) -> bool {
+    locust_core::voice_audio::talk_runs_on(platform(s))
+        && (s.settings_panel.voice.reference_talk || (!s.demo && s.data.is_some()))
+}
+
+const TALK_LABEL: &str = "Talk’s voice";
+const TALK_LEDE: &str = "The voice ChatGPT speaks in when you press Talk. The next call uses it; a call already on keeps its voice.";
+const TALK_READ_FAILED: &str = "Talk’s voice could not be read. Calls use ChatGPT’s default.";
+
+fn talk_options() -> Vec<SelectOption> {
+    locust_core::voice_call_rules::VOICES.iter().map(|&(id, description)| {
         let mut name = id.to_owned();
         name[0..1].make_ascii_uppercase();
-        name
-    };
-    let words = col().gap(4.0)
-        .child(text("Talk’s voice").role("heading").level(2).font(l.ty.control).color(l.c("text-primary")))
-        .child(text("The voice ChatGPT speaks in when you press Talk. The next call uses it; a call already on keeps its voice.")
-            .font(l.ty.body).color(l.c("text-secondary")).wrap());
-    let control = col().w(320.0).gap(6.0).child(
-        button(l, &display(chosen), Tone::Neutral, false)
-            .key("settings-talk-voice")
-            .label("Talk’s voice")
-            .expanded(line.talk_open)
-            .on_press(|s: &mut State| {
-                s.settings_panel.voice.talk_open = !s.settings_panel.voice.talk_open;
-            }),
-    );
-    let mut control = if line.talk_open {
-        let mut choices = col().gap(4.0).role("radiogroup").label("ChatGPT voices");
-        for &(id, description) in VOICES {
-            let on = id == chosen;
-            choices = choices.child(button(l, &format!("{} — {description}", display(id)),
-                if on { Tone::Active } else { Tone::Neutral }, false)
-                .key(format!("settings-talk-voice-{id}")).role("radio").checked(on)
-                .on_press(move |s: &mut State| {
-                    let Some(store) = &s.data else { return };
-                    let result = talk_shortcut::choose_voice(store, id);
-                    if result.is_ok() {
-                        s.settings_panel.voice.talk_choice = Some(id.into());
-                    }
-                    s.settings_panel.voice.talk_open = result.is_err();
-                    s.settings_panel.voice.talk_error = result.err().unwrap_or_default();
-                }));
-        }
-        control.child(choices)
-    } else {
-        control
-    };
-    if !line.talk_error.is_empty() {
-        control = control.child(text(line.talk_error.clone()).role("status")
-            .font(l.ty.body).color(l.c("text-muted")).wrap());
+        SelectOption { key: format!("settings-talk-voice-{id}"), words: format!("{name} — {description}"), disabled: false }
+    }).collect()
+}
+
+fn talk_spec<'a>(s: &State, options: &'a [SelectOption]) -> Select<'a> {
+    let voice = &s.settings_panel.voice;
+    let current = voice.talk_choice.as_deref()
+        .and_then(|id| locust_core::voice_call_rules::VOICES.iter().position(|&(v, _)| v == id));
+    Select {
+        key: "settings-talk-voice", label: TALK_LABEL, current, options, disabled: current.is_none(), width: 0.0,
+        choose: |s, i| {
+            let Some(store) = &s.data else { return; };
+            let (id, _) = locust_core::voice_call_rules::VOICES[i];
+            // TalkVoice.tsx:36–39 takes the picked voice immediately, and names a failed save.
+            s.settings_panel.voice.talk_choice = Some(id.to_owned());
+            if locust_core::talk_shortcut::choose_voice(store, id).is_err() {
+                s.settings_panel.voice.talk_error = "That voice could not be kept. Try again.".into();
+            }
+        },
     }
-    crate::settings_panel::line(l, "settings-line-talk-voice", 10.0, false, words, control)
+}
+
+pub(super) fn talk_menu(s: &State, l: &Look) -> Option<El> {
+    if !show_talk(s) {
+        return None;
+    }
+    let options = talk_options();
+    components::select_menu(l, s, talk_spec(s, &options))
+}
+
+pub(super) fn talk_section(s: &State, l: &Look) -> El {
+    // TalkVoice.tsx:21–43 keeps the note on the left and the whole selected name on the right.
+    let voice = &s.settings_panel.voice;
+    let mut words = components::line_words(l, TALK_LABEL, TALK_LEDE);
+    if !voice.talk_error.is_empty() {
+        words = words.child(components::setting_lede(l, "settings-talk-voice-message", &voice.talk_error).my(12.0).role("status"));
+    }
+    let options = talk_options();
+    let control = components::select(l, s, talk_spec(s, &options));
+    // No deployed native preview transport offers a synthetic hello; do not make a microphone call here.
+    components::joined_box(l, "settings-line-talk-voice", false, 14.0,
+        components::setting_row("settings-line-talk-voice-row", words, control))
 }
 
 #[cfg(test)]

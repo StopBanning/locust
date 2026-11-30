@@ -2131,7 +2131,9 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             .child(content.fill(p.bg).pr(css.px("space-6")).pb(22.0).h_full()),
     );
     let l = crate::look::controls::Look::new(p.dark);
-    if page == Some(SettingsPageId::App) && let Some(menu) = crate::voice_settings::typing_menu(s, &l) {
+    if page == Some(SettingsPageId::App) && let Some(menu) =
+        crate::voice_settings::typing_menu(s, &l).or_else(|| crate::voice_settings::talk_menu(s, &l))
+    {
         return shell.child(menu);
     }
     shell
