@@ -1559,9 +1559,6 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
                     if let Some(accounts) = crate::agent_accounts_card::section(s, p) {
                         body = body.child(accounts);
                     }
-                    if let Some(remote) = crate::remote_control_card::section(s, p) {
-                        body = body.child(remote);
-                    }
                     body = body.child(more(s, p, "agents"));
                 } else if heading == own_agents_section::HEADING {
                     body = body.child(own_agents_section::section(s, p));

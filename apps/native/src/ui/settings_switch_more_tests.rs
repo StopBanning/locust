@@ -253,23 +253,23 @@ fn your_account_off_keeps_the_status_with_the_switch_without_a_second_fold() {
 }
 
 #[test]
-fn remote_control_on_or_off_says_what_it_does_and_folds_claude_codes_words_while_starting_says_so() {
+fn remote_control_reads_the_state_and_account_before_any_output() {
     use locust_core::remote_control::{NEEDS_SIGN_IN, Phase, RemoteControlState};
     let mut s = State::default();
+    s.settings_panel.agents = Some(vec![crate::remote_control_card::found_claude(true)]);
     s.remote_control = Some(RemoteControlState::default());
-    let mut rt = window(s, SettingsPageId::Runtimes);
-    no_line_opens_with_its_state(&rt);
-    assert!(says(&rt, crate::remote_control_card::LINE));
-    assert!(!says(&rt, "When on, you can start Claude Code sessions"));
-    press(&mut rt, "more-remote-control");
-    let more = text_in(&rt, "more-remote-control-text");
-    assert!(more.contains("When on, you can start Claude Code sessions in this folder from claude.ai while Locust is open"), "{more}");
-    assert!(more.contains(NEEDS_SIGN_IN), "{more}");
+    let rt = window(s, SettingsPageId::Runtimes);
+    // Electron RemoteControlSetting.tsx:66–74 expects these in the quiet lede, without a More.
+    let lede = text_in(&rt, "remote-control-lede");
+    assert!(lede.starts_with("Off. When on, you can start Claude Code sessions in this folder from claude.ai while Locust is open"), "{lede}");
+    assert!(lede.ends_with(NEEDS_SIGN_IN), "{lede}");
+    assert!(!has_key(&rt, "more-remote-control"));
 
     let mut s = State::default();
+    s.settings_panel.agents = Some(vec![crate::remote_control_card::found_claude(true)]);
     s.remote_control = Some(RemoteControlState { enabled: true, phase: Phase::Starting, ..RemoteControlState::default() });
     let rt = window(s, SettingsPageId::Runtimes);
-    assert!(says(&rt, "Starting Claude Code\u{2026}"), "news about the switch is said, not folded");
+    assert!(says(&rt, "Starting Claude Code…"), "news about the switch is said, not folded");
     assert!(!has_key(&rt, "more-remote-control"));
 }
 

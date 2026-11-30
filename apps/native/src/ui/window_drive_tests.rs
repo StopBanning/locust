@@ -3754,9 +3754,8 @@ fn the_remote_control_switch_runs_the_server_and_shows_claudes_own_words() {
         crate::settings_panel::open(s);
         s.settings_panel.page = crate::settings_pages::SettingsPageId::from_str("runtimes");
     });
+    rt.update(|s, _| s.settings_panel.agents = Some(vec![crate::remote_control_card::found_claude(true)]));
     pump(&mut rt, "the switch read", |s| s.remote_control.is_some());
-    // What the switch's state says is under its More (review change 6).
-    rt.update(|s, _| s.settings_panel.folds.toggle("more-remote-control"));
     settle(&mut rt);
     let off = text_in(&rt, "remote-control").join(" | ");
     assert!(off.contains("Let me start sessions on this computer from claude.ai") && off.contains("When on, you can start Claude Code sessions") && off.contains("It needs your claude.ai sign-in; API keys do not work."), "{off}");

@@ -952,8 +952,14 @@ fn section_inner(s: &State, p: &Palette, for_home: bool) -> El {
     let mut body = col()
         .key("agents-section")
         .gap(10.0)
-        .child(text(HEADING.to_owned()).role("heading").level(2).font(type_::TITLE).color(p.text))
-        .child(text(lede()).font(l.ty.body).color(l.c("text-secondary")).wrap());
+        .child(text(HEADING.to_owned()).role("heading").level(2).font(type_::TITLE).color(p.text));
+    // Screens.tsx:2337–2345: Claude's own switch comes right under the Settings heading, only on a machine with it.
+    if !for_home && s.settings_panel.agents.as_ref().is_some_and(|found|
+        found.iter().any(|agent| agent.id == "claude" && agent.installed))
+    {
+        body = body.children(crate::remote_control_card::section(s, p));
+    }
+    body = body.child(text(lede()).font(l.ty.body).color(l.c("text-secondary")).wrap().key("agents-lede"));
     let Some(found) = &s.settings_panel.agents else {
         return body.child(text(checking()).font(l.ty.body).color(l.c("text-muted")));
     };
