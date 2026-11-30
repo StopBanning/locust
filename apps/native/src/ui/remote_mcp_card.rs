@@ -15,10 +15,8 @@ use std::sync::{Arc, Mutex};
 static SERVICE: Mutex<Option<Arc<RemoteMcp>>> = Mutex::new(None);
 
 pub const HEADING: &str = "Use from anywhere";
-/// Its one line (review change 6); what it used to say after "On." or "Off." is under its More.
-pub const LINE: &str = "Lets Claude on the web, Claude Duet and other apps that take a remote MCP server use your team.";
-pub const LEDE_ON: &str = "Claude on the web, Claude Duet and other apps that take a remote MCP server can use your team through Locust\u{2019}s relay, by the same rules as an app on this computer. Each one connects only after you allow it on a card here.";
-pub const LEDE_OFF: &str = "Turn on to use your team from Claude on the web, Claude Duet, or any app that takes a remote MCP server.";
+pub const LEDE_ON: &str = "On. Claude on the web, Claude Duet and other apps that take a remote MCP server can use your team through Locust\u{2019}s relay, by the same rules as an app on this computer. Each one connects only after you allow it on a card here.";
+pub const LEDE_OFF: &str = "Off. Turn on to use your team from Claude on the web, Claude Duet, or any app that takes a remote MCP server.";
 pub const SWITCH_LABEL: &str = "Use your team from anywhere";
 pub const ADDRESS_HELP: &str = "In Claude, open Settings, then Connectors, choose Add custom connector, and paste this address:";
 pub const OPEN_WHILE_USED: &str = "Locust must be open on this computer while an app uses it.";
@@ -236,37 +234,72 @@ fn button(l: &crate::look::controls::Look, label: &str, key: String, boxed: bool
     b.key(key)
 }
 
-/// The section, on the General page under Your phone; nothing before the pairing has been read.
-pub(super) fn section(s: &State, p: &Palette) -> Option<El> {
+/// Settings' .lc-settingline--sub as scoped by shell.css:25747–25771: the next row of one box, not a left rule.
+pub(super) fn in_door_box(s: &State, p: &Palette, local_apps: El) -> El {
+    let Some(remote) = section(s, p) else { return local_apps };
+    let look = crate::look::controls::Look::new(p.dark);
+    // shell.css:25607–25622. The remote subrow belongs to this same group (Screens.tsx:3479–3488).
+    col().key("remote-mcp-door-box").w_full().max_w(680.0).px(16.0).py(14.0).mb(20.0).radius(12.0)
+        .fill(look.c("text-primary").alpha(0.035)).border(0.5, look.c("text-primary").alpha(0.07))
+        .child(local_apps)
+        .child(remote)
+}
+
+fn settings_note(l: &crate::look::controls::Look, words: impl Into<String>) -> El {
+    // shell.css:25730–25735 (.lc-settings__note): 12px on 1.42 lines, at most 58ch.
+    let font = type_::LABEL.lh(12.0 * 1.42);
+    text(words.into()).font(font).color(l.c("text-secondary"))
+        .max_w(58.0 * rune::text::measure("0", &[], font, None).0).shrink().wrap()
+}
+
+fn copy_address(s: &State, l: &crate::look::controls::Look, address: String) -> El {
+    // CopyButton.tsx and shell.css:12897–12928; text beside the icon is feedback only.
+    use crate::look::icons::{CHECK, COPY};
+    let feedback = s.copy_feedback.as_ref();
+    let result = crate::reply_actions::copy_label(feedback, &address, std::time::Instant::now());
+    let copied = result == "Copied";
+    let mut copy = row().key("remote-mcp-copy").min_w(26.0).h(26.0).px(6.0).gap(4.0).center()
+        .radius(l.t.px("radius-control")).hover(l.c("hover-surface")).hover_group()
+        .role("button").label(if copied { "Copied the address" } else { "Copy the address" })
+        .help(match result {
+            "Copied" => "Copied",
+            "Not copied" => "The clipboard did not take it, so nothing was copied.",
+            _ => "Copy",
+        })
+        .focusable(true)
+        .child(crate::look::controls::glyph(l, if copied { &CHECK } else { &COPY }, 12.0, Some(l.c("text-muted")))
+            .group_color(l.c("text-secondary")));
+    if matches!(result, "Copied" | "Not copied") {
+        copy = copy.child(text(result).font(l.ty.mono).color(l.c("text-muted")).group_color(l.c("text-secondary")));
+    }
+    copy.on_press_tx(move |_s: &mut State, tx| crate::reply_actions::request_copy(tx, address.clone()))
+}
+
+fn section(s: &State, p: &Palette) -> Option<El> {
     let state: &RemoteMcpState = s.remote_mcp.as_ref()?;
     let l = crate::look::controls::Look::new(p.dark);
     let on = state.enabled;
     let switch = crate::look::controls::switch(&l, on, SWITCH_LABEL, false).key("remote-mcp-switch").on_press(toggle);
-    let mut out = col().w_full().gap(6.0).key("remote-mcp").child(
-        row().w_full().gap(16.0).padding(10.0).center_y().child(
-            col()
-                .grow(1.0)
-                .gap(4.0)
-                .child(text(HEADING).font(l.ty.control).color(l.c("text-primary")))
-                .child(text(LINE).font(l.ty.body).color(l.c("text-secondary")).wrap())
-                .child(crate::settings_panel::switch_more(s, &l, "remote-mcp", &[if on { LEDE_ON } else { LEDE_OFF }])),
-        ).child(switch),
-    );
+    let title = rune::TextStyle { weight: 500.0, ..type_::BODY };
+    let mut out = col().w_full().mt(14.0).key("remote-mcp")
+        .child(el().key("remote-mcp-rule").w_full().h(1.0).fill(l.c("text-primary").alpha(0.08)))
+        .child(row().key("remote-mcp-row").w_full().min_h(24.0).gap(24.0).mt(13.0).center_y()
+            .child(col().grow(1.0).shrink().min_w(0.0).gap(1.0)
+                .child(text(HEADING).key("remote-mcp-title").role("heading").level(3)
+                    .font(title).color(l.c("text-primary")))
+                .child(settings_note(&l, if on { LEDE_ON } else { LEDE_OFF }).key("remote-mcp-lede")))
+            .child(switch));
     if let (true, Some(address)) = (on, &state.address) {
-        let copy = address.clone();
         let mut box_col = col()
             .w_full()
-            .gap(6.0)
-            .px(10.0)
+            .mt(l.t.px("space-3"))
+            .gap(l.t.px("space-2"))
             .key("remote-mcp-address-box")
-            .child(text(ADDRESS_HELP).font(l.ty.body).color(l.c("text-secondary")).wrap())
-            .child(
-                row()
-                    .gap(8.0)
-                    .center_y()
-                    .child(text(address.clone()).key("remote-mcp-address").font(type_::LABEL.mono()).color(l.c("text-primary")).wrap_anywhere().grow(1.0))
-                    .child(button(&l, "Copy", "remote-mcp-copy".into(), true, false).on_press_tx(move |_s: &mut State, tx| tx.copy(copy.clone()))),
-            );
+            .child(settings_note(&l, ADDRESS_HELP))
+            .child(row().gap(l.t.px("space-2")).items_start()
+                .child(text(address.clone()).key("remote-mcp-address").font(type_::LABEL.mono())
+                    .color(l.c("text-secondary")).wrap_anywhere().grow(1.0).shrink().min_w(0.0).selectable(true))
+                .child(copy_address(s, &l, address.clone())));
         if let Some(stay) = startup_reachability(s) {
             use locust_core::machine_words::{Stay, machine_words, stay_line};
             let words = machine_words(stay.platform.as_deref());
@@ -276,44 +309,45 @@ pub(super) fn section(s: &State, p: &Palette) -> Option<El> {
                 keep_running: stay.keep_running,
             });
             if reachable(&stay) {
-                box_col = box_col.child(text(line).key("remote-mcp-reachable").font(l.ty.body).color(l.c("text-secondary")).wrap());
+                box_col = box_col.child(settings_note(&l, line).key("remote-mcp-reachable"));
             } else {
                 box_col = box_col.child(
-                    col()
-                        .w_full()
-                        .gap(6.0)
+                    row().w_full().flex_wrap().center_y()
+                        .gaps(l.t.px("space-2"), l.t.px("space-3"))
                         .key("remote-mcp-stay")
-                        .child(text(line).font(l.ty.body).color(l.c("text-secondary")).wrap())
-                        .child(row().child(button(&l, "Keep it running", "remote-mcp-keep-running".into(), true, false).on_press(press_keep_it_running))),
+                        .child(settings_note(&l, line).w(320.0).grow(1.0).min_w(0.0))
+                        .child(button(&l, "Keep it running", "remote-mcp-keep-running".into(), true, false)
+                            .on_press(press_keep_it_running)),
                 );
             }
         } else {
-            box_col = box_col.child(text(OPEN_WHILE_USED).font(l.ty.body).color(l.c("text-secondary")).wrap());
+            box_col = box_col.child(settings_note(&l, OPEN_WHILE_USED));
         }
-        out = out.child(box_col.child(text(RELAY_READS).font(l.ty.body).color(l.c("text-muted")).wrap()));
+        out = out.child(box_col.child(settings_note(&l, RELAY_READS)));
     }
     if on && !state.apps.is_empty() {
-        let mut list = col().w_full().gap(6.0).px(10.0).key("remote-mcp-apps");
+        let mut list = col().w_full().mt(l.t.px("space-4")).key("remote-mcp-apps")
+            .role("list").label("Apps that can use your team from anywhere")
+            .child(el().w_full().h(1.0).fill(l.c("border-hairline")));
         for app in &state.apps {
             let id = app.id.clone();
             list = list.child(
                 row()
                     .w_full()
-                    .gap(8.0)
-                    .center_y()
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .child(text(app.name.clone()).font(l.ty.control).color(l.c("text-primary")))
-                            .child(text(app_line(app)).font(l.ty.body).color(l.c("text-secondary")).wrap()),
-                    )
-                    .child(button(&l, "Remove", format!("remote-mcp-remove-{}", app.id), true, false).on_press(move |s: &mut State| remove(s, &id))),
-            );
+                    .gap(l.t.px("space-4"))
+                    .py(l.t.px("space-3"))
+                    .flex_wrap().center_y().role("listitem")
+                    .child(col().grow(1.0).shrink().min_w(0.0).gap(2.0)
+                        .child(text(app.name.clone()).font(l.ty.control).color(l.c("text-primary")))
+                        .child(text(app_line(app)).font(l.ty.body).color(l.c("text-muted")).wrap()))
+                    .child(button(&l, "Remove", format!("remote-mcp-remove-{}", app.id), true, false)
+                        .on_press(move |s: &mut State| remove(s, &id))),
+            ).child(el().w_full().h(1.0).fill(l.c("border-hairline")));
         }
         out = out.child(list);
     }
     if let Some(message) = &state.message {
-        out = out.child(text(message.clone()).key("remote-mcp-message").font(l.ty.body).color(l.c("text-secondary")).wrap().role("status").px(10.0));
+        out = out.child(settings_note(&l, message.clone()).key("remote-mcp-message").role("status"));
     }
     Some(out)
 }
@@ -374,9 +408,7 @@ mod tests {
         let options = Options::new(dir.join(REMOTE_MCP_FILE), Arc::new(Relay(Mutex::new(address.map(str::to_owned)))), Arc::new(|_: &str, _: &serde_json::Value| locust_core::door_tools::ToolResult::refused("No tools here.")));
         (Arc::new(RemoteMcp::new(options)), dir)
     }
-    fn words(mut s: State) -> String {
-        // What on and off say is under the switch's More (review change 6): read with it open.
-        s.settings_panel.folds.toggle("more-remote-mcp");
+    fn words(s: State) -> String {
         let mut rt = rune::Runtime::new(
             s,
             |s, _| col().w_full().children(section(s, &Palette::new(true))).children(card(s, &Palette::new(true))),
@@ -868,3 +900,7 @@ mod tests {
 #[cfg(test)]
 #[path = "remote_mcp_grant_press_tests.rs"]
 mod grant_press_tests;
+
+#[cfg(test)]
+#[path = "remote_mcp_settings_parity_tests.rs"]
+mod settings_parity_tests;

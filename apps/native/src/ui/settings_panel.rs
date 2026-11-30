@@ -1479,16 +1479,13 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
                 }
                 let first = std::mem::replace(&mut first_section, false);
                 if heading == DOOR_HEADING {
-                    body = body.child(door_section_at(s, p, first));
+                    body = body.child(crate::remote_mcp_card::in_door_box(s, p, door_section_at(s, p, first)));
                 } else if heading == "Chat apps" {
                     body = body.child(crate::chat_apps_section::section(s, p)).child(more(s, p, "chat-apps"));
                 } else if heading == crate::your_account_section::HEADING {
                     body = body.child(crate::your_account_section::section(s, p));
                 } else if heading == crate::phone_section::HEADING {
                     body = body.child(crate::phone_section::section(s, p));
-                    if let Some(remote) = crate::remote_mcp_card::section(s, p) {
-                        body = body.child(remote);
-                    }
                 } else if heading == crate::voice_settings::HEADING {
                     body = body.child(crate::voice_settings::section(s, p, first));
                 } else if heading == "Startup" {
