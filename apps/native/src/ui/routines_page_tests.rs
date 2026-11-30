@@ -175,11 +175,15 @@ fn a_routines_actions_are_boxed_at_the_rows_far_end() {
     // as `lc-ghostbutton`s.
     let rt = window(one_routine_state());
     let (card, run, edit) = (rect(&rt, "routine-rt_review"), rect(&rt, "routine-run-rt_review"), rect(&rt, "routine-actions-rt_review"));
-    assert!(card[0] + card[2] - (run[0] + run[2]) <= 30.0, "Run ends at the row's right: {run:?} in {card:?}");
+    // AutomationsScreen.tsx:347-409: Run comes right before `lc-routinerow__meta`, which holds Export, Pause, Edit and
+    // Remove and ends the row. (This said Run itself ended the row; Electron's order puts the meta after it.)
+    assert!(card[0] + card[2] - (edit[0] + edit[2]) <= 30.0, "the actions end at the row's right: {edit:?} in {card:?}");
+    assert!(run[0] + run[2] <= edit[0] && edit[0] - (run[0] + run[2]) <= 12.0, "Run sits just before them: {run:?} {edit:?}");
     assert_eq!(run[3], 32.0, "Run is a boxed button: {run:?}");
     let first = shown(&rt)
         .into_iter()
-        .filter(|e| e.role == "button" && e.rect[1] >= edit[1] && e.rect[1] + e.rect[3] <= edit[1] + edit[3] + 0.5)
+        // Within the row: the sidebar beside the screen holds buttons at the same height, and they are not the row's.
+        .filter(|e| e.role == "button" && e.rect[0] >= card[0] && e.rect[1] >= edit[1] && e.rect[1] + e.rect[3] <= edit[1] + edit[3] + 0.5)
         .map(|e| e.rect[0])
         .fold(f32::MAX, f32::min);
     assert!(first > card[0] + card[2] / 2.0, "no action at the left: first at {first}, card {card:?}");
@@ -203,7 +207,9 @@ fn an_empty_shelf_is_one_680_column_in_the_middle() {
 fn the_list_of_routines_spans_the_page() {
     // `.lc-automations > .lc-routinelist` (shell.css:17583): the list keeps 24 either side, no measure.
     let rt = window(one_routine_state());
-    let (page, card) = (rect(&rt, "routines-body"), rect(&rt, "routine-rt_review"));
+    // The list is the card (AutomationsScreen.tsx:281 `lc-routinelist lc-settingcard`, shell.css:12472-12480), its rows
+    // inside its 1px edge, so the 24 is measured to the card.
+    let (page, card) = (rect(&rt, "routines-body"), rect(&rt, "routine-list"));
     assert!(card[2] > 680.0, "{card:?}");
     assert!((card[0] - (page[0] + 24.0)).abs() <= 0.5, "{card:?} in {page:?}");
 }

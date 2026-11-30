@@ -1,5 +1,6 @@
 use super::*;
 use serde_json::{Value, json};
+use rune::TextStyle;
 pub(super) struct InputDraft {
     pub key: TextEdit,
     pub label: TextEdit,
@@ -55,6 +56,8 @@ pub(super) struct Panel {
     pub said: String,
     /// The routine whose Discard was pressed once and now asks "Discard for good?".
     pub armed: Option<String>,
+    /// The routine whose Remove was pressed once and now asks "Remove for good?", and when (ArmedButton).
+    pub armed_remove: Option<(String, std::time::Instant)>,
     /// The routine the Board's card opened, marked so the list brings it into view (AutomationsScreen `focusRoutineId`).
     pub focus: Option<String>,
     pub cadence: Cadence,
@@ -142,6 +145,7 @@ impl Default for Panel {
             missions: Default::default(),
             said: String::new(),
             armed: None,
+            armed_remove: None,
             focus: None,
             cadence: Cadence::default(),
             io: locust_core::routine_io::RoutineIO::new(),
@@ -266,19 +270,35 @@ pub(super) fn login_note(s: &State, p: &Palette) -> El {
 
 /// The note in the words of `platform` (Node's name): "log in" on a Mac, "sign in" elsewhere (`windowWords().logIn`).
 pub(super) fn login_note_on(s: &State, p: &Palette, platform: &str) -> El {
+    let l = crate::look::controls::Look::new(p.dark);
     let log_in = locust_core::machine_words::machine_words(Some(platform)).log_in;
     let on = s.settings_panel.login_item.open_at_login;
+    let size = TextStyle::new(l.t.px("text-description"), 400.0);
+    // `.lc-screen__note` (AutomationsScreen.tsx:481-490, shell.css:11614-11621): a 12 clock, then the sentence at 13
+    // muted, 16 under the list; On/Off a `.lc-linkbutton` (shell.css:4019-4027), lime and underlined.
     row()
         .key("routines-login-note")
-        .gap(4.0)
+        .gap(l.t.px("space-3"))
+        .mt(l.t.px("space-6"))
         .center_y()
         .flex_wrap()
-        .child(text(format!("Routines run while Locust is open. Start Locust when you {log_in}:")).font(type_::LABEL).color(p.muted))
-        .child(button(if on { "On" } else { "Off" }, p).key("routines-login-switch").on_press(|s: &mut State| {
-            crate::settings_panel::open(s);
-            s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::App);
-        }))
+        .child(crate::look::controls::glyph(&l, &crate::look::icons::CLOCK, 12.0, Some(l.c("text-muted"))).key("routines-login-clock"))
+        .child(text(format!("Routines run while Locust is open. Start Locust when you {log_in}:")).key("routines-login-words").font(size).color(l.c("text-muted")))
+        .child(
+            text(if on { "On" } else { "Off" })
+                .key("routines-login-switch")
+                .font(size)
+                .color(l.c("lime"))
+                .spans(vec![rune::Span::new(0, if on { 2 } else { 3 }).underline(l.c("lime"))])
+                .role("button")
+                .focusable(true)
+                .on_press(|s: &mut State| {
+                    crate::settings_panel::open(s);
+                    s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::App);
+                }),
+        )
 }
+
 fn edit(s: &mut State, r: Value) {
     s.routines.truncated = false;
     s.routines.choose_runner = r["teammateId"].as_str().is_none_or(str::is_empty);
@@ -807,180 +827,57 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             body = body.child(empty_shelf(s, p));
         }
         let known = known_folders(s);
-        for r in rs {
-            let id = r["routineId"].as_str().unwrap_or("").to_owned();
-            let mut card = col()
-                .w_full()
-                .padding(12.0)
-                .gap(8.0)
-                .fill(p.raised)
-                .child(
-                    text(r["name"].as_str().unwrap_or("Routine").to_owned())
-                        .font(type_::BODY)
-                        .color(p.text),
-                )
-                // Who runs it and on what model (routineChain with models), then its schedule as the card says it:
-                // paused, missed, due, or its next time (routineScheduleSummary), and how many runs.
-;
-            // Who runs it and on what, then routineRunSummary (steps, and where a run stands), then the folder it runs
-            // in when Locust knows it (0.512), the whole path on hover.
-            let mut who = row().gap(0.0).flex_wrap().child(
-                text(format!("{} · {}", crate::routines::routine_chain_with_models(r, &s.teammates), crate::routines::run_summary(r)))
-                    .key(format!("routine-chain-{id}"))
-                    .font(type_::LABEL)
-                    .color(p.secondary)
-                    .wrap(),
-            );
-            if let Some((name, path)) = crate::routines::routine_folder(r, &known) {
-                who = who.child(text(format!(" · in {name}")).key(format!("routine-folder-{id}")).help(path).font(type_::LABEL).color(p.secondary));
-            }
-            card = card.child(who);
-            // Its schedule as the card says it: paused, missed, due, waiting for your OK, or its next time.
-            if let Some(when) = crate::routines::schedule::summary(r, chrono::Local::now()) {
-                let warn = r["paused"] == true || r["missedAt"].is_string() || r["execution"]["waitsForOk"] == true;
-                card = card.child(text(when).key(format!("routine-when-{id}")).font(type_::LABEL).color(if warn { p.amber } else { p.secondary }).wrap());
-            }
-            // Scheduled in Approve each (0.591): fired while nobody is there, it waits on its first card. Said here.
-            if let Some(waits) = crate::routines::waits_for_you(r) {
-                card = card.child(text(waits).key(format!("routine-waits-{id}")).font(type_::LABEL).color(p.amber).wrap());
-            }
-            let entry = r.clone();
-            let export_entry = r.clone();
-            let remove = id.clone();
-            let pause = id.clone();
-            let run = id.clone();
-            let paused = r["paused"] == true;
-            let missed_now = r["missedAt"].is_string() && r.get("execution").filter(|e| !e.is_null()).is_none_or(|e| e["status"] == "abandoned");
-            card = card.child(
-                row()
-                    .key(format!("routine-actions-{id}"))
-                    .w_full()
-                    .justify_end()
-                    .gap(6.0)
-                    .child(ghost("Edit", p).on_press(move |s: &mut State| edit(s, entry.clone())))
-                    .child(ghost("Save as file", p).key(format!("routine-export-{id}")).role("button").label(format!("Export {}", r["name"].as_str().unwrap_or("Routine"))).on_press_tx(move |s: &mut State, tx: &mut Tx| {
-                        begin_export_routine(s, export_entry.clone(), tx);
-                    }))
-                    .child(ghost(if paused { "Resume" } else { "Pause" }, p).on_press(
-                        move |s: &mut State| {
-                            let at = chrono::Utc::now()
-                                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-                            let r = s
-                                .data
-                                .as_ref()
-                                .ok_or("No native data folder".into())
-                                .and_then(|store| {
-                                    crate::routines::pause(store, &pause, !paused, &at)
-                                });
-                            result(s, r);
-                        },
-                    ))
-                    .child(ghost("Remove", p).on_press(move |s: &mut State| {
-                        let r = s
-                            .data
-                            .as_ref()
-                            .ok_or("No native data folder".into())
-                            .and_then(|store| crate::routines::remove(store, &remove));
-                        let ok = r.is_ok();
-                        result(s, r);
-                        if ok {
-                            sync_hooks_async(s);
-                        }
-                    }))
-                    // A missed routine offers "Run now" (AutomationsScreen.tsx), unless a run of it is still under way.
-                    .child(run_button(s, r, if missed_now { "Run now" } else { "Run" }, p).key(format!("routine-run-{id}")).on_press(move |s: &mut State| start_run(s, &run))),
-            );
-            if let Some((said, warn)) = panel.notices.get(&id) {
-                card = card.child(text(said.clone()).font(type_::LABEL).color(if *warn { p.amber } else { p.secondary }).wrap());
-            }
-            if let Some(failed) = r["lastFailed"].as_str() {
-                card = card.child(text(format!("Last run: {failed}")).font(type_::LABEL).color(p.muted).wrap());
-            }
-            if let Some(history) = r["history"].as_array() {
-                for entry in history {
-                    if let Some(calls) = entry["hookCalls"].as_u64() {
-                        card = card.child(
-                            text(format!("{calls} link calls were not run: calls are kept at most a week, with room for the newest 200 letters."))
-                                .font(type_::LABEL)
-                                .color(p.amber)
-                                .wrap(),
-                        );
-                    }
-                }
-            }
-            card = recovery_card(s, r, card, p);
-            card = changes_card(s, r, card, p);
-            // The row the Board opened carries the mark that brings it into view (`data-bring-into-view`).
-            if panel.focus.as_deref() == Some(id.as_str()) {
-                card = card.child(el().size(0.0, 0.0).a11y_hidden().key("routine-bring-into-view"));
-            }
-            body = body.child(card.key(format!("routine-{id}")));
-        }
-        // The entrance stays once there are routines (AutomationsScreen `lc-routinerow lc-routineadd`),
-        // only when there is a finished conversation to save and the screen can open the save dialog.
-        if !rs.is_empty()
+        let l = crate::look::controls::Look::new(p.dark);
+        // `.lc-routinelist.lc-settingcard` (AutomationsScreen.tsx:281): ONE card of rows -- the card edge, its radius,
+        // raised -- 24 in from each side (the page's own padding) and 8 under what is above it.
+        let mut list = col()
+            .key("routine-list")
+            .w_full()
+            .mt(l.t.px("space-4"))
+            .border(1.0, l.c("border-card"))
+            .radius(l.t.px("radius-card"))
+            .clip_rounded(l.t.px("radius-card"))
+            .border_layout()
+            .fill(l.c("bg-raised"));
+        let offer = if !rs.is_empty()
             && let Some(on_save) = panel.save_from_shelf
             && let Some(first) = locust_core::routine_draft::savable_conversations(&s.recent, 1).into_iter().next()
         {
-            let first_id = first.id.clone();
-            body = body.child(
-                row()
-                    .key("routine-save-from-conversation-offer")
-                    .role("button")
-                    .label("Save a routine from a finished conversation")
-                    .w_full()
-                    .padding(12.0)
-                    .gap(10.0)
-                    .center_y()
-                    .fill(p.raised)
-                    .hover(p.selected)
-                    .child(text("+").font(type_::BODY).color(p.secondary).a11y_hidden())
-                    .child(
-                        col()
-                            .gap(2.0)
-                            .grow(1.0)
-                            .child(
-                                text("Save a routine from a finished conversation")
-                                    .key("routine-save-from-conversation-title")
-                                    .font(type_::BODY)
-                                    .color(p.text),
-                            )
-                            .child(
-                                text("Right-click any conversation, then Save as routine")
-                                    .font(type_::LABEL)
-                                    .color(p.muted),
-                            ),
-                    )
+            Some((on_save, first.id.clone()))
+        } else {
+            None
+        };
+        let shipped = locust_core::routine_templates::list_shipped_templates();
+        let templates = !rs.is_empty() && !shipped.is_empty();
+        let mut ordered: Vec<&Value> = rs.iter().collect();
+        ordered.sort_by(|a, b| shelf_order(a).cmp(&shelf_order(b)));
+        let rows_after = usize::from(offer.is_some()) + usize::from(templates);
+        for (at, r) in ordered.iter().copied().enumerate() {
+            let last = at + 1 == ordered.len() && rows_after == 0;
+            list = list.child(routine_row(s, r, &known, last, &l, p));
+        }
+        // The entrance stays once there are routines (AutomationsScreen.tsx:446-466 `lc-routinerow lc-routineadd`), only
+        // when there is a finished conversation to save and the screen can open the save dialog.
+        if let Some((on_save, first_id)) = offer {
+            list = list.child(
+                add_row(&l, "routine-save-from-conversation-offer", "routine-save-from-conversation-title", "Save a routine from a finished conversation", "Right-click any conversation, then Save as routine", None, !templates)
                     .on_press(move |s: &mut State| on_save(s, &first_id)),
             );
         }
-        // The starter routines stay a row away once the shelf has routines (AutomationsScreen.tsx:470-478): the add row
+        // The starter routines stay a row away once the shelf has routines (AutomationsScreen.tsx:468-478): the add row
         // names the first few and opens the picker.
-        let shipped = locust_core::routine_templates::list_shipped_templates();
-        if !rs.is_empty() && !shipped.is_empty() {
-            body = body.child(
-                row()
-                    .key("routine-templates-open")
-                    .role("button")
-                    .label("Start from a template")
-                    .w_full()
-                    .padding(12.0)
-                    .gap(10.0)
-                    .center_y()
-                    .fill(p.raised)
-                    .hover(p.selected)
-                    .child(text("+").font(type_::BODY).color(p.secondary).a11y_hidden())
-                    .child(
-                        col()
-                            .gap(2.0)
-                            .grow(1.0)
-                            .child(text("Start from a template").font(type_::BODY).color(p.text))
-                            .child(text(locust_core::routine_templates::templates_line(&shipped)).key("routine-templates-line").font(type_::LABEL).color(p.muted)),
-                    )
+        if templates {
+            list = list.child(
+                add_row(&l, "routine-templates-open", "routine-templates-title", "Start from a template", &locust_core::routine_templates::templates_line(&shipped), Some("routine-templates-line"), true)
                     .on_press(|s: &mut State| s.routines.templates_open = true),
             );
         }
-        body = body.child(login_note(s, p));
+        // The note sits 16 under the list (`.lc-screen__note` margin-top), not the page's gap plus 16.
+        let mut tail = col().key("routines-tail").w_full();
+        if !rs.is_empty() {
+            tail = tail.child(list);
+        }
+        body = body.child(tail.child(login_note(s, p)));
     }
     col()
         .key("routines-shelf")
@@ -989,6 +886,299 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         .h_full()
         .child(routines_header(s, p))
         .child(col().key("routines-scroll").w_full().grow(1.0).scroll(ScrollSpec { stick_bottom: false }).child(body))
+}
+
+/// ArmedButton's `SETTLE_MS` (ArmedButton.tsx:17): the second click of a double-click is not a second decision.
+pub(super) const REMOVE_SETTLE: std::time::Duration = std::time::Duration::from_millis(400);
+/// What the armed Remove says it will do (AutomationsScreen.tsx:403 `armedLabel`).
+pub(super) const REMOVE_ARMED: &str = "Remove for good?";
+
+/// AutomationsScreen's order (AutomationsScreen.tsx:117-124): a routine held mid-attempt first, then the scheduled ones
+/// -- those happen without anybody here -- then by name.
+fn shelf_order(r: &Value) -> (u8, u8, String, String) {
+    let held = r.get("execution").filter(|e| e.is_object()).is_some_and(|e| e["status"] != "abandoned" && e["status"] != "running");
+    let scheduled = r.get("schedule").is_some_and(|v| !v.is_null());
+    let name = r["name"].as_str().unwrap_or("").to_owned();
+    (u8::from(!held), u8::from(!scheduled), name.to_lowercase(), name)
+}
+
+/// `routineAwaitsReview` (shared/routine-recovery.ts:9-12): an attempt that is not abandoned.
+fn awaits_review(r: &Value) -> bool {
+    r.get("execution").filter(|e| e.is_object()).is_some_and(|e| e["status"] != "abandoned")
+}
+
+/// The Remove an ArmedButton is (ArmedButton.tsx:58-67): the first press arms it, and only a second press a settle
+/// later removes. Nothing is removed while the routine waits for review.
+pub(super) fn press_remove(s: &mut State, id: &str) {
+    let waiting = s.routines.file["routines"].as_array().into_iter().flatten().any(|r| r["routineId"] == id && awaits_review(r));
+    if waiting {
+        s.routines.armed_remove = None;
+        return;
+    }
+    match &s.routines.armed_remove {
+        Some((armed, at)) if armed == id => {
+            if at.elapsed() < REMOVE_SETTLE {
+                return;
+            }
+            s.routines.armed_remove = None;
+            let r = s.data.as_ref().ok_or("No native data folder".into()).and_then(|store| crate::routines::remove(store, id));
+            let ok = r.is_ok();
+            result(s, r);
+            if ok {
+                sync_hooks_async(s);
+            }
+        }
+        _ => s.routines.armed_remove = Some((id.to_owned(), std::time::Instant::now())),
+    }
+}
+
+/// `.lc-ghostbutton.lc-iconbutton` (shell.css:17792-17808, after `.lc-ghostbutton` 11281): a 28 square holding one 14
+/// glyph, its edge transparent, the button radius, muted; on hover the strong hover surface and the primary ink.
+fn icon_button(l: &crate::look::controls::Look, icon: &'static rune::Icon, label: String, help: &str) -> El {
+    let side = 28.0;
+    row()
+        .size(side, side)
+        .center()
+        .radius(l.t.px("radius-button"))
+        .border(1.0, Color::TRANSPARENT)
+        .hover(l.c("hover-surface-strong"))
+        .hover_group()
+        .focusable(true)
+        .focus_ring(2.0, 2.0, l.c("focus-ring"))
+        .role("button")
+        .label(label)
+        .help(help.to_owned())
+        .child(crate::look::controls::glyph(l, icon, 14.0, Some(l.c("text-muted"))).group_color(l.c("text-primary")))
+}
+
+/// One routine as the Routines screen draws it (AutomationsScreen.tsx:289-436, `.lc-automations .lc-routinerow`,
+/// shell.css:17502-17605): one line -- the teammate's face, the name over its meta, the schedule chip, Run, then Export,
+/// Pause, Edit and Remove -- with its recovery and kept-changes cards across the row under it.
+fn routine_row(s: &State, r: &Value, known: &[std::path::PathBuf], last: bool, l: &crate::look::controls::Look, p: &Palette) -> El {
+    let panel = &s.routines;
+    let id = r["routineId"].as_str().unwrap_or("").to_owned();
+    let name = r["name"].as_str().unwrap_or("Routine").to_owned();
+    let owner = s.teammates.iter().find(|t| r["teammateId"] == t.id.as_str());
+    let (gap, pad_y, pad_x) = (l.t.px("space-3"), l.t.px("space-3"), l.t.px("space-4"));
+    let description = TextStyle::new(l.t.px("text-description"), 400.0);
+    let steps = r["steps"].as_array().map(|steps| steps.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n\n")).unwrap_or_default();
+    // The name (14, 500, the name ink) over its meta (13 mono muted, one line), then what its last run left.
+    let mut meta = row().w_full().min_w(0.0).child(
+        text(format!("{} · {}", crate::routines::routine_chain_with_models(r, &s.teammates), crate::routines::run_summary(r)))
+            .key(format!("routine-chain-{id}"))
+            .font(description.mono())
+            .color(l.c("text-muted"))
+            .truncate()
+            .shrink(),
+    );
+    if let Some((folder, path)) = crate::routines::routine_folder(r, known) {
+        meta = meta.child(text(format!(" · in {folder}")).key(format!("routine-folder-{id}")).help(path).font(description.mono()).color(l.c("text-muted")).truncate().shrink());
+    }
+    let control = TextStyle::new(l.t.px("text-control"), 500.0);
+    let failed_ink = TextStyle::new(l.t.px("text-control"), 400.0);
+    let mut name_col = col()
+        .key(format!("routine-name-{id}"))
+        .gap(2.0)
+        .grow(1.0)
+        .min_w(0.0)
+        .child(text(name.clone()).key(format!("routine-title-{id}")).help(steps).font(control).color(l.c("text-name")).truncate())
+        .child(meta);
+    if let Some(failed) = r["lastFailed"].as_str() {
+        name_col = name_col.child(text(format!("Last run: {failed}")).key(format!("routine-failed-{id}")).mt(2.0).font(failed_ink).color(l.c("amber-text")).wrap_anywhere());
+    }
+    for entry in r["history"].as_array().into_iter().flatten() {
+        if let Some(calls) = entry["hookCalls"].as_u64() {
+            name_col = name_col.child(
+                text(format!("{calls} link calls were not run: calls are kept at most a week, with room for the newest 200 letters."))
+                    .mt(2.0)
+                    .font(failed_ink)
+                    .color(l.c("amber-text"))
+                    .wrap_anywhere(),
+            );
+        }
+    }
+    // Scheduled in Approve each (0.591): fired while nobody is there, it waits on its first card. Said here, quietly.
+    if let Some(waits) = crate::routines::waits_for_you(r) {
+        name_col = name_col.child(text(waits).key(format!("routine-waits-{id}")).mt(2.0).font(failed_ink).color(l.c("text-muted")).wrap_anywhere());
+    }
+    // The schedule as a chip, `no schedule` when it has none (AutomationsScreen.tsx:344-346, shell.css:17599-17608).
+    let when = crate::routines::schedule::summary(r, chrono::Local::now()).unwrap_or_else(|| "no schedule".to_owned());
+    let chip = row()
+        .key(format!("routine-sched-{id}"))
+        .center_y()
+        .px(l.t.px("space-2"))
+        .py(2.0)
+        .border(1.0, l.c("border-strong"))
+        .border_layout()
+        .radius(l.t.px("radius-control"))
+        .child(text(when).key(format!("routine-when-{id}")).font(description.mono()).color(l.c("text-muted")).single_line());
+    let missed_now = r["missedAt"].is_string() && r.get("execution").filter(|e| !e.is_null()).is_none_or(|e| e["status"] == "abandoned");
+    let run = id.clone();
+    let run_button = run_button(s, r, if missed_now { "Run now" } else { "Run" }, p).key(format!("routine-run-{id}")).on_press(move |s: &mut State| start_run(s, &run));
+    // `.lc-routinerow__meta` holding Export, Pause (only with a schedule), Edit and Remove (AutomationsScreen.tsx:364-409).
+    let export_entry = r.clone();
+    let mut actions = row().key(format!("routine-actions-{id}")).gap(l.t.px("space-2")).center_y().child(
+        ghost("Export", p).key(format!("routine-export-{id}")).role("button").label(format!("Export {name}")).on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            begin_export_routine(s, export_entry.clone(), tx);
+        }),
+    );
+    if r.get("schedule").is_some_and(|v| !v.is_null()) {
+        let paused = r["paused"] == true;
+        let pause = id.clone();
+        let (icon, label, help) = if paused {
+            (&crate::look::icons::PLAY, format!("Resume {name}"), "Resume: it goes on its own again, counting from now")
+        } else {
+            (&crate::look::icons::PAUSE, format!("Pause {name}"), "Pause: it stops going on its own; Run still runs it")
+        };
+        actions = actions.child(icon_button(l, icon, label, help).key(format!("routine-pause-{id}")).on_press(move |s: &mut State| {
+            let at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            let r = s.data.as_ref().ok_or("No native data folder".into()).and_then(|store| crate::routines::pause(store, &pause, !paused, &at));
+            result(s, r);
+        }));
+    }
+    let entry = r.clone();
+    actions = actions.child(icon_button(l, &crate::look::icons::PENCIL, format!("Edit {name}"), "Edit routine").key(format!("routine-edit-{id}")).on_press(move |s: &mut State| edit(s, entry.clone())));
+    // H2: asks first, and not while the routine waits for review (AutomationsScreen.tsx:398-408).
+    let waiting = awaits_review(r);
+    let armed = !waiting && panel.armed_remove.as_ref().is_some_and(|(armed, _)| *armed == id);
+    let remove_help = if armed {
+        REMOVE_ARMED
+    } else if waiting {
+        "Waiting for your review: check it and abandon it before removing it"
+    } else {
+        "Remove routine"
+    };
+    let mut remove = row()
+        .key(format!("routine-remove-{id}"))
+        .size(28.0, 28.0)
+        .center()
+        .radius(l.t.px("radius-button"))
+        .border(1.0, Color::TRANSPARENT)
+        .hover(l.c("red-tint"))
+        .hover_group()
+        .focusable(!waiting)
+        .focus_ring(2.0, 2.0, l.c("focus-ring"))
+        .role("button")
+        .label(if armed { REMOVE_ARMED.to_owned() } else { format!("Remove {name}") })
+        .help(remove_help.to_owned());
+    remove = if armed {
+        remove.child(text(REMOVE_ARMED).key(format!("routine-remove-armed-{id}")).font(TextStyle::new(l.t.px("text-control"), 400.0)).color(l.c("text-muted")).group_color(l.c("red-text")).single_line())
+    } else {
+        remove.child(crate::look::controls::glyph(l, &crate::look::icons::CLOSE, 14.0, Some(l.c("text-muted"))).group_color(l.c("red-text")))
+    };
+    remove = if waiting {
+        remove.disabled(true).opacity(0.45)
+    } else {
+        let gone = id.clone();
+        remove
+            .on_press(move |s: &mut State| press_remove(s, &gone))
+            .on_key(|s: &mut State, key: &KeyEvent, _: &mut Tx| {
+                if key.key == Key::Escape && s.routines.armed_remove.is_some() {
+                    s.routines.armed_remove = None;
+                    true
+                } else {
+                    false
+                }
+            })
+    };
+    actions = actions.child(remove);
+    let mut face = el().size(22.0, 22.0).key(format!("routine-face-{id}"));
+    if let Some(mate) = owner {
+        face = crate::look::faces::face(s.image_cache.as_deref(), &mate.id, &mate.name, s.looks.get(&mate.id), 22.0, s.settings_panel.settings.terminal_faces, l)
+            .key(format!("routine-face-{id}"));
+    }
+    let mut line = row().key(format!("routine-line-{id}")).w_full().gap(gap).items_start();
+    if owner.is_some() {
+        line = line.child(face.mt(1.0));
+    }
+    line = line.child(name_col).child(chip).child(run_button).child(actions);
+    let mut card = col()
+        .key(format!("routine-{id}"))
+        .w_full()
+        .gap(gap)
+        .px(pad_x)
+        .py(pad_y)
+        .border_sides([0.0, 0.0, if last { 0.0 } else { 1.0 }, 0.0], l.c("border-card"))
+        .border_layout()
+        .child(line);
+    if let Some((said, warn)) = panel.notices.get(&id) {
+        card = card.child(text(said.clone()).font(type_::LABEL).color(if *warn { p.amber } else { p.secondary }).wrap());
+    }
+    card = recovery_card(s, r, card, p);
+    card = changes_card(s, r, card, p);
+    // The row the Board opened carries the mark that brings it into view (`data-bring-into-view`).
+    if panel.focus.as_deref() == Some(id.as_str()) {
+        card = card.child(el().size(0.0, 0.0).a11y_hidden().key("routine-bring-into-view"));
+    }
+    card
+}
+
+/// `.lc-routinerow.lc-routineadd` (AutomationsScreen.tsx:446-478, shell.css:17765-17790): a row of the same card, a
+/// card-colour line on top, an 18 box holding a 14 +, the title over its meta in mono; the raised-2 fill on hover.
+fn add_row(l: &crate::look::controls::Look, key: &str, title_key: &str, title: &str, meta: &str, meta_key: Option<&str>, last: bool) -> El {
+    let description = TextStyle::new(l.t.px("text-description"), 400.0);
+    let mut meta_text = text(meta.to_owned()).font(description.mono()).color(l.c("text-muted")).truncate();
+    if let Some(k) = meta_key {
+        meta_text = meta_text.key(k.to_owned());
+    }
+    row()
+        .key(key.to_owned())
+        .role("button")
+        .label(title.to_owned())
+        .focusable(true)
+        .focus_ring(2.0, 2.0, l.c("focus-ring"))
+        .w_full()
+        .gap(l.t.px("space-3"))
+        .items_start()
+        .px(l.t.px("space-4"))
+        .py(l.t.px("space-3"))
+        .border_sides([1.0, 0.0, if last { 0.0 } else { 1.0 }, 0.0], l.c("border-card"))
+        .border_layout()
+        .hover(l.c("bg-raised-2"))
+        .child(
+            row()
+                .key(format!("{key}-plus"))
+                .size(18.0, 18.0)
+                .center()
+                .border(1.0, l.c("border-strong"))
+                .radius(l.t.px("radius-control"))
+                .a11y_hidden()
+                .child(crate::look::controls::glyph(l, &crate::look::icons::PLUS, 14.0, Some(l.c("text-muted")))),
+        )
+        .child(
+            col()
+                .gap(2.0)
+                .grow(1.0)
+                .min_w(0.0)
+                .child(text(title.to_owned()).key(title_key.to_owned()).font(TextStyle::new(l.t.px("text-control"), 500.0)).color(l.c("text-name")).truncate())
+                .child(meta_text),
+        )
+}
+
+/// `.lc-button` (shell.css:690-713) as `look::controls::button` draws it -- 30 high, 12 across, the control fill and
+/// edge, secondary words at 13, the hover surface and edge -- with its words keyed, as the shelf's rows are read.
+fn lc_button(l: &crate::look::controls::Look, label: &str, words_key: String, disabled: bool) -> El {
+    let mut e = row()
+        .h(30.0)
+        .px(12.0)
+        .gap(7.0)
+        .center_y()
+        .radius(l.t.px("radius-control"))
+        .fill(l.c("bg-control"))
+        .border(1.0, l.c("border-control"))
+        .focusable(!disabled)
+        .focus_ring(2.0, 2.0, l.c("focus-ring"))
+        .role("button")
+        .label(label.to_owned())
+        .disabled(disabled)
+        .child(text(label.to_owned()).key(words_key).font(l.ty.body).color(l.c("text-secondary")));
+    if disabled {
+        e = e.opacity(0.5);
+    } else {
+        let ease = rune::Curve::tween(0.14, rune::Easing::EASE);
+        e = e.hover(l.c("hover-surface")).hover_border(l.c("hover-border")).hover_motion(ease, ease).press_scale(0.98);
+    }
+    e
 }
 
 /// `ScreenHeader` (Screens.tsx:155-162, AutomationsScreen.tsx:152-179): the title, its count beside it, and the
@@ -1061,23 +1251,63 @@ fn empty_shelf(s: &State, p: &Palette) -> El {
     } else {
         shelf = shelf.child(text("Save one of your finished conversations to start.").font(type_::LABEL).color(p.secondary));
         let now = chrono::Utc::now().timestamp_millis();
-        let mut card = col().gap(4.0).w_full().padding(8.0).fill(p.raised).radius(8.0);
+        let l = crate::look::controls::Look::new(p.dark);
+        // `.lc-savable__card` (shell.css:3053-3060): one card -- the card edge and radius, raised, padded 2 -- of rows
+        // padded 6/8, a hairline between them, the hover surface under the pointer (shell.css:3062-3079).
+        let mut card = col()
+            .key("routine-savable-card")
+            .w_full()
+            .padding(l.t.px("space-1"))
+            .border(1.0, l.c("border-card"))
+            .border_layout()
+            .radius(l.t.px("radius-card"))
+            .fill(l.c("bg-raised"));
         for (at, item) in s.routines.savable.iter().enumerate() {
             let id = item.row.id.clone();
             let draft = item.saved.as_ref().and_then(|saved| saved.draft.as_ref());
             let turns = item.saved.as_ref().map_or(1, |saved| saved.turns);
-            let mut save = button("Save as routine", p).key(format!("routine-save-from-{id}")).role("button");
+            // `.lc-button` (AutomationsScreen.tsx:259-265).
+            let mut save = lc_button(&l, "Save as routine", format!("routine-save-from-{id}"), draft.is_none()).key(format!("routine-save-box-{id}"));
             save = match draft {
                 Some(_) => save.on_press(move |s: &mut State| save_from_conversation(s, at)),
                 // App.tsx's menu says why on a conversation with nothing typed in it; here the button says it.
-                None => save.disabled(true).help("Nothing here was typed by you"),
+                None => save.help("Nothing here was typed by you"),
             };
+            let caption = TextStyle::new(l.t.px("text-mono-caption"), 400.0).mono();
+            let mut line = row()
+                .key(format!("routine-savable-row-{id}"))
+                .gap(l.t.px("space-3"))
+                .center_y()
+                .w_full()
+                .px(l.t.px("space-4"))
+                .py(l.t.px("space-3"))
+                .radius(l.t.px("radius-control"))
+                .hover(l.c("hover-surface"));
+            if at > 0 {
+                line = line.border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout();
+            }
+            // The owner's face at `BOT_SIZE.savableRow` (AutomationsScreen.tsx:240-243, botSizes.ts:51).
+            if let Some(mate) = s.teammates.iter().find(|t| t.id == item.row.teammate) {
+                line = line.child(
+                    crate::look::faces::face(s.image_cache.as_deref(), &mate.id, &mate.name, s.looks.get(&mate.id), 20.0, s.settings_panel.settings.terminal_faces, &l)
+                        .key(format!("routine-savable-face-{id}")),
+                );
+            }
             card = card.child(
-                row().gap(8.0).center_y().w_full()
-                    .child(open_button(&item.row.title, id.clone(), p).key(format!("routine-savable-{id}")).help(item.row.title.clone()).grow(1.0))
-                    .child(text(locust_core::routine_draft::turns_label(turns)).key(format!("routine-savable-turns-{id}")).font(type_::LABEL).color(p.muted))
-                    .child(text(crate::rail::short_ago(Some(&item.row.updated), now).unwrap_or_default()).font(type_::LABEL).color(p.muted))
-                    .child(save),
+                line.child(
+                    open_button(&item.row.title, id.clone(), p)
+                        .key(format!("routine-savable-{id}"))
+                        .help(item.row.title.clone())
+                        .font(TextStyle::new(l.t.px("text-control"), 400.0))
+                        .color(l.c("text-primary"))
+                        .padding(0.0)
+                        .truncate()
+                        .grow(1.0)
+                        .min_w(0.0),
+                )
+                .child(text(locust_core::routine_draft::turns_label(turns)).key(format!("routine-savable-turns-{id}")).font(caption).color(l.c("text-muted")))
+                .child(text(crate::rail::short_ago(Some(&item.row.updated), now).unwrap_or_default()).font(caption).color(l.c("text-muted")))
+                .child(save),
             );
         }
         shelf = shelf.child(card);
@@ -2819,3 +3049,7 @@ mod a_routine_runs_on_its_teammates_route_tests;
 #[cfg(test)]
 #[path = "routine_editor_title_tests.rs"]
 mod routine_editor_title_tests;
+
+#[cfg(test)]
+#[path = "routines_screen_ported_tests.rs"]
+mod routines_screen_ported_tests;
