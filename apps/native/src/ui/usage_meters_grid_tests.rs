@@ -229,7 +229,7 @@ fn the_signed_in_agent_row_in_settings_shows_its_own_meters() {
     s.settings_panel.agents = Some(vec![agent("codex", "Codex CLI"), agent("claude", "Claude Code")]);
     s.usage_readings.insert("codex".into(), "5-hour window 30% used · weekly window 88% used".into());
     // An added account's reading is that account's, not the row's.
-    s.usage_readings.insert("claude:account_00000000000000000000000000000000".into(), "5-hour window 50% used".into());
+    s.usage_readings.insert(format!("claude:account_{}", "0".repeat(32)), "5-hour window 50% used".into());
     let mut rt = Runtime::new(
         s,
         |s, _| crate::agents_section::section(s, &Palette::new(true)),
