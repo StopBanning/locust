@@ -34,32 +34,80 @@ pub(super) fn handle_key(s: &mut State, event: &KeyEvent) -> bool {
     true
 }
 
-fn answers_for(s: &State, question: &approval::Question) -> Vec<String> {
+#[derive(Clone)]
+enum Target {
+    Main,
+    Side { mission: String, approval_id: String },
+}
+
+impl Target {
+    fn current<'s>(&self, s: &'s State) -> Option<&'s approval::Request> {
+        match self {
+            Self::Main => crate::approval_card::active_approval(s),
+            Self::Side { mission, approval_id } => crate::side_chat::live_question(s, mission, approval_id),
+        }
+    }
+
+    fn inputs<'s>(&self, s: &'s State) -> Option<&'s Answers> {
+        match self {
+            Self::Main => Some(&s.question_answers),
+            Self::Side { mission, approval_id } => s.side_question_answers.get(&(mission.clone(), approval_id.clone())),
+        }
+    }
+
+    fn inputs_mut<'s>(&self, s: &'s mut State) -> &'s mut Answers {
+        match self {
+            Self::Main => &mut s.question_answers,
+            Self::Side { mission, approval_id } => {
+                s.side_question_answers.entry((mission.clone(), approval_id.clone())).or_default()
+            }
+        }
+    }
+}
+
+fn answers_for(inputs: &Answers, question: &approval::Question) -> Vec<String> {
     let mut values = Vec::new();
-    if let Some(pick) = s.question_answers.chosen.get(&question.id) {
+    if let Some(pick) = inputs.chosen.get(&question.id) {
         values.push(pick.clone());
     }
-    let free = s.question_answers.typed.get(&question.id).map(|t| t.text.trim().to_owned()).unwrap_or_default();
+    let free = inputs.typed.get(&question.id).map(|t| t.text.trim().to_owned()).unwrap_or_default();
     if !free.is_empty() {
         values.push(free);
     }
     values
 }
 
-fn send(s: &mut State) {
-    let Some(card) = crate::approval_card::active_approval(s).cloned() else { return };
-    if card.questions.iter().any(|q| answers_for(s, q).is_empty()) {
+fn send(s: &mut State, target: &Target) {
+    let Some(card) = target.current(s).cloned().filter(|card| !card.questions.is_empty() && card.answer_in.is_none())
+    else {
+        return;
+    };
+    let Some(inputs) = target.inputs(s) else { return };
+    let answers: Vec<_> = card.questions.iter().map(|q| (q.id.clone(), answers_for(inputs, q))).collect();
+    if answers.iter().any(|(_, values)| values.is_empty()) {
         return;
     }
-    let answers: Vec<(String, Vec<String>)> = card.questions.iter().map(|q| (q.id.clone(), answers_for(s, q))).collect();
-    answer(s, &card, answers);
+    answer_to(s, target, &card, answers);
 }
 
 /// Skip, where the runtime takes one: every question left alone, and the runtime is told it was skipped.
-fn skip(s: &mut State) {
-    let Some(card) = crate::approval_card::active_approval(s).cloned().filter(|card| card.skippable) else { return };
+fn skip(s: &mut State, target: &Target) {
+    let Some(card) = target
+        .current(s)
+        .cloned()
+        .filter(|card| card.skippable && !card.questions.is_empty() && card.answer_in.is_none())
+    else {
+        return;
+    };
     let answers = card.questions.iter().map(|q| (q.id.clone(), Vec::new())).collect();
-    answer(s, &card, answers);
+    answer_to(s, target, &card, answers);
+}
+
+fn answer_to(s: &mut State, target: &Target, card: &approval::Request, answers: Vec<(String, Vec<String>)>) {
+    match target {
+        Target::Main => answer(s, card, answers),
+        Target::Side { .. } => crate::side_chat::answer_question(s, card, answers),
+    }
 }
 
 fn answer(s: &mut State, card: &approval::Request, answers: Vec<(String, Vec<String>)>) {
@@ -82,10 +130,25 @@ fn answer(s: &mut State, card: &approval::Request, answers: Vec<(String, Vec<Str
 
 /// The card's questions and Send, in place of Approve and Deny.
 pub(super) fn questions(s: &State, card: &approval::Request, p: &Palette) -> El {
+    question_fields(s, card, p, Target::Main)
+}
+
+pub(super) fn side_questions(s: &State, card: &approval::Request, p: &Palette) -> El {
+    question_fields(
+        s,
+        card,
+        p,
+        Target::Side { mission: card.mission_id.clone(), approval_id: card.approval_id.clone() },
+    )
+}
+
+fn question_fields(s: &State, card: &approval::Request, p: &Palette, target: Target) -> El {
     if let Some(place) = &card.answer_in {
         return answered_elsewhere(card, place, p);
     }
     let l = crate::look::controls::Look::new(p.dark);
+    let blank = Answers::default();
+    let inputs = target.inputs(s).unwrap_or(&blank);
     let mut out = col().w_full().gap(10.0).key("questions");
     for question in &card.questions {
         let mut block = col().w_full().gap(6.0).key(format!("question-{}", question.id));
@@ -96,12 +159,13 @@ pub(super) fn questions(s: &State, card: &approval::Request, p: &Palette) -> El 
         if !question.options.is_empty() {
             let mut options = col().w_full().gap(4.0).role("radiogroup").label(question.question.clone());
             for (index, option) in question.options.iter().enumerate() {
-                let on = s.question_answers.chosen.get(&question.id) == Some(&option.label);
+                let on = inputs.chosen.get(&question.id) == Some(&option.label);
                 let (qid, label) = (question.id.clone(), option.label.clone());
                 let mut words = col().grow(1.0).gap(2.0).child(text(option.label.clone()).font(type_::LABEL).color(p.text).wrap());
                 if let Some(desc) = option.description.as_ref().filter(|d| !d.is_empty()) {
                     words = words.child(text(desc.clone()).font(type_::LABEL).color(p.secondary).wrap());
                 }
+                let pick = target.clone();
                 let mut line = row()
                     .w_full()
                     .gap(8.0)
@@ -113,8 +177,11 @@ pub(super) fn questions(s: &State, card: &approval::Request, p: &Palette) -> El 
                     .role("radio")
                     .label(option.label.clone())
                     .on_press(move |s: &mut State| {
-                        s.question_answers.chosen.insert(qid.clone(), label.clone());
-                        s.question_answers.focused = Some(qid.clone());
+                        if matches!(pick, Target::Main) || pick.current(s).is_some() {
+                            let inputs = pick.inputs_mut(s);
+                            inputs.chosen.insert(qid.clone(), label.clone());
+                            inputs.focused = Some(qid.clone());
+                        }
                     });
                 if index < 9 {
                     line = line.child(text(format!("{}", index + 1)).font(type_::LABEL.mono()).color(p.muted));
@@ -130,8 +197,9 @@ pub(super) fn questions(s: &State, card: &approval::Request, p: &Palette) -> El 
         // Words of the person's own where the question takes them; a secret answer is never shown.
         if question.options.is_empty() || question.is_other {
             let empty = TextEdit::default();
-            let typed = s.question_answers.typed.get(&question.id).unwrap_or(&empty);
+            let typed = inputs.typed.get(&question.id).unwrap_or(&empty);
             let qid = question.id.clone();
+            let edit = target.clone();
             let mut field = text_input(typed, type_::BODY)
                 .key(format!("question-{}-free", question.id))
                 .single_line()
@@ -139,7 +207,7 @@ pub(super) fn questions(s: &State, card: &approval::Request, p: &Palette) -> El 
                 .placeholder(if question.options.is_empty() { "Your answer" } else { "Something else\u{2026}" }, p.muted)
                 .w_full()
                 .h(34.0)
-                .on_edit(move |s: &mut State| s.question_answers.typed.entry(qid.clone()).or_default());
+                .on_edit(move |s: &mut State| edit.inputs_mut(s).typed.entry(qid.clone()).or_default());
             if question.is_secret {
                 field = field.secure();
             }
@@ -147,11 +215,21 @@ pub(super) fn questions(s: &State, card: &approval::Request, p: &Palette) -> El 
         }
         out = out.child(block);
     }
-    let ready = card.questions.iter().all(|q| !answers_for(s, q).is_empty());
+    let ready = card.questions.iter().all(|q| !answers_for(inputs, q).is_empty());
     let label = if card.questions.len() > 1 { "Send answers" } else { "Send answer" };
-    let mut buttons = row().gap(8.0).child(crate::look::controls::primary_button(&l, label, !ready).key("send-answers").on_press(send));
+    let submit = target.clone();
+    let mut buttons = row().gap(8.0).child(
+        crate::look::controls::primary_button(&l, label, !ready)
+            .key("send-answers")
+            .on_press(move |s| send(s, &submit)),
+    );
     if card.skippable {
-        buttons = buttons.child(crate::look::controls::ghost_button(&l, "Skip").key("skip-answers").role("button").on_press(skip));
+        buttons = buttons.child(
+            crate::look::controls::ghost_button(&l, "Skip")
+                .key("skip-answers")
+                .role("button")
+                .on_press(move |s| skip(s, &target)),
+        );
     }
     out = out.child(buttons);
     out.child(

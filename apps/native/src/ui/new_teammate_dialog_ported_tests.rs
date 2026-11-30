@@ -1,0 +1,589 @@
+//! The New teammate / Edit teammate dialog ported from Electron's `NewTeammateDialog.tsx` (main 3f8b2e0b2), drawn
+//! headless. Sizes and colours are read from `shell.css` (main's line named in each comment), words from the component,
+//! `shared/ipc.ts` and the Electron tests named in each `// case:` line.
+use super::*;
+use crate::look::controls::Look;
+use locust_core::connector_reader::{Connector, Status};
+use locust_core::store::Store;
+use rune::{Color, ElementInfo, Env, Runtime};
+
+const SHELL: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+const DIALOG_TSX: &str = include_str!("../../../desktop/src/renderer/src/components/NewTeammateDialog.tsx");
+const IPC_TS: &str = include_str!("../../../desktop/src/shared/ipc.ts");
+const SKILL_RUNTIMES_TS: &str = include_str!("../../../desktop/src/shared/skill-runtimes.ts");
+
+fn rule(selector: &str) -> &'static str {
+    let mut at = None;
+    for end in [" {", ",\n"] {
+        let head = format!("\n{selector}{end}");
+        if let Some(found) = SHELL.rfind(&head) {
+            at = Some(at.map_or(found, |a: usize| a.max(found)));
+        }
+    }
+    let at = at.unwrap_or_else(|| panic!("no {selector} rule in shell.css"));
+    let open = at + SHELL[at..].find('{').unwrap() + 1;
+    &SHELL[open..open + SHELL[open..].find('}').unwrap()]
+}
+
+fn decl(selector: &str, prop: &str) -> &'static str {
+    rule(selector)
+        .lines()
+        .flat_map(|line| line.split(';'))
+        .map(str::trim)
+        .find_map(|line| line.strip_prefix(&format!("{prop}:")))
+        .map(|v| v.trim().trim_end_matches(';').trim())
+        .unwrap_or_else(|| panic!("{selector} has no {prop}"))
+}
+
+fn token(v: &str) -> &str {
+    v.trim().strip_prefix("var(--lc-").and_then(|v| v.strip_suffix(')')).unwrap_or_else(|| panic!("{v} is not a token"))
+}
+
+fn length(l: &Look, v: &str) -> f32 {
+    let v = v.trim();
+    match v.strip_suffix("px") {
+        Some(n) if !v.starts_with("var(") => n.parse().unwrap(),
+        _ => l.t.px(token(v)),
+    }
+}
+
+/// `padding` as top, right, bottom, left.
+fn sides(l: &Look, selector: &str) -> [f32; 4] {
+    let parts: Vec<f32> = decl(selector, "padding").split_whitespace().map(|p| length(l, p)).collect();
+    match parts.as_slice() {
+        [a] => [*a; 4],
+        [y, x] => [*y, *x, *y, *x],
+        [t, x, b] => [*t, *x, *b, *x],
+        [t, r, b, le] => [*t, *r, *b, *le],
+        _ => panic!("{selector} padding"),
+    }
+}
+
+fn colour(l: &Look, selector: &str, prop: &str) -> Color {
+    l.c(token(decl(selector, prop)))
+}
+
+/// The colour token at the end of a `border: 1px solid var(--lc-…)` declaration.
+fn edge(l: &Look, selector: &str, prop: &str) -> Color {
+    l.c(token(decl(selector, prop).split_whitespace().last().unwrap()))
+}
+
+fn same(a: Color, b: Color) -> bool {
+    (a.r - b.r).abs() < 2e-3 && (a.g - b.g).abs() < 2e-3 && (a.b - b.b).abs() < 2e-3 && (a.a - b.a).abs() < 2e-3
+}
+
+fn near(a: f32, b: f32) -> bool {
+    (a - b).abs() < 0.6
+}
+
+fn look() -> Look {
+    Look::new(true)
+}
+
+fn wren() -> Value {
+    json!({"teammateId":"tm_wren","name":"Wren","hue":"lime","role":"Code & Migrations","createdAt":"2026-09-05T05:00:00.000Z",
+        "avatar":{"shape":"classic","eyes":"dots","antenna":"single","mouth":"smile"},
+        "route":{"runtime":"codex","model":"gpt-6-luna","mode":"accept-edits"}})
+}
+
+fn state(teammate: Option<Value>) -> State {
+    let mut s = State::default();
+    crate::team_scene(&mut s);
+    s.engine = None;
+    let team: Vec<Value> = teammate.iter().cloned().collect();
+    s.people_panel.team = json!({ "teammates": team });
+    edit(&mut s, teammate.as_ref().and_then(|t| t["teammateId"].as_str()));
+    s
+}
+
+/// The dialog alone, in a window tall enough to show the whole body, as Electron's tests render the whole markup.
+fn draw(s: State) -> Runtime<State> {
+    let mut rt = Runtime::new(s, |s, _| rune::col().items_start().child(edit_form(s, &Palette::new(true))), (1100.0, 4000.0), Env::new(true, 1.0));
+    for _ in 0..6 {
+        rt.frame(0.05);
+    }
+    rt
+}
+
+/// The Team screen as the window builds it (`people_panel::view`), the dialog open over it.
+fn draw_screen(s: State, size: (f32, f32)) -> Runtime<State> {
+    let mut rt = Runtime::new(s, |s, _| view(s, &Palette::new(true)), size, Env::new(true, 1.0));
+    for _ in 0..6 {
+        rt.frame(0.05);
+    }
+    rt
+}
+
+fn info(rt: &Runtime<State>, key: &str) -> ElementInfo {
+    rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no {key} on screen"))
+}
+
+fn has(rt: &Runtime<State>, key: &str) -> bool {
+    rt.elements().into_iter().any(|e| !e.exiting && e.key.as_deref() == Some(key))
+}
+
+fn texts(rt: &Runtime<State>) -> Vec<String> {
+    rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| e.text).collect()
+}
+
+/// The node the accessibility tree has for `key`.
+fn node(rt: &Runtime<State>, key: &str) -> Value {
+    fn walk(v: &Value, key: &str) -> Option<Value> {
+        if v["key"].as_str() == Some(key) {
+            return Some(v.clone());
+        }
+        v["children"].as_array().into_iter().flatten().find_map(|c| walk(c, key))
+    }
+    walk(&rt.accessibility_json(), key).unwrap_or_else(|| panic!("no {key} in the accessibility tree"))
+}
+
+fn in_state(rt: &Runtime<State>, key: &str, state: &str) -> bool {
+    node(rt, key)["states"].as_array().into_iter().flatten().any(|s| s == state)
+}
+
+fn placeholder(rt: &Runtime<State>, key: &str) -> Option<String> {
+    node(rt, key)["placeholder"].as_str().map(str::to_owned)
+}
+
+fn press(rt: &mut Runtime<State>, key: &str) {
+    let r = info(rt, key).rect;
+    let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    for _ in 0..6 {
+        rt.frame(0.05);
+    }
+}
+
+/// A word the dialog says, read from the TSX: the text between `start` and the next `end` after it.
+fn said(start: &str, end: &str) -> String {
+    let at = DIALOG_TSX.find(start).unwrap_or_else(|| panic!("NewTeammateDialog.tsx does not say {start}"));
+    let rest = &DIALOG_TSX[at + start.len()..];
+    rest[..rest.find(end).unwrap()].trim().to_owned()
+}
+
+struct Temp(std::path::PathBuf);
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn store_with(teammate: &Value) -> (Temp, Store) {
+    let root = Temp(std::env::temp_dir().join(format!("locust-teammate-dialog-{}-{}", std::process::id(), locust_core::invariants::unique_nanos())));
+    std::fs::create_dir_all(&root.0).unwrap();
+    let store = Store::new(root.0.join("native"), root.0.join("electron")).unwrap();
+    store.save_json("teammates.json", &json!({"schemaVersion":1,"teammates":[teammate],"missionOwners":{},"settings":{}})).unwrap();
+    (root, store)
+}
+
+fn connectors() -> Vec<Connector> {
+    // teammate-folder-row.test.tsx:109-113.
+    let one = |name: &str, location: &str, status| Connector { name: name.into(), location: location.into(), status, said: None, checked_in_ms: None, last_connected_ms: None };
+    vec![
+        one("claude.ai Robinhood", "https://agent.robinhood.com/mcp/trading", Status::Connected),
+        one("claude.ai Gmail", "https://gmailmcp.googleapis.com/mcp/v1", Status::Connected),
+        one("claude.ai Notion", "https://mcp.notion.com/mcp", Status::NeedsAuth),
+    ]
+}
+
+fn checked_boxes(rt: &Runtime<State>, on: bool) -> usize {
+    connectors().iter().filter(|c| in_state(rt, &format!("team-connector-{}", c.name), if on { "checked" } else { "unchecked" })).count()
+}
+
+// case: offers every connector the host reported, none ticked and off when the teammate has no list (0.798)
+#[test]
+fn every_reported_connector_is_offered_unticked_and_the_field_says_off() {
+    let mut s = state(Some(wren()));
+    s.connectors.connectors = Some(connectors());
+    let rt = draw(s);
+    assert!(has(&rt, "team-connectors-field"));
+    assert_eq!(checked_boxes(&rt, true), 0);
+    assert_eq!(checked_boxes(&rt, false), 3);
+    let words = texts(&rt).join("\n");
+    assert!(words.contains("Off. This teammate works without your connectors"), "{words}");
+    assert!(texts(&rt).iter().any(|t| t == "Robinhood"), "the claude.ai prefix is dropped");
+    assert!(!texts(&rt).iter().any(|t| t == "claude.ai Robinhood"));
+    // `.lc-connectorpick` (shell.css:16177-16189): 26 high, the control edge and fill, muted words at the description size.
+    let l = look();
+    let pick = info(&rt, "team-connector-claude.ai Gmail");
+    assert!(near(pick.rect[3], length(&l, decl(".lc-connectorpick", "height"))));
+    assert!(same(pick.fill, colour(&l, ".lc-connectorpick", "background")) && same(pick.border, edge(&l, ".lc-connectorpick", "border")));
+}
+
+// case: shows a teammate with one ticked as on, exactly its list, and says the rest will ask
+#[test]
+fn a_teammate_with_one_ticked_reads_on_and_a_press_writes_the_list() {
+    let mut mate = wren();
+    mate["connectors"] = json!(["claude.ai Robinhood"]);
+    let (_root, store) = store_with(&mate);
+    let mut s = state(Some(mate));
+    s.data = Some(store.clone());
+    s.connectors.connectors = Some(connectors());
+    let mut rt = draw(s);
+    assert_eq!(checked_boxes(&rt, true), 1);
+    assert_eq!(checked_boxes(&rt, false), 2);
+    let words = texts(&rt).join("\n");
+    assert!(words.contains("On. The ticked ones work without asking") && words.contains("a call to one not ticked asks you first"), "{words}");
+    // `.lc-connectorpick.is-on` (shell.css:16191-16195): the lime edge on the lime tint, primary words.
+    let l = look();
+    let on = info(&rt, "team-connector-claude.ai Robinhood");
+    assert!(same(on.fill, colour(&l, ".lc-connectorpick.is-on", "background")) && same(on.border, l.c(token(decl(".lc-connectorpick.is-on", "border-color")))));
+    // A tick writes at once (onSetConnectors, NewTeammateDialog.tsx:905-908).
+    press(&mut rt, "team-connector-claude.ai Gmail");
+    let saved = people::team(&store).unwrap();
+    assert_eq!(saved["teammates"][0]["connectors"], json!(["claude.ai Robinhood", "claude.ai Gmail"]));
+}
+
+// case: still offers a connector the person has not finished signing into, dimmed
+#[test]
+fn a_connector_not_signed_into_yet_is_offered_dimmed() {
+    let mut s = state(Some(wren()));
+    s.connectors.connectors = Some(connectors());
+    let rt = draw(s);
+    let notion = info(&rt, "team-connector-claude.ai Notion");
+    let dim: f32 = decl(".lc-connectorpick.is-unready", "opacity").parse().unwrap();
+    assert!((notion.opacity - dim).abs() < 0.01, "{} vs {dim}", notion.opacity);
+    assert!(notion.help.as_deref().is_some_and(|h| h.contains("not signed in yet")), "{:?}", notion.help);
+}
+
+// case: is absent while creating, and absent when the host reported nothing
+#[test]
+fn no_connectors_while_creating_or_when_none_were_reported() {
+    let mut s = state(Some(wren()));
+    s.connectors.connectors = Some(vec![]);
+    assert!(!has(&draw(s), "team-connectors-field"));
+    let mut s = state(None);
+    s.connectors.connectors = Some(connectors());
+    assert!(!has(&draw(s), "team-connectors-field"));
+}
+
+fn with_skill(runtime: &str, model: &str) -> (Temp, State) {
+    let mut mate = wren();
+    mate["route"] = json!({"runtime": runtime, "model": model, "mode": "accept-edits"});
+    let (root, store) = store_with(&mate);
+    let skill = locust_core::tune::TuneSkill { name: "check-the-cause".into(), description: "When a test fails for no clear reason".into(), body: "Read the failure first.".into() };
+    locust_core::teammate_skills::add(&store, "tm_wren", &skill, None).unwrap();
+    let mut s = state(Some(mate));
+    s.data = Some(store);
+    (root, s)
+}
+
+// case: lists the skills a teammate keeps, each with Remove
+#[test]
+fn the_skills_a_teammate_keeps_are_listed_with_a_ghost_remove() {
+    let (_root, s) = with_skill("claude", "sonnet");
+    let rt = draw(s);
+    let l = look();
+    let label = info(&rt, "team-tune-skills");
+    assert!(texts(&rt).iter().any(|t| t == "Skills"));
+    assert!(texts(&rt).iter().any(|t| t == "check-the-cause"), "the skill's name");
+    assert!(texts(&rt).iter().any(|t| t == "Kept from tunes. A run loads one only when the work matches when to use it."));
+    let remove = rt.elements().into_iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("team-skill-remove-"))).expect("Remove");
+    // `.lc-ghostbutton` (shell.css:11272-11284): no fill, the strong edge.
+    assert!(remove.fill.a < 0.01 && same(remove.border, edge(&l, ".lc-ghostbutton", "border")), "a ghost Remove");
+    assert!(label.rect[3] > 0.0);
+}
+
+// case: says when they wait for Claude Code, and shows nothing when there are none
+#[test]
+fn the_skills_note_says_when_they_wait_and_no_skills_shows_nothing() {
+    let any = SKILL_RUNTIMES_TS.split("SKILL_RUNTIME_ANY = '").nth(1).map(|r| r.split('\'').next().unwrap().to_owned());
+    let (_root, s) = with_skill("gemini", "account-default");
+    let words = texts(&draw(s)).join("\n");
+    let want = format!("Only a {} run is handed these", any.as_deref().unwrap_or(locust_core::skill_runtimes::SKILL_RUNTIME_ANY));
+    assert!(words.contains(&want), "{want} in {words}");
+    let (_root, s) = with_skill("codex", "gpt-6");
+    assert!(texts(&draw(s)).join("\n").contains("A run loads one only when the work matches"));
+    let (_root, store) = store_with(&wren());
+    let mut s = state(Some(wren()));
+    s.data = Some(store);
+    assert!(!texts(&draw(s)).iter().any(|t| t == "Skills"));
+}
+
+#[test]
+fn it_is_a_dialog_560_wide_with_its_head_sub_title_and_close() {
+    // NewTeammateDialog.tsx:497-506; `.lc-dialog` (shell.css:10705-10717), `__head` (10719-10727), `__title` (10729-10735),
+    // `__sub` (10738-10746), `__close` (10753-10767).
+    let l = look();
+    let mut rt = draw(state(None));
+    let dialog = info(&rt, "team-form");
+    assert!(near(dialog.rect[2], length(&l, decl(".lc-dialog", "width"))));
+    assert!(near(dialog.radius, length(&l, decl(".lc-dialog", "border-radius"))));
+    assert!(same(dialog.fill, colour(&l, ".lc-dialog", "background")) && same(dialog.border, edge(&l, ".lc-dialog", "border")));
+    assert_eq!(dialog.label.as_deref(), Some("New teammate"));
+    let head = info(&rt, "team-dialog-head");
+    assert!(head.rect[3] >= length(&l, decl(".lc-dialog__head", "min-height")) - 0.5);
+    let [_, right, _, left] = sides(&l, ".lc-dialog__head");
+    let title = info(&rt, "team-dialog-title");
+    assert_eq!(title.text.as_deref(), Some(said("{editing ? 'Edit teammate' : '", "'").as_str()));
+    let font = dialog_title_style(&l);
+    assert!(near(font.size, length(&l, decl(".lc-dialog__title", "font-size"))) && near(font.weight, decl(".lc-dialog__title", "font-weight").parse().unwrap()));
+    assert!(same(title.text_color.unwrap(), colour(&l, ".lc-dialog__title", "color")));
+    assert!(near(title.rect[0] - head.rect[0], left), "{left} in");
+    let sub = info(&rt, "team-dialog-sub");
+    assert_eq!(sub.text.as_deref(), Some(said("<span className=\"lc-dialog__sub\">", "<").as_str()));
+    assert!(same(sub.text_color.unwrap(), colour(&l, ".lc-dialog__sub", "color")) && near(l.ty.body.size, length(&l, decl(".lc-dialog__sub", "font-size"))));
+    let close = info(&rt, "team-dialog-close");
+    assert!(near(close.rect[2], length(&l, decl(".lc-dialog__close", "width"))) && near(close.rect[3], length(&l, decl(".lc-dialog__close", "height"))));
+    assert!(near(head.rect[0] + head.rect[2] - (close.rect[0] + close.rect[2]), right), "the × {right} from the right");
+    press(&mut rt, "team-dialog-close");
+    assert!(!rt.state.people_panel.form_open, "the × closes it");
+    // An edit is "Edit teammate", not "Edit <name>".
+    let rt = draw(state(Some(wren())));
+    assert_eq!(info(&rt, "team-dialog-title").text.as_deref(), Some(said("{editing ? '", "'").as_str()));
+}
+
+#[test]
+fn the_foot_is_cancel_then_the_primary_at_the_right_and_the_body_scrolls_between() {
+    // `.lc-dialog__foot` (shell.css:11262-11270), `.lc-dialog__body` (10785-10794), `max-height` (10708); the buttons
+    // NewTeammateDialog.tsx:1104-1116.
+    let l = look();
+    let mut s = state(None);
+    s.people_panel.fields[0] = field("Ada");
+    s.people_panel.open = true;
+    let mut rt = draw_screen(s, (1100.0, 700.0));
+    let scrim = info(&rt, "team-dialog-scrim");
+    assert!(same(scrim.fill, colour(&l, ".lc-scrim", "background")), "the scrim's dim");
+    let dialog = info(&rt, "team-form");
+    assert!(dialog.rect[3] <= scrim.rect[3] - l.t.px("space-8") + 0.5, "never taller than the window: {:?} in {:?}", dialog.rect, scrim.rect);
+    let foot = info(&rt, "team-dialog-foot");
+    assert!(same(foot.fill, colour(&l, ".lc-dialog__foot", "background")));
+    assert!(foot.rect[1] + foot.rect[3] <= dialog.rect[1] + dialog.rect[3] + 0.5, "the foot stays on screen");
+    let [_, right, _, _] = sides(&l, ".lc-dialog__foot");
+    let cancel = info(&rt, "team-cancel");
+    let create = info(&rt, "team-save");
+    assert!(cancel.rect[0] < create.rect[0], "Cancel first, then Create teammate");
+    assert!(near(foot.rect[0] + foot.rect[2] - (create.rect[0] + create.rect[2]), right), "at the right, {right} in");
+    assert!(near(create.rect[0] - (cancel.rect[0] + cancel.rect[2]), length(&l, decl(".lc-dialog__foot", "gap"))));
+    assert!(same(create.fill, colour(&l, ".lc-primarybutton", "background")), "the primary is the filled one");
+    assert!(cancel.fill.a < 0.01 && same(cancel.border, edge(&l, ".lc-ghostbutton", "border")), "Cancel is the ghost");
+    assert_eq!(texts(&rt).iter().filter(|t| *t == "Create teammate").count(), 1);
+    let body = info(&rt, "team-dialog-body");
+    let fields = info(&rt, "team-dialog-fields");
+    assert!(fields.rect[3] > body.rect[3], "the body scrolls: {} of {}", body.rect[3], fields.rect[3]);
+    press(&mut rt, "team-cancel");
+    assert!(!rt.state.people_panel.form_open, "Cancel closes it");
+}
+
+#[test]
+fn it_opens_first_with_what_a_teammate_is() {
+    // NewTeammateDialog.tsx:509-511; `.lc-dialog__note` (shell.css:11248-11254).
+    let l = look();
+    let rt = draw(state(None));
+    let note = info(&rt, "team-dialog-note");
+    assert_eq!(note.text.as_deref(), Some(said("<p className=\"lc-dialog__note\">", "</p>").as_str()));
+    assert!(same(note.text_color.unwrap(), colour(&l, ".lc-dialog__note", "color")) && near(l.ty.body.size, length(&l, decl(".lc-dialog__note", "font-size"))));
+    let fields = info(&rt, "team-dialog-fields");
+    let [top, _, _, left] = sides(&l, ".lc-dialog__body");
+    assert!(near(note.rect[1] - fields.rect[1], top) && near(note.rect[0] - fields.rect[0], left), "first in the body");
+    assert!(info(&rt, "team-identity").rect[1] > note.rect[1]);
+}
+
+#[test]
+fn a_role_is_a_card_in_a_grid_of_two_and_custom_asks_what_they_do() {
+    // NewTeammateDialog.tsx:160-162, 768-801; ipc.ts:4354-4362; `.lc-rolegrid` / `.lc-rolecard` (shell.css:11134-11170).
+    let l = look();
+    let roles: Vec<&str> = DIALOG_TSX.split("const ROLES").nth(1).unwrap().split("= (").nth(1).unwrap().split('[').nth(1).unwrap().split(']').next().unwrap()
+        .split(',').map(|r| r.trim().trim_matches('\'')).filter(|r| !r.is_empty()).collect();
+    let descriptions = IPC_TS.split("export const ROLE_DESCRIPTIONS").nth(1).unwrap().split('}').next().unwrap();
+    let mut s = state(None);
+    s.people_panel.fields[0] = field("Ada");
+    let mut rt = draw(s);
+    assert_eq!(roles.len(), ROLE_CARDS.len());
+    for (role, _) in ROLE_CARDS {
+        assert!(roles.contains(&role), "{role} is one of Electron's");
+    }
+    for (i, role) in roles.iter().enumerate() {
+        let name = info(&rt, &format!("team-role-name-{role}"));
+        assert_eq!(name.text.as_deref(), Some(*role));
+        let desc_line = descriptions.lines().find(|line| line.trim_start().trim_start_matches('\'').starts_with(role)).unwrap();
+        let desc = desc_line.split(": '").nth(1).unwrap().trim_end_matches(',').trim_end_matches('\'');
+        let d = info(&rt, &format!("team-role-desc-{role}"));
+        assert_eq!(d.text.as_deref(), Some(desc));
+        assert!(same(d.text_color.unwrap(), colour(&l, ".lc-rolecard__desc", "color")));
+        assert!(same(name.text_color.unwrap(), colour(&l, ".lc-rolecard__name", "color")));
+        // Two to a row, in Electron's order.
+        let card = info(&rt, &format!("team-role-{role}"));
+        let first = info(&rt, &format!("team-role-{}", roles[i - i % 2]));
+        assert!(near(card.rect[1], first.rect[1]), "{role} on the row of {}", roles[i - i % 2]);
+        if i % 2 == 1 {
+            assert!(near(card.rect[0] - (first.rect[0] + first.rect[2]), length(&l, decl(".lc-rolegrid", "gap"))));
+            assert!(near(card.rect[2], first.rect[2]), "equal columns");
+        }
+    }
+    // Electron's opening role is Research & Briefs (NewTeammateDialog.tsx:321), the chosen card lime.
+    let opening = said("useState<TeammateRole>(initial?.role ?? '", "'");
+    let chosen = info(&rt, &format!("team-role-{opening}"));
+    assert!(in_state(&rt, &format!("team-role-{opening}"), "checked"));
+    assert!(same(chosen.fill, colour(&l, ".lc-rolecard.is-selected", "background")) && same(chosen.border, l.c(token(decl(".lc-rolecard.is-selected", "border-color")))));
+    let other = info(&rt, "team-role-Docs & QA");
+    assert!(same(other.fill, colour(&l, ".lc-rolecard", "background")) && same(other.border, edge(&l, ".lc-rolecard", "border")));
+    assert!(near(chosen.radius, length(&l, decl(".lc-rolecard", "border-radius"))));
+    assert!(!has(&rt, "team-role-title"), "What they do is for Custom only");
+    press(&mut rt, "team-role-Custom");
+    assert_eq!(rt.state.people_panel.fields[1].text, "Custom");
+    let words = texts(&rt);
+    assert!(words.iter().any(|t| t == "What they do"));
+    let hint = format!("Shown {}", said("<span className=\"lc-field__hint\">Shown", "<"));
+    assert!(words.iter().any(|t| *t == hint), "{hint}");
+    assert_eq!(placeholder(&rt, "team-role-title"), Some(format!("e.g. {}", said("placeholder=\"e.g.", "\""))));
+    rt.state.people_panel.role_title = field("Release manager");
+    let saved = build_entry_from_form(&rt.state).unwrap();
+    assert_eq!(saved["role"], "Custom");
+    assert_eq!(saved["roleTitle"], "Release manager");
+}
+
+#[test]
+fn a_fields_name_is_the_description_size_at_600_in_secondary() {
+    // `.lc-fieldlabel` (shell.css:10815-10819), on every field the dialog names.
+    let l = look();
+    let rt = draw(state(Some(wren())));
+    let size = length(&l, decl(".lc-fieldlabel", "font-size"));
+    let weight: f32 = decl(".lc-fieldlabel", "font-weight").parse().unwrap();
+    let font = field_label_style(&l);
+    assert!(near(font.size, size) && near(font.weight, weight), "{} {}", font.size, font.weight);
+    // Every field's name is drawn in that style's colour, and as tall as a line of it.
+    let one_line = info(&rt, "team-label-name").rect[3];
+    for word in ["Name", "Model", "Look", "Pets", "Role", "Own copy", "Monthly limit", "Instructions"] {
+        let e = rt.elements().into_iter().find(|e| e.text.as_deref() == Some(word)).unwrap_or_else(|| panic!("no {word}"));
+        assert!(same(e.text_color.unwrap(), colour(&l, ".lc-fieldlabel", "color")), "{word} in secondary");
+        assert!(near(e.rect[3], one_line), "{word} drawn in the label's type: {} vs {one_line}", e.rect[3]);
+    }
+}
+
+#[test]
+fn the_model_is_one_line_with_change_at_its_right_and_says_what_it_runs() {
+    // NewTeammateDialog.tsx:575-622; `.lc-teammatemodel__row` (shell.css:11184-11189), `__whose` (11196-11198),
+    // `__hint` (11213-11216).
+    let l = look();
+    let mut s = state(None);
+    s.engine = Some(Kind::Native);
+    s.demo = true;
+    s.models.insert(LEDGER_TARGET.into(), vec![]);
+    let mut rt = draw(s);
+    let line = info(&rt, "team-model-row");
+    let name = info(&rt, "team-model-name");
+    let whose = info(&rt, "team-model-whose");
+    let change = info(&rt, "team-model-change");
+    assert!(near(name.rect[1] + name.rect[3] / 2.0, whose.rect[1] + whose.rect[3] / 2.0), "the chat box's on the name's line");
+    assert_eq!(whose.text.as_deref(), Some(" · the chat box's, until you pick one"));
+    assert!(same(whose.text_color.unwrap(), colour(&l, ".lc-teammatemodel__whose", "color")));
+    assert!(near(line.rect[0] + line.rect[2], change.rect[0] + change.rect[2]), "Change at the row's right");
+    assert!(texts(&rt).iter().any(|t| t == "Change"));
+    let hint = info(&rt, "team-model-hint");
+    assert_eq!(hint.text.as_deref(), Some(said("<span className=\"lc-teammatemodel__hint\">", "</span>").as_str()));
+    assert!(same(hint.text_color.unwrap(), colour(&l, ".lc-teammatemodel__hint", "color")));
+    press(&mut rt, "team-model-change");
+    assert!(rt.state.people_panel.model_open);
+    assert!(texts(&rt).iter().any(|t| t == "Cancel"), "Change reads Cancel while the picker is open");
+}
+
+#[test]
+fn the_limit_is_a_narrow_box_with_the_dollar_inside_and_says_no_limit() {
+    // NewTeammateDialog.tsx:952-981; `.lc-limitinput` (shell.css:16110-16146).
+    let l = look();
+    let mut s = state(None);
+    s.people_panel.fields[0] = field("Ada");
+    let mut rt = draw(s);
+    let input = info(&rt, "team-monthly-limit");
+    let boxed = info(&rt, "team-limit-box");
+    assert!(near(boxed.rect[2], length(&l, decl(".lc-limitinput", "width"))));
+    assert_eq!(placeholder(&rt, "team-monthly-limit").as_deref(), Some("No limit"));
+    assert!(same(input.fill, colour(&l, ".lc-limitinput input", "background")) && same(input.border, edge(&l, ".lc-limitinput input", "border")));
+    let dollar = info(&rt, "team-limit-currency");
+    assert_eq!(dollar.text.as_deref(), Some("$"));
+    assert!(near(dollar.rect[0] - boxed.rect[0], length(&l, decl(".lc-limitinput__currency", "left"))), "the $ drawn inside the box");
+    // Not an amount: the amber edge and Electron's words in amber, and nothing saves.
+    rt.update(|s, _| s.people_panel.limit = field("five"));
+    for _ in 0..20 {
+        rt.frame(0.05);
+    }
+    let input = info(&rt, "team-monthly-limit");
+    assert!(same(input.border, l.c(token(decl(".lc-limitinput input[aria-invalid='true']", "border-color")))), "amber-edged: {:?} for {:?}, invalid {}", input.border, rt.state.people_panel.limit.text, in_state(&rt, "team-monthly-limit", "invalid"));
+    let hint = info(&rt, "team-limit-hint");
+    assert_eq!(hint.text.as_deref(), Some(said("? 'Enter an amount like", "'").as_str()).map(|rest| format!("Enter an amount like {rest}")).as_deref());
+    assert!(same(hint.text_color.unwrap(), l.c("amber-text")), "lc-tone-amber");
+    assert!(in_state(&rt, "team-save", "disabled"), "Create stays off");
+    assert!(in_state(&rt, "team-monthly-limit", "invalid"), "aria-invalid");
+}
+
+#[test]
+fn instructions_say_their_example_and_the_approvals_card_closes_the_body() {
+    // NewTeammateDialog.tsx:983-995, 1086-1099; `.lc-summarycard` (shell.css:11223-11246).
+    let l = look();
+    let rt = draw(state(Some(wren())));
+    let box_ = info(&rt, "person-field-2");
+    assert_eq!(placeholder(&rt, "person-field-2"), Some(format!("Answer {}", said("placeholder=\"Answer", "\""))));
+    assert!(box_.rect[3] >= length(&l, decl(".lc-field__text", "min-height")) - 0.5);
+    assert!(texts(&rt).iter().any(|t| t == "Optional. Every turn Wren takes is given these, after a group's instructions."));
+    let card = info(&rt, "team-summary");
+    let [top, right, _, left] = sides(&l, ".lc-summarycard");
+    let summary = info(&rt, "team-permissions");
+    assert!(near(summary.rect[0] - card.rect[0], left + 1.0), "{left} in, past the edge");
+    assert!(card.rect[3] >= summary.rect[3] + 2.0 * top - 0.5, "{top} above and below");
+    assert!(near(card.radius, length(&l, decl(".lc-summarycard", "border-radius"))));
+    assert!(same(card.fill, colour(&l, ".lc-summarycard", "background")) && same(card.border, edge(&l, ".lc-summarycard", "border")));
+    let label = info(&rt, "team-summary-label");
+    assert_eq!(label.text.as_deref(), Some("APPROVALS"));
+    let label_font = summary_label_style(&l);
+    assert!(label_font.family == l.ty.mono.family && near(label_font.size, length(&l, decl(".lc-summarycard__label", "font-size"))), "lc-mono at the mono label size");
+    assert!(near(card.rect[0] + card.rect[2] - (label.rect[0] + label.rect[2]), right + 1.0));
+    let fields = info(&rt, "team-dialog-fields");
+    let [_, _, bottom, _] = sides(&l, ".lc-dialog__body");
+    assert!(near(fields.rect[1] + fields.rect[3] - (card.rect[1] + card.rect[3]), bottom), "the last thing in the body");
+}
+
+#[test]
+fn own_browser_sign_ins_is_a_switch_that_writes_at_once() {
+    // NewTeammateDialog.tsx:932-950: Off and On sentences, written onto the record when pressed.
+    let (_root, store) = store_with(&wren());
+    let mut s = state(Some(wren()));
+    s.data = Some(store.clone());
+    let mut rt = draw(s);
+    let off = texts(&rt).into_iter().find(|t| t.starts_with("Off. Wren uses")).expect("the Off sentence");
+    assert!(DIALOG_TSX.contains("uses the browser panel's shared sign-ins, as every teammate does. Turn this on to give it its own, so two teammates can be in two accounts on one site."));
+    assert!(off.ends_with("uses the browser panel's shared sign-ins, as every teammate does. Turn this on to give it its own, so two teammates can be in two accounts on one site."));
+    press(&mut rt, "team-own-browser");
+    assert_eq!(people::team(&store).unwrap()["teammates"][0]["ownBrowser"], json!(true));
+    assert!(texts(&rt).iter().any(|t| t.starts_with("On. In the browser panel, Wren signs in to sites apart from you")));
+    // A new teammate has nothing to write it onto.
+    assert!(!has(&draw(state(None)), "team-own-browser"));
+}
+
+#[test]
+fn the_team_screen_opens_the_dialog_over_itself() {
+    // The call site: `people_panel::view` draws the dialog in the scrim over the screen, not in the screen's flow.
+    let mut s = state(Some(wren()));
+    s.people_panel.open = true;
+    s.people_panel.form_open = false;
+    let mut rt = draw_screen(s, (1100.0, 800.0));
+    assert!(!has(&rt, "team-form"));
+    rt.update(|s, _| crate::people_panel::edit(s, None));
+    for _ in 0..6 {
+        rt.frame(0.05);
+    }
+    let scrim = info(&rt, "team-dialog-scrim");
+    let screen = info(&rt, "people-screen");
+    assert!(near(scrim.rect[2], screen.rect[2]) && near(scrim.rect[3], screen.rect[3]), "over the whole screen");
+    let dialog = info(&rt, "team-form");
+    assert!(near(dialog.rect[0] + dialog.rect[2] / 2.0, scrim.rect[0] + scrim.rect[2] / 2.0), "centred");
+    assert!(!rt.elements().into_iter().any(|e| e.key.as_deref() == Some("team-form") && e.rect[1] > scrim.rect[1] + scrim.rect[3]));
+}
+
+#[test]
+fn create_stays_off_while_the_name_is_another_teammates_in_any_case() {
+    // NewTeammateDialog.tsx:412-414 at 3f8b2e0b2: `taken` matches another teammate's name trimmed and in any case, and
+    // `canCreate` needs `taken === undefined`: a second Wren would make both unreachable by name (A2.18).
+    let mut s = state(None);
+    s.people_panel.team = json!({ "teammates": [wren()] });
+    s.people_panel.fields[0] = field(" wREN ");
+    let rt = draw(s);
+    assert!(in_state(&rt, "team-save", "disabled"), "Create stays off for a name another teammate has");
+    // The same dialog with a free name can create: the check is the name, not the dialog.
+    let mut s = state(None);
+    s.people_panel.team = json!({ "teammates": [wren()] });
+    s.people_panel.fields[0] = field("Ada");
+    let rt = draw(s);
+    assert!(!in_state(&rt, "team-save", "disabled"), "Create is on for a free name");
+}

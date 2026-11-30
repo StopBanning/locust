@@ -2111,6 +2111,9 @@ fn gives_a_phone_the_away_key_keeps_its_alerts_at_the_relay_to_ring_with_the_pc_
     );
     let on = pc.set_enabled(true);
     until(3_000, || pc.settings().connected);
+    // The line says it is connected (`tell`) and then refreshes the away key on the same thread: wait for that refresh
+    // rather than racing it (it failed under load, 29 Nov gate), then count it.
+    until(3_000, || away.refreshed.load(Ordering::SeqCst) >= 1);
     assert_eq!(away.refreshed.load(Ordering::SeqCst), 1);
 
     let phone = pair_phone(&relay, &on.code.unwrap().url, None).unwrap();

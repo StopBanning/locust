@@ -53,6 +53,10 @@ fn terminal_refuses_locust_install_folders_containing_app_asar() {
             }),
         )
         .unwrap();
+    // `folder` asks the engine which folder Locust has open (native::open_folder), a process-wide reading. Install this
+    // test's own store there, and hold the engine lock that comes with it: another test's store (the startup-folder
+    // test opens "launched-here") must not answer for this one while both run in one process.
+    let _engine = locust_core::native::hooks::install(store.clone(), None);
     let mut s = State::default();
     s.data = Some(store);
     s.teammates = vec![Teammate {

@@ -207,9 +207,10 @@ fn keeps_the_way_to_the_full_roster_in_a_fixed_place() {
         let team_at = at(n);
         assert_eq!((team_at[0], team_at[1]), (one[0], one[1]), "Team does not move with {n} teammates");
     }
-    // At the row's end (`margin-left: auto`), inside the column.
+    // At the row's end (`margin-left: auto`), inside the column: the strip's padding is `var(--lc-space-3)`, 6
+    // (shell.css `.lc-faces`, :20109 at 3f8b2e0b2; it was 10 here before the 30 Nov port).
     let strip = rect(&draw(state(team(1), vec![])), "sidebar-faces");
-    assert!((one[0] + one[2] - (strip[0] + strip[2] - 10.0)).abs() < 0.5, "Team ends at the strip's padding: {one:?} {strip:?}");
+    assert!((one[0] + one[2] - (strip[0] + strip[2] - 6.0)).abs() < 0.5, "Team ends at the strip's padding: {one:?} {strip:?}");
 }
 
 /// Wren owns two conversations, Sable one; one of Wren's and Sable's say "parser".

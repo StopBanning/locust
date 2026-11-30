@@ -269,6 +269,8 @@ mod idle_teammate;
 use thread_view::*;
 #[path = "ui/app_state.rs"]
 mod app_state;
+#[path = "ui/window_fallback.rs"]
+mod window_fallback;
 use app_state::*;
 
 mod boot_view;
@@ -482,7 +484,7 @@ fn begin_ledger(
     }
     let folder = header.folder.clone();
     // Preserve existing Session and transcript items when continuing the same ledger conversation.
-    let (mut items, worker, snapshot, cold_tip) = match s.ledger.take() {
+    let (mut items, mut worker, snapshot, cold_tip) = match s.ledger.take() {
         Some(mut prev) if prev.conversation.conversation_id.as_deref() == Some(id.as_str()) => {
             let worker = prev
                 .worker
@@ -497,6 +499,9 @@ fn begin_ledger(
             None,
         ),
     };
+    if let Some(replay) = BENCH_REPLAY.get().filter(|replay| replay.conversation == id) {
+        worker = worker.with_headless_replay(replay.now, replay.assume_live);
+    }
     if after_tip.is_some() {
         items.retain(|item| !matches!(item, ledger::Item::CarryOn { .. }));
     }
@@ -617,28 +622,14 @@ fn label_wall_seconds(now: f64) -> f64 {
         return base + now;
     }
     let _ = now;
+    if let Some(clock) = bench_now() {
+        return clock.timestamp_millis() as f64 / 1000.0;
+    }
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }
 
 fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
-    // Ended ledgers stop reading disk. Refresh their date label on the clock alone.
-    if let Some(pane) = s.ledger.as_mut() {
-        let minute = (label_wall_seconds(now).floor() as i64).div_euclid(60);
-        if pane.snapshot.started_label.is_some() {
-            if pane.snapshot.started_label_minute != minute {
-                let label = locust_core::time_marker::started_label(&pane.snapshot.started_at, chrono::Local::now().naive_local());
-                changed |= pane.snapshot.started_label != label;
-                pane.snapshot.started_label = label;
-                pane.snapshot.started_label_minute = minute;
-            }
-            // One wake a minute, just after the next minute begins, however many polls ask (speed-3 row 3): a wake
-            // 60 s on from every poll brought every frame of a busy minute back the next minute, and the next.
-            if let Some(wake) = working_shimmer::next_grid_wake(label_wall_seconds(now), 1.0 / 60.0, &mut s.minute_wake) {
-                tx.wake_after(wake + MINUTE_LATE);
-            }
-        }
-    }
     if let Some(result) = s.ledger_job.take() {
         match result {
             Ok((worker, mut snapshot, cold, calls)) => {
@@ -725,9 +716,6 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     pane.worker = Some(worker);
                     pane.snapshot = snapshot;
                     pane.cold_tip = Some((pane.snapshot.tip.clone(), cold));
-                    if pane.snapshot.started_label.is_some() {
-                        tx.wake_after(Duration::from_secs(60));
-                    }
 
                     if timed_out {
                         s.status = "No new reply yet".into();
@@ -802,6 +790,22 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     pane.worker = Some(worker);
                 }
             }
+        }
+    }
+
+    // The first read arms the same minute boundary as later polls, even after the ledger stops reading disk.
+    if let Some(pane) = s.ledger.as_mut().filter(|pane| pane.snapshot.started_label.is_some()) {
+        let wall = label_wall_seconds(now);
+        let minute = (wall.floor() as i64).div_euclid(60);
+        if pane.snapshot.started_label_minute != minute {
+            let local_now = bench_now().map_or_else(chrono::Local::now, |now| now.with_timezone(&chrono::Local));
+            let label = locust_core::time_marker::started_label(&pane.snapshot.started_at, local_now.naive_local());
+            changed |= pane.snapshot.started_label != label;
+            pane.snapshot.started_label = label;
+            pane.snapshot.started_label_minute = minute;
+        }
+        if let Some(wake) = working_shimmer::next_grid_wake(wall, 1.0 / 60.0, &mut s.minute_wake) {
+            tx.wake_after(wake + MINUTE_LATE);
         }
     }
 
@@ -881,10 +885,14 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 
 // Item 1: pick the engine. `LOCUST_NATIVE_ENGINE=1` forces native; otherwise the Electron door is used while it
 // answers, and native takes over only when the door is unreachable (a door that answered and refused is not down).
+fn door_roster() -> Result<Vec<Teammate>, String> {
+    Engine::local().and_then(|engine| engine.teammates())
+}
+
 fn choose_engine() -> Result<(Kind, Vec<Teammate>), String> {
     let chosen = native::choose(
         native::forced(),
-        || Engine::local().and_then(|engine| engine.teammates()),
+        door_roster,
         native::load_roster,
     )?;
     if chosen.0 == Kind::Native {
@@ -897,9 +905,12 @@ fn choose_engine() -> Result<(Kind, Vec<Teammate>), String> {
 
 /// Plan E3: this process joins the one engine, starting it when none answers, so a turn begun in the window, Quick Ask,
 /// `--ask` or the door shows its card and its Stop in every one. If it cannot, turns run in this process as before.
+/// A headless run (`--bench-headless` replays and snapshots) never joins or starts one: it runs no turns, and an engine
+/// it started outlived it (`--engine`, orphaned to launchd), one per capture, 29 Nov. With no engine it has nothing to
+/// end, however the run stops (`exit` skips drops, and rune's own errors exit inside the vendored crate).
 #[cfg(not(test))]
 pub(crate) fn join_engine() {
-    if locust_core::engine_api::shared() {
+    if HEADLESS.load(std::sync::atomic::Ordering::Relaxed) || locust_core::engine_api::shared() {
         return;
     }
     let (Some(store), Ok(exe)) = (native::store(), std::env::current_exe()) else { return };
@@ -916,17 +927,33 @@ pub(crate) fn join_engine() {
 pub(crate) fn join_engine() {}
 
 fn load_team(s: &mut State) {
+    load_team_for(s, None);
+}
+
+fn load_team_for(s: &mut State, held_engine: Option<Kind>) {
     if s.demo || s.team.is_pending() || s.flight.is_some() {
         return;
     }
     s.load_error = None;
     s.status = "Loading teammates…".into();
     s.status_tone = StatusTone::Muted;
-    s.team.request((), |()| choose_engine());
+    s.team.request(held_engine, |kind| match kind {
+        Some(Kind::Native) => native::load_roster().map(|team| (Kind::Native, team)),
+        Some(Kind::Door) => door_roster().map(|team| (Kind::Door, team)),
+        None => choose_engine(),
+    });
     refresh_recent(s);
 }
 
 fn setup(s: &mut State, waker: Waker) {
+    // The shared engine's client wakes the window when a card or a running turn changes (speed-1).
+    locust_core::engine_api::on_change(waker.clone());
+    setup_presentation(s, waker, true);
+}
+
+/// Wire jobs and reread the profile. Recovering only the view must not repeat startup-only host work.
+fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
+    s.window_fallback.set_waker(waker.clone());
     s.mac_glass = window_glass::marks_glass(std::env::consts::OS, HEADLESS.load(std::sync::atomic::Ordering::Relaxed));
     s.settings_panel.liquid_offered = window_glass::liquid_offered(
         std::env::consts::OS,
@@ -934,8 +961,6 @@ fn setup(s: &mut State, waker: Waker) {
         window_glass::mac_has_glass_view(),
     );
     s.changes_job.set_waker(waker.clone());
-    // The shared engine's client wakes the window when a card or a running turn changes (speed-1).
-    locust_core::engine_api::on_change(waker.clone());
     s.tag_job.set_waker(waker.clone());
     s.review_job.set_waker(waker.clone());
     s.github_job.set_waker(waker.clone());
@@ -967,6 +992,7 @@ fn setup(s: &mut State, waker: Waker) {
     s.import_dialog.import_job.set_waker(waker.clone());
     s.image_cache = Some(Arc::new(ImageCache::new(waker.clone())));
     s.ledger_job.set_waker(waker.clone());
+    s.limits_job.set_waker(waker.clone());
     s.pet_picks.thumbs_job.set_waker(waker.clone());
     s.pet_picks.list_job.set_waker(waker.clone());
     s.pet_picks.add_job.set_waker(waker.clone());
@@ -992,18 +1018,21 @@ fn setup(s: &mut State, waker: Waker) {
         if let Ok(settings) = locust_core::workspace_settings::load(store) {
             s.settings_panel.settings = settings;
         }
-        if s.last_restore.is_none() {
+        if startup && s.last_restore.is_none() {
             s.last_restore = locust_core::profile_backup::take_last_restore(store.root());
             // After a restore, the folders it named that are not on this computer are looked for (App.tsx).
             look_for_folders = s.last_restore.is_some();
         }
-        locust_core::cursor_config::recover_on_startup(store.root());
+        if startup {
+            locust_core::cursor_config::recover_on_startup(store.root());
+        }
         background_runs::setup(s);
     }
     if look_for_folders {
         restored_folders_card::show(s);
     }
-    load_team(s);
+    let held_engine = if startup { None } else { s.engine };
+    load_team_for(s, held_engine);
     // Discovery feeds the sidebar from launch, even before opening Home or Settings.
     if !s.demo && !HEADLESS.load(std::sync::atomic::Ordering::Relaxed) && s.settings_panel.agents.is_none() {
         agents_section::request(s);
@@ -1012,7 +1041,7 @@ fn setup(s: &mut State, waker: Waker) {
     // Home shows the folder Locust has open: --workspace, launch folder (unless unsafe), else remembered/default.
     if !s.demo && s.home.folder_path.is_none() {
         open_startup_folder(s, |remembered| {
-            if cfg!(test) {
+            if !startup || cfg!(test) {
                 remembered.map(str::to_owned)
             } else {
                 locust_core::workspace_launch::resolve_startup_workspace(remembered)
@@ -1287,10 +1316,11 @@ fn take_turn_pick(s: &mut State, teammate: &str) -> Option<TurnPick> {
     s.picks.remove(teammate)
 }
 
-/// Setup's read of which runtimes are at their limit (`limits_job`, started in `load_composer_store`), once it lands.
-/// Until then the composer treats no runtime as limited, as it does with no ledger.
+/// A quota read from setup or an AI agents refresh, once the worker has finished.
 fn take_limits(s: &mut State) -> bool {
-    let Some(limited) = s.limits_job.take() else { return false };
+    let Some(mut limited) = s.limits_job.take() else { return false };
+    let now = chrono::Utc::now().timestamp_millis();
+    limited.retain(|_, said| !locust_core::limits::limit_has_reset(said, now));
     s.limited_runtimes = limited;
     true
 }
@@ -1913,6 +1943,9 @@ fn fresh_conversation(s: &mut State) {
 }
 
 fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.window_fallback.failed() {
+        return false;
+    }
     if quit_guard_dialog::handle_key(s, event, tx) {
         return true;
     }
@@ -2423,6 +2456,9 @@ fn open_pressed_notification(s: &mut State, tx: &mut Tx, clicked: Option<String>
 }
 
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    if s.window_fallback.failed() {
+        return false;
+    }
     // Busy until this returns: work that runs on too long is written down as the window not answering.
     let _answering = locust_core::diagnostic_log::answering();
     // The band and the sweep stand where this window's clock puts them, on their step (`working_shimmer::on_step`).
@@ -2941,17 +2977,47 @@ fn save_window_bounds() {
     let Some(handle) = WINDOW_HANDLE.get() else { return };
     let Some(place) = handle.placement() else { return };
     let Some(store) = locust_core::native::store() else { return };
-    let saved = locust_core::window_bounds::SavedWindow {
-        x: place.position.0,
-        y: place.position.1,
-        width: place.content_size.0 as i32,
-        height: place.content_size.1 as i32,
-        maximized: place.maximized,
-    };
     let _ = locust_core::window_bounds::write_saved_window_file(
         &store.root().join("window-bounds.json"),
-        &saved,
+        &saved_record(&place),
     );
+}
+
+/// What window-bounds.json keeps: Electron's `getNormalBounds()` is in points, and rune's placement is in pixels.
+fn saved_record(place: &rune::WindowPlacement) -> locust_core::window_bounds::SavedWindow {
+    locust_core::window_bounds::saved_in_points(place.position, place.content_size, place.scale, place.maximized)
+}
+
+/// Electron's `createWindow`: `openingPlacement(saved, every display's workArea, the primary's workAreaSize)`. The
+/// screens come primary first (`screen_work_areas`); with none known, one 1920x1080 screen, as before.
+fn launch_placement(
+    saved: Option<&locust_core::window_bounds::SavedWindow>,
+    screens: &[locust_core::window_bounds::Rect],
+) -> locust_core::window_bounds::OpeningPlacement {
+    use locust_core::window_bounds::{Rect, Size, opening_placement};
+    let guess = [Rect { x: 0, y: 0, width: 1920, height: 1080 }];
+    let screens = if screens.is_empty() { &guess[..] } else { screens };
+    opening_placement(saved, screens, Size { width: screens[0].width, height: screens[0].height })
+}
+
+/// Each screen's work area (Electron's `display.workArea`), the primary first: on a Mac, NSScreen's `visibleFrame`.
+#[cfg(target_os = "macos")]
+fn screen_work_areas() -> Vec<locust_core::window_bounds::Rect> {
+    let Some(mtm) = objc2::MainThreadMarker::new() else { return Vec::new() };
+    let screens = objc2_app_kit::NSScreen::screens(mtm);
+    let Some(primary) = screens.iter().next().map(|s| s.frame().size.height) else { return Vec::new() };
+    screens
+        .iter()
+        .map(|s| {
+            let v = s.visibleFrame();
+            locust_core::window_bounds::work_area_from_bottom_up([v.origin.x, v.origin.y, v.size.width, v.size.height], primary)
+        })
+        .collect()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn screen_work_areas() -> Vec<locust_core::window_bounds::Rect> {
+    Vec::new()
 }
 
 fn on_quit(s: &mut State, _: &mut Tx) {
@@ -3091,6 +3157,8 @@ fn page_shown(s: &State) -> pages::Page {
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
+    #[cfg(test)]
+    s.window_fallback.throw_if_asked();
     s.reduced_motion.set(cx.is_reduced_motion());
     s.bot_stage.begin_frame();
     if s.icon_gallery {
@@ -3369,37 +3437,74 @@ fn bench_opened(s: &State) {
     }
 }
 
-fn bench_options(args: &[String]) -> Result<(std::path::PathBuf, Duration), String> {
+#[derive(Default)]
+struct BenchOptions {
+    conversation: String,
+    snap: Option<std::path::PathBuf>,
+    tree: Option<std::path::PathBuf>,
+    now: Option<chrono::DateTime<chrono::Utc>>,
+    assume_live: bool,
+}
+
+static BENCH_REPLAY: std::sync::OnceLock<BenchOptions> = std::sync::OnceLock::new();
+
+fn bench_now() -> Option<chrono::DateTime<chrono::Utc>> {
+    BENCH_REPLAY.get().and_then(|replay| replay.now)
+}
+
+fn parse_bench(
+    args: &[String],
+    headless: bool,
+) -> Result<(std::path::PathBuf, Duration, BenchOptions), String> {
     let mut out = None;
     let mut seconds = 30_u64;
+    let mut options = BenchOptions::default();
     let mut args = args.iter();
     while let Some(flag) = args.next() {
+        let mut value = || args.next().filter(|value| !value.is_empty() && !value.starts_with("--"))
+            .ok_or_else(|| format!("{flag} requires a value"));
         match flag.as_str() {
-            "--bench" => out = Some(args.next().ok_or("--bench requires an output path")?.into()),
+            "--bench" if !headless => out = Some(value()?.into()),
+            "--bench-headless" if headless => out = Some(value()?.into()),
             "--bench-conversation" => {
-                let id = args.next().ok_or("--bench-conversation requires a conversation id")?;
+                let id = value()?;
                 if !locust_core::ledger::safe_id(id) {
                     return Err("--bench-conversation requires a conversation id".into());
                 }
-                let _ = BENCH_CONVERSATION.set(id.clone());
+                options.conversation.clone_from(id);
             }
             "--bench-seconds" => {
-                seconds = args
-                    .next()
-                    .ok_or("--bench-seconds requires a positive integer")?
-                    .parse()
-                    .map_err(|_| "--bench-seconds requires a positive integer")?;
+                seconds = value()?.parse().map_err(|_| "--bench-seconds requires a positive integer")?;
                 if seconds == 0 {
                     return Err("--bench-seconds must be positive".into());
                 }
             }
+            "--snap" if headless => options.snap = Some(value()?.into()),
+            "--tree" if headless => options.tree = Some(value()?.into()),
+            "--now" if headless => {
+                options.now = Some(value()?.parse().ok().and_then(chrono::DateTime::from_timestamp_millis)
+                    .ok_or("--now requires valid Unix milliseconds")?);
+            }
+            "--assume-live" if headless => options.assume_live = true,
             _ => return Err(format!("unsupported benchmark argument: {flag}")),
         }
     }
-    Ok((
-        out.ok_or("--bench <out.json> is required")?,
-        Duration::from_secs(seconds),
-    ))
+    if headless && options.conversation.is_empty() {
+        return Err("--bench-headless requires --bench-conversation <id>".into());
+    }
+    Ok((out.ok_or("benchmark output path is required")?, Duration::from_secs(seconds), options))
+}
+
+fn bench_options(args: &[String]) -> Result<(std::path::PathBuf, Duration), String> {
+    let (out, duration, options) = parse_bench(args, false)?;
+    if !options.conversation.is_empty() {
+        let _ = BENCH_CONVERSATION.set(options.conversation);
+    }
+    Ok((out, duration))
+}
+
+fn benchmark_app(spec: AppSpec<State>) -> App<State> {
+    App::new(spec).chrome(WINDOW_CHROME)
 }
 
 fn run_bench(args: &[String], process_start: std::time::Instant) {
@@ -3440,16 +3545,15 @@ fn run_bench(args: &[String], process_start: std::time::Instant) {
             view,
         )
     };
-    let app = App::new(spec)
-    .args(Vec::<String>::new())
-    .accessory()
-    .open_inactive()
-    .macos_window(rune::MacWindowOptions::default().level(-1))
-    .window_options(rune::WindowOptions {
-        click_through: true,
-        ..Default::default()
-    })
-    .chrome(WINDOW_CHROME);
+    let app = benchmark_app(spec)
+        .args(Vec::<String>::new())
+        .accessory()
+        .open_inactive()
+        .macos_window(rune::MacWindowOptions::default().level(-1))
+        .window_options(rune::WindowOptions {
+            click_through: true,
+            ..Default::default()
+        });
     let handle = app.handle();
     let mut recorded = false;
     app.on_frame_drawn(move |_| {
@@ -3476,6 +3580,23 @@ fn run_bench(args: &[String], process_start: std::time::Instant) {
     .run();
 }
 
+fn bench_headless_state() -> State {
+    let mut state = State::default();
+    if let Some(id) = BENCH_CONVERSATION.get() {
+        state.open_when_listed = Some((id.clone(), std::time::Instant::now() + Duration::from_secs(60)));
+    }
+    state
+}
+
+fn bench_capture_ready(s: &State) -> bool {
+    static OPENED_AT: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let opened = matches!((BENCH_CONVERSATION.get(), s.ledger.as_ref()), (Some(id), Some(pane))
+        if !pane.loading && pane.conversation.conversation_id.as_ref() == Some(id));
+    // The opened marker is written during poll, while the new page can still be invisible.
+    // Let the window's entrance transition settle over the same frozen ledger prefix.
+    opened && OPENED_AT.get_or_init(std::time::Instant::now).elapsed() >= Duration::from_secs(1)
+}
+
 /// `--bench-headless <out.json> --bench-conversation <id> [--bench-seconds n]`: the real app's setup, poll and view
 /// over the data the environment names, opening that conversation as `--bench-conversation` does, with no window at
 /// all (speed-2: measured while the Mac is in use, nothing on its screen). A `rune::Runtime` is stepped on the wall
@@ -3483,24 +3604,35 @@ fn run_bench(args: &[String], process_start: std::time::Instant) {
 /// `first_frame_ms`, `listed_ms` (the row was listed and the open began) and `opened_ms`, each from process start,
 /// once the conversation shows or the time runs out.
 fn run_bench_headless(args: &[String], process_start: std::time::Instant) {
-    let args: Vec<String> =
-        args.iter().map(|a| if a == "--bench-headless" { "--bench".to_owned() } else { a.clone() }).collect();
-    let (out, duration) = bench_options(&args).unwrap_or_else(|error| {
+    let (out, duration, replay) = parse_bench(args, true).unwrap_or_else(|error| {
         eprintln!("{error}");
         std::process::exit(2);
     });
-    let Some(id) = BENCH_CONVERSATION.get().cloned() else {
-        eprintln!("--bench-headless requires --bench-conversation <id>");
-        std::process::exit(2);
-    };
+    let _ = BENCH_CONVERSATION.set(replay.conversation.clone());
     HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
     let opened = out.with_extension("opened");
     let _ = std::fs::remove_file(&opened);
     let _ = BENCH_OPENED.set(opened.clone());
+    let mut snapshot = rune::tooling::Args::parse_from(vec!["--scale".into(), "1".into()]);
+    snapshot.snap.clone_from(&replay.snap);
+    snapshot.tree.clone_from(&replay.tree);
+    let _ = BENCH_REPLAY.set(replay);
+    if snapshot.snap.is_some() || snapshot.tree.is_some() {
+        let spec = AppSpec {
+            setup: Some(setup),
+            poll: Some(poll),
+            ..AppSpec::new("Locust — headless replay", (1100.0, 780.0), bench_headless_state, view)
+        };
+        rune::tooling::headless_until(benchmark_app(spec), snapshot, duration, bench_capture_ready);
+        let result = serde_json::json!({"opened_ms": process_start.elapsed().as_secs_f64() * 1000.0});
+        if let Err(error) = std::fs::write(&out, result.to_string()) {
+            eprintln!("cannot write {}: {error}", out.display());
+            std::process::exit(1);
+        }
+        return;
+    }
     let ms = || process_start.elapsed().as_secs_f64() * 1000.0;
-    let mut state = State::default();
-    state.open_when_listed = Some((id, std::time::Instant::now() + Duration::from_secs(60)));
-    let mut rt = rune::Runtime::new(state, view, (1100.0, 780.0), rune::Env::new(true, 2.0));
+    let mut rt = rune::Runtime::new(bench_headless_state(), view, (1100.0, 780.0), rune::Env::new(true, 2.0));
     rt.poll = Some(poll);
     let waker: Waker = Arc::new(|| {});
     rt.set_live_waker(waker.clone());
@@ -3793,6 +3925,10 @@ fn main() {
         run_bench(&args[1..], process_start);
         return;
     }
+    if args.get(1).is_some_and(|arg| matches!(arg.as_str(), "--now" | "--assume-live")) {
+        eprintln!("--now and --assume-live require --bench-headless");
+        std::process::exit(2);
+    }
     if args.get(1).map(String::as_str) == Some("--ask") {
         let (who, message) = (
             args.get(2).cloned().unwrap_or_default(),
@@ -3859,16 +3995,11 @@ fn main() {
         let saved = locust_core::native::store().and_then(|st| {
             locust_core::window_bounds::read_saved_window_file(&st.root().join("window-bounds.json"))
         });
-        let primary = locust_core::window_bounds::Size { width: 1920, height: 1080 };
-        let display = locust_core::window_bounds::Rect { x: 0, y: 0, width: primary.width, height: primary.height };
-        locust_core::window_bounds::opening_placement(saved.as_ref(), &[display], primary)
+        launch_placement(saved.as_ref(), &screen_work_areas())
     };
 
     main_window_look(App::new(AppSpec {
         min_size: Some((placement.min_width as f32, placement.min_height as f32)),
-        setup: Some(setup),
-        poll: Some(poll),
-        on_key: Some(on_key),
         scenes: &[
             ("kit", kit_scene),
             ("kit-light", kit_light_scene),
@@ -4026,7 +4157,7 @@ fn main() {
         families: look::families_for(
             &locust_core::workspace_settings::startup_code_font(locust_core::native::store().as_ref()),
         ),
-        ..AppSpec::new("Locust", (placement.width as f32, placement.height as f32), State::default, view)
+        ..window_fallback::main_window_spec((placement.width as f32, placement.height as f32))
     })
     .maximized(placement.maximized))
     .on_close(on_close)
@@ -4035,7 +4166,9 @@ fn main() {
     .on_window(move |window| {
         let _ = WINDOW_HANDLE.set(window.clone());
         if !headless && let (Some(x), Some(y)) = (placement.x, placement.y) {
-            window.set_position((x, y));
+            // The placement is in points; set_position takes the window's pixels.
+            let scale = window.placement().map_or(1.0, |p| p.scale);
+            window.set_position(locust_core::window_bounds::to_physical(x, y, scale));
         }
         #[cfg(target_os = "macos")]
         browser_mac::attach(window);
@@ -4182,3 +4315,13 @@ mod orb_wake_window_tests;
 #[cfg(test)]
 #[path = "look/follow_up_wake_window_tests.rs"]
 mod follow_up_wake_window_tests;
+#[cfg(test)]
+#[path = "window_placement_tests.rs"]
+mod window_placement_tests;
+
+#[cfg(test)]
+mod bench_replay_tests;
+#[cfg(test)]
+mod main_headless_replay_tests;
+#[cfg(test)]
+mod main_ledger_wake_tests;

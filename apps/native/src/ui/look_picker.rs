@@ -113,7 +113,7 @@ pub(super) fn section(s: &State, l: &crate::look::controls::Look) -> El {
         .w_full()
         .gap(8.0)
         .center_y()
-        .child(text("Look").font(type_::LABEL).color(l.c("text-secondary")).grow(1.0));
+        .child(crate::people_panel::field_label(l, "Look").grow(1.0));
     match &avatar.pet {
         None => {
             let chosen = rules::face_choice(&avatar, terminal);

@@ -11,6 +11,7 @@ struct FakeRelay {
     address: Mutex<Option<String>>,
     opened: Mutex<Vec<bool>>,
     reachable: AtomicBool,
+    shared: Mutex<Vec<Value>>,
 }
 impl McpRelay for FakeRelay {
     fn address(&self) -> Option<String> {
@@ -19,6 +20,9 @@ impl McpRelay for FakeRelay {
     fn open(&self, on: bool) -> bool {
         self.opened.lock().unwrap().push(on);
         self.reachable.load(Ordering::SeqCst)
+    }
+    fn share(&self, keys: Value) {
+        self.shared.lock().unwrap().push(keys);
     }
 }
 #[derive(Default)]
@@ -61,7 +65,7 @@ fn world(label: &str) -> World {
 }
 fn world_waiting(label: &str, wait: Duration) -> World {
     let folder = folder(label);
-    let relay = Arc::new(FakeRelay { address: Mutex::new(Some("https://app.locust.lol/v1/room/r/mcp".into())), opened: Mutex::new(vec![]), reachable: AtomicBool::new(true) });
+    let relay = Arc::new(FakeRelay { address: Mutex::new(Some("https://app.locust.lol/v1/room/r/mcp".into())), opened: Mutex::new(vec![]), reachable: AtomicBool::new(true), shared: Mutex::new(vec![]) });
     let tools = Arc::new(FakeTools::default());
     let now = Arc::new(AtomicI64::new(START));
     let told = Arc::new(Mutex::new(Vec::new()));
@@ -255,7 +259,7 @@ fn answers_mcp_with_the_same_tools_and_rules_as_an_app_on_this_computer_for_a_go
     let room = world("mcp");
     room.remote.set_enabled(&json!(true));
     let (keys, _) = room.connected();
-    assert_eq!((keys["token_type"].as_str(), keys["expires_in"].as_i64(), keys["scope"].as_str()), (Some("Bearer"), Some(86_400), Some("locust")));
+    assert_eq!((keys["token_type"].as_str(), keys["expires_in"].as_i64(), keys["scope"].as_str()), (Some("Bearer"), Some(2_592_000), Some("locust")));
     let access = keys["access_token"].as_str().unwrap().to_owned();
     let (status, init) = room.rpc(&access, "initialize", Some(json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "claude"}})), Some(1));
     assert_eq!(status, 200);
@@ -274,7 +278,7 @@ fn answers_mcp_with_the_same_tools_and_rules_as_an_app_on_this_computer_for_a_go
     assert_eq!(room.tools.calls.lock().unwrap().len(), 1);
     assert_eq!(room.rpc(&verifier(), "tools/list", None, Some(5)).0, 401);
     assert_eq!(room.rpc("short", "tools/list", None, Some(5)).0, 401);
-    // A day on, the key is spent; the refresh key makes new ones, and the old refresh key is gone.
+    // Thirty days on (a day until 30 Nov 2026), the key is spent; the refresh key makes new ones, and the old refresh key is gone.
     room.tick(ACCESS_MS + 1);
     assert_eq!(room.rpc(&access, "tools/list", None, Some(6)).0, 401);
     let refresh = keys["refresh_token"].as_str().unwrap();
@@ -283,6 +287,93 @@ fn answers_mcp_with_the_same_tools_and_rules_as_an_app_on_this_computer_for_a_go
     let fresh = body(&renewed);
     assert_eq!(room.rpc(fresh["access_token"].as_str().unwrap(), "tools/list", None, Some(7)).0, 200);
     assert_eq!(room.token(&form(&[("grant_type", "refresh_token"), ("refresh_token", refresh)])).status, 400);
+}
+
+#[test]
+fn keeps_an_app_signed_in_when_a_renewals_answer_was_lost_on_the_way_until_the_app_uses_what_it_got() {
+    // 30 Nov 2026: a frozen Locust renewed the key after the relay had stopped waiting; the app never got the new keys,
+    // its own refresh key no longer renewed, and the person had to connect Claude again by hand.
+    let room = world("lost-renewal");
+    room.remote.set_enabled(&json!(true));
+    let (keys, _) = room.connected();
+    let renew = |refresh: &str| room.token(&form(&[("grant_type", "refresh_token"), ("refresh_token", refresh)]));
+    let old = keys["refresh_token"].as_str().unwrap().to_owned();
+    let lost = renew(&old);
+    assert_eq!(lost.status, 200, "{}", lost.body);
+    // The app never saw that answer: its old refresh key still renews.
+    let retried = renew(&old);
+    assert_eq!(retried.status, 200, "{}", retried.body);
+    let got = body(&retried);
+    // The keys the lost answer carried are spent by the retry: one app, one set of keys.
+    let lost = body(&lost);
+    assert_eq!(room.rpc(lost["access_token"].as_str().unwrap(), "tools/list", None, Some(1)).0, 401);
+    assert_eq!(renew(lost["refresh_token"].as_str().unwrap()).status, 400);
+    // Once the app uses what it got, the refresh key it replaced renews nothing.
+    assert_eq!(room.rpc(got["access_token"].as_str().unwrap(), "tools/list", None, Some(2)).0, 200);
+    assert_eq!(renew(&old).status, 400);
+    assert_eq!(renew(got["refresh_token"].as_str().unwrap()).status, 200);
+    // Nothing of a key is written: the replaced one is kept as a hash too.
+    let file = room.file();
+    assert!(!file.contains(&old) && !file.contains(got["refresh_token"].as_str().unwrap()));
+}
+
+#[test]
+fn gives_the_replaced_refresh_key_ten_minutes_and_a_retry_with_it_never_stretches_them() {
+    let room = world("before-window");
+    room.remote.set_enabled(&json!(true));
+    let (keys, _) = room.connected();
+    let old = keys["refresh_token"].as_str().unwrap().to_owned();
+    let renew = |refresh: &str| room.token(&form(&[("grant_type", "refresh_token"), ("refresh_token", refresh)]));
+    assert_eq!(renew(&old).status, 200);
+    room.tick(6 * 60_000);
+    // A retry with the old key, six minutes on, still renews, but keeps the first deadline.
+    assert_eq!(renew(&old).status, 200);
+    room.tick(5 * 60_000);
+    assert_eq!(renew(&old).status, 400);
+}
+
+#[test]
+fn tells_the_relay_its_live_keys_so_the_relay_answers_a_hello_only_for_those_and_remove_ends_it_at_once() {
+    let room = world("share-keys");
+    room.remote.set_enabled(&json!(true));
+    let (keys, _) = room.connected();
+    let hashes = |list: &Value| list.as_array().unwrap().iter().map(|k| k["h"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let last = || room.relay.shared.lock().unwrap().last().cloned().unwrap();
+    let access = keys["access_token"].as_str().unwrap();
+    assert_eq!(hashes(&last()), vec![sha256_base64url(access)]);
+    assert_eq!(last()[0]["until"].as_i64(), Some(START + ACCESS_MS));
+    // A renewal: the new key is listed, the old one is not.
+    let renewed = body(&room.token(&form(&[("grant_type", "refresh_token"), ("refresh_token", keys["refresh_token"].as_str().unwrap())])));
+    assert_eq!(hashes(&last()), vec![sha256_base64url(renewed["access_token"].as_str().unwrap())]);
+    // Remove: the relay is told at once, even if the computer is off from now on.
+    let id = room.remote.look().apps[0].id.clone();
+    room.remote.remove(&id);
+    assert!(hashes(&last()).is_empty());
+}
+
+#[test]
+fn never_tells_the_relay_more_keys_than_it_takes_a_longer_list_would_be_refused_whole_and_a_remove_lost() {
+    assert!(MAX_APPS <= RELAY_MAX_KEYS);
+    let room = world("share-cap");
+    room.remote.set_enabled(&json!(true));
+    for _ in 0..MAX_APPS + 2 {
+        room.connected();
+        room.tick(1);
+    }
+    let last = room.relay.shared.lock().unwrap().last().cloned().unwrap();
+    assert!(last.as_array().unwrap().len() <= RELAY_MAX_KEYS);
+}
+
+#[test]
+fn lists_no_key_that_ran_out_when_it_next_tells_the_relay_its_keys() {
+    let room = world("share-expired");
+    room.remote.set_enabled(&json!(true));
+    let (keys, _) = room.connected();
+    room.tick(ACCESS_MS + 1);
+    // Every line to the relay tells it again (`sync`); a key that ran out is never on the list.
+    room.remote.sync();
+    let last = room.relay.shared.lock().unwrap().last().cloned().unwrap();
+    assert!(!last.to_string().contains(&sha256_base64url(keys["access_token"].as_str().unwrap())));
 }
 
 #[test]

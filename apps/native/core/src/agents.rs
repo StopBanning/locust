@@ -39,6 +39,17 @@ pub fn integration_of(id: &str) -> Integration {
     }
 }
 
+/// FirstLaunch.tsx's row `connected`, the question `connectedRuntimeCount` counts: `runtimeIsUsable` (the probe says
+/// ready and its status is ready) and an integration this build can run (`integrationOf(id) !== 'planned'`).
+pub fn connected(found: &Found) -> bool {
+    found.ready && found.status == Probe::Ready && integration_of(&found.id) != Integration::Planned
+}
+
+/// connectedRuntimeCount: how many agents Home's "N ready" and the sidebar's "N agents ready" say.
+pub fn connected_count(found: &[Found]) -> usize {
+    found.iter().filter(|f| connected(f)).count()
+}
+
 /// Whether the agent's account is signed in (RuntimeAuthState).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Auth {
@@ -1728,6 +1739,10 @@ impl StartReadiness {
 #[cfg(test)]
 #[path = "agents_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "connected_count_tests.rs"]
+mod connected_count_tests;
 
 #[cfg(test)]
 #[path = "a_start_asks_only_its_runtime_tests.rs"]
