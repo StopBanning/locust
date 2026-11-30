@@ -50,6 +50,13 @@ pub(super) struct Panel {
     /// When each teammate last ran, read from the records the team's `missionOwners` names when the screen loads
     /// (`teammate_work::recorded_last_runs`), listed as a conversation or not: a card's Runs counts them all.
     pub last_runs: std::collections::HashMap<String, String>,
+    /// The memory being edited in its own row, and its words so far (MemoryScreen.tsx `editing`).
+    pub memory_editing: Option<String>,
+    pub memory_edit: TextEdit,
+    /// Remember something's place: Everywhere when true, this folder otherwise (MemoryScreen.tsx `draftScope`).
+    pub memory_everywhere: bool,
+    /// What About you's last save said, and whether it was a refusal (AboutYouCard `said`, `refused`).
+    pub about_said: Option<(String, bool)>,
 }
 fn field(value: &str) -> TextEdit {
     let mut edit = TextEdit::default();
@@ -1460,63 +1467,77 @@ fn ask_to_tidy(s: &mut State, teammate_id: &str, tx: &mut Tx) {
     s.sending.request((job, origin), |(job, origin)| locust_core::engine_api::api().send(job, origin));
 }
 
-/// MemoryScreen.tsx: About you, How memory is kept, This folder, Everywhere and Recently forgotten, each a card in
-/// Electron's words, with every action the memory store has (keep, edit, switch off or on, remove, suggest a rewrite,
-/// remember, restore).
+/// MemoryScreen.tsx (main 3f8b2e0b2), drawn as Electron draws it: the screen header band, then in its scrolling column
+/// (`.lc-screen__scroll`, padding 14 24 22) the sections in Electron's order -- the notice, the error, Waiting for you,
+/// About you, How memory is kept, This folder, Everywhere, Other folders, Recently forgotten, Remember something,
+/// Forget -- each a box of its own (shell.css:26086-26120), each memory a card of its own (`.lc-memory`).
 fn memory_screen(s: &State, p: &Palette) -> El {
     let panel = &s.people_panel;
     let l = crate::look::controls::Look::new(p.dark);
-    let card = || col().w_full().max_w(680.0).gap(10.0).padding(16.0).radius(10.0).border(1.0, l.c("border-hairline")).fill(l.c("bg-raised"));
-    let heading = |words: String| text(words).font(rune::TextStyle::new(14.5, 500.0)).color(l.c("text-name"));
-    let lede = |words: &str| text(words.to_owned()).font(l.ty.body).color(l.c("text-secondary")).w_full().wrap();
-    let note = |words: &str| text(words.to_owned()).font(l.ty.body).color(l.c("text-muted")).w_full().wrap();
+    let ink = l.c("text-primary");
+    // `.lc-screen__scroll:has(.lc-memoryform) > .lc-settings__section` (shell.css:26086-26094): a 680 column, 20 under
+    // each, padded 14/16, radius 12, a 3.5% wash of the primary ink and a 0.5 ring of 7%.
+    let card = |key: &str| {
+        col()
+            .key(key.to_owned())
+            .w_full()
+            .max_w(MEMORY_SECTION.0)
+            .mb(MEMORY_SECTION.1)
+            .py(MEMORY_SECTION.2)
+            .px(MEMORY_SECTION.3)
+            .radius(MEMORY_SECTION.4)
+            .fill(ink.alpha(ink.a * 0.035))
+            .border(0.5, ink.alpha(ink.a * 0.07))
+    };
+    // The heading 13/600, 4 above what follows (shell.css:26096-26100); lede and notes 12.5/1.45 secondary (26102-26107).
+    let heading = |words: String| text(words).font(rune::TextStyle::new(13.0, 600.0)).color(l.c("text-primary")).mb(4.0);
+    let small = rune::TextStyle::new(12.5, 400.0).lh(12.5 * 1.45);
+    let lede = |words: &str| text(words.to_owned()).font(small).color(l.c("text-secondary")).w_full().wrap().mb(l.t.px("space-4"));
+    let note = |words: &str| text(words.to_owned()).font(small).color(l.c("text-secondary")).w_full().wrap();
     let memories: Vec<&Value> = panel.memories["memories"].as_array().into_iter().flatten().collect();
     let id_texts: Vec<(&str, &str)> = memories
         .iter()
         .filter(|m| m["status"] != "proposed")
         .filter_map(|m| Some((m["memoryId"].as_str()?, m["text"].as_str()?)))
         .collect();
+    let workspace = current_workspace_id(s);
     let proposed: Vec<&Value> = memories.iter().filter(|m| m["status"] == "proposed").copied().collect();
-    let here: Vec<&Value> = memories
-        .iter()
-        .filter(|m| m["status"] != "proposed" && m["scope"] != "global")
-        .copied()
-        .collect();
-    let everywhere: Vec<&Value> = memories
-        .iter()
-        .filter(|m| m["status"] != "proposed" && m["scope"] == "global")
-        .copied()
-        .collect();
-    let kept = here.len() + everywhere.len();
-    let about_you_waiting = panel.team["settings"]["aboutYouSuggestions"].as_array().map_or(0, Vec::len);
+    // MemoryScreen.tsx:120-123: kept ones, this folder's, everywhere, and other folders'.
+    let is_kept = |m: &Value| m["status"] == "kept";
+    let ours = |m: &Value| m["scope"] == "workspace" && workspace.as_deref().is_some_and(|w| m["workspaceId"] == w);
+    let here: Vec<&Value> = memories.iter().copied().filter(|m| is_kept(m) && ours(m)).collect();
+    let everywhere: Vec<&Value> = memories.iter().copied().filter(|m| is_kept(m) && m["scope"] == "global").collect();
+    let elsewhere: Vec<&Value> = memories.iter().copied().filter(|m| is_kept(m) && m["scope"] == "workspace" && !ours(m)).collect();
+    let kept = here.len() + everywhere.len() + elsewhere.len();
+    let suggestions: Vec<&Value> = panel.team["settings"]["aboutYouSuggestions"].as_array().into_iter().flatten().collect();
+    let about_you_waiting = suggestions.len();
     let waiting_count = proposed.len() + about_you_waiting;
     let mode = panel.memory_mode.as_str();
-    let mut out = col().w_full().gap(14.0).child(
-        row()
-            .w_full()
-            .gap(10.0)
-            .center_y()
-            .pt(6.0)
-            .child(text("Memory").font(rune::TextStyle::new(20.0, 600.0)).color(p.text))
-            .child(
-                text(format!(
-                    "{}{}{}",
-                    if kept == 0 {
-                        "nothing remembered yet".to_owned()
-                    } else {
-                        format!("{kept} remembered")
-                    },
-                    if waiting_count > 0 {
-                        format!(" · {waiting_count} waiting for you")
-                    } else {
-                        String::new()
-                    },
-                    if mode == "off" { " · off" } else { "" }
-                ))
-                .font(type_::LABEL)
-                .color(p.muted),
-            ),
-    );
+    // `.lc-screen__header` (shell.css:11529-11538): 60 high, the chrome, a hairline under it, 24 across, the title
+    // (20/650, shell.css:26130-26135) and the meta (13, the interface face, muted, shell.css:25967-25972).
+    let header = row()
+        .key("memory-header")
+        .w_full()
+        .h(60.0)
+        .px(l.t.px("space-7"))
+        .gap(l.t.px("space-5"))
+        .center_y()
+        .fill(l.c("bg-chrome"))
+        .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
+        .border_layout()
+        .child(text("Memory").key("memory-title").font(crate::conversation_board::SCREEN_TITLE).color(l.c("text-primary")))
+        .child(
+            text(format!(
+                "{}{}{}",
+                if kept == 0 { "nothing remembered yet".to_owned() } else { format!("{kept} remembered") },
+                if waiting_count > 0 { format!(" · {waiting_count} waiting for you") } else { String::new() },
+                if mode == "off" { " · off" } else { "" }
+            ))
+            .key("memory-meta")
+            .font(crate::conversation_board::SCREEN_META)
+            .color(l.c("text-muted")),
+        );
+    let mut out = col().key("memory-scroll").w_full().pt(14.0).px(l.t.px("space-7")).pb(22.0);
 
     // What a teammate's reply just did to memory. One that points at something waiting goes once nothing does; one
     // about what already happened stays until dismissed (0.372: it stayed, pointing at a section that was gone).
@@ -1526,306 +1547,111 @@ fn memory_screen(s: &State, p: &Palette) -> El {
         out = out.child(
             row()
                 .w_full()
-                .max_w(680.0)
+                .max_w(MEMORY_SECTION.0)
+                .mb(l.t.px("space-3"))
                 .gap(8.0)
                 .center_y()
                 .key("memory-notice")
-                .child(text(notice.to_owned()).font(l.ty.body).color(l.c("text-primary")).grow(1.0).shrink().wrap())
-                .child(button("Dismiss", p).key("memory-notice-dismiss").on_press(|s: &mut State| {
+                .child(text(notice.to_owned()).font(l.ty.body).color(l.c("text-secondary")).grow(1.0).shrink().wrap())
+                .child(crate::look::controls::ghost_button(&l, "Dismiss").key("memory-notice-dismiss").on_press(|s: &mut State| {
                     s.people_panel.memory_notice = None;
                     s.people_panel.memory_notice_waits = false;
                 })),
         );
     }
 
-    // About you, with the suggestions waiting for it.
-    let mut about = card()
-        .key("memory-about")
-        .child(heading("About you".into()))
-        .child(lede("Every teammate reads this before each run, on every runtime — how you like to work, what to always or never do. Only you change it."))
-        .child(
-            text_input(&panel.note, type_::BODY)
-                .key("about-you")
-                .label("About you")
-                .w_full()
-                .min_h(72.0)
-                .padding(10.0)
-                .radius(8.0)
-                .fill(p.field)
-                .border(1.0, l.c("border-control"))
-                .color(p.text)
-                .placeholder("For example: I read diffs, not long explanations. Keep answers short. Ask before deleting anything.", p.muted)
-                .on_edit(|s: &mut State| &mut s.people_panel.note),
-        )
-        .child(row().w_full().justify_end().child(button("Save", p).on_press(|s: &mut State| {
-            let result = s.data.as_ref().ok_or("No native data folder".into()).and_then(|store| people::settings(store, &s.people_panel.note.text, None));
-            done(s, result);
-        })));
-    for suggestion in panel.team["settings"]["aboutYouSuggestions"].as_array().into_iter().flatten() {
-        let id = suggestion["id"].clone();
-        let mut actions = row().gap(6.0);
-        for (label, add) in [("Add to About you", true), ("Dismiss", false)] {
-            let id = id.clone();
-            actions = actions.child(button(label, p).on_press(move |s: &mut State| {
-                let all = s.people_panel.team["settings"]["aboutYouSuggestions"].as_array().cloned().unwrap_or_default();
-                let line = all.iter().find(|r| r["id"] == id).and_then(|r| r["text"].as_str()).unwrap_or("").to_owned();
-                let rest: Vec<_> = all.into_iter().filter(|r| r["id"] != id).collect();
-                let text_now = if add { format!("{}\n{}", s.people_panel.note.text, line) } else { s.people_panel.note.text.clone() };
-                let result = s.data.as_ref().ok_or("No native data folder".into()).and_then(|store| people::settings(store, &text_now, Some(rest)));
-                done(s, result);
-            }));
-        }
-        about = about.child(
-            col()
-                .w_full()
-                .gap(6.0)
-                .padding(10.0)
-                .radius(8.0)
-                .fill(l.c("hover-surface"))
-                .child(text(suggestion["text"].as_str().unwrap_or("").to_owned()).font(l.ty.control).color(l.c("text-primary")).w_full().wrap())
-                .child(actions),
-        );
-    }
-    out = out.child(about);
+    let row_of = |memory: &Value| memory_row(s, memory, &id_texts, &l);
 
-    // The memories, in waiting, this folder and everywhere.
-    let row_of = |memory: &Value| {
-        let id = memory["memoryId"].as_str().unwrap_or("").to_owned();
-        let body_text = memory["text"].as_str().unwrap_or("").to_owned();
-        let is_proposed = memory["status"] == "proposed";
-        let enabled = memory["enabled"] != false;
-        let text_color = if enabled { l.c("text-primary") } else { l.c("text-muted") };
-
-        let lead = if is_proposed {
-            el()
-                .key(format!("memory-suggested-{id}"))
-                .pt(2.0)
-                .child(crate::look::controls::glyph(&l, &crate::look::icons::SPARK, 14.0, Some(l.c("text-muted"))))
-                .a11y_hidden()
-        } else {
-            let id_toggle = id.clone();
-            crate::look::controls::switch(
-                &l,
-                enabled,
-                if enabled { "Switch this memory off" } else { "Switch this memory on" },
-                false,
-            )
-            .key(format!("memory-switch-{id}"))
-            .on_press(move |s: &mut State| action(s, &id_toggle, "toggle"))
-        };
-
-        let mut body = col().grow(1.0).shrink().gap(4.0);
-        if let Some(merges) = memory["merges"].as_array() {
-            body = body.child(
-                row()
-                    .w_full()
-                    .wrap()
-                    .child(text("Wants to merge these into one: ").font(l.ty.control).color(l.c("text-secondary")))
-                    .child(text(body_text.clone()).font(l.ty.control).color(text_color)),
-            );
-            for mid in merges {
-                let old = mid
-                    .as_str()
-                    .and_then(|target| id_texts.iter().find(|(k, _)| *k == target).map(|(_, t)| *t))
-                    .unwrap_or("no longer kept");
-                body = body.child(text(format!("Now: {old}")).font(type_::LABEL).color(l.c("text-muted")).w_full().wrap());
-            }
-        } else if memory["forgets"].as_str().is_some() {
-            body = body.child(
-                row()
-                    .w_full()
-                    .wrap()
-                    .child(text("Wants to forget this: ").font(l.ty.control).color(l.c("text-secondary")))
-                    .child(text(body_text.clone()).font(l.ty.control).color(text_color)),
-            );
-            if let Some(reason) = memory["reason"].as_str() {
-                let readable = locust_core::memory_tidy::readable_reason(reason, &id_texts);
-                body = body.child(text(format!("Why: {readable}")).font(type_::LABEL).color(l.c("text-muted")).w_full().wrap());
-            }
-        } else if let Some(replaces) = memory["replaces"].as_str() {
-            let old = id_texts
-                .iter()
-                .find(|(k, _)| *k == replaces)
-                .map(|(_, t)| *t)
-                .unwrap_or("no longer kept");
-            body = body
-                .child(
-                    row()
-                        .w_full()
-                        .wrap()
-                        .child(text("Wants to change this to: ").font(l.ty.control).color(l.c("text-secondary")))
-                        .child(text(body_text.clone()).font(l.ty.control).color(text_color)),
-                )
-                .child(text(format!("Now: {old}")).font(type_::LABEL).color(l.c("text-muted")).w_full().wrap());
-        } else {
-            body = body.child(text(body_text.clone()).font(l.ty.control).color(text_color).w_full().wrap());
-        }
-
-        if let Some(previous) = memory["previousText"].as_str()
-            && previous != body_text
-        {
-            let id_back = id.clone();
-            let prev_owned = previous.to_owned();
-            body = body.child(
-                row()
-                    .w_full()
-                    .gap(6.0)
-                    .center_y()
-                    .wrap()
-                    .child(text(format!("Was: {previous}")).font(type_::LABEL).color(l.c("text-muted")).wrap())
-                    .child(
-                        button("Put it back", p)
-                            .key(format!("memory-put-back-{id}"))
-                            .on_press(move |s: &mut State| {
-                                let result = s
-                                    .data
-                                    .as_ref()
-                                    .ok_or("No native data folder".into())
-                                    .and_then(|store| people::change_memory(store, &id_back, "edit", Some(&prev_owned)));
-                                done(s, result);
-                            }),
-                    ),
-            );
-        }
-
-        let editing = panel.editing.as_deref() == Some(id.as_str());
-        if !is_proposed && !editing {
-            let tracking = panel.memories["briefTrackingSince"].as_str();
-            if let Some(days) = people::days_unused(memory, tracking, chrono::Utc::now()) {
-                body = body.child(note(&format!("No teammate has been given this in {days} days.")).key(format!("memory-unused-{id}")));
-            }
-            if let Some(files) = panel.changed_since.get(&id).filter(|f| !f.is_empty()) {
-                body = body.child(
-                    note(&format!("May be out of date: {}.", locust_core::memory_file::out_of_date(files)))
-                        .key(format!("memory-stale-{id}")),
-                );
-            }
-        }
-        let writer = memory["updatedBy"]["name"]
-            .as_str()
-            .or_else(|| memory["by"]["name"].as_str())
-            .unwrap_or("");
-        let ws_name = memory["workspaceName"].as_str().unwrap_or("");
-        let scope_part = if memory["scope"] == "global" {
-            if ws_name.is_empty() { "everywhere".to_owned() } else { format!("everywhere, from {ws_name}") }
-        } else {
-            ws_name.to_owned()
-        };
-        let when_part = if let Some(updated_at) = memory["updatedAt"].as_str() {
-            let short = crate::memory_card::when_short(updated_at);
-            if short.is_empty() { String::new() } else { format!("changed {short}") }
-        } else {
-            crate::memory_card::when_short(memory["createdAt"].as_str().unwrap_or(""))
-        };
-        let meta: Vec<String> = [writer.to_owned(), scope_part, when_part]
-            .into_iter()
-            .filter(|part| !part.is_empty())
-            .collect();
-        if !meta.is_empty() {
-            body = body.child(text(meta.join(" · ")).font(type_::LABEL).color(l.c("text-muted")));
-        }
-
-        let mut actions = row().gap(6.0).pt(2.0);
-        if is_proposed {
-            let (keep_label, drop_label) = if memory.get("merges").is_some_and(|v| !v.is_null()) {
-                ("Merge them", "Keep them apart")
-            } else if memory.get("forgets").is_some_and(|v| !v.is_null()) {
-                ("Forget it", "Keep it")
-            } else if memory.get("replaces").is_some_and(|v| !v.is_null()) {
-                ("Keep the change", "Keep the old one")
-            } else {
-                ("Keep", "Forget")
-            };
-            let id_keep = id.clone();
-            let id_drop = id.clone();
-            actions = actions
-                .child(
-                    button(keep_label, p)
-                        .key(format!("memory-keep-{id}"))
-                        .on_press(move |s: &mut State| action(s, &id_keep, "keep")),
-                )
-                .child(
-                    button(drop_label, p)
-                        .key(format!("memory-drop-{id}"))
-                        .on_press(move |s: &mut State| action(s, &id_drop, "remove")),
-                );
-        } else {
-            for (label, act) in [("Edit", "edit"), ("Remove", "remove")] {
-                let id = id.clone();
-                actions = actions.child(button(label, p).on_press(move |s: &mut State| {
-                    if act == "edit" && s.people_panel.editing.as_deref() != Some(&id) {
-                        if let Some(m) = s.people_panel.memories["memories"].as_array().and_then(|r| r.iter().find(|m| m["memoryId"] == id)) {
-                            s.people_panel.memory = field(m["text"].as_str().unwrap_or(""));
-                            s.people_panel.editing = Some(id.clone());
-                        }
-                    } else {
-                        action(s, &id, act);
-                        s.people_panel.editing = None;
-                    }
-                }));
-            }
-        }
-
-        row()
-            .w_full()
-            .gap(10.0)
-            .py(8.0)
-            .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline"))
-            .child(lead)
-            .child(body.child(actions))
-    };
-
-    if !proposed.is_empty() {
-        let mut waiting_card = card().key("memory-waiting").child(heading("Waiting for you".into()));
+    // What needs an answer, first (MemoryScreen.tsx:391-412): the About-you suggestions, then the proposals.
+    if waiting_count > 0 {
+        let mut waiting_card = card("memory-waiting").child(heading("Waiting for you".into()));
         if proposed.len() >= 2 {
-            let proposed_ids: Vec<String> = proposed
-                .iter()
-                .filter_map(|m| m["memoryId"].as_str().map(str::to_owned))
-                .collect();
+            let proposed_ids: Vec<String> = proposed.iter().filter_map(|m| m["memoryId"].as_str().map(str::to_owned)).collect();
             waiting_card = waiting_card.child(
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .center_y()
+                memory_form_row(&l)
                     .child(note("Anything you keep can be put back.").grow(1.0).shrink())
-                    .child(
-                        button(&format!("Keep all {}", proposed.len()), p)
-                            .key("memory-keep-all")
-                            .on_press(move |s: &mut State| {
-                                let result = match s.data.as_ref() {
-                                    None => Err("Native data folder could not be determined.".into()),
-                                    Some(store) => {
-                                        match crate::memory_card::keep_every(&proposed_ids, |id| {
-                                            people::change_memory(store, id, "keep", None).err()
-                                        }) {
-                                            Some(err) => Err(err),
-                                            None => Ok(()),
-                                        }
-                                    }
-                                };
-                                done(s, result);
-                            }),
-                    ),
+                    .child(crate::look::controls::ghost_button(&l, &format!("Keep all {}", proposed.len())).key("memory-keep-all").on_press(move |s: &mut State| {
+                        let result = match s.data.as_ref() {
+                            None => Err("Native data folder could not be determined.".into()),
+                            Some(store) => match crate::memory_card::keep_every(&proposed_ids, |id| people::change_memory(store, id, "keep", None).err()) {
+                                Some(err) => Err(err),
+                                None => Ok(()),
+                            },
+                        };
+                        done(s, result);
+                    })),
             );
         }
-        for m in proposed {
-            waiting_card = waiting_card.child(row_of(m));
+        let mut list = memory_list(&l, "memory-waiting-list");
+        for suggestion in &suggestions {
+            list = list.child(suggestion_row(suggestion, &l));
         }
-        out = out.child(waiting_card);
+        for m in &proposed {
+            list = list.child(row_of(m));
+        }
+        out = out.child(waiting_card.child(list));
     }
 
-    // How memory is kept: below what is waiting, so a person sent to answer arrives at the answers first (0.372).
-    let mut modes = row().gap(6.0);
-    for (value, label) in [("auto", crate::workspace_settings::MEMORY_KEEP), ("ask", crate::workspace_settings::MEMORY_ASK), ("off", crate::workspace_settings::MEMORY_OFF)] {
-        let on = mode == value || (value == "auto" && !matches!(mode, "ask" | "off"));
-        modes = modes.child(crate::look::controls::chip(&l, label, on).key(format!("memory-mode-{value}")).on_press(move |s: &mut State| set_memory_mode(s, value)));
-    }
+    // About you (MemoryScreen.tsx:584-646): the box four rows, the status line at the left, and a primary Save that is
+    // off until something changed and reads Remove when the note is emptied.
+    let saved = panel.team["settings"]["aboutYou"].as_str().unwrap_or("").to_owned();
+    let draft = panel.note.text.clone();
+    let changed = draft.trim() != saved.trim();
+    let left = ABOUT_YOU_MAX as i64 - draft.chars().count() as i64;
+    let status = match &panel.about_said {
+        Some((said, _)) => said.clone(),
+        None if left < 200 => format!("{left} characters left"),
+        None => String::new(),
+    };
+    let refused = panel.about_said.as_ref().is_some_and(|(_, refused)| *refused);
+    let save_words = if draft.trim().is_empty() && !saved.is_empty() { "Remove" } else { "Save" };
     out = out.child(
-        card()
-            .key("memory-mode")
+        card("memory-about")
+            .child(heading("About you".into()))
+            .child(lede("Every teammate reads this before each run, on every runtime — how you like to work, what to always or never do. Only you change it."))
+            .child(
+                col()
+                    .w_full()
+                    .gap(l.t.px("space-2"))
+                    .child(
+                        memory_textarea(&l, &panel.note)
+                            .key("about-you")
+                            .label("About you")
+                            // `.lc-aboutyou__text` (shell.css:3898-3901): five lines and a half of the box's own size.
+                            .min_h(5.0 * 1.5 * l.t.px("text-control") + 2.0 * l.t.px("space-3"))
+                            .placeholder("For example: I read diffs, not long explanations. Keep answers short. Ask before deleting anything.", l.c("text-muted"))
+                            .on_edit(|s: &mut State| {
+                                s.people_panel.about_said = None;
+                                &mut s.people_panel.note
+                            }),
+                    )
+                    .child(
+                        memory_form_row(&l)
+                            .child(text(status).key("about-you-status").role("status").font(small).color(if refused { l.c("amber-text") } else { l.c("text-secondary") }).grow(1.0).shrink().wrap())
+                            .child(
+                                crate::look::controls::primary_button(&l, save_words, !changed).key("about-you-save").on_press(move |s: &mut State| {
+                                    let text_now = s.people_panel.note.text.trim().to_owned();
+                                    let result = s.data.as_ref().ok_or("No native data folder".into()).and_then(|store| people::settings(store, &text_now, None));
+                                    s.people_panel.about_said = Some(match &result {
+                                        Err(e) => (e.clone(), true),
+                                        Ok(()) if text_now.is_empty() => ("Removed. Teammates are no longer given a note about you.".into(), false),
+                                        Ok(()) => ("Saved. Every teammate reads this from their next run.".into(), false),
+                                    });
+                                    done(s, result);
+                                }),
+                            ),
+                    ),
+            ),
+    );
+
+    // How memory is kept (MemoryScreen.tsx:414-437): a segmented choice of three.
+    let modes: Vec<(&str, &str)> = vec![("auto", crate::workspace_settings::MEMORY_KEEP), ("ask", crate::workspace_settings::MEMORY_ASK), ("off", crate::workspace_settings::MEMORY_OFF)];
+    let chosen = if matches!(mode, "ask" | "off") { mode } else { "auto" };
+    out = out.child(
+        card("memory-mode")
             .child(heading("How memory is kept".into()))
             .child(lede("Every teammate in a folder reads what is remembered for that folder and everything marked everywhere. A teammate writes a memory by ending a reply with one; you can also write one below. Nothing here is uploaded: memory lives in Locust's own data on this machine."))
-            .child(modes)
+            .child(segmented(&l, "How a teammate's memory is treated", "memory-mode-choice", "memory-mode", &modes, chosen, |s: &mut State, value: &'static str| set_memory_mode(s, value)))
             .child(note(match mode {
                 "ask" => "A memory a teammate writes, changes or forgets waits below until you answer it.",
                 "off" => "Teammates are not told what is remembered and cannot write memory. What is kept stays here.",
@@ -1833,148 +1659,141 @@ fn memory_screen(s: &State, p: &Palette) -> El {
             })),
     );
 
-
     let folder_name = s.home.folder_path.as_deref().and_then(|f| f.trim_end_matches('/').rsplit('/').next()).unwrap_or("no folder").to_owned();
-    let mut here_card = card().key("memory-here").child(heading(format!("This folder · {folder_name}")));
+    let mut here_card = card("memory-here").child(heading(format!("This folder · {folder_name}")));
     let kept_here = tidy_kept_here(s);
     if tidy_available(s, kept_here) {
-        let nudge = if kept_here > locust_core::memory_tidy::TIDY_NUDGE_AT {
-            format!("{kept_here} memories here. ")
-        } else {
-            String::new()
-        };
+        let nudge = if kept_here > locust_core::memory_tidy::TIDY_NUDGE_AT { format!("{kept_here} memories here. ") } else { String::new() };
         here_card = here_card.child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
+            memory_form_row(&l)
                 .child(note(&format!("{nudge}A teammate reads them and suggests merges and retirements; nothing changes until you keep it.")).grow(1.0).shrink())
-                .child(button("Tidy up…", p).key("memory-tidy").expanded(panel.tidy_menu_open)
-                    .on_press(|s: &mut State| s.people_panel.tidy_menu_open = !s.people_panel.tidy_menu_open)),
+                .child(
+                    crate::look::controls::ghost_button(&l, "Tidy up…")
+                        .key("memory-tidy")
+                        .expanded(panel.tidy_menu_open)
+                        .on_press(|s: &mut State| s.people_panel.tidy_menu_open = !s.people_panel.tidy_menu_open),
+                ),
         );
         if panel.tidy_menu_open {
-            let mut menu = col().key("memory-tidy-menu").gap(4.0).padding(8.0)
-                .radius(8.0).border(1.0, l.c("border-hairline"))
-                .child(heading("Tidy up with".into()));
+            let mut menu = col().key("memory-tidy-menu").gap(4.0).padding(8.0).radius(8.0).border(1.0, l.c("border-hairline")).child(heading("Tidy up with".into()));
             let mut teammates = tidy_teammates(s).peekable();
             if teammates.peek().is_none() {
-                menu = menu.child(button("Add a teammate first", p).disabled(true))
-                    .child(note("A tidy pass is a teammate reading the memories."));
+                menu = menu.child(button("Add a teammate first", p).disabled(true)).child(note("A tidy pass is a teammate reading the memories."));
             }
             for teammate in teammates {
                 let id = teammate.id.clone();
-                menu = menu.child(
-                    button(&format!("Ask {}", teammate.name), p).key(format!("memory-tidy-with-{id}"))
-                        .on_press_tx(move |s: &mut State, tx: &mut Tx| ask_to_tidy(s, &id, tx)),
-                );
+                menu = menu.child(button(&format!("Ask {}", teammate.name), p).key(format!("memory-tidy-with-{id}")).on_press_tx(move |s: &mut State, tx: &mut Tx| ask_to_tidy(s, &id, tx)));
             }
             here_card = here_card.child(menu);
         }
     }
-    if here.is_empty() {
-        here_card = here_card.child(note("Nothing remembered for this folder yet."));
-    }
-    for m in here {
-        here_card = here_card.child(row_of(m));
-    }
+    here_card = if here.is_empty() {
+        here_card.child(note("Nothing remembered for this folder yet."))
+    } else {
+        here_card.child(here.iter().fold(memory_list(&l, "memory-here-list"), |list, m| list.child(row_of(m))))
+    };
     out = out.child(here_card);
-    let mut everywhere_card = card().key("memory-everywhere").child(heading("Everywhere".into()));
-    if everywhere.is_empty() {
-        everywhere_card = everywhere_card.child(note("Nothing remembered for every folder yet."));
-    }
-    for m in everywhere {
-        everywhere_card = everywhere_card.child(row_of(m));
-    }
-    // Writing one, and a rewrite of the one being edited.
-    everywhere_card = everywhere_card
-        .child(
-            text_input(&panel.memory, type_::BODY)
-                .label("Memory text")
-                .key("memory-text")
-                .w_full()
-                .padding(10.0)
-                .radius(8.0)
-                .fill(p.field)
-                .border(1.0, l.c("border-control"))
-                .color(p.text)
-                .placeholder("Something every teammate should remember", p.muted)
-                .on_edit(|s: &mut State| &mut s.people_panel.memory),
-        )
-        .child(
-            row()
-                .gap(6.0)
-                .child(button("Remember everywhere", p).on_press(|s: &mut State| {
-                    let result = s.data.as_ref().ok_or("No native data folder".into()).and_then(|store| {
-                        people::add_memory(store, &s.people_panel.memory.text, None, "global", "native", json!({"name":"you"}), "kept")
-                    });
-                    done(s, result);
-                }))
-                .child(button("Suggest rewrite", p).on_press(|s: &mut State| {
-                    let result = s.data.as_ref().ok_or("No native data folder".into()).and_then(|store| {
-                        let id = s.people_panel.editing.clone().ok_or("Choose Edit on a memory first.")?;
-                        let m = s.people_panel.memories["memories"]
-                            .as_array()
-                            .and_then(|rows| rows.iter().find(|m| m["memoryId"] == id))
-                            .ok_or("That memory no longer exists.")?;
-                        people::propose_tidy(store, m["workspaceId"].as_str().unwrap_or(""), &[id], &s.people_panel.memory.text, false)
-                    });
-                    done(s, result);
-                })),
+    let everywhere_card = card("memory-everywhere").child(heading("Everywhere".into()));
+    out = out.child(if everywhere.is_empty() {
+        everywhere_card.child(note("Nothing remembered for every folder yet."))
+    } else {
+        everywhere_card.child(everywhere.iter().fold(memory_list(&l, "memory-everywhere-list"), |list, m| list.child(row_of(m))))
+    });
+    // Other folders (MemoryScreen.tsx:468-474): only when there are some.
+    if !elsewhere.is_empty() {
+        out = out.child(
+            card("memory-elsewhere")
+                .child(heading("Other folders".into()))
+                .child(note("Remembered for folders Locust has been opened in. Teammates here do not read these."))
+                .child(elsewhere.iter().fold(memory_list(&l, "memory-elsewhere-list"), |list, m| list.child(row_of(m)))),
         );
-    out = out.child(everywhere_card);
+    }
 
-    // Recently forgotten, newest first, with the way back.
+    // Recently forgotten, newest first, with the way back (MemoryScreen.tsx:481-505).
     let forgotten: Vec<&Value> = panel.memories["forgotten"].as_array().into_iter().flatten().rev().collect();
     if !forgotten.is_empty() {
-        let mut held_card = card()
-            .key("memory-forgotten")
-            .child(heading("Recently forgotten".into()))
-            .child(note("Kept for 7 days, then gone for good. Teammates do not read these."));
+        let mut list = memory_list(&l, "memory-forgotten-list");
         for held in forgotten {
             let id = held["memory"]["memoryId"].as_str().unwrap_or("").to_owned();
-            held_card = held_card.child(
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .center_y()
-                    .py(4.0)
-                    .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline"))
+            list = list.child(
+                memory_card(&l, false)
+                    .key(format!("memory-forgotten-{id}"))
                     .child(
                         col()
                             .grow(1.0)
                             .shrink()
-                            .gap(2.0)
-                            .child(text(held["memory"]["text"].as_str().unwrap_or("").to_owned()).font(l.ty.control).color(l.c("text-muted")).w_full().wrap())
-                            .child(text(forgotten_meta(held)).font(l.ty.mono).color(l.c("text-muted")).w_full().wrap()),
+                            .min_w(0.0)
+                            .gap(l.t.px("space-1"))
+                            .child(text(held["memory"]["text"].as_str().unwrap_or("").to_owned()).font(memory_text(&l)).color(l.c("text-muted")).w_full().wrap_anywhere())
+                            .child(text(forgotten_meta(held)).font(MEMORY_META).color(l.c("text-muted")).w_full().wrap()),
                     )
-                    .child(button("Restore", p).key(format!("memory-restore-{id}")).on_press(move |s: &mut State| action(s, &id, "restore"))),
+                    .child(crate::look::controls::ghost_button(&l, "Restore").key(format!("memory-restore-{id}")).on_press(move |s: &mut State| action(s, &id, "restore"))),
             );
         }
-        out = out.child(held_card);
+        out = out.child(card("memory-forgotten").child(heading("Recently forgotten".into())).child(note("Kept for 7 days, then gone for good. Teammates do not read these.")).child(list));
     }
 
+    // Remember something (MemoryScreen.tsx:507-538): two rows, the count from 240, where it applies, and Remember.
+    let draft_len = panel.memory.text.chars().count();
+    let mut form = col().key("memory-form").w_full().gap(l.t.px("space-2")).child(
+        memory_textarea(&l, &panel.memory)
+            .label("What to remember")
+            .key("memory-text")
+            .min_h(textarea_rows(2))
+            .placeholder("One sentence, specific enough to act on", l.c("text-muted"))
+            .on_edit(|s: &mut State| &mut s.people_panel.memory),
+    );
+    if let Some(count) = length_left(draft_len, &l) {
+        form = form.child(count);
+    }
+    let scope = if panel.memory_everywhere { "global" } else { "workspace" };
+    form = form.child(
+        memory_form_row(&l)
+            .child(segmented(&l, "Where it applies", "memory-scope", "memory-scope", &[("workspace", "This folder"), ("global", "Everywhere")], scope, |s: &mut State, value: &'static str| {
+                s.people_panel.memory_everywhere = value == "global";
+            }))
+            .child(el().grow(1.0))
+            .child(crate::look::controls::primary_button(&l, "Remember", panel.memory.text.trim().is_empty()).key("memory-remember").on_press(move |s: &mut State| {
+                let words = s.people_panel.memory.text.trim().to_owned();
+                if words.is_empty() {
+                    return;
+                }
+                let global = s.people_panel.memory_everywhere;
+                let workspace = current_workspace_id(s);
+                let name = s.home.folder_path.as_deref().and_then(|f| std::path::Path::new(f).file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let result = s.data.as_ref().ok_or("No native data folder".into()).and_then(|store| match (global, workspace) {
+                    (false, None) => Err("Open a folder first: a memory for this folder needs one.".into()),
+                    (false, Some(ws)) => people::add_memory_in(store, &words, None, "workspace", &ws, &name, json!({"name":"you"}), "kept", None).map(|_| ()),
+                    (true, Some(ws)) => people::add_memory_in(store, &words, None, "global", &ws, &name, json!({"name":"you"}), "kept", None).map(|_| ()),
+                    (true, None) => people::add_memory(store, &words, None, "global", "native", json!({"name":"you"}), "kept"),
+                });
+                if result.is_ok() {
+                    s.people_panel.memory = TextEdit::default();
+                }
+                done(s, result);
+            })),
+    );
+    out = out.child(card("memory-remember-section").child(heading("Remember something".into())).child(form));
+
     // Forget: everything for this folder, or everything. Held in Recently forgotten, so the confirm says so (A1.8).
-    if kept + waiting_count > about_you_waiting {
+    if kept + proposed.len() > 0 {
         let folder = current_workspace_id(s);
         let folder_name = s.home.folder_path.as_deref().and_then(|f| std::path::Path::new(f).file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let mut forget_card = card().key("memory-forget").child(heading("Forget".into()));
+        let mut forget_card = card("memory-forget").child(heading("Forget".into()));
         match panel.confirming_clear {
             None => {
-                let mut buttons = row().gap(6.0);
+                let mut buttons = memory_form_row(&l);
                 if folder.is_some() {
-                    buttons = buttons.child(button("Forget everything for this folder", p).key("memory-forget-folder").on_press(|s: &mut State| s.people_panel.confirming_clear = Some("workspace")));
+                    buttons = buttons.child(crate::look::controls::ghost_button(&l, "Forget everything for this folder").key("memory-forget-folder").on_press(|s: &mut State| s.people_panel.confirming_clear = Some("workspace")));
                 }
-                forget_card = forget_card.child(buttons.child(button("Forget everything", p).key("memory-forget-all").on_press(|s: &mut State| s.people_panel.confirming_clear = Some("all"))));
+                forget_card = forget_card.child(buttons.child(crate::look::controls::ghost_button(&l, "Forget everything").key("memory-forget-all").on_press(|s: &mut State| s.people_panel.confirming_clear = Some("all"))));
             }
             Some(scope) => {
                 let what = if scope == "all" { "Every memory, every folder, forgotten. ".to_owned() } else { format!("Everything remembered for {folder_name}, forgotten. ") };
                 forget_card = forget_card.child(
-                    row()
-                        .w_full()
-                        .gap(8.0)
-                        .center_y()
-                        .child(text(format!("{what}You can restore them from Recently forgotten for 7 days.")).key("memory-forget-confirm").font(l.ty.body).color(l.c("text-secondary")).grow(1.0).shrink().wrap())
-                        .child(button("Yes, forget", p).key("memory-forget-yes").on_press(move |s: &mut State| {
+                    memory_form_row(&l)
+                        .child(note(&format!("{what}You can restore them from Recently forgotten for 7 days.")).key("memory-forget-confirm").grow(1.0).shrink())
+                        .child(crate::look::controls::button(&l, "Yes, forget", crate::look::controls::Tone::Active, false).key("memory-forget-yes").on_press(move |s: &mut State| {
                             s.people_panel.confirming_clear = None;
                             let folder = if scope == "all" { None } else { current_workspace_id(s) };
                             if scope != "all" && folder.is_none() {
@@ -1983,13 +1802,379 @@ fn memory_screen(s: &State, p: &Palette) -> El {
                             let result = s.data.as_ref().ok_or("No native data folder".into()).and_then(|store| people::clear_memories(store, folder.as_deref()).map(|_| ()));
                             done(s, result);
                         }))
-                        .child(button("Cancel", p).key("memory-forget-cancel").on_press(|s: &mut State| s.people_panel.confirming_clear = None)),
+                        .child(crate::look::controls::ghost_button(&l, "Cancel").key("memory-forget-cancel").on_press(|s: &mut State| s.people_panel.confirming_clear = None)),
                 );
             }
         }
         out = out.child(forget_card);
     }
-    out
+    col().key("memory-screen").w_full().child(header).child(out)
+}
+
+
+/// The memory section's box: (max width, gap under, padding down, padding across, radius), shell.css:26086-26094.
+const MEMORY_SECTION: (f32, f32, f32, f32, f32) = (680.0, 20.0, 14.0, 16.0, 12.0);
+/// `.lc-memory__meta` as the later rule draws it (shell.css:26111-26116): the interface face at 12.
+const MEMORY_META: rune::TextStyle = rune::TextStyle::new(12.0, 400.0);
+/// `MAX_ABOUT_YOU` (shared/about-you.ts).
+const ABOUT_YOU_MAX: usize = 2000;
+/// `BOT_SIZE.memoryAuthor` (botSizes.ts:47).
+const MEMORY_AUTHOR: f32 = 18.0;
+
+/// `.lc-memory__text`: no size of its own, so the screen's body (`--lc-text-body`, shell.css:28).
+fn memory_text(l: &crate::look::controls::Look) -> rune::TextStyle {
+    rune::TextStyle::new(l.t.px("text-body"), 400.0)
+}
+
+/// `.lc-memory__was` (shell.css:3739-3743): the description size.
+fn memory_was(l: &crate::look::controls::Look) -> rune::TextStyle {
+    rune::TextStyle::new(l.t.px("text-description"), 400.0)
+}
+
+/// `.lc-input:where(textarea)` (shell.css:10821-10844): 7 down and 11 across, 18 a line, the control size, radius-button,
+/// the card edge on the raised ground.
+fn memory_textarea(l: &crate::look::controls::Look, edit: &TextEdit) -> El {
+    text_input(edit, rune::TextStyle::new(l.t.px("text-control"), 400.0).lh(18.0))
+        .w_full()
+        .py(7.0)
+        .px(11.0)
+        .radius(l.t.px("radius-button"))
+        .fill(l.c("bg-raised"))
+        .border(1.0, l.c("border-card"))
+        .color(l.c("text-primary"))
+}
+
+/// A textarea's height at `rows` (`rows` lines of 18, 7 above and below, the 1px edge).
+fn textarea_rows(rows: u8) -> f32 {
+    f32::from(rows) * 18.0 + 2.0 * 7.0 + 2.0
+}
+
+/// `.lc-memorylist` (shell.css:3688-3692): a column, space-2 apart.
+fn memory_list(l: &crate::look::controls::Look, key: &str) -> El {
+    col().key(key.to_owned()).w_full().gap(l.t.px("space-2"))
+}
+
+/// `.lc-memoryform__row` (shell.css:3889-3894): wraps, centred, space-2 apart.
+fn memory_form_row(l: &crate::look::controls::Look) -> El {
+    row().w_full().flex_wrap().center_y().gap(l.t.px("space-2"))
+}
+
+/// `.lc-memory.is-proposed` (shell.css:3709-3711): a suggestion's edge is dashed.
+fn memory_edge_dashed(memory: &Value) -> bool {
+    memory["status"] == "proposed"
+}
+
+/// `.lc-memory.is-off .lc-memory__text` (shell.css:3704-3707): a switched-off memory's words are struck through.
+fn memory_struck(memory: &Value) -> bool {
+    memory["enabled"] == false
+}
+
+/// `.lc-memory` (shell.css:3694-3702): a card -- the card edge, radius-card, raised, padded space-3, space-3 between
+/// its parts -- with a dashed edge for a suggestion. (CSS draws `dashed` at the browser's own dash; Rune needs one: 3
+/// on, 3 off, as a 1px dashed edge is drawn.)
+fn memory_card(l: &crate::look::controls::Look, dashed: bool) -> El {
+    let card = row()
+        .w_full()
+        .items_start()
+        .gap(l.t.px("space-3"))
+        .padding(l.t.px("space-3"))
+        .radius(l.t.px("radius-card"))
+        .fill(l.c("bg-raised"))
+        .border(1.0, l.c("border-card"))
+        .border_layout();
+    if dashed { card.border_dash(3.0, 3.0) } else { card }
+}
+
+/// `LengthLeft` (MemoryScreen.tsx:653-661, `.lc-memorycount` shell.css:22378-22389): said from 240, 4 under the box,
+/// at the right, mono at the label size, amber when full.
+fn length_left(length: usize, l: &crate::look::controls::Look) -> Option<El> {
+    if length < 240 {
+        return None;
+    }
+    let (words, ink) = if length >= 300 { ("300 of 300: a memory is one or two sentences".to_owned(), l.c("amber")) } else { (format!("{length} of 300"), l.c("text-muted")) };
+    Some(row().w_full().mt(4.0).justify_end().child(text(words).key("memory-count").font(rune::TextStyle::new(l.t.px("text-mono-label"), 400.0).mono()).color(ink)))
+}
+
+/// `.lc-segmented` (shell.css:3608-3645): a track padded 2, radius 9, inset with a hairline; its segments 24 high, radius 7,
+/// space-5 across, muted 500, the chosen one primary on the thumb with its shadow.
+fn segmented(l: &crate::look::controls::Look, name: &str, track_key: &str, key: &str, choices: &[(&'static str, &'static str)], chosen: &str, pick: fn(&mut State, &'static str)) -> El {
+    let mut track = row()
+        .key(track_key.to_owned())
+        .role("radiogroup")
+        .label(name.to_owned())
+        .gap(2.0)
+        .padding(2.0)
+        .radius(9.0)
+        .fill(l.c("segment-track"))
+        .box_shadow(rune::Shadow { spread: 1.0, inset: true, color: l.c("border-hairline"), ..rune::Shadow::default() })
+        .center_y();
+    for &(value, label) in choices {
+        let on = value == chosen;
+        let mut segment = row()
+            .key(format!("{key}-{value}"))
+            .role("radio")
+            .label(label.to_owned())
+            .checked(on)
+            .focusable(true)
+            .min_w(34.0)
+            .h(24.0)
+            .px(l.t.px("space-5"))
+            .center()
+            .radius(7.0)
+            .child(text(label.to_owned()).font(rune::TextStyle::new(l.t.px("text-description"), 500.0)).color(if on { l.c("text-primary") } else { l.c("text-muted") }));
+        segment = if on { l.t.shadows("segment-thumb-shadow").into_iter().fold(segment.fill(l.c("segment-thumb")), El::box_shadow) } else { segment.hover(l.c("hover-surface")) };
+        track = track.child(segment.on_press(move |s: &mut State| pick(s, value)));
+    }
+    track
+}
+
+/// `.lc-memory__suggested` (shell.css:3847-3854): the spark, 14, in a 32 slot, 3 down, where a kept memory's switch is.
+fn memory_mark(l: &crate::look::controls::Look) -> El {
+    row().w(32.0).mt(3.0).justify_center().a11y_hidden().child(crate::look::controls::glyph(l, &crate::look::icons::SPARK, 14.0, Some(l.c("text-muted"))))
+}
+
+/// A memory's words, `lead` (what a suggestion asks, `.lc-memory__change`, muted) before them when there is one.
+fn memory_words(l: &crate::look::controls::Look, key: String, lead: Option<(String, &str)>, words: &str, ink: rune::Color, struck: bool) -> El {
+    let mut body = text(words.to_owned()).key(key).font(memory_text(l)).color(ink).shrink().min_w(0.0).wrap_anywhere();
+    if struck {
+        body = body.strike(0, words.len(), None);
+    }
+    match lead {
+        None => body.w_full(),
+        Some((lead_key, lead)) => row().w_full().flex_wrap().child(text(lead.to_owned()).key(lead_key).font(memory_text(l)).color(l.c("text-muted"))).child(body),
+    }
+}
+
+/// A teammate's suggestion for About you, in Waiting for you (MemoryScreen.tsx:333-358).
+fn suggestion_row(suggestion: &Value, l: &crate::look::controls::Look) -> El {
+    let id = suggestion["id"].clone();
+    let key = id.as_str().unwrap_or("").to_owned();
+    let when = crate::memory_card::when_short(suggestion["at"].as_str().unwrap_or(""));
+    let by = suggestion["by"].as_str().map(str::to_owned).or_else(|| suggestion["by"]["name"].as_str().map(str::to_owned)).unwrap_or_default();
+    let answer = |add: bool| {
+        let id = id.clone();
+        move |s: &mut State| {
+            let all = s.people_panel.team["settings"]["aboutYouSuggestions"].as_array().cloned().unwrap_or_default();
+            let line = all.iter().find(|r| r["id"] == id).and_then(|r| r["text"].as_str()).unwrap_or("").to_owned();
+            let rest: Vec<_> = all.into_iter().filter(|r| r["id"] != id).collect();
+            let saved = s.people_panel.team["settings"]["aboutYou"].as_str().unwrap_or("").to_owned();
+            let text_now = if !add { saved } else if saved.is_empty() { line } else { format!("{saved}\n{line}") };
+            let result = s.data.as_ref().ok_or("No native data folder".into()).and_then(|store| people::settings(store, &text_now, Some(rest)));
+            done(s, result);
+        }
+    };
+    memory_card(l, true)
+        .key(format!("memory-suggestion-{key}"))
+        .child(memory_mark(l))
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .gap(l.t.px("space-1"))
+                .child(memory_words(l, format!("memory-suggestion-text-{key}"), Some((format!("memory-suggestion-lead-{key}"), "Suggested for About you: ")), suggestion["text"].as_str().unwrap_or(""), l.c("text-primary"), false))
+                .child(text(format!("{by} · {when}")).font(MEMORY_META).color(l.c("text-muted")).w_full().wrap()),
+        )
+        .child(
+            row()
+                .gap(l.t.px("space-1"))
+                .child(crate::look::controls::button(l, "Add to About you", crate::look::controls::Tone::Active, false).key(format!("memory-suggestion-add-{key}")).on_press(answer(true)))
+                .child(crate::look::controls::ghost_button(l, "Dismiss").key(format!("memory-suggestion-dismiss-{key}")).on_press(answer(false))),
+        )
+}
+
+/// One memory as MemoryScreen's `row` draws it (MemoryScreen.tsx:165-326): the switch (or a suggestion's mark), the body
+/// -- the words, edited in place, the lines under them, the meta with the writer's face and the conversation -- and the
+/// answers at the row's right.
+fn memory_row(s: &State, memory: &Value, id_texts: &[(&str, &str)], l: &crate::look::controls::Look) -> El {
+    let panel = &s.people_panel;
+    let id = memory["memoryId"].as_str().unwrap_or("").to_owned();
+    let body_text = memory["text"].as_str().unwrap_or("").to_owned();
+    let is_proposed = memory["status"] == "proposed";
+    let enabled = memory["enabled"] != false;
+    let editing = panel.memory_editing.as_deref() == Some(id.as_str());
+    let muted = l.c("text-muted");
+    let ink = if enabled { l.c("text-primary") } else { muted };
+    let struck = memory_struck(memory);
+    let lead = if is_proposed {
+        memory_mark(l).key(format!("memory-suggested-{id}"))
+    } else {
+        let id_toggle = id.clone();
+        // `.lc-memory__switch` (shell.css:3820-3833): 32 by 18, 1 down.
+        crate::look::controls::switch(l, enabled, if enabled { "Switch this memory off" } else { "Switch this memory on" }, false)
+            .key(format!("memory-switch-{id}"))
+            .help(if enabled { "On: teammates read this" } else { "Off: kept, but not read" })
+            .mt(1.0)
+            .on_press(move |s: &mut State| action(s, &id_toggle, "toggle"))
+    };
+    let was = |words: String| text(words).font(memory_was(l)).color(muted).w_full().wrap();
+    let words_key = format!("memory-words-{id}");
+    let change_key = format!("memory-change-{id}");
+    let mut body = col().key(format!("memory-body-{id}")).grow(1.0).shrink().min_w(0.0).gap(l.t.px("space-1"));
+    if editing {
+        body = body.child(
+            memory_textarea(l, &panel.memory_edit)
+                .key(format!("memory-edit-{id}"))
+                .label("Memory text")
+                .min_h(textarea_rows(2))
+                .on_edit(|s: &mut State| &mut s.people_panel.memory_edit)
+                .on_input_key(|s: &mut State, event: &KeyEvent, _: &mut Tx| match event.key {
+                    Key::Escape => {
+                        s.people_panel.memory_editing = None;
+                        true
+                    }
+                    Key::Enter if !event.mods.shift => {
+                        save_memory_edit(s);
+                        true
+                    }
+                    _ => false,
+                }),
+        );
+        if let Some(count) = length_left(panel.memory_edit.text.chars().count(), l) {
+            body = body.child(count);
+        }
+    } else if let Some(merges) = memory["merges"].as_array() {
+        body = body.child(memory_words(l, words_key, Some((change_key, "Wants to merge these into one: ")), &body_text, ink, struck));
+        for mid in merges {
+            let old = mid.as_str().and_then(|target| id_texts.iter().find(|(k, _)| *k == target).map(|(_, t)| *t)).unwrap_or("no longer kept");
+            body = body.child(was(format!("Now: {old}")));
+        }
+    } else if memory["forgets"].as_str().is_some() {
+        body = body.child(memory_words(l, words_key, Some((change_key, "Wants to forget this: ")), &body_text, ink, struck));
+        if let Some(reason) = memory["reason"].as_str() {
+            body = body.child(was(format!("Why: {}", locust_core::memory_tidy::readable_reason(reason, id_texts))));
+        }
+    } else if let Some(replaces) = memory["replaces"].as_str() {
+        let old = id_texts.iter().find(|(k, _)| *k == replaces).map(|(_, t)| *t).unwrap_or("no longer kept");
+        body = body.child(memory_words(l, words_key, Some((change_key, "Wants to change this to: ")), &body_text, ink, struck)).child(was(format!("Now: {old}")));
+    } else {
+        body = body.child(memory_words(l, words_key, None, &body_text, ink, struck));
+    }
+    if !is_proposed && !editing {
+        let tracking = panel.memories["briefTrackingSince"].as_str();
+        if let Some(days) = people::days_unused(memory, tracking, chrono::Utc::now()) {
+            body = body.child(was(format!("No teammate has been given this in {days} days.")).key(format!("memory-unused-{id}")));
+        }
+    }
+    if !editing && let Some(files) = panel.changed_since.get(&id).filter(|f| !f.is_empty()) {
+        body = body.child(was(format!("May be out of date: {}.", locust_core::memory_file::out_of_date(files))).key(format!("memory-stale-{id}")).color(l.c("amber-text")));
+    }
+    if !editing
+        && let Some(previous) = memory["previousText"].as_str()
+        && previous != body_text
+    {
+        let id_back = id.clone();
+        let prev_owned = previous.to_owned();
+        body = body.child(
+            row()
+                .w_full()
+                .gap(4.0)
+                .center_y()
+                .flex_wrap()
+                .child(text(format!("Was: {previous}")).font(memory_was(l)).color(muted).shrink().min_w(0.0).wrap())
+                .child(link_words(l, format!("memory-put-back-{id}"), "Put it back", memory_was(l)).on_press(move |s: &mut State| {
+                    let result = s.data.as_ref().ok_or("No native data folder".into()).and_then(|store| people::change_memory(store, &id_back, "edit", Some(&prev_owned)));
+                    done(s, result);
+                })),
+        );
+    }
+    body = body.child(memory_meta(s, memory, &id, l));
+    // `.lc-memory__actions` (shell.css:3770-3774): at the row's right, space-1 apart; the yes is `lc-button is-active`,
+    // the rest `lc-ghostbutton` (MemoryScreen.tsx:295-325).
+    let mut actions = row().key(format!("memory-actions-{id}")).gap(l.t.px("space-1"));
+    if is_proposed {
+        let (keep_label, drop_label) = if memory.get("merges").is_some_and(|v| !v.is_null()) {
+            ("Merge them", "Keep them apart")
+        } else if memory.get("forgets").is_some_and(|v| !v.is_null()) {
+            ("Forget it", "Keep it")
+        } else if memory.get("replaces").is_some_and(|v| !v.is_null()) {
+            ("Keep the change", "Keep the old one")
+        } else {
+            ("Keep", "Forget")
+        };
+        let (id_keep, id_drop) = (id.clone(), id.clone());
+        actions = actions
+            .child(crate::look::controls::button(l, keep_label, crate::look::controls::Tone::Active, false).key(format!("memory-keep-{id}")).on_press(move |s: &mut State| action(s, &id_keep, "keep")))
+            .child(crate::look::controls::ghost_button(l, drop_label).key(format!("memory-drop-{id}")).on_press(move |s: &mut State| action(s, &id_drop, "remove")));
+    } else if editing {
+        let empty = panel.memory_edit.text.trim().is_empty();
+        actions = actions
+            .child(crate::look::controls::button(l, "Save", crate::look::controls::Tone::Active, empty).key(format!("memory-save-{id}")).on_press(save_memory_edit))
+            .child(crate::look::controls::ghost_button(l, "Cancel").key(format!("memory-cancel-{id}")).on_press(|s: &mut State| s.people_panel.memory_editing = None));
+    } else {
+        let (id_edit, id_remove, words_now) = (id.clone(), id.clone(), body_text.clone());
+        actions = actions
+            .child(crate::look::controls::ghost_button(l, "Edit").key(format!("memory-edit-button-{id}")).on_press(move |s: &mut State| {
+                s.people_panel.memory_edit = field(&words_now);
+                s.people_panel.memory_editing = Some(id_edit.clone());
+            }))
+            .child(crate::look::controls::ghost_button(l, "Remove").key(format!("memory-remove-{id}")).on_press(move |s: &mut State| action(s, &id_remove, "remove")));
+    }
+    memory_card(l, memory_edge_dashed(memory)).key(format!("memory-{id}")).child(lead).child(body).child(actions)
+}
+
+/// `.lc-linkbutton` (shell.css:4029): words in lime, underlined, pressed like a button.
+fn link_words(l: &crate::look::controls::Look, key: String, words: &str, font: rune::TextStyle) -> El {
+    text(words.to_owned()).key(key).font(font).color(l.c("lime")).spans(vec![rune::Span::new(0, words.len()).underline(l.c("lime"))]).role("button").label(words.to_owned()).focusable(true)
+}
+
+/// A memory's meta (MemoryScreen.tsx:273-292): the writer -- with a teammate's face before the name -- where it
+/// applies, when it last changed, and the conversation it came from.
+fn memory_meta(s: &State, memory: &Value, id: &str, l: &crate::look::controls::Look) -> El {
+    let muted = l.c("text-muted");
+    let writer = memory.get("updatedBy").filter(|v| v.is_object()).unwrap_or(&memory["by"]);
+    let author = writer["teammateId"].as_str().and_then(|tid| s.teammates.iter().find(|t| t.id == tid));
+    let name = author.map(|t| t.name.clone()).or_else(|| writer["name"].as_str().map(str::to_owned)).unwrap_or_default();
+    let ws_name = memory["workspaceName"].as_str().unwrap_or("");
+    let scope_part = if memory["scope"] == "global" {
+        if ws_name.is_empty() { "everywhere".to_owned() } else { format!("everywhere, from {ws_name}") }
+    } else {
+        ws_name.to_owned()
+    };
+    let when_part = match memory["updatedAt"].as_str() {
+        Some(at) => {
+            let short = crate::memory_card::when_short(at);
+            if short.is_empty() { String::new() } else { format!("changed {short}") }
+        }
+        None => crate::memory_card::when_short(memory["createdAt"].as_str().unwrap_or("")),
+    };
+    let said: Vec<String> = [name, scope_part, when_part].into_iter().filter(|part| !part.is_empty()).collect();
+    // `.lc-memory__meta` (3751-3762, 26111-26116): wraps, centred, 2 apart; `.lc-memory__author` (3764-3768).
+    let mut meta = row().key(format!("memory-meta-{id}")).w_full().flex_wrap().center_y().gap(2.0);
+    let line = text(said.join(" · ")).font(MEMORY_META).color(muted).shrink().min_w(0.0).wrap();
+    meta = match author {
+        Some(mate) => meta.child(
+            row()
+                .gap(l.t.px("space-1"))
+                .center_y()
+                .shrink()
+                .min_w(0.0)
+                .child(crate::look::faces::face(s.image_cache.as_deref(), &mate.id, &mate.name, s.looks.get(&mate.id), MEMORY_AUTHOR, s.settings_panel.settings.terminal_faces, l).key(format!("memory-author-{id}")))
+                .child(line),
+        ),
+        None => meta.child(line),
+    };
+    if let Some(mission) = memory["missionId"].as_str() {
+        let mission = mission.to_owned();
+        meta = meta.child(text(" · ").font(MEMORY_META).color(muted)).child(link_words(l, format!("memory-open-{id}"), "Open the conversation", MEMORY_META).on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            crate::peer_thread::open_mission_by_id(s, mission.clone(), tx);
+        }));
+    }
+    meta
+}
+
+/// Save of a memory edited in its row (MemoryScreen.tsx:145-152): its new words, kept, not a proposal.
+fn save_memory_edit(s: &mut State) {
+    let Some(id) = s.people_panel.memory_editing.clone() else { return };
+    let words = s.people_panel.memory_edit.text.clone();
+    if words.trim().is_empty() {
+        return;
+    }
+    let result = s.data.as_ref().ok_or("No native data folder".into()).and_then(|store| people::change_memory(store, &id, "edit", Some(&words)));
+    if result.is_ok() {
+        s.people_panel.memory_editing = None;
+    }
+    done(s, result);
 }
 
 /// MemoryScreen's line under a forgotten memory: who forgot it, the day, and where it applied.
@@ -3264,6 +3449,9 @@ for line in sys.stdin:
 #[cfg(test)]
 #[path = "memory_screen_round_tests.rs"]
 mod memory_screen_round_tests;
+#[cfg(test)]
+#[path = "memory_screen_ported_tests.rs"]
+mod memory_screen_ported_tests;
 
 #[cfg(test)]
 #[path = "mode_registers_tests.rs"]
