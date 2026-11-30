@@ -1,0 +1,96 @@
+//! The bubble's words: who is asking, what for, and the one line a row shows. Pure text, built from the hook payload
+//! only (never from a transcript).
+use super::board::{Ask, AskKind, BuddyState, Session};
+use crate::attention::finished_toast;
+use crate::needs_you::NEEDS_YOU_TEXT;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bubble {
+    pub title: String,
+    pub body: String,
+}
+
+/// "Claude Code · <last folder part>", or just "Claude Code" when the session has no folder.
+pub fn name_of(session: &Session) -> String {
+    match session.folder.file_name().and_then(|n| n.to_str()).filter(|n| !n.is_empty()) {
+        Some(folder) => format!("Claude Code · {folder}"),
+        None => "Claude Code".to_owned(),
+    }
+}
+
+/// Text of at most `limit` characters, ending in "…" when it was cut; and whether it was cut. Counts characters, so a
+/// cut never splits one.
+pub fn cut(text: &str, limit: usize) -> (String, bool) {
+    if text.chars().count() <= limit {
+        return (text.to_owned(), false);
+    }
+    let kept: String = text.chars().take(limit.saturating_sub(1)).collect();
+    (format!("{kept}…"), true)
+}
+
+/// One line, cut to the width of a list row.
+fn short(text: &str) -> String {
+    cut(&text.split_whitespace().collect::<Vec<_>>().join(" "), NEEDS_YOU_TEXT).0
+}
+
+fn ask_body(ask: &Ask) -> String {
+    let what = short(&ask.what);
+    match ask.kind {
+        AskKind::Run => format!("Wants to run: {what}"),
+        AskKind::Change => format!("Wants to change: {what}"),
+        AskKind::Use => format!("Wants to use: {what}"),
+        AskKind::Question => what,
+        AskKind::Waiting => String::new(),
+    }
+}
+
+/// What the bubble says for a session; `None` for one that is Working or Idle.
+pub fn bubble(session: &Session, now_ms: u64) -> Option<Bubble> {
+    let name = name_of(session);
+    match session.state {
+        BuddyState::NeedsYou => {
+            let ask = session.ask.as_ref()?;
+            let title = match ask.kind {
+                AskKind::Question => format!("{name} has a question"),
+                AskKind::Waiting => format!("{name} is waiting for you"),
+                AskKind::Run | AskKind::Change | AskKind::Use => format!("{name} needs you"),
+            };
+            Some(Bubble { title, body: ask_body(ask) })
+        }
+        BuddyState::Blocked => {
+            let body = session.error.as_deref().map(short).filter(|e| !e.is_empty()).unwrap_or_else(|| "The run did not finish.".to_owned());
+            Some(Bubble { title: format!("{name} is stuck"), body })
+        }
+        BuddyState::Ready => {
+            let said = session.last_said.as_deref().map(|t| cut(t, NEEDS_YOU_TEXT).0);
+            let took_ms = session.turn_began_ms.map(|began| now_ms.saturating_sub(began));
+            if let Some((title, body)) = took_ms.and_then(|took| finished_toast(true, false, true, took, Some(&name), said.as_deref(), None)) {
+                return Some(Bubble { title, body });
+            }
+            // A turn too short or of unknown length has no "took": just the first line it said.
+            let first = said.as_deref().and_then(|t| t.lines().map(str::trim).find(|l| !l.is_empty())).unwrap_or("Done.");
+            Some(Bubble { title: format!("{name} finished"), body: first.to_owned() })
+        }
+        BuddyState::Working | BuddyState::Idle => None,
+    }
+}
+
+/// One line for the list: the session and its state; a Run, Change or Use ask adds what it wants.
+pub fn row_line(session: &Session) -> String {
+    let name = name_of(session);
+    let line = match session.state {
+        BuddyState::NeedsYou => match &session.ask {
+            Some(ask @ Ask { kind: AskKind::Run | AskKind::Change | AskKind::Use, .. }) => format!("{name} · needs you · {}", short(&ask.what)),
+            _ => format!("{name} · needs you"),
+        },
+        BuddyState::Blocked => format!("{name} · stuck"),
+        BuddyState::Ready => format!("{name} · finished"),
+        BuddyState::Working => format!("{name} · working"),
+        BuddyState::Idle => format!("{name} · idle"),
+    };
+    cut(&line, NEEDS_YOU_TEXT).0
+}
+
+#[cfg(test)]
+#[path = "a_bubble_says_who_what_and_where_tests.rs"]
+mod a_bubble_says_who_what_and_where_tests;
