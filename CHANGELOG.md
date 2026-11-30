@@ -11,6 +11,13 @@ Settings shows this file as What's new. An entry may group its changes under
 about when they arrive on it carries `<!-- big -->` on the line under its
 heading: the home screen then shows it once, as a splash.
 
+## 0.883.1 - 2026-11-30
+
+### Fixed
+
+- **0.883.0 on every computer.** 0.883.0's release stopped part-way and reached only Windows testers who take every
+  build. This is the same change, Claude staying connected to Locust when Locust closes or freezes, for everyone.
+
 ## 0.883.0 - 2026-11-30
 
 ### Fixed
