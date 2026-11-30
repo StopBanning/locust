@@ -1,0 +1,243 @@
+//! The board: every session the buddy knows of, what state each is in, and which changes earn a bubble. Pure logic,
+//! no clock and no I/O: callers pass `now_ms` in.
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Source {
+    ClaudeCode,
+}
+
+/// Most urgent first: the derived order is the order rows are shown in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum BuddyState {
+    NeedsYou,
+    Blocked,
+    Ready,
+    Working,
+    Idle,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum AskKind {
+    Run,
+    Change,
+    Use,
+    Question,
+    Waiting,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ask {
+    pub kind: AskKind,
+    pub what: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Key {
+    pub source: Source,
+    pub id: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Session {
+    pub key: Key,
+    pub folder: PathBuf,
+    pub state: BuddyState,
+    pub ask: Option<Ask>,
+    /// When the session entered its current state.
+    pub since_ms: u64,
+    pub turn_began_ms: Option<u64>,
+    pub last_said: Option<String>,
+    pub error: Option<String>,
+    pub pid: Option<i32>,
+    pub transcript: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Change {
+    Seen { key: Key, folder: PathBuf, pid: Option<i32>, transcript: Option<PathBuf> },
+    TurnBegan { key: Key },
+    Active { key: Key },
+    Asked { key: Key, ask: Ask },
+    Answered { key: Key },
+    Finished { key: Key, last_said: Option<String> },
+    Failed { key: Key, error: String },
+    Ended { key: Key },
+}
+
+/// A change worth a bubble: the session and the state it just entered.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pop {
+    pub key: Key,
+    pub state: BuddyState,
+}
+
+/// A finish earns a bubble when the turn ran this long or longer, whoever started it.
+pub const FINISH_WORTH_A_BUBBLE_MS: u64 = 60_000;
+
+#[derive(Debug)]
+struct Entry {
+    session: Session,
+    /// Set by `Finished` and `Failed`; a late tool event must not wake the session until the next `TurnBegan`.
+    over: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct Board {
+    entries: Vec<Entry>,
+}
+
+impl Board {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn position(&self, key: &Key) -> Option<usize> {
+        self.entries.iter().position(|e| &e.session.key == key)
+    }
+
+    fn index_or_create(&mut self, key: &Key, now_ms: u64) -> usize {
+        if let Some(i) = self.position(key) {
+            return i;
+        }
+        self.entries.push(Entry {
+            session: Session {
+                key: key.clone(),
+                folder: PathBuf::new(),
+                state: BuddyState::Idle,
+                ask: None,
+                since_ms: now_ms,
+                turn_began_ms: None,
+                last_said: None,
+                error: None,
+                pid: None,
+                transcript: None,
+            },
+            over: false,
+        });
+        self.entries.len() - 1
+    }
+
+    pub fn apply(&mut self, change: Change, now_ms: u64) -> Option<Pop> {
+        if let Change::Ended { key } = &change {
+            if let Some(i) = self.position(key) {
+                self.entries.remove(i);
+            }
+            return None;
+        }
+        let key = match &change {
+            Change::Seen { key, .. }
+            | Change::TurnBegan { key }
+            | Change::Active { key }
+            | Change::Asked { key, .. }
+            | Change::Answered { key }
+            | Change::Finished { key, .. }
+            | Change::Failed { key, .. }
+            | Change::Ended { key } => key.clone(),
+        };
+        let i = self.index_or_create(&key, now_ms);
+        let entry = &mut self.entries[i];
+        let session = &mut entry.session;
+        let set_state = |session: &mut Session, state: BuddyState| {
+            if session.state != state {
+                session.state = state;
+                session.since_ms = now_ms;
+            }
+        };
+        match change {
+            Change::Seen { folder, pid, transcript, .. } => {
+                if !folder.as_os_str().is_empty() {
+                    session.folder = folder;
+                }
+                if pid.is_some() {
+                    session.pid = pid;
+                }
+                if transcript.is_some() {
+                    session.transcript = transcript;
+                }
+                None
+            }
+            Change::TurnBegan { .. } => {
+                entry.over = false;
+                session.turn_began_ms = Some(now_ms);
+                session.ask = None;
+                session.error = None;
+                set_state(session, BuddyState::Working);
+                None
+            }
+            Change::Active { .. } => {
+                // A tool starting is not an answer, and a late one does not wake a finished turn.
+                if entry.over || session.state == BuddyState::NeedsYou {
+                    return None;
+                }
+                set_state(session, BuddyState::Working);
+                None
+            }
+            Change::Answered { .. } => {
+                if entry.over {
+                    return None;
+                }
+                session.ask = None;
+                set_state(session, BuddyState::Working);
+                None
+            }
+            Change::Asked { ask, .. } => {
+                session.ask = Some(ask);
+                set_state(session, BuddyState::NeedsYou);
+                Some(Pop { key, state: BuddyState::NeedsYou })
+            }
+            Change::Finished { last_said, .. } => {
+                entry.over = true;
+                session.ask = None;
+                session.last_said = last_said;
+                set_state(session, BuddyState::Ready);
+                let worth_it = session.turn_began_ms.is_some_and(|began| now_ms.saturating_sub(began) >= FINISH_WORTH_A_BUBBLE_MS);
+                worth_it.then_some(Pop { key, state: BuddyState::Ready })
+            }
+            Change::Failed { error, .. } => {
+                entry.over = true;
+                session.ask = None;
+                session.error = Some(error);
+                set_state(session, BuddyState::Blocked);
+                Some(Pop { key, state: BuddyState::Blocked })
+            }
+            Change::Ended { .. } => unreachable!("handled above"),
+        }
+    }
+
+    /// By state order, then the session that has been in its state longest; ties keep the order they arrived in.
+    pub fn rows(&self) -> Vec<&Session> {
+        let mut rows: Vec<&Session> = self.entries.iter().map(|e| &e.session).collect();
+        rows.sort_by_key(|s| (s.state, s.since_ms));
+        rows
+    }
+
+    /// The most urgent state on the board; `Idle` when it is empty.
+    pub fn top(&self) -> BuddyState {
+        self.entries.iter().map(|e| e.session.state).min().unwrap_or(BuddyState::Idle)
+    }
+
+    pub fn get(&self, key: &Key) -> Option<&Session> {
+        self.position(key).map(|i| &self.entries[i].session)
+    }
+
+    /// Clears a finished or stuck row the person has seen. A waiting ask stays until it is answered.
+    pub fn dismiss(&mut self, key: &Key) {
+        let Some(i) = self.position(key) else { return };
+        let session = &mut self.entries[i].session;
+        if matches!(session.state, BuddyState::Ready | BuddyState::Blocked) {
+            session.state = BuddyState::Idle;
+            session.ask = None;
+            session.error = None;
+        }
+    }
+
+    /// Whether anything is happening that the helper must keep watching.
+    pub fn live(&self) -> bool {
+        self.entries.iter().any(|e| matches!(e.session.state, BuddyState::NeedsYou | BuddyState::Working))
+    }
+}
+
+#[cfg(test)]
+#[path = "a_buddy_shows_what_most_needs_you_tests.rs"]
+mod a_buddy_shows_what_most_needs_you_tests;
