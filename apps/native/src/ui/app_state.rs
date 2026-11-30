@@ -193,6 +193,7 @@ impl ModelCatalogues {
 }
 
 pub(super) struct State {
+    pub(super) window_fallback: crate::window_fallback::Boundary,
     pub(super) scout: crate::scout_cards::Panel,
     pub(super) background_runs: crate::background_runs::Panel,
     pub(super) cloud: crate::claude_cloud_panel::Cloud,
@@ -599,6 +600,7 @@ pub(super) enum ComposerScenePopup {
 impl Default for State {
     fn default() -> Self {
         Self {
+            window_fallback: Default::default(),
             engine: None,
             recent_hover: None,
             routines: crate::routines_panel::Panel::default(),

@@ -248,6 +248,17 @@ pub fn attach(window: &rune::WindowHandle) {
         n.window = Some(window.clone());
     });
 }
+// A native child view can cover the recovery button even after Rune swaps its tree.
+pub(crate) fn hide_for_window_failure() {
+    NATIVE.with(|n| {
+        if let Ok(n) = n.try_borrow() {
+            for p in n.pages.values() {
+                unsafe { p.view.setHidden(true); }
+            }
+        }
+    });
+}
+
 pub fn dispose() {
     NATIVE.with(|n| {
         let mut n = n.borrow_mut();

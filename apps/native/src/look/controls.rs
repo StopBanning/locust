@@ -20,6 +20,14 @@ impl Look {
     pub fn c(&self, name: &str) -> Color {
         self.t.color(name)
     }
+
+    /// The standalone window error uses these roles from Electron's window fallback in shell.css.
+    pub(crate) fn window_fallback_type(&self) -> (TextStyle, TextStyle, TextStyle) {
+        let body = self.t.px("text-body");
+        let regular = TextStyle::new(body, 400.0);
+        let heading = TextStyle::new(self.t.px("text-screen-title"), 500.0);
+        (heading, regular.lh(body * 1.5), regular)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
