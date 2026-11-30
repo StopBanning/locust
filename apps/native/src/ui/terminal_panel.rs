@@ -18,8 +18,29 @@ pub(super) struct Panel {
     /// How many catch-ups the window asked for on its own.
     pub asks: u32,
     pub selection: Option<(usize, usize)>,
+    /// Where a drag in the screen began; a selection exists only once the drag moves (xterm's `hasSelection`).
+    pub selection_from: Option<usize>,
     pub cols: usize,
     pub origin: [f32; 2],
+    /// Each open tab's shell and whether its exit was written into it, beside `tabs` (TerminalPanel.tsx `TerminalTab`).
+    pub meta: Vec<TabMeta>,
+    /// The shells a new tab can run (terminal-host.ts `listShells`): the login shell here, so no chooser is drawn.
+    pub shells: Vec<Shell>,
+    /// The shell chooser under the arrow (TerminalPanel.tsx `menuOpen`).
+    pub menu: bool,
+}
+/// A shell a tab can run: terminal-host.ts's `{ id, name, file, args }`.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Shell {
+    pub id: String,
+    pub name: String,
+    pub file: std::path::PathBuf,
+    pub args: Vec<String>,
+}
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct TabMeta {
+    pub shell: String,
+    pub exit_written: bool,
 }
 pub(super) struct Entry {
     key: String,
@@ -88,33 +109,101 @@ fn existing_folder(path: &str) -> Option<std::path::PathBuf> {
     let path = path.canonicalize().ok()?;
     (path.is_dir() && !path.ancestors().any(|p| p.join("resources/app.asar").is_file())).then_some(path)
 }
+/// terminal-host.ts `listShells` off Windows: the one login shell, named by its file (`basename(file)`), run with `-l`.
+pub(super) fn login_shells() -> Vec<Shell> {
+    let file = terminal::shell();
+    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| file.to_string_lossy().into_owned());
+    vec![Shell { id: "login".into(), name, file, args: vec!["-l".into()] }]
+}
+/// New terminal is off at eight tabs (TerminalPanel.tsx:76 `disabled={opening || tabs.length >= 8}`); opening here is
+/// synchronous, so there is never an `opening` to wait for.
+pub(super) const MOST_TABS: usize = 8;
 fn add(s: &mut State) {
-    if s.terminal.tabs.len() >= 8 {
-        s.terminal.error = Some("Close a terminal tab before opening another.".into());
+    add_shell(s, None);
+}
+/// TerminalPanel.tsx `create(shell?)`: a tab in the conversation's folder, on the named shell or the first one.
+fn add_shell(s: &mut State, id: Option<&str>) {
+    if s.terminal.tabs.len() >= MOST_TABS {
         return;
     }
+    if s.terminal.shells.is_empty() {
+        s.terminal.shells = login_shells();
+    }
+    let shell = id.and_then(|id| s.terminal.shells.iter().find(|one| one.id == id)).or(s.terminal.shells.first()).cloned();
+    let Some(shell) = shell else { return };
+    s.terminal.error = None;
+    let args: Vec<&str> = shell.args.iter().map(String::as_str).collect();
     let result = folder(s)
         .ok_or_else(|| "Choose a project folder first. Your terminals are unchanged.".to_owned())
-        .and_then(|p| terminal::Terminal::open(&p, &terminal::shell(), &["-l"]));
+        .and_then(|p| terminal::Terminal::open(&p, &shell.file, &args));
     match result {
         Ok(t) => {
+            s.terminal.meta.resize_with(s.terminal.tabs.len(), TabMeta::default);
             s.terminal.tabs.push(t);
+            s.terminal.meta.push(TabMeta { shell: shell.name, exit_written: false });
             s.terminal.active = s.terminal.tabs.len() - 1;
-            s.terminal.error = None;
         }
         Err(e) => s.terminal.error = Some(e),
     }
 }
-/// TerminalToggle.tsx: the terminal glyph in the toolbar.
+/// The shell a tab runs, as its label and close button name it; a tab opened before its shell was recorded says the
+/// login shell's name.
+fn tab_shell(s: &State, i: usize) -> String {
+    s.terminal.meta.get(i).map(|m| m.shell.clone()).filter(|n| !n.is_empty())
+        .unwrap_or_else(|| login_shells().remove(0).name)
+}
+/// TerminalPanel.tsx's close: the tab goes and, if it was the open one, the last tab left opens (`next.at(-1)`); a tab
+/// before the open one closing leaves the same tab open.
+pub(super) fn close_tab(s: &mut State, i: usize) {
+    if i >= s.terminal.tabs.len() {
+        return;
+    }
+    s.terminal.tabs.remove(i);
+    if i < s.terminal.meta.len() {
+        s.terminal.meta.remove(i);
+    }
+    let left = s.terminal.tabs.len();
+    if i == s.terminal.active {
+        s.terminal.active = left.saturating_sub(1);
+        s.terminal.selection = None;
+    } else if i < s.terminal.active {
+        s.terminal.active -= 1;
+    }
+}
+/// TerminalToggle.tsx: the terminal glyph in the toolbar, as `.lc-headicon` (shell.css:15856-15889 at 3f8b2e0b2) draws
+/// it: 30 square with a 15 glyph (TerminalToggle.tsx:16) and the control radius (tokens.css:583), transparent in muted
+/// ink; under the pointer the hover surface and primary ink; open, the strong hover surface and primary ink; refused,
+/// at 40% and not pressable; on keyboard focus a 2-point ring in the strong border, 1 out.
 pub(super) fn toggle(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let refusal = locust_core::org_policy::feature_refusal(Some(&locust_core::org_policy::current()), "terminal");
     let open = s.terminal.open && refusal.is_none();
-    crate::look::controls::head_toggle(&crate::look::icons::TERMINAL, "Terminal", "Terminal (Ctrl+`)", open, refusal.as_deref())
-        .on_press(toggle_open)
-        .build(l.k)
+    let primary = l.c("text-primary");
+    let mut e = row()
         .key("terminal-toggle")
+        .w(30.)
+        .h(30.)
+        .center()
+        .radius(l.t.px("radius-control"))
+        .child(crate::look::controls::glyph(&l, &crate::look::icons::TERMINAL, 15., Some(if open { primary } else { l.c("text-muted") })).group_color(primary))
+        .role("button")
+        .label(match refusal {
+            None => "Terminal".to_owned(),
+            Some(_) => "Terminal, set by your organization".to_owned(),
+        })
+        .help(refusal.clone().unwrap_or_else(|| "Terminal (Ctrl+`)".into()))
+        // `aria-keyshortcuts="Control+`"` (TerminalToggle.tsx:12).
+        .shortcut_hint("Control+`")
         .checked(open)
+        .focus_ring(2., 1., l.c("border-strong"))
+        .disabled(refusal.is_some());
+    if open {
+        e = e.fill(l.c("hover-surface-strong"));
+    }
+    match refusal {
+        Some(_) => e.opacity(0.4).focusable(false),
+        None => e.hover(l.c("hover-surface")).hover_group().cursor(rune::Cursor::Pointer).focusable(true).on_press(toggle_open),
+    }
 }
 /// The toggle's press, and Ctrl+` from anywhere in the window (App.tsx `toggleTerminal`): nothing while the
 /// organization has turned the terminal off.
@@ -123,9 +212,25 @@ pub(super) fn toggle_open(s: &mut State) {
         return;
     }
     s.terminal.open = !s.terminal.open;
+    close_competing_panes(s);
     if s.terminal.open && s.terminal.tabs.is_empty() {
         add(s);
     }
+}
+/// App.tsx `toggleTerminal` (App.tsx:2095-2109), after flipping the terminal: the browser panel closes, the workroom
+/// comes back (`setScreen('workroom')`, every page here, Changes with them), and the inspector, Review changes, the
+/// conversation beside, the open file (and its refusal), the side conversation, the cloud panel and the background
+/// panel all close. Both ways, open or hide.
+pub(super) fn close_competing_panes(s: &mut State) {
+    crate::invariants::lock(&s.browser.host).open = false;
+    crate::pages::close_all(s);
+    s.inspector_open = false;
+    s.review = None;
+    s.beside = None;
+    s.file_view = None;
+    crate::side_chat::close(s);
+    s.cloud.open = false;
+    s.background_runs.open = false;
 }
 /// terminalKeys.ts `isTerminalToggle`: Ctrl and the backquote key (` or, shifted, ~) on every platform; never with Alt,
 /// or with Command or the Windows key.
@@ -224,9 +329,18 @@ pub(super) fn poll(s: &mut State) -> bool {
         changed = true;
     }
     ask_terminal_back(s, can_ask);
-    for t in &mut s.terminal.tabs {
+    s.terminal.meta.resize_with(s.terminal.tabs.len(), TabMeta::default);
+    for (t, meta) in s.terminal.tabs.iter_mut().zip(&mut s.terminal.meta) {
         if let Err(e) = t.poll() {
             s.terminal.error = Some(e);
+        }
+        // TerminalPanel.tsx:146: the shell's end is written into its own scrollback, once.
+        if let Some(code) = t.exit
+            && !meta.exit_written
+        {
+            crate::invariants::lock(&t.screen).process(exit_line(code).as_bytes());
+            meta.exit_written = true;
+            changed = true;
         }
     }
     for e in &mut s.terminal.commands {
@@ -374,72 +488,129 @@ pub(super) fn mono() -> rune::TextStyle {
         ..rune::TextStyle::new(12., 400.)
     }
 }
-fn ansi(c: vt100::Color, default: Color) -> Color {
+/// The words the end of a shell writes into its tab (TerminalPanel.tsx:146).
+pub(super) fn exit_line(code: u32) -> String {
+    format!("\r\n[Shell exited: {code}]\r\n")
+}
+/// TerminalPanel.tsx `colors()` (TerminalPanel.tsx:12-20): xterm's theme from the window's tokens. The sixteen base
+/// colours are black = `--lc-bg-app`, red, green, yellow = amber, blue, magenta = violet, cyan = blue, white =
+/// `--lc-text-secondary`, and the bright eight the same accents, with bright black = `--lc-text-muted` and bright
+/// white = `--lc-text-primary`.
+pub(super) fn ansi_base(l: &crate::look::controls::Look, n: u8) -> Color {
+    const NAMES: [&str; 16] = [
+        "bg-app", "red", "green", "amber", "blue", "violet", "blue", "text-secondary",
+        "text-muted", "red", "green", "amber", "blue", "violet", "blue", "text-primary",
+    ];
+    l.c(NAMES[n as usize & 15])
+}
+fn ansi(l: &crate::look::controls::Look, c: vt100::Color, default: Color) -> Color {
     match c {
         vt100::Color::Default => default,
         vt100::Color::Rgb(r, g, b) => color(&format!("#{r:02x}{g:02x}{b:02x}")),
+        vt100::Color::Idx(n) if n < 16 => ansi_base(l, n),
+        // The 240 above sixteen are xterm's own: a 6x6x6 cube, then 24 greys.
+        vt100::Color::Idx(n) if n >= 232 => {
+            let v = 8 + (n - 232) * 10;
+            color(&format!("#{v:02x}{v:02x}{v:02x}"))
+        }
         vt100::Color::Idx(n) => {
-            let table = [
-                "#17191a", "#e4685d", "#7fc97f", "#e9b949", "#7799dd", "#b6a1e8", "#63c5c7",
-                "#c7c3bc", "#8b9190", "#ff8877", "#a0e890", "#ffdd77", "#a0bfff", "#d9b5ff",
-                "#8ce9eb", "#ffffff",
-            ];
-            if n < 16 {
-                color(table[n as usize])
-            } else if n >= 232 {
-                let v = 8 + (n - 232) * 10;
-                color(&format!("#{v:02x}{v:02x}{v:02x}"))
-            } else {
-                let n = n - 16;
-                let f = |v: u8| if v == 0 { 0 } else { 55 + v * 40 };
-                let (r, g, b) = (f(n / 36), f(n / 6 % 6), f(n % 6));
-                color(&format!("#{r:02x}{g:02x}{b:02x}"))
-            }
+            let n = n - 16;
+            let f = |v: u8| if v == 0 { 0 } else { 55 + v * 40 };
+            let (r, g, b) = (f(n / 36), f(n / 6 % 6), f(n % 6));
+            color(&format!("#{r:02x}{g:02x}{b:02x}"))
         }
     }
 }
-fn grid(parser: &vt100::Parser, p: &Palette, selection: Option<(usize, usize)>) -> El {
+/// One cell's width and one row's height: the code font at xterm's 13 (TerminalPanel.tsx:115), measured, not assumed.
+pub(super) fn cell_size() -> (f32, f32) {
+    let w = rune::text::advance("W", type_::TERMINAL_SCREEN);
+    let h = rune::text::measure("W", &[], type_::TERMINAL_SCREEN, None).1;
+    (w.max(1.0), h.max(1.0))
+}
+/// Where `http://` and `https://` links sit in a line of cells (xterm's WebLinksAddon, TerminalPanel.tsx:118-125):
+/// each link's first and last column, and its address.
+pub(super) fn links_in(line: &[String]) -> Vec<(usize, usize, String)> {
+    let mut found = vec![];
+    let mut x = 0;
+    while x < line.len() {
+        let rest: String = line[x..].iter().map(|c| if c.is_empty() { " " } else { c.as_str() }).take(8).collect();
+        if rest.to_ascii_lowercase().starts_with("http://") || rest.to_ascii_lowercase().starts_with("https://") {
+            let end = (x..line.len()).find(|&i| line[i].is_empty() || line[i].chars().all(char::is_whitespace)).unwrap_or(line.len());
+            let url: String = line[x..end].concat();
+            let url = url.trim_end_matches(['.', ',', ')', ';', ':', '\'', '"']).to_owned();
+            let last = x + url.chars().count().max(1) - 1;
+            found.push((x, last.min(end.saturating_sub(1)), url));
+            x = end;
+        } else {
+            x += 1;
+        }
+    }
+    found
+}
+/// What pressing a terminal link does (TerminalPanel.tsx `link`): only HTTP and HTTPS open, in the browser, and a
+/// failure says the shell is unchanged.
+pub(super) fn open_link(s: &mut State, url: &str, tx: &mut Tx) {
+    let lower = url.to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+        s.terminal.error = Some("Only HTTP and HTTPS links can open from a terminal. Your shell is unchanged.".into());
+        return;
+    }
+    if tx.open_url(url).is_err() {
+        s.terminal.error = Some("The browser could not be opened. Your shell is unchanged.".into());
+    }
+}
+fn grid(parser: &vt100::Parser, l: &crate::look::controls::Look, selection: Option<(usize, usize)>) -> El {
     let screen = parser.screen();
     let (rows, cols) = screen.size();
+    let (cell_w, cell_h) = cell_size();
+    // xterm's theme (TerminalPanel.tsx:15-16): primary ink on the chrome ground, primary selection ink on the selected
+    // ground, and a primary cursor whose accent is the ground.
+    let (ink, ground) = (l.c("text-primary"), l.c("bg-chrome"));
     let mut out = col().gap(0.);
     for y in 0..rows.get() {
-        let mut line = row().gap(0.).h(16.);
+        let words: Vec<String> = (0..cols.get()).map(|x| screen.cell(y, x).map(|c| c.contents().to_owned()).unwrap_or_default()).collect();
+        let links = links_in(&words);
+        let mut line = row().gap(0.).h(cell_h);
         for x in 0..cols.get() {
             if let Some(c) = screen.cell(y, x) {
                 if c.is_wide_continuation() {
                     continue;
                 }
-                let mut fg = ansi(c.fgcolor(), p.text);
-                let mut bg = ansi(c.bgcolor(), p.field);
+                let mut fg = ansi(l, c.fgcolor(), ink);
+                let mut bg = ansi(l, c.bgcolor(), ground);
                 if c.inverse() {
                     std::mem::swap(&mut fg, &mut bg);
                 }
                 if selection.is_some_and(|(a, b)| {
                     (a.min(b)..=a.max(b)).contains(&(y as usize * cols.get() as usize + x as usize))
                 }) {
-                    bg = p.selected;
+                    bg = l.c("bg-selected");
+                    fg = ink;
                 }
                 if !screen.hide_cursor() && screen.cursor_position() == (y, x) {
-                    bg = p.secondary;
-                    fg = p.field;
+                    bg = ink;
+                    fg = ground;
                 }
                 let style = rune::TextStyle {
                     weight: if c.bold() { 700. } else { 400. },
                     italic: c.italic(),
-                    ..mono()
+                    ..type_::TERMINAL_SCREEN
                 };
-                line = line.child(
-                    text(if c.contents().is_empty() {
-                        " ".into()
-                    } else {
-                        c.contents().to_owned()
-                    })
-                    .font(style)
-                    .color(fg)
-                    .fill(bg)
-                    .w(if c.is_wide() { 14.4 } else { 7.2 })
-                    .h(16.),
-                );
+                let mut cell = text(if c.contents().is_empty() {
+                    " ".into()
+                } else {
+                    c.contents().to_owned()
+                })
+                .font(style)
+                .color(fg)
+                .fill(bg)
+                .w(if c.is_wide() { cell_w * 2. } else { cell_w })
+                .h(cell_h);
+                if let Some((_, _, url)) = links.iter().find(|(a, b, _)| (*a..=*b).contains(&(x as usize))) {
+                    let url = url.clone();
+                    cell = cell.cursor(rune::Cursor::Pointer).on_press_tx(move |s: &mut State, tx: &mut Tx| open_link(s, &url, tx));
+                }
+                line = line.child(cell);
             }
         }
         out = out.child(line);
@@ -454,7 +625,9 @@ fn input(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(t) = s.terminal.tabs.get_mut(s.terminal.active) else {
         return false;
     };
-    if event.is_command('c') {
+    // TerminalPanel.tsx:130-143: Copy is the window's only while something is selected; with nothing selected the
+    // chord goes on to the shell (Ctrl+C, an interrupt, off macOS).
+    if event.is_command('c') && !event.mods.alt && s.terminal.selection.is_some() {
         let parser = crate::invariants::lock(&t.screen);
         let screen = parser.screen();
         let (_, cols) = screen.size();
@@ -477,7 +650,7 @@ fn input(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             }
             out
         } else {
-            screen.contents()
+            String::new()
         };
         tx.copy(words);
         return true;
@@ -508,6 +681,8 @@ fn input(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
                 v.as_bytes().to_vec()
             }
         }
+        // A Ctrl chord the window did not take is the shell's control character (xterm's own keys).
+        Key::Command(c) if event.mods.ctrl && c.is_ascii_alphabetic() => vec![(*c as u8) & 31],
         Key::Enter => b"\r".to_vec(),
         Key::Backspace => vec![127],
         Key::Tab => vec![9],
@@ -533,130 +708,231 @@ fn paste_into(s: &mut State, data: &str) {
         }
     }
 }
+/// The terminal's width: `.lc-shell.has-changes { --lc-viewer-width: clamp(520px, 42vw, 900px) }` (shell.css:7885-7887
+/// at 3f8b2e0b2), which App.tsx puts on the shell whenever the terminal is open on the workroom (App.tsx:9366-9371).
+/// Unknown, the window is taken as narrow, and the panel has the clamp's least.
+pub(super) fn panel_width(window: Option<f32>) -> f32 {
+    (window.unwrap_or(0.) * 0.42).clamp(520., 900.)
+}
+/// `.lc-viewer__action` / `.lc-viewer__close` (shell.css:21173-21190 at 3f8b2e0b2): a 13 glyph in 3 of padding with
+/// the control radius, transparent in muted ink; under the pointer, primary ink on the control fill.
+fn head_action(l: &crate::look::controls::Look, icon: &'static rune::Icon, key: &str, name: &str, help: &str, disabled: bool) -> El {
+    row()
+        .key(key.to_owned())
+        .padding(3.)
+        .radius(l.t.px("radius-control"))
+        .hover(l.c("bg-control"))
+        .hover_group()
+        .cursor(rune::Cursor::Pointer)
+        .child(crate::look::controls::glyph(l, icon, 13., Some(l.c("text-muted"))).group_color(l.c("text-primary")))
+        .role("button")
+        .label(name.to_owned())
+        .help(help.to_owned())
+        .focusable(!disabled)
+        .disabled(disabled)
+}
 pub(super) fn view(s: &State, p: &Palette) -> El {
-    let mut tabs = row().gap(5.);
-    for (i, t) in s.terminal.tabs.iter().enumerate() {
-        tabs = tabs
-            .child(
-                text(
-                    t.folder
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned(),
-                )
-                .color(if i == s.terminal.active {
-                    p.text
-                } else {
-                    p.muted
-                })
-                .on_press(move |s: &mut State| s.terminal.active = i),
-            )
-            .child(text("×").color(p.muted).on_press(move |s: &mut State| {
-                s.terminal.tabs.remove(i);
-                s.terminal.active = s
-                    .terminal
-                    .active
-                    .min(s.terminal.tabs.len().saturating_sub(1));
-            }));
+    view_in(s, p, None)
+}
+/// TerminalPanel.tsx in `.lc-viewer.lc-terminal`: the head (name, spacer, New terminal, the shell chooser when there
+/// is more than one shell, Hide), the tab strip, a message, then the open tab's screen. `window` is the window's width,
+/// for the panel's share of it; in the compact layout the panel floats over the right edge with the drawer's shadow
+/// (shell.css:9834-9841 at 3f8b2e0b2).
+pub(super) fn view_in(s: &State, p: &Palette, window: Option<f32>) -> El {
+    let l = crate::look::controls::Look::new(p.dark);
+    let full = s.terminal.tabs.len() >= MOST_TABS;
+    let shells = if s.terminal.shells.is_empty() { login_shells() } else { s.terminal.shells.clone() };
+    let first = shells.first().map(|one| format!(" ({})", one.name)).unwrap_or_default();
+    // `.lc-viewer__head` (shell.css:21152-21159): 6 between, 8 by 12 of padding, a hairline under it, muted ink.
+    let mut head = row()
+        .w_full()
+        .center_y()
+        .gap(l.t.px("space-3"))
+        .py(l.t.px("space-4"))
+        .px(l.t.px("space-5"))
+        .border_sides([0., 0., 1., 0.], l.c("border-hairline"))
+        // `.lc-viewer__name`: primary ink at the body size, one line.
+        .child(text("Terminal").font(type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING)).color(l.c("text-primary")).truncate())
+        .child(rune::spacer());
+    let mut plus = head_action(&l, &crate::look::icons::PLUS, "terminal-new", "New terminal", &format!("New terminal{first}"), full);
+    if !full {
+        plus = plus.on_press(add);
     }
+    head = head.child(plus);
+    if shells.len() > 1 {
+        let mut arrow = head_action(&l, &crate::look::icons::CHEVRON_DOWN, "terminal-shells", "New terminal with a shell", "Choose a shell", full)
+            .expanded(s.terminal.menu);
+        if !full {
+            arrow = arrow.on_press(|s: &mut State| s.terminal.menu = !s.terminal.menu);
+        }
+        head = head.child(arrow);
+    }
+    head = head.child(
+        head_action(&l, &crate::look::icons::CLOSE, "terminal-hide", "Hide terminal", "Hide terminal (shells keep running)", false)
+            .on_press(|s: &mut State| s.terminal.open = false),
+    );
+    // `.lc-terminal__tabs`: a strip that scrolls sideways, a hairline under it; each tab and its close at 8 of padding.
+    let mut tabs = row().key("terminal-tabs").w_full().scroll_x().border_sides([0., 0., 1., 0.], l.c("border-hairline"))
+        .role("tablist").label("Terminals").focus_group();
+    for (i, t) in s.terminal.tabs.iter().enumerate() {
+        let shell = tab_shell(s, i);
+        let path = t.folder.to_string_lossy().into_owned();
+        let leaf = t.folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.clone());
+        let on = i == s.terminal.active;
+        let words = format!("{shell} · {leaf}");
+        let tab = row()
+            .key(format!("terminal-tab-{i}"))
+            .padding(8.)
+            .max_w(220.)
+            .child(text(words.clone()).font(type_::BODY_INHERITED).color(l.c(if on { "text-primary" } else { "text-muted" })).truncate())
+            .role("tab")
+            .label(words)
+            .help(format!("{shell} · {path}"))
+            .focus_selected(on)
+            .focusable(true)
+            .cursor(rune::Cursor::Pointer)
+            .on_press(move |s: &mut State| {
+                s.terminal.active = i;
+                s.terminal.selection = None;
+            });
+        let tab = if on { tab.fill(l.c("bg-selected")) } else { tab };
+        let close = row()
+            .key(format!("terminal-close-{i}"))
+            .padding(8.)
+            .child(crate::look::controls::glyph(&l, &crate::look::icons::CLOSE, 12., Some(l.c("text-muted"))))
+            .role("button")
+            .label(format!("Close {shell} terminal"))
+            .help("Close terminal and end its shell")
+            .focusable(true)
+            .cursor(rune::Cursor::Pointer)
+            .on_press(move |s: &mut State| close_tab(s, i));
+        tabs = tabs.child(row().child(tab).child(close));
+    }
+    let (cell_w, cell_h) = cell_size();
+    let active_words = s.terminal.tabs.get(s.terminal.active).map(|t| {
+        let leaf = t.folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        format!("{} · {leaf}", tab_shell(s, s.terminal.active))
+    });
+    // `.lc-terminal__screen`: the rest of the panel, 8 of padding, nothing showing past it.
     let mut body = col()
         .key("terminal-screen")
         .grow(1.)
         .min_h(0.)
+        .padding(8.)
+        .clip_rounded(0.)
         .focusable(true)
         .on_key(input)
-        .on_drag(|s: &mut State, d: &mut rune::Drag, _: &mut Tx| {
+        .on_wheel(move |s: &mut State, e: rune::WheelEvent, _: &mut Tx| {
+            let Some(t) = s.terminal.tabs.get(s.terminal.active) else { return false };
+            let rows = (e.dy / cell_h).round() as isize;
+            if rows == 0 {
+                return true;
+            }
+            let mut parser = crate::invariants::lock(&t.screen);
+            let offset = parser.screen().scrollback() as isize;
+            parser.screen_mut().set_scrollback((offset + rows).max(0) as usize);
+            true
+        })
+        .on_drag(move |s: &mut State, d: &mut rune::Drag, _: &mut Tx| {
             let point = d.window_point();
-            let x = ((point[0] - s.terminal.origin[0]) / 7.2).max(0.) as usize;
-            let y = ((point[1] - s.terminal.origin[1]) / 16.).max(0.) as usize;
+            let x = ((point[0] - s.terminal.origin[0]) / cell_w).max(0.) as usize;
+            let y = ((point[1] - s.terminal.origin[1]) / cell_h).max(0.) as usize;
             let pos = y * s.terminal.cols.max(1) + x.min(s.terminal.cols.saturating_sub(1));
             if d.phase == rune::Phase::Down {
-                s.terminal.selection = Some((pos, pos));
-            } else if let Some((a, _)) = s.terminal.selection {
-                s.terminal.selection = Some((a, pos));
+                s.terminal.selection = None;
+                s.terminal.selection_from = Some(pos);
+            } else if let Some(a) = s.terminal.selection_from {
+                s.terminal.selection = (a != pos || s.terminal.selection.is_some()).then_some((a, pos));
             }
         })
-        .on_layout(|s: &mut State, [x, y, w, h]| {
-            s.terminal.origin = [x, y];
-            s.terminal.cols = (w / 7.2) as usize;
+        .on_layout(move |s: &mut State, [x, y, w, h]| {
+            // The cells inside the screen's own 8 of padding.
+            let (w, h) = ((w - 16.).max(0.), (h - 16.).max(0.));
+            s.terminal.origin = [x + 8., y + 8.];
+            s.terminal.cols = (w / cell_w) as usize;
             if let Some(t) = s.terminal.tabs.get_mut(s.terminal.active)
-                && let Err(e) = t.resize((w / 7.2) as u16, (h / 16.) as u16)
+                && let Err(e) = t.resize(((w / cell_w) as u16).max(1), ((h / cell_h) as u16).max(1))
             {
                 s.terminal.error = Some(e);
             }
         });
+    if let Some(words) = active_words {
+        body = body.role("tabpanel").label(words);
+    }
+    // `.lc-terminal__message` (shell.css:24668): 12 of padding, 13 in secondary ink; an error is an alert.
+    let message = |words: String, alert: bool| {
+        let words = text(words).font(type_::BODY).color(l.c("text-secondary")).w_full().wrap();
+        el().w_full().padding(12.).child(if alert { words.role("alert") } else { words })
+    };
+    let mut panel = col().h_full().min_h(0.).fill(l.c("bg-chrome")).child(head).child(tabs);
+    if let Some(error) = &s.terminal.error {
+        panel = panel.child(message(error.clone(), true));
+    }
     if let Some(t) = s.terminal.tabs.get(s.terminal.active) {
-        body = body.child(grid(
-            &crate::invariants::lock(&t.screen),
-            p,
-            s.terminal.selection,
-        ));
-        if let Some(code) = t.exit {
-            body = body.child(text(format!("Process exited with code {code}.")).color(p.muted));
-        }
+        body = body.child(grid(&crate::invariants::lock(&t.screen), &l, s.terminal.selection));
+        panel = panel.child(body);
     } else if let Some(parser) = &s.terminal.preview {
-        body = body.child(grid(parser, p, None));
+        panel = panel.child(body.child(grid(parser, &l, None)));
     } else {
-        body = body.child(
-            text("Open a terminal with +. New tabs use the conversation’s folder.")
-                .color(p.muted)
-                .w_full()
-                .wrap(),
+        panel = panel.child(message("Open a terminal with +. New tabs use the conversation’s folder.".into(), false));
+    }
+    if s.terminal.menu && shells.len() > 1 {
+        panel = panel.child(shell_menu(&l, &shells));
+    }
+    // `.lc-viewer` (shell.css:20883-20903): its width, never flexing, a hairline down its left edge, the chrome ground.
+    let width = panel_width(window);
+    // Every box is `box-sizing: border-box` (shell.css:11-14 at 3f8b2e0b2), so the content sits inside the 1-point edge.
+    let viewer = panel.key("terminal-panel").w(width).pl(1.).border_sides([1., 0., 0., 0.], l.c("border-hairline"))
+        .role("complementary").label("Terminal panel");
+    if s.layout_compact.get() {
+        let mut floating = viewer.pin(None, Some(0.), Some(0.), Some(0.)).raise();
+        for shadow in l.t.shadows("shadow-drawer") {
+            floating = floating.box_shadow(shadow);
+        }
+        floating
+    } else {
+        viewer
+    }
+}
+/// `.lc-terminal__menu` (shell.css:7921-7958 at 3f8b2e0b2): a raised menu 4 under the arrow, at least 190 wide, 4 of
+/// padding, the hairline, the control radius and the dropdown shadow; each shell 6 by 10, secondary at 13, primary on
+/// the control fill under the pointer.
+fn shell_menu(l: &crate::look::controls::Look, shells: &[Shell]) -> El {
+    let mut menu = col()
+        .key("terminal-shell-menu")
+        .pin(None, Some(0.), Some(l.t.px("space-5")), None)
+        .mt(4.)
+        .min_w(190.)
+        .padding(4.)
+        .border(1., l.c("border-hairline"))
+        .radius(l.t.px("radius-control"))
+        .fill(l.c("bg-raised"))
+        .raise()
+        .role("menu")
+        .label("Shells");
+    for shadow in l.t.shadows("shadow-dropdown") {
+        menu = menu.box_shadow(shadow);
+    }
+    for shell in shells {
+        let id = shell.id.clone();
+        menu = menu.child(
+            row()
+                .key(format!("terminal-shell-{}", shell.id))
+                .py(6.)
+                .px(10.)
+                .radius(l.t.px("radius-control"))
+                .hover(l.c("bg-control"))
+                .hover_group()
+                .child(text(shell.name.clone()).font(type_::BODY).color(l.c("text-secondary")).group_color(l.c("text-primary")))
+                .role("menuitem")
+                .label(shell.name.clone())
+                .on_press(move |s: &mut State| {
+                    s.terminal.menu = false;
+                    add_shell(s, Some(&id));
+                }),
         );
     }
-    let mut panel = col()
-        .w(if s.terminal.width > 0. {
-            s.terminal.width
-        } else {
-            380.
-        })
-        // In a narrow window the terminal gives way before the conversation does (it squeezed the message box
-        // to "Messag Codec.." in Colin's 11/10 frame): it may shrink to 220 px, the drag handle's own minimum.
-        .shrink()
-        .min_w(220.)
-        .h_full()
-        .fill(p.field)
-        .padding(8.)
-        .gap(8.)
-        .child(
-            row()
-                .gap(12.)
-                .child(text("Terminal").color(p.text))
-                .child(text("+").color(p.text).on_press(add))
-                .child(
-                    text("Hide terminal")
-                        .font(type_::LABEL)
-                        .color(p.secondary)
-                        .on_press(|s: &mut State| s.terminal.open = false),
-                ),
-        )
-        .child(tabs);
-    if let Some(error) = &s.terminal.error {
-        panel = panel.child(text(error.clone()).color(p.red).w_full().wrap());
-    }
-    row()
-        .h_full()
-        .child(
-            el().w(5.)
-                .h_full()
-                .fill(p.hairline)
-                .cursor(rune::Cursor::ResizeColumn)
-                .on_drag(
-                    |s: &mut State, d: &mut rune::Drag, _: &mut Tx| match d.phase {
-                        rune::Phase::Down => {
-                            d.data = if s.terminal.width > 0. {
-                                s.terminal.width
-                            } else {
-                                380.
-                            }
-                        }
-                        rune::Phase::Move => s.terminal.width = (d.data - d.dx).clamp(220., 900.),
-                        _ => {}
-                    },
-                ),
-        )
-        .child(panel.child(body))
+    menu
 }
 pub(super) fn scene(s: &mut State) {
     composer_base_scene(s, false);
@@ -891,3 +1167,11 @@ mod terminal_install_folder_refusal_tests;
 #[cfg(test)]
 #[path = "terminal_workspace_and_catchup_tests.rs"]
 mod terminal_workspace_and_catchup_tests;
+
+#[cfg(test)]
+#[path = "terminal_panel_port_tests.rs"]
+mod terminal_panel_port_tests;
+
+#[cfg(test)]
+#[path = "terminal_toggle_port_tests.rs"]
+mod terminal_toggle_port_tests;
