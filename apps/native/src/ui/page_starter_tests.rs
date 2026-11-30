@@ -17,7 +17,7 @@ fn the_page_starter_asks_for_one_named_html_file() {
         .iter()
         .filter_map(|e| {
             let label = rt.elements().into_iter().find(|x| x.path.starts_with(&format!("{}/", e.path)) && x.role == "button")?.label?;
-            std::ptr::eq(starter_icon(&label), &crate::look::icons::FILE).then_some(label)
+            std::ptr::eq(starter_icon(&label), &PAGE).then_some(label)
         })
         .collect();
     assert_eq!(pages, ["Build a landing page"]);

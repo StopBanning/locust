@@ -11,7 +11,7 @@ use crate::conversation_board::{
 use crate::folders::{self, CHOOSE_FOLDER, FOLDER_LEDE, MADE_FOLDER, NO_FOLDER_CHOSEN};
 use crate::named_folder::{self, NamedFolderContext, RealFiles};
 use crate::starters::{
-    self, COMPARE, COMPARE_MODELS, CONNECT_RUNTIME, COVER_CLAIM, NEW_TEAMMATE, PICK_ONE,
+    self, COMPARE, COMPARE_MODELS, COVER_CLAIM, NEW_TEAMMATE,
     START_A_CONVERSATION, START_FROM_ISSUE, START_WITH_A_TEAM, TEAM_FROM_IMAGE, TEAM_TEMPLATES,
     YOUR_TEAM,
 };
@@ -458,7 +458,10 @@ fn compare_starter(s: &mut State, prompt: &str, changes: bool) {
         s.compare.model_menu = Some(0);
     }
     s.draft = TextEdit::new(prompt);
-    s.home.home_open = false;
+    // The words wait in the box: Home's own when it has one, else the conversation's.
+    if !home_has_box(s) {
+        s.home.home_open = false;
+    }
 }
 
 fn apply_starter(s: &mut State, starter_id: &str, prompt: &str, mode: Option<&str>) {
@@ -472,10 +475,13 @@ fn apply_starter(s: &mut State, starter_id: &str, prompt: &str, mode: Option<&st
         .iter()
         .map(|t| (t.id.clone(), t.role.clone()))
         .collect();
+    // App.tsx onStarter (10128-10130): the teammate whose work it is, when the team has one, is opened.
+    let mut suited = false;
     if let Some(teammate_id) = starters::teammate_for_starter(starter_id, &team)
         && let Some(idx) = s.teammates.iter().position(|t| t.id == teammate_id)
     {
         s.selected = idx;
+        suited = true;
     }
     let prompt = if s.home.folder_invented {
         let held: Vec<&str> = s
@@ -493,7 +499,9 @@ fn apply_starter(s: &mut State, starter_id: &str, prompt: &str, mode: Option<&st
     };
     maybe_switch_named_folder(s, prompt);
     s.draft = TextEdit::new(prompt);
-    s.home.home_open = false;
+    if suited || !home_has_box(s) {
+        s.home.home_open = false;
+    }
 }
 
 /// When the composer sends from Home, switch to a project the message names.
@@ -576,6 +584,165 @@ fn apply_template(s: &mut State, template_id: &str) {
     s.team = Latest::default();
 }
 
+/// StarterList.tsx:121-125: Start from an issue's hover.
+const START_FROM_ISSUE_TITLE: &str = "An open GitHub issue in this folder, with its text and pictures. Choosing one fills the box; nothing is sent until you press Send.";
+/// StarterList.tsx:129: Compare models' hover.
+const COMPARE_MODELS_TITLE: &str = "Ask two or three models anything and see the answers side by side";
+
+/// Home has a message box under it only with a conversation to send in (main.rs draws Home inside the thread column,
+/// above its box, then; `selected_conversation`). Electron's Home always has its box, so the words wait there; here
+/// they wait there when there is one, and Home gives way to the conversation's box when there is none.
+fn home_has_box(s: &State) -> bool {
+    s.ledger.is_some() || s.teammates.get(s.selected).is_some_and(|t| s.conversations.contains_key(&t.id))
+}
+
+/// `.lc-buildhead__compare` (shell.css:6651-6667): flat words at the description size in secondary ink, 4 over and
+/// under and 8 on the left, 4 between its icon and its words, primary under the pointer; its hover says what it does.
+fn starter_head_link(l: &crate::look::controls::Look, key: &str, words: &str, title: &str, lead: Option<El>) -> El {
+    row()
+        .key(key)
+        .gap(4.0)
+        .center_y()
+        .pt(4.0)
+        .pb(4.0)
+        .pl(8.0)
+        .hover_group()
+        .role("button")
+        .label(words.to_owned())
+        .help(title.to_owned())
+        .children(lead)
+        .child(text(words.to_owned()).font(type_::BODY).color(l.c("text-secondary")).group_color(l.c("text-primary")))
+}
+
+/// StarterList (StarterList.tsx:101-157; shell.css:6503-6649): "Start a conversation" in Home's section name
+/// (`.lc-agenthead__label`, 13/600 secondary after 25924-25952 and 26059-26063), Start from an issue and Compare models
+/// at the head's end, then the rows two to a row with `--lc-space-7` between the columns, a hairline under each row
+/// but the last row's. A row's line is its hover while two to a row (6541-6543); the window's width is not handed to
+/// Home, so the one-a-row layout under 760 is not drawn.
+fn starter_list(s: &State, l: &crate::look::controls::Look, starters: &[starters::Starter]) -> El {
+    let mut head = row().w_full().center_y().gap(8.0).pt(10.0).key("starters-head")
+        .child(text(START_A_CONVERSATION.to_owned()).key("starters-head-label").font(type_::TITLE).color(l.c("text-secondary")))
+        .child(rune::spacer());
+    if crate::issue_list::offered(s) {
+        // The inbox drawn at 12 before the words (StarterList.tsx:123), 6 apart (`.lc-homestarts__issue`).
+        let inbox = crate::look::controls::glyph(l, &crate::look::icons::INBOX, 12.0, Some(l.c("text-secondary")));
+        let issue = starter_head_link(l, "home-start-from-issue", START_FROM_ISSUE, START_FROM_ISSUE_TITLE, Some(inbox))
+            .gap(6.0)
+            .on_press(|s: &mut State| {
+                if !home_has_box(s) {
+                    s.home.home_open = false;
+                }
+                crate::issue_list::open_list(s);
+            });
+        head = head.child(issue);
+    }
+    let compare = starter_head_link(l, "home-compare-models", COMPARE_MODELS, COMPARE_MODELS_TITLE, None)
+        .child(crate::look::controls::glyph(l, &crate::look::icons::CHEVRON_RIGHT, 12.0, Some(l.c("text-secondary"))))
+        .on_press(|s: &mut State| {
+            // App.tsx:10121-10124: comparison on, and the picker opened.
+            s.compare.composer_mode = crate::compare_view::CompareComposerMode::Compare;
+            s.compare.model_menu = Some(0);
+            if !home_has_box(s) {
+                s.home.home_open = false;
+            }
+        });
+    // `.lc-homestarts__issue + .lc-homestarts__anything { margin-left: var(--lc-space-5) }`.
+    head = head.child(if crate::issue_list::offered(s) { compare.ml(l.t.px("space-5")) } else { compare });
+    let tight = s.home.fit.tight;
+    let last_row = starters.len().saturating_sub(1) / 2;
+    let mut list = col().w_full().key("starters-list");
+    for (index, pair) in starters.chunks(2).enumerate() {
+        let mut line = row().w_full().gap(l.t.px("space-7"));
+        for starter in pair {
+            line = line.child(starter_row(l, starter, tight, index == last_row).w(0.0).grow(1.0));
+        }
+        if pair.len() == 1 {
+            line = line.child(el().w(0.0).grow(1.0));
+        }
+        list = list.child(line);
+    }
+    // `.lc-homestarts { gap: 4px }`.
+    col().w_full().gap(4.0).child(head).child(list)
+}
+
+/// `.lc-homestart` (shell.css:6527-6636): the start button (its 16 glyph in an 18 slot in secondary ink, 12 on, the
+/// name at 500; 6 by 8 inside, 4 when Home is short, radius control, the strong hover surface) and Compare beside it,
+/// 8 apart, a hairline under the row. Compare is a pill of the description size with the columns glyph at 13, muted,
+/// shown while its row is pointed at or holds the focus (25569-25582), secondary then; edged in the strong edge on the
+/// strong surface under the pointer.
+fn starter_row(l: &crate::look::controls::Look, starter: &starters::Starter, tight: bool, last_row: bool) -> El {
+    let starter_id = starter.id.clone();
+    let prompt = starter.prompt.to_owned();
+    let mode = starter.mode.map(str::to_owned);
+    let (compare_prompt, compare_changes) = (prompt.clone(), starter.compare_changes);
+    let mode_words = match starter.mode {
+        Some("plan") => ", in Plan mode",
+        Some(_) => ", in Ask mode",
+        None => "",
+    };
+    let pad_y = if tight { 4.0 } else { 6.0 };
+    let start = row()
+        .key(format!("homestart-{}", starter.id))
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(12.0)
+        .center_y()
+        .pt(pad_y)
+        .pb(pad_y)
+        .px(8.0)
+        .radius(l.t.px("radius-control"))
+        .hover(l.c("hover-surface-strong"))
+        .child(row().size(18.0, 18.0).center().child(crate::look::controls::glyph(l, starter_icon(starter.label), 16.0, Some(l.c("text-secondary")))))
+        .child(text(starter.label.to_owned()).font(type_::STARTER_NAME).color(l.c("text-primary")))
+        .role("button")
+        .label(starter.label.to_owned())
+        .help(format!("{}. Puts the words in the box for your teammate{mode_words}. Nothing is sent until you press Send.", starter.line))
+        .on_press(move |s: &mut State| {
+            apply_starter(s, &starter_id, &prompt, mode.as_deref());
+        });
+    let compare = row()
+        .key(format!("starter-compare-{}", starter.id))
+        .gap(6.0)
+        .center_y()
+        .py(3.0)
+        .px(10.0)
+        .radius(999.0)
+        .border(1.0, Color::TRANSPARENT)
+        .hover(l.c("hover-surface-strong"))
+        .hover_border(l.c("border-strong"))
+        .group_opacity(0.0, 1.0)
+        .child(crate::look::controls::glyph(l, &crate::look::icons::COLUMNS, 13.0, Some(l.c("text-muted"))))
+        .child(text(COMPARE.to_owned()).font(type_::BODY).color(l.c("text-muted")).group_color(l.c("text-secondary")))
+        .role("button")
+        .label(format!("Compare models on: {}", starter.label))
+        .help(if starter.compare_changes {
+            "Two models do this side by side, each in its own copy; you keep the one you like"
+        } else {
+            "Two models answer this side by side"
+        })
+        .on_press(move |s: &mut State| compare_starter(s, &compare_prompt, compare_changes));
+    let mut item = row()
+        .key(format!("starter-{}", starter.id))
+        .gap(8.0)
+        .center_y()
+        .min_w(0.0)
+        .hover_group_focus()
+        .child(start)
+        .child(compare);
+    if !last_row {
+        item = item.border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"));
+    }
+    item
+}
+
+/// StarterList.tsx:85-97 `PageIcon`: the landing page drawn as itself (the 0.461 drawing), a browser window with a
+/// headline, at Electron's own 1.6 stroke.
+static PAGE: rune::Icon = rune::Icon {
+    name: "page",
+    view: 24.0,
+    body: r#"<rect x="3" y="4" width="18" height="16" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 8.5h18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M7 12.5h10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M7 15.5h6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
 /// The icon StarterList.tsx gives each starter.
 fn starter_icon(label: &str) -> &'static rune::Icon {
     use crate::look::icons;
@@ -583,11 +750,15 @@ fn starter_icon(label: &str) -> &'static rune::Icon {
         "Plan before building" => &icons::ROUTE,
         "Debug an issue" => &icons::TARGET,
         "Review my changes" | "Check a document" => &icons::EYE,
-        "Build a landing page" => &icons::FILE,
+        "Build a landing page" => &PAGE,
         "Research a question" => &icons::SEARCH,
         "Work out the numbers" => &icons::GRID,
         "Ask the whole team" => &icons::USERS,
         "Put it on a schedule" => &icons::CLOCK,
+        "Plan before making" => &icons::ROUTE,
+        "Write a first draft" => &icons::PENCIL,
+        "Make a design" => &icons::PALETTE,
+        "Edit for clarity" => &icons::CHECK,
         _ => &icons::SPARK,
     }
 }
@@ -1679,84 +1850,10 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
         body = body.child(home_agents(s, p));
     }
 
-    // Starters
+    // Starters (StarterList.tsx:101-157): the head's name and its two ways in at the end, then the rows two to a row.
     let roles: Vec<&str> = s.teammates.iter().map(|t| t.role.as_str()).collect();
     let starters = starters::starters_for_roles(&roles);
-    let mut links = row().gap(4.0);
-    if crate::issue_list::offered(s) {
-        links = links.child(
-            crate::look::controls::composer_chip(&l, None, START_FROM_ISSUE, false)
-                .key("home-start-from-issue")
-                .on_press(|s: &mut State| {
-                    s.home.home_open = false;
-                    crate::issue_list::open_list(s);
-                }),
-        );
-    }
-    let links = links.child(
-            crate::look::controls::composer_chip(
-                &l,
-                None,
-                COMPARE_MODELS,
-                false,
-            )
-            .child(crate::look::controls::glyph(&l, &crate::look::icons::CHEVRON_RIGHT, 12.0, Some(l.c("text-muted"))))
-            .on_press(|s: &mut State| {
-                s.status = format!("{COMPARE_MODELS} — runs in Locust for now");
-                s.status_tone = StatusTone::Muted;
-            }),
-        );
-    body = body
-        .child(section_head(&l, START_A_CONVERSATION, None, Some(links)))
-        .child(text(format!("{PICK_ONE} {CONNECT_RUNTIME}")).font(l.ty.body).color(l.c("text-muted")).wrap());
-    // StarterList.tsx: two columns of rows, each its glyph and its words over a hairline.
-    let mut list = row().w_full().gap(0.0).flex_wrap();
-    for starter in starters {
-        let starter_id = starter.id.clone();
-        let prompt = starter.prompt.to_owned();
-        let mode = starter.mode.map(str::to_owned);
-        let (compare_prompt, compare_changes) = (prompt.clone(), starter.compare_changes);
-        // StarterList.tsx: the row starts it with the teammate whose work it is; a quiet Compare beside every row
-        // starts it as a comparison instead. Either only fills the box: nothing is sent until Send.
-        let item = row()
-            .w_frac(0.5)
-            .pr(24.0)
-            .child(
-                row()
-                    .w_full()
-                    .gap(12.0)
-                    .py(9.0)
-                    .px(4.0)
-                    .center_y()
-                    .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
-                    .hover(l.c("hover-surface"))
-                    .child(
-                        row()
-                            .grow(1.0)
-                            .gap(12.0)
-                            .center_y()
-                            .child(crate::look::controls::glyph(&l, starter_icon(starter.label), 15.0, Some(l.c("text-muted"))))
-                            .child(text(starter.label.to_owned()).font(rune::TextStyle::new(13.5, 400.0)).color(l.c("text-primary")).grow(1.0))
-                            .role("button")
-                            .label(starter.label.to_owned())
-                            .on_press(move |s: &mut State| {
-                                apply_starter(s, &starter_id, &prompt, mode.as_deref());
-                            }),
-                    )
-                    .child(
-                        text(COMPARE.to_owned())
-                            .font(l.ty.mono)
-                            .color(l.c("text-muted"))
-                            .role("button")
-                            .label(format!("{COMPARE}: {}", starter.label))
-                            .key(format!("starter-compare-{}", starter.id))
-                            .on_press(move |s: &mut State| compare_starter(s, &compare_prompt, compare_changes)),
-                    ),
-            );
-        let item = item.key(format!("starter-{}", starter.id));
-        list = list.child(item);
-    }
-    body = body.child(list);
+    body = body.child(starter_list(s, &l, &starters));
 
     // What in the column does not move with the cover: the sections' own height as drawn, less the gaps between them
     // and the cover's footprint as drawn. Measured from itself, so a cover that grows never shrinks the room it was
@@ -3103,3 +3200,7 @@ mod home_ready_count_tests;
 #[cfg(test)]
 #[path = "whats_new_look_tests.rs"]
 mod whats_new_look_tests;
+
+#[cfg(test)]
+#[path = "starter_list_look_tests.rs"]
+mod starter_list_look_tests;

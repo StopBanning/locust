@@ -80,7 +80,9 @@ fn every_row_has_a_compare_that_fills_the_box_and_sends_nothing() {
     for starter in starters::coder_starters() {
         let compare = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(&format!("starter-compare-{}", starter.id)))
             .unwrap_or_else(|| panic!("no Compare beside {}", starter.label));
-        assert_eq!((compare.role, compare.text.as_deref()), ("button", Some("Compare")));
+        // StarterList.tsx:143-152: the button holds the columns glyph and the word, so the word is its own text.
+        assert_eq!(compare.role, "button");
+        assert!(rt.elements().into_iter().any(|e| e.path.starts_with(&format!("{}/", compare.path)) && e.text.as_deref() == Some("Compare")), "Compare beside {}", starter.label);
     }
     let mut rt = home();
     press(&mut rt, "starter-compare-debug", false);
