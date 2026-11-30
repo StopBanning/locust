@@ -97,3 +97,35 @@ fn home_says_the_same_number_as_the_sidebar_foot() {
     assert_eq!(words(&rt, "home-agents-ready").as_deref(), Some("2 ready"));
     assert_eq!(locust_core::agents::connected_count(&found), 2);
 }
+
+#[test]
+fn an_agent_that_is_not_installed_is_never_named_as_being_checked() {
+    // FirstLaunch.tsx:517 `checkingAny = shown.some((row) => row.runtime.installed && row.status.tag === 'CHECKING' && ...)`:
+    // with a team the line folds; a probe still running for an agent that is not installed is not named on it, while
+    // the same agent installed is ("· checking cursor").
+    let folded = |cursor: Found| {
+        let mut state = State::default();
+        state.teammates = vec![super::Teammate {
+            id: "tm_wren".into(),
+            name: "Wren".into(),
+            role: "Code & Migrations".into(),
+            runtime: Some("claude".into()),
+            model: None,
+            account: None,
+            busy: false,
+            runs_in: "ask".into(),
+            folder: None,
+        }];
+        state.settings_panel.agents = Some(vec![agent("claude", true, Probe::Ready), agent("codex", true, Probe::Ready), cursor]);
+        let mut rt = rune::Runtime::new(state, |s, _| home_agents(s, &Palette::new(true)), (900.0, 200.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.elements().into_iter().filter_map(|e| e.text).collect::<Vec<_>>().join(" ")
+    };
+    let mut cursor = agent("cursor", false, Probe::Unknown);
+    cursor.checking = true;
+    let installed = folded(cursor.clone());
+    assert!(installed.contains("2 ready") && installed.contains("checking cursor"), "{installed}");
+    cursor.installed = false;
+    let absent = folded(cursor);
+    assert!(absent.contains("2 ready") && !absent.contains("checking"), "{absent}");
+}
