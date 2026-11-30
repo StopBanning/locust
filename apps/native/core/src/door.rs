@@ -148,21 +148,21 @@ fn write_private_with(
 }
 
 /// One HTTP request, as far as the door needs it.
-struct Request {
-    method: String,
-    path: String,
-    headers: Vec<(String, String)>,
+pub(crate) struct Request {
+    pub(crate) method: String,
+    pub(crate) path: String,
+    pub(crate) headers: Vec<(String, String)>,
     /// Bytes of the body already read with the headers.
-    rest: Vec<u8>,
+    pub(crate) rest: Vec<u8>,
 }
 
 impl Request {
-    fn header(&self, name: &str) -> Option<&str> {
+    pub(crate) fn header(&self, name: &str) -> Option<&str> {
         self.headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
     }
 }
 
-fn read_head(stream: &mut TcpStream) -> Option<Request> {
+pub(crate) fn read_head(stream: &mut TcpStream) -> Option<Request> {
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 4096];
     let end = loop {
@@ -190,7 +190,7 @@ fn read_head(stream: &mut TcpStream) -> Option<Request> {
     Some(Request { method, path, headers, rest: buffer[end + 4..].to_vec() })
 }
 
-fn respond(stream: &mut TcpStream, status: &str, body: Option<&Value>) {
+pub(crate) fn respond(stream: &mut TcpStream, status: &str, body: Option<&Value>) {
     let text = body.map(|b| b.to_string()).unwrap_or_default();
     let kind = if body.is_some() { "content-type: application/json\r\n" } else { "" };
     let _ = write!(stream, "HTTP/1.1 {status}\r\n{kind}content-length: {}\r\nconnection: close\r\n\r\n{text}", text.len());
@@ -200,7 +200,7 @@ fn respond(stream: &mut TcpStream, status: &str, body: Option<&Value>) {
 /// A refusal that leaves the rest of the request unread would make the close a reset, and a reset can throw away the
 /// refusal the client was about to read ("the connection ended" instead of "refused"). Like Node's server under
 /// Electron, read out what is still arriving, a bounded amount for a bounded time, then close.
-fn refuse(stream: &mut TcpStream, status: &str) {
+pub(crate) fn refuse(stream: &mut TcpStream, status: &str) {
     respond(stream, status, None);
     let _ = stream.shutdown(std::net::Shutdown::Write);
     let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
