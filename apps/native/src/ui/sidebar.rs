@@ -1,4 +1,5 @@
 use super::*;
+use rune_kit::ScrollBar as _;
 use crate::conversation_list::{
     SidebarMission, conversation_keys, held_for, narrowing_line, needs_you_pinned_and_recent, rows_with_children,
 };
@@ -1856,10 +1857,26 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                 .scroll(ScrollSpec {
                     stick_bottom: false,
                 })
-                .child(col().w_full().child(recent)),
+                .child(col().w_full().child(recent))
+                .scroll_bar_styled(list_scroll_bar(&l)),
         )
         .child(footer(&l, s.settings_panel.agents.as_deref().unwrap_or_default()))
 }
+
+/// The list's scroller (shell.css:18185-18211 at 3f8b2e0b2, "The scroller, everywhere"): no trough
+/// (`scrollbar-color: var(--lc-scroll-thumb) transparent`), a thumb painted 4 wide (`::-webkit-scrollbar { width: 10px }`
+/// less the thumb's `border: 3px solid transparent` each side) in `--lc-scroll-thumb`, `--lc-scroll-thumb-hover` under
+/// the pointer, the same width either way. Shown as the system says scroll bars show, as Chromium's thin bar is.
+pub(super) fn list_scroll_bar(l: &crate::look::controls::Look) -> rune_kit::ScrollBarStyle {
+    rune_kit::ScrollBarStyle::from_kit(l.k)
+        .thumb(l.c("scroll-thumb"))
+        .thumb_hover(l.c("scroll-thumb-hover"))
+        .width(LIST_THUMB)
+        .hover_width(LIST_THUMB)
+}
+
+/// `::-webkit-scrollbar { width: 10px }` less `::-webkit-scrollbar-thumb { border: 3px solid transparent }` on each side.
+pub(super) const LIST_THUMB: f32 = 4.0;
 
 /// The roster, one row tall (`.lc-faces`), in the wide sidebar only: the faces being worked with, at most five, else
 /// four and a count of the rest, then Team at the row's end. Never scrolled sideways.

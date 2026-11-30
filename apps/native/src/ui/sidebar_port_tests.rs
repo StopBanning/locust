@@ -617,3 +617,78 @@ fn the_footer_buttons_are_electrons() {
     as_wide(words.rect[2], measured("Settings", ui(size, 400.0)), "13 words");
     close(settings.rect[3], button[0] + words.rect[3].max(14.0) + button[2], "7 above and under");
 }
+
+// The scroller (shell.css:18185-18211 at 3f8b2e0b2), "The scroller, everywhere": `* { scrollbar-color:
+// var(--lc-scroll-thumb) transparent }`, no trough; `::-webkit-scrollbar { width: 10px }` and a thumb with a 3 clear
+// border each side, so it paints 4 wide; `--lc-scroll-thumb` at rest, `--lc-scroll-thumb-hover` under the pointer.
+
+/// The thumb's painted width and its two colours, as the stylesheet gives them.
+fn electrons_thumb() -> (f32, Color, Color) {
+    assert_eq!(css("*", "scrollbar-color"), "var(--lc-scroll-thumb) transparent");
+    let bar = length(&css("::-webkit-scrollbar", "width"));
+    let edge = css("::-webkit-scrollbar-thumb", "border");
+    assert!(edge.ends_with(" solid transparent"), "{edge}");
+    let width = bar - 2.0 * length(edge.split_whitespace().next().unwrap());
+    let rest = colour(&css("::-webkit-scrollbar-thumb", "background-color"));
+    let lit = colour(&css("::-webkit-scrollbar-thumb:hover", "background-color"));
+    assert_eq!((width, rest, lit), (4.0, colour("var(--lc-scroll-thumb)"), colour("var(--lc-scroll-thumb-hover)")), "as read");
+    (width, rest, lit)
+}
+
+fn thumb(rt: &Runtime<State>) -> Option<[f32; 4]> {
+    rt.elements().into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("thumb") && e.rect[2] > 0.0 && e.rect[3] > 0.0 && e.opacity > 0.0)
+        .map(|e| e.rect)
+}
+
+/// Sixty conversations, scroll bars shown always (as a mouse user's system has them), scrolled a little.
+fn long_list() -> Runtime<State> {
+    let mut s = State::default();
+    s.demo = true;
+    for i in 0..60 {
+        conversation(&mut s, &format!("m_{i:02}"), &format!("Conversation {i}"));
+    }
+    let mut rt = draw(s);
+    rt.set_system_scroll_bars(rune::ScrollBars::Always);
+    settle(&mut rt);
+    let list = info(&rt, "team-list").rect;
+    rt.wheel(list[0] + 40.0, list[1] + 40.0, -200.0);
+    settle(&mut rt);
+    rt
+}
+
+#[test]
+fn a_list_that_fits_shows_no_thumb() {
+    let mut rt = draw(one("quick", "A quick check"));
+    rt.set_system_scroll_bars(rune::ScrollBars::Always);
+    settle(&mut rt);
+    assert!(thumb(&rt).is_none());
+}
+
+#[test]
+fn a_long_list_shows_a_thumb_painted_4_wide_at_rest_and_under_the_pointer() {
+    let (width, _, _) = electrons_thumb();
+    let mut rt = long_list();
+    let list = info(&rt, "team-list").rect;
+    let at = thumb(&rt).expect("a thumb on the long list");
+    assert!(inside(at, list), "on the list: {at:?} in {list:?}");
+    close(at[2], width, "at rest");
+    point_at(&mut rt, at);
+    close(thumb(&rt).expect("the thumb under the pointer")[2], width, "under the pointer");
+}
+
+#[test]
+fn the_thumb_is_the_scroll_thumb_colour_at_rest() {
+    let (_, rest, _) = electrons_thumb();
+    let rt = long_list();
+    near(painted(&rt, thumb(&rt).expect("a thumb")).expect("the thumb paints").0, rest, "at rest");
+}
+
+#[test]
+fn the_thumb_lifts_to_the_hover_colour_under_the_pointer() {
+    let (_, _, lit) = electrons_thumb();
+    let mut rt = long_list();
+    let at = thumb(&rt).expect("a thumb");
+    point_at(&mut rt, at);
+    near(painted(&rt, thumb(&rt).expect("a thumb")).expect("the thumb paints").0, lit, "under the pointer");
+}
