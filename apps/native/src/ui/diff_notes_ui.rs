@@ -64,6 +64,9 @@ pub(super) fn row_extras(
     if !allowed {
         return (None, None, false);
     }
+    let look = crate::look::controls::Look::new(p.dark);
+    let active = selected_conversation(s);
+    let who = active.map(|(teammate, _)| teammate.name.as_str()).unwrap_or("your teammate");
     let key = diff_notes::diff_note_key(path, line);
     let line_no = if line.kind == '-' { line.old } else { line.new.or(line.old) };
     let shown = diff_notes::shown_path(path, folder);
@@ -79,15 +82,15 @@ pub(super) fn row_extras(
 
     let add = (!writing_here).then(|| {
         let (owned_path, owned_row) = (path.to_owned(), line.clone());
-        text("+")
-            .font(type_::LABEL)
-            .color(p.muted)
-            .px(6.0)
-            .hover(p.raised)
-            .radius(4.0)
+        row().size(17.0, 17.0).center().focusable(true)
+            .focus_ring(1.0, 1.0, look.c("focus-ring"))
             .key(format!("diff-note-add-{key}"))
             .role("button")
             .label(format!("Add a note on {place}"))
+            .help(format!("Add a note for {who} on this line"))
+            .child(row().size(17.0, 17.0).center().fill(look.c("lime")).radius(4.0)
+                .group_opacity(0.0, 1.0)
+                .child(crate::look::controls::glyph(&look, &crate::look::icons::PLUS, 11.0, Some(look.c("bg-terminal")))))
             .on_press(move |s: &mut State| {
                 let text_now = s
                     .diff_notes
@@ -103,16 +106,14 @@ pub(super) fn row_extras(
 
     let under = if writing_here {
         Some(
-            row()
-                .w_full()
-                .gap(8.0)
-                .px(8.0)
-                .py(4.0)
+            note_box(col().gap(look.t.px("space-2")), &look).key("diff-note-editor")
                 .child(
                     text_input(&s.diff_notes.draft, type_::BODY)
                         .key("diff-note-input")
-                        .label(format!("Note on {place}"))
-                        .grow(1.0)
+                        .label("Note on this line")
+                        .placeholder(format!("A note for {who} on this line. It goes with your next message."), look.c("text-muted"))
+                        .w_full()
+                        .min_h(2.0 * type_::BODY.line_height)
                         .min_w(0.0)
                         .shrink()
                         .padding(6.0)
@@ -120,29 +121,32 @@ pub(super) fn row_extras(
                         .fill(p.field)
                         .color(p.text)
                         .on_edit(|s: &mut State| &mut s.diff_notes.draft)
-                        .on_submit(|s: &mut State, _tx: &mut Tx| save(s)),
+                        .on_submit(|s: &mut State, _tx: &mut Tx| save(s))
+                        .on_key(|s: &mut State, event: &KeyEvent, _: &mut Tx| {
+                            if event.key != Key::Escape { return false }
+                            s.diff_notes.writing = None;
+                            true
+                        }),
                 )
-                .child(text("Add note").font(type_::LABEL).color(p.bg).fill(p.text).px(10.0).py(5.0).radius(6.0).key("diff-note-save").role("button").on_press(save))
-                .child(text("Cancel").font(type_::LABEL).color(p.secondary).px(10.0).py(5.0).radius(6.0).border(1.0, p.hairline).key("diff-note-cancel").role("button").on_press(|s: &mut State| s.diff_notes.writing = None)),
+                .child(row().gap(look.t.px("space-3"))
+                    .child(crate::look::controls::button(&look, if has_note { "Save note" } else { "Add note" }, crate::look::controls::Tone::Active, false)
+                        .key("diff-note-save").on_press(save))
+                    .child(text("Cancel").font(type_::BODY).color(look.c("text-muted")).center().focusable(true)
+                        .key("diff-note-cancel").role("button").on_press(|s: &mut State| s.diff_notes.writing = None))),
         )
     } else {
         existing.map(|n| {
             let (edit_path, edit_row) = (path.to_owned(), line.clone());
             let edit_text = n.text.clone();
-            let remove_key = key.clone();
-            row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .px(8.0)
-                .py(3.0)
-                .fill(p.raised)
+            let remove = n.clone();
+            let scope = active.map(|(teammate, conversation)| (teammate.id.clone(), conversation.conversation_id.clone()));
+            note_box(row().gap(look.t.px("space-3")).items_start(), &look)
                 .key(format!("diff-note-{key}"))
                 .child(text(n.text).font(type_::BODY).color(p.text).wrap().shrink().grow(1.0))
                 .child(
                     text("Edit")
-                        .font(type_::LABEL)
-                        .color(p.muted)
+                        .font(type_::BODY)
+                        .color(look.c("text-muted")).focusable(true)
                         .key(format!("diff-note-edit-{key}"))
                         .role("button")
                         .on_press(move |s: &mut State| {
@@ -153,18 +157,30 @@ pub(super) fn row_extras(
                 )
                 .child(
                     text("Remove")
-                        .font(type_::LABEL)
-                        .color(p.muted)
+                        .font(type_::BODY)
+                        .color(look.c("text-muted")).focusable(true)
                         .key(format!("diff-note-remove-{key}"))
                         .role("button")
                         .label(format!("Remove the note on {where_part}"))
                         .on_press(move |s: &mut State| {
-                            s.diff_notes.waiting.retain(|entry| entry.key != remove_key);
+                            let now = selected_conversation(s)
+                                .map(|(teammate, conversation)| (teammate.id.as_str(), conversation.conversation_id.as_deref()));
+                            let was = scope.as_ref().map(|(teammate, conversation)| (teammate.as_str(), conversation.as_deref()));
+                            if now == was {
+                                s.diff_notes.waiting.retain(|entry| entry != &remove);
+                            }
                         }),
                 )
         })
     };
     (add, under, has_note)
+}
+
+// shell.css:2542-2568. The note starts where the code starts (44 + 44 + 18).
+fn note_box(box_: El, l: &crate::look::controls::Look) -> El {
+    box_.ml(106.0).mt(2.0).mb(6.0).px(l.t.px("space-3")).pl(l.t.px("space-3") + 2.0)
+        .py(l.t.px("space-2")).fill(l.c("bg-raised-2"))
+        .border_sides([0.0, 0.0, 0.0, 2.0], l.c("lime"))
 }
 
 /// Append one diff line to `list`, adding its "+" button, "has-note" marker, and inline note/editor when allowed.
@@ -179,16 +195,16 @@ pub(super) fn append_noted_row(
     p: &Palette,
 ) -> El {
     let (add, under, has_note) = row_extras(s, folder, allowed, path, r, p);
-    let row_el = match add {
-        Some(add) => row().w_full().center_y().child(line.grow(1.0).shrink()).child(add),
-        None => line,
-    };
-    let row_el = if has_note {
+    let mut row_el = line.hover_group_focus();
+    if let Some(add) = add {
+        row_el = row_el.child(col().pin(Some(4.0), Some(0.0), None, Some(0.0))
+            .w(17.0).justify_center().child(add));
+    }
+    if has_note {
         let key = diff_notes::diff_note_key(path, r);
-        row_el.border(1.0, p.amber).key(format!("has-note-{key}"))
-    } else {
-        row_el
-    };
+        row_el = row_el.border_sides([0.0, 0.0, 0.0, 2.0], crate::look::tokens(p.dark).color("lime"))
+            .key(format!("has-note-{key}"));
+    }
     list = list.child(row_el);
     if let Some(under) = under {
         list = list.child(under);

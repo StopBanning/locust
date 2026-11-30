@@ -264,120 +264,6 @@ pub(super) fn line_count_marks(added: usize, removed: usize, p: &Palette) -> El 
     }
     row()
 }
-pub(super) fn code_row(
-    r: &changes::Row,
-    line: &str,
-    offset: usize,
-    highlights: &[rune_kit::syntax::Highlight],
-    marks: Option<&[changes::Span]>,
-    p: &Palette,
-) -> El {
-    use rune_kit::syntax::{Paint, Syntax};
-    // diff.ts `pairedSpans`: the bytes of `line` that changed from the line it replaced, drawn on Electron's word
-    // background (`--lc-diff-add-word`, `--lc-diff-del-word`).
-    let marked = marks.map_or((0, 0), |spans| {
-        let mut at = 0;
-        let mut range = (0, 0);
-        for span in spans {
-            if span.changed {
-                range = (at, at + span.text.len())
-            }
-            at += span.text.len();
-        }
-        range
-    });
-    let word = match (r.kind, p.dark) {
-        ('+', true) => color("#1f4029"),
-        ('+', false) => color("#c5e5cb"),
-        (_, true) => color("#4a2429"),
-        (_, false) => color("#f2c9c4"),
-    };
-    let piece = |spans: El, a: usize, b: usize, c: Color| -> El {
-        let mut spans = spans;
-        let cuts = [a, marked.0.clamp(a, b), marked.1.clamp(a, b), b];
-        for w in 0..3 {
-            let (x, y) = (cuts[w], cuts[w + 1]);
-            if x >= y || !line.is_char_boundary(x) || !line.is_char_boundary(y) {
-                continue;
-            }
-            let t = text(line[x..y].to_owned()).color(c);
-            spans = spans.child(if w == 1 { t.fill(word).radius(2.0) } else { t });
-        }
-        spans
-    };
-    let row_fill = if r.kind == '+' {
-        p.green
-    } else if r.kind == '-' {
-        p.red
-    } else {
-        p.secondary
-    };
-    let sign = match r.kind {
-        '+' => "+",
-        '-' => "−",
-        _ => "",
-    };
-    let sign_tone = match r.kind {
-        '+' => p.green,
-        '-' => p.red,
-        _ => p.secondary,
-    };
-    let mut spans = row().gap(0.0);
-    let mut cursor = 0;
-    for (range, paint) in highlights {
-        let a = range
-            .start
-            .max(offset)
-            .saturating_sub(offset)
-            .min(line.len());
-        let b = range.end.saturating_sub(offset).min(line.len());
-        if a >= b || a < cursor || !line.is_char_boundary(a) || !line.is_char_boundary(b) {
-            continue;
-        }
-        if cursor < a {
-            spans = piece(spans, cursor, a, p.text)
-        }
-        let c = match paint {
-            Paint::Color(c) => *c,
-            Paint::Kind(Syntax::Comment) => p.muted,
-            Paint::Kind(Syntax::String) => p.green,
-            Paint::Kind(Syntax::Number) => p.amber,
-            Paint::Kind(Syntax::Keyword | Syntax::Type | Syntax::Function) => {
-                if p.dark {
-                    color("#b6a1e8")
-                } else {
-                    color("#6c42a8")
-                }
-            }
-            _ => p.text,
-        };
-        spans = piece(spans, a, b, c);
-        cursor = b;
-    }
-    if cursor < line.len() {
-        spans = piece(spans, cursor, line.len(), p.text)
-    }
-    row()
-        .w_full()
-        .gap(8.0)
-        .px(6.0)
-        .py(2.0)
-        .fill(if r.kind == ' ' {
-            p.bg
-        } else {
-            row_fill.alpha(if p.dark { 0.12 } else { 0.09 })
-        })
-        .child(
-            text(format!(
-                "{:>4} {:>4}",
-                r.old.map(|n| n.to_string()).unwrap_or_default(),
-                r.new.map(|n| n.to_string()).unwrap_or_default(),
-            ))
-            .color(p.muted),
-        )
-        .child(text(sign.to_owned()).color(sign_tone))
-        .child(spans)
-}
 /// .lc-viewer__action and .lc-viewer__close (shell.css:21167–21193).
 fn viewer_action(p: &Palette, icon: &'static rune::Icon, name: &'static str, active: bool) -> El {
     let l = crate::look::controls::Look::new(p.dark);
@@ -1098,7 +984,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                                             text(format!("{} {}", h.range(), h.heading)).color(p.muted),
                                         );
                                         for r in &h.rows {
-                                            file = file.child(code_row(r, &r.text, 0, &[], None, p));
+                                            file = file.child(crate::diff_view::code_row(r, &r.text, 0, &[], None, p));
                                         }
                                     }
                                 }
