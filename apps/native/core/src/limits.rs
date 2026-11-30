@@ -140,13 +140,12 @@ pub fn plan_out_sentence(missions: &[Vec<Value>], key: &str, runtime_name: &str)
     plan_out_sentence_at(missions, key, runtime_name, Utc::now().timestamp_millis())
 }
 
+/// The words that mark the lines `limited_runtimes_from_at` reads; the rest of a ledger is never parsed (speed-4).
+pub(crate) const LIMIT_WORDS: &[&str] = &["mission.created", "route.limit_detected", "run.completed"];
+
 /// Read the limits the ledger still records, before considering any account probe.
 pub fn recorded_limits_at(store: &Store, now_ms: i64) -> HashMap<String, String> {
-    let Ok(missions) = crate::usage_ledger::collect_missions(store) else {
-        return HashMap::new();
-    };
-    let records: Vec<Vec<Value>> = missions.into_iter().map(|(_, r)| r).collect();
-    limited_runtimes_from_at(&records, now_ms)
+    limited_runtimes_from_at(&crate::usage_ledger::missions_with(store, LIMIT_WORDS), now_ms)
 }
 
 /// Read both ledgers, lifting Antigravity when a cached live `/usage` reading shows quota left.
@@ -166,10 +165,8 @@ pub fn limited_runtimes(store: &Store) -> HashMap<String, String> {
 
 /// Read limited runtimes from a single `mission-ledger` directory at `now_ms`.
 pub fn limited_runtimes_in_dir(dir: &Path, now_ms: i64) -> HashMap<String, String> {
-    let Ok(missions) = crate::usage_ledger::collect_dir_records(dir) else {
-        return HashMap::new();
-    };
-    let records: Vec<Vec<Value>> = missions.into_iter().map(|(_, r)| r).collect();
+    let records: Vec<Vec<Value>> =
+        crate::usage_ledger::dir_lines_with(dir, LIMIT_WORDS).into_iter().map(|(_, r)| r).collect();
     limited_runtimes_from_at(&records, now_ms)
 }
 
