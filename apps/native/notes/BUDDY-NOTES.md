@@ -37,6 +37,7 @@ Fields that differ from the plan's table, or that it does not mention:
 - `SessionEnd.reason` is `prompt_input_exit` for `/exit` and `other` for a closed terminal or a `--print` run.
 - Every event carries `session_id`, `transcript_path`, `cwd`; most also carry `prompt_id`, `permission_mode`,
   `effort`, `scratchpad_dir`. `SessionStart` carries `source` and `model`.
+- `idle_prompt` gives nothing beyond `Seen` and `StopFailure` shows `last_assistant_message` before `error` (controller rulings R9, R10).
 
 ### Spike A, the closed port: PASS
 
