@@ -1,0 +1,381 @@
+//! Electron's `main/an-app-message-while-it-works-is-steered-or-queued.test.ts`: an app's `send_message` to a busy
+//! conversation is given to the running turn where its runtime takes one at its next step, and otherwise queued to go
+//! as the next turn once the turn completes, drained as runs end. A message_id makes a retry the same message.
+use super::*;
+use crate::app_queue::AppQueue;
+use crate::mid_turn::Given;
+use std::collections::HashMap;
+
+struct Fake {
+    turns: Mutex<HashMap<String, Turn>>,
+    newest: Mutex<String>,
+    live: Mutex<HashSet<String>>,
+    started: Mutex<Vec<StartRequest>>,
+    steer: Mutex<Vec<Given>>,
+    steered: Mutex<Vec<(String, String, String)>>,
+    notes: Mutex<Vec<(String, Value)>>,
+    queue: AppQueue,
+    start_fails: bool,
+}
+
+fn turn(id: &str, events: Vec<Value>) -> Turn {
+    Turn {
+        mission_id: id.into(),
+        prompt: "Port the rows".into(),
+        runtime: Some("codex".into()),
+        model: Some("gpt-5.5".into()),
+        mode: Some("ask".into()),
+        started_by: json!({"kind": "mcp"}),
+        events,
+        ..Default::default()
+    }
+}
+
+fn completed(id: &str) -> Turn {
+    turn(id, vec![json!({"type": "run.completed", "payload": {}})])
+}
+
+fn failed(id: &str) -> Turn {
+    turn(
+        id,
+        vec![json!({"type": "run.failed", "payload": {"message": "no"}})],
+    )
+}
+
+impl Fake {
+    fn new(tag: &str, steer: Vec<Given>) -> Self {
+        let root = std::env::temp_dir().join(format!(
+            "locust-app-queue-{tag}-{}-{}",
+            std::process::id(),
+            crate::invariants::unique_nanos()
+        ));
+        Self {
+            turns: Mutex::new(HashMap::from([(
+                "mission_a".to_owned(),
+                turn("mission_a", vec![]),
+            )])),
+            newest: Mutex::new("mission_a".into()),
+            live: Mutex::new(HashSet::from(["mission_a".to_owned()])),
+            started: Mutex::new(Vec::new()),
+            steer: Mutex::new(steer),
+            steered: Mutex::new(Vec::new()),
+            notes: Mutex::new(Vec::new()),
+            queue: AppQueue::at(&root),
+            start_fails: false,
+        }
+    }
+}
+
+impl Locust for Fake {
+    fn teammates(&self) -> Result<Vec<(Teammate, Option<String>)>, String> {
+        Ok(vec![])
+    }
+    fn busy(&self, _: &str) -> bool {
+        false
+    }
+    fn start(&self, request: StartRequest) -> Result<Begun, String> {
+        if self.start_fails {
+            return Err("Codex is already active in another run.".into());
+        }
+        let mut started = self.started.lock().unwrap();
+        started.push(request);
+        let id = format!("mission_next_{}", started.len());
+        self.turns
+            .lock()
+            .unwrap()
+            .insert(id.clone(), turn(&id, vec![]));
+        *self.newest.lock().unwrap() = id.clone();
+        self.live.lock().unwrap().insert(id.clone());
+        Ok(Begun {
+            mission_id: id,
+            mode: "ask".into(),
+            runtime: Some("codex".into()),
+            model: Some("gpt-5.5".into()),
+        })
+    }
+    fn read(&self, mission: &str) -> Option<Turn> {
+        self.turns.lock().unwrap().get(mission).cloned()
+    }
+    fn newest(&self, _: &str) -> Option<String> {
+        Some(self.newest.lock().unwrap().clone())
+    }
+    fn owner(&self, _: &str) -> Option<String> {
+        None
+    }
+    fn live(&self, mission: &str) -> bool {
+        self.live.lock().unwrap().contains(mission)
+    }
+    fn waiting(&self, _: &str) -> bool {
+        false
+    }
+    fn cancel(&self, _: &str) -> bool {
+        false
+    }
+    fn conversations(&self) -> Vec<Turn> {
+        vec![]
+    }
+    fn check_folder(&self, path: &str) -> Result<PathBuf, String> {
+        Ok(PathBuf::from(path))
+    }
+    fn folder(&self) -> Option<String> {
+        Some("/work".into())
+    }
+    fn own_mode(&self) -> bool {
+        false
+    }
+    fn see_all(&self) -> bool {
+        false
+    }
+    fn models(&self) -> Vec<Value> {
+        vec![]
+    }
+    fn carry_on(
+        &self,
+        _: &str,
+        _: &str,
+        _: Option<&str>,
+        _: &crate::carry_on::CarryOnAlso,
+    ) -> Result<(String, Option<String>), String> {
+        Err("not here".into())
+    }
+    fn pause(&self, _: u64) {}
+    fn steer_message(&self, mission: &str, text: &str, message_id: &str) -> Given {
+        self.steered
+            .lock()
+            .unwrap()
+            .push((mission.into(), text.into(), message_id.into()));
+        let mut answers = self.steer.lock().unwrap();
+        if answers.is_empty() {
+            Given::Refused
+        } else {
+            answers.remove(0)
+        }
+    }
+    fn app_queue(&self) -> Option<AppQueue> {
+        Some(self.queue.clone())
+    }
+    fn note_in_run(&self, mission: &str, payload: Value) {
+        self.notes.lock().unwrap().push((mission.into(), payload));
+    }
+}
+
+fn end(tools: &Tools<Fake>, mission: &str, ended: Turn) {
+    tools.locust.live.lock().unwrap().remove(mission);
+    tools
+        .locust
+        .turns
+        .lock()
+        .unwrap()
+        .insert(mission.into(), ended);
+    tools.drain(mission);
+}
+
+fn status(reply: &ToolResult) -> Value {
+    reply.structured.clone().unwrap_or(Value::Null)
+}
+
+// case: is given to a running turn that takes one: steered, nothing queued, nothing started
+#[test]
+fn is_given_to_a_running_turn_that_takes_one() {
+    let tools = Tools::new(Fake::new("steered", vec![Given::Steered]));
+    let reply = tools.call("send_message", &json!({"conversation_id": "mission_a", "message": "Also do the tests.", "message_id": "m1"}));
+    assert!(!reply.is_error, "{}", reply.text);
+    assert_eq!(status(&reply)["status"], "steered");
+    assert_eq!(status(&reply)["message_id"], "m1");
+    assert_eq!(
+        tools.locust.steered.lock().unwrap().as_slice(),
+        &[(
+            "mission_a".to_owned(),
+            "Also do the tests.".to_owned(),
+            "m1".to_owned()
+        )]
+    );
+    assert!(tools.locust.queue.list().unwrap().is_empty());
+    assert!(tools.locust.started.lock().unwrap().is_empty());
+}
+
+// case: does not steer twice for one id: a retry is answered from the turn's record
+#[test]
+fn does_not_steer_twice_for_one_id() {
+    let tools = Tools::new(Fake::new("retry", vec![Given::Steered]));
+    tools.locust.turns.lock().unwrap().insert(
+        "mission_a".into(),
+        turn("mission_a", vec![json!({"type": "adapter.diagnostic", "payload": {"code": "host.steered", "messageId": "m1"}})]),
+    );
+    let reply = tools.call("send_message", &json!({"conversation_id": "mission_a", "message": "Also do the tests.", "message_id": "m1"}));
+    assert_eq!(status(&reply)["status"], "steered");
+    assert!(tools.locust.steered.lock().unwrap().is_empty());
+}
+
+// case: queues once on a runtime that cannot take one, and sends it once after the turn completes
+#[test]
+fn queues_once_and_sends_once_after_the_turn_completes() {
+    let tools = Tools::new(Fake::new("queued", vec![]));
+    let reply = tools.call(
+        "send_message",
+        &json!({"conversation_id": "mission_a", "message": "Then the docs.", "message_id": "m2"}),
+    );
+    assert_eq!(status(&reply)["status"], "queued", "{}", reply.text);
+    assert_eq!(status(&reply)["position"], 1);
+    assert_eq!(tools.locust.notes.lock().unwrap().len(), 1);
+    assert_eq!(
+        tools.locust.notes.lock().unwrap()[0].1["code"],
+        "host.queued_message"
+    );
+    let again = tools.call(
+        "send_message",
+        &json!({"conversation_id": "mission_a", "message": "Then the docs.", "message_id": "m2"}),
+    );
+    assert_eq!(status(&again)["status"], "queued");
+    assert_eq!(status(&again)["position"], 1);
+    assert_eq!(tools.locust.queue.list().unwrap().len(), 1);
+    assert_eq!(tools.locust.notes.lock().unwrap().len(), 1);
+    end(&tools, "mission_a", completed("mission_a"));
+    {
+        let started = tools.locust.started.lock().unwrap();
+        assert_eq!(started.len(), 1);
+        assert_eq!(started[0].prompt, "Then the docs.");
+        assert_eq!(started[0].follow_up_of.as_deref(), Some("mission_a"));
+    }
+    assert!(tools.locust.queue.list().unwrap().is_empty());
+    tools.drain("mission_a");
+    assert_eq!(tools.locust.started.lock().unwrap().len(), 1);
+}
+
+// case: sends queued messages one turn at a time, the second behind the turn the first started
+#[test]
+fn sends_queued_messages_one_turn_at_a_time() {
+    let tools = Tools::new(Fake::new("order", vec![]));
+    tools.call(
+        "send_message",
+        &json!({"conversation_id": "mission_a", "message": "One."}),
+    );
+    let second = tools.call(
+        "send_message",
+        &json!({"conversation_id": "mission_a", "message": "Two."}),
+    );
+    assert_eq!(status(&second)["position"], 2);
+    end(&tools, "mission_a", completed("mission_a"));
+    assert_eq!(
+        tools
+            .locust
+            .started
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|s| s.prompt.clone())
+            .collect::<Vec<_>>(),
+        vec!["One."]
+    );
+    end(&tools, "mission_next_1", completed("mission_next_1"));
+    assert_eq!(
+        tools
+            .locust
+            .started
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|s| s.prompt.clone())
+            .collect::<Vec<_>>(),
+        vec!["One.", "Two."]
+    );
+}
+
+// case: falls back to the queue when a steer is refused
+#[test]
+fn falls_back_to_the_queue_when_a_steer_is_refused() {
+    let tools = Tools::new(Fake::new("refused", vec![Given::Refused]));
+    tools.call(
+        "send_message",
+        &json!({"conversation_id": "mission_a", "message": "Wait for me."}),
+    );
+    assert_eq!(tools.locust.steered.lock().unwrap().len(), 1);
+    let rows = tools.locust.queue.list().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].text, "Wait for me.");
+}
+
+// case: a lost answer from the engine is reconciled from the record, never queued as well
+#[test]
+fn a_lost_answer_is_reconciled_from_the_record() {
+    let tools = Tools::new(Fake::new("unknown", vec![Given::Unknown]));
+    tools.locust.turns.lock().unwrap().insert(
+        "mission_a".into(),
+        turn("mission_a", vec![json!({"type": "adapter.diagnostic", "payload": {"code": "host.steered", "messageId": "m9"}})]),
+    );
+    // The retry check sees the record first; without an id, the reconcile after the lost answer does.
+    let reply = tools.call(
+        "send_message",
+        &json!({"conversation_id": "mission_a", "message": "Go.", "message_id": "m9"}),
+    );
+    assert_eq!(status(&reply)["status"], "steered");
+    let tools = Tools::new(Fake::new("unknown-none", vec![Given::Unknown]));
+    tools.locust.live.lock().unwrap().clear();
+    tools.locust.live.lock().unwrap().insert("mission_a".into());
+    let reply = tools.call(
+        "send_message",
+        &json!({"conversation_id": "mission_a", "message": "Go."}),
+    );
+    // Not in the record: nothing was given, so it waits.
+    assert_eq!(status(&reply)["status"], "queued");
+}
+
+// case: holds what waits behind a turn that failed or was stopped, and sends nothing
+#[test]
+fn holds_what_waits_behind_a_failed_turn() {
+    let tools = Tools::new(Fake::new("failed", vec![]));
+    tools.call(
+        "send_message",
+        &json!({"conversation_id": "mission_a", "message": "Next."}),
+    );
+    end(&tools, "mission_a", failed("mission_a"));
+    assert!(tools.locust.started.lock().unwrap().is_empty());
+    assert_eq!(
+        tools.locust.queue.list().unwrap()[0].held.as_deref(),
+        Some("held — the turn before it failed")
+    );
+}
+
+// case: a refused start puts the message back held, and it is not sent again on its own
+#[test]
+fn a_refused_start_holds_the_message() {
+    let mut fake = Fake::new("start-fails", vec![]);
+    fake.start_fails = true;
+    let tools = Tools::new(fake);
+    tools.call(
+        "send_message",
+        &json!({"conversation_id": "mission_a", "message": "Next."}),
+    );
+    end(&tools, "mission_a", completed("mission_a"));
+    let rows = tools.locust.queue.list().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(
+        rows[0]
+            .held
+            .as_deref()
+            .is_some_and(|h| h.starts_with("held — ")),
+        "{:?}",
+        rows[0].held
+    );
+    tools.drain("mission_a");
+    assert_eq!(tools.locust.queue.list().unwrap().len(), 1);
+}
+
+// case: sends at once when nothing is working
+#[test]
+fn sends_at_once_when_nothing_is_working() {
+    let tools = Tools::new(Fake::new("idle", vec![Given::Steered]));
+    tools.locust.live.lock().unwrap().clear();
+    tools
+        .locust
+        .turns
+        .lock()
+        .unwrap()
+        .insert("mission_a".into(), completed("mission_a"));
+    tools.call(
+        "send_message",
+        &json!({"conversation_id": "mission_a", "message": "Go on."}),
+    );
+    assert!(tools.locust.steered.lock().unwrap().is_empty());
+    assert_eq!(tools.locust.started.lock().unwrap().len(), 1);
+}

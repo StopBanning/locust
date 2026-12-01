@@ -2312,6 +2312,7 @@ pub(crate) fn reset_relay_state() {
     crate::invariants::lock(&ACTIVE_TEAMMATES).clear();
     *crate::invariants::lock(&STEER_CAPABLE) = None;
     *crate::invariants::lock(&STEER_QUEUES) = None;
+    crate::mid_turn::reset();
     crate::invariants::lock(&RELAY_NOTICES).clear();
     crate::invariants::lock(&RELAY_STARTING).clear();
     crate::invariants::lock(&ROOM_NOTICES).clear();
@@ -4031,6 +4032,8 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
             crate::approval_record_note::on_run_ended(&memory_store, &memory_id);
             crate::scout::host::on_run_ended(&memory_store, &memory_id);
             crate::chat_host::on_run_ended(&memory_id);
+            // Last of the hosts' steps: a message an app queued behind this turn starts the next one (app_queue.rs).
+            crate::app_queue::on_run_ended(&memory_id);
             if person_sent {
                 carry_on_without_asking(&memory_store, &memory_id);
             }
@@ -4622,6 +4625,8 @@ fn drive_runtime(
             .get_or_insert_with(std::collections::HashSet::new)
             .insert(mission_id.to_owned());
     }
+    // A person's or an app's message mid-turn (mid_turn.rs): only where it reaches the running turn.
+    crate::mid_turn::run_began(mission_id, runtime.steers_mid_turn());
     let finish_steer = || {
         if let Some(capable) = crate::invariants::lock(&STEER_CAPABLE).as_mut() {
             capable.remove(mission_id);
@@ -4629,6 +4634,7 @@ fn drive_runtime(
         if let Some(queues) = crate::invariants::lock(&STEER_QUEUES).as_mut() {
             queues.remove(mission_id);
         }
+        crate::mid_turn::run_ended(mission_id);
     };
     let mut stopped = false;
     // Text is held up to 50 ms and written in one go; anything else writes it at once, ahead of itself.
@@ -4679,6 +4685,30 @@ fn drive_runtime(
                 for msg in msgs {
                     let _ = runtime.steer(&msg);
                 }
+            }
+            // mid_turn.rs: each message handed over, recorded where it was given once taken, and answered either way.
+            let (offered, notes) = crate::mid_turn::take_for(mission_id);
+            let mut records: Vec<crate::runtime::Event> = notes
+                .into_iter()
+                .map(|payload| crate::runtime::Event { kind: "adapter.diagnostic".into(), payload, thread: None })
+                .collect();
+            let mut answers = Vec::new();
+            for one in offered {
+                let taken = runtime.steer(&one.text);
+                if taken {
+                    records.push(crate::runtime::Event {
+                        kind: "adapter.diagnostic".into(),
+                        payload: crate::mid_turn::steered_payload(&one.text, &one.from, &one.message_id),
+                        thread: None,
+                    });
+                }
+                answers.push((one, taken));
+            }
+            if !records.is_empty() {
+                let _ = text.push(records, std::time::Instant::now(), |batch| write_text(writer, batch));
+            }
+            for (one, taken) in answers {
+                one.answer(taken);
             }
         }
         let event = match ahead {

@@ -209,6 +209,10 @@ impl crate::runtime::Runtime for ExplainsDeniedReads<'_> {
     fn can_steer(&self) -> bool {
         self.inner.can_steer()
     }
+
+    fn steers_mid_turn(&self) -> bool {
+        self.inner.steers_mid_turn()
+    }
     fn learned_commands(&mut self) -> Option<Vec<crate::runtime_commands::CommandInfo>> {
         self.inner.learned_commands()
     }

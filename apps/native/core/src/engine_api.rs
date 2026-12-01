@@ -24,6 +24,12 @@ pub trait EngineApi: std::marker::Send + Sync {
     fn stop(&self, conversation: &str) -> Result<String, String>;
     /// Does this engine run a turn in this conversation (or tip)?
     fn owns(&self, conversation: &str) -> bool;
+    /// Give a running turn a person's or an app's message at its next step (mid_turn.rs); `from` is "person" or "app".
+    /// An engine that cannot says refused, and the caller queues it.
+    fn steer_message(&self, mission: &str, text: &str, from: &str, message_id: &str) -> crate::mid_turn::Given {
+        let _ = (mission, text, from, message_id);
+        crate::mid_turn::Given::Refused
+    }
     /// The first of `tip` and `conversation` this engine runs a turn in.
     fn owned_key(&self, tip: Option<&str>, conversation: Option<&str>) -> Option<String> {
         [tip, conversation].into_iter().flatten().find(|k| !k.is_empty() && self.owns(k)).map(str::to_owned)
@@ -110,6 +116,9 @@ impl EngineApi for InProcess {
     }
     fn owns(&self, conversation: &str) -> bool {
         native::owns(conversation)
+    }
+    fn steer_message(&self, mission: &str, text: &str, from: &str, message_id: &str) -> crate::mid_turn::Given {
+        crate::mid_turn::steer_message(mission, text, from, message_id)
     }
     fn running(&self) -> Vec<String> {
         native::running_ids()
