@@ -88,6 +88,7 @@ import { fileChangesOf, itemOf } from './approval-patch.js'
 import type { FileChangeRecord } from './approval-patch.js'
 import { composeColdFollowUp, composeHandoffPrompt, howTurnEnded } from './handoff.js'
 import type { EarlierTurn } from './handoff.js'
+import { createHostSequencer, queuedNote, steeredNote, type MidTurnSender, type SteerKind } from './mid-turn.js'
 import { changedPaths, observedEditEvents, observedPatches, sharedTreeNotice, snapshotWorkspace, unreportedPaths } from './disk-observation.js'
 import type { Checkpoint, Checkpoints, TurnRecords } from './checkpoints.js'
 import { startTimingNote } from './start-timing.js'
@@ -276,6 +277,16 @@ interface ActiveCodexMission {
   readonly startTiming: StartTiming
   /** Approval cards flush text already normalized by this consume loop. */
   flushEvents?: () => Promise<void>
+  /** Whether the running turn takes a message (mid-turn.ts): at its next step, or only after it ends. */
+  readonly steerKind: SteerKind | undefined
+  /** Numbers the runtime's events around the host's own mid-run records (mid-turn.ts). */
+  readonly sequencer: ReturnType<typeof createHostSequencer>
+  /** Hands host records to this consume loop's batcher, in order with the runtime's; set once the loop runs. */
+  injectEvents?: (events: ReturnType<CodexEventNormalizer['accept']>) => void
+  /** Message ids already given to this run, so a retry is never given twice. */
+  readonly steeredIds: Set<string>
+  /** Messages handed over as the turn was ending: recorded after its terminal events. */
+  readonly lateNotes: Array<{ readonly at: string; readonly text: string; readonly from: MidTurnSender; readonly messageId: string }>
 }
 
 /**
@@ -417,6 +428,17 @@ export interface CodexMissionService {
    * steered (every transport but Codex's app-server) or is no longer running.
    */
   steer(runId: string, text: string): Promise<boolean>
+  /** Whether this mission's running turn takes a message at its next step, or only after it ends; undefined: neither. */
+  steerKindOf(missionId: string): SteerKind | undefined
+  /**
+   * A PERSON'S OR AN APP'S MESSAGE, GIVEN TO THE RUNNING TURN (mid-turn.ts). Only a run that takes it at its next step;
+   * recorded in the run's own events as `host.steered`, with the sender's id, before it is answered. A second call with
+   * an id already given is answered as given and sends nothing. `refused` means nothing was handed over -- the caller
+   * queues it.
+   */
+  steerMessage(missionId: string, message: { readonly text: string; readonly from: MidTurnSender; readonly messageId: string }): Promise<'steered' | 'already' | 'refused'>
+  /** Records in a running turn that an app's message waits behind it; false when the run is gone. */
+  noteQueued(missionId: string, message: { readonly text: string; readonly from: MidTurnSender; readonly messageId: string; readonly position: number }): boolean
   interrupt(): void
   dispose(): Promise<void>
 }
@@ -1194,6 +1216,7 @@ export function createCodexMissionService(options: CodexMissionServiceOptions): 
       mission.controller.abort()
     })
     mission.flushEvents = () => batches.flush()
+    mission.injectEvents = (events) => batches.push(events)
     try {
       for await (const record of mission.process.records) {
         try {
@@ -1218,7 +1241,7 @@ export function createCodexMissionService(options: CodexMissionServiceOptions): 
            */
           let events: ReturnType<CodexEventNormalizer['accept']>
           try {
-            events = batch.flatMap((entry) => [...mission.normalizer.accept(entry)])
+            events = mission.sequencer.shift(batch.flatMap((entry) => [...mission.normalizer.accept(entry)]))
           } catch (error) {
             const reason = reasonOf(error) ?? 'the adapter threw'
             options.note?.('adapter-failed', `${mission.missionId} ${mission.runtime}: ${reason}`)
@@ -1277,10 +1300,12 @@ export function createCodexMissionService(options: CodexMissionServiceOptions): 
     // the disk observation, the share, the relay -- is bookkeeping, and a run
     // started during any of it is not running alongside this one.
     mission.settled = true
+    // Nothing more is taken into the turn: what the host adds from here follows the durable tail.
+    mission.injectEvents = undefined
 
     let terminalEvents: ReturnType<CodexEventNormalizer['finish']>
     try {
-      terminalEvents = mission.normalizer.finish(completion)
+      terminalEvents = mission.sequencer.shift(mission.normalizer.finish(completion))
     } catch {
       await persistTransportFailure(mission, options.ledger, now().toISOString())
       clearActive(mission)
@@ -1293,6 +1318,14 @@ export function createCodexMissionService(options: CodexMissionServiceOptions): 
       persistenceFailure(mission)
       clearActive(mission)
       return
+    }
+    // A message handed over as the turn ended is recorded too, after its end: the record says what was sent.
+    try {
+      for (const late of mission.lateNotes.splice(0)) {
+        await persistAndEmit(mission, options.ledger, [steeredNote({ runId: mission.runId, missionId: mission.missionId, sourceAdapter: mission.runtime, sequence: mission.lastSequence + 1, ...late })] as ReturnType<CodexEventNormalizer['accept']>)
+      }
+    } catch {
+      // Best effort, as the host's other notes after a run's end are.
     }
 
     // What the run changed that it never said. After the terminal events so
@@ -3122,6 +3155,8 @@ ${sentPrompt.trim()}`
         let checkpointBefore: Checkpoint | undefined
         let process: RuntimeProcessRun
         let steer: ((text: string) => Promise<boolean>) | undefined
+        // mid-turn.ts: which of those a person's or an app's message may use.
+        let steerKind: SteerKind | undefined
         try {
           // The prompt the runtime is sent is the person's words plus their
           // teammates' messages; a runtime that takes it on the argv gets the
@@ -3211,6 +3246,7 @@ ${sentPrompt.trim()}`
             })
             process = streamed
             steer = streamed.steer
+            steerKind = 'next-step'
           } else if (runtime === 'kilo') {
             say('starting-runtime')
             const acp = startKiloAcpRun({
@@ -3231,6 +3267,7 @@ ${sentPrompt.trim()}`
             })
             process = acp
             steer = acp.steer
+            steerKind = 'after-turn'
           } else if (opencodeAcp) {
             say('starting-runtime')
             const handler = mode === 'approve-each' ? options.approvals?.requestHandlerFor({ runId, missionId, cwd: runCwd, changesByItem, runtime: 'opencode' }) : undefined
@@ -3261,6 +3298,7 @@ ${sentPrompt.trim()}`
             })
             process = acp
             steer = acp.steer
+            steerKind = 'after-turn'
           } else if (opencodeServes) {
             say('starting-runtime')
             // Each thing OpenCode asks becomes the same card Codex's do, and
@@ -3322,6 +3360,7 @@ ${sentPrompt.trim()}`
             })
             process = acp
             steer = acp.steer
+            steerKind = 'after-turn'
           } else if (copilotAcp) {
             say('starting-runtime')
             // Each thing Copilot asks becomes the same card Codex's do. A
@@ -3361,6 +3400,7 @@ ${sentPrompt.trim()}`
             })
             process = acp
             steer = acp.steer
+            steerKind = 'after-turn'
           } else {
             // A model named to Cursor becomes the person's Cursor default;
             // it is put back when the run ends (0.431).
@@ -3401,7 +3441,10 @@ ${sentPrompt.trim()}`
             // A2.10: Claude Code's input stays open while its turn runs, so a
             // message can be handed to it there too.
             const send = process.send
-            if (send !== undefined) steer = async (text) => send(text)
+            if (send !== undefined) {
+              steer = async (text) => send(text)
+              steerKind = 'next-step'
+            }
           }
         } catch (startError) {
           // A refusal this file raised knows WHY; anything else does not, and
@@ -3449,6 +3492,10 @@ ${sentPrompt.trim()}`
           normalizer,
           process,
           steer,
+          steerKind,
+          sequencer: createHostSequencer(),
+          steeredIds: new Set<string>(),
+          lateNotes: [],
           emit,
           prompt,
           runtime,
@@ -3842,6 +3889,55 @@ ${sentPrompt.trim()}`
       } catch {
         return false
       }
+    },
+
+    steerKindOf(missionId: string): SteerKind | undefined {
+      const mission = [...active.values()].find((one) => one.missionId === missionId)
+      return mission === undefined || mission.settled || mission.steer === undefined ? undefined : mission.steerKind
+    },
+
+    async steerMessage(missionId, message) {
+      const mission = [...active.values()].find((one) => one.missionId === missionId)
+      if (mission === undefined || mission.settled || mission.steer === undefined || mission.steerKind !== 'next-step') return 'refused'
+      if (mission.steeredIds.has(message.messageId)) return 'already'
+      if (message.text.trim().length === 0 || mission.injectEvents === undefined) return 'refused'
+      // Claimed before the await: a retry arriving while this one is handed over is answered as given.
+      mission.steeredIds.add(message.messageId)
+      let taken = false
+      try {
+        taken = await mission.steer(message.text)
+      } catch {
+        taken = false
+      }
+      // The runtime refused it, or the turn ended meanwhile: nothing was handed over, so the caller may queue it.
+      if (!taken) {
+        mission.steeredIds.delete(message.messageId)
+        return 'refused'
+      }
+      const inject = mission.injectEvents
+      const at = now().toISOString()
+      // Handed over: recorded in the turn's stream, or, if the turn ended in the meantime, after its terminal events.
+      if (inject !== undefined) {
+        inject([steeredNote({ runId: mission.runId, missionId: mission.missionId, sourceAdapter: mission.runtime, sequence: mission.sequencer.next(mission.lastSequence), at, ...message })] as ReturnType<CodexEventNormalizer['accept']>)
+      } else {
+        mission.lateNotes.push({ at, ...message })
+      }
+      return 'steered'
+    },
+
+    noteQueued(missionId, message) {
+      const mission = [...active.values()].find((one) => one.missionId === missionId)
+      const inject = mission?.injectEvents
+      if (mission === undefined || inject === undefined) return false
+      inject([queuedNote({
+        runId: mission.runId,
+        missionId: mission.missionId,
+        sourceAdapter: mission.runtime,
+        sequence: mission.sequencer.next(mission.lastSequence),
+        at: now().toISOString(),
+        ...message
+      })] as ReturnType<CodexEventNormalizer['accept']>)
+      return true
     },
 
     runIdOwnedBy(teammateId: string): string | undefined {

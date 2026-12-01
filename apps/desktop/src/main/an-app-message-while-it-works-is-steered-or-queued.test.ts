@@ -1,0 +1,144 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { CodexMissionStartResponse, MissionReadResponse, PublicRecoveredMission, TeammateListResponse } from '../shared/ipc.js'
+import { createAppMessageQueue } from './app-message-queue.js'
+import { createLocustMcpTools } from './locust-mcp-tools.js'
+
+/**
+ * AN APP'S MESSAGE WHILE A TURN WORKS (mid-turn.ts).
+ *
+ * `send_message` to a busy conversation used to send nothing ("No message is queued while it is working; poll
+ * read_reply before sending"). Now it is given to the running turn where its runtime takes one at its next step --
+ * Codex app-server, Claude Code -- and otherwise queued, to go as the next turn once the turn it waits behind
+ * completes: drained by the host as the run ends, never by the window. An id the app gives makes a retry the same
+ * message, steered or queued once.
+ */
+const teammates: TeammateListResponse = { ok: true, data: { teammates: [], missionOwners: {}, missionTitles: {} } } as unknown as TeammateListResponse
+const turn = (missionId: string, phase: string, events: readonly unknown[] = []) => ({ missionId, runId: `run_${missionId}`, startedBy: { kind: 'mcp' }, prompt: 'Port the rows', runtime: 'codex', model: 'gpt-6.2-sol', mode: 'ask', phase, events, lastUpdatedAt: '2026-12-01T05:14:00.000Z' }) as unknown as PublicRecoveredMission
+type Result = { content: readonly { text: string }[]; isError?: boolean; structuredContent?: Record<string, unknown> }
+
+const folders: string[] = []
+afterEach(async () => { for (const folder of folders.splice(0)) await rm(folder, { recursive: true, force: true }) })
+
+async function door(input: { steer: 'steered' | 'already' | 'refused' | undefined }) {
+  const folder = await mkdtemp(join(tmpdir(), 'locust-app-queue-'))
+  folders.push(folder)
+  const queue = createAppMessageQueue(folder)
+  const missions = new Map<string, PublicRecoveredMission>([['mission_a', turn('mission_a', 'running')]])
+  let newest = 'mission_a'
+  const live = new Set<string>(['mission_a'])
+  let next = 0
+  const start = vi.fn(async (request: { prompt: string; followUpOf?: string }): Promise<CodexMissionStartResponse> => {
+    next += 1
+    const missionId = `mission_next_${String(next)}`
+    missions.set(missionId, turn(missionId, 'running'))
+    newest = missionId
+    live.add(missionId)
+    return { ok: true, data: { missionId, runId: `run_${missionId}`, runtime: 'codex', mode: 'ask', prompt: request.prompt } } as unknown as CodexMissionStartResponse
+  })
+  const steer = vi.fn(async () => input.steer ?? 'refused' as const)
+  const noteQueued = vi.fn(() => true)
+  const read = vi.fn(async (id: string): Promise<MissionReadResponse> => {
+    const mission = missions.get(id)
+    return mission === undefined ? { ok: false, error: { code: 'NOT_FOUND', message: 'no' } } as unknown as MissionReadResponse : { ok: true, data: { mission } }
+  })
+  const call = createLocustMcpTools({
+    teammates: async () => teammates, busy: () => false, start, read, newest: async () => newest, owner: async () => undefined,
+    live: (id) => live.has(id), background: async () => [],
+    ...(input.steer === undefined ? {} : { steer }), appQueue: queue, noteQueued
+  })
+  const end = async (missionId: string, phase: 'completed' | 'failed' | 'cancelled'): Promise<void> => {
+    live.delete(missionId)
+    missions.set(missionId, turn(missionId, phase))
+    await call.drain(missionId)
+  }
+  return { call, queue, start, steer, noteQueued, end, missions, live }
+}
+
+describe("an app's message while a turn works", () => {
+  it('is given to a running turn that takes one: steered, nothing queued, nothing started', async () => {
+    const f = await door({ steer: 'steered' })
+    const reply = await f.call('send_message', { conversation_id: 'mission_a', message: 'Also do the tests.', message_id: 'm1' }) as Result
+    expect(reply.isError).toBeUndefined()
+    expect(reply.structuredContent).toMatchObject({ status: 'steered', message_id: 'm1' })
+    expect(f.steer).toHaveBeenCalledWith('mission_a', { text: 'Also do the tests.', from: { kind: 'app' }, messageId: 'm1' })
+    expect(await f.queue.list()).toEqual([])
+    expect(f.start).not.toHaveBeenCalled()
+  })
+
+  it('does not steer twice for one id: a retry is answered from the turn\'s record', async () => {
+    const f = await door({ steer: 'steered' })
+    f.missions.set('mission_a', turn('mission_a', 'running', [{ type: 'adapter.diagnostic', payload: { code: 'host.steered', messageId: 'm1' } }]))
+    const reply = await f.call('send_message', { conversation_id: 'mission_a', message: 'Also do the tests.', message_id: 'm1' }) as Result
+    expect(reply.structuredContent).toMatchObject({ status: 'steered' })
+    expect(f.steer).not.toHaveBeenCalled()
+  })
+
+  it('queues once on a runtime that cannot take one, and sends it once after the turn completes', async () => {
+    const f = await door({ steer: 'refused' })
+    const reply = await f.call('send_message', { conversation_id: 'mission_a', message: 'Then the docs.', message_id: 'm2' }) as Result
+    expect(reply.structuredContent).toMatchObject({ status: 'queued', position: 1, message_id: 'm2' })
+    expect(f.noteQueued).toHaveBeenCalledWith('mission_a', expect.objectContaining({ messageId: 'm2', position: 1 }))
+    // A retry with the same id: the same row, the same place, nothing added.
+    const again = await f.call('send_message', { conversation_id: 'mission_a', message: 'Then the docs.', message_id: 'm2' }) as Result
+    expect(again.structuredContent).toMatchObject({ status: 'queued', position: 1 })
+    expect(await f.queue.list()).toHaveLength(1)
+    expect(f.noteQueued).toHaveBeenCalledTimes(1)
+    // The turn ends: it goes, once, as the next turn of that conversation.
+    await f.end('mission_a', 'completed')
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(f.start.mock.calls[0]?.[0]).toMatchObject({ prompt: 'Then the docs.', followUpOf: 'mission_a' })
+    expect(await f.queue.list()).toEqual([])
+    // Another end of the same turn sends nothing more.
+    await f.call.drain('mission_a')
+    expect(f.start).toHaveBeenCalledTimes(1)
+  })
+
+  it('sends queued messages one turn at a time, the second behind the turn the first started', async () => {
+    const f = await door({ steer: undefined })
+    await f.call('send_message', { conversation_id: 'mission_a', message: 'One.' })
+    const second = await f.call('send_message', { conversation_id: 'mission_a', message: 'Two.' }) as Result
+    expect(second.structuredContent).toMatchObject({ status: 'queued', position: 2 })
+    await f.end('mission_a', 'completed')
+    expect(f.start.mock.calls.map((call) => call[0].prompt)).toEqual(['One.'])
+    await f.end('mission_next_1', 'completed')
+    expect(f.start.mock.calls.map((call) => call[0].prompt)).toEqual(['One.', 'Two.'])
+  })
+
+  it('falls back to the queue when a steer is refused', async () => {
+    const f = await door({ steer: 'refused' })
+    await f.call('send_message', { conversation_id: 'mission_a', message: 'Wait for me.' })
+    expect(f.steer).toHaveBeenCalledTimes(1)
+    expect(await f.queue.list()).toEqual([expect.objectContaining({ text: 'Wait for me.', conversationId: 'mission_a' })])
+  })
+
+  it('holds what waits behind a turn that failed or was stopped, and sends nothing', async () => {
+    const f = await door({ steer: 'refused' })
+    await f.call('send_message', { conversation_id: 'mission_a', message: 'Next.' })
+    await f.end('mission_a', 'failed')
+    expect(f.start).not.toHaveBeenCalled()
+    expect(await f.queue.list()).toEqual([expect.objectContaining({ held: 'held — the turn before it failed' })])
+  })
+
+  it('holds a message whose start was not confirmed, and never sends it again on its own', async () => {
+    const f = await door({ steer: 'refused' })
+    await f.call('send_message', { conversation_id: 'mission_a', message: 'Next.' })
+    f.start.mockImplementationOnce(async () => { throw new Error('lost') })
+    await f.end('mission_a', 'completed')
+    expect(await f.queue.list()).toEqual([expect.objectContaining({ held: expect.stringMatching(/could not tell whether it was sent/) })])
+    await f.call.drain('mission_a')
+    expect(f.start).toHaveBeenCalledTimes(1)
+  })
+
+  it('sends at once when nothing is working', async () => {
+    const f = await door({ steer: 'steered' })
+    f.live.delete('mission_a')
+    f.missions.set('mission_a', turn('mission_a', 'completed'))
+    await f.call('send_message', { conversation_id: 'mission_a', message: 'Go on.' })
+    expect(f.steer).not.toHaveBeenCalled()
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(await f.queue.list()).toEqual([])
+  })
+})
