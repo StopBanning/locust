@@ -245,3 +245,18 @@ fn a_starter_pressed_after_a_run_began_but_before_the_next_frame_does_nothing() 
     rt.frame(0.016);
     assert_ne!(rt.state.draft.text, "left as it was", "the starter went");
 }
+
+#[test]
+fn a_starter_pressed_while_a_turn_is_starting_does_nothing() {
+    // IdleTeammate.tsx:177: `disabled` while a run is live. Here the teammate is not marked busy yet, but this window
+    // has just sent a turn (it is in flight): the drawn starter is a frame old and its press asks again.
+    let mut rt = draw(state());
+    let r = info(&rt, "idle-starter-0").rect;
+    rt.state.draft.replace_text("left as it was");
+    let teammate_id = rt.state.teammates[0].id.clone();
+    rt.state.flight = Some(Flight { teammate_id, conversation_id: None, header: None, after_tip: None, message: Some("Go".into()) });
+    rt.pointer_down(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    rt.pointer_up(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    rt.frame(0.016);
+    assert_eq!(rt.state.draft.text, "left as it was", "a second turn was sent while one was starting");
+}
