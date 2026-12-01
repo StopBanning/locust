@@ -12,6 +12,44 @@ use std::time::Duration;
 /// Exact Electron `KEYCHAIN_NOTE` (KeychainNote.tsx).
 pub const KEYCHAIN_NOTE: &str = "macOS may ask for your Mac’s password so Locust can open the keys it keeps (“@teammate/desktop Safe Storage”). Type it and choose Always Allow. If you don’t see the box, it may be behind this window.";
 
+/// The renderer component, independently of the keychain backend and of its placement in the window.
+#[allow(dead_code)] // Ready for main.rs to replace its inline note; that caller is owned by another lane.
+pub(crate) fn view(asking: bool, dark: bool) -> Option<rune::El> {
+    if !asking {
+        return None;
+    }
+
+    // KeychainNote.tsx:13–19, shell.css .lc-diagnostic and .lc-tone-amber.
+    let t = crate::look::tokens(dark);
+    let space = t.px("space-4");
+    let ink = t.color("amber-text");
+    Some(
+        rune::row()
+            .key("keychain-note")
+            .role("alert")
+            .label(KEYCHAIN_NOTE)
+            .w_full()
+            .items_start()
+            .gap(space)
+            .pl(space)
+            .border_sides([0.0, 0.0, 0.0, 2.0], t.color("border-card"))
+            .border_layout()
+            .child(rune::icon(&crate::look::icons::SHIELD, 12.0).key("keychain-note-shield").color(ink))
+            .child(
+                rune::text(KEYCHAIN_NOTE)
+                    .key("keychain-note-message")
+                    .font(crate::look::type_::BODY)
+                    .color(ink)
+                    .wrap()
+                    .grow(1.0),
+            ),
+    )
+}
+
+#[cfg(test)]
+#[path = "keychain_note_view_tests.rs"]
+mod view_tests;
+
 /// Default time to wait for the note to be drawn before touching the keychain.
 pub const DEFAULT_DRAW_MS: u64 = 400;
 
