@@ -405,3 +405,14 @@ fn a_shown_removed_pet_is_dim_until_the_pointer_reaches_it() {
     let hover = element(&rt, "team-pet-reaper");
     assert!((hover.opacity - 0.85).abs() < 0.001, "{hover:?}");
 }
+
+#[test]
+fn a_late_tile_press_does_not_tick_a_pick_that_was_removed_since() {
+    // usePetRemoval's `toggle` skips a removed pick: a tile drawn before the pick left the picker cannot tick it.
+    let mut s = form(None);
+    s.pet_picks.ticked = Some(Vec::new());
+    let mut rt = render(s);
+    rt.update(|s, _| s.pet_picks.removed = vec!["reaper".into()]);
+    press(&mut rt, "team-pet-reaper");
+    assert_eq!(rt.state.pet_picks.ticked, Some(Vec::new()), "a removed pick was ticked for removal again");
+}
