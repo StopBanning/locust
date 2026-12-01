@@ -42,6 +42,24 @@ pub(super) fn running_card(command: &str, p: &Palette) -> El {
         .role("status")
 }
 
+/// The live thread still has the same failed receipt. Rune can deliver the old button's press
+/// before the next frame when a new turn arrives or the window switches conversations.
+fn is_live_failed_check(s: &State, mission_id: &str, prompt: &str) -> bool {
+    if turn_running(s) || s.sending.is_pending() || !s.running_checks.is_empty() {
+        return false;
+    }
+    let Some(pane) = s.ledger.as_ref() else { return false };
+    if pane.snapshot.tip != mission_id || pane.loading {
+        return false;
+    }
+    let receipt = pane.items.iter().rev().find(|item| {
+        matches!(item, ledger::Item::EditCheck { mission_id: id, .. } if id == mission_id)
+    });
+    matches!(receipt, Some(ledger::Item::EditCheck {
+        command, outcome: EditCheckOutcome::Failed, new_lines, unchanged: false, first, ..
+    }) if !new_lines.is_empty() && edit_check_follow_up(command, new_lines, *first) == prompt)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn card(
     mission_id: &str,
@@ -111,14 +129,11 @@ pub(super) fn card(
                         .unwrap_or("the teammate")
                 );
                 let prompt = edit_check_follow_up(command, new_lines, first);
+                let mission_id = mission_id.to_owned();
                 body = body.child(controls::button(&l, &send_label, Tone::Neutral, false)
                     .key(format!("edit-check-send-{mission_id}"))
                     .on_press_tx(move |s: &mut State, tx| {
-                        if turn_running(s)
-                            || s.flight.is_some()
-                            || s.sending.is_pending()
-                            || !s.running_checks.is_empty()
-                        {
+                        if !is_live_failed_check(s, &mission_id, &prompt) {
                             return;
                         }
                         s.draft.replace_text(prompt.clone());
