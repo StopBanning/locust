@@ -18,6 +18,11 @@ import time
 # thousands of them filled the Mac's internal SSD from /tmp). Folders this runner left more than six hours ago are
 # swept first; a running test's folder is never that old.
 BASE = os.environ.get('LOCUST_TEST_TMP') or '/tmp'
+# hdiutil refuses to attach a disk image kept on another drive ("attach failed - Permission denied", 1 Dec), and
+# locust-core's Mac update and bundle tests build and mount one, the app's own update code under TMPDIR too. So the
+# core test binary keeps its folders on the internal /tmp, still swept below.
+if sys.argv[1:] and os.path.basename(sys.argv[1]).startswith('locust_core-'):
+    BASE = '/tmp'
 os.makedirs(BASE, exist_ok=True)
 for stale in pathlib.Path(BASE).glob('locust-native-*'):
     try:
