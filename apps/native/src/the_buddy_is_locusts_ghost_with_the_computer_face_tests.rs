@@ -51,19 +51,20 @@ fn step(rt: &mut rune::Runtime<State>, from_s: f64, span_s: f64) -> f64 {
     let mut t = from_s;
     while t < from_s + span_s {
         rt.frame(1.0 / 30.0);
-        rt.state.bot_stage.poll(t, false, true, &mut tx);
+        let still = rt.state.ghost_still();
+        rt.state.bot_stage.poll(t, still, true, &mut tx);
         t += 1.0 / 30.0;
     }
     t
 }
 
 #[test]
-fn with_no_pet_chosen_the_buddy_is_the_violet_ghost_with_a_screen_face() {
+fn with_no_pet_chosen_the_buddy_is_the_white_plush_ghost_with_a_screen_face() {
     let rt = runtime(State::default());
     let (with, screen) = drawn_ghost().expect("the ghost is drawn");
     let FaceDrawing::Bot { shape, face, hue, size, .. } = with else { panic!("drawn as a bot, not Codex Buddy: {with:?}") };
     assert_eq!((shape.as_str(), face, hue.as_str(), size), (GHOST_SHAPE, BotFace::Eyes, GHOST_HUE, PET));
-    assert_eq!((GHOST_SHAPE, GHOST_HUE), ("ghost", "violet"));
+    assert_eq!((GHOST_SHAPE, GHOST_HUE, GHOST_PLUSH), ("ghost", "pearl", true));
     assert!(screen, "its face is the computer screen");
     assert!(locust_core::bot_spec::HUES.contains(&GHOST_HUE));
     assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("buddy-ghost")));
@@ -104,57 +105,46 @@ fn each_board_state_puts_the_ghost_in_its_mood() {
 }
 
 #[test]
-fn a_finish_hops_for_a_moment_then_the_ghost_rests() {
+fn a_finish_shows_its_happy_eyes_still_for_as_long_as_it_is_ready() {
     let mut rt = runtime(in_state(BuddyState::Ready));
     assert_eq!(rt.state.bot_stage.desired_activity(GHOST_SLOT), Some(FaceActivity::Done));
-    // The hop's frames are scheduled, none past its end.
-    let wake = next_wake_ms(&rt.state, T0 + 100).expect("the hop moves");
-    assert!(wake > T0 + 100 && wake <= T0 + DONE_HOP_MS, "{wake}");
-    // Once the hop is over the ghost rests as Idle and, once settled, nothing is scheduled.
-    rt.update(|s, _| s.now_ms = T0 + DONE_HOP_MS);
+    assert!(rt.state.ghost_still());
+    assert_eq!(next_wake_ms(&rt.state, T0 + 100), None, "a finish schedules nothing");
+    step(&mut rt, 0.0, 3.0);
+    assert_eq!(rt.state.bot_stage.wake_count(), 0, "the stage asked for no frame");
+    // Long after, it still wears Done: it no longer falls back to Idle.
+    rt.update(|s, _| s.now_ms = T0 + 60_000);
     rt.frame(0.0);
-    assert_eq!(rt.state.bot_stage.desired_activity(GHOST_SLOT), Some(FaceActivity::Idle));
-    step(&mut rt, 0.0, 4.0);
-    assert_eq!(rt.state.bot_stage.active_count(), 0, "settled");
-    assert_eq!(next_wake_ms(&rt.state, T0 + DONE_HOP_MS + 4_000), None);
-    // Control: still inside the hop, the same buddy has a frame to come.
-    assert!(next_wake_ms(&rt.state, T0 + DONE_HOP_MS - 500).is_some());
+    assert_eq!(rt.state.bot_stage.desired_activity(GHOST_SLOT), Some(FaceActivity::Done));
+    // Control: a ghost that needs the person does move.
+    let rt = runtime(in_state(BuddyState::NeedsYou));
+    assert!(!rt.state.ghost_still());
 }
 
 #[test]
-fn an_idle_ghost_schedules_nothing_and_a_working_one_does() {
-    let mut rt = runtime(in_state(BuddyState::Idle));
+fn only_a_ghost_that_needs_the_person_moves() {
+    for state in [BuddyState::Idle, BuddyState::Working, BuddyState::Blocked, BuddyState::Ready] {
+        let mut rt = runtime(in_state(state));
+        assert!(rt.state.ghost_still(), "{state:?}");
+        step(&mut rt, 0.0, 2.0);
+        assert_eq!(rt.state.bot_stage.wake_count(), 0, "{state:?}: the stage asked for no frame");
+        assert_ne!(next_wake_ms(&rt.state, T0 + 2_000), Some(T0 + 2_000 + GHOST_STEP_MS), "{state:?}: no ghost frame");
+    }
+    // An idle board has nothing at all to do.
+    let rt = runtime(in_state(BuddyState::Idle));
     assert_eq!(next_wake_ms(&rt.state, T0), None);
-    step(&mut rt, 0.0, 2.0);
-    assert_eq!(rt.state.bot_stage.wake_count(), 0, "the stage asked for no frame");
-    assert_eq!(next_wake_ms(&rt.state, T0 + 2_000), None);
-    // Control: Working, the ghost's next frame comes long before the next sweep.
-    let mut rt = runtime(in_state(BuddyState::Working));
+    // Control: Needs you, the ghost jumps at the rig's full rate.
+    let mut rt = runtime(in_state(BuddyState::NeedsYou));
     assert_eq!(next_wake_ms(&rt.state, T0), Some(T0 + GHOST_STEP_MS));
     step(&mut rt, 0.0, 2.0);
-    assert!(rt.state.bot_stage.wake_count() > 10, "the stage stepped the working ghost");
+    assert!(rt.state.bot_stage.wake_count() > 10, "the stage stepped the waiting ghost");
 }
 
 #[test]
-fn a_blocked_ghost_settles_and_stops_asking_for_frames() {
-    let mut rt = runtime(in_state(BuddyState::Working));
-    let t = step(&mut rt, 0.0, 1.0);
-    rt.update(|s, _| hook(s, "StopFailure", json!({ "error": "rate_limit" }), T0 + 1_000));
-    rt.frame(0.0);
-    assert_eq!(rt.state.bot_stage.desired_activity(GHOST_SLOT), Some(FaceActivity::Blocked));
-    // Its screen flicks and the body eases down, then it is still.
-    let t = step(&mut rt, t, 4.0);
-    let settled = rt.state.bot_stage.wake_count();
-    step(&mut rt, t, 2.0);
-    assert_eq!(rt.state.bot_stage.wake_count(), settled, "no frame once settled");
-    assert_eq!(rt.state.bot_stage.active_count(), 0);
-    assert_eq!(next_wake_ms(&rt.state, T0 + 7_000), None, "a blocked board is at rest");
-    // Control: a working ghost over the same span keeps asking.
-    let mut rt = runtime(in_state(BuddyState::Working));
-    let t = step(&mut rt, 0.0, 5.0);
-    let before = rt.state.bot_stage.wake_count();
-    step(&mut rt, t, 2.0);
-    assert!(rt.state.bot_stage.wake_count() > before);
+fn the_ghost_moves_at_the_rigs_full_rate() {
+    assert_eq!(GHOST_STEP_MS, (1000.0 / locust_core::bot_rig::BOT_FRAMES_PER_SECOND) as u64);
+    // Control: not the side faces' half rate it had before.
+    assert_ne!(GHOST_STEP_MS, (2000.0 / locust_core::bot_rig::BOT_FRAMES_PER_SECOND) as u64);
 }
 
 #[test]
@@ -171,7 +161,7 @@ fn asked_for_less_motion_the_ghost_schedules_no_frames() {
         rt.state.bot_stage.poll(f64::from(i) / 30.0, true, true, &mut tx);
     }
     assert_eq!(rt.state.bot_stage.wake_count(), 0, "the stage asked for no frame");
-    // Control: moving, the same board asks for the ghost's next frame.
-    let s = in_state(BuddyState::Working);
+    // Control: moving, a waiting board asks for the ghost's next frame.
+    let s = in_state(BuddyState::NeedsYou);
     assert_eq!(next_wake_ms(&s, T0), Some(T0 + GHOST_STEP_MS));
 }

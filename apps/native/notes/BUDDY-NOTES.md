@@ -155,7 +155,7 @@ folder. This lane does not touch `~/.claude`, so they are still there; they are 
 ## The ghost (30 Nov)
 
 With no pet chosen, or until a chosen pet's sheet is ready, the buddy is Locust's own ghost with the computer face: the
-ghost from Teammates > Look with its face on Screen, in violet (`GHOST_HUE`), drawn by `draw_bot_shape` and stepped by
+ghost from Teammates > Look with its face on Screen, in white (pearl, `GHOST_HUE`) and plush (`GHOST_PLUSH`), as Colin asked, drawn by `draw_bot_shape` and stepped by
 the same `BotStage` and rig as a teammate's face. A chosen pet still wins once it can be drawn. The plain round face is
 gone.
 

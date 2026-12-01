@@ -5,10 +5,9 @@
 //!
 //! The top of this file is the helper's state and what each event or press does to it, with no window and no I/O, so
 //! it is tested headless. The window, the listener and the background jobs are wired up at the bottom (`run`).
-use locust_core::bot_rig::{is_motionless, FaceActivity, BOT_FRAMES_PER_SECOND};
+use locust_core::bot_rig::{FaceActivity, BOT_FRAMES_PER_SECOND};
 use locust_core::bot_spec::PetSource;
 use locust_core::buddy::hook_setup::{self, Status};
-use locust_core::face_status::DONE_HOP_MS;
 use locust_core::buddy::settings::{self, Corner, Look};
 use locust_core::buddy::{
     bubble as bubble_for, changes_from_hook, may_pop, may_speak, new_token, process, speak, spoken_line, start_listener, sweep, Board, Bubble, BuddySettings,
@@ -37,12 +36,15 @@ pub const PET: f32 = 64.0;
 /// With no pet drawn, the buddy is Locust's own ghost with the computer face (Teammates > Look: the ghost, its face on
 /// Screen), stepped by the same rig and stage as a teammate's face.
 pub const GHOST_SHAPE: &str = "ghost";
-/// The ghost's one hue: violet, the main app's ghost, which reads on a dark desktop and a light one.
-pub const GHOST_HUE: &str = "violet";
+/// The ghost's one hue: pearl, the white ghost Colin asked for (30 Nov), worn plush (`GHOST_PLUSH`).
+pub const GHOST_HUE: &str = "pearl";
+/// The ghost is drawn plush, the soft toy look of Settings > Plush, whatever the main app's setting is.
+pub const GHOST_PLUSH: bool = true;
 /// The stage's slot for the ghost.
 pub const GHOST_SLOT: &str = "buddy-ghost";
-/// One step of the ghost's rig while it moves, in milliseconds: its motion is subtle, stepped at half the rig's rate.
-const GHOST_STEP_MS: u64 = (2000.0 / BOT_FRAMES_PER_SECOND) as u64;
+/// One step of the ghost's rig while it moves, in milliseconds: the rig's full rate, as the face you are talking to has
+/// in the main app (Electron `DRAWING_BEAT`, 30 a second; the side faces' 15 read choppy at the buddy's size).
+const GHOST_STEP_MS: u64 = (1000.0 / BOT_FRAMES_PER_SECOND) as u64;
 /// The bubble's and the panels' width, in points.
 pub const BUBBLE_W: f32 = 320.0;
 /// The tallest bubble: a title, four lines of body and the Open button. The overlay is sized for it; what the bubble
@@ -214,16 +216,24 @@ impl State {
     }
 
     /// What the ghost plays, or `None` when a pet is drawn in its place (or no pet look at all). The ghost stands in for
-    /// a chosen pet until its sheet is ready, as a teammate's bot does. It plays the top state's activity, except that a
-    /// finish hops for `DONE_HOP_MS` from when the top became Ready and then rests as Idle (a teammate's "just
-    /// finished"): Done never settles on the rig, and Ready is a state at rest.
-    pub(crate) fn ghost_activity_at(&self, now_ms: u64) -> Option<FaceActivity> {
+    /// a chosen pet until its sheet is ready, as a teammate's bot does. It plays the top state's activity; only a
+    /// waiting one moves (`ghost_still_at`), so a finish shows Done's happy eyes, still, for as long as it is Ready.
+    pub(crate) fn ghost_activity_at(&self, _now_ms: u64) -> Option<FaceActivity> {
         if self.settings.look != Look::Pet || self.drawn_cell().is_some() {
             return None;
         }
-        let activity = face_for(self.board.top());
-        let hopped = activity == FaceActivity::Done && now_ms.saturating_sub(self.pet_since.1) >= DONE_HOP_MS;
-        Some(if hopped { FaceActivity::Idle } else { activity })
+        Some(face_for(self.board.top()))
+    }
+
+    /// Whether the ghost is drawn still: always, except while a session needs the person (Colin, 30 Nov: "only be
+    /// jumping when it's waiting for our approval"), and always when the person asked for less motion.
+    pub(crate) fn ghost_still_at(&self, now_ms: u64) -> bool {
+        self.still() || self.ghost_activity_at(now_ms) != Some(FaceActivity::Waiting)
+    }
+
+    /// Whether the ghost is drawn still now, on the pet's clock.
+    pub(crate) fn ghost_still(&self) -> bool {
+        self.ghost_still_at(self.now_ms)
     }
 
     /// What the ghost plays now, on the pet's clock.
@@ -636,18 +646,8 @@ pub fn next_wake_ms(s: &State, now_ms: u64) -> Option<u64> {
         let elapsed = now_ms.saturating_sub(s.pet_since.1);
         pet_next_change_in(pet_state_for(face_for(top)), elapsed as f64, s.still()).map(|ms| now_ms + (ms.ceil() as u64).max(1))
     });
-    let ghost = s.ghost_activity_at(now_ms).filter(|_| !s.still()).and_then(|activity| {
-        let step = now_ms + GHOST_STEP_MS;
-        if activity == FaceActivity::Done {
-            // The hop's frames, and the moment it ends and the ghost rests.
-            Some(step.min(s.pet_since.1 + DONE_HOP_MS).max(now_ms + 1))
-        } else if !is_motionless(activity) || s.bot_stage.active_count() > 0 {
-            // A moving activity, or a still one the rig has not yet settled into (its screen's flick, the body easing).
-            Some(step)
-        } else {
-            None
-        }
-    });
+    // Only a waiting ghost moves; drawn still, it asks for nothing.
+    let ghost = s.ghost_activity_at(now_ms).filter(|_| !s.ghost_still_at(now_ms)).map(|_| now_ms + GHOST_STEP_MS);
     [sweep, pet, ghost].into_iter().flatten().min()
 }
 
@@ -942,7 +942,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     // The ghost's rig steps on the window's clock. The overlay never takes key focus, so it counts as focused; the
     // stage asks for frames only while the ghost moves or settles, and none once it rests.
     if s.ghost_activity().is_some() {
-        changed |= s.bot_stage.poll(clock, s.still(), true, tx);
+        changed |= s.bot_stage.poll(clock, s.ghost_still(), true, tx);
     }
     apply_window(s);
     refresh_dot(s);
