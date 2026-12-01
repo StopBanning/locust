@@ -79,6 +79,15 @@ fn remove(s: &mut State, teammate_id: &str, discard: Option<Vec<String>>) {
     }
 }
 
+/// Like an unmounted or disabled WorktreeRow (WorktreeRow.tsx:49-70), a row from the old folder
+/// or a question that has already been answered cannot remove a copy.
+fn still_shown(s: &State, folder: &str, id: &str, discard: Option<&[String]>) -> bool {
+    let Some(copies) = &s.settings_panel.own_copies else { return false };
+    copies.folder == folder
+        && copies.list.iter().any(|tree| tree.teammate_id == id)
+        && copies.answers.get(id).and_then(|answer| answer.changes.as_deref()) == discard
+}
+
 fn name_of(s: &State, teammate_id: &str) -> String {
     s.teammates.iter().find(|t| t.id == teammate_id).map(|t| t.name.clone()).unwrap_or_else(|| teammate_id.to_owned())
 }
@@ -192,16 +201,24 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
         match answer.and_then(|a| a.changes.clone()) {
             None => {
                 let remove_id = id.clone();
+                let folder = copies.folder.clone();
                 let mut button = ghost(&l, format!("own-copy-remove-{id}"), if in_use { "In use" } else { "Remove" }, false, in_use)
                     .help(if in_use { "A run is live in this worktree".to_owned() } else { format!("Remove the worktree; the branch {} stays", tree.branch) });
                 if !in_use {
-                    button = button.on_press(move |s: &mut State| remove(s, &remove_id, None));
+                    button = button.on_press(move |s: &mut State| {
+                        if still_shown(s, &folder, &remove_id, None) {
+                            remove(s, &remove_id, None);
+                        }
+                    });
                 }
                 line = line.child(button);
             }
             Some(changes) => {
                 let keep_id = id.clone();
                 let drop_id = id.clone();
+                let keep_folder = copies.folder.clone();
+                let drop_folder = copies.folder.clone();
+                let kept = changes.clone();
                 // `.lc-worktreerow__confirm` (shell.css:4013-4016): the two answers 4 apart, a group named for whose copy.
                 line = line.child(
                     row()
@@ -210,13 +227,19 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                         .role("group")
                         .label(format!("Remove {who}'s copy"))
                         .child(ghost(&l, format!("own-copy-keep-{id}"), "Keep it", false, false).on_press(move |s: &mut State| {
-                            if let Some(c) = &mut s.settings_panel.own_copies {
-                                c.answers.remove(&keep_id);
+                            if still_shown(s, &keep_folder, &keep_id, Some(&kept)) {
+                                if let Some(c) = &mut s.settings_panel.own_copies {
+                                    c.answers.remove(&keep_id);
+                                }
                             }
                         }))
                         .child(
                             ghost(&l, format!("own-copy-delete-{id}"), "Delete the changes and remove", true, false)
-                                .on_press(move |s: &mut State| remove(s, &drop_id, Some(changes.clone()))),
+                                .on_press(move |s: &mut State| {
+                                    if still_shown(s, &drop_folder, &drop_id, Some(&changes)) {
+                                        remove(s, &drop_id, Some(changes.clone()));
+                                    }
+                                }),
                         ),
                 );
             }

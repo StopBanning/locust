@@ -118,6 +118,18 @@ fn card(image: &rune::Image, path: &str, max_w: f32, max_h: f32, p: &Palette) ->
     )
 }
 
+/// The shared surface around the zoom controls. Liquid floats over the picture (shell.css:25376-25409,
+/// 25479-25487 at 3f8b2e0b2), so frost the content already painted behind it, not the desktop.
+fn zoom_tools_surface(tools: El, l: &crate::look::controls::Look, liquid: bool, dark: bool) -> El {
+    if liquid {
+        let tint = if dark { color("#1e2122").alpha(0.68) } else { color("#fcfbf9").alpha(0.74) };
+        let rim = Color::WHITE.alpha(if dark { 0.13 } else { 0.55 });
+        tools.fill(tint).border(1.0, rim).backdrop_blur(26.0)
+    } else {
+        tools.fill(l.c("bg-raised")).border(1.0, l.c("border-hairline"))
+    }
+}
+
 /// The picture in the file viewer, zoomed and panned in its own pane (ZoomableImage.tsx at 3f8b2e0b2). The pane fills
 /// the viewer's height, at least 240 (`.lc-zoomimage`, shell.css:21612-21616), and is measured as it lays out; the
 /// picture sits where `keep_in_pane` puts it; the tools float over its lower right.
@@ -155,17 +167,22 @@ pub(super) fn viewer_picture(s: &State, image: &rune::Image, path: &str, p: &Pal
     let fit = |s: &mut State| s.viewer_image_view = None;
 
     let l = crate::look::controls::Look::new(p.dark);
+    let liquid = crate::window_glass::liquid(s);
+    // Liquid overrides `--lc-bg-control` in shell.css:25399,25417.
+    let control_hover = if liquid { Color::WHITE.alpha(if p.dark { 0.065 } else { 0.45 }) } else { l.c("bg-control") };
     // `.lc-viewer__action` (shell.css:21173-21190): 3 of padding, the control radius, bare in muted ink; under the
     // pointer primary on the control fill. At a limit it is disabled (ZoomableImage.tsx:145,147).
+    // The glyph buttons inherit the body's 1.55 line box (shell.css:24-37 and tokens.css:570).
+    let action_type = type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING);
     let action = |key: &str, words: &str, label: &str, tip: &str, disabled: bool| {
         row()
             .key(key.to_owned())
             .padding(3.0)
             .center()
             .radius(l.t.px("radius-control"))
-            .hover(l.c("bg-control"))
+            .hover(control_hover)
             .hover_group()
-            .child(text(words.to_owned()).font(type_::BODY_INHERITED).color(l.c("text-muted")).group_color(l.c("text-primary")))
+            .child(text(words.to_owned()).font(action_type).color(l.c("text-muted")).group_color(l.c("text-primary")))
             .role("button")
             .label(label.to_owned())
             .help(tip.to_owned())
@@ -183,7 +200,7 @@ pub(super) fn viewer_picture(s: &State, image: &rune::Image, path: &str, p: &Pal
             .px(8.0)
             .center()
             .radius(l.t.px("radius-control"))
-            .hover(l.c("bg-control"))
+            .hover(control_hover)
             .hover_group_focus()
             .child(text(words.to_owned()).font(type_::ZOOM_FIGURES).color(l.c("text-secondary")).group_color(l.c("text-primary")))
             .role("button")
@@ -217,13 +234,12 @@ pub(super) fn viewer_picture(s: &State, image: &rune::Image, path: &str, p: &Pal
         // `border-box` (shell.css:11-14): the 2 of padding inside the 1-point hairline.
         .padding(1.0 + 2.0)
         .center_y()
-        .border(1.0, l.c("border-hairline"))
         .radius(l.t.px("radius-control"))
-        .fill(l.c("bg-raised"))
         .child(zoom_out)
         .child(fit_btn)
         .child(zoom_in)
         .child(actual_btn);
+    tools = zoom_tools_surface(tools, &l, liquid, p.dark);
     for shadow in l.t.shadows("shadow-dropdown") {
         tools = tools.box_shadow(shadow);
     }
@@ -376,3 +392,7 @@ mod tests;
 #[cfg(test)]
 #[path = "zoomable_image_port_tests.rs"]
 mod zoomable_image_port_tests;
+
+#[cfg(test)]
+#[path = "zoomable_image_liquid_tests.rs"]
+mod zoomable_image_liquid_tests;

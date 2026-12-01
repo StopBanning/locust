@@ -28,6 +28,10 @@ fn git(folder: &Path, args: &[&str]) -> String {
 impl Fixture {
     fn new() -> Self {
         let root = std::env::temp_dir().join(format!("locust-own-copy-live-{}-{}", std::process::id(), std::thread::current().name().unwrap().rsplit("::").next().unwrap()));
+        Self::new_in(root)
+    }
+
+    fn new_in(root: PathBuf) -> Self {
         let work = root.join("work");
         std::fs::create_dir_all(&work).unwrap();
         std::fs::create_dir_all(root.join("electron")).unwrap();
@@ -112,3 +116,6 @@ fn discard_refuses_a_run_that_started_after_confirmation_was_drawn() {
     assert!(f.says(REFUSAL), "the confirmation is replaced by Electron's refusal");
     assert!(!f.says("Delete the changes and remove"), "a stale discard is no longer offered");
 }
+
+#[path = "own_copies_action_tests.rs"]
+mod action_tests;
