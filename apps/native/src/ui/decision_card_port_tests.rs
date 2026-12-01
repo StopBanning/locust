@@ -259,3 +259,97 @@ fn render_job47_decision_card_evidence() {
     rune::tooling::headless(app, rune::tooling::Args::parse_from(args));
     assert!(out.is_file(), "capture was not written: {out:?}");
 }
+
+fn press_after(rt: &mut Runtime<State>, key: &str, change: impl FnOnce(&mut State)) {
+    let (x, y) = rt.find(key).expect("the old choice was drawn");
+    rt.pointer_down(x, y);
+    rt.state.draft.replace_text("my words");
+    change(&mut rt.state);
+    rt.pointer_up(x, y);
+    rt.frame(0.02);
+    assert_eq!(rt.state.draft.text, "my words");
+    assert!(rt.state.composer_note.is_none(), "the stale choice must not enter the composer");
+    assert!(rt.state.flight.is_none());
+}
+
+// Code-only: App.tsx:10629–10638 binds each answer to the conversation that asked.
+#[test]
+fn a_late_decision_press_cannot_answer_another_conversation_with_the_same_question() {
+    let mut s = asked();
+    s.conversations.get_mut("tm").unwrap().conversation_id = Some("first-chat".into());
+    let mut rt = window(s, true);
+    press_after(&mut rt, "decision-option-1", |s| {
+        s.conversations.get_mut("tm").unwrap().conversation_id = Some("second-chat".into());
+    });
+    assert!(rt.find("decision-option-1").is_some(), "the other chat may ask the same question");
+}
+
+// Code-only: DecisionCard.tsx:106–118 binds the choice and its note to the question that was drawn.
+#[test]
+fn a_late_decision_press_cannot_choose_an_option_from_a_replaced_question() {
+    let mut rt = window(asked(), true);
+    press_after(&mut rt, "decision-option-1", |s| {
+        let turn = s.conversations.get_mut("tm").unwrap().turns.last_mut().unwrap();
+        turn.1 = ASK.replace("the newer one", "the older one");
+    });
+    assert!(rt.find("decision-option-1").is_some(), "this is still an active card");
+}
+
+// Code-only: App.tsx:10629–10638 answers the current completed turn only.
+#[test]
+fn a_late_decision_press_cannot_answer_identical_words_on_a_newer_turn() {
+    let mut rt = window(asked(), true);
+    press_after(&mut rt, "decision-option-2", |s| {
+        s.conversations.get_mut("tm").unwrap().turns.extend([
+            ("You".into(), "Show me those options again".into()),
+            ("Wren".into(), ASK.into()),
+        ]);
+    });
+    assert!(rt.find("decision-option-2").is_some());
+}
+
+// Code-only: App.tsx:10629–10638. Unsaved conversations have no conversation ID; the teammate still owns the reply.
+#[test]
+fn a_late_decision_press_cannot_answer_another_teammates_unsaved_chat() {
+    let mut s = asked();
+    s.teammates.push(Teammate {
+        id: "other".into(), name: "Sol".into(), role: "Custom".into(), account: None, model: None,
+        runtime: Some("claude".into()), runs_in: "ask".into(), folder: Some("/decision-unused".into()), busy: false,
+    });
+    s.conversations.insert("other".into(), Conversation {
+        conversation_id: None,
+        turns: vec![("You".into(), "Which one?".into()), ("Sol".into(), ASK.into())],
+    });
+    let mut rt = window(s, true);
+    press_after(&mut rt, "decision-option-1", |s| s.selected = 1);
+    assert!(rt.find("decision-option-1").is_some());
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Sol needs a decision to continue")));
+}
+
+// Code-only: a recorded conversation keeps its anchor across turns; the ledger tip says which mission asked.
+#[test]
+fn a_late_decision_press_cannot_answer_an_older_ledger_tip() {
+    let mut s = asked();
+    s.ledger = Some(LedgerPane {
+        header: s.teammates.remove(0),
+        conversation: Conversation { conversation_id: Some("anchor".into()), turns: vec![] },
+        items: vec![
+            ledger::Item::User("Which one?".into()),
+            ledger::Item::Assistant { item_id: "ask".into(), text: ASK.into(), r#final: true },
+        ],
+        dir: Default::default(),
+        worker: None,
+        snapshot: ledger::Snapshot { tip: "first-mission".into(), ..Default::default() },
+        cold_tip: None,
+        due: 0.0,
+        loading: false,
+        after_tip: None,
+        after_tip_deadline: None,
+        backoff: 0.0,
+    });
+    let mut rt = window(s, true);
+    press_after(&mut rt, "decision-option-1", |s| {
+        s.ledger.as_mut().unwrap().snapshot.tip = "next-mission".into();
+    });
+    assert!(rt.find("decision-option-1").is_some());
+}
