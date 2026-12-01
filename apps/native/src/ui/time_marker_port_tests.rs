@@ -101,24 +101,26 @@ fn words(rt: &rune::Runtime<ThreadMarker>) -> rune::ElementInfo {
     rt.elements().into_iter().find(|e| e.text.as_deref() == Some(said.as_str())).unwrap_or_else(|| panic!("no {said:?}"))
 }
 
-/// How wide `words` draw at `px`, in the interface's face or the mono face.
-fn probe_width(words: &str, px: f32, mono: bool) -> f32 {
+/// How wide `words` lay out at `px`, in the mono face or the UI face: the advance the layout gives them, which places
+/// the glyphs. It comes from the fonts' own metrics alone, so it is the same on every platform; the glyphs' masks are
+/// not (whole pixels, and on the Mac grown by font smoothing's dilation by an amount set by the ink), so a run of their
+/// edges cannot stand for the words' width everywhere.
+fn laid_width(words: &str, px: f32, mono: bool) -> f32 {
     let mut probe = rune::Runtime::with_text(
         (words.to_owned(), px, mono),
         |(words, px, mono): &(String, f32, bool), _| {
-            let mut t = text(words.clone()).font(rune::TextStyle { size: *px, ..type_::BODY }).no_wrap();
+            let mut t = text(words.clone()).key("probe").font(rune::TextStyle { size: *px, ..type_::BODY }).no_wrap();
             if *mono {
                 t = t.spans(vec![rune::Span::new(0, words.len()).mono()]);
             }
-            col().child(t)
+            row().child(t)
         },
         (900.0, 100.0),
         rune::Env::new(true, 1.0),
         rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono")),
     );
     probe.frame(0.0);
-    let glyphs: Vec<_> = probe.instances.iter().filter(|i| i.params[1] == rune::render::KIND_GLYPH).collect();
-    glyphs.iter().map(|i| i.rect[0] + i.rect[2]).fold(f32::MIN, f32::max) - glyphs.iter().map(|i| i.rect[0]).fold(f32::MAX, f32::min)
+    probe.elements().into_iter().find(|e| e.key.as_deref() == Some("probe")).expect("the probe").rect[2]
 }
 
 // `.lc-timemark__text, .lc-connected { font-family: var(--lc-font-ui); font-size: 12px; letter-spacing: 0 }`
@@ -133,16 +135,14 @@ fn the_time_between_turns_is_said_in_the_interfaces_twelve() {
     let rt = drawn();
     let said = words(&rt);
     assert_eq!(said.text_color, Some(colour(&css(".lc-timemark__text", "color"))), "muted");
-    let glyphs: Vec<_> = rt
-        .instances
-        .iter()
-        .filter(|i| i.params[1] == rune::render::KIND_GLYPH && i.rect[0] >= said.rect[0] - 0.5 && i.rect[0] + i.rect[2] <= said.rect[0] + said.rect[2] + 0.5)
-        .collect();
-    let drawn_wide = glyphs.iter().map(|i| i.rect[0] + i.rect[2]).fold(f32::MIN, f32::max) - glyphs.iter().map(|i| i.rect[0]).fold(f32::MAX, f32::min);
+    let r = said.rect;
+    let over = |i: &&rune::render::Instance| i.rect[0] < r[0] + r[2] && i.rect[0] + i.rect[2] > r[0] && i.rect[1] < r[1] + r[3] && i.rect[1] + i.rect[3] > r[1];
+    assert!(rt.instances.iter().filter(|i| i.params[1] == rune::render::KIND_GLYPH).any(|i| over(&i)), "the words draw");
     let text = label_text(&marker());
-    assert!((drawn_wide - probe_width(&text, size, false)).abs() < 0.6, "at {size} in the interface's face: {drawn_wide}");
-    assert!((probe_width(&text, size, false) - probe_width(&text, size, true)).abs() > 2.0, "the probe tells the faces apart");
-    assert!((probe_width(&text, size, false) - probe_width(&text, size + 0.5, false)).abs() > 1.0, "the probe tells half a point apart");
+    let (ui, mono, half_off) = (laid_width(&text, size, false), laid_width(&text, size, true), laid_width(&text, size + 0.5, false));
+    assert!((said.rect[2] - ui).abs() < 0.01, "at {size} in the interface's face: laid out {} against Electron's {ui}", said.rect[2]);
+    assert!((ui - mono).abs() > 2.0, "the probe tells the faces apart: {ui} and {mono}");
+    assert!((ui - half_off).abs() > 1.0, "the probe tells half a point apart: {ui} and {half_off}");
     assert!((said.rect[3] - size * leading).abs() < 0.6, "on the thread's {leading} line: {}", said.rect[3]);
 }
 

@@ -110,6 +110,14 @@ fn turn_that_wrote(mission: &str) -> (Temp, Store, PathBuf) {
 
 /// A finished turn of `mission` in `folder`, its foot in `state`, drawn by the thread's own message column.
 fn window(folder: &Path, mission: &str, state: UndoState, width: f32) -> Runtime<State> {
+    window_in(folder, mission, state, width, rune::FontSmoothing::default())
+}
+
+/// Both ways glyphs are rasterised, so a test that holds here holds on the Mac too.
+const SMOOTHINGS: [rune::FontSmoothing; 2] = [rune::FontSmoothing::On, rune::FontSmoothing::Off];
+
+/// The same, its glyphs rasterised as `smoothing` has it.
+fn window_in(folder: &Path, mission: &str, state: UndoState, width: f32, smoothing: rune::FontSmoothing) -> Runtime<State> {
     let mut s = State::default();
     let header = Teammate { id: "tm".into(), name: "Codec".into(), role: "Custom".into(), model: None, runtime: Some("claude".into()), folder: Some(folder.to_string_lossy().into_owned()), runs_in: "ask".into(), account: None, busy: false };
     s.teammates.push(header.clone());
@@ -129,7 +137,7 @@ fn window(folder: &Path, mission: &str, state: UndoState, width: f32) -> Runtime
         backoff: 0.0,
     });
     s.turn_undo.states.insert(mission.into(), state);
-    let text = rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono"));
+    let text = fonts(smoothing);
     let mut rt = Runtime::with_text(
         s,
         |s, _| message_column(&s.ledger.as_ref().unwrap().items, "Codec", &Palette::new(true), s),
@@ -211,30 +219,57 @@ fn size_of(rt: &Runtime<State>, e: &ElementInfo) -> f32 {
         return node["s"].as_f64().unwrap() as f32;
     }
     let words = e.text.clone().unwrap_or_else(|| panic!("no words at {:?}", e.key));
-    let (left, right, _) = glyph_run(rt, e.rect).unwrap_or_else(|| panic!("{words:?} is not drawn"));
-    let drawn = right - left;
+    glyph_run(rt, e.rect).unwrap_or_else(|| panic!("{words:?} is not drawn"));
+    // The width the layout gave the words, which is the same on every platform (their glyphs' masks are not).
+    let drawn = e.rect[2];
     let (best, off) = (16..=36)
         .map(|half| half as f32 / 2.0)
-        .map(|px| (px, (probe_width(&words, px, 0) - drawn).abs()))
+        .map(|px| (px, (laid_width(&words, px, 0) - drawn).abs()))
         .fold((0.0, f32::MAX), |a, b| if b.1 < a.1 { b } else { a });
-    assert!(off < 1.0, "{words:?} draws {drawn} wide, which no half point gives");
+    assert!(off < 0.01, "{words:?} lays out {drawn} wide, which no half point gives");
     best
 }
 
-/// How wide `words` draw in the UI face at `size`, with `mono_bytes` of their start in the mono face.
-fn probe_width(words: &str, size: f32, mono_bytes: usize) -> f32 {
+/// How wide `words` lay out in the UI face at `size`, with `mono_bytes` of their start in the mono face: the advance the
+/// layout gives them, which places the glyphs. It comes from the fonts' own metrics alone, so it is the same on every
+/// platform; the glyphs' masks are not (whole pixels, and on the Mac grown by font smoothing's dilation by an amount set
+/// by the ink), so a run of their edges cannot stand for the words' width everywhere.
+fn laid_width(words: &str, size: f32, mono_bytes: usize) -> f32 {
     let mut probe = Runtime::with_text(
         (words.to_owned(), size, mono_bytes),
-        |(words, size, mono_bytes): &(String, f32, usize), _| {
-            let mut t = text(words.clone()).font(rune::TextStyle { size: *size, ..crate::look::type_::BODY }).no_wrap();
-            if *mono_bytes > 0 {
-                t = t.spans(vec![rune::Span::new(0, *mono_bytes).mono()]);
-            }
-            col().child(t)
-        },
+        |(words, size, mono_bytes): &(String, f32, usize), _| row().child(styled(words, *size, *mono_bytes).key("probe").no_wrap()),
         (1600.0, 100.0),
         Env::new(true, 1.0),
-        rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono")),
+        fonts(rune::FontSmoothing::default()),
+    );
+    probe.frame(0.0);
+    probe.elements().into_iter().find(|e| e.key.as_deref() == Some("probe")).expect("the probe").rect[2]
+}
+
+/// `words` in the UI face at `size`, the first `mono_bytes` of them in the mono face.
+fn styled(words: &str, size: f32, mono_bytes: usize) -> El {
+    let t = text(words.to_owned()).font(rune::TextStyle { size, ..crate::look::type_::BODY });
+    if mono_bytes > 0 { t.spans(vec![rune::Span::new(0, mono_bytes).mono()]) } else { t }
+}
+
+/// The app's fonts, glyphs rasterised as `smoothing` has it: `On` is macOS's default (CoreText's dilation, which grows
+/// each glyph's mask by a radius set by its ink and size), `Off` the default elsewhere.
+fn fonts(smoothing: rune::FontSmoothing) -> rune::text::TextSystem {
+    let mut fonts = rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono"));
+    fonts.set_font_smoothing(smoothing);
+    fonts
+}
+
+/// How wide the glyphs of `words` paint when drawn as a screen draws them: in `ink`, from `at` across the window, their
+/// masks rasterised as `smoothing` has it. A mask depends on its ink (the Mac's dilation) and on where its pen falls in
+/// the pixel, so a probe painted alike differs from the drawn words only if their style does, on every platform.
+fn painted_width(words: &str, size: f32, mono_bytes: usize, at: f32, ink: Color, smoothing: rune::FontSmoothing) -> f32 {
+    let mut probe = Runtime::with_text(
+        (words.to_owned(), size, mono_bytes, at, ink),
+        |(words, size, mono_bytes, at, ink): &(String, f32, usize, f32, Color), _| row().pl(*at).child(styled(words, *size, *mono_bytes).color(*ink).no_wrap()),
+        (1600.0, 100.0),
+        Env::new(true, 1.0),
+        fonts(smoothing),
     );
     probe.frame(0.0);
     let glyphs: Vec<_> = probe.instances.iter().filter(|i| i.params[1] == rune::render::KIND_GLYPH).collect();
@@ -401,9 +436,17 @@ fn the_files_left_alone_are_a_list_indented_8_each_one_sentence_with_its_path_in
     // One sentence, its path in the mono face: as wide as the same words drawn so, and not as wide as all in one face.
     let size = length(&css(".lc-turnundo", "font-size"));
     let line = "notes.md left as it is: it changed after this turn";
-    let (left, right, _) = glyph_run(&rt, first.rect).expect("the item draws");
-    near(right - left, probe_width(line, size, "notes.md".len()), "the path in mono, the rest in the UI face");
-    assert!((probe_width(line, size, "notes.md".len()) - probe_width(line, size, 0)).abs() > 2.0, "the probe tells the faces apart");
+    let ink = colour(&css(".lc-turnundo", "color"));
+    let path = "notes.md".len();
+    for smoothing in SMOOTHINGS {
+        let rt = window_in(Path::new("/nowhere"), "m", UndoState::from_receipt(&receipt), 1400.0, smoothing);
+        let first = words(&rt, line);
+        let (left, right, _) = glyph_run(&rt, first.rect).expect("the item draws");
+        // Electron's sentence painted as the item is painted, its path in mono; and the same all in the UI face.
+        let (electron, one_face) = (painted_width(line, size, path, first.rect[0], ink, smoothing), painted_width(line, size, 0, first.rect[0], ink, smoothing));
+        near(right - left, electron, &format!("the path in mono, the rest in the UI face ({smoothing:?})"));
+        assert!((electron - one_face).abs() > 2.0, "the probe tells the faces apart: {electron} and {one_face}");
+    }
 }
 
 /// A blocked Changes-panel undo, released when dropped.

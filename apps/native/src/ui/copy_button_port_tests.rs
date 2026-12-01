@@ -73,24 +73,26 @@ fn info(rt: &rune::Runtime<State>, key: &str) -> rune::ElementInfo {
     rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no {key}"))
 }
 
-/// How wide `words` draw in the interface face at `px`, or in the mono face.
-fn probe_width(words: &str, px: f32, mono: bool) -> f32 {
+/// How wide `words` lay out at `px`, in the mono face or the UI face: the advance the layout gives them, which places
+/// the glyphs. It comes from the fonts' own metrics alone, so it is the same on every platform; the glyphs' masks are
+/// not (whole pixels, and on the Mac grown by font smoothing's dilation by an amount set by the ink), so a run of their
+/// edges cannot stand for the words' width everywhere.
+fn laid_width(words: &str, px: f32, mono: bool) -> f32 {
     let mut probe = rune::Runtime::with_text(
         (words.to_owned(), px, mono),
         |(words, px, mono): &(String, f32, bool), _| {
-            let mut t = text(words.clone()).font(rune::TextStyle { size: *px, ..type_::BODY }).no_wrap();
+            let mut t = text(words.clone()).key("probe").font(rune::TextStyle { size: *px, ..type_::BODY }).no_wrap();
             if *mono {
                 t = t.spans(vec![rune::Span::new(0, words.len()).mono()]);
             }
-            col().child(t)
+            row().child(t)
         },
         (800.0, 100.0),
         rune::Env::new(true, 1.0),
         rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono")),
     );
     probe.frame(0.0);
-    let glyphs: Vec<_> = probe.instances.iter().filter(|i| i.params[1] == rune::render::KIND_GLYPH).collect();
-    glyphs.iter().map(|i| i.rect[0] + i.rect[2]).fold(f32::MIN, f32::max) - glyphs.iter().map(|i| i.rect[0]).fold(f32::MAX, f32::min)
+    probe.elements().into_iter().find(|e| e.key.as_deref() == Some("probe")).expect("the probe").rect[2]
 }
 
 /// The glyphs drawn inside `rect`: their left and right edges and the colour of the first.
@@ -135,10 +137,11 @@ fn copied_and_not_copied_are_thirteen_point_interface_words_four_after_the_icon_
         assert!((words.rect[0] - (icon.rect[0] + icon.rect[2]) - after).abs() < 0.01, "{said} {after} after the icon: {:?} {:?}", icon.rect, words.rect);
         assert_eq!(words.text_color, Some(ink), "{said} in the button's colour");
         assert_eq!(icon.text_color, Some(ink), "the icon in the button's colour beside {said}");
-        let (left, right, _) = glyph_run(&rt, words.rect).expect("the words draw");
-        assert!((right - left - probe_width(said, size, false)).abs() < 0.6, "{said} at {size} in the interface's face: {}", right - left);
-        assert!((probe_width(said, size, false) - probe_width(said, size, true)).abs() > 1.0, "the probe tells the faces apart");
-        assert!((probe_width(said, size, false) - probe_width(said, size - 0.5, false)).abs() > 0.5, "the probe tells half a point apart");
+        glyph_run(&rt, words.rect).expect("the words draw");
+        let (ui, mono, half_off) = (laid_width(said, size, false), laid_width(said, size, true), laid_width(said, size - 0.5, false));
+        assert!((words.rect[2] - ui).abs() < 0.01, "{said} at {size} in the interface's face: laid out {} against Electron's {ui}", words.rect[2]);
+        assert!((ui - mono).abs() > 1.0, "the probe tells the faces apart: {ui} and {mono}");
+        assert!((ui - half_off).abs() > 0.5, "the probe tells half a point apart: {ui} and {half_off}");
     }
 }
 

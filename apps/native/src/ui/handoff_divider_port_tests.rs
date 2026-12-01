@@ -123,8 +123,24 @@ fn switch(from: (&str, &str), to: (&str, &str), tweak: impl FnOnce(&mut ledger::
 
 type Rt = rune::Runtime<(ledger::Metadata, ledger::Metadata)>;
 
+/// The app's fonts, glyphs rasterised as `smoothing` has it: `On` is macOS's default (CoreText's dilation, which grows
+/// each glyph's mask by a radius set by its ink and size), `Off` the default elsewhere.
+fn fonts(smoothing: rune::FontSmoothing) -> rune::text::TextSystem {
+    let mut fonts = rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono"));
+    fonts.set_font_smoothing(smoothing);
+    fonts
+}
+
+/// Both ways glyphs are rasterised, so a test that holds here holds on the Mac too.
+const SMOOTHINGS: [rune::FontSmoothing; 2] = [rune::FontSmoothing::On, rune::FontSmoothing::Off];
+
 /// The seam between two blocks, in a conversation `w` wide.
 fn drawn(turns: (ledger::Metadata, ledger::Metadata), w: f32) -> Rt {
+    drawn_in(turns, w, rune::FontSmoothing::default())
+}
+
+/// The seam, its glyphs rasterised as `smoothing` has it.
+fn drawn_in(turns: (ledger::Metadata, ledger::Metadata), w: f32, smoothing: rune::FontSmoothing) -> Rt {
     let mut rt = rune::Runtime::with_text(
         turns,
         |(from, to), _| {
@@ -136,7 +152,7 @@ fn drawn(turns: (ledger::Metadata, ledger::Metadata), w: f32) -> Rt {
         },
         (w, 600.0),
         rune::Env::new(true, 1.0),
-        rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono")),
+        fonts(smoothing),
     );
     rt.frame(0.0);
     rt
@@ -150,18 +166,54 @@ fn said(rt: &Rt, words: &str) -> rune::ElementInfo {
     rt.elements().into_iter().find(|e| e.text.as_deref() == Some(words)).unwrap_or_else(|| panic!("no {words:?}"))
 }
 
-/// How wide `words` draw in `style`.
-fn probe_width(words: &str, style: rune::TextStyle) -> f32 {
+/// The glyphs painted over `e`'s box, left to right: where each mask starts from the box's left edge, and how wide
+/// and tall it is (a mask may stand past the box by font smoothing's dilation, so any that overlaps it counts).
+fn painted(rt: &Rt, e: &rune::ElementInfo) -> Vec<[f32; 3]> {
+    let glyphs = glyphs_over(&rt.instances, e.rect);
+    assert!(!glyphs.is_empty(), "{:?} draws", e.text);
+    glyphs
+}
+
+fn glyphs_over(instances: &[rune::render::Instance], r: [f32; 4]) -> Vec<[f32; 3]> {
+    let mut glyphs: Vec<[f32; 3]> = instances
+        .iter()
+        .filter(|i| i.params[1] == rune::render::KIND_GLYPH)
+        .filter(|i| i.rect[0] < r[0] + r[2] && i.rect[0] + i.rect[2] > r[0] && i.rect[1] < r[1] + r[3] && i.rect[1] + i.rect[3] > r[1])
+        .map(|i| [i.rect[0] - r[0], i.rect[2], i.rect[3]])
+        .collect();
+    glyphs.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    glyphs
+}
+
+/// The glyphs Electron's `words` paint in Electron's `style` and `ink`, starting `at` across the window as the drawn
+/// words start, their masks rasterised as `smoothing` has it, in `painted`'s terms. A mask is whole pixels, grown on
+/// the Mac by a dilation set by its ink and size, and placed by where its pen falls in the pixel; so the edges of a
+/// run measured apart from the screen cannot tell a weight or a half point apart on every platform, but words painted
+/// alike paint the same masks at the same places, and differ from the drawn words only where the style does.
+fn painted_as(words: &str, style: rune::TextStyle, ink: Color, at: f32, smoothing: rune::FontSmoothing) -> Vec<[f32; 3]> {
     let mut probe = rune::Runtime::with_text(
-        (words.to_owned(), style),
-        |(words, style): &(String, rune::TextStyle), _| col().child(text(words.clone()).font(*style).no_wrap()),
+        (words.to_owned(), style, ink, at),
+        |(words, style, ink, at): &(String, rune::TextStyle, Color, f32), _| {
+            row().pl(*at).child(text(words.clone()).key("probe").font(*style).color(*ink).no_wrap())
+        },
         (900.0, 100.0),
         rune::Env::new(true, 1.0),
-        rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono")),
+        fonts(smoothing),
     );
     probe.frame(0.0);
-    let glyphs: Vec<_> = probe.instances.iter().filter(|i| i.params[1] == rune::render::KIND_GLYPH).collect();
-    glyphs.iter().map(|i| i.rect[0] + i.rect[2]).fold(f32::MIN, f32::max) - glyphs.iter().map(|i| i.rect[0]).fold(f32::MAX, f32::min)
+    let r = probe.elements().into_iter().find(|e| e.key.as_deref() == Some("probe")).expect("the probe").rect;
+    assert!((r[0] - at).abs() < 1e-3, "the probe starts where the words do");
+    glyphs_over(&probe.instances, r)
+}
+
+fn alike(drawn: &[[f32; 3]], electron: &[[f32; 3]], what: &str) {
+    let same = drawn.len() == electron.len() && drawn.iter().zip(electron).all(|(a, b)| (0..3).all(|k| (a[k] - b[k]).abs() < 0.01));
+    assert!(same, "{what}: painted {drawn:?} against Electron's {electron:?}");
+}
+
+fn unlike(a: &[[f32; 3]], b: &[[f32; 3]], what: &str) {
+    let same = a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (0..3).all(|k| (a[k] - b[k]).abs() < 0.01));
+    assert!(!same, "the probe tells {what} apart");
 }
 
 thread_local! {
@@ -182,18 +234,6 @@ fn ch_in(style: rune::TextStyle) -> f32 {
     );
     probe.frame(0.0);
     CH.with(std::cell::Cell::get)
-}
-
-/// How wide the glyphs drawn in `e` are.
-fn drawn_width(rt: &Rt, e: &rune::ElementInfo) -> f32 {
-    let r = e.rect;
-    let glyphs: Vec<_> = rt
-        .instances
-        .iter()
-        .filter(|i| i.params[1] == rune::render::KIND_GLYPH && i.rect[0] >= r[0] - 0.5 && i.rect[0] + i.rect[2] <= r[0] + r[2] + 0.5 && i.rect[1] >= r[1] - 2.0 && i.rect[1] + i.rect[3] <= r[1] + r[3] + 2.0)
-        .collect();
-    assert!(!glyphs.is_empty(), "{:?} draws", e.text);
-    glyphs.iter().map(|i| i.rect[0] + i.rect[2]).fold(f32::MIN, f32::max) - glyphs.iter().map(|i| i.rect[0]).fold(f32::MAX, f32::min)
 }
 
 /// The 13-point marks drawn, left to right.
@@ -268,8 +308,8 @@ fn each_side_is_its_mark_at_thirteen_then_its_name_at_the_bodys_size_the_receivi
     let apart = css(".lc-handoff__side", "gap").strip_suffix("em").unwrap().parse::<f32>().unwrap() * size;
     assert_eq!(css(".lc-handoff__side", "white-space"), "nowrap");
     let style = rune::TextStyle { size, weight, ..type_::BODY_INHERITED };
-    for (from, to, to_ink) in [("codex", "claude", ".lc-handoff__to[data-runtime='claude']"), ("claude", "codex", ".lc-handoff__to")] {
-        let rt = drawn(switch((from, ""), (to, ""), |_| {}), 900.0);
+    for ((from, to, to_ink), smoothing) in [("codex", "claude", ".lc-handoff__to[data-runtime='claude']"), ("claude", "codex", ".lc-handoff__to")].into_iter().flat_map(|side| SMOOTHINGS.map(|m| (side, m))) {
+        let rt = drawn_in(switch((from, ""), (to, ""), |_| {}), 900.0, smoothing);
         // HandoffDivider.tsx:10-14 `RUNTIME_LABEL`.
         let label = |runtime: &str| if runtime == "codex" { "Codex" } else { "Claude Code" };
         let names = [label(from), label(to)];
@@ -279,14 +319,15 @@ fn each_side_is_its_mark_at_thirteen_then_its_name_at_the_bodys_size_the_receivi
             let words = said(&rt, name);
             let mark = &drawn_marks[k];
             near(words.rect[0] - (mark.rect[0] + mark.rect[2]), apart, "the mark 0.4em before the name");
-            near(drawn_width(&rt, &words), probe_width(name, style), "the name at 13.5, weight 500");
-            near(mark.rect[1] + mark.rect[3] / 2.0, words.rect[1] + words.rect[3] / 2.0, "the mark on the name's line");
             let ink = colour(&css(if k == 0 { ".lc-handoff__from" } else { to_ink }, "color"));
+            let electron = painted_as(name, style, ink, words.rect[0], smoothing);
+            alike(&painted(&rt, &words), &electron, &format!("{name} at 13.5, weight 500 ({smoothing:?})"));
+            unlike(&electron, &painted_as(name, rune::TextStyle { size: size - 0.5, ..style }, ink, words.rect[0], smoothing), "half a point");
+            near(mark.rect[1] + mark.rect[3] / 2.0, words.rect[1] + words.rect[3] / 2.0, "the mark on the name's line");
             assert_eq!(words.text_color, Some(ink), "{name}'s colour");
             let mark_ink = if [from, to][k] == "claude" { colour(&css(".lc-runtimemark[data-runtime='claude']", "color")) } else { ink };
             assert_eq!(mark.text_color, Some(mark_ink), "{name}'s mark");
         }
-        assert!((probe_width(names[0], style) - probe_width(names[0], rune::TextStyle { size: size - 0.5, ..style })).abs() > 0.6, "the probe tells half a point apart");
     }
 }
 
@@ -299,34 +340,46 @@ fn handed_off_is_the_interfaces_twelve_at_six_hundred_in_secondary() {
     assert_eq!(css(".lc-handoff__label", "letter-spacing"), "0");
     let size = length(&css(".lc-handoff__label", "font-size"));
     let weight: f32 = css(".lc-handoff__label", "font-weight").parse().unwrap();
-    let rt = drawn(switch(("codex", ""), ("claude", ""), |_| {}), 900.0);
-    let label = said(&rt, "Handed off");
-    assert_eq!(label.text_color, Some(colour(&css(".lc-handoff__label", "color"))));
     let style = rune::TextStyle { size, weight, ..type_::LABEL };
-    near(drawn_width(&rt, &label), probe_width("Handed off", style), "at 12, weight 600");
-    near(label.rect[3], size * leading(), "on the thread's line");
-    assert!((probe_width("Handed off", style) - probe_width("Handed off", rune::TextStyle { weight: 400.0, ..style })).abs() > 0.6, "the probe tells the weights apart");
-    // It leads the line, 6 before the first side's mark (`.lc-handoff__title { gap: var(--lc-space-2) var(--lc-space-3) }`).
-    let column_gap = length(css(".lc-handoff__title", "gap").split_whitespace().nth(1).unwrap());
-    near(marks(&rt, 13.0)[0].rect[0] - (label.rect[0] + label.rect[2]), column_gap, "6 to the first side");
+    let ink = colour(&css(".lc-handoff__label", "color"));
+    for smoothing in SMOOTHINGS {
+        let rt = drawn_in(switch(("codex", ""), ("claude", ""), |_| {}), 900.0, smoothing);
+        let label = said(&rt, "Handed off");
+        assert_eq!(label.text_color, Some(ink));
+        // Electron's words in Electron's style, painted as the label is; and the same at the body's 400 and half a
+        // point under, which is what a label drawn at the wrong weight or size would paint.
+        let electron = painted_as("Handed off", style, ink, label.rect[0], smoothing);
+        alike(&painted(&rt, &label), &electron, &format!("at 12, weight 600 ({smoothing:?})"));
+        unlike(&electron, &painted_as("Handed off", rune::TextStyle { weight: 400.0, ..style }, ink, label.rect[0], smoothing), "the weights");
+        unlike(&electron, &painted_as("Handed off", rune::TextStyle { size: size - 0.5, ..style }, ink, label.rect[0], smoothing), "half a point");
+        near(label.rect[3], size * leading(), "on the thread's line");
+        // It leads the line, 6 before the first side's mark (`.lc-handoff__title { gap: var(--lc-space-2) var(--lc-space-3) }`).
+        let column_gap = length(css(".lc-handoff__title", "gap").split_whitespace().nth(1).unwrap());
+        near(marks(&rt, 13.0)[0].rect[0] - (label.rect[0] + label.rect[2]), column_gap, "6 to the first side");
+    }
 }
 
 // `.lc-handoff__arrow` and `.lc-handoff__time` (shell.css:15462-15474) muted, at the title's inherited 13.5.
 #[test]
 fn the_arrow_and_the_time_are_muted_at_the_bodys_size() {
     let size = thread_size();
-    let rt = drawn(switch(("codex", ""), ("claude", ""), |to| to.created_at = "2026-10-16T14:05:00.000Z".into()), 900.0);
-    let arrow = said(&rt, "→");
-    assert_eq!(arrow.text_color, Some(colour(&css(".lc-handoff__arrow", "color"))));
-    near(arrow.rect[3], size * leading(), "the arrow on the thread's line");
     let style = rune::TextStyle { size, ..type_::BODY_INHERITED };
-    near(drawn_width(&rt, &arrow), probe_width("→", style), "the arrow at 13.5");
-    let time = rt.elements().into_iter().find(|e| e.text.as_deref().is_some_and(|t| t.starts_with("· "))).expect("the time");
-    assert_eq!(time.text_color, Some(colour(&css(".lc-handoff__time", "color"))));
-    near(time.rect[3], size * leading(), "the time on the thread's line");
-    let words = time.text.clone().unwrap();
-    near(drawn_width(&rt, &time), probe_width(&words, style), "the time at 13.5");
-    assert!((probe_width(&words, style) - probe_width(&words, rune::TextStyle { size: size - 0.5, ..style })).abs() > 0.6, "the probe tells half a point apart");
+    for smoothing in SMOOTHINGS {
+        let rt = drawn_in(switch(("codex", ""), ("claude", ""), |to| to.created_at = "2026-10-16T14:05:00.000Z".into()), 900.0, smoothing);
+        let arrow = said(&rt, "→");
+        assert_eq!(arrow.text_color, Some(colour(&css(".lc-handoff__arrow", "color"))));
+        near(arrow.rect[3], size * leading(), "the arrow on the thread's line");
+        let muted = colour(&css(".lc-handoff__arrow", "color"));
+        alike(&painted(&rt, &arrow), &painted_as("→", style, muted, arrow.rect[0], smoothing), &format!("the arrow at 13.5 ({smoothing:?})"));
+        let time = rt.elements().into_iter().find(|e| e.text.as_deref().is_some_and(|t| t.starts_with("· "))).expect("the time");
+        assert_eq!(time.text_color, Some(colour(&css(".lc-handoff__time", "color"))));
+        near(time.rect[3], size * leading(), "the time on the thread's line");
+        let words = time.text.clone().unwrap();
+        let muted = colour(&css(".lc-handoff__time", "color"));
+        let electron = painted_as(&words, style, muted, time.rect[0], smoothing);
+        alike(&painted(&rt, &time), &electron, &format!("the time at 13.5 ({smoothing:?})"));
+        unlike(&electron, &painted_as(&words, rune::TextStyle { size: size - 0.5, ..style }, muted, time.rect[0], smoothing), "half a point");
+    }
 }
 
 // `<span className="lc-handoff__note lc-tone-amber">` (HandoffDivider.tsx:113) takes `.lc-tone-amber.lc-tone-amber`'s
