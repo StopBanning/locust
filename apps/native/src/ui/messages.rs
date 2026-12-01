@@ -770,7 +770,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
         && let Some(live) = live_for_thread(s)
     {
         let elapsed = chrono::DateTime::parse_from_rfc3339(&live.started_at).ok()
-            .map(|at| (chrono::Utc::now().timestamp_millis() - at.timestamp_millis()).max(0) as u64);
+            .map(|at| (wall_now_ms() - at.timestamp_millis()).max(0) as u64);
         // PRESSING STOP SAYS SO AT ONCE (REVIEW-ui-changes-2026-11-26.md change 7, Colin's yes 26 Nov). Electron only dims
         // the Stop button (Composer.tsx:2315-2333) and its live line goes on saying what it was doing, orb turning, until
         // the agent answers, which can take seconds; here the line says "Stopping…" and stands still until it does.
@@ -807,7 +807,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
         // GONE QUIET (ThreadItems.tsx 0.758, quiet.ts): five whole minutes since the runtime last said anything, right
         // after the clock in amber (`.lc-livestep__quiet`, shell.css:10176), with Stop beside it (`.lc-livestep__stop`,
         // 10186: an underlined link, `--lc-space-2` to its left).
-        if !stopping && let Some(mins) = quiet_minutes(s, &live, chrono::Utc::now().timestamp_millis()) {
+        if !stopping && let Some(mins) = quiet_minutes(s, &live, wall_now_ms()) {
             let amber = crate::look::controls::Look::new(p.dark).c("amber-text");
             line = line.child(
                 row().key("live-step-quiet").center_y().gap(STOP_GAP)
@@ -996,6 +996,22 @@ const RAIL_META: rune::TextStyle = type_::REPLY_CODE.lh(type_::REPLY_CODE.size *
 
 /// The live line's clock (ThreadItems.tsx `elapsedLabel`): seconds to the nearest, "42s" under a minute, else
 /// "71m 3s": whole minutes and unpadded seconds, never hours (a tool's own duration is `ledger::duration_text`).
+#[cfg(test)]
+thread_local! {
+    /// A test that measures the window on its own clock pins the live line's wall time here: the seconds clock
+    /// (ThreadItems.tsx:1020) changes the drawn text once per real second, so a slow machine got more frames.
+    pub(crate) static TEST_NOW_MS: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Now, for the live line's clock and its gone-quiet note.
+fn wall_now_ms() -> i64 {
+    #[cfg(test)]
+    if let Some(now) = TEST_NOW_MS.with(std::cell::Cell::get) {
+        return now;
+    }
+    chrono::Utc::now().timestamp_millis()
+}
+
 pub(super) fn live_clock(ms: u64) -> String {
     let seconds = (ms + 500) / 1000;
     if seconds < 60 {
