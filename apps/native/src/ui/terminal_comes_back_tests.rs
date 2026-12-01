@@ -319,4 +319,25 @@ fi
         assert_eq!(rt.state.ledger.as_ref().unwrap().conversation.conversation_id.as_deref(), Some(MISSION));
         assert!(rt.state.terminal.asks >= 2);
     }
+
+    // case: no more than eight terminals (TerminalPanel.tsx MAX_TABS)
+    // Runs in its own profile with a real open folder, so a ninth tab would truly open if the cap let it.
+    #[test]
+    fn a_ninth_terminal_is_not_opened_even_with_a_folder_that_opens_them() {
+        let Some(root) = in_own_profile(concat!(module_path!(), "::a_ninth_terminal_is_not_opened_even_with_a_folder_that_opens_them")) else { return; };
+        locust_core::org_policy::use_policy_on_this_thread(None);
+        let store = native::store().unwrap();
+        let project = root.join("project");
+        fs::create_dir_all(&project).unwrap();
+        native::set_open_folder(&store, &project).unwrap();
+        let mut s = State::default();
+        s.data = Some(store);
+        s.terminal.open = true;
+        for opened in 1..=super::super::MOST_TABS {
+            super::super::add(&mut s);
+            assert_eq!(s.terminal.tabs.len(), opened, "tab {opened} opens: {:?}", s.terminal.error);
+        }
+        super::super::add(&mut s);
+        assert_eq!(s.terminal.tabs.len(), super::super::MOST_TABS, "eight is the most");
+    }
 }

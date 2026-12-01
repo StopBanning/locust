@@ -26,7 +26,12 @@ fn word_and_powerpoint_open_with_structured_headings_and_tables_in_the_real_view
     assert!(rt.find("file-reader/code").is_none());
     rt.update(|s, _| open_file(s, FileTarget { path: "deck.pptx".into(), start: 0, end: 0 }));
     rt.frame(0.05);
-    assert!(looks(&rt, "heading", "Slide 1: Launch Plan"));
+    // Electron DocumentView.tsx:35–38: number and title are two visible spans, with no colon.
+    let els = rt.elements();
+    let slide = els.iter().position(|e| !e.exiting && e.role == "heading" && e.key.as_deref() == Some("office-block-0"))
+        .expect("slide heading");
+    let slide_words: Vec<_> = els.iter().filter(|e| e.parent == Some(slide)).filter_map(|e| e.text.as_deref()).collect();
+    assert_eq!(slide_words, ["Slide 1", "Launch Plan"]);
     assert!(looks(&rt, "cell", "1,200"));
     assert!(rt.find("file-reader/code").is_none());
 }

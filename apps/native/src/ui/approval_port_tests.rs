@@ -1,0 +1,185 @@
+use super::*;
+use locust_core::approval_patch::ToolPatch;
+use rune::{Env, Runtime};
+
+const CSS: &str = include_str!("../../tests/fixtures/approval-card-3f8b2e0b2.css");
+
+fn rule(selector: &str) -> &str {
+    CSS.split_once(&format!("{selector} {{")).unwrap().1.split_once('}').unwrap().0
+}
+
+fn request(detail: &str) -> approval::Request {
+    approval::Request {
+        approval_id: "ap_approval_port".into(),
+        mission_id: "mission_1".into(),
+        runtime: "codex".into(),
+        kind: approval::Kind::Command,
+        summary: "Run a command".into(),
+        detail: detail.into(),
+        cwd: Some("/work/app".into()),
+        requested_at: "2026-11-30T00:00:00.000Z".into(),
+        always_covers: None,
+        always_key: None,
+        data_sent_says: None,
+        reversible_says: None,
+        patch: None,
+        skippable: false,
+        answer_in: None,
+        claude_input: None,
+        questions: Vec::new(),
+    }
+}
+
+fn render_state() -> State {
+    let mut s = State::default();
+    // A compound command cannot be saved as a rule. The Electron capture has no rule context.
+    s.pending_approval = Some(request("touch hello.txt; echo ready"));
+    s
+}
+
+fn card_only(s: &State, _: &mut Cx<State>) -> El {
+    let p = Palette::new(true);
+    col().w_full().h_full().padding(20.0).fill(p.bg).child(approval_card(s, &p))
+}
+
+fn window(s: State, width: f32) -> Runtime<State> {
+    let mut rt = Runtime::new(s, card_only, (width, 800.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt
+}
+
+fn item(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
+    rt.elements().into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("missing {key}"))
+}
+
+fn press(rt: &mut Runtime<State>, key: &str) {
+    // The longer “Deny and say why” moves Back. Let the virtual layout settle before pressing its center.
+    super::approval_active_thread_tests::settle(rt);
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+    assert!(rt.element_at(x, y).is_some_and(|hit| hit.key() == Some(key) || hit.path().contains(key)),
+        "the current center must hit {key}");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    super::approval_active_thread_tests::settle(rt);
+}
+
+// No Electron component test covers denial field geometry; read the pinned .lc-input and .lc-approval__deny above.
+#[test]
+fn denial_has_its_input_beside_deny_and_back_and_does_not_answer_until_then() {
+    assert!(rule(".lc-input").contains("height: 34px"));
+    assert!(rule(".lc-input").contains("border: 1px solid var(--lc-border-card)"));
+    assert!(rule(".lc-approval__reason").contains("flex: 1 1 260px"));
+    assert!(rule(".lc-approval__actions").contains("flex-wrap: wrap"));
+    let mut rt = window(render_state(), 900.0);
+    press(&mut rt, "deny");
+    let field = item(&rt, "approval-reason");
+    let deny = item(&rt, "approval-confirm-denial");
+    let back = item(&rt, "approval-denial-back");
+    let l = crate::look::controls::Look::new(true);
+    assert_eq!(field.rect[3], 34.0);
+    assert_eq!(field.border_width, 1.0);
+    assert_eq!(field.border, l.c("border-card"));
+    assert_eq!(field.fill, l.c("bg-raised"));
+    assert_eq!(field.label.as_deref(), Some("Why you are denying it"));
+    assert!((field.rect[1] + field.rect[3] / 2.0 - deny.rect[1] - deny.rect[3] / 2.0).abs() < 1.0);
+    assert!(field.rect[0] + field.rect[2] <= deny.rect[0] && deny.rect[0] < back.rect[0]);
+    assert!(rt.state.pending_approval.is_some(), "the reason step did not answer the card");
+    assert!(rt.state.approval_reason.focused, "the reason is ready for typing");
+    rt.paste("That would change the wrong file");
+    rt.frame(0.0);
+    assert_eq!(rt.state.approval_reason.text, "That would change the wrong file");
+    press(&mut rt, "approval-denial-back");
+    assert!(!rt.state.approval_denying, "Back leaves the denial form");
+    assert!(rt.find("approval-reason").is_none());
+    assert!(rt.state.approval_reason.text.is_empty());
+    assert!(rt.state.pending_approval.is_some(), "Back only cancels the draft");
+}
+
+// The patch strip's geometry is not covered by Electron's runtime-attribution test.
+#[test]
+fn the_patch_has_a_single_rule_and_counts_at_its_far_edge() {
+    assert!(rule(".lc-approval__patch").contains("border-top: 1px solid var(--lc-border-hairline)"));
+    assert!(rule(".lc-approval__patchhead").contains("justify-content: space-between"));
+    let mut req = request("hello.txt");
+    req.kind = approval::Kind::FileChange;
+    req.patch = Some(ToolPatch {
+        text: "--- /dev/null\n+++ b/hello.txt\n@@ -0,0 +1 @@\n+hello\n".into(),
+        added: 1,
+        removed: 0,
+        truncated: false,
+    });
+    let mut s = render_state();
+    s.pending_approval = Some(req);
+    let rt = window(s, 900.0);
+    let card = item(&rt, "approval-ap_approval_port").rect;
+    let rule = item(&rt, "approval-patch-rule");
+    let counts = item(&rt, "approval-patch-counts").rect;
+    assert_eq!(rule.rect[3], 1.0);
+    // shell.css:1891–1895,3945–3964: the ruled strip runs to the inside edges.
+    assert_eq!(rule.rect[2], card[2] - 2.0, "the strip is flush inside the card border");
+    assert_eq!(rule.fill, crate::look::controls::Look::new(true).c("border-hairline"));
+    assert!((card[0] + card[2] - counts[0] - counts[2] - 13.0).abs() < 1.0);
+    assert!(rt.find("approval-patch-file/hello.txt").is_some(), "the file stays named");
+    let words: Vec<_> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(words.iter().any(|w| w == "+1"));
+    assert!(words.iter().all(|w| w != "−0"), "LineCounts.tsx:17–20 omits zero counts");
+}
+
+// shell.css:15317–15323 and tokens.css:545. Verify the note geometry on the actual card.
+#[test]
+fn the_note_uses_description_size_and_the_cards_twelve_point_insets() {
+    // Keep Rune’s measured font on this test thread while the window lays out.
+    let _font = rune::text::with_families("Inter", "Inter");
+    assert!(rule(".lc-approval__note").contains("font-size: var(--lc-text-description)"));
+    assert!(CSS.contains("--lc-text-description: 13px"));
+    let rt = window(render_state(), 900.0);
+    let note = item(&rt, "approval-note");
+    let card = item(&rt, "approval-ap_approval_port").rect;
+    let l = crate::look::controls::Look::new(true);
+    let face = type_::BODY.lh(13.0 * 1.55);
+    let height = rune::text::measure(note.text.as_deref().unwrap(), &[], face, None).1;
+    assert!((note.rect[3] - height).abs() < 0.5, "{:?}", note.rect);
+    assert_eq!(note.text_color, Some(l.c("text-muted")));
+    assert!((note.rect[0] - card[0] - 13.0).abs() < 0.5);
+    assert!((card[1] + card[3] - note.rect[1] - note.rect[3] - 13.0).abs() < 0.5);
+}
+
+// ApprovalCard.tsx:387 uses a dl; shell.css:2826–2836 leaves the Chromium 1em block margins intact.
+#[test]
+fn receipt_keeps_the_definition_lists_margins_and_exact_value_column() {
+    // Keep Rune’s measured font on this test thread while the window lays out.
+    let _font = rune::text::with_families("Inter", "Inter");
+    // Change 5 (Colin's yes, 26 Nov) shows the unknown Effects row only for a careful command, so measure one.
+    let mut careful = State::default();
+    careful.pending_approval = Some(request("rm -rf build"));
+    let rt = window(careful, 800.0);
+    let head = item(&rt, "approval-head").rect;
+    let receipt = item(&rt, "approval-receipt").rect;
+    let actions = item(&rt, "approval-actions").rect;
+    let effect = item(&rt, "approval-effects").rect;
+    let face = type_::BODY.lh(13.0 * 1.55);
+    assert!((receipt[1] - head[1] - head[3] - face.size).abs() < 0.5);
+    assert!((actions[1] - receipt[1] - receipt[3] - face.size).abs() < 0.5);
+    assert!((effect[2] - 60.0 * rune::text::advance("0", face)).abs() < 0.5);
+}
+
+// Only invoked with JOB47_RENDER_DIR set on a selected subprocess. No application setup or poll runs.
+#[test]
+fn render_approval_card_for_parity() {
+    let Some(dir) = std::env::var_os("JOB47_RENDER_DIR") else { return };
+    let dir = std::path::PathBuf::from(dir);
+    let out = dir.join("approval.png");
+    let app = App::new(AppSpec {
+        fonts: crate::look::FONTS,
+        families: crate::look::families_for("geist"),
+        ..AppSpec::new("Approval card parity", (800.0, 800.0), render_state, card_only)
+    });
+    let args = ["--scale", "1", "--at", "1", "--snap", out.to_str().unwrap(), "--crop", "approval-ap_approval_port"];
+    rune::tooling::headless(
+        crate::main_window_look(app),
+        rune::tooling::Args::parse_from(args.map(str::to_owned).into()),
+    );
+    assert!(out.is_file(), "the approval card was rendered");
+}

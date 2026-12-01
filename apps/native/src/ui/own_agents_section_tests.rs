@@ -49,6 +49,8 @@ fn window(electron_list: Option<serde_json::Value>) -> (Dirs, store::Store, Runt
     let data = store::Store::new(root.join("native"), root.join("electron")).unwrap();
     let mut s = State::default();
     s.data = Some(data.clone());
+    // This Settings test does not own the browser bridge in a shared test process.
+    s.browser.initialized = true;
     let mut rt = Runtime::new(s, crate::view, (1100.0, 2400.0), Env::new(true, 1.0));
     rt.frame(0.0);
     rt.update(|s, _| {
@@ -252,3 +254,6 @@ fn add_agent_starts_nothing_while_a_test_or_an_add_is_under_way() {
     assert_eq!(rt.state.own_agents.said.as_ref().map(|(_, good)| *good), Some(true));
     assert!(data.root().join(locust_core::acp_agents::ACP_AGENTS_FILE).exists(), "the agent that answered is kept");
 }
+
+#[path = "own_agents_geometry_tests.rs"]
+mod geometry;
