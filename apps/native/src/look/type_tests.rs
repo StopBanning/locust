@@ -106,7 +106,7 @@ const WRITES_ITS_OWN_SIZE: &[(&str, usize)] = &[
     ("compare_view.rs", 2),
     ("decision_card.rs", 2),
     ("github_section.rs", 1),
-    ("home_panel.rs", 10),
+    ("home_panel.rs", 4),
     ("look_picker.rs", 1),
     ("messages.rs", 1),
     ("people_panel.rs", 11),
