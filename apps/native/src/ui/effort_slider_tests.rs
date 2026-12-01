@@ -77,6 +77,7 @@ fn has_state(n: &Value, which: &str) -> bool {
 
 // --- the-effort-control-is-claude-codes.test.tsx: the control
 
+// case: reads "Effort Max", with a ? that says what the level costs
 #[test]
 fn the_control_reads_effort_max_with_a_question_mark_that_says_what_the_level_costs() {
     let mut rt = draw(&FIVE, "max");
@@ -91,6 +92,7 @@ fn the_control_reads_effort_max_with_a_question_mark_that_says_what_the_level_co
     assert_eq!(tip.as_deref(), Some("Max: slowest, costliest"));
 }
 
+// case: names the ends, Faster to Smarter, and draws a stop for every level the model has
 #[test]
 fn the_control_names_the_ends_faster_to_smarter_and_draws_a_stop_for_every_level_the_model_has() {
     let rt = draw(&FIVE, "max");
@@ -103,12 +105,18 @@ fn the_control_names_the_ends_faster_to_smarter_and_draws_a_stop_for_every_level
     assert_eq!(keyed(&draw(&FIVE, "medium"), "effort-notch-passed-"), 2);
 }
 
+// case: puts the stops end to end along the track, and the thumb on its level
 #[test]
 fn the_control_puts_the_thumb_on_its_level() {
     let rt = draw(&FIVE, "high");
     let track = rect(&rt, "effort-scale");
     let thumb = rect(&rt, "effort-thumb");
-    let want = stop_position(2, 5) - THUMB_WIDTH / 2.0;
+    // EffortSlider.tsx:96–105: 216 track, 16 thumb, 13 end insets. Middle - half thumb = 100.
+    let want = 100.0;
+    let first = rect(&rt, "effort-notch-passed-0");
+    let last = rect(&rt, "effort-notch-4");
+    assert_eq!(first[0] + 1.0 - track[0], 13.0);
+    assert_eq!(last[0] + 1.0 - track[0], 203.0);
     assert!((thumb[0] - track[0] - want).abs() < 0.01, "thumb at {} of the track, want {want}", thumb[0] - track[0]);
 }
 
@@ -119,6 +127,7 @@ fn the_control_has_one_thumb_and_no_drop() {
     assert_eq!(keyed(&rt, "effort-drop"), 0);
 }
 
+// case: is a real range input over the track: the browser keeps its keys, its snapping and its name
 #[test]
 fn the_control_is_a_real_range_control_over_the_track_with_its_keys_its_snapping_and_its_name() {
     let mut rt = draw(&FIVE, "high");
@@ -144,6 +153,7 @@ fn the_control_is_a_real_range_control_over_the_track_with_its_keys_its_snapping
     assert!(has_state(&a11y(&one, "effort-scale"), "disabled"), "{}", a11y(&one, "effort-scale"));
 }
 
+// case: offers the fast variant as a switch where the model has one, and says it in the name
 #[test]
 fn the_control_offers_the_fast_variant_as_a_switch_where_the_model_has_one_and_says_it_in_the_name() {
     let rt = draw(&FIVE, "max");
@@ -174,6 +184,7 @@ fn the_thumb_is_claude_codes_a_white_rounded_rectangle_16_by_20_with_4px_corners
     }
 }
 
+// case: fills the track's height, as Claude Code's does
 #[test]
 fn the_thumb_fills_the_tracks_height_as_claude_codes_does() {
     let rt = draw(&FIVE, "medium");
@@ -209,6 +220,7 @@ fn the_thumb_sits_on_a_fill_that_shows_as_claude_codes_does() {
 
 // --- the-effort-track-takes-the-pointer.test.ts
 
+// case: lets the pointer through the input to the track
 #[test]
 fn the_track_takes_the_pointer_and_picks_as_the_held_thumb_crosses_each_stop() {
     let mut rt = draw(&FIVE, "low");
@@ -251,6 +263,7 @@ fn the_track_does_not_start_a_selection_with_a_drag() {
     assert_eq!(picked(&rt.state).as_deref(), Some("max"), "the drag went to the track");
 }
 
+// case: keeps the fill under a held thumb
 #[test]
 fn the_track_keeps_the_fill_under_a_held_thumb() {
     let mut rt = draw(&FIVE, "low");
@@ -320,4 +333,74 @@ fn the_model_pickers_foot_is_the_effort_control_on_the_models_default_level() {
     rt.frame(0.016);
     let pick = rt.state.picks.get(T).expect("a pick for this turn");
     assert_eq!((pick.model.as_str(), pick.effort.as_deref()), ("haiku", Some("high")));
+}
+
+
+fn drawn(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
+    rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("missing {key}"))
+}
+
+fn color(s: &str, a: f32) -> rune::Color {
+    // Native tokens store the resolved CSS colours as hex RGBA; match the exact byte.
+    rune::color::hex(s).unwrap().alpha((a * 255.0).round() / 255.0)
+}
+
+// Electron has no pixel/layout case for shell.css:14323–14330,18330–18349.
+#[test]
+fn question_and_labels_fit_the_track_and_leave_the_css_gaps() {
+    let rt = draw(&FIVE, "high");
+    let head = drawn(&rt, "effort-head").rect;
+    let mark = drawn(&rt, "effort-question-mark").rect;
+    let help = drawn(&rt, "effort-what").rect;
+    let ends = drawn(&rt, "effort-ends").rect;
+    let track = drawn(&rt, "effort-scale").rect;
+    assert_eq!(head[2], 216.0);
+    assert_eq!((help[2], help[3]), (16.0, 16.0));
+    assert_eq!(head[0] + head[2], help[0] + help[2]);
+    assert_eq!(mark[3], 10.0);
+    assert_eq!(ends[1] - (head[1] + head[3]), 8.0);
+    assert_eq!(track[1] - (ends[1] + ends[3]), 4.0);
+}
+
+// Electron has no visual case for .lc-effortpanel__fast.is-on, shell.css:18486–18508.
+// The resolved swatches are from tokens.css:232–236,279–282 and 831–854.
+#[test]
+fn fast_variant_uses_the_on_tint_and_ink_and_the_plain_edge_lifts_on_hover() {
+    for (dark, ink, base_border, hover_border, tint, active_border) in [
+        (true, "#f2efe9", color("#ffffff", 0.09), color("#ffffff", 0.16), 0.07, 0.2),
+        (false, "#1c1e1d", color("#1c1e1d", 0.12), color("#1c1e1d", 0.24), 0.06, 0.22),
+    ] {
+        let levels = ["low", "low-fast", "high", "high-fast"];
+        let rt = runtime_on(&levels, Some("high-fast"), "claude", dark);
+        let row = drawn(&rt, "effort-fast");
+        assert_eq!(row.rect[2], 216.0);
+        assert_eq!(row.radius, 7.0);
+        assert_eq!(row.fill, color(ink, tint));
+        assert_eq!(row.border, color(ink, active_border));
+        assert_eq!(drawn(&rt, "effort-fast-label").text_color, Some(color(ink, 1.0)));
+        let mut rt = runtime_on(&levels, Some("high"), "claude", dark);
+        let row = drawn(&rt, "effort-fast");
+        assert_eq!(row.fill.a, 0.0);
+        assert_eq!(row.border, base_border);
+        // Hover on the whole row, not the small switch.
+        rt.pointer_move(row.rect[0] + 12.0, row.rect[1] + row.rect[3] / 2.0);
+        rt.frame(0.2);
+        assert_eq!(drawn(&rt, "effort-fast").border, hover_border);
+    }
+}
+
+// Electron has no layout case for the picker's .lc-menu__foot (shell.css:18148–18154).
+#[test]
+fn cursor_note_has_a_hairline_before_its_eight_points_of_padding() {
+    let rt = runtime_on(&["low", "high"], Some("low"), "cursor", true);
+    let foot = drawn(&rt, "effort-footer");
+    let text = drawn(&rt, "effort-footer-copy");
+    assert_eq!(foot.border_width, 1.0);
+    assert_eq!(foot.border, color("#ffffff", 0.06));
+    assert_eq!(foot.rect[2], 216.0);
+    assert_eq!(text.rect[0] - foot.rect[0], 12.0);
+    assert_eq!(text.rect[1] - foot.rect[1], 9.0);
+    assert_eq!(foot.rect[1] + foot.rect[3] - text.rect[1] - text.rect[3], 8.0);
+    assert_eq!(text.text.as_deref(), Some("Cursor puts the effort in the model name."));
 }

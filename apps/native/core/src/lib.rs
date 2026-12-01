@@ -476,6 +476,7 @@ pub mod git_reads;
 
 pub mod face_status;
 pub mod face_legend;
+pub mod face_life;
 pub mod look_picker;
 pub mod pet_library;
 pub mod pet_gallery;

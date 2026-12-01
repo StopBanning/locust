@@ -157,7 +157,7 @@ pub(super) fn take_answer(s: &mut State, answer: PointAnswer) {
             let chip = PagePointChip { id: id.clone(), point, note: String::new(), attachment };
             match add_page_point(&mut s.page_points.chips, chip) {
                 Ok(()) => {
-                    s.page_points.notes.insert(id, TextEdit::default());
+                    s.page_points.notes.insert(id, empty_note());
                 }
                 Err(why) => {
                     s.status = why.into();
@@ -201,75 +201,81 @@ fn remove(s: &mut State, id: &str) {
     s.page_points.notes.remove(id);
 }
 
+// PagePointChips.tsx:36–42: the one-line note counts UTF-16 code units, as HTML's maxLength does.
+fn empty_note() -> TextEdit {
+    TextEdit::default().max_utf16(500)
+}
+
 /// The parts waiting in the chat box. Nothing here is sent until Send; Tab reaches each note and remove button.
 pub(super) fn chips(s: &State, p: &Palette) -> Option<El> {
     if s.page_points.chips.is_empty() {
         return None;
     }
-    let mut list = col().w_full().gap(6.0).key("page-points").role("group").label("Pointed parts of the page");
+    let l = crate::look::controls::Look::new(p.dark);
+    // shell.css:24910–24921 and tokens.css: the tray is inset, with four points also below it.
+    let gap = l.t.px("space-2");
+    let radius = l.t.px("radius-control");
+    let edge = l.c("border-control");
+    let mono = type_::SIDEBAR_MONO_CAPTION.lh(type_::SIDEBAR_MONO_CAPTION.size * type_::LEADING);
+    let caption = type_::SIDEBAR_CAPTION.lh(type_::SIDEBAR_CAPTION.size * 1.35);
+    let mut list = col().gap(gap).mx(gap).mb(gap).key("page-points")
+        .role("group").label("Pointed parts of the page");
     for chip in &s.page_points.chips {
         let id = chip.id.clone();
         let point = &chip.point;
-        let mut body = col().grow(1.0).shrink().gap(2.0).child(text(point.selector().to_owned()).font(type_::LABEL.mono()).color(p.text).truncate().help(point.url().to_owned()));
+        let mut body = col().grow(1.0).min_w(0.0).shrink().gap(2.0)
+            .child(text(point.selector().to_owned()).key(format!("{id}/where"))
+                .font(mono).color(l.c("text-primary")).truncate().help(point.url().to_owned()));
         if let Some(source) = point.source() {
-            body = body.child(text(source.words()).key(format!("{id}/source")).font(type_::LABEL.mono()).color(p.secondary).truncate());
+            body = body.child(text(source.words()).key(format!("{id}/source"))
+                .font(mono).color(l.c("text-secondary")).truncate());
         }
         if !point.styles().is_empty() {
-            body = body.child(text(style_summary(point.styles(), 4)).key(format!("{id}/styles")).font(type_::LABEL).color(p.muted).wrap_anywhere());
+            body = body.child(text(style_summary(point.styles(), 4)).key(format!("{id}/styles"))
+                .font(mono).color(l.c("text-muted")).truncate());
         }
         if let Some(note) = point.picture_note() {
-            body = body.child(text(note.to_owned()).key(format!("{id}/picture-note")).font(type_::LABEL).color(p.amber).wrap_anywhere());
+            body = body.child(text(note.to_owned()).key(format!("{id}/picture-note"))
+                .font(caption).color(l.c("text-secondary")).wrap());
         }
-        let edit = s.page_points.notes.get(&id).cloned().unwrap_or_default();
+        let edit = s.page_points.notes.get(&id).cloned().unwrap_or_else(empty_note);
         let at = id.clone();
         body = body.child(
-            text_input(&edit, type_::LABEL)
+            text_input(&edit, type_::BODY)
                 .key(format!("{id}/note"))
                 .label(format!("Note on {}", point.selector()))
                 .placeholder("Add a note", p.muted)
-                .color(p.text)
-                .padding(4.0)
-                .fill(p.raised)
-                .w_full()
-                .on_edit(move |s: &mut State| s.page_points.notes.entry(at.clone()).or_default()),
+                .color(l.c("text-primary"))
+                .px(6.0).py(4.0)
+                .fill(l.c("bg-field"))
+                .border(1.0, edge).border_layout().radius(radius)
+                .w_full().min_w(0.0).single_line()
+                .on_edit(move |s: &mut State| s.page_points.notes.entry(at.clone()).or_insert_with(empty_note)),
         );
-        let mut row_el = row().w_full().gap(8.0).padding(6.0).radius(8.0).border(1.0, p.hairline).key(format!("{id}/chip"));
+        let mut row_el = row().w_full().items_start().gap(gap).px(8.0).py(6.0).radius(radius)
+            .border(1.0, edge).border_layout().fill(l.c("bg-raised-2")).key(format!("{id}/chip"));
         if let Some(picture) = &chip.attachment {
-            let shot = if let Some(image) = chip_picture(s, picture) {
-                let (w, h) = image
-                    .size()
-                    .map(|sz| crate::step_pictures::fitted(sz, SHOT_WIDTH, SHOT_HEIGHT))
-                    .unwrap_or((SHOT_WIDTH, SHOT_HEIGHT));
-                el().key(format!("{id}/picture"))
-                    .size(w, h)
-                    .pixels(image.pixels())
-                    .radius(4.0)
-                    .fill(p.raised)
-                    .role("img")
-                    .label(format!("Picture of {}", point.selector()))
-                    .help(picture.clone())
-            } else {
-                el().key(format!("{id}/picture"))
-                    .role("img")
-                    .label(format!("Picture of {}", point.selector()))
-                    .help(picture.clone())
-                    .padding(4.0)
-                    .radius(4.0)
-                    .fill(p.raised)
-                    .child(text("Picture").font(type_::LABEL).color(p.secondary))
-            };
+            // AttachedImage.tsx:54–66 and shell.css:24912–24913: a blank reserved slot until decoded;
+            // always cover the box rather than shrinking it to the image aspect ratio.
+            let mut shot = el().key(format!("{id}/picture")).size(SHOT_WIDTH, SHOT_HEIGHT)
+                .radius(radius).fill(l.c("bg-chrome")).role("img")
+                .label(format!("Picture of {}", point.selector())).help(picture.clone());
+            if let Some(image) = chip_picture(s, picture) {
+                shot = shot.pixels_fit(image.pixels(), rune::SurfaceFit::Fill);
+            }
             row_el = row_el.child(shot);
         }
+
         let gone = id.clone();
         row_el = row_el.child(body).child(
-            text("×")
-                .key(format!("{id}/remove"))
-                .role("button")
-                .label(format!("Remove {}", point.selector()))
+            el().key(format!("{id}/remove"))
+                .role("button").label(format!("Remove {}", point.selector()))
                 .help("Remove this part and its picture")
-                .font(type_::LABEL)
-                .color(p.muted)
+                .padding(3.0).radius(radius)
+                .hover(l.c("bg-control")).hover_group().cursor(rune::Cursor::Pointer)
                 .focusable(true)
+                .child(rune::icon(&crate::look::icons::CLOSE, 12.0).key(format!("{id}/remove-icon"))
+                    .color(l.c("text-muted")).group_color(l.c("text-primary")).a11y_hidden())
                 .on_press(move |s: &mut State| remove(s, &gone)),
         );
         list = list.child(row_el);
@@ -323,3 +329,7 @@ mod parity_tests;
 #[cfg(test)]
 #[path = "page_points_policy_case_tests.rs"]
 mod page_points_policy_case_tests;
+
+#[cfg(test)]
+#[path = "page_points_port_tests.rs"]
+mod port_tests;

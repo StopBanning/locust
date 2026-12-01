@@ -867,3 +867,78 @@ fn a_running_turn_moves_behind_another_window_and_holds_only_when_the_window_is_
     rest.ledger = None;
     assert!(!motion(soonest(rest, false, true)), "no turn: no motion frames");
 }
+
+#[test]
+fn a_key_in_the_message_box_makes_the_face_you_type_to_listen() {
+    // case: faceLife.ts:87 through Composer.tsx `type` -- a key typed in the box is the face`s noteTyping; Home types nothing.
+    use crate::look::bot_stage::LifeAsk;
+    use locust_core::bot_rig::{BotMotionLevel, FaceActivity};
+    const KEY: &str = "idle-teammate";
+    let mut s = sample();
+    s.bot_stage.set_awake(Some(f64::INFINITY));
+    let hear = |s: &State| {
+        s.bot_stage.snapshot_bot_living(
+            KEY,
+            "tm_wren",
+            FaceActivity::Idle,
+            None,
+            BotMotionLevel::Subtle,
+            true,
+            false,
+            false,
+            LifeAsk { size: 56.0, hears: true },
+        );
+    };
+    hear(&s);
+    let mut now = 0.0;
+    while s.bot_stage.active_count() > 0 {
+        now += 0.066;
+        s.bot_stage.poll(now, false, true, &mut Tx::default());
+        assert!(now < 10.0, "the face never settled");
+    }
+    // Control: a key that types nothing leaves the face resting.
+    let home = KeyEvent { key: Key::Home, mods: rune::Mods::default() };
+    composer_input_key(&mut s, &home, &mut Tx::default());
+    hear(&s);
+    s.bot_stage.poll(now + 0.1, false, true, &mut Tx::default());
+    assert_eq!(s.bot_stage.face_key(KEY).as_deref(), Some("idle"));
+    let typed = KeyEvent { key: Key::Text("h".into()), mods: rune::Mods::default() };
+    composer_input_key(&mut s, &typed, &mut Tx::default());
+    hear(&s);
+    s.bot_stage.poll(now + 0.2, false, true, &mut Tx::default());
+    assert_eq!(s.bot_stage.face_key(KEY).as_deref(), Some("idle:listening"), "typing in the box did not reach the face");
+}
+
+#[test]
+fn the_apps_tick_tells_the_faces_it_is_awake_so_a_resting_face_has_its_moments() {
+    // case: faceLife.ts useAwake through the app's tick -- awake (the cover's rule), a resting face has a moment every
+    // MOMENT_EVERY; the tick is what tells the stage (main.rs poll: `set_awake(cover_watch::awake_until(..))`).
+    use crate::look::bot_stage::LifeAsk;
+    use locust_core::bot_rig::{BotMotionLevel, FaceActivity};
+    const KEY: &str = "idle-teammate";
+    let mut s = sample();
+    s.demo = false; // a demo window's tick stops before the faces (main.rs poll)
+    s.window_focused = true;
+    let mut keys = std::collections::BTreeSet::new();
+    let mut now = 0.0;
+    let mut tx = Tx::default();
+    // MOMENT_EVERY full is 7-14 s and the cover rests only after 45 s without input: 30 s holds at least one moment.
+    while now < 30.0 {
+        s.bot_stage.snapshot_bot_living(
+            KEY,
+            "tm_wren",
+            FaceActivity::Idle,
+            None,
+            BotMotionLevel::Full,
+            true,
+            false,
+            false,
+            LifeAsk { size: 56.0, hears: false },
+        );
+        crate::poll(&mut s, now, &mut tx);
+        keys.extend(s.bot_stage.face_key(KEY));
+        now += 0.1;
+    }
+    assert!(s.cover.is_some(), "the tick watched the cover");
+    assert!(keys.iter().any(|k| k != "idle"), "awake for 30 s, the resting face never had a moment: {keys:?}");
+}

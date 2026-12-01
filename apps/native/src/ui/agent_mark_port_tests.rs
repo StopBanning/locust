@@ -1,0 +1,151 @@
+use super::*;
+use rune::{ElementInfo, Env, Runtime};
+
+const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+const TOKENS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
+
+fn declaration<'a>(css: &'a str, selector: &str, property: &str) -> &'a str {
+    let rule = css.rfind(&format!("\n{selector} {{")).expect(selector);
+    css[rule..].split_once('}').unwrap().0.lines().find_map(|line| {
+        let (name, value) = line.trim().split_once(':')?;
+        (name == property).then(|| value.trim().trim_end_matches(';'))
+    }).expect(property)
+}
+
+fn token<'a>(value: &'a str) -> &'a str {
+    value.strip_prefix("var(--lc-").and_then(|v| v.strip_suffix(')')).expect(value)
+}
+
+fn number(value: &str) -> f32 {
+    value.strip_suffix("px").unwrap_or(value).parse().expect(value)
+}
+
+fn text_size(rule: &str) -> f32 {
+    let name = token(declaration(CSS, rule, "font-size"));
+    number(TOKENS.lines().find_map(|line| line.trim().strip_prefix(&format!("--lc-{name}: ")))
+        .expect(name).trim_end_matches(';'))
+}
+
+pub(super) const READING: &str = "weekly window 64% used · resets 2099-11-04T06:36:18.000Z · 5-hour window 15% left · as of 2026-11-23T10:00:00.000Z";
+const RESET: &str = "weekly window 64% used · resets 2020-11-04T06:36:18.000Z · as of 2020-11-03T10:00:00.000Z";
+
+fn chip_window(reading: &str) -> Runtime<State> {
+    let mut s = State::default();
+    s.demo = true;
+    s.chip_hover = true;
+    s.browser.initialized = true;
+    s.teammates = vec![Teammate {
+        id: "tm_wren".into(), name: "Wren".into(), role: "Code".into(), runtime: Some("codex".into()),
+        model: Some("gpt-6-astra".into()), account: None, busy: false, runs_in: "accept-edits".into(), folder: None,
+    }];
+    s.selected = 0;
+    s.conversations.insert("tm_wren".into(), Conversation::default());
+    s.usage_readings.insert("codex".into(), reading.into());
+    let mut rt = Runtime::new(s, |s, _| crate::thread_view::thread_view(s, &Palette::new(true)),
+        (1200.0, 900.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt
+}
+
+fn by_key<'a>(elements: &'a [ElementInfo], key: &str) -> &'a ElementInfo {
+    elements.iter().find(|element| element.key.as_deref() == Some(key)).expect(key)
+}
+
+fn ink(e: &ElementInfo, rule: &str) {
+    let l = crate::look::controls::Look::new(true);
+    assert_eq!(e.text_color, Some(l.c(token(declaration(CSS, rule, "color")))), "{rule}");
+}
+
+// CSS-only layout: the real composer calls the card renderer, and the card paints its shadow.
+#[test]
+fn the_conversation_chip_opens_the_shadowed_card() {
+    let rt = chip_window(READING);
+    let rule = ".lc-agentcard";
+    let card = rt.presented_pose("model-chip-card").expect("the composer must mount the shared AgentCard");
+    let elements = rt.elements();
+    assert_eq!(by_key(&elements, "model-chip-card").rect[2], number(declaration(CSS, rule, "width")));
+    assert_eq!(card.shadows(), crate::look::controls::Look::new(true).t.shadows(token(declaration(CSS, rule, "box-shadow"))),
+        "CSS uses the pending shadow and no invented layer");
+}
+
+// CSS-only typography: the two lines are not the same size, font or colour.
+#[test]
+fn the_account_name_and_ready_line_have_their_own_type_and_ink() {
+    let rt = chip_window(READING);
+    let elements = rt.elements();
+    let name = by_key(&elements, "agent-card-name");
+    let state = by_key(&elements, "agent-card-state");
+    for (e, rule) in [(name, ".lc-agentcard__name"), (state, ".lc-agentcard__state")] {
+        ink(e, rule);
+        // Browser's body line height applies to both lines (tokens.css --lc-leading-prose: 1.55).
+        assert!((e.rect[3] - text_size(rule) * 1.55).abs() <= 0.5, "{rule}: {:?}", e.rect);
+    }
+    assert_eq!(declaration(CSS, ".lc-agentcard__name", "font-weight"), "600");
+    assert_eq!(declaration(CSS, ".lc-agentcard__state", "font-family"), "var(--lc-font-mono)");
+    assert_eq!(name.rect[0], state.rect[0], "the state sits beneath the name");
+    assert!(state.rect[1] > name.rect[1]);
+}
+
+// CSS-only colours: the warning changes the bar fill, never the percentage or the track.
+#[test]
+fn the_spent_warning_colours_its_bar_not_the_number_or_track() {
+    let rt = chip_window("weekly window 100% used");
+    let elements = rt.elements();
+    let rule = ".lc-agentcard__percent";
+    let figure = by_key(&elements, "usage-meter-0-figure");
+    ink(figure, rule);
+    assert_eq!(declaration(CSS, rule, "font-variant-numeric"), "tabular-nums");
+    assert!((figure.rect[3] - text_size(rule) * 1.55).abs() <= 0.5, "{:?}", figure.rect);
+    let track = by_key(&elements, "usage-meter-0-track");
+    let fill = by_key(&elements, "usage-meter-0-fill");
+    let l = crate::look::controls::Look::new(true);
+    assert_eq!(track.fill, l.c(token(declaration(CSS, ".lc-agentcard__bar", "background"))));
+    assert_eq!(fill.fill, l.c(token(declaration(CSS, ".lc-agentcard__window.is-spent .lc-agentcard__fill", "background"))));
+}
+
+// CSS-only captions: contrast changes on a reset, and the reading has its own maximum width and leading.
+#[test]
+fn reset_and_reading_captions_take_their_css_ink_and_space() {
+    let rt = chip_window(RESET);
+    let elements = rt.elements();
+    let reset = elements.iter().find(|e| e.text.as_deref().is_some_and(|text| text.starts_with("reset since")))
+        .expect("the reset's own caption");
+    ink(reset, ".lc-agentcard__window.is-reset .lc-agentcard__resets");
+    let read = by_key(&elements, "usage-meters-read");
+    let rule = ".lc-agentcard__read";
+    ink(read, rule);
+    let font = crate::look::type_::SIDEBAR_CAPTION;
+    assert_eq!(font.size, text_size(rule));
+    let font = font.lh(text_size(rule) * number(declaration(CSS, rule, "line-height")));
+    let ch = number(declaration(CSS, rule, "max-width").strip_suffix("ch").unwrap());
+    assert!(read.rect[2] <= ch * rune::text::measure("0", &[], font, None).0 + 0.5, "{:?}", read.rect);
+}
+
+// case: uses consumption for bar width and warning tone, but names the remaining percentage
+#[test]
+fn antigravitys_card_writes_whats_left_and_fills_only_whats_used() {
+    let said = "Gemini: 5-hour window 95% left · Gemini: weekly window 67% left · Claude and GPT: 5-hour window 100% left · Claude and GPT: weekly window 20% left · resets 2099-10-10T19:09:25Z · as of 2026-10-07T04:00:00Z";
+    let now = chrono::DateTime::parse_from_rfc3339("2026-10-10T12:00:00Z").unwrap().with_timezone(&chrono::Utc);
+    let mut rt = Runtime::new((said, now), |(said, now), _| {
+        let l = crate::look::controls::Look::new(true);
+        let card = agent_card("Antigravity", "Ready", Some(said), *now);
+        draw(&l, "antigravity", &card, said, *now)
+    }, (400.0, 400.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let elements = rt.elements();
+    let check = |label, number, fraction: f32, colour| {
+        let meter = elements.iter().find(|e| e.text.as_deref() == Some(label)).unwrap();
+        let key = meter.key.as_deref().unwrap().strip_suffix("-name").unwrap();
+        assert_eq!(by_key(&elements, &format!("{key}-figure")).text.as_deref(), Some(number));
+        let w = by_key(&elements, &format!("{key}-track")).rect[2];
+        let f = by_key(&elements, &format!("{key}-fill"));
+        assert!((f.rect[2] - w * fraction).abs() < 1.0, "{:?}", f.rect);
+        assert_eq!(f.fill, crate::look::controls::Look::new(true).c(colour));
+    };
+    check("Gemini: 5-hour", "95% left", 0.05, "text-secondary");
+    check("Claude and GPT: weekly", "20% left", 0.80, "amber");
+    assert!(by_key(&elements, "usage-meters-read").text.as_deref().unwrap().starts_with("Read from your account at "));
+    let help = by_key(&elements, "usage-meters").help.as_deref().unwrap();
+    assert!(help.contains("95% of the Gemini: 5-hour window left"));
+    assert!(help.contains("20% of the Claude and GPT: weekly window left"));
+}

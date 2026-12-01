@@ -84,7 +84,7 @@ fn lives_on_a_bots_rig_a_screen_on_its_face_while_terminal_faces_is_on() {
     assert!(tree.contains("\"Bitty\""), "{tree}");
     // The screen is drawn on its face: something is painted over the drawing.
     let p = puppet_for("bitty").unwrap();
-    let snap = rt.state.bot_stage.snapshot_puppet(&format!("{SLOT}#puppet"), "tm_bitty", FaceActivity::Working, None, locust_core::bot_rig::BotMotionLevel::Full, false, false);
+    let snap = rt.state.bot_stage.snapshot_puppet(&format!("{SLOT}#puppet"), "tm_bitty", FaceActivity::Working, None, locust_core::bot_rig::BotMotionLevel::Full, false, false, Default::default());
     let pose = locust_core::pet_puppets::puppet_pose(snap.pose, locust_core::pet_puppets::motion_of(p));
     let m = face_matrix(pose, 44.0, locust_core::pet_puppets::puppet_feet(p));
     assert!(!draw_puppet_shape(&PuppetDrawSpec { puppet: p, pose, matrix: m, size: 44.0, snap: &snap }).is_empty(), "data-screen");

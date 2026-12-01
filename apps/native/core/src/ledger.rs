@@ -2215,6 +2215,8 @@ pub struct Snapshot {
     pub started_label_minute: i64,
     pub live: Option<crate::thread_view::LiveLine>,
     pub recovery: Option<crate::recovery::Offer>,
+    /// Local time of the same checkpoint the recovery offer names, not the turn start.
+    pub recovery_checkpoint_label: Option<String>,
     pub context: Option<crate::context_usage::Reading>,
     pub items: Vec<Item>,
     pub timings: Vec<crate::time_marker::TurnTiming>,
@@ -2673,6 +2675,15 @@ impl Session {
                 None
             } else {
                 reader.transcript.recovery.clone()
+            };
+            snapshot.recovery_checkpoint_label = match &snapshot.recovery {
+                Some(crate::recovery::Offer::Resume { epoch, .. }) => {
+                    crate::recovery::resume_point(&reader.transcript.checkpoints)
+                        .filter(|point| point["epoch"].as_u64() == Some(*epoch))
+                        .and_then(|point| point["createdAt"].as_str())
+                        .and_then(|at| crate::time_marker::started_label(at, now.with_timezone(&chrono::Local).naive_local()))
+                }
+                _ => None,
             };
         }
         self.last = Some(snapshot.clone());

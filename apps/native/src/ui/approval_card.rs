@@ -84,6 +84,38 @@ pub(super) fn decide_pending(s: &mut State, decision: approval::Decision) {
     }
 }
 
+/// A callback belongs to the request that rendered it, even before the next frame replaces it.
+fn approval_press<F>(card: &approval::Request, act: F) -> impl Fn(&mut State) + 'static + use<F>
+where
+    F: Fn(&mut State) + 'static,
+{
+    let id = card.approval_id.clone();
+    let mission = card.mission_id.clone();
+    move |s| {
+        if active_approval(s).is_some_and(|active| active.approval_id == id && active.mission_id == mission) {
+            act(s);
+        }
+    }
+}
+
+fn save_approval_rule(s: &mut State, effect: crate::approval_rules::RuleEffect) {
+    use crate::approval_rules::RuleEffect;
+    let Some(card) = active_approval(s).cloned() else { return };
+    // A fresh card's timing gate applies before persisting a grant as well as before answering it.
+    if effect == RuleEffect::Allow && s.approval_shown.elapsed().as_millis() < 500 {
+        return;
+    }
+    let decision = if effect == RuleEffect::Deny {
+        approval::Decision::Deny
+    } else {
+        approval::Decision::ApproveOnce
+    };
+    match locust_core::engine_api::api().save_rule_and_decide(&card, effect) {
+        Ok(()) => decide_pending(s, decision),
+        Err(words) => s.approval_notice = Some(words),
+    }
+}
+
 fn runtime_display_name(runtime: &str) -> &'static str {
     match runtime {
         "claude" => "Claude Code",
@@ -320,10 +352,13 @@ pub(super) fn approval_card(s: &State, p: &Palette) -> El {
             );
         let files = locust_core::changes::parse(&patch.text);
         if files.is_empty() {
+            // ApprovalCard.tsx:449–450 uses .lc-settings__note here (shell.css:12872–12876).
             patch_box = patch_box.child(
                 text("Codex sent a change this build could not read as a diff.")
-                    .font(type_::LABEL)
-                    .color(p.muted)
+                    .key("approval-unreadable-patch")
+                    .font(type_::BODY)
+                    .color(l.c("text-secondary"))
+                    .my(type_::BODY.size)
                     .w_full()
                     .wrap(),
             );
@@ -380,45 +415,33 @@ pub(super) fn approval_card(s: &State, p: &Palette) -> El {
                 .child(
                     crate::look::controls::primary_button(&l, "Allow once", false)
                         .key("approve-once")
-                        .on_press(|s: &mut State| {
-                            decide_pending(s, approval::Decision::ApproveOnce)
-                        }),
+                        .on_press(approval_press(card, |s| decide_pending(s, approval::Decision::ApproveOnce))),
                 )
                 .children((!approval::asks_every_time(card)).then(|| {
                     crate::look::controls::ghost_button(&l, "Always allow this session")
                         .key("approve-always")
-                        .on_press(|s: &mut State| {
-                            decide_pending(s, approval::Decision::ApproveAlways)
-                        })
+                        .on_press(approval_press(card, |s| decide_pending(s, approval::Decision::ApproveAlways)))
                 }))
                 .children(approval::can_save_allow_rule(card).then(|| {
                     crate::look::controls::ghost_button(&l, "Allow this command from now on")
                         .key("dont-ask-again")
-                        .on_press(|s: &mut State| {
-                            if let Some(card) = active_approval(s).cloned() {
-                                match locust_core::engine_api::api().save_rule_and_decide(
-                                    &card,
-                                    crate::approval_rules::RuleEffect::Allow,
-                                ) {
-                                    Ok(()) => decide_pending(s, approval::Decision::ApproveOnce),
-                                    Err(words) => {
-                                        s.approval_notice = Some(words);
-                                    }
-                                }
-                            }
-                        })
+                        .on_press(approval_press(card, |s| {
+                            save_approval_rule(s, crate::approval_rules::RuleEffect::Allow)
+                        }))
                 }))
                 .child(
                     crate::look::controls::deny_button(&l, "Deny…")
                         .key("deny")
-                        .on_press(|s: &mut State| {
+                        .on_press(approval_press(card, |s| {
                             s.approval_denying = true;
                             s.approval_reason.focused = true;
-                        }),
+                        })),
                 ),
         );
     }
     if s.approval_denying {
+        let submit = approval_press(card, |s| decide_pending(s, approval::Decision::Deny));
+        let cancel = approval_press(card, close_denial);
         // shell.css:10821–10830,15223–15246: a 34px field with a 260px basis beside the actions, wrapping if needed.
         body = body.child(
             row().key("approval-denial").w_full().flex_wrap().center_y()
@@ -440,12 +463,10 @@ pub(super) fn approval_card(s: &State, p: &Palette) -> El {
                         .shrink()
                         .h(34.0)
                         .on_edit(|s: &mut State| &mut s.approval_reason)
-                        .on_submit(|s: &mut State, _: &mut Tx| {
-                            decide_pending(s, approval::Decision::Deny)
-                        })
-                        .on_input_key(|s: &mut State, event: &KeyEvent, _: &mut Tx| {
+                        .on_submit(move |s: &mut State, _: &mut Tx| submit(s))
+                        .on_input_key(move |s: &mut State, event: &KeyEvent, _: &mut Tx| {
                             if event.key == Key::Escape {
-                                close_denial(s);
+                                cancel(s);
                                 true
                             } else {
                                 false
@@ -458,7 +479,7 @@ pub(super) fn approval_card(s: &State, p: &Palette) -> El {
                         if s.approval_reason.text.trim().is_empty() { "Deny" } else { "Deny and say why" },
                     )
                     .key("approval-confirm-denial")
-                    .on_press(|s: &mut State| decide_pending(s, approval::Decision::Deny)),
+                    .on_press(approval_press(card, |s| decide_pending(s, approval::Decision::Deny))),
                 )
                 .child(
                     if s.pending_approval
@@ -467,19 +488,9 @@ pub(super) fn approval_card(s: &State, p: &Palette) -> El {
                     {
                         crate::look::controls::deny_button(&l, "Never allow this (saves a rule)")
                             .key("approval-save-deny")
-                            .on_press(|s: &mut State| {
-                                if let Some(card) = active_approval(s).cloned() {
-                                    match locust_core::engine_api::api().save_rule_and_decide(
-                                        &card,
-                                        crate::approval_rules::RuleEffect::Deny,
-                                    ) {
-                                        Ok(()) => decide_pending(s, approval::Decision::Deny),
-                                        Err(words) => {
-                                            s.approval_notice = Some(words);
-                                        }
-                                    }
-                                }
-                            })
+                            .on_press(approval_press(card, |s| {
+                                save_approval_rule(s, crate::approval_rules::RuleEffect::Deny)
+                            }))
                     } else {
                         col()
                     },
@@ -487,7 +498,7 @@ pub(super) fn approval_card(s: &State, p: &Palette) -> El {
                 .child(
                     crate::look::controls::ghost_button(&l, "Back")
                         .key("approval-denial-back")
-                        .on_press(|s: &mut State| close_denial(s)),
+                        .on_press(approval_press(card, close_denial)),
                 ),
         );
     }

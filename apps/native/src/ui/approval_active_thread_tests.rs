@@ -212,6 +212,13 @@ fn a_command_button(key: &str, answer: &str, saved: Option<crate::approval_rules
         press(&mut rt, key);
         assert_eq!(ch.waiting_for_mission(&mission).len(), 1, "nothing approved a fresh card");
     }
+    if key == "dont-ask-again" {
+        rt.update(|s, _| s.approval_shown = Instant::now() + Duration::from_secs(60));
+        press(&mut rt, key);
+        assert_eq!(ch.waiting_for_mission(&mission).len(), 1, "nothing answered a fresh card");
+        let store = native::store().expect("the engine test uses its own store");
+        assert!(crate::approval_rule_store::list(&store).unwrap().is_empty(), "nothing granted a fresh card");
+    }
     rt.update(|s, _| s.approval_shown = Instant::now() - Duration::from_secs(2));
     if key == "approval-save-deny" {
         press(&mut rt, "deny");

@@ -510,6 +510,10 @@ pub(super) fn save_pasted_image(s: &mut State, png: &[u8]) -> Option<String> {
 }
 
 pub(super) fn composer_input_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    // The face you are typing to listens (Composer.tsx `type`: faceLife.ts's `noteTyping`).
+    if matches!(event.key, Key::Text(_) | Key::Backspace | Key::Delete) {
+        s.bot_stage.note_typing();
+    }
     // The allow card is the decision (Composer.tsx): Enter must not send the command's name, and Escape is Not now.
     if s.own_commands.ask.is_some() {
         match event.key {

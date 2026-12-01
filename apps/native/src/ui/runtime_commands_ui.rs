@@ -118,6 +118,9 @@ pub(super) fn offer(s: &State) -> Option<(CompactOffer, &'static str)> {
 /// the box kept; while a turn runs it waits in line instead.
 pub(super) fn compact(s: &mut State, tx: &mut Tx) {
     let Some((offer, _)) = offer(s) else { return };
+    if matches!(&offer, CompactOffer::Refused(_)) {
+        return;
+    }
     s.runtime_commands.ring_open = false;
     let kept = s.draft.text.clone();
     match offer {
@@ -144,37 +147,42 @@ pub(super) fn menu(s: &State, p: &Palette) -> Option<El> {
     let l = crate::look::controls::Look::new(p.dark);
     let reading = s.ledger.as_ref()?.snapshot.context.as_ref()?;
     let refused = matches!(offer, CompactOffer::Refused(_));
-    let mut item = col()
-        .key("compact-now")
-        .gap(2.0)
-        .padding(8.0)
-        .radius(6.0)
-        .role("button")
-        .label(compact_now::item_name(&offer))
-        .disabled(refused)
-        .child(text(compact_now::item_name(&offer)).font(l.ty.control).color(if refused { l.c("text-muted") } else { l.c("text-primary") }))
-        .child(text(compact_now::item_detail(&offer, name)).font(type_::LABEL).color(l.c("text-secondary")).wrap());
+    // ContextRing.tsx:114–143 and shell.css:13402–13453. The icon sits 2px down,
+    // alongside the action name; the muted consequence stays legible when disabled.
+    let item_name = compact_now::item_name(&offer);
+    let mut item = row().key("compact-now").w_full().px(12.0).py(10.0).gap(l.t.px("space-4"))
+        .role("menuitem").label(item_name).disabled(refused).focusable(!refused)
+        .child(crate::look::controls::glyph(&l, &crate::look::icons::COLLAPSE, 14.0, Some(l.c("text-secondary")))
+            .key("compact-icon").mt(2.0).a11y_hidden())
+        .child(col().grow(1.0).shrink().min_w(0.0).gap(2.0)
+            .child(text(item_name).key("compact-name").font(l.ty.control.lh(l.t.px("text-control") * type_::LEADING))
+                .color(if refused { l.c("text-muted") } else { l.c("text-primary") }).wrap())
+            .child(text(compact_now::item_detail(&offer, name)).key("compact-detail")
+                .font(type_::BODY.lh(l.t.px("text-description") * 1.4)).color(l.c("text-muted")).wrap()));
     if !refused {
-        item = item.hover(l.c("hover-surface")).on_press_tx(compact);
+        item = item.hover(l.c("hover-surface-strong")).on_press_tx(compact);
     }
-    Some(
-        col()
-            .key("context-ring-menu")
-            .w(300.0)
-            .gap(6.0)
-            .padding(8.0)
-            .radius(l.t.px("radius-card"))
-            .fill(l.c("bg-raised"))
-            .border(1.0, l.c("border-card"))
-            .role("menu")
-            .label("Context")
-            .child(text(reading.sentence()).font(type_::LABEL).color(l.c("text-secondary")).wrap().px(8.0))
-            // ContextRingMenu's headnote: what the conversation has cost, where the turns reported one.
-            .children(
-                s.ledger.as_ref().and_then(|pane| locust_core::benchmark::cost_total(&[pane.snapshot.cost.clone()]))
-                    .map(|total| text(format!("This conversation: {}", total.line)).font(type_::LABEL).color(l.c("text-muted")).wrap().px(8.0)),
-            )
+    let mut head = col().key("context-menu-head").w_full().px(l.t.px("space-5")).py(l.t.px("space-4")).gap(2.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout()
+        .child(text(reading.sentence()).key("context-menu-reading")
+            .font(l.ty.control.lh(l.t.px("text-control") * type_::LEADING).features("'tnum' 1"))
+            .color(l.c("text-primary")).wrap());
+    // ContextRing.tsx:117: cost and reading share a heading, when there is a reported cost.
+    if let Some(total) = s.ledger.as_ref().and_then(|pane| locust_core::benchmark::cost_total(&[pane.snapshot.cost.clone()])) {
+        head = head.child(text(format!("This conversation: {}", total.line)).key("context-menu-cost")
+            .font(type_::BODY.features("'tnum' 1")).color(l.c("text-muted")).wrap());
+    }
+    // The later .lc-menu--right rule at shell.css:18270–18275 wins over the earlier 300px declaration.
+    let mut menu = col().key("context-ring-menu").w(268.0).max_h(420.0)
+        .radius(11.0).clip_rounded(11.0).fill(l.c("bg-raised-2"))
+        .border(1.0, l.c("border-strong")).border_layout()
+        .role("menu").label("Context")
+        .child(col().w_full().shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false })
+            .child(head)
             .children(crate::context_ring::breakdown(s, &l))
-            .child(item),
-    )
+            .child(item));
+    for shadow in l.t.shadows("shadow-menu") {
+        menu = menu.box_shadow(shadow);
+    }
+    Some(menu)
 }

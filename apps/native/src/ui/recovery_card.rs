@@ -3,6 +3,7 @@
 //! never reported back. The press asks the engine to reconcile a fresh checkpoint and start the next turn from its
 //! brief. The card shows the engine's refusal inline if the press could not start a turn.
 use super::*;
+use crate::look::{controls::Look, icons};
 use crate::recovery::Offer;
 use std::sync::OnceLock;
 
@@ -46,6 +47,45 @@ fn resume(s: &mut State, mission: String, runtime: String) {
     });
 }
 
+// The card is a snapshot, not authority. A pane can change between its last paint and the next press.
+fn resume_current(s: &mut State, mission: &str, conversation: Option<&str>, runtime: &str, painted: &Offer) {
+    if s.engine != Some(Kind::Native) || s.home.home_open || s.home.board_open || s.home.boot_open {
+        return;
+    }
+    let Some(pane) = &s.ledger else { return };
+    let current = pane.snapshot.recovery.as_ref();
+    if pane.snapshot.tip != mission || pane.conversation.conversation_id.as_deref() != conversation
+        || current != Some(painted) || pane.snapshot.running
+    {
+        return;
+    }
+    if !pane.snapshot.turn_metas.iter().find(|m| m.mission_id == mission).is_some_and(|m| m.runtime == runtime) {
+        return;
+    }
+    resume(s, mission.to_owned(), runtime.to_owned());
+}
+
+fn diff_icon(l: &Look, ink: &str) -> El {
+    rune::icon(&icons::DIFF, 13.0).color(l.c(ink)).a11y_hidden()
+}
+
+// ResumeCard.tsx:73–75, shell.css:686–713. The shared button only accepts text;
+// this local form uses the same control recipe and leads with the diff icon.
+fn resume_button(l: &Look, label: &str, disabled: bool) -> El {
+    let e = row().h(30.0).px(l.t.px("space-5") + 1.0).gap(7.0).center_y()
+        .radius(l.t.px("radius-control")).fill(l.c("bg-control")).border(1.0, l.c("border-control"))
+        .child(diff_icon(l, "text-secondary").key("resume-action-icon"))
+        .child(text(label.to_owned()).font(type_::BODY).color(l.c("text-secondary")).key("resume-action-label"))
+        .focusable(!disabled).focus_ring(2.0, 2.0, l.c("focus-ring"))
+        .role("button").label(label.to_owned()).disabled(disabled);
+    if disabled {
+        e.opacity(0.5)
+    } else {
+        let ease = rune::Curve::tween(0.14, rune::Easing::EASE);
+        e.cursor(rune::Cursor::Pointer).hover(l.c("hover-surface")).hover_border(l.c("hover-border")).hover_motion(ease, ease).press_scale(0.98)
+    }
+}
+
 pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
     if s.flight.is_some() {
         return None;
@@ -59,66 +99,88 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
     if offer.is_none() && refusal.is_none() {
         return None;
     }
-    let mut card = col()
-        .w_full()
-        .gap(8.0)
-        .padding(12.0)
-        .radius(9.0)
-        .fill(p.raised);
-    match offer {
+    let l = Look::new(p.dark);
+    let gap = l.t.px("space-4");
+    let inset = l.t.px("space-5");
+    let (mut card, standing) = match offer {
         Some(Offer::Refused(note)) => {
-            card = card
-                .child(text("Cannot be resumed from here").color(p.text))
-                .child(text(note.clone()).color(p.secondary).wrap_anywhere())
+            // ResumeCard.tsx:36–45, shell.css:1898–1911,18229–18243. The standing
+            // rule adds its own inset outside the head and body's existing padding.
+            (col().w_full().pl(2.0 + gap)
+                .role("group").label("This cannot be resumed").key("resume-standing")
+                .child(row().w(2.0).pin(Some(0.0), Some(0.0), None, Some(0.0))
+                    .fill(l.c("border-card")).key("resume-standing-rule"))
+                .child(row().w_full().px(inset).py(gap)
+                    .child(text("Cannot be resumed from here").font(type_::SIDEBAR_HEAD.lh(type_::SIDEBAR_HEAD.size * type_::LEADING))
+                        .color(l.c("text-secondary")).wrap_anywhere().key("resume-standing-title")))
+                .child(text(note.clone()).font(type_::BODY).color(l.c("text-secondary"))
+                    .px(inset).pb(inset).wrap_anywhere().key("resume-standing-note")), true)
         }
-        Some(offer @ Offer::Resume {
-            epoch,
-            note,
-            unverified,
-        }) => {
-            card = card
-                .child(text("Interrupted — the last checkpoint was kept").color(p.text))
-                .child(
-                    text(format!("checkpoint {epoch}"))
-                        .font(type_::LABEL)
-                        .color(p.muted),
-                )
-                .child(text(note.clone()).color(p.secondary).wrap_anywhere());
-            for name in unverified {
-                card = card.child(text(name.clone()).color(p.amber).wrap_anywhere());
+        Some(_) | None => {
+            // shell.css:1610–1617. CSS padding starts inside the border.
+            (col().w_full().gap(gap).padding(inset + 1.0)
+                .radius(l.t.px("radius-card")).border(1.0, l.c("border-card"))
+                .key("resume-card").role("group").label("Resume where it stopped"), false)
+        }
+    };
+    if let Some(offer @ Offer::Resume { epoch, note, unverified }) = offer {
+        // ResumeCard.tsx:51–57, shell.css:1619–1639,9461–9465.
+        let checkpoint_time = pane.snapshot.recovery_checkpoint_label.as_deref().unwrap_or("time not recorded");
+        card = card
+            .child(row().w_full().gap(gap).wrap().justify_between().center_y().key("resume-head")
+                .child(row().gap(l.t.px("space-3")).center_y().key("resume-title")
+                    .child(diff_icon(&l, "text-primary").key("resume-title-icon"))
+                    .child(text("Interrupted — the last checkpoint was kept").font(type_::REPLY_HEADING_3.lh(type_::BODY_INHERITED.size * type_::LEADING))
+                        .color(l.c("text-primary")).wrap_anywhere()))
+                .child(text(format!("{checkpoint_time} · checkpoint {epoch}"))
+                    .font(type_::SIDEBAR_MONO_CAPTION.lh(type_::SIDEBAR_MONO_CAPTION.size * type_::LEADING))
+                    .color(l.c("text-muted")).key("resume-checkpoint")))
+            .child(text(note.clone()).font(type_::BODY).color(l.c("text-secondary"))
+                .wrap_anywhere().key("resume-note"));
+        if !unverified.is_empty() {
+            // ResumeCard.tsx:64–70, shell.css:1642–1648. The marks hang in the
+            // 16pt gutter; wrapped action names remain aligned.
+            let mut list = col().w_full();
+            for (index, name) in unverified.iter().enumerate() {
+                list = list.child(row().w_full().items_start()
+                    .child(text("•").font(type_::BODY).color(l.c("text-muted")).pl(l.t.px("space-3"))
+                        .w(l.t.px("space-6")).a11y_hidden().key(format!("resume-bullet-{index}")))
+                    .child(text(name.clone()).font(type_::TERMINAL_SCREEN.lh(type_::BODY.line_height))
+                        .color(l.c("text-muted")).shrink().wrap_anywhere().key(format!("resume-unverified-name-{index}"))));
             }
-            // The turn's own agent: a resume here is a follow-up on it, never a switch.
-            let runtime = pane.snapshot.turn_metas.iter().find(|m| &m.mission_id == tip).map(|m| m.runtime.clone()).filter(|r| !r.is_empty());
-            match (s.engine == Some(Kind::Native), runtime, locust_core::recovery::resume_control(offer)) {
-                (true, Some(runtime), Some(label)) if !tip.is_empty() => {
-                    let tip = tip.clone();
-                    let l = crate::look::controls::Look::new(p.dark);
-                    let mut actions = row().w_full().gap(10.0).center_y().child(
-                        crate::look::controls::button(&l, label, crate::look::controls::Tone::Neutral, false)
-                            .key("resume-from-checkpoint")
-                            .on_press(move |s: &mut State| resume(s, tip.clone(), runtime.clone())),
+            card = card.child(list);
+        }
+        // The turn's own agent: a resume here is a follow-up on it, never a switch.
+        let runtime = pane.snapshot.turn_metas.iter().find(|m| &m.mission_id == tip)
+            .map(|m| m.runtime.clone()).filter(|r| !r.is_empty());
+        match (s.engine == Some(Kind::Native), runtime, locust_core::recovery::resume_control(offer)) {
+            (true, Some(runtime), Some(label)) if !tip.is_empty() => {
+                let tip = tip.clone();
+                let painted = offer.clone();
+                let conversation = pane.conversation.conversation_id.clone();
+                let mut actions = row().w_full().gap(gap).wrap().center_y().child(
+                    resume_button(&l, label, s.sending.is_pending() || pane.snapshot.running)
+                        .key("resume-from-checkpoint")
+                        .on_press(move |s: &mut State| resume_current(s, &tip, conversation.as_deref(), &runtime, &painted)),
+                );
+                if !unverified.is_empty() {
+                    actions = actions.child(
+                        text(locust_core::recovery::RESUME_CAUTION).font(type_::BODY)
+                            .color(l.c("text-muted")).wrap_anywhere().grow(1.0).key("resume-caution"),
                     );
-                    if !unverified.is_empty() {
-                        actions = actions.child(
-                            text(locust_core::recovery::RESUME_CAUTION)
-                                .font(type_::LABEL)
-                                .color(p.muted)
-                                .wrap_anywhere()
-                                .grow(1.0),
-                        );
-                    }
-                    card = card.child(actions);
                 }
-                _ => {
-                    // Another engine's turn: this window cannot pick it up.
-                    card = card.child(text("Cannot be resumed from here").color(p.secondary));
-                }
+                card = card.child(actions);
+            }
+            _ => {
+                // Another engine's turn: this window cannot pick it up.
+                card = card.child(text("Cannot be resumed from here").font(type_::BODY).color(p.secondary));
             }
         }
-        None => {}
     }
     if let Some(why) = refusal {
-        card = card.child(text(format!("Not resumed: {why}")).key("resume-refusal").role("alert").color(p.text).wrap_anywhere());
+        let alert = text(format!("Not resumed: {why}")).key("resume-refusal").role("alert")
+            .font(type_::BODY).color(l.c("red-text")).wrap_anywhere();
+        card = card.child(if standing { alert.px(inset).pb(inset) } else { alert });
     }
     Some(card)
 }
@@ -313,3 +375,4 @@ mod tests {
 }
 #[cfg(test)] #[path = "recovery_card_refusal_without_offer_tests.rs"] mod refusal_without_offer_tests;
 #[cfg(test)] #[path = "recovery_card_busy_guard_tests.rs"] mod busy_guard_tests;
+#[cfg(test)] #[path = "recovery_card_port_tests.rs"] mod port_tests;
