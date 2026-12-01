@@ -228,6 +228,19 @@ fn deny_checks_a_queued_press_again_after_the_answer_finishes() {
     assert!(matches!(decisions[0].1, Decision::Deny));
 }
 
+#[test]
+fn allow_once_pressed_after_the_side_run_started_cancelling_decides_nothing() {
+    // A run being stopped takes no more answers: an Allow drawn before the stop began may not reach the engine
+    // (my break that dropped the `cancelling` check got past every other test, 1 Dec).
+    let engine = Arc::new(Recording::default());
+    let mut rt = window(tests::sample_side("running", vec![tests::card_for("mission_side")]), engine.clone());
+    let xy = hit(&rt, "side-approve-ap_mission_side");
+    rt.update(|s, _| s.side_chat.as_mut().unwrap().turns[0].phase = "cancelling".into());
+    queue(&mut rt, xy);
+    rt.frame(0.3);
+    assert!(engine.decisions.lock().unwrap().is_empty(), "Allow reached a run that was being stopped");
+}
+
 // Code-only: App.tsx:8840–8844 takes the conversation's recorded route, even after the teammate changes picks.
 #[test]
 fn the_side_question_copies_the_recorded_route_and_names_its_model() {
