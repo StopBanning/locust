@@ -14,10 +14,10 @@ use locust_core::bot_rig::{
 };
 use locust_core::bot_spec::{
     anchors_of, auto_ink, body_color_of, draw_size_for, glyph_shape, hue_hex, is_locust_bot,
-    mix_phosphor_rgba, outline_of, parse_css_rgb, part_pieces, parse_svg_subpaths, same_hue_rgba,
+    mix_phosphor_rgba, outline_of, parse_css_rgb, part_pieces, parse_svg_subpaths, phosphor_rgba, same_hue_rgba,
     shade_css, visor_of, visor_outline, BodyBox, BotFace, ChestMarkKind, Phosphor, BOT_SHAPES,
-    CLAUDE_MARK_RAYS, DERIVED_SHAPES, HUES as CORE_HUES, SCREEN_GLYPH_SCALE,
-    SUPERSAMPLE_AT_OR_BELOW,
+    screen_eye_layout, CLAUDE_MARK_RAYS, DERIVED_SHAPES, HUES as CORE_HUES,
+    SUPERSAMPLE_AT_OR_BELOW, VisorBox,
 };
 use locust_core::buddy_moves::{glass_units, pet_window, screen_face_for, CODEX_BUDDY};
 use locust_core::buddy_rig::{
@@ -30,6 +30,17 @@ use locust_core::buddy_rig::{
     BUDDY_SHIRT_MARK, DUMBBELL_HALF_HEIGHT, DUMBBELL_HALF_LENGTH, SHORTS_STARS,
 };
 use rune::{Color, LineCap, Shape};
+
+// The lit body (bot-avatars' plastic and fabric) is drawn by `draw_bot_body`, laid under `draw_bot_face_shape` by
+// `lit_bot`.
+#[path = "bot_paint.rs"]
+mod bot_paint;
+#[path = "bot_fur.rs"]
+mod bot_fur;
+#[path = "bot_material.rs"]
+pub(crate) mod bot_material;
+#[path = "bot_body.rs"]
+pub mod bot_body;
 
 pub const SHAPES: &[&str] = &DERIVED_SHAPES;
 pub const ALL_SHAPES: &[&str] = &BOT_SHAPES;
@@ -102,13 +113,50 @@ fn lerp_color(a: Color, b: Color, t: f32) -> Color {
     a.mix(b, t.clamp(0.0, 1.0))
 }
 
+/// A screen's lit colour (Bot.tsx `PHOSPHOR[tone].lit`).
 fn phosphor_rgb(tone: Phosphor) -> [u8; 3] {
-    match tone {
-        Phosphor::Cyan => [0x78, 0xe8, 0xff],
-        Phosphor::Green => [0x74, 0xf2, 0x9b],
-        Phosphor::Amber => [0xf7, 0xbe, 0x4b],
-        Phosphor::Red => [0xff, 0x6b, 0x6b],
+    let [r, g, b, _] = phosphor_rgba(tone.lit_css());
+    [r as u8, g as u8, b as u8]
+}
+
+/// The glow round a screen's lit glyphs (`PHOSPHOR[tone].glow`), as straight RGBA with alpha 0 to 1.
+fn phosphor_glow(tone: Phosphor) -> [f64; 4] {
+    phosphor_rgba(tone.glow_css())
+}
+
+/// How much of a glyph's weight a bot's screen strokes at rest (Bot.tsx `FRONT_RIM`): the front layer's own scale.
+const FRONT_RIM: f32 = 1.0 - (1.0 - 0.9) * 0.5;
+
+/// How many strokes a glow is laid in: enough that its steps are under a pixel at 160 points.
+const GLOW_RINGS: usize = 7;
+
+/// A canvas `shadowBlur` round a stroke, in strokes rune can draw: rings of the glow, each a band wider, whose alphas
+/// stack to a Gaussian's fall-off (`sigma` pixels) at the middle of each band.
+fn glow_rings(width: f32, glow: [f64; 4], sigma: f32) -> [(f32, Color); GLOW_RINGS] {
+    // The blurred edge of a wide stroke, `d` pixels out: the glow's alpha times the Gaussian's tail.
+    let tail = |d: f32| -> f64 {
+        let z = f64::from(d / sigma.max(0.05)) / std::f64::consts::SQRT_2;
+        glow[3] * 0.5 * erfc(z)
+    };
+    let reach = |k: usize| 3.0 * (k + 1) as f32 / GLOW_RINGS as f32;
+    let mut rings = [(0.0, Color::TRANSPARENT); GLOW_RINGS];
+    let mut outside = 0.0_f64;
+    for k in (0..GLOW_RINGS).rev() {
+        let inner = if k == 0 { 0.0 } else { reach(k - 1) };
+        let want = tail(sigma * (inner + reach(k)) * 0.5);
+        let alpha = (1.0 - (1.0 - want) / (1.0 - outside)).clamp(0.0, 1.0);
+        outside = want.max(outside);
+        rings[k] = (width + 2.0 * sigma * reach(k), color_from_rgb_f64([glow[0], glow[1], glow[2]], alpha as f32));
     }
+    rings
+}
+
+/// The complementary error function (Abramowitz and Stegun 7.1.26, to 1.5e-7).
+fn erfc(x: f64) -> f64 {
+    let t = 1.0 / (1.0 + 0.327_591_1 * x.abs());
+    let poly = t * (0.254_829_592 + t * (-0.284_496_736 + t * (1.421_413_741 + t * (-1.453_152_027 + t * 1.061_405_429))));
+    let e = poly * (-x * x).exp();
+    if x >= 0.0 { e } else { 2.0 - e }
 }
 
 /// The presence dot's fill (PixelFace.tsx `PRESENCE_TONE`, shell.css `.lc-presence--*`): working is monochrome
@@ -449,20 +497,32 @@ fn paint_glyph_at(
     map_pt: &dyn Fn([f64; 2]) -> [f32; 2],
     stroke_scale: f32,
     lit: Color,
-    glow: Color,
+    ink: GlyphInk,
 ) -> Shape {
     let Some(gs) = glyph_shape(glyph) else {
         return s;
+    };
+    // The glow under each stroke: a bot screen's blurred one, or the older halo (a stroke 1.85 times as heavy, in the
+    // lit colour at 0.28) the pets and the buddy keep.
+    let glowing = |mut s: Shape, pts: &[[f32; 2]], closed: bool, w: f32, halo: f32| -> Shape {
+        match ink.glow_sigma {
+            Some(sigma) => {
+                for (width, colour) in glow_rings(w, ink.glow, sigma).into_iter().rev() {
+                    s = s.stroke_with(pts.to_vec(), closed, width, LineCap::Round, colour);
+                }
+            }
+            None => s = s.stroke_with(pts.to_vec(), closed, w * halo, LineCap::Round, lit.alpha(0.28)),
+        }
+        s.stroke_with(pts.to_vec(), closed, w, LineCap::Round, lit)
     };
     if glyph == "•" {
         let (line, weight) = locust_core::bot_spec::blinking_dot(1.0 - open_y);
         let points = vec![map_pt([cx + line[0] * eye_scale, cy + line[1] * eye_scale]),
             map_pt([cx + line[2] * eye_scale, cy + line[3] * eye_scale])];
-        let w = (weight as f32 * eye_scale as f32 * stroke_scale * 0.65).max(0.6);
-        return s.stroke_with(points.clone(), false, w * 1.85, LineCap::Round, glow)
-            .stroke_with(points, false, w, LineCap::Round, lit);
+        let w = (weight as f32 * eye_scale as f32 * stroke_scale * ink.weight).max(0.6);
+        return glowing(s, &points, false, w, 1.85);
     }
-    let w = ((gs.weight as f32) * (eye_scale as f32) * stroke_scale * 0.65).max(0.6);
+    let w = ((gs.weight as f32) * (eye_scale as f32) * stroke_scale * ink.weight).max(0.6);
     for seg in gs.lines {
         let mut pts = Vec::with_capacity(seg.len() / 2);
         for chunk in seg.chunks_exact(2) {
@@ -472,19 +532,42 @@ fn paint_glyph_at(
             ]));
         }
         if pts.len() >= 2 {
-            s = s.stroke_with(pts.clone(), gs.closed, w * 1.85, LineCap::Round, glow);
-            s = s.stroke_with(pts, gs.closed, w, LineCap::Round, lit);
+            s = glowing(s, &pts, gs.closed, w, 1.85);
         }
     }
     if let Some(r) = gs.ring {
         let c = map_pt([cx, cy]);
-        let rx = (r * eye_scale) as f32 * stroke_scale;
-        let ry = (r * eye_scale * open_y.abs().max(0.18)) as f32 * stroke_scale;
+        let squash = open_y.abs().max(0.18) as f32;
+        let (rx, ry) = if ink.glow_sigma.is_some() {
+            // The ring's radius in the drawing's own units, as the glyph's points are placed (`map_pt`).
+            let reach = |p: [f32; 2]| (p[0] - c[0]).hypot(p[1] - c[1]);
+            (reach(map_pt([cx + r * eye_scale, cy])), reach(map_pt([cx, cy + r * eye_scale])) * squash)
+        } else {
+            let r = (r * eye_scale) as f32 * stroke_scale;
+            (r, r * squash)
+        };
         let pts = disc_points(c[0], c[1], rx.max(0.5), ry.max(0.4), 14);
-        s = s.stroke_with(pts.clone(), true, w * 1.8, LineCap::Round, glow);
-        s = s.stroke_with(pts, true, w, LineCap::Round, lit);
+        s = glowing(s, &pts, true, w, 1.8);
     }
     s
+}
+
+/// How a screen's glyphs are inked: the share of a glyph's weight stroked, the glow's colour, and its blur in pixels
+/// (a canvas `shadowBlur` of twice that); `None` keeps the older halo, as wide as the stroke is heavy, and the older
+/// ring, sized by the stroke's scale rather than where its points are placed.
+#[derive(Clone, Copy, Debug)]
+struct GlyphInk {
+    weight: f32,
+    lit_alpha: f32,
+    glow: [f64; 4],
+    glow_sigma: Option<f32>,
+}
+
+impl GlyphInk {
+    /// The pets' and the buddy's screens: their eyes as they were drawn before the bots' screens were ported.
+    fn older(tone: Phosphor) -> GlyphInk {
+        GlyphInk { weight: 0.65, lit_alpha: 0.96, glow: phosphor_glow(tone), glow_sigma: None }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -509,7 +592,7 @@ fn draw_screen_panel(
     s = draw_screen_ground(s, poly, tone);
     draw_screen_light(
         s, poly, tone, flash, flash_progress, power_on, pair, left_eye, right_eye, eye_scale, open_l, open_r, map_pt,
-        stroke_scale, s_seconds, shut,
+        stroke_scale, s_seconds, shut, GlyphInk::older(tone),
     )
 }
 
@@ -550,6 +633,116 @@ fn draw_screen_ground(mut s: Shape, poly: &[[f32; 2]], tone: Phosphor) -> Shape 
     s
 }
 
+/// A bot's screen glass (Bot.tsx `visor`): a dark ground of the body's own hue, lighter at its top, a soft sheen over
+/// its top half and a fine lit rim. `on_face` places the visor's own units; `unit_px` is pixels to one of them.
+fn draw_bot_screen_glass(
+    mut s: Shape,
+    visor: VisorBox,
+    on_face: &dyn Fn([f64; 2]) -> [f32; 2],
+    body_css: &str,
+    unit_px: f32,
+) -> Shape {
+    let top_rgb = same_hue_rgba(body_css, 0.42, 0.17, 1.0).map(f64::from);
+    let bottom_rgb = same_hue_rgba(body_css, 0.5, 0.08, 1.0).map(f64::from);
+    let shape = visor_outline(visor);
+    let (top, bottom) = (visor.y - visor.half_height, visor.y + visor.half_height);
+    // Rune fills are flat, so the gradient is laid in bands about two pixels tall.
+    let bands = ((bottom - top) * f64::from(unit_px) / 2.0).ceil().clamp(6.0, 64.0) as usize;
+    let band = (bottom - top) / bands as f64;
+    // The colour at the middle of band `k`: the ground's gradient with the sheen (0.13 white, gone halfway) over it.
+    let colour = |k: usize| -> Color {
+        let t = (k as f64 + 0.5) / bands as f64;
+        let sheen = 0.13 * (1.0 - 2.0 * t).max(0.0);
+        let rgb: [f64; 3] = std::array::from_fn(|i| {
+            let ground = top_rgb[i] + (bottom_rgb[i] - top_rgb[i]) * t;
+            ground + (255.0 - ground) * sheen
+        });
+        color_from_rgb_f64(rgb, 1.0)
+    };
+    // The glass's edge is filled once, in two halves (their colours a quarter and three quarters down): every band
+    // laid over it stops short of the edge, under the rim, so the edge's antialiasing is never stacked.
+    let placed = |pts: &[[f64; 2]]| pts.iter().map(|&p| on_face(p)).collect::<Vec<_>>();
+    let middle = visor.y;
+    s = s.fill(placed(&clip_below(&shape, middle + band * 0.5)), colour(bands / 4));
+    s = s.fill(placed(&clip_above(&shape, middle)), colour(bands * 3 / 4));
+    let inset = |by: f64| {
+        visor_outline(VisorBox {
+            half_width: visor.half_width - by,
+            half_height: visor.half_height - by,
+            corner: (visor.corner - by).max(0.0),
+            y: visor.y,
+        })
+    };
+    let inner = inset(0.8);
+    // Each band reaches half a band into the next, which covers the seam it leaves; drawn top down.
+    for k in 0..bands {
+        let floor = if k + 1 == bands { bottom } else { top + band * (k as f64 + 1.5) };
+        let strip = clip_above(&clip_below(&inner, floor), top + band * k as f64);
+        if strip.len() >= 3 {
+            s = s.fill(placed(&strip), colour(k));
+        }
+    }
+    // The rim: a 1.6-unit line clipped to the glass, so its inner half shows. Filled, as a translucent stroke's
+    // segments would each lay their light again where they meet; in two halves, as rune fills simple outlines.
+    let back = inset(0.8);
+    for half in rim_halves(&shape, &back) {
+        s = s.fill(placed(&half), rgba8(255, 255, 255, 41));
+    }
+    s
+}
+
+/// A ring between two closed outlines, cut where each crosses x = 0 at its top and bottom: its right and left halves.
+fn rim_halves(outer: &[[f64; 2]], inner: &[[f64; 2]]) -> [Vec<[f64; 2]>; 2] {
+    // Where an outline is cut: its middle point at the top (least y) and at the bottom.
+    let cuts = |pts: &[[f64; 2]]| -> (usize, usize) {
+        let on_axis = |i: &usize| pts[*i][0].abs() < 1e-6;
+        let by_y = |a: &usize, b: &usize| pts[*a][1].total_cmp(&pts[*b][1]);
+        let top = (0..pts.len()).filter(on_axis).min_by(by_y).unwrap_or(0);
+        let bottom = (0..pts.len()).filter(on_axis).max_by(by_y).unwrap_or(pts.len() / 2);
+        (top, bottom)
+    };
+    // The points from `from` round to `to`, both kept.
+    let walk = |pts: &[[f64; 2]], from: usize, to: usize| -> Vec<[f64; 2]> {
+        let n = pts.len();
+        let steps = (to + n - from) % n;
+        (0..=steps).map(|k| pts[(from + k) % n]).collect()
+    };
+    let (ot, ob) = cuts(outer);
+    let (it, ib) = cuts(inner);
+    let half = |o: Vec<[f64; 2]>, mut i: Vec<[f64; 2]>| {
+        i.reverse();
+        [o, i].concat()
+    };
+    [half(walk(outer, ot, ob), walk(inner, it, ib)), half(walk(outer, ob, ot), walk(inner, ib, it))]
+}
+
+/// The part of a polygon above `y` (y down): Sutherland-Hodgman against one horizontal line.
+fn clip_below(poly: &[[f64; 2]], y: f64) -> Vec<[f64; 2]> {
+    clip_at(poly, y, true)
+}
+
+/// The part of a polygon below `y` (y down).
+fn clip_above(poly: &[[f64; 2]], y: f64) -> Vec<[f64; 2]> {
+    clip_at(poly, y, false)
+}
+
+fn clip_at(poly: &[[f64; 2]], y: f64, keep_above: bool) -> Vec<[f64; 2]> {
+    let inside = |p: [f64; 2]| if keep_above { p[1] <= y } else { p[1] >= y };
+    let mut out = Vec::with_capacity(poly.len() + 2);
+    for (i, &a) in poly.iter().enumerate() {
+        let b = poly[(i + 1) % poly.len()];
+        let (a_in, b_in) = (inside(a), inside(b));
+        if a_in {
+            out.push(a);
+        }
+        if a_in != b_in {
+            let t = (y - a[1]) / (b[1] - a[1]);
+            out.push([a[0] + (b[0] - a[0]) * t, y]);
+        }
+    }
+    out
+}
+
 /// What a screen shows on its glass: a finish's flash, the eyes in their light, or its switching on.
 #[allow(clippy::too_many_arguments)]
 fn draw_screen_light(
@@ -569,6 +762,7 @@ fn draw_screen_light(
     stroke_scale: f32,
     s_seconds: f64,
     shut: f64,
+    ink: GlyphInk,
 ) -> Shape {
     let own = phosphor_rgb(tone).map(f64::from);
     let rgb = if let Some((colour, _)) = flash.filter(|_| s_seconds > 0.0) {
@@ -578,8 +772,7 @@ fn draw_screen_light(
     } else {
         own
     };
-    let lit_col = color_from_rgb_f64(rgb, 0.96);
-    let glow_col = color_from_rgb_f64(rgb, 0.28);
+    let lit_col = color_from_rgb_f64(rgb, ink.lit_alpha);
 
     if let Some(p_light) = power_on.filter(|_| s_seconds > 0.0) {
         let line_k = p_light.width.clamp(0.0, 1.0);
@@ -626,7 +819,7 @@ fn draw_screen_light(
                     ]),
                     stroke_scale,
                     lit_col,
-                    glow_col,
+                    ink,
                 );
             }
         }
@@ -658,13 +851,23 @@ fn draw_screen_light(
             ]),
             stroke_scale,
             lit_col,
-            glow_col,
+            ink,
         );
     }
     s
 }
 
 pub fn draw_bot_shape(spec: &BotDrawSpec<'_>) -> Shape {
+    draw_bot_shape_with(spec, false)
+}
+
+/// What `draw_bot_shape` draws over a lit body (`draw_bot_body`): the ring, the chest mark, the face and the dot,
+/// without the vector body, its parts and its sheen.
+pub fn draw_bot_face_shape(spec: &BotDrawSpec<'_>) -> Shape {
+    draw_bot_shape_with(spec, true)
+}
+
+fn draw_bot_shape_with(spec: &BotDrawSpec<'_>, body_lit: bool) -> Shape {
     let draw_size = draw_size_for(spec.size);
     let scale = draw_size / 100.0;
     let pose = spec.snap.pose;
@@ -714,7 +917,7 @@ pub fn draw_bot_shape(spec: &BotDrawSpec<'_>) -> Shape {
     }
 
     // Separate parts (e.g. hopper antennae/wings, critter/cat ears, swarm orbiters) extruded cleanly.
-    if let Some(parts_str) = &outline.parts {
+    if !body_lit && let Some(parts_str) = &outline.parts {
         let pieces = part_pieces(parts_str);
         let depth = outline.parts_depth.unwrap_or(2.8);
         let part_col = if is_locust_bot(shape_key) {
@@ -740,11 +943,13 @@ pub fn draw_bot_shape(spec: &BotDrawSpec<'_>) -> Shape {
     }
 
     // Main body contour(s) extruded in depth layers.
-    for poly in &subpaths {
-        s = draw_extruded_poly(s, poly, &vt, body_col, shade_col, 4.2, spec.snap.plush);
-    }
-    if !spec.snap.plush {
-        s = draw_plastic_sheen(s, bounds, &vt);
+    if !body_lit {
+        for poly in &subpaths {
+            s = draw_extruded_poly(s, poly, &vt, body_col, shade_col, 4.2, spec.snap.plush);
+        }
+        if !spec.snap.plush {
+            s = draw_plastic_sheen(s, bounds, &vt);
+        }
     }
     s = draw_chest_mark(s, &outline, &vt, &body_css);
 
@@ -776,8 +981,20 @@ pub fn draw_bot_shape(spec: &BotDrawSpec<'_>) -> Shape {
             .eyes
             .clone()
             .unwrap_or_else(|| [SCREEN_RESTING_EYES[0].to_owned(), SCREEN_RESTING_EYES[1].to_owned()]);
-        let eye_scale = outline.face_scale * SCREEN_GLYPH_SCALE * 0.9;
-        s = draw_screen_panel(
+        // Bot.tsx `withGlyphEyes`: the screen in the face's own units, set where the face is (and, as the port has
+        // no head turn for a look yet, slid a little with it).
+        let fs = outline.face_scale;
+        let on_face = |[vx, vy]: [f64; 2]| -> [f32; 2] {
+            vt.map([outline.face_x + vx * fs + gaze_x * 0.35, outline.face_y + vy * fs + gaze_y * 0.35], 0.0)
+        };
+        // Rune takes stroke widths in the element's points, not the view box's units: a small bot's view box is drawn
+        // at twice its size (`draw_size_for`), so its strokes are given at half.
+        let stroke_px = scale * spec.size / draw_size;
+        s = draw_bot_screen_glass(s, visor, &on_face, &body_css, scale * fs as f32);
+        let eye_y = if spec.face == BotFace::Mouth { -3.5 } else { 1.0 };
+        let laid = screen_eye_layout(visor, [&pair[0], &pair[1]], [0.0, spec.snap.lag_y / 0.5], eye_y);
+        let centre = |[x, y]: [f64; 2]| [outline.face_x + x * fs + gaze_x * 0.35, outline.face_y + y * fs + gaze_y * 0.35];
+        s = draw_screen_light(
             s,
             &visor_poly,
             spec.snap.tone,
@@ -785,15 +1002,21 @@ pub fn draw_bot_shape(spec: &BotDrawSpec<'_>) -> Shape {
             spec.snap.flash_progress,
             spec.snap.power_on,
             &pair,
-            left_eye,
-            right_eye,
-            eye_scale,
+            centre(laid.centres[0]),
+            centre(laid.centres[1]),
+            laid.scale * fs,
             open_l,
             open_r,
             &|pt| vt.map(pt, 0.0),
-            scale * 0.9,
+            stroke_px,
             spec.snap.s_seconds,
             spec.snap.shut,
+            GlyphInk {
+                weight: FRONT_RIM,
+                lit_alpha: 1.0,
+                glow: phosphor_glow(spec.snap.tone),
+                glow_sigma: Some(1.6 * stroke_px),
+            },
         );
     } else {
         s = s.fill(visor_poly, rgba8(14, 18, 26, 232));
@@ -1308,6 +1531,7 @@ pub fn draw_puppet_shape(spec: &PuppetDrawSpec<'_>) -> Shape {
         px_per_unit as f32,
         snap.s_seconds,
         snap.shut,
+        GlyphInk::older(snap.tone),
     )
 }
 
@@ -1331,22 +1555,11 @@ pub fn puppet_marks_shape(size: f32, body: BodyBox, ring: bool, presence: Option
 }
 
 /// Static shape helper used when rendering outside a `State` frame or in vector bounds tests.
-pub fn static_bot_shape(
-    shape: &str,
-    face: BotFace,
-    hue: &str,
-    size: f32,
-    screen: bool,
-    plush: bool,
-    light_theme: bool,
-) -> Shape {
-    let snap = BotSnapshot {
+/// A face at rest: the rig's default pose, nothing asked of it.
+fn still_snapshot(screen: bool, plush: bool) -> BotSnapshot {
+    BotSnapshot {
         pose: locust_core::bot_rig::rest_pose(locust_core::bot_rig::BotAvatarState::Default),
-        eyes: if screen {
-            Some(["|".to_owned(), "|".to_owned()])
-        } else {
-            None
-        },
+        eyes: if screen { Some(["|".to_owned(), "|".to_owned()]) } else { None },
         tone: Phosphor::Cyan,
         flash: None,
         flash_progress: 1.0,
@@ -1360,8 +1573,37 @@ pub fn static_bot_shape(
         plush,
         s_seconds: 0.0,
         hovered: false,
-    };
+    }
+}
+
+/// A still face with its vector body: tests only, as the app lays still faces over their lit bodies.
+#[cfg(test)]
+pub fn static_bot_shape(
+    shape: &str,
+    face: BotFace,
+    hue: &str,
+    size: f32,
+    screen: bool,
+    plush: bool,
+    light_theme: bool,
+) -> Shape {
+    let snap = still_snapshot(screen, plush);
     draw_bot_shape(&BotDrawSpec {
+        shape,
+        face,
+        hue,
+        size,
+        light_theme,
+        presence: None,
+        ring: false,
+        snap: &snap,
+    })
+}
+
+/// `static_bot_shape` without the vector body, to lay over a still lit body (`bot_body::static_bot_body`).
+pub fn static_bot_face_shape(shape: &str, face: BotFace, hue: &str, size: f32, screen: bool, plush: bool, light_theme: bool) -> Shape {
+    let snap = still_snapshot(screen, plush);
+    draw_bot_face_shape(&BotDrawSpec {
         shape,
         face,
         hue,
@@ -1439,3 +1681,22 @@ mod buddy_screen_drawing_tests;
 #[cfg(test)]
 #[path = "thinking_face_sweep_tests.rs"]
 mod thinking_face_sweep_tests;
+
+#[cfg(test)]
+#[path = "a_bot_screen_is_lit_glass_tests.rs"]
+mod a_bot_screen_is_lit_glass_tests;
+#[cfg(test)]
+#[path = "lit_bodies_match_electron_tests.rs"]
+mod lit_bodies_match_electron_tests;
+
+#[cfg(test)]
+#[path = "a_plush_bot_is_soft_lit_fur_not_a_flat_fill_tests.rs"]
+mod a_plush_bot_is_soft_lit_fur_not_a_flat_fill_tests;
+
+#[cfg(test)]
+#[path = "a_bot_body_is_lit_once_and_only_moved_after_tests.rs"]
+mod a_bot_body_is_lit_once_and_only_moved_after_tests;
+
+#[cfg(test)]
+#[path = "the_lit_body_paints_hairs_and_outlines_tests.rs"]
+mod the_lit_body_paints_hairs_and_outlines_tests;

@@ -1,0 +1,310 @@
+//! A bot's lit body on screen: `draw_bot_body` resamples the cached front (`bot_material`) to the rig's pose each
+//! frame it moves, and `lit_bot` lays it under the face (`draw_bot_face_shape`).
+//!
+//! Wiring, for the views that draw faces: a still face shows `static_bot_body` under `draw_bot_face_shape`; a live
+//! face keeps one `rune::Pixels` per slot and calls `paint_bot_body` beside `LiveShape::set`.
+
+use super::bot_material::{self, BodyKey, LitBody, Outlines};
+use super::{BotDrawSpec, ViewTransform, draw_size_for, still_snapshot};
+use locust_core::bot_spec::{
+    BOT_SHAPES, BotFace, body_color_of, hue_hex, outline_of, parse_svg_subpaths, part_pieces,
+};
+use std::sync::Arc;
+
+impl ViewTransform {
+    /// The body point that `map` puts at view point `(nx, ny)` (in 0..100 view units) for a layer `depth_z` deep.
+    fn unmap(&self, nx: f64, ny: f64, depth_z: f64) -> (f64, f64) {
+        let yaw_scale = self.pose.yaw.cos().clamp(0.45, 1.0);
+        let pitch_scale = self.pose.pitch.cos().clamp(0.55, 1.0);
+        let (sin_r, cos_r) = (self.pose.roll + self.pose.whirl_angle).sin_cos();
+        let rx = nx - 50.0 - self.pose.x * 1.1 - self.pose.yaw.sin() * depth_z;
+        let ry = ny - 50.0 - self.pose.y * 1.1 - self.y_shift_100 - self.pose.pitch.sin() * depth_z;
+        let x0 = rx * cos_r + ry * sin_r;
+        let y0 = -rx * sin_r + ry * cos_r;
+        let sx = if self.pose.sx.abs() < 1e-6 {
+            1e-6
+        } else {
+            self.pose.sx
+        };
+        let sy = if self.pose.sy.abs() < 1e-6 {
+            1e-6
+        } else {
+            self.pose.sy
+        };
+        (50.0 + x0 / yaw_scale / sx, 50.0 + y0 / pitch_scale / sy)
+    }
+}
+
+/// How much wider than its face's box a lit body's picture is, centred on it: room for the pile and the rig's sway
+/// (Electron's canvas is the bot's size times `BOT_AVATAR_OVERSCAN`, 1.5).
+pub const BODY_OVERSCAN: f32 = 1.5;
+
+/// One frame of a bot's lit body: straight-alpha sRGB RGBA, `side` pixels square, covering `BODY_OVERSCAN` times the
+/// face's box and centred on it. Lay it under `draw_bot_face_shape` (see `lit_bot`).
+#[derive(Clone, PartialEq)]
+pub struct BodyFrame {
+    pub side: u32,
+    pub rgba: Vec<u8>,
+}
+
+impl std::fmt::Debug for BodyFrame {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "BodyFrame({}x{})", self.side, self.side)
+    }
+}
+
+/// The view transform `draw_bot_shape` uses for `spec`.
+fn view_of(spec: &BotDrawSpec<'_>) -> ViewTransform {
+    let draw_size = draw_size_for(spec.size);
+    let pose = spec.snap.pose;
+    let hop_lift = if spec.snap.hop { 3.5 } else { 0.0 };
+    ViewTransform {
+        draw_size,
+        scale: draw_size / 100.0,
+        pose,
+        y_shift_100: -(pose.breath * 0.8 + hop_lift),
+    }
+}
+
+/// Which lit body `spec` wears at `scale` device pixels a point, and the outlines it is lit from.
+fn body_key(spec: &BotDrawSpec<'_>, scale: f32) -> (BodyKey, impl FnOnce() -> Outlines + use<>) {
+    let shape_key = if BOT_SHAPES.contains(&spec.shape) {
+        spec.shape
+    } else {
+        "circle"
+    };
+    let outline = outline_of(shape_key);
+    let color = body_color_of(shape_key, hue_hex(spec.hue, spec.light_theme));
+    let dev = (draw_size_for(spec.size) * scale.max(0.5)).round() as u32;
+    let key = BodyKey {
+        shape: shape_key.to_owned(),
+        color,
+        plush: spec.snap.plush,
+        short_pile: spec.snap.plush && spec.size < bot_material::PLUSH_SHORT_BELOW,
+        dev,
+    };
+    let outlines = move || Outlines {
+        body: parse_svg_subpaths(&outline.body),
+        parts: outline
+            .parts
+            .as_deref()
+            .map(|p| {
+                part_pieces(p)
+                    .into_iter()
+                    .map(parse_svg_subpaths)
+                    .filter(|polys| !polys.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default(),
+        parts_depth: outline.parts_depth.unwrap_or(bot_material::PARTS_DEPTH),
+    };
+    (key, outlines)
+}
+
+/// The lit body `spec` wears at `scale`, lit on first use and cached (`bot_material::lit_body`).
+fn lit_body_for(spec: &BotDrawSpec<'_>, scale: f32) -> Arc<LitBody> {
+    let (key, outlines) = body_key(spec, scale);
+    bot_material::lit_body(&key, outlines)
+}
+
+/// A premultiplied bilinear read of a lit body at body coordinates.
+fn sample_lit(lit: &LitBody, x: f64, y: f64) -> [f32; 4] {
+    let k = 1.0 / lit.unit();
+    let fx = (x + bot_material::MARGIN + bot_material::FUR_PAD) * k - 0.5;
+    let fy = (y + bot_material::MARGIN + bot_material::FUR_PAD) * k - 0.5;
+    let (x0, y0) = (fx.floor(), fy.floor());
+    let (tx, ty) = ((fx - x0) as f32, (fy - y0) as f32);
+    let side = lit.side as f64;
+    let mut acc = [0.0_f32; 4];
+    for (dx, dy, w) in [
+        (0.0, 0.0, (1.0 - tx) * (1.0 - ty)),
+        (1.0, 0.0, tx * (1.0 - ty)),
+        (0.0, 1.0, (1.0 - tx) * ty),
+        (1.0, 1.0, tx * ty),
+    ] {
+        let (xi, yi) = (x0 + dx, y0 + dy);
+        if w <= 0.0 || xi < 0.0 || yi < 0.0 || xi >= side || yi >= side {
+            continue;
+        }
+        let at = (yi as usize * lit.side + xi as usize) * 4;
+        let a = f32::from(lit.rgba[at + 3]) / 255.0 * w;
+        acc[0] += f32::from(lit.rgba[at]) * a;
+        acc[1] += f32::from(lit.rgba[at + 1]) * a;
+        acc[2] += f32::from(lit.rgba[at + 2]) * a;
+        acc[3] += a;
+    }
+    acc
+}
+
+/// The depth of a lit body's sides, in units (the vector body's `draw_extruded_poly` depth), and its layers.
+const SIDE_DEPTH: f64 = 4.2;
+const SIDE_LAYERS: usize = 7;
+
+/// `spec`'s lit body at this frame's pose, `scale` device pixels a point: the cached front moved, squashed and
+/// turned with the rig, with its sides showing behind it as the head turns. Lit once per body, size and colour;
+/// this only resamples it, so a resting face that is not redrawn costs nothing.
+pub fn draw_bot_body(spec: &BotDrawSpec<'_>, scale: f32) -> BodyFrame {
+    let lit = lit_body_for(spec, scale);
+    let vt = view_of(spec);
+    warp_body(&lit, &vt, scale, true)
+}
+
+/// `body_key`'s key alone, for tests.
+#[cfg(test)]
+pub(super) fn body_key_for_tests(spec: &BotDrawSpec<'_>, scale: f32) -> BodyKey {
+    body_key(spec, scale).0
+}
+
+/// A lit front at `pose` without its sides, for tests.
+#[cfg(test)]
+pub(super) fn warp_front_only_for_tests(
+    lit: &LitBody,
+    pose: &locust_core::bot_rig::BotAvatarPose,
+    size: f32,
+    scale: f32,
+) -> BodyFrame {
+    let draw_size = draw_size_for(size);
+    let vt = ViewTransform {
+        draw_size,
+        scale: draw_size / 100.0,
+        pose: *pose,
+        y_shift_100: -(pose.breath * 0.8),
+    };
+    warp_body(lit, &vt, scale, false)
+}
+
+fn warp_body(lit: &LitBody, vt: &ViewTransform, scale: f32, sides: bool) -> BodyFrame {
+    let side = (vt.draw_size * scale.max(0.5) * BODY_OVERSCAN).ceil() as usize;
+    let k = f64::from(vt.draw_size * scale.max(0.5)) / 100.0;
+    let origin = -50.0 * f64::from(BODY_OVERSCAN - 1.0);
+    let turned =
+        sides && vt.pose.yaw.sin().abs().max(vt.pose.pitch.sin().abs()) * SIDE_DEPTH > 0.05;
+    let mut rgba = vec![0u8; side * side * 4];
+    for oy in 0..side {
+        let ny = (oy as f64 + 0.5) / k + origin;
+        for ox in 0..side {
+            let nx = (ox as f64 + 0.5) / k + origin;
+            let (bx, by) = vt.unmap(nx, ny, 0.0);
+            let mut acc = sample_lit(lit, bx, by);
+            if turned && acc[3] < 0.999 {
+                for layer in 1..=SIDE_LAYERS {
+                    let frac = layer as f64 / SIDE_LAYERS as f64;
+                    let (sx, sy) = vt.unmap(nx, ny, -frac * SIDE_DEPTH);
+                    let a = sample_lit(lit, sx, sy)[3];
+                    if a <= 0.0 {
+                        continue;
+                    }
+                    let shade = 1.0 - (0.25 + 0.4 * frac) as f32;
+                    let under = 1.0 - acc[3];
+                    for ch in 0..3 {
+                        acc[ch] += lit.edge[ch] * shade * a * under;
+                    }
+                    acc[3] += a * under;
+                    if acc[3] >= 0.999 {
+                        break;
+                    }
+                }
+            }
+            let a = acc[3].clamp(0.0, 1.0);
+            if a <= 1e-4 {
+                continue;
+            }
+            let at = (oy * side + ox) * 4;
+            rgba[at] = (acc[0] / a).clamp(0.0, 255.0).round() as u8;
+            rgba[at + 1] = (acc[1] / a).clamp(0.0, 255.0).round() as u8;
+            rgba[at + 2] = (acc[2] / a).clamp(0.0, 255.0).round() as u8;
+            rgba[at + 3] = (a * 255.0).round() as u8;
+        }
+    }
+    BodyFrame {
+        side: side as u32,
+        rgba,
+    }
+}
+
+/// Paints `spec`'s lit body at this frame's pose into `pixels` (a live face's, redrawn with its shape).
+pub fn paint_bot_body(pixels: &rune::Pixels, spec: &BotDrawSpec<'_>, scale: f32) {
+    let frame = draw_bot_body(spec, scale);
+    pixels.set(frame.side, frame.side, frame.rgba);
+}
+
+/// A still face's lit body (`static_bot_shape`'s), drawn once per body, size and scale and then shared, so a view
+/// that is rebuilt hands the same picture back and nothing is uploaded again.
+pub fn static_bot_body(
+    shape: &str,
+    hue: &str,
+    size: f32,
+    plush: bool,
+    light_theme: bool,
+    scale: f32,
+) -> rune::Pixels {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static STILL: OnceLock<Mutex<HashMap<BodyKey, rune::Pixels>>> = OnceLock::new();
+    let snap = still_snapshot(false, plush);
+    let spec = BotDrawSpec {
+        shape,
+        face: BotFace::Eyes,
+        hue,
+        size,
+        light_theme,
+        presence: None,
+        ring: false,
+        snap: &snap,
+    };
+    let (key, _) = body_key(&spec, scale);
+    let mut still = STILL
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(pixels) = still.get(&key) {
+        return pixels.clone();
+    }
+    let pixels = rune::Pixels::new();
+    paint_bot_body(&pixels, &spec, scale);
+    if still.len() >= 64 {
+        still.clear();
+    }
+    still.insert(key, pixels.clone());
+    pixels
+}
+
+/// Device pixels a point that views light their bodies at: they are not told the window's scale, and a Retina
+/// display is two.
+pub const BODY_SCALE: f32 = 2.0;
+
+/// What a body's picture is warped for (`view_of`): the pose's place, turn, squash and breath, and a hop. A face whose
+/// eyes alone moved (a blink, a glance) keeps the picture it has.
+pub fn body_pose_key(spec: &BotDrawSpec<'_>) -> [u64; 10] {
+    let p = spec.snap.pose;
+    [
+        p.x,
+        p.y,
+        p.yaw,
+        p.pitch,
+        p.roll,
+        p.whirl_angle,
+        p.sx,
+        p.sy,
+        p.breath,
+        f64::from(u8::from(spec.snap.hop)),
+    ]
+    .map(f64::to_bits)
+}
+
+/// A face drawn over its lit body: the body's picture behind, `BODY_OVERSCAN` times the face's `size`, centred; the
+/// face (`draw_bot_face_shape` in a canvas, live or not) in front.
+pub fn lit_bot(body: &rune::Pixels, face: rune::El, size: f32) -> rune::El {
+    let wide = size * BODY_OVERSCAN;
+    let over = (wide - size) * 0.5;
+    rune::el()
+        .size(size, size)
+        .child(
+            rune::el()
+                .absolute(-over, -over)
+                .size(wide, wide)
+                .pixels(body)
+                .a11y_hidden(),
+        )
+        .child(face.absolute(0.0, 0.0))
+}
