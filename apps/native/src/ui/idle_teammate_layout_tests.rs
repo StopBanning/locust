@@ -59,7 +59,7 @@ fn the_empty_thread_puts_a_large_bold_name_under_the_face() {
     let _fonts = rune::text::with_families("Figtree", "Geist Mono");
     let all = drawn(1440.0, 1000.0);
     let title = only("idle-name", &all);
-    let face = only("bot-static-tm_codec-56", &all);
+    let face = only("bot-idle-teammate", &all);
     // IdleTeammate.tsx:164-165: 56px face, then an h1.
     // Chromium's plain h1 is 2em bold; tokens.css:500,570 gives the body 13.5px and 1.55 leading.
     assert_eq!((face.rect[2], face.rect[3]), (56.0, 56.0));
@@ -79,7 +79,7 @@ fn the_face_name_and_role_start_at_the_same_left_edge_as_the_starters() {
     near(column[0] + column[2] / 2.0, pane[0] + pane[2] / 2.0);
     near(column[1] + column[3] / 2.0, pane[1] + pane[3] / 2.0);
     near(column[2], 840.0);
-    for key in ["bot-static-tm_codec-56", "idle-name", "idle-description", "idle-starters"] {
+    for key in ["bot-idle-teammate", "idle-name", "idle-description", "idle-starters"] {
         near(only(key, &all).rect[0], column[0]);
     }
 }

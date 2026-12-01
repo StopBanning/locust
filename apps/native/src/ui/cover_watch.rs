@@ -53,6 +53,15 @@ pub(crate) fn away(s: &State, now: f64) -> bool {
     s.cover.as_ref().map_or(!s.window_focused || s.reduced_motion.get(), |cover| cover.away(now))
 }
 
+/// Until when a face may come alive on its own (`useAwake`): the time the cover next rests, or None while it rests.
+pub(crate) fn awake_until(s: &State, now: f64) -> Option<f64> {
+    let cover = s.cover.as_ref()?;
+    if cover.away(now) {
+        return None;
+    }
+    Some(cover.rests_in(now).map_or(f64::INFINITY, |left| now + left))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -120,6 +120,8 @@ pub struct BotFaceOpts<'a> {
     pub runtime: Option<&'a str>,
     pub motion: BotMotionLevel,
     pub a11y_label: Option<&'a str>,
+    /// The face you are typing to: it listens while you type in the composer (TeammateBot `hears`, faceLife.ts).
+    pub hears: bool,
 }
 
 impl Default for BotFaceOpts<'_> {
@@ -131,6 +133,7 @@ impl Default for BotFaceOpts<'_> {
             runtime: None,
             motion: BotMotionLevel::Full,
             a11y_label: None,
+            hears: false,
         }
     }
 }
@@ -344,7 +347,7 @@ pub fn bot_face_with_look(
         (drawn, FaceDrawing::Buddy { hue: hue.clone(), size, light_theme: !l.k.dark, presence: opts.presence, ring })
     } else {
         let face_kind = BotFace::from_str(face_str).unwrap_or(BotFace::Eyes);
-        let snap = s.bot_stage.snapshot_bot(
+        let snap = s.bot_stage.snapshot_bot_living(
             slot_key,
             id,
             opts.activity,
@@ -353,6 +356,7 @@ pub fn bot_face_with_look(
             screen,
             plush,
             reduced,
+            super::bot_stage::LifeAsk { size, hears: opts.hears },
         );
         let ring = opts.activity == FaceActivity::Waiting;
         let drawn = draw_bot_face_shape(&BotDrawSpec {

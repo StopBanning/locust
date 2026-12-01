@@ -2934,6 +2934,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= settings_panel::tick_face_legend(s, now, tx);
     drain_queue_after_turn(s, tx);
     handoff_divider::refresh_preview(s);
+    s.bot_stage.set_awake(cover_watch::awake_until(s, now));
     changed |= s
         .bot_stage
         .poll(now, s.reduced_motion.get(), s.window_focused, tx);

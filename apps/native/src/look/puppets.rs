@@ -93,6 +93,7 @@ pub(crate) fn puppet_face(
         opts.motion,
         s.settings_panel.settings.plush,
         s.reduced_motion.get(),
+        crate::look::bot_stage::LifeAsk { size, hears: opts.hears },
     );
     let pose = puppet_pose(snap.pose, motion_of(puppet));
     let m = face_matrix(pose, f64::from(size), puppet_feet(puppet));

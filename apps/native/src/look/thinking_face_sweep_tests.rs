@@ -49,7 +49,8 @@ fn sweep_thinking_face_in_reduced_motion_draws_and_keeps_its_rest() {
     let snap = || stage.snapshot_bot("test-sweep-thinking", "prompt", FaceActivity::Thinking, None, BotMotionLevel::Full, true, false, true);
     let first = snap();
     assert_eq!(first.s_seconds, 0.0);
-    assert_eq!(first.eyes.as_ref().map(|pair| pair.concat()).as_deref(), Some("••"));
+    // A teammate thinking wears the working face; the dots are one of its beats (TeammateBot.tsx:371, `wornActivity`).
+    assert_eq!(first.eyes.as_ref().map(|pair| pair.concat()).as_deref(), Some(">▮"));
     stage.poll(10.0, true, true, &mut rune::Tx::default());
     let later = snap();
     assert_eq!(later.s_seconds, 0.0);
