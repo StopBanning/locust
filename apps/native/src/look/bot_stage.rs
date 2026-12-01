@@ -6,12 +6,13 @@
 //! Resting bots stay settled with zero wakeups.
 
 use locust_core::bot_rig::{
-    bot_motion, crt_rule, eye_glyphs_for, face_box, flash_fade, flash_for, is_motionless, mood_for, phosphor_for,
-    power_on_light, rest_pose, step_lag, BodyConductor, BodyWants, BotAvatarPose, BotAvatarSim,
-    BotAvatarState, BotMood, BotMotionLevel, CrtKind, FaceActivity, FaceChanges, FrameBeat,
-    GlanceHold, GlanceSide, Lag, PowerOnLight, Pull, ShownFace, BOT_FRAMES_PER_SECOND, CRT_FLICK_S, LAG_REST,
-    NOTICE_DWELL_MS, POWER_ON_S, RECEIVED_GLANCE_MS,
+    bot_motion, crt_rule, everyday_face, face_box, flash_fade, flash_for, is_motionless, moment_every,
+    phosphor_for, power_on_light, rest_pose, step_lag, worn_activity, working_lead, BodyConductor, BodyWants,
+    BotAvatarPose, BotAvatarSim, BotAvatarState, BotMood, BotMotionLevel, CrtKind, EverydayFace, EverydayFaceLife,
+    FaceActivity, FaceChanges, FrameBeat, GlanceHold, GlanceSide, Lag, PowerOnLight, Pull, ShownFace,
+    BOT_FRAMES_PER_SECOND, CRT_FLICK_S, LAG_REST, NOTICE_DWELL_MS, POWER_ON_S, PRESENCE_MIN, RECEIVED_GLANCE_MS,
 };
+use locust_core::face_life::{beat_pick, idle_pick, ListenHold, MomentClock, MomentPick};
 use locust_core::bot_rig::pointer_pull;
 use locust_core::bot_spec::{outline_of, seed_of, Phosphor};
 use locust_core::buddy_moves::{
@@ -88,10 +89,18 @@ struct Drawn {
     with: Option<FaceDrawing>,
     live: Option<rune::LiveShape>,
     this_build: bool,
+    /// A bot's lit body (`bot_body`), behind `live`, and the pose and finish it was last warped for.
+    body: Option<rune::Pixels>,
+    body_at: Option<([u64; 10], bool)>,
+    /// How many times the body was warped: a face at rest warps none.
+    warps: u64,
 }
 
 impl Drawn {
     fn hand_over(&mut self, with: FaceDrawing, shape: rune::Shape) -> rune::LiveShape {
+        if self.with.as_ref() != Some(&with) {
+            self.body_at = None;
+        }
         self.with = Some(with);
         self.this_build = true;
         match &self.live {
@@ -103,26 +112,31 @@ impl Drawn {
         }
     }
 
+    /// The lit body for `spec`, warped again only when its pose or finish moved since the last time.
+    fn body_for(&mut self, spec: &super::bots::BotDrawSpec<'_>) -> rune::Pixels {
+        let pixels = self.body.get_or_insert_with(rune::Pixels::new).clone();
+        let at = (super::bots::bot_body::body_pose_key(spec), spec.snap.plush);
+        if self.body_at != Some(at) {
+            super::bots::bot_body::paint_bot_body(&pixels, spec, super::bots::bot_body::BODY_SCALE);
+            self.body_at = Some(at);
+            self.warps += 1;
+        }
+        pixels
+    }
+
     /// Draws `snap` into the window's drawing; false when the view must draw it (nothing handed over this build).
-    fn publish_bot(&self, _slot_key: &str, snap: &BotSnapshot) -> bool {
+    fn publish_bot(&mut self, _slot_key: &str, snap: &BotSnapshot) -> bool {
         let (true, Some(FaceDrawing::Bot { shape, face, hue, size, light_theme, presence, ring }), Some(live)) =
-            (self.this_build, &self.with, &self.live)
+            (self.this_build, self.with.clone(), self.live.clone())
         else {
             return false;
         };
-        let drawn = super::bots::draw_bot_shape(&super::bots::BotDrawSpec {
-            shape,
-            face: *face,
-            hue,
-            size: *size,
-            light_theme: *light_theme,
-            presence: *presence,
-            ring: *ring,
-            snap,
-        });
+        let spec = super::bots::BotDrawSpec { shape: &shape, face, hue: &hue, size, light_theme, presence, ring, snap };
+        let drawn = super::bots::draw_bot_face_shape(&spec);
         #[cfg(test)]
         super::faces::note_drawn(_slot_key, &drawn);
         live.set(drawn);
+        self.body_for(&spec);
         true
     }
 
@@ -156,8 +170,47 @@ struct DesiredState {
     plush: bool,
 }
 
+/// What a view says about a face's everyday life (TeammateBot.tsx 417-422): its size, and whether it is the face you are
+/// typing to (`hears`).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct LifeAsk {
+    pub size: f32,
+    pub hears: bool,
+}
+
+/// A face's everyday life (faceLife.ts): its moments at rest, its beats at work, whether it listens, and the face they
+/// make (`everyday_face`).
+struct FaceLife {
+    /// From PRESENCE_MIN a face is a presence, the teammate itself: it has its moments (TeammateBot.tsx 287-292).
+    presence: bool,
+    hears: bool,
+    pick: MomentPick,
+    moments: MomentClock,
+    beats: MomentClock,
+    listen: ListenHold,
+    /// Until when the app is awake for a face's own life (`useAwake`), as the stage was last told; None while it rests.
+    awake_until: Option<f64>,
+    face: EverydayFace,
+}
+
+impl FaceLife {
+    fn new(ask: LifeAsk, activity: FaceActivity) -> Self {
+        Self {
+            presence: ask.size >= PRESENCE_MIN,
+            hears: ask.hears,
+            pick: idle_pick,
+            moments: MomentClock::default(),
+            beats: MomentClock::default(),
+            listen: ListenHold::default(),
+            awake_until: None,
+            face: everyday_face(worn_activity(activity), EverydayFaceLife::default()),
+        }
+    }
+}
+
 struct BotSlot {
     seed: f64,
+    life: FaceLife,
     desired: DesiredState,
     sim: BotAvatarSim,
     changes: FaceChanges,
@@ -203,6 +256,13 @@ struct BuddySlot {
 
 struct StageInner {
     now_s: f64,
+    /// Until when the app is awake for faces' own lives (`set_awake`).
+    awake_until: Option<f64>,
+    /// A key was pressed in the composer since the last poll (`note_typing`).
+    typed: bool,
+    /// Every wake asked for a face at rest, as the time it was asked for.
+    #[cfg(test)]
+    rest_asks: Vec<f64>,
     beat_full: FrameBeat,
     beat_subtle: FrameBeat,
     bots: HashMap<String, BotSlot>,
@@ -220,6 +280,10 @@ impl Default for StageInner {
     fn default() -> Self {
         Self {
             now_s: 0.0,
+            awake_until: None,
+            typed: false,
+            #[cfg(test)]
+            rest_asks: Vec::new(),
             beat_full: FrameBeat::new(BOT_FRAMES_PER_SECOND),
             beat_subtle: FrameBeat::new(BOT_FRAMES_PER_SECOND / 2.0),
             bots: HashMap::new(),
@@ -262,22 +326,62 @@ fn avatar_state_for(activity: FaceActivity, still: bool) -> BotAvatarState {
     }
 }
 
+#[cfg(test)]
 fn shown_face_for(activity: FaceActivity, screen: bool) -> ShownFace {
-    let pair = if screen && !matches!(activity, FaceActivity::Idle) {
-        eye_glyphs_for(activity).map(|[a, b]| [a.to_owned(), b.to_owned()])
-    } else {
-        None
-    };
-    let tone = if screen {
-        phosphor_for(activity)
-    } else {
-        Phosphor::Cyan
-    };
+    shown_face_from(&everyday_face(activity, EverydayFaceLife::default()), activity, screen)
+}
+
+/// The change a face makes for `face` (Bot's `eyes`, `phosphor` and `blinkKey`): its eyes only on a screen.
+fn shown_face_from(face: &EverydayFace, worn: FaceActivity, screen: bool) -> ShownFace {
     ShownFace {
-        pair,
-        tone,
-        key: Some(activity.as_str().to_owned()),
+        pair: face.eyes.filter(|_| screen).map(|[a, b]| [a.to_owned(), b.to_owned()]),
+        tone: if screen { phosphor_for(worn) } else { Phosphor::Cyan },
+        key: Some(face.key.clone()),
     }
+}
+
+/// Steps the face's life to `now_s` (TeammateBot.tsx 417-423) and answers whether the face it makes changed. At rest it
+/// listens while you type to it, and otherwise has a moment now and then; at work, a beat of another face between the
+/// leads. Only a presence, only while the app is awake, and never while you point at it.
+fn refresh_face(slot: &mut BotSlot, now_s: f64) -> bool {
+    let worn = worn_activity(slot.desired.activity);
+    let noticed = follows(slot);
+    let motion = slot.desired.motion;
+    let life = &mut slot.life;
+    let awake = life.awake_until.is_some_and(|until| now_s < until);
+    let at_rest = worn == FaceActivity::Idle;
+    let listening = life.listen.listening(now_s, life.hears && at_rest);
+    let moment = life.moments.at(
+        now_s,
+        at_rest && life.presence && !noticed && !listening && awake,
+        slot.seed,
+        moment_every(motion),
+        life.pick,
+    );
+    let beat = life.beats.at(
+        now_s,
+        worn == FaceActivity::Working && life.presence && !noticed && awake,
+        slot.seed,
+        working_lead(motion),
+        beat_pick,
+    );
+    let face = everyday_face(worn, EverydayFaceLife { noticed, listening, moment, beat });
+    let changed = face != life.face;
+    life.face = face;
+    changed
+}
+
+/// When a resting face's life next changes: a moment's start or end, a beat's, or the end of its listening. A time past
+/// when the app rests is never asked for.
+fn next_life_change(slot: &BotSlot, now_s: f64) -> Option<f64> {
+    let life = &slot.life;
+    // Listening ends on its own clock, awake or not (faceLife.ts:87).
+    [life.moments.next_change(), life.beats.next_change()]
+        .into_iter()
+        .flatten()
+        .filter(|at| life.awake_until.is_some_and(|until| *at < until))
+        .chain(life.listen.next_change(now_s))
+        .reduce(f64::min)
 }
 
 /// TeammateBot's `follows`: the pointer rested on the face long enough to be noticed, and is still on it.
@@ -311,12 +415,17 @@ fn build_bot_frame(
     first: bool,
 ) -> BotSnapshot {
     let desired = slot.desired;
-    let still = reduced_motion || is_motionless(desired.activity);
-    let target_state = avatar_state_for(desired.activity, still && !hover_notice);
+    refresh_face(slot, now_s);
+    let face = slot.life.face.clone();
+    let worn = worn_activity(desired.activity);
+    // A face answering you or having a moment moves though its activity would keep it still (EverydayFace `lively`).
+    let still = reduced_motion || (is_motionless(worn) && !face.lively);
+    let target_state = face.state.unwrap_or_else(|| avatar_state_for(worn, still && !hover_notice));
     slot.sim.set_state(target_state);
     // Bot.tsx 2393-2400, in its order: a glance while it holds, then the pointer for a face that has noticed it
     // (TeammateBot `follows`: the pointer rested NOTICE_DWELL_MS on it and has not left), then nothing.
-    let held = slot.glance.aim(now_s);
+    // A moment's or a beat's own glance comes after a handoff's (TeammateBot.tsx 466: `glance ?? face.glance`).
+    let held = slot.glance.aim(now_s).or(face.glance);
     let follows = follows(slot);
     if !still || hover_notice || held.is_some() || follows {
         if let Some(glance) = held {
@@ -340,9 +449,9 @@ fn build_bot_frame(
 
     let rel_s = (now_s - slot.start_s).max(0.0);
     let sample_s = if reduced_motion { 0.0 } else { rel_s };
-    let wanted = shown_face_for(desired.activity, desired.screen);
+    let wanted = shown_face_from(&face, worn, desired.screen);
     let flash = if desired.screen {
-        flash_for(desired.activity)
+        flash_for(worn)
     } else {
         None
     };
@@ -354,12 +463,7 @@ fn build_bot_frame(
         slot.last_change_count = change.count;
         if sample_s > 0.0
             && desired.screen
-            && let Some(kind) = crt_rule(
-                slot.seed,
-                prev_key.as_deref(),
-                Some(desired.activity.as_str()),
-                change.count,
-            )
+            && let Some(kind) = crt_rule(slot.seed, prev_key.as_deref(), Some(&face.key), change.count)
         {
             slot.boot_at = Some(sample_s);
             slot.boot_span = match kind {
@@ -369,15 +473,17 @@ fn build_bot_frame(
         }
     }
 
-    let mood = mood_for(desired.activity).or(if hover_notice {
+    let mood = face.mood.or(if hover_notice {
         Some(BotMood::Curious)
     } else {
         None
     });
-    let motion = bot_motion(desired.activity, desired.motion);
+    let motion = bot_motion(worn, desired.motion);
+    // A beat eases the body off the hop (TeammateBot.tsx 327-335: its state is the rig's default).
+    let beat = face.key.starts_with("working:");
     let body_wants = BodyWants {
         mood,
-        hop: !still && (motion.hops || desired.motion == BotMotionLevel::Full),
+        hop: !still && !beat && (motion.hops || desired.motion == BotMotionLevel::Full),
         resting: still && !hover_notice,
         glancing: held.is_some() || hover_notice,
     };
@@ -537,6 +643,20 @@ impl BotStage {
         Some(drawn.hand_over(with, shape))
     }
 
+    /// The lit body behind the bot face in `slot_key` (`live_face` handed it over this build): the stage keeps it and
+    /// warps it again only as the face's pose moves.
+    pub fn live_body(&self, slot_key: &str, spec: &super::bots::BotDrawSpec<'_>) -> Option<rune::Pixels> {
+        let mut inner = self.inner.borrow_mut();
+        let drawn = &mut inner.bots.get_mut(slot_key)?.drawn;
+        Some(drawn.body_for(spec))
+    }
+
+    /// How many times the body behind `slot_key`'s face has been warped.
+    #[cfg(test)]
+    pub fn body_warps(&self, slot_key: &str) -> u64 {
+        self.inner.borrow().bots.get(slot_key).map_or(0, |slot| slot.drawn.warps)
+    }
+
     pub fn set_hover(&self, key: &str, hovered: bool) {
         let mut inner = self.inner.borrow_mut();
         let now_s = inner.now_s;
@@ -593,7 +713,25 @@ impl BotStage {
         plush: bool,
         reduced_motion: bool,
     ) -> BotSnapshot {
-        self.snapshot_rig(slot_key, id, activity, glance, motion, screen, plush, reduced_motion, true)
+        self.snapshot_rig(slot_key, id, activity, glance, motion, screen, plush, reduced_motion, true, LifeAsk::default())
+    }
+
+    /// `snapshot_bot` for a face that lives its everyday life (faceLife.ts): at `life.size`, hearing the composer when
+    /// `life.hears`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn snapshot_bot_living(
+        &self,
+        slot_key: &str,
+        id: &str,
+        activity: FaceActivity,
+        glance: Option<GlanceSide>,
+        motion: BotMotionLevel,
+        screen: bool,
+        plush: bool,
+        reduced_motion: bool,
+        life: LifeAsk,
+    ) -> BotSnapshot {
+        self.snapshot_rig(slot_key, id, activity, glance, motion, screen, plush, reduced_motion, true, life)
     }
 
     /// A worn puppet's rig (`PetPuppet.tsx`): a bot's, with a screen (its conductor answers as a screen's), and no
@@ -608,8 +746,9 @@ impl BotStage {
         motion: BotMotionLevel,
         plush: bool,
         reduced_motion: bool,
+        life: LifeAsk,
     ) -> BotSnapshot {
-        self.snapshot_rig(slot_key, id, activity, glance, motion, true, plush, reduced_motion, false)
+        self.snapshot_rig(slot_key, id, activity, glance, motion, true, plush, reduced_motion, false, life)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -624,9 +763,11 @@ impl BotStage {
         plush: bool,
         reduced_motion: bool,
         turned: bool,
+        life: LifeAsk,
     ) -> BotSnapshot {
         let mut inner = self.inner.borrow_mut();
         let now_s = inner.now_s;
+        let awake_until = inner.awake_until;
         let desired = DesiredState {
             activity,
             glance,
@@ -636,7 +777,9 @@ impl BotStage {
         };
         let entry = inner.bots.entry(slot_key.to_owned()).or_insert_with(|| {
             let seed = seed_of(id);
-            let shown = shown_face_for(activity, screen);
+            let mut face_life = FaceLife::new(life, activity);
+            face_life.awake_until = awake_until;
+            let shown = shown_face_from(&face_life.face, worn_activity(activity), screen);
             let resting_at_start = is_motionless(activity) || reduced_motion;
             let mut sim = BotAvatarSim::new(seed, avatar_state_for(activity, resting_at_start));
             // Bot.tsx: `sim.setTurn(outline.turn)` once, when the rig is made.
@@ -665,6 +808,7 @@ impl BotStage {
             };
             let mut slot = BotSlot {
                 seed,
+                life: face_life,
                 desired,
                 sim,
                 changes,
@@ -694,6 +838,12 @@ impl BotStage {
             slot
         });
         entry.seen_this_frame = true;
+        let presence = life.size >= PRESENCE_MIN;
+        if (entry.life.presence, entry.life.hears) != (presence, life.hears) {
+            entry.life.presence = presence;
+            entry.life.hears = life.hears;
+            entry.settled = false;
+        }
         // A new glance wakes a face at rest (Bot.tsx 2476-2481: `wake.current?.()`).
         let glanced = entry.glance.give(glance, now_s);
         if glanced {
@@ -816,9 +966,22 @@ impl BotStage {
         entry.cached.clone()
     }
 
+    /// Whether the app is awake for faces' own lives (`useAwake`, the cover's rule), and until when: None while it rests.
+    /// Asked before each `poll`.
+    pub fn set_awake(&self, until: Option<f64>) {
+        self.inner.borrow_mut().awake_until = until;
+    }
+
+    /// A key pressed in the composer (`noteTyping`): the face you are typing to listens, from the next poll.
+    pub fn note_typing(&self) {
+        self.inner.borrow_mut().typed = true;
+    }
+
     pub fn poll(&self, now_s: f64, reduced_motion: bool, focused: bool, tx: &mut Tx) -> bool {
         let mut inner = self.inner.borrow_mut();
         inner.now_s = now_s;
+        let awake_until = inner.awake_until;
+        let typed = std::mem::take(&mut inner.typed);
         inner.bots.retain(|_, slot| slot.seen_this_frame);
         inner.buddies.retain(|_, slot| slot.seen_this_frame);
 
@@ -845,8 +1008,23 @@ impl BotStage {
         let received_s = (RECEIVED_GLANCE_MS as f64) / 1000.0;
         let mut any_full = false;
         let mut any_subtle = false;
+        let mut rest_wake: Option<f64> = None;
 
         for slot in inner.bots.values_mut() {
+            // The app rested since the last poll (the time it was awake until has passed): its timers stopped then,
+            // so on waking the next moment is a whole gap away (faceLife.ts:164-166), never one long overdue.
+            if slot.life.awake_until.is_some_and(|until| now_s >= until) {
+                slot.life.moments.stop();
+                slot.life.beats.stop();
+            }
+            slot.life.awake_until = awake_until;
+            if typed && slot.life.hears {
+                slot.life.listen.hear(now_s);
+            }
+            // Its life moved on: a moment came or went, it began or stopped listening. That change is drawn.
+            if refresh_face(slot, now_s) {
+                slot.settled = false;
+            }
             if slot.hovered
                 && slot.hover_noticed_s.is_none()
                 && slot
@@ -868,6 +1046,8 @@ impl BotStage {
                 } else {
                     any_subtle = true;
                 }
+            } else if let Some(at) = next_life_change(slot, now_s) {
+                rest_wake = Some(rest_wake.map_or(at, |soonest: f64| soonest.min(at)));
             }
         }
         for slot in inner.buddies.values_mut() {
@@ -896,6 +1076,13 @@ impl BotStage {
         }
 
         if !any_full && !any_subtle {
+            // Every face rests: nothing is drawn, and the one wake asked for is when a face's life next changes
+            // (faceLife.ts's timers). Asked again by every poll until then, it is the same deadline (`wake_after`).
+            if let Some(at) = rest_wake {
+                tx.wake_after(Duration::from_secs_f64((at - now_s).max(0.0)));
+                #[cfg(test)]
+                inner.rest_asks.push(at);
+            }
             return false;
         }
 
@@ -998,6 +1185,26 @@ impl BotStage {
     #[cfg(test)]
     pub fn last_hop(&self, key: &str) -> Option<bool> {
         self.inner.borrow().bots.get(key).map(|slot| slot.cached.hop)
+    }
+
+    /// Every wake asked for while every face rested, as the time it was asked for.
+    #[cfg(test)]
+    pub fn rest_asks(&self) -> Vec<f64> {
+        self.inner.borrow().rest_asks.clone()
+    }
+
+    /// When a bot's screen last switched on, in the stage's time, and for how long (a flick is CRT_FLICK_S).
+    #[cfg(test)]
+    pub fn boot(&self, key: &str) -> Option<(f64, f64)> {
+        let inner = self.inner.borrow();
+        let slot = inner.bots.get(key)?;
+        slot.boot_at.map(|at| (slot.start_s + at, slot.boot_span))
+    }
+
+    /// The key of the face a bot shows now (TeammateBot's EverydayFace `key`).
+    #[cfg(test)]
+    pub fn face_key(&self, key: &str) -> Option<String> {
+        self.inner.borrow().bots.get(key).map(|slot| slot.life.face.key.clone())
     }
 
     pub fn slot_count(&self) -> usize {
@@ -1267,3 +1474,7 @@ mod window_focus_faces_sweep_tests;
 #[cfg(test)]
 #[path = "full_face_sweep_tests.rs"]
 mod full_face_sweep_tests;
+
+#[cfg(test)]
+#[path = "a_resting_face_draws_nothing_between_its_moments_tests.rs"]
+mod a_resting_face_draws_nothing_between_its_moments_tests;

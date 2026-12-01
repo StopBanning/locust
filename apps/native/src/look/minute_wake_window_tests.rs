@@ -10,6 +10,8 @@ use rune::Runtime;
 /// The wall clock this test runs on: a minute starts 30 s into the window's own clock.
 const WALL_BASE: f64 = 1_800_000_000.0 - 30.0;
 const TIMER_FRAME: f64 = 0.016_667;
+/// When the window rests after its last input or work (`COVER_REST_AFTER_MS`), in seconds.
+const REST: f64 = locust_core::cover_activity::COVER_REST_AFTER_MS as f64 / 1000.0;
 
 /// State A with its conversation's started label: a listed row running, the rail's dot drawing, an idle conversation
 /// open. The wall clock follows the window's.
@@ -68,7 +70,7 @@ fn after_a_run_ends_the_window_frames_once_a_minute_for_its_started_label() {
     let mut after = Vec::new();
     // Step to each wake in turn, noting the label's minute at each frame.
     let mut animating = false;
-    while clock < ended_at + 182.0 {
+    while clock < ended_at + REST + 182.0 {
         let at = if animating {
             clock + 1.0 / 60.0
         } else {
@@ -81,7 +83,15 @@ fn after_a_run_ends_the_window_frames_once_a_minute_for_its_started_label() {
         after.push(clock);
         minutes.push(rt.state.ledger.as_ref().unwrap().snapshot.started_label_minute);
     }
-    let counts = per_minute(&after, ended_at + 2.0);
+    // Until the window rests (the cover's COVER_REST_AFTER_MS), a face may have a moment of its own (faceLife.ts): one,
+    // a few seconds long, and nothing else. The minutes are counted from when it rests.
+    let on_a_minute = |t: f64| (WALL_BASE + t).rem_euclid(60.0) < 0.5;
+    let before_rest: Vec<f64> =
+        after.iter().copied().filter(|t| *t > ended_at + 2.0 && *t < ended_at + REST && !on_a_minute(*t)).collect();
+    if let (Some(first), Some(last)) = (before_rest.first(), before_rest.last()) {
+        assert!(last - first < 8.0, "more than one moment's frames before the window rested: {first}..{last}");
+    }
+    let counts = per_minute(&after, ended_at + REST + 2.0);
     println!("minute-wake frames_in_the_run_minute={} frames_per_minute_after={counts:?}", during.len());
     for (n, count) in counts.iter().enumerate() {
         assert!(*count <= 2, "minute {} after the run framed the window {count} times ({counts:?})", n + 1);
@@ -89,7 +99,7 @@ fn after_a_run_ends_the_window_frames_once_a_minute_for_its_started_label() {
     // The label was read again at each minute, with nothing else drawing.
     let mut seen = minutes.clone();
     seen.dedup();
-    let first = ((WALL_BASE + ended_at + 2.0).floor() as i64).div_euclid(60);
+    let first = ((WALL_BASE + ended_at + REST + 2.0).floor() as i64).div_euclid(60);
     let read: Vec<i64> = seen.into_iter().filter(|&m| m > first).collect();
     assert!(read.len() >= 3, "the started label was read at {} minute boundaries in three minutes: {read:?}", read.len());
 }

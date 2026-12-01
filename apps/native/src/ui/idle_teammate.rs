@@ -213,13 +213,18 @@ pub(super) fn view(s: &State, mate: &Teammate, p: &Palette, max_width: f32) -> E
         .max_w(max_width)
         .items_start()
         .gap(space)
-        .child(crate::look::faces::face(
-            s.image_cache.as_deref(),
+        // The face you are about to talk to: it listens as you type, and is itself meanwhile (IdleTeammate.tsx:163-164).
+        .child(crate::look::faces::bot_face(
+            s,
+            "idle-teammate",
             &mate.id,
             &mate.name,
-            s.looks.get(&mate.id),
             56.0,
-            s.settings_panel.settings.terminal_faces,
+            crate::look::faces::BotFaceOpts {
+                motion: locust_core::bot_rig::BotMotionLevel::Subtle,
+                hears: true,
+                ..Default::default()
+            },
             &l,
         ))
         .child(text(mate.name.clone())

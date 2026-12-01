@@ -1408,7 +1408,8 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
         stack
     };
     let mut out = col().w_full().gap(8.0).child(body_el);
-    if let Some(cards) = crate::published_cards::cards(s, body, p) {
+    // Electron Thread.tsx:339–340 only gives a published link a control once the reply is whole.
+    if !live && let Some(cards) = crate::published_cards::cards(s, body, p) {
         out = out.child(cards);
     }
     // Inline file spans are also available as explicit file controls: a span Electron treats as a path

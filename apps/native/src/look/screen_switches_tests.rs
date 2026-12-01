@@ -35,6 +35,7 @@ fn view(s: &Screen, _: &mut Cx<Screen>) -> rune::El {
         1.0,
         s.seconds,
         0.0,
+        GlyphInk::older(Phosphor::Cyan),
     );
     DRAWN.with(|d| *d.borrow_mut() = format!("{shape:?}"));
     canvas(shape).w(100.0).h(100.0)
@@ -145,7 +146,7 @@ fn a_drawn_dot_blinks_into_the_dash() {
                 &|p| [p[0] as f32, p[1] as f32],
                 1.0,
                 rgba8(255, 255, 255, 255),
-                rgba8(255, 255, 255, 80)
+                GlyphInk::older(Phosphor::Cyan)
             )
         )
     };

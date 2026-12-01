@@ -3090,7 +3090,7 @@ apps/desktop/src/main/the-effort-thumb-is-claude-codes-shape.test.ts	is Claude C
 apps/desktop/src/main/the-effort-thumb-is-claude-codes-shape.test.ts	fills the track's height, as Claude Code's does	yes
 apps/desktop/src/main/the-effort-thumb-is-claude-codes-shape.test.ts	is ONE thing (Colin, 2026-09-26: "a rectangle with no gooey with a gooey circle behind it, we gotta pick one")	no
 apps/desktop/src/main/the-effort-thumb-is-claude-codes-shape.test.ts	sits on a fill that shows, as Claude Code's does	yes
-apps/desktop/src/main/the-effort-track-takes-the-pointer.test.ts	lets the pointer through the input to the track	no
+apps/desktop/src/main/the-effort-track-takes-the-pointer.test.ts	lets the pointer through the input to the track	yes
 apps/desktop/src/main/the-effort-track-takes-the-pointer.test.ts	does not start a scroll or a selection with a drag	yes
 apps/desktop/src/main/the-effort-track-takes-the-pointer.test.ts	keeps the fill under a held thumb	yes
 apps/desktop/src/main/the-first-screen-line-is-centred.test.ts	is centred in the column, as the machine is, box and words both	yes
@@ -4474,7 +4474,7 @@ apps/desktop/src/renderer/src/a-select-moves-and-chooses-by-the-keyboard.test.ts
 apps/desktop/src/renderer/src/a-select-moves-and-chooses-by-the-keyboard.test.tsx	skips a disabled row, and a letter jumps, then the same letter walks	yes
 apps/desktop/src/renderer/src/a-select-moves-and-chooses-by-the-keyboard.test.tsx	is a combobox whose list names the chosen row, a description, and a disabled row	yes
 apps/desktop/src/renderer/src/a-select-moves-and-chooses-by-the-keyboard.test.tsx	draws a disabled control as a disabled combobox	yes
-apps/desktop/src/renderer/src/a-side-question-can-be-approved-and-stopped.test.tsx	shows the approval its run is waiting on, with its buttons	no
+apps/desktop/src/renderer/src/a-side-question-can-be-approved-and-stopped.test.tsx	shows the approval its run is waiting on, with its buttons	yes
 apps/desktop/src/renderer/src/a-side-question-can-be-approved-and-stopped.test.tsx	offers Stop while it answers, and Ask when it is done	yes
 apps/desktop/src/renderer/src/a-signed-out-teammate-is-not-idle.test.ts	is judged by the route it is set to use	yes
 apps/desktop/src/renderer/src/a-signed-out-teammate-is-not-idle.test.ts	still prefers a running mission, then a past one, over the route	yes
@@ -4634,9 +4634,9 @@ apps/desktop/src/renderer/src/a-teammates-month-and-limit.test.tsx	refuses what 
 apps/desktop/src/renderer/src/a-teammates-month-and-limit.test.tsx	says how the limit works, and what has been spent when editing	yes
 apps/desktop/src/renderer/src/a-teammates-month-and-limit.test.tsx	is in the dialog, filled with the limit already set	yes
 apps/desktop/src/renderer/src/a-teammates-month-and-limit.test.tsx	still says what it cost, from the money the host read	yes
-apps/desktop/src/renderer/src/a-teammates-setup-is-one-command-away.test.tsx	says the model first, then each layer under its section	no
-apps/desktop/src/renderer/src/a-teammates-setup-is-one-command-away.test.tsx	opens before a teammate’s first turn too, for the teammate the box is addressed to (0.813)	no
-apps/desktop/src/renderer/src/a-teammates-setup-is-one-command-away.test.tsx	says it is reading, or why it could not, and nothing else	no
+apps/desktop/src/renderer/src/a-teammates-setup-is-one-command-away.test.tsx	says the model first, then each layer under its section	yes
+apps/desktop/src/renderer/src/a-teammates-setup-is-one-command-away.test.tsx	opens before a teammate’s first turn too, for the teammate the box is addressed to (0.813)	yes
+apps/desktop/src/renderer/src/a-teammates-setup-is-one-command-away.test.tsx	says it is reading, or why it could not, and nothing else	yes
 apps/desktop/src/renderer/src/a-thinking-face-looks-with-its-head.test.ts	eases toward each glance: from rest, never past it or back, slowing all the way to its landing, then held	yes
 apps/desktop/src/renderer/src/a-thinking-face-looks-with-its-head.test.ts	takes the head as the loop begins and gives it back before the dots are halfway through their bounce	yes
 apps/desktop/src/renderer/src/a-thinking-face-looks-with-its-head.test.ts	looks up, and to both sides, as the dots used to	yes
@@ -4678,7 +4678,7 @@ apps/desktop/src/renderer/src/a-tool-call-written-as-text.test.ts	takes an unclo
 apps/desktop/src/renderer/src/a-trimmed-live-turn-says-so-on-screen.test.tsx	shows the omission notice once when a running turn exceeds 3000 events	yes
 apps/desktop/src/renderer/src/a-trimmed-live-turn-says-so-on-screen.test.tsx	shows no omission notice below or exactly at 3000 events	yes
 apps/desktop/src/renderer/src/a-tune-can-give-a-claude-teammate-a-skill.test.tsx	shows What it knows as a skill beside Current’s instructions: its name, when to use it, and what it says	no
-apps/desktop/src/renderer/src/a-tune-can-give-a-claude-teammate-a-skill.test.tsx	holds Run all three until the skill reads whole, and says what it needs	no
+apps/desktop/src/renderer/src/a-tune-can-give-a-claude-teammate-a-skill.test.tsx	holds Run all three until the skill reads whole, and says what it needs	yes
 apps/desktop/src/renderer/src/a-tune-can-give-a-claude-teammate-a-skill.test.tsx	stays instructions for a teammate whose draft brought no skill, with a switch to write one	no
 apps/desktop/src/renderer/src/a-tune-can-give-a-claude-teammate-a-skill.test.tsx	switches either way round, setting a skill aside rather than losing it	no
 apps/desktop/src/renderer/src/a-tune-can-give-a-claude-teammate-a-skill.test.tsx	is offered with Use this skill for the teammate, its words to review, and used only when pressed	no
@@ -4696,9 +4696,9 @@ apps/desktop/src/renderer/src/a-tune-names-its-setups.test.tsx	says which setup 
 apps/desktop/src/renderer/src/a-tune-names-its-setups.test.tsx	offers the kept setup’s words with its two choices side by side, the words folded beneath	no
 apps/desktop/src/renderer/src/a-tune-says-when-a-setup-repeats.test.tsx	names the first setup a draft matches, ignoring spaces at either end, and counts the different setups	no
 apps/desktop/src/renderer/src/a-tune-says-when-a-setup-repeats.test.tsx	says nothing when the three setups differ	no
-apps/desktop/src/renderer/src/a-tune-says-when-a-setup-repeats.test.tsx	marks the repeating draft and says what two runs of one setup show	no
-apps/desktop/src/renderer/src/a-tune-says-when-a-setup-repeats.test.tsx	says when all three are the same, as when the drafts could not be written	no
-apps/desktop/src/renderer/src/a-tune-says-when-a-setup-repeats.test.tsx	waits for the drafts: copies shown while they are written are placeholders, not repeats	no
+apps/desktop/src/renderer/src/a-tune-says-when-a-setup-repeats.test.tsx	marks the repeating draft and says what two runs of one setup show	yes
+apps/desktop/src/renderer/src/a-tune-says-when-a-setup-repeats.test.tsx	says when all three are the same, as when the drafts could not be written	yes
+apps/desktop/src/renderer/src/a-tune-says-when-a-setup-repeats.test.tsx	waits for the drafts: copies shown while they are written are placeholders, not repeats	yes
 apps/desktop/src/renderer/src/a-turn-says-what-it-changed-apart-from-the-folder.test.tsx	counts what the runtime edited apart from what only changed in the folder	yes
 apps/desktop/src/renderer/src/a-turn-says-what-it-changed-apart-from-the-folder.test.tsx	says a turn that edited nothing itself only saw files change	yes
 apps/desktop/src/renderer/src/a-turn-says-what-it-changed-apart-from-the-folder.test.tsx	counts a file the host could not read once, as the step that changed it (0.672)	yes
@@ -4897,7 +4897,7 @@ apps/desktop/src/renderer/src/antigravity-rows-read-like-claude.test.ts	reads as
 apps/desktop/src/renderer/src/antigravity-rows-read-like-claude.test.ts	a check on a background command reads as one, never as manage_task	yes
 apps/desktop/src/renderer/src/antigravity-rows-read-like-claude.test.ts	a command the mode refused reads refused, never failed or non-zero	yes
 apps/desktop/src/renderer/src/antigravity-rows-read-like-claude.test.ts	a refused command did not run, and a runtime note is its sentence, not its code	yes
-apps/desktop/src/renderer/src/antigravity-shows-remaining-not-used.test.tsx	uses consumption for bar width and warning tone, but names the remaining percentage	no
+apps/desktop/src/renderer/src/antigravity-shows-remaining-not-used.test.tsx	uses consumption for bar width and warning tone, but names the remaining percentage	yes
 apps/desktop/src/renderer/src/antigravity-shows-remaining-not-used.test.tsx	does not carry an expired reading into the current warning	yes
 apps/desktop/src/renderer/src/antigravity-shows-remaining-not-used.test.tsx	leaves existing used readings unchanged	yes
 apps/desktop/src/renderer/src/approval-patch.test.ts	the live add (content, not a hunk; absolute path) becomes one ADDED file with one hunk	yes

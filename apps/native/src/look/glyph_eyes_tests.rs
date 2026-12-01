@@ -22,7 +22,12 @@ fn glyph(g: &str) -> String {
             &|p| [p[0] as f32, p[1] as f32],
             1.0,
             color_from_css("#1a1a2e", 1.0),
-            color_from_css("#1a1a2e", 0.0)
+            GlyphInk {
+                weight: 0.65,
+                lit_alpha: 0.96,
+                glow: [26.0, 26.0, 46.0, 0.0],
+                glow_sigma: None,
+            }
         )
     )
 }
@@ -45,7 +50,8 @@ fn light(pair: [&str; 2], seconds: f64) -> String {
             &|p| [p[0] as f32, p[1] as f32],
             1.0,
             seconds,
-            0.0
+            0.0,
+            GlyphInk::older(Phosphor::Cyan)
         )
     )
 }
@@ -210,11 +216,13 @@ fn is_drawn_in_the_transform_the_body_uses() {
     };
     let outline = outline_of("prompt");
     let visor = visor_of(&outline, BotFace::Eyes);
+    // Placed and sized as Bot.tsx `screenEyeLayout` places a screen's eyes, in the face's units.
+    let laid = screen_eye_layout(visor, [">", "▮"], [0.0, 0.0], 1.0);
     let eye = [
-        outline.face_x - 11.5 * outline.face_scale,
-        outline.face_y + visor.y * outline.face_scale - 1.0,
+        outline.face_x + laid.centres[0][0] * outline.face_scale,
+        outline.face_y + laid.centres[0][1] * outline.face_scale,
     ];
-    let scale = outline.face_scale * SCREEN_GLYPH_SCALE * 0.9;
+    let scale = laid.scale * outline.face_scale;
     for p in glyph_shape(">").unwrap().lines[0].chunks_exact(2) {
         let point = body.map([eye[0] + p[0] * scale, eye[1] + p[1] * scale], 0.0);
         assert!(drawn.contains(&format!("{point:?}")), "{drawn}");

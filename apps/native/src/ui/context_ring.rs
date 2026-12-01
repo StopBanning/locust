@@ -51,8 +51,10 @@ pub(super) fn control(s: &State, p: &Palette) -> Option<El> {
     if crate::runtime_commands_ui::offer(s).is_none() {
         return Some(ring.role("img"));
     }
-    Some(ring.role("button").min_h(26.0).py(2.0).px(6.0).radius(6.0)
-        .hover(l.c("chip-bg-hover"))
+    // Composer.tsx:2742–2750 uses both .lc-control and .lc-contextring__button.
+    // The shared hover wash therefore still applies (shell.css:9110), with the ring's own 3px inset.
+    Some(ring.role("button").padding(3.0).radius(999.0).hover(l.c("hover-surface"))
+        .focusable(true).focus_ring(2.0, 1.0, l.c("border-strong"))
         .expanded(s.runtime_commands.ring_open)
         .on_press(|s: &mut State| s.runtime_commands.ring_open = !s.runtime_commands.ring_open))
 }
@@ -67,31 +69,38 @@ pub(super) fn menu(s: &State, p: &Palette) -> Option<El> {
 pub(super) fn breakdown(s: &State, l: &crate::look::controls::Look) -> Option<El> {
     use locust_core::claude_context::{context_advice, context_categories, context_tokens};
     let breakdown = s.runtime_commands.breakdown.as_ref()?;
-    let mut part = col()
-        .key("context-breakdown")
-        .role("group")
-        .label("Context by category")
-        .gap(4.0)
-        .px(8.0)
-        .child(text("Estimated by Claude Code").font(type_::LABEL).color(l.c("text-muted")));
-    for row_ in context_categories(breakdown) {
-        let free = row_.name.to_lowercase() == "free space";
-        let share = (row_.tokens as f64 / breakdown.window as f64).min(1.0) as f32;
-        let colour = if free { l.c("text-muted") } else { l.c("text-secondary") };
-        part = part.child(
-            col()
-                .gap(2.0)
+    // ContextRing.tsx:120–128 and shell.css:25024–25032. Only the figures, not the names, are mono.
+    let size = type_::AWAY_LINE.size;
+    let labels = type_::AWAY_LINE.family(rune::Family::Sans).lh(size * type_::LEADING);
+    let mut rows = col().key("context-breakdown-rows").w_full().gap(l.t.px("space-3")).py(l.t.px("space-3"));
+    for (i, category) in context_categories(breakdown).into_iter().enumerate() {
+        let free = category.name.eq_ignore_ascii_case("free space");
+        let share = (category.tokens as f64 / breakdown.window as f64).min(1.0) as f32;
+        let ink = if free { l.c("text-muted") } else { l.c("contextring-fill") };
+        rows = rows.child(
+            col().w_full().gap(l.t.px("space-2"))
                 .child(
-                    row()
-                        .justify_between()
-                        .child(text(row_.name.clone()).font(type_::LABEL).color(l.c("text-primary")))
-                        .child(text(context_tokens(row_.tokens)).font(type_::LABEL).color(l.c("text-secondary"))),
+                    row().w_full().justify_between().gap(l.t.px("space-3"))
+                        .child(text(category.name.clone()).key(format!("context-category-{i}"))
+                            .font(labels).color(l.c("text-primary")).shrink().min_w(0.0).wrap())
+                        .child(text(context_tokens(category.tokens)).key(format!("context-count-{i}"))
+                            .font(labels.mono()).color(l.c("text-muted"))),
                 )
-                .child(el().h(3.0).radius(1.5).fill(l.c("border-hairline")).a11y_hidden().child(el().w_frac(share).h(3.0).radius(1.5).fill(colour))),
+                .child(el().key(format!("context-track-{i}")).w_full().h(3.0)
+                    .clip_rounded(l.t.px("radius-control")).fill(l.c("hover-surface")).a11y_hidden()
+                    .child(el().key(format!("context-fill-{i}")).w_frac(share).h(3.0)
+                        .fill(ink).opacity(if free { 0.4 } else { 1.0 }))),
         );
     }
+    let mut part = col().key("context-breakdown").w_full().role("group").label("Context by category")
+        .px(l.t.px("space-5")).py(l.t.px("space-3"))
+        .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-control")).border_layout()
+        .child(text("Estimated by Claude Code").key("context-estimate")
+            .font(type_::BODY).color(l.c("text-muted")))
+        .child(rows);
     if let Some(advice) = context_advice(breakdown) {
-        part = part.child(text(advice).key("context-breakdown-advice").font(type_::LABEL).color(l.c("text-secondary")).wrap());
+        part = part.child(text(advice).key("context-breakdown-advice")
+            .font(labels.lh(size * 1.5)).color(l.c("text-muted")).wrap());
     }
     Some(part)
 }
@@ -141,3 +150,7 @@ mod renderer_tests {
         assert_eq!(said(&rt), "Context: 237k of 1.0M used, 24% — This conversation: $0.40");
     }
 }
+
+#[cfg(test)]
+#[path = "context_ring_port_tests.rs"]
+mod port_tests;

@@ -2934,6 +2934,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= settings_panel::tick_face_legend(s, now, tx);
     drain_queue_after_turn(s, tx);
     handoff_divider::refresh_preview(s);
+    s.bot_stage.set_awake(cover_watch::awake_until(s, now));
     changed |= s
         .bot_stage
         .poll(now, s.reduced_motion.get(), s.window_focused, tx);
@@ -4308,6 +4309,9 @@ mod limits_off_launch_tests;
 #[cfg(test)]
 #[path = "look/bot_stage_live_tests.rs"]
 mod bot_stage_live_tests;
+#[cfg(test)]
+#[path = "look/a_bot_face_wears_its_lit_body_tests.rs"]
+mod a_bot_face_wears_its_lit_body_tests;
 #[cfg(test)]
 #[path = "look/lane_running_window_measure_tests.rs"]
 mod lane_running_window_measure_tests;

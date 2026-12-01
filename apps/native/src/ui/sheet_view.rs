@@ -5,15 +5,23 @@
 //! text is drawn as text: nothing in a cell is markup.
 use super::*;
 use crate::office::{SheetCellKind, SheetTable, Workbook};
+use rune::TextStyle;
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
 /// Said once under a grid holding a formula with no stored result.
 pub(super) const FORMULA_SAID: &str = "A formula the file holds no result for is shown as written; Excel or Sheets works it out.";
 
-/// A cell's width in the grid, and the row numbers' column.
-const CELL_W: f32 = 88.0;
-const ROW_HEAD_W: f32 = 36.0;
+// shell.css:21304–21365; measured corner width includes the inner rule.
+const ROW_NUMBER_MIN: f32 = 34.0;
+const CELL_WIDTH_MAX: f32 = 280.0;
+const HEAD_V_PAD: f32 = 2.0;
+const CELL_V_PAD: f32 = 4.0;
+const HEAD_H_PAD: f32 = 8.0;
+const CELL_H_PAD: f32 = 10.0;
+const HEADER_FACE: TextStyle = type_::AWAY_LINE.lh(type_::AWAY_LINE.size * type_::LEADING);
+const FORMULA_FACE: TextStyle = type_::SIDEBAR_MONO_CAPTION.lh(type_::SIDEBAR_MONO_CAPTION.size * type_::LEADING);
+const CELL_FACE: TextStyle = type_::BODY.features("'tnum' 1");
 
 type WorkbookKey = (std::path::PathBuf, String);
 
@@ -60,80 +68,152 @@ pub(super) fn grid(s: &State, path: &str, p: &Palette) -> Option<El> {
     let folder = std::path::PathBuf::from(selected_conversation(s)?.0.folder.as_deref()?);
     let key = (folder, path.to_owned());
     let book = READ.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned()?;
+    let shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner()).get(&key).copied().unwrap_or(0);
+    Some(sheet_view(&book, shown, key, p))
+}
+
+fn sheet_view(book: &Workbook, shown: usize, key: WorkbookKey, p: &Palette) -> El {
     let Some(last) = book.sheets.len().checked_sub(1) else {
-        return Some(text("This workbook has no sheets.").font(type_::LABEL).color(p.muted));
+        return sheet_note("This workbook has no sheets.".into(), p);
     };
-    let shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner()).get(&key).copied().unwrap_or(0).min(last);
+    let shown = shown.min(last);
     let sheet = &book.sheets[shown];
-    let mut view = col().key("sheet").w_full().gap(8.0).grow(1.0).min_h(0.0);
+    let theme = crate::look::tokens(p.dark);
+    // .lc-sheet is a 6px stack; a short workbook needn't fill the viewer's available height.
+    let mut view = col().key("sheet").w_full().gap(theme.px("space-3")).min_h(0.0).shrink();
     if sheet.rows.is_empty() {
-        view = view.child(text(format!("{} is empty.", sheet.name)).font(type_::LABEL).color(p.muted));
+        view = view.child(sheet_note(format!("{} is empty.", sheet.name), p));
     } else {
-        let width = sheet.rows[0].len();
-        let head = |words: String, key: String, w: f32| {
-            text(words).key(key).font(type_::LABEL).color(p.muted).w(w).align(Align::Center).fill(p.raised)
-        };
-        let mut columns = row().child(el().w(ROW_HEAD_W).fill(p.raised));
-        for c in 0..width {
-            let name = crate::office::column_name(c);
-            columns = columns.child(head(name.clone(), format!("sheet/col/{name}"), CELL_W));
-        }
-        let mut table = col().role("table").label(sheet.name.clone()).gap(1.0).child(columns);
-        for (r, cells) in sheet.rows.iter().enumerate() {
-            let mut line = row().gap(1.0).child(head((r + 1).to_string(), format!("sheet/row/{}", r + 1), ROW_HEAD_W));
-            for (c, cell) in cells.iter().enumerate() {
-                let kind = match cell.kind {
-                    SheetCellKind::Text => "text",
-                    SheetCellKind::Number => "number",
-                    SheetCellKind::Formula => "formula",
-                    SheetCellKind::Boolean => "boolean",
-                    SheetCellKind::Error => "error",
-                };
-                let right = matches!(cell.kind, SheetCellKind::Number | SheetCellKind::Boolean);
-                line = line.child(
-                    text(cell.text.clone())
-                        .key(format!("sheet/{}{}/{kind}", crate::office::column_name(c), r + 1))
-                        .font(type_::LABEL)
-                        .color(match cell.kind {
-                            SheetCellKind::Formula => p.muted,
-                            SheetCellKind::Error => p.red,
-                            _ => p.text,
-                        })
-                        .w(CELL_W)
-                        .align(if right { Align::End } else { Align::Start })
-                        .px(4.0),
-                );
-            }
-            table = table.child(line);
-        }
-        view = view.child(col().key("sheet/grid").grow(1.0).min_h(0.0).w_full().scroll_xy().child(table));
+        view = view.child(sheet_grid(sheet, p));
     }
     // Below the grid, as Excel keeps them; a workbook of one sheet has none.
     if book.sheets.len() > 1 {
-        let mut tabs = row().key("sheet/tabs").role("tablist").label("Sheets").gap(4.0);
+        let mut tabs = row().key("sheet/tabs").role("tablist").label("Sheets").gap(4.0).w_full().wrap();
         for (i, one) in book.sheets.iter().enumerate() {
             let key = key.clone();
+            // .lc-sheet__tab (shell.css:21374–21399): same ground even when selected.
+            let picked = i == shown;
+            let c = |name| theme.color(name);
             tabs = tabs.child(
-                text(one.name.clone())
+                text(one.name.clone()).font(type_::BODY).color(c(if picked { "text-primary" } else { "text-secondary" }))
                     .key(format!("sheet/tab/{i}"))
                     .role("tab")
-                    .font(type_::LABEL)
-                    .color(if i == shown { p.text } else { p.secondary })
-                    .px(8.0)
-                    .py(3.0)
-                    .radius(4.0)
-                    .fill(if i == shown { p.selected } else { p.raised })
-                    .on_press(move |_s: &mut State| {
-                        SHOWN.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone(), i);
-                    }),
+                    .label(one.name.clone())
+                    .focusable(true)
+                    .focus_selected(picked)
+                    .focus_ring(2.0, 2.0, c("focus-ring"))
+                    .cursor(rune::Cursor::Pointer)
+                    .h(26.0)
+                    .w(rune::text::advance(&one.name, type_::BODY) + 2.0 * (theme.px("space-4") + 1.0))
+                    .px(theme.px("space-4"))
+                    .py((26.0 - 2.0 - type_::BODY.size * type_::LEADING) / 2.0)
+                    .radius(999.0)
+                    .border(1.0, c(if picked { "border-strong" } else { "border-control" }))
+                    .border_layout()
+                    .fill(c("bg-control"))
+                    .hover(c("hover-surface"))
+                    .hover_border(c("border-hover"))
+                    .on_press(move |s: &mut State| choose_sheet(s, &key, i)),
             );
         }
         view = view.child(tabs);
     }
     if let Some(said) = note(sheet, book.more_sheets) {
-        view = view.child(text(said).key("sheet/note").font(type_::LABEL).color(p.muted).wrap_anywhere());
+        view = view.child(sheet_note(said, p));
     }
-    Some(view)
+    view
+}
+
+fn choose_sheet(s: &State, key: &WorkbookKey, index: usize) {
+    // A retained click from a viewer that was closed or replaced can't change this workbook.
+    let current = s.file_view.as_ref().filter(|(_, body)| body.is_ok()).map(|(target, _)| target.path.as_str());
+    let folder = selected_conversation(s).and_then(|(teammate, _)| teammate.folder.as_deref());
+    if current != Some(key.1.as_str()) || folder.map(std::path::Path::new) != Some(key.0.as_path()) {
+        return;
+    }
+    SHOWN.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone(), index);
+}
+
+fn sheet_note(said: String, p: &Palette) -> El {
+    text(said).key("sheet/note").font(type_::BODY).color(p.muted).wrap()
+}
+
+fn cell_face(kind: SheetCellKind) -> TextStyle {
+    if kind == SheetCellKind::Formula { FORMULA_FACE } else { CELL_FACE }
+}
+
+// CSS white-space: nowrap collapses the CSS space characters, but not a non-breaking space.
+fn one_line(value: &str) -> String {
+    value.split([' ', '\t', '\n', '\r', '\u{000C}']).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+fn sheet_grid(sheet: &SheetTable, p: &Palette) -> El {
+    let theme = crate::look::tokens(p.dark);
+    let hairline = theme.color("border-hairline");
+    let ruled = |e: El| e.border_sides([0.0, 1.0, 1.0, 0.0], hairline).border_layout();
+
+    // Letter headers and each cell's one-line content determine the shared column widths.
+    let letters: Vec<_> = (0..sheet.rows[0].len()).map(crate::office::column_name).collect();
+    let mut widths: Vec<_> = letters.iter()
+        .map(|name| rune::text::advance(name, HEADER_FACE) + 2.0 * HEAD_H_PAD + 1.0)
+        .collect();
+    let number_w = ROW_NUMBER_MIN;
+    let mut grid_h = 2.0 * HEAD_V_PAD + HEADER_FACE.size * type_::LEADING + 1.0;
+    let heights: Vec<_> = sheet.rows.iter().map(|cells| {
+        let mut h = HEADER_FACE.size * type_::LEADING + 2.0 * HEAD_V_PAD;
+        for (cell, width) in cells.iter().zip(&mut widths) {
+            let face = cell_face(cell.kind);
+            // CSS whitespace collapses inside a nowrap cell, while its title keeps the full value.
+            let line = one_line(&cell.text);
+            *width = width.max((rune::text::advance(&line, face) + 2.0 * CELL_H_PAD + 1.0).min(CELL_WIDTH_MAX));
+            h = h.max(face.size * type_::LEADING + 2.0 * CELL_V_PAD);
+        }
+        grid_h += h + 1.0;
+        h + 1.0
+    }).collect();
+
+    let head = |words: String, key: String, w: f32, h: f32, align, role| {
+        ruled(text(words).key(key).role(role).font(HEADER_FACE).color(p.muted)
+            .w(w).h(h).align(align).px(HEAD_H_PAD)
+            .py((h - 1.0 - HEADER_FACE.size * type_::LEADING) / 2.0).fill(p.raised))
+    };
+    let header_h = 2.0 * HEAD_V_PAD + HEADER_FACE.size * type_::LEADING + 1.0;
+    // The sticky top row carries the corner vertically. Its child sticks left independently.
+    let mut columns = row().key("sheet/columns").role("row").sticky_top(1.0).child(
+        ruled(el().w(number_w).h(header_h).fill(p.raised)).key("sheet/corner").sticky_left(1.0).a11y_hidden(),
+    );
+    for (name, w) in letters.iter().zip(&widths) {
+        columns = columns.child(head(name.clone(), format!("sheet/col/{name}"), *w, header_h, Align::Center, "columnheader"));
+    }
+    let grid_w = number_w + widths.iter().sum::<f32>();
+    let mut table = col().role("table").label(sheet.name.clone()).min_w(grid_w).w(grid_w).child(columns);
+    for (r, (cells, h)) in sheet.rows.iter().zip(heights).enumerate() {
+        let number = r + 1;
+        let mut line = row().role("row").child(
+            head(number.to_string(), format!("sheet/row/{number}"), number_w, h, Align::End, "rowheader").sticky_left(1.0),
+        );
+        for ((cell, letter), w) in cells.iter().zip(&letters).zip(&widths) {
+            let (kind, align, ink) = match cell.kind {
+                SheetCellKind::Text => ("text", Align::Start, p.text),
+                SheetCellKind::Number => ("number", Align::End, p.text),
+                SheetCellKind::Formula => ("formula", Align::Start, p.muted),
+                SheetCellKind::Boolean => ("boolean", Align::Center, p.text),
+                SheetCellKind::Error => ("error", Align::Start, theme.color("red-text")),
+            };
+            let mut e = text(cell.text.clone()).key(format!("sheet/{letter}{number}/{kind}")).role("cell")
+                .font(cell_face(cell.kind)).color(ink).w(*w).h(h).align(align)
+                .px(CELL_H_PAD).py((h - 1.0 - cell_face(cell.kind).size * type_::LEADING) / 2.0).truncate();
+            if cell.text.encode_utf16().count() > 24 {
+                e = e.help(cell.text.clone());
+            }
+            line = line.child(ruled(e));
+        }
+        table = table.child(line);
+    }
+    // The width is this pane's, not the table's. The shared viewer's available height bounds a tall sheet.
+    col().key("sheet/grid").h(grid_h + 2.0).min_h(0.0).shrink().w_full()
+        .radius(theme.px("radius-control")).border(1.0, hairline).border_layout()
+        .clip_rounded(theme.px("radius-control")).scroll_xy().child(table)
 }
 
 #[cfg(test)]

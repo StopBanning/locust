@@ -34,7 +34,7 @@ pub(crate) struct Card {
     /// What the last Test or Add said, and whether it went well.
     said: Option<(String, bool)>,
     /// The agent whose Remove was pressed once, and when.
-    armed: Option<(String, std::time::Instant)>,
+    armed: Option<(AcpAgent, std::time::Instant)>,
     job: Latest<Done>,
 }
 
@@ -66,6 +66,15 @@ fn meta(agent: &AcpAgent) -> String {
     format!("{}{} \u{b7} {models} models", agent.command_line, who.unwrap_or_default())
 }
 
+fn shown(s: &State) -> bool {
+    use crate::settings_pages::{SettingsPageId, matched_headings, page_by_id};
+    if !s.settings_panel.open || shown_page(s) != Some(SettingsPageId::Runtimes) {
+        return false;
+    }
+    let query = s.settings_panel.search.text.trim();
+    query.is_empty() || matched_headings(page_by_id(SettingsPageId::Runtimes), query).contains(&HEADING)
+}
+
 /// Reads the list once the page is up, takes a Test's or an Add's answer, and forgets the list when Settings closes so
 /// it is read again next time (the component's `useEffect(load)`).
 pub(crate) fn poll(s: &mut State) -> bool {
@@ -91,14 +100,14 @@ pub(crate) fn poll(s: &mut State) -> bool {
         }
         changed = true;
     }
-    let shown = s.settings_panel.open && s.settings_panel.page == Some(crate::settings_pages::SettingsPageId::Runtimes);
-    if shown && s.own_agents.agents.is_none() {
+    if shown(s) && s.own_agents.agents.is_none() {
         if let Some(agents) = store(s).and_then(|store| store.list().ok()) {
             s.own_agents.agents = Some(agents);
             changed = true;
         }
-    } else if !s.settings_panel.open && s.own_agents.agents.is_some() {
+    } else if !shown(s) {
         s.own_agents.agents = None;
+        s.own_agents.armed = None;
     }
     changed
 }
@@ -115,7 +124,7 @@ fn run(s: &mut State, work: impl FnOnce(AcpAgentsStore) -> Done + Send + 'static
 
 fn test(s: &mut State) {
     let command_line = s.own_agents.command_line.text.trim().to_owned();
-    if command_line.is_empty() || s.own_agents.busy {
+    if command_line.is_empty() || s.own_agents.busy || !shown(s) {
         return;
     }
     run(s, move |store| Done::Tested(store.test(&command_line)));
@@ -123,7 +132,7 @@ fn test(s: &mut State) {
 
 fn add(s: &mut State) {
     let (name, command_line) = (s.own_agents.name.text.trim().to_owned(), s.own_agents.command_line.text.trim().to_owned());
-    if name.is_empty() || command_line.is_empty() || s.own_agents.busy || s.data.is_none() {
+    if name.is_empty() || command_line.is_empty() || s.own_agents.busy || s.data.is_none() || !shown(s) {
         return;
     }
     run(s, move |store| {
@@ -133,27 +142,38 @@ fn add(s: &mut State) {
 }
 
 /// ArmedButton: the first press arms it and says what the second will do; the second, a settle later, removes.
-fn remove(s: &mut State, id: &str, tx: &Tx) {
+fn remove(s: &mut State, drawn: &AcpAgent, tx: &Tx) {
+    // The row can disappear or change between the last frame and a queued press.
+    if !shown(s) || !s.own_agents.agents.as_ref().is_some_and(|agents| agents.contains(drawn)) {
+        disarm_remove(s, &drawn.id);
+        return;
+    }
+    let id = drawn.id.as_str();
     let now = tx.input_time().unwrap_or_else(std::time::Instant::now);
     match &s.own_agents.armed {
-        Some((armed, at)) if armed == id => {
+        Some((armed, at)) if armed == drawn => {
             if now.saturating_duration_since(*at) < SETTLE {
                 return;
             }
             s.own_agents.armed = None;
             if let Some(store) = store(s) {
+                // Do not confirm against a different saved row with the same slug.
+                if !store.list().is_ok_and(|agents| agents.contains(drawn)) {
+                    s.own_agents.agents = None;
+                    return;
+                }
                 match store.remove(id) {
                     Ok(agents) => s.own_agents.agents = Some(agents),
                     Err(why) => s.own_agents.said = Some((why, false)),
                 }
             }
         }
-        _ => s.own_agents.armed = Some((id.to_owned(), now)),
+        _ => s.own_agents.armed = Some((drawn.clone(), now)),
     }
 }
 
 fn disarm_remove(s: &mut State, id: &str) -> bool {
-    if s.own_agents.armed.as_ref().is_some_and(|(armed, _)| armed == id) {
+    if s.own_agents.armed.as_ref().is_some_and(|(armed, _)| armed.id == id) {
         s.own_agents.armed = None;
         true
     } else {
@@ -180,7 +200,9 @@ fn field(l: &crate::look::controls::Look, edit: &TextEdit, key: &str, label: &st
                 .border(1.0, l.c("border-card"))
                 .border_layout()
                 .fill(l.c("bg-raised"))
-                .focus_ring(2.0, 2.0, l.c("focus-ring"))
+                // .lc-input:focus-visible (shell.css:10846–10862): the inside edge and a separate glow.
+                .focus_within_ring(1.0, -1.0, l.c("focus-edge"))
+                .focus_within_glow(3.0, l.c("focus-glow"))
                 .color(l.c("text-primary"))
                 .on_edit(pick)
                 .on_submit(|s: &mut State, _| add(s))
@@ -222,15 +244,15 @@ fn rows(s: &State, l: &crate::look::controls::Look) -> El {
     {
         let mut kept = col().w_full().mt(4.0).key("acp-agent-kept");
         for (i, agent) in agents.iter().enumerate() {
-            let armed = card.armed.as_ref().is_some_and(|(id, _)| *id == agent.id);
+            let armed = card.armed.as_ref().is_some_and(|(drawn, _)| drawn == agent);
             let (label, shown) = if armed {
                 (format!("Remove {}?", agent.name), format!("Remove {}?", agent.name))
             } else {
                 (format!("Remove {}", agent.name), "Remove".to_owned())
             };
-            let id = agent.id.clone();
-            let blur = id.clone();
-            let escape = id.clone();
+            let drawn = agent.clone();
+            let blur = agent.id.clone();
+            let escape = agent.id.clone();
             let control_size = l.ty.control.size;
             let meta_size = l.t.px("text-mono-caption");
             let mut listing = row().w_full().min_h(44.0).py(11.0).gap(l.t.px("space-3")).center_y()
@@ -251,7 +273,7 @@ fn rows(s: &State, l: &crate::look::controls::Look) -> El {
                         matches!(event, rune::PhysicalInput::FocusLost) && disarm_remove(s, &blur)
                     })
                     .on_key(move |s: &mut State, key, _| key.key == Key::Escape && disarm_remove(s, &escape))
-                    .on_press_tx(move |s: &mut State, tx| remove(s, &id, tx))));
+                    .on_press_tx(move |s: &mut State, tx| remove(s, &drawn, tx))));
         }
         body = body.child(kept);
     }

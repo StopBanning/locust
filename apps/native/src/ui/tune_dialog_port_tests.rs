@@ -1,0 +1,206 @@
+use super::*;
+use rune::{Env, Runtime};
+
+fn window(card: TuneCardState, store: Option<locust_core::store::Store>) -> Runtime<State> {
+    let mut s = State::default();
+    s.tune_card = Some(card);
+    s.data = store;
+    let mut rt = Runtime::new(s, crate::view, (1280.0, 880.0), Env::new(true, 1.0));
+    settle(&mut rt);
+    rt
+}
+
+fn settle(rt: &mut Runtime<State>) {
+    for _ in 0..12 {
+        rt.frame(0.05);
+    }
+}
+
+fn item(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
+    rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("missing {key}"))
+}
+
+fn press(rt: &mut Runtime<State>, key: &str) {
+    let [x, y, w, h] = item(rt, key).visible;
+    assert!(w > 0.0 && h > 0.0);
+    rt.pointer_down(x + w / 2.0, y + h / 2.0);
+    rt.pointer_up(x + w / 2.0, y + h / 2.0);
+    settle(rt);
+}
+
+// Electron shell.css:10705–10735,11317–11341,25036–25044 measures the local dialog.
+#[test]
+fn tune_draws_a_wide_ruled_dialog_and_primary_footer() {
+    let mut s = State::default();
+    s.layout_pref = "compact".into();
+    s.tune_card = Some(sample_card("codex"));
+    let mut rt = Runtime::new(s, crate::view, (1200.0, 850.0), Env::new(true, 1.0));
+    settle(&mut rt);
+    assert_eq!(item(&rt, "tune-modal").rect[2], 1040.0);
+    assert_eq!(item(&rt, "tune-modal").radius, 14.0);
+    assert_eq!(item(&rt, "tune-head").rect[3], 56.0);
+    assert_eq!(&item(&rt, "tune-close").rect[2..], &[28.0, 28.0]);
+    assert_eq!(item(&rt, "tune-run-all").rect[3], 32.0);
+    let ask = item(&rt, "tune-ask").rect;
+    let footer = item(&rt, "tune-footer").rect;
+    assert!(ask[1] > item(&rt, "tune-head").rect[1]);
+    assert!(footer[1] > item(&rt, "tune-current-box").rect[1]);
+    assert_eq!(footer[3], 57.0);
+    let run = item(&rt, "tune-run-all").rect;
+    assert_eq!(footer[0] + footer[2] - run[0] - run[2], 16.0);
+    let current = item(&rt, "tune-current-input").rect;
+    let work = item(&rt, "tune-work-input").rect;
+    let know = item(&rt, "tune-know-input").rect;
+    assert_eq!(current[1], work[1]);
+    assert_eq!(current[1], know[1]);
+    assert_eq!(current[3], 184.0);
+    let skill = item(&rt, "tune-skill-toggle").rect;
+    let foot = item(&rt, "tune-know-foot").rect;
+    assert_eq!(foot[1], skill[1]);
+    assert_eq!(foot[0] + foot[2], skill[0] + skill[2]);
+}
+
+#[test]
+fn tune_close_dismisses_without_running_trials() {
+    let mut rt = window(sample_card("codex"), None);
+    press(&mut rt, "tune-close");
+    assert!(rt.state.tune_card.is_none());
+    assert!(rt.state.compare.active_id.is_none());
+}
+
+#[test]
+fn tune_cancel_dismisses_without_running_trials() {
+    let mut rt = window(sample_card("codex"), None);
+    press(&mut rt, "tune-cancel");
+    assert!(rt.state.tune_card.is_none());
+    assert!(rt.state.compare.active_id.is_none());
+}
+
+#[test]
+fn stale_run_button_does_not_launch_during_a_new_draft() {
+    let mut rt = window(sample_card("codex"), None);
+    assert!(item(&rt, "tune-run-all").focusable);
+    // Press on the old tree after the state changed, before letting the window redraw.
+    rt.update(|s, _| s.tune_card.as_mut().unwrap().drafting = true);
+    press(&mut rt, "tune-run-all");
+    assert!(rt.state.tune_card.as_ref().unwrap().problem.is_none());
+    assert!(rt.state.compare.active_id.is_none());
+}
+
+#[test]
+fn stale_run_button_does_not_run_new_or_changed_words() {
+    for reopened in [false, true] {
+        let mut rt = window(sample_card("codex"), None);
+        assert!(item(&rt, "tune-run-all").focusable);
+        rt.update(|s, _| {
+            if reopened {
+                // Reopen the exact same teammate and words; the old press is still stale.
+                s.tune_card = Some(sample_card("codex"));
+            } else {
+                s.tune_card.as_mut().unwrap().ask.replace_text("A new request.");
+            }
+        });
+        press(&mut rt, "tune-run-all");
+        let card = rt.state.tune_card.as_ref().unwrap();
+        // No store is installed; an accidental start reaches the saved-route error.
+        assert!(card.problem.is_none(), "an old press reached a card the person had not reviewed");
+        assert!(rt.state.compare.active_id.is_none());
+    }
+}
+
+#[test]
+fn stale_close_and_cancel_buttons_do_not_dismiss_a_reopened_tune() {
+    for key in ["tune-close", "tune-cancel"] {
+        let mut rt = window(sample_card("codex"), None);
+        rt.update(|s, _| s.tune_card = Some(sample_card("codex")));
+        let opening = rt.state.tune_card.as_ref().unwrap().opening;
+        press(&mut rt, key);
+        assert_eq!(rt.state.tune_card.as_ref().map(|c| c.opening), Some(opening));
+    }
+}
+
+#[test]
+fn stale_run_button_rechecks_the_saved_route() {
+    let root = std::env::temp_dir().join(format!("locust-tune-stale-{}", locust_core::invariants::unique_nanos()));
+    std::fs::create_dir_all(root.join("electron")).unwrap();
+    std::fs::create_dir_all(root.join("native")).unwrap();
+    let store = locust_core::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+    // Prevent a deliberate guard break from attempting any provider launch.
+    std::fs::write(store.root().join("compare"), "blocked").unwrap();
+    let save = |model| store.save_json("teammates.json", &serde_json::json!({
+        "schemaVersion": 1,
+        "teammates": [{"teammateId":"tm_1","name":"Codec","role":"Code & Migrations",
+            "route":{"runtime":"codex","model":model,"mode":"ask"}}],
+        "missionOwners": {}, "settings": {}
+    })).unwrap();
+    save("sonnet");
+    let mut rt = window(sample_card("codex"), Some(store.clone()));
+    assert!(item(&rt, "tune-run-all").focusable);
+    save("different");
+    press(&mut rt, "tune-run-all");
+    let problem = rt.state.tune_card.as_ref().and_then(|c| c.problem.as_deref());
+    assert_eq!(problem, Some("That teammate’s model changed. Cancel and open /tune again to review it. Nothing was started."));
+    assert!(!store.root().join("compares.json").exists());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn the_old_skill_switch_does_not_edit_drafts_still_being_written() {
+    let mut rt = window(sample_card("claude"), None);
+    let _ = item(&rt, "tune-skill-toggle");
+    rt.update(|s, _| s.tune_card.as_mut().unwrap().drafting = true);
+    press(&mut rt, "tune-skill-toggle");
+    assert!(!rt.state.tune_card.as_ref().unwrap().know_skill_mode);
+}
+
+fn says(rt: &Runtime<State>, expected: &str) -> bool {
+    rt.elements().into_iter().any(|e| !e.exiting && e.text.as_deref() == Some(expected))
+}
+
+// case: marks the repeating draft and says what two runs of one setup show
+#[test]
+fn tune_marks_the_repeating_draft_and_names_chance() {
+    let mut card = sample_card("codex");
+    card.work_inst.replace_text("Be concise.");
+    let rt = window(card, None);
+    assert!(says(&rt, "Same as Current"));
+    assert!(says(&rt, "Two of the three setups are the same, so those two runs also show how much one run changes by chance."));
+}
+
+// case: says when all three are the same, as when the drafts could not be written
+#[test]
+fn tune_names_all_three_repeats_and_invites_editing() {
+    let mut card = sample_card("codex");
+    card.work_inst.replace_text("Be concise.");
+    card.know_inst.replace_text("Be concise.");
+    let rt = window(card, None);
+    assert!(says(&rt, "All three setups are the same, so the runs only show how much one run changes by chance. Edit a draft to try something different."));
+}
+
+// case: waits for the drafts: copies shown while they are written are placeholders, not repeats
+#[test]
+fn tune_omits_repeat_labels_from_drafting_placeholders() {
+    let mut card = sample_card("codex");
+    card.work_inst.replace_text("Be concise.");
+    card.know_inst.replace_text("Be concise.");
+    card.drafting = true;
+    let rt = window(card, None);
+    assert!(!says(&rt, "Same as Current"));
+    assert!(rt.find("tune-skill-toggle").is_none());
+    assert!(!item(&rt, "tune-run-all").focusable);
+}
+
+// case: holds Run all three until the skill reads whole, and says what it needs
+#[test]
+fn tune_incomplete_skill_keeps_the_run_button_disabled() {
+    let mut card = sample_card("claude");
+    card.know_skill_mode = true;
+    card.skill_name.replace_text("check-");
+    card.skill_desc.replace_text("When reviewing");
+    card.skill_body.replace_text("Show the evidence.");
+    let rt = window(card, None);
+    // Electron shared/tune.ts:61.
+    assert!(says(&rt, "A skill needs a name of lower-case words joined by hyphens, one sentence on when to use it, and what it says."));
+    assert!(!item(&rt, "tune-run-all").focusable);
+}

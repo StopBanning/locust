@@ -29,7 +29,7 @@ fn lights(pair: [&str; 2], at: f64, open: f64) -> Vec<Ink> {
     ink(draw_screen_light(
         Shape::new(), &[], Phosphor::Cyan, None, 1.0, None, &pair.map(str::to_owned),
         [-11.5, 0.0], [11.5, 0.0], 1.0, open, open,
-        &|p| [p[0] as f32, p[1] as f32], 1.0, at, 0.0,
+        &|p| [p[0] as f32, p[1] as f32], 1.0, at, 0.0, GlyphInk::older(Phosphor::Cyan),
     ))
 }
 
@@ -49,7 +49,8 @@ fn sweep_thinking_face_in_reduced_motion_draws_and_keeps_its_rest() {
     let snap = || stage.snapshot_bot("test-sweep-thinking", "prompt", FaceActivity::Thinking, None, BotMotionLevel::Full, true, false, true);
     let first = snap();
     assert_eq!(first.s_seconds, 0.0);
-    assert_eq!(first.eyes.as_ref().map(|pair| pair.concat()).as_deref(), Some("••"));
+    // A teammate thinking wears the working face; the dots are one of its beats (TeammateBot.tsx:371, `wornActivity`).
+    assert_eq!(first.eyes.as_ref().map(|pair| pair.concat()).as_deref(), Some(">▮"));
     stage.poll(10.0, true, true, &mut rune::Tx::default());
     let later = snap();
     assert_eq!(later.s_seconds, 0.0);
