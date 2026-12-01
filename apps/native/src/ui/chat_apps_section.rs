@@ -18,7 +18,7 @@ const READ_FAILED: &str = "This setting could not be read. It is unchanged.";
 const CHANGE_FAILED: &str = "This setting could not be changed. It is unchanged.";
 const APPS: [ChatAppId; 3] = [ChatAppId::Discord, ChatAppId::Slack, ChatAppId::Telegram];
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Change {
     Connect,
     Pair,
@@ -154,7 +154,13 @@ fn change_settings(s: &mut State, app: ChatAppId, change: Change) {
 
 fn execute_change(s: &mut State, app: ChatAppId, change: Change) -> Option<ChatAppSettings> {
     // The native host remains the authority if policy changed after the Settings snapshot was read.
-    let allowed = || chat_host::managed_refusal().is_none() && chat_host::settings_available();
+    let allowed = chat_host::managed_refusal().is_none() && chat_host::settings_available();
+    execute_change_with(s, app, change, allowed)
+}
+
+/// `execute_change` once the host has answered whether a change is allowed now.
+fn execute_change_with(s: &mut State, app: ChatAppId, change: Change, allowed: bool) -> Option<ChatAppSettings> {
+    let allowed = || allowed;
     Some(match change {
         Change::Connect => {
             let take = |value: &mut TextEdit| {

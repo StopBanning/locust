@@ -148,3 +148,16 @@ fn pair_another_does_not_renew_against_a_replaced_or_managed_account() {
         }
     }
 }
+
+#[test]
+fn remove_asks_the_host_again_and_a_refusal_removes_nothing() {
+    // ChatAppsSettings.tsx:56-66 -- the main process stays the authority on a change; a Settings snapshot never is.
+    // When the host says no now (policy turned managed, or the host went away after the snapshot), every change is
+    // refused: nothing is removed, renewed, connected or switched.
+    let mut s = State::default();
+    s.chat_apps.discord = paired(PAIRED);
+    for change in [Change::Remove, Change::Pair, Change::Alerts(false)] {
+        assert_eq!(execute_change_with(&mut s, ChatAppId::Discord, change, false), None, "{change:?} went ahead");
+    }
+    assert_eq!(s.chat_apps.discord, paired(PAIRED));
+}
