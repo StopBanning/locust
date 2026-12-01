@@ -364,8 +364,24 @@ fn refresh_pending(s: &mut State) {
     }
 }
 
+/// A row may still be drawn after its source folder or task changed.
+fn current_task<'a>(s: &'a State, task_id: &str) -> Option<&'a CloudTask> {
+    let here = folder(s)?;
+    s.cloud.codex.tasks.iter().find(|task| task.task_id == task_id && task.folder == here)
+}
+
+fn open_task(s: &mut State, task_id: &str, shown_url: &str) {
+    let Some(task) = current_task(s, task_id) else { return };
+    if task.url == shown_url {
+        crate::published_cards::open_web_link(s, shown_url);
+    }
+}
+
 /// Toggle showing a task's diff (`CloudTasks.tsx`'s `show`). Never applies anything.
 fn show_change(s: &mut State, task_id: &str) {
+    if !current_task(s, task_id).is_some_and(|task| matches!(task.status.state, CloudState::Ready | CloudState::Applied)) {
+        return;
+    }
     if s.cloud
         .codex
         .open
@@ -396,7 +412,9 @@ fn show_change(s: &mut State, task_id: &str) {
 
 /// Apply a ready task's change into this folder (`App.tsx:11238-11248`). Called only on the person's click.
 fn apply_task(s: &mut State, task_id: &str) {
-    if s.cloud.codex.applying.is_some() {
+    if s.cloud.codex.applying.is_some()
+        || !current_task(s, task_id).is_some_and(|task| task.status.state == CloudState::Ready)
+    {
         return;
     }
     let Some(store) = s.data.clone() else { return };
@@ -621,19 +639,21 @@ fn open_folder(s: &mut State, path: &str) {
     }
 }
 
+pub(super) fn problem_view(s: &State, p: &Palette) -> Option<El> {
+    let l = crate::look::controls::Look::new(p.dark);
+    s.cloud.codex.problem.as_ref().map(|problem| super::claude_cloud_panel::cloud_note(&l, problem.clone())
+        .key("codex-cloud-problem").role("alert").color(l.c("amber-text")))
+}
+
 /// Codex's section of the cloud panel, drawn under Claude's sessions.
 pub(crate) fn view(s: &State, p: &Palette) -> Option<El> {
     if !codex_side(s) {
         return None;
     }
     let l = crate::look::controls::Look::new(p.dark);
-    let note = |words: String| {
-        text(words)
-            .font(l.ty.body)
-            .color(l.c("text-secondary"))
-            .w_full()
-            .wrap()
-    };
+    use super::claude_cloud_panel::{cloud_note, description, icon_action};
+    use crate::look::{controls::{button, Tone}, icons};
+    let note = |words: String| cloud_note(&l, words);
     let codex = &s.cloud.codex;
     let ordered = newest_first(&codex.tasks);
     let now = chrono::Utc::now();
@@ -646,22 +666,7 @@ pub(crate) fn view(s: &State, p: &Palette) -> Option<El> {
     let mut body = col()
         .key("codex-cloud-tasks")
         .w_full()
-        .gap(10.0)
-        .px(16.0)
-        .py(6.0);
-
-    if let Some(problem) = &codex.problem {
-        body = body.child(
-            text(problem.clone())
-                .key("codex-cloud-problem")
-                .role("alert")
-                .font(l.ty.body)
-                .color(l.c("red-text"))
-                .w_full()
-                .wrap(),
-        );
-    }
-
+        .gap(l.t.px("space-5"));
     if codex.codex_ready == Some(false) {
         body = body.child(note(CODEX_NOT_READY.into()).key("codex-cloud-not-ready"));
     }
@@ -706,12 +711,12 @@ pub(crate) fn view(s: &State, p: &Palette) -> Option<El> {
                                 )
                                 .child(
                                     text(other.repo.clone())
-                                        .font(l.ty.mono)
-                                        .color(l.c("text-secondary"))
+                                        .font(description(&l).mono())
+                                        .color(l.c("text-muted"))
                                         .shrink(),
                                 )
                                 .child(
-                                    crate::look::controls::ghost_button(&l, "Open")
+                                    button(&l, "Open", Tone::Neutral, false)
                                         .key(format!("codex-cloud-env-open-{}", other.id))
                                         .on_press(move |s: &mut State| open_folder(s, &path)),
                                 ),
@@ -721,7 +726,7 @@ pub(crate) fn view(s: &State, p: &Palette) -> Option<El> {
             }
         }
         missing = missing.child(
-            crate::look::controls::ghost_button(&l, "Choose a folder…")
+            icon_action(&l, &icons::FOLDER, "Choose a folder…")
                 .key("codex-cloud-env-choose")
                 .on_press_tx(|_s: &mut State, tx: &mut Tx| crate::home_panel::choose_folder(tx)),
         );
@@ -737,13 +742,14 @@ pub(crate) fn view(s: &State, p: &Palette) -> Option<El> {
     }
 
     for task in ordered {
-        body = body.child(task_row(codex, task, now, &l, p));
+        body = body.child(task_row(s, task, now, &l, p));
     }
 
     Some(body)
 }
 
 fn diff_section(
+    s: &State,
     task_id: &str,
     open: &OpenChange,
     l: &crate::look::controls::Look,
@@ -800,72 +806,24 @@ fn diff_section(
                     .color(l.c("text-secondary")),
             );
         }
-        let mut file_col = col()
-            .key(format!("codex-task-file-{task_id}-{}", file.path))
-            .role("region")
-            .label(format!("Changes to {}", file.path))
-            .w_full()
-            .gap(2.0)
-            .px(8.0)
-            .py(6.0)
-            .radius(l.t.px("radius-control"))
-            .border(1.0, p.hairline)
-            .child(head);
-        for hunk in &file.hunks {
-            let range = if hunk.heading.is_empty() {
-                hunk.range()
-            } else {
-                format!("{} {}", hunk.range(), hunk.heading)
-            };
-            file_col = file_col.child(
-                text(range)
-                    .font(l.ty.mono)
-                    .color(l.c("text-muted"))
-                    .w_full()
-                    .wrap(),
-            );
-            for diff_row in &hunk.rows {
-                let ink = match diff_row.kind {
-                    '+' => p.green,
-                    '-' => p.red,
-                    _ => l.c("text-secondary"),
-                };
-                file_col = file_col.child(
-                    text(format!("{}{}", diff_row.kind, diff_row.text))
-                        .font(l.ty.mono)
-                        .color(ink)
-                        .w_full()
-                        .wrap(),
-                );
-            }
-        }
-        if !file.hunks.is_empty() {
-            let footer = if file.hunks.len() == 1 {
-                "The whole change is shown".into()
-            } else {
-                format!("All {} sections shown", file.hunks.len())
-            };
-            file_col = file_col.child(
-                text(footer)
-                    .font(l.ty.body)
-                    .color(l.c("text-muted"))
-                    .w_full()
-                    .wrap(),
-            );
-        }
-        box_el = box_el.child(file_col);
+        box_el = box_el.child(col().key(format!("codex-task-file-{task_id}-{}", file.path))
+            .role("region").label(format!("Changes to {}", file.path)).w_full().gap(2.0).child(head)
+            .child(crate::diff_view::diff_view(s, crate::diff_view::Place::of(task_id, file), file,
+                false, None, (None, false), None, p)));
     }
     box_el
 }
 
 fn task_row(
-    codex: &CodexCloud,
+    s: &State,
     task: &CloudTask,
     now: chrono::DateTime<chrono::Utc>,
     l: &crate::look::controls::Look,
     p: &Palette,
 ) -> El {
-    use crate::look::controls::{Tone, button, primary_button};
+    use crate::look::{controls::{Tone, button, primary_button}, icons};
+    use super::claude_cloud_panel::{APPLY_HELP, icon_action, task_prompt, task_shell, task_state};
+    let codex = &s.cloud.codex;
     let title = task
         .status
         .title
@@ -878,32 +836,15 @@ fn task_row(
         .open
         .as_ref()
         .is_some_and(|open| open.task_id == task.task_id);
-    let mut el = col()
-        .key(format!("codex-task-{}", task.task_id))
-        .role("group")
-        .label(title.clone())
-        .w_full()
-        .gap(6.0)
-        .px(10.0)
-        .py(10.0)
-        .radius(l.t.px("radius-control"))
-        .border(1.0, p.hairline)
-        .child(
-            text(title)
-                .key(format!("codex-task-title-{}", task.task_id))
-                .font(l.ty.control)
-                .color(l.c("text-primary"))
-                .w_full()
-                .wrap(),
-        )
-        .child(
-            text(line)
-                .key(format!("codex-task-state-{}", task.task_id))
-                .font(l.ty.body)
-                .color(l.c("text-secondary"))
-                .w_full()
-                .wrap(),
-        );
+    let tone = match state {
+        CloudState::Ready | CloudState::Applied => "lime-text",
+        CloudState::Failed => "amber-text",
+        _ => "text-secondary",
+    };
+    let mut el = task_shell(l, &title).key(format!("codex-task-{}", task.task_id))
+        .child(task_prompt(l, title).key(format!("codex-task-title-{}", task.task_id)))
+        .child(task_state(l, line, tone, state == CloudState::Pending)
+            .key(format!("codex-task-state-{}", task.task_id)));
 
     let mut actions = row().w_full().gap(6.0).flex_wrap();
     if state == CloudState::Ready || state == CloudState::Applied {
@@ -914,7 +855,7 @@ fn task_row(
             "Show the change"
         };
         actions = actions.child(
-            button(l, label, Tone::Neutral, false)
+            icon_action(l, &icons::DIFF, label).expanded(showing)
                 .key(format!("codex-task-diff-{}", task.task_id))
                 .on_press(move |s: &mut State| show_change(s, &id)),
         );
@@ -928,20 +869,21 @@ fn task_row(
             "Apply to this folder"
         };
         actions = actions.child(
-            primary_button(l, label, busy)
+            primary_button(l, label, busy).help(APPLY_HELP)
                 .key(format!("codex-task-apply-{}", task.task_id))
                 .on_press(move |s: &mut State| apply_task(s, &id)),
         );
     }
-    let url = task.url.clone();
+    let id = task.task_id.clone();
+    let shown_url = task.url.clone();
     actions = actions.child(
-        button(l, "Open in Codex", Tone::Neutral, false)
+        button(l, "Open in Codex", Tone::Neutral, false).help("The task in Codex, in your browser")
             .key(format!("codex-task-open-{}", task.task_id))
-            .on_press(move |s: &mut State| crate::published_cards::open_web_link(s, &url)),
+            .on_press(move |s: &mut State| open_task(s, &id, &shown_url)),
     );
     el = el.child(actions);
     if showing && let Some(open) = &codex.open {
-        el = el.child(diff_section(&task.task_id, open, l, p));
+        el = el.child(diff_section(s, &task.task_id, open, l, p));
     }
     el
 }
