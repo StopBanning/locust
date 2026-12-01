@@ -203,3 +203,35 @@ fn a_review_file_head_names_its_file_status_and_counts_without_copy_in_the_head(
     assert!(!elements.iter().any(|e| e.parent == Some(head) && e.text.as_deref() == Some("Copy")));
     assert!(elements.iter().any(|e| e.text.as_deref() == Some("+1")));
 }
+
+#[test]
+fn land_it_refuses_when_the_teammates_run_starts_after_the_card_was_drawn() {
+    // ReviewChanges.tsx: land waits while the teammate's run is live (its turn is saved when it ends). The run starts
+    // after the frame drew Land it, so the press lands on the old button before any redraw hides it.
+    let (_dir, s) = fixture(true, None);
+    let mut rt = rendered(s);
+    let store = rt.state.data.clone().unwrap();
+    store.save_json("teammates.json", &serde_json::json!({
+        "schemaVersion": 1, "teammates": [{"teammateId": "tm_codec", "worktree": true}],
+        "missionOwners": {"mission_live": "tm_codec"}, "settings": {}
+    })).unwrap();
+    rt.state.settings_panel.own_copies = Some(crate::own_copies::with_live_missions(vec!["mission_live".into()]));
+    press(&mut rt, "review-land-it");
+    assert!(!job_present(&rt.state), "Land it dispatched while the teammate's run was live");
+    assert!(!rt.state.review.as_ref().unwrap().working);
+}
+
+#[test]
+fn the_header_never_replaces_another_review_that_is_still_writing() {
+    // A land or resolve for another folder is in flight: pressing the header may not drop it for a fresh read.
+    let (_dir, mut s) = fixture(false, None);
+    let r = s.review.as_mut().unwrap();
+    r.folder = PathBuf::from("/a-review-still-writing");
+    r.working = true;
+    let mut rt = rendered(s);
+    press(&mut rt, "review-changes-open");
+    let r = rt.state.review.as_ref().unwrap();
+    assert_eq!(r.folder, PathBuf::from("/a-review-still-writing"), "the working review was replaced");
+    assert!(r.working);
+    assert!(!job_present(&rt.state));
+}
