@@ -58,7 +58,9 @@ pub(crate) fn effort_panel(
         .center()
         .radius(8.0)
         .border(1.0, l.c("border-button"))
-        .child(text("?").key("effort-question-mark").font(rune::TextStyle::new(10.0, 400.0).lh(10.0)).color(l.c("text-muted")))
+        .child(text("?").key("effort-question-mark")
+            .font(type_::SIDEBAR_VS.family(rune::Family::Sans).lh(type_::SIDEBAR_VS.size))
+            .color(l.c("text-muted")))
         .role("img")
         .label(match meaning {
             Some(m) => format!("{name}: {m}"),
@@ -74,7 +76,7 @@ pub(crate) fn effort_panel(
         .child(
             text(format!("{name}{}", if fast { " · Fast" } else { "" }))
                 .key("effort-now")
-                .font(rune::TextStyle { weight: 500.0, ..l.ty.control }.lh(l.ty.control.size * type_::LEADING))
+                .font(l.k.ty.body_medium.lh(l.k.ty.body_medium.size * type_::LEADING))
                 .color(l.c("text-primary")),
         )
         .child(row().grow(1.0))

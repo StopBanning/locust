@@ -114,8 +114,9 @@ fn reset_and_reading_captions_take_their_css_ink_and_space() {
     let read = by_key(&elements, "usage-meters-read");
     let rule = ".lc-agentcard__read";
     ink(read, rule);
-    let font = rune::TextStyle::new(text_size(rule), 400.0)
-        .lh(text_size(rule) * number(declaration(CSS, rule, "line-height")));
+    let font = crate::look::type_::SIDEBAR_CAPTION;
+    assert_eq!(font.size, text_size(rule));
+    let font = font.lh(text_size(rule) * number(declaration(CSS, rule, "line-height")));
     let ch = number(declaration(CSS, rule, "max-width").strip_suffix("ch").unwrap());
     assert!(read.rect[2] <= ch * rune::text::measure("0", &[], font, None).0 + 0.5, "{:?}", read.rect);
 }

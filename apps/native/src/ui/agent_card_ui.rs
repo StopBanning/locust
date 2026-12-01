@@ -40,9 +40,8 @@ pub(super) fn chip_card(s: &State, l: &crate::look::controls::Look, runtime: &st
 /// it the state), a block for each window, and the reading's source.
 fn draw(l: &crate::look::controls::Look, runtime: &str, card: &AgentCard, said: &str, now: chrono::DateTime<chrono::Utc>) -> El {
     // AgentMark's head: shell.css:6849–6880 at Electron 3f8b2e0b2.
-    let caption = l.t.px("text-mono-caption");
-    let name_font = rune::TextStyle { weight: 600.0, ..l.ty.body }
-        .lh(l.ty.body.size * crate::look::type_::LEADING);
+    let state_font = crate::look::type_::SIDEBAR_MONO_CAPTION;
+    let name_font = crate::look::type_::TITLE.lh(l.ty.body.size * crate::look::type_::LEADING);
     let mut head = row().gap(8.0).center_y();
     if let Some(mark) = crate::look::controls::agent_mark(l, runtime, 16.0, l.c("text-secondary")) {
         head = head.child(mark);
@@ -55,7 +54,7 @@ fn draw(l: &crate::look::controls::Look, runtime: &str, card: &AgentCard, said: 
             .child(text(card.name.clone()).key("agent-card-name")
                 .font(name_font).color(l.c("text-name")).truncate())
             .child(text(card.state.clone()).key("agent-card-state")
-                .font(rune::TextStyle::new(caption, 400.0).lh(caption * crate::look::type_::LEADING).mono())
+                .font(state_font.lh(state_font.size * crate::look::type_::LEADING))
                 .color(l.c("green-text")).truncate()),
     );
     let mut body = col().w(232.0).px(12.0).pt(10.0).pb(11.0).gap(9.0).radius(l.t.px("radius-card")).fill(l.c("bg-raised")).border(1.0, l.c("border-card")).border_layout().child(head);
@@ -114,8 +113,8 @@ pub(crate) fn usage_meters<'a>(
 
     // Unlike the inline settings meters, the card has its own types and ink. In particular only the figure is mono;
     // reset/read captions have the same size but inherit the UI font (shell.css:6894–6945 at Electron 3f8b2e0b2).
-    let caption = l.t.px("text-mono-caption");
-    let card_caption = rune::TextStyle::new(caption, 400.0).lh(caption * crate::look::type_::LEADING);
+    let caption = crate::look::type_::SIDEBAR_CAPTION;
+    let card_caption = caption.lh(caption.size * crate::look::type_::LEADING);
     let figure_font = card_caption.mono().features("'tnum' 1");
     for (i, window) in card.windows.iter().enumerate() {
         let meter_key = format!("usage-meter-{i}");
@@ -177,7 +176,7 @@ pub(crate) fn usage_meters<'a>(
         if inline {
             read.font(l.ty.body)
         } else {
-            let font = card_caption.lh(caption * 1.4);
+            let font = card_caption.lh(caption.size * 1.4);
             // CSS ch is the advance of the zero in the current face, not a pixel constant.
             let zero = rune::text::measure("0", &[], font, None).0;
             read.font(font).max_w(30.0 * zero).mt(4.0)

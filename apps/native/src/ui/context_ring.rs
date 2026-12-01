@@ -70,8 +70,8 @@ pub(super) fn breakdown(s: &State, l: &crate::look::controls::Look) -> Option<El
     use locust_core::claude_context::{context_advice, context_categories, context_tokens};
     let breakdown = s.runtime_commands.breakdown.as_ref()?;
     // ContextRing.tsx:120–128 and shell.css:25024–25032. Only the figures, not the names, are mono.
-    let size = l.t.px("text-mono-label");
-    let labels = rune::TextStyle::new(size, 400.0).lh(size * type_::LEADING);
+    let size = type_::AWAY_LINE.size;
+    let labels = type_::AWAY_LINE.family(rune::Family::Sans).lh(size * type_::LEADING);
     let mut rows = col().key("context-breakdown-rows").w_full().gap(l.t.px("space-3")).py(l.t.px("space-3"));
     for (i, category) in context_categories(breakdown).into_iter().enumerate() {
         let free = category.name.eq_ignore_ascii_case("free space");
