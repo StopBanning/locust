@@ -50,8 +50,10 @@ fn pad(l: &Look, selector: &str, index: usize) -> f32 {
     px(l, parts[index.min(parts.len() - 1)])
 }
 
+/// Colours are kept linear, where two dark tones a few steps apart in sRGB differ by under 0.002, so the match is
+/// near exact.
 fn same(a: Color, b: Color) -> bool {
-    (a.r - b.r).abs() < 3e-3 && (a.g - b.g).abs() < 3e-3 && (a.b - b.b).abs() < 3e-3 && (a.a - b.a).abs() < 3e-3
+    (a.r - b.r).abs() < 1e-4 && (a.g - b.g).abs() < 1e-4 && (a.b - b.b).abs() < 1e-4 && (a.a - b.a).abs() < 1e-4
 }
 
 fn near(a: f32, b: f32) -> bool {
