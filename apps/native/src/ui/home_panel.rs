@@ -1738,31 +1738,45 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
             "",
             1,
         );
+        // `.lc-away` (shell.css:7122): `padding: var(--lc-space-3) var(--lc-space-4)`, a `--lc-space-2` gap, a hairline
+        // edge at `--lc-radius-card` on raised. Its head (7132): the heading, the counts, Got it, `--lc-space-3` apart.
+        let heading_ink = l.c("text-secondary");
+        let heading = row()
+            .key("home-away-heading")
+            .gap(l.t.px("space-2"))
+            .center_y()
+            
+            // AwayList.tsx:111 `<Icon name="clock" size={13} />` before the words, in the heading's own colour.
+            .child(crate::look::controls::glyph(&l, &crate::look::icons::CLOCK, 13.0, Some(heading_ink)).key("home-away-clock"))
+            .child(text(away::HEADING.to_owned()).font(type_::GROUP_LABEL).color(heading_ink));
         body = body.child(
             col()
                 .key("home-away")
                 .w_full()
-                .gap(6.0)
-                .padding(10.0)
-                .fill(p.raised)
-                .radius(8.0)
+                .gap(l.t.px("space-2"))
+                .py(l.t.px("space-3"))
+                .px(l.t.px("space-4"))
+                .border(1.0, l.c("border-hairline"))
+                .border_layout()
+                .radius(l.t.px("radius-card"))
+                .fill(l.c("bg-raised"))
                 .child(
                     row()
                         .w_full()
+                        .min_w(0.0)
                         .center_y()
-                        .child(
-                            text(away::HEADING.to_owned())
-                                .font(type_::TITLE)
-                                .color(p.text)
-                                .grow(1.0),
-                        )
-                        .child(text(line).font(type_::LABEL).color(p.muted).grow(1.0))
-                        .child(button(away::GOT_IT, p).on_press(|s: &mut State| mark_away_seen(s))),
+                        .gap(l.t.px("space-3"))
+                        .child(heading)
+                        // `.lc-away__line.lc-mono` (7151): mono at `--lc-text-mono-label`, muted, one line with an ellipsis.
+                        .child(text(line).key("home-away-line").font(type_::AWAY_LINE).color(l.c("text-muted")).truncate().grow(1.0).shrink().min_w(0.0))
+                        // AwayList.tsx:113 `lc-ghostbutton lc-away__seen`.
+                        .child(crate::look::controls::ghost_button(&l, away::GOT_IT).key("home-away-seen").on_press(|s: &mut State| mark_away_seen(s))),
                 )
                 .child({
                     let mut list = col().w_full().gap(4.0);
                     if let Some(blurb) = away::waiting_blurb(counts.waiting) {
-                        list = list.child(text(blurb).font(type_::LABEL).color(p.amber).wrap());
+                        // `.lc-away__waiting` (7165): `--lc-text-body` in `--lc-text-primary`.
+                        list = list.child(text(blurb).key("home-away-waiting").font(type_::AWAY_WAITING).color(l.c("text-primary")).wrap());
                     }
                     // AwayList: failed first, then the routine slots missed, then what ran, six of each at most.
                     let now_ms = chrono::Utc::now().timestamp_millis();
@@ -3338,3 +3352,7 @@ mod home_ready_count_tests;
 #[cfg(test)]
 #[path = "home_team_ported_tests.rs"]
 mod home_team_ported_tests;
+
+#[cfg(test)]
+#[path = "away_board_ported_tests.rs"]
+mod away_board_ported_tests;

@@ -137,6 +137,14 @@ pub const STATE_PILL: TextStyle = TextStyle::new(11.0, 500.0).lh(16.0);
 /// `.lc-hometeam__route` (shell.css:25961 at 3f8b2e0b2, over 7532's `--lc-text-description`): 12px.
 pub const HOME_ROUTE: TextStyle = LABEL;
 
+/// A group's name in the 0.862 rule (shell.css:25913 at 3f8b2e0b2, `.lc-away__heading` among them): the interface face
+/// at 12px, 600, sentence case, no tracking.
+pub const GROUP_LABEL: TextStyle = TextStyle::new(12.0, 600.0);
+/// `.lc-away__line.lc-mono` (shell.css:7151 at 3f8b2e0b2): the mono face at `--lc-text-mono-label` (tokens.css: 10.5px).
+pub const AWAY_LINE: TextStyle = TextStyle::new(10.5, 400.0).mono();
+/// `.lc-away__waiting` (shell.css:7165 at 3f8b2e0b2): `--lc-text-body` (tokens.css: 13.5px) on the body's line.
+pub const AWAY_WAITING: TextStyle = TextStyle::new(13.5, 400.0).lh(13.5 * LEADING);
+
 /// One of the cover sleeper's z's, `.lc-cover__zzz` (shell.css:5183 at 3f8b2e0b2): `font-family: var(--lc-font-mono);
 /// font-weight: 700; line-height: 1`, at `px` (`.lc-cover__zzz i`'s 12, 15 or 18 times `--lc-cover-k`).
 pub fn cover_zzz(px: f32) -> TextStyle {
