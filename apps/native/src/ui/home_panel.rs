@@ -2509,110 +2509,116 @@ const TEMPLATES_NOTE: &str = "Each is an ordinary teammate: rename them, change 
 const AWAY_SHOWN: usize = 6;
 
 pub(super) fn whats_new_settings(s: &State, p: &Palette) -> El {
-    let mut body = col().w_full().gap(8.0).padding(12.0);
+    use crate::look::controls::{self, Look, Tone};
+    let l = Look::new(p.dark);
     if s.home.changelog.is_empty() {
-        return body.child(
-            text(changelog::EMPTY.to_owned())
-                .font(type_::LABEL)
-                .color(p.muted)
-                .wrap(),
-        );
+        // .lc-settings__note (shell.css:12872–12876).
+        return text(changelog::EMPTY.to_owned()).font(type_::BODY).color(l.c("text-secondary")).wrap();
     }
-    for entry in s.home.changelog.iter().take(s.home.changelog_shown) {
-        body = body.child(release_notes(entry, p));
+    // .lc-whatsnew (shell.css:6045–6049).
+    let mut body = col().key("whats-new-list").w_full().mt(8.0);
+    for (index, entry) in s.home.changelog.iter().take(s.home.changelog_shown).enumerate() {
+        body = body.child(release_notes(entry, p, index == 0));
     }
     if s.home.changelog_shown < s.home.changelog.len() {
-        body = body.child(button(changelog::SHOW_OLDER, p).on_press(|s: &mut State| {
-            s.home.changelog_shown =
-                (s.home.changelog_shown + changelog::WHATS_NEW_MORE).min(s.home.changelog.len());
-        }));
+        body = body.child(controls::button(&l, changelog::SHOW_OLDER, Tone::Neutral, false)
+            .key("whats-new-older").self_start().mt(16.0).on_press(|s: &mut State| {
+                s.home.changelog_shown =
+                    (s.home.changelog_shown + changelog::WHATS_NEW_MORE).min(s.home.changelog.len());
+            }));
     }
     body
 }
 
-/// WhatsNew.tsx `ReleaseNotes`: the build's date as its heading (its version when it has none), the version beside it
-/// as a badge, then each group under its label, if it has one, drawn as Markdown.
-fn release_notes(entry: &ChangelogEntry, p: &Palette) -> El {
+/// WhatsNew.tsx ReleaseNotes; shell.css:6051–6104 and the label override at 25947–25952.
+fn release_notes(entry: &ChangelogEntry, p: &Palette, first: bool) -> El {
+    let l = crate::look::controls::Look::new(p.dark);
     let version = entry.version.clone();
     let heading = entry
         .date
         .as_deref()
         .and_then(changelog::changelog_date)
         .unwrap_or_else(|| format!("Version {version}"));
-    let mut notes = col().w_full().gap(4.0).key(format!("release-{version}")).child(
-        row()
-            .w_full()
-            .gap(8.0)
-            .center_y()
-            .child(text(heading).font(type_::TITLE).color(p.text).key(format!("release-date-{version}")))
-            .child(
-                text(version.clone())
-                    .font(type_::LABEL.mono())
-                    .color(p.secondary)
-                    .px(6.0)
-                    .py(1.0)
-                    .radius(4.0)
-                    .fill(p.field)
-                    .key(format!("release-version-{version}")),
-            ),
+    let mut notes = col().w_full().gap(8.0).pt(if first { 8.0 } else { 25.0 }).pb(24.0)
+        .key(format!("release-{version}"));
+    if !first {
+        notes = notes.border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline"));
+    }
+    let prose = l.t.px("text-prose");
+    notes = notes.child(
+        row().w_full().gap(16.0).items_end().justify_between()
+            .child(text(heading).font(rune::TextStyle::new(prose, 600.0).lh(prose * type_::LEADING))
+                .color(l.c("text-primary")).wrap().shrink().key(format!("release-date-{version}")))
+            .child(text(version.clone()).font(type_::BODY.mono()).color(l.c("text-secondary"))
+                .px(7.0).py(3.0).radius(l.t.px("radius-control"))
+                .fill(l.c("bg-raised")).border(1.0, l.c("border-card")).key(format!("release-version-{version}"))),
     );
     for (index, group) in entry.groups.iter().enumerate() {
+        let mut section = col().gap(4.0).w_full();
         if let Some(label) = &group.label {
-            notes = notes.child(
-                text(label.clone())
-                    .font(type_::LABEL.mono())
-                    .color(p.secondary)
-                    .padding(2.0)
-                    .key(format!("release-label-{version}-{index}")),
-            );
+            section = section.child(text(label.clone()).font(type_::FACT_LABEL.lh(12.0 * type_::LEADING)).color(l.c("text-secondary"))
+                .mt(4.0).key(format!("release-label-{version}-{index}")));
         }
-        // WhatsNew.tsx draws each group through AgentText: its Markdown, never the raw `**`.
-        notes = notes.child(col().w_full().padding(2.0).child(rune_kit::Markdown::new(group.text.clone()).selectable(true).render(&markdown_style(p)).w_full()));
+        // AgentText is outside a reply column here. Raw paragraphs and lists retain Chromium's
+        // block margins of 1em in the inherited 13.5px body face (WhatsNew.tsx:49–51, shell.css:24–30,17155–17157).
+        let body = rune::TextStyle::new(13.5, 400.0).lh(13.5 * type_::LEADING);
+        let style = markdown_style(p)
+            .text(l.c("text-secondary"))
+            .body_font(body)
+            .block_flow(rune_kit::markdown::BlockFlow {
+                para: [13.5; 2],
+                list: [13.5; 2],
+                heading: [4.0, 0.0],
+                ..Default::default()
+            });
+        notes = notes.child(section.child(rune_kit::Markdown::new(group.text.clone())
+            .selectable(true).render(&style).w_full()));
     }
     notes
 }
 
 pub(super) fn splash_view(s: &State, p: &Palette) -> El {
-    let mut body = col()
-        .key("whats-new-splash")
-        .label(changelog::SPLASH_TITLE)
-        .w(420.0)
-        .gap(10.0)
-        .padding(16.0)
-        .fill(p.raised)
-        .radius(10.0)
-        .child(
-            row()
-                .w_full()
-                .child(
-                    text(changelog::SPLASH_TITLE.to_owned())
-                        .font(type_::TITLE)
-                        .color(p.text)
-                        .grow(1.0),
-                )
-                .child(button("Close", p).on_press(|s: &mut State| {
-                    s.home.splash_open = false;
-                    s.home.seen_version = Some(s.home.current_version.clone());
-                })),
-        );
-    for entry in &s.home.splash_entries {
-        body = body.child(release_notes(entry, p));
+    use crate::look::controls::{self, Look, Tone};
+    let l = Look::new(p.dark);
+    // The later .lc-dialog wins the width over .lc-whatsnew__splash at equal specificity
+    // (shell.css:6112–6114,10705–10717). The 1px edge consumes layout space in CSS.
+    let mut panel = col().key("whats-new-splash").role("dialog").label(changelog::SPLASH_TITLE)
+        .w(560.0).shrink().mx(16.0).my(16.0).padding(1.0).radius(14.0)
+        .fill(l.c("bg-raised-2")).border(1.0, l.c("dialog-edge"))
+        .box_shadow(rune::Shadow { y: 1.0, color: l.c("dialog-highlight"), inset: true, ..Default::default() });
+    for shadow in l.t.shadows("shadow-palette") {
+        panel = panel.box_shadow(shadow);
     }
-    body.child(
-        row()
-            .gap(8.0)
-            .child(button(changelog::SEE_EVERY, p).on_press(|s: &mut State| {
-                s.home.splash_open = false;
-                s.home.seen_version = Some(s.home.current_version.clone());
+    let close = row().key("whats-new-close").label("Close").role("button").focusable(true)
+        .size(28.0, 28.0).center().radius(l.t.px("radius-button"))
+        .hover(l.c("hover-surface-strong")).group_color(l.c("text-primary")).hover_group()
+        .focus_ring(2.0, 2.0, l.c("focus-ring"))
+        .child(controls::glyph(&l, &crate::look::icons::CLOSE, 14.0, Some(l.c("text-muted"))))
+        .on_press(close_whats_new);
+    let head = row().key("whats-new-head").w_full().min_h(56.0).pl(20.0).pr(12.0).py(12.0)
+        .gap(10.0).center_y().justify_between().border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
+        .child(text(changelog::SPLASH_TITLE.to_owned()).font(rune::TextStyle::new(15.0, 600.0).lh(15.0 * type_::LEADING).tracking(-0.15))
+            .color(l.c("text-name")).shrink().wrap())
+        .child(close);
+    let body = col().key("whats-new-body").w_full().padding(18.0).gap(18.0).min_h(0.0).shrink()
+        .scroll(ScrollSpec { stick_bottom: false })
+        .children(s.home.splash_entries.iter().enumerate().map(|(index, entry)| release_notes(entry, p, index == 0)));
+    let foot = row().key("whats-new-foot").w_full().gap(10.0).pl(20.0).pr(16.0).pt(13.0).pb(12.0).center_y()
+        .fill(l.c("bg-raised")).border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline"))
+        .child(controls::button(&l, changelog::SEE_EVERY, Tone::Neutral, false).key("whats-new-all")
+            .on_press(|s: &mut State| {
+                close_whats_new(s);
                 crate::settings_panel::open(s);
                 s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::WhatsNew);
                 refresh_changelog(s);
             }))
-            .child(primary(changelog::GOT_IT, p).on_press(|s: &mut State| {
-                s.home.splash_open = false;
-                s.home.seen_version = Some(s.home.current_version.clone());
-            })),
-    )
+        .child(controls::primary_button(&l, changelog::GOT_IT, false).key("whats-new-got-it").on_press(close_whats_new));
+    panel.child(head).child(body).child(foot)
+}
+
+fn close_whats_new(s: &mut State) {
+    s.home.splash_open = false;
+    s.home.seen_version = Some(s.home.current_version.clone());
 }
 
 pub(super) fn home_scene(s: &mut State) {
@@ -3356,3 +3362,7 @@ mod home_team_ported_tests;
 #[cfg(test)]
 #[path = "away_board_ported_tests.rs"]
 mod away_board_ported_tests;
+
+#[cfg(test)]
+#[path = "whats_new_port_tests.rs"]
+mod whats_new_port_tests;
