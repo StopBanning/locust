@@ -624,66 +624,101 @@ mod chip_port_tests;
 pub(super) fn news_banner(s: &State, p: &Palette) -> Option<El> {
     let news = s.pr.news.as_ref()?;
     let teammate_name = selected_conversation(s).map(|(t, _)| t.name.as_str());
-    Some(news_banner_view(news, teammate_name, p))
+    Some(news_banner_view(
+        news,
+        teammate_name,
+        crate::composer_wiring::conversation_draft_key(s),
+        p,
+    ))
 }
 
-pub(super) fn news_banner_view(
+fn news_banner_view(
     news: &PullRequestNews,
     teammate_name: Option<&str>,
+    draft_key: Option<String>,
     p: &Palette,
 ) -> El {
     let l = crate::look::controls::Look::new(p.dark);
-    let (border, fill) = if news.needs_work {
-        ("amber-border", "amber-tint")
+    // PullRequestNewsBanner.tsx:24–39 and shell.css:8208–8227,8640–8666.
+    let (border, fill, ink) = if news.needs_work {
+        ("amber-border", l.c("amber-tint"), "amber-text")
     } else {
-        ("border-card", "bg-raised")
+        ("border-card", rune::Color::TRANSPARENT, "text-muted")
     };
-    let mut actions = row().gap(6.0).center_y();
+    let mut actions = row().key("pr-news-actions").gap(l.t.px("space-2")).items_start().flex_wrap().shrink();
     if news.needs_work {
         let ask_label = match teammate_name {
             Some(name) => format!("Ask {name} to fix it"),
             None => "Ask to fix it".to_owned(),
         };
-        let ask_text = pull_request_ask(news);
+        let ask_news = news.clone();
         actions = actions.child(
             crate::look::controls::button(&l, &ask_label, crate::look::controls::Tone::Neutral, false)
+                .border_layout()
                 .key("pr-news-ask")
                 .on_press(move |s: &mut State| {
-                    s.draft.replace_text(&ask_text);
+                    // A new watch result or a conversation switch can land before the old press.
+                    if s.pr.news.as_ref() != Some(&ask_news)
+                        || crate::composer_wiring::conversation_draft_key(s) != draft_key
+                    {
+                        return;
+                    }
+                    s.draft.replace_text(&pull_request_ask(&ask_news));
                     s.draft.focused = true;
                 }),
         );
     }
-    let open_url = news.url.clone();
+    let open_news = news.clone();
+    let dismiss_news = news.clone();
     actions = actions
         .child(
             crate::look::controls::button(&l, "Open on GitHub", crate::look::controls::Tone::Neutral, false)
+                .border_layout()
                 .key("pr-news-open")
-                .on_press(move |s: &mut State| open_github_url(s, &open_url)),
+                .on_press(move |s: &mut State| {
+                    if s.pr.news.as_ref() == Some(&open_news) {
+                        open_github_url(s, &open_news.url);
+                    }
+                }),
         )
         .child(
-            crate::look::controls::button(&l, "Dismiss", crate::look::controls::Tone::Neutral, false)
+            // shell.css:11272–11287: the 32-point transparent Dismiss, not a filled .lc-button.
+            crate::look::controls::ghost_button(&l, "Dismiss")
+                .hover(l.c("hover-surface-strong"))
+                .hover_border(l.c("hover-border"))
+                .border_layout()
                 .key("pr-news-dismiss")
-                .on_press(|s: &mut State| {
-                    s.pr.news = None;
+                .on_press(move |s: &mut State| {
+                    if s.pr.news.as_ref() == Some(&dismiss_news) {
+                        s.pr.news = None;
+                    }
                 }),
         );
 
+    // The workroom supplies the measured thread width and 8-point sibling gap (thread_view.rs:454,1068).
     row()
         .key("pr-news-banner")
+        .role("status")
+        .live_region(rune::LiveRegion::Polite)
         .w_full()
-        .px(12.0)
-        .py(8.0)
-        .gap(10.0)
+        .max_w(840.0)
+        .self_center()
+        .px(l.t.px("space-5"))
+        .py(l.t.px("space-4"))
+        .gap(l.t.px("space-4"))
         .center_y()
-        .radius(l.t.px("radius-card"))
-        .fill(l.c(fill))
+        .flex_wrap()
+        .radius(l.t.px("radius-button"))
+        .fill(fill)
         .border(1.0, l.c(border))
+        .border_layout()
         .child(
             text(format!("Pull request #{}: {}.", news.number, news.said))
-                .font(type_::LABEL)
-                .color(l.c("text-primary"))
+                .key("pr-news-said")
+                .font(type_::BODY)
+                .color(l.c(ink))
                 .grow(1.0)
+                .min_w(0.0)
                 .shrink()
                 .wrap(),
         )
@@ -1053,7 +1088,7 @@ mod tests {
             needs_work: true,
         };
         let n1 = news.clone();
-        let rt1 = render_tree(move |_| news_banner_view(&n1, Some("Wren"), &Palette::new(true)));
+        let rt1 = render_tree(move |_| news_banner_view(&n1, Some("Wren"), None, &Palette::new(true)));
         let t1 = collect_text(&rt1);
         assert!(t1.contains("Pull request #12: 1 of 3 checks did not pass."));
         assert!(t1.contains("Ask Wren to fix it"));
@@ -1068,7 +1103,7 @@ mod tests {
             needs_work: false,
             ..news
         };
-        let rt2 = render_tree(move |_| news_banner_view(&approved, Some("Wren"), &Palette::new(true)));
+        let rt2 = render_tree(move |_| news_banner_view(&approved, Some("Wren"), None, &Palette::new(true)));
         let t2 = collect_text(&rt2);
         assert!(!t2.contains("to fix it"));
         assert!(t2.contains("Open on GitHub"));
