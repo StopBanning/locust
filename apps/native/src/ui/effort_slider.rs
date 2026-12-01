@@ -51,13 +51,16 @@ pub(crate) fn effort_panel(
         Some(m) => format!("{name}: {m}"),
         None => "How hard the model thinks before it answers".to_owned(),
     };
+    // shell.css:18330–18340: this is a 10px sans glyph, not a mono label.
     let what = row()
         .key("effort-what")
         .size(16.0, 16.0)
         .center()
         .radius(8.0)
         .border(1.0, l.c("border-button"))
-        .child(text("?").font(l.ty.mono).color(l.c("text-muted")))
+        .child(text("?").key("effort-question-mark")
+            .font(type_::SIDEBAR_VS.family(rune::Family::Sans).lh(type_::SIDEBAR_VS.size))
+            .color(l.c("text-muted")))
         .role("img")
         .label(match meaning {
             Some(m) => format!("{name}: {m}"),
@@ -66,14 +69,14 @@ pub(crate) fn effort_panel(
     let what = crate::hover::tip(s, l, "effort-what", &what_label, what);
     let head = row()
         .key("effort-head")
-        .w_full()
+        .w(EFFORT_TRACK_WIDTH)
         .gap(6.0)
         .center_y()
-        .child(text("Effort").key("effort-label").font(l.ty.control).color(l.c("text-muted")))
+        .child(text("Effort").key("effort-label").font(l.ty.control.lh(l.ty.control.size * type_::LEADING)).color(l.c("text-muted")))
         .child(
             text(format!("{name}{}", if fast { " · Fast" } else { "" }))
                 .key("effort-now")
-                .font(l.ty.control)
+                .font(l.k.ty.body_medium.lh(l.k.ty.body_medium.size * type_::LEADING))
                 .color(l.c("text-primary")),
         )
         .child(row().grow(1.0))
@@ -82,8 +85,8 @@ pub(crate) fn effort_panel(
         .key("effort-ends")
         .w(EFFORT_TRACK_WIDTH)
         .justify_between()
-        .child(text("Faster").font(l.ty.body).color(l.c("text-muted")))
-        .child(text("Smarter").font(l.ty.body).color(l.c("text-muted")));
+        .child(text("Faster").font(l.ty.body.lh(l.ty.body.size * type_::LEADING)).color(l.c("text-muted")))
+        .child(text("Smarter").font(l.ty.body.lh(l.ty.body.size * type_::LEADING)).color(l.c("text-muted")));
 
     // The track, the fill up to the thumb, a dot at every stop, the thumb.
     let mut scale_el = el()
@@ -119,6 +122,8 @@ pub(crate) fn effort_panel(
     scale_el = scale_el
         .role("slider")
         .label("Reasoning effort")
+        .focus_ring(2.0, 0.0, l.c("focus-ring"))
+        .cursor(if count < 2 { rune::Cursor::Default } else if held.is_some() { rune::Cursor::Grabbing } else { rune::Cursor::Pointer })
         .range_value(index as f64, 0.0, count.saturating_sub(1) as f64)
         .range_step(1.0)
         .a11y_value(effort_name(bases.get(index).map(String::as_str).unwrap_or(&level)));
@@ -166,16 +171,17 @@ pub(crate) fn effort_panel(
 
     let mut panel = col()
         .key("effort-panel")
-        .w_full()
+        .w(EFFORT_TRACK_WIDTH)
         .gap(8.0)
         .role("group")
         .label("Reasoning effort")
         .child(head)
-        .child(ends)
-        .child(scale_el);
+        // .lc-effortpanel__ends subtracts 4px from the normal 8px gap (shell.css:18344–18349).
+        .child(col().gap(4.0).child(ends).child(scale_el));
     if scale.has_fast {
         let (levels, pick, fast_base) = (supported.to_vec(), pick.clone(), base.clone());
-        let switch = row()
+        // shell.css:18486–18508. The on selector follows :hover, so the on edge stays lime.
+        let mut switch = row()
             .key("effort-fast")
             .w(EFFORT_TRACK_WIDTH)
             .justify_between()
@@ -184,21 +190,30 @@ pub(crate) fn effort_panel(
             .py(6.0)
             .px(8.0)
             .radius(l.t.px("radius-control"))
-            .border(1.0, l.c("border-control"))
-            .child(text("Fast variant").font(l.ty.body).color(l.c("text-secondary")))
-            .child(crate::look::controls::switch(l, fast, "Fast variant", false).a11y_hidden())
+            .border(1.0, l.c(if fast { "lime-border" } else { "border-control" })).border_layout()
+            .fill(if fast { l.c("lime-tint") } else { rune::Color::TRANSPARENT })
+            .child(text("Fast variant").key("effort-fast-label").font(l.ty.body.lh(l.ty.body.size * type_::LEADING))
+                .color(l.c(if fast { "lime-text" } else { "text-secondary" })))
+            .child(crate::look::controls::switch(l, fast, "Fast variant", false).focusable(false).a11y_hidden())
             .role("switch")
             .label("Fast variant")
             .checked(fast)
+            .focusable(true)
             .on_press(move |s: &mut State| {
                 if let Some(level) = join_effort(&fast_base, !fast, &levels) {
                     pick(s, level);
                 }
             });
+        if !fast { switch = switch.hover_border(l.c("border-hover")); }
         panel = panel.child(switch);
     }
     if let Some(foot) = effort_footer(runtime) {
-        panel = panel.child(text(foot).key("effort-footer").font(l.ty.body).color(l.c("text-muted")));
+        // This is the picker slot (Composer.tsx:2908), not the standalone .lc-effortpanel.
+        // The unqualified .lc-menu__foot sets 8px/12px padding here (shell.css:18148–18154).
+        panel = panel.child(col().key("effort-footer").w_full().py(8.0).px(12.0)
+            .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout()
+            .child(text(foot).key("effort-footer-copy").font(l.ty.body.lh(l.ty.body.size * type_::LEADING))
+                .color(l.c("text-muted")).wrap()));
     }
     panel
 }

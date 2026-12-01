@@ -11,6 +11,7 @@ fn ready(commands: &BTreeMap<String, Vec<CommandInfo>>) -> OfferInput<'_> {
     OfferInput { runtime: Some("claude"), next_runtime: "claude", runtime_name: "Claude Code", commands, running: false, queued: false, elsewhere: false }
 }
 
+// case: is offered for a conversation whose runtime lists /compact
 #[test]
 fn compact_now_is_offered_for_a_conversation_whose_runtime_lists_compact() {
     let claude = lists("claude", &["compact"]);
@@ -23,6 +24,7 @@ fn compact_now_is_offered_for_a_conversation_whose_runtime_lists_compact() {
     assert_eq!(compact_offer(&input), Some(CompactOffer::Ready));
 }
 
+// case: is not offered where the runtime lists no /compact, or the message would go elsewhere
 #[test]
 fn compact_now_is_not_offered_where_the_runtime_lists_no_compact_or_the_message_would_go_elsewhere() {
     let init_only = lists("claude", &["init"]);
@@ -50,6 +52,7 @@ fn compact_now_waits_in_line_behind_a_running_turn_as_a_message_sent_then_does()
     assert_eq!(after_turn("Claude Code"), "Waits until Claude Code finishes this turn, then summarizes the conversation so far.");
 }
 
+// case: says why it cannot, with a message already waiting or another model picked
 #[test]
 fn compact_now_says_why_it_cannot_with_a_message_already_waiting_or_another_model_picked() {
     let claude = lists("claude", &["compact"]);

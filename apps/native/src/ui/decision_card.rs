@@ -8,6 +8,26 @@ use locust_core::protocol_tags::{self, DecisionOption, DecisionRequest};
 pub(super) fn active_decision(
     s: &State,
 ) -> Option<(Option<String>, &'static str, DecisionRequest)> {
+    let decision = current_decision(s)?;
+    Some((decision.teammate_name, decision_standing(s), decision.request))
+}
+
+/// The identity captured by a drawn button. The same words may appear in another thread or on a later turn.
+#[derive(PartialEq, Eq)]
+struct DecisionSource {
+    teammate_id: String,
+    conversation_id: Option<String>,
+    tip: Option<String>,
+    turn_start: usize,
+}
+
+struct CurrentDecision {
+    source: DecisionSource,
+    teammate_name: Option<String>,
+    request: DecisionRequest,
+}
+
+fn current_decision(s: &State) -> Option<CurrentDecision> {
     if turn_running(s) || s.flight.is_some() || s.sending.is_pending() || s.pending_approval.is_some()
     {
         return None;
@@ -51,8 +71,13 @@ pub(super) fn active_decision(
     } else {
         Some(teammate.name.clone())
     };
-    let standing = decision_standing(s);
-    Some((teammate_name, standing, request))
+    let source = DecisionSource {
+        teammate_id: teammate.id.clone(),
+        conversation_id: conversation.conversation_id.clone(),
+        tip: s.ledger.as_ref().map(|pane| pane.snapshot.tip.clone()),
+        turn_start,
+    };
+    Some(CurrentDecision { source, teammate_name, request })
 }
 
 /// What may honestly be said about the workspace (`missionView.ts` `decisionStanding`).
@@ -66,7 +91,7 @@ pub(super) fn decision_standing(s: &State) -> &'static str {
     locust_core::decision_standing::decision_standing(sandbox, events)
 }
 
-pub(super) fn answer_decision(s: &mut State, option: &DecisionOption, tx: &mut Tx) {
+fn answer_decision(s: &mut State, option: &DecisionOption, tx: &mut Tx) {
     if turn_running(s) || s.flight.is_some() || s.sending.is_pending() || s.pending_approval.is_some()
     {
         return;
@@ -135,13 +160,24 @@ pub(super) fn handle_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
+fn answer_drawn_choice(s: &mut State, drawn: &CurrentDecision, index: usize, tx: &mut Tx) {
+    // Electron answers the completed mission that drew the card (App.tsx:10629–10638). Rune can still deliver a
+    // release from that old element after the selection, latest turn or pending request changes.
+    let Some(current) = current_decision(s) else { return };
+    if current.source != drawn.source || current.request != drawn.request {
+        return;
+    }
+    answer_decision(s, &current.request.options[index], tx);
+}
+
 pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
-    let (teammate_name, standing, request) = active_decision(s)?;
+    let decision = std::sync::Arc::new(current_decision(s)?);
+    let standing = decision_standing(s);
     let l = crate::look::controls::Look::new(p.dark);
     // The card grows with the reply (shell.css `.lc-decision__*`): the question and notes at `--lc-text-ask`, the labels
     // at `--lc-text-said`, the foot at `--lc-text-ask-foot`.
     let sizes = locust_core::workspace_settings::ask_sizes(&s.settings_panel.settings.reply_size);
-    let title = decision_title(teammate_name.as_deref());
+    let title = decision_title(decision.teammate_name.as_deref());
 
     // shell.css:1697–1711, 9461–9466. Rune's row API can wrap, but does not expose baseline alignment.
     let card_gap = l.t.px("space-4");
@@ -166,8 +202,8 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
             .color(l.c("text-muted")).wrap_anywhere().shrink());
 
     let mut options_col = col().key("decision-options").w_full().gap(l.t.px("space-3"));
-    for (index, option) in request.options.iter().enumerate() {
-        let opt = option.clone();
+    for (index, option) in decision.request.options.iter().enumerate() {
+        let drawn = decision.clone();
         let number = (index + 1).to_string();
         let mut body = col().grow(1.0).min_w(0.0).gap(2.0)
             .child(text(option.label.clone())
@@ -213,7 +249,7 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
             .role("button")
             .label(option.label.clone())
             .child(body)
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| answer_decision(s, &opt, tx));
+            .on_press_tx(move |s: &mut State, tx: &mut Tx| answer_drawn_choice(s, &drawn, index, tx));
         options_col = options_col.child(btn);
     }
 
@@ -240,7 +276,7 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
         card
             .child(head)
             .child(
-                text(request.question)
+                text(decision.request.question.clone())
                     .key("decision-question")
                     .font(decision_text(sizes.ask))
                     .color(l.c("text-secondary"))
