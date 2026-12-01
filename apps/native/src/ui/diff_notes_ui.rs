@@ -260,15 +260,6 @@ pub(super) fn take_into(s: &mut State, message: String) -> String {
     diff_notes::with_diff_notes(&message, &notes)
 }
 
-fn outcome_color(outcome: NoteOutcome, p: &Palette) -> Color {
-    match outcome {
-        NoteOutcome::Line => p.green,
-        NoteOutcome::File => p.amber,
-        NoteOutcome::Deleted => p.red,
-        NoteOutcome::Untouched => p.muted,
-    }
-}
-
 /// A sent message's notes drawn under it: each with where it was (relative to the folder, the whole path on hover),
 /// what became of it once the turn finished (`edited.is_some()`), optional quoted code, and what the person wrote.
 pub(super) fn sent_notes(
@@ -277,53 +268,88 @@ pub(super) fn sent_notes(
     folder: Option<&str>,
     p: &Palette,
 ) -> El {
+    let l = crate::look::controls::Look::new(p.dark);
+    // `.lc-sentnotes` (shell.css:1062-1071): one card at the right, at most 560 wide, 4 under the bubble, the card's
+    // edge and corners on the raised ground; the notes are its rows.
     let mut list = col()
-        .gap(6.0)
         .key("sent-notes")
-        .label(diff_notes::diff_notes_tile(notes.len()));
+        .label(diff_notes::diff_notes_tile(notes.len()))
+        .self_end()
+        .w_full()
+        .max_w(SENT_NOTES_MAX_W)
+        .mt(l.t.px("space-2"))
+        .radius(l.t.px("radius-card"))
+        .fill(l.c("bg-raised"))
+        .border(1.0, l.c("border-card"))
+        .clip_rounded(l.t.px("radius-card"));
     for (i, note) in notes.iter().enumerate() {
         let shown = diff_notes::shown_path(&note.path, folder);
         let place = match note.line {
             Some(n) => format!("{shown}:{n}"),
             None => shown,
         };
+        // `.lc-sentnote__head` (shell.css:1085-1090): the place at the left and what became of it at the right, 8
+        // apart. `.lc-sentnote__place` (:1092-1099): mono caption, muted, one line ending in "…".
         let mut head = row()
-            .gap(8.0)
+            .key(format!("sent-note-head-{i}"))
+            .w_full()
+            .gap(l.t.px("space-4"))
             .center_y()
+            .justify_between()
             .child(
                 text(place)
-                    .font(type_::LABEL.mono())
-                    .color(p.muted)
+                    .font(l.ty.mono)
+                    .color(l.c("text-muted"))
+                    .truncate()
+                    .shrink()
+                    .min_w(0.0)
                     .key(format!("sent-note-place-{i}"))
                     .label(note.path.clone()),
             );
         if let Some(files) = edited {
             let outcome = diff_notes::note_outcome(note, files);
             let words = diff_notes::note_outcome_words(outcome);
+            // `.lc-sentnote__outcome` (shell.css:1101-1109): plain words at the caption size in the face around them,
+            // muted, green only when the line itself changed.
+            let ink = if outcome == NoteOutcome::Line { l.c("green-text") } else { l.c("text-muted") };
             head = head.child(
-                el().px(6.0)
-                    .py(1.5)
-                    .radius(4.0)
-                    .fill(p.raised)
-                    .border(1.0, p.hairline)
+                text(words)
                     .key(format!("sent-note-outcome-{i}"))
-                    .child(text(words).font(type_::LABEL).color(outcome_color(outcome, p))),
+                    .font(rune::TextStyle { size: l.t.px("text-mono-caption"), ..l.ty.body })
+                    .color(ink),
             );
         }
-        let mut card = col().gap(2.0).child(head);
+        // `.lc-sentnote` (shell.css:1073-1083): 8 by 12, 4 between its parts, a hairline above every row but the first.
+        let mut card = col()
+            .key(format!("sent-note-{i}"))
+            .w_full()
+            .gap(l.t.px("space-2"))
+            .py(l.t.px("space-4"))
+            .px(l.t.px("space-5"))
+            .child(head);
+        if i > 0 {
+            card = card.border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline"));
+        }
         if let Some(code) = note.code.as_deref().filter(|c| !c.trim().is_empty()) {
+            // `.lc-sentnote__code` (shell.css:1111-1118): mono caption in text-secondary, one line.
             card = card.child(
                 text(code.to_owned())
-                    .font(type_::LABEL.mono())
-                    .color(p.secondary)
+                    .key(format!("sent-note-code-{i}"))
+                    .font(l.ty.mono)
+                    .color(l.c("text-secondary"))
+                    .self_start()
                     .truncate(),
             );
         }
-        card = card.child(text(note.text.clone()).font(type_::BODY).color(p.text).wrap());
+        // `.lc-sentnote__text` (shell.css:1120-1124): 13 in text-primary.
+        card = card.child(text(note.text.clone()).key(format!("sent-note-text-{i}")).font(l.ty.body).color(l.c("text-primary")).self_start().wrap());
         list = list.child(card);
     }
     list
 }
+
+/// `.lc-sentnotes { width: min(78%, 560px) }` (shell.css:1064): the card's widest.
+const SENT_NOTES_MAX_W: f32 = 560.0;
 
 #[cfg(test)]
 mod tests {
@@ -808,3 +834,7 @@ deleted file mode 100644
         assert!(rt_other.find("diff-note-add-src/app.ts:add::11").is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "diff_notes_ui_sent_tests.rs"]
+mod diff_notes_ui_sent_tests;
