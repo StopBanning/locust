@@ -102,6 +102,14 @@ pub(super) struct RoomsState {
     pub confirming_remove: bool,
     pub renaming: bool,
     pub rename_draft: TextEdit,
+    /// The rename field has held the caret since it opened, so losing it is a person leaving it (`onBlur`).
+    pub rename_had_focus: bool,
+    /// The pointer is on the room's name (`.lc-room__name:hover`, its underline).
+    pub name_hovered: bool,
+    /// A post is on its way (RoomScreen.tsx `busy` around `post`): the composer's note says "Posting…".
+    pub posting: bool,
+    /// The face in a post's head under the pointer (`.lc-posthead__face:hover`).
+    pub hovered_face: Option<String>,
     pub open_task_menu: Option<String>,
     pub assigning_task: Option<String>,
     pub adding_task: bool,
@@ -734,6 +742,9 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
 fn poll_at(s: &mut State, tx: &mut Tx, now_ms: i64) -> bool {
     let mut changed = false;
     let mut need_refresh = false;
+    if rename_left(s) {
+        changed = true;
+    }
 
     let notices = locust_core::engine_api::api().room_notices();
     if !notices.is_empty() {
@@ -759,6 +770,7 @@ fn poll_at(s: &mut State, tx: &mut Tx, now_ms: i64) -> bool {
 
     if let Some(res) = s.rooms.action_job.take() {
         changed = true;
+        s.rooms.posting = false;
         match res {
             Ok(RoomActionOutcome::Created { room, snapshot }) => {
                 apply_snapshot(s, snapshot);
@@ -937,6 +949,7 @@ pub(super) fn submit_post(s: &mut State) {
     let peer_links = peer_links_from_state(s);
     s.rooms.notice = None;
     s.rooms.error = None;
+    s.rooms.posting = true;
     s.rooms.action_job.request((), move |()| {
         let outcome = rooms::post_to_room(&store, &room_id, &text, to.as_deref())?;
         let snapshot = load_snapshot_for(&store, &live_ids, &peer_links)?;
@@ -1234,95 +1247,174 @@ fn new_room_card(s: &State, l: &Look) -> El {
         .child(action)
 }
 
+/// Pressing the room's name (RoomScreen.tsx:901-909 `setRenaming(true)`): a field in its place, holding the name.
+pub(super) fn start_rename(s: &mut State, name: &str) {
+    s.rooms.menu_open = false;
+    s.rooms.confirming_remove = false;
+    s.rooms.renaming = true;
+    s.rooms.rename_had_focus = false;
+    s.rooms.rename_draft.replace_text(name);
+    s.rooms.rename_draft.focused = true;
+}
+
+/// Enter in the field, or leaving it (RoomScreen.tsx:886-897): it closes, and a new name that is not empty and not the
+/// same is kept.
+pub(super) fn keep_rename(s: &mut State, room_id: &str) {
+    if !s.rooms.renaming {
+        return;
+    }
+    let next = s.rooms.rename_draft.text.trim().to_owned();
+    s.rooms.renaming = false;
+    s.rooms.rename_had_focus = false;
+    let current = s.rooms.rooms.iter().find(|r| r.room_id == room_id).map(|r| r.name.clone());
+    if !next.is_empty() && current.as_deref() != Some(next.as_str()) {
+        submit_rename(s, room_id.to_owned());
+    }
+}
+
+/// The rename field losing the caret is `onBlur`: the same as Enter. Returns whether it closed.
+pub(super) fn rename_left(s: &mut State) -> bool {
+    if !s.rooms.renaming {
+        return false;
+    }
+    if s.rooms.rename_draft.focused {
+        s.rooms.rename_had_focus = true;
+        return false;
+    }
+    if !s.rooms.rename_had_focus {
+        return false;
+    }
+    let RoomView::Room(id) = s.rooms.active.clone() else { return false };
+    keep_rename(s, &id);
+    true
+}
+
+/// `.lc-button` (shell.css:686-719) holding a 13-point icon and no words: 30 high, 12 across, the control's edge and
+/// ground, the hover surface under the pointer; `.is-active` takes the lime edge, tint and ink.
+fn icon_button(l: &Look, icon: &'static rune::Icon, on: bool, label: &str, help: &str) -> El {
+    let (border, fill, ink) =
+        if on { ("lime-border", "lime-tint", "lime-text") } else { ("border-control", "bg-control", "text-secondary") };
+    row()
+        .h(30.0)
+        .px(l.t.px("space-5"))
+        .center_y()
+        .radius(l.t.px("radius-control"))
+        .fill(l.c(fill))
+        .border(1.0, l.c(border))
+        .hover(l.c("hover-surface"))
+        .hover_border(l.c("hover-border"))
+        .press_scale(0.98)
+        .child(crate::look::controls::glyph(l, icon, 13.0, Some(l.c(ink))))
+        .focusable(true)
+        .focus_ring(2.0, 2.0, l.c("focus-ring"))
+        .role("button")
+        .label(label.to_owned())
+        .help(help.to_owned())
+}
+
 fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
     let now_ms = s.rooms.answer_clock_ms.unwrap_or_else(|| Utc::now().timestamp_millis());
     let rid = room.room_id.clone();
 
+    // `.lc-screen__header` (shell.css:11529-11538): 60 high, 24 across, on the chrome ground over a hairline; in a
+    // room its gap is `.lc-room .lc-screen__header` (shell.css:4244), which outranks `.lc-room__header` (:3213).
     let mut header = row()
         .key("room-header")
         .w_full()
-        .px(20.0)
-        .py(12.0)
-        .gap(10.0)
+        .h(60.0)
+        .px(l.t.px("space-7"))
+        .gap(l.t.px("space-3"))
         .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], p.hairline);
+        .fill(l.c("bg-chrome"))
+        .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"));
 
-    if s.rooms.renaming {
-        let rid_save = rid.clone();
-        header = header
-            .child(
-                text_input(&s.rooms.rename_draft, type_::BODY)
-                    .key("room-rename-input")
-                    .single_line()
-                    .grow(1.0)
-                    .padding(6.0)
-                    .radius(6.0)
-                    .fill(p.field)
-                    .border(1.0, p.hairline)
-                    .color(p.text)
-                    .on_edit(|s: &mut State| &mut s.rooms.rename_draft)
-                    .on_submit(move |s: &mut State, _| submit_rename(s, rid.clone())),
-            )
-            .child(
-                button(l, "Save", Tone::Active, false)
-                    .key("room-rename-save")
-                    .on_press(move |s: &mut State| submit_rename(s, rid_save.clone())),
-            )
-            .child(
-                button(l, "Cancel", Tone::Neutral, false)
-                    .key("room-rename-cancel")
-                    .on_press(|s: &mut State| s.rooms.renaming = false),
-            );
+    let member_names: Vec<String> = room
+        .teammate_ids
+        .iter()
+        .map(|id| roster_member_name(&s.teammates, id))
+        .collect();
+    // RoomScreen.tsx:879-913: the name, which is also where it is changed, and its members on the line under it.
+    let name_el = if s.rooms.renaming {
+        // `.lc-input.lc-room__rename` (shell.css:10821-10830, :3328-3331): 34 high, 11 across, the card edge on the
+        // raised ground, the screen title's size, at most 22ch; Enter or leaving keeps it, Escape drops it.
+        let rid_keep = rid.clone();
+        let size = l.t.px("text-screen-title");
+        text_input(&s.rooms.rename_draft, rune::TextStyle { size, ..l.ty.control })
+            .key("room-rename-input")
+            .single_line()
+            .label("Room name")
+            .h(34.0)
+            .px(11.0)
+            .max_w(22.0 * rune::text::advance("0", rune::TextStyle { size, ..l.ty.control }))
+            .radius(l.t.px("radius-button"))
+            .fill(l.c("bg-raised"))
+            .border(1.0, l.c("border-card"))
+            .color(l.c("text-primary"))
+            .on_edit(|s: &mut State| &mut s.rooms.rename_draft)
+            .on_submit(move |s: &mut State, _| keep_rename(s, &rid_keep))
     } else {
-        let member_names: Vec<String> = room
-            .teammate_ids
-            .iter()
-            .map(|id| roster_member_name(&s.teammates, id))
-            .collect();
-        header = header
+        // `.lc-room__name` (shell.css:3305-3326) takes `font: inherit; color: inherit` after `.lc-workroom__name`, so
+        // the name is the body's own face (shell.css:24-28, 13.5 in text-primary); underlined while pointed at.
+        let name = room.name.clone();
+        let font = type_::BODY_INHERITED;
+        let words = if s.rooms.name_hovered {
+            rune::rich(name.clone(), vec![rune::Span::new(0, name.len()).underline(l.c("text-primary"))])
+        } else {
+            text(name.clone())
+        };
+        let start_name = name.clone();
+        words
+            .key("room-name")
+            .font(font)
+            .color(l.c("text-primary"))
+            .self_start()
+            .truncate()
+            .role("button")
+            .label(name)
+            .help("Rename this room")
+            .focusable(true)
+            .on_hover_change(|s: &mut State, over, _| s.rooms.name_hovered = over)
+            .on_press(move |s: &mut State| start_rename(s, &start_name))
+    };
+    header = header.child(
+        col()
+            .key("room-identity")
+            .grow(1.0)
+            .min_w(0.0)
+            .child(name_el)
             .child(
-                col()
-                    .grow(1.0)
-                    .gap(2.0)
-                    .child(text(room.name.clone()).font(rune::TextStyle::new(16.0, 600.0)).color(p.text))
-                    .child(
-                        text(member_names.join(" · "))
-                            .font(l.ty.label)
-                            .color(p.muted)
-                            .truncate(),
-                    ),
+                // `.lc-workroom__role.lc-room__members` (shell.css:3297-3303 after :644): the caption size in the
+                // muted ink, one line, in the face around it (no `lc-mono` on it, RoomScreen.tsx:910).
+                text(member_names.join(" · "))
+                    .key("room-members")
+                    .self_start()
+                    .font(rune::TextStyle { size: l.t.px("text-mono-caption"), ..type_::BODY_INHERITED })
+                    .color(l.c("text-muted"))
+                    .truncate(),
+            ),
+    );
+    header = header
+        .child(
+            // RoomScreen.tsx:919-929: an icon `.lc-button`, lime while on (`.is-active`, shell.css:715-719).
+            icon_button(
+                l,
+                &crate::look::icons::DIFF,
+                s.rooms.side_by_side,
+                "Answers side by side",
+                if s.rooms.side_by_side { "Answers one under another" } else { "Answers side by side, to compare them" },
             )
-            .child(
-                row()
-                    .key("room-side-by-side")
-                    .px(10.0)
-                    .py(6.0)
-                    .radius(6.0)
-                    .border(1.0, p.hairline)
-                    .fill(if s.rooms.side_by_side {
-                        p.selected
-                    } else {
-                        p.raised
-                    })
-                    .hover(l.c("hover-surface"))
-                    .role("button")
-                    .label("Answers side by side")
-                    .child(
-                        text("Side by side")
-                            .font(l.ty.label)
-                            .color(if s.rooms.side_by_side { p.text } else { p.secondary }),
-                    )
-                    .on_press(|s: &mut State| s.rooms.side_by_side = !s.rooms.side_by_side),
-            )
-            .child(
-                button(l, "Room", Tone::Neutral, false)
-                    .key("room-menu-btn")
-                    .on_press(|s: &mut State| {
-                        s.rooms.menu_open = !s.rooms.menu_open;
-                        s.rooms.confirming_remove = false;
-                    }),
-            );
-    }
+            .key("room-side-by-side")
+            .checked(s.rooms.side_by_side)
+            .on_press(|s: &mut State| s.rooms.side_by_side = !s.rooms.side_by_side),
+        )
+        .child(
+            button(l, "Room", Tone::Neutral, false)
+                .key("room-menu-btn")
+                .on_press(|s: &mut State| {
+                    s.rooms.menu_open = !s.rooms.menu_open;
+                    s.rooms.confirming_remove = false;
+                }),
+        );
 
     let mut root = col()
         .key(format!("room-view-{}", room.room_id))
@@ -1346,11 +1438,7 @@ fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
             .child(
                 button(l, "Rename room", Tone::Neutral, false)
                     .key("room-rename-open")
-                    .on_press(move |s: &mut State| {
-                        s.rooms.menu_open = false;
-                        s.rooms.renaming = true;
-                        s.rooms.rename_draft.replace_text(&room_name);
-                    }),
+                    .on_press(move |s: &mut State| start_rename(s, &room_name)),
             );
         if s.rooms.confirming_remove {
             menu = menu
@@ -1384,30 +1472,32 @@ fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
         );
     }
 
-    let mut feed = col().key("room-feed").w_full().gap(16.0).padding(20.0);
-    feed = feed.child(view_task_board(s, room, p, l));
+    // `.lc-screen__scroll.lc-room__thread` (shell.css:11666-11671, :4252-4256): 14 above, 24 across, 22 below, the
+    // posts 16 apart.
+    let mut feed = col()
+        .key("room-feed")
+        .w_full()
+        .gap(l.t.px("space-6"))
+        .pt(14.0)
+        .px(l.t.px("space-7"))
+        .pb(22.0);
 
     if room.posts.is_empty() {
+        // RoomScreen.tsx:975-977, `.lc-settings__note` (shell.css:12872-12876): a plain line, 13 in text-secondary.
         feed = feed.child(
-            col()
+            text("Nothing posted yet. Whatever you write below goes to everyone in the room, or type @ to ask one teammate.")
                 .key("room-empty-posts")
-                .w_full()
-                .padding(16.0)
-                .radius(8.0)
-                .fill(p.raised)
-                .border(1.0, p.hairline)
-                .child(
-                    text("Nothing posted yet. Whatever you write below goes to everyone in the room, or type @ to ask one teammate.")
-                        .font(l.ty.body)
-                        .color(p.muted)
-                        .wrap(),
-                ),
+                .font(l.ty.body)
+                .color(l.c("text-secondary"))
+                .wrap(),
         );
     } else {
         for post in &room.posts {
             feed = feed.child(view_post(s, room, post, now_ms, p, l));
         }
     }
+    // The board comes after the posts (RoomScreen.tsx:1346, `<section className="lc-board">` under the posts' map).
+    feed = feed.child(view_task_board(s, room, p, l));
 
     root = root.child(
         col()
@@ -1703,6 +1793,95 @@ struct BuiltAnswer<'a> {
     elapsed_s: Option<i64>,
 }
 
+/// `.lc-roompost__you { max-width: 70% }` (shell.css:4278): your post takes at most this share of the thread.
+const POST_BUBBLE_MAX: f32 = 0.70;
+/// `.lc-posthead { min-height: 38px }` (shell.css:4525): also how far a jump keeps an answer below it
+/// (RoomScreen.tsx:520-524, the head's `offsetHeight` as clearance).
+const POSTHEAD_MIN_H: f32 = 38.0;
+/// `BOT_SIZE.postFace` (botSizes.ts:33): a face in a post's head.
+const POST_FACE: f32 = 26.0;
+/// `.lc-posthead__pip` (shell.css:4571-4580): 7 across, 1 out past the face's right and bottom edges.
+const POST_PIP: f32 = 7.0;
+
+/// One member in a post's head (RoomScreen.tsx:1053-1090): their face as a button that jumps to their answer, dimmed by
+/// how far they got, with a pip at its corner saying it (`.lc-posthead__face`, shell.css:4550-4608).
+fn posthead_face(s: &State, post: &RoomPost, st: &PostMemberStatus, answered_here: bool, l: &Look) -> El {
+    // RoomScreen.tsx:1057-1074: waiting, not asked (no mission, absent or put to someone else), failed, answered
+    // (finished), or running.
+    let (phase, said) = match st.state {
+        MemberPostState::Queued => ("waiting", "waiting"),
+        MemberPostState::NotAsked | MemberPostState::Absent => ("not-asked", "not asked"),
+        MemberPostState::Failed => ("failed", "failed"),
+        MemberPostState::Completed => ("answered", "answered"),
+        MemberPostState::Running { .. } => ("running", "running"),
+    };
+    let key = format!("room-posthead-face-{}-{}", post.post_id, st.teammate_id);
+    let hovered = s.rooms.hovered_face.as_deref() == Some(key.as_str());
+    // `.lc-posthead__face` .85, 1 under the pointer; `.is-waiting` .45; `.is-not-asked` .3 (shell.css:4558-4604).
+    let opacity = match phase {
+        "waiting" => 0.45,
+        "not-asked" => 0.3,
+        _ if hovered => 1.0,
+        _ => 0.85,
+    };
+    let terminal = l.c("bg-terminal");
+    let pip = match phase {
+        "answered" => Some((l.c("green"), terminal)),
+        "running" => Some((l.c("amber"), terminal)),
+        "failed" => Some((l.c("red"), terminal)),
+        "waiting" => Some((rune::Color::TRANSPARENT, l.c("border-strong"))),
+        _ => None,
+    };
+    let mut button = el()
+        .key(key.clone())
+        .w(POST_FACE)
+        .h(POST_FACE)
+        .opacity(opacity)
+        .role("button")
+        .focusable(true)
+        .focus_ring(2.0, 2.0, l.c("focus-ring"))
+        .label(format!("{}, {said}", st.name))
+        .help(format!("{} · {said}", st.name))
+        .child(face(
+            s.image_cache.as_deref(),
+            &st.teammate_id,
+            &st.name,
+            s.looks.get(&st.teammate_id),
+            POST_FACE,
+            s.settings_panel.settings.terminal_faces,
+            l,
+        ));
+    if let Some((fill, edge)) = pip {
+        button = button.child(
+            el()
+                .key(format!("room-posthead-pip-{}-{}", post.post_id, st.teammate_id))
+                .w(POST_PIP)
+                .h(POST_PIP)
+                .absolute(POST_FACE - POST_PIP + 1.0, POST_FACE - POST_PIP + 1.0)
+                .radius(POST_PIP / 2.0)
+                .fill(fill)
+                .border(1.0, edge)
+                .a11y_hidden(),
+        );
+    }
+    let hover_key = key.clone();
+    let answer = format!("room-answer-{}-{}", post.post_id, st.teammate_id);
+    button
+        .on_hover_change(move |s: &mut State, over, _| {
+            if over {
+                s.rooms.hovered_face = Some(hover_key.clone());
+            } else if s.rooms.hovered_face.as_deref() == Some(hover_key.as_str()) {
+                s.rooms.hovered_face = None;
+            }
+        })
+        .on_press_tx(move |_s: &mut State, tx| {
+            // RoomScreen.tsx:516-525: only an answer drawn as a card has somewhere to land.
+            if answered_here {
+                tx.scroll_key_to(answer.clone(), POSTHEAD_MIN_H);
+            }
+        })
+}
+
 fn view_post(
     s: &State,
     room: &PublicRoom,
@@ -1797,77 +1976,86 @@ fn view_post(
         }
     }
 
-    let mut meta_parts = Vec::new();
+    // RoomScreen.tsx:1004-1014: "To <names> · " when the person named someone, then the clock.
+    let mut meta = String::new();
     if !post.to.is_empty() {
         let to_names: Vec<String> = post
             .to
             .iter()
             .map(|id| roster_member_name(&s.teammates, id))
             .collect();
-        meta_parts.push(format!("To {}", names_said(&to_names)));
+        meta.push_str(&format!("To {} · ", names_said(&to_names)));
     }
     if let Some(clock) = format_exchange_time(&post.at) {
-        meta_parts.push(clock);
+        meta.push_str(&clock);
     }
-    meta_parts.push(post_headline(&statuses));
 
-    let mut face_strip = row().w_full().gap(6.0).center_y();
+    // `.lc-roompost__you` (shell.css:4276-4287): your post, a bubble at the right at most 70% wide, 6 by 8 inside,
+    // the card's corners on the person's bubble ground; its line under the words (`.lc-roompost__at`, :4289-4293)
+    // at the mono caption size, muted, at the bubble's right.
+    let bubble = col()
+        .key(format!("room-post-you-{}", post.post_id))
+        .gap(l.t.px("space-1"))
+        .py(l.t.px("space-3"))
+        .px(l.t.px("space-4"))
+        .radius(l.t.px("radius-card"))
+        .fill(l.c("bg-bubble-user"))
+        .child(
+            text(post.text.clone())
+                .key(format!("room-post-text-{}", post.post_id))
+                .font(type_::BODY_INHERITED)
+                .color(l.c("text-primary"))
+                .wrap(),
+        )
+        .child(
+            text(meta)
+                .key(format!("room-post-time-{}", post.post_id))
+                .font(l.ty.mono)
+                .color(l.c("text-muted"))
+                .self_end(),
+        );
+    let you = row()
+        .w_full()
+        .justify_end()
+        .child(row().w_frac(POST_BUBBLE_MAX).justify_end().child(bubble));
+
+    // `.lc-posthead` (shell.css:4518-4531): one sticky strip per post, at least 38 high, 6 across, the card's corners on
+    // the terminal ground, its headline at the left and the members' faces at the right; flush with the top of the
+    // room once stuck (`.lc-room__thread .lc-posthead { top: -14px }`, :4266, against the scroller's 14 above).
+    let mut index = row().key(format!("room-posthead-index-{}", post.post_id)).gap(l.t.px("space-1")).center_y();
     for st in &statuses {
-        let a11y = match st.state {
-            MemberPostState::NotAsked => format!("{}, not asked", st.name),
-            MemberPostState::Completed => format!("{}, answered", st.name),
-            MemberPostState::Running { .. } => format!("{}, running", st.name),
-            MemberPostState::Failed => format!("{}, failed", st.name),
-            MemberPostState::Queued => format!("{}, waiting for a slot", st.name),
-            MemberPostState::Absent => format!("{}, not asked", st.name),
-        };
-        let mut pip = row()
-            .key(format!("room-posthead-face-{}-{}", post.post_id, st.teammate_id))
-            .label(a11y)
-            .child(face(
-                s.image_cache.as_deref(),
-                &st.teammate_id,
-                &st.name,
-                s.looks.get(&st.teammate_id),
-                20.0,
-                s.settings_panel.settings.terminal_faces,
-                l,
-            ));
-        if matches!(st.state, MemberPostState::NotAsked | MemberPostState::Absent) {
-            pip = pip.opacity(0.45);
-        }
-        face_strip = face_strip.child(pip);
+        index = index.child(posthead_face(s, post, st, answers.iter().any(|a| a.teammate_id == st.teammate_id), l));
     }
+    let head = row()
+        .key(format!("room-posthead-{}", post.post_id))
+        .w_full()
+        .min_h(POSTHEAD_MIN_H)
+        .mt(l.t.px("space-2"))
+        .px(l.t.px("space-3"))
+        .gap(l.t.px("space-4"))
+        .center_y()
+        .justify_between()
+        .radius(l.t.px("radius-card"))
+        .fill(l.c("bg-terminal"))
+        .sticky_top(0.0)
+        .child(
+            // `.lc-posthead__counts` (shell.css:4533-4540): the headline, mono caption in text-secondary, one line.
+            text(post_headline(&statuses))
+                .key(format!("room-posthead-counts-{}", post.post_id))
+                .font(l.ty.mono)
+                .color(l.c("text-secondary"))
+                .truncate()
+                .shrink(),
+        )
+        .child(index);
 
+    // `.lc-roompost` (shell.css:4270-4274): your post, its head, and what came back, 6 apart.
     let mut post_el = col()
         .key(format!("room-post-{}", post.post_id))
         .w_full()
-        .gap(10.0)
-        .padding(14.0)
-        .radius(10.0)
-        .fill(p.raised)
-        .border(1.0, p.hairline)
-        .child(
-            col()
-                .key(format!("room-posthead-{}", post.post_id))
-                .w_full()
-                .gap(6.0)
-                .child(text(post.text.clone()).font(type_::BODY).color(p.text).wrap())
-                .child(
-                    row()
-                        .w_full()
-                        .gap(10.0)
-                        .center_y()
-                        .child(
-                            text(meta_parts.join(" · "))
-                                .key(format!("room-post-time-{}", post.post_id))
-                                .font(l.ty.label)
-                                .color(p.muted)
-                                .grow(1.0),
-                        )
-                        .child(face_strip),
-                ),
-        );
+        .gap(l.t.px("space-3"))
+        .child(you)
+        .child(head);
 
     if let Some((exchange, cost_text)) = room_exchange_for(s, room, post) {
         post_el = post_el.child(view_exchange(s, post, &exchange, cost_text.as_deref(), p, l));
@@ -1877,10 +2065,11 @@ fn view_post(
         let is_columns = !is_list && s.rooms.side_by_side && answers.len() > 1;
 
         let mut cards_container = if is_columns {
+            // `.lc-roompost__answers.is-columns` (shell.css:4335-4340) keeps the answers' 8 apart (:4309-4313).
             row()
                 .key(format!("room-post-answers-columns-{}", post.post_id))
                 .w_full()
-                .gap(10.0)
+                .gap(l.t.px("space-4"))
                 .scroll(ScrollSpec { stick_bottom: false })
         } else {
             col()
@@ -1890,7 +2079,7 @@ fn view_post(
         };
 
         for ans in &answers {
-            let mut card = view_answer_card(s, post, ans, completed_count, p, l);
+            let mut card = view_answer_card(s, post, ans, completed_count, is_columns, p, l);
             if is_columns {
                 card = card.min_w(SIDE_BY_SIDE_COL_MIN_W).grow(1.0);
             }
@@ -2318,11 +2507,21 @@ fn view_exchange(
     list
 }
 
+/// `BOT_SIZE.roomAnswer` (botSizes.ts:31): the face an answer leads with.
+const ROOM_ANSWER_FACE: f32 = 30.0;
+
+/// `.lc-ghostbutton` (shell.css:11272-11288): 32 high, 15 across, the strong edge, secondary words at 14; under the
+/// pointer the strong hover surface and the hover edge.
+fn answer_button(l: &Look, word: &str) -> El {
+    crate::look::controls::ghost_button(l, word).hover(l.c("hover-surface-strong")).hover_border(l.c("hover-border"))
+}
+
 fn view_answer_card(
     s: &State,
     post: &RoomPost,
     ans: &BuiltAnswer<'_>,
     completed_count: usize,
+    columns: bool,
     p: &Palette,
     l: &Look,
 ) -> El {
@@ -2345,45 +2544,62 @@ fn view_answer_card(
         ("completed".to_owned(), p.muted)
     };
 
-    let mut acts = row().gap(6.0).center_y();
+    // `.lc-roomanswer__acts` (shell.css:4676-4689): one group taking the line's free space, 4 apart, the buttons at its
+    // end; in columns it takes a line of its own (`.is-columns .lc-roomanswer__acts`, :4691-4694).
+    let mut acts = row()
+        .key(format!("room-answer-acts-{}-{}", post.post_id, ans.teammate_id))
+        .gap(l.t.px("space-2"))
+        .flex_wrap()
+        .justify_end()
+        .center_y();
+    acts = if columns { acts.w_full() } else { acts.grow(1.0) };
     acts = acts.child(
-        button(l, "Reply", Tone::Neutral, false)
+        answer_button(l, "Reply")
             .key(format!("room-answer-reply-{}-{}", post.post_id, ans.teammate_id))
             .label(format!("Reply to {}", ans.name))
+            .help(format!("Put your next post to {} only", ans.name))
             .on_press(move |s: &mut State| {
+                // RoomScreen.tsx:579-582 `replyTo`: the next post to them only, the caret in the box.
                 s.rooms.ask_to = vec![tid_reply.clone()];
+                s.rooms.draft.focused = true;
             }),
     );
     if ans.phase == "completed" {
         acts = acts.child(
-            button(l, "Build on", Tone::Neutral, false)
+            answer_button(l, "Build on")
                 .key(format!(
                     "room-answer-build-{}-{}",
                     post.post_id, ans.teammate_id
                 ))
+                .help(format!("Your next post, to everyone, building on {}\u{2019}s answer", ans.name))
                 .on_press(move |s: &mut State| {
                     let (to, next) = build_on_draft(&name_build);
                     s.rooms.ask_to = to;
                     s.rooms.draft.replace_text(&next);
+                    // RoomScreen.tsx:592-596 `buildOn`: the caret in the box.
+                    s.rooms.draft.focused = true;
                 }),
         );
         if completed_count >= 2 {
             acts = acts.child(
-                button(l, "Merge", Tone::Neutral, false)
+                answer_button(l, "Merge")
                     .key(format!(
                         "room-answer-merge-{}-{}",
                         post.post_id, ans.teammate_id
                     ))
+                    .help(format!("Your next post, to {} only: merge the answers into one", ans.name))
                     .on_press(move |s: &mut State| {
                         let (to, next) = merge_by_draft(&tid_merge);
                         s.rooms.ask_to = to;
                         s.rooms.draft.replace_text(&next);
+                        // RoomScreen.tsx:597-601 `mergeBy`: the caret in the box.
+                        s.rooms.draft.focused = true;
                     }),
             );
         }
     }
     acts = acts.child(
-        button(l, "Open", Tone::Neutral, false)
+        answer_button(l, "Open")
             .key(format!("room-answer-open-{}-{}", post.post_id, ans.teammate_id))
             .on_press_tx(move |s: &mut State, tx| {
                 close(s);
@@ -2391,42 +2607,48 @@ fn view_answer_card(
             }),
     );
 
+    // `.lc-roomanswer` (shell.css:4465-4471): a column with only a hairline down its left, 6 in from it, 4 between its
+    // parts; no box. `.lc-roomanswer__who` (:4655-4660): the face (its title the name, so no name beside it,
+    // RoomScreen.tsx:1236-1247), the route, a dot and the state, at the mono caption size in the muted ink (:4668).
     let mut card = col()
         .key(format!("room-answer-{}-{}", post.post_id, ans.teammate_id))
         .w_full()
-        .padding(12.0)
-        .gap(8.0)
-        .radius(8.0)
-        .fill(p.bg)
-        .border(1.0, p.hairline)
+        .gap(l.t.px("space-2"))
+        .pl(l.t.px("space-3"))
+        .border_sides([0.0, 0.0, 0.0, 1.0], l.c("border-hairline"))
         .child(
             row()
+                .key(format!("room-answer-who-{}-{}", post.post_id, ans.teammate_id))
                 .w_full()
-                .gap(8.0)
+                .gap(l.t.px("space-2"))
+                .flex_wrap()
                 .center_y()
-                .child(face(
-                    s.image_cache.as_deref(),
-                    ans.teammate_id,
-                    &ans.name,
-                    s.looks.get(ans.teammate_id),
-                    24.0,
-                    s.settings_panel.settings.terminal_faces,
-                    l,
-                ))
+                // A ticking state ("asked · 12s") moves what follows it in place, as the page's flex line does,
+                // with no motion of its own.
+                .instant_changes()
                 .child(
-                    col()
-                        .grow(1.0)
-                        .gap(1.0)
-                        .child(
-                            row()
-                                .gap(8.0)
-                                .center_y()
-                                .child(text(ans.name.clone()).font(type_::TITLE).color(p.text))
-                                .child(text(ans.model_line.clone()).font(l.ty.label).color(p.muted)),
-                        )
-                        .child(text(phase_label)
-                            .key(format!("room-answer-phase-{}-{}", post.post_id, ans.teammate_id))
-                            .font(l.ty.label).color(phase_color)),
+                    el().key(format!("room-answer-face-{}-{}", post.post_id, ans.teammate_id)).help(ans.name.clone()).child(face(
+                        s.image_cache.as_deref(),
+                        ans.teammate_id,
+                        &ans.name,
+                        s.looks.get(ans.teammate_id),
+                        ROOM_ANSWER_FACE,
+                        s.settings_panel.settings.terminal_faces,
+                        l,
+                    )),
+                )
+                .child(
+                    text(ans.model_line.clone())
+                        .key(format!("room-answer-route-{}-{}", post.post_id, ans.teammate_id))
+                        .font(l.ty.mono)
+                        .color(l.c("text-muted")),
+                )
+                .child(text("·").font(l.ty.mono).color(l.c("text-muted")).a11y_hidden())
+                .child(
+                    text(phase_label)
+                        .key(format!("room-answer-phase-{}-{}", post.post_id, ans.teammate_id))
+                        .font(l.ty.mono)
+                        .color(phase_color),
                 )
                 .child(acts),
         );
@@ -2464,10 +2686,11 @@ fn view_composer(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
         .map(|id| roster_member_name(&s.teammates, id))
         .collect();
 
+    // RoomScreen.tsx:1642: `Post to <room>…`, or `Ask <names>…` (the room is in its name for a screen reader, :1643).
     let placeholder = if s.rooms.ask_to.is_empty() {
         format!("Post to {}…", room.name)
     } else {
-        format!("Ask {} in {}…", names_said(&ask_names), room.name)
+        format!("Ask {}…", names_said(&ask_names))
     };
 
     let mention = mention_at(&s.rooms.draft.text, s.rooms.draft.text.len()).filter(|m| {
@@ -2537,18 +2760,28 @@ fn view_composer(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
     }
 
     if !s.rooms.ask_to.is_empty() {
+        // RoomScreen.tsx:1608-1632: "Asking <names> only", a tile per teammate that stops asking them.
         let mut strip = row()
             .key("room-ask-to")
             .w_full()
             .gap(6.0)
             .center_y()
+            .label(format!("Asking {} only", names_said(&ask_names)))
             .child(text("To").font(l.ty.label).color(p.muted));
+        let only_one = s.rooms.ask_to.len() == 1;
         for tid in &s.rooms.ask_to {
             let rm_id = tid.clone();
             let tname = roster_member_name(&s.teammates, tid);
+            let help = if only_one {
+                format!("Only {tname} is asked. Remove to ask everyone in {}.", room.name)
+            } else {
+                format!("Remove {tname}")
+            };
             strip = strip.child(
                 chip(l, &format!("{tname} ×"), true)
                     .key(format!("room-ask-chip-{tid}"))
+                    .label(format!("Stop asking {tname}"))
+                    .help(help)
                     .on_press(move |s: &mut State| {
                         s.rooms.ask_to.retain(|id| id != &rm_id);
                     }),
@@ -2557,6 +2790,8 @@ fn view_composer(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
         box_col = box_col.child(strip);
     }
 
+    // RoomScreen.tsx:1652-1655: the send's name, and its hover with the key for a new line.
+    let send_said = if s.rooms.ask_to.is_empty() { format!("Post to {}", room.name) } else { format!("Ask {}", names_said(&ask_names)) };
     let members_for_edit = room_members.clone();
     let can_post = !s.rooms.draft.text.trim().is_empty() && !s.rooms.action_job.is_pending();
     let input_row = row()
@@ -2570,6 +2805,7 @@ fn view_composer(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
         .child(
             text_input(&s.rooms.draft, type_::BODY)
                 .key("room-composer")
+                .label(if s.rooms.ask_to.is_empty() { format!("Post to {}", room.name) } else { format!("Ask {} in {}", names_said(&ask_names), room.name) })
                 .placeholder(placeholder, p.muted)
                 .color(p.text)
                 .grow(1.0)
@@ -2582,10 +2818,17 @@ fn view_composer(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
         .child(
             button(l, "Post", Tone::Active, !can_post)
                 .key("room-send")
+                .label(send_said.clone())
+                .help(format!("{send_said} \u{2014} Shift+Enter for a new line"))
                 .on_press(|s: &mut State| submit_post(s)),
         );
 
-    box_col.child(input_row)
+    box_col = box_col.child(input_row);
+    if s.rooms.posting {
+        // RoomScreen.tsx:1670-1674: while a post is in flight, the composer's note says so (`.lc-settings__note`).
+        box_col = box_col.child(text("Posting\u{2026}").key("room-posting").font(l.ty.body).color(l.c("text-secondary")));
+    }
+    box_col
 }
 
 #[cfg(test)]
@@ -3081,3 +3324,7 @@ mod room_starting_exchange_tests;
 #[cfg(test)]
 #[path = "room_relayed_transcript_tests.rs"]
 mod room_relayed_transcript_tests;
+
+#[cfg(test)]
+#[path = "room_screen_ported_tests.rs"]
+mod room_screen_ported_tests;
