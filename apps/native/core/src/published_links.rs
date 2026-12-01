@@ -200,6 +200,7 @@ mod tests {
     }
 
     // Electron's what-a-teammate-published-is-a-card.test.tsx.
+    // case: knows each kind by its address, and names it
     #[test]
     fn knows_each_kind_by_its_address_and_names_it() {
         assert_eq!(
@@ -222,6 +223,7 @@ mod tests {
         assert_eq!(kind("https://gist.github.com/octo-cat/0123456789abcdef"), Some("Gist"));
     }
 
+    // case: takes the reply’s own words for a link’s name, and vouches for nothing it does not know
     #[test]
     fn takes_the_replys_own_words_for_a_name_and_vouches_for_nothing_it_does_not_know() {
         assert_eq!(published_of("https://docs.google.com/document/d/1abc/edit", Some("The brand guide")).unwrap().title, "The brand guide");
@@ -232,6 +234,7 @@ mod tests {
         assert_eq!(published_of("https://user@docs.google.com/document/d/1abc", None), None);
     }
 
+    // case: finds them as links and as bare addresses, in order, each once, and none inside code
     #[test]
     fn finds_them_as_links_and_bare_addresses_in_order_each_once_and_none_inside_code() {
         let reply = [

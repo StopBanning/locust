@@ -319,3 +319,24 @@ fn a_clone_stopped_for_its_size_is_not_tried_again() {
     assert_eq!(calls.lock().unwrap().iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), ["gh"]);
     assert_eq!(entries(store.root().join("reference-repositories")), 0);
 }
+
+#[test]
+fn a_refused_reference_index_save_keeps_its_conversations_copy() {
+    // Electron conversation-references.ts:242–252 saves first, then collects. No Electron test injects disk failure.
+    let (_dir, store, _) = fixture();
+    let (copies, _) = copies(|program, args, _| write_copy(clone_target(program, args), "README.md", "reference"), clock(0));
+    let item = github(&store, &copies, "owner/keep-on-disk-error").unwrap();
+    bind(&store, "mission_reference52_disk", None, std::slice::from_ref(&item.id), None).unwrap();
+    let before = std::fs::read(store.root().join(FILE)).unwrap();
+    let mut attempts = 0;
+    let result = set_saving(&store, "mission_reference52_disk", &[], |index| {
+        attempts += 1;
+        assert!(index["conversations"]["mission_reference52_disk"].as_array().unwrap().is_empty());
+        Err("fixture disk write refused".into())
+    });
+    assert_eq!(result.unwrap_err(), "fixture disk write refused");
+    assert_eq!(attempts, 1);
+    assert_eq!(std::fs::read(store.root().join(FILE)).unwrap(), before);
+    assert_eq!(std::fs::read_to_string(std::path::Path::new(&item.path).join("README.md")).unwrap(), "reference");
+    assert_eq!(entries(store.root().join("reference-trash")), 0, "nothing was collected");
+}

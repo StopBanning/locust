@@ -26,6 +26,12 @@ pub(super) struct OwnCopies {
     live_fixture: Option<std::sync::Arc<std::sync::Mutex<Vec<String>>>>,
 }
 
+/// Tests elsewhere name a running mission (as the row tests do) without a fake engine for the whole process.
+#[cfg(test)]
+pub(super) fn with_live_missions(live: Vec<String>) -> OwnCopies {
+    OwnCopies { live_fixture: Some(std::sync::Arc::new(std::sync::Mutex::new(live))), ..Default::default() }
+}
+
 /// Read the folder's copies again (git's own list; a few bounded git calls).
 pub(super) fn reload(s: &mut State, folder: Option<String>) {
     s.settings_panel.own_copies = folder.map(|folder| {
