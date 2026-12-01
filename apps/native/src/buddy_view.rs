@@ -3,7 +3,8 @@
 //! are hit regions, so clicks anywhere else reach the apps underneath.
 use crate::buddy::{self, Panel, Shown, State, BUBBLE_W, GAP, GHOST_HUE, GHOST_PLUSH, GHOST_SHAPE, GHOST_SLOT, LIST_MAX_H, PANEL_PAD, PET, PET_KEY, ROW_H, SETUP_H};
 use crate::look::bot_stage::{FaceDrawing, PresenceDot};
-use crate::look::bots::{draw_bot_shape, BotDrawSpec};
+use crate::look::bots::bot_body::lit_bot;
+use crate::look::bots::{draw_bot_face_shape, draw_bot_shape, BotDrawSpec};
 use crate::look::type_;
 use crate::Palette;
 use locust_core::bot_rig::{BotMotionLevel, FaceActivity};
@@ -97,17 +98,23 @@ fn ghost(s: &State, activity: FaceActivity, light_theme: bool) -> El {
     let ring = activity == FaceActivity::Waiting;
     let snap = s.bot_stage.snapshot_bot(GHOST_SLOT, GHOST_SHAPE, activity, None, BotMotionLevel::Full, true, GHOST_PLUSH, s.ghost_still());
     let face = BotFace::Eyes;
-    let shape = draw_bot_shape(&BotDrawSpec { shape: GHOST_SHAPE, face, hue: GHOST_HUE, size: PET, light_theme, presence, ring, snap: &snap });
+    let spec = BotDrawSpec { shape: GHOST_SHAPE, face, hue: GHOST_HUE, size: PET, light_theme, presence, ring, snap: &snap };
     let with = FaceDrawing::Bot { shape: GHOST_SHAPE.to_owned(), face, hue: GHOST_HUE.to_owned(), size: PET, light_theme, presence, ring };
     #[cfg(test)]
     DRAWN_GHOST.with(|drawn| *drawn.borrow_mut() = Some((with.clone(), snap.screen)));
-    match s.bot_stage.live_face(GHOST_SLOT, with, shape.clone()) {
-        Some(live) => canvas_live(&live),
-        None => canvas(shape),
+    // As a teammate's face (`faces::bot_face_with_look`): the screen and marks are drawn over the body lit like
+    // Electron's (bot-avatars plush fur), whose picture the stage keeps and re-warps only when the pose moves.
+    match s.bot_stage.live_face(GHOST_SLOT, with, draw_bot_face_shape(&spec)) {
+        Some(live) => {
+            let face = canvas_live(&live).key("buddy-ghost").size(PET, PET).a11y_hidden();
+            match s.bot_stage.live_body(GHOST_SLOT, &spec) {
+                Some(body) => lit_bot(&body, face, PET),
+                None => face,
+            }
+        }
+        // No stage for it: the whole vector drawing, body and all.
+        None => canvas(draw_bot_shape(&spec)).key("buddy-ghost").size(PET, PET).a11y_hidden(),
     }
-    .key("buddy-ghost")
-    .size(PET, PET)
-    .a11y_hidden()
 }
 
 fn open_button(p: &Palette, key: Key) -> El {

@@ -165,3 +165,19 @@ fn asked_for_less_motion_the_ghost_schedules_no_frames() {
     let s = in_state(BuddyState::NeedsYou);
     assert_eq!(next_wake_ms(&s, T0), Some(T0 + GHOST_STEP_MS));
 }
+
+#[test]
+fn the_ghost_wears_a_body_lit_like_electrons_and_relights_it_only_when_it_moves() {
+    // Colin, 1 Dec: the flat white ghost was not Electron's; its body is bot-avatars' lit plush fur (bot_body.rs).
+    let mut rt = runtime(in_state(BuddyState::Idle));
+    let warps = rt.state.bot_stage.body_warps(GHOST_SLOT);
+    assert!(warps >= 1, "the ghost's face is laid over a lit body");
+    // A still ghost keeps the picture it has.
+    step(&mut rt, 0.0, 1.0);
+    assert_eq!(rt.state.bot_stage.body_warps(GHOST_SLOT), warps, "a still body is not re-lit");
+    // Control: a ghost that needs the person jumps, and its body is warped as it moves.
+    let mut rt = runtime(in_state(BuddyState::NeedsYou));
+    let before = rt.state.bot_stage.body_warps(GHOST_SLOT);
+    step(&mut rt, 0.0, 2.0);
+    assert!(rt.state.bot_stage.body_warps(GHOST_SLOT) > before, "a jumping body follows its pose");
+}
