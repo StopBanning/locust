@@ -3090,7 +3090,7 @@ apps/desktop/src/main/the-effort-thumb-is-claude-codes-shape.test.ts	is Claude C
 apps/desktop/src/main/the-effort-thumb-is-claude-codes-shape.test.ts	fills the track's height, as Claude Code's does	yes
 apps/desktop/src/main/the-effort-thumb-is-claude-codes-shape.test.ts	is ONE thing (Colin, 2026-09-26: "a rectangle with no gooey with a gooey circle behind it, we gotta pick one")	no
 apps/desktop/src/main/the-effort-thumb-is-claude-codes-shape.test.ts	sits on a fill that shows, as Claude Code's does	yes
-apps/desktop/src/main/the-effort-track-takes-the-pointer.test.ts	lets the pointer through the input to the track	no
+apps/desktop/src/main/the-effort-track-takes-the-pointer.test.ts	lets the pointer through the input to the track	yes
 apps/desktop/src/main/the-effort-track-takes-the-pointer.test.ts	does not start a scroll or a selection with a drag	yes
 apps/desktop/src/main/the-effort-track-takes-the-pointer.test.ts	keeps the fill under a held thumb	yes
 apps/desktop/src/main/the-first-screen-line-is-centred.test.ts	is centred in the column, as the machine is, box and words both	yes
@@ -4897,7 +4897,7 @@ apps/desktop/src/renderer/src/antigravity-rows-read-like-claude.test.ts	reads as
 apps/desktop/src/renderer/src/antigravity-rows-read-like-claude.test.ts	a check on a background command reads as one, never as manage_task	yes
 apps/desktop/src/renderer/src/antigravity-rows-read-like-claude.test.ts	a command the mode refused reads refused, never failed or non-zero	yes
 apps/desktop/src/renderer/src/antigravity-rows-read-like-claude.test.ts	a refused command did not run, and a runtime note is its sentence, not its code	yes
-apps/desktop/src/renderer/src/antigravity-shows-remaining-not-used.test.tsx	uses consumption for bar width and warning tone, but names the remaining percentage	no
+apps/desktop/src/renderer/src/antigravity-shows-remaining-not-used.test.tsx	uses consumption for bar width and warning tone, but names the remaining percentage	yes
 apps/desktop/src/renderer/src/antigravity-shows-remaining-not-used.test.tsx	does not carry an expired reading into the current warning	yes
 apps/desktop/src/renderer/src/antigravity-shows-remaining-not-used.test.tsx	leaves existing used readings unchanged	yes
 apps/desktop/src/renderer/src/approval-patch.test.ts	the live add (content, not a hunk; absolute path) becomes one ADDED file with one hunk	yes
