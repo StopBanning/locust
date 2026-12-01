@@ -14,7 +14,7 @@ fn open_key(runtime: &str) -> String {
 
 pub(super) fn section(s: &State, p: &Palette) -> El {
     let l = Look::new(p.dark);
-    let lede_style = rune::TextStyle::new(12.0, 400.0).lh(12.0 * 1.42);
+    let lede_style = type_::LABEL.lh(type_::LABEL.size * 1.42);
     let lede_measure = 58.0 * rune::text::advance("0", lede_style);
 
     // Screens.tsx:2721–2727 is not the first section. Its settingcard is transparent and frameless
@@ -34,7 +34,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
         .fill(l.c("text-primary").alpha(0.035))
         .box_shadow(rune::Shadow { spread: 0.5, color: l.c("text-primary").alpha(0.07), inset: true, ..Default::default() })
         .key("what-locust-can-stop")
-        .child(text(HEADING).role("heading").level(2).font(rune::TextStyle { weight: 600.0, ..type_::BODY }).color(l.c("text-primary")).mb(4.0))
+        .child(text(HEADING).role("heading").level(2).font(type_::HOME_SECTION_HEAD).color(l.c("text-primary")).mb(4.0))
         .child(text(WHAT_LOCUST_CAN_STOP_LEDE).font(lede_style).color(l.c("text-secondary"))
             .max_w(lede_measure).wrap().mb(10.0).key("stop-rules-lede"))
         .child(list)
@@ -50,7 +50,7 @@ fn details(s: &State, l: &Look, r: &StopRow, first: bool) -> El {
     let tag = row().gap(l.t.px("space-3")).center_y().key(format!("{key}/reach"))
         .child(el().size(6.0, 6.0).radius(3.0).mt(1.86).fill(ink).a11y_hidden().key(format!("{key}/dot")))
         .child(text(r.reach.label()).key(format!("stops-{}-reach", r.runtime))
-            .font(rune::TextStyle::new(12.0, 500.0).lh(12.0 * type_::LEADING)).color(ink));
+            .font(type_::STATE_PILL.lh(type_::STATE_PILL.size * type_::LEADING)).color(ink));
 
     // shell.css:12498–12525,419–421. Keyboard focus and pointer hover both take the hover tint.
     let head = row()

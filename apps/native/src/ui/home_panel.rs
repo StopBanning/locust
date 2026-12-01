@@ -2544,10 +2544,11 @@ fn release_notes(entry: &ChangelogEntry, p: &Palette, first: bool) -> El {
     if !first {
         notes = notes.border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline"));
     }
-    let prose = l.t.px("text-prose");
+    // shell.css:6071–6075 specifies 15px/600. Until the shared scale has that exact pair, HEADING_1 is 14.95px/600.
+    let release_date = type_::HEADING_1.lh(type_::HEADING_1.size * type_::LEADING);
     notes = notes.child(
         row().w_full().gap(16.0).items_end().justify_between()
-            .child(text(heading).font(rune::TextStyle::new(prose, 600.0).lh(prose * type_::LEADING))
+            .child(text(heading).font(release_date)
                 .color(l.c("text-primary")).wrap().shrink().key(format!("release-date-{version}")))
             .child(text(version.clone()).font(type_::BODY.mono()).color(l.c("text-secondary"))
                 .px(7.0).py(3.0).radius(l.t.px("radius-control"))
@@ -2561,7 +2562,7 @@ fn release_notes(entry: &ChangelogEntry, p: &Palette, first: bool) -> El {
         }
         // AgentText is outside a reply column here. Raw paragraphs and lists retain Chromium's
         // block margins of 1em in the inherited 13.5px body face (WhatsNew.tsx:49–51, shell.css:24–30,17155–17157).
-        let body = rune::TextStyle::new(13.5, 400.0).lh(13.5 * type_::LEADING);
+        let body = type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING);
         let style = markdown_style(p)
             .text(l.c("text-secondary"))
             .body_font(body)
@@ -2597,7 +2598,9 @@ pub(super) fn splash_view(s: &State, p: &Palette) -> El {
         .on_press(close_whats_new);
     let head = row().key("whats-new-head").w_full().min_h(56.0).pl(20.0).pr(12.0).py(12.0)
         .gap(10.0).center_y().justify_between().border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
-        .child(text(changelog::SPLASH_TITLE.to_owned()).font(rune::TextStyle::new(15.0, 600.0).lh(15.0 * type_::LEADING).tracking(-0.15))
+        .child(text(changelog::SPLASH_TITLE.to_owned()).font(
+            type_::HEADING_1.lh(type_::HEADING_1.size * type_::LEADING).tracking(-0.01 * type_::HEADING_1.size),
+        )
             .color(l.c("text-name")).shrink().wrap())
         .child(close);
     let body = col().key("whats-new-body").w_full().padding(18.0).gap(18.0).min_h(0.0).shrink()

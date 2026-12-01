@@ -272,19 +272,19 @@ fn amber_text(p: &Palette) -> Color {
     crate::look::tokens(p.dark).color("amber-text")
 }
 
-// The renderer gives these Settings words the body line-height of 1.55.
-const fn reading(size: f32, weight: f32) -> TextStyle {
-    TextStyle::new(size, weight).lh(size * type_::LEADING)
+// Where Electron inherits the body's 1.55 line-height, keep the shared face, size and weight.
+const fn reading(style: TextStyle) -> TextStyle {
+    style.lh(style.size * type_::LEADING)
 }
 
 fn button(label: &str, key: String, primary: bool, disabled: bool, p: &Palette) -> El {
     let tokens = crate::look::tokens(p.dark);
     let (h, px, radius, font, ink, fill, edge, hover, opacity) = if primary {
-        (32.0, tokens.px("space-6"), tokens.px("radius-button"), reading(tokens.px("text-control"), 600.0),
+        (32.0, tokens.px("space-6"), tokens.px("radius-button"), reading(type_::REPLY_HEADING_2),
             tokens.color("primary-fg"), tokens.color("primary-bg"), Color::TRANSPARENT,
             tokens.color("primary-bg-hover"), 0.38)
     } else {
-        (30.0, tokens.px("space-5"), tokens.px("radius-control"), reading(tokens.px("text-description"), 400.0),
+        (30.0, tokens.px("space-5"), tokens.px("radius-control"), type_::BODY,
             p.secondary, tokens.color("bg-control"), tokens.color("border-control"), tokens.color("hover-surface"), 0.5)
     };
     let b = text(label.to_owned()).font(font).h(h).px(px).radius(radius).key(key)
@@ -301,7 +301,7 @@ fn button(label: &str, key: String, primary: bool, disabled: bool, p: &Palette) 
 fn link_words(label: String, key: String, over: Option<&str>, p: &Palette) -> El {
     let hot = over == Some(&key);
     let mark = hot.then(|| rune::Span::new(0, label.len()).underline(p.text));
-    text(label).font(reading(12.0, 400.0)).color(if hot { p.text } else { p.secondary })
+    text(label).font(type_::LABEL).color(if hot { p.text } else { p.secondary })
         .spans(mark.into_iter().collect::<Vec<_>>()).key(key.clone()).role("button")
         .on_hover_change(move |s: &mut State, inside, _| {
             let over = &mut s.skills_from_github.over_link;
@@ -326,9 +326,9 @@ fn tile(pack: &'static Pack, meta: String, busy: bool, over: Option<&str>, p: &P
         .key(format!("skills-pack-{}", pack.source))
         .role("button")
         .label(format!("Look at {}", pack.name))
-        .child(text(pack.name.to_owned()).font(reading(13.0, 500.0)).color(p.text))
-        .child(text(pack.description.to_owned()).font(reading(12.0, 400.0)).color(p.secondary).wrap())
-        .child(text(meta).font(reading(12.0, 400.0)).color(p.muted));
+        .child(text(pack.name.to_owned()).font(type_::BODY).color(p.text))
+        .child(text(pack.description.to_owned()).font(type_::LABEL).color(p.secondary).wrap())
+        .child(text(meta).font(type_::LABEL).color(p.muted));
     if busy {
         look = look.disabled(true).layer_opacity(0.6);
     } else {
@@ -368,7 +368,7 @@ fn look_box(shelf: &Shelf, p: &Palette) -> El {
         .center_y()
         .key("skills-look-box")
         .child(
-            text_input(&shelf.link, TextStyle::new(14.0, 400.0).mono())
+            text_input(&shelf.link, type_::COMPOSER_CHIP.mono())
                 .key("skills-link")
                 .single_line()
                 .label("A GitHub repository with skills")
@@ -390,29 +390,29 @@ fn skill_row(skill: &PreviewSkill, sha: &str, picked: bool, p: &Palette) -> El {
     let held = skill.held.is_some();
     let mut check = row().w(13.0).h(13.0).radius(3.0).border(1.0, p.muted).center();
     if picked && !held {
-        check = check.fill(p.text).child(text("✓".to_owned()).font(TextStyle::new(11.0, 600.0)).color(p.bg));
+        check = check.fill(p.text).child(rune::icon(&crate::look::icons::CHECK, 11.0).color(p.bg).a11y_hidden());
     }
     let mut name = row().gap(4.0).center_y().child(
-        text(skill.name.clone()).font(reading(14.0, 600.0)).color(if held { p.muted } else { p.text }).wrap(),
+        text(skill.name.clone()).font(reading(type_::REPLY_HEADING_2)).color(if held { p.muted } else { p.text }).wrap(),
     );
     if let Some(at) = &skill.kept_at {
         name = name.child(text(if at == sha { "KEPT".to_owned() } else { format!("KEPT AT {}", short(at).to_ascii_uppercase()) })
-            .font(reading(10.5, 400.0).mono().tracking(10.5 * 0.14))
+            .font(reading(type_::REPLY_CODE_BADGE))
             .px(6.0).py(1.0).radius(7.0).border(1.0, card_rule(p)).color(p.muted));
     }
     let mut c = col().gap(2.0).grow(1.0).shrink().child(name);
     if let Some(d) = &skill.description {
-        c = c.child(text(d.clone()).font(reading(13.0, 400.0)).color(p.secondary).max_lines(2));
+        c = c.child(text(d.clone()).font(type_::BODY).color(p.secondary).max_lines(2));
     }
     let folder = if skill.folder.is_empty() { "(top of the repository)".to_owned() } else { skill.folder.clone() };
-    let caption = reading(11.5, 400.0).mono();
+    let caption = reading(type_::SIDEBAR_MONO_CAPTION);
     c = c.child(text(format!("{folder} · {} · {}", plural(skill.files.len(), "file"), size_text(skill.bytes))).font(caption).color(p.muted).wrap());
     let running: Vec<&str> = skill.files.iter().filter(|f| f.runs).map(|f| f.path.as_str()).collect();
     if let Some(runs) = runs_text(&running) {
         c = c.child(text(runs).font(caption).color(amber_text(p)).wrap());
     }
     if let Some(why) = &skill.held {
-        c = c.child(text(why.clone()).font(reading(13.0, 400.0)).color(p.secondary).wrap());
+        c = c.child(text(why.clone()).font(type_::BODY).color(p.secondary).wrap());
     }
     let mut r = row().gap(6.0).w_full().py(6.0).key(format!("skills-skill-{}", skill.name))
         .role("checkbox").disabled(held).checked(!held && picked).label(skill.name.clone())
@@ -468,8 +468,8 @@ fn shelves(shelf: &Shelf, p: &Palette) -> El {
         trending = trending.child(tile(pack, trending_meta(pack), busy, shelf.over_link.as_deref(), p));
     }
     let shelf_title = |label: &str| text(label.to_owned()).role("heading").level(3)
-        .font(reading(12.0, 600.0)).color(p.secondary).mt(6.0);
-    let read = |label: String| text(label).font(reading(12.0, 400.0)).color(p.muted).wrap().mt(-6.0);
+        .font(reading(type_::FACT_LABEL)).color(p.secondary).mt(6.0);
+    let read = |label: String| text(label).font(type_::LABEL).color(p.muted).wrap().mt(-6.0);
     col().gap(6.0).key("skills-shelves")
         .child(shelf_title("Popular skills"))
         .child(read(format!("Look at a pack to see its skills and files that run, then keep them all. Stars as of {POPULAR_SKILLS_AS_OF}.")))
@@ -487,7 +487,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
     let intro = col().w_full().gap(4.0)
         .child(text(HEADING.to_owned()).role("heading").level(2).font(type_::TITLE).color(p.text))
         .child(text(format!("Keep skills from a public repository. {} teammates get them on every run, in every mode.",
-            SKILL_RUNTIME_NAMES)).font(reading(12.0, 400.0).lh(17.04))
+            SKILL_RUNTIME_NAMES)).font(type_::LABEL.lh(17.04))
             .color(p.secondary).max_w(58.0 * 12.0 * 641.0 / 1000.0).wrap().key("skills-lede"));
     let mut body = col()
         .w_full()
@@ -538,9 +538,9 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                         .grow(1.0)
                         .shrink()
                         .gap(2.0)
-                        .child(text(kept.source.clone()).font(reading(14.0, 600.0)).color(p.text).wrap())
-                        .child(text(kept_meta(kept)).font(reading(11.5, 400.0).mono()).color(p.muted).wrap())
-                        .child(text(kept.skills.iter().map(|k| k.name.as_str()).collect::<Vec<_>>().join(", ")).font(reading(13.0, 400.0)).color(p.secondary).wrap()),
+                        .child(text(kept.source.clone()).font(reading(type_::REPLY_HEADING_2)).color(p.text).wrap())
+                        .child(text(kept_meta(kept)).font(reading(type_::SIDEBAR_MONO_CAPTION)).color(p.muted).wrap())
+                        .child(text(kept.skills.iter().map(|k| k.name.as_str()).collect::<Vec<_>>().join(", ")).font(type_::BODY).color(p.secondary).wrap()),
                 )
                 .child(refresh)
                 .child(remove_button),
@@ -551,7 +551,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
     }
     body = body.child(look_box(shelf, p));
     if let Some((said, good)) = &shelf.said {
-        body = body.child(text(said.clone()).font(reading(13.0, 400.0)).color(if *good { p.secondary } else { amber_text(p) }).wrap().role("status").key("skills-said"));
+        body = body.child(text(said.clone()).font(type_::BODY).color(if *good { p.secondary } else { amber_text(p) }).wrap().role("status").key("skills-said"));
     }
     if let Some(preview) = &shelf.preview {
         let keepable: Vec<&PreviewSkill> = preview.skills.iter().filter(|k| k.held.is_none()).collect();
@@ -561,8 +561,8 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
         let runs = keepable.iter().filter(|k| picked.contains(&k.name) && k.files.iter().any(|f| f.runs)).count();
         let at = if preview.reference == preview.sha { short(&preview.sha).to_owned() } else { format!("{} @ {}", preview.reference, short(&preview.sha)) };
         let mut header = row().gap(6.0).center_y().wrap()
-            .child(text(preview.source.clone()).font(reading(14.0, 600.0)).color(p.text))
-            .child(text(format!("{at} · {}", plural(preview.skills.len(), "skill"))).font(reading(11.5, 400.0).mono()).color(p.muted));
+            .child(text(preview.source.clone()).font(reading(type_::REPLY_HEADING_2)).color(p.text))
+            .child(text(format!("{at} · {}", plural(preview.skills.len(), "skill"))).font(reading(type_::SIDEBAR_MONO_CAPTION)).color(p.muted));
         if keepable.len() > 1 {
             header = header.child(el().grow(1.0)).child(link_words(
                 if picked.len() == keepable.len() { "Pick none".into() } else { "Pick all".into() },
@@ -589,7 +589,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
             );
         }
         if preview.partial {
-            list = list.child(text("GitHub listed only part of this repository. Link a folder inside it to see the rest.").font(reading(13.0, 400.0)).color(amber_text(p)).wrap());
+            list = list.child(text("GitHub listed only part of this repository. Link a folder inside it to see the rest.").font(type_::BODY).color(amber_text(p)).wrap());
         }
         let mut skill_rows = col().max_h(420.0).w_full().key("skills-preview-rows").scroll(ScrollSpec { stick_bottom: false });
         for (i, skill) in preview.skills.iter().enumerate() {
@@ -600,7 +600,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
         let mut actions = row().gap(6.0).center_y().justify_end().wrap();
         if runs > 0 {
             let who = if runs == 1 { "One of these carries".to_owned() } else { format!("{runs} of these carry") };
-            actions = actions.child(text(format!("{who} files that run. In Auto, a teammate can run them without asking.")).font(reading(13.0, 400.0)).color(amber_text(p)).wrap().shrink());
+            actions = actions.child(text(format!("{who} files that run. In Auto, a teammate can run them without asking.")).font(type_::BODY).color(amber_text(p)).wrap().shrink());
         }
         actions = actions.child(button("Cancel", "skills-cancel".into(), false, false, p).on_press(|s: &mut State| s.skills_from_github.preview = None));
         let keep_label = if shelf.busy == Some("keeping") {
