@@ -65,7 +65,8 @@ fn the_head_has_the_shield_and_amber_title_left_and_who_asks_at_the_right() {
     assert_eq!(name.text.as_deref(), Some("Codex CLI"));
     assert_eq!(name.text_color, Some(l.c("text-muted")));
     let right = card[0] + card[2];
-    assert!((right - 12.0 - (name.rect[0] + name.rect[2])).abs() < 1.5, "who asks sits at the card's right, 12 in: {} vs {}", name.rect[0] + name.rect[2], right);
+    // shell.css:1891–1905: 12px head padding after the 1px outer border.
+    assert!((right - 13.0 - (name.rect[0] + name.rect[2])).abs() < 1.5, "who asks sits at the card's right, 13 in: {} vs {}", name.rect[0] + name.rect[2], right);
 }
 
 #[test]
@@ -87,11 +88,14 @@ fn the_receipt_is_a_label_column_then_the_values_from_one_edge() {
         value_x.push(value.rect[0]);
         tops.push(value.rect[1]);
     }
-    assert!(label_x.iter().all(|x| (x - card[0] - 12.0).abs() < 0.5), "labels start 12 in: {label_x:?}");
+    // shell.css:1891–1895,2826–2836: keep the 12px pad inside the card's 1px border.
+    assert!(label_x.iter().all(|x| (x - card[0] - 13.0).abs() < 0.5), "labels start 13 in: {label_x:?}");
     assert!(value_x.windows(2).all(|w| w[0] == w[1]), "every value starts at one edge: {value_x:?}");
     assert!(tops.windows(2).all(|w| w[0] < w[1]), "one fact per row, in Electron's order: {tops:?}");
     // The column is as wide as its widest label (`max-content`) plus the 16 gap (`--lc-space-6`).
-    let widest = rune::text::measure("In short", &[], crate::look::type_::FACT_LABEL, None).0;
+    let widest = facts.iter()
+        .map(|(label, _)| rune::text::advance(label, crate::look::type_::FACT_LABEL))
+        .fold(0.0, f32::max);
     assert!((value_x[0] - label_x[0] - widest - 16.0).abs() < 1.0, "label column {} for widest {widest}", value_x[0] - label_x[0]);
     assert_eq!(find(&els, "approval-exact").text.as_deref(), Some("touch hello.txt"));
 }

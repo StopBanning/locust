@@ -193,6 +193,7 @@ impl ModelCatalogues {
 }
 
 pub(super) struct State {
+    pub(super) window_fallback: crate::window_fallback::Boundary,
     pub(super) scout: crate::scout_cards::Panel,
     pub(super) background_runs: crate::background_runs::Panel,
     pub(super) cloud: crate::claude_cloud_panel::Cloud,
@@ -238,6 +239,10 @@ pub(super) struct State {
     pub(super) opened_links: Vec<String>,
     /// What the person has chosen and typed on a question card.
     pub(super) question_answers: crate::question_card::Answers,
+    /// Side answers belong to the side turn and card, not even to another card with the same question id.
+    pub(super) side_question_answers: HashMap<(String, String), crate::question_card::Answers>,
+    #[cfg(test)]
+    pub(super) side_question_engine: Option<Arc<dyn locust_core::engine_api::EngineApi>>,
     /// Home's usage line: the last 30 days, read when Home opens.
     pub(super) usage_line: Option<locust_core::usage::UsageSummary>,
     pub(super) usage_line_job: Latest<Option<locust_core::usage::UsageSummary>>,
@@ -508,6 +513,10 @@ pub(super) struct State {
     pub(super) file_view: Option<(reply_actions::FileTarget, Result<String, String>)>,
     /// Current zoom and pan of a picture open in the file viewer (ZoomableImage.tsx `view`).
     pub(super) viewer_image_view: Option<crate::step_pictures::ImageView>,
+    /// The picture pane's size as it was last laid out (ZoomableImage.tsx `size`, which a ResizeObserver keeps).
+    pub(super) viewer_pane: Option<(f32, f32)>,
+    /// Where the picture stood when a drag to pan it began (ZoomableImage.tsx `drag`).
+    pub(super) viewer_grab: Option<(f64, f64)>,
     /// Last Copy press feedback (`Copied` / `Not copied`), keyed by body.
     pub(super) copy_feedback: Option<reply_actions::CopyFeedback>,
     /// ReplyDiagram Code tab is selected when true; keyed by fence source hash.
@@ -595,6 +604,7 @@ pub(super) enum ComposerScenePopup {
 impl Default for State {
     fn default() -> Self {
         Self {
+            window_fallback: Default::default(),
             engine: None,
             recent_hover: None,
             routines: crate::routines_panel::Panel::default(),
@@ -645,6 +655,9 @@ impl Default for State {
             link_refusal: None,
             opened_links: Vec::new(),
             question_answers: Default::default(),
+            side_question_answers: Default::default(),
+            #[cfg(test)]
+            side_question_engine: None,
             usage_line: None,
             usage_line_job: Latest::default(),
             usage_readings: HashMap::new(),
@@ -824,6 +837,8 @@ impl Default for State {
             group_settings: crate::group_settings_dialog::Panel::default(),
             file_view: None,
             viewer_image_view: None,
+            viewer_pane: None,
+            viewer_grab: None,
             copy_feedback: None,
             diagram_code_tab: HashMap::new(),
             image_cache: None,

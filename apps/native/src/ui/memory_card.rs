@@ -32,6 +32,9 @@ pub(crate) fn memories_of_turn(lines: &[MemoryCardLine], mission: Option<&str>) 
     lines.iter().filter(|line| Some(line.mission_id.as_str()) == mission).cloned().collect()
 }
 
+/// MemoryCard.tsx (main 3f8b2e0b2): the card hangs from a 2px rule (`.lc-memorycard`, shell.css:3920-3923); its summary
+/// is an `.lc-activity` button (1958-1976) -- the spark at 14, the sentence, the chevron at the far end -- and opened,
+/// the lines sit 38 in (`.lc-memorycard__list`, 3925-3937), a waiting one muted with the rail's mono meta after it.
 pub(crate) fn view(s: &crate::State, mission: Option<&str>, p: &crate::Palette) -> Option<rune::El> {
     use crate::*;
     let rows = sidebar::recent_as_missions(s);
@@ -39,18 +42,116 @@ pub(crate) fn view(s: &crate::State, mission: Option<&str>, p: &crate::Palette) 
     let memories = s.people_panel.memories["memories"].as_array().cloned().unwrap_or_default();
     let lines = memories_of_turn(&memories_of_conversation(&memories, &turns), mission);
     if lines.is_empty() { return None; }
-    let key = format!("turn-memory-{}", mission?);
+    let mission = mission?;
+    let key = format!("turn-memory-{mission}");
     let open = s.activity_open.get(&key).copied().unwrap_or(false);
-    let mut card = col().w_full().gap(6.0).key(key.clone())
-        .child(disclosure(key, memory_card_summary(&lines), open, p));
+    let l = crate::look::controls::Look::new(p.dark);
+    let summary = memory_card_summary(&lines);
+    let chevron = if open { &crate::look::icons::CHEVRON_DOWN } else { &crate::look::icons::CHEVRON_RIGHT };
+    let toggle = key.clone();
+    let enter = key.clone();
+    let head = row()
+        .key(format!("memory-card-head-{mission}"))
+        .w_full()
+        .center_y()
+        .gap(l.t.px("space-5"))
+        .py(l.t.px("space-4"))
+        .px(l.t.px("space-5"))
+        .border(1.0, l.c("border-card"))
+        .border_layout()
+        .radius(l.t.px("radius-card"))
+        .fill(l.c("bg-raised"))
+        .hover(l.c("hover-surface"))
+        .child(crate::look::controls::glyph(&l, &crate::look::icons::SPARK, 14.0, Some(l.c("text-secondary"))).key(format!("memory-card-spark-{mission}")))
+        .child(
+            text(summary.clone())
+                .key(format!("memory-card-summary-{mission}"))
+                // The button inherits body's 1.55 leading (shell.css:24-38,1958-1972).
+                .font(crate::look::type_::BODY)
+                .color(l.c("text-secondary"))
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .wrap(),
+        )
+        .child(crate::look::controls::glyph(&l, chevron, 12.0, Some(l.c("text-muted"))).key(format!("memory-card-chev-{mission}")).a11y_hidden())
+        .role("button")
+        .label(summary)
+        .expanded(open)
+        // A native button participates in Tab order and wears the keyboard-only focus ring (tokens.css:1003-1016).
+        .focusable(true)
+        .focus_ring(2.0, 2.0, l.c("focus-ring"))
+        .on_press(move |s: &mut State| toggle_open(s, &toggle))
+        .on_key(move |s: &mut State, event, tx| {
+            // Rune dispatches Space through on_press, but Enter otherwise goes to the default button.
+            if event.key != rune::Key::Enter || event.mods != rune::Mods::default() {
+                return false;
+            }
+            if !tx.key_repeat() {
+                toggle_open(s, &enter);
+            }
+            true
+        });
+    let mut card = col()
+        .key(key)
+        .w_full()
+        .pl(l.t.px("space-4"))
+        .border_sides([0.0, 0.0, 0.0, 2.0], l.c("border-card"))
+        .border_layout()
+        .child(head);
     if open {
-        for line in lines {
+        let mut list = col()
+            .key(format!("memory-card-list-{mission}"))
+            .w_full()
+            .pt(l.t.px("space-1"))
+            .pr(l.t.px("space-4"))
+            .pb(l.t.px("space-3"))
+            .pl(38.0)
+            .gap(l.t.px("space-1"));
+        for (at, line) in lines.into_iter().enumerate() {
             let prefix = match line.change { Some(MemoryChange::Forget) => "Forget: ", Some(MemoryChange::Rewrite) => "Change to: ", Some(MemoryChange::Merge) => "Merge into: ", None => "" };
-            let waiting = if line.status == "proposed" { " · waiting for you on the Memory screen" } else { "" };
-            card = card.child(text(format!("{prefix}{}{waiting}", line.text)).font(type_::LABEL).color(p.muted).w_full().wrap());
+            let proposed = line.status == "proposed";
+            let words = format!("{prefix}{}{}", line.text, if proposed { WAITING } else { "" });
+            let mut drawn = text(words.clone())
+                .key(format!("memory-card-line-{mission}-{at}"))
+                // Unlike its activity button, the list inherits body's 13.5px (shell.css:24-31,3925-3937).
+                .font(crate::look::type_::REPLY_LIST)
+                .color(l.c(if proposed { "text-muted" } else { "text-primary" }))
+                .w_full()
+                .wrap();
+            if let Some((span, style)) = waiting_span(&words, &l) {
+                let mut meta = rune::Span::new(span.start, span.end).size(style.size).color(style.color);
+                if style.mono {
+                    meta = meta.mono();
+                }
+                drawn = drawn.spans(vec![meta]);
+            }
+            list = list.child(drawn);
         }
+        card = card.child(list);
     }
     Some(card)
+}
+
+fn toggle_open(s: &mut crate::State, key: &str) {
+    let open = s.activity_open.entry(key.to_owned()).or_default();
+    *open = !*open;
+}
+
+/// What a waiting line says after its words (MemoryCard.tsx: `<span className="lc-rail__meta">`).
+const WAITING: &str = " · waiting for you on the Memory screen";
+
+/// How the rail's meta is set (`.lc-rail__meta`, shell.css:9461-9466).
+pub(crate) struct WaitingStyle {
+    pub mono: bool,
+    pub size: f32,
+    pub color: rune::Color,
+}
+
+/// Where a line's waiting words are, and how they are set: the rail's mono caption, muted.
+pub(crate) fn waiting_span(line: &str, l: &crate::look::controls::Look) -> Option<(std::ops::Range<usize>, WaitingStyle)> {
+    let start = line.strip_suffix(WAITING).map(str::len)?;
+    Some((start..line.len(), WaitingStyle { mono: true, size: l.t.px("text-mono-caption"), color: l.c("text-muted") }))
 }
 
 pub(crate) fn memories_of_conversation(memories: &[Value], turns: &HashSet<String>) -> Vec<MemoryCardLine> {
@@ -393,3 +494,7 @@ mod tests {
 #[cfg(test)]
 #[path = "memory_survives_reply_tests.rs"]
 mod memory_survives_reply_tests;
+
+#[cfg(test)]
+#[path = "memory_card_port_tests.rs"]
+mod memory_card_port_tests;

@@ -346,16 +346,21 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                 // Beside the browser (~418px, the-thread-beside-the-browser-keeps-its-parts-whole, 0.867) the line wraps
                 // by whole parts, each with the "·" before it, and a part longer than the line gives way to its own
                 // ellipsis rather than being cut mid-word at the column's edge.
-                let mut line = row().w_full().flex_wrap().key(format!("{conversation}/trace/{index}"));
+                // `.lc-trace` (shell.css:12355): its parts `--lc-space-3` (6) apart, each after the first led by a muted
+                // "·" 6 before it; the first (the time) in the mono caption at `--lc-text-secondary`, the rest at
+                // `.lc-turnfoot__trace`'s `--lc-text-description` (13), muted.
+                let l = crate::look::controls::Look::new(p.dark);
+                let mut line = row().w_full().flex_wrap().gap(TRACE_GAP).key(format!("{conversation}/trace/{index}"));
                 let file_count = locust_core::activity_entries::file_count(&trace.changed_paths, selected_conversation(s).and_then(|(t,_)|t.folder.as_deref()));
                 let mut first = true;
                 for segment in &trace.segments {
                     if segment.key == "files" && foot.is_some() { continue; }
                     let shown = if segment.key == "files" && file_count > 0 { format!("{file_count} file{}", if file_count==1 {""} else {"s"}) } else {segment.text.clone()};
-                    let mut part = row().shrink().key(format!("{conversation}/trace/{index}/{}", segment.key)).pr(5.0);
-                    if !first { part = part.child(text("· ").font(type_::LABEL).color(p.muted)); }
+                    let mut part = row().shrink().gap(TRACE_GAP).key(format!("{conversation}/trace/{index}/{}", segment.key));
+                    let (font, ink) = if first { (RAIL_META, l.c("text-secondary")) } else { (type_::BODY, l.c("text-muted")) };
+                    if !first { part = part.child(text("·").font(type_::BODY).color(l.c("text-muted"))); }
                     first = false;
-                    part = part.child(text(shown).font(type_::LABEL).color(if segment.tone.as_deref() == Some("amber") {p.amber} else {p.muted}).shrink().truncate());
+                    part = part.child(text(shown).font(font).color(if segment.tone.as_deref() == Some("amber") { l.c("amber-text") } else { ink }).shrink().truncate());
                     line = line.child(part);
                 }
                 let mut body = col().w_full().gap(4.0).children(foot).child(line);
@@ -425,7 +430,9 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                     before_meta.and_then(locust_core::conversation_turns::in_terminal),
                     this_meta.and_then(locust_core::conversation_turns::in_terminal),
                 ) {
-                    messages = messages.child(crate::terminal_divider::view(&seam, p).key(format!("{key}-terminal-seam")));
+                    // Brought in from a background run, it says so (TerminalDivider.tsx `from`).
+                    let background = this_meta.is_some_and(|m| crate::terminal_divider::brought_in_from_background(s, &m.mission_id));
+                    messages = messages.child(crate::terminal_divider::view_with(&seam, background, p).key(format!("{key}-terminal-seam")));
                 }
                 // An edit this turn began, or one that touched it, says so above it (0.498).
                 if let Some(pane) = s.ledger.as_ref()
@@ -763,7 +770,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
         && let Some(live) = live_for_thread(s)
     {
         let elapsed = chrono::DateTime::parse_from_rfc3339(&live.started_at).ok()
-            .map(|at| (chrono::Utc::now().timestamp_millis() - at.timestamp_millis()).max(0) as u64);
+            .map(|at| (wall_now_ms() - at.timestamp_millis()).max(0) as u64);
         // PRESSING STOP SAYS SO AT ONCE (REVIEW-ui-changes-2026-11-26.md change 7, Colin's yes 26 Nov). Electron only dims
         // the Stop button (Composer.tsx:2315-2333) and its live line goes on saying what it was doing, orb turning, until
         // the agent answers, which can take seconds; here the line says "Stopping…" and stands still until it does.
@@ -780,9 +787,10 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
         // Beside the browser the column is ~418px (the-thread-beside-the-browser-keeps-its-parts-whole, 0.867): the
         // words give way to their ellipsis, and the plan's "step 2 of 3" and the time stay whole after them
         // (lc-livestep__label `min-width: 0; overflow: hidden`, lc-livestep__peek `flex: none`).
-        let mut line = row().w_full().center_y()
+        // `.lc-livestep` (shell.css:10052): one row, its parts `--lc-space-4` (8) apart: the face, the orb and word, the
+        // clock, the quiet note, the plan's step.
+        let mut line = row().w_full().center_y().gap(LIVE_GAP)
             .child(thread_face(s, "live", 34.0, p))
-            .child(el().w(8.0))
             // The same live projection supplies the register, words and orb.
             .children(crate::look::orb::view(
                 "live-step-orb".into(), live.orb, crate::look::orb::Surface::Live, s, p.dark,
@@ -791,27 +799,40 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
             // The word sweeps (`.lc-sweep`): a painted word with a highlight passing over it, so it is never stale text.
             .child(crate::working_shimmer::live_word(&words, s.frame_clock, p.muted, crate::look::controls::Look::new(p.dark).c("text-name"), s.reduced_motion.get() || stopping)
                 .key("live-step-label").shrink().truncate().help(headline));
-        // ThreadItems.tsx (0.631): the clock sits right after the words, before the plan's "step N of M".
+        // ThreadItems.tsx (0.631): the clock sits right after the words, before the plan's "step N of M";
+        // `.lc-rail__meta.lc-livestep__clock` (shell.css:9470, 10166): mono caption, muted, "· " before it, never cut.
         if let Some(ms) = elapsed {
-            line = line.child(text(format!(" · {}", ledger::duration_text(ms))).key("live-step-time").font(type_::LABEL).color(p.muted));
+            line = line.child(text(format!("· {}", live_clock(ms))).key("live-step-time").font(RAIL_META).color(p.muted));
+        }
+        // GONE QUIET (ThreadItems.tsx 0.758, quiet.ts): five whole minutes since the runtime last said anything, right
+        // after the clock in amber (`.lc-livestep__quiet`, shell.css:10176), with Stop beside it (`.lc-livestep__stop`,
+        // 10186: an underlined link, `--lc-space-2` to its left).
+        if !stopping && let Some(mins) = quiet_minutes(s, &live, wall_now_ms()) {
+            let amber = crate::look::controls::Look::new(p.dark).c("amber-text");
+            line = line.child(
+                row().key("live-step-quiet").center_y().gap(STOP_GAP)
+                    .child(text(format!("· no word for {mins} min")).font(RAIL_META).color(amber))
+                    .child(text("Stop").key("live-step-quiet-stop").font(RAIL_META).color(amber)
+                        .spans(vec![rune::Span::new(0, 4).underline(amber)])
+                        .role("button").label("Stop").focusable(true)
+                        .on_press(stop)),
+            );
         }
         if let Some(step) = &live.detail {
-            let words = format!(" · {step}");
             let look = crate::look::controls::Look::new(p.dark);
+            // ThreadItems.tsx:1139: "step N of M" with the turn's plan is the plan's control (`peek`, PlanPeek); any other
+            // aside is the line's note (`rest`, `.lc-livestep__note .lc-livestep__meta`).
             if !stopping && let Some(steps) = live.plan.as_deref().filter(|steps| !steps.is_empty()) {
                 let tip = s.ledger.as_ref().map_or("", |pane| pane.snapshot.tip.as_str());
                 let conversation = s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.as_deref()).unwrap_or("");
                 let state_key = format!("live-plan/{conversation}/{tip}/{}", live.started_at);
                 let open = s.activity_open.get(&state_key).copied().unwrap_or(false);
                 let toggle_key = state_key.clone();
-                line = line.child(text(words).key("live-step-peek").font(type_::LABEL).color(p.muted)
-                    .role("button").label(format!("Show the plan, {step}"))
-                    .focusable(true).expanded(open).hover(look.c("hover-surface"))
-                    .on_press(move |s: &mut State| {
-                        if s.activity_open.remove(&toggle_key).is_none() {
-                            s.activity_open.insert(toggle_key.clone(), true);
-                        }
-                    }));
+                line = line.child(plan_peek(step, open, &look, p).on_press(move |s: &mut State| {
+                    if s.activity_open.remove(&toggle_key).is_none() {
+                        s.activity_open.insert(toggle_key.clone(), true);
+                    }
+                }));
                 shown_plan = Some(state_key.clone());
                 if open {
                     // Rune owns Escape and click-away while this disclosure is mounted. Its
@@ -823,7 +844,10 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                     messages = messages.child(line);
                 }
             } else {
-                messages = messages.child(line.child(text(words).key("live-step-peek").font(type_::LABEL).color(p.muted)));
+                // `.lc-livestep__note` takes the row's gap back (`margin-left: calc(-1 * var(--lc-space-4))`) and its
+                // `.lc-livestep__meta` gives it again (`margin-left: var(--lc-space-4)`): the note sits one gap after the
+                // clock, in the rail's mono caption (`.lc-rail__meta`), led by `::before { content: '· ' }`.
+                messages = messages.child(line.child(text(format!("· {step}")).key("live-step-peek").font(RAIL_META).color(p.muted)));
             }
         } else {
             messages = messages.child(line);
@@ -858,6 +882,36 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
 }
 
 /// A compact plan, with each step announced as it is now, not as tool results guessed from the log.
+/// `.lc-livestep__peek { margin-left: calc(-1 * var(--lc-space-4) + var(--lc-space-3)) }`: the control sits a
+/// `--lc-space-3` after the clock, not the row's `--lc-space-4`.
+pub(super) const PEEK_ML: f32 = -8.0 + 6.0;
+/// `.lc-livestep__step.is-control { gap: 3px }`, between the words and the chevron.
+pub(super) const PEEK_GAP: f32 = 3.0;
+/// `.lc-livestep__step.is-control { padding: 1px 6px 1px 8px }` (top, right, bottom, left).
+pub(super) const PEEK_PAD: [f32; 4] = [1.0, 6.0, 1.0, 8.0];
+/// `.lc-livestep__step.is-control { border: 1px solid var(--lc-border-button) }`. CSS lays the ring outside the padding;
+/// rune draws it inside the box, so each side's padding carries its width too.
+pub(super) const PEEK_BORDER: f32 = 1.0;
+/// `.lc-livestep__step.is-control { line-height: 1.4 }`, over the rail's mono caption it inherits (`font: inherit`).
+pub(super) const PEEK_LEADING: f32 = 1.4;
+/// PlanPeek's `<Icon name="chevron-down" size={10} />`.
+pub(super) const PEEK_CHEVRON: f32 = 10.0;
+
+/// PlanPeek's control (ThreadItems.tsx:997-1009, `.lc-livestep__step.is-control`): "step N of M" and a chevron in a
+/// pill, `1px solid var(--lc-border-button)` at `border-radius: 999px`, the rail's muted mono caption; under the
+/// pointer or open, the words go `--lc-text-primary` and the edge `--lc-border-hover`.
+fn plan_peek(step: &str, open: bool, look: &crate::look::controls::Look, p: &Palette) -> El {
+    let lit = look.c("text-primary");
+    let (ink, edge) = if open { (lit, look.c("border-hover")) } else { (p.muted, look.c("border-button")) };
+    let [top, right, bottom, left] = PEEK_PAD;
+    row().key("live-step-peek").center_y().gap(PEEK_GAP).ml(PEEK_ML)
+        .pt(top + PEEK_BORDER).pr(right + PEEK_BORDER).pb(bottom + PEEK_BORDER).pl(left + PEEK_BORDER)
+        .radius(999.0).border(PEEK_BORDER, edge).hover_border(look.c("border-hover")).hover_group()
+        .child(text(step.to_owned()).key("live-step-peek-words").font(RAIL_META.lh(RAIL_META.size * PEEK_LEADING)).color(ink).group_color(lit))
+        .child(crate::look::controls::glyph(look, &crate::look::icons::CHEVRON_DOWN, PEEK_CHEVRON, Some(ink)).key("live-step-peek-chevron").group_color(lit))
+        .role("button").label(format!("Show the plan, {step}")).focusable(true).expanded(open)
+}
+
 fn live_plan_card(
     steps: &[locust_core::thread_view::PlanStepView],
     look: &crate::look::controls::Look,
@@ -883,6 +937,13 @@ fn live_plan_card(
 #[cfg(test)]
 #[path = "live_plan_peek_ui_tests.rs"]
 mod live_plan_peek_ui_tests;
+
+#[cfg(test)]
+#[path = "live_step_peek_look_tests.rs"]
+mod live_step_peek_look_tests;
+#[cfg(test)]
+#[path = "live_command_row_tests.rs"]
+mod live_command_row_tests;
 
 /// Under a run stopped before any tool ran: Send again, the same words sent again (Thread.tsx `onSendAgain`). On OpenCode
 /// the card above already says to check the folder, so the line beside the press says nothing (0.696).
@@ -922,6 +983,53 @@ fn run_with_edits_row(prompt: String, p: &Palette) -> El {
                     s.draft.replace_text(kept);
                 }),
         )
+}
+
+/// `.lc-trace { gap: var(--lc-space-3) }` and its "·"'s `margin-right: var(--lc-space-3)` (shell.css:12355, 6px).
+const TRACE_GAP: f32 = 6.0;
+/// `.lc-livestep { gap: var(--lc-space-4) }` (shell.css:10052, tokens.css 8px).
+const LIVE_GAP: f32 = 8.0;
+/// `.lc-livestep__stop { margin-left: var(--lc-space-2) }` (shell.css:10186, tokens.css 4px).
+const STOP_GAP: f32 = 4.0;
+/// `.lc-rail__meta` (shell.css:9470): the mono face at `--lc-text-mono-caption` (11.5), on the inherited prose leading.
+const RAIL_META: rune::TextStyle = type_::REPLY_CODE.lh(type_::REPLY_CODE.size * type_::LEADING);
+
+/// The live line's clock (ThreadItems.tsx `elapsedLabel`): seconds to the nearest, "42s" under a minute, else
+/// "71m 3s": whole minutes and unpadded seconds, never hours (a tool's own duration is `ledger::duration_text`).
+#[cfg(test)]
+thread_local! {
+    /// A test that measures the window on its own clock pins the live line's wall time here: the seconds clock
+    /// (ThreadItems.tsx:1020) changes the drawn text once per real second, so a slow machine got more frames.
+    pub(crate) static TEST_NOW_MS: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Now, for the live line's clock and its gone-quiet note.
+fn wall_now_ms() -> i64 {
+    #[cfg(test)]
+    if let Some(now) = TEST_NOW_MS.with(std::cell::Cell::get) {
+        return now;
+    }
+    chrono::Utc::now().timestamp_millis()
+}
+
+pub(super) fn live_clock(ms: u64) -> String {
+    let seconds = (ms + 500) / 1000;
+    if seconds < 60 {
+        return format!("{seconds}s");
+    }
+    format!("{}m {}s", seconds / 60, seconds % 60)
+}
+
+/// Whole minutes the running turn has said nothing, once there are five (quiet.ts `quietMinutes`), counted from its
+/// newest event of any kind (missionView.ts `lastHeardAt = events.at(-1)?.occurredAt`; the ledger's
+/// `TurnTiming.last_at`), never from the turn's start. None on a line naming an open call (`tool`, `connector`) and
+/// before the runtime has spoken (`starting`): missionView.ts gives those branches no `lastHeardAt`.
+pub(super) fn quiet_minutes(s: &State, live: &locust_core::thread_view::LiveLine, now_ms: i64) -> Option<i64> {
+    if matches!(live.register.as_str(), "tool" | "connector" | "starting") {
+        return None;
+    }
+    let heard = s.ledger.as_ref()?.snapshot.timings.last()?.last_at.as_deref();
+    locust_core::route_rows::quiet_minutes(heard, now_ms)
 }
 
 /// The live line for the thread: the ledger snapshot's live projection when a ledger pane is open,
@@ -1646,10 +1754,11 @@ mod tests {
         let drawn = thread_text(&items, &mut s);
         // ThreadItems.tsx (0.631): the words, then the clock, then the plan's step.
         let action_at = drawn.find("Running npm test").expect("live action");
-        let step_at = drawn.find(" · step 2 of 3").expect("plan step");
+        let step_at = drawn.find("step 2 of 3").expect("plan step");
         assert!(action_at < step_at, "{drawn}");
         let between = &drawn[action_at + "Running npm test".len()..step_at];
-        assert!(between.contains(" · "), "clock sits between action and step: {drawn}");
+        // The clock's own "· " (`.lc-livestep__clock::before`).
+        assert!(between.contains("· "), "clock sits between action and step: {drawn}");
     }
 
     #[test]
@@ -2120,3 +2229,11 @@ mod nobodys_conversation_looks_like_electrons_tests;
 #[cfg(test)]
 #[path = "the_start_time_is_said_tests.rs"]
 mod the_start_time_is_said_tests;
+
+#[cfg(test)]
+#[path = "live_line_quiet_tests.rs"]
+mod live_line_quiet_tests;
+
+#[cfg(test)]
+#[path = "thread_left_edges_tests.rs"]
+mod thread_left_edges_tests;

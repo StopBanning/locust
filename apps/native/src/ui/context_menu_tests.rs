@@ -159,7 +159,9 @@ fn a_submenu_is_set_apart_from_its_menu_by_a_hairline() {
     let l = crate::look::controls::Look::new(true);
     assert_eq!(SUB_EDGE.with(|c| c.get()), Some((1.0, l.c("border-strong"))), "border: 1px solid var(--lc-border-strong)");
     assert_eq!(sub.fill, color("#1b1e1f"), "background: var(--lc-bg-raised-2), tokens.css's dark value");
-    assert_ne!(sub.fill, menu.fill, "a step apart from the menu it opened from");
+    // Changed in round 24: `.lc-context` is `background: var(--lc-bg-raised-2)` too (shell.css:16007-16018 at 3f8b2e0b2),
+    // the same ground as `.lc-context__sub` (shell.css:20893), so the list is not a step apart from its menu.
+    assert_eq!(sub.fill, menu.fill, "the list sits on the menu's own ground, bg-raised-2 (shell.css:16007, :20893)");
     assert_eq!(sub.radius, 8.0, "border-radius: 8px");
 }
 

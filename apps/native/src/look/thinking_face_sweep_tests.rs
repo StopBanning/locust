@@ -29,7 +29,7 @@ fn lights(pair: [&str; 2], at: f64, open: f64) -> Vec<Ink> {
     ink(draw_screen_light(
         Shape::new(), &[], Phosphor::Cyan, None, 1.0, None, &pair.map(str::to_owned),
         [-11.5, 0.0], [11.5, 0.0], 1.0, open, open,
-        &|p| [p[0] as f32, p[1] as f32], 1.0, at, 0.0,
+        &|p| [p[0] as f32, p[1] as f32], 1.0, at, 0.0, GlyphInk::older(Phosphor::Cyan),
     ))
 }
 

@@ -458,7 +458,7 @@ pub(crate) fn row_of_pets(s: &State, avatar: &AvatarSpec, l: &crate::look::contr
         .w_full()
         .gap(8.0)
         .center_y()
-        .child(text("Pets".to_owned()).font(type_::LABEL).color(l.c("text-secondary")).grow(1.0))
+        .child(crate::people_panel::field_label(l, "Pets").grow(1.0))
         .child(removal_controls(s, l));
     let mut out = col().key("team-pets-section").w_full().gap(8.0).pt(4.0).child(head).child(grid);
     if let Some(notice) = &picks.notice {

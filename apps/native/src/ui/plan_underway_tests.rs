@@ -115,3 +115,41 @@ fn is_not_told_which_orb_to_draw() {
     assert_eq!(thinking, tool);
     assert!(!thinking.iter().any(|(k, _)| k.as_deref().is_some_and(|k| k.contains("thinking") || k.contains("working"))));
 }
+
+/// `.lc-plancard__head` is `justify-content: space-between` (ThreadItems.tsx PlanCard: the orb, "PLAN", the counts).
+/// Electron has no test of the head's layout; this measures what its rule decides.
+const SHELL_CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+
+fn head_rule() -> &'static str {
+    let at = SHELL_CSS.rfind("\n.lc-plancard__head {").expect("shell.css has .lc-plancard__head");
+    let rest = &SHELL_CSS[at..];
+    &rest[..rest.find('}').unwrap()]
+}
+
+fn rect_of<'a>(els: &'a [rune::ElementInfo], part: &str) -> [f32; 4] {
+    els[at(els, part).unwrap_or_else(|| panic!("no {part}"))].rect
+}
+
+#[test]
+fn an_underway_plans_head_spreads_its_orb_word_and_count_so_plan_stands_between_them() {
+    assert!(head_rule().contains("justify-content: space-between;"), "{}", head_rule());
+    let els = underway();
+    let orb = rect_of(&els, "plan-head-orb");
+    let word = rect_of(&els, "plan-head-word");
+    let counts = rect_of(&els, "plan-head-counts");
+    let before = word[0] - (orb[0] + orb[2]);
+    let after = counts[0] - (word[0] + word[2]);
+    assert!((before - after).abs() < 1.0, "equal room either side of PLAN: {before} and {after}");
+    assert!(before > 8.0, "spread, not packed at the gap: {before}");
+}
+
+#[test]
+fn a_still_plans_head_has_plan_at_the_left_and_the_count_at_the_right() {
+    let els = drawn(state(false, None));
+    assert!(at(&els, "plan-head-orb").is_none(), "no orb with no turn underway");
+    let word = rect_of(&els, "plan-head-word");
+    let counts = rect_of(&els, "plan-head-counts");
+    let head = els[els[at(&els, "plan-head-word").unwrap()].parent.expect("in the head")].rect;
+    assert!((word[0] - head[0] - 12.0).abs() < 0.6, "PLAN at the head's padding (--lc-space-5): {word:?} in {head:?}");
+    assert!((head[0] + head[2] - 12.0 - (counts[0] + counts[2])).abs() < 0.6, "the count at the right: {counts:?} in {head:?}");
+}

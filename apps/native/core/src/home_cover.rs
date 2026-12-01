@@ -335,6 +335,52 @@ pub fn replays_on_ask(plan: LightingPlan, lit_so_far: u32) -> bool {
     plan != LightingPlan::None && lit_so_far > 0
 }
 
+/// The sleeper's z's (shell.css:5183-5234 at 3f8b2e0b2, `.lc-cover__zzz` and `lcCoverZzz`): three mono z's at 12, 15
+/// and 18 cover pixels, each rising 16 across and 36 up on its own 3.6 s loop, 1.2 s apart, in 36 steps.
+pub const ZZZ_PERIOD_S: f64 = 3.6;
+pub const ZZZ_STEPS: f64 = 36.0;
+pub const ZZZ_SIZES: [f64; 3] = [12.0, 15.0, 18.0];
+pub const ZZZ_DELAYS_S: [f64; 3] = [0.0, 1.2, 2.4];
+/// `lcCoverZzz`'s opacity keyframes: 0% 0, 15% 0.9, 70% 0.65, 100% 0.
+pub const ZZZ_OPACITY: [(f64, f64); 4] = [(0.0, 0.0), (0.15, 0.9), (0.7, 0.65), (1.0, 0.0)];
+/// `lcCoverZzz`'s 100% transform, in cover pixels (times `--lc-cover-k`).
+pub const ZZZ_RISE: (f64, f64) = (16.0, -36.0);
+/// Reduced motion: no animation, each z at 0.7 and placed along the path (the `prefers-reduced-motion` rule).
+pub const ZZZ_STILL_OPACITY: f64 = 0.7;
+pub const ZZZ_STILL_AT: [(f64, f64); 3] = [(0.0, 0.0), (8.0, -14.0), (16.0, -30.0)];
+
+/// One z as drawn: its opacity and how far it has moved, in cover pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ZzzFrame {
+    pub opacity: f64,
+    pub dx: f64,
+    pub dy: f64,
+}
+
+/// `steps(36)` (jump-end) over one keyframe interval: the share of it shown at `u`.
+fn stepped(u: f64) -> f64 {
+    ((u * ZZZ_STEPS).floor() / ZZZ_STEPS).clamp(0.0, 1.0)
+}
+
+/// Where z number `index` stands `age_s` seconds after the z's appeared. Before its delay a z shows its own style
+/// (opacity 0, unmoved); the timing function runs within each keyframe interval, as CSS steps it.
+pub fn zzz_frame(index: usize, age_s: f64, reduced: bool) -> ZzzFrame {
+    if reduced {
+        let (dx, dy) = ZZZ_STILL_AT[index];
+        return ZzzFrame { opacity: ZZZ_STILL_OPACITY, dx, dy };
+    }
+    let t = age_s - ZZZ_DELAYS_S[index];
+    if !t.is_finite() || t < 0.0 {
+        return ZzzFrame { opacity: 0.0, dx: 0.0, dy: 0.0 };
+    }
+    let p = (t / ZZZ_PERIOD_S).rem_euclid(1.0);
+    let moved = stepped(p);
+    let k = ZZZ_OPACITY.windows(2).position(|w| p < w[1].0).unwrap_or(ZZZ_OPACITY.len() - 2);
+    let ((a, va), (b, vb)) = (ZZZ_OPACITY[k], ZZZ_OPACITY[k + 1]);
+    let opacity = va + (vb - va) * stepped((p - a) / (b - a));
+    ZzzFrame { opacity, dx: ZZZ_RISE.0 * moved, dy: ZZZ_RISE.1 * moved }
+}
+
 #[cfg(test)]
 #[path = "home_cover_tests.rs"]
 mod tests;

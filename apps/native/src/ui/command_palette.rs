@@ -11,6 +11,8 @@ pub struct PaletteAction {
     pub keywords: Option<String>,
     /// Listed only once something is typed.
     pub when_typed: bool,
+    /// The muted words at the row's right (CommandPalette.tsx `hint`): a conversation's teammate and age.
+    pub hint: Option<String>,
 }
 
 /// Filter and group the way Electron does: group order is first appearance; within group, stable.
@@ -51,86 +53,58 @@ pub fn palette_matches(actions: &[PaletteAction], query: &str) -> Vec<PaletteAct
     grouped
 }
 
+/// The computer this window runs on, as `window.desktop.platform` names it: a Mac is "darwin".
+pub(super) fn host_platform() -> &'static str {
+    if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS }
+}
+
 pub fn default_palette_actions(
     conversations: &[SidebarMission],
     has_flight: bool,
     has_record_conversation: bool,
 ) -> Vec<PaletteAction> {
-    // Electron supplies only commands the current build can execute.
-    let mut actions = vec![PaletteAction {
-        id: "back".into(),
-        group: "This conversation".into(),
-        label: "Back to the conversation".into(),
-        keywords: None,
+    default_palette_actions_on(conversations, has_flight, has_record_conversation, host_platform())
+}
+
+/// The palette's actions on `platform`'s keys: App.tsx writes each shortcut hint through `windowKeys`, so a Mac's say
+/// Cmd where a PC's say Ctrl (keyboardShortcuts.ts `keysOn`).
+pub(super) fn default_palette_actions_on(
+    conversations: &[SidebarMission],
+    has_flight: bool,
+    has_record_conversation: bool,
+    platform: &str,
+) -> Vec<PaletteAction> {
+    // App.tsx:11432-11545, in its order and groups. Electron supplies only commands the current build can execute.
+    let action = |id: &str, group: &str, label: &str, keywords: Option<&str>, hint: Option<String>| PaletteAction {
+        id: id.into(),
+        group: group.into(),
+        label: label.into(),
+        keywords: keywords.map(str::to_owned),
         when_typed: false,
-    }];
-    if has_record_conversation {
-        actions.push(PaletteAction {
-            id: "save-record".into(),
-            group: "This conversation".into(),
-            label: "Save the record…".into(),
-            keywords: Some("export markdown record json".into()),
-            when_typed: false,
-        });
-    }
+        hint,
+    };
+    let words = |hint: &str| Some(hint.to_owned());
+    // keyboardShortcuts.ts `windowKeys`: the keys as this computer says them.
+    let window_keys = |keys: &str| Some(crate::keyboard_shortcuts::keys_on(keys, platform, false));
+    let mut actions = vec![
+        action("back", "This conversation", "Back to the conversation", None, None),
+        action("keyboard", "This conversation", "Keyboard shortcuts", None, window_keys("Ctrl+/")),
+        action("go-missions", "Go to", "Conversations", None, window_keys("Ctrl 1")),
+        action("go-teammates", "Go to", "Team", None, window_keys("Ctrl 2")),
+        action("settings", "Go to", "Settings", None, window_keys("Ctrl 3")),
+        action("go-rooms", "Go to", "Rooms", None, window_keys("Ctrl 4")),
+        action("go-memory", "Go to", "Memory", None, window_keys("Ctrl 5")),
+        action("usage", "Go to", "Usage", None, words("every agent and model")),
+        action("new-teammate", "Teammates", "New teammate", None, None),
+        action("inspector", "Conversation", "Open the Activity panel", None, window_keys("Ctrl I")),
+    ];
     if has_flight {
-        actions.push(PaletteAction {
-            id: "stop".into(),
-            group: "This conversation".into(),
-            label: "Stop the running reply".into(),
-            keywords: None,
-            when_typed: false,
-        });
+        actions.push(action("stop", "Conversation", "Stop the running reply", None, None));
     }
-    actions.push(PaletteAction {
-        id: "import-conversation".into(),
-        group: "Go to".into(),
-        label: "Import a conversation…".into(),
-        keywords: Some("claude codex opencode cursor session".into()),
-        when_typed: false,
-    });
-    actions.push(PaletteAction {
-        id: "home".into(),
-        group: "Go to".into(),
-        label: "Home".into(),
-        keywords: Some("cover team starters away".into()),
-        when_typed: false,
-    });
-    actions.push(PaletteAction {
-        id: "go-missions".into(),
-        group: "Go to".into(),
-        label: "Conversations".into(),
-        keywords: None,
-        when_typed: false,
-    });
-    actions.push(PaletteAction {
-        id: "board".into(),
-        group: "Go to".into(),
-        label: "Board".into(),
-        keywords: Some("needs you working done approvals".into()),
-        when_typed: false,
-    });
-    actions.push(PaletteAction {
-        id: "settings".into(),
-        group: "Go to".into(),
-        label: "Settings".into(),
-        keywords: Some("preferences appearance theme".into()),
-        when_typed: false,
-    });
-    actions.push(PaletteAction {
-        id: "usage".into(),
-        group: "Go to".into(),
-        label: "Usage".into(),
-        keywords: Some("cost spend tokens meters".into()),
-        when_typed: false,
-    });
-    actions.push(PaletteAction {
-        id: "keyboard".into(),
-        group: "Go to".into(),
-        label: "Keyboard shortcuts".into(),
-        keywords: Some("hotkeys chords".into()),
-        when_typed: false,
-    });
+    if has_record_conversation {
+        actions.push(action("save-record", "Conversation", "Save the record…", None, words("this conversation, as one file")));
+    }
+    let now_ms = chrono::Utc::now().timestamp_millis();
     for (i, row) in conversations.iter().enumerate() {
         actions.push(PaletteAction {
             id: format!("conv:{}", row.mission_id),
@@ -138,22 +112,32 @@ pub fn default_palette_actions(
             label: row.title.clone(),
             keywords: Some(format!("{} {}", row.mission_id, row.said)),
             when_typed: i >= 5,
+            hint: crate::rail::short_ago(row.last_at.as_deref(), now_ms),
         });
     }
     actions
 }
 
 /// App.tsx: a conversation in the palette is found by every turn's words and by its teammate's name too
-/// (`keywords: ${mission.said} ${owner}`), as the sidebar's search finds it.
+/// (`keywords: ${mission.said} ${owner}`), as the sidebar's search finds it, and its hint is `owner · age`. The
+/// Activity panel's line says what pressing it does now (`inspectorOpen ? 'Close…' : 'Open…'`).
 pub(super) fn with_owner_names(s: &mut State) {
-    let owners: std::collections::HashMap<&str, &str> = s.recent.iter().map(|r| (r.id.as_str(), r.teammate.as_str())).collect();
+    let owners: std::collections::HashMap<String, String> = s.recent.iter().map(|r| (r.id.clone(), r.teammate.clone())).collect();
+    let inspector_open = s.inspector_open;
     for action in &mut s.palette_actions {
+        if action.id == "inspector" {
+            action.label = if inspector_open { "Close the Activity panel" } else { "Open the Activity panel" }.into();
+        }
         if let Some(id) = action.id.strip_prefix("conv:")
             && let Some(owner) = owners.get(id).filter(|o| !o.trim().is_empty())
         {
             let words = action.keywords.get_or_insert_with(String::new);
             words.push(' ');
             words.push_str(owner);
+            action.hint = Some(match action.hint.take() {
+                Some(age) => format!("{owner} · {age}"),
+                None => owner.clone(),
+            });
         }
     }
 }
@@ -163,18 +147,29 @@ pub(super) fn palette_head_edge(focused: bool, l: &crate::look::controls::Look) 
     if focused { l.c("border-hover") } else { l.c("border-hairline") }
 }
 
+/// `.lc-palette` (shell.css:13276-13285): 620 wide, as high as its list, the second raised ground, the dialog edge,
+/// radius 14, the top highlight and the palette's shadow. The head is one row (13299-13306): the search mark, the
+/// bare box, the close ×; the list (13328-13362) padded space-3, its rows 9/10, radius-button, the chosen one and the
+/// one under the pointer on the strong hover surface; a group's name mono caption 600 muted, padded space-5 10 space-2.
 pub(super) fn command_palette(s: &State, p: &Palette) -> El {
+    command_palette_on(s, p, host_platform())
+}
+
+/// The palette drawn on `platform`: a shortcut hint is keycaps, in a Mac's marks on a Mac (CommandPalette.tsx:167-169).
+pub(super) fn command_palette_on(s: &State, p: &Palette, platform: &str) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let head_edge = palette_head_edge(s.palette_query.focused, &l);
     let actions = palette_matches(&s.palette_actions, &s.palette_query.text);
-    let mut list = col().w_full().gap(2.0).padding(8.0);
+    let mut list = col().key("palette-list").w_full().padding(l.t.px("space-3"));
     if actions.is_empty() {
+        // `.lc-inspector__empty` with `padding: 10px` (CommandPalette.tsx:147, shell.css:9404-9409).
         list = list.child(
             text("Nothing matches that.")
-                .font(type_::BODY)
-                .color(p.muted)
+                .key("palette-empty")
+                .font(rune::TextStyle { size: l.t.px("text-description"), weight: 400.0, line_height: 0.0, ..l.ty.body })
+                .color(l.c("text-muted"))
                 .w_full()
-                .padding(12.0),
+                .padding(10.0),
         );
     } else {
         let mut last_group = String::new();
@@ -183,89 +178,136 @@ pub(super) fn command_palette(s: &State, p: &Palette) -> El {
                 last_group = action.group.clone();
                 list = list.child(
                     text(action.group.clone())
-                        .font(type_::LABEL)
-                        .color(p.muted)
+                        .key(format!("palette-group-{}", action.group))
+                        .font(rune::TextStyle { size: l.t.px("text-mono-caption"), weight: 600.0, line_height: 0.0, ..l.ty.body })
+                        .color(l.c("text-muted"))
                         .w_full()
-                        .px(12.0)
-                        .py(6.0),
+                        .pt(l.t.px("space-5"))
+                        .px(10.0)
+                        .pb(l.t.px("space-2")),
                 );
             }
             let selected = i == s.palette_index;
             let label = action.label.clone();
             let id = action.id.clone();
+            let mut item = row()
+                .key(format!("palette-{id}"))
+                .w_full()
+                .center_y()
+                .gap(10.0)
+                .px(10.0)
+                .py(9.0)
+                .radius(l.t.px("radius-button"))
+                .role("button")
+                .label(label.clone())
+                .child(text(label).key(format!("palette-label-{id}")).font(rune::TextStyle { size: l.t.px("text-body"), weight: 400.0, line_height: 0.0, ..l.ty.body }).color(l.c("text-primary")).grow(1.0).truncate());
+            if let Some(hint) = &action.hint {
+                // CommandPalette.tsx:167-169: a chord is keycaps (a Mac's marks only on a Mac), anything else the muted
+                // words of `.lc-palette__hint`.
+                item = item.child(if crate::keyboard_sheet::is_chord(hint) {
+                    crate::keyboard_sheet::caps(hint, platform == "darwin", format!("palette-hint-{id}"), p)
+                } else {
+                    text(hint.clone()).key(format!("palette-hint-{id}")).font(rune::TextStyle { size: l.t.px("text-description"), weight: 400.0, line_height: 0.0, ..l.ty.body }).color(l.c("text-muted"))
+                });
+            }
+            // `:hover, .is-active` share the strong hover surface, and the row under the pointer becomes the chosen one
+            // (`onMouseEnter={() => setIndex(position)}`), so Enter runs the row that is lit.
+            item = if selected { item.fill(l.c("hover-surface-strong")) } else { item.hover(l.c("hover-surface-strong")) };
             list = list.child(
-                row()
-                    .key(format!("palette-{id}"))
-                    .w_full()
-                    .center_y()
-                    .px(12.0)
-                    .py(10.0)
-                    .radius(6.0)
-                    .fill(if selected { p.selected } else { p.raised })
-                    .child(
-                        text(label)
-                            .font(type_::BODY)
-                            .color(p.text)
-                            .grow(1.0)
-                            .truncate(),
-                    )
-                    .on_press_tx(move |s: &mut State, tx| {
-                        run_palette_action(s, &id, tx);
-                    }),
+                item.on_hover(move |s: &mut State| s.palette_index = i)
+                .on_press_tx(move |s: &mut State, tx| {
+                    run_palette_action(s, &id, tx);
+                }),
             );
         }
     }
-
-    col()
+    let close = row()
+        .key("palette-close")
+        .w(28.0)
+        .h(28.0)
+        .center()
+        .radius(l.t.px("radius-button"))
+        .hover(l.c("hover-surface-strong"))
+        .hover_group()
+        .role("button")
+        .label("Close palette")
+        .focusable(true)
+        .child(crate::look::controls::glyph(&l, &crate::look::icons::CLOSE, 14.0, Some(l.c("text-muted"))).group_color(l.c("text-primary")))
+        .on_press(|s: &mut State| s.palette_open = false);
+    let mut palette = col()
         .key("command-palette")
-        .w(520.0)
-        .h(420.0)
-        .radius(10.0)
-        .fill(p.raised)
-        .border(1.0, p.hairline)
+        .role("dialog")
+        .label("Command palette")
+        .w(620.0)
+        .radius(14.0)
+        .clip_rounded(14.0)
+        .fill(l.c("bg-raised-2"))
+        .border(1.0, l.c("dialog-edge"))
+        .border_layout()
+        .box_shadow(rune::Shadow { y: 1.0, inset: true, color: l.c("dialog-highlight"), ..rune::Shadow::default() });
+    for shadow in l.t.shadows("shadow-palette") {
+        palette = palette.box_shadow(shadow);
+    }
+    palette
         .child(
             col()
                 .key("palette-head")
                 .w_full()
                 .child(
-                    col()
+                    row()
+                        .key("palette-head-row")
                         .w_full()
-                        .padding(12.0)
-                        .gap(8.0)
+                        .center_y()
+                        .gap(10.0)
+                        .pt(10.0)
+                        .pr(10.0)
+                        .pb(10.0)
+                        .pl(l.t.px("space-6"))
+                        .child(crate::look::controls::glyph(&l, &crate::look::icons::SEARCH, 14.0, Some(l.c("text-muted"))).key("palette-search-mark"))
                         .child(
-                            text("Command palette")
-                                .font(type_::LABEL)
-                                .color(p.secondary),
-                        )
-                        .child(
-                            text_input(&s.palette_query, type_::BODY)
+                            text_input(&s.palette_query, rune::TextStyle { size: 14.0, weight: 400.0, line_height: 0.0, ..l.ty.body })
                                 .key("palette-query")
                                 .no_focus_ring()
                                 .on_input_key(on_key)
-                                .w_full()
-                                .color(p.text)
-                                .placeholder("Search conversations, or type a command…", p.muted)
-                                .padding(10.0)
-                                .radius(6.0)
-                                .fill(p.field)
-                                .on_edit(|s: &mut State| {
-                                    s.palette_index = 0;
-                                    &mut s.palette_query
-                                }),
-                        ),
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .color(l.c("text-primary"))
+                                .placeholder("Search conversations, or type a command…", l.c("text-muted"))
+                                .label("Command palette search")
+                                // `on_edit` is how the field reaches its text, asked on any event, so the first row is
+                                // chosen again only when the words change (CommandPalette.tsx:78-80, `[query]`).
+                                .on_edit(|s: &mut State| &mut s.palette_query)
+                                .on_input_change(|s: &mut State, _| s.palette_index = 0),
+                        )
+                        .child(close),
                 )
                 .child(el().key("palette-head-edge").w_full().h(1.0).fill(head_edge)),
         )
         .child(
             col()
                 .w_full()
-                .grow(1.0)
-                .min_h(200.0)
+                .max_h(380.0)
                 .scroll(ScrollSpec {
                     stick_bottom: false,
                 })
                 .child(list),
         )
+}
+
+/// `.lc-scrim.lc-scrim--top` (shell.css:10670-10680, 13277-13283): the dim starts under the title bar
+/// (`inset: var(--lc-titlebar-height) 0 0 0`), is `--lc-overlay-scrim` with its blur, and holds the palette at the top,
+/// `calc(120px - var(--lc-titlebar-height))` down, so the box sits 120 from the window's top; across, it is centred.
+pub(super) fn palette_scrim(p: &Palette) -> El {
+    let l = crate::look::controls::Look::new(p.dark);
+    let bar = l.t.px("titlebar-height");
+    col()
+        .key("dialog-scrim-palette")
+        .pin(Some(0.0), Some(bar), Some(0.0), Some(0.0))
+        .fill(l.c("overlay-scrim"))
+        .backdrop_blur(l.t.px("scrim-blur"))
+        .items_center()
+        .justify_start()
+        .pt(120.0 - bar)
 }
 
 pub(super) fn run_palette_action(s: &mut State, id: &str, tx: &mut Tx) {
@@ -277,11 +319,14 @@ pub(super) fn run_palette_action(s: &mut State, id: &str, tx: &mut Tx) {
                 crate::save_record::open(s, mission_id);
             }
         }
-        "import-conversation" => crate::import_dialog::open(s),
         "stop" => stop(s),
-        "home" => crate::home_panel::open_home(s),
-        "board" => crate::home_panel::open_board(s),
         "go-missions" => crate::missions_screen::open(s),
+        // App.tsx:11455-11475: Team, Rooms and Memory open as Ctrl 2, Ctrl 4 and Ctrl 5 do; the Activity panel as Ctrl I.
+        "go-teammates" => chord(s, '2', tx),
+        "go-rooms" => chord(s, '4', tx),
+        "go-memory" => chord(s, '5', tx),
+        "inspector" => chord(s, 'i', tx),
+        "new-teammate" => crate::people_panel::open_new(s),
         "settings" => crate::settings_panel::open(s),
         "usage" => crate::usage_panel::open(s),
         "keyboard" => crate::keyboard_sheet::open(s),
@@ -295,6 +340,18 @@ pub(super) fn run_palette_action(s: &mut State, id: &str, tx: &mut Tx) {
         _ => {}
     }
 }
+
+fn chord(s: &mut State, key: char, tx: &mut Tx) {
+    crate::on_key(s, &KeyEvent { key: Key::Command(key), mods: rune::Mods { cmd: true, ..Default::default() } }, tx);
+}
+
+#[cfg(test)]
+#[path = "command_palette_ported_tests.rs"]
+mod command_palette_ported_tests;
+
+#[cfg(test)]
+#[path = "palette_hints_tests.rs"]
+mod palette_hints_tests;
 
 #[cfg(test)]
 #[path = "search_every_turn_tests.rs"]
@@ -313,6 +370,7 @@ mod tests {
                 label: "Team".into(),
                 keywords: None,
                 when_typed: false,
+                hint: None,
             },
             PaletteAction {
                 id: "b".into(),
@@ -320,6 +378,7 @@ mod tests {
                 label: "Hidden until typed".into(),
                 keywords: Some("invoice".into()),
                 when_typed: true,
+                hint: None,
             },
             PaletteAction {
                 id: "c".into(),
@@ -327,6 +386,7 @@ mod tests {
                 label: "Settings".into(),
                 keywords: None,
                 when_typed: false,
+                hint: None,
             },
         ];
         let empty = palette_matches(&actions, "");
@@ -361,7 +421,8 @@ mod tests {
             .iter()
             .find(|a| a.id == "save-record")
             .expect("save-record palette action");
-        assert_eq!(entry.group, "This conversation");
+        // App.tsx:11510-11511: save-record lives in group 'Conversation'.
+        assert_eq!(entry.group, "Conversation");
         assert_eq!(entry.label, "Save the record…");
     }
 

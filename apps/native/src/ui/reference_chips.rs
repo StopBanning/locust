@@ -91,34 +91,26 @@ fn remove(s: &mut State, id: &str) {
     }
 }
 
-/// The folder chip's menu: one row, "Add a reference…", as Electron's folder menu has it.
+/// The folder chip's menu (Composer.tsx `.lc-menu lc-menu--folders`, "Work in folder"): Add a reference... over its
+/// line, then Choose a folder..., open over the folder chip as Electron's is.
 pub(super) fn folder_menu(s: &State, l: &crate::look::controls::Look) -> Option<El> {
     if !s.reference_menu {
         return None;
     }
-    let row = col()
-        .gap(2.0)
-        .py(7.0)
-        .px(10.0)
-        .radius(l.t.px("radius-control"))
-        .hover(l.c("bg-selected"))
-        .child(text("Add a reference…").font(l.ty.control).color(l.c("text-primary")))
-        .child(text("Read another folder").font(l.ty.body).color(l.c("text-muted")))
+    use crate::thread_view::{menu_card, menu_item, FOLDER_MENU_W};
+    let add = menu_item(l, "folder-menu-reference", "Add a reference...", Some(("Read another folder or GitHub repository", l.c("text-muted"))), false, true)
         .role("menuitem")
         .on_press(|s: &mut State| {
             s.reference_menu = false;
             s.reference_picker = true;
         });
-    Some(
-        col()
-            .w(260.0)
-            .padding(4.0)
-            .radius(11.0)
-            .fill(l.c("bg-raised-2"))
-            .border(1.0, l.c("border-strong"))
-            .box_shadow(l.t.shadows("shadow-menu").first().copied().unwrap_or_default())
-            .child(row),
-    )
+    let choose = menu_item(l, "folder-menu-choose", "Choose a folder...", None, false, true)
+        .role("menuitem")
+        .on_press_tx(|s: &mut State, tx| {
+            s.reference_menu = false;
+            crate::restored_folders_card::choose_workspace(s, tx);
+        });
+    Some(menu_card(l, "folder-menu", FOLDER_MENU_W, "folder-chip").label("Work in folder").child(add).child(choose))
 }
 
 /// The picker and the chips, above the message box. None when there is nothing to show.

@@ -3,7 +3,9 @@
 // drawn headless in the same made-up state as each Rust scene, beside the Rust render and their difference.
 //
 //   node scripts/electron-refs.mjs [--only empty,people] [--deps <node_modules>] [--rust-bin <locust-native>]
-//        [--sheets <folder>] [--no-sheets] [--keep]   (--keep leaves the bundle and main.cjs in the temp folder)
+//        [--sheets <folder>] [--no-sheets] [--keep]
+//   node scripts/electron-refs.mjs --replay <cut.jsonl> --now <ms> [--assume-live] --out <folder>
+//   --keep leaves the bundle and main.cjs in the temp folder.
 //
 // What it does, all of it offscreen:
 //  1. bundles apps/desktop's own renderer (this checkout's source) with esbuild, behind a made-up `window.desktop`:
@@ -22,20 +24,47 @@
 // (~/work/locust/apps/desktop/node_modules). The source drawn is always this checkout's. Nothing is sent anywhere,
 // nothing is signed in to, and no Locust data folder is read: the window's profile is a throwaway folder.
 
-import { spawn, spawnSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { existsSync, realpathSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { basename, dirname, join, resolve, sep } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const NATIVE = resolve(here, '..')
-const REPO = resolve(NATIVE, '..', '..')
-const DESKTOP = join(REPO, 'apps', 'desktop')
+const WORKTREE = resolve(NATIVE, '..', '..')
 const args = process.argv.slice(2)
-const option = (name, fallback) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback)
+const option = (name, fallback) => {
+  const index = args.indexOf(name)
+  if (index < 0) return fallback
+  const value = args[index + 1]
+  if (!value || value.startsWith('--')) throw new Error(name + ' needs a value')
+  return value
+}
+const replayPath = option('--replay')
+const replayNow = Number(option('--now'))
+const replayFile = replayPath && realpathSync(replayPath)
+if (replayFile) {
+  const scrubbed = realpathSync(join(homedir(), 'work/scratch/real-input/scrubbed'))
+  if (!replayFile.startsWith(scrubbed + sep) || !replayFile.endsWith('.jsonl') ||
+      !Number.isSafeInteger(replayNow) || Number.isNaN(new Date(replayNow).valueOf()) || !option('--out')) {
+    throw new Error('replay needs a scrubbed JSONL, valid --now milliseconds, and --out')
+  }
+} else if (args.includes('--now') || args.includes('--assume-live')) {
+  throw new Error('--now and --assume-live require --replay')
+}
+const work = await mkdtemp(join(tmpdir(), 'locust-electron-refs-'))
+const REPO = replayFile ? join(work, 'referee') : WORKTREE
+if (replayFile) {
+  await mkdir(REPO)
+  const archive = execFileSync('git', ['archive', '3f8b2e0b2', 'apps/desktop', 'packages', 'tsconfig.base.json'], {
+    cwd: WORKTREE, maxBuffer: 128 * 1024 * 1024
+  })
+  execFileSync('tar', ['-xf', '-', '-C', REPO], { input: archive })
+}
+const DESKTOP = join(REPO, 'apps', 'desktop')
 
 const depsCandidates = [option('--deps'), process.env.LOCUST_ELECTRON_DEPS, join(DESKTOP, 'node_modules'), join(homedir(), 'work', 'locust', 'apps', 'desktop', 'node_modules')]
 const DEPS = depsCandidates.find((dir) => dir !== undefined && existsSync(join(dir, 'electron', 'package.json')))
@@ -44,11 +73,11 @@ const require = createRequire(join(DEPS, '..', 'package.json'))
 const esbuild = createRequire(require.resolve('vite/package.json'))('esbuild')
 const electron = require('electron')
 
-const OUT = join(NATIVE, 'pictures', 'electron')
+const OUT = resolve(option('--out', join(NATIVE, 'pictures', 'electron')))
 const SHEETS = option('--sheets', join(homedir(), 'work', 'scratch', 'evidence', 'electron-refs'))
 const RUST_BIN = option('--rust-bin', process.env.LOCUST_NATIVE_BIN ?? join(process.env.CARGO_TARGET_DIR ?? join(homedir(), 'work', 'scratch', 'native-target'), 'release', 'locust-native'))
-const WIDTH = 1215
-const HEIGHT = 800
+const WIDTH = replayFile ? 1100 : 1215
+const HEIGHT = replayFile ? 780 : 800
 
 /*
  * THE MADE-UP STATE, as the Rust scenes build it (src/ui/scenes.rs team_scene, empty_scene, thread_rich_scene,
@@ -86,6 +115,53 @@ const THREAD_RICH = {
 }
 
 /*
+ * FINISHED TURNS a scene opens with `turn: NAME`: Codec's newest conversation, opened by a click on its sidebar row. Each is the Rust scene's items as the events Electron reads (src/ui/scenes.rs, named beside each).
+ */
+const reply = (itemId, text) => ['message.delta', { itemId, operation: 'replace', text, final: true }]
+const TURNS = {
+  // scenes.rs thread_quiet_scene: running, begun 10 minutes ago, its last word 7 minutes ago (an event's third entry
+  // is how many minutes ago it happened).
+  quiet: {
+    prompt: 'Create notes/a.txt containing the word ALPHA. Then say ONE.',
+    live: true,
+    events: [
+      ['run.started', {}, 10],
+      ['message.delta', { itemId: 'm1', operation: 'replace', text: 'ONE', final: true }, 7]
+    ]
+  },
+  // scenes.rs thread_steps_scene (THREAD_STEPS_EVENTS): a finished turn of words, steps and words, then its receipt.
+  steps: {
+    prompt: 'What does this project do? Check its tests.',
+    events: [
+      ['run.started', {}],
+      reply('m1', "I'll look at the project first."),
+      ['tool.started', { itemId: 'c1', name: 'Bash', command: 'ls src' }],
+      ['tool.completed', { itemId: 'c1', name: 'Bash', output: 'main.rs\nlib.rs', exitCode: 0, durationMs: 200 }],
+      ['tool.started', { itemId: 'c2', name: 'Bash', command: 'cat README.md' }],
+      ['tool.completed', { itemId: 'c2', name: 'Bash', output: 'A small command-line tool.', exitCode: 0, durationMs: 200 }],
+      ['step.started', { itemId: 't1', stepKind: 'reasoning' }],
+      ['step.completed', { itemId: 't1', stepKind: 'reasoning', message: '**Planning the checks**', durationMs: 3000 }],
+      reply('m2', 'Now the tests and the lint.'),
+      ['tool.started', { itemId: 'c3', name: 'Bash', command: 'npm test' }],
+      ['tool.completed', { itemId: 'c3', name: 'Bash', output: '12 passing', exitCode: 0, durationMs: 4200 }],
+      ['tool.started', { itemId: 'c4', name: 'Bash', command: 'npm run lint' }],
+      ['tool.completed', { itemId: 'c4', name: 'Bash', output: 'no problems', exitCode: 0, durationMs: 1800 }],
+      reply('m3', 'Both pass. The project is a small command-line tool, and its tests and lint are clean.'),
+      ['run.completed', {}]
+    ]
+  },
+  // scenes.rs thread_next_scene (THREAD_NEXT_PROMPT, THREAD_NEXT_REPLY).
+  next: {
+    prompt: 'Clean up the update images.',
+    events: [
+      ['run.started', {}],
+      reply('reply-next', "Done: the update images are cleaned up after an install.\n\n<locust-next>\nClean the Linux cache too :: Do the same for the AppImage cache, keeping the one waiting to install.\nTell people in What's new :: Add a line to the next changelog saying old updates no longer pile up after an install, which folders were touched, how much space each one gave back, and that the one waiting to install is always kept.\n</locust-next>"),
+      ['run.completed', {}]
+    ]
+  }
+}
+
+/*
  * THE SCENES: each Rust scene's name, its theme, and where the Electron window is put. `go` is run in the page once
  * it has drawn, as a person's clicks would be; `note` says how close the two made-up states are.
  */
@@ -97,9 +173,64 @@ const SCENES = {
   people: { theme: 'dark', open: 'codec', go: ['team'] },
   'people-light': { theme: 'light', open: 'codec', go: ['team'] },
   settings: { theme: 'dark', open: 'codec', go: ['settings-appearance'] },
-  'settings-light': { theme: 'light', open: 'codec', go: ['settings-appearance'] }
+  'settings-light': { theme: 'light', open: 'codec', go: ['settings-appearance'] },
+  'thread-next': { theme: 'dark', turn: 'next', go: ['open-next'] },
+  'thread-quiet': { theme: 'dark', turn: 'quiet', go: [] },
+  'thread-steps': { theme: 'dark', turn: 'steps', go: ['open-steps'] }
 }
-const only = option('--only')?.split(',')
+const packageEntry = (name) => join(REPO, 'packages', name, 'src', 'index.ts')
+const aliases = {
+  '@teammate/mission-store': packageEntry('mission-store'),
+  '@teammate/runtime-adapters/provider-error': join(REPO, 'packages/runtime-adapters/src/provider-error.ts'),
+  '@teammate/runtime-adapters': packageEntry('runtime-adapters')
+}
+
+function freezeDate(now) {
+  const RealDate = globalThis.Date
+  globalThis.Date = new Proxy(RealDate, {
+    apply: () => new RealDate(now).toString(),
+    construct: (target, parameters, receiver) => Reflect.construct(target, parameters.length ? parameters : [now], receiver),
+    get: (target, property, receiver) => property === 'now' ? () => now : Reflect.get(target, property, receiver)
+  })
+}
+
+async function readReplay() {
+  const root = join(work, 'ledger')
+  const id = basename(replayFile, '.jsonl')
+  await mkdir(root)
+  await writeFile(join(root, basename(replayFile)), await readFile(replayFile))
+  const reader = join(work, 'reader.mjs')
+  const path = (file) => JSON.stringify(file)
+  await esbuild.build({
+    stdin: {
+      resolveDir: REPO, loader: 'ts', contents:
+        'export { readMissionHistory, readOneMission, withLiveMissionIds } from ' + path(join(DESKTOP, 'src/main/mission-history.ts')) + ';' +
+        'export { createFileMissionLedger } from ' + path(packageEntry('mission-store')) + ';'
+    },
+    outfile: reader, bundle: true, platform: 'node', format: 'esm', alias: aliases, nodePaths: [DEPS],
+    banner: { js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);' }
+  })
+  freezeDate(replayNow)
+  const { createFileMissionLedger, readMissionHistory, readOneMission, withLiveMissionIds } =
+    await import(pathToFileURL(reader).href)
+  const ledger = createFileMissionLedger({ rootDirectory: root })
+  const history = await readMissionHistory(ledger, undefined, work)
+  const one = await readOneMission(ledger, undefined, id)
+  if (!history.ok || !one.ok || !history.data.missions.some((mission) => mission.missionId === id)) {
+    throw new Error('Electron history readers did not recover the cut (' +
+      (history.ok ? history.data.missions.length + ' listed, ' + history.data.issueCount + ' issues' : history.error.code) +
+      ', read ' + (one.ok ? 'ok' : one.error.code) + ')')
+  }
+  // The archived ledger knows the original folder by ID. Give the isolated renderer a
+  // stand-in folder with that ID so the real sidebar can list and open its conversation.
+  const liveHistory = withLiveMissionIds(history, args.includes('--assume-live') ? [id] : [])
+  const folder = { id: one.data.mission.workspaceId, path: join(work, 'project'), name: 'Replay' }
+  return { id, history: { ok: true, data: { ...liveHistory.data, currentWorkspaceId: folder.id } }, one, folder }
+}
+
+const replay = replayFile ? await readReplay() : null
+if (replay) SCENES.replay = { theme: 'dark', go: [] }
+const only = replay ? ['replay'] : option('--only')?.split(',')
 const wanted = Object.keys(SCENES).filter((name) => only === undefined || only.includes(name))
 for (const name of only ?? []) if (!(name in SCENES)) throw new Error(`no scene ${name}: one of ${Object.keys(SCENES).join(', ')}`)
 
@@ -114,8 +245,14 @@ const SCENES = ${JSON.stringify(SCENES)}
 const TEAM = ${JSON.stringify(TEAM)}
 const RECENT = ${JSON.stringify(RECENT)}
 const THREAD_RICH = ${JSON.stringify(THREAD_RICH)}
+const TURNS = ${JSON.stringify(TURNS)}
 const sceneName = new URLSearchParams(location.search).get('scene')
 const scene = SCENES[sceneName]
+const replay = ${JSON.stringify(replay)}
+if (replay) {
+  (${freezeDate.toString()})(${replay ? replayNow : 0})
+  Object.defineProperty(performance, 'now', { value: () => 0 })
+}
 const HUES = ['lime', 'blue', 'violet', 'clay', 'teal', 'butter', 'rose', 'slate', 'pearl', 'indigo', 'coral']
 const hueFor = (id) => { const s = seedAvatar(id + '#hue'); return HUES[(s.headwear * 12 + s.accessory * 4 + s.mouth) % HUES.length] }
 const CREATED = '2026-11-01T09:00:00.000Z'
@@ -150,7 +287,7 @@ const mission = (missionId, owner, prompt, phase, at, events) => ({
   runtime: teammates.find((t) => t.teammateId === owner).route.runtime,
   model: teammates.find((t) => t.teammateId === owner).route.model,
   requestedRouteId: 'made-up', resolvedRouteId: 'made-up', cliVersion: null, createdAt: at, lastUpdatedAt: at, phase,
-  events: events.map(([type, payload], n) => ({ id: missionId + '_' + n, missionId, runId: 'run_' + missionId, sequence: n + 1, occurredAt: at, sourceAdapter: 'made-up', type, payload: { runtimeThreadId: 'thread_' + missionId, evidence: { redacted: true }, ...payload } })),
+  events: events.map(([type, payload, minutesAgo], n) => ({ id: missionId + '_' + n, missionId, runId: 'run_' + missionId, sequence: n + 1, occurredAt: minutesAgo === undefined ? at : new Date(Date.now() - minutesAgo * 60000).toISOString(), sourceAdapter: 'made-up', type, payload: { runtimeThreadId: 'thread_' + missionId, evidence: { redacted: true }, ...payload } })),
   eventCount: events.length, eventsTruncated: false, integrityIssueCount: 0, sandbox: 'read-only', mode: 'ask', checkpoints: [], peerMessages: []
 })
 const PHASE = { completed: 'completed', failed: 'failed', running: 'interrupted' }
@@ -160,6 +297,13 @@ if (scene.thread) {
   // Stamped as the page loads: the live turn has just started, so no elapsed clock (Rust's scene draws none).
   missions.unshift(mission('synthetic-ledger', 'codec', THREAD_RICH.prompt, 'interrupted', new Date().toISOString(), THREAD_RICH.events))
   live.push('synthetic-ledger')
+}
+if (scene.turn) {
+  // A finished turn, the newest of Codec's conversations: opened by the scene's "open their conversation" click.
+  const turn = TURNS[scene.turn]
+  const began = turn.events[0][2] === undefined ? new Date() : new Date(Date.now() - turn.events[0][2] * 60000)
+  missions.unshift(mission('synthetic-ledger', 'codec', turn.prompt, turn.live ? 'interrupted' : 'completed', began.toISOString(), turn.events))
+  if (turn.live) live.push('synthetic-ledger')
 }
 const owners = Object.fromEntries(missions.map((m) => [m.missionId, RECENT.find((r) => r[0] === m.missionId)?.[1] ?? 'codec']))
 const titles = Object.fromEntries(RECENT.map(([id, , title]) => [id, title]))
@@ -212,6 +356,13 @@ Object.assign(window.__refAnswers, {
   'runtime-artifacts:list': [],
   'conversation:references': { ok: true, references: [] }
 })
+if (replay) {
+  Object.assign(window.__refAnswers['app:info'], { workspacePath: replay.folder.path, workspaceName: replay.folder.name, workspaceMade: true })
+  window.__refAnswers['folder:list'] = { folders: [replay.folder], currentId: replay.folder.id }
+  window.__refAnswers['mission-history:list'] = replay.history
+  window.__refAnswers['mission-history:read'] = (id) => id === replay.id ? replay.one : undefined
+  window.__refAnswers['teammates:list'] = ok({ teammates, missionOwners: { [replay.id]: 'codec' }, missionTitles: {}, missionPins: [] })
+}
 window.__refState = { scene, teammates, missions }
 window.desktop = desktopApiOver(ipc, { platform: 'darwin', initialTheme: scene.theme, initialLiquid: false })
 await import(${src('renderer/src/main.tsx')})
@@ -237,7 +388,6 @@ function viteQueries() {
   }
 }
 
-const work = await mkdtemp(join(tmpdir(), 'locust-electron-refs-'))
 await writeFile(join(work, 'entry.tsx'), ENTRY, 'utf8')
 await esbuild.build({
   entryPoints: [join(work, 'entry.tsx')],
@@ -253,8 +403,7 @@ await esbuild.build({
   loader: { '.woff2': 'file', '.woff': 'file', '.ttf': 'file', '.png': 'file', '.svg': 'file', '.webp': 'file', '.jpg': 'file', '.jpeg': 'file', '.gif': 'file', '.mp3': 'file', '.wav': 'file', '.onnx': 'file', '.wasm': 'file' },
   alias: {
     '@renderer': join(DESKTOP, 'src', 'renderer', 'src'),
-    '@teammate/runtime-adapters/provider-error': join(REPO, 'packages', 'runtime-adapters', 'src', 'provider-error.ts'),
-    '@teammate/runtime-adapters': join(REPO, 'packages', 'runtime-adapters', 'src', 'index.ts')
+    ...aliases
   },
   plugins: [viteQueries()],
   nodePaths: [DEPS],
@@ -268,7 +417,7 @@ await mkdir(OUT, { recursive: true })
 
 /* The Rust side first: the release binary's headless scene mode, at picture-lock.sh's time and scale, isolated. */
 const RUST_DIR = join(SHEETS, 'rust')
-const sheets = !args.includes('--no-sheets')
+const sheets = !replay && !args.includes('--no-sheets')
 if (sheets) {
   if (!existsSync(RUST_BIN)) throw new Error(`no release binary at ${RUST_BIN}: pass --rust-bin or set LOCUST_NATIVE_BIN`)
   await mkdir(RUST_DIR, { recursive: true })
@@ -313,9 +462,54 @@ const click = (label) => \`(() => {
 })()\`
 const STEPS = {
   team: ['Team'],
-  'settings-appearance': ['Settings', 'Appearance']
+  'settings-appearance': ['Settings', 'Appearance'],
+  // A finished turn's sidebar row, by its title (TURNS above).
+  'open-next': ['Clean up the update images.'],
+  'open-steps': ['What does this project do? Check its tests.']
 }
 const NAMES = { codec: 'Codec' }
+const REPLAY_ID = ${JSON.stringify(replay?.id ?? null)}
+const visibleText = () => {
+  const runs = []
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const text = node.textContent.trim()
+    if (!text || node.parentElement.closest('script,style,svg')) continue
+    const style = getComputedStyle(node.parentElement)
+    if (style.visibility === 'visible' && node.parentElement.checkVisibility({ opacityProperty: true })) {
+      const range = document.createRange()
+      range.selectNodeContents(node)
+      const box = range.getBoundingClientRect()
+      if (style.visibility !== 'visible' || box.width <= 0 || box.height <= 0) continue
+      let bounds = [0, 0, innerWidth, innerHeight]
+      for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+        const css = getComputedStyle(parent)
+        const rect = parent.getBoundingClientRect()
+        if (css.overflowX !== 'visible') {
+          bounds[0] = Math.max(bounds[0], rect.left)
+          bounds[2] = Math.min(bounds[2], rect.right)
+        }
+        if (css.overflowY !== 'visible') {
+          bounds[1] = Math.max(bounds[1], rect.top)
+          bounds[3] = Math.min(bounds[3], rect.bottom)
+        }
+      }
+      if (![...range.getClientRects()].some(r => r.right > bounds[0] && r.left < bounds[2] &&
+          r.bottom > bounds[1] && r.top < bounds[3])) continue
+      const within = (selector) => Boolean(node.parentElement.closest(selector))
+      let kind = 'text'
+      if (within('.lc-livestep__quiet')) kind = 'quiet line'
+      else if (within('.lc-livestep__clock')) kind = 'live clock'
+      else if (within('.lc-livestep')) kind = 'live status'
+      else if (within('.lc-steps__line')) kind = 'activity summary'
+      else if (within('.lc-conv, .lc-teammate__mission')) kind = 'sidebar text'
+      else if (within('.lc-msg, .lc-thread')) kind = 'thread text'
+      runs.push({ text, role: 'text', kind,
+        rect: [box.x, box.y, box.width, box.height], color: style.color, font: parseFloat(style.fontSize) })
+    }
+  }
+  return runs
+}
 
 /* Rust | Electron | difference, side by side; the difference is red where a channel differs by more than 8. */
 function sheet(scene, electronPng) {
@@ -353,12 +547,45 @@ async function main() {
     await win.loadFile(${JSON.stringify(join(work, 'page', 'index.html'))}, { query: { scene: name } })
     await sleep(2500)
     const steps = []
+    if (REPLAY_ID) {
+      const row = '[data-mission-id=' + JSON.stringify(REPLAY_ID) + '], .lc-teammate__mission'
+      if (!await win.webContents.executeJavaScript('(() => { const rows = document.querySelectorAll(' + JSON.stringify(row) + '); if (rows.length !== 1) return false; rows[0].click(); return true })()')) {
+        if (process.env.REF_DEBUG) console.log(await win.webContents.executeJavaScript(process.env.REF_DEBUG))
+        throw new Error('replay conversation row was not listed')
+      }
+    }
     if (!scene.thread && scene.open) steps.push(await win.webContents.executeJavaScript(click(NAMES[scene.open] + ' — open their conversation')))
     for (const step of scene.go) for (const label of STEPS[step]) { steps.push(await win.webContents.executeJavaScript(click(label))); await sleep(700) }
     await sleep(1200)
     writeFileSync(join(${JSON.stringify(work)}, name + '.asked.json'), await win.webContents.executeJavaScript('JSON.stringify([...window.__refAsked])'))
     writeFileSync(join(${JSON.stringify(work)}, name + '.txt'), await win.webContents.executeJavaScript('document.body.innerText'))
     if (process.env.REF_DEBUG) process.stdout.write(String(await win.webContents.executeJavaScript(process.env.REF_DEBUG)) + '\\n')
+    if (REPLAY_ID) {
+      const asked = await win.webContents.executeJavaScript('[...window.__refAsked.keys()]')
+      const errors = await win.webContents.executeJavaScript('window.__refErrors.length')
+      if (errors) throw new Error('replay renderer recorded errors')
+      if (!await win.webContents.executeJavaScript('Boolean(document.querySelector(' + JSON.stringify('[data-mission-id=' + JSON.stringify(REPLAY_ID) + '][aria-current=true], .lc-teammate__mission.is-active') + '))')) {
+        throw new Error('replay conversation row did not open')
+      }
+      win.webContents.debugger.attach('1.3')
+      const ax = await win.webContents.debugger.sendCommand('Accessibility.getFullAXTree')
+      const dom = await win.webContents.debugger.sendCommand('DOMSnapshot.captureSnapshot', {
+        computedStyles: ['color', 'font-size']
+      })
+      win.webContents.debugger.detach()
+      const geometry = new Map()
+      for (const { nodes, layout } of dom.documents) {
+        layout.nodeIndex.forEach((index, offset) => {
+          const [color, font] = layout.styles[offset].map(value => dom.strings[value])
+          geometry.set(nodes.backendNodeId[index], { rect: layout.bounds[offset], color, font })
+        })
+      }
+      const accessibility = ax.nodes.map(node => ({ ...node, ...geometry.get(node.backendDOMNodeId) }))
+      const elements = await win.webContents.executeJavaScript('(' + visibleText.toString() + ')()')
+      writeFileSync(join(OUT, name + '.json'), JSON.stringify({ viewport: [W, H], elements, accessibility }))
+      const faked = asked.filter(channel => !['mission-history:list', 'mission-history:read'].includes(channel))
+      process.stdout.write('stubbed IPC: ' + faked.sort().join(', ') + '\\n')
+    }
     let picture = await win.webContents.capturePage()
     if (picture.getSize().width !== W) picture = picture.resize({ width: W, height: H, quality: 'best' })
     writeFileSync(join(OUT, name + '.png'), picture.toPNG())

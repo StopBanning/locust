@@ -138,6 +138,50 @@ fn description(role: &str) -> Option<&'static str> {
         _ => return None,
     })
 }
+/// App.tsx:9966 (3f8b2e0b2) `canStart={busyRun === undefined}`: nothing of theirs, and no turn in this window, is
+/// running.
+fn can_start(s: &State, mate: &Teammate) -> bool {
+    !mate.busy && !turn_running(s)
+}
+
+/// Why this teammate cannot start at all, as App.tsx:9979-9996 (3f8b2e0b2) words it (`blocked`): a route on an added
+/// account that is not signed in names the account; otherwise a teammate whose status is blocked says its AI agent is
+/// not signed in, with the line to run where the agent has one. Before discovery answers, the boot sweep's proven
+/// outcomes stand for that status, as the Team cards read them (home_panel `runtime_blocked_label`).
+pub(super) fn blocked_sentence(s: &State, mate: &Teammate) -> Option<String> {
+    if let Some(account) = mate.account.as_deref() {
+        let accounts = &s.agent_accounts.accounts;
+        if accounts.iter().any(|a| a.id == account && a.state == locust_core::agent_accounts::AccountState::Ready) {
+            return None;
+        }
+        // agentAccounts.ts:28 `accountName`: the added account's name, or "Removed account".
+        let name = accounts.iter().find(|a| a.id == account).map_or("Removed account", |a| a.name.as_str());
+        return Some(format!("Sign in to {name} in Settings > AI agents before {} starts.", mate.name));
+    }
+    let blocked = match s.settings_panel.agents {
+        Some(_) => crate::teammate_faces::views(s).get(&mate.id).is_some_and(|v| v.status == locust_core::face_status::TeammateStatus::Blocked),
+        None => s
+            .home
+            .boot
+            .probes
+            .iter()
+            .any(|probe| Some(probe.id.as_str()) == mate.runtime.as_deref() && matches!(probe.outcome, Some("missing") | Some("needs-signin"))),
+    };
+    if !blocked {
+        return None;
+    }
+    let theirs = crate::home_panel::runtime_of_teammate(s, &mate.id, mate.runtime.as_deref());
+    let named = match theirs {
+        Some(id) if locust_core::route_at_start::is_mission_runtime(id) => locust_core::carry_on::display_name(id),
+        _ => "Their AI agent",
+    };
+    let first = format!("{named} is not signed in, so {} cannot start yet.", mate.name);
+    Some(match theirs.and_then(|id| locust_core::agents::sign_in_command(id, false)) {
+        Some(command) => format!("{first} Sign in from Settings > AI agents, or {command} in a terminal."),
+        None => first,
+    })
+}
+
 pub(super) fn view(s: &State, mate: &Teammate, p: &Palette, max_width: f32) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let entry = s.people_panel.team["teammates"]
@@ -196,23 +240,15 @@ pub(super) fn view(s: &State, mate: &Teammate, p: &Palette, max_width: f32) -> E
             .color(l.c("text-muted"))
             .wrap(),
         );
-    let blocked = s
-        .home
-        .boot
-        .probes
-        .iter()
-        .find(|probe| Some(probe.id.as_str()) == mate.runtime.as_deref())
-        .and_then(|probe| match probe.outcome {
-            Some("missing") => Some("AI agent not installed"),
-            Some("needs-signin") => Some("Sign-in needed"),
-            _ => None,
-        });
+    let blocked = blocked_sentence(s, mate);
+    let able = can_start(s, mate);
     let mut choices = col().key("idle-starters").w_full().gap(l.t.px("space-4"));
     for (i, prompt) in starters(entry, role, folder_holds_nothing_yet(s, mate))
         .into_iter()
         .enumerate()
     {
-        let enabled = !mate.busy && blocked.is_none() && !turn_running(s);
+        // IdleTeammate.tsx:177 `disabled={!canStart || blocked !== undefined}`.
+        let enabled = able && blocked.is_none();
         let mut button = row()
             .w_full()
             // Rune draws its border without taking space; CSS includes it in the inset.
@@ -228,14 +264,25 @@ pub(super) fn view(s: &State, mate: &Teammate, p: &Palette, max_width: f32) -> E
             .key(format!("idle-starter-{i}"))
             .child(
                 text(prompt.clone())
+                    .key(format!("idle-words-{i}"))
                     .font(type_::BODY)
                     .color(l.c("text-secondary"))
+                    .group_color(l.c("text-primary"))
                     .w_full()
                     .wrap(),
             );
         if enabled {
-            button = button.hover(l.c("bg-control"));
+            // `.lc-starter:hover:not(:disabled)` (shell.css:15479-15483): the control ground, the hover edge and the words
+            // in primary, all three.
+            button = button.hover(l.c("bg-control")).hover_border(l.c("hover-border")).hover_group();
+            let teammate_id = mate.id.clone();
             button = button.on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                // The drawn button may be a frame old: a run that started, or a sign-in that lapsed, since it was drawn
+                // leaves it disabled in Electron (`disabled` is re-rendered with the state), so it does nothing here.
+                let Some(mate) = s.teammates.iter().find(|t| t.id == teammate_id).cloned() else { return };
+                if !can_start(s, &mate) || blocked_sentence(s, &mate).is_some() {
+                    return;
+                }
                 s.draft.replace_text(prompt.clone());
                 send(s, tx);
             });
@@ -244,10 +291,16 @@ pub(super) fn view(s: &State, mate: &Teammate, p: &Palette, max_width: f32) -> E
     }
     let body = body.child(choices).child(
         row().w_full().justify_center().child(
-            text(blocked.unwrap_or(crate::starters::PICK_ONE).to_owned())
+            // IdleTeammate.tsx:185-191: the reason it cannot start, in `lc-tone-red` (`--lc-red-text`, shell.css:19132);
+            // else the invitation while it can start, and "Connect a runtime…" while it cannot.
+            text(match &blocked {
+                Some(why) => why.clone(),
+                None if able => crate::starters::PICK_ONE.to_owned(),
+                None => crate::starters::CONNECT_RUNTIME.to_owned(),
+            })
                 .key("idle-hint")
                 .font(type_::IDLE_HINT)
-                .color(if blocked.is_some() { p.red } else { l.c("text-muted") })
+                .color(if blocked.is_some() { l.c("red-text") } else { l.c("text-muted") })
                 .align(Align::Center)
                 .wrap(),
         )
@@ -475,3 +528,6 @@ mod tests {
 #[cfg(test)]
 #[path = "folder_holds_nothing_tests.rs"]
 mod folder_holds_nothing_tests;
+#[cfg(test)]
+#[path = "idle_starters_tests.rs"]
+mod idle_starters_tests;

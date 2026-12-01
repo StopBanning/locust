@@ -51,7 +51,21 @@ pub(crate) fn try_headless<S: 'static>(mut app: crate::app::App<S>, args: Args) 
     headless_window(std::iter::once(main.into()).chain(windows).collect(), &displays, args, crate::RunOptions { accessory })
 }
 
-pub(crate) fn headless_configured<S: 'static>(mut app: crate::app::App<S>, args: Args, transparent: bool) {
+pub(crate) fn headless_configured<S: 'static>(app: crate::app::App<S>, args: Args, transparent: bool) {
+    render_headless(app, args, transparent, None);
+}
+
+/// Capture the first frame whose state is ready, pacing polls for background readers.
+pub fn headless_until<S: 'static>(
+    app: crate::app::App<S>, args: Args, timeout: std::time::Duration, ready: fn(&S) -> bool,
+) {
+    render_headless(app, args, false, Some((timeout, ready)));
+}
+
+fn render_headless<S: 'static>(
+    mut app: crate::app::App<S>, args: Args, transparent: bool,
+    capture: Option<(std::time::Duration, fn(&S) -> bool)>,
+) {
     // RUNE_HEADLESS_WAIT=SECS holds the run before it starts, so a sampling profiler can attach.
     if let Some(secs) = std::env::var("RUNE_HEADLESS_WAIT").ok().and_then(|s| s.parse::<f64>().ok()) {
         std::thread::sleep(std::time::Duration::from_secs_f64(secs));
@@ -227,7 +241,12 @@ pub(crate) fn headless_configured<S: 'static>(mut app: crate::app::App<S>, args:
 
     #[cfg(feature = "frame-profile")]
     let mut profile = crate::frame::profile::Log::new(last_frame + 1);
-    for k in 0..=last_frame {
+    for k in 0.. {
+        if let Some((timeout, _)) = capture {
+            if wall.elapsed() >= timeout { die("headless capture timed out"); }
+        } else if k > last_frame {
+            break;
+        }
         #[cfg(feature = "frame-profile")]
         let (alloc0, commits0, cpu0) = {
             crate::frame::profile::take();
@@ -297,6 +316,12 @@ pub(crate) fn headless_configured<S: 'static>(mut app: crate::app::App<S>, args:
         if let Some(g) = gate.as_mut() { g.before(&mut rt); }
         let mut animating = rt.frame(step);
         rt.open_popup_headless();
+        let capture_ready = capture.is_some_and(|(_, ready)| ready(&rt.state));
+        let at_capture = capture_ready || (capture.is_none() && k == snap_frame);
+        if capture.is_some() && !capture_ready {
+            std::thread::sleep(std::time::Duration::from_secs_f64(dt).saturating_sub(frame_start.elapsed()));
+            continue;
+        }
         // As on macOS, a frame change this commit asked for starts with the springs it
         // started, which have shown a step unless they held for the window.
         if rt.window_frame.is_some() {
@@ -360,7 +385,7 @@ pub(crate) fn headless_configured<S: 'static>(mut app: crate::app::App<S>, args:
             k,
             dump: in_range && (args.out.is_some() || args.strip.is_some()) && (k - start_frame).is_multiple_of(args.every),
             video: in_range && has_video,
-            snap: k == snap_frame && args.snap.is_some(),
+            snap: at_capture && args.snap.is_some(),
         };
         if shot.snap { snap_crop.set(crop::snap_rect(&rt, &args, scale, (wp, hp))); }
         let first_pixels = args.first_pixels && k == 0;
@@ -408,20 +433,26 @@ pub(crate) fn headless_configured<S: 'static>(mut app: crate::app::App<S>, args:
         } else if want_pixels {
             for (shot, px) in readback.ready(&gpu.device) { deliver(shot, px); }
         }
-        if k == snap_frame
+        if at_capture
             && args.chrome_overlay
             && let Some(lights) = chrome.traffic_light_rects()
         {
             report_traffic_light_overlaps(&rt, &lights);
         }
-        if k == snap_frame
+        if at_capture
             && let Some(p) = &args.tree
         {
             let mut tree = tree_json(&rt, real_t);
+            if capture_ready && let Some(elements) = tree["elements"].as_array_mut() {
+                for (node, element) in elements.iter_mut().zip(rt.elements()) {
+                    node["visible"] = json!(element.visible);
+                }
+            }
             if let Some(placed) = &placed { tree["placed"] = placed.clone(); }
             let text = serde_json::to_string_pretty(&tree).unwrap();
             std::fs::write(p, text).unwrap_or_else(|e| die(&format!("{}: {e}", p.display())));
         }
+        if capture_ready { break; }
     }
     for (shot, px) in readback.finish(&gpu.device) { deliver(shot, px); }
     rt.interaction_flush();

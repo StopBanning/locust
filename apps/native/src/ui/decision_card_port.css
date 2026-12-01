@@ -1,0 +1,144 @@
+/* Electron 3f8b2e0b2 shell.css:1681–1823. Exact referee declarations. */
+.lc-decision {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lc-space-4);
+  padding: var(--lc-space-5);
+  border: 1px solid var(--lc-border-card);
+  border-radius: var(--lc-radius-card);
+  background: var(--lc-bg-pending);
+  box-shadow: var(--lc-shadow-pending);
+}
+
+/* The card holds the focus only so the number keys reach it; the ring belongs to the option Tab lands on. */
+.lc-decision:focus {
+  outline: none;
+}
+
+.lc-decision__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--lc-space-4);
+  flex-wrap: wrap;
+}
+
+.lc-decision__title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lc-space-3);
+  font-weight: 600;
+  color: var(--lc-text-primary);
+}
+
+.lc-decision__question {
+  margin: 0;
+  color: var(--lc-text-secondary);
+  font-size: var(--lc-text-ask);
+  text-wrap: pretty;
+}
+
+/* Quieter than the question and quieter than the options: it is a way out,
+   not a third choice, and it must not read as one. */
+/*
+ * `.lc-decision__freeform` was here. Its sentence said what the foot under
+ * the options already says, so the markup went in 0.193.0 and the rule goes
+ * with it: dead CSS in this file has broken a live surface before (the
+ * `.lc-menu` collision that flipped the permission menu downward), and a
+ * rule nobody renders is the state that allows it.
+ */
+.lc-decision__options {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lc-space-3);
+}
+
+/*
+  Every option looks the same on purpose. The card exists because the model
+  reached a fork it should not resolve on its own, so nominating a favourite
+  -- a primary button, a highlighted row -- would resolve it.
+*/
+.lc-decision__option {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  align-items: flex-start;
+  width: 100%;
+  padding: var(--lc-space-4) var(--lc-space-5);
+  border: 1px solid var(--lc-border-card);
+  border-radius: var(--lc-radius-control);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.lc-decision__option:hover:not(:disabled) {
+  /* Was `--lc-accent`, a token this app never defined, so the decision card's
+     options had no hover border at all from 0.17.0 until the token gate
+     learned to catch an undefined var (2026-09-05). This is the token every
+     other hoverable row uses. */
+  border-color: var(--lc-hover-border);
+  background: var(--lc-chip-bg);
+}
+
+.lc-decision__option:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.lc-decision__label {
+  font-size: var(--lc-text-said);
+  font-weight: 600;
+  color: var(--lc-text-primary);
+}
+
+.lc-decision__note {
+  color: var(--lc-text-muted);
+  font-size: var(--lc-text-ask);
+}
+
+/*
+  The option's number (0.801): the key that chooses it, quiet beside its label, as on the question card. The label
+  and its note stand in one column beside it, so the note lines up under the label and not under the number.
+*/
+.lc-decision__option:has(> .lc-decision__key) {
+  flex-direction: row;
+  align-items: baseline;
+  gap: var(--lc-space-4);
+}
+
+.lc-decision__body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+/* A key that chooses has to look like a key (design pass, 2026-10-19): a bare "1" beside the label read as a list
+   number, and nobody pressed it. Shared with the question card's keys below. */
+.lc-decision__key,
+.lc-question__key {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border: 1px solid var(--lc-border-control);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  background: var(--lc-bg-window);
+  color: var(--lc-text-secondary);
+  font-family: var(--lc-font-mono);
+  font-size: var(--lc-text-mono-label);
+  line-height: 1;
+}
+
+.lc-decision__foot {
+  color: var(--lc-text-muted);
+  font-size: var(--lc-text-ask-foot);
+  letter-spacing: 0.04em;
+}

@@ -262,7 +262,6 @@ pub fn is_hidden_run(started_by_kind: Option<&str>) -> bool {
 
 /// The conversations the Board draws: a conversation every one of whose turns is a hidden run is not one
 /// (`sidebarMissions` drops those runs before rows are made, App.tsx:8248-8250).
-#[allow(dead_code)] // home_panel.rs `board_view` is to be built from it (notes/PAGES-NOTES.md, row 41)
 pub fn without_hidden_runs(missions: &[SidebarMission], kind_of: impl Fn(&str) -> Option<String>) -> Vec<SidebarMission> {
     missions
         .iter()
@@ -273,7 +272,6 @@ pub fn without_hidden_runs(missions: &[SidebarMission], kind_of: impl Fn(&str) -
 
 /// A card's one line under its title (BoardScreen.tsx:196-202, `.lc-convcard__meta > span + span::before`): who, what
 /// it is under, and its state, joined by " · ".
-#[allow(dead_code)] // home_panel.rs `board_view` is to be built from it (notes/PAGES-NOTES.md, row 41)
 pub fn card_meta_line(who: Option<&str>, under: Option<&str>, state: &str) -> String {
     who.into_iter().chain(under).chain(std::iter::once(state)).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ")
 }
@@ -297,7 +295,6 @@ pub const SCREEN_META: TextStyle = TextStyle::new(13.0, 400.0);
 
 /// `.lc-screen__header` with BoardScreen.tsx:305-308: "Board", then its meta right beside it (shell.css:11538, the title
 /// 20/650 at 26240, the meta 13 at 26062). Nothing pushes the meta to the middle.
-#[allow(dead_code)] // home_panel.rs `board_view` is to be built from it (notes/PAGES-NOTES.md, row 41)
 pub fn board_header(l: &Look, meta: &str) -> El {
     row()
         .key("board-header")
@@ -314,7 +311,6 @@ pub fn board_header(l: &Look, meta: &str) -> El {
 
 /// `.lc-convcard` (shell.css:11983-12056): the face spanning two lines, the title on the first, the meta line on the
 /// second; hairline border (amber-tinted in Needs you), raised ground, the whole card pressed to open.
-#[allow(dead_code)] // home_panel.rs `board_view` is to be built from it (notes/PAGES-NOTES.md, row 41)
 pub fn conv_card(l: &Look, column: ConversationBoardKey, mission_id: &str, face: Option<El>, title: &str, meta: &str) -> El {
     let needs = column == ConversationBoardKey::NeedsYou;
     let mark = face.unwrap_or_else(|| {
@@ -332,7 +328,8 @@ pub fn conv_card(l: &Look, column: ConversationBoardKey, mission_id: &str, face:
         .radius(l.t.px("radius-card"))
         .border(1.0, if needs { l.c("amber-tint") } else { l.c("border-hairline") })
         .fill(l.c("bg-raised"))
-        .hover(l.c("hover-surface"))
+        // `.lc-convcard:hover` (shell.css:11992 at 3f8b2e0b2): only the edge lifts, to `--lc-border-strong`; no fill.
+        .hover_border(l.c("border-strong"))
         .role("button")
         .label(title.to_owned())
         .child(mark)
@@ -356,7 +353,6 @@ pub fn conv_card(l: &Look, column: ConversationBoardKey, mission_id: &str, face:
 /// `.lc-boardsection` with its title (BoardScreen.tsx:270-297): the coloured mark, the column's name in the section-label
 /// voice, its count; then its cards one under another (`.lc-convgrid`), Done's in a grid of 240-wide cards. A column is
 /// 256 wide at rest and 232 at least; Done takes what is left (`.lc-convboard .lc-boardsection--done { flex: 1 1 256px }`).
-#[allow(dead_code)] // home_panel.rs `board_view` is to be built from it (notes/PAGES-NOTES.md, row 41)
 pub fn board_column(l: &Look, key: ConversationBoardKey, count: usize, cards: Vec<El>) -> El {
     let name = column_name(key);
     let mark = match key {
@@ -384,7 +380,6 @@ pub fn board_column(l: &Look, key: ConversationBoardKey, count: usize, cards: Ve
 
 /// `.lc-teamboard.lc-convboard` (shell.css:11863): the columns side by side, wrapping onto a new line only when the
 /// window is too narrow for them, tops aligned.
-#[allow(dead_code)] // home_panel.rs `board_view` is to be built from it (notes/PAGES-NOTES.md, row 41)
 pub fn board_columns(columns: Vec<El>) -> El {
     columns.into_iter().fold(row().key("board-columns").w_full().gap(16.0).flex_wrap().items_start(), |board, column| board.child(column))
 }

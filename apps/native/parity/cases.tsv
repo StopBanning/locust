@@ -2148,7 +2148,7 @@ apps/desktop/src/main/locust-goes-into-the-claude-app-in-one-press.test.ts	#8: C
 apps/desktop/src/main/locust-goes-into-the-claude-app-in-one-press.test.ts	#9: Remove while Claude is open says Claude keeps Locust until it restarts	yes
 apps/desktop/src/main/locust-goes-into-the-claude-app-in-one-press.test.ts	#10: settings with a number JavaScript cannot keep exactly are left alone	yes
 apps/desktop/src/main/locust-goes-into-the-claude-app-in-one-press.test.ts	takes out Locust’s entry and leaves the rest	yes
-apps/desktop/src/main/locust-goes-into-the-claude-app-in-one-press.test.ts	drops an emptied list rather than leave {} behind	no
+apps/desktop/src/main/locust-goes-into-the-claude-app-in-one-press.test.ts	drops an emptied list rather than leave {} behind	yes
 apps/desktop/src/main/locust-in-a-browser-answers-as-the-window.test.ts	says what the computer is, and who has the window	yes
 apps/desktop/src/main/locust-in-a-browser-answers-as-the-window.test.ts	answers a call with the window’s own handler, made as from the window, once it has the window	yes
 apps/desktop/src/main/locust-in-a-browser-answers-as-the-window.test.ts	refuses in words what stays on this computer, a call it does not know, and says a handler’s own failure	yes
@@ -3755,7 +3755,7 @@ apps/desktop/src/renderer/src/a-command-wraps-at-its-spaces.test.tsx	holds each 
 apps/desktop/src/renderer/src/a-command-wraps-at-its-spaces.test.tsx	leaves a dash inside a word, a lone dash and a number alone	yes
 apps/desktop/src/renderer/src/a-command-wraps-at-its-spaces.test.tsx	is drawn so on the approval card, and a connector call is not	yes
 apps/desktop/src/renderer/src/a-command-wraps-at-its-spaces.test.tsx	is drawn so on the Board	yes
-apps/desktop/src/renderer/src/a-commands-card-says-unknown-once.test.tsx	are one row when Locust can tell nothing about them	no
+apps/desktop/src/renderer/src/a-commands-card-says-unknown-once.test.tsx	are one row when Locust can tell nothing about them	yes
 apps/desktop/src/renderer/src/a-commands-card-says-unknown-once.test.tsx	stay two rows whenever either row knows something	yes
 apps/desktop/src/renderer/src/a-commands-card-says-what-it-is-for.test.tsx	says what a forced push does, under the command, in amber	yes
 apps/desktop/src/renderer/src/a-commands-card-says-what-it-is-for.test.tsx	says it plainly, without amber, for one that only looks	yes
@@ -3920,7 +3920,7 @@ apps/desktop/src/renderer/src/a-face-says-its-state-in-words.test.tsx	is what th
 apps/desktop/src/renderer/src/a-face-says-its-state-in-words.test.tsx	tells a screen reader what each face is doing, and keeps the name the drives find it by	yes
 apps/desktop/src/renderer/src/a-face-says-its-state-in-words.test.tsx	says the state its hidden row would have shown	yes
 apps/desktop/src/renderer/src/a-failed-column-cannot-be-kept.test.tsx	shows its approval card in the column, answerable there	no
-apps/desktop/src/renderer/src/a-failed-column-cannot-be-kept.test.tsx	is offered on a finished answer and refused on a failed one, saying why	no
+apps/desktop/src/renderer/src/a-failed-column-cannot-be-kept.test.tsx	is offered on a finished answer and refused on a failed one, saying why	yes
 apps/desktop/src/renderer/src/a-file-git-shows-without-lines-is-listed.test.ts	lists every one, with or without text lines, as git said it changed	yes
 apps/desktop/src/renderer/src/a-file-git-shows-without-lines-is-listed.test.ts	still reads a file with lines after one without, and a diff of one header alone	yes
 apps/desktop/src/renderer/src/a-file-row-says-a-word.test.ts	says Codex's change as a word	yes
@@ -4150,10 +4150,10 @@ apps/desktop/src/renderer/src/a-new-shelf-offers-starter-routines.test.tsx	says 
 apps/desktop/src/renderer/src/a-new-shelf-offers-starter-routines.test.tsx	previews a template as added, not imported, with no connector list it does not need	no
 apps/desktop/src/renderer/src/a-new-teammate-interviews-you.test.tsx	begins with the person’s ask, and tells the teammate how to answer	no
 apps/desktop/src/renderer/src/a-new-teammate-interviews-you.test.tsx	reads the last block outside code, trimmed and bounded	no
-apps/desktop/src/renderer/src/a-new-teammate-interviews-you.test.tsx	draws the card under an interview’s answer, with the words to change and Save	no
-apps/desktop/src/renderer/src/a-new-teammate-interviews-you.test.tsx	draws no card outside an interview, nor while the turn is still going	no
+apps/desktop/src/renderer/src/a-new-teammate-interviews-you.test.tsx	draws the card under an interview’s answer, with the words to change and Save	yes
+apps/desktop/src/renderer/src/a-new-teammate-interviews-you.test.tsx	draws no card outside an interview, nor while the turn is still going	yes
 apps/desktop/src/renderer/src/a-new-teammate-interviews-you.test.tsx	starts the interview in Ask for its first turn, as a review starts, so it changes nothing	no
-apps/desktop/src/renderer/src/a-new-teammate-interviews-you.test.tsx	refuses instructions that hold a key, before anything is saved	no
+apps/desktop/src/renderer/src/a-new-teammate-interviews-you.test.tsx	refuses instructions that hold a key, before anything is saved	yes
 apps/desktop/src/renderer/src/a-new-teammate-suggests-a-free-name.test.ts	is Wren on an empty team	yes
 apps/desktop/src/renderer/src/a-new-teammate-suggests-a-free-name.test.ts	skips every name already on the team, whatever its case	yes
 apps/desktop/src/renderer/src/a-new-teammate-suggests-a-free-name.test.ts	falls back to Wren once every example is taken (the box still says why a name is refused)	yes
@@ -4684,8 +4684,8 @@ apps/desktop/src/renderer/src/a-tune-can-give-a-claude-teammate-a-skill.test.tsx
 apps/desktop/src/renderer/src/a-tune-can-give-a-claude-teammate-a-skill.test.tsx	is offered with Use this skill for the teammate, its words to review, and used only when pressed	no
 apps/desktop/src/renderer/src/a-tune-can-give-a-claude-teammate-a-skill.test.tsx	with How it works kept, offers the other setup’s skill beside the kept instructions	no
 apps/desktop/src/renderer/src/a-tune-can-give-a-claude-teammate-a-skill.test.tsx	is not offered once used from this tune, when Current was kept, or for a teammate off Claude Code	no
-apps/desktop/src/renderer/src/a-tune-can-give-a-claude-teammate-a-skill.test.tsx	lists the skills a teammate keeps, each with Remove	no
-apps/desktop/src/renderer/src/a-tune-can-give-a-claude-teammate-a-skill.test.tsx	says when they wait for Claude Code, and shows nothing when there are none	no
+apps/desktop/src/renderer/src/a-tune-can-give-a-claude-teammate-a-skill.test.tsx	lists the skills a teammate keeps, each with Remove	yes
+apps/desktop/src/renderer/src/a-tune-can-give-a-claude-teammate-a-skill.test.tsx	says when they wait for Claude Code, and shows nothing when there are none	yes
 apps/desktop/src/renderer/src/a-tune-is-measured-on-screen.test.tsx	keeps a row a setup, by its column, though all three are one model	yes
 apps/desktop/src/renderer/src/a-tune-is-measured-on-screen.test.tsx	reads as setups, with nothing to use for the teammate but Keep	yes
 apps/desktop/src/renderer/src/a-tune-is-measured-on-screen.test.tsx	says it reads the setups without their names, and that one run of each can be luck	yes
@@ -4718,7 +4718,7 @@ apps/desktop/src/renderer/src/a-turn-that-answered-in-a-block-is-not-silent.test
 apps/desktop/src/renderer/src/a-turn-that-answered-in-a-block-is-not-silent.test.ts	is not said to have ended without a reply when the answer was a summarized conversation (0.426)	yes
 apps/desktop/src/renderer/src/a-turn-that-answered-in-a-block-is-not-silent.test.ts	still is when nothing came back at all	yes
 apps/desktop/src/renderer/src/a-turn-that-goes-quiet-says-so.test.tsx	says so after five minutes without a word, with Stop beside it	yes
-apps/desktop/src/renderer/src/a-turn-that-goes-quiet-says-so.test.tsx	says nothing while the turn is heard from, or while a command it named runs	no
+apps/desktop/src/renderer/src/a-turn-that-goes-quiet-says-so.test.tsx	says nothing while the turn is heard from, or while a command it named runs	yes
 apps/desktop/src/renderer/src/a-turn-that-goes-quiet-says-so.test.tsx	counts whole minutes from when it was last heard, and only once there are five	yes
 apps/desktop/src/renderer/src/a-turns-steps-read-like-claude-code.test.ts	names a lone command by what the model said it was for (Claude Code)	yes
 apps/desktop/src/renderer/src/a-turns-steps-read-like-claude-code.test.ts	says a lone described command that failed as the thing not done	yes
@@ -6186,10 +6186,10 @@ apps/desktop/src/renderer/src/teammate-folder-row.test.tsx	shows the folder it w
 apps/desktop/src/renderer/src/teammate-folder-row.test.tsx	says why the folder is worth setting, in the person's terms	yes
 apps/desktop/src/renderer/src/teammate-folder-row.test.tsx	does not promise a permission the next mission will not have	yes
 apps/desktop/src/renderer/src/teammate-folder-row.test.tsx	is absent while a teammate is being created, because there is nothing to write it onto	yes
-apps/desktop/src/renderer/src/teammate-folder-row.test.tsx	offers every connector the host reported, none ticked and off when the teammate has no list (0.798)	no
-apps/desktop/src/renderer/src/teammate-folder-row.test.tsx	shows a teammate with one ticked as on, exactly its list, and says the rest will ask	no
-apps/desktop/src/renderer/src/teammate-folder-row.test.tsx	still offers a connector the person has not finished signing into, dimmed	no
-apps/desktop/src/renderer/src/teammate-folder-row.test.tsx	is absent while creating, and absent when the host reported nothing	no
+apps/desktop/src/renderer/src/teammate-folder-row.test.tsx	offers every connector the host reported, none ticked and off when the teammate has no list (0.798)	yes
+apps/desktop/src/renderer/src/teammate-folder-row.test.tsx	shows a teammate with one ticked as on, exactly its list, and says the rest will ask	yes
+apps/desktop/src/renderer/src/teammate-folder-row.test.tsx	still offers a connector the person has not finished signing into, dimmed	yes
+apps/desktop/src/renderer/src/teammate-folder-row.test.tsx	is absent while creating, and absent when the host reported nothing	yes
 apps/desktop/src/renderer/src/teammateTooltip.test.ts	gives the name, the role and the model	yes
 apps/desktop/src/renderer/src/teammateTooltip.test.ts	names the model as the chip does, never by its id	yes
 apps/desktop/src/renderer/src/teammateTooltip.test.ts	stops after the role when the teammate has never run	yes
@@ -6549,11 +6549,11 @@ apps/desktop/src/renderer/src/tool-vocabulary.test.ts	never calls a connector to
 apps/desktop/src/renderer/src/transcriptView.test.ts	reads Normal until Verbose was chosen, and ignores anything else	yes
 apps/desktop/src/renderer/src/transcriptView.test.ts	stays usable when storage refuses	yes
 apps/desktop/src/renderer/src/tuning-never-applies-instructions-by-itself.test.tsx	explains why tuning needs a finished teammate conversation and a model	no
-apps/desktop/src/renderer/src/tuning-never-applies-instructions-by-itself.test.tsx	starts one disclosed draft turn on /tune, while only the button starts the three trials	no
-apps/desktop/src/renderer/src/tuning-never-applies-instructions-by-itself.test.tsx	keeps the ask and all three instruction boxes editable with the teammate cap	no
+apps/desktop/src/renderer/src/tuning-never-applies-instructions-by-itself.test.tsx	starts one disclosed draft turn on /tune, while only the button starts the three trials	yes
+apps/desktop/src/renderer/src/tuning-never-applies-instructions-by-itself.test.tsx	keeps the ask and all three instruction boxes editable with the teammate cap	yes
 apps/desktop/src/renderer/src/tuning-never-applies-instructions-by-itself.test.tsx	does not lose a completed draft when the person edits the ask at the same moment	no
 apps/desktop/src/renderer/src/tuning-never-applies-instructions-by-itself.test.tsx	bounds JSON drafts and leaves copies of Current on missing, malformed or untrusted shapes	no
-apps/desktop/src/renderer/src/tuning-never-applies-instructions-by-itself.test.tsx	keeps the same model and account on three explicit candidates, including Current and empty instructions	no
+apps/desktop/src/renderer/src/tuning-never-applies-instructions-by-itself.test.tsx	keeps the same model and account on three explicit candidates, including Current and empty instructions	yes
 apps/desktop/src/renderer/src/tuning-never-applies-instructions-by-itself.test.tsx	does not turn a model’s votes against its own setups into model leaderboard results	no
 apps/desktop/src/renderer/src/tuning-never-applies-instructions-by-itself.test.tsx	offers the kept draft, never an unkept column, Current or another teammate’s words	no
 apps/desktop/src/renderer/src/tuning-never-applies-instructions-by-itself.test.tsx	never applies instructions on render or Not now; only the explicit button calls the save path	no

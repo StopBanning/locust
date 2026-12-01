@@ -797,6 +797,10 @@ fn save_the_record_cancel_writes_nothing_and_command_palette_opens_it() {
         assert!(on_key(s, &KeyEvent::from(Key::Command('k')), tx));
     });
     settle(&mut rt);
+    // App.tsx:11488-11516 lists Save the record last, after the Activity panel, in group 'Conversation', below the
+    // list's max-height 380 (shell.css:13326): it is found by typing, as a person would.
+    rt.update(|s, _| s.palette_query.replace_text("Save the record"));
+    settle(&mut rt);
     click(&mut rt, "palette-save-record");
     assert!(rt.state.save_record.open);
 
@@ -1744,10 +1748,12 @@ fn own_copy_is_turned_on_in_the_card_and_a_copy_is_removed_only_after_its_change
     rt.update(|s, _| crate::people_panel::open(s));
     settle(&mut rt);
     click(&mut rt, "team-edit-tm_codec");
+    // The look picker sits above it: scroll to the switch, as a person would. The dialog's body is what scrolls
+    // (`.lc-dialog` max-height, `.lc-dialog__body` overflow-y: auto, shell.css:10708, 10785-10794), so read it there.
+    rt.update(|_, tx| tx.scroll_key_to("team-own-copy", 0.0));
+    settle(&mut rt);
     let form = text_in(&rt, "team-form").join(" ");
     assert!(form.contains("Works in its own copy of the folder, on branch locust/codec."), "{form}");
-    // The look picker sits above it: scroll to the switch, as a person would.
-    rt.update(|_, tx| tx.scroll_key_to("team-own-copy", 0.0));
     click(&mut rt, "team-own-copy");
     // The form runs past the window's height: scroll to Save, as a person would.
     rt.update(|_, tx| tx.scroll_key_to("team-save", 0.0));
@@ -3997,7 +4003,7 @@ fn slash_tune_opens_drafts_two_setups_and_saves_nothing() {
     assert!(modal.contains("How it works"), "{modal}");
     assert!(modal.contains("What it knows"), "{modal}");
     let card = rt.state.tune_card.as_ref().expect("tune modal open");
-    assert_eq!(card.current_instructions, "Original saved instructions.");
+    assert_eq!(card.current_instructions.text, "Original saved instructions.");
     assert_eq!(card.work_inst.text, "Check tests first.");
     assert_eq!(card.know_inst.text, "Quote file paths.");
 

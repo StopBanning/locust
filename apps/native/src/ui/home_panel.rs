@@ -71,8 +71,28 @@ pub(super) struct Panel {
     /// How many times the cover glass has lit, and how many times a click asked to replay it (PoweredLockup.tsx).
     pub cover_lit_count: u32,
     pub cover_replays: u32,
+    /// The sleeper's z's, where the poll last put them (`lcCoverZzz`).
+    pub cover_zzz: CoverZzz,
     /// The deferred-agents button pressed while nothing is connected (FirstLaunch.tsx `othersOpen`).
     pub others_open: bool,
+    /// The team card under the pointer (`.lc-hometeam__card:hover`), whose way-in chevron slides in.
+    pub hovered_card: Option<String>,
+}
+
+/// The sleeper's three z's as drawn: each one's opacity and offset in points, on live values the poll sets from the
+/// cover's clock (`home_cover::zzz_frame`), and the clock's reading when they appeared, as the CSS animation starts when
+/// the z's mount.
+pub(super) struct CoverZzz {
+    pub opacity: [rune::Live<f32>; 3],
+    pub offset: [rune::Live<[f32; 2]>; 3],
+    pub since: Option<f64>,
+    wake: Option<i64>,
+}
+
+impl Default for CoverZzz {
+    fn default() -> Self {
+        Self { opacity: std::array::from_fn(|_| rune::Live::new(0.0)), offset: std::array::from_fn(|_| rune::Live::new([0.0; 2])), since: None, wake: None }
+    }
 }
 
 /// Home's own measure: the pane it scrolls in, the cover's card, the column as drawn, and what they decided.
@@ -740,7 +760,8 @@ pub(super) fn poll_cover(s: &mut State, tx: &mut Tx) -> bool {
     }
     let frame = cover_lighting_now(s, now)
         .filter(|_| plan != LightingPlan::None)
-        .map(|(kind, age)| (kind, (age * 30.0) as u32));
+        // A wake lands on the step's own instant; a hair of slack keeps float error there from reading the step before.
+        .map(|(kind, age)| (kind, (age * 30.0 + 1e-6) as u32));
     // The lighting's next frame, once a frame at the faces' 30 a second on the cover's clock (speed-3 row 4): a wake
     // 36 ms on from every poll started a chain of its own at every frame something else drew.
     if frame.is_some()
@@ -752,7 +773,33 @@ pub(super) fn poll_cover(s: &mut State, tx: &mut Tx) -> bool {
     }
     let changed = frame != s.home.cover_power_frame || previous != s.home.cover_sleeper;
     s.home.cover_power_frame = frame;
+    step_zzz(s, now, tx);
     changed
+}
+
+/// Puts the sleeper's z's where `lcCoverZzz` has them on the cover's clock, and asks for the next step at the faces' 30
+/// a second while the cover plays. The clock is held while the cover rests, so the z's hold too (`.is-resting`).
+fn step_zzz(s: &mut State, now: f64, tx: &mut Tx) {
+    use locust_core::home_cover::{cover_place, zzz_frame};
+    // The z's are drawn only over a ready cover's sleeper (`asleep` in `cover`): while the cover lights, nothing moves.
+    if s.home.cover_sleeper.awake || !cover_ready(s) {
+        s.home.cover_zzz.since = None;
+        return;
+    }
+    let elapsed = s.home.cover_clock.elapsed(now);
+    let age = elapsed - *s.home.cover_zzz.since.get_or_insert(elapsed);
+    let k = cover_place(s.home.fit.card_width.unwrap_or(0.0), s.home.fit.grow.unwrap_or(1.0)).drawn;
+    let reduced = s.reduced_motion.get();
+    for i in 0..3 {
+        let z = zzz_frame(i, age, reduced);
+        s.home.cover_zzz.opacity[i].set(z.opacity as f32);
+        s.home.cover_zzz.offset[i].set([(z.dx * k) as f32, (z.dy * k) as f32]);
+    }
+    if cover_playing(s)
+        && let Some(wake) = crate::working_shimmer::next_grid_wake(elapsed, 30.0, &mut s.home.cover_zzz.wake)
+    {
+        tx.wake_after(wake);
+    }
 }
 
 /// What one bot on the cover was drawn as, for the window's own tests (HomeCover's `data-*` attributes).
@@ -796,6 +843,32 @@ const FLOAT_CURVE: &[[f32; 2]] = &[
     [0.6, 0.905], [0.7, 0.655], [0.8, 0.345], [0.9, 0.095], [1.0, 0.0],
 ];
 
+/// The sleeper's z's (`.lc-cover__zzz`, shell.css:5183-5234 at 3f8b2e0b2): a box `right:-4%; top:6%`, 34% by 40% of
+/// the face, its three z's standing on its bottom-left corner at 12, 15 and 18 cover pixels in mono 700 cyan, each with
+/// its own glow (`text-shadow: 0 0 6k`). Where each one is on its rise is the poll's (`poll_cover`), set on live values
+/// from the cover's clock, so the z's move with no rebuild and hold with it when the cover rests.
+fn cover_zzz(s: &State, size: f32, k: f32) -> El {
+    use locust_core::home_cover::ZZZ_SIZES;
+    let ink = crate::look::bots::color_from_css("hsl(190, 100%, 80%)", 1.0);
+    let glow = crate::look::bots::color_from_css("hsla(192, 100%, 58%, 0.75)", 0.75);
+    let (w, h) = (0.34 * size, 0.40 * size);
+    let mut zzz = col().absolute(size + 0.04 * size - w, 0.06 * size).w(w).h(h).key("home-cover-zzz").a11y_hidden();
+    for (i, px) in ZZZ_SIZES.iter().enumerate() {
+        let px = *px as f32 * k;
+        let z = |color: Color| {
+            text("z")
+                .font(type_::cover_zzz(px))
+                .color(color)
+                .absolute(0.0, h - px)
+                .live_offset(&s.home.cover_zzz.offset[i])
+                .live_opacity(&s.home.cover_zzz.opacity[i])
+        };
+        // The glow: the same z in `hsla(192, 100%, 58%, .75)`, blurred by half the 6k radius (CSS blur is 2 sigma).
+        zzz = zzz.child(z(glow).blur(3.0 * k).key(format!("home-cover-z-{i}-glow"))).child(z(ink).key(format!("home-cover-z-{i}")));
+    }
+    zzz
+}
+
 /// HomeCover.tsx, drawn to the column: the boot screen's bezel and glass, the lockup and the claim on the glass under
 /// its scanlines, and the three standing on its top edge, each playing its part. Everything is placed on the cover's
 /// own grid and drawn at the card's width's scale, grown into the room Home measured (`home_cover::cover_place`).
@@ -807,6 +880,8 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
     let k = at.drawn as f32;
     let ready = cover_ready(s);
     let playing = cover_playing(s);
+    // HomeCover's rest (`is-paused`, `is-resting`): a cover that is on but not playing holds its motion.
+    let resting = ready && !playing;
     let still = !ready || s.reduced_motion.get();
     let elapsed = s.home.cover_clock.elapsed(cover_now());
     // The lighting's frame, which the poll keeps only while the plan lights: reduced motion and Off draw none, so the
@@ -895,13 +970,23 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
     .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
     .key("home-cover-scan")
     .a11y_hidden();
+    // `.lc-cover__glass` (shell.css:5112 at 3f8b2e0b2): a radial tube, 130% by 100% of the glass, centred at 50% 40%,
+    // hot to mid at 58% to cold at the edge; inside it a 1px glow-soft ring and a cold 14px shadow 2px down.
+    let glass_h = m.height as f32 - 2.0 * 9.0 * k - 2.0;
     let glass = col()
         .w_full()
         .h_full()
         .center()
         .radius(10.0 * k)
         .fill(l.c("boot-screen-mid"))
+        .radial_gradient(
+            [0.5, 0.4],
+            [1.3 * glass_w, glass_h],
+            [(0.0, l.c("boot-screen-hot")), (0.58, l.c("boot-screen-mid")), (1.0, l.c("boot-screen-cold"))],
+        )
         .border(1.0, l.c("boot-screen-cold"))
+        .box_shadow(rune::Shadow { spread: 1.0, color: l.c("boot-glow-soft"), inset: true, ..rune::Shadow::default() })
+        .box_shadow(rune::Shadow { y: 2.0, blur: 14.0, color: l.c("boot-screen-cold"), inset: true, ..rune::Shadow::default() })
         .clip_rounded(10.0 * k)
         .key("home-cover-glass")
         .on_press_tx(|s: &mut State, tx: &mut Tx| {
@@ -925,12 +1010,16 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
         .h(m.height as f32)
         .padding(9.0 * k)
         .radius(18.0 * k)
+        // `.lc-cover__machine` (shell.css:5102 at 3f8b2e0b2): the bezel lit from the top, `linear-gradient(170deg,
+        // --lc-boot-bezel-hi 8%, --lc-boot-bezel-lo 100%)`, standing off the page on `--lc-shadow-window`.
         .fill(l.c("boot-bezel-hi"))
+        .linear_gradient(170f32.to_radians(), [(0.08, l.c("boot-bezel-hi")), (1.0, l.c("boot-bezel-lo"))])
         .border(1.0, l.c("border-hairline"))
         .key("home-cover-machine")
         .child(glass)
         .role("img")
         .label(format!("Locust. {line}"));
+    let machine = l.t.shadows("shadow-window").into_iter().fold(machine, El::box_shadow);
 
     // The beam travels round the machine while the agents are being found, and goes out when they answer.
     let beam = cover_beam(m, k, !ready && !s.reduced_motion.get());
@@ -993,7 +1082,9 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
         let floating = ready && mate.floats;
         let mut bot = rune::canvas(shape).size(size, size).key(format!("home-cover-bot-{}-{beat_name}", mate.key)).a11y_hidden();
         if floating {
-            bot = bot.looping(rune::LoopSpec::slide(3.8, [0.0, 0.0], [0.0, -0.06 * size]).easing(rune::Easing::Piecewise(FLOAT_CURVE)));
+            // `.lc-bot.is-floating.is-resting` (shell.css:5505 at 3f8b2e0b2): a resting cover holds the float where it is.
+            bot = bot.looping(rune::LoopSpec::slide(3.8, [0.0, 0.0], [0.0, -0.06 * size]).easing(rune::Easing::Piecewise(FLOAT_CURVE)))
+                .time_scale(if resting { 0.0 } else { 1.0 });
         }
         let asleep = ready && sleeper && !s.home.cover_sleeper.awake;
         let mut slot = col().absolute(place.x as f32, place.y as f32).w(size).h(size).key(format!("home-cover-face-{}", mate.key)).child(bot);
@@ -1006,15 +1097,7 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
             });
         }
         if asleep {
-            slot = slot.child(
-                text("z z z")
-                    .font(rune::TextStyle::new((size * 0.18).max(8.0), 700.0).mono())
-                    .color(crate::look::bots::color_from_css("#99eeff", 1.0))
-                    .absolute(size * 0.7, size * 0.06)
-                    .key("home-cover-zzz")
-                    .a11y_hidden()
-                    .looping(rune::LoopSpec::opacity(2.4, 0.0, 0.35, 1.0)),
-            );
+            slot = slot.child(cover_zzz(s, size, k));
         }
         #[cfg(test)]
         DRAWN_COVER.with(|d| d.borrow_mut().push(CoverDrawn {
@@ -1296,6 +1379,292 @@ fn home_agents(s: &State, p: &Palette) -> El {
     )
 }
 
+/// HomeTeam.tsx's section (main 3f8b2e0b2): "Your team" and its count over one grid of cards, three to a row (one when
+/// the section is 600 wide or less), New teammate as the chip in the head. Every size and colour is shell.css's
+/// `.lc-hometeam*` rules (7276-7600, the 0.862 group rule at 25913 and Home's 13px at 26060).
+fn home_team(s: &State, l: &crate::look::controls::Look, p: &Palette) -> El {
+    // `.lc-hometeam__top`: the head, and New teammate at the far end (`justify-content: space-between`).
+    let head = row()
+        .w_full()
+        .center_y()
+        .gap(l.t.px("space-4"))
+        .key("home-team-top")
+        .child(
+            row()
+                .center_y()
+                .key("home-team-head")
+                .child(text(YOUR_TEAM.to_owned()).font(type_::HOME_SECTION_HEAD).color(l.c("text-secondary")))
+                // `.lc-hometeam__count`: 10px after the words, muted, in the head's own type.
+                .child(text(s.teammates.len().to_string()).font(type_::HOME_SECTION_HEAD).color(l.c("text-muted")).ml(10.0).key("home-team-count")),
+        )
+        .child(rune::spacer())
+        .child(chip_button(l, &format!("+  {NEW_TEAMMATE}")).key("home-new-teammate").on_press(|s: &mut State| {
+            crate::people_panel::open(s);
+            s.home.home_open = false;
+        }));
+    // `.lc-hometeam__grid`: `repeat(3, minmax(0, 1fr))` with a `--lc-space-3` gap; one column at 600px of section or
+    // less (`@container (max-width: 600px)`). The section is the column the cover's card spans.
+    let narrow = s.home.fit.card_width.is_some_and(|w| w <= 600.0);
+    let gap = l.t.px("space-3");
+    let grid = || col().w_full().equal_columns(if narrow { 1 } else { 3 }).gap(gap);
+    let faces = crate::teammate_faces::views(s);
+    // `.lc-hometeam`: a column with a `--lc-space-3` gap between the head and the grid.
+    let mut section = col().w_full().gap(gap).key("home-team").role("group").label(YOUR_TEAM).child(head);
+    // Electron's Home team is one grid (HomeTeam.tsx:102); the urgency sections below are Rust's own, kept because
+    // team_board.rs's surface tests (not this file's) pin "Working" and "Needs you" on Home.
+    let groups = crate::team_board::team_board(&s.teammates, |mate| teammate_section(s, &mate.id, mate.busy, mate.runtime.as_deref()));
+    let Some(groups) = groups else {
+        let mut one = grid().key("home-team-grid");
+        for mate in &s.teammates {
+            one = one.child(home_team_card(s, l, p, mate, &faces));
+        }
+        if crate::scout_cards::invite_offer_active(s) {
+            one = one.child(crate::scout_cards::invite_team_tile(l));
+        }
+        return section.child(one);
+    };
+    let has_ready = groups.iter().any(|(group, _)| *group == crate::team_board::Section::Ready);
+    for (group, members) in groups {
+        section = section.child(section_head(l, group.title(), Some(members.len()), None));
+        let mut cards = grid();
+        for mate in members {
+            cards = cards.child(home_team_card(s, l, p, mate, &faces));
+        }
+        if group == crate::team_board::Section::Ready && crate::scout_cards::invite_offer_active(s) {
+            cards = cards.child(crate::scout_cards::invite_team_tile(l));
+        }
+        section = section.child(cards);
+    }
+    // The invitation is an action, not a Ready teammate: keep it reachable even when every teammate is urgent.
+    if !has_ready && crate::scout_cards::invite_offer_active(s) {
+        section = section.child(grid().child(crate::scout_cards::invite_team_tile(l)));
+    }
+    section
+}
+
+/// `.lc-chipbutton` (shell.css:21846-21876): Home's New teammate, the composer's chip outside the composer -- 36 high,
+/// a pill on `--lc-chip-bg` with its inner ring and top highlight, the icon first (`padding: 0 14px 0 11px; gap: 6px`),
+/// `--lc-chip-text` at 12px on a 14px line, `--lc-chip-bg-hover` under the pointer, a 2px lime ring on focus.
+/// The plus is still typed into the words ("+  New teammate"), not Electron's 13px `plus` icon (HomeTeam.tsx:97):
+/// empty_home_team_tests pins those words on the team's head.
+fn chip_button(l: &crate::look::controls::Look, words: &str) -> El {
+    let ring = rune::Shadow { spread: 1.0, color: l.c("chip-ring"), inset: true, ..rune::Shadow::default() };
+    let highlight = rune::Shadow { y: 1.0, color: l.c("chip-highlight"), inset: true, ..rune::Shadow::default() };
+    row()
+        .h(36.0)
+        .pl(11.0)
+        .pr(14.0)
+        .gap(6.0)
+        .center_y()
+        .radius(50.0)
+        .fill(l.c("chip-bg"))
+        .box_shadow(ring)
+        .box_shadow(highlight)
+        .hover(over_fill(l.c("chip-bg"), l.c("chip-bg-hover")))
+        .child(text(words.to_owned()).font(type_::CHIP_BUTTON).color(l.c("chip-text")))
+        .focusable(true)
+        .focus_ring(2.0, 2.0, l.c("lime-border-strong"))
+        .role("button")
+        .label(words.to_owned())
+}
+
+/// The colour that, drawn over `under`, shows `want` (Rune's hover paints over the fill; CSS's `:hover` replaces it).
+/// Exact when the two share their hue and differ in alpha, as the chip's rest and hover do.
+fn over_fill(under: Color, want: Color) -> Color {
+    if under.a >= 1.0 || want.a <= under.a {
+        return want;
+    }
+    let a = (want.a - under.a) / (1.0 - under.a);
+    let ch = |w: f32, u: f32| ((w * want.a - u * under.a * (1.0 - a)) / a).clamp(0.0, 1.0);
+    Color { r: ch(want.r, under.r), g: ch(want.g, under.g), b: ch(want.b, under.b), a }
+}
+
+/// One teammate's card (`.lc-hometeam__card`): the tile, the name with its state pill, what they do (or wait on), and
+/// the model they run on, with the way-in chevron at the right; pressing it is talking to them.
+fn home_team_card(
+    s: &State,
+    l: &crate::look::controls::Look,
+    p: &Palette,
+    mate: &Teammate,
+    faces: &HashMap<String, locust_core::face_status::StatusView>,
+) -> El {
+    let runtime = mate.runtime.as_deref().unwrap_or("codex");
+    let oc_models = s
+        .models
+        .get(&mate.id)
+        .or_else(|| s.models.get(CARRY_TARGET))
+        .and_then(|agents| agents.iter().find(|a| a.runtime == "opencode"))
+        .map(|a| a.models.as_slice())
+        .unwrap_or(&[]);
+    let dropped = locust_core::connectors_off::dropped_free_model(runtime, mate.model.as_deref(), oc_models);
+    // HomeTeam.tsx (0.384): the mark says the runtime, the words say the model, as the chip names it -- the account's
+    // own default by its runtime -- and the whole route is the line's hover. A model of the person's own has no mark.
+    // No agent of its own: no line (0.723). A trailing Free is its own tag (0.848), said in the line's voice (25586).
+    let route = home_route_for(s, mate);
+    let muted = l.c("text-muted");
+    // `.lc-hometeam__route` (12px, 25961) muted; `.is-dropped` amber.
+    let route_ink = if dropped { l.c("amber-text") } else { muted };
+    let mut agent = row().gap(5.0).center_y().min_w(0.0);
+    if let Some(route) = &route {
+        agent = agent.key(format!("home-card-route-{}", mate.id)).help(if dropped {
+            format!("OpenCode no longer offers {}. Open {} to switch.", mate.model.as_deref().unwrap_or(&route.route), mate.name)
+        } else {
+            route.route.clone()
+        });
+        if let Some(mark) = route.runtime.as_deref().and_then(|r| crate::look::controls::agent_mark(l, r, 11.0, muted)) {
+            agent = agent.child(mark.key(format!("home-card-mark-{}", mate.id)));
+        }
+    }
+    let (model_name, free) = locust_core::route_rows::free_tag_of(route.as_ref().map_or("", |r| r.model.as_str()));
+    if route.is_some() {
+        agent = agent.child(text(model_name).font(type_::HOME_ROUTE).color(route_ink).truncate().shrink().key(format!("home-card-model-{}", mate.id)));
+    }
+    if free && route.is_some() {
+        // `.lc-hometeam__free` as overridden (25586-25596): no box, muted, `--lc-text-description`, a "·" before it
+        // with `--lc-space-2` after, and `--lc-space-2` from the name.
+        let space = l.t.px("space-2");
+        agent = agent.child(
+            row()
+                .ml(space - 5.0)
+                .gap(space)
+                .center_y()
+                .child(text("·").font(type_::BODY).color(muted).a11y_hidden().key(format!("home-card-free-dot-{}", mate.id)))
+                .child(text("Free").font(type_::BODY).color(muted).key(format!("home-card-free-{}", mate.id))),
+        );
+    }
+    let looked = crate::scout_cards::looked_line_for_teammate(s, &mate.id);
+    let status = teammate_status(s, &mate.id, mate.busy, mate.runtime.as_deref(), &mate.role);
+    // HomeTeam.tsx (0.606/0.609/0.610): the state beside the name, the same fact the sidebar face draws; while they
+    // wait, what on, under the name in the role's place; idle, what they last did on hover.
+    let activity = faces.get(&mate.id).map_or(locust_core::bot_rig::FaceActivity::Idle, |v| v.activity);
+    let state = locust_core::home_team_state::team_card_state(Some(&status), activity);
+    let doing = state.as_ref().filter(|st| st.tone != "red").and_then(|_| waiting_line_for(s, &mate.id));
+    let looked_line = looked.as_ref().map(|(line, _)| line.clone());
+    let busy_line = doing.is_some();
+    let watch_line = doing.is_none() && looked_line.is_some();
+    let sub_text = doing.or(looked_line).unwrap_or_else(|| mate.role.clone());
+    // `.lc-hometeam__name`: `--lc-text-teammate-name` at 600 in `--lc-text-name`, 7px to the pill.
+    let mut name_row = row()
+        .gap(7.0)
+        .center_y()
+        .min_w(0.0)
+        .child(text(mate.name.clone()).font(type_::TEAMMATE_NAME).color(l.c("text-name")).truncate().shrink().key(format!("home-card-name-{}", mate.id)));
+    if let Some(st) = &state {
+        name_row = name_row.child(state_pill(l, st).key(format!("home-card-state-{}", mate.id)));
+    }
+    // `.lc-hometeam__role` 13px secondary; `.is-doing` primary.
+    let mut role = text(sub_text).font(type_::BODY).color(if busy_line { l.c("text-primary") } else { l.c("text-secondary") }).truncate().key(format!("home-card-role-{}", mate.id));
+    if watch_line {
+        // Scout's watch takes its role's place on its own card; the role is still the line's hover.
+        role = role.help(mate.role.clone()).key("home-card-watch");
+    }
+    let hovered = s.home.hovered_card.as_deref() == Some(mate.id.as_str());
+    let reduced = s.reduced_motion.get();
+    // `transition: … var(--lc-motion-hover) var(--lc-ease)` (7353): 140ms ease.
+    let hover_ms: f32 = l.t.raw("motion-hover").trim_end_matches("ms").parse().unwrap_or(140.0);
+    let ease = rune::Curve::tween(hover_ms / 1000.0, rune::Easing::EASE);
+    // `.lc-hometeam__go`: a 13px chevron in muted, shown only where the pointer is -- opacity 0 to 1, from 3px left.
+    let go = row()
+        .center()
+        .key(format!("home-card-go-{}", mate.id))
+        .a11y_hidden()
+        .group_opacity(0.0, 1.0)
+        .offset(if hovered || reduced { 0.0 } else { -3.0 }, 0.0)
+        .offset_motion(if reduced { rune::Curve::Instant } else { ease })
+        .child(crate::look::controls::glyph(l, &crate::look::icons::CHEVRON_RIGHT, 13.0, Some(muted)));
+    let tone = state.as_ref().map(|st| st.tone);
+    // `.is-live` stands forward on `--lc-border-strong`; `.is-waiting` is amber: 45% amber in the card border, 5% on
+    // the raised ground (7519-7525).
+    let raised = l.c("bg-raised");
+    let (edge, ground) = match tone {
+        Some("live") => (l.c("border-strong"), raised),
+        Some("amber") => (l.c("border-card").mix(l.c("amber-text"), 0.45), raised.mix(l.c("amber-text").alpha(1.0), 0.05)),
+        _ => (l.c("border-card"), raised),
+    };
+    let id = mate.id.clone();
+    let message = mate.id.clone();
+    let mut card = row()
+        .gap(12.0)
+        .center_y()
+        // `minmax(0, 1fr)`: a card's own content never widens its column.
+        .min_w(0.0)
+        .min_h(76.0)
+        .pt(12.0)
+        .pb(12.0)
+        .pr(10.0)
+        .pl(14.0)
+        .radius(l.t.px("radius-card"))
+        .fill(ground)
+        .border(1.0, edge)
+        .border_layout()
+        .hover(l.c("hover-surface"))
+        .hover_border(l.c("hover-border"))
+        .hover_motion(ease, ease)
+        .hover_group_focus()
+        .focusable(true)
+        .focus_ring(2.0, 2.0, l.c("lime-border-strong"))
+        .on_hover_change(move |s: &mut State, inside, _tx| {
+            if inside {
+                s.home.hovered_card = Some(id.clone());
+            } else if s.home.hovered_card.as_deref() == Some(id.as_str()) {
+                s.home.hovered_card = None;
+            }
+        })
+        .child(crate::look::faces::tile(s.image_cache.as_deref(), &mate.id, &mate.name, s.looks.get(&mate.id), s.settings_panel.settings.terminal_faces, l))
+        .child(col().gap(2.0).grow(1.0).shrink().min_w(0.0).child(name_row)
+            // Electron's card has no presence dot (HomeTeam.tsx:139-141): kept here because renderer_runtime_tests pins
+            // its "blocked" label on Home.
+            .child(row().gap(5.0).center_y().min_w(0.0).child(teammate_presence(&status, p)).child(role.shrink()))
+            .child(agent))
+        .child(go)
+        // HomeTeam.tsx `onClick={() => onMessage(mate.teammateId)}`: pressing the card is talking to them (App.tsx
+        // `selectTeammate`: their conversation, on their route).
+        .on_press_tx(move |s: &mut State, tx: &mut Tx| select_teammate(s, &message, tx))
+        .key(format!("home-card-{}", mate.id))
+        .role("button")
+        .label(home_card_label(&mate.name, &mate.role, state.as_ref().map(|st| st.spoken.as_str()), mate.busy, route.as_ref().map(|r| r.route.as_str())));
+    if state.is_none() {
+        let last_worked = locust_core::home_team_state::last_worked_phrase(last_worked_at(s, &mate.id).as_deref(), chrono::Utc::now());
+        card = card.help(last_worked);
+    }
+    let _ = p;
+    let Some((_, looking)) = looked else { return card };
+    // `.lc-hometeam__look` (7357-7392): Look now as the eye in the card's own top-right corner, 6px in -- 22 square,
+    // radius 6, a 13px eye in muted, the hover surface and primary under the pointer, half strength while it looks.
+    let mut eye = row()
+        .w(22.0)
+        .h(22.0)
+        .center()
+        .radius(6.0)
+        .role("button")
+        .label(format!("{}: look now", mate.name))
+        .help(if looking { "Looking…" } else { "Look now" })
+        .key("scout-look-now")
+        .child(crate::look::controls::glyph(l, &crate::look::icons::EYE, 13.0, Some(muted)));
+    if looking {
+        eye = eye.opacity(0.5).disabled(true);
+    } else {
+        eye = eye.hover(l.c("hover-surface")).group_color(l.c("text-primary")).hover_group().hover_alone().on_press(|s: &mut State| crate::scout_cards::look_now(s));
+    }
+    col().min_w(0.0).key(format!("home-slot-{}", mate.id)).child(card).child(eye.pin(None, Some(6.0), Some(6.0), None))
+}
+
+/// `.lc-hometeam__state` (7467-7500): the state beside the name as a pill -- `padding: 1px 8px`, radius 999, 11px/16 at
+/// 500; live in primary on `--lc-hover-surface-strong` after a 6px green dot (gap 5), amber and red in their text colour
+/// on a 14% tint of it.
+fn state_pill(l: &crate::look::controls::Look, st: &locust_core::home_team_state::TeamCardState) -> El {
+    let (ink, ground) = match st.tone {
+        "red" => (l.c("red-text"), l.c("red-text").alpha(l.c("red-text").a * 0.14)),
+        "amber" => (l.c("amber-text"), l.c("amber-text").alpha(l.c("amber-text").a * 0.14)),
+        _ => (l.c("text-primary"), l.c("hover-surface-strong")),
+    };
+    let mut pill = row().gap(5.0).center_y().px(8.0).py(1.0).radius(999.0).fill(ground).min_w(0.0).shrink();
+    if st.tone == "live" {
+        pill = pill.child(row().w(6.0).h(6.0).radius(3.0).fill(l.c("green")).key("home-card-state-dot"));
+    }
+    pill.child(text(st.word.clone()).font(type_::STATE_PILL).color(ink).truncate().label(st.spoken.clone()))
+}
+
 pub(super) fn home_view(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     // Home's spacing: normal, or tight when even the smallest cover does not fit (FirstLaunch.tsx `homeIsShort`).
@@ -1369,31 +1738,45 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
             "",
             1,
         );
+        // `.lc-away` (shell.css:7122): `padding: var(--lc-space-3) var(--lc-space-4)`, a `--lc-space-2` gap, a hairline
+        // edge at `--lc-radius-card` on raised. Its head (7132): the heading, the counts, Got it, `--lc-space-3` apart.
+        let heading_ink = l.c("text-secondary");
+        let heading = row()
+            .key("home-away-heading")
+            .gap(l.t.px("space-2"))
+            .center_y()
+            
+            // AwayList.tsx:111 `<Icon name="clock" size={13} />` before the words, in the heading's own colour.
+            .child(crate::look::controls::glyph(&l, &crate::look::icons::CLOCK, 13.0, Some(heading_ink)).key("home-away-clock"))
+            .child(text(away::HEADING.to_owned()).font(type_::GROUP_LABEL).color(heading_ink));
         body = body.child(
             col()
                 .key("home-away")
                 .w_full()
-                .gap(6.0)
-                .padding(10.0)
-                .fill(p.raised)
-                .radius(8.0)
+                .gap(l.t.px("space-2"))
+                .py(l.t.px("space-3"))
+                .px(l.t.px("space-4"))
+                .border(1.0, l.c("border-hairline"))
+                .border_layout()
+                .radius(l.t.px("radius-card"))
+                .fill(l.c("bg-raised"))
                 .child(
                     row()
                         .w_full()
+                        .min_w(0.0)
                         .center_y()
-                        .child(
-                            text(away::HEADING.to_owned())
-                                .font(type_::TITLE)
-                                .color(p.text)
-                                .grow(1.0),
-                        )
-                        .child(text(line).font(type_::LABEL).color(p.muted).grow(1.0))
-                        .child(button(away::GOT_IT, p).on_press(|s: &mut State| mark_away_seen(s))),
+                        .gap(l.t.px("space-3"))
+                        .child(heading)
+                        // `.lc-away__line.lc-mono` (7151): mono at `--lc-text-mono-label`, muted, one line with an ellipsis.
+                        .child(text(line).key("home-away-line").font(type_::AWAY_LINE).color(l.c("text-muted")).truncate().grow(1.0).shrink().min_w(0.0))
+                        // AwayList.tsx:113 `lc-ghostbutton lc-away__seen`.
+                        .child(crate::look::controls::ghost_button(&l, away::GOT_IT).key("home-away-seen").on_press(|s: &mut State| mark_away_seen(s))),
                 )
                 .child({
                     let mut list = col().w_full().gap(4.0);
                     if let Some(blurb) = away::waiting_blurb(counts.waiting) {
-                        list = list.child(text(blurb).font(type_::LABEL).color(p.amber).wrap());
+                        // `.lc-away__waiting` (7165): `--lc-text-body` in `--lc-text-primary`.
+                        list = list.child(text(blurb).key("home-away-waiting").font(type_::AWAY_WAITING).color(l.c("text-primary")).wrap());
                     }
                     // AwayList: failed first, then the routine slots missed, then what ran, six of each at most.
                     let now_ms = chrono::Utc::now().timestamp_millis();
@@ -1521,158 +1904,13 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
         }
         body = body.child(text(TEMPLATES_NOTE.to_owned()).key("home-templates-note").font(type_::LABEL).color(p.muted).wrap());
     } else {
-        let add = crate::look::controls::ghost_button(&l, &format!("+  {NEW_TEAMMATE}")).on_press(|s: &mut State| {
-            crate::people_panel::open(s);
-            s.home.home_open = false;
-        });
         if let Some(usage) = crate::usage_line::line(s, &l) {
             body = body.child(usage);
         }
         if let Some(scout) = crate::scout_cards::home_section(s, &l) {
             body = body.child(scout);
         }
-        body = body.child(section_head(&l, YOUR_TEAM, Some(s.teammates.len()), Some(add)));
-        // HomeTeam.tsx's cards: a square for the face (faces come in C4), the name, the role, the agent and model.
-        let faces = crate::teammate_faces::views(s);
-        let groups = crate::team_board::team_board(&s.teammates, |mate| teammate_section(s, &mate.id, mate.busy, mate.runtime.as_deref()));
-        let grouped = groups.is_some();
-        let has_ready = groups.as_ref().is_none_or(|groups| groups.iter().any(|(section, _)| *section == crate::team_board::Section::Ready));
-        for (section, members) in groups.unwrap_or_else(|| vec![(crate::team_board::Section::Ready, s.teammates.iter().collect())]) {
-        if grouped { body = body.child(section_head(&l, section.title(), Some(members.len()), None)); }
-        let mut grid = row().w_full().gap(10.0).flex_wrap();
-        for mate in members {
-            let runtime = mate.runtime.as_deref().unwrap_or("codex");
-            let oc_models = s
-                .models
-                .get(&mate.id)
-                .or_else(|| s.models.get(CARRY_TARGET))
-                .and_then(|agents| agents.iter().find(|a| a.runtime == "opencode"))
-                .map(|a| a.models.as_slice())
-                .unwrap_or(&[]);
-            let dropped = locust_core::connectors_off::dropped_free_model(
-                runtime,
-                mate.model.as_deref(),
-                oc_models,
-            );
-            // HomeTeam.tsx (0.384): the mark says the runtime, the words say the model, as the chip names it -- the
-            // account's own default by its runtime -- and the whole route is the line's hover. A model of the person's
-            // own has no mark. No agent of its own: no line (0.723). A trailing Free is its own tag (0.848).
-            let route = home_route_for(s, mate);
-            let mut agent = row().gap(5.0).center_y();
-            if let Some(route) = &route {
-                agent = agent.key(format!("home-card-route-{}", mate.id)).help(if dropped {
-                    format!("OpenCode no longer offers {}. Open {} to switch.", mate.model.as_deref().unwrap_or(&route.route), mate.name)
-                } else {
-                    route.route.clone()
-                });
-                if let Some(mark) = route.runtime.as_deref().and_then(|r| crate::look::controls::agent_mark(&l, r, 11.0, l.c("text-muted"))) {
-                    agent = agent.child(mark.key(format!("home-card-mark-{}", mate.id)));
-                }
-            }
-            let (model_name, free) = locust_core::route_rows::free_tag_of(route.as_ref().map_or("", |r| r.model.as_str()));
-            if route.is_some() {
-                agent = agent.child(
-                    text(model_name)
-                        .font(rune::TextStyle::new(11.5, 400.0))
-                        .color(if dropped { p.amber } else { l.c("text-muted") })
-                        .truncate()
-                        .shrink()
-                        .key(format!("home-card-model-{}", mate.id)),
-                );
-            }
-            if free && route.is_some() {
-                agent = agent.child(
-                    text("Free")
-                        .font(rune::TextStyle::new(10.5, 500.0))
-                        .color(l.c("text-secondary"))
-                        .px(5.0)
-                        .radius(4.0)
-                        .fill(l.c("hover-surface"))
-                        .key(format!("home-card-free-{}", mate.id)),
-                );
-            }
-            let looked = crate::scout_cards::looked_line_for_teammate(s, &mate.id);
-            let status = teammate_status(s, &mate.id, mate.busy, mate.runtime.as_deref(), &mate.role);
-            // HomeTeam.tsx (0.606/0.609/0.610): the state beside the name, the same fact the sidebar face draws; while
-            // they wait, what on, under the name in the role's place; idle, what they last did on hover.
-            let activity = faces.get(&mate.id).map_or(locust_core::bot_rig::FaceActivity::Idle, |v| v.activity);
-            let state = locust_core::home_team_state::team_card_state(Some(&status), activity);
-            let doing = state.as_ref().filter(|st| st.tone != "red").and_then(|_| waiting_line_for(s, &mate.id));
-            let looked_line = looked.as_ref().map(|(line, _)| line.clone());
-            let busy_line = doing.is_some();
-            let watch_line = doing.is_none() && looked_line.is_some();
-            let sub_text = doing.or(looked_line).unwrap_or_else(|| mate.role.clone());
-            let mut name_row = row().gap(6.0).center_y().child(text(mate.name.clone()).font(rune::TextStyle::new(14.0, 500.0)).color(l.c("text-name")).truncate().shrink());
-            if let Some(st) = &state {
-                let tone = match st.tone { "red" => p.red, "amber" => p.amber, _ => p.green };
-                name_row = name_row.child(text(st.word.clone()).font(rune::TextStyle::new(11.5, 500.0)).color(tone).label(st.spoken.clone()));
-            }
-            let last_worked = locust_core::home_team_state::last_worked_phrase(last_worked_at(s, &mate.id).as_deref(), chrono::Utc::now());
-            let mut card = row()
-                .gap(12.0)
-                .padding(12.0)
-                .center_y()
-                .radius(10.0)
-                .fill(l.c("bg-raised"))
-                .border(1.0, l.c("border-card"))
-                .child(crate::look::faces::tile(s.image_cache.as_deref(), &mate.id, &mate.name, s.looks.get(&mate.id), s.settings_panel.settings.terminal_faces, &l))
-                .child(
-                    col()
-                        .gap(2.0)
-                        .grow(1.0)
-                        .shrink()
-                        .child(name_row)
-                        .child(row().gap(5.0).center_y().child(teammate_presence(&status, p)).child({
-                            let line = text(sub_text).font(rune::TextStyle::new(12.5, 400.0)).color(if busy_line { l.c("text-secondary") } else { l.c("text-muted") }).truncate();
-                            // Scout's watch takes its role's place on its own card; the role is still the line's hover.
-                            if watch_line { line.help(mate.role.clone()).key("home-card-watch") } else { line }
-                        }))
-                        .child(agent),
-                )
-                .key(format!("home-card-{}", mate.id))
-                .role("button")
-                .label(home_card_label(&mate.name, &mate.role, state.as_ref().map(|st| st.spoken.as_str()), mate.busy, route.as_ref().map(|r| r.route.as_str())));
-            if state.is_none() { card = card.help(last_worked); }
-            if let Some((_, looking)) = looked {
-                let mut eye = row()
-                    .padding(6.0)
-                    .radius(6.0)
-                    .hover(l.c("hover-surface"))
-                    .role("button")
-                    .label(format!("{}: look now", mate.name))
-                    .help(if looking { "Looking…" } else { "Look now" })
-                    .key("scout-look-now")
-                    .child(crate::look::controls::glyph(
-                        &l,
-                        &crate::look::icons::EYE,
-                        14.0,
-                        Some(if looking { l.c("text-muted") } else { l.c("text-secondary") }),
-                    ));
-                if !looking {
-                    eye = eye.on_press(|s: &mut State| crate::scout_cards::look_now(s));
-                }
-                grid = grid.child(
-                    row()
-                        .w(246.0)
-                        .gap(4.0)
-                        .center_y()
-                        .child(card.grow(1.0).shrink())
-                        .child(eye),
-                );
-            } else {
-                grid = grid.child(card.w(246.0));
-            }
-        }
-        if section == crate::team_board::Section::Ready && crate::scout_cards::invite_offer_active(s) {
-            grid = grid.child(crate::scout_cards::invite_team_tile(&l));
-        }
-        body = body.child(grid);
-        }
-        // The invitation is an action, not a Ready teammate: keep it reachable
-        // even when every teammate belongs to an urgent section.
-        if !has_ready && crate::scout_cards::invite_offer_active(s) {
-            body = body.child(row().w_full().gap(10.0).child(crate::scout_cards::invite_team_tile(&l)));
-        }
+        body = body.child(home_team(s, &l, p));
     }
 
     if !accounts_above {
@@ -2907,6 +3145,10 @@ mod home_team_cards_tests;
 #[path = "cover_ink_tests.rs"]
 mod cover_ink_tests;
 #[cfg(test)]
+#[path = "home_cover_ported_tests.rs"]
+mod home_cover_ported_tests;
+
+#[cfg(test)]
 #[path = "home_cover_tests.rs"]
 mod home_cover_tests;
 
@@ -3106,3 +3348,11 @@ mod home_account_marks_case_tests;
 #[cfg(test)]
 #[path = "home_ready_count_tests.rs"]
 mod home_ready_count_tests;
+
+#[cfg(test)]
+#[path = "home_team_ported_tests.rs"]
+mod home_team_ported_tests;
+
+#[cfg(test)]
+#[path = "away_board_ported_tests.rs"]
+mod away_board_ported_tests;

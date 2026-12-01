@@ -142,8 +142,13 @@ fn lets_a_search_reach_into_the_fold_without_opening_it() {
 // --- the-picker-opens-on-what-works.test.ts: the window's group order
 
 fn group_order(rt: &Runtime<State>) -> Vec<String> {
+    // RoutePicker.tsx names a group on the person's own sign-in `<name> · your account`; the order is by the name.
     let names = ["Claude Code", "Codex CLI", "OpenCode"];
-    texts(rt).into_iter().filter(|t| names.contains(&t.as_str())).collect()
+    texts(rt)
+        .into_iter()
+        .map(|t| t.trim_end_matches(" · your account").to_owned())
+        .filter(|t| names.contains(&t.as_str()))
+        .collect()
 }
 
 #[test]

@@ -43,11 +43,36 @@ pub const HEADING_3: TextStyle = TextStyle::new(13.0, 600.0).lh(13.0 * 1.3);
 
 /// Chromium’s default h1 at twice the 13.5px body size, in the idle greeting.
 pub const IDLE_GREETING: TextStyle = TextStyle::new(27.0, 700.0).lh(27.0 * LEADING);
+/// Text that sets no size of its own: Electron's `body { font-size: var(--lc-text-body) }` (shell.css:24-30 at
+/// 3f8b2e0b2; tokens.css:500 `--lc-text-body: 13.5px`), as a viewer's name, a terminal tab and a seam's title inherit it.
+pub const BODY_INHERITED: TextStyle = TextStyle::new(13.5, 400.0);
+/// A terminal's cells: xterm's `fontSize: 13` in the code font, `--lc-font-mono` (TerminalPanel.tsx:115 at 3f8b2e0b2;
+/// tokens.css:466), at xterm's own line height of one.
+pub const TERMINAL_SCREEN: TextStyle = TextStyle::new(13.0, 400.0).mono();
+/// A teammate's branch in Settings: `.lc-worktreerow__branch { font-size: 11px }` in `.lc-mono`, the code font
+/// (shell.css:4004-4010 and :54-56 at 3f8b2e0b2).
+pub const WORKTREE_BRANCH: TextStyle = TextStyle::new(11.0, 400.0).mono();
+/// The zoom tools' figures: `--lc-text-description` (13, tokens.css:545) with `font-variant-numeric: tabular-nums`
+/// (`.lc-zoomimage__percent`, shell.css:21654-21665 at 3f8b2e0b2), so "Fit", "125%" and "100%" keep one width per digit.
+pub const ZOOM_FIGURES: TextStyle = BODY.features("'tnum' 1");
 /// The idle hint inherits the 13px paragraph size but keeps the footnote’s mono face.
 pub const IDLE_HINT: TextStyle = BODY.family(rune::Family::Named("Geist Mono")).tracking(0.02 * 13.0);
 
 /// Sidebar tabs and footer use the small UI face.
 pub const SIDEBAR_SMALL: TextStyle = TextStyle::new(12.0, 400.0);
+/// The sidebar's list headings and group names, `.lc-project__head` (shell.css:20415 at 3f8b2e0b2):
+/// `font-size: var(--lc-text-control)` (tokens.css: 14px).
+pub const SIDEBAR_HEAD: TextStyle = TextStyle::new(14.0, 400.0);
+/// The sidebar's caption words in the UI face, `.lc-faces__team` (shell.css:20145 at 3f8b2e0b2) and `.lc-faces__clear`
+/// (:20190): `font-size: var(--lc-text-mono-caption)` (tokens.css: 11.5px).
+pub const SIDEBAR_CAPTION: TextStyle = TextStyle::new(11.5, 400.0);
+/// The sidebar's mono captions ("on a call", the faces' +N), `--lc-text-mono-caption` (tokens.css: 11.5px).
+pub const SIDEBAR_MONO_CAPTION: TextStyle = TextStyle::new(11.5, 400.0).mono();
+/// A comparison's boxed "vs", `.lc-conv__vs` (shell.css:15157 at 3f8b2e0b2): 10px mono.
+pub const SIDEBAR_VS: TextStyle = TextStyle::new(10.0, 400.0).mono();
+/// The sidebar footer's words, `.lc-sidebar__footer button` (shell.css:16994 at 3f8b2e0b2):
+/// `font-size: var(--lc-text-description)` (tokens.css: 13px).
+pub const SIDEBAR_FOOTER: TextStyle = TextStyle::new(13.0, 400.0);
 
 // ---- The thread's own type (rows 26 and 39 of the 28 Nov look) ---------------------------------------------------
 // Electron sets a reply and the person's message apart from the app's chrome; these are those rules. The face is the
@@ -110,6 +135,33 @@ pub const REPLY_INLINE_CODE_SCALE: f32 = 0.92;
 pub const REPLY_LIST: TextStyle = TextStyle::new(REPLY_BASE_PX, 400.0).lh(REPLY_BASE_PX * LEADING);
 /// An outside list marker uses the mono caption token on the item's own line.
 pub const REPLY_LIST_MARKER: TextStyle = TextStyle::new(11.5, 400.0).mono().lh(REPLY_LIST.line_height);
+
+/// Home's section names, `.lc-agenthead__label, .lc-hometeam__head` (shell.css:26060 at 3f8b2e0b2: 13px) over the 0.862
+/// group rule (shell.css:25913: the interface face at 600, sentence case, no tracking).
+pub const HOME_SECTION_HEAD: TextStyle = TextStyle::new(13.0, 600.0);
+/// `.lc-chipbutton` (shell.css:21846 at 3f8b2e0b2): `font-size: 12px; line-height: 14px`.
+pub const CHIP_BUTTON: TextStyle = TextStyle::new(12.0, 400.0).lh(14.0);
+/// `.lc-hometeam__name` (shell.css:7455 at 3f8b2e0b2): `font-size: var(--lc-text-teammate-name)` (tokens.css: 14.5px),
+/// `font-weight: 600`, on the body's inherited line.
+pub const TEAMMATE_NAME: TextStyle = TextStyle::new(14.5, 600.0).lh(14.5 * LEADING);
+/// `.lc-hometeam__state` (shell.css:7467 at 3f8b2e0b2): `font-size: 11px; font-weight: 500; line-height: 16px`.
+pub const STATE_PILL: TextStyle = TextStyle::new(11.0, 500.0).lh(16.0);
+/// `.lc-hometeam__route` (shell.css:25961 at 3f8b2e0b2, over 7532's `--lc-text-description`): 12px.
+pub const HOME_ROUTE: TextStyle = LABEL;
+
+/// A group's name in the 0.862 rule (shell.css:25913 at 3f8b2e0b2, `.lc-away__heading` among them): the interface face
+/// at 12px, 600, sentence case, no tracking.
+pub const GROUP_LABEL: TextStyle = TextStyle::new(12.0, 600.0);
+/// `.lc-away__line.lc-mono` (shell.css:7151 at 3f8b2e0b2): the mono face at `--lc-text-mono-label` (tokens.css: 10.5px).
+pub const AWAY_LINE: TextStyle = TextStyle::new(10.5, 400.0).mono();
+/// `.lc-away__waiting` (shell.css:7165 at 3f8b2e0b2): `--lc-text-body` (tokens.css: 13.5px) on the body's line.
+pub const AWAY_WAITING: TextStyle = TextStyle::new(13.5, 400.0).lh(13.5 * LEADING);
+
+/// One of the cover sleeper's z's, `.lc-cover__zzz` (shell.css:5183 at 3f8b2e0b2): `font-family: var(--lc-font-mono);
+/// font-weight: 700; line-height: 1`, at `px` (`.lc-cover__zzz i`'s 12, 15 or 18 times `--lc-cover-k`).
+pub fn cover_zzz(px: f32) -> TextStyle {
+    TextStyle::new(px, 700.0).mono().lh(px)
+}
 
 #[cfg(test)]
 #[path = "type_tests.rs"]

@@ -171,6 +171,8 @@ pub(super) struct CompareState {
     pub(super) tune_saved_feedback: Option<String>,
     /// A judge asked while a copy's check still ran (0.811): this comparison's, asked again once every check has said.
     pub(super) judge_waiting: Option<String>,
+    /// The column whose answer was just copied, and when: its tool shows the check for 1.6s (CompareView.tsx:284-288).
+    pub(super) copied: Option<(CompareSlotId, std::time::Instant)>,
 }
 
 pub(super) fn runtime_display_name(runtime: &str) -> &'static str {
@@ -2547,6 +2549,11 @@ pub(super) fn composer_picks_row(s: &State, l: &crate::look::controls::Look) -> 
 
 // ---- Main CompareView -----------------------------------------------------------------------------------------------
 
+/// `.lc-compare__judgebadge` (shell.css): 11 on 16 in the interface face.
+pub(super) fn judge_badge_style(l: &crate::look::controls::Look) -> rune::TextStyle {
+    rune::TextStyle { size: 11.0, line_height: 16.0, ..l.ty.body }
+}
+
 pub(super) fn view(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let Some(active_id) = s.compare.active_id.as_deref() else {
@@ -2698,31 +2705,42 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         } else {
             "Each changes its own copy of your project; only the one you keep comes into your folder."
         };
-        format!("Comparing {names}{hidden}. {mode_sentence}")
+        let lead = if cmp.rerun_of.is_none() { "Comparing" } else { "A run of your benchmark, comparing" };
+        format!("{lead} {names}{hidden}. {mode_sentence}")
     };
 
     let mut root_col = col().grow(1.0).h_full().fill(p.bg);
 
     // Top bar
+    // `.lc-compare__bar` (shell.css): 10 by space-6, space-4 apart, the description size in muted, a hairline under it.
     let mut bar = row()
         .key("compare-bar")
         .w_full()
-        .px(20.0)
-        .py(12.0)
-        .gap(12.0)
+        .px(l.t.px("space-6"))
+        .py(10.0)
+        .gap(l.t.px("space-4"))
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], p.hairline)
-        .child(text(bar_sentence).font(l.ty.body).color(p.text).grow(1.0).wrap());
+        .child(text(bar_sentence).key("compare-bar-said").font(l.ty.body).color(l.c("text-muted")).grow(1.0).wrap());
     if let Some(prob) = &s.compare.problem {
-        bar = bar.child(text(prob.clone()).font(l.ty.body).color(p.red));
+        bar = bar.child(text(prob.clone()).key("compare-problem").font(l.ty.body).color(l.c("amber-text")));
     }
-    bar = bar.child(
-        crate::look::controls::button(&l, "Back", crate::look::controls::Tone::Neutral, false)
-            .key("compare-back")
-            .on_press(|s: &mut State| {
-                s.compare.active_id = None;
-            }),
-    );
+    // A way back only from a benchmark's run (to it) or once one is kept (App.tsx:9880-9883): before keeping there is
+    // none, the comparison being where the conversation stands.
+    let back = match (&cmp.rerun_of, &cmp.kept) {
+        (Some(origin), _) => Some(("Back to the benchmark", Some(origin.clone()))),
+        (None, Some(_)) => Some(("Back to the conversation", None)),
+        (None, None) => None,
+    };
+    if let Some((words, origin)) = back {
+        bar = bar.child(
+            crate::look::controls::button(&l, words, crate::look::controls::Tone::Neutral, false)
+                .key("compare-back")
+                .on_press(move |s: &mut State| {
+                    s.compare.active_id = origin.clone();
+                }),
+        );
+    }
     root_col = root_col.child(bar);
 
     if locust_core::tune::is_kept_tune(cmp) && s.compare.tune_dismissed_id.as_deref() != Some(&cmp.compare_id) {
@@ -2778,37 +2796,58 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             .on_hover_change(move |s: &mut State, over, _| s.hover.set(&hover_key, over))
             .child(anchor.grow(1.0).shrink())
             .children(tooltip);
+        // `.lc-compare__head` (shell.css): space-3 apart, a card-coloured rule under it, lime under the kept one; its
+        // 13px runtime mark first (CompareView.tsx:360-362).
+        let mark = (!veiled)
+            .then(|| crate::look::controls::runtime_mark(&l, &slot.route.runtime, 13.0, l.c("text-primary"), None, false))
+            .flatten()
+            .map(|m| m.key(format!("compare-mark-{letter}")));
         let mut head = row()
             .key(format!("compare-head-{letter}"))
             .pin(Some(COLUMN_PADDING), Some(COLUMN_PADDING), Some(COLUMN_PADDING), None)
             .h(COLUMN_HEAD_HEIGHT)
             .live_offset(&layout.head_shift)
             .fill(p.raised)
-            .gap(8.0)
+            .gap(l.t.px("space-3"))
             .center_y()
             .pb(8.0)
-            .border_sides([0.0, 0.0, 1.0, 0.0], p.hairline)
+            .border_sides([0.0, 0.0, 1.0, 0.0], l.c(if is_kept { "lime-border" } else { "border-card" }))
+            .children(mark)
             .child(name);
-        if is_kept {
-            head = head.child(crate::look::controls::chip(&l, "Kept", true));
-        }
         if is_pick {
-            let badge_label = if judge_view.as_ref().is_some_and(|jv| !jv.5) {
-                "Judges' pick"
+            // `.lc-compare__judgebadge` (shell.css): a pill, 1 by 7, the control edge, 11 on 16 in muted.
+            let (badge_label, badge_title) = if judge_view.as_ref().is_some_and(|jv| !jv.5) {
+                ("Judges' pick", "Most of the judges would keep this answer. Their view, not a decision.")
             } else {
-                "Judge's pick"
+                ("Judge's pick", "The judge would keep this answer. Its view, not a decision.")
             };
-            head = head.child(crate::look::controls::chip(&l, badge_label, true));
-        }
-        if !veiled {
             head = head.child(
-                text(runtime_display_name(&slot.route.runtime))
-                    .font(l.ty.label)
-                    .color(p.muted),
+                row()
+                    .key(format!("compare-judgebadge-{letter}"))
+                    .help(badge_title)
+                    .px(7.0)
+                    .py(1.0)
+                    .radius(999.0)
+                    .border(1.0, l.c("border-control"))
+                    .border_layout()
+                    .child(text(badge_label).font(judge_badge_style(&l)).color(l.c("text-muted"))),
             );
         }
+        if !veiled {
+            // `.lc-compare__runtime`: the mono caption, muted, cut short before the name is.
+            head = head.child(
+                text(runtime_display_name(&slot.route.runtime))
+                    .key(format!("compare-runtime-{letter}"))
+                    .font(l.ty.mono)
+                    .color(l.c("text-muted"))
+                    .shrink()
+                    .min_w(0.0)
+                    .truncate(),
+            );
+        }
+        // App.tsx:5567-5573: no run yet, refused, reads "could not start".
         let state_word = if slot.refused.is_some() {
-            "refused"
+            "could not start"
         } else if running {
             "working"
         } else if failed {
@@ -2820,25 +2859,63 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         } else {
             "waiting"
         };
-        // CompareView.tsx `{column.running && <WorkingSpark />}{column.state}`.
+        // CompareView.tsx `{column.running && <WorkingSpark />}{column.state}`, in `.lc-compare__state`: a pill, 1 by 8,
+        // the card edge, the mono caption in muted, 6 apart.
         head = head.child(
-            row().gap(6.0).center_y()
+            row()
+                .key(format!("compare-state-{letter}"))
+                .gap(6.0)
+                .center_y()
+                .px(8.0)
+                .py(1.0)
+                .radius(999.0)
+                .border(1.0, l.c("border-card"))
+                .border_layout()
                 .children(running.then(|| crate::working_spark::working_spark(&l, format!("compare-state-{letter}-spark"))))
-                .child(text(state_word).font(l.ty.label).color(p.muted)),
+                .child(text(state_word).font(l.ty.mono).color(l.c("text-muted"))),
         );
-
-        let body_text = if let Some(refusal) = &slot.refused {
-            refusal.clone()
-        } else if ans.is_empty() {
-            if running {
-                "Working…".to_owned()
-            } else if interrupted {
-                "No terminal receipt was recorded.".to_owned()
-            } else {
-                "No answer yet.".to_owned()
-            }
+        // The Copy tool (CompareView.tsx:378-388; `.lc-compare__tool`, shell.css): 24 square, radius 6, a 14px glyph in
+        // muted, the hover surface; dimmed to 0.4 with nothing to copy.
+        let copied_now = s.compare.copied.is_some_and(|(c, at)| c == slot.slot && at.elapsed() < Duration::from_millis(1_600));
+        let nothing = ans.is_empty();
+        let mut copy_tool = row()
+            .key(format!("compare-copy-{letter}"))
+            .role("button")
+            .label(format!("Copy {}'s answer", col_names[idx]))
+            .help(if nothing { "No answer to copy yet." } else if copied_now { "Copied." } else { "Copy its answer." })
+            .w(24.0)
+            .h(24.0)
+            .center()
+            .radius(6.0)
+            .disabled(nothing)
+            .child(crate::look::controls::glyph(
+                &l,
+                if copied_now { &crate::look::icons::CHECK } else { &crate::look::icons::COPY },
+                14.0,
+                Some(l.c("text-muted")),
+            ));
+        if nothing {
+            copy_tool = copy_tool.opacity(0.4);
         } else {
+            let answer = ans.clone();
+            let slot_id = slot.slot;
+            copy_tool = copy_tool.focusable(true).hover(l.c("hover-surface")).on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                tx.copy(answer.clone());
+                s.compare.copied = Some((slot_id, std::time::Instant::now()));
+                tx.wake_after(Duration::from_millis(1_600));
+            });
+        }
+        head = head.child(copy_tool);
+
+        let quiet = ans.is_empty();
+        let body_text = if !quiet {
             ans.clone()
+        } else if slot.mission_ids.is_empty() {
+            slot.refused.clone().unwrap_or_else(|| "Not asked this.".to_owned())
+        } else if running {
+            "Starting…".to_owned()
+        } else {
+            "No answer was recorded.".to_owned()
         };
 
         let cell = col()
@@ -2869,7 +2946,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                 scroll.columns[idx].place(scroll.port);
                 tx.live_only();
             })
-            .child(text(body_text).font(l.ty.body).color(p.text).w_full().wrap());
+            .child(text(body_text).key(format!("compare-said-{letter}")).font(l.ty.body).color(if quiet { l.c("text-muted") } else { p.text }).w_full().wrap());
 
         // What your check said in its copy after that turn (0.810): its judges read the same.
         if let Some(chk) = check
@@ -2931,27 +3008,26 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             })
             .child(numbers);
 
-        if cmp.kept.is_none() && cmp.rerun_of.is_none() {
+        // App.tsx:5591: asked again when its newest turn did not finish, or it was refused (not for a folder too big
+        // to copy: asking again gives the same answer).
+        let too_big = slot.refused.as_deref().is_some_and(|r| r.contains("too big to copy"));
+        let retryable = !running && !too_big && if slot.mission_ids.is_empty() { slot.refused.is_some() } else { failed || interrupted };
+        if cmp.kept.is_none() && cmp.rerun_of.is_none() && retryable {
+            // CompareView.tsx:595-605: a `.lc-button` in Keep's place.
             let slot_id = slot.slot;
-            let mut actions = row().w_full().gap(8.0).flex_wrap();
-            if !keepable && !running {
-                actions = actions.child(
-                    crate::look::controls::button(
-                        &l,
-                        "Try again",
-                        crate::look::controls::Tone::Neutral,
-                        false,
-                    )
-                    .key(format!("compare-retry-{}", slot.slot.as_str()))
-                    .on_press(move |s: &mut State| retry_column(s, slot_id)),
-                );
-            }
-            let mut keep_btn = crate::look::controls::button(
-                &l,
-                "Keep this one",
-                crate::look::controls::Tone::Active,
-                !keepable,
-            )
+            foot = foot.child(
+                row().w_full().gap(8.0).flex_wrap().child(
+                    crate::look::controls::button(&l, "Try again", crate::look::controls::Tone::Neutral, false)
+                        .key(format!("compare-retry-{}", slot.slot.as_str()))
+                        .help("Ask it again, on the same model. The answer it gives takes this one's place.")
+                        .on_press(move |s: &mut State| retry_column(s, slot_id)),
+                ),
+            );
+        } else if cmp.kept.is_none() && cmp.rerun_of.is_none() {
+            let slot_id = slot.slot;
+            let actions = row().w_full().gap(8.0).flex_wrap();
+            // CompareView.tsx:606-623: `.lc-primarybutton`.
+            let mut keep_btn = crate::look::controls::primary_button(&l, "Keep this one", !keepable)
             .key(format!("compare-keep-{}", slot.slot.as_str()))
             // CompareView's Keep title: what keeping does to the folder, or why there is nothing to keep.
             .help(if !keepable {
@@ -2967,6 +3043,21 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                 keep_btn = keep_btn.on_press(move |s: &mut State| keep_column(s, slot_id));
             }
             foot = foot.child(actions.child(keep_btn));
+        } else if cmp.rerun_of.is_none() && is_kept {
+            // CompareView.tsx:624-626, `.lc-compare__kept` (shell.css): the mono caption in primary, a lime edge, radius
+            // 6, 2 by 8.
+            foot = foot.child(
+                row().child(
+                    row()
+                        .key(format!("compare-kept-{letter}"))
+                        .px(8.0)
+                        .py(2.0)
+                        .radius(6.0)
+                        .border(1.0, l.c("lime-border"))
+                        .border_layout()
+                        .child(text("Kept").font(l.ty.mono).color(l.c("text-primary"))),
+                ),
+            );
         }
         cols_row = cols_row.child(cell
             .child(el().h(COLUMN_HEAD_HEIGHT + COLUMN_GAP))
@@ -3233,38 +3324,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         scroll_body = scroll_body.child(follow_box);
     }
 
-    if let Some(origin_id) = &cmp.rerun_of {
-        let oid = origin_id.clone();
-        scroll_body = scroll_body.child(
-            row()
-                .key("compare-rerun-back")
-                .w_full()
-                .padding(12.0)
-                .gap(10.0)
-                .center_y()
-                .radius(8.0)
-                .fill(p.raised)
-                .border(1.0, p.hairline)
-                .child(
-                    text("A run of your benchmark.")
-                        .font(l.ty.body)
-                        .color(p.muted)
-                        .grow(1.0),
-                )
-                .child(
-                    crate::look::controls::button(
-                        &l,
-                        "Back to benchmark",
-                        crate::look::controls::Tone::Neutral,
-                        false,
-                    )
-                    .key("compare-open-origin")
-                    .on_press(move |s: &mut State| {
-                        s.compare.active_id = Some(oid.clone());
-                    }),
-                ),
-        );
-    } else {
+    if cmp.rerun_of.is_none() {
         scroll_body = scroll_body.child(render_benchmark_section(s, cmp, p, &l));
     }
 
@@ -4276,6 +4336,9 @@ fn render_kept_tune_strip(
     strip
 }
 
+#[cfg(test)]
+#[path = "compare_view_ported_tests.rs"]
+mod compare_view_ported_tests;
 #[cfg(test)]
 #[path = "judge_scorecard_tests.rs"]
 mod judge_scorecard_tests;
