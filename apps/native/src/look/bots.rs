@@ -413,6 +413,7 @@ fn draw_chest_mark(
     outline: &locust_core::bot_spec::Outline,
     vt: &ViewTransform,
     body_css: &str,
+    to_points: f32,
 ) -> Shape {
     let Some(chest) = outline.chest else {
         return s;
@@ -427,7 +428,7 @@ fn draw_chest_mark(
     match chest.mark {
         ChestMarkKind::Prompt => {
             // The Codex mascot's `>_`: h * 0.6 / 0.4 / 0.2 / 0.1 / 0.62, drawn h * 0.27 thick.
-            let w = ((h * 0.27) as f32 * vt.scale).max(0.75);
+            let w = ((h * 0.27) as f32 * vt.scale * to_points).max(0.75);
             let chevron = [[cx - h * 0.6, cy - h * 0.4], [cx - h * 0.2, cy], [cx - h * 0.6, cy + h * 0.4]];
             let underscore = [[cx + h * 0.1, cy + h * 0.4], [cx + h * 0.62, cy + h * 0.4]];
             let shade = rgba(ink.shade, f64::from(ink.shade[3]) / 255.0);
@@ -674,6 +675,10 @@ fn draw_bot_screen_glass(
         })
     };
     let inner = inset(0.8);
+    // The rim: a 1.6-unit line clipped to the glass, so its inner 0.8 shows (white at 0.16). Laid over the whole glass
+    // before the bands, which cover all but that edge: a ring would be filled as slivers thinner than a pixel at a
+    // small bot's size, each antialiased on its own, and its edge would come out speckled.
+    s = s.fill(placed(&shape), rgba8(255, 255, 255, 41));
     // Each band reaches half a band into the next, which covers the seam it leaves; drawn top down.
     for k in 0..bands {
         let floor = if k + 1 == bands { bottom } else { top + band * (k as f64 + 1.5) };
@@ -682,38 +687,7 @@ fn draw_bot_screen_glass(
             s = s.fill(placed(&strip), colour(k));
         }
     }
-    // The rim: a 1.6-unit line clipped to the glass, so its inner half shows. Filled, as a translucent stroke's
-    // segments would each lay their light again where they meet; in two halves, as rune fills simple outlines.
-    let back = inset(0.8);
-    for half in rim_halves(&shape, &back) {
-        s = s.fill(placed(&half), rgba8(255, 255, 255, 41));
-    }
     s
-}
-
-/// A ring between two closed outlines, cut where each crosses x = 0 at its top and bottom: its right and left halves.
-fn rim_halves(outer: &[[f64; 2]], inner: &[[f64; 2]]) -> [Vec<[f64; 2]>; 2] {
-    // Where an outline is cut: its middle point at the top (least y) and at the bottom.
-    let cuts = |pts: &[[f64; 2]]| -> (usize, usize) {
-        let on_axis = |i: &usize| pts[*i][0].abs() < 1e-6;
-        let by_y = |a: &usize, b: &usize| pts[*a][1].total_cmp(&pts[*b][1]);
-        let top = (0..pts.len()).filter(on_axis).min_by(by_y).unwrap_or(0);
-        let bottom = (0..pts.len()).filter(on_axis).max_by(by_y).unwrap_or(pts.len() / 2);
-        (top, bottom)
-    };
-    // The points from `from` round to `to`, both kept.
-    let walk = |pts: &[[f64; 2]], from: usize, to: usize| -> Vec<[f64; 2]> {
-        let n = pts.len();
-        let steps = (to + n - from) % n;
-        (0..=steps).map(|k| pts[(from + k) % n]).collect()
-    };
-    let (ot, ob) = cuts(outer);
-    let (it, ib) = cuts(inner);
-    let half = |o: Vec<[f64; 2]>, mut i: Vec<[f64; 2]>| {
-        i.reverse();
-        [o, i].concat()
-    };
-    [half(walk(outer, ot, ob), walk(inner, it, ib)), half(walk(outer, ob, ot), walk(inner, ib, it))]
 }
 
 /// The part of a polygon above `y` (y down): Sutherland-Hodgman against one horizontal line.
@@ -870,6 +844,9 @@ pub fn draw_bot_face_shape(spec: &BotDrawSpec<'_>) -> Shape {
 fn draw_bot_shape_with(spec: &BotDrawSpec<'_>, body_lit: bool) -> Shape {
     let draw_size = draw_size_for(spec.size);
     let scale = draw_size / 100.0;
+    // Rune takes stroke widths in the element's points, not the view box's units: a small bot's view box is drawn
+    // at twice its size (`draw_size_for`), so a width worked out in the view box is given at this much of itself.
+    let to_points = spec.size / draw_size;
     let pose = spec.snap.pose;
     let hop_lift = if spec.snap.hop { 3.5 } else { 0.0 };
     let y_shift_100 = -(pose.breath * 0.8 + hop_lift);
@@ -910,7 +887,7 @@ fn draw_bot_shape_with(spec: &BotDrawSpec<'_>, body_lit: bool) -> Shape {
         s = s.stroke_with(
             disc_points(rc[0], rc[1], rr, rr, 32),
             true,
-            (draw_size * 0.045).max(0.9),
+            (spec.size * 0.045).max(0.9),
             LineCap::Round,
             rgba8(245, 166, 35, 220),
         );
@@ -951,7 +928,7 @@ fn draw_bot_shape_with(spec: &BotDrawSpec<'_>, body_lit: bool) -> Shape {
             s = draw_plastic_sheen(s, bounds, &vt);
         }
     }
-    s = draw_chest_mark(s, &outline, &vt, &body_css);
+    s = draw_chest_mark(s, &outline, &vt, &body_css, to_points);
 
     // Visor & Face expressions in 0..100 face space.
     let gaze_x = (pose.look_x + spec.snap.lag_x * 0.25).clamp(-1.3, 1.3) * 3.2;
@@ -981,22 +958,22 @@ fn draw_bot_shape_with(spec: &BotDrawSpec<'_>, body_lit: bool) -> Shape {
             .eyes
             .clone()
             .unwrap_or_else(|| [SCREEN_RESTING_EYES[0].to_owned(), SCREEN_RESTING_EYES[1].to_owned()]);
-        // Bot.tsx `withGlyphEyes`: the screen in the face's own units, set where the face is (and, as the port has
-        // no head turn for a look yet, slid a little with it).
+        // Bot.tsx `withGlyphEyes`: the screen in the face's own units, set flat on the body's front where the face
+        // is. It moves only as the head does: a screen's look turns its head (`screen_pose`, in the conductor) and
+        // never slides it across the face.
         let fs = outline.face_scale;
         let on_face = |[vx, vy]: [f64; 2]| -> [f32; 2] {
-            vt.map([outline.face_x + vx * fs + gaze_x * 0.35, outline.face_y + vy * fs + gaze_y * 0.35], 0.0)
+            vt.map([outline.face_x + vx * fs, outline.face_y + vy * fs], 0.0)
         };
-        // Rune takes stroke widths in the element's points, not the view box's units: a small bot's view box is drawn
-        // at twice its size (`draw_size_for`), so its strokes are given at half.
-        let stroke_px = scale * spec.size / draw_size;
+        let stroke_px = scale * to_points;
         s = draw_bot_screen_glass(s, visor, &on_face, &body_css, scale * fs as f32);
         let eye_y = if spec.face == BotFace::Mouth { -3.5 } else { 1.0 };
         let laid = screen_eye_layout(visor, [&pair[0], &pair[1]], [0.0, spec.snap.lag_y / 0.5], eye_y);
-        let centre = |[x, y]: [f64; 2]| [outline.face_x + x * fs + gaze_x * 0.35, outline.face_y + y * fs + gaze_y * 0.35];
+        let centre = |[x, y]: [f64; 2]| [outline.face_x + x * fs, outline.face_y + y * fs];
+        let glass: Vec<[f32; 2]> = visor_outline(visor).into_iter().map(on_face).collect();
         s = draw_screen_light(
             s,
-            &visor_poly,
+            &glass,
             spec.snap.tone,
             spec.snap.flash,
             spec.snap.flash_progress,
@@ -1029,7 +1006,7 @@ fn draw_bot_shape_with(spec: &BotDrawSpec<'_>, body_lit: bool) -> Shape {
                 s = s.line(
                     [p[0] - eye_rx, p[1]],
                     [p[0] + eye_rx, p[1]],
-                    (2.2 * scale).max(0.8),
+                    (2.2 * scale * to_points).max(0.8),
                     LineCap::Round,
                     Color::WHITE,
                 );
@@ -1060,7 +1037,7 @@ fn draw_bot_shape_with(spec: &BotDrawSpec<'_>, body_lit: bool) -> Shape {
                     vt.map([outline.face_x + gaze_x + t * mw, my + sag], 0.0)
                 })
                 .collect();
-            let sw = ((eye_openness(spec.size as f64) as f32) * scale * 1.4).max(0.8);
+            let sw = ((eye_openness(spec.size as f64) as f32) * scale * 1.4 * to_points).max(0.8);
             s = s.stroke_with(smile_curve, false, sw, LineCap::Round, Color::WHITE);
         }
     }
@@ -1685,6 +1662,9 @@ mod thinking_face_sweep_tests;
 #[cfg(test)]
 #[path = "a_bot_screen_is_lit_glass_tests.rs"]
 mod a_bot_screen_is_lit_glass_tests;
+#[cfg(test)]
+#[path = "a_small_bots_strokes_are_as_heavy_for_its_size_tests.rs"]
+mod a_small_bots_strokes_are_as_heavy_for_its_size_tests;
 #[cfg(test)]
 #[path = "lit_bodies_match_electron_tests.rs"]
 mod lit_bodies_match_electron_tests;
