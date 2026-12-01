@@ -2148,7 +2148,7 @@ apps/desktop/src/main/locust-goes-into-the-claude-app-in-one-press.test.ts	#8: C
 apps/desktop/src/main/locust-goes-into-the-claude-app-in-one-press.test.ts	#9: Remove while Claude is open says Claude keeps Locust until it restarts	yes
 apps/desktop/src/main/locust-goes-into-the-claude-app-in-one-press.test.ts	#10: settings with a number JavaScript cannot keep exactly are left alone	yes
 apps/desktop/src/main/locust-goes-into-the-claude-app-in-one-press.test.ts	takes out Locust’s entry and leaves the rest	yes
-apps/desktop/src/main/locust-goes-into-the-claude-app-in-one-press.test.ts	drops an emptied list rather than leave {} behind	no
+apps/desktop/src/main/locust-goes-into-the-claude-app-in-one-press.test.ts	drops an emptied list rather than leave {} behind	yes
 apps/desktop/src/main/locust-in-a-browser-answers-as-the-window.test.ts	says what the computer is, and who has the window	yes
 apps/desktop/src/main/locust-in-a-browser-answers-as-the-window.test.ts	answers a call with the window’s own handler, made as from the window, once it has the window	yes
 apps/desktop/src/main/locust-in-a-browser-answers-as-the-window.test.ts	refuses in words what stays on this computer, a call it does not know, and says a handler’s own failure	yes
@@ -3755,7 +3755,7 @@ apps/desktop/src/renderer/src/a-command-wraps-at-its-spaces.test.tsx	holds each 
 apps/desktop/src/renderer/src/a-command-wraps-at-its-spaces.test.tsx	leaves a dash inside a word, a lone dash and a number alone	yes
 apps/desktop/src/renderer/src/a-command-wraps-at-its-spaces.test.tsx	is drawn so on the approval card, and a connector call is not	yes
 apps/desktop/src/renderer/src/a-command-wraps-at-its-spaces.test.tsx	is drawn so on the Board	yes
-apps/desktop/src/renderer/src/a-commands-card-says-unknown-once.test.tsx	are one row when Locust can tell nothing about them	no
+apps/desktop/src/renderer/src/a-commands-card-says-unknown-once.test.tsx	are one row when Locust can tell nothing about them	yes
 apps/desktop/src/renderer/src/a-commands-card-says-unknown-once.test.tsx	stay two rows whenever either row knows something	yes
 apps/desktop/src/renderer/src/a-commands-card-says-what-it-is-for.test.tsx	says what a forced push does, under the command, in amber	yes
 apps/desktop/src/renderer/src/a-commands-card-says-what-it-is-for.test.tsx	says it plainly, without amber, for one that only looks	yes
@@ -4150,10 +4150,10 @@ apps/desktop/src/renderer/src/a-new-shelf-offers-starter-routines.test.tsx	says 
 apps/desktop/src/renderer/src/a-new-shelf-offers-starter-routines.test.tsx	previews a template as added, not imported, with no connector list it does not need	no
 apps/desktop/src/renderer/src/a-new-teammate-interviews-you.test.tsx	begins with the person’s ask, and tells the teammate how to answer	no
 apps/desktop/src/renderer/src/a-new-teammate-interviews-you.test.tsx	reads the last block outside code, trimmed and bounded	no
-apps/desktop/src/renderer/src/a-new-teammate-interviews-you.test.tsx	draws the card under an interview’s answer, with the words to change and Save	no
-apps/desktop/src/renderer/src/a-new-teammate-interviews-you.test.tsx	draws no card outside an interview, nor while the turn is still going	no
+apps/desktop/src/renderer/src/a-new-teammate-interviews-you.test.tsx	draws the card under an interview’s answer, with the words to change and Save	yes
+apps/desktop/src/renderer/src/a-new-teammate-interviews-you.test.tsx	draws no card outside an interview, nor while the turn is still going	yes
 apps/desktop/src/renderer/src/a-new-teammate-interviews-you.test.tsx	starts the interview in Ask for its first turn, as a review starts, so it changes nothing	no
-apps/desktop/src/renderer/src/a-new-teammate-interviews-you.test.tsx	refuses instructions that hold a key, before anything is saved	no
+apps/desktop/src/renderer/src/a-new-teammate-interviews-you.test.tsx	refuses instructions that hold a key, before anything is saved	yes
 apps/desktop/src/renderer/src/a-new-teammate-suggests-a-free-name.test.ts	is Wren on an empty team	yes
 apps/desktop/src/renderer/src/a-new-teammate-suggests-a-free-name.test.ts	skips every name already on the team, whatever its case	yes
 apps/desktop/src/renderer/src/a-new-teammate-suggests-a-free-name.test.ts	falls back to Wren once every example is taken (the box still says why a name is refused)	yes

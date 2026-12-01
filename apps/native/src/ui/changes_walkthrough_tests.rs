@@ -41,6 +41,11 @@ fn texts<T>(rt: &rune::Runtime<T>) -> Vec<String> {
     rt.elements().into_iter().filter_map(|e| e.text).collect()
 }
 
+fn file_order(rt: &rune::Runtime<State>) -> Vec<String> {
+    rt.elements().into_iter().filter(|el| !el.exiting && el.key.as_deref().is_some_and(|k| k.starts_with("changes-file-")))
+        .filter_map(|el| el.label).collect()
+}
+
 fn at(texts: &[String], words: &str) -> usize {
     texts.iter().position(|t| t == words).unwrap_or_else(|| panic!("{words:?} not drawn in {texts:?}"))
 }
@@ -58,8 +63,10 @@ fn shows_the_summary_over_the_files_in_the_order_to_read_them_each_with_its_note
     let t = texts(&rt);
     let summary = at(&t, "The total now adds each line.");
     assert!(at(&t, "Your teammate\u{2019}s walkthrough") < summary);
-    let test_file = t.iter().rposition(|x| x == "test/total.test.js").unwrap();
-    let src_file = t.iter().rposition(|x| x == "src/total.js").unwrap();
+    // Electron ChangesPanel.tsx:245–260 draws the basename, then the folder; the order assertion stays the same.
+    let test_file = t.iter().rposition(|x| x == "total.test.js").unwrap();
+    let src_file = t.iter().rposition(|x| x == "total.js").unwrap();
+    assert_eq!(file_order(&rt), ["test/total.test.js · MODIFIED", "src/total.js · MODIFIED"]);
     assert!(summary < test_file && test_file < src_file, "{t:?}");
     assert!(test_file < at(&t, "A new test.") && at(&t, "A new test.") < src_file);
     assert!(src_file < at(&t, "It adds now.") && at(&t, "It adds now.") < at(&t, "An invoice with no lines."));
@@ -74,9 +81,11 @@ fn says_it_is_walking_through_and_says_why_not_and_without_one_shows_gits_order(
     assert!(asking.contains(&"Your teammate is walking through the change\u{2026}".to_owned()));
     let failed = texts(&panel_with(Some(Walk::Failed("It did not answer with a walkthrough. The changes are as they were.".into()))));
     assert!(failed.contains(&"It did not answer with a walkthrough. The changes are as they were.".to_owned()));
-    let none = texts(&panel_with(None));
+    let plain = panel_with(None);
+    let none = texts(&plain);
+    assert_eq!(file_order(&plain), ["src/total.js · MODIFIED", "test/total.test.js · MODIFIED"]);
     assert!(!none.iter().any(|t| t.contains("walk")));
-    assert!(none.iter().rposition(|x| x == "src/total.js").unwrap() < none.iter().rposition(|x| x == "test/total.test.js").unwrap());
+    assert!(none.iter().rposition(|x| x == "total.js").unwrap() < none.iter().rposition(|x| x == "total.test.js").unwrap());
 }
 
 #[test]
@@ -106,5 +115,6 @@ fn close_the_walkthrough_puts_the_files_back_in_gits_order() {
     assert!(rt.state.changes.walk.is_none(), "the press reached Close the walkthrough");
     let t = texts(&rt);
     assert!(!t.contains(&"Summary here.".to_owned()), "{t:?}");
-    assert!(t.iter().rposition(|x| x == "src/total.js").unwrap() < t.iter().rposition(|x| x == "test/total.test.js").unwrap());
+    assert_eq!(file_order(&rt), ["src/total.js · MODIFIED", "test/total.test.js · MODIFIED"]);
+    assert!(t.iter().rposition(|x| x == "total.js").unwrap() < t.iter().rposition(|x| x == "total.test.js").unwrap());
 }

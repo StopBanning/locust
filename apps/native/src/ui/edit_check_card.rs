@@ -3,24 +3,43 @@
 use super::*;
 use locust_core::edit_check::{EditCheckOutcome, edit_check_follow_up};
 
+use crate::look::controls::{self, Look, Tone};
+
+/// shell.css .lc-diagnostic: no raised ground, just a 2px rule and an 8px inset
+/// and gap. The rule is pinned so it follows long diagnostic output too.
+fn diagnostic(l: &Look, key: impl Into<String>, children: El) -> El {
+    row().w_full().key(key)
+        .pl(2.0 + l.t.px("space-4"))
+        .gap(l.t.px("space-4"))
+        .items_start()
+        .child(row().w(2.0).pin(Some(0.0), Some(0.0), None, Some(0.0))
+            .fill(l.c("border-card")).key("edit-check-rule"))
+        .child(children)
+}
+
+// The note inherits the body’s unitless line height (shell.css:24–31; tokens.css:570).
+fn diagnostic_text(l: &Look) -> rune::TextStyle {
+    l.ty.body.lh(l.ty.body.size * type_::LEADING)
+}
+
+fn command_line(l: &Look, before: &str, command: &str, after: &str, colour: rune::Color) -> El {
+    let line = format!("{before}{command}{after}");
+    let code = rune::Span::new(before.len(), before.len() + command.len()).mono();
+    rune::rich(line, vec![code]).font(diagnostic_text(l)).color(colour).wrap_anywhere().shrink().key("edit-check-words")
+}
+
+fn shield(colour: rune::Color) -> El {
+    rune::icon(&crate::look::icons::SHIELD, 12.0).color(colour).key("edit-check-shield")
+}
+
 pub(super) fn running_card(command: &str, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
-    row()
-        .key("edit-check-running")
-        .w_full()
-        .gap(8.0)
-        .padding(10.0)
-        .radius(9.0)
-        .fill(p.raised)
-        .center_y()
-        // EditCheckCard.tsx: `<WorkingSpark />`, then the words.
-        .child(crate::working_spark::working_spark(&l, "edit-check-spark"))
-        .child(
-            text(format!("Running the check {command} after this turn…"))
-                .font(l.ty.label)
-                .color(l.c("text-muted"))
-                .wrap_anywhere(),
-        )
+    let l = Look::new(p.dark);
+    // EditCheckCard.tsx:56–58: the WorkingSpark leads, and only the command is mono.
+    diagnostic(&l, "edit-check-running",
+        row().gap(l.t.px("space-4")).items_start().shrink()
+            .child(crate::working_spark::working_spark(&l, "edit-check-spark"))
+            .child(command_line(&l, "Running the check ", command, " after this turn…", l.c("text-muted"))))
+        .role("status")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -37,90 +56,31 @@ pub(super) fn card(
     p: &Palette,
     s: &State,
 ) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = Look::new(p.dark);
     let key = format!("edit-check-card-{mission_id}");
+    let amber = l.c("amber-text");
+    let muted = l.c("text-muted");
+    let simple = |after: &str, colour| {
+        diagnostic(&l, key.as_str(), row().gap(l.t.px("space-4")).items_start().shrink()
+            .child(shield(colour))
+            .child(command_line(&l, "The check ", command, after, colour)))
+    };
     match outcome {
         EditCheckOutcome::Passed => {
             let after = match fix {
                 Some(n) => format!("fix {n}"),
                 None => "this turn".into(),
             };
-            row()
-                .key(key)
-                .w_full()
-                .gap(8.0)
-                .padding(10.0)
-                .radius(9.0)
-                .fill(p.raised)
-                .center_y()
-                .child(rune::icon(&crate::look::icons::SHIELD, 12.0).color(l.c("text-muted")))
-                .child(
-                    text(format!("The check {command} passed after {after}."))
-                        .font(l.ty.label)
-                        .color(l.c("text-muted"))
-                        .wrap_anywhere(),
-                )
+            simple(&format!(" passed after {after}."), muted)
         }
-        EditCheckOutcome::TimedOut => row()
-            .key(key)
-            .w_full()
-            .gap(8.0)
-            .padding(10.0)
-            .radius(9.0)
-            .fill(p.raised)
-            .border(1.0, p.amber.alpha(0.35))
-            .center_y()
-            .child(rune::icon(&crate::look::icons::SHIELD, 12.0).color(p.amber))
-            .child(
-                text(format!(
-                    "The check {command} ran past three minutes and was stopped, so it said nothing about this turn."
-                ))
-                .font(l.ty.label)
-                .color(p.amber)
-                .wrap_anywhere(),
-            ),
+        EditCheckOutcome::TimedOut =>
+            simple(" ran past three minutes and was stopped, so it said nothing about this turn.", amber),
         EditCheckOutcome::CouldNotRun => {
-            let detail = new_lines
-                .first()
-                .map(|line| format!(": {line}"))
-                .unwrap_or_default();
-            row()
-                .key(key)
-                .w_full()
-                .gap(8.0)
-                .padding(10.0)
-                .radius(9.0)
-                .fill(p.raised)
-                .border(1.0, p.amber.alpha(0.35))
-                .center_y()
-                .child(rune::icon(&crate::look::icons::SHIELD, 12.0).color(p.amber))
-                .child(
-                    text(format!(
-                        "The check {command} could not be run{detail}. Change it in Settings."
-                    ))
-                    .font(l.ty.label)
-                    .color(p.amber)
-                    .wrap_anywhere(),
-                )
+            let detail = new_lines.first().map(|line| format!(": {line}")).unwrap_or_default();
+            simple(&format!(" could not be run{detail}. Change it in Settings."), amber)
         }
-        EditCheckOutcome::Failed if unchanged || new_lines.is_empty() => row()
-            .key(key)
-            .w_full()
-            .gap(8.0)
-            .padding(10.0)
-            .radius(9.0)
-            .fill(p.raised)
-            .border(1.0, p.amber.alpha(0.35))
-            .center_y()
-            .child(rune::icon(&crate::look::icons::SHIELD, 12.0).color(p.amber))
-            .child(
-                text(format!(
-                    "The check {command} still fails after this turn, with nothing new in it."
-                ))
-                .font(l.ty.label)
-                .color(p.amber)
-                .wrap_anywhere(),
-            ),
+        EditCheckOutcome::Failed if unchanged || new_lines.is_empty() =>
+            simple(" still fails after this turn, with nothing new in it.", amber),
         EditCheckOutcome::Failed => {
             let suffix = if first {
                 String::new()
@@ -131,29 +91,13 @@ pub(super) fn card(
                     if new_lines.len() == 1 { "" } else { "s" }
                 )
             };
-            let mut body = col()
-                .grow(1.0)
-                .gap(8.0)
-                .child(
-                    text(format!("The check {command} failed after this turn{suffix}:"))
-                        .font(l.ty.label)
-                        .color(p.amber)
-                        .wrap_anywhere(),
-                )
-                .child(
-                    col()
-                        .w_full()
-                        .padding(8.0)
-                        .radius(6.0)
-                        .fill(p.field)
-                        .child(
-                            text(new_lines.join("\n"))
-                                .font(l.ty.mono)
-                                .color(p.text)
-                                .wrap_anywhere()
-                                .selectable(true),
-                        ),
-                );
+            let mut body = col().grow(1.0).shrink().gap(l.t.px("space-3")).items_start()
+                .child(command_line(&l, "The check ", command, &format!(" failed after this turn{suffix}:"), amber))
+                // shell.css .lc-editcheck__lines: pre-wrap and scrolling, not a second box.
+                .child(col().w_full().max_h(220.0).scroll(ScrollSpec { stick_bottom: false })
+                    .key("edit-check-output")
+                    .child(text(new_lines.join("\n")).font(diagnostic_text(&l).mono())
+                        .color(l.c("text-secondary")).wrap_anywhere().selectable(true)));
             let can_send = is_tip
                 && !turn_running(s)
                 && s.flight.is_none()
@@ -167,36 +111,24 @@ pub(super) fn card(
                         .unwrap_or("the teammate")
                 );
                 let prompt = edit_check_follow_up(command, new_lines, first);
-                body = body.child(
-                    row()
-                        .key(format!("edit-check-send-{mission_id}"))
-                        .padding(8.0)
-                        .radius(6.0)
-                        .fill(p.selected)
-                        .on_press_tx(move |s: &mut State, tx| {
-                            if turn_running(s)
-                                || s.flight.is_some()
-                                || s.sending.is_pending()
-                                || !s.running_checks.is_empty()
-                            {
-                                return;
-                            }
-                            s.draft.replace_text(prompt.clone());
-                            submit_composer(s, tx, false);
-                        })
-                        .child(text(send_label).font(l.ty.label).color(p.text)),
-                );
+                body = body.child(controls::button(&l, &send_label, Tone::Neutral, false)
+                    .key(format!("edit-check-send-{mission_id}"))
+                    .on_press_tx(move |s: &mut State, tx| {
+                        if turn_running(s)
+                            || s.flight.is_some()
+                            || s.sending.is_pending()
+                            || !s.running_checks.is_empty()
+                        {
+                            return;
+                        }
+                        s.draft.replace_text(prompt.clone());
+                        submit_composer(s, tx, false);
+                    }));
             }
-            row()
-                .key(key)
-                .w_full()
-                .gap(8.0)
-                .padding(10.0)
-                .radius(9.0)
-                .fill(p.raised)
-                .border(1.0, p.amber.alpha(0.35))
-                .child(rune::icon(&crate::look::icons::SHIELD, 12.0).color(p.amber))
-                .child(body)
+            diagnostic(&l, key,
+                row().gap(l.t.px("space-4")).items_start().shrink().grow(1.0)
+                    .child(shield(amber)).child(body))
+                .role("group").label("Check after this turn")
         }
     }
 }
@@ -282,3 +214,7 @@ pub(super) fn check_fix_line(
 #[cfg(test)]
 #[path = "check_fix_words_tests.rs"]
 mod check_fix_words_tests;
+
+#[cfg(test)]
+#[path = "edit_check_card_port_tests.rs"]
+mod edit_check_card_port_tests;

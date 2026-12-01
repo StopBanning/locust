@@ -125,8 +125,30 @@ pub(super) fn poll(s: &mut State) -> bool {
     changed
 }
 
-fn label(p: &Palette, word: impl Into<String>) -> El {
-    text(word.into()).font(type_::LABEL).color(p.secondary).padding(7.0)
+// CommitChanges.tsx:155–185; shell.css:23521–23636.
+const FILE_CAPTION: rune::TextStyle = type_::SIDEBAR_MONO_CAPTION.lh(11.5 * type_::LEADING);
+const MESSAGE_FACE: rune::TextStyle = type_::SIDEBAR_MONO_CAPTION.lh(11.5 * 1.5);
+const MESSAGE_LABEL: rune::TextStyle = type_::SIDEBAR_CAPTION.lh(11.5 * type_::LEADING);
+
+fn link(l: &crate::look::controls::Look, word: String, disabled: bool) -> El {
+    let ink = l.c(if disabled { "text-muted" } else { "lime-text" });
+    let spans = if disabled { Vec::new() } else { vec![rune::Span::new(0, word.len()).underline(ink)] };
+    rune::rich(word.clone(), spans)
+        .font(type_::BODY)
+        .color(ink)
+        .focusable(!disabled)
+        .focus_ring(2.0, 2.0, l.c("focus-ring"))
+        .disabled(disabled)
+        .role("button")
+        .label(word)
+}
+
+fn file_tone(status: folder_commit::ChangeStatus) -> &'static str {
+    match status {
+        folder_commit::ChangeStatus::Added => "green-text",
+        folder_commit::ChangeStatus::Deleted => "red-text",
+        _ => "amber-text",
+    }
 }
 
 /// The key of the panel's button for `then`.
@@ -157,13 +179,29 @@ pub(super) fn control(s: &State, p: &Palette) -> El {
     } else {
         "Commit this folder's changes".to_owned()
     };
-    crate::look::controls::header_button(&crate::look::controls::Look::new(p.dark), &crate::look::icons::COMMIT, "Commit")
-        .label(title.clone())
+    let l = crate::look::controls::Look::new(p.dark);
+    let ink = l.c(if s.commit.open { "lime-text" } else { "text-secondary" });
+    row().h(30.0).px(12.0).gap(7.0).center_y().radius(l.t.px("radius-control"))
+        .fill(l.c(if s.commit.open { "lime-tint" } else { "bg-control" }))
+        .border(1.0, l.c(if s.commit.open { "lime-border" } else { "border-control" }))
+        .hover(l.c("hover-surface"))
+        .hover_border(l.c("hover-border"))
+        .focus_ring(2.0, 2.0, l.c("focus-ring"))
+        .role("button")
+        .label("Commit")
+        .description(title)
+        .expanded(s.commit.open)
+        .key("commit-header")
+        .child(crate::look::controls::glyph(&l, &crate::look::icons::COMMIT, 13.0, Some(ink)))
+        .child(text("Commit").font(type_::BODY).color(ink))
         .on_press(|s: &mut State| {
             if s.commit.open {
                 if s.commit.working.is_none() {
                     s.commit.open = false;
                 }
+                return;
+            }
+            if turn_running(s) {
                 return;
             }
             let Some(folder) = root(s) else { return };
@@ -181,6 +219,11 @@ pub(super) fn control(s: &State, p: &Palette) -> El {
 
 /// "Write it from the changes": the conversation's teammate writes the message from the diff, read-only.
 fn draft(s: &mut State) {
+    if !s.commit.open || s.commit.drafting || s.commit.working.is_some()
+        || turn_running(s) || root(s).as_ref() != Some(&s.commit.folder)
+    {
+        return;
+    }
     let Some((teammate, _)) = selected_conversation(s) else { return };
     let teammate = teammate.clone();
     let asks = asks(s);
@@ -193,10 +236,31 @@ fn draft(s: &mut State) {
     });
 }
 
-fn go(s: &mut State, then: Then) {
-    let Some((_, FolderChanges::Changes { files, .. })) = s.commit.changes.as_ref() else { return };
+fn go(s: &mut State, then: Then, shown_files: &[String]) {
+    // CommitChanges.tsx:189–202 disables each action while work is live or the draft is empty. Recheck at dispatch:
+    // a hit target from the last frame can outlive its folder, running state, draft or offered actions.
+    if !s.commit.open || s.commit.result.is_some() || s.commit.working.is_some() || s.commit.drafting
+        || turn_running(s) || s.commit.message.text.trim().is_empty()
+    {
+        return;
+    }
+    let Some((read_from, FolderChanges::Changes { files, remote, .. })) = s.commit.changes.as_ref() else { return };
+    if read_from != &s.commit.folder || root(s).as_ref() != Some(read_from) {
+        return;
+    }
+    let offered = match then {
+        Then::Commit => true,
+        Then::Push => remote.is_some(),
+        Then::PullRequest => remote.as_ref().is_some_and(|r| r.pull_requests),
+    };
+    if !offered {
+        return;
+    }
     // The files the person was shown: the commit takes those, or is refused if the folder changed since.
-    let shown: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
+    if !files.iter().map(|f| f.path.as_str()).eq(shown_files.iter().map(String::as_str)) {
+        return;
+    }
+    let shown = shown_files.to_vec();
     let message = s.commit.message.text.clone();
     let folder = s.commit.folder.clone();
     s.commit.working = Some(then);
@@ -211,13 +275,21 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     if !s.commit.open {
         return None;
     }
-    let mut card = col().w_full().gap(8.0).padding(12.0).fill(p.field).radius(8.0).label("Commit");
-    let said = |words: &str, tone: Color| text(words.to_owned()).font(type_::BODY).color(tone).w_full().wrap();
+    let l = crate::look::controls::Look::new(p.dark);
+    // The conversation host places this card below its header; do not change the protected thread host here.
+    let place = |card| row().w_full().justify_end().child(card);
+    let mut card = col().w_full().max_w(380.0).gap(6.0).padding(8.0)
+        .fill(l.c("bg-raised-2")).radius(11.0).border(1.0, l.c("border-strong")).border_layout()
+        .box_shadow(l.t.shadows("shadow-menu").first().copied().unwrap_or_default())
+        .key("commit-form").role("dialog").label("Commit");
+    let said = |words: &str, tone: Color| {
+        text(words.to_owned()).font(type_::BODY.lh(13.0 * 1.5)).color(tone).w_full().wrap_anywhere()
+    };
     if let Some(result) = &s.commit.result {
         let refused = matches!(result, CommitResult::Refused(_));
         for (i, line) in folder_commit::outcome_words(result).into_iter().enumerate() {
             let failed_after = i > 0 && (line.starts_with("The push") || line.starts_with("GitHub did not"));
-            let tone = if refused || failed_after { p.red } else { p.text };
+            let tone = l.c(if refused || failed_after { "amber-text" } else { "text-secondary" });
             card = card.child(said(&line, tone));
         }
         // CommitChanges.tsx `CommitOutcome`: a refusal's one button is Back, a commit's is Done, each an `.lc-button`.
@@ -228,67 +300,83 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
         };
         let l = crate::look::controls::Look::new(p.dark);
         let button = crate::look::controls::button(&l, word, crate::look::controls::Tone::Neutral, false).key(key).on_press(back);
-        return Some(card.child(row().gap(8.0).child(button)));
+        return Some(place(card.child(row().gap(6.0).child(button))));
     }
     match s.commit.changes.as_ref().filter(|(f, _)| f == &s.commit.folder).map(|(_, c)| c) {
         None | Some(FolderChanges::None(Nothing::NotARepository)) => {
-            card = card.child(said("This folder is not a git repository.", p.secondary));
+            card = card.child(said("This folder is not a git repository.", l.c("text-secondary")));
         }
         Some(FolderChanges::None(Nothing::Clean)) => {
-            card = card.child(said("Nothing in this folder is waiting to be committed.", p.secondary));
+            card = card.child(said("Nothing in this folder is waiting to be committed.", l.c("text-secondary")));
         }
         Some(FolderChanges::Blocked { why, .. }) => {
-            card = card.child(said(folder_commit::blocked_sentence(*why), p.secondary));
+            card = card.child(said(folder_commit::blocked_sentence(*why), l.c("text-secondary")));
         }
         Some(FolderChanges::Changes { branch, files, remote }) => {
             let n = files.len();
             card = card.child(
                 row()
-                    .gap(8.0)
-                    .child(text(format!("Commit {n} {}", if n == 1 { "file" } else { "files" })).font(type_::TITLE).color(p.text))
-                    .child(text(format!("on {branch}")).font(type_::LABEL).color(p.secondary)),
+                    .gap(6.0)
+                    .child(text(format!("Commit {n} {}", if n == 1 { "file" } else { "files" }))
+                        .font(rune::TextStyle { size: 14.0, weight: 500.0, line_height: 14.0 * type_::LEADING, ..type_::BODY }).color(l.c("text-primary")))
+                    .child(text(format!("on {branch}")).font(type_::BODY).color(l.c("text-muted"))),
             );
-            let listed = if s.commit.all_shown { files.len() } else { files.len().min(SHOWN_FILES) };
-            for file in &files[..listed] {
-                card = card.child(
-                    row()
-                        .gap(8.0)
-                        .child(text(file.status.letter()).font(type_::LABEL).color(p.secondary).label(file.status.word()))
-                        .child(text(file.path.clone()).font(type_::BODY).color(p.text)),
+            let listed = if s.commit.all_shown { n } else { n.min(SHOWN_FILES) };
+            let shown_files: std::sync::Arc<[String]> = files.iter().map(|f| f.path.clone()).collect();
+            let mut list = col().w_full().gap(2.0).max_h(220.0).key("commit-files")
+                .scroll(ScrollSpec { stick_bottom: false });
+            for (i, file) in files[..listed].iter().enumerate() {
+                list = list.child(
+                    row().w_full().gap(6.0)
+                        .child(text(file.status.letter()).font(FILE_CAPTION).color(l.c(file_tone(file.status)))
+                            .label(file.status.word()).key(format!("commit-status-{i}")))
+                        .child(text(file.path.clone()).font(FILE_CAPTION).color(l.c("text-secondary"))
+                            .description(file.path.clone()).shrink().truncate()),
                 );
             }
-            if !s.commit.all_shown && files.len() > SHOWN_FILES {
-                card = card.child(
-                    label(p, format!("and {} more", files.len() - SHOWN_FILES)).on_press(|s: &mut State| s.commit.all_shown = true),
+            if !s.commit.all_shown && n > SHOWN_FILES {
+                list = list.child(
+                    row().w_full().child(link(&l, format!("and {} more", n - SHOWN_FILES), false)
+                        .key("commit-more").on_press(|s: &mut State| s.commit.all_shown = true)),
                 );
             }
-            let busy = s.commit.working.is_some() || s.commit.drafting;
-            let mut label_row = row().gap(8.0).child(text("Message").font(type_::LABEL).color(p.secondary));
+            card = card.child(list);
+            let busy = s.commit.working.is_some() || s.commit.drafting || turn_running(s);
+            let mut label_row = row().w_full().gap(6.0).center_y()
+                .child(text("Message").font(MESSAGE_LABEL).color(l.c("text-muted")))
+                .child(rune::spacer());
             if let Some((teammate, _)) = selected_conversation(s) {
                 let word = if s.commit.drafting {
                     format!("{} is writing it…", teammate.name)
                 } else {
                     "Write it from the changes".to_owned()
                 };
-                let link = label(p, word);
+                let link = link(&l, word, busy).key("commit-write-it");
                 label_row = label_row.child(if busy { link } else { link.on_press(draft) });
             }
             card = card.child(label_row);
-            if let Some(why) = &s.commit.draft_said {
-                card = card.child(said(why, p.red));
-            }
             card = card.child(
-                text_input(&s.commit.message, type_::BODY)
+                text_input(&s.commit.message, MESSAGE_FACE)
                     .key("commit-message")
                     .disabled(busy)
                     .label("Message")
                     .w_full()
-                    .min_h(72.0)
-                    .padding(8.0)
-                    .fill(p.bg)
-                    .color(p.text)
+                    .min_h(4.0 * MESSAGE_FACE.line_height + 18.0)
+                    .max_h(18.0 * MESSAGE_FACE.line_height + 18.0)
+                    .px(10.0)
+                    .py(8.0)
+                    .radius(l.t.px("radius-button"))
+                    .border(1.0, l.c("border-card"))
+                    .border_layout()
+                    .focus_within_ring(1.0, -1.0, l.c("focus-edge-box"))
+                    .focus_within_glow(3.0, l.c("focus-glow"))
+                    .fill(l.c("bg-chrome"))
+                    .color(l.c("text-primary"))
                     .on_edit(|s: &mut State| &mut s.commit.message),
             );
+            if let Some(why) = &s.commit.draft_said {
+                card = card.child(said(why, l.c("amber-text")));
+            }
             let empty = s.commit.message.text.trim().is_empty();
             // CommitChanges.tsx `lc-commit__actions`: Commit is the `.lc-primarybutton`, Commit and push and Open a
             // pull request are `.lc-button`s after it, each disabled while one is working, a message is being
@@ -303,9 +391,19 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
                     crate::look::controls::button(&l, shown_word, crate::look::controls::Tone::Neutral, disabled)
                 }
                 .key(action_key(then));
-                if disabled { b } else { b.on_press(move |s: &mut State| go(s, then)) }
+                let shown_folder = s.commit.folder.clone();
+                let shown_files = shown_files.clone();
+                if disabled {
+                    b
+                } else {
+                    b.on_press(move |s: &mut State| {
+                        if s.commit.folder == shown_folder {
+                            go(s, then, &shown_files);
+                        }
+                    })
+                }
             };
-            let mut actions = row().gap(8.0).center_y().child(action("Commit", "Committing…", Then::Commit, true));
+            let mut actions = row().gap(6.0).center_y().child(action("Commit", "Committing…", Then::Commit, true));
             if remote.is_some() {
                 actions = actions.child(action("Commit and push", "Pushing…", Then::Push, false));
             }
@@ -317,10 +415,10 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
             if let Some(r) = remote.as_ref().filter(|r| r.pull_requests && &r.default_branch == branch) {
                 note.push_str(&format!(" A pull request goes from a new branch; {} stays where it is.", r.default_branch));
             }
-            card = card.child(said(&note, p.secondary));
+            card = card.child(said(&note, l.c("text-muted")));
         }
     }
-    Some(card)
+    Some(place(card))
 }
 
 /// Synthetic: four changed files on main of a GitHub repository with gh signed in, so every button shows.
@@ -403,6 +501,7 @@ mod tests {
         if let Some((folder, _)) = s.commit.changes.as_mut() {
             *folder = nowhere.clone();
         }
+        s.teammates[s.selected].folder = Some(nowhere.to_string_lossy().into_owned());
         s.commit.folder = nowhere;
         let mut rt = if dark {
             Runtime::new(s, |s, _| view(s, &Palette::new(true)).unwrap_or_else(el), (640.0, 700.0), Env::new(true, 1.0))
@@ -565,3 +664,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "commit_panel_port_tests.rs"]
+mod port_tests;

@@ -5,6 +5,7 @@
 //! ending, when the record is shorter than the change, with what the runtime counted in all. Silence after the last
 //! row would read as "that was everything".
 use super::*;
+use crate::look::controls::Look;
 use std::collections::HashSet;
 
 /// What is open in the diffs that are not the Changes panel's: the files expanded past two hunks and the folds of
@@ -65,8 +66,38 @@ impl Place {
     }
 }
 
-fn button(label: impl Into<String>, p: &Palette) -> El {
-    text(label.into()).font(type_::LABEL).color(p.secondary).padding(7.0)
+// .lc-diff, shell.css:2480-2487. The token supplies the size for both appearances.
+fn diff_font(l: &Look) -> rune::TextStyle {
+    let size = l.t.px("text-mono-caption");
+    rune::TextStyle { size, line_height: size * 1.85, ..type_::SIDEBAR_MONO_CAPTION }
+}
+
+fn control(l: &Look, key: &str, words: &str) -> El {
+    row().w_full().center_y().key(key).label(words.to_owned()).role("button")
+        .focusable(true).focus_ring(1.0, -1.0, l.c("focus-ring"))
+        .hover_group().hover(l.c("hover-surface")).px(l.t.px("space-5"))
+}
+
+fn control_ink(l: &Look, words: impl Into<String>) -> El {
+    text(words.into()).font(diff_font(l)).color(l.c("text-muted")).group_color(l.c("text-secondary"))
+}
+
+fn fold_button(l: &Look, key: &str, hidden: usize) -> El {
+    let words = unchanged(hidden);
+    control(l, key, &words).py(l.t.px("space-1")).gap(l.t.px("space-4"))
+        .child(row().w(82.0).justify_center().child(control_ink(l, "⋯")))
+        .child(control_ink(l, words))
+}
+
+fn hunk_header(l: &Look, hunk: &changes::Hunk) -> El {
+    let mut band = row().w_full().px(l.t.px("space-5"))
+        .py(l.t.px("space-1") + 1.0).gap(l.t.px("space-5")).center_y()
+        .border_sides([1.0, 0.0, 1.0, 0.0], l.c("border-hairline")).fill(l.c("diff-hunk-bg"))
+        .child(text(hunk.range()).font(diff_font(l)).color(l.c("text-muted")));
+    if !hunk.heading.is_empty() {
+        band = band.child(text(hunk.heading.clone()).font(diff_font(l)).color(l.c("text-muted")).wrap_anywhere().shrink());
+    }
+    band
 }
 
 fn unchanged(hidden: usize) -> String {
@@ -86,11 +117,18 @@ pub(super) fn diff_view(
     copy: Option<El>,
     p: &Palette,
 ) -> El {
-    let mut out = col().w_full().gap(2.0);
+    let l = Look::new(p.dark);
+    let mut out = col().w_full().key("diff-view")
+        .py(1.0).fill(l.c("diff-surface")).border_sides([1.0, 0.0, 1.0, 0.0], l.c("border-hairline"));
+    // DiffView.tsx:53 labels each file's region. The Activity fold reserves the
+    // region role for document previews (activity_drawers.rs:1463,1482).
+    if matches!(place, Place::Panel(_)) {
+        out = out.role("region").label(format!("Changes to {}", f.path));
+    }
     let shown = if place.expanded(s) { f.hunks.len() } else { 2.min(f.hunks.len()) };
     let lang = crate::reply_actions::language_of_path(&f.path);
     for (j, h) in f.hunks.iter().take(shown).enumerate() {
-        out = out.child(text(format!("{} {}", h.range(), h.heading)).color(p.muted));
+        out = out.child(hunk_header(&l, h).key(format!("diff-hunk-{j}")));
         let (before, after) = h.sides();
         let bh = rune_kit::syntax::highlight(lang.as_deref(), &before);
         let ah = rune_kit::syntax::highlight(lang.as_deref(), &after);
@@ -121,33 +159,135 @@ pub(super) fn diff_view(
             if hidden > 0 {
                 let start = k - hidden;
                 let at = place.clone();
-                out = out.child(button(unchanged(hidden), p).on_press(move |s: &mut State| at.open_fold(s, j, start)));
+                out = out.child(fold_button(&l, &format!("diff-fold-{j}-{start}"), hidden).on_press(move |s: &mut State| at.open_fold(s, j, start)));
                 hidden = 0;
             }
-            let line = crate::changes_panel::code_row(r, &r.text, offset, if r.kind == '-' { &bh } else { &ah }, marks[k].as_deref(), p);
+            let line = code_row(r, &r.text, offset, if r.kind == '-' { &bh } else { &ah }, marks[k].as_deref(), p)
+                .key(format!("diff-row-{j}-{k}"));
             out = crate::diff_notes_ui::append_noted_row(out, s, notes.0, notes.1, &f.path, r, line, p);
         }
         if hidden > 0 {
             let start = h.rows.len() - hidden;
             let at = place.clone();
-            out = out.child(button(unchanged(hidden), p).on_press(move |s: &mut State| at.open_fold(s, j, start)));
+            out = out.child(fold_button(&l, &format!("diff-fold-{j}-{start}"), hidden).on_press(move |s: &mut State| at.open_fold(s, j, start)));
         }
     }
     let more = shown < f.hunks.len();
     let statement = changes::completeness(f, shown, truncated && !more);
-    let mut foot = row().w_full().gap(10.0).center_y();
-    if let Some(copy) = copy {
-        foot = foot.child(copy);
-    }
+    let mut foot = row().w_full().key("diff-foot").pt(1.0).center_y().justify_center()
+        .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline"));
+    let pad = l.t.px("space-5");
     if more {
         let at = place.clone();
-        foot = foot.child(button(statement, p).on_press(move |s: &mut State| at.expand(s)));
+        foot = foot.child(control(&l, "diff-expand", &statement).px(pad)
+            .py(l.t.px("space-4")).justify_center().child(control_ink(&l, statement).wrap().shrink())
+            .on_press(move |s: &mut State| at.expand(s)));
     } else {
         let mut said = statement;
         if let (true, Some((added, removed))) = (truncated, reported) {
             said = format!("{said} · the runtime counted {} in all", changes::line_counts(added, removed));
         }
-        foot = foot.child(text(said).font(type_::LABEL).color(p.muted).wrap().grow(1.0).shrink());
+        foot = foot.child(row().w_full().px(pad).py(l.t.px("space-4")).justify_center()
+            .child(text(said).font(diff_font(&l)).color(l.c("text-muted")).wrap().shrink()));
+    }
+    if let Some(copy) = copy {
+        foot = foot.child(row().key("diff-copy-slot").pin(None, Some(0.0), Some(l.t.px("space-3")), Some(0.0))
+            .center_y().child(copy.h(26.0).min_w(26.0).px(5.0).gap(4.0).center()
+                .focusable(true).label(format!("Copy the new code in {}", f.path))));
     }
     out.child(foot)
 }
+
+pub(super) fn code_row(
+    r: &changes::Row,
+    line: &str,
+    offset: usize,
+    highlights: &[rune_kit::syntax::Highlight],
+    marks: Option<&[changes::Span]>,
+    p: &Palette,
+) -> El {
+    use rune_kit::syntax::{Paint, Syntax};
+    let l = Look::new(p.dark);
+    let style = diff_font(&l);
+    let ink = l.c(if r.kind == ' ' { "text-secondary" } else { "diff-code" });
+    // diff.ts `pairedSpans`: the bytes of `line` that changed from the line it replaced, drawn on Electron's word
+    // background (`--lc-diff-add-word`, `--lc-diff-del-word`).
+    let marked = marks.map_or((0, 0), |spans| {
+        let mut at = 0;
+        let mut range = (0, 0);
+        for span in spans {
+            if span.changed {
+                range = (at, at + span.text.len())
+            }
+            at += span.text.len();
+        }
+        range
+    });
+    let word = l.c(if r.kind == '+' { "diff-add-word" } else { "diff-del-word" });
+    let piece = |spans: El, a: usize, b: usize, c: Color| -> El {
+        let mut spans = spans;
+        let cuts = [a, marked.0.clamp(a, b), marked.1.clamp(a, b), b];
+        for w in 0..3 {
+            let (x, y) = (cuts[w], cuts[w + 1]);
+            if x >= y || !line.is_char_boundary(x) || !line.is_char_boundary(y) {
+                continue;
+            }
+            let t = text(line[x..y].to_owned()).font(style).color(c).wrap_anywhere().shrink().selectable(true);
+            spans = spans.child(if w == 1 { t.fill(word).radius(2.0) } else { t });
+        }
+        spans
+    };
+    let (fill, sign, sign_tone) = match r.kind {
+        '+' => (l.c("diff-add-bg"), "+", l.c("diff-add-mark")),
+        '-' => (l.c("diff-del-bg"), "−", l.c("diff-del-mark")),
+        _ => (l.c("diff-surface"), "", Color::TRANSPARENT),
+    };
+    let mut spans = row().key("diff-code").grow(1.0).min_w(0.0).gap(0.0)
+        .items_start().flex_wrap().pr(l.t.px("space-6"));
+    let mut cursor = 0;
+    for (range, paint) in highlights {
+        let a = range
+            .start
+            .max(offset)
+            .saturating_sub(offset)
+            .min(line.len());
+        let b = range.end.saturating_sub(offset).min(line.len());
+        if a >= b || a < cursor || !line.is_char_boundary(a) || !line.is_char_boundary(b) {
+            continue;
+        }
+        if cursor < a {
+            spans = piece(spans, cursor, a, ink)
+        }
+        let c = match paint {
+            Paint::Color(c) => *c,
+            // The Electron grammar is Shiki and ours is Rune's scanner; use the same CSS ink
+            // for the kinds both recognise (shell.css:1544–1561).
+            Paint::Kind(Syntax::Comment | Syntax::Punctuation) => l.c("text-muted"),
+            Paint::Kind(Syntax::String | Syntax::Inserted) => l.c("green-text"),
+            Paint::Kind(Syntax::Number) => l.c("amber-text"),
+            Paint::Kind(Syntax::Keyword | Syntax::Type) => l.c("violet-text"),
+            Paint::Kind(Syntax::Function) => l.c("blue-text"),
+            Paint::Kind(Syntax::Parameter) => l.c("text-primary"),
+            Paint::Kind(Syntax::Deleted) => l.c("red-text"),
+            _ => ink,
+        };
+        spans = piece(spans, a, b, c);
+        cursor = b;
+    }
+    if cursor < line.len() {
+        spans = piece(spans, cursor, line.len(), ink)
+    }
+    let gutter = |key, n: Option<usize>| {
+        row().w(44.0).key(key).justify_end().pr(9.0)
+            .child(text(n.map(|n| n.to_string()).unwrap_or_default()).font(style).color(l.c("diff-gutter")))
+    };
+    row().w_full().items_start().fill(fill)
+        .child(gutter("diff-old", r.old))
+        .child(gutter("diff-new", r.new))
+        .child(row().w(18.0).key("diff-sign").justify_center().child(text(sign).font(style).color(sign_tone)))
+        .child(spans)
+}
+
+#[cfg(test)]
+#[path = "diff_view_ported_tests.rs"]
+mod diff_view_ported_tests;

@@ -30,9 +30,10 @@ fn changes_files_button_shows_selected_fill_only_when_file_tree_is_open() {
             .expect("changes-files button")
             .fill
     };
+    // Electron shell.css:7915–7918 selects bg-control (not bg-selected) on .lc-viewer__action.is-on.
     assert_eq!(
         button_fill(&rt),
-        l.c("bg-selected"),
+        l.c("bg-control"),
         "the Show files toggle shows its selected background while the file tree is open"
     );
 
@@ -45,7 +46,7 @@ fn changes_files_button_shows_selected_fill_only_when_file_tree_is_open() {
     assert!(!rt.state.changes.files);
     assert_ne!(
         button_fill(&rt),
-        l.c("bg-selected"),
+        l.c("bg-control"),
         "hiding the file tree clears the selected background"
     );
 }

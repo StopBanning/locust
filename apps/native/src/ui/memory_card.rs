@@ -49,6 +49,7 @@ pub(crate) fn view(s: &crate::State, mission: Option<&str>, p: &crate::Palette) 
     let summary = memory_card_summary(&lines);
     let chevron = if open { &crate::look::icons::CHEVRON_DOWN } else { &crate::look::icons::CHEVRON_RIGHT };
     let toggle = key.clone();
+    let enter = key.clone();
     let head = row()
         .key(format!("memory-card-head-{mission}"))
         .w_full()
@@ -65,7 +66,8 @@ pub(crate) fn view(s: &crate::State, mission: Option<&str>, p: &crate::Palette) 
         .child(
             text(summary.clone())
                 .key(format!("memory-card-summary-{mission}"))
-                .font(rune::TextStyle { size: l.t.px("text-description"), weight: 400.0, line_height: 0.0, ..l.ty.body })
+                // The button inherits body's 1.55 leading (shell.css:24-38,1958-1972).
+                .font(crate::look::type_::BODY)
                 .color(l.c("text-secondary"))
                 .grow(1.0)
                 .shrink()
@@ -76,8 +78,19 @@ pub(crate) fn view(s: &crate::State, mission: Option<&str>, p: &crate::Palette) 
         .role("button")
         .label(summary)
         .expanded(open)
-        .on_press(move |s: &mut State| {
-            s.activity_open.insert(toggle.clone(), !open);
+        // A native button participates in Tab order and wears the keyboard-only focus ring (tokens.css:1003-1016).
+        .focusable(true)
+        .focus_ring(2.0, 2.0, l.c("focus-ring"))
+        .on_press(move |s: &mut State| toggle_open(s, &toggle))
+        .on_key(move |s: &mut State, event, tx| {
+            // Rune dispatches Space through on_press, but Enter otherwise goes to the default button.
+            if event.key != rune::Key::Enter || event.mods != rune::Mods::default() {
+                return false;
+            }
+            if !tx.key_repeat() {
+                toggle_open(s, &enter);
+            }
+            true
         });
     let mut card = col()
         .key(key)
@@ -101,7 +114,8 @@ pub(crate) fn view(s: &crate::State, mission: Option<&str>, p: &crate::Palette) 
             let words = format!("{prefix}{}{}", line.text, if proposed { WAITING } else { "" });
             let mut drawn = text(words.clone())
                 .key(format!("memory-card-line-{mission}-{at}"))
-                .font(l.ty.body)
+                // Unlike its activity button, the list inherits body's 13.5px (shell.css:24-31,3925-3937).
+                .font(crate::look::type_::REPLY_LIST)
                 .color(l.c(if proposed { "text-muted" } else { "text-primary" }))
                 .w_full()
                 .wrap();
@@ -117,6 +131,11 @@ pub(crate) fn view(s: &crate::State, mission: Option<&str>, p: &crate::Palette) 
         card = card.child(list);
     }
     Some(card)
+}
+
+fn toggle_open(s: &mut crate::State, key: &str) {
+    let open = s.activity_open.entry(key.to_owned()).or_default();
+    *open = !*open;
 }
 
 /// What a waiting line says after its words (MemoryCard.tsx: `<span className="lc-rail__meta">`).
@@ -475,3 +494,7 @@ mod tests {
 #[cfg(test)]
 #[path = "memory_survives_reply_tests.rs"]
 mod memory_survives_reply_tests;
+
+#[cfg(test)]
+#[path = "memory_card_port_tests.rs"]
+mod memory_card_port_tests;
