@@ -747,6 +747,7 @@ deleted file mode 100644
         assert_eq!(rt.state.diff_notes.waiting.len(), 1);
     }
 
+    // case: can be left in Review changes only for the teammate whose conversation is on screen
     #[test]
     fn a_note_can_be_left_in_review_changes_only_for_the_teammate_whose_conversation_is_on_screen() {
         let mut s_match = state_with_teammate("tm1", "Wren", Some("/work/shop"), true);

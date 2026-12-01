@@ -82,6 +82,10 @@ pub struct SideChatState {
     pub problem: Option<String>,
     pub approvals: Vec<Request>,
     pub asking: bool,
+    // A native engine refusal can return synchronously. Two queued presses from the same
+    // rendered form still mean one attempt, just as they do while Electron's onAsk awaits.
+    ask_generation: u64,
+    mount: Arc<()>,
 }
 
 const GOING: &[&str] = &["starting", "running", "cancelling"];
@@ -129,55 +133,34 @@ pub fn can_open(runtime: Option<&str>, conversation_id: Option<&str>) -> bool {
         && runtime.is_some_and(can_fork_runtime)
 }
 
+/// The displayed run, not a newer teammate selection (Electron App.tsx:8836–8844).
+/// A native ledger can still be loading; preserve the former pick fallback until there is a record.
+fn side_route(s: &State) -> Option<(&Teammate, String, Option<String>, Option<String>)> {
+    let (teammate, conversation) = selected_conversation(s)?;
+    let of = s.ledger.as_ref().map(|pane| pane.snapshot.tip.as_str())
+        .filter(|tip| !tip.is_empty()).or(conversation.conversation_id.as_deref())?;
+    let recorded = s.ledger.as_ref().and_then(|pane| pane.snapshot.turn_metas.iter()
+        .find(|meta| meta.mission_id == of && !meta.runtime.is_empty()));
+    if let Some(meta) = recorded {
+        let model = if meta.model.is_empty() { "account-default" } else { &meta.model };
+        return Some((teammate, of.to_owned(), Some(meta.runtime.clone()), Some(model.to_owned())));
+    }
+    let pick = s.picks.get(&teammate.id);
+    let runtime = pick.and_then(|pick| pick.runtime.clone()).or_else(|| teammate.runtime.clone());
+    let model = pick.map(|pick| pick.model.clone()).or_else(|| teammate.model.clone());
+    Some((teammate, of.to_owned(), runtime, model))
+}
+
 fn can_open_for_state(s: &State) -> bool {
-    let Some((teammate, conversation)) = selected_conversation(s) else {
-        return false;
-    };
-    let tip = s
-        .ledger
-        .as_ref()
-        .map(|p| p.snapshot.tip.as_str())
-        .filter(|t| !t.is_empty())
-        .or(conversation.conversation_id.as_deref());
-    let runtime = s
-        .picks
-        .get(&teammate.id)
-        .and_then(|p| p.runtime.as_deref())
-        .or(teammate.runtime.as_deref());
-    can_open(runtime, tip)
+    side_route(s).is_some_and(|(_, of, runtime, _)| can_open(runtime.as_deref(), Some(&of)))
 }
 
 pub(super) fn open_from_state(s: &mut State) {
-    let Some((teammate, conversation)) = selected_conversation(s) else {
-        return;
-    };
+    let Some((teammate, of, runtime, raw_model)) = side_route(s) else { return };
+    let Some(runtime) = runtime.filter(|runtime| can_fork_runtime(runtime)) else { return };
     let teammate = teammate.clone();
-    let Some(of) = s
-        .ledger
-        .as_ref()
-        .map(|p| p.snapshot.tip.clone())
-        .filter(|t| !t.is_empty())
-        .or_else(|| conversation.conversation_id.clone())
-    else {
-        return;
-    };
-    let runtime = s
-        .picks
-        .get(&teammate.id)
-        .and_then(|p| p.runtime.clone())
-        .or_else(|| teammate.runtime.clone())
-        .unwrap_or_else(|| "codex".into());
-    if !can_fork_runtime(&runtime) {
-        return;
-    }
-    let raw_model = s
-        .picks
-        .get(&teammate.id)
-        .map(|p| p.model.clone())
-        .or_else(|| teammate.model.clone());
-    let model = raw_model
-        .clone()
-        .filter(|m| !m.is_empty() && m != "account-default")
+    let model = raw_model.as_deref().filter(|model| !model.is_empty())
+        .map(|model| locust_core::teammate_tooltip::route_model_name(&runtime, model))
         .unwrap_or_else(|| "this model".into());
     if let Some(existing) = s.side_chat.as_mut().filter(|c| c.of == of) {
         existing.draft.focused = true;
@@ -197,7 +180,18 @@ pub(super) fn open_from_state(s: &mut State) {
         problem: None,
         approvals: Vec::new(),
         asking: false,
+        ask_generation: 0,
+        mount: Arc::new(()),
     });
+}
+
+fn side_engine(s: &State) -> &dyn locust_core::engine_api::EngineApi {
+    #[cfg(test)]
+    if let Some(engine) = s.side_question_engine.as_deref() {
+        return engine;
+    }
+    let _ = s;
+    api()
 }
 
 pub(super) fn close(s: &mut State) {
@@ -207,7 +201,7 @@ pub(super) fn close(s: &mut State) {
     };
     for turn in &side.turns {
         if is_going(&turn.phase) {
-            let _ = api().stop(&turn.mission_id);
+            let _ = side_engine(s).stop(&turn.mission_id);
         }
     }
 }
@@ -221,6 +215,7 @@ pub(super) fn send(s: &mut State) {
     if question.is_empty() || side.asking || answering {
         return;
     }
+    side.ask_generation = side.ask_generation.wrapping_add(1);
     side.asking = true;
     side.problem = None;
     let of = side
@@ -255,7 +250,7 @@ pub(super) fn send(s: &mut State) {
         slot: None,
         ..Default::default()
     };
-    let result = api().send(job, origin);
+    let result = side_engine(s).send(job, origin);
     let Some(side) = s.side_chat.as_mut() else {
         return;
     };
@@ -284,22 +279,46 @@ pub(super) fn send(s: &mut State) {
 }
 
 pub(super) fn stop_latest(s: &mut State) {
-    let Some(side) = s.side_chat.as_mut() else {
+    let Some(latest) = s.side_chat.as_ref().and_then(|side| side.turns.last()) else {
         return;
     };
-    let Some(latest) = side.turns.last_mut() else {
-        return;
-    };
-    if !is_going(&latest.phase) {
+    if !is_going(&latest.phase) || latest.phase == "cancelling" {
         return;
     }
-    match api().stop(&latest.mission_id) {
+    let mission = latest.mission_id.clone();
+    let result = side_engine(s).stop(&mission);
+    let Some(side) = s.side_chat.as_mut() else { return };
+    match result {
         Ok(_) => {
-            latest.phase = "cancelling".into();
+            if let Some(turn) = side.turns.last_mut().filter(|turn| turn.mission_id == mission) {
+                turn.phase = "cancelling".into();
+            }
         }
-        Err(why) => {
-            side.problem = Some(why);
-        }
+        Err(why) => side.problem = Some(why),
+    }
+}
+
+fn showing(s: &State, mount: &Arc<()>) -> bool {
+    s.side_chat.as_ref().is_some_and(|chat| Arc::ptr_eq(&chat.mount, mount))
+}
+
+fn showing_ask(s: &State, mount: &Arc<()>, generation: u64) -> bool {
+    showing(s, mount) && s.side_chat.as_ref().is_some_and(|chat| chat.ask_generation == generation)
+}
+
+fn decide_live(s: &mut State, mission: &str, id: &str, decision: Decision) {
+    let Some(side) = s.side_chat.as_ref() else { return };
+    if !side.turns.iter().any(|turn| turn.mission_id == mission && is_going(&turn.phase) && turn.phase != "cancelling")
+        || !side.approvals.iter().any(|card| card.mission_id == mission && card.approval_id == id
+            && card.kind != approval::Kind::Question)
+    {
+        return;
+    }
+    let result = side_engine(s).decide(id, decision, None);
+    let Some(side) = s.side_chat.as_mut() else { return };
+    match result {
+        Ok(()) => side.approvals.retain(|card| card.mission_id != mission || card.approval_id != id),
+        Err(why) => side.problem = Some(why),
     }
 }
 
@@ -474,14 +493,18 @@ fn render_panel(s: &State, side: &SideChatState, p: &Palette) -> El {
     let latest = side.turns.last();
     let answering = latest.is_some_and(|t| is_going(&t.phase));
 
-    let mut thread = col().w_full().gap(10.0).padding(12.0);
+    let mut thread = col().w_full().gap(10.0).px(12.0).py(16.0);
     if side.turns.is_empty() {
         thread = thread.child(
+            // SideChat.tsx:103–106: the intervening JSX comment leaves no space between these sentences.
             text(
-                "Ask anything about this conversation: why it chose something, or what it has done so far. It keeps working while you ask. Nothing asked here reaches it. The answer comes from a read-only copy, which changes no file here; your connectors still work in it, as they do everywhere.",
+                "Ask anything about this conversation: why it chose something, or what it has done so far. It keeps working while you ask.Nothing asked here reaches it. The answer comes from a read-only copy, which changes no file here; your connectors still work in it, as they do everywhere.",
             )
-            .font(type_::BODY)
-            .color(p.muted)
+            .key("side-chat-empty")
+            .font(type_::BODY.lh(type_::BODY.size * 1.5))
+            .color(l.c("text-muted"))
+            // CSS max-width includes the two 12px side paddings (shell.css:11–14).
+            .max_w((44.0 * rune::text::advance("0", type_::BODY) - 24.0).max(0.0))
             .w_full()
             .wrap(),
         );
@@ -501,13 +524,11 @@ fn render_panel(s: &State, side: &SideChatState, p: &Palette) -> El {
                             .wrap_anywhere(),
                     ),
             );
-            let mut has_reply = false;
             for item in &turn.items {
                 match item {
                     ledger::Item::Assistant { text: body, .. } => {
                         let shown = locust_core::protocol_tags::shown_text(body);
                         if !shown.is_empty() {
-                            has_reply = true;
                             thread = thread.child(
                                 text(shown)
                                     .font(type_::BODY)
@@ -543,13 +564,6 @@ fn render_panel(s: &State, side: &SideChatState, p: &Palette) -> El {
                         .w_full()
                         .wrap_anywhere(),
                 );
-            } else if !has_reply && is_going(&turn.phase) {
-                thread = thread.child(
-                    text("Answering...")
-                        .font(type_::LABEL)
-                        .color(p.muted)
-                        .w_full(),
-                );
             } else if turn.phase == "cancelled" {
                 thread = thread.child(
                     text("Stopped")
@@ -562,12 +576,14 @@ fn render_panel(s: &State, side: &SideChatState, p: &Palette) -> El {
     }
 
     for req in &side.approvals {
-        let is_question = req.kind == approval::Kind::Question && !req.questions.is_empty();
+        let is_question = req.kind == approval::Kind::Question;
         if is_question && live_question_on(side, &req.mission_id, &req.approval_id).is_none() {
             continue;
         }
         let approval_id = req.approval_id.clone();
         let deny_id = req.approval_id.clone();
+        let approve_mission = req.mission_id.clone();
+        let deny_mission = req.mission_id.clone();
         let mut card = col()
             .w_full()
             .gap(6.0)
@@ -615,9 +631,7 @@ fn render_panel(s: &State, side: &SideChatState, p: &Palette) -> El {
                         )
                         .role("button")
                         .label("Allow once")
-                        .on_press(move |_s: &mut State| {
-                            let _ = api().decide(&approval_id, Decision::ApproveOnce, None);
-                        }),
+                        .on_press(move |s: &mut State| decide_live(s, &approve_mission, &approval_id, Decision::ApproveOnce)),
                 )
                 .child(
                     el().key(format!("side-deny-{}", req.approval_id))
@@ -628,127 +642,143 @@ fn render_panel(s: &State, side: &SideChatState, p: &Palette) -> El {
                         .child(text("Deny").font(type_::LABEL).color(p.secondary))
                         .role("button")
                         .label("Deny")
-                        .on_press(move |_s: &mut State| {
-                            let _ = api().decide(&deny_id, Decision::Deny, None);
-                        }),
+                        .on_press(move |s: &mut State| decide_live(s, &deny_mission, &deny_id, Decision::Deny)),
                 ),
         );
         thread = thread.child(card);
     }
 
+    // SideChat.tsx:133–170; shell.css:21112–21150,8815–8828,8883–8906.
     let mut form = col()
+        .key("side-chat-form")
         .w_full()
         .gap(6.0)
-        .padding(10.0)
-        .border_sides([1.0, 0.0, 0.0, 0.0], p.hairline);
+        .px(12.0).pt(8.0).pb(12.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout();
     if let Some(problem) = &side.problem {
         form = form.child(
             text(problem.clone())
-                .font(type_::LABEL)
-                .color(p.red)
+                .font(type_::BODY)
+                .color(l.c("text-secondary"))
+                .role("alert")
                 .w_full()
                 .wrap_anywhere(),
         );
     }
-    let placeholder = if answering {
-        "Answering..."
-    } else {
-        "Ask about this conversation..."
-    };
-    let input = text_input(&side.draft, type_::BODY)
+    let placeholder = if answering { "Answering..." } else { "Ask about this conversation..." };
+    let submit_mount = side.mount.clone();
+    let ask_generation = side.ask_generation;
+    let input = text_input(&side.draft, l.ty.control.lh(l.ty.control.size * 1.4))
         .key("side-chat-input")
-        .placeholder(placeholder, p.muted)
-        .color(p.text)
-        .padding(8.0)
-        .radius(6.0)
-        .fill(p.field)
-        .border(1.0, p.hairline)
-        .grow(1.0)
+        .label("Ask about this conversation")
+        .placeholder(placeholder, l.c("text-muted"))
+        .color(l.c("text-primary"))
+        .px(12.0).py(9.0)
+        .min_h(40.0).h(59.2).max_h(160.0)
+        .radius(10.0)
+        .fill(l.c("bg-raised"))
+        .border(1.0, if side.draft.focused { l.c("border-strong") } else { l.c("border-card") })
+        .grow(1.0).min_w(0.0)
         .on_edit(|s: &mut State| &mut s.side_chat.as_mut().expect("side_chat").draft)
-        .on_submit(|s: &mut State, _tx: &mut Tx| send(s));
+        .on_submit(move |s: &mut State, _tx: &mut Tx| {
+            if showing_ask(s, &submit_mount, ask_generation) {
+                send(s);
+            }
+        });
 
-    let send_or_stop = if answering {
-        let cancelling = latest.is_some_and(|t| t.phase == "cancelling");
-        let mut btn = el()
+    let send_or_stop = if let Some(latest) = latest.filter(|_| answering) {
+        let cancelling = latest.phase == "cancelling";
+        let mission = latest.mission_id.clone();
+        let stop_mount = side.mount.clone();
+        let ring = |color| rune::Shadow { spread: 1.0, color, inset: true, ..Default::default() };
+        let disc = || el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(999.0).a11y_hidden();
+        let mut btn = row()
             .key("side-chat-stop")
-            .px(10.0)
-            .py(6.0)
-            .radius(6.0)
-            .fill(p.red)
-            .child(text("Stop").font(type_::LABEL).color(p.text))
-            .role("button")
-            .label("Stop this answer");
-        if !cancelling {
-            btn = btn.on_press(|s: &mut State| stop_latest(s));
+            .size(30.0, 30.0).center()
+            .radius(999.0)
+            .child(disc().fill(l.c("bg-raised-2")).box_shadow(ring(l.c("border-card")))
+                .box_shadow(rune::Shadow { blur: 50.0, color: l.c("stop-glow"), inset: true, ..Default::default() })
+                .group_opacity(1.0, 0.0))
+            .child(disc().fill(l.c("red-tint")).box_shadow(ring(l.c("red-border"))).group_opacity(0.0, 1.0))
+            .child(el().key("side-chat-stop-square").size(10.0, 10.0).radius(2.0)
+                .fill(l.c("text-secondary")).group_color(l.c("red-text")))
+            .role("button").label("Stop this answer").help("Stop this answer")
+            .disabled(cancelling);
+        if cancelling {
+            btn = btn.layer_opacity(0.45);
+        } else {
+            btn = btn.hover_group().focusable(true).on_press(move |s: &mut State| {
+                if showing(s, &stop_mount)
+                    && s.side_chat.as_ref().and_then(|chat| chat.turns.last()).is_some_and(|turn| turn.mission_id == mission)
+                {
+                    stop_latest(s);
+                }
+            });
         }
         btn
     } else {
         let disabled = side.draft.text.trim().is_empty() || side.asking;
-        let mut btn = el()
+        let send_mount = side.mount.clone();
+        let mut btn = row()
             .key("side-chat-send")
-            .px(10.0)
-            .py(6.0)
-            .radius(6.0)
-            .fill(if disabled { p.field } else { p.selected })
-            .child(
-                text("Ask")
-                    .font(type_::LABEL)
-                    .color(if disabled { p.muted } else { p.text }),
-            )
-            .role("button")
-            .label("Ask on the side");
-        if !disabled {
-            btn = btn.on_press(|s: &mut State| send(s));
+            .size(30.0, 30.0).center()
+            .radius(l.t.px("radius-button"))
+            .border(1.0, l.c("border-button"))
+            .child(crate::look::controls::glyph(&l, &crate::look::icons::ARROW_UP, 14.0, Some(l.c("text-control-fg"))))
+            .role("button").label("Ask on the side").disabled(disabled);
+        if disabled {
+            btn = btn.layer_opacity(0.45);
+        } else {
+            btn = btn.hover_border(Color::TRANSPARENT).focusable(true).on_press(move |s: &mut State| {
+                if showing_ask(s, &send_mount, ask_generation) {
+                    send(s);
+                }
+            });
         }
         btn
     };
+    form = form.child(row().w_full().gap(6.0).items_end().child(input).child(send_or_stop));
 
-    form = form.child(row().w_full().gap(8.0).center_y().child(input).child(send_or_stop));
-
-    col()
-        .key("side-chat-panel")
-        .w(340.0)
-        .h_full()
-        .fill(p.sidebar)
-        .border_sides([0.0, 0.0, 0.0, 1.0], p.hairline)
+    let close_mount = side.mount.clone();
+    // SideChat.tsx:89–98; shell.css:20896–20930,21152–21190.
+    let pane = col().key("side-chat-panel");
+    let pane = if s.layout_compact.get() {
+        // The compact native workroom still splits inline (main.rs:3228–3236), rather than floating
+        // the reader (shell.css:9835–9842). Keep the native width and shrink before covering Send.
+        pane.w(340.0).min_w(0.0).shrink()
+    } else {
+        pane.w_frac(0.44).min_w(420.0).max_w(520.0)
+    };
+    pane.h_full()
+        .fill(l.c("bg-chrome"))
+        .border_sides([0.0, 0.0, 0.0, 1.0], l.c("border-hairline")).border_layout()
         .role("complementary")
-        .label("On the side")
+        .label("Ask on the side")
         .child(
             row()
-                .w_full()
-                .center_y()
-                .gap(8.0)
-                .px(12.0)
-                .py(10.0)
-                .border_sides([0.0, 0.0, 1.0, 0.0], p.hairline)
+                .key("side-chat-head")
+                .w_full().center_y().gap(6.0)
+                .px(12.0).py(8.0)
+                .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout()
                 .child(
-                    col()
-                        .grow(1.0)
-                        .shrink()
-                        .gap(2.0)
-                        .child(
-                            text("On the side")
-                                .font(type_::TITLE)
-                                .color(p.text)
-                                .truncate(),
-                        )
-                        .child(
-                            text(format!("{} · a copy of this conversation", side.model))
-                                .font(type_::LABEL)
-                                .color(p.muted)
-                                .truncate(),
-                        ),
+                    col().grow(1.0).min_w(0.0).gap(1.0)
+                        .child(text("On the side").font(type_::BODY_INHERITED.lh(13.5 * type_::LEADING))
+                            .color(l.c("text-primary")).truncate())
+                        .child(text(format!("{} · a copy of this conversation", side.model))
+                            .font(type_::SIDEBAR_CAPTION.lh(type_::SIDEBAR_CAPTION.size * type_::LEADING))
+                            .color(l.c("text-muted")).truncate()),
                 )
                 .child(
-                    el().key("side-chat-close")
-                        .px(8.0)
-                        .py(4.0)
-                        .radius(l.t.px("radius-control"))
-                        .hover(l.c("hover-surface"))
-                        .child(text("Close").font(type_::LABEL).color(p.muted))
-                        .role("button")
-                        .label("Close")
-                        .on_press(|s: &mut State| close(s)),
+                    row().key("side-chat-close").size(19.0, 19.0).center()
+                        .radius(l.t.px("radius-control")).hover(l.c("bg-control")).hover_group()
+                        .child(crate::look::controls::glyph(&l, &crate::look::icons::CLOSE, 13.0, Some(l.c("text-muted")))
+                            .group_color(l.c("text-primary")))
+                        .role("button").label("Close").help("Close").focusable(true)
+                        .on_press(move |s: &mut State| {
+                            if showing(s, &close_mount) {
+                                close(s);
+                            }
+                        }),
                 ),
         )
         .child(
@@ -804,6 +834,8 @@ mod tests {
             problem: None,
             approvals,
             asking: false,
+            ask_generation: 0,
+            mount: Arc::new(()),
         }
     }
 
@@ -814,7 +846,9 @@ mod tests {
         rt.frame(0.0);
         let elems = rt.elements();
         let texts = elems.iter().filter_map(|e| e.text.clone()).collect();
-        let labels = elems.iter().map(|e| e.label.clone()).collect();
+        // SideChat.tsx:89,160,168: the aside and the Ask button have the same name.
+        // These existing assertions distinguish which button is available, not the aside's name.
+        let labels = elems.iter().filter(|e| e.role == "button").map(|e| e.label.clone()).collect();
         (texts, labels)
     }
 
@@ -850,7 +884,7 @@ mod tests {
         assert!(quote.ends_with('\u{2026}'));
     }
 
-    // a-side-question-can-be-approved-and-stopped.test.tsx
+    // case: shows the approval its run is waiting on, with its buttons
     #[test]
     fn the_side_panel_shows_approval_with_buttons() {
         let approval = Request {
@@ -877,7 +911,7 @@ mod tests {
         assert!(!texts.iter().any(|t| t.contains("Approve")));
     }
 
-    // a-side-question-can-be-approved-and-stopped.test.tsx
+    // case: offers Stop while it answers, and Ask when it is done
     #[test]
     fn the_side_panel_offers_stop_while_answering_and_ask_when_done() {
         let (_, running_labels) = render_texts_and_labels(sample_side("running", Vec::new()));
@@ -889,7 +923,7 @@ mod tests {
         assert!(done_labels.iter().any(|l| l.as_deref() == Some("Ask on the side")));
     }
 
-    fn card_for(run_id: &str) -> Request {
+    pub(super) fn card_for(run_id: &str) -> Request {
         Request {
             approval_id: format!("ap_{run_id}"),
             mission_id: run_id.into(),
@@ -967,3 +1001,7 @@ mod tests {
         assert!(side.approvals.is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "side_chat_port_tests.rs"]
+mod side_chat_port_tests;

@@ -23,7 +23,7 @@ fn screen_face(shape: &str, hue: &str, size: f32) -> Shape {
 }
 
 /// Every op of a shape's debug form: (is a stroke, its width, its straight sRGB colour 0 to 255 and alpha 0 to 1).
-fn ops(shape: &Shape) -> Vec<(bool, f32, [f32; 4])> {
+pub(super) fn ops(shape: &Shape) -> Vec<(bool, f32, [f32; 4])> {
     let text = format!("{shape:?}");
     let number = |s: &str, key: &str| -> f32 {
         let at = s.find(key).unwrap_or_else(|| panic!("{key} in {s}")) + key.len();
@@ -169,5 +169,92 @@ fn a_screens_glass_is_its_body_hue_dark_below_and_lit_above_with_no_bar() {
     assert!(
         !format!("{shape:?}").contains(&glare),
         "the old glare bar is drawn"
+    );
+}
+
+/// The pearl ghost's screen face at 160 points, drawn from `snap` after `pose` has had its way with it.
+fn screen_face_posed(pose: impl Fn(&mut BotSnapshot)) -> String {
+    let mut snap = still_snapshot(true, false);
+    pose(&mut snap);
+    format!(
+        "{:?}",
+        draw_bot_face_shape(&BotDrawSpec {
+            shape: "ghost",
+            face: BotFace::Eyes,
+            hue: "pearl",
+            size: 160.0,
+            light_theme: false,
+            presence: None,
+            ring: false,
+            snap: &snap,
+        })
+    )
+}
+
+#[test]
+fn a_screen_moves_only_as_its_head_turns_never_with_its_look() {
+    // case: Bot.tsx:1482 -- a screen's eyes are laid out with `look = { x: 0, y: lag.y / 0.5 }`: the rig's own look
+    // never reaches them, and its look turns the head instead (screenPose, Bot.tsx:1733).
+    let at_rest = screen_face_posed(|_| {});
+    let looking = screen_face_posed(|s| {
+        s.pose.look_x = 1.0;
+        s.pose.look_y = -0.8;
+    });
+    assert_eq!(
+        looking, at_rest,
+        "a screen's glass and eyes slid with the rig's look"
+    );
+    // Control: a turn of the head does move them.
+    let turned = screen_face_posed(|s| s.pose.yaw = 0.3);
+    assert_ne!(turned, at_rest);
+
+    // The glass lit as it powers on fills the same outline, still: Bot.tsx:1222 lights it inside the glass.
+    let booting = |s: &mut BotSnapshot| {
+        s.s_seconds = 1.0;
+        s.power_on = Some(PowerOnLight {
+            eyes: 0.0,
+            width: 1.0,
+            height: 0.5,
+            alpha: 0.5,
+        });
+    };
+    let lit_at_rest = screen_face_posed(booting);
+    let lit_looking = screen_face_posed(|s| {
+        booting(s);
+        s.pose.look_x = 1.0;
+        s.pose.look_y = -0.8;
+    });
+    assert_eq!(
+        lit_looking, lit_at_rest,
+        "the glass lit at power on slid with the rig's look"
+    );
+    // Control: the power-on light is drawn at all.
+    assert_ne!(lit_at_rest, at_rest);
+}
+
+#[test]
+fn a_small_screens_rim_is_one_smooth_edge_not_a_ring_of_slivers() {
+    // case: Bot.tsx:1219 -- the rim is a 1.6-unit line in white at 0.16, clipped to the glass. At 32 points its
+    // visible half is about a pixel wide; filled as a ring, rune cut it into slivers and the edge came out speckled.
+    let face = screen_face("ghost", "pearl", 32.0);
+    let fills: Vec<[f32; 4]> = ops(&face)
+        .into_iter()
+        .filter(|(stroke, _, _)| !stroke)
+        .map(|(_, _, c)| c)
+        .collect();
+    let rim = |c: &[f32; 4]| (0..3).all(|i| c[i] > 254.0) && (c[3] - 41.0 / 255.0).abs() < 0.005;
+    let rims: Vec<usize> = fills
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| rim(c))
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(rims.len(), 1, "the rim is laid once, over the whole glass");
+    // Under the glass's bands, which cover all of it but its edge.
+    let opaque_after = fills[rims[0] + 1..].iter().filter(|c| c[3] > 0.99).count();
+    // Control: the bands are there to cover it, six at the least.
+    assert!(
+        opaque_after >= 6,
+        "{opaque_after} opaque fills after the rim"
     );
 }

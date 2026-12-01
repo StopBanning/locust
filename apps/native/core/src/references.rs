@@ -232,6 +232,11 @@ pub fn bind(store: &Store, mission: &str, previous: Option<&str>, ids: &[String]
 
 /// set: change a conversation's references from its chips, before its next turn.
 pub fn set(store: &Store, mission: &str, ids: &[String]) -> Result<(), String> {
+    set_saving(store, mission, ids, |index| store.save_json(FILE, index))
+}
+
+/// The separate write seam also lets tests refuse the first save before any cache cleanup.
+fn set_saving(store: &Store, mission: &str, ids: &[String], mut save: impl FnMut(&Value) -> Result<(), String>) -> Result<(), String> {
     let _w = crate::invariants::lock(&WRITES);
     let mut s = load(store)?;
     checked(&s, ids)?;
@@ -240,8 +245,10 @@ pub fn set(store: &Store, mission: &str, ids: &[String]) -> Result<(), String> {
     s["turns"][&root] = json!(root);
     s["turns"][mission] = json!(root);
     s["conversations"][&root] = json!(ids);
+    // Electron conversation-references.ts:242–252: put the new list on disk before moving any old copy.
+    save(&s)?;
     collect(store, &mut s, &before);
-    store.save_json(FILE, &s)
+    save(&s)
 }
 
 /// forget: drop references for deleted-for-good missions and collect unused items.

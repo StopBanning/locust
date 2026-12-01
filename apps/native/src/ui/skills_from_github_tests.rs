@@ -9,7 +9,7 @@ use crate::settings_pages::SettingsPageId;
 use rune::{Env, Runtime};
 use serde_json::json;
 
-struct Temp(std::path::PathBuf);
+pub(super) struct Temp(std::path::PathBuf);
 impl Drop for Temp {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
@@ -19,7 +19,7 @@ impl Drop for Temp {
 const SHA: &str = "cccccccccccccccccccccccccccccccccccccccc";
 
 /// A pack with one skill that runs a script and one GitHub would not let Claude Code take.
-struct Pack;
+pub(super) struct Pack;
 impl HttpClient for Pack {
     fn send(&self, req: HttpRequest) -> Result<HttpResponse, String> {
         let files = [("skills/review/SKILL.md", "---\ndescription: Review it.\n---\n"), ("skills/review/scripts/check.py", "print(1)"), ("skills/bad name/SKILL.md", "held")];
@@ -42,24 +42,25 @@ impl HttpClient for Pack {
     }
 }
 
-fn page(s: State) -> Runtime<State> {
+pub(super) fn page(s: State) -> Runtime<State> {
     let mut s = s;
+    s.browser.initialized = true;
     s.settings_panel.open = true;
     s.settings_panel.page = Some(SettingsPageId::Teammates);
     let mut rt = Runtime::new(s, crate::view, (1400.0, 6000.0), Env::new(true, 1.0));
     rt.frame(0.0);
     rt
 }
-fn words(rt: &Runtime<State>) -> String {
+pub(super) fn words(rt: &Runtime<State>) -> String {
     rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| e.text).collect::<Vec<_>>().join(" | ")
 }
-fn click(rt: &mut Runtime<State>, key: &str) {
+pub(super) fn click(rt: &mut Runtime<State>, key: &str) {
     let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no {key} on screen"));
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(0.0);
 }
-fn settle(rt: &mut Runtime<State>) {
+pub(super) fn settle(rt: &mut Runtime<State>) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let mut answered = false;
     while !answered {
@@ -69,7 +70,7 @@ fn settle(rt: &mut Runtime<State>) {
         rt.frame(0.016);
     }
 }
-fn with_store() -> (Temp, State) {
+pub(super) fn with_store() -> (Temp, State) {
     let root = std::env::temp_dir().join(format!("locust-skills-shelf-{}-{}", std::process::id(), locust_core::invariants::unique_nanos()));
     std::fs::create_dir_all(root.join("electron")).unwrap();
     let store = locust_core::store::Store::new(root.join("native"), root.join("electron")).unwrap();
@@ -78,6 +79,7 @@ fn with_store() -> (Temp, State) {
     (Temp(root), s)
 }
 
+// case: a kept pack says how many of its files run, in a sentence that agrees
 #[test]
 fn a_kept_pack_says_how_many_of_its_files_run_in_a_sentence_that_agrees() {
     assert_eq!(files_that_run(1), "1 file that runs");
@@ -99,6 +101,7 @@ fn a_kept_pack_says_how_many_of_its_files_run_in_a_sentence_that_agrees() {
     assert!(words(&page(s)).contains("1 skill · 1 file that runs"));
 }
 
+// case: the popular shelf shows five packs and opens the existing Look before any Keep
 #[test]
 fn the_popular_shelf_shows_five_packs_and_opens_the_existing_look_before_any_keep() {
     let (_t, s) = with_store();
@@ -114,7 +117,7 @@ fn the_popular_shelf_shows_five_packs_and_opens_the_existing_look_before_any_kee
     click(&mut rt, "skills-repo-mattpocock/skills");
     assert_eq!(rt.state.skills_from_github.opened, ["https://github.com/mattpocock/skills"]);
     // The tile looks, and only looks: every offered skill is picked, ready for Keep, and nothing is kept.
-    use_client(Arc::new(Pack));
+    rt.update(|s, _| s.skills_from_github.client = Some(Arc::new(Pack)));
     click(&mut rt, "skills-pack-mattpocock/skills");
     settle(&mut rt);
     let preview = rt.state.skills_from_github.preview.clone().expect("a look");
@@ -134,6 +137,7 @@ fn the_popular_shelf_shows_five_packs_and_opens_the_existing_look_before_any_kee
     assert!(words(&rt).contains("1 skill · 1 file that runs"));
 }
 
+// case: the new-this-week row uses the same tile and says how long each pack has been climbing
 #[test]
 fn the_new_this_week_row_uses_the_same_tile_and_says_how_long_each_pack_has_been_climbing() {
     let shown = words(&page(State::default()));
@@ -151,6 +155,7 @@ fn the_new_this_week_row_uses_the_same_tile_and_says_how_long_each_pack_has_been
     }
 }
 
+// case: every file that runs is named before keeping even when a skill has more than four scripts
 #[test]
 fn every_file_that_runs_is_named_before_keeping_even_when_a_skill_has_more_than_four_scripts() {
     assert_eq!(runs_text(&["a.sh", "b.py", "c.js", "d.exe", "e.ps1"]).as_deref(), Some("Runs: a.sh, b.py, c.js, d.exe, e.ps1"));
@@ -170,7 +175,7 @@ fn a_repository_of_your_own_is_pasted_in_the_box_and_only_looked_at() {
     // Look does nothing with the box empty.
     click(&mut rt, "skills-look");
     assert_eq!(rt.state.skills_from_github.busy, None);
-    use_client(Arc::new(Pack));
+    rt.update(|s, _| s.skills_from_github.client = Some(Arc::new(Pack)));
     click(&mut rt, "skills-link");
     rt.paste("https://github.com/mattpocock/skills");
     rt.frame(0.0);
@@ -225,7 +230,7 @@ fn look_button(rt: &Runtime<State>) -> Option<String> {
 fn a_tile_and_look_for_changes_name_the_pack_in_the_box_and_a_keep_empties_it() {
     let (_t, s) = with_store();
     let mut rt = page(s);
-    use_client(Arc::new(Pack));
+    rt.update(|s, _| s.skills_from_github.client = Some(Arc::new(Pack)));
     assert_eq!(look_button(&rt).as_deref(), Some("Look"));
     click(&mut rt, "skills-pack-mattpocock/skills");
     assert_eq!(rt.state.skills_from_github.link.text, "mattpocock/skills", "the tile names its pack in the box");

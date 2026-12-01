@@ -388,3 +388,6 @@ fn reopening_a_replaced_workbook_shows_its_new_first_sheet() {
     select_notes(&mut reopened);
     assert_eq!(at(&reopened, "sheet/A1/text").as_deref(), Some("Revised notes"));
 }
+
+#[path = "sheet54_port_tests.rs"]
+mod sheet54_port_tests;

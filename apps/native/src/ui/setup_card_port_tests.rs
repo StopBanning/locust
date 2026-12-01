@@ -1,0 +1,252 @@
+//! TeammateSetup.tsx: exercise the mounted Setup panel against the pinned renderer's cases and CSS.
+use super::*;
+use locust_core::teammate_setup::{
+    FolderKind, FolderSetup, LastTurnSetup, MemorySetup, PersonalSkillsSetup, RuntimeFileSetup, SkillsSetup,
+};
+use rune::{Env, Runtime};
+
+const ID: &str = "tm_ada";
+const MODEL: &str = "Claude Code / Haiku 5.5 · Auto";
+const PROBLEM: &str = "This teammate’s setup could not be read. Nothing was changed.";
+
+fn ada() -> Teammate {
+    Teammate {
+        id: ID.into(), name: "Ada".into(), role: "Research & Briefs".into(), runtime: Some("claude".into()),
+        model: Some("haiku".into()), account: None, busy: false, runs_in: "auto".into(), folder: None,
+    }
+}
+
+fn card() -> SetupCard {
+    SetupCard {
+        opening: std::sync::Arc::new(()), teammate_id: ID.into(), name: "Ada".into(), runtime_display: "Claude Code".into(),
+        model_line: MODEL.into(), setup: None, problem: None,
+    }
+}
+
+// a-teammates-setup-is-one-command-away.test.tsx:13–29, the same fixture.
+fn setup() -> TeammateSetup {
+    TeammateSetup {
+        teammate_id: ID.into(),
+        folder: FolderSetup { name: "locust".into(), kind: FolderKind::Project },
+        locust_md: None,
+        runtime_file: Some(RuntimeFileSetup { name: "CLAUDE.md".into(), lines: Some(3) }),
+        group: None,
+        instructions: 49,
+        about_you: true,
+        memory: MemorySetup { on: false, count: 0 },
+        skills: Some(SkillsSetup {
+            own: vec!["evidence-first".into()], project: 2, project_folders: Vec::new(),
+            personal: PersonalSkillsSetup { count: 5, lent: true, found_itself: false }, library: 0,
+        }),
+        connectors: Some(vec!["Gmail".into()]),
+        lessons: 0,
+        last_turn: Some(LastTurnSetup { version: Some("2.1.310".into()), tools: Some(21), skills: Some(8), mcp_servers: None, agents: None }),
+    }
+}
+
+fn state(open: Option<SetupCard>) -> State {
+    let mut s = State::default();
+    s.home.home_open = false;
+    s.teammates.push(ada());
+    s.selected = 0;
+    s.conversations.insert(ID.into(), Conversation::default());
+    s.setup_card = open;
+    s
+}
+
+fn draw(s: State) -> Runtime<State> {
+    let mut rt = Runtime::new(s, crate::view, (1100.0, 720.0), Env::new(true, 1.0));
+    settle(&mut rt);
+    rt
+}
+
+fn settle(rt: &mut Runtime<State>) {
+    for _ in 0..25 { rt.frame(0.016); }
+}
+
+fn item(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
+    rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("{key} is not drawn"))
+}
+
+fn seen(rt: &Runtime<State>) -> String {
+    rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| e.text).collect::<Vec<_>>().join("\n")
+}
+
+fn queue_press(rt: &mut Runtime<State>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} is not drawn"));
+    assert!(rt.element_at(x, y).is_some_and(|hit| hit.key() == Some(key) || hit.path().contains(key)),
+        "press must hit the actual {key} control");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+}
+
+// case: says the model first, then each layer under its section
+#[test]
+fn says_the_model_first_then_each_layer_under_its_section() {
+    let mut c = card();
+    c.setup = Some(setup());
+    let rt = draw(state(Some(c)));
+    let said = seen(&rt);
+    assert_eq!(item(&rt, "setup-card").label.as_deref(), Some("Ada’s setup"));
+    assert!(said.find(MODEL).unwrap() < said.find("Every turn").unwrap());
+    for expected in ["Every turn", "When the work matches", "Only when you tune it", "Its last turn here",
+        "3 lines, read by Claude Code itself", "evidence-first", "5 skills", "On: Gmail", "21 tools, 8 skills"] {
+        assert!(said.contains(expected), "{expected} missing from {said}");
+    }
+    assert_eq!(item(&rt, "setup-edit").label.as_deref(), Some("Edit teammate"));
+}
+
+// case: opens before a teammate’s first turn too, for the teammate the box is addressed to (0.813)
+#[test]
+fn opens_before_a_teammates_first_turn_for_the_teammate_the_box_addresses() {
+    let mut rt = draw(state(None));
+    assert!(rt.state.conversations[ID].turns.is_empty());
+    queue_press(&mut rt, "composer");
+    settle(&mut rt);
+    rt.paste("/setup");
+    rt.frame(0.016);
+    rt.key(rune::Key::Enter.into());
+    settle(&mut rt);
+    assert_eq!(rt.state.setup_card.as_ref().map(|c| c.teammate_id.as_str()), Some(ID));
+    assert!(rt.state.conversations[ID].turns.is_empty(), "/setup does not start a run");
+    assert_eq!(item(&rt, "setup-card").label.as_deref(), Some("Ada’s setup"));
+}
+
+// case: says it is reading, or why it could not, and nothing else
+#[test]
+fn says_it_is_reading_or_why_it_could_not_and_nothing_else() {
+    let mut c = card();
+    let loading = draw(state(Some(c.clone())));
+    assert_eq!(item(&loading, "setup-reading").role, "status");
+    assert!(seen(&loading).contains("Reading what shapes Ada’s turns…"));
+    assert!(!seen(&loading).contains("Every turn"));
+    c.problem = Some(PROBLEM.into());
+    let failed = draw(state(Some(c)));
+    let error = item(&failed, "setup-error");
+    assert_eq!(error.role, "alert");
+    assert_eq!(error.text.as_deref(), Some(PROBLEM));
+    assert_eq!(error.text_color, Some(color("#ee9188"))); // Electron tokens.css:310, --lc-red-text (dark).
+    assert!(!seen(&failed).contains("Every turn"));
+    assert!(!seen(&failed).contains("Reading what shapes"));
+}
+
+// Electron has no CSS dimensions case. shell.css:10705–10783,11262–11340,25083–25087 at 3f8b2e0b2.
+#[test]
+fn the_mounted_frame_has_the_electron_header_fact_cells_and_footer() {
+    // Choose a short value so the 14px / 21px row at our narrower mount measures one text line.
+    // The named Electron case still measures the full model label separately.
+    let mut c = card();
+    c.model_line = "Haiku".into();
+    let rt = draw(state(Some(c)));
+    let frame = item(&rt, "setup-card");
+    let head = item(&rt, "setup-head");
+    let close = item(&rt, "setup-close");
+    let foot = item(&rt, "setup-foot");
+    let ghost = item(&rt, "setup-close-foot");
+    let edit = item(&rt, "setup-edit");
+    let model = item(&rt, "setup-model");
+    let fact = item(&rt, "setup-model-row-0");
+    let label = item(&rt, "setup-model-label-0");
+    assert_eq!(frame.role, "dialog");
+    assert_eq!(frame.radius, 14.0);
+    assert_eq!(frame.fill, color("#1b1e1f"));
+    assert_eq!(frame.border_width, 1.0);
+    assert_eq!(head.rect[3], 56.0);
+    assert_eq!(head.border_width, 1.0);
+    assert_eq!(close.rect[2..], [28.0, 28.0]);
+    assert_eq!(close.label.as_deref(), Some("Close"));
+    assert_eq!(model.radius, 7.0);
+    assert_eq!(model.border_width, 1.0);
+    assert_eq!(model.fill, color("#191c1d"));
+    assert_eq!(label.rect[3], 21.0);
+    assert_eq!(fact.rect[3], 4.0 + 21.0 + 4.0);
+    assert!((label.rect[2] - 120.0).abs() < 0.5, "120px minimum applies on the native side mount: {label:?}");
+    assert!((label.rect[0] - fact.rect[0] - 6.0).abs() < 0.5);
+    assert_eq!(ghost.rect[3], 32.0);
+    assert_eq!(edit.rect[3], 32.0);
+    assert_eq!(foot.border_width, 1.0);
+    assert!((edit.rect[0] - (ghost.rect[0] + ghost.rect[2]) - 10.0).abs() < 0.5);
+    assert!((foot.rect[0] + foot.rect[2] - (edit.rect[0] + edit.rect[2]) - 16.0).abs() < 0.5);
+}
+
+// No Electron press cases; follow TeammateSetup.tsx:29,57,58 and App.tsx:11606.
+#[test]
+fn the_header_close_closes_setup_without_opening_the_teammate_form() {
+    let mut rt = draw(state(Some(card())));
+    queue_press(&mut rt, "setup-close");
+    settle(&mut rt);
+    assert!(rt.state.setup_card.is_none());
+    assert!(!rt.state.people_panel.form_open);
+}
+
+#[test]
+fn the_footer_close_closes_setup_without_opening_the_teammate_form() {
+    let mut rt = draw(state(Some(card())));
+    queue_press(&mut rt, "setup-close-foot");
+    settle(&mut rt);
+    assert!(rt.state.setup_card.is_none());
+    assert!(!rt.state.people_panel.form_open);
+}
+
+#[test]
+fn edit_opens_the_form_without_saving_a_teammate() {
+    struct Profile(std::path::PathBuf);
+    impl Drop for Profile {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+    let dir = Profile(std::env::temp_dir().join(format!("locust-setup-port-{}", locust_core::invariants::unique_nanos())));
+    let store = Store::new(dir.0.join("native"), dir.0.join("electron")).unwrap();
+    let before = serde_json::json!({
+        "schemaVersion": 1, "missionOwners": {}, "settings": {},
+        "teammates": [{"teammateId": ID, "name": "Ada", "role": "Research & Briefs", "createdAt": "2026-09-16T08:00:00.000Z"}],
+    });
+    store.save_json("teammates.json", &before).unwrap();
+    let mut s = state(Some(card()));
+    s.data = Some(store.clone());
+    let path = store.root().join("teammates.json");
+    let original = std::fs::read(&path).unwrap();
+    let mut rt = draw(s);
+    queue_press(&mut rt, "setup-edit");
+    settle(&mut rt);
+    assert!(rt.state.setup_card.is_none());
+    assert!(rt.state.people_panel.form_open);
+    assert_eq!(rt.state.people_panel.entry["teammateId"], ID);
+    assert_eq!(std::fs::read(path).unwrap(), original, "Edit only opens a form; it does not write the teammate");
+}
+
+#[test]
+fn an_old_edit_press_does_not_open_the_form_for_a_new_setup() {
+    let mut rt = draw(state(Some(card())));
+    // Install a new opening for the same teammate, then press the still-mounted old button.
+    rt.state.setup_card = Some(card());
+    queue_press(&mut rt, "setup-edit");
+    settle(&mut rt);
+    assert!(rt.state.setup_card.is_some());
+    assert!(!rt.state.people_panel.form_open);
+}
+
+#[test]
+fn a_removed_teammates_old_edit_press_cannot_open_a_create_form() {
+    let mut rt = draw(state(Some(card())));
+    rt.state.teammates.clear();
+    queue_press(&mut rt, "setup-edit");
+    settle(&mut rt);
+    assert!(!rt.state.people_panel.form_open);
+}
+
+// Electron useModal.ts:48–89. No renderer case drives the keyboard.
+#[test]
+fn setup_traps_keyboard_focus_and_escape_dismisses_it() {
+    let mut rt = draw(state(Some(card())));
+    assert!(item(&rt, "composer").inert, "the conversation cannot take input behind setup");
+    for _ in 0..4 {
+        rt.key(rune::Key::Tab.into());
+        settle(&mut rt);
+        assert!(rt.elements().into_iter().any(|e| e.focused && e.key.as_deref().is_some_and(|key| key.starts_with("setup-"))));
+    }
+    rt.key(rune::Key::Escape.into());
+    settle(&mut rt);
+    assert!(rt.state.setup_card.is_none());
+    assert!(!item(&rt, "composer").inert);
+}
