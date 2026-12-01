@@ -49,7 +49,9 @@ pub(crate) fn view(s: &crate::State, mission: Option<&str>, p: &crate::Palette) 
     let summary = memory_card_summary(&lines);
     let chevron = if open { &crate::look::icons::CHEVRON_DOWN } else { &crate::look::icons::CHEVRON_RIGHT };
     let toggle = key.clone();
+    let toggle_mission = mission.to_owned();
     let enter = key.clone();
+    let enter_mission = mission.to_owned();
     let head = row()
         .key(format!("memory-card-head-{mission}"))
         .w_full()
@@ -81,14 +83,14 @@ pub(crate) fn view(s: &crate::State, mission: Option<&str>, p: &crate::Palette) 
         // A native button participates in Tab order and wears the keyboard-only focus ring (tokens.css:1003-1016).
         .focusable(true)
         .focus_ring(2.0, 2.0, l.c("focus-ring"))
-        .on_press(move |s: &mut State| toggle_open(s, &toggle))
+        .on_press(move |s: &mut State| toggle_open(s, &toggle_mission, &toggle))
         .on_key(move |s: &mut State, event, tx| {
             // Rune dispatches Space through on_press, but Enter otherwise goes to the default button.
             if event.key != rune::Key::Enter || event.mods != rune::Mods::default() {
                 return false;
             }
             if !tx.key_repeat() {
-                toggle_open(s, &enter);
+                toggle_open(s, &enter_mission, &enter);
             }
             true
         });
@@ -102,6 +104,7 @@ pub(crate) fn view(s: &crate::State, mission: Option<&str>, p: &crate::Palette) 
     if open {
         let mut list = col()
             .key(format!("memory-card-list-{mission}"))
+            .role("list")
             .w_full()
             .pt(l.t.px("space-1"))
             .pr(l.t.px("space-4"))
@@ -114,16 +117,13 @@ pub(crate) fn view(s: &crate::State, mission: Option<&str>, p: &crate::Palette) 
             let words = format!("{prefix}{}{}", line.text, if proposed { WAITING } else { "" });
             let mut drawn = text(words.clone())
                 .key(format!("memory-card-line-{mission}-{at}"))
+                .role("listitem")
                 // Unlike its activity button, the list inherits body's 13.5px (shell.css:24-31,3925-3937).
                 .font(crate::look::type_::REPLY_LIST)
                 .color(l.c(if proposed { "text-muted" } else { "text-primary" }))
                 .w_full()
                 .wrap();
-            if let Some((span, style)) = waiting_span(&words, &l) {
-                let mut meta = rune::Span::new(span.start, span.end).size(style.size).color(style.color);
-                if style.mono {
-                    meta = meta.mono();
-                }
+            if let Some(meta) = proposal_meta(&words, proposed, &l) {
                 drawn = drawn.spans(vec![meta]);
             }
             list = list.child(drawn);
@@ -133,7 +133,15 @@ pub(crate) fn view(s: &crate::State, mission: Option<&str>, p: &crate::Palette) 
     Some(card)
 }
 
-fn toggle_open(s: &mut crate::State, key: &str) {
+fn toggle_open(s: &mut crate::State, mission: &str, key: &str) {
+    // A memory can disappear before the old button's release reaches Rune.
+    // Do not open a disclosure that would not be here if we redrew it now.
+    let present = s.people_panel.memories["memories"].as_array().is_some_and(|memories| {
+        memories.iter().any(|item| item["missionId"].as_str() == Some(mission))
+    });
+    if !present {
+        return;
+    }
     let open = s.activity_open.entry(key.to_owned()).or_default();
     *open = !*open;
 }
@@ -151,7 +159,23 @@ pub(crate) struct WaitingStyle {
 /// Where a line's waiting words are, and how they are set: the rail's mono caption, muted.
 pub(crate) fn waiting_span(line: &str, l: &crate::look::controls::Look) -> Option<(std::ops::Range<usize>, WaitingStyle)> {
     let start = line.strip_suffix(WAITING).map(str::len)?;
-    Some((start..line.len(), WaitingStyle { mono: true, size: l.t.px("text-mono-caption"), color: l.c("text-muted") }))
+    let face = crate::look::type_::SIDEBAR_MONO_CAPTION;
+    Some((start..line.len(), WaitingStyle {
+        mono: matches!(face.family, rune::Family::Mono),
+        size: face.size,
+        color: l.c("text-muted"),
+    }))
+}
+
+/// MemoryCard.tsx:96 attaches separate rail metadata only to proposals, not to a saved sentence
+/// that happens to end in the same words.
+fn proposal_meta(words: &str, proposed: bool, l: &crate::look::controls::Look) -> Option<rune::Span> {
+    if !proposed {
+        return None;
+    }
+    let (span, style) = waiting_span(words, l)?;
+    let meta = rune::Span::new(span.start, span.end).size(style.size).color(style.color);
+    Some(if style.mono { meta.mono() } else { meta })
 }
 
 pub(crate) fn memories_of_conversation(memories: &[Value], turns: &HashSet<String>) -> Vec<MemoryCardLine> {

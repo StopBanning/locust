@@ -247,3 +247,57 @@ fn the_current_turns_call_site_mounts_a_working_memory_disclosure() {
     click(&mut rt, HEAD);
     assert_eq!(shown(&rt, FIRST).text.as_deref(), Some("Tests run with pnpm test."));
 }
+
+#[test]
+fn the_open_note_is_a_read_only_list_of_memories() {
+    // Electron has no measuring case for the semantic list: MemoryCard.tsx:75–99, shell.css:3925–3937.
+    assert!(CARD.contains("<ul className=\"lc-memorycard__list\">"));
+    assert!(CARD.contains("className={`lc-memorycard__line"));
+    let mut rt = card(vec![line("Tests run with pnpm test.", "Yurt", "kept"), proposed("Deploy on Thursdays.")], 720.0);
+    let before = rt.state.people_panel.memories.clone();
+    click(&mut rt, HEAD);
+    let list = shown(&rt, "memory-card-list-mission_2");
+    assert_eq!(list.role, "list");
+    for key in [FIRST, SECOND] {
+        let item = shown(&rt, key);
+        assert_eq!(item.role, "listitem");
+        assert!(!item.focusable, "an item is a note, not a Keep or Forget control");
+    }
+    assert_eq!(rt.elements().iter().filter(|e| !e.exiting && e.role == "button").count(), 1);
+    assert_eq!(rt.state.people_panel.memories, before, "opening the note cannot keep or forget anything");
+}
+
+#[test]
+fn a_kept_sentence_cannot_be_mistaken_for_the_proposals_mono_caption() {
+    // Electron has no measuring case for the inline caption: MemoryCard.tsx:96, shell.css:9461–9466.
+    assert!(CARD.contains("line.status === 'proposed' && <span className=\"lc-rail__meta\">"));
+    let literal = "A quoted label · waiting for you on the Memory screen";
+    let mut rt = card(vec![line(literal, "Yurt", "kept"), proposed("Deploy on Thursdays.")], 720.0);
+    click(&mut rt, HEAD);
+    let saved = shown(&rt, FIRST).text.unwrap();
+    let pending = shown(&rt, SECOND).text.unwrap();
+    assert_eq!(saved, literal);
+    let l = crate::look::controls::Look::new(true);
+    assert!(proposal_meta(&saved, false, &l).is_none(), "the saved sentence has no special caption");
+    let meta = proposal_meta(&pending, true, &l).expect("the proposal's reply needs its own caption");
+    assert_eq!(&pending[meta.start as usize..meta.end as usize], WAITING);
+    assert!(meta.mono);
+    assert_eq!(meta.color, Some(l.c("text-muted")));
+    near(meta.size.unwrap(), px(declaration(".lc-rail__meta", "font-size")));
+}
+
+#[test]
+fn a_release_after_the_last_memory_is_gone_does_not_open_the_old_disclosure() {
+    // MemoryCard.tsx:65–66 unmounts the disclosure as soon as nothing is left.
+    let mut rt = card(vec![proposed("Deploy on Thursdays.")], 720.0);
+    let [x, y, w, h] = shown(&rt, HEAD).rect;
+    rt.pointer_down(x + w * 0.5, y + h * 0.5);
+    rt.state.people_panel.memories = json!({"memories": []});
+    // Deliberately release over the still-painted button, without another frame.
+    rt.pointer_up(x + w * 0.5, y + h * 0.5);
+    // A frame dispatches the queued release against the old drawing before it commits the new one.
+    settle(&mut rt);
+    assert!(!rt.state.activity_open.contains_key(BASE));
+    assert_eq!(rt.state.people_panel.memories, json!({"memories": []}));
+    assert!(node(&rt, HEAD).is_none());
+}
