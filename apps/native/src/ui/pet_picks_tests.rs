@@ -32,12 +32,19 @@ fn text_of(rt: &rune::Runtime<State>) -> String {
     rt.accessibility_json().to_string()
 }
 
+// case: offers exactly the pets Locust offers, under the bots, and no gallery (0.564)
 #[test]
 fn offers_exactly_the_pets_locust_offers_under_the_bots_and_no_gallery() {
     let rt = render(form(None));
     let tiles = radios_in(&rt, "team-pets");
     let names: Vec<&str> = tiles.iter().filter_map(|t| t["name"].as_str()).collect();
     assert_eq!(names, PET_PICKS.iter().map(|(_, name, _)| *name).collect::<Vec<_>>());
+    // Electron shared/pet-picks.ts:32–52. Do not read the expected catalogue from the Rust picker.
+    assert_eq!(names, [
+        "Luna TechBot", "Pixel Terminal", "智屏小司令", "Reaper", "Glitchcat", "Dot", "Brew", "Rainbow Terminal Cat",
+        "TmuxAI Official", "Meowbyte", "Robot", "Astro Bot", "Meowbot", "Bitty", "Cloud Puff", "Nori", "Bankr",
+        "Cabin", "Dumpster Fire", "Macintosh", "Codex Buddy",
+    ]);
     let all = text_of(&rt);
     assert!(!all.contains("Browse the gallery") && !all.contains("Search pets"));
     assert!(!all.contains("team-pet-hoodie-cat"), "no bundled Hoodie Cat tile");
@@ -48,6 +55,7 @@ fn offers_exactly_the_pets_locust_offers_under_the_bots_and_no_gallery() {
     assert!(all.contains("Rights stay with each pet\u{2019}s maker."));
 }
 
+// case: keeps a pet the teammate already wears that is not offered, shown as chosen
 #[test]
 fn keeps_a_pet_the_teammate_already_wears_that_is_not_offered_shown_as_chosen() {
     let rt = render(form(Some(wearing_cat())));
@@ -55,14 +63,20 @@ fn keeps_a_pet_the_teammate_already_wears_that_is_not_offered_shown_as_chosen() 
     assert_eq!(radios_in(&rt, "team-pets").len(), PET_PICKS.len() + 1);
 }
 
+// case: under a pet, steps the face choice aside and shows plain colours
 #[test]
 fn under_a_pet_steps_the_face_choice_aside_and_shows_plain_colours() {
     let rt = render(form(Some(wearing_cat())));
     assert!(!text_of(&rt).contains("\"team-look-face\""), "no Face choice under a pet");
     // No bot tile is the chosen one while a pet is worn.
     assert!(checked_in(&rt, "team-look-grid").is_empty());
+    // Electron shell.css:11069–11075 uses a 24px circle, not a tinted face.
+    let lime = element(&rt, "team-hue-lime");
+    assert!(rt.elements().iter().any(|child| child.path == format!("{}/#0", lime.path)
+        && child.rect[2..] == [24.0, 24.0] && child.radius == 12.0 && child.fill.a == 1.0));
 }
 
+// case: keeps the face choice for a bot
 #[test]
 fn keeps_the_face_choice_for_a_bot() {
     let rt = render(form(Some(json!({"headwear": 1, "accessory": 2, "mouth": 3, "bot": {"shape": "droid", "face": "eyes"}}))));
@@ -206,4 +220,188 @@ fn codexs_pets_and_a_worn_pet_not_offered_follow_the_picks_and_say_where_they_co
     assert_eq!(tiles.len(), PET_PICKS.len() + 1);
     let last = tiles.last().unwrap();
     assert_eq!((last["name"].as_str(), last["description"].as_str()), (Some("Mochi"), Some("Mochi, from Codex")));
+}
+
+
+fn element(rt: &rune::Runtime<State>, key: &str) -> rune::ElementInfo {
+    rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("missing {key}"))
+}
+
+fn press(rt: &mut rune::Runtime<State>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.016);
+}
+
+// PetPicks.tsx:211–216. The installed tile wears immediately; it does not install or save a teammate.
+#[test]
+fn pressing_a_real_installed_pet_changes_only_the_draft_look() {
+    let mut s = form(None);
+    s.pet_picks.installed = Some(vec![pet(PetSource::Gallery, "reaper", "Reaper")]);
+    let saved = s.people_panel.team.clone();
+    let mut rt = render(s);
+    press(&mut rt, "team-pet-reaper");
+    assert_eq!(rt.state.people_panel.entry["avatar"]["pet"], json!({"source":"gallery","id":"reaper"}));
+    assert_eq!(rt.state.people_panel.team, saved);
+    assert_eq!(rt.state.pet_picks.adding, None);
+    assert_eq!(element(&rt, "team-pets-caption").text.as_deref(), Some("Reaper, from openpets.dev"));
+}
+
+#[test]
+fn an_old_pet_tile_does_not_change_the_look_when_a_download_started() {
+    let mut s = form(None);
+    s.pet_picks.installed = Some(vec![pet(PetSource::Gallery, "reaper", "Reaper")]);
+    let before = s.people_panel.entry["avatar"].clone();
+    let mut rt = render(s);
+    // The old tile is still on screen. CSS disables it in the *next* frame.
+    rt.update(|s, _| s.pet_picks.adding = Some("pixel-terminal".into()));
+    press(&mut rt, "team-pet-reaper");
+    assert_eq!(rt.state.people_panel.entry["avatar"], before);
+    rt.settle_all();
+    rt.frame(0.0);
+    let other = element(&rt, "team-pet-reaper");
+    assert!(!other.focusable);
+    assert!((other.opacity - 0.55).abs() < 0.001);
+}
+
+#[test]
+fn an_old_pet_tile_does_not_change_the_look_after_remove_some() {
+    let mut s = form(None);
+    s.pet_picks.installed = Some(vec![pet(PetSource::Gallery, "reaper", "Reaper")]);
+    let before = s.people_panel.entry["avatar"].clone();
+    let mut rt = render(s);
+    rt.update(|s, _| start_removing(s));
+    press(&mut rt, "team-pet-reaper");
+    assert_eq!(rt.state.people_panel.entry["avatar"], before);
+}
+
+// Electron had no layout case. CSS:11017–11057,11092–11125 supplies the paint and numbers.
+#[test]
+fn remove_some_uses_text_actions_and_a_red_corner_cross_on_the_ticked_real_tile() {
+    let mut rt = render(form(None));
+    let some = element(&rt, "team-pets-remove-some");
+    assert_eq!(some.border.a, 0.0);
+    assert!((some.rect[3] - 20.15).abs() < 0.02);
+    press(&mut rt, "team-pets-remove-some");
+    rt.settle_all();
+    rt.frame(0.0);
+    let disabled = element(&rt, "team-pets-remove-confirm");
+    assert!(!disabled.focusable);
+    let label = element(&rt, "team-pets-remove-confirm-label");
+    // #c7c3bc from dark tokens.css:259; the control itself has no paint.
+    let dim = rune::color::hex("#c7c3bc").unwrap().alpha(0.6);
+    assert_eq!(label.text_color, Some(dim), "{label:?}");
+    press(&mut rt, "team-pet-reaper");
+    rt.settle_all();
+    rt.frame(0.0);
+    let tile = element(&rt, "team-pet-reaper");
+    let pic = element(&rt, "team-pet-picture-reaper");
+    let placeholder = element(&rt, "team-pet-placeholder-reaper");
+    let cross = element(&rt, "team-pet-tick-reaper");
+    assert_eq!(&tile.rect[2..], &[44.0, 44.0]);
+    assert_eq!(&pic.rect[2..], &[32.0, 34.0]);
+    assert_eq!(&placeholder.rect[2..], &[22.0, 22.0]);
+    assert_eq!(placeholder.radius, 11.0);
+    let red = rune::color::hex("#ee9188").unwrap(); // dark tokens.css:310
+    assert_eq!(tile.border, red);
+    assert_eq!(cross.fill, red);
+    assert_eq!(&cross.rect[2..], &[16.0, 16.0]);
+    assert_eq!(cross.rect[1], tile.rect[1] - 4.0);
+    assert_eq!(cross.rect[0] + cross.rect[2], tile.rect[0] + tile.rect[2] + 4.0);
+}
+
+fn removal_fixture() -> (State, std::path::PathBuf) {
+    let mut s = form(None);
+    s.pet_picks.ticked = Some(vec!["reaper".into()]);
+    let root = std::env::temp_dir().join(format!("locust-pet-picks-{}", locust_core::invariants::unique_nanos()));
+    std::fs::create_dir_all(root.join("native/pets/reaper")).unwrap();
+    std::fs::create_dir_all(root.join("electron")).unwrap();
+    let store = locust_core::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+    s.pet_picks.gallery = Some(Arc::new(gallery_for(&store)));
+    (s, root)
+}
+
+// PetPicks.tsx:129–154 / :175–182. No account or network: only an isolated fake pet folder.
+#[test]
+fn pressing_remove_deletes_only_the_reviewed_unworn_pet_directory() {
+    let (s, root) = removal_fixture();
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    s.pet_picks.remove_job.set_waker(Arc::new(move || { let _ = tx.send(()); }));
+    let mut rt = render(s);
+    press(&mut rt, "team-pets-remove-confirm");
+    assert!(rt.state.pet_picks.removing, "the real press scheduled removal");
+    rx.recv_timeout(std::time::Duration::from_secs(5)).expect("the removal worker reported back");
+    let done = rt.state.pet_picks.remove_job.take().expect("one removal result");
+    assert_eq!(done.removed, ["reaper"]);
+    assert!(!root.join("native/pets/reaper").exists());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_late_remove_press_does_not_remove_a_different_ticked_set() {
+    let (s, root) = removal_fixture();
+    let mut rt = render(s);
+    rt.update(|s, _| s.pet_picks.ticked = Some(vec!["pixel-terminal".into()]));
+    press(&mut rt, "team-pets-remove-confirm");
+    assert!(!rt.state.pet_picks.removing, "a different set was not reviewed");
+    assert!(root.join("native/pets/reaper").is_dir());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_late_cancel_or_tile_press_does_not_change_a_removal_under_way() {
+    for key in ["team-pets-remove-cancel", "team-pet-reaper"] {
+        let mut s = form(None);
+        s.pet_picks.ticked = Some(vec!["reaper".into()]);
+        let mut rt = render(s);
+        rt.update(|s, _| s.pet_picks.removing = true);
+        press(&mut rt, key);
+        assert_eq!(rt.state.pet_picks.ticked, Some(vec!["reaper".into()]));
+        assert!(!element(&rt, "team-pets-remove-cancel").focusable);
+        assert!(!element(&rt, "team-pet-reaper").focusable);
+    }
+}
+
+// PetPicks.tsx:299–317: one paragraph, two button ranges. A local opener records the exact destination.
+#[test]
+fn the_credit_opens_the_gallery_and_report_without_clicking_the_caption() {
+    fn draw(_: &State, _: &mut rune::Cx<State>) -> El {
+        let l = crate::look::controls::Look::new(true);
+        col().w_full().child(credit(&l, |s, url| s.pet_picks.notice = Some(url.to_owned())))
+    }
+    let mut rt = rune::Runtime::new(State::default(), draw, (380.0, 120.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    let credit = element(&rt, "team-pets-credit");
+    assert!(credit.text.as_ref().unwrap().contains("Pets from openpets.dev, made by its community;"));
+    assert!(credit.rect[3] < 61.0, "the narrow paragraph wraps in text-height lines");
+    rt.pointer_down(2.0, 5.0);
+    rt.pointer_up(2.0, 5.0);
+    assert!(rt.state.pet_picks.notice.is_none());
+    rt.set_tab_visits_controls(true);
+    for url in ["https://openpets.dev", "mailto:admin@openpets.dev?subject=A%20pet%20on%20openpets.dev"] {
+        rt.key(rune::KeyEvent { key: rune::Key::Tab, mods: Default::default() });
+        rt.frame(0.016);
+        rt.key(rune::KeyEvent { key: rune::Key::Enter, mods: Default::default() });
+        rt.frame(0.016);
+        assert_eq!(rt.state.pet_picks.notice.as_deref(), Some(url));
+    }
+}
+
+
+// CSS:11060–11067. A shown removed tile becomes brighter under the pointer.
+#[test]
+fn a_shown_removed_pet_is_dim_until_the_pointer_reaches_it() {
+    let mut s = form(None);
+    s.pet_picks.removed = vec!["reaper".into()];
+    s.pet_picks.show_removed = true;
+    let mut rt = render(s);
+    let before = element(&rt, "team-pet-reaper");
+    assert!((before.opacity - 0.45).abs() < 0.001, "{before:?}");
+    let (x, y) = rt.find("team-pet-reaper").unwrap();
+    rt.pointer_move(x, y);
+    rt.frame(0.2);
+    let hover = element(&rt, "team-pet-reaper");
+    assert!((hover.opacity - 0.85).abs() < 0.001, "{hover:?}");
 }
