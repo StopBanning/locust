@@ -1,7 +1,7 @@
 //! The buddy's overlay: the pet in its corner, the bubble beside it, and the list or the setup panel on the side away
 //! from the screen's edge. The root has no fill, so whatever the parts leave clear stays transparent; only the parts
 //! are hit regions, so clicks anywhere else reach the apps underneath.
-use crate::buddy::{self, Panel, Shown, State, BUBBLE_W, GAP, GHOST_HUE, GHOST_PLUSH, GHOST_SHAPE, GHOST_SLOT, LIST_MAX_H, PANEL_PAD, PET, PET_KEY, ROW_H, SETUP_H};
+use crate::buddy::{self, Panel, Shown, State, BUBBLE_H, BUBBLE_W, PILL_W, GAP, GHOST_HUE, GHOST_PLUSH, GHOST_SHAPE, GHOST_SLOT, LIST_MAX_H, PANEL_PAD, PET, PET_KEY, ROW_H, SETUP_H};
 use crate::look::bot_stage::{FaceDrawing, PresenceDot};
 use crate::look::bots::bot_body::lit_bot;
 use crate::look::bots::{draw_bot_face_shape, draw_bot_shape, BotDrawSpec};
@@ -26,6 +26,11 @@ pub(crate) fn drawn_ghost() -> Option<(FaceDrawing, bool)> {
     DRAWN_GHOST.with(|drawn| drawn.borrow().clone())
 }
 
+/// The bubble's words, as Larynx's pill sets them (14-point medium), the name a step bolder, and Open's label.
+const PILL_WORDS: TextStyle = TextStyle::new(14.0, 500.0);
+const PILL_NAME: TextStyle = TextStyle::new(14.0, 600.0);
+const PILL_OPEN: TextStyle = TextStyle::new(13.0, 600.0);
+
 /// The setup panel's block of exact lines.
 const MONO: TextStyle = type_::LABEL.family(rune::Family::Named("Geist Mono"));
 
@@ -47,9 +52,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 
     // The pet sits in the corner and the bubble beside it, on the inner side.
     let pet = (s.settings.look == Look::Pet).then(|| pet(s, !cx.system_dark()));
-    let bubble = s.bubble.as_ref().map(|shown| bubble(shown, &p));
+    let bubble = s.bubble.as_ref().map(|shown| bubble(shown, &p, cx.system_dark()));
     let mut line = row().key("buddy-line").gap(GAP);
-    line = if bottom { line.items_end() } else { line.items_start() };
+    // The glass line sits level with the ghost's middle, as a word said beside it.
+    line = line.center_y();
     let parts = if right { [bubble, pet] } else { [pet, bubble] };
     let mut has_line = false;
     for part in parts.into_iter().flatten() {
@@ -117,7 +123,8 @@ fn ghost(s: &State, activity: FaceActivity, light_theme: bool) -> El {
     }
 }
 
-fn open_button(p: &Palette, key: Key) -> El {
+/// A list row's Open: a quiet square button, as the rows' other controls are.
+fn row_open_button(p: &Palette, key: Key) -> El {
     row()
         .h(28.0)
         .px(12.0)
@@ -131,28 +138,52 @@ fn open_button(p: &Palette, key: Key) -> El {
         })
 }
 
-fn bubble(shown: &Shown, p: &Palette) -> El {
-    let mut words = col()
-        .key("buddy-bubble-words")
-        .w_full()
-        .gap(4.0)
-        .child(text(shown.bubble.title.clone()).font(type_::TITLE).color(p.text).w_full().wrap())
-        .on_press(buddy::bubble_pressed);
+/// Open, the bubble's one button: it brings the session forward and closes the bubble (`open_pressed`).
+fn open_button(p: &Palette, dark: bool, key: Key) -> El {
+    let ink = if dark { Color::WHITE } else { p.text };
+    row()
+        .key("buddy-open")
+        .h(BUBBLE_H - 12.0)
+        .px(14.0)
+        .center_y()
+        .radius((BUBBLE_H - 12.0) / 2.0)
+        .fill(ink.alpha(0.16))
+        .hover(ink.alpha(0.26))
+        .child(text("Open").font(PILL_OPEN).color(ink))
+        .on_press(move |s: &mut State| {
+            buddy::open_session(s, &key);
+        })
+}
+
+/// The bubble: one line of liquid glass, as Larynx's pill is (`Pill.swift`: a 44-point capsule of clear glass, 14-point
+/// medium words). The session's name in bold, what it wants after it, and Open. Native glass shows only in the running
+/// helper; the light wash and rim stand in for it elsewhere and tint it there.
+fn bubble(shown: &Shown, p: &Palette, dark: bool) -> El {
+    let ink = if dark { Color::WHITE } else { p.text };
+    // One line has no room for the runtime's name: Claude Code is the only one the buddy hears, so the line starts at
+    // the folder ("now-coding needs you").
+    let title = shown.bubble.title.strip_prefix("Claude Code · ").unwrap_or(&shown.bubble.title).to_owned();
+    let mut words = row().key("buddy-bubble-words").gap(8.0).center_y().shrink().min_w(0.0)
+        .child(text(title).font(PILL_NAME).color(ink).single_line());
     if !shown.bubble.body.is_empty() {
-        words = words.child(text(shown.bubble.body.clone()).font(type_::BODY).color(p.secondary).w_full().wrap_anywhere().max_lines(4));
+        words = words.child(text(shown.bubble.body.clone()).font(PILL_WORDS).color(ink.alpha(0.72)).single_line().truncate().shrink().min_w(0.0));
     }
-    col()
+    row()
         .key("buddy-bubble")
-        .w(BUBBLE_W)
-        .padding(12.0)
-        .gap(8.0)
-        .radius(14.0)
-        .fill(p.raised)
-        .border(1.0, p.hairline)
-        .shadow(4.0, 16.0, Color::BLACK.alpha(0.18))
+        .h(BUBBLE_H)
+        .max_w(PILL_W)
+        .pl(18.0)
+        .pr(6.0)
+        .gap(10.0)
+        .center_y()
+        .radius(BUBBLE_H / 2.0)
+        .system_material(rune::SystemMaterial::Glass)
+        .fill(ink.alpha(if dark { 0.10 } else { 0.18 }))
+        .border(1.0, Color::WHITE.alpha(if dark { 0.22 } else { 0.5 }))
+        .shadow(6.0, 22.0, Color::BLACK.alpha(0.22))
         .hit()
         .child(words)
-        .child(row().w_full().justify_end().child(open_button(p, shown.key.clone())))
+        .child(open_button(p, dark, shown.key.clone()))
 }
 
 fn panel(key: &str, p: &Palette) -> El {
@@ -176,7 +207,7 @@ fn list(s: &State, p: &Palette) -> El {
                 .center_y()
                 .child(dot)
                 .child(text(row_line(session)).font(type_::LABEL).color(p.text).grow(1.0).shrink().truncate())
-                .child(open_button(p, session.key.clone())),
+                .child(row_open_button(p, session.key.clone())),
         );
     }
     let setup_label = if matches!(s.hooks, Status::Present { .. }) { "Remove from Claude Code…" } else { "Set up Claude Code…" };

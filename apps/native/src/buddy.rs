@@ -31,8 +31,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The pet's element key: tests and tools find the pet by it.
 pub const PET_KEY: &str = "buddy-pet";
-/// The pet, square, in points.
-pub const PET: f32 = 64.0;
+/// The pet, square, in points. 96, not 64 (Colin, 1 Dec: "a lil small"): the ghost is vector and its lit body is
+/// lit for the size it is drawn at, so it stays sharp at any size.
+pub const PET: f32 = 96.0;
 /// With no pet drawn, the buddy is Locust's own ghost with the computer face (Teammates > Look: the ghost, its face on
 /// Screen), stepped by the same rig and stage as a teammate's face.
 pub const GHOST_SHAPE: &str = "ghost";
@@ -47,9 +48,11 @@ pub const GHOST_SLOT: &str = "buddy-ghost";
 const GHOST_STEP_MS: u64 = (1000.0 / BOT_FRAMES_PER_SECOND) as u64;
 /// The bubble's and the panels' width, in points.
 pub const BUBBLE_W: f32 = 320.0;
-/// The tallest bubble: a title, four lines of body and the Open button. The overlay is sized for it; what the bubble
-/// leaves clear stays transparent and lets clicks through.
-pub const BUBBLE_H: f32 = 184.0;
+/// The bubble's widest: one line of glass hugs its words up to this, and they are cut short past it.
+pub const PILL_W: f32 = 400.0;
+/// The bubble's height: one line of glass, a capsule as Larynx's pill is (Colin, 1 Dec: style A, no close button; Open
+/// opens the session and closes the bubble).
+pub const BUBBLE_H: f32 = 44.0;
 pub const GAP: f32 = 8.0;
 /// One row of the list.
 pub const ROW_H: f32 = 40.0;
@@ -624,8 +627,8 @@ pub fn overlay_shown(s: &State) -> bool {
 pub fn overlay_size(s: &State) -> (f32, f32) {
     let pet = s.settings.look == Look::Pet;
     let bubble = s.bubble.is_some();
-    let line_w = if pet { PET } else { 0.0 } + if bubble { BUBBLE_W + if pet { GAP } else { 0.0 } } else { 0.0 };
-    let line_h = if bubble { BUBBLE_H } else if pet { PET } else { 0.0 };
+    let line_w = if pet { PET } else { 0.0 } + if bubble { PILL_W + if pet { GAP } else { 0.0 } } else { 0.0 };
+    let line_h = if bubble { BUBBLE_H } else { 0.0 }.max(if pet { PET } else { 0.0 });
     let panel_h = match s.panel {
         Panel::None => 0.0,
         // Every session, the empty-list line when there are none, and the setup row.

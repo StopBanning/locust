@@ -70,13 +70,15 @@ fn state_of(s: &State, id: &str) -> Option<BuddyState> {
 fn an_ask_shows_who_and_what_and_one_open_button() {
     // Control: before the event there is no bubble and no Open.
     let quiet = drawn(new_state());
-    assert!(!has(&quiet, "Claude Code · now-coding needs you"));
+    assert!(!has(&quiet, "now-coding needs you"));
     assert_eq!(opens(&quiet), 0);
 
     let mut s = new_state();
     on_event(&mut s, fixture(PERMISSION), Some(4242), &at(T0, NOON));
     let all = drawn(s);
-    assert!(has(&all, "Claude Code · now-coding needs you"), "{:?}", words_in(&all));
+    // One line of glass starts at the folder: Claude Code is the only runtime the buddy hears.
+    assert!(has(&all, "now-coding needs you"), "{:?}", words_in(&all));
+    assert!(!words_in(&all).iter().any(|w| w.starts_with("Claude Code ·")), "{:?}", words_in(&all));
     assert!(has(&all, "Wants to run: touch made-allow.txt"), "{:?}", words_in(&all));
     assert_eq!(opens(&all), 1, "exactly one Open");
     // Case matters: the command itself is `touch made-allow.txt`.
@@ -102,12 +104,12 @@ fn nothing_pops_in_quiet_hours_but_the_state_still_changes() {
     assert_eq!(s.board.top(), BuddyState::NeedsYou);
     assert!(s.bubble.is_none());
     let all = drawn(s);
-    assert!(!has(&all, "Claude Code · now-coding needs you"));
+    assert!(!has(&all, "now-coding needs you"));
     assert_eq!(opens(&all), 0);
     // Control: the same settings at noon pop the bubble.
     let mut s = State::new(quiet);
     on_event(&mut s, fixture(PERMISSION), Some(4242), &at(T0, NOON));
-    assert!(has(&drawn(s), "Claude Code · now-coding needs you"));
+    assert!(has(&drawn(s), "now-coding needs you"));
 }
 
 #[test]
@@ -188,7 +190,7 @@ fn dot_only_shows_no_pet() {
     on_event(&mut s, fixture(PERMISSION), Some(4242), &at(T0, NOON));
     assert!(overlay_shown(&s));
     let all = drawn(s);
-    assert!(has(&all, "Claude Code · now-coding needs you"));
+    assert!(has(&all, "now-coding needs you"));
     assert!(!all.iter().any(|e| e.key.as_deref() == Some(PET_KEY)));
 }
 
