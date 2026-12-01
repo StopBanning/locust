@@ -107,13 +107,28 @@ fn snap_the_plush_ghost_with_its_screen_face() {
     let Ok(path) = std::env::var("LIT_GHOST_SNAP") else {
         return;
     };
+    // `LIT_GHOST_CELL` ("shape:hue:size:plush|plastic"): another bot, framed as Electron's canvas frames it.
+    let cell = std::env::var("LIT_GHOST_CELL").unwrap_or_else(|_| "ghost:pearl:160:plush".to_owned());
+    let parts: Vec<&str> = cell.split(':').collect();
+    let size: f32 = parts.get(2).and_then(|s| s.parse().ok()).unwrap_or(160.0);
     fn view(_: &(), _: &mut rune::Cx<()>) -> rune::El {
-        let size = 160.0;
-        let snap = super::still_snapshot(true, true);
+        let cell = std::env::var("LIT_GHOST_CELL").unwrap_or_else(|_| "ghost:pearl:160:plush".to_owned());
+        let parts: Vec<&str> = cell.split(':').collect();
+        let shape: &'static str = Box::leak(parts[0].to_owned().into_boxed_str());
+        let hue: &'static str = Box::leak(parts[1].to_owned().into_boxed_str());
+        let size: f32 = parts[2].parse().expect("a size");
+        let plush = parts[3] == "plush";
+        let mut snap = super::still_snapshot(true, plush);
+        // `LIT_GHOST_EYES` ("o,o"): another pair of glyphs on its screen.
+        if let Ok(eyes) = std::env::var("LIT_GHOST_EYES")
+            && let Some((left, right)) = eyes.split_once(',')
+        {
+            snap.eyes = Some([left.to_owned(), right.to_owned()]);
+        }
         let spec = BotDrawSpec {
-            shape: "ghost",
+            shape,
             face: BotFace::Eyes,
-            hue: "pearl",
+            hue,
             size,
             light_theme: false,
             presence: None,
@@ -121,15 +136,15 @@ fn snap_the_plush_ghost_with_its_screen_face() {
             snap: &snap,
         };
         let face = rune::canvas(super::draw_bot_face_shape(&spec)).size(size, size);
-        let body = super::bot_body::static_bot_body("ghost", "pearl", size, true, false, 2.0);
+        let body = super::bot_body::static_bot_body(shape, hue, size, plush, false, 2.0);
         rune::el()
-            .size(240.0, 240.0)
+            .size(size * 1.5, size * 1.5)
             .fill(rune::color::hex("#121316").expect("a colour"))
-            .child(super::bot_body::lit_bot(&body, face, size).absolute(40.0, 40.0))
+            .child(super::bot_body::lit_bot(&body, face, size).absolute(size * 0.25, size * 0.25))
     }
     let app = rune::App::new(rune::tooling::AppSpec::new(
         "lit ghost",
-        (240.0, 240.0),
+        (size * 1.5, size * 1.5),
         || (),
         view,
     ));
@@ -143,4 +158,41 @@ fn snap_the_plush_ghost_with_its_screen_face() {
             "2".to_owned(),
         ]),
     );
+}
+
+/// The cost of a moving face at 160 points: each step draws its face (`draw_bot_face_shape`) and warps its lit body to
+/// the new pose (`draw_bot_body`), as `BotStage::poll` does. Prints the mean over 120 steps; `cargo test --release`.
+#[test]
+#[ignore = "a timing to read, not a check"]
+fn time_a_moving_face_at_160_points() {
+    for (shape, hue, plush) in [("ghost", "pearl", true), ("droid", "indigo", false)] {
+        let mut snap = super::still_snapshot(true, plush);
+        macro_rules! spec {
+            ($snap:expr) => {
+                BotDrawSpec {
+                    shape,
+                    face: BotFace::Eyes,
+                    hue,
+                    size: 160.0,
+                    light_theme: false,
+                    presence: None,
+                    ring: false,
+                    snap: $snap,
+                }
+            };
+        }
+        let _ = super::bot_body::draw_bot_body(&spec!(&snap), 2.0);
+        let (mut face, mut body) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
+        for step in 0..120 {
+            snap.pose.x = (f64::from(step) * 0.2).sin() * 3.0;
+            snap.pose.breath = (f64::from(step) * 0.1).sin();
+            let at = std::time::Instant::now();
+            std::hint::black_box(super::draw_bot_face_shape(&spec!(&snap)));
+            face += at.elapsed();
+            let at = std::time::Instant::now();
+            std::hint::black_box(super::bot_body::draw_bot_body(&spec!(&snap), 2.0));
+            body += at.elapsed();
+        }
+        println!("{shape} {hue} plush={plush}: face {:?} + body warp {:?} a step", face / 120, body / 120);
+    }
 }

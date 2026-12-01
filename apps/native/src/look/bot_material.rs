@@ -1125,10 +1125,6 @@ pub(crate) struct LitBody {
 }
 
 impl LitBody {
-    pub fn bytes(&self) -> usize {
-        self.rgba.len()
-    }
-
     /// Body units per pixel.
     pub fn unit(&self) -> f64 {
         FUR_SPAN / self.side as f64
@@ -1651,12 +1647,13 @@ pub(crate) fn lit_body(key: &BodyKey, outlines: impl FnOnce() -> Outlines) -> Ar
 }
 
 /// How many lit bodies are kept, and their bytes.
+#[cfg(test)]
 pub(crate) fn cache_usage() -> (usize, usize) {
     let c = cache()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     (
         c.bodies.len(),
-        c.bodies.values().map(|(b, _)| b.bytes()).sum(),
+        c.bodies.values().map(|(b, _)| b.rgba.len()).sum(),
     )
 }

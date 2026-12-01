@@ -6,7 +6,11 @@
 
 use super::{
     bot_stage::{FaceDrawing, PresenceDot},
-    bots::{draw_bot_shape, draw_buddy_shape, static_bot_shape, static_buddy_shape, BotDrawSpec, BuddyDrawSpec},
+    bots::{
+        bot_body::{lit_bot, static_bot_body, BODY_SCALE},
+        draw_bot_face_shape, draw_bot_shape, draw_buddy_shape, static_bot_face_shape, static_buddy_shape, BotDrawSpec,
+        BuddyDrawSpec,
+    },
 };
 use locust_core::bot_rig::{BotMotionLevel, FaceActivity, GlanceSide};
 use locust_core::bot_spec::{fallback_hue_for, screen_suits, BotFace, PetSource, BOT_SHAPES, HUES};
@@ -225,21 +229,20 @@ pub fn face(
     let _ = cache;
     let (shape, face_str, hue) = bot_of(id, look);
     let screen = wears_screen(look, &shape, terminal_faces);
-    let rendered = if is_codex_buddy(look) {
-        static_buddy_shape(&hue, size, screen, false, !l.k.dark)
+    let key = format!("bot-static-{id}-{}", size.round() as i32);
+    if is_codex_buddy(look) {
+        return canvas(static_buddy_shape(&hue, size, screen, false, !l.k.dark)).key(key).size(size, size).a11y_hidden();
+    }
+    let face_kind = BotFace::from_str(face_str).unwrap_or(BotFace::Eyes);
+    let draw_shape = if BOT_SHAPES.contains(&shape.as_str()) {
+        shape.as_str()
     } else {
-        let face_kind = BotFace::from_str(face_str).unwrap_or(BotFace::Eyes);
-        let draw_shape = if BOT_SHAPES.contains(&shape.as_str()) {
-            shape.as_str()
-        } else {
-            "circle"
-        };
-        static_bot_shape(draw_shape, face_kind, &hue, size, screen, false, !l.k.dark)
+        "circle"
     };
-    canvas(rendered)
-        .key(format!("bot-static-{id}-{}", size.round() as i32))
-        .size(size, size)
-        .a11y_hidden()
+    // The face over its lit body, both drawn once and shared (`static_bot_body`): a still face costs nothing a frame.
+    let body = static_bot_body(draw_shape, &hue, size, false, !l.k.dark, BODY_SCALE);
+    let drawn = canvas(static_bot_face_shape(draw_shape, face_kind, &hue, size, screen, false, !l.k.dark)).size(size, size);
+    lit_bot(&body, drawn, size).key(key).a11y_hidden()
 }
 
 /// Live animated vector rig face wired to `State.bot_stage`, workspace settings, and reduced motion.
@@ -308,6 +311,9 @@ pub fn bot_face_with_look(
     DRAWN_PET.with(|d| {
         d.borrow_mut().remove(slot_key);
     });
+    // A bot's face is drawn over its lit body; the stage keeps the body's picture (`live_body`), which is what it is
+    // lit with here.
+    let mut body_snap = None;
     let (shape, drawing) = if is_codex_buddy(look) {
         let snap = s.bot_stage.snapshot_buddy(
             slot_key,
@@ -335,7 +341,7 @@ pub fn bot_face_with_look(
             reduced,
         );
         let ring = opts.activity == FaceActivity::Waiting;
-        let drawn = draw_bot_shape(&BotDrawSpec {
+        let drawn = draw_bot_face_shape(&BotDrawSpec {
             shape: &shape_name,
             face: face_kind,
             hue: &hue,
@@ -346,6 +352,7 @@ pub fn bot_face_with_look(
             snap: &snap,
         });
         let with = FaceDrawing::Bot { shape: shape_name.clone(), face: face_kind, hue: hue.clone(), size, light_theme: !l.k.dark, presence: opts.presence, ring };
+        body_snap = Some((snap, face_kind, ring));
         (drawn, with)
     };
 
@@ -354,9 +361,26 @@ pub fn bot_face_with_look(
     let hover_slot = slot_key.to_owned();
     let pointer_slot = slot_key.to_owned();
     // The stage keeps the drawing and redraws it as the face moves, so a moving face rebuilds nothing (speed-2 row 1).
-    let mut el = match s.bot_stage.live_face(slot_key, drawing, shape.clone()) {
-        Some(live) => canvas_live(&live),
-        None => canvas(shape),
+    let live = s.bot_stage.live_face(slot_key, drawing, shape.clone());
+    let spec_of = |snap, face, ring| BotDrawSpec {
+        shape: &shape_name,
+        face,
+        hue: &hue,
+        size,
+        light_theme: !l.k.dark,
+        presence: opts.presence,
+        ring,
+        snap,
+    };
+    let body = match (&body_snap, &live) {
+        (Some((snap, face, ring)), Some(_)) => s.bot_stage.live_body(slot_key, &spec_of(snap, *face, *ring)),
+        _ => None,
+    };
+    let mut el = match (live, &body_snap) {
+        (Some(live), _) => canvas_live(&live),
+        // No stage for it: the whole vector drawing, body and all.
+        (None, Some((snap, face, ring))) => canvas(draw_bot_shape(&spec_of(snap, *face, *ring))),
+        (None, None) => canvas(shape),
     }
         .key(format!("bot-{slot_key}"))
         .size(size, size)
@@ -377,6 +401,9 @@ pub fn bot_face_with_look(
         Some(lbl) => el.label(lbl.to_owned()),
         None => el.a11y_hidden(),
     };
+    if let Some(body) = &body {
+        el = lit_bot(body, el, size);
+    }
     // The runtime's own mark on a badge at the body's lower left, opposite the presence dot (`.lc-bot__mark`, 24% of
     // the face), once the face is big enough for a mark to read as one.
     let badge = opts
@@ -417,6 +444,7 @@ mod marks_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::look::bots::static_bot_shape;
     use locust_core::bot_spec::draw_size_for;
     use serde_json::Value;
 
@@ -558,6 +586,7 @@ mod tests {
 #[cfg(test)]
 mod renderer_screen_tests {
     use super::*;
+    use crate::look::bots::static_bot_shape;
     use locust_core::bot_spec::{AvatarSpec, BotSpec, SCREEN_SHAPES, clean_avatar};
     fn look(shape: &str, screen: Option<bool>) -> FaceLook {
         FaceLook { hue: "blue".into(), parts: Some([0, 0, 0]),

@@ -4298,6 +4298,9 @@ mod limits_off_launch_tests;
 #[path = "look/bot_stage_live_tests.rs"]
 mod bot_stage_live_tests;
 #[cfg(test)]
+#[path = "look/a_bot_face_wears_its_lit_body_tests.rs"]
+mod a_bot_face_wears_its_lit_body_tests;
+#[cfg(test)]
 #[path = "look/lane_running_window_measure_tests.rs"]
 mod lane_running_window_measure_tests;
 #[cfg(test)]

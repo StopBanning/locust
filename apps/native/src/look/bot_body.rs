@@ -269,6 +269,29 @@ pub fn static_bot_body(
     pixels
 }
 
+/// Device pixels a point that views light their bodies at: they are not told the window's scale, and a Retina
+/// display is two.
+pub const BODY_SCALE: f32 = 2.0;
+
+/// What a body's picture is warped for (`view_of`): the pose's place, turn, squash and breath, and a hop. A face whose
+/// eyes alone moved (a blink, a glance) keeps the picture it has.
+pub fn body_pose_key(spec: &BotDrawSpec<'_>) -> [u64; 10] {
+    let p = spec.snap.pose;
+    [
+        p.x,
+        p.y,
+        p.yaw,
+        p.pitch,
+        p.roll,
+        p.whirl_angle,
+        p.sx,
+        p.sy,
+        p.breath,
+        f64::from(u8::from(spec.snap.hop)),
+    ]
+    .map(f64::to_bits)
+}
+
 /// A face drawn over its lit body: the body's picture behind, `BODY_OVERSCAN` times the face's `size`, centred; the
 /// face (`draw_bot_face_shape` in a canvas, live or not) in front.
 pub fn lit_bot(body: &rune::Pixels, face: rune::El, size: f32) -> rune::El {

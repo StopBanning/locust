@@ -88,10 +88,18 @@ struct Drawn {
     with: Option<FaceDrawing>,
     live: Option<rune::LiveShape>,
     this_build: bool,
+    /// A bot's lit body (`bot_body`), behind `live`, and the pose and finish it was last warped for.
+    body: Option<rune::Pixels>,
+    body_at: Option<([u64; 10], bool)>,
+    /// How many times the body was warped: a face at rest warps none.
+    warps: u64,
 }
 
 impl Drawn {
     fn hand_over(&mut self, with: FaceDrawing, shape: rune::Shape) -> rune::LiveShape {
+        if self.with.as_ref() != Some(&with) {
+            self.body_at = None;
+        }
         self.with = Some(with);
         self.this_build = true;
         match &self.live {
@@ -103,26 +111,31 @@ impl Drawn {
         }
     }
 
+    /// The lit body for `spec`, warped again only when its pose or finish moved since the last time.
+    fn body_for(&mut self, spec: &super::bots::BotDrawSpec<'_>) -> rune::Pixels {
+        let pixels = self.body.get_or_insert_with(rune::Pixels::new).clone();
+        let at = (super::bots::bot_body::body_pose_key(spec), spec.snap.plush);
+        if self.body_at != Some(at) {
+            super::bots::bot_body::paint_bot_body(&pixels, spec, super::bots::bot_body::BODY_SCALE);
+            self.body_at = Some(at);
+            self.warps += 1;
+        }
+        pixels
+    }
+
     /// Draws `snap` into the window's drawing; false when the view must draw it (nothing handed over this build).
-    fn publish_bot(&self, _slot_key: &str, snap: &BotSnapshot) -> bool {
+    fn publish_bot(&mut self, _slot_key: &str, snap: &BotSnapshot) -> bool {
         let (true, Some(FaceDrawing::Bot { shape, face, hue, size, light_theme, presence, ring }), Some(live)) =
-            (self.this_build, &self.with, &self.live)
+            (self.this_build, self.with.clone(), self.live.clone())
         else {
             return false;
         };
-        let drawn = super::bots::draw_bot_shape(&super::bots::BotDrawSpec {
-            shape,
-            face: *face,
-            hue,
-            size: *size,
-            light_theme: *light_theme,
-            presence: *presence,
-            ring: *ring,
-            snap,
-        });
+        let spec = super::bots::BotDrawSpec { shape: &shape, face, hue: &hue, size, light_theme, presence, ring, snap };
+        let drawn = super::bots::draw_bot_face_shape(&spec);
         #[cfg(test)]
         super::faces::note_drawn(_slot_key, &drawn);
         live.set(drawn);
+        self.body_for(&spec);
         true
     }
 
@@ -535,6 +548,20 @@ impl BotStage {
             FaceDrawing::Buddy { .. } => &mut inner.buddies.get_mut(slot_key)?.drawn,
         };
         Some(drawn.hand_over(with, shape))
+    }
+
+    /// The lit body behind the bot face in `slot_key` (`live_face` handed it over this build): the stage keeps it and
+    /// warps it again only as the face's pose moves.
+    pub fn live_body(&self, slot_key: &str, spec: &super::bots::BotDrawSpec<'_>) -> Option<rune::Pixels> {
+        let mut inner = self.inner.borrow_mut();
+        let drawn = &mut inner.bots.get_mut(slot_key)?.drawn;
+        Some(drawn.body_for(spec))
+    }
+
+    /// How many times the body behind `slot_key`'s face has been warped.
+    #[cfg(test)]
+    pub fn body_warps(&self, slot_key: &str) -> u64 {
+        self.inner.borrow().bots.get(slot_key).map_or(0, |slot| slot.drawn.warps)
     }
 
     pub fn set_hover(&self, key: &str, hovered: bool) {
