@@ -42,6 +42,8 @@ fn poll_reading(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 /// the poll changes). No teammate is listed, so no face is drawn: a running teammate's face works on its own beat, and
 /// while one does the poll asks no follow-up wake (main.rs `poll`).
 fn in_flight(live: bool) -> Runtime<State> {
+    // The window's own clock only: the live line's seconds clock would otherwise tick with the real clock.
+    crate::messages::TEST_NOW_MS.with(|now| now.set(Some(1_796_000_000_000)));
     let mut rt = window("m_1", live);
     rt.poll = Some(poll_reading);
     rt.update(|s, _| {

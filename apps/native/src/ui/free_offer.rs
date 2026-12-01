@@ -176,9 +176,6 @@ fn view_at(s: &State, p: &Palette, now_ms: i64) -> Option<El> {
         .rposition(|i| matches!(i, ledger::Item::User(_)))
         .map_or(0, |at| at + 1);
     let turn_items = &pane.snapshot.items[turn_start_idx..];
-    let has_running_tool = turn_items
-        .iter()
-        .any(|i| matches!(i, ledger::Item::Tool { status: ledger::Status::Running, .. }));
 
     let models = opencode_models(s, &teammate_id);
     let next = locust_core::route_rows::next_free_model(&runtime, Some(&model), &models, &[]);
@@ -270,31 +267,7 @@ fn view_at(s: &State, p: &Palette, now_ms: i64) -> Option<El> {
         }
     }
 
-    if !has_running_tool
-        && let Some(mins) = locust_core::route_rows::quiet_minutes((!started_at.is_empty()).then_some(started_at), now_ms)
-    {
-        return Some(
-            row()
-                .key("quiet-turn-row")
-                .w_full()
-                .max_w(720.0)
-                .px(24.0)
-                .pb(12.0)
-                .gap(8.0)
-                .center_y()
-                .child(text(format!("no word for {mins} min")).font(type_::LABEL).color(p.muted))
-                .child(
-                    el().key("quiet-turn-stop")
-                        .px(6.0)
-                        .py(2.0)
-                        .child(text("Stop").font(type_::LABEL).color(p.text))
-                        .role("button")
-                        .label("Stop")
-                        .on_press(stop),
-                ),
-        );
-    }
-
+    // A turn gone quiet says so on its live line ("no word for N min", Stop): messages.rs `quiet_minutes`.
     None
 }
 
@@ -463,38 +436,6 @@ mod tests {
             began + locust_core::route_rows::QUIET_FREE_MS - 1,
         );
         assert!(rt_early.find("quiet-free-offer").is_none());
-    }
-
-    // a-turn-that-goes-quiet-says-so.test.tsx
-    #[test]
-    fn says_so_after_five_minutes_without_a_word_with_stop_beside_it() {
-        let began = chrono::DateTime::parse_from_rfc3339("2026-11-01T05:00:00.000Z").unwrap().timestamp_millis();
-        let rt_quiet = render_offer(
-            "claude",
-            "opus",
-            "2026-11-01T05:00:00.000Z",
-            vec![ledger::Item::Assistant { item_id: "m1".into(), text: "ONE".into(), r#final: true }],
-            began + 7 * 60_000,
-        );
-        assert!(rt_quiet.find("quiet-turn-row").is_some());
-        let words = text_in(&rt_quiet, "quiet-turn-row").join(" ");
-        assert!(words.contains("no word for 7 min"), "got: {words}");
-        assert!(words.contains("Stop"), "got: {words}");
-
-        // While a command it named runs, it says nothing.
-        let rt_tool = render_offer(
-            "claude",
-            "opus",
-            "2026-11-01T05:00:00.000Z",
-            vec![ledger::Item::Tool {
-                name: "Bash".into(),
-                status: ledger::Status::Running,
-                summary: "Running".into(),
-                detail: Box::new(ledger::ToolDetail::default()),
-            }],
-            began + 7 * 60_000,
-        );
-        assert!(rt_tool.find("quiet-turn-row").is_none());
     }
 }
 

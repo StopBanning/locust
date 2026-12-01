@@ -113,7 +113,7 @@ fn live_step_words_without_the_plan_are_not_a_button() {
         rt.elements()
             .iter()
             .any(|el| el.key.as_deref() == Some("live-step-peek")
-                && el.text.as_deref() == Some(" · step 2 of 3"))
+                && el.text.as_deref() == Some("· step 2 of 3"))
     );
     press_peek(&mut rt);
     assert!(rt.find("live-plan-card").is_none());

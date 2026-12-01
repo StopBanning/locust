@@ -1426,3 +1426,251 @@ pub(super) fn live_after_send_scene(s: &mut State) {
 #[cfg(test)]
 #[path = "live_scenes_tests.rs"]
 mod live_scenes_tests;
+
+#[cfg(test)]
+#[path = "thread_stop_scene_tests.rs"]
+mod thread_stop_scene_tests;
+
+/// The words of the `thread-next` scene's reply: a finished answer that ends in two suggested tasks, the second with a
+/// brief long enough to be cut at two lines. scripts/electron-refs.mjs's `thread-next` turn carries the same words.
+pub(super) const THREAD_NEXT_PROMPT: &str = "Clean up the update images.";
+pub(super) const THREAD_NEXT_REPLY: &str = "Done: the update images are cleaned up after an install.\n\n<locust-next>\n\
+Clean the Linux cache too :: Do the same for the AppImage cache, keeping the one waiting to install.\n\
+Tell people in What's new :: Add a line to the next changelog saying old updates no longer pile up after an install, \
+which folders were touched, how much space each one gave back, and that the one waiting to install is always kept.\n\
+</locust-next>";
+
+/// A finished turn whose reply suggests two tasks (NextSteps.tsx's cards), dark: the suggested-task card's scene.
+pub(super) fn thread_next_scene(s: &mut State) {
+    ledger_scene(s, false, false);
+    let items = vec![
+        ledger::Item::User(THREAD_NEXT_PROMPT.into()),
+        ledger::Item::Assistant { item_id: "reply-next".into(), r#final: true, text: THREAD_NEXT_REPLY.into() },
+    ];
+    if let Some(pane) = s.ledger.as_mut() {
+        pane.items = items.clone();
+        pane.snapshot.items = items;
+        pane.snapshot.running = false;
+        pane.after_tip = None;
+    }
+    s.flight = None;
+}
+
+/// The composer's footer menus, each open over thread-next's finished turn: scripts/electron-refs.mjs `menu-*` opens
+/// Electron's by a click on its chip in the same state.
+pub(super) fn menu_model_scene(s: &mut State) {
+    thread_next_scene(s);
+    let Some(id) = s.ledger.as_ref().map(|pane| pane.header.id.clone()) else {
+        return;
+    };
+    // The made-up state electron-refs gives Electron: every runtime with only its account's default model.
+    let listed = serde_json::json!(["codex", "opencode", "antigravity", "claude", "copilot"]
+        .iter()
+        .map(|runtime| serde_json::json!({"runtime": runtime, "models": [{"id": "account-default", "name": "Account default", "efforts": []}]}))
+        .collect::<Vec<_>>());
+    s.models.insert(id.clone(), engine::parse_models(&listed.to_string()).unwrap_or_default());
+    s.model_menu = Some(id);
+}
+
+pub(super) fn menu_mode_scene(s: &mut State) {
+    thread_next_scene(s);
+    s.mode_menu = true;
+}
+
+pub(super) fn menu_folder_scene(s: &mut State) {
+    thread_next_scene(s);
+    s.reference_menu = true;
+}
+
+pub(super) fn menu_plus_scene(s: &mut State) {
+    thread_next_scene(s);
+    s.plus_menu = true;
+}
+
+/// Electron's quiet-turn case (a-turn-that-goes-quiet-says-so.test.tsx), dark: a running turn that began 10 minutes ago
+/// and last said anything ("ONE") 7 minutes ago, so its live line reads "Working… · 10m … · no word for 7 min Stop".
+/// scripts/electron-refs.mjs's `quiet` turn carries the same events at the same ages.
+pub(super) fn thread_quiet_scene(s: &mut State) {
+    ledger_scene(s, true, false);
+    let ago = |minutes: i64| (chrono::Utc::now() - chrono::Duration::minutes(minutes)).to_rfc3339();
+    let began = ago(10);
+    let events = [
+        serde_json::json!({"type": "run.started", "occurredAt": began, "payload": {}}),
+        serde_json::json!({"type": "message.delta", "occurredAt": ago(7), "payload": {"itemId": "m1", "text": "ONE", "final": true}}),
+    ];
+    let items = vec![
+        ledger::Item::User("Create notes/a.txt containing the word ALPHA. Then say ONE.".into()),
+        ledger::Item::Assistant { item_id: "m1".into(), r#final: true, text: "ONE".into() },
+    ];
+    if let Some(pane) = s.ledger.as_mut() {
+        pane.items = items.clone();
+        pane.snapshot.items = items;
+        pane.snapshot.live = locust_core::thread_view::live_line(&events, true, &began, false);
+        pane.snapshot.timings =
+            vec![locust_core::time_marker::TurnTiming { before_item: 0, first_at: Some(began.clone()), last_at: Some(ago(7)) }];
+    }
+}
+
+/// The quiet turn as this window runs it: the same thread, with the turn this window sent, so `can_stop` offers Stop
+/// (no demo, a flight from ledger_scene, and an own turn on the pane's conversation at its tip). electron-refs.mjs's
+/// `thread-stop` opens the same `quiet` turn, whose run Electron holds live, so its composer shows `.lc-send.is-stop`.
+pub(super) fn thread_stop_scene(s: &mut State) {
+    thread_quiet_scene(s);
+    // A demo never stops a turn (can_stop's first test); this scene is the window's own run, as stop_beam_ui_tests'.
+    s.demo = false;
+    s.own_turn = Some(OwnTurn { conversation: "synthetic-ledger".into(), tip: Some("synthetic-ledger".into()), before: None });
+}
+
+/// A finished turn of words, steps and words, then its receipt, dark: the thread's left edges (electron-refs.mjs's
+/// `steps` turn carries the same events). The items come from the events by the reader's own Transcript.
+pub(super) fn thread_steps_scene(s: &mut State) {
+    ledger_scene(s, false, false);
+    let say = |id: &str, words: &str| serde_json::json!({"itemId": id, "operation": "replace", "text": words, "final": true});
+    let run = |id: &str, command: &str| serde_json::json!({"itemId": id, "name": "Bash", "command": command});
+    let ran = |id: &str, output: &str, ms: u64| serde_json::json!({"itemId": id, "name": "Bash", "output": output, "exitCode": 0, "durationMs": ms});
+    let rows = [
+        ("run.started", serde_json::json!({})),
+        ("message.delta", say("m1", "I'll look at the project first.")),
+        ("tool.started", run("c1", "ls src")),
+        ("tool.completed", ran("c1", "main.rs\nlib.rs", 200)),
+        ("tool.started", run("c2", "cat README.md")),
+        ("tool.completed", ran("c2", "A small command-line tool.", 200)),
+        ("step.started", serde_json::json!({"itemId": "t1", "stepKind": "reasoning"})),
+        ("step.completed", serde_json::json!({"itemId": "t1", "stepKind": "reasoning", "message": "**Planning the checks**", "durationMs": 3000})),
+        ("message.delta", say("m2", "Now the tests and the lint.")),
+        ("tool.started", run("c3", "npm test")),
+        ("tool.completed", ran("c3", "12 passing", 4200)),
+        ("tool.started", run("c4", "npm run lint")),
+        ("tool.completed", ran("c4", "no problems", 1800)),
+        ("message.delta", say("m3", "Both pass. The project is a small command-line tool, and its tests and lint are clean.")),
+        ("run.completed", serde_json::json!({})),
+    ];
+    let mut transcript = ledger::Transcript::default();
+    transcript.apply(
+        rows.into_iter()
+            .enumerate()
+            .map(|(n, (kind, payload))| serde_json::json!({"event": {"sequence": n, "type": kind, "occurredAt": "2026-01-01T00:00:00Z", "payload": payload}}))
+            .collect(),
+    );
+    if let Some(pane) = s.ledger.as_mut() {
+        pane.items = vec![ledger::Item::User("What does this project do? Check its tests.".into())];
+        pane.items.extend(transcript.items);
+        pane.snapshot.items = pane.items.clone();
+        pane.snapshot.running = false;
+        pane.snapshot.turn_metas = vec![ledger::Metadata {
+            mission_id: "synthetic-ledger".into(),
+            prompt: "What does this project do? Check its tests.".into(),
+            runtime: "codex".into(),
+            model: "gpt-6.1-sol".into(),
+            ..Default::default()
+        }];
+        pane.after_tip = None;
+    }
+    s.flight = None;
+}
+
+/// The words of the `thread-failed` scene's turn: a step of two commands, one of them failing, then a lone command that
+/// fails with a description. scripts/electron-refs.mjs's `failed` turn carries the same events.
+pub(super) const THREAD_FAILED_PROMPT: &str = "Run the tests and the build.";
+
+/// A finished turn whose steps failed, dark: the step lines' outcomes ("1 failed") and a lone failure's "Failed to …"
+/// (ActivityCard.tsx `.lc-steps__extra`, `.lc-steps__text.is-amber`), beside electron-refs.mjs's `failed` turn.
+pub(super) fn thread_failed_scene(s: &mut State) {
+    ledger_scene(s, false, false);
+    let say = |id: &str, words: &str| serde_json::json!({"itemId": id, "operation": "replace", "text": words, "final": true});
+    let rows = [
+        ("run.started", serde_json::json!({})),
+        ("message.delta", say("m1", "Running the tests first.")),
+        ("tool.started", serde_json::json!({"itemId": "c1", "name": "Bash", "command": "npm test"})),
+        ("tool.failed", serde_json::json!({"itemId": "c1", "name": "Bash", "output": "1 failing", "exitCode": 1, "durationMs": 4200})),
+        ("tool.started", serde_json::json!({"itemId": "c2", "name": "Bash", "command": "npm run lint"})),
+        ("tool.completed", serde_json::json!({"itemId": "c2", "name": "Bash", "output": "no problems", "exitCode": 0, "durationMs": 1800})),
+        ("message.delta", say("m2", "One test fails. Now the build.")),
+        ("tool.started", serde_json::json!({"itemId": "c3", "name": "Bash", "title": "Build the release", "command": "npm run build"})),
+        ("tool.failed", serde_json::json!({"itemId": "c3", "name": "Bash", "output": "build failed", "exitCode": 2, "durationMs": 900})),
+        ("message.delta", say("m3", "The build fails too.")),
+        ("run.completed", serde_json::json!({})),
+    ];
+    let mut transcript = ledger::Transcript::default();
+    transcript.apply(
+        rows.into_iter()
+            .enumerate()
+            .map(|(n, (kind, payload))| serde_json::json!({"event": {"sequence": n, "type": kind, "occurredAt": "2026-01-01T00:00:00Z", "payload": payload}}))
+            .collect(),
+    );
+    if let Some(pane) = s.ledger.as_mut() {
+        pane.items = vec![ledger::Item::User(THREAD_FAILED_PROMPT.into())];
+        pane.items.extend(transcript.items);
+        pane.snapshot.items = pane.items.clone();
+        pane.snapshot.running = false;
+        pane.snapshot.turn_metas = vec![ledger::Metadata {
+            mission_id: "synthetic-ledger".into(),
+            prompt: THREAD_FAILED_PROMPT.into(),
+            runtime: "codex".into(),
+            model: "gpt-6.1-sol".into(),
+            ..Default::default()
+        }];
+        pane.after_tip = None;
+    }
+    s.flight = None;
+}
+
+/// The rich turn with its live line up, dark: a planned step running ("Check the result · step 2 of 3", missionView.ts
+/// `planAction`/`planAside`) and the plan card's head underway (its orb, PLAN, the count). Electron's `thread-rich`
+/// turn is live, so electron-refs.mjs's `thread-plan` is that turn. The line is read from the turn's opening events:
+/// every later row finishes what it starts, so it leaves no call open and no step running.
+///
+/// The plan rides as `{"plan": {"plan": [...]}}` here: core's live line (thread_view.rs `plan_step`) reads only that
+/// shape, where Electron's `readPlan` (missionView.ts:1397) also takes the bare list thread_rich_scene's row carries.
+/// That core gap is outside this lane; the scene shows what the window draws once core has the step.
+pub(super) fn thread_plan_scene(s: &mut State) {
+    thread_rich_scene(s);
+    let began = (chrono::Utc::now() - chrono::Duration::seconds(3)).to_rfc3339();
+    let events = [
+        serde_json::json!({"type": "run.started", "occurredAt": began, "payload": {}}),
+        serde_json::json!({"type": "plan.updated", "occurredAt": began, "payload": {"itemId": "plan", "plan": {"plan": [
+            {"step": "Read the fixture", "status": "completed"},
+            {"step": "Check the result", "status": "in_progress"},
+            {"step": "Write the report", "status": "pending"},
+        ]}}}),
+    ];
+    if let Some(pane) = s.ledger.as_mut() {
+        pane.snapshot.live = locust_core::thread_view::live_line(&events, true, &began, false);
+    }
+}
+
+/// The words of the `thread-command` scene's turn: a live turn whose one command has run for 7m 54s (Colin, 29 Nov
+/// 22:33, item 4: "Running export CARGO_TARGET_DIR=… · 7m 53s"). scripts/electron-refs.mjs's `command` turn carries the
+/// same events at the same ages.
+pub(super) const THREAD_COMMAND_PROMPT: &str = "Build the release and run its tests.";
+pub(super) const THREAD_COMMAND_LINE: &str = "export CARGO_TARGET_DIR=/tmp/locust-target && cargo test --release";
+
+/// The command is Codex's own shape (runtime/events.rs: `toolKind` commandExecution, name `shell`), as Colin's Codex turn.
+/// A live turn with a command running, dark: the running-tool row and the live line under it (ThreadItems.tsx's
+/// `.lc-livestep` with a tool open, missionView.ts `liveActionLine`), beside electron-refs.mjs's `command` turn.
+pub(super) fn thread_command_scene(s: &mut State) {
+    ledger_scene(s, true, false);
+    let ago = |seconds: i64| (chrono::Utc::now() - chrono::Duration::seconds(seconds)).to_rfc3339();
+    let began = ago(480);
+    let rows = [
+        ("run.started", serde_json::json!({}), began.clone()),
+        ("message.delta", serde_json::json!({"itemId": "m1", "operation": "replace", "text": "Building the release first.", "final": true}), ago(477)),
+        ("tool.started", serde_json::json!({"itemId": "c1", "toolKind": "commandExecution", "name": "shell", "command": THREAD_COMMAND_LINE}), ago(474)),
+    ];
+    let events: Vec<serde_json::Value> = rows.iter().map(|(kind, payload, at)| serde_json::json!({"type": kind, "occurredAt": at, "payload": payload})).collect();
+    let mut transcript = ledger::Transcript::default();
+    transcript.apply(
+        rows.iter()
+            .enumerate()
+            .map(|(n, (kind, payload, at))| serde_json::json!({"event": {"sequence": n, "type": kind, "occurredAt": at, "payload": payload}}))
+            .collect(),
+    );
+    if let Some(pane) = s.ledger.as_mut() {
+        pane.items = vec![ledger::Item::User(THREAD_COMMAND_PROMPT.into())];
+        pane.items.extend(transcript.items);
+        pane.snapshot.items = pane.items.clone();
+        pane.snapshot.live = locust_core::thread_view::live_line(&events, true, &began, false);
+        pane.snapshot.timings =
+            vec![locust_core::time_marker::TurnTiming { before_item: 0, first_at: Some(began.clone()), last_at: Some(ago(474)) }];
+    }
+}
