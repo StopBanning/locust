@@ -7,6 +7,7 @@
 use super::*;
 use crate::look::bot_stage::{BotStage, FaceDrawing};
 use crate::look::bots::BotDrawSpec;
+use crate::look::bots::bot_body::BODY_SCALE;
 use locust_core::bot_rig::{BotMotionLevel, FaceActivity};
 use locust_core::bot_spec::BotFace;
 use rune::{Env, Runtime};
@@ -158,4 +159,57 @@ fn a_still_face_is_drawn_over_its_lit_body() {
     );
     // Control: nothing else in the window is a picture.
     assert_eq!(images.len(), 1, "{images:?}");
+}
+
+#[test]
+fn a_still_face_wears_the_body_lit_for_its_theme() {
+    // Pearl is the hue whose body is another colour in the light theme (`hue_hex`), so its two bodies differ.
+    let look = locust_core::native::FaceLook {
+        hue: "pearl".into(),
+        parts: Some([0, 0, 0]),
+        bot: Some(("ghost".into(), "eyes".into())),
+        bot_screen: None,
+        pet: None,
+    };
+    let body_in = |dark: bool| {
+        let _ = crate::look::faces::face(
+            None,
+            "tm_theme",
+            "",
+            Some(&look),
+            40.0,
+            false,
+            &crate::look::controls::Look::new(dark),
+        );
+        format!(
+            "{:?}",
+            crate::look::faces::drawn_still_body("tm_theme")
+                .expect("the still face wears a lit body")
+        )
+    };
+    let lit_for = |light_theme: bool| {
+        format!(
+            "{:?}",
+            crate::look::bots::bot_body::static_bot_body(
+                "ghost",
+                "pearl",
+                40.0,
+                false,
+                light_theme,
+                BODY_SCALE
+            )
+        )
+    };
+    assert_eq!(
+        body_in(true),
+        lit_for(false),
+        "a dark window's still face wears the dark theme's body"
+    );
+    assert_eq!(
+        body_in(false),
+        lit_for(true),
+        "a light window's still face wears the light theme's body"
+    );
+    // Control: the two themes' bodies are two pictures.
+    assert_ne!(lit_for(false), lit_for(true));
 }
