@@ -6,6 +6,7 @@
 //! The git work (`worktrees::Manager`) runs off the window's thread, one request at a time.
 
 use super::*;
+use crate::look::{controls::{self, Look, Tone}, icons};
 use locust_core::worktrees::{BranchReview, LandBlock, LandPreview, LandResult, Manager};
 use std::path::PathBuf;
 
@@ -65,27 +66,29 @@ pub(super) fn applies(s: &State) -> bool {
 
 /// The header icon: only a teammate on its own branch has one to review.
 pub(super) fn control(s: &State, p: &Palette) -> Option<El> {
-    let (id, name, _) = own_branch_teammate(s)?;
+    let target = own_branch_teammate(s)?;
+    let (id, name, folder) = &target;
     let l = crate::look::controls::Look::new(p.dark);
-    let open = s.review.as_ref().is_some_and(|r| r.teammate_id == id);
+    let open = s.review.as_ref().is_some_and(|r| r.teammate_id == *id && r.folder == *folder);
     let mut icon = crate::look::controls::head_icon(
         &crate::look::icons::DIFF,
         &format!("Review {name}'s changes"),
         &format!("Review changes: what {name} has saved on its own branch, whole or turn by turn"),
     )
-    .on_press_tx(|s: &mut State, tx| toggle(s, tx));
+    .on_press(move |s: &mut State| toggle(s, &target));
     if open {
         icon = icon.state(rune_kit::State::Pressed);
     }
     Some(icon.build(l.k).key("review-changes-open"))
 }
 
-fn toggle(s: &mut State, _tx: &mut Tx) {
-    let Some((id, name, folder)) = own_branch_teammate(s) else { return };
-    if s.review.as_ref().is_some_and(|r| r.teammate_id == id) {
+fn toggle(s: &mut State, target: &(String, String, PathBuf)) {
+    let Some((id, name, folder)) = own_branch_teammate(s).filter(|now| now == target) else { return };
+    if s.review.as_ref().is_some_and(|r| r.teammate_id == id && r.folder == folder) {
         s.review = None;
         return;
     }
+    if s.review.as_ref().is_some_and(|r| r.working) { return; }
     s.review = Some(Review {
         teammate_id: id,
         name,
@@ -109,7 +112,7 @@ fn ask(s: &mut State, what: Ask) {
     let reading = matches!(what, Ask::Read | Ask::Turn(_));
     // The job keeps only the newest request: a read sent while a landing or a resolve is in flight would take its
     // answer's place, and the window would never say what the press did. That answer reads the branch again itself.
-    if reading && r.working {
+    if r.working {
         return;
     }
     if !reading {
@@ -159,7 +162,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let mut changed = false;
     // The panel belongs to the teammate on screen.
     if let Some(r) = &s.review
-        && own_branch_teammate(s).map(|(id, ..)| id) != Some(r.teammate_id.clone())
+        && !current_owner(s, &r.teammate_id, &r.folder)
     {
         s.review = None;
         return true;
@@ -303,30 +306,95 @@ fn resolvable(block: Option<&LandBlock>) -> bool {
     matches!(block, Some(LandBlock::Conflicts(_) | LandBlock::Markers(_) | LandBlock::Merging))
 }
 
-fn note(words: String, tone: Color, p: &Palette) -> El {
-    let _ = p;
-    text(words).font(type_::BODY).color(tone).wrap()
+#[derive(Clone, Copy)]
+enum NoteTone { Muted, Warn, Done }
+
+fn description(l: &Look) -> rune::TextStyle {
+    l.ty.body.lh(l.ty.body.size * type_::LEADING)
 }
 
-fn primary(label: String, key: &str, p: &Palette) -> El {
-    text(label).font(type_::LABEL).color(p.bg).px(12.0).py(6.0).radius(6.0).fill(p.text).key(key.to_owned()).role("button")
+fn caption(l: &Look) -> rune::TextStyle {
+    l.ty.mono.lh(l.ty.mono.size * type_::LEADING)
 }
 
-fn plain(label: &str, key: &str, p: &Palette) -> El {
-    text(label.to_owned()).font(type_::LABEL).color(p.secondary).px(12.0).py(6.0).radius(6.0).border(1.0, p.hairline).key(key.to_owned()).role("button")
+// shell.css:20954–20971: only warning notes are boxed; the completion note stays in secondary ink.
+fn note(words: String, tone: NoteTone, l: &Look) -> El {
+    let ink = match tone {
+        NoteTone::Muted => "text-muted",
+        NoteTone::Warn => "amber-text",
+        NoteTone::Done => "text-secondary",
+    };
+    let note = text(words).font(description(l)).color(l.c(ink)).wrap();
+    match tone {
+        NoteTone::Warn => note.px(l.t.px("space-4")).py(l.t.px("space-3")).radius(8.0)
+            .fill(l.c("amber-tint")).border(1.0, l.c("amber-border")).border_layout().role("status"),
+        NoteTone::Done => note.role("status"),
+        NoteTone::Muted => note,
+    }
 }
 
-/// LandCard: the reason it cannot land, or Land on <branch>, or the commit message and Land it.
-fn land_card(s: &State, r: &Review, p: &Palette) -> Option<El> {
+fn current_owner(s: &State, teammate_id: &str, folder: &std::path::Path) -> bool {
+    own_branch_teammate(s).is_some_and(|(id, _, current)| id == teammate_id && current == folder)
+}
+
+#[derive(Clone)]
+struct LandTarget {
+    teammate: String,
+    folder: PathBuf,
+    preview: LandPreview,
+    head: Option<String>,
+}
+
+impl LandTarget {
+    fn new(r: &Review, preview: &LandPreview) -> Self {
+        Self {
+            teammate: r.teammate_id.clone(), folder: r.folder.clone(),
+            preview: preview.clone(),
+            head: r.review.as_ref().and_then(|b| b.turns.last()).map(|t| t.sha.clone()),
+        }
+    }
+
+    fn current(&self, s: &State) -> bool {
+        current_owner(s, &self.teammate, &self.folder)
+            && s.review.as_ref().is_some_and(|r| {
+                r.teammate_id == self.teammate && r.folder == self.folder
+                    && !r.working
+                    && r.preview.as_ref() == Some(&self.preview)
+                    && r.review.as_ref().and_then(|b| b.turns.last()).map(|t| &t.sha) == self.head.as_ref()
+            })
+            && !busy(s, &self.teammate)
+    }
+}
+
+fn confirm_land(s: &mut State, target: &LandTarget) {
+    if !target.current(s) || target.preview.block.is_some() { return; }
+    let Some(r) = s.review.as_ref().filter(|r| r.editing && !r.message.text.trim().is_empty()) else { return };
+    let message = r.message.text.clone();
+    ask(s, Ask::Land(message));
+}
+
+fn confirm_resolve(s: &mut State, target: &LandTarget) {
+    if !target.current(s) || !resolvable(target.preview.block.as_ref()) || !can_edit(s) { return; }
+    ask(s, Ask::Resolve);
+}
+
+/// LandCard: a refusal, Land on <branch>, or the commit message and Land it.
+fn land_card(s: &State, r: &Review, l: &Look) -> Option<El> {
     let preview = r.preview.as_ref()?;
     let busy = busy(s, &r.teammate_id);
     if !busy && matches!(preview.block, Some(LandBlock::Nothing)) {
         return None;
     }
+    let target = LandTarget::new(r, preview);
     let onto = preview.onto.clone().unwrap_or_else(|| "your branch".into());
-    let mut card = col().w_full().gap(8.0).padding(12.0).radius(8.0).border(1.0, p.hairline).key("review-land");
+    // shell.css:20978–20998; ReviewChanges.tsx:354–398 uses the two shared button styles.
+    let actions = || row().gap(l.t.px("space-3")).center_y().flex_wrap();
+    let mut card = col().w_full().gap(l.t.px("space-3")).padding(l.t.px("space-4")).radius(8.0)
+        .fill(l.c("bg-raised")).border(1.0, l.c("border-card")).border_layout()
+        .key("review-land").role("group").label("Land it");
     if let Some(sentence) = block_sentence(preview.block.as_ref(), busy, &r.name, preview.onto.as_deref()) {
-        card = card.child(note(sentence, if busy { p.muted } else { p.amber }, p).key("review-land-block"));
+        let tone = if busy { NoteTone::Muted } else { NoteTone::Warn };
+        card = card.child(note(sentence, tone, l).key("review-land-block").role("status"));
         if !busy && resolvable(preview.block.as_ref()) {
             if can_edit(s) {
                 let word = if matches!(preview.block, Some(LandBlock::Conflicts(_))) {
@@ -334,16 +402,15 @@ fn land_card(s: &State, r: &Review, p: &Palette) -> Option<El> {
                 } else {
                     format!("Ask {} to finish resolving", r.name)
                 };
-                let mut b = primary(word, "review-resolve", p);
+                let mut b = controls::primary_button(l, &word, r.working).key("review-resolve");
                 if !r.working {
-                    b = b.on_press(|s: &mut State| ask(s, Ask::Resolve));
+                    b = b.on_press(move |s: &mut State| confirm_resolve(s, &target));
                 }
-                card = card.child(row().child(b));
+                card = card.child(actions().child(b));
             } else {
                 card = card.child(note(
                     format!("{0} is in a mode that cannot edit files. Switch the mode to Edit, then ask {0} to resolve it.", r.name),
-                    p.muted,
-                    p,
+                    NoteTone::Muted, l,
                 ));
             }
         }
@@ -351,52 +418,49 @@ fn land_card(s: &State, r: &Review, p: &Palette) -> Option<El> {
     }
     let files = preview.files.len();
     if r.editing {
-        let empty = r.message.text.trim().is_empty();
-        let mut land = primary(if r.working { "Landing…".into() } else { "Land it".into() }, "review-land-it", p);
-        if !r.working && !empty {
-            land = land.on_press(|s: &mut State| {
-                let message = s.review.as_ref().map(|r| r.message.text.clone()).unwrap_or_default();
-                ask(s, Ask::Land(message));
-            });
+        let disabled = r.working || r.message.text.trim().is_empty();
+        let mut land = controls::primary_button(l, if r.working { "Landing…" } else { "Land it" }, disabled)
+            .key("review-land-it");
+        if !disabled {
+            let target = target.clone();
+            land = land.on_press(move |s: &mut State| confirm_land(s, &target));
         }
-        let mut cancel = plain("Cancel", "review-land-cancel", p);
+        let mut cancel = controls::button(l, "Cancel", Tone::Neutral, r.working).key("review-land-cancel");
         if !r.working {
-            cancel = cancel.on_press(|s: &mut State| {
-                if let Some(r) = &mut s.review {
+            cancel = cancel.on_press(move |s: &mut State| {
+                if target.current(s) && let Some(r) = &mut s.review {
                     r.editing = false;
                 }
             });
         }
+        // ReviewChanges.tsx:373–379 and shell.css:21000–21012. Rune has no native textarea resize handle.
+        let style = l.ty.mono.lh(l.ty.mono.size * 1.5);
+        let lines = (r.message.text.split('\n').count() + 1).clamp(4, 10) as f32;
         card = card
-            .child(text(format!("The commit on {onto}")).font(type_::LABEL.mono()).color(p.muted))
+            .child(text(format!("The commit on {onto}")).font(caption(l)).color(l.c("text-muted")))
             .child(
-                text_input(&r.message, type_::BODY)
+                text_input(&r.message, style)
                     .key("review-land-message")
                     .label(format!("The commit on {onto}"))
-                    .w_full()
-                    .min_h(88.0)
-                    .padding(8.0)
-                    .fill(p.bg)
-                    .color(p.text)
+                    .w_full().h(lines * style.line_height + 18.0).px(10.0).py(8.0)
+                    .fill(l.c("bg-chrome")).border(1.0, l.c("border-card")).border_layout()
+                    .radius(l.t.px("radius-button")).color(l.c("text-primary"))
                     .on_edit(|s: &mut State| &mut s.review.as_mut().expect("review").message),
             )
             .child(note(
                 format!("{}, one commit made as you. Your commit hooks run; if one refuses, your checkout is left as it was.", file_count(files)),
-                p.muted,
-                p,
+                NoteTone::Muted, l,
             ))
-            .child(row().gap(8.0).child(land).child(cancel));
+            .child(actions().child(land).child(cancel));
     } else {
-        card = card.child(
-            row()
-                .gap(10.0)
-                .center_y()
-                .child(primary(format!("Land on {onto}"), "review-land-start", p).on_press(|s: &mut State| {
-                    if let Some(r) = &mut s.review {
+        card = card.child(actions()
+            .child(controls::primary_button(l, &format!("Land on {onto}"), r.working).key("review-land-start")
+                .on_press(move |s: &mut State| {
+                    if target.current(s) && let Some(r) = &mut s.review {
                         r.editing = true;
                     }
                 }))
-                .child(note(format!("{} as one commit", file_count(files)), p.muted, p)),
+            .child(note(format!("{} as one commit", file_count(files)), NoteTone::Muted, l)),
         );
     }
     Some(card)
@@ -428,14 +492,28 @@ pub(super) fn file_diff_reported(
     reported: Option<(usize, usize)>,
     p: &Palette,
 ) -> El {
+    diff_card(s, folder, may_note, f, truncated, reported, p, None)
+}
+
+fn diff_card(
+    s: &State, folder: Option<&str>, may_note: bool, f: &changes::File, truncated: bool,
+    reported: Option<(usize, usize)>, p: &Palette, review: Option<&Look>,
+) -> El {
     let (a, d) = f.counts();
-    let mut head = row()
-        .w_full()
-        .gap(8.0)
-        .center_y()
-        .child(text(f.path.clone()).font(rune::TextStyle::new(12.0, 500.0).mono()).color(p.text).shrink().truncate());
-    if f.status != "MODIFIED" {
-        head = head.child(text(f.status.to_lowercase()).font(type_::LABEL).color(p.muted));
+    let mut head = row().w_full().center_y();
+    if let Some(l) = review {
+        // ReviewChanges.tsx:199–209, shell.css:21065–21084. The audit's path colour misses the more specific name rule.
+        head = head.gap(l.t.px("space-2")).key(format!("review-file-head-{}", f.path))
+            .child(text(f.path.clone()).font(caption(l)).color(l.c("text-primary")).shrink().truncate());
+        if f.status != "MODIFIED" {
+            head = head.child(text(f.status.to_lowercase()).font(caption(l)).color(l.c("text-muted")));
+        }
+    } else {
+        head = head.gap(8.0)
+            .child(text(f.path.clone()).font(rune::TextStyle::new(12.0, 500.0).mono()).color(p.text).shrink().truncate());
+        if f.status != "MODIFIED" {
+            head = head.child(text(f.status.to_lowercase()).font(type_::LABEL).color(p.muted));
+        }
     }
     // DiffView.tsx's foot: Copy, as Claude Code offers it (0.649), the code as it reads after the change. A deleted
     // file has no code after it, and no Copy.
@@ -450,9 +528,23 @@ pub(super) fn file_diff_reported(
     });
     col()
         .w_full()
-        .gap(2.0)
+        .gap(review.map_or(2.0, |l| l.t.px("space-2")))
         .child(head.child(crate::changes_panel::line_count_marks(a, d, p)))
         .child(crate::diff_view::diff_view(s, crate::diff_view::Place::of("drawer", f), f, truncated, reported, (folder, may_note), copy, p))
+}
+
+fn show_turn(s: &mut State, owner: &str, folder: &std::path::Path, sha: &str) {
+    if !current_owner(s, owner, folder) { return; }
+    let Some(r) = &mut s.review else { return; };
+    if r.working || r.teammate_id != owner || r.folder != folder
+        || !r.review.as_ref().is_some_and(|r| r.turns.iter().any(|turn| turn.sha == sha))
+    {
+        return;
+    }
+    r.showing = Some(sha.to_owned());
+    if !r.turn_text.as_ref().is_some_and(|(at, _)| at == sha) {
+        ask(s, Ask::Turn(sha.to_owned()));
+    }
 }
 
 pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
@@ -461,7 +553,7 @@ pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
         return None;
     }
     let r = s.review.as_ref()?;
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = Look::new(p.dark);
     let title = match &r.review {
         None => "Reading the branch…".to_owned(),
         Some(review) => match &review.against {
@@ -469,38 +561,51 @@ pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
             None => review.branch.clone(),
         },
     };
+    let owner = r.teammate_id.clone();
+    let folder = r.folder.clone();
+    let close_owner = owner.clone();
+    let close_folder = folder.clone();
+    let glyph_button = |icon: &'static rune::Icon, label: &str, tip: &str| row()
+        .size(19.0, 19.0).center().radius(l.t.px("radius-control"))
+        .hover(l.c("bg-control")).focusable(true)
+        .focus_ring(2.0, 2.0, l.c("focus-ring"))
+        .role("button").label(label.to_owned()).help(tip.to_owned())
+        .child(controls::glyph(&l, icon, 13.0, Some(l.c("text-muted"))).group_color(l.c("text-primary")));
+    let name_style = type_::BODY_INHERITED.lh(l.t.px("text-body") * type_::LEADING);
+    // ReviewChanges.tsx:111–129, shell.css:20917–20930,21152–21189.
     let head = row()
-        .w_full()
-        .gap(8.0)
-        .center_y()
-        .child(crate::look::controls::glyph(&l, &crate::look::icons::DIFF, 14.0, Some(l.c("text-muted"))))
-        .child(
-            col()
-                .gap(2.0)
-                .grow(1.0)
-                .shrink()
-                .child(text(format!("Review {}'s changes", r.name)).font(type_::LABEL).color(p.text))
-                .child(text(title).font(type_::LABEL.mono()).color(p.muted).truncate()),
-        )
-        .child(
-            crate::look::controls::head_icon(&crate::look::icons::REFRESH, "Read it again", "Read the branch again")
-                .on_press(|s: &mut State| reread(s))
-                .build(l.k)
-                .key("review-reread"),
-        )
-        .child(
-            crate::look::controls::head_icon(&crate::look::icons::CLOSE, "Close", "Close")
-                .on_press(|s: &mut State| s.review = None)
-                .build(l.k)
-                .key("review-close"),
-        );
-    let mut body = col().w_full().gap(10.0);
+        .w_full().key("review-head")
+        .gap(l.t.px("space-3")).center_y().px(l.t.px("space-5")).py(l.t.px("space-4"))
+        .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout()
+        .child(controls::glyph(&l, &icons::DIFF, 14.0, Some(l.c("text-muted"))).key("review-icon"))
+        .child(col().gap(1.0).shrink().min_w(0.0)
+            .child(text(format!("Review {}'s changes", r.name)).font(name_style)
+                .color(l.c("text-primary")).truncate().key("review-title"))
+            .child(text(title).font(caption(&l)).color(l.c("text-muted")).truncate().key("review-branch")))
+        .child(rune::spacer())
+        .child(glyph_button(&icons::REFRESH, "Read it again", "Read the branch again")
+            .on_press(move |s: &mut State| {
+                if s.review.as_ref().is_some_and(|r| r.teammate_id == owner && r.folder == folder)
+                    && current_owner(s, &owner, &folder)
+                {
+                    reread(s);
+                }
+            }).key("review-reread"))
+        .child(glyph_button(&icons::CLOSE, "Close", "Close")
+            .on_press(move |s: &mut State| {
+                if s.review.as_ref().is_some_and(|r| {
+                    r.teammate_id == close_owner && r.folder == close_folder
+                }) {
+                    s.review = None;
+                }
+            }).key("review-close"));
+    let mut body = col().w_full().gap(l.t.px("space-4")).padding(l.t.px("space-5")).key("review-body");
     if let Some(problem) = &r.problem {
-        body = body.child(note(problem.clone(), p.amber, p).key("review-problem"));
+        body = body.child(note(problem.clone(), NoteTone::Warn, &l).key("review-problem"));
     }
     if let Some(review) = &r.review {
         if let Some(done) = &r.note {
-            body = body.child(note(done.clone(), p.green, p).key("review-note"));
+            body = body.child(note(done.clone(), NoteTone::Done, &l).key("review-note"));
         }
         let turns = &review.turns;
         body = body.child(note(
@@ -515,11 +620,10 @@ pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
                     review.against.as_deref().unwrap_or("your checkout")
                 )
             },
-            p.secondary,
-            p,
+            NoteTone::Muted, &l,
         ).key("review-summary"));
         if !turns.is_empty()
-            && let Some(card) = land_card(s, r, p)
+            && let Some(card) = land_card(s, r, &l)
         {
             body = body.child(card);
         }
@@ -531,9 +635,8 @@ pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
                     review.uncommitted.iter().take(5).cloned().collect::<Vec<_>>().join(", "),
                     if n > 5 { format!(" and {} more", n - 5) } else { String::new() }
                 ),
-                p.amber,
-                p,
-            ));
+                NoteTone::Warn, &l,
+            ).key("review-uncommitted"));
         }
         let text_now = match &r.showing {
             None => review.diff.clone(),
@@ -545,25 +648,31 @@ pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
                 Some(diff) => changes::parse(diff).len(),
                 None => turns.iter().flat_map(|t| t.files.iter()).collect::<std::collections::HashSet<_>>().len(),
             };
+            // ReviewChanges.tsx:161–190 and shell.css:21020–21057.
+            let tab_ink = |active| l.c(if active { "text-primary" } else { "text-secondary" });
             let tab = |key: String, label: El, meta: String, active: bool| {
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .center_y()
-                    .px(8.0)
-                    .py(5.0)
+                let el = row().w_full().gap(l.t.px("space-3")).center_y().px(10.0).py(6.0)
                     .radius(6.0)
-                    .fill(if active { l.c("bg-selected") } else { l.c("bg-raised") })
-                    .hover(l.c("hover-surface"))
-                    .child(label.grow(1.0).shrink())
-                    .child(text(meta).font(type_::LABEL.mono()).color(p.muted))
-                    .key(key)
-                    .role("tab")
+                    .child(label.grow(1.0).min_w(0.0).shrink())
+                    .child(text(meta).font(caption(&l)).color(l.c("text-muted")))
+                    .key(key).role("tab").focus_selected(active).focusable(true)
+                    .focus_ring(2.0, 2.0, l.c("focus-ring"));
+                if active {
+                    el.fill(l.c("hover-surface-strong"))
+                } else {
+                    el.hover(l.c("hover-surface"))
+                }
             };
-            let mut list = col().w_full().gap(2.0).child(
-                tab("review-whole".into(), text("The whole change").font(type_::LABEL).color(p.text), file_count(whole_files), r.showing.is_none())
-                    .on_press(|s: &mut State| {
-                        if let Some(r) = &mut s.review {
+            let whole = r.showing.is_none();
+            let owner = r.teammate_id.clone();
+            let folder = r.folder.clone();
+            let mut list = col().w_full().gap(2.0).role("tablist").label("What to show").focus_group().key("review-tabs").child(
+                tab("review-whole".into(), text("The whole change").font(description(&l)).color(tab_ink(whole)),
+                    file_count(whole_files), whole)
+                    .on_press(move |s: &mut State| {
+                        if let Some(r) = &mut s.review
+                            && r.teammate_id == owner && r.folder == folder
+                        {
                             r.showing = None;
                         }
                     }),
@@ -576,51 +685,44 @@ pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
                     format!("{}{ago}", file_count(turn.files.len()))
                 };
                 let sha = turn.sha.clone();
+                let owner = r.teammate_id.clone();
+                let folder = r.folder.clone();
+                let active = r.showing.as_deref() == Some(turn.sha.as_str());
+                let hint = format!("{}: {}", turn.sha.chars().take(12).collect::<String>(), turn.files.join(", "));
                 list = list.child(
                     tab(
                         format!("review-turn-{}", index + 1),
-                        row()
-                            .gap(6.0)
-                            .child(text(format!("{}", index + 1)).font(type_::LABEL.mono()).color(p.muted))
-                            .child(text(turn.subject.clone()).font(type_::LABEL).color(p.text).truncate()),
-                        meta,
-                        r.showing.as_deref() == Some(turn.sha.as_str()),
-                    )
-                    .on_press(move |s: &mut State| {
-                        let cached = s.review.as_ref().is_some_and(|r| r.turn_text.as_ref().is_some_and(|(at, _)| at == &sha));
-                        if let Some(r) = &mut s.review {
-                            r.showing = Some(sha.clone());
-                        }
-                        if !cached {
-                            ask(s, Ask::Turn(sha.clone()));
-                        }
-                    }),
+                        row().gap(l.t.px("space-3"))
+                            .child(text((index + 1).to_string()).font(caption(&l)).color(l.c("text-muted")))
+                            .child(text(turn.subject.clone()).font(description(&l)).color(tab_ink(active)).shrink().truncate()),
+                        meta, active,
+                    ).help(hint)
+                        .on_press(move |s: &mut State| show_turn(s, &owner, &folder, &sha)),
                 );
             }
             body = body.child(list);
             if r.showing.is_none() && review.diff.is_none() {
-                body = body.child(note("The whole change is too large to show at once. Pick a turn to see it turn by turn.".into(), p.muted, p));
+                body = body.child(note("The whole change is too large to show at once. Pick a turn to see it turn by turn.".into(), NoteTone::Muted, &l));
             }
             if text_now.as_deref().is_some_and(|t| t.trim().is_empty()) {
-                body = body.child(note("No difference in text: the change is only to file modes or binary files.".into(), p.muted, p));
+                body = body.child(note("No difference in text: the change is only to file modes or binary files.".into(), NoteTone::Muted, &l));
             }
         }
         let may_note = crate::diff_notes_ui::may_note(s)
             && selected_conversation(s).is_some_and(|(t, _)| t.id == r.teammate_id);
         for f in &files {
-            body = body.child(file_diff(s, r.folder.to_str(), may_note, f, false, p));
+            body = body.child(diff_card(s, r.folder.to_str(), may_note, f, false, None, p, Some(&l)));
         }
     }
     Some(
         col()
             .key("review-changes")
             .label("Review changes")
-            .w(440.0)
+            // tokens.css --lc-viewer-width; a true viewport-relative width needs the shell's layout subscription.
+            .w_frac(0.44).min_w(420.0).max_w(520.0)
             .h_full()
-            .padding(14.0)
-            .gap(10.0)
-            .fill(p.raised)
-            .border(1.0, p.hairline)
+            .fill(l.c("bg-chrome"))
+            .border_sides([0.0, 0.0, 0.0, 1.0], l.c("border-hairline")).border_layout()
             .child(head)
             .child(body.grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false })),
     )
@@ -684,3 +786,7 @@ mod race_tests {
         assert!(s.review.as_ref().unwrap().preview.is_some(), "the card was cleared under the landing");
     }
 }
+
+#[cfg(test)]
+#[path = "review_changes_port_tests.rs"]
+mod port_tests;
