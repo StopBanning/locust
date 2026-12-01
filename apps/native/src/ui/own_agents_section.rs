@@ -15,6 +15,7 @@ const LEDE: &str = "Any agent that speaks the Agent Client Protocol, added by th
 /// `ACP_AGENT_TESTING`.
 pub(crate) const TESTING: &str = "Testing\u{2026} An agent that is starting for the first time can take half a minute.";
 /// ArmedButton's `SETTLE_MS`: the second click of a double-click is not a second decision.
+const ADD_FAILED: &str = "That agent could not be added. Your list is as it was.";
 const SETTLE: std::time::Duration = std::time::Duration::from_millis(400);
 
 /// What a Test or an Add came back with, off the window's thread.
@@ -74,7 +75,13 @@ pub(crate) fn poll(s: &mut State) -> bool {
         match done {
             Done::Tested(Ok(answer)) => s.own_agents.said = Some((answer_sentence(&answer), true)),
             Done::Tested(Err(why)) => s.own_agents.said = Some((why, false)),
-            Done::Added { saved: Err(why), .. } => s.own_agents.said = Some((why, false)),
+            Done::Added { saved: Err(why), .. } => {
+                // Electron's store write throws on I/O errors. Domain refusals still carry their own words.
+                let persistence_failed = ["Could not save custom agents:", "Could not encode custom agents:",
+                    "Could not write custom agents:", "Could not replace custom agents:"]
+                    .into_iter().any(|start| why.starts_with(start));
+                s.own_agents.said = Some((if persistence_failed { ADD_FAILED.to_owned() } else { why }, false));
+            }
             Done::Added { name, saved: Ok(agents) } => {
                 s.own_agents.said = Some((format!("{name} is in every teammate's model list, in a group of its own. It runs in Approve each."), true));
                 s.own_agents.name = TextEdit::default();
@@ -116,7 +123,7 @@ fn test(s: &mut State) {
 
 fn add(s: &mut State) {
     let (name, command_line) = (s.own_agents.name.text.trim().to_owned(), s.own_agents.command_line.text.trim().to_owned());
-    if name.is_empty() || command_line.is_empty() || s.own_agents.busy {
+    if name.is_empty() || command_line.is_empty() || s.own_agents.busy || s.data.is_none() {
         return;
     }
     run(s, move |store| {
@@ -126,10 +133,11 @@ fn add(s: &mut State) {
 }
 
 /// ArmedButton: the first press arms it and says what the second will do; the second, a settle later, removes.
-fn remove(s: &mut State, id: &str) {
+fn remove(s: &mut State, id: &str, tx: &Tx) {
+    let now = tx.input_time().unwrap_or_else(std::time::Instant::now);
     match &s.own_agents.armed {
         Some((armed, at)) if armed == id => {
-            if at.elapsed() < SETTLE {
+            if now.saturating_duration_since(*at) < SETTLE {
                 return;
             }
             s.own_agents.armed = None;
@@ -140,87 +148,141 @@ fn remove(s: &mut State, id: &str) {
                 }
             }
         }
-        _ => s.own_agents.armed = Some((id.to_owned(), std::time::Instant::now())),
+        _ => s.own_agents.armed = Some((id.to_owned(), now)),
+    }
+}
+
+fn disarm_remove(s: &mut State, id: &str) -> bool {
+    if s.own_agents.armed.as_ref().is_some_and(|(armed, _)| armed == id) {
+        s.own_agents.armed = None;
+        true
+    } else {
+        false
     }
 }
 
 fn field(l: &crate::look::controls::Look, edit: &TextEdit, key: &str, label: &str, placeholder: &str, mono: bool, pick: fn(&mut State) -> &mut TextEdit) -> El {
+    let control = if mono { l.ty.control.mono().lh(0.0) } else { l.ty.control };
     col()
-        .gap(4.0)
-        .grow(1.0)
-        .child(text(label.to_owned()).font(type_::LABEL).color(l.c("text-muted")))
+        .gap(l.t.px("space-2"))
+        .min_w(0.0)
+        .child(text(label.to_owned()).font(rune::TextStyle { weight: 600.0, ..type_::BODY }).color(l.c("text-secondary")))
         .child(
-            text_input(edit, if mono { l.ty.mono } else { l.ty.body })
+            text_input(edit, control)
                 .key(key.to_owned())
                 .single_line()
                 .label(label.to_owned())
                 .placeholder(placeholder, l.c("text-muted"))
                 .w_full()
-                .h(32.0)
-                .padding(6.0)
-                .radius(6.0)
-                .fill(l.c("bg-control"))
+                .h(34.0)
+                .px(11.0)
+                .radius(l.t.px("radius-button"))
+                .border(1.0, l.c("border-card"))
+                .border_layout()
+                .fill(l.c("bg-raised"))
+                .focus_ring(2.0, 2.0, l.c("focus-ring"))
                 .color(l.c("text-primary"))
-                .on_edit(pick),
+                .on_edit(pick)
+                .on_submit(|s: &mut State, _| add(s))
+                .on_input_change(move |s: &mut State, _| {
+                    let edit = pick(s);
+                    let mut units = 0;
+                    let max = if mono { 1000 } else { 40 }; // AcpAgentsSettings.tsx:97,105, DOM maxLength.
+                    if let Some(end) = edit.text.char_indices().find_map(|(i, c)| {
+                        units += c.len_utf16();
+                        (units > max).then_some(i)
+                    }) {
+                        edit.replace_text(edit.text[..end].to_owned());
+                    }
+                }),
         )
 }
 
 /// The section: heading, lede and How it works, the saved agents, and the form that tests and adds one.
 pub(crate) fn section(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
-    let card = &s.own_agents;
     let out = col()
         .w_full()
         .key("acp-agents")
         .child(section_heading(HEADING, p))
         .child(text(LEDE).font(type_::LABEL).color(p.secondary).wrap().padding(10.0))
         .child(more(s, p, "acp-agents"));
-    let mut body = col().w_full().gap(10.0).padding(10.0);
-    for agent in card.agents.iter().flatten() {
-        let armed = card.armed.as_ref().is_some_and(|(id, _)| *id == agent.id);
-        let (label, shown) = if armed { (format!("Remove {}?", agent.name), format!("Remove {}?", agent.name)) } else { (format!("Remove {}", agent.name), "Remove".to_owned()) };
-        let id = agent.id.clone();
-        body = body.child(
-            row()
-                .w_full()
-                .gap(12.0)
-                .center_y()
-                .key(format!("acp-agent-{}", agent.id))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .gap(2.0)
-                        .child(text(agent.name.clone()).font(l.ty.control).color(l.c("text-primary")))
-                        .child(text(meta(agent)).font(type_::LABEL.mono()).color(l.c("text-secondary")).wrap_anywhere()),
-                )
-                .child(
-                    crate::look::controls::button(&l, &shown, crate::look::controls::Tone::Neutral, false)
-                        .key(format!("acp-agent-remove-{}", agent.id))
-                        .label(label)
-                        .on_press(move |s: &mut State| remove(s, &id)),
-                ),
-        );
+    out.child(rows(s, &l))
+}
+
+fn rows(s: &State, l: &crate::look::controls::Look) -> El {
+    use crate::look::controls::{button, primary_button, Tone};
+
+    let card = &s.own_agents;
+    // AcpAgentsSettings.tsx:40–44 and shell.css:12627–12656,12945–12970,25775–25794.
+    // The Settings-specific rules override the generic raised .lc-settingrows treatment.
+    let mut body = col().w_full().gap(l.t.px("space-4")).key("acp-agent-fields");
+    if let Some(agents) = &card.agents
+        && !agents.is_empty()
+    {
+        let mut kept = col().w_full().mt(4.0).key("acp-agent-kept");
+        for (i, agent) in agents.iter().enumerate() {
+            let armed = card.armed.as_ref().is_some_and(|(id, _)| *id == agent.id);
+            let (label, shown) = if armed {
+                (format!("Remove {}?", agent.name), format!("Remove {}?", agent.name))
+            } else {
+                (format!("Remove {}", agent.name), "Remove".to_owned())
+            };
+            let id = agent.id.clone();
+            let blur = id.clone();
+            let escape = id.clone();
+            let control_size = l.ty.control.size;
+            let meta_size = l.t.px("text-mono-caption");
+            let mut listing = row().w_full().min_h(44.0).py(11.0).gap(l.t.px("space-3")).center_y()
+                .key(format!("acp-agent-{}", agent.id));
+            if i != 0 {
+                listing = listing.border_sides([1.0, 0.0, 0.0, 0.0], l.c("text-primary").alpha(0.08)).border_layout();
+            }
+            kept = kept.child(listing
+                .child(col().grow(1.0).min_w(0.0).shrink().gap(2.0)
+                    .child(text(agent.name.clone()).font(rune::TextStyle { weight: 600.0, ..l.ty.control }.lh(control_size * type_::LEADING))
+                        .color(l.c("text-primary")))
+                    .child(text(meta(agent)).font(l.ty.mono.lh(meta_size * type_::LEADING))
+                        .color(l.c("text-muted")).truncate().key(format!("acp-agent-meta-{}", agent.id))))
+                .child(button(l, &shown, Tone::Neutral, false)
+                    .key(format!("acp-agent-remove-{}", agent.id))
+                    .label(label)
+                    .on_physical_input(move |s: &mut State, event, _| {
+                        matches!(event, rune::PhysicalInput::FocusLost) && disarm_remove(s, &blur)
+                    })
+                    .on_key(move |s: &mut State, key, _| key.key == Key::Escape && disarm_remove(s, &escape))
+                    .on_press_tx(move |s: &mut State, tx| remove(s, &id, tx))));
+        }
+        body = body.child(kept);
     }
     let filled = !card.name.text.trim().is_empty() && !card.command_line.text.trim().is_empty();
     let can_test = !card.command_line.text.trim().is_empty() && !card.busy && s.data.is_some();
-    body = body
-        .child(
-            row()
-                .w_full()
-                .gap(10.0)
-                .child(field(&l, &card.name, "acp-agent-name", "Name", "Goose", false, |s| &mut s.own_agents.name))
-                .child(field(&l, &card.command_line, "acp-agent-command", "Command", "goose acp", true, |s| &mut s.own_agents.command_line)),
-        )
-        .child(
-            row()
-                .gap(8.0)
-                .child(crate::look::controls::button(&l, "Test", crate::look::controls::Tone::Neutral, !can_test).key("acp-agent-test").on_press(test))
-                .child(crate::look::controls::primary_button(&l, "Add agent", !filled || card.busy).key("acp-agent-add").on_press(add)),
-        );
-    if let Some((words, good)) = &card.said {
-        body = body.child(text(words.clone()).font(l.ty.body).color(if *good { l.c("text-secondary") } else { l.c("amber-text") }).wrap().role("status").key("acp-agent-said"));
+    let mut test_button = button(l, "Test", Tone::Neutral, !can_test).key("acp-agent-test");
+    if can_test {
+        test_button = test_button.on_press(test);
     }
-    out.child(body)
+    let mut add_button = primary_button(l, "Add agent", !filled || card.busy).key("acp-agent-add");
+    if filled && !card.busy {
+        add_button = add_button.on_press(add);
+    }
+
+    // .lc-ownmodel__form: two columns of equal width, but Command spans both on its own row.
+    let name = field(l, &card.name, "acp-agent-name", "Name", "Goose", false, |s| &mut s.own_agents.name);
+    let command = field(l, &card.command_line, "acp-agent-command", "Command", "goose acp", true, |s| {
+        &mut s.own_agents.command_line
+    });
+    // The Settings-wide no-box rule is owned by another lane. Keep the source's inset, not its outer paint.
+    let mut form = col().w_full().gap(l.t.px("space-3")).px(l.t.px("space-5") + 1.0).py(l.t.px("space-4") + 1.0)
+        .key("acp-agent-form")
+        .child(row().w_full().child(col().w_frac(0.5).pr(l.t.px("space-4") * 0.5).child(name)))
+        .child(command)
+        .child(row().w_full().justify_end().gap(l.t.px("space-3")).child(test_button).child(add_button));
+    if let Some((words, good)) = &card.said {
+        form = form.child(text(words.clone()).font(type_::BODY)
+            .color(if *good { l.c("text-secondary") } else { l.c("amber-text") })
+            .wrap().role("status").key("acp-agent-said"));
+    }
+    body.child(form)
 }
 
 #[cfg(test)]

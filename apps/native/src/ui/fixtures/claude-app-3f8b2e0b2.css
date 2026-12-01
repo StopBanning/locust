@@ -1,0 +1,94 @@
+/* LocustMcpSettings.tsx .lc-claudeapp, verbatim rules from Electron 3f8b2e0b2. */
+.lc-control {
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--lc-text-secondary);
+  font-size: var(--lc-text-control);
+  cursor: pointer;
+  padding: var(--lc-space-2) var(--lc-space-3);
+  border-radius: var(--lc-radius-control);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lc-space-3);
+  white-space: nowrap;
+}
+
+.lc-control--boxed {
+  border: 1px solid var(--lc-border-control);
+  background: var(--lc-bg-control);
+}
+
+.lc-control--boxed:hover:not(:disabled) {
+  border-color: var(--lc-border-hover);
+  background: var(--lc-hover-surface);
+}
+
+.lc-control--boxed:disabled {
+  border-color: var(--lc-border-hairline);
+}
+
+.lc-control:disabled {
+  color: var(--lc-text-muted);
+  cursor: default;
+}
+
+.lc-settings__pane .lc-claudeapp {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--lc-border-hairline);
+}
+
+.lc-claudeapp__acts { display: inline-flex; align-items: center; gap: var(--lc-space-2); flex: 0 0 auto; }
+
+.lc-settings__pane .lc-settingline .lc-settings__heading:not(.lc-settings__heading--section) {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
+/* What a setting is doing, said one size down and quieter, at a reading width. */
+.lc-settings__pane .lc-settings__lede,
+.lc-settings__pane .lc-settings__note {
+  max-width: 58ch;
+  font-size: 12px;
+  line-height: 1.42;
+  color: var(--lc-text-secondary);
+}
+
+.lc-settings__pane .lc-settingline {
+  gap: 24px;
+  min-height: 24px;
+}
+
+.lc-settings__pane .lc-settingline__text {
+  gap: 1px;
+}
+
+/* Numeric tokens shared by both themes, tokens.css:544,570,574–575,583. */
+:root {
+  --lc-text-control: 14px;
+  --lc-leading-prose: 1.55;
+  --lc-space-2: 4px;
+  --lc-space-3: 6px;
+  --lc-radius-control: 7px;
+}
+/* tokens.css:231–260 */
+[data-theme="dark"] {
+  --lc-bg-control: #1d2122;
+  --lc-border-hairline: rgba(255, 255, 255, 0.06);
+  --lc-border-control: rgba(255, 255, 255, 0.09);
+  --lc-text-primary: #f2efe9;
+  --lc-text-secondary: #c7c3bc;
+  --lc-text-muted: #8b9190;
+}
+/* tokens.css:829–846 */
+[data-theme="light"] {
+  --lc-bg-control: #f2f1ed;
+  --lc-border-hairline: rgba(28, 30, 29, 0.08);
+  --lc-border-control: rgba(28, 30, 29, 0.12);
+  --lc-text-primary: #1c1e1d;
+  --lc-text-secondary: #3a3e3d;
+  --lc-text-muted: #5f6563;
+}

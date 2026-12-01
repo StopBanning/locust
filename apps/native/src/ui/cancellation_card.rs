@@ -15,56 +15,94 @@ pub(super) fn card(summary: &Summary, by_person: bool, stopped_at: Option<&str>,
         Some(at) => format!("{who} at {at}"),
         None => who.to_owned(),
     };
+    // shell.css .lc-card.is-standing uses only a left rule. The head, receipt and foot
+    // keep their own insets instead of padding the whole card an equal amount.
+    let outer = l.t.px("space-4");
+    let inset = l.t.px("space-5");
+    // The tags and facts inherit body's 1.55 unitless line height (shell.css:24–31; tokens.css:570).
+    let description = l.t.px("text-description");
+    let caption = rune::TextStyle { size: description, ..type_::BODY }.lh(description * type_::LEADING);
+    let title_style = l.ty.control.lh(l.ty.control.size * type_::LEADING);
+    let tag_style = rune::TextStyle { weight: 500.0, ..type_::LABEL };
+    let secondary = l.c("text-secondary");
+    let muted = l.c("text-muted");
+    let amber = l.c("amber-text");
     let mut out = col()
         .w_full()
-        .gap(8.0)
-        .padding(12.0)
-        .radius(8.0)
-        .border(1.0, l.c("border-card"))
+        .pl(2.0 + outer)
         .key("stopped-card")
+        .child(row().w(2.0).pin(Some(0.0), Some(0.0), None, Some(0.0))
+            .fill(l.c("border-card")).key("stopped-rule"))
         .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(text(title).font(l.ty.control).color(l.c("text-primary")).grow(1.0))
-                .child(text("Stopped").font(type_::LABEL).color(l.c("amber-text"))),
+            row().w_full().gap(inset).px(inset).py(outer).center_y()
+                .child(text(title).font(title_style).color(amber).grow(1.0).shrink().wrap())
+                // shell.css .lc-tag: a 6px dot, 6px from the first letter, at roughly the optical center.
+                .child(row().gap(6.0).center_y()
+                    .child(row().size(6.0, 6.0).radius(3.0).fill(amber).key("stopped-dot"))
+                    .child(text("Stopped").font(tag_style).color(amber))),
         );
-    let line = |label: &str, body: El| row().w_full().gap(10.0).child(text(label.to_owned()).font(type_::LABEL).color(l.c("text-muted")).w(84.0)).child(body.grow(1.0));
-    let list = |names: &[String], colour| {
-        names.iter().fold(col().gap(2.0), |c, n| c.child(text(n.clone()).font(type_::LABEL.mono()).color(colour).wrap_anywhere()))
-    };
     if cancellation::stopped_before_any_tool(summary) && !opencode {
-        out = out.child(text(cancellation::BEFORE_ANY_TOOL).font(l.ty.body).color(l.c("text-secondary")).wrap());
+        out = out.child(text(cancellation::BEFORE_ANY_TOOL).font(caption).color(secondary).wrap().px(inset).pb(inset));
     } else {
+        let mut labels = vec!["Finished", "Cut off"];
+        if summary.plan.is_some() {
+            labels.push("Plan");
+        } else if summary.never_started > 0 {
+            labels.push("Never started");
+        }
+        let label = type_::FACT_LABEL.lh(type_::FACT_LABEL.size * type_::LEADING);
+        let label_width = labels.into_iter()
+            .map(|label_text| rune::text::measure(label_text, &[], label, None).0)
+            .fold(0.0, f32::max);
+        // .lc-receipt: one shared max-content label column, then the 60ch-limited value column.
+        let value_cap = rune::text::measure("0", &[], caption, None).0 * 60.0;
+        let line = |words: &str, body: El| {
+            row().w_full().gap(l.t.px("space-6"))
+                .child(text(words.to_owned()).font(label).color(secondary).w(label_width).pt(2.0))
+                .child(body.grow(1.0).shrink().max_w(value_cap))
+        };
+        let list = |names: &[String], colour| {
+            names.iter().fold(col().gap(2.0), |c, n| {
+                c.child(row().pl(l.t.px("space-6"))
+                    .child(text("•").font(caption).color(colour).absolute(0.0, 0.0))
+                    .child(text(n.clone()).font(caption.mono()).color(colour).wrap_anywhere().shrink().grow(1.0)))
+            })
+        };
+        // .lc-receipt leaves Chromium's default dl block margins intact: 1em at its own 13px.
+        let mut facts = col().w_full().px(inset).pb(inset).mt(description).mb(description).gap(l.t.px("space-3"));
         if let Some(plan) = cancellation::plan_line(summary) {
-            out = out.child(line("Plan", text(plan).font(l.ty.body).color(l.c("text-secondary")).wrap()));
+            facts = facts.child(line("Plan", text(plan).font(caption).color(secondary).wrap()));
         }
         let finished = if summary.settled.is_empty() {
-            text(cancellation::NOTHING_FINISHED).font(l.ty.body).color(l.c("text-secondary"))
+            text(cancellation::NOTHING_FINISHED).font(caption).color(secondary).wrap()
         } else {
-            list(&summary.settled, l.c("text-primary"))
+            list(&summary.settled, secondary)
         };
-        out = out.child(line("Finished", finished));
+        facts = facts.child(line("Finished", finished));
         let cut = if summary.interrupted.is_empty() {
-            text(if opencode { cancellation::UNREPORTED_COMMAND } else { cancellation::NONE_OPEN }).font(l.ty.body).color(if opencode { l.c("amber-text") } else { l.c("text-secondary") }).wrap()
+            text(if opencode { cancellation::UNREPORTED_COMMAND } else { cancellation::NONE_OPEN })
+                .font(caption).color(if opencode { amber } else { secondary }).wrap()
         } else {
-            let mut c = list(&summary.interrupted, l.c("amber-text")).child(text(cancellation::UNKNOWN_EFFECT).font(l.ty.body).color(l.c("amber-text")).wrap());
+            let note = |words| text(words).font(caption).color(muted).wrap().mt(l.t.px("space-3"));
+            let mut c = col().child(list(&summary.interrupted, amber)).child(note(cancellation::UNKNOWN_EFFECT));
             if opencode {
-                c = c.child(text(cancellation::UNREPORTED_COMMAND).font(l.ty.body).color(l.c("amber-text")).wrap());
+                c = c.child(note(cancellation::UNREPORTED_COMMAND));
             }
             c
         };
-        out = out.child(line("Cut off", cut));
+        facts = facts.child(line("Cut off", cut));
         if summary.plan.is_none() && summary.never_started > 0 {
             let n = summary.never_started;
-            out = out.child(line("Never started", text(format!("{n} planned step{}", if n == 1 { "" } else { "s" })).font(l.ty.body).color(l.c("text-secondary"))));
+            facts = facts.child(line("Never started", text(format!("{n} planned step{}", if n == 1 { "" } else { "s" }))
+                .font(caption).color(secondary).wrap()));
         }
+        out = out.child(facts);
     }
     if activity {
-        out = out.child(text(cancellation::IN_THE_RECORD).font(type_::LABEL).color(l.c("text-muted")).wrap());
+        let note = |words, colour| text(words).font(caption).color(colour).wrap().px(inset).pb(inset);
+        out = out.child(note(cancellation::IN_THE_RECORD, muted));
         if !opencode {
-            out = out.child(text(cancellation::MAY_STILL_FINISH).font(type_::LABEL).color(l.c("amber-text")).wrap());
+            out = out.child(note(cancellation::MAY_STILL_FINISH, amber));
         }
     }
     out
@@ -77,3 +115,7 @@ mod stop_card_words_tests;
 #[cfg(test)]
 #[path = "stopped_card_tests.rs"]
 mod stopped_card_tests;
+
+#[cfg(test)]
+#[path = "cancellation_card_port_tests.rs"]
+mod cancellation_card_port_tests;
