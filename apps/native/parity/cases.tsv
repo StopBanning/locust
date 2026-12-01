@@ -3988,9 +3988,9 @@ apps/desktop/src/renderer/src/a-handed-file-is-a-control.test.tsx	is drawn as a 
 apps/desktop/src/renderer/src/a-handed-file-is-a-control.test.tsx	leaves a path in the folder exactly as it was drawn before	yes
 apps/desktop/src/renderer/src/a-handoff-keeps-the-route-handed-to.test.ts	shows the route handed to, over the teammate's saved model	yes
 apps/desktop/src/renderer/src/a-handoff-keeps-the-route-handed-to.test.ts	does not make the handed-to route the teammate's own	yes
-apps/desktop/src/renderer/src/a-handoff-names-the-models-either-side.test.tsx	draws each side’s mark beside the model it ran, the receiving side in its brand	no
-apps/desktop/src/renderer/src/a-handoff-names-the-models-either-side.test.tsx	says it whole to a screen reader: the model, and the runtime it ran on	no
-apps/desktop/src/renderer/src/a-handoff-names-the-models-either-side.test.tsx	a side with no model recorded, or on the account default, is the runtime’s name, as before	no
+apps/desktop/src/renderer/src/a-handoff-names-the-models-either-side.test.tsx	draws each side’s mark beside the model it ran, the receiving side in its brand	yes
+apps/desktop/src/renderer/src/a-handoff-names-the-models-either-side.test.tsx	says it whole to a screen reader: the model, and the runtime it ran on	yes
+apps/desktop/src/renderer/src/a-handoff-names-the-models-either-side.test.tsx	a side with no model recorded, or on the account default, is the runtime’s name, as before	yes
 apps/desktop/src/renderer/src/a-handoff-says-what-it-carries.test.ts	names each part carried, in the order it is read	yes
 apps/desktop/src/renderer/src/a-handoff-says-what-it-carries.test.ts	says what was left out to fit	yes
 apps/desktop/src/renderer/src/a-handoff-says-what-it-carries.test.ts	counts the steps that never reported back, and leaves them out of the words when there are none	yes
