@@ -31,6 +31,21 @@ use locust_core::buddy_rig::{
 };
 use rune::{Color, LineCap, Shape};
 
+// The lit body (bot-avatars' plastic and fabric) is drawn by `draw_bot_body`, laid under `draw_bot_face_shape` by
+// `lit_bot`; until the faces, the stage and the cover wear it, the window's own build does not call it.
+#[cfg_attr(not(test), allow(dead_code))]
+#[path = "bot_paint.rs"]
+mod bot_paint;
+#[cfg_attr(not(test), allow(dead_code))]
+#[path = "bot_fur.rs"]
+mod bot_fur;
+#[cfg_attr(not(test), allow(dead_code))]
+#[path = "bot_material.rs"]
+pub(crate) mod bot_material;
+#[cfg_attr(not(test), allow(dead_code))]
+#[path = "bot_body.rs"]
+pub mod bot_body;
+
 pub const SHAPES: &[&str] = &DERIVED_SHAPES;
 pub const ALL_SHAPES: &[&str] = &BOT_SHAPES;
 pub const HUES: &[&str] = &CORE_HUES;
@@ -665,6 +680,17 @@ fn draw_screen_light(
 }
 
 pub fn draw_bot_shape(spec: &BotDrawSpec<'_>) -> Shape {
+    draw_bot_shape_with(spec, false)
+}
+
+/// What `draw_bot_shape` draws over a lit body (`draw_bot_body`): the ring, the chest mark, the face and the dot,
+/// without the vector body, its parts and its sheen.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn draw_bot_face_shape(spec: &BotDrawSpec<'_>) -> Shape {
+    draw_bot_shape_with(spec, true)
+}
+
+fn draw_bot_shape_with(spec: &BotDrawSpec<'_>, body_lit: bool) -> Shape {
     let draw_size = draw_size_for(spec.size);
     let scale = draw_size / 100.0;
     let pose = spec.snap.pose;
@@ -714,7 +740,7 @@ pub fn draw_bot_shape(spec: &BotDrawSpec<'_>) -> Shape {
     }
 
     // Separate parts (e.g. hopper antennae/wings, critter/cat ears, swarm orbiters) extruded cleanly.
-    if let Some(parts_str) = &outline.parts {
+    if !body_lit && let Some(parts_str) = &outline.parts {
         let pieces = part_pieces(parts_str);
         let depth = outline.parts_depth.unwrap_or(2.8);
         let part_col = if is_locust_bot(shape_key) {
@@ -740,11 +766,13 @@ pub fn draw_bot_shape(spec: &BotDrawSpec<'_>) -> Shape {
     }
 
     // Main body contour(s) extruded in depth layers.
-    for poly in &subpaths {
-        s = draw_extruded_poly(s, poly, &vt, body_col, shade_col, 4.2, spec.snap.plush);
-    }
-    if !spec.snap.plush {
-        s = draw_plastic_sheen(s, bounds, &vt);
+    if !body_lit {
+        for poly in &subpaths {
+            s = draw_extruded_poly(s, poly, &vt, body_col, shade_col, 4.2, spec.snap.plush);
+        }
+        if !spec.snap.plush {
+            s = draw_plastic_sheen(s, bounds, &vt);
+        }
     }
     s = draw_chest_mark(s, &outline, &vt, &body_css);
 
@@ -1331,22 +1359,11 @@ pub fn puppet_marks_shape(size: f32, body: BodyBox, ring: bool, presence: Option
 }
 
 /// Static shape helper used when rendering outside a `State` frame or in vector bounds tests.
-pub fn static_bot_shape(
-    shape: &str,
-    face: BotFace,
-    hue: &str,
-    size: f32,
-    screen: bool,
-    plush: bool,
-    light_theme: bool,
-) -> Shape {
-    let snap = BotSnapshot {
+/// A face at rest: the rig's default pose, nothing asked of it.
+fn still_snapshot(screen: bool, plush: bool) -> BotSnapshot {
+    BotSnapshot {
         pose: locust_core::bot_rig::rest_pose(locust_core::bot_rig::BotAvatarState::Default),
-        eyes: if screen {
-            Some(["|".to_owned(), "|".to_owned()])
-        } else {
-            None
-        },
+        eyes: if screen { Some(["|".to_owned(), "|".to_owned()]) } else { None },
         tone: Phosphor::Cyan,
         flash: None,
         flash_progress: 1.0,
@@ -1360,7 +1377,19 @@ pub fn static_bot_shape(
         plush,
         s_seconds: 0.0,
         hovered: false,
-    };
+    }
+}
+
+pub fn static_bot_shape(
+    shape: &str,
+    face: BotFace,
+    hue: &str,
+    size: f32,
+    screen: bool,
+    plush: bool,
+    light_theme: bool,
+) -> Shape {
+    let snap = still_snapshot(screen, plush);
     draw_bot_shape(&BotDrawSpec {
         shape,
         face,
@@ -1439,3 +1468,19 @@ mod buddy_screen_drawing_tests;
 #[cfg(test)]
 #[path = "thinking_face_sweep_tests.rs"]
 mod thinking_face_sweep_tests;
+
+#[cfg(test)]
+#[path = "lit_bodies_match_electron_tests.rs"]
+mod lit_bodies_match_electron_tests;
+
+#[cfg(test)]
+#[path = "a_plush_bot_is_soft_lit_fur_not_a_flat_fill_tests.rs"]
+mod a_plush_bot_is_soft_lit_fur_not_a_flat_fill_tests;
+
+#[cfg(test)]
+#[path = "a_bot_body_is_lit_once_and_only_moved_after_tests.rs"]
+mod a_bot_body_is_lit_once_and_only_moved_after_tests;
+
+#[cfg(test)]
+#[path = "the_lit_body_paints_hairs_and_outlines_tests.rs"]
+mod the_lit_body_paints_hairs_and_outlines_tests;
