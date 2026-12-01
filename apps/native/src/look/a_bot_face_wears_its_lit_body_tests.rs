@@ -214,6 +214,9 @@ fn a_still_face_wears_the_body_lit_for_its_theme() {
     assert_ne!(lit_for(false), lit_for(true));
 }
 
+/// A change to one part of a pose, and what it is called.
+type Move = (&'static str, fn(&mut crate::look::bot_stage::BotSnapshot));
+
 #[test]
 fn every_way_a_pose_moves_the_body_warps_it_again() {
     // `body_pose_key`: each part of a pose that moves the body, changed alone, is a new picture.
@@ -254,7 +257,7 @@ fn every_way_a_pose_moves_the_body_warps_it_again() {
         .live_face(slot, with, rune::Shape::new())
         .expect("the stage holds the face");
     stage.live_body(slot, &spec(&snap)).expect("a lit body");
-    let moves: [(&str, fn(&mut crate::look::bot_stage::BotSnapshot)); 10] = [
+    let moves: [Move; 10] = [
         ("a step across", |s| s.pose.x += 1.0),
         ("a step down", |s| s.pose.y += 1.0),
         ("a turn", |s| s.pose.yaw += 0.2),
