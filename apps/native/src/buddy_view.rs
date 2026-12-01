@@ -1,13 +1,29 @@
 //! The buddy's overlay: the pet in its corner, the bubble beside it, and the list or the setup panel on the side away
 //! from the screen's edge. The root has no fill, so whatever the parts leave clear stays transparent; only the parts
 //! are hit regions, so clicks anywhere else reach the apps underneath.
-use crate::buddy::{self, Panel, Shown, State, BUBBLE_W, GAP, LIST_MAX_H, PANEL_PAD, PET, PET_KEY, ROW_H, SETUP_H};
+use crate::buddy::{self, Panel, Shown, State, BUBBLE_W, GAP, GHOST_HUE, GHOST_SHAPE, GHOST_SLOT, LIST_MAX_H, PANEL_PAD, PET, PET_KEY, ROW_H, SETUP_H};
+use crate::look::bot_stage::{FaceDrawing, PresenceDot};
+use crate::look::bots::{draw_bot_shape, BotDrawSpec};
 use crate::look::type_;
 use crate::Palette;
+use locust_core::bot_rig::{BotMotionLevel, FaceActivity};
+use locust_core::bot_spec::BotFace;
 use locust_core::buddy::hook_setup::{self, Status};
 use locust_core::buddy::settings::{Corner, Look};
 use locust_core::buddy::{row_line, BuddyState, Key};
-use rune::{col, el, row, text, Color, Cx, El, ScrollSpec, TextStyle};
+use rune::{canvas, canvas_live, col, el, row, text, Color, Cx, El, ScrollSpec, TextStyle};
+
+#[cfg(test)]
+thread_local! {
+    /// What the ghost was last drawn with on this thread, and whether its face was a screen, for the buddy's own tests.
+    static DRAWN_GHOST: std::cell::RefCell<Option<(FaceDrawing, bool)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// What the ghost was last drawn with on this thread, and whether its face was a screen; `None` when it was not drawn.
+#[cfg(test)]
+pub(crate) fn drawn_ghost() -> Option<(FaceDrawing, bool)> {
+    DRAWN_GHOST.with(|drawn| drawn.borrow().clone())
+}
 
 /// The setup panel's block of exact lines.
 const MONO: TextStyle = type_::LABEL.family(rune::Family::Named("Geist Mono"));
@@ -21,12 +37,15 @@ fn state_colour(state: BuddyState) -> Color {
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     s.note_reduced_motion(cx.is_reduced_motion());
+    s.bot_stage.begin_frame();
+    #[cfg(test)]
+    DRAWN_GHOST.with(|drawn| drawn.borrow_mut().take());
     let p = Palette::new(cx.system_dark());
     let bottom = matches!(s.settings.corner, Corner::BottomRight | Corner::BottomLeft);
     let right = matches!(s.settings.corner, Corner::BottomRight | Corner::TopRight);
 
     // The pet sits in the corner and the bubble beside it, on the inner side.
-    let pet = (s.settings.look == Look::Pet).then(|| pet(s));
+    let pet = (s.settings.look == Look::Pet).then(|| pet(s, !cx.system_dark()));
     let bubble = s.bubble.as_ref().map(|shown| bubble(shown, &p));
     let mut line = row().key("buddy-line").gap(GAP);
     line = if bottom { line.items_end() } else { line.items_start() };
@@ -54,25 +73,41 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     stack
 }
 
-/// The chosen pet playing the top state, or a plain round face in the top state's colour.
-fn pet(s: &State) -> El {
-    let drawing = match s.pet_image() {
-        Some(image) => el().size(PET, PET).pixels_fit(image.pixels(), rune::SurfaceFit::Fit),
-        None => plain_face(state_colour(s.board.top())),
+/// The chosen pet playing the top state, or Locust's ghost with the computer face in the top state's mood.
+fn pet(s: &State, light_theme: bool) -> El {
+    let drawing = match (s.pet_image(), s.ghost_activity()) {
+        (Some(image), _) => el().size(PET, PET).pixels_fit(image.pixels(), rune::SurfaceFit::Fit),
+        (None, Some(activity)) => ghost(s, activity, light_theme),
+        (None, None) => el().size(PET, PET),
     };
     el().key(PET_KEY).size(PET, PET).child(drawing).label("Locust Buddy").hit().on_press(buddy::pet_pressed)
 }
 
-fn plain_face(colour: Color) -> El {
-    let eye = |left: f32| el().size(8.0, 8.0).radius(4.0).fill(Color::WHITE).absolute(left, 24.0);
-    el().key("buddy-face")
-        .size(PET, PET)
-        .radius(PET / 2.0)
-        .fill(colour)
-        .child(eye(20.0))
-        .child(eye(36.0))
-        .child(el().size(16.0, 3.0).radius(1.5).fill(Color::WHITE.alpha(0.9)).absolute(24.0, 40.0))
-        .a11y_hidden()
+/// The ghost on the bot rig, its face a screen: the stage steps it and redraws the drawing the window shows, so a
+/// moving ghost rebuilds nothing. Its presence dot and a waiting face's amber ring are a teammate face's
+/// (`TeammateBot`). Its motion is subtle, as in the sidebar and the rail: an always-on helper in a corner, stepped at
+/// half the rig's rate.
+fn ghost(s: &State, activity: FaceActivity, light_theme: bool) -> El {
+    let presence = match activity {
+        FaceActivity::Working => Some(PresenceDot::Working),
+        FaceActivity::Waiting => Some(PresenceDot::Waiting),
+        FaceActivity::Blocked => Some(PresenceDot::Blocked),
+        _ => None,
+    };
+    let ring = activity == FaceActivity::Waiting;
+    let snap = s.bot_stage.snapshot_bot(GHOST_SLOT, GHOST_SHAPE, activity, None, BotMotionLevel::Subtle, true, false, s.still());
+    let face = BotFace::Eyes;
+    let shape = draw_bot_shape(&BotDrawSpec { shape: GHOST_SHAPE, face, hue: GHOST_HUE, size: PET, light_theme, presence, ring, snap: &snap });
+    let with = FaceDrawing::Bot { shape: GHOST_SHAPE.to_owned(), face, hue: GHOST_HUE.to_owned(), size: PET, light_theme, presence, ring };
+    #[cfg(test)]
+    DRAWN_GHOST.with(|drawn| *drawn.borrow_mut() = Some((with.clone(), snap.screen)));
+    match s.bot_stage.live_face(GHOST_SLOT, with, shape.clone()) {
+        Some(live) => canvas_live(&live),
+        None => canvas(shape),
+    }
+    .key("buddy-ghost")
+    .size(PET, PET)
+    .a11y_hidden()
 }
 
 fn open_button(p: &Palette, key: Key) -> El {

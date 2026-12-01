@@ -152,6 +152,23 @@ folder. This lane does not touch `~/.claude`, so they are still there; they are 
 - R20: Open with no owning app first shows the folder, and a second press clears it, so the button is never dead.
 - The board keeps `took_ms` after a finish so "took 4 min" still shows later.
 
+## The ghost (30 Nov)
+
+With no pet chosen, or until a chosen pet's sheet is ready, the buddy is Locust's own ghost with the computer face: the
+ghost from Teammates > Look with its face on Screen, in violet (`GHOST_HUE`), drawn by `draw_bot_shape` and stepped by
+the same `BotStage` and rig as a teammate's face. A chosen pet still wins once it can be drawn. The plain round face is
+gone.
+
+The top state picks the rig's activity: Needs you -> Waiting (amber dot and ring), Blocked -> Blocked (its dot),
+Ready -> Done, Working -> Working (its dot), Idle -> Idle. The presence dot and ring are a teammate face's; at 64 points
+they read without clutter.
+
+What stays still: Idle and Blocked are motionless on the rig, so once the screen's flick and the body have settled the
+stage asks for no frame and `next_wake_ms` gives None. Done never settles on the rig (its hop is a chip motion), so a
+finish hops for `DONE_HOP_MS` (1.8 s) from when the top became Ready and then rests as Idle, as a teammate's "just
+finished" does; the dot and the list still say Ready. Its motion is subtle (half the rig's rate), as in the sidebar. Asked for less motion, the stage draws the ghost at rest in its
+mood and schedules nothing. Tests: `src/the_buddy_is_locusts_ghost_with_the_computer_face_tests.rs`.
+
 ## Known limits
 
 - `PermissionRequest` carries no tool-call id. With tools running side by side, one tool finishing can clear another's ask until that one's next event.
