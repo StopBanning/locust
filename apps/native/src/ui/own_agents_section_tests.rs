@@ -257,3 +257,6 @@ fn add_agent_starts_nothing_while_a_test_or_an_add_is_under_way() {
 
 #[path = "own_agents_geometry_tests.rs"]
 mod geometry;
+
+#[path = "own_agents_stale_press_tests.rs"]
+mod stale_press;
