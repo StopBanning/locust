@@ -13,6 +13,7 @@ use serde_json::Value;
 
 #[derive(Clone, Debug)]
 pub(super) struct SetupCard {
+    opening: std::sync::Arc<()>,
     pub(super) teammate_id: String,
     pub(super) name: String,
     pub(super) runtime_display: String,
@@ -141,6 +142,7 @@ pub(super) fn open_for_teammate(s: &mut State, teammate_id: &str) {
 
     s.setup_card = Some(match result {
         Ok(setup) => SetupCard {
+            opening: std::sync::Arc::new(()),
             teammate_id: teammate_id.to_owned(),
             name,
             runtime_display,
@@ -149,6 +151,7 @@ pub(super) fn open_for_teammate(s: &mut State, teammate_id: &str) {
             problem: None,
         },
         Err(problem) => SetupCard {
+            opening: std::sync::Arc::new(()),
             teammate_id: teammate_id.to_owned(),
             name,
             runtime_display,
@@ -172,144 +175,134 @@ pub(super) fn open_from_composer(s: &mut State) {
     open_for_teammate(s, &id);
 }
 
+/// A mounted press can be delivered after the card closes or is replaced. It is not consent to
+/// edit another teammate (or to dismiss that teammate's new setup).
+fn still_open(s: &State, opening: &std::sync::Arc<()>) -> bool {
+    s.setup_card.as_ref().is_some_and(|card| std::sync::Arc::ptr_eq(&card.opening, opening))
+}
+
+fn close(s: &mut State, opening: &std::sync::Arc<()>) {
+    if still_open(s, opening) {
+        s.setup_card = None;
+    }
+}
+
+fn edit_from_setup(s: &mut State, opening: &std::sync::Arc<()>) {
+    if !still_open(s, opening) {
+        return;
+    }
+    if let Some(card) = s.setup_card.take() {
+        // Match App.tsx's current teammates lookup. An old press must not open an empty create form.
+        if s.teammates.iter().any(|mate| mate.id == card.teammate_id) {
+            crate::people_panel::open_edit(s, &card.teammate_id);
+        }
+    }
+}
+
+/// Electron shell.css:25083–25087. Each fact group is a raised, outlined box. The percentage
+/// column is resolved against the box at this width, not the window or a fixed text size.
+fn facts(l: &crate::look::controls::Look, key: &str, rows: impl IntoIterator<Item = (String, String)>) -> El {
+    let style = l.ty.control.lh(l.t.px("text-control") * 1.5);
+    let mut box_ = col()
+        .key(key.to_owned())
+        .w_full()
+        .radius(l.t.px("radius-control"))
+        .fill(l.c("bg-raised"))
+        .border(1.0, l.c("border-hairline"))
+        .border_layout();
+    for (i, (label, value)) in rows.into_iter().enumerate() {
+        let mut fact = row()
+            .key(format!("{key}-row-{i}"))
+            .w_full()
+            .gap(l.t.px("space-3"))
+            .px(l.t.px("space-3"))
+            .py(l.t.px("space-2"))
+            .child(text(label).key(format!("{key}-label-{i}"))
+                .font(style).color(l.c("text-secondary")).w_frac(0.34).min_w(120.0).wrap())
+            .child(text(value).font(style).color(l.c("text-primary")).grow(1.0).shrink().min_w(0.0).wrap_anywhere());
+        if i > 0 {
+            fact = fact.border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout();
+        }
+        box_ = box_.child(fact);
+    }
+    box_
+}
+
 pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     let card = s.setup_card.as_ref()?;
     let l = crate::look::controls::Look::new(p.dark);
-    let mut body = col()
-        .w_full()
-        .gap(12.0)
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .child(text("Model").font(type_::LABEL).color(p.muted).w(150.0))
-                .child(
-                    text(card.model_line.clone())
-                        .font(type_::BODY)
-                        .color(p.text)
-                        .grow(1.0)
-                        .wrap(),
-                ),
-        );
-
+    // .lc-dialog__body padding at 10784–10793; .lc-setup__body supplies its own 12px gap at 25079.
+    let mut body = col().key("setup-body").w_full().padding(18.0).gap(l.t.px("space-5"))
+        .child(facts(&l, "setup-model", [("Model".to_owned(), card.model_line.clone())]));
+    let note_style = l.ty.body.lh(l.t.px("text-description") * 1.5);
     if let Some(problem) = &card.problem {
-        body = body.child(
-            text(problem.clone())
-                .font(type_::LABEL)
-                .color(p.red)
-                .wrap(),
-        );
+        body = body.child(text(problem.clone()).key("setup-error").role("alert")
+            .font(l.ty.body).color(l.c("red-text")).wrap());
     } else if let Some(setup) = &card.setup {
-        for section in setup_sections(setup, &card.name, &card.runtime_display) {
-            let mut sec = col()
-                .w_full()
-                .gap(6.0)
-                .pt(8.0)
-                .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline"))
-                .child(
-                    text(section.title)
-                        .font(rune::TextStyle::new(11.5, 600.0).mono())
-                        .color(p.muted),
-                )
-                .child(
-                    text(section.note)
-                        .font(type_::LABEL)
-                        .color(p.muted)
-                        .wrap(),
-                );
-            for r in section.rows {
-                sec = sec.child(
-                    row()
-                        .w_full()
-                        .gap(8.0)
-                        .child(text(r.label).font(type_::LABEL).color(p.secondary).w(150.0))
-                        .child(
-                            text(r.value)
-                                .font(type_::LABEL)
-                                .color(p.text)
-                                .grow(1.0)
-                                .wrap(),
-                        ),
-                );
-            }
-            body = body.child(sec);
+        for (i, section) in setup_sections(setup, &card.name, &card.runtime_display).into_iter().enumerate() {
+            // .lc-fieldlabel and .lc-dialog__note with .lc-setup__title/section overrides, shell.css:10815–10819,
+            // 11248–11254,25080–25082. Rune has no CSS pretty wrapping; facts use word-anywhere wrapping.
+            let key = format!("setup-facts-{i}");
+            body = body.child(
+                col().w_full().gap(l.t.px("space-2")).role("group").label(section.title.clone())
+                    .child(text(section.title).font(l.ty.body.mono()).color(l.c("text-secondary")))
+                    .child(text(section.note).font(note_style).color(l.c("text-muted")).wrap())
+                    .child(facts(&l, &key, section.rows.into_iter().map(|r| (r.label, r.value)))),
+            );
         }
     } else {
-        body = body.child(
-            text(format!("Reading what shapes {}’s turns…", card.name))
-                .font(type_::LABEL)
-                .color(p.muted)
-                .wrap(),
-        );
+        body = body.child(text(format!("Reading what shapes {}’s turns…", card.name))
+            .key("setup-reading").role("status").font(note_style).color(l.c("text-muted")).wrap());
     }
 
-    let edit_id = card.teammate_id.clone();
-    Some(
-        col()
-            .key("setup-card")
-            .w(380.0)
-            .h_full()
-            .gap(12.0)
-            .padding(18.0)
-            .fill(l.c("bg-raised"))
-            .border_sides([0.0, 0.0, 0.0, 1.0], l.c("border-hairline"))
-            .child(
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .center_y()
-                    .child(text("Setup").font(type_::TITLE).color(p.text))
-                    .child(
-                        text(card.name.clone())
-                            .font(type_::LABEL)
-                            .color(p.muted)
-                            .grow(1.0),
-                    )
-                    .child(
-                        text("Close")
-                            .font(type_::LABEL)
-                            .color(p.secondary)
-                            .padding(6.0)
-                            .key("setup-close")
-                            .on_press(|s: &mut State| s.setup_card = None),
-                    ),
-            )
-            .child(
-                body.grow(1.0)
-                    .min_h(0.0)
-                    .scroll(ScrollSpec {
-                        stick_bottom: false,
-                    }),
-            )
-            .child(
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .pt(4.0)
-                    .child(
-                        text("Close")
-                            .font(type_::LABEL)
-                            .color(p.secondary)
-                            .padding(8.0)
-                            .key("setup-close-foot")
-                            .on_press(|s: &mut State| s.setup_card = None),
-                    )
-                    .child(
-                        text("Edit teammate")
-                            .font(type_::LABEL)
-                            .color(p.text)
-                            .padding(8.0)
-                            .radius(6.0)
-                            .fill(p.selected)
-                            .key("setup-edit")
-                            .on_press(move |s: &mut State| {
-                                s.setup_card = None;
-                                crate::people_panel::open_edit(s, &edit_id);
-                            }),
-                    ),
-            ),
-    )
+    let header_opening = card.opening.clone();
+    let footer_opening = card.opening.clone();
+    let edit_opening = card.opening.clone();
+    let modal_opening = card.opening.clone();
+    // The right-hand mount itself is owned by main.rs. Bring its local frame, focus and reading
+    // order over without changing that mount. Electron shell.css:10705–10783,11262–11288.
+    let title = rune::TextStyle {
+        tracking: -0.15, line_height: 15.0 * type_::LEADING, ..crate::people_panel::dialog_title_style(&l)
+    };
+    let head = row().key("setup-head").w_full().min_h(56.0)
+        .pl(20.0).pr(12.0).py(12.0).center_y().gap(10.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout()
+        .child(text("Setup").font(title).color(l.c("text-name")))
+        .child(text(card.name.clone()).font(l.ty.body.lh(l.t.px("text-description") * type_::LEADING))
+            .color(l.c("text-muted")).grow(1.0).shrink().min_w(0.0).truncate())
+        .child(
+            row().key("setup-close").size(28.0, 28.0).center().radius(l.t.px("radius-button"))
+                .hover(l.c("hover-surface-strong")).hover_group().press(l.c("lime-tint-strong"))
+                .label("Close").role("button").focusable(true)
+                .child(crate::look::controls::glyph(&l, &crate::look::icons::CLOSE, 14.0, Some(l.c("text-muted")))
+                    .group_color(l.c("text-primary")))
+                .on_press(move |s: &mut State| close(s, &header_opening)),
+        );
+    let foot = row().key("setup-foot").w_full().pl(20.0).pr(16.0).py(12.0).gap(10.0).center_y().justify_end()
+        .fill(l.c("bg-raised")).border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout()
+        .child(crate::look::controls::ghost_button(&l, "Close").key("setup-close-foot")
+            .hover(l.c("hover-surface-strong")).hover_border(l.c("hover-border")).press_scale(1.0).border_layout()
+            .on_press(move |s: &mut State| close(s, &footer_opening)))
+        .child(crate::look::controls::primary_button(&l, "Edit teammate", false)
+            .key("setup-edit").border(1.0, rune::Color::TRANSPARENT).border_layout()
+            .on_press(move |s: &mut State| edit_from_setup(s, &edit_opening)));
+    let mut frame = col().key("setup-card").w(380.0).h_full()
+        .fill(l.c("bg-raised-2")).radius(14.0).clip_rounded(14.0)
+        .border(1.0, l.c("dialog-edge")).border_layout()
+        .box_shadow(rune::Shadow { y: 1.0, color: l.c("dialog-highlight"), inset: true, ..Default::default() });
+    for shadow in l.t.shadows("shadow-palette") {
+        frame = frame.box_shadow(shadow);
+    }
+    Some(frame.role("dialog").label(format!("{}’s setup", card.name))
+        .child(head)
+        .child(body.grow(1.0).shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }))
+        .child(foot)
+        .modal(false, move |s: &mut State| close(s, &modal_opening)))
 }
+
+#[cfg(test)]
+#[path = "setup_card_port_tests.rs"]
+mod port_tests;
 
 #[cfg(test)]
 mod tests {
