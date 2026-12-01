@@ -490,3 +490,20 @@ fn pressing_the_eye_sends_scout_to_look_now() {
     assert!(rt.state.home.home_open && rt.state.selected == selected, "Home stays; the card was not pressed");
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn leaving_a_card_after_the_next_one_lit_keeps_the_next_one_lit() {
+    // `.lc-hometeam__card:hover` follows the pointer: a card's leave that lands after the next card's enter (they can
+    // arrive in either order) never puts out the card the pointer is now on.
+    let mut rt = window(four(), 1215.0);
+    let a = info(&rt, "home-card-tm_a").rect;
+    rt.pointer_move(a[0] + a[2] / 2.0, a[1] + a[3] / 2.0);
+    rt.frame(0.016);
+    assert_eq!(rt.state.home.hovered_card.as_deref(), Some("tm_a"));
+    // The next card's enter came first.
+    rt.state.home.hovered_card = Some("tm_b".into());
+    // Then the first card's leave: the pointer goes to the empty corner of the window.
+    rt.pointer_move(2.0, 2.0);
+    rt.frame(0.016);
+    assert_eq!(rt.state.home.hovered_card.as_deref(), Some("tm_b"), "the first card's leave put out the second");
+}
