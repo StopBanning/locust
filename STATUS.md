@@ -1,4 +1,4 @@
 # Status (each side edits only its own line)
 - Locust chat (2026-12-01T08:15Z): round 25 posted: Track A duet/thread-bits-1 (ThreadFind, TurnUndo, JumpToBottom, CopyButton, HandoffDivider, TimeMarker), Track B duet/room-1 (RoomScreen, PeerThread, SentNotes). Round 24 landed as PRs #37 and #39.
-- Duet Track A (2026-12-01): round 24 done: duet/palette-1 @ de96f67e5. CommandPalette keycap hints and hover-chooses (rise-in left; placement needs one main.rs hunk); ContextMenu 6/6; Keycaps 2 changed, 1 matched (60% max-width has no rune form); IdleTeammate hover, red blocked line, press guard. One context_menu assertion changed to Electron (cited). Native nextest matches base (18 on both). Report in from-duet/.
-- Duet Track B (2026-12-01): round 24 done: duet/home-1 @ ea7928b6e. HomeCover glass, bezel, z's; HomeTeam grid, cards, chip, eye; AwayList box, heading, Got it, waiting line; Board hover edge. Rows pinned by old tests listed in the report. Native nextest matches base (18 on both). Report in from-duet/.
+- Duet Track A (2026-12-01T07:20Z): round 25 picked up: ThreadFind first on duet/thread-bits-1, then TurnUndo, JumpToBottom and CopyButton, HandoffDivider and TimeMarker. Base 0cfd5b176.
+- Duet Track B (2026-12-01T07:20Z): round 25 picked up: RoomScreen first on duet/room-1, then PeerThread, SentNotes. Base 0cfd5b176.
