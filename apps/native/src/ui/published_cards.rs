@@ -65,40 +65,60 @@ pub(super) fn cards(s: &State, body: &str, p: &Palette) -> Option<El> {
         return None;
     }
     let l = crate::look::controls::Look::new(p.dark);
-    let mut out = col().w_full().gap(6.0).key("published").label("What this reply links to");
+    // Electron shell.css:8311–8322, tokens.css:573–575.
+    let mut out = col().w_full().max_w(560.0).self_start().mt(l.t.px("space-3"))
+        .gap(l.t.px("space-2")).key("published").label("What this reply links to");
     for (index, item) in items.into_iter().enumerate() {
-        let url = item.url.clone();
-        let card = row()
-            .w_full()
-            .gap(10.0)
-            .padding(10.0)
-            .center_y()
-            .radius(8.0)
-            .border(1.0, l.c("border-card"))
-            .key(format!("published-{index}"))
-            .role("button")
-            .label(item.url.clone())
-            .help(item.url.clone())
-            .child(crate::look::controls::glyph(&l, &crate::look::icons::FILE, 16.0, Some(l.c("text-muted"))))
-            .child(
-                col()
-                    .grow(1.0)
-                    .gap(2.0)
-                    .child(text(item.title.clone()).font(l.ty.control).color(l.c("text-primary")).truncate())
-                    .child(text(format!("{} \u{b7} {}", item.kind, item.host)).font(l.ty.body).color(l.c("text-secondary"))),
-            )
-            .child(text("Open").font(l.ty.body).color(l.c("text-primary")))
-            .on_press(move |s: &mut State| open_web_link(s, &url));
-        out = out.child(card);
-        if let Some((refused_url, why)) = &s.link_refusal
-            && *refused_url == item.url
-        {
-            out = out.child(text(why.clone()).font(l.ty.body).color(l.c("amber-text")).role("status"));
-        }
+        out = out.child(card_for_reply(s, &l, index, item));
     }
     Some(out)
+}
+
+fn card_for_reply(s: &State, l: &crate::look::controls::Look, index: usize, item: Published) -> El {
+    let url = item.url.clone();
+    let context = crate::conversation_draft_key(s);
+    // PublishedCards.tsx:28–57, shell.css:8325–8383; controls.rs is deliberately unchanged.
+    let title_style = rune::TextStyle { weight: 600.0, ..type_::BODY_INHERITED }
+        .lh(type_::BODY_INHERITED.size * type_::LEADING);
+    let card = row()
+        .w_full().gap(l.t.px("space-4")).px(12.0).py(10.0).center_y()
+        .radius(l.t.px("radius-control")).fill(l.c("bg-raised"))
+        .border(1.0, l.c("border-hairline")).border_layout().hover_border(l.c("border-strong"))
+        .focusable(true).focus_ring(2.0, 2.0, l.c("border-strong"))
+        .key(format!("published-{index}")).role("button")
+        .label(item.url.clone()).help(item.url.clone())
+        .child(crate::look::controls::glyph(l, &crate::look::icons::FILE, 16.0, Some(l.c("text-secondary")))
+            .key("published-mark"))
+        .child(col().grow(1.0).shrink().min_w(0.0)
+            .child(text(item.title).font(title_style).color(l.c("text-primary")).truncate().key("published-title"))
+            .child(text(format!("{} · {}", item.kind, item.host)).font(type_::BODY)
+                .color(l.c("text-muted")).truncate().key("published-description")))
+        .child(text("Open").font(type_::BODY).color(l.c("text-secondary")).no_wrap().key("published-open"))
+        .on_press(move |s: &mut State| {
+            // A drawn link belongs to this conversation. Do not open it after navigation but before redraw.
+            if crate::conversation_draft_key(s) == context {
+                open_web_link(s, &url);
+            }
+        });
+
+    // Electron keys the item by URL rather than by its position (PublishedCards.tsx:19).
+    let mut wrapper = col().w_full().gap(l.t.px("space-1")).key(format!("published-item-{}", item.url)).child(card);
+    if let Some((refused_url, why)) = &s.link_refusal
+        && *refused_url == item.url
+    {
+        // shell.css:16403–16406, inherited body size and leading from shell.css:25–29.
+        let size = type_::BODY_INHERITED.size * 0.86;
+        let refusal = rune::TextStyle { size, ..type_::BODY }.lh(size * type_::LEADING);
+        wrapper = wrapper.child(text(why.clone()).font(refusal).color(l.c("amber-text"))
+            .ml(size * 0.4).wrap().role("status").key("published-refusal"));
+    }
+    wrapper
 }
 
 #[cfg(test)]
 #[path = "published_cards_tests.rs"]
 mod published_cards_tests;
+
+#[cfg(test)]
+#[path = "published_cards_port_tests.rs"]
+mod port_tests;
