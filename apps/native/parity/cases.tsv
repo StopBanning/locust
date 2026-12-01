@@ -2593,7 +2593,7 @@ apps/desktop/src/main/room-answer-is-whole.test.ts	offers nothing to open, becau
 apps/desktop/src/main/room-answer-is-whole.test.ts	never counts newlines to decide what to show	no
 apps/desktop/src/main/room-answers-side-by-side.test.ts	are one row that scrolls sideways	no
 apps/desktop/src/main/room-answers-side-by-side.test.ts	keep a reading width each	no
-apps/desktop/src/main/room-answers-side-by-side.test.ts	give an answer’s buttons a line of their own, together -- the first packaged drive found them broken in two around the route	no
+apps/desktop/src/main/room-answers-side-by-side.test.ts	give an answer’s buttons a line of their own, together -- the first packaged drive found them broken in two around the route	yes
 apps/desktop/src/main/room-answers-side-by-side.test.ts	build on the one-under-another column, which is flex	no
 apps/desktop/src/main/room-queue-drains.test.ts	starts the people who were waiting, in room order	no
 apps/desktop/src/main/room-queue-drains.test.ts	stops asking the moment the pool is full again	yes
@@ -4350,10 +4350,10 @@ apps/desktop/src/renderer/src/a-review-brief-fits-and-asks-for-a-verdict.test.ts
 apps/desktop/src/renderer/src/a-rewrite-shows-its-writer.test.tsx	names the writer of the words shown, not who first kept it	yes
 apps/desktop/src/renderer/src/a-rewrite-shows-its-writer.test.tsx	credits the rewrite to its writer	yes
 apps/desktop/src/renderer/src/a-rewrite-shows-its-writer.test.tsx	names every writer when the lines are more than one person’s	yes
-apps/desktop/src/renderer/src/a-room-names-who-it-asked.test.tsx	draws every answer, each with a Reply beside its Open	no
-apps/desktop/src/renderer/src/a-room-names-who-it-asked.test.tsx	says who the post was put to, beside its time, and only on that post	no
+apps/desktop/src/renderer/src/a-room-names-who-it-asked.test.tsx	draws every answer, each with a Reply beside its Open	yes
+apps/desktop/src/renderer/src/a-room-names-who-it-asked.test.tsx	says who the post was put to, beside its time, and only on that post	yes
 apps/desktop/src/renderer/src/a-room-names-who-it-asked.test.tsx	does not report the others as not asked on the post put to Wren -- but still does on a post to everyone	no
-apps/desktop/src/renderer/src/a-room-names-who-it-asked.test.tsx	keeps the members it was not put to in the head’s strip, dim and not failed	no
+apps/desktop/src/renderer/src/a-room-names-who-it-asked.test.tsx	keeps the members it was not put to in the head’s strip, dim and not failed	yes
 apps/desktop/src/renderer/src/a-room-names-who-it-asked.test.tsx	asks everyone until someone is named	no
 apps/desktop/src/renderer/src/a-room-post-can-ask-one-teammate.test.ts	is found at the caret, at the start or after a space	no
 apps/desktop/src/renderer/src/a-room-post-can-ask-one-teammate.test.ts	is not an address, a finished word, or a word the caret is not in	no
@@ -5868,7 +5868,7 @@ apps/desktop/src/renderer/src/room-exchange.test.ts	reads as a runway while the 
 apps/desktop/src/renderer/src/room-exchange.test.ts	names the cause and points at the composer once the budget is spent	yes
 apps/desktop/src/renderer/src/room-exchange.test.ts	says the budget even where nothing reported a cost	yes
 apps/desktop/src/renderer/src/room-round-two.test.tsx	offers Build on and Merge on each	no
-apps/desktop/src/renderer/src/room-round-two.test.tsx	opens one under another, with the side-by-side switch off	no
+apps/desktop/src/renderer/src/room-round-two.test.tsx	opens one under another, with the side-by-side switch off	yes
 apps/desktop/src/renderer/src/room-round-two.test.tsx	offers Build on only on the finished one, and no Merge -- there is one answer to merge	no
 apps/desktop/src/renderer/src/room-round-two.test.tsx	Build on asks everyone and names whose answer	no
 apps/desktop/src/renderer/src/room-round-two.test.tsx	Merge asks the one teammate, and asks for agreement, difference and whose	no
