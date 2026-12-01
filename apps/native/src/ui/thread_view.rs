@@ -440,8 +440,15 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             chip = crate::hover::tip(s, &l, "model-chip-tip", &exact, el().child(chip));
         }
         let mut picker = col().w_full().px(24.0);
+        // The footer's menus, each over its own chip as Electron's open (`.lc-menu`, `.lc-picker`, the gooey +): out of
+        // the flow, drawn after the message box so they lie over it, and the thread never moves for them.
+        let mut overlays: Vec<El> = Vec::new();
         if s.model_menu.as_ref() == Some(&id) {
-            picker = picker.child(row().w_full().justify_end().child(model_picker(s, &l, &id, teammate, current, model, effort, false)));
+            overlays.push(
+                model_picker(s, &l, &id, teammate, current, model, effort, false)
+                    .key("model-picker")
+                    .anchored("model-chip", rune::Side::Top, rune::Align::End, PICKER_GAP),
+            );
         }
 
         let mut composer_stack = col().key("composer-column").w_full().gap(8.0).px(24.0).pb(24.0);
@@ -1023,7 +1030,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .child(
                 crate::look::controls::composer_box(&l).key("composer-box")
                     // The + in a slot as tall as the send, so on the last line both share the line's centre.
-                    .child(row().h(crate::look::controls::SEND_SIZE).center_y().child(plus_button(s, &l)))
+                    .child(row().h(crate::look::controls::SEND_SIZE).center_y().child(plus_seat(s, &l)))
                     .child(composer)
                     .child(
                         row().key("composer-voice-send").gap(12.0).center_y()
@@ -1034,11 +1041,9 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .child(footer);
         // The footer's menus open above the box, where the model picker does, taking their room from the thread: the
         // box never moves (Electron's menus open upward from their chip).
-        if let Some(menu) = crate::reference_chips::folder_menu(s, &l) {
-            picker = picker.child(row().w_full().px(6.0).child(menu));
-        }
+        overlays.extend(crate::reference_chips::folder_menu(s, &l));
         if s.mode_menu {
-            picker = picker.child(row().w_full().px(6.0).child(mode_menu(s, &l, teammate, &mode_now)));
+            overlays.push(mode_menu(s, &l, teammate, &mode_now));
         }
         if let Some(menu) = context_ring::menu(s, p) {
             // Over the ring, at the foot's right (ContextRingMenu opens upward from its ring).
@@ -1048,7 +1053,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             picker = picker.child(row().w_full().px(6.0).child(cmenu));
         }
         if s.plus_menu {
-            picker = picker.child(row().w_full().px(6.0).child(plus_menu(s, &l, teammate)));
+            overlays.push(plus_menu(s, &l, teammate));
         }
 
         // Home sits above the message box, which stays at the window's foot (Electron: FirstLaunch in App's thread
@@ -1060,7 +1065,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 .h_full()
                 .child(crate::home_panel::home_view(s, p))
                 .child(column(picker, width))
-                .child(column(composer_stack, width));
+                .child(column(composer_stack, width))
+                .children(overlays);
         }
         col()
             .grow(1.0)
@@ -1161,6 +1167,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .child(commit_panel::view(s, p).map_or_else(row, |panel| row().w_full().px(24.0).pb(8.0).child(panel)))
             .child(column(picker, width))
             .child(column(composer_stack, width))
+            .children(overlays)
     } else {
         col()
             .grow(1.0)
@@ -1200,8 +1207,9 @@ pub(super) fn model_picker(
         let mut r = row()
             .w_full()
             .gap(10.0)
-            .py(7.0)
-            .px(9.0)
+            // `.lc-picker__row { padding: var(--lc-space-4) 9px }` (shell.css:14235).
+            .py(l.t.px("space-4"))
+            .px(PICKER_ROW_PAD_X)
             .center_y()
             .radius(l.t.px("radius-control"))
             .hover(l.c("bg-selected"))
@@ -1216,16 +1224,10 @@ pub(super) fn model_picker(
         }
         r.role("button")
     };
-    let reset_id = id.to_owned();
+    // RoutePicker.tsx lists the routes and nothing before them: the teammate's own model is its row in its group.
     let picked = if for_team { None } else { s.picks.get(id) };
     let needle = route_search_text(&s.model_query.text);
     let searching = !needle.is_empty();
-    if !searching && !for_team {
-        list = list.child(row_of("Teammate’s own".into(), "its saved model and level".into(), picked.is_none()).on_press(move |s: &mut State| {
-            s.picks.remove(&reset_id);
-            s.model_menu = None;
-        }));
-    }
     let policy = locust_core::org_policy::current();
     let active_runtime = picked
         .and_then(|p| p.runtime.as_deref())
@@ -1283,7 +1285,7 @@ pub(super) fn model_picker(
         let base = locust_core::carry_on::display_name(&agent.runtime);
         match acc {
             Some(a) => format!("{base} · {}", a.name),
-            None => base.to_owned(),
+            None => own_group_name(&agent.runtime, base),
         }
     };
     let mut route_rows: Vec<locust_core::route_rows::RouteRow> = Vec::new();
@@ -1322,7 +1324,7 @@ pub(super) fn model_picker(
         let base_name = locust_core::carry_on::display_name(&agent.runtime);
         let group_name = match acc {
             Some(a) => format!("{base_name} · {}", a.name),
-            None => base_name.to_owned(),
+            None => own_group_name(&agent.runtime, base_name),
         };
         let mut matched: Vec<&engine::Model> = agent
             .models
@@ -1362,11 +1364,14 @@ pub(super) fn model_picker(
             let earned = earned_names.get(&format!("{runtime_now}:{}", m.id)).map(String::as_str);
             locust_core::route_rows::picker_row_label(&runtime_now, &m.id, &m.name, earned)
         };
-        let mut group = row().gap(6.0).px(9.0).pt(12.0).pb(4.0).center_y();
+        // `.lc-picker__group { padding: var(--lc-space-5) var(--lc-space-4) var(--lc-space-2); font-size:
+        // var(--lc-text-mono-caption); font-weight: 600 }` (shell.css:14168).
+        let mut group = row().gap(6.0).px(l.t.px("space-4")).pt(l.t.px("space-5")).pb(l.t.px("space-2")).center_y();
         if let Some(mark) = crate::look::controls::agent_mark(l, &agent.runtime, 12.0, l.c("text-muted")) {
             group = group.child(mark.key(format!("picker-group-mark-{}", agent.runtime)));
         }
-        list = list.child(group.child(text(group_name.clone()).font(l.ty.body).color(l.c("text-muted"))));
+        let group_type = rune::TextStyle { size: l.t.px("text-mono-caption"), weight: PICKER_GROUP_WEIGHT, line_height: 0.0, ..l.ty.body };
+        list = list.child(group.child(text(group_name.clone()).key(format!("picker-group-{}", agent.runtime)).font(group_type).color(l.c("text-muted"))));
         let usage_key = locust_core::agent_accounts::usage_key(&agent.runtime, acc_id);
         let at_limit = s.limited_runtimes.contains_key(&usage_key);
         let needs_sign_in = acc.is_some_and(|a| a.state != locust_core::agent_accounts::AccountState::Ready);
@@ -1555,12 +1560,17 @@ fn picker_card(l: &crate::look::controls::Look, list: El, foot: Option<El>) -> E
 }
 
 fn picker_card_with(l: &crate::look::controls::Look, head: Option<El>, list: El, foot: Option<El>) -> El {
+    // `.lc-picker` (shell.css:14080): 420 wide, 11 round and clipped, as `.lc-menu` is.
     let mut card = col()
-        .w(420.0)
-        .radius(11.0)
+        .w(PICKER_W)
+        .radius(MENU_RADIUS)
+        .clip_rounded(MENU_RADIUS)
         .fill(l.c("bg-raised-2"))
         .border(1.0, l.c("border-strong"))
-        .box_shadow(l.t.shadows("shadow-menu").first().copied().unwrap_or_default());
+        .border_layout();
+    for shadow in l.t.shadows("shadow-menu") {
+        card = card.box_shadow(shadow);
+    }
     if let Some(head) = head {
         card = card.child(head);
     }
@@ -1631,49 +1641,106 @@ mod picker_tests {
     }
 }
 
-/// Electron's mode menu ("Permission mode"): the five modes, each with what it does; one the agent cannot run is
-/// greyed with why. Choosing Auto is what turns Auto on, as in Electron, rather than a trip to Settings first.
-fn mode_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate, current: &str) -> El {
-    let runtime = mode_menu_runtime(s, teammate);
-    let mut menu = col()
-        .key("mode-menu")
-        .w(320.0)
-        .padding(4.0)
-        .radius(11.0)
+/// `.lc-menu { bottom: calc(100% + var(--lc-space-4)); left: 0; width: 306px; border-radius: 11px; overflow: hidden }`
+/// (shell.css:13389): over its chip by space-4, from the chip's left edge, on the raised fill with a strong edge.
+pub(crate) const MENU_W: f32 = 306.0;
+pub(crate) const MENU_RADIUS: f32 = 11.0;
+/// `.lc-menu--folders { width: 360px }` (shell.css:20452): the folder chip's menu, wider for its paths.
+pub(crate) const FOLDER_MENU_W: f32 = 360.0;
+/// `.lc-menu__item { gap: var(--lc-space-4); padding: 10px 12px }` (shell.css:13402).
+const MENU_ITEM_PAD_Y: f32 = 10.0;
+const MENU_ITEM_PAD_X: f32 = 12.0;
+/// `.lc-menu__text { gap: 2px }` (shell.css:13436).
+const MENU_TEXT_GAP: f32 = 2.0;
+/// `.lc-menu__desc { font-size: var(--lc-text-description); line-height: 1.4 }` (shell.css:13449).
+const MENU_DESC_LEADING: f32 = 1.4;
+/// `.lc-menu__item > svg` (Composer.tsx `<Icon name="check" size={13} />`): the chosen row's tick.
+const MENU_CHECK: f32 = 13.0;
+/// `.lc-picker { bottom: calc(100% + 10px); right: 0; width: 420px }` (shell.css:14080): over the model chip, from its
+/// right edge.
+pub(crate) const PICKER_GAP: f32 = 10.0;
+pub(crate) const PICKER_W: f32 = 420.0;
+/// `.lc-picker__row { padding: var(--lc-space-4) 9px }` (shell.css:14235).
+const PICKER_ROW_PAD_X: f32 = 9.0;
+/// `.lc-picker__group { font-weight: 600 }` (shell.css:14168).
+const PICKER_GROUP_WEIGHT: f32 = 600.0;
+
+/// RoutePicker.tsx's group for a runtime on the person's own sign-in: `<name> · your account`, but the free starter,
+/// Kilo and Apple's on-device model, which have no account to name.
+pub(crate) fn own_group_name(runtime: &str, name: &str) -> String {
+    if runtime == locust_core::connectors_off::FREE_START_RUNTIME || runtime == "kilo" || runtime == "apple" {
+        name.to_owned()
+    } else {
+        format!("{name} · your account")
+    }
+}
+
+/// One `.lc-menu`, `width` wide, open over the chip keyed `chip`.
+pub(crate) fn menu_card(l: &crate::look::controls::Look, key: &str, width: f32, chip: &str) -> El {
+    let mut card = col()
+        .key(key.to_owned())
+        .w(width)
+        .radius(MENU_RADIUS)
+        .clip_rounded(MENU_RADIUS)
         .fill(l.c("bg-raised-2"))
         .border(1.0, l.c("border-strong"))
-        .box_shadow(l.t.shadows("shadow-menu").first().copied().unwrap_or_default())
-        .role("menu")
-        .label("Permission mode");
+        // CSS's border box: the edge takes its pixel, and the items start inside it.
+        .border_layout()
+        .role("menu");
+    for shadow in l.t.shadows("shadow-menu") {
+        card = card.box_shadow(shadow);
+    }
+    card.anchored(chip.to_owned(), rune::Side::Top, rune::Align::Start, l.t.px("space-4"))
+}
+
+/// One `.lc-menu__item`: its name over what it does (`.lc-menu__name`, `.lc-menu__desc`, in `tone`), the chosen one's
+/// tick at the right; one that cannot be chosen keeps its line, its name dims and it takes no hover.
+pub(crate) fn menu_item(l: &crate::look::controls::Look, key: &str, name: &str, desc: Option<(&str, Color)>, chosen: bool, can: bool) -> El {
+    // `l.ty.body` is --lc-text-description.
+    let desc_style = l.ty.body.lh(l.ty.body.size * MENU_DESC_LEADING);
+    let words = col()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(MENU_TEXT_GAP)
+        .child(text(name.to_owned()).font(l.ty.control).color(l.c(if can { "text-primary" } else { "text-muted" })))
+        .children(desc.map(|(said, tone)| text(said.to_owned()).font(desc_style).color(tone).w_full().wrap()));
+    let mut item = row()
+        .key(key.to_owned())
+        .w_full()
+        .items_start()
+        .gap(l.t.px("space-4"))
+        .py(MENU_ITEM_PAD_Y)
+        .px(MENU_ITEM_PAD_X)
+        .child(words)
+        .children(chosen.then(|| crate::look::controls::glyph(l, &crate::look::icons::CHECK, MENU_CHECK, Some(l.c("text-secondary")))))
+        .label(name.to_owned());
+    if can {
+        item = item.hover(l.c("hover-surface-strong"));
+    }
+    item
+}
+
+/// Electron's mode menu ("Permission mode", Composer.tsx `.lc-menu`): the five modes, each with what it does; one the
+/// agent cannot run is greyed with why. Choosing Auto is what turns Auto on, as in Electron, rather than a trip to
+/// Settings first.
+fn mode_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate, current: &str) -> El {
+    let runtime = mode_menu_runtime(s, teammate);
+    let mut menu = menu_card(l, "mode-menu", MENU_W, "mode-chip").label("Permission mode");
     let policy = locust_core::org_policy::current();
     for fact in locust_core::mode_facts::MODE_FACTS {
         if !locust_core::org_policy::mode_allowed(Some(&policy), fact.mode) {
             continue;
         }
         let unavailable = locust_core::mode_facts::unavailable_reason(fact.mode, &runtime);
-        let chosen = fact.mode == current;
         let said = unavailable.clone().unwrap_or_else(|| fact.consequence.to_owned());
+        // `lc-menu__desc lc-tone-amber` on Auto's line when it can be chosen.
         let tone = if unavailable.is_none() && fact.mode == "auto" { l.c("amber-text") } else { l.c("text-muted") };
-        let mut name = row().w_full().gap(8.0).center_y().child(
-            text(fact.name).font(l.ty.control).color(if unavailable.is_some() { l.c("text-faint") } else { l.c("text-primary") }).grow(1.0),
-        );
-        if chosen {
-            name = name.child(crate::look::controls::glyph(l, &crate::look::icons::CHECK, 13.0, Some(l.c("text-secondary"))));
-        }
-        let mut item = col()
-            .key(format!("mode-{}", fact.mode))
-            .w_full()
-            .gap(2.0)
-            .py(7.0)
-            .px(10.0)
-            .radius(l.t.px("radius-control"))
-            .child(name)
-            .child(text(said).font(l.ty.body).color(tone).w_full().wrap())
-            .role("menuitemradio")
-            .label(fact.name);
+        let mut item = menu_item(l, &format!("mode-{}", fact.mode), fact.name, Some((&said, tone)), fact.mode == current, unavailable.is_none())
+            .role("menuitemradio");
         if unavailable.is_none() {
             let mode = fact.mode;
-            item = item.hover(l.c("bg-selected")).on_press(move |s: &mut State| choose_mode(s, mode));
+            item = item.on_press(move |s: &mut State| choose_mode(s, mode));
         }
         menu = menu.child(item);
     }
@@ -1737,17 +1804,18 @@ fn enable_auto_mode(s: &mut State) {
     }
 }
 
+/// A status of the window's own over the box: only words worth reading (an error, a refusal). Electron draws no row
+/// there while a turn runs: its live line in the thread is the one that says "Working…" (missionView.ts `live-step`,
+/// ThreadItems.tsx), so neither a pulsing dot nor the window's "Working…" is drawn here (Colin, 29 Nov: "random
+/// working in the corner").
 fn composer_status(s: &State, p: &Palette) -> Option<El> {
-    let active = s.flight.is_some() || s.opening_teammate.is_some();
-    let said = (!s.status.trim().is_empty() && s.status != LOADING_CONVERSATION && s.status != "Ready")
-        .then_some(s.status.as_str());
-    if !active && said.is_none() { return None; }
+    let working = locust_core::thread_view::sweep_text("working");
+    let said = (!s.status.trim().is_empty() && s.status != LOADING_CONVERSATION && s.status != "Ready" && s.status != working)
+        .then_some(s.status.as_str())?;
     let color = p.status(s.status_tone);
     Some(row().key("composer-status").w_full().center_y().gap(8.0).px(28.0).py(8.0)
-        .children(active.then(|| el().key("activity-dot").size(6.0, 6.0).radius(3.0).fill(color)
-            .cycle(Cycle { period: 1.6, phase: 0.0, stops: &[(0.0, 0.35), (0.5, 1.0), (1.0, 0.35)], still: 1.0, fps: 30.0 })))
-        .children(said.map(|words| text(words.to_owned()).font(type_::LABEL).color(color)
-            .grow(1.0).shrink().wrap_anywhere().selectable(true))))
+        .child(text(said.to_owned()).font(type_::LABEL).color(color)
+            .grow(1.0).shrink().wrap_anywhere().selectable(true)))
 }
 
 /// The CSS content width, before each column's 24-point gutters.
@@ -1779,56 +1847,87 @@ pub(super) fn header_name(s: &State, teammate: &Teammate) -> String {
         .unwrap_or_else(|| teammate.name.clone())
 }
 
-/// PlusMenu.tsx's +: at the box's left, closed while a turn runs (Electron's `disabled={running}`).
-fn plus_button(s: &State, l: &crate::look::controls::Look) -> El {
+/// PlusMenu.tsx's SATELLITES: each droplet's corner from the +'s (`x`, `y`), Attach files up, Choose a folder up and
+/// to the right.
+const ATTACH_AT: (f32, f32) = (0.0, -64.0);
+const FOLDER_AT: (f32, f32) = (54.0, -34.0);
+/// `.lc-plusmenu__seat`, `.lc-plusmenu__button { width: 36px; height: 36px; border-radius: 50% }` (shell.css:21952,
+/// 21979): the + and each satellite are one droplet of the liquid.
+const DROPLET: f32 = 36.0;
+/// PlusGlyph (ChatGlyphs.tsx) and the satellites' icons: 16 square.
+const DROPLET_ICON: f32 = 16.0;
+/// `.lc-plusmenu.is-open .lc-plusmenu__plus { transform: rotate(45deg) }` (shell.css:22055): open, the + is a ×.
+const PLUS_OPEN_TURN: f32 = std::f32::consts::FRAC_PI_4;
+/// `.lc-plusmenu__button:disabled { opacity: 0.4 }` (shell.css:21998).
+const PLUS_DISABLED: f32 = 0.4;
+/// `.lc-plusmenu { top: -104px }` (shell.css:21959): the liquid's room above the seat, where the satellites go.
+const LIQUID_ABOVE: f32 = 104.0;
+/// `.lc-plusmenu__label[data-satellite]` (shell.css:22082, 22087): each word's left and middle from the seat's corner
+/// (`translateY(-50%)`), 8 clear of its droplet.
+const ATTACH_WORDS_AT: (f32, f32) = (44.0, -46.0);
+const FOLDER_WORDS_AT: (f32, f32) = (98.0, -16.0);
+/// `.lc-plusmenu__label { padding: 5px 11px; border-radius: 9px; font-size: 13px; font-weight: 500 }` (shell.css:26194)
+/// on `line-height: 1.35` (22063).
+const WORDS_PAD_Y: f32 = 5.0;
+const WORDS_PAD_X: f32 = 11.0;
+const WORDS_RADIUS: f32 = 9.0;
+/// 13: type_::BODY's size, which the words take.
+const WORDS_SIZE: f32 = type_::BODY.size;
+const WORDS_WEIGHT: f32 = 500.0;
+const WORDS_LEADING: f32 = 1.35;
+/// `inset 0 0 0 0.5px var(--lc-border-card)` after the liquid's shadow on each word (shell.css:26194).
+const WORDS_EDGE: f32 = 0.5;
+
+/// PlusMenu.tsx's file and folder icons (the page's "New file" and "New folder"), 16 square, 1.4 strokes.
+static SATELLITE_FILE: rune::Icon = rune::Icon { name: "plusmenu-file", view: 16.0, body: r#"<path d="M9 1.5H4A1.5 1.5 0 0 0 2.5 3v10A1.5 1.5 0 0 0 4 14.5h8a1.5 1.5 0 0 0 1.5-1.5V6z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M9 1.5V6h4.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>"# };
+static SATELLITE_FOLDER: rune::Icon = rune::Icon { name: "plusmenu-folder", view: 16.0, body: r#"<path d="M14.5 12.5A1.5 1.5 0 0 1 13 14H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h3L7.5 4H13a1.5 1.5 0 0 1 1.5 1.5z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>"# };
+/// PlusGlyph: two strokes of 2 on a 24 view.
+static PLUS_GLYPH: rune::Icon = rune::Icon { name: "plusmenu-plus", view: 24.0, body: r#"<path d="M12 5v14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"# };
+
+/// One droplet of the liquid: `--lc-plusmenu-fill` under `--lc-plusmenu-shadow`, round.
+fn droplet(l: &crate::look::controls::Look) -> El {
+    let mut drop = row().size(DROPLET, DROPLET).radius(DROPLET / 2.0).center().fill(l.c("plusmenu-fill"));
+    for shadow in l.t.shadows("plusmenu-shadow") {
+        drop = drop.box_shadow(shadow);
+    }
+    drop
+}
+
+/// PlusMenu.tsx's seat: the + is a droplet at the box's left, a × while open, closed while a turn runs (Electron's
+/// `disabled={running}`).
+fn plus_seat(s: &State, l: &crate::look::controls::Look) -> El {
     let running = s.flight.is_some() || s.ledger.as_ref().is_some_and(|p| p.snapshot.running);
-    crate::look::controls::head_icon(&crate::look::icons::PLUS, "Attach files or choose a folder", "Attach files, or choose the folder teammates work in")
-        .disabled(running)
-        .on_press(|s: &mut State| {
+    let open = s.plus_menu && !running;
+    let glyph = crate::look::controls::glyph(l, &PLUS_GLYPH, DROPLET_ICON, Some(l.c("chip-text")))
+        .rotate(if open { PLUS_OPEN_TURN } else { 0.0 });
+    let mut plus = droplet(l)
+        .key("plus")
+        .child(glyph)
+        .role("button")
+        .label(if open { "Close the menu" } else { "Attach files or choose a folder" });
+    if running {
+        plus = plus.opacity(PLUS_DISABLED);
+    } else {
+        if !open {
+            plus = plus.help("Attach files, or choose the folder teammates work in");
+        }
+        plus = plus.on_press(|s: &mut State| {
             s.plus_menu = !s.plus_menu;
             s.mode_menu = false;
             s.reference_menu = false;
-        })
-        .build(l.k)
-        .key("plus")
+        });
+    }
+    plus
 }
 
-/// The + menu's two choices, in Electron's words: Attach files (the system's picker, opening in the conversation's
-/// folder; a file outside it is attached as the drop path attaches one) and Choose a folder (Home's folder dialog).
+/// The gooey +'s satellites, open (PlusMenu.tsx): Attach files (the system's picker, opening in the conversation's
+/// folder; a file outside it is attached as the drop path attaches one) and Choose a folder (Home's folder dialog), each
+/// a droplet with its words beside it on the liquid's own surface, outside the liquid.
 fn plus_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate) -> El {
     let folder = teammate.folder.clone().or_else(|| s.home.folder_path.clone());
-    let item = |key: &str, icon: &'static rune::Icon, words: &str, said: &str| {
-        row()
-            .key(key.to_owned())
-            .w_full()
-            .gap(10.0)
-            .py(7.0)
-            .px(10.0)
-            .center_y()
-            .radius(l.t.px("radius-control"))
-            .hover(l.c("bg-selected"))
-            .child(crate::look::controls::glyph(l, icon, 14.0, Some(l.c("text-secondary"))))
-            .child(
-                col()
-                    .grow(1.0)
-                    .gap(2.0)
-                    .child(text(words.to_owned()).font(l.ty.control).color(l.c("text-primary")))
-                    .child(text(said.to_owned()).font(l.ty.body).color(l.c("text-muted")).w_full().wrap()),
-            )
-            .role("menuitem")
-            .label(words.to_owned())
-    };
-    let folder_said = if folder.is_some() { "The folder teammates work in" } else { "None is chosen yet" };
-    col()
-        .key("plus-menu")
-        .w(280.0)
-        .padding(4.0)
-        .radius(11.0)
-        .fill(l.c("bg-raised-2"))
-        .border(1.0, l.c("border-strong"))
-        .box_shadow(l.t.shadows("shadow-menu").first().copied().unwrap_or_default())
-        .role("menu")
-        .child(item("plus-attach", &crate::look::icons::ATTACHMENT, "Attach files", "Their paths go with your message").on_press_tx(move |s: &mut State, tx| {
+    let attach = {
+        let folder = folder.clone();
+        move |s: &mut State, tx: &mut rune::Tx| {
             s.plus_menu = false;
             let options = rune::FileDialogOptions {
                 title: "Attach a file".into(),
@@ -1840,11 +1939,49 @@ fn plus_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate) ->
                     crate::composer_wiring::attach_dropped_paths(s, &[path]);
                 }
             });
-        }))
-        .child(item("plus-folder", &crate::look::icons::FOLDER, "Choose a folder", folder_said).on_press_tx(|s: &mut State, tx| {
-            s.plus_menu = false;
-            crate::restored_folders_card::choose_workspace(s, tx);
-        }))
+        }
+    };
+    let choose = |s: &mut State, tx: &mut rune::Tx| {
+        s.plus_menu = false;
+        crate::restored_folders_card::choose_workspace(s, tx);
+    };
+    let size = WORDS_SIZE;
+    let words_h = size * WORDS_LEADING + 2.0 * WORDS_PAD_Y;
+    let words = |key: &str, said: &str, at: (f32, f32)| {
+        let mut w = row()
+            .key(key.to_owned())
+            .px(WORDS_PAD_X)
+            .py(WORDS_PAD_Y)
+            .radius(WORDS_RADIUS)
+            .fill(l.c("plusmenu-fill"))
+            .child(text(said.to_owned()).font(rune::TextStyle { weight: WORDS_WEIGHT, ..type_::BODY }.lh(size * WORDS_LEADING)).color(l.c("chip-text")).no_wrap())
+            .a11y_hidden()
+            .absolute(at.0, LIQUID_ABOVE + at.1 - words_h / 2.0);
+        for shadow in l.t.shadows("plusmenu-shadow") {
+            w = w.box_shadow(shadow);
+        }
+        w.box_shadow(rune::Shadow { inset: true, spread: WORDS_EDGE, color: l.c("border-card"), ..Default::default() })
+    };
+    let satellite = |key: &str, icon: &'static rune::Icon, label: &str, at: (f32, f32)| {
+        droplet(l)
+            .key(key.to_owned())
+            .child(crate::look::controls::glyph(l, icon, DROPLET_ICON, Some(l.c("chip-text"))))
+            .hover(l.c("hover-surface"))
+            .role("menuitem")
+            .label(label.to_owned())
+            .absolute(at.0, LIQUID_ABOVE + at.1)
+    };
+    let folder_label = if folder.is_none() { "Choose a folder — none is chosen yet" } else { "Choose a folder" };
+    let attach_words = attach.clone();
+    el()
+        .key("plus-menu")
+        .size(0.0, LIQUID_ABOVE)
+        .role("menu")
+        .child(satellite("plus-attach", &SATELLITE_FILE, "Attach files", ATTACH_AT).help("Attach files").on_press_tx(attach))
+        .child(satellite("plus-folder", &SATELLITE_FOLDER, folder_label, FOLDER_AT).help("Choose a folder").on_press_tx(choose))
+        .child(words("plus-attach-words", "Attach files", ATTACH_WORDS_AT).on_press_tx(attach_words))
+        .child(words("plus-folder-words", "Choose a folder", FOLDER_WORDS_AT).on_press_tx(choose))
+        .anchored("plus", rune::Side::Top, rune::Align::Start, 0.0)
 }
 
 /// Settings folders retain the ordinary chip treatment; the hover explains why.
@@ -1998,6 +2135,14 @@ mod free_answered_tests {
         assert_eq!(free_models_answered_here(&s), vec!["opencode/mimo-v2.6-flash-free".to_owned(), "opencode/muse-spark-1.3-contributor-free".to_owned()]);
     }
 }
+
+#[cfg(test)]
+#[path = "composer_menus_tests.rs"]
+mod composer_menus_tests;
+
+#[cfg(test)]
+#[path = "working_row_states_tests.rs"]
+mod working_row_states_tests;
 
 #[cfg(test)]
 #[path = "plus_menu_words_tests.rs"]
