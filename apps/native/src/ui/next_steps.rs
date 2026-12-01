@@ -5,10 +5,34 @@
 use super::*;
 use locust_core::protocol_tags::{self, NextStep};
 
-/// The brief under a suggested task's title: 13 px sans on Electron's 1.45 lines (`.lc-nextstep__brief`).
-const BRIEF: rune::TextStyle = type_::BODY.lh(13.0 * 1.45);
+/// The card's words inherit the reply's `--lc-text-body` (tokens.css, 13.5) on `--lc-leading-prose` (1.55): the count,
+/// the title and the ×. Only the buttons set their own size (`.lc-button`'s `--lc-text-description`).
+/// That is `type_::REPLY_LIST`: the body's `--lc-text-body` on `--lc-leading-prose`, as a reply's list items keep it.
+const WORDS: rune::TextStyle = type_::REPLY_LIST;
+/// The brief under a suggested task's title: the inherited 13.5 on Electron's 1.45 lines (`.lc-nextstep__brief`).
+const BRIEF: rune::TextStyle = WORDS.lh(type_::REPLY_BASE_PX * 1.45);
 /// Lines of it shown before "…" (`-webkit-line-clamp: 2`).
 const BRIEF_LINES: usize = 2;
+/// `.lc-nextstep__title { font-weight: 500 }` (shell.css:7001) on the body's type.
+const TITLE: rune::TextStyle = rune::TextStyle { weight: 500.0, ..WORDS };
+/// `.lc-nextsteps { max-width: 560px; margin-top: 10px }` (shell.css:6961).
+const BOX_MAX_W: f32 = 560.0;
+const BOX_MARGIN_TOP: f32 = 10.0;
+/// `.lc-nextsteps__head { padding: 9px 14px }` (shell.css:6972).
+const HEAD_PAD_Y: f32 = 9.0;
+const HEAD_PAD_X: f32 = 14.0;
+/// `.lc-nextstep { gap: 8px 10px; padding: 11px 14px 12px }` (shell.css:6984).
+const GRID_ROW_GAP: f32 = 8.0;
+const GRID_COL_GAP: f32 = 10.0;
+const TASK_PAD_TOP: f32 = 11.0;
+const TASK_PAD_X: f32 = 14.0;
+const TASK_PAD_BOTTOM: f32 = 12.0;
+/// `.lc-nextstep__words { gap: 3px }` (shell.css:6995).
+const WORDS_GAP: f32 = 3.0;
+/// `.lc-iconbutton { width: 28px; height: 28px }` (shell.css:17792).
+const AWAY_SIZE: f32 = 28.0;
+/// `.lc-nextstep__actions { gap: 6px }` (shell.css:7019).
+const ACTIONS_GAP: f32 = 6.0;
 
 fn gone_key(scope: &str, step: &NextStep) -> String {
     format!("{scope}::{}", step.title)
@@ -55,28 +79,33 @@ pub(super) fn view(
         format!("{} suggested tasks", shown.len())
     };
 
+    // `.lc-nextsteps__head` (shell.css:6972): the count, a 9/14 padding and a card line under it.
     let head = row()
         .w_full()
         .center_y()
-        .gap(8.0)
+        .justify_between()
+        .px(HEAD_PAD_X)
+        .py(HEAD_PAD_Y)
+        .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-card"))
+        .border_layout()
         .child(
             // Electron: `.lc-nextsteps__count { color: var(--lc-text-secondary) }`, plain sans at the body's size.
-            text(count_label)
-                .font(type_::BODY)
-                .color(l.c("text-secondary"))
-                .grow(1.0),
+            text(count_label).font(WORDS).color(l.c("text-secondary")),
         );
     // No "Start all" yet: Electron starts each task in a conversation of its own at once, and this window runs one
     // turn of its own at a time. Starting only the first while putting the rest away would lose them unstarted, so
     // each task keeps its own Start until the window can start several.
+    // `.lc-nextsteps` (shell.css:6961): ONE box, at most 560 wide, the head and every task inside it, gap 0.
     let mut box_col = col()
         .key(format!("next-steps-{scope}"))
         .w_full()
-        .gap(8.0)
-        .padding(12.0)
+        .max_w(BOX_MAX_W)
+        .mt(BOX_MARGIN_TOP)
         .radius(l.t.px("radius-card"))
         .fill(l.c("bg-raised"))
         .border(1.0, l.c("border-card"))
+        // CSS's border is inside the box and the head and tasks sit within it (box-sizing: border-box).
+        .border_layout()
         .child(head);
 
     for (idx, step) in shown.iter().enumerate() {
@@ -85,12 +114,15 @@ pub(super) fn view(
         let here_key = gkey.clone();
         let start_key = gkey;
 
+        // `.lc-nextstep__words` (shell.css:6995): title over brief, 3 apart.
         let words = col()
             .grow(1.0)
-            .gap(2.0)
+            .min_w(0.0)
+            .gap(WORDS_GAP)
             .child(
+                // `.lc-nextstep__title`: primary, weight 500.
                 text(step.title.clone())
-                    .font(l.ty.body)
+                    .font(TITLE)
                     .color(l.c("text-primary"))
                     .wrap(),
             )
@@ -102,26 +134,34 @@ pub(super) fn view(
                     .max_lines(BRIEF_LINES),
             );
 
+        // `.lc-iconbutton` (shell.css:17792): 28 square, no border, muted ×, the strong hover surface;
+        // `.lc-nextstep__away { align-self: start }`.
         let away_btn = row()
             .key(format!("next-step-away-{scope}-{idx}"))
-            .px(6.0)
-            .py(2.0)
-            .radius(4.0)
-            .hover(l.c("hover-surface"))
+            .w(AWAY_SIZE)
+            .h(AWAY_SIZE)
+            .center()
+            .radius(l.t.px("radius-button"))
+            .hover(l.c("hover-surface-strong"))
             .role("button")
             .label(format!("Put away: {}", step.title))
-            .child(text("×").font(l.ty.body).color(l.c("text-muted")))
+            .child(text("×").font(WORDS).color(l.c("text-muted")))
             .on_press(move |s: &mut State| {
                 s.next_steps_gone.insert(away_key.clone());
             });
 
-        let top_row = row().w_full().gap(8.0).child(words).child(away_btn);
+        // `.lc-nextstep`'s grid: words | ×, 10 apart; the actions on a row of their own 8 below.
+        let top_row = row().w_full().items_start().gap(GRID_COL_GAP).child(words).child(away_btn);
 
-        let mut actions = row().w_full().gap(8.0);
+        // `.lc-nextstep__actions` (shell.css:7019): at the right, 6 apart.
+        let mut actions = row().w_full().justify_end().gap(ACTIONS_GAP);
         if can_here {
             let st = (*step).clone();
             actions = actions.child(
+                // `.lc-nextstep__here` (shell.css:7026): an `.lc-button` with its border and fill transparent.
                 crate::look::controls::button(&l, "Do it here", crate::look::controls::Tone::Neutral, disabled)
+                    .fill(rune::Color::TRANSPARENT)
+                    .border(1.0, rune::Color::TRANSPARENT)
                     .key(format!("next-step-here-{scope}-{idx}"))
                     .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                         if !may_start(s) {
@@ -155,18 +195,21 @@ pub(super) fn view(
                 }),
         );
 
-        box_col = box_col.child(
-            col()
-                .key(format!("next-step-{scope}-{idx}"))
-                .w_full()
-                .gap(8.0)
-                .padding(10.0)
-                .radius(6.0)
-                .fill(l.c("bg-window"))
-                .border(1.0, l.c("border-control"))
-                .child(top_row)
-                .child(actions),
-        );
+        // `.lc-nextstep` (shell.css:6984): 11/14/12 padding, rows 8 apart; `.lc-nextstep + .lc-nextstep` (6991): a
+        // card line above every task after the first. No box of its own.
+        let mut task = col()
+            .key(format!("next-step-{scope}-{idx}"))
+            .w_full()
+            .gap(GRID_ROW_GAP)
+            .pt(TASK_PAD_TOP)
+            .px(TASK_PAD_X)
+            .pb(TASK_PAD_BOTTOM)
+            .child(top_row)
+            .child(actions);
+        if idx > 0 {
+            task = task.border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-card")).border_layout();
+        }
+        box_col = box_col.child(task);
     }
 
     Some(box_col)
@@ -311,8 +354,8 @@ mod tests {
         let els = cards(560.0);
         let short = with_text(&els, "A single line.");
         assert_eq!(short.text_color, Some(secondary), "the secondary colour, not the mono label's muted one");
-        // 13 px text on 1.45 lines is 18.85 px a line (the mono label was 10.5 px on 13.1): one line here, two at most there.
-        let line = 13.0 * 1.45;
+        // The reply's inherited 13.5 px (`--lc-text-body`) on 1.45 lines: one line here, two at most there.
+        let line = type_::REPLY_BASE_PX * 1.45;
         assert!((short.rect[3] - line).abs() < 0.6, "one line is {line} px tall, got {}", short.rect[3]);
         let long = with_text(&els, LONG);
         assert!((long.rect[3] - 2.0 * line).abs() < 1.2, "cut at two lines of {line} px, got {} px for a {}-character brief", long.rect[3], LONG.len());
@@ -326,10 +369,14 @@ mod tests {
         let els = cards(560.0);
         let head = with_text(&els, "2 suggested tasks");
         assert_eq!(head.text_color, Some(crate::look::tokens(true).color("text-secondary")));
-        // Body text sits on the body's 1.55 lines, 13 px: 20.15 px, where the mono label's 10.5 px line was 13.1.
-        assert!((head.rect[3] - 13.0 * 1.55).abs() < 0.6, "got {} px", head.rect[3]);
+        // The reply's inherited 13.5 px (`--lc-text-body`) on the body's 1.55 lines: 20.925 px.
+        assert!((head.rect[3] - type_::REPLY_BASE_PX * 1.55).abs() < 0.6, "got {} px", head.rect[3]);
     }
 }
+
+#[cfg(test)]
+#[path = "next_steps_one_box_tests.rs"]
+mod one_box_tests;
 
 #[cfg(test)]
 #[path = "next_steps_card_parity_tests.rs"]
