@@ -21,27 +21,49 @@ fn cache_map() -> std::sync::MutexGuard<'static, Option<HashMap<u64, (Arc<[u8]>,
     PNG_CACHE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn tex_key(tex: &str, display: bool, dark: bool) -> u64 {
+#[derive(Clone, Copy, Hash)]
+struct MathInk {
+    dark: bool,
+    quoted: bool,
+}
+
+fn tex_key_for_ink(tex: &str, display: bool, ink: MathInk) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     tex.hash(&mut h);
     display.hash(&mut h);
-    dark.hash(&mut h);
+    ink.hash(&mut h);
     h.finish()
 }
 
-/// Ink colour for math on the current appearance (light ink on dark chrome).
-fn ink(dark: bool) -> Color {
-    if dark {
-        Color::new(0.95, 0.93, 0.91, 1.0)
-    } else {
-        Color::new(0.11, 0.12, 0.11, 1.0)
+#[cfg(test)]
+fn tex_key(tex: &str, display: bool, dark: bool) -> u64 {
+    tex_key_for_ink(tex, display, MathInk { dark, quoted: false })
+}
+
+impl MathInk {
+    fn token(self) -> &'static str {
+        // shell.css:19106–19110,22392–22423 at Electron 3f8b2e0b2.
+        // Unquoted display takes primary; the ordinary inline sentence also uses primary.
+        // Quoted inline and display both inherit the quote's secondary ink.
+        if self.quoted { "text-secondary" } else { "text-primary" }
+    }
+
+    fn render_color(self) -> Color {
+        // RaTeX supplies gamma-encoded RGBA to its rasterizer, while Rune stores linear light.
+        let [r, g, b, a] = crate::look::tokens(self.dark).color(self.token()).premul_srgb(1.0);
+        Color::new(r, g, b, a)
     }
 }
 
 /// Draw `tex` to PNG and return its bytes along with its baseline offset (in points from top).
+#[cfg(test)]
 pub fn render_png_with_baseline(tex: &str, display: bool, dark: bool) -> Option<(Arc<[u8]>, f32)> {
-    let key = tex_key(tex, display, dark);
+    render_in_ink(tex, display, MathInk { dark, quoted: false })
+}
+
+fn render_in_ink(tex: &str, display: bool, ink: MathInk) -> Option<(Arc<[u8]>, f32)> {
+    let key = tex_key_for_ink(tex, display, ink);
     {
         let guard = cache_map();
         if let Some(map) = guard.as_ref()
@@ -58,7 +80,7 @@ pub fn render_png_with_baseline(tex: &str, display: bool, dark: bool) -> Option<
     };
     let opts = LayoutOptions::default()
         .with_style(style)
-        .with_color(ink(dark));
+        .with_color(ink.render_color());
     let laid = layout(&nodes, &opts);
     validate_layout(&laid).ok()?;
     let list = to_display_list(&laid);
@@ -136,11 +158,12 @@ pub fn prepare_math_with_inline(
             // A quote's `> ` or a list item's indent: math drawn on such a line stays inside it.
             let (prefix, content) = line_prefix(trimmed);
             let pad = prefix.is_empty();
+            let ink = MathInk { dark, quoted: prefix.contains('>') };
             // A displayed equation opening the line, closed on it or on a later one (agentText.ts's
             // 'math' block): only when nothing but punctuation follows the close.
             if let Some((tex, last)) = take_display_block(&lines, index - 1) {
                 out.push_str(prefix);
-                push_math(&mut out, &mut images, &mut inline_baselines, &tex, true, dark, pad);
+                push_math(&mut out, &mut images, &mut inline_baselines, &tex, true, ink, pad);
                 let end = lines[last];
                 out.push_str(&end[end.trim_end_matches(['\r', '\n']).len()..]);
                 index = last + 1;
@@ -149,13 +172,13 @@ pub fn prepare_math_with_inline(
             // Display math that opens the line.
             if let Some((tex, rest)) = take_display_line(content) {
                 out.push_str(prefix);
-                push_math(&mut out, &mut images, &mut inline_baselines, &tex, true, dark, pad);
+                push_math(&mut out, &mut images, &mut inline_baselines, &tex, true, ink, pad);
                 out.push_str(rest);
                 out.push_str(newline);
                 continue;
             }
             out.push_str(prefix);
-            rewrite_inline(&mut out, &mut images, &mut inline_baselines, content, dark, pad);
+            rewrite_inline(&mut out, &mut images, &mut inline_baselines, content, ink, pad);
             out.push_str(newline);
         } else {
             if closing_fence(trimmed.trim_start(), fence_ticks) {
@@ -174,12 +197,12 @@ fn push_math(
     inline_baselines: &mut HashMap<String, f32>,
     tex: &str,
     display: bool,
-    dark: bool,
+    ink: MathInk,
     pad: bool,
 ) {
-    match render_png_with_baseline(tex, display, dark) {
+    match render_in_ink(tex, display, ink) {
         Some((png, baseline)) => {
-            let src = format!("{MATH_SRC_PREFIX}{:016x}", tex_key(tex, display, dark));
+            let src = format!("{MATH_SRC_PREFIX}{:016x}", tex_key_for_ink(tex, display, ink));
             images.insert(src.clone(), png);
             if !display {
                 inline_baselines.insert(src.clone(), baseline);
@@ -380,7 +403,7 @@ fn rewrite_inline(
     images: &mut HashMap<String, Arc<[u8]>>,
     inline_baselines: &mut HashMap<String, f32>,
     line: &str,
-    dark: bool,
+    ink: MathInk,
     pad: bool,
 ) {
     let bytes = line.as_bytes();
@@ -416,7 +439,7 @@ fn rewrite_inline(
         {
             let tex = line[i + 2..end].trim();
             if !tex.is_empty() {
-                push_math(out, images, inline_baselines, tex, false, dark, pad);
+                push_math(out, images, inline_baselines, tex, false, ink, pad);
                 i = end + 2;
                 continue;
             }
@@ -429,7 +452,7 @@ fn rewrite_inline(
         {
             let tex = line[i + 2..end].trim();
             if !tex.is_empty() && tex.chars().any(|c| "\\^_={}".contains(c)) {
-                push_math(out, images, inline_baselines, tex, true, dark, pad);
+                push_math(out, images, inline_baselines, tex, true, ink, pad);
                 i = end + 2;
                 continue;
             }
@@ -444,7 +467,7 @@ fn rewrite_inline(
             if let Some(end) = find_dollar_pair(line, i + 2, true) {
                 let tex = line[i + 2..end].trim();
                 if !tex.is_empty() {
-                    push_math(out, images, inline_baselines, tex, true, dark, pad);
+                    push_math(out, images, inline_baselines, tex, true, ink, pad);
                     i = end + 2;
                     continue;
                 }
@@ -465,7 +488,7 @@ fn rewrite_inline(
             {
                 let tex = line[i + 1..end].trim();
                 if !tex.is_empty() {
-                    push_math(out, images, inline_baselines, tex, false, dark, pad);
+                    push_math(out, images, inline_baselines, tex, false, ink, pad);
                     i = end + 1;
                     continue;
                 }
@@ -577,3 +600,7 @@ mod tests {
 #[cfg(test)]
 #[path = "math_in_a_reply_tests.rs"]
 mod math_in_a_reply_tests;
+
+#[cfg(test)]
+#[path = "math_ink_port_tests.rs"]
+mod math_ink_port_tests;
