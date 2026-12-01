@@ -36,7 +36,7 @@ fn dark_token(name: &str) -> &'static str {
 }
 
 fn same(a: Color, b: Color) -> bool {
-    (a.r - b.r).abs() < 2e-3 && (a.g - b.g).abs() < 2e-3 && (a.b - b.b).abs() < 2e-3 && (a.a - b.a).abs() < 2e-3
+    (a.r - b.r).abs() < 2e-4 && (a.g - b.g).abs() < 2e-4 && (a.b - b.b).abs() < 2e-4 && (a.a - b.a).abs() < 2e-4
 }
 
 fn near(a: f32, b: f32) -> bool {
