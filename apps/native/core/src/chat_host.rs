@@ -424,6 +424,11 @@ fn watch_cards(h: &Arc<ChatHost>, ledger_dir: Option<std::path::PathBuf>) {
     });
 }
 
+/// Distinguishes an unavailable settings host from a connected host that reports an app as Off.
+pub fn settings_available() -> bool {
+    host().is_some()
+}
+
 pub fn settings(app: ChatAppId) -> ChatAppSettings {
     host().map(|h| h.for_app(app).settings()).unwrap_or_default()
 }

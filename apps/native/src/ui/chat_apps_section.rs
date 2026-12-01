@@ -13,6 +13,22 @@ const TELEGRAM_QR_PAIR: &str = "A code for your phone\u{2019}s camera. It opens 
 // shell.css:25733 (58ch). Chromium’s 12px Figtree line resolves this to 446.125 CSS px.
 const CHAT_NOTE_CAP: f32 = 446.125;
 
+// ChatAppRow.tsx:17,25: a failed call leaves the previous settings in place.
+const READ_FAILED: &str = "This setting could not be read. It is unchanged.";
+const CHANGE_FAILED: &str = "This setting could not be changed. It is unchanged.";
+const APPS: [ChatAppId; 3] = [ChatAppId::Discord, ChatAppId::Slack, ChatAppId::Telegram];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Change {
+    Connect,
+    Pair,
+    Remove,
+    Alerts(bool),
+}
+
+#[cfg(test)]
+type FakeChange = fn(Change, ChatAppId) -> Option<ChatAppSettings>;
+
 const TELEGRAM_QR_PAIR_AGAIN: &str = "A code for your phone\u{2019}s camera. It pairs another Telegram chat in place of this one.";
 
 #[derive(Default)]
@@ -30,6 +46,14 @@ pub(super) struct ChatAppsState {
     pub copied: Option<ChatAppId>,
     pub busy: bool,
     pub managed: bool,
+    failures: HashMap<ChatAppId, &'static str>,
+    #[cfg(test)]
+    read_for_test: Option<fn(ChatAppId) -> Option<ChatAppSettings>>,
+    #[cfg(test)]
+    change_for_test: Option<FakeChange>,
+    // Tests can exercise dispatch without creating, reading or printing any credential.
+    #[cfg(test)]
+    has_input_for_test: bool,
     #[cfg(test)]
     remove_for_test: Option<fn(ChatAppId) -> ChatAppSettings>,
 }
@@ -70,9 +94,90 @@ impl ChatAppsState {
 
 pub(super) fn reload(s: &mut State) {
     s.chat_apps.managed = chat_host::managed_refusal().is_some();
-    s.chat_apps.discord = chat_host::settings(ChatAppId::Discord);
-    s.chat_apps.slack = chat_host::settings(ChatAppId::Slack);
-    s.chat_apps.telegram = chat_host::settings(ChatAppId::Telegram);
+    for app in APPS {
+        #[cfg(test)]
+        let answer = if let Some(read) = s.chat_apps.read_for_test {
+            read(app)
+        } else {
+            // The host is disabled for the ordinary test binary; that is not a UI failure fixture.
+            Some(chat_host::settings(app))
+        };
+        #[cfg(not(test))]
+        let answer = chat_host::settings_available().then(|| chat_host::settings(app));
+        if let Some(settings) = answer {
+            if s.chat_apps.failures.get(&app) == Some(&READ_FAILED) {
+                s.chat_apps.failures.remove(&app);
+            }
+            s.chat_apps.set_settings(app, settings);
+        } else {
+            s.chat_apps.failures.insert(app, READ_FAILED);
+        }
+    }
+}
+
+fn editable(s: &State) -> bool {
+    !s.chat_apps.busy && !s.chat_apps.managed
+}
+
+fn has_input(s: &State, app: ChatAppId) -> bool {
+    #[cfg(test)]
+    if s.chat_apps.has_input_for_test {
+        return true;
+    }
+    let entered = |field: &TextEdit| !field.text.trim().is_empty();
+    match app {
+        ChatAppId::Discord => entered(&s.chat_apps.discord_token),
+        ChatAppId::Slack => entered(&s.chat_apps.slack_bot_token) && entered(&s.chat_apps.slack_app_token),
+        ChatAppId::Telegram => entered(&s.chat_apps.telegram_token),
+    }
+}
+
+/// Call the host only after the current control context was checked. Leave the displayed app alone on failure.
+fn change_settings(s: &mut State, app: ChatAppId, change: Change) {
+    s.chat_apps.failures.remove(&app);
+    #[cfg(test)]
+    let answer = if let Some(fake) = s.chat_apps.change_for_test {
+        fake(change, app)
+    } else if change == Change::Remove {
+        s.chat_apps.remove_for_test.map(|remove| remove(app)).or_else(|| execute_change(s, app, change))
+    } else {
+        execute_change(s, app, change)
+    };
+    #[cfg(not(test))]
+    let answer = execute_change(s, app, change);
+    if let Some(next) = answer {
+        s.chat_apps.set_settings(app, next);
+    } else {
+        s.chat_apps.failures.insert(app, CHANGE_FAILED);
+    }
+}
+
+fn execute_change(s: &mut State, app: ChatAppId, change: Change) -> Option<ChatAppSettings> {
+    // The native host remains the authority if policy changed after the Settings snapshot was read.
+    let allowed = || chat_host::managed_refusal().is_none() && chat_host::settings_available();
+    Some(match change {
+        Change::Connect => {
+            let take = |value: &mut TextEdit| {
+                let mut submitted = std::mem::take(value);
+                std::mem::take(&mut submitted.text)
+            };
+            let a = &mut s.chat_apps;
+            let input = match app {
+                ChatAppId::Discord => TokenInput::Single(take(&mut a.discord_token)),
+                ChatAppId::Slack => TokenInput::Slack(SlackTokens {
+                    bot: take(&mut a.slack_bot_token),
+                    app: take(&mut a.slack_app_token),
+                }),
+                ChatAppId::Telegram => TokenInput::Single(take(&mut a.telegram_token)),
+            };
+            // Electron clears the password inputs after submission even when the host refuses.
+            return allowed().then(|| chat_host::set_token(app, input));
+        }
+        Change::Pair if allowed() => chat_host::new_link(app),
+        Change::Remove if allowed() => chat_host::remove(app),
+        Change::Alerts(on) if allowed() => chat_host::set_alerts(app, on),
+        _ => return None,
+    })
 }
 
 pub(super) fn chat_status(state: &ChatAppSettings) -> String {
@@ -148,7 +253,11 @@ fn app_row(s: &State, p: &Palette, l: &crate::look::controls::Look, app: ChatApp
         head = head.child(
             btn(l, if open { "Hide" } else { "Set up" }, false)
                 .key(format!("chat-app-toggle-{id}")).expanded(open)
-                .on_press(move |s: &mut State| s.chat_apps.toggle_open(app)),
+                .on_press(move |s: &mut State| {
+                    if !s.chat_apps.managed && s.chat_apps.settings_for(app).bot.is_none() {
+                        s.chat_apps.toggle_open(app);
+                    }
+                }),
         );
     }
     let mut card = col().key(format!("chat-app-{id}")).role("listitem").w_full().gap(l.t.px("space-2"))
@@ -157,6 +266,10 @@ fn app_row(s: &State, p: &Palette, l: &crate::look::controls::Look, app: ChatApp
     if let Some(msg) = &state.message {
         card = card.child(text(msg.clone()).font(type_::LABEL.lh(12.0 * 1.42)).color(l.c("text-secondary"))
             .role("status").wrap());
+    }
+    if let Some(failure) = s.chat_apps.failures.get(&app) {
+        card = card.child(text(*failure).key(format!("chat-app-failure-{id}"))
+            .font(type_::LABEL.lh(12.0 * 1.42)).color(l.c("text-secondary")).role("status").wrap());
     }
     if set || open {
         card = card.child(col().key(format!("chat-app-body-{id}")).w_full().gap(l.t.px("space-2"))
@@ -192,20 +305,56 @@ fn boxed(l: &crate::look::controls::Look, label: &str) -> El {
         .child(text(label.to_owned()).font(l.ty.control.lh(l.ty.control.size * 1.55)).color(l.c("text-secondary")))
 }
 
+/// Public account identity only; no credential or pairing code is captured by a control.
+type PairTarget = (
+    Option<locust_core::chat_apps::ChatAppBot>,
+    Option<locust_core::chat_apps::ChatAppChat>,
+);
+
+fn target_of(state: &ChatAppSettings) -> PairTarget {
+    (state.bot.clone(), state.chat.clone())
+}
+
 fn remove_button(s: &State, l: &crate::look::controls::Look, app: ChatAppId, label: &str) -> El {
     let button = btn(l, label, s.chat_apps.busy).key(format!("chat-app-remove-{}", app.as_str()));
     if s.chat_apps.busy {
         return button;
     }
+    let target = target_of(s.chat_apps.settings_for(app));
     button.on_press(move |s: &mut State| {
-        if s.chat_apps.busy || s.chat_apps.managed || s.chat_apps.settings_for(app).bot.is_none() {
+        if !editable(s) || target.0.is_none() || target_of(s.chat_apps.settings_for(app)) != target {
             return;
         }
-        #[cfg(test)]
-        let next = s.chat_apps.remove_for_test.map(|remove| remove(app)).unwrap_or_else(|| chat_host::remove(app));
-        #[cfg(not(test))]
-        let next = chat_host::remove(app);
-        s.chat_apps.set_settings(app, next);
+        change_settings(s, app, Change::Remove);
+    })
+}
+
+fn connect_button(s: &State, l: &crate::look::controls::Look, app: ChatAppId) -> El {
+    btn(l, "Connect", !editable(s) || !has_input(s, app))
+        .key(format!("chat-app-connect-{}", app.as_str()))
+        .on_press(move |s: &mut State| {
+            if !editable(s) || !s.chat_apps.is_open(app) || s.chat_apps.settings_for(app).bot.is_some()
+                || !has_input(s, app)
+            {
+                return;
+            }
+            change_settings(s, app, Change::Connect);
+        })
+}
+
+fn pairing_action(s: &State, l: &crate::look::controls::Look, app: ChatAppId, word: &str, boxed_style: bool) -> El {
+    let target = target_of(s.chat_apps.settings_for(app));
+    let disabled = !editable(s);
+    let control = if boxed_style {
+        // ChatAppsSettings.tsx:76,134 and TelegramSettings.tsx make unpaired renewal a boxed control.
+        boxed(l, word).disabled(disabled).focusable(!disabled).opacity(if disabled { 0.5 } else { 1.0 })
+    } else {
+        btn(l, word, disabled)
+    };
+    control.key(format!("chat-app-pair-{}", app.as_str())).on_press(move |s: &mut State| {
+        if editable(s) && target.0.is_some() && target_of(s.chat_apps.settings_for(app)) == target {
+            change_settings(s, app, Change::Pair);
+        }
     })
 }
 
@@ -252,13 +401,8 @@ fn token_steps(s: &State, p: &Palette, l: &crate::look::controls::Look, app: Cha
                         .w_full()
                         .gap(6.0)
                         .center_y()
-                        .child(token_input(&s.chat_apps.discord_token, p, "MTI\u{2026}", "chat-discord-token", "Your bot\u{2019}s token from Discord", |s| &mut s.chat_apps.discord_token))
-                        .child(btn(l, "Connect", s.chat_apps.busy || s.chat_apps.discord_token.text.trim().is_empty()).on_press(|s: &mut State| {
-                            let tok = s.chat_apps.discord_token.text.clone();
-                            s.chat_apps.discord_token = TextEdit::default();
-                            let next = chat_host::set_token(ChatAppId::Discord, TokenInput::Single(tok));
-                            s.chat_apps.set_settings(ChatAppId::Discord, next);
-                        })),
+                        .child(token_input(&s.chat_apps.discord_token, p, s.chat_apps.busy, "MTI\u{2026}", "chat-discord-token", "Your bot\u{2019}s token from Discord", |s| &mut s.chat_apps.discord_token))
+                        .child(connect_button(s, l, ChatAppId::Discord)),
                 );
         }
         ChatAppId::Slack => {
@@ -269,28 +413,15 @@ fn token_steps(s: &State, p: &Palette, l: &crate::look::controls::Look, app: Cha
                     open_url(&link);
                 }))
                 .child(text("2. In the app\u{2019}s settings, open Install App, install it to your workspace, and press Allow. Copy the Bot User OAuth Token and paste it here.".to_owned()).font(type_::LABEL.lh(12.0 * 1.42)).color(p.secondary).max_w(CHAT_NOTE_CAP).wrap())
-                .child(token_input(&s.chat_apps.slack_bot_token, p, "xoxb-\u{2026}", "chat-slack-bot-token", "The bot\u{2019}s token from Slack", |s| &mut s.chat_apps.slack_bot_token))
+                .child(token_input(&s.chat_apps.slack_bot_token, p, s.chat_apps.busy, "xoxb-\u{2026}", "chat-slack-bot-token", "The bot\u{2019}s token from Slack", |s| &mut s.chat_apps.slack_bot_token))
                 .child(text("3. Then open Basic Information. Under App-Level Tokens, press Generate Token and Scopes, add the scope connections:write, and press Generate. Paste that token here. Both are kept encrypted on this computer and sent only to Slack.".to_owned()).font(type_::LABEL.lh(12.0 * 1.42)).color(p.secondary).max_w(CHAT_NOTE_CAP).wrap())
                 .child(
                     row()
                         .w_full()
                         .gap(6.0)
                         .center_y()
-                        .child(token_input(&s.chat_apps.slack_app_token, p, "xapp-\u{2026}", "chat-slack-app-token", "The app\u{2019}s own token from Slack", |s| &mut s.chat_apps.slack_app_token))
-                        .child(btn(
-                            l,
-                            "Connect",
-                            s.chat_apps.busy
-                                || s.chat_apps.slack_bot_token.text.trim().is_empty()
-                                || s.chat_apps.slack_app_token.text.trim().is_empty(),
-                        ).on_press(|s: &mut State| {
-                            let bot = s.chat_apps.slack_bot_token.text.clone();
-                            let app_tok = s.chat_apps.slack_app_token.text.clone();
-                            s.chat_apps.slack_bot_token = TextEdit::default();
-                            s.chat_apps.slack_app_token = TextEdit::default();
-                            let next = chat_host::set_token(ChatAppId::Slack, TokenInput::Slack(SlackTokens { bot, app: app_tok }));
-                            s.chat_apps.set_settings(ChatAppId::Slack, next);
-                        })),
+                        .child(token_input(&s.chat_apps.slack_app_token, p, s.chat_apps.busy, "xapp-\u{2026}", "chat-slack-app-token", "The app\u{2019}s own token from Slack", |s| &mut s.chat_apps.slack_app_token))
+                        .child(connect_button(s, l, ChatAppId::Slack)),
                 );
         }
         ChatAppId::Telegram => {
@@ -305,13 +436,8 @@ fn token_steps(s: &State, p: &Palette, l: &crate::look::controls::Look, app: Cha
                         .w_full()
                         .gap(6.0)
                         .center_y()
-                        .child(token_input(&s.chat_apps.telegram_token, p, "123456789:AAH\u{2026}", "chat-telegram-token", "Your bot\u{2019}s token from BotFather", |s| &mut s.chat_apps.telegram_token))
-                        .child(btn(l, "Connect", s.chat_apps.busy || s.chat_apps.telegram_token.text.trim().is_empty()).on_press(|s: &mut State| {
-                            let tok = s.chat_apps.telegram_token.text.clone();
-                            s.chat_apps.telegram_token = TextEdit::default();
-                            let next = chat_host::set_token(ChatAppId::Telegram, TokenInput::Single(tok));
-                            s.chat_apps.set_settings(ChatAppId::Telegram, next);
-                        })),
+                        .child(token_input(&s.chat_apps.telegram_token, p, s.chat_apps.busy, "123456789:AAH\u{2026}", "chat-telegram-token", "Your bot\u{2019}s token from BotFather", |s| &mut s.chat_apps.telegram_token))
+                        .child(connect_button(s, l, ChatAppId::Telegram)),
                 );
         }
     }
@@ -321,6 +447,7 @@ fn token_steps(s: &State, p: &Palette, l: &crate::look::controls::Look, app: Cha
 fn token_input(
     edit: &TextEdit,
     p: &Palette,
+    disabled: bool,
     placeholder: &str,
     key: &str,
     label: &str,
@@ -331,6 +458,7 @@ fn token_input(
         .key(key)
         .single_line()
         .secure()
+        .disabled(disabled)
         .label(label)
         .placeholder(placeholder, p.secondary)
         .grow(1.0)
@@ -371,10 +499,7 @@ fn pairing_steps(
             if let Some(ref code) = state.code {
                 body = body.child(pairing_code(s, l, ChatAppId::Discord, &code.code));
             } else {
-                body = body.child(btn(l, "Make a pairing code", false).on_press(|s: &mut State| {
-                    let next = chat_host::new_link(ChatAppId::Discord);
-                    s.chat_apps.set_settings(ChatAppId::Discord, next);
-                }));
+                body = body.child(pairing_action(s, l, ChatAppId::Discord, "Make a pairing code", true));
             }
             let mut btns = row().flex_wrap().gap(8.0);
             if let Some(ref open) = bot.open {
@@ -399,10 +524,7 @@ fn pairing_steps(
             if let Some(ref code) = state.code {
                 body = body.child(pairing_code(s, l, ChatAppId::Slack, &code.code));
             } else {
-                body = body.child(btn(l, "Make a pairing code", false).on_press(|s: &mut State| {
-                    let next = chat_host::new_link(ChatAppId::Slack);
-                    s.chat_apps.set_settings(ChatAppId::Slack, next);
-                }));
+                body = body.child(pairing_action(s, l, ChatAppId::Slack, "Make a pairing code", true));
             }
             let mut btns = row().flex_wrap().gap(8.0);
             if let Some(ref open) = bot.open {
@@ -442,10 +564,7 @@ fn pairing_steps(
                             })),
                     );
             } else {
-                body = body.child(btn(l, "Make a pairing link", false).on_press(|s: &mut State| {
-                    let next = chat_host::new_link(ChatAppId::Telegram);
-                    s.chat_apps.set_settings(ChatAppId::Telegram, next);
-                }));
+                body = body.child(pairing_action(s, l, ChatAppId::Telegram, "Make a pairing link", true));
             }
             body = body.child(remove_button(s, l, ChatAppId::Telegram, "Remove the bot"));
         }
@@ -486,14 +605,7 @@ fn paired_steps(
             .child(col().grow(1.0).min_w(0.0).gap(2.0)
                 .child(text(who).font(l.ty.control.lh(l.ty.control.size * 1.55)).color(l.c("text-primary")).wrap())
                 .child(text(paired_state).font(l.ty.body.lh(l.ty.body.size * 1.55)).color(l.c("text-muted")).wrap()))
-            .child(if s.chat_apps.busy {
-                btn(l, another_label, true)
-            } else {
-                btn(l, another_label, false).on_press(move |s: &mut State| {
-                    let next = chat_host::new_link(app);
-                    s.chat_apps.set_settings(app, next);
-                })
-            })
+            .child(pairing_action(s, l, app, another_label, false))
             .child(remove_button(s, l, app, "Remove")));
     let mut body = col().w_full().gap(l.t.px("space-2")).child(devices);
 
@@ -531,12 +643,13 @@ fn paired_steps(
     let label = format!("Tell me in {} when something needs me", app.display_name());
     let mut switch = crate::look::controls::switch(l, alerts_on, &label, s.chat_apps.busy);
     if !s.chat_apps.busy {
+        let target = target_of(state);
         switch = switch.on_press(move |s: &mut State| {
-            if s.chat_apps.busy || s.chat_apps.managed || s.chat_apps.settings_for(app).chat.is_none() {
+            let current = s.chat_apps.settings_for(app);
+            if !editable(s) || target_of(current) != target || (current.alerts == Some(true)) != alerts_on {
                 return;
             }
-            let next = chat_host::set_alerts(app, !alerts_on);
-            s.chat_apps.set_settings(app, next);
+            change_settings(s, app, Change::Alerts(!alerts_on));
         });
     }
     body = body.child(
@@ -660,3 +773,7 @@ mod chat_app_row_port_tests;
 #[cfg(test)]
 #[path = "chat_apps_section_port_tests.rs"]
 mod chat_apps_section_port_tests;
+
+#[cfg(test)]
+#[path = "chat_apps_checked_tests.rs"]
+mod checked_tests;
