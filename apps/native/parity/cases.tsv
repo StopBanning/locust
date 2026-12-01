@@ -4718,7 +4718,7 @@ apps/desktop/src/renderer/src/a-turn-that-answered-in-a-block-is-not-silent.test
 apps/desktop/src/renderer/src/a-turn-that-answered-in-a-block-is-not-silent.test.ts	is not said to have ended without a reply when the answer was a summarized conversation (0.426)	yes
 apps/desktop/src/renderer/src/a-turn-that-answered-in-a-block-is-not-silent.test.ts	still is when nothing came back at all	yes
 apps/desktop/src/renderer/src/a-turn-that-goes-quiet-says-so.test.tsx	says so after five minutes without a word, with Stop beside it	yes
-apps/desktop/src/renderer/src/a-turn-that-goes-quiet-says-so.test.tsx	says nothing while the turn is heard from, or while a command it named runs	no
+apps/desktop/src/renderer/src/a-turn-that-goes-quiet-says-so.test.tsx	says nothing while the turn is heard from, or while a command it named runs	yes
 apps/desktop/src/renderer/src/a-turn-that-goes-quiet-says-so.test.tsx	counts whole minutes from when it was last heard, and only once there are five	yes
 apps/desktop/src/renderer/src/a-turns-steps-read-like-claude-code.test.ts	names a lone command by what the model said it was for (Claude Code)	yes
 apps/desktop/src/renderer/src/a-turns-steps-read-like-claude-code.test.ts	says a lone described command that failed as the thing not done	yes

@@ -115,6 +115,53 @@ const THREAD_RICH = {
 }
 
 /*
+ * FINISHED TURNS a scene opens with `turn: NAME`: Codec's newest conversation, opened by a click on its sidebar row. Each is the Rust scene's items as the events Electron reads (src/ui/scenes.rs, named beside each).
+ */
+const reply = (itemId, text) => ['message.delta', { itemId, operation: 'replace', text, final: true }]
+const TURNS = {
+  // scenes.rs thread_quiet_scene: running, begun 10 minutes ago, its last word 7 minutes ago (an event's third entry
+  // is how many minutes ago it happened).
+  quiet: {
+    prompt: 'Create notes/a.txt containing the word ALPHA. Then say ONE.',
+    live: true,
+    events: [
+      ['run.started', {}, 10],
+      ['message.delta', { itemId: 'm1', operation: 'replace', text: 'ONE', final: true }, 7]
+    ]
+  },
+  // scenes.rs thread_steps_scene (THREAD_STEPS_EVENTS): a finished turn of words, steps and words, then its receipt.
+  steps: {
+    prompt: 'What does this project do? Check its tests.',
+    events: [
+      ['run.started', {}],
+      reply('m1', "I'll look at the project first."),
+      ['tool.started', { itemId: 'c1', name: 'Bash', command: 'ls src' }],
+      ['tool.completed', { itemId: 'c1', name: 'Bash', output: 'main.rs\nlib.rs', exitCode: 0, durationMs: 200 }],
+      ['tool.started', { itemId: 'c2', name: 'Bash', command: 'cat README.md' }],
+      ['tool.completed', { itemId: 'c2', name: 'Bash', output: 'A small command-line tool.', exitCode: 0, durationMs: 200 }],
+      ['step.started', { itemId: 't1', stepKind: 'reasoning' }],
+      ['step.completed', { itemId: 't1', stepKind: 'reasoning', message: '**Planning the checks**', durationMs: 3000 }],
+      reply('m2', 'Now the tests and the lint.'),
+      ['tool.started', { itemId: 'c3', name: 'Bash', command: 'npm test' }],
+      ['tool.completed', { itemId: 'c3', name: 'Bash', output: '12 passing', exitCode: 0, durationMs: 4200 }],
+      ['tool.started', { itemId: 'c4', name: 'Bash', command: 'npm run lint' }],
+      ['tool.completed', { itemId: 'c4', name: 'Bash', output: 'no problems', exitCode: 0, durationMs: 1800 }],
+      reply('m3', 'Both pass. The project is a small command-line tool, and its tests and lint are clean.'),
+      ['run.completed', {}]
+    ]
+  },
+  // scenes.rs thread_next_scene (THREAD_NEXT_PROMPT, THREAD_NEXT_REPLY).
+  next: {
+    prompt: 'Clean up the update images.',
+    events: [
+      ['run.started', {}],
+      reply('reply-next', "Done: the update images are cleaned up after an install.\n\n<locust-next>\nClean the Linux cache too :: Do the same for the AppImage cache, keeping the one waiting to install.\nTell people in What's new :: Add a line to the next changelog saying old updates no longer pile up after an install, which folders were touched, how much space each one gave back, and that the one waiting to install is always kept.\n</locust-next>"),
+      ['run.completed', {}]
+    ]
+  }
+}
+
+/*
  * THE SCENES: each Rust scene's name, its theme, and where the Electron window is put. `go` is run in the page once
  * it has drawn, as a person's clicks would be; `note` says how close the two made-up states are.
  */
@@ -126,7 +173,10 @@ const SCENES = {
   people: { theme: 'dark', open: 'codec', go: ['team'] },
   'people-light': { theme: 'light', open: 'codec', go: ['team'] },
   settings: { theme: 'dark', open: 'codec', go: ['settings-appearance'] },
-  'settings-light': { theme: 'light', open: 'codec', go: ['settings-appearance'] }
+  'settings-light': { theme: 'light', open: 'codec', go: ['settings-appearance'] },
+  'thread-next': { theme: 'dark', turn: 'next', go: ['open-next'] },
+  'thread-quiet': { theme: 'dark', turn: 'quiet', go: [] },
+  'thread-steps': { theme: 'dark', turn: 'steps', go: ['open-steps'] }
 }
 const packageEntry = (name) => join(REPO, 'packages', name, 'src', 'index.ts')
 const aliases = {
@@ -195,6 +245,7 @@ const SCENES = ${JSON.stringify(SCENES)}
 const TEAM = ${JSON.stringify(TEAM)}
 const RECENT = ${JSON.stringify(RECENT)}
 const THREAD_RICH = ${JSON.stringify(THREAD_RICH)}
+const TURNS = ${JSON.stringify(TURNS)}
 const sceneName = new URLSearchParams(location.search).get('scene')
 const scene = SCENES[sceneName]
 const replay = ${JSON.stringify(replay)}
@@ -236,7 +287,7 @@ const mission = (missionId, owner, prompt, phase, at, events) => ({
   runtime: teammates.find((t) => t.teammateId === owner).route.runtime,
   model: teammates.find((t) => t.teammateId === owner).route.model,
   requestedRouteId: 'made-up', resolvedRouteId: 'made-up', cliVersion: null, createdAt: at, lastUpdatedAt: at, phase,
-  events: events.map(([type, payload], n) => ({ id: missionId + '_' + n, missionId, runId: 'run_' + missionId, sequence: n + 1, occurredAt: at, sourceAdapter: 'made-up', type, payload: { runtimeThreadId: 'thread_' + missionId, evidence: { redacted: true }, ...payload } })),
+  events: events.map(([type, payload, minutesAgo], n) => ({ id: missionId + '_' + n, missionId, runId: 'run_' + missionId, sequence: n + 1, occurredAt: minutesAgo === undefined ? at : new Date(Date.now() - minutesAgo * 60000).toISOString(), sourceAdapter: 'made-up', type, payload: { runtimeThreadId: 'thread_' + missionId, evidence: { redacted: true }, ...payload } })),
   eventCount: events.length, eventsTruncated: false, integrityIssueCount: 0, sandbox: 'read-only', mode: 'ask', checkpoints: [], peerMessages: []
 })
 const PHASE = { completed: 'completed', failed: 'failed', running: 'interrupted' }
@@ -246,6 +297,13 @@ if (scene.thread) {
   // Stamped as the page loads: the live turn has just started, so no elapsed clock (Rust's scene draws none).
   missions.unshift(mission('synthetic-ledger', 'codec', THREAD_RICH.prompt, 'interrupted', new Date().toISOString(), THREAD_RICH.events))
   live.push('synthetic-ledger')
+}
+if (scene.turn) {
+  // A finished turn, the newest of Codec's conversations: opened by the scene's "open their conversation" click.
+  const turn = TURNS[scene.turn]
+  const began = turn.events[0][2] === undefined ? new Date() : new Date(Date.now() - turn.events[0][2] * 60000)
+  missions.unshift(mission('synthetic-ledger', 'codec', turn.prompt, turn.live ? 'interrupted' : 'completed', began.toISOString(), turn.events))
+  if (turn.live) live.push('synthetic-ledger')
 }
 const owners = Object.fromEntries(missions.map((m) => [m.missionId, RECENT.find((r) => r[0] === m.missionId)?.[1] ?? 'codec']))
 const titles = Object.fromEntries(RECENT.map(([id, , title]) => [id, title]))
@@ -404,7 +462,10 @@ const click = (label) => \`(() => {
 })()\`
 const STEPS = {
   team: ['Team'],
-  'settings-appearance': ['Settings', 'Appearance']
+  'settings-appearance': ['Settings', 'Appearance'],
+  // A finished turn's sidebar row, by its title (TURNS above).
+  'open-next': ['Clean up the update images.'],
+  'open-steps': ['What does this project do? Check its tests.']
 }
 const NAMES = { codec: 'Codec' }
 const REPLAY_ID = ${JSON.stringify(replay?.id ?? null)}

@@ -193,8 +193,18 @@ fn messages_live_plan_with_no_steps_is_plain_words() {
         .into_iter()
         .find(|e| e.key.as_deref() == Some("live-step-peek"))
         .unwrap();
-    assert_eq!(peek.text.as_deref(), Some(" · step 2 of 3"));
+    assert_eq!(peek.text.as_deref(), Some("· step 2 of 3"));
     assert_ne!(peek.role, "button");
     press(&mut rt); // Plain text has no behavior.
     assert!(rt.find("live-plan-card").is_none());
+}
+
+// PlanPeek.tsx: the button toggles; a second press closes the plan it opened.
+#[test]
+fn messages_live_plan_a_second_press_closes_it() {
+    let mut rt = window(true);
+    press(&mut rt);
+    assert!(expanded(&rt));
+    press(&mut rt);
+    assert!(!expanded(&rt), "the second press closes the plan");
 }
