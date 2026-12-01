@@ -67,7 +67,10 @@ fn an_account_card_paints_79_80_and_100_in_three_different_tones() {
             .iter()
             .find(|el| el.key.as_deref() == Some("usage-meter-0-figure"))
             .unwrap();
-        assert_eq!(figure.text_color, Some(l.c(colour)), "{reading}");
+        // shell.css:6894–6922 at 3f8b2e0b2: the fill, not the figure, changes with the window's tone.
+        assert_eq!(figure.text_color, Some(l.c("text-secondary")), "{reading}");
+        let fill = el.iter().find(|el| el.key.as_deref() == Some("usage-meter-0-fill")).unwrap();
+        assert_eq!(fill.fill, l.c(colour), "{reading}");
     }
 }
 

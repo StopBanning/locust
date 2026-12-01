@@ -51,7 +51,9 @@ fn hovering_the_model_chip_draws_the_usage_meters_with_their_own_tones_and_readi
     assert_eq!(weekly.text.as_deref(), Some("64%"));
     assert_eq!(weekly.text_color, Some(l.c("text-secondary")));
     assert_eq!(pressing.text.as_deref(), Some("15% left"));
-    assert_eq!(pressing.text_color, Some(l.c("amber")));
+    // shell.css:6894–6922 at 3f8b2e0b2: secondary numerals, amber warning on the fill only.
+    assert_eq!(pressing.text_color, Some(l.c("text-secondary")));
+    assert_eq!(by_key("usage-meter-1-fill").fill, l.c("amber"));
     assert!(
         by_key("usage-meters-read")
             .text

@@ -33,12 +33,16 @@ pub(super) fn chip_card(s: &State, l: &crate::look::controls::Look, runtime: &st
     let version = s.home.boot.probes.iter().find(|p| p.id == runtime).and_then(|p| p.version.as_deref()).map(chip_version);
     let now = chrono::Utc::now();
     let card = agent_card(locust_core::carry_on::display_name(runtime), &ready_state(version.as_deref()), Some(reading), now);
-    Some(draw(l, runtime, &card, reading, now).key("model-chip-card").anchored_fit("model-chip", rune::Side::Top, rune::Align::End, 8.0))
+    Some(draw(l, runtime, &card, reading, now).key("model-chip-card").anchored_fit("model-chip", rune::Side::Top, rune::Align::End, 8.0).a11y_hidden())
 }
 
 /// `.lc-agentcard`: 232 wide, the raised fill, a card edge and the pending shadow; a head (the mark, the name and under
 /// it the state), a block for each window, and the reading's source.
 fn draw(l: &crate::look::controls::Look, runtime: &str, card: &AgentCard, said: &str, now: chrono::DateTime<chrono::Utc>) -> El {
+    // AgentMark's head: shell.css:6849–6880 at Electron 3f8b2e0b2.
+    let caption = l.t.px("text-mono-caption");
+    let name_font = rune::TextStyle { weight: 600.0, ..l.ty.body }
+        .lh(l.ty.body.size * crate::look::type_::LEADING);
     let mut head = row().gap(8.0).center_y();
     if let Some(mark) = crate::look::controls::agent_mark(l, runtime, 16.0, l.c("text-secondary")) {
         head = head.child(mark);
@@ -48,10 +52,16 @@ fn draw(l: &crate::look::controls::Look, runtime: &str, card: &AgentCard, said: 
             .grow(1.0)
             .shrink()
             .gap(1.0)
-            .child(text(card.name.clone()).font(l.ty.control).color(l.c("text-primary")).truncate())
-            .child(text(card.state.clone()).font(l.ty.body).color(l.c("text-muted")).truncate()),
+            .child(text(card.name.clone()).key("agent-card-name")
+                .font(name_font).color(l.c("text-name")).truncate())
+            .child(text(card.state.clone()).key("agent-card-state")
+                .font(rune::TextStyle::new(caption, 400.0).lh(caption * crate::look::type_::LEADING).mono())
+                .color(l.c("green-text")).truncate()),
     );
-    let mut body = col().w(232.0).px(12.0).pt(10.0).pb(11.0).gap(9.0).radius(l.t.px("radius-card")).fill(l.c("bg-raised")).border(1.0, l.c("border-card")).child(head);
+    let mut body = col().w(232.0).px(12.0).pt(10.0).pb(11.0).gap(9.0).radius(l.t.px("radius-card")).fill(l.c("bg-raised")).border(1.0, l.c("border-card")).border_layout().child(head);
+    for shadow in l.t.shadows("shadow-pending") {
+        body = body.box_shadow(shadow);
+    }
     if !card.windows.is_empty() {
         body = body.child(usage_meters(l, MeterReading::Card(said, card), now));
     }
@@ -102,18 +112,27 @@ pub(crate) fn usage_meters<'a>(
         col().w_full().gap(9.0)
     }.key("usage-meters").help(usage_window_sentence(said, now));
 
+    // Unlike the inline settings meters, the card has its own types and ink. In particular only the figure is mono;
+    // reset/read captions have the same size but inherit the UI font (shell.css:6894–6945 at Electron 3f8b2e0b2).
+    let caption = l.t.px("text-mono-caption");
+    let card_caption = rune::TextStyle::new(caption, 400.0).lh(caption * crate::look::type_::LEADING);
+    let figure_font = card_caption.mono().features("'tnum' 1");
     for (i, window) in card.windows.iter().enumerate() {
         let meter_key = format!("usage-meter-{i}");
         let label = window.label();
         let label = if inline { label.strip_suffix(" window").unwrap_or(label).to_owned() } else { card_label(label) };
         let name = text(label)
-            .key(format!("{meter_key}-name")).font(l.ty.body).color(l.c("text-secondary"));
-        let mut meter = if inline { row().gap(6.0).center_y() } else { col().w_full().gap(3.0) };
+            .key(format!("{meter_key}-name"))
+            .font(if inline { l.ty.body } else { l.ty.body.lh(l.ty.body.size * crate::look::type_::LEADING) })
+            .color(l.c("text-secondary"));
+        let mut meter = if inline { row().gap(6.0).center_y() } else { col().w_full().gap(4.0) };
         meter = meter.key(&meter_key);
         match window {
             CardWindow::Reset { .. } => {
                 meter = meter.child(name).child(
-                    text(window.reset_since().unwrap_or_default()).font(l.ty.body).color(l.c("text-muted"))
+                    text(window.reset_since().unwrap_or_default())
+                        .font(if inline { l.ty.body } else { card_caption })
+                        .color(l.c(if inline { "text-muted" } else { "text-secondary" }))
                 );
             }
             CardWindow::Bar { value, fill, tone, .. } => {
@@ -123,17 +142,20 @@ pub(crate) fn usage_meters<'a>(
                 } else {
                     value.clone()
                 };
-                let figure = text(figure).key(format!("{meter_key}-figure")).font(l.ty.body).color(colour);
+                let figure = text(figure).key(format!("{meter_key}-figure"))
+                    .font(if inline { l.ty.body } else { figure_font })
+                    .color(if inline { colour } else { l.c("text-secondary") });
                 let fraction = (*fill).min(100) as f32 / 100.0;
-                let bar = el().h(4.0).radius(2.0).fill(l.c("border-hairline")).a11y_hidden()
-                    .child(el().w_frac(fraction).h(4.0).radius(2.0).fill(colour));
+                let bar = el().key(format!("{meter_key}-track")).h(4.0).radius(2.0)
+                    .fill(l.c(if inline { "border-hairline" } else { "border-card" })).a11y_hidden()
+                    .child(el().key(format!("{meter_key}-fill")).w_frac(fraction).h(4.0).radius(2.0).fill(colour));
                 meter = if inline {
                     meter.child(name).child(bar.w(48.0)).child(figure)
                 } else {
                     meter
-                        .child(row().gap(8.0).child(name.grow(1.0).shrink().truncate()).child(figure))
+                        .child(row().gap(8.0).center_y().child(name.grow(1.0).shrink().truncate()).child(figure))
                         .child(bar.w_full())
-                        .children(window.resets_line().map(|said| text(said).font(l.ty.body).color(l.c("text-muted"))))
+                        .children(window.resets_line().map(|said| text(said).font(card_caption).color(l.c("text-muted"))))
                 };
             }
         }
@@ -151,7 +173,15 @@ pub(crate) fn usage_meters<'a>(
         card.read.clone()
     };
     meters.children(read.map(|read| {
-        text(read).key("usage-meters-read").font(l.ty.body).color(l.c("text-muted")).wrap()
+        let read = text(read).key("usage-meters-read").color(l.c("text-muted")).wrap();
+        if inline {
+            read.font(l.ty.body)
+        } else {
+            let font = card_caption.lh(caption * 1.4);
+            // CSS ch is the advance of the zero in the current face, not a pixel constant.
+            let zero = rune::text::measure("0", &[], font, None).0;
+            read.font(font).max_w(30.0 * zero).mt(4.0)
+        }
     }))
 }
 
@@ -170,3 +200,7 @@ mod meters_tests;
 #[cfg(test)]
 #[path = "agent_usage_parity_tests.rs"]
 mod agent_usage_parity_tests;
+
+#[cfg(test)]
+#[path = "agent_mark_port_tests.rs"]
+mod agent_mark_port_tests;
