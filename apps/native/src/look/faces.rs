@@ -88,6 +88,18 @@ pub fn drawn_shape(slot_key: &str) -> Option<rune::Shape> {
     DRAWN_SHAPE.with(|drawn| drawn.borrow().get(slot_key).cloned())
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The lit body each still face (`face`) was last drawn over, by its teammate, for the window's own tests.
+    static DRAWN_STILL_BODY: std::cell::RefCell<std::collections::HashMap<String, rune::Pixels>> = Default::default();
+}
+
+/// The lit body the still face of `id` was last drawn over on this thread.
+#[cfg(test)]
+pub fn drawn_still_body(id: &str) -> Option<rune::Pixels> {
+    DRAWN_STILL_BODY.with(|drawn| drawn.borrow().get(id).cloned())
+}
+
 /// The shape and hue the live face in `slot_key` was last drawn as on this thread.
 #[cfg(test)]
 pub fn drawn_look(slot_key: &str) -> Option<(String, String)> {
@@ -241,6 +253,8 @@ pub fn face(
     };
     // The face over its lit body, both drawn once and shared (`static_bot_body`): a still face costs nothing a frame.
     let body = static_bot_body(draw_shape, &hue, size, false, !l.k.dark, BODY_SCALE);
+    #[cfg(test)]
+    DRAWN_STILL_BODY.with(|drawn| drawn.borrow_mut().insert(id.to_owned(), body.clone()));
     let drawn = canvas(static_bot_face_shape(draw_shape, face_kind, &hue, size, screen, false, !l.k.dark)).size(size, size);
     lit_bot(&body, drawn, size).key(key).a11y_hidden()
 }
