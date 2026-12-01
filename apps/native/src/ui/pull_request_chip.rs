@@ -270,13 +270,19 @@ fn current_pr(s: &State) -> Option<&FolderPullRequest> {
         .and_then(|(_, pr)| pr.as_ref())
 }
 
-fn toggle_watch(s: &mut State, tx: &mut Tx) {
-    let Some(pr) = current_pr(s).cloned() else { return };
-    if !matches!(pr.state, PullRequestState::Open | PullRequestState::Draft) {
+// A queued press is for the button the person saw, not a new folder or replacement pull request.
+fn matches_drawn_pr(s: &State, folder: &PathBuf, url: &str) -> bool {
+    active_folder(s).as_ref() == Some(folder) && current_pr(s).is_some_and(|pr| pr.url == url)
+}
+
+fn toggle_watch(s: &mut State, tx: &mut Tx, folder: &PathBuf, url: &str, shown_watching: bool) {
+    if !matches_drawn_pr(s, folder, url)
+        || !current_pr(s).is_some_and(|pr| matches!(pr.state, PullRequestState::Open | PullRequestState::Draft))
+        || is_watched(s, url) != shown_watching
+    {
         return;
     }
-    let on = !is_watched(s, &pr.url);
-    set_watched(s, &pr.url, on);
+    set_watched(s, url, !shown_watching);
     tx.wake_after(Duration::from_millis(50));
 }
 
@@ -520,79 +526,99 @@ fn pr_tone_name(pr: &FolderPullRequest) -> &'static str {
     }
 }
 
-/// The pull request chip itself, from `FolderPullRequest`: what a test draws.
-pub(super) fn chip_view(pr: &FolderPullRequest, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
-    let line = pull_request_line(pr);
-    let tone = pr_tone_name(pr);
-    let url = pr.url.clone();
+/// The box, feedback and focus of Electron's .lc-button (shell.css:686–708).
+fn pr_button(l: &crate::look::controls::Look, border: &str) -> El {
+    let ease = rune::Curve::tween(0.14, rune::Easing::EASE);
     row()
-        .key("pr-chip")
-        .h(26.0)
-        .px(8.0)
-        .gap(5.0)
+        .h(30.0)
+        .px(l.t.px("space-5"))
         .center_y()
         .radius(l.t.px("radius-control"))
         .fill(l.c("bg-control"))
-        .border(1.0, l.c("border-control"))
+        .border(1.0, l.c(border))
+        .border_layout()
         .hover(l.c("hover-surface"))
+        .hover_border(l.c("hover-border"))
+        .hover_motion(ease, ease)
+        .press_scale(0.98)
         .focusable(true)
         .focus_ring(2.0, 2.0, l.c("focus-ring"))
         .role("button")
+}
+
+fn pr_button_type(l: &crate::look::controls::Look) -> rune::TextStyle {
+    l.ty.body.lh(l.t.px("text-description") * type_::LEADING)
+}
+
+/// The pull request chip itself, from FolderPullRequest (PullRequestChip.tsx:87–105).
+pub(super) fn chip_view(pr: &FolderPullRequest, p: &Palette) -> El {
+    let l = crate::look::controls::Look::new(p.dark);
+    let line = pull_request_line(pr);
+    // The dot paints currentColor (shell.css:7860–7866), so the lc-tone-* text roles apply (19015–19032).
+    let tone = match pr_tone_name(pr) {
+        "blue" => "blue-text",
+        "red" => "red-text",
+        "amber" => "amber-text",
+        "green" => "green-text",
+        _ => "text-muted",
+    };
+    let words = pr_button_type(&l);
+    pr_button(&l, "border-control")
+        .key("pr-chip")
+        .gap(6.0)
         .label(format!("Pull request {}, {}. Opens on GitHub.", pr.number, line))
         .help(format!("Pull request #{}: {}\n{}\nOpens on GitHub", pr.number, pr.title, line))
         .child(rune::icon(&GITHUB_MARK, 13.0).key("pr-chip-mark").color(l.c("text-secondary")))
-        .child(
-            text(format!("#{}", pr.number))
-                .font(type_::LABEL)
-                .color(l.c("text-secondary")),
-        )
-        .child(el().size(6.0, 6.0).radius(3.0).fill(l.c(tone)))
-        .child(
-            text(pr.state.word())
-                .font(type_::LABEL)
-                .color(l.c("text-primary")),
-        )
-        .on_press(move |s: &mut State| open_github_url(s, &url))
+        .child(text(format!("#{}", pr.number)).key("pr-chip-number")
+            .font(words.mono().features("'tnum' 1")).color(l.c("text-secondary")))
+        .child(el().key("pr-chip-dot").size(6.0, 6.0).radius(3.0).fill(l.c(tone)))
+        .child(text(pr.state.word()).key("pr-chip-state").font(words).color(l.c("text-secondary")))
 }
 
-/// Watch / Watching toggle beside the chip for open or draft pull requests.
+/// Watch / Watching in the normal control fill, with the green stroke and ink when pressed.
 pub(super) fn watch_toggle(watching: bool, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
-    let label = if watching { "Watching" } else { "Watch" };
-    let (border, fill, ink) = if watching {
-        ("lime-border", "lime-tint", "lime-text")
+    let (label, border, ink, help) = if watching {
+        ("Watching", "green-border", "green-text",
+            "Watching: Locust looks every few minutes and says when a check fails, a review lands or it conflicts. Press to stop.")
     } else {
-        ("border-control", "bg-control", "text-secondary")
+        ("Watch", "border-control", "text-secondary",
+            "Watch it: Locust looks every few minutes and says when a check fails, a review lands or it conflicts.")
     };
-    row()
+    pr_button(&l, border)
         .key("pr-watch-toggle")
-        .h(26.0)
-        .px(8.0)
-        .center_y()
-        .radius(l.t.px("radius-control"))
-        .fill(l.c(fill))
-        .border(1.0, l.c(border))
-        .hover(l.c("hover-surface"))
-        .focusable(true)
-        .focus_ring(2.0, 2.0, l.c("focus-ring"))
-        .role("button")
+        .checked(watching)
         .label(label)
-        .child(text(label).font(type_::LABEL).color(l.c(ink)))
-        .on_press_tx(|s: &mut State, tx: &mut Tx| toggle_watch(s, tx))
+        .help(help)
+        .child(text(label).font(pr_button_type(&l)).color(l.c(ink)))
 }
 
 /// Header control for the active conversation's folder pull request.
 pub(super) fn control(s: &State, p: &Palette) -> El {
-    let Some(pr) = current_pr(s) else {
+    let Some((folder, pr)) = active_folder(s).zip(current_pr(s)) else {
         return row();
     };
-    let mut out = row().gap(4.0).center_y().child(chip_view(pr, p));
+    let (open_folder, open_url) = (folder.clone(), pr.url.clone());
+    let chip = chip_view(pr, p).on_press(move |s: &mut State| {
+        if matches_drawn_pr(s, &open_folder, &open_url) {
+            open_github_url(s, &open_url);
+        }
+    });
+    let l = crate::look::controls::Look::new(p.dark);
+    let mut out = row().gap(l.t.px("space-3")).center_y().child(chip);
     if matches!(pr.state, PullRequestState::Open | PullRequestState::Draft) {
-        out = out.child(watch_toggle(is_watched(s, &pr.url), p));
+        let watching = is_watched(s, &pr.url);
+        let url = pr.url.clone();
+        out = out.child(watch_toggle(watching, p).on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            toggle_watch(s, tx, &folder, &url, watching);
+        }));
     }
     out
 }
+
+#[cfg(test)]
+#[path = "pull_request_chip_port_tests.rs"]
+mod chip_port_tests;
 
 /// News banner above the composer when a watched pull request changes.
 pub(super) fn news_banner(s: &State, p: &Palette) -> Option<El> {

@@ -1,7 +1,7 @@
 //! Electron's `pull-request-news-is-said.test.tsx`, case by case with its values and words, on
 //! `pull_request_chip.rs`'s `news_banner_view`, `pull_request_ask` and `watch_toggle`, drawn headless.
 //! Electron's `is-plain` class and `aria-pressed` are read as what Rust draws for them: the banner's plain fill
-//! (`bg-raised`, where news to fix is `amber-tint`) and the toggle's "Watching" with its lime fill.
+//! (transparent, where news to fix is `amber-tint`) and the toggle's "Watching" with its green stroke over the ordinary control fill.
 use super::*;
 use rune::{Env, Runtime};
 
@@ -53,6 +53,7 @@ fn offers_no_fix_for_news_with_nothing_to_fix() {
     assert_ne!(fill_of(&to_fix, "pr-news-banner"), look.c("bg-raised"));
 }
 
+// case: has a Watch toggle that says which it is
 #[test]
 fn has_a_watch_toggle_that_says_which_it_is() {
     let off = drawn(|_| watch_toggle(false, &Palette::new(true)));
@@ -60,6 +61,12 @@ fn has_a_watch_toggle_that_says_which_it_is() {
     let on = drawn(|_| watch_toggle(true, &Palette::new(true)));
     assert!(words(&on).lines().any(|w| w == "Watching"));
     let look = crate::look::controls::Look::new(true);
-    assert_eq!(fill_of(&on, "pr-watch-toggle"), look.c("lime-tint"));
+    // Electron shell.css:686–699,8229–8232: is-on changes the border and ink, never the control fill.
+    assert_eq!(fill_of(&on, "pr-watch-toggle"), look.c("bg-control"));
+    let elements = on.elements();
+    let button = elements.iter().find(|e| e.key.as_deref() == Some("pr-watch-toggle")).unwrap();
+    assert_eq!(button.border, look.c("green-border"));
+    assert!(elements.iter().any(|e| e.text.as_deref() == Some("Watching")
+        && e.text_color == Some(look.c("green-text"))));
     assert_ne!(fill_of(&off, "pr-watch-toggle"), look.c("lime-tint"));
 }
