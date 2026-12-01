@@ -66,7 +66,12 @@ fn offers_the_senders_own_conversation_once_in_the_header() {
         .collect();
     assert_eq!(links.len(), 1, "once per card, however many messages it holds");
     let header = rt.presented("peer-toggle-m_mine:tm_yurt").expect("the card's header").0;
-    assert!((links[0].rect[1] - header[1]).abs() < header[3], "in the header, not under a message");
+    // PeerThread.tsx:166-179 at 3f8b2e0b2: the link is the toggle's next sibling, the line under it and above the first
+    // message (`.lc-peer__origin`, shell.css:19240-19250), so "in the header" is between the toggle and the messages.
+    let first_message = rt.presented("peer-message-w1").expect("the first message").0;
+    let link = links[0].rect;
+    assert!(link[1] >= header[1] + header[3] - 0.5, "under the toggle: {link:?} {header:?}");
+    assert!(link[1] + link[3] <= first_message[1] + 0.5, "in the header, not under a message: {link:?} {first_message:?}");
 }
 
 #[test]
