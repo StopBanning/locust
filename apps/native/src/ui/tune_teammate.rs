@@ -18,6 +18,7 @@ use locust_core::tune_lesson_store;
 
 #[derive(Clone)]
 pub(super) struct TuneCardState {
+    opening: u128,
     pub(super) teammate_id: String,
     pub(super) teammate_name: String,
     pub(super) runtime: String,
@@ -293,6 +294,7 @@ pub(super) fn open_from_composer(s: &mut State) {
 
     s.composer_note = None;
     s.tune_card = Some(TuneCardState {
+        opening: locust_core::invariants::unique_nanos(),
         teammate_id: mate.id,
         teammate_name: tm_name,
         runtime: rt,
@@ -309,9 +311,9 @@ pub(super) fn open_from_composer(s: &mut State) {
         know_inst: instruction_edit(&drafts.know.instructions),
         know_why: drafts.know.why,
         know_skill_mode: false,
-        skill_name: text_edit(""),
-        skill_desc: text_edit(""),
-        skill_body: text_edit(""),
+        skill_name: text_edit("").max_utf16(locust_core::tune::MAX_SKILL_NAME),
+        skill_desc: text_edit("").max_utf16(locust_core::tune::MAX_SKILL_DESCRIPTION),
+        skill_body: text_edit("").max_utf16(locust_core::tune::MAX_SKILL_BODY),
         skill_aside: None,
         drafting,
         draft_mission_id,
@@ -468,11 +470,34 @@ pub(super) fn build_tune_routes(card: &TuneCardState) -> Result<(String, Vec<Com
     Ok((ask, routes))
 }
 
-pub(super) fn run_all_three(s: &mut State) {
+impl TuneCardState {
+    fn run_words(&self) -> [Option<&str>; 13] {
+        [
+            Some(&self.teammate_id), Some(&self.runtime), Some(&self.model),
+            self.account.as_deref(), self.effort.as_deref(), Some(&self.mode),
+            Some(&self.ask.text), Some(&self.current_instructions.text), Some(&self.work_inst.text),
+            Some(&self.know_inst.text), Some(&self.skill_name.text), Some(&self.skill_desc.text),
+            Some(&self.skill_body.text),
+        ]
+    }
+}
+
+fn run_all_three(s: &mut State) {
     let Some(card) = s.tune_card.clone() else {
         return;
     };
     if card.drafting {
+        return;
+    }
+    let route_matches = s.data.as_ref().and_then(|store| read_teammate_saved(store, &card.teammate_id))
+        .is_some_and(|(_, _, runtime, model, account, effort, mode)| {
+            (runtime, model, account, effort, mode)
+                == (card.runtime.clone(), card.model.clone(), card.account.clone(), card.effort.clone(), card.mode.clone())
+        });
+    if !route_matches {
+        if let Some(c) = s.tune_card.as_mut() {
+            c.problem = Some("That teammate’s model changed. Cancel and open /tune again to review it. Nothing was started.".into());
+        }
         return;
     }
     let (ask, routes) = match build_tune_routes(&card) {
@@ -499,11 +524,15 @@ pub(super) fn run_all_three(s: &mut State) {
     }
 }
 
+// shared/tune.ts:61. The inline hint is distinct from the handler's refusal.
+const TUNE_SKILL_HINT: &str =
+    "A skill needs a name of lower-case words joined by hyphens, one sentence on when to use it, and what it says.";
+
 // shared/tune.ts TUNE_DRAFT_COST.
 const TUNE_DRAFT_COST: &str = "Opening /tune starts one side turn on this model to draft the edits. The three comparison runs start only when you press Run all three.";
 
 fn instruction_count(l: &crate::look::controls::Look, words: &TextEdit, limit: usize) -> El {
-    text(format!("{} / {limit}", words.text.encode_utf16().count())).font(l.ty.body).color(l.c("text-muted"))
+    text(format!("{} / {limit}", words.text.encode_utf16().count())).font(l.ty.body.lh(20.925)).color(l.c("text-muted"))
 }
 
 fn trial_warning(card: &TuneCardState) -> String {
@@ -517,8 +546,32 @@ fn trial_warning(card: &TuneCardState) -> String {
     )
 }
 
+fn cancel_tune(s: &mut State, opening: u128) {
+    if !s.tune_card.as_ref().is_some_and(|c| c.opening == opening) {
+        return;
+    }
+    if let Some(card) = s.tune_card.take() {
+        // App.tsx:4962–4967. Cancel only the draft belonging to the dismissed card.
+        if card.drafting
+            && let Some(run) = card.draft_mission_id
+        {
+            let _ = api().stop(&run);
+        }
+    }
+}
+
+fn count_line(l: &crate::look::controls::Look, words: &TextEdit, limit: usize, same: Option<&str>) -> El {
+    let mut line = row().w_full().justify_between().gaps(2.0, 6.0).flex_wrap()
+        .child(instruction_count(l, words, limit));
+    if let Some(first) = same {
+        line = line.child(text(format!("Same as {first}")).font(l.ty.body).color(l.c("text-primary")));
+    }
+    line
+}
+
 pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     let card = s.tune_card.as_ref()?;
+    let opening = card.opening;
     let l = crate::look::controls::Look::new(p.dark);
 
     let know_skill = if card.know_skill_mode && card.takes_skills {
@@ -543,73 +596,42 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
             know_skill,
         ),
     ];
-    let repeats = repeats_of(&setups);
+    let repeats = if card.drafting { Default::default() } else { repeats_of(&setups) };
+    let skill_ready = !card.know_skill_mode || !card.takes_skills || tune_skill_ready(&TuneSkill {
+        name: card.skill_name.text.trim().to_owned(),
+        description: card.skill_desc.text.trim().to_owned(),
+        body: card.skill_body.text.trim().to_owned(),
+    }).is_none();
 
-    let mut modal = col()
-        .key("tune-modal")
-        .w(780.0)
-        .max_h(680.0)
-        .padding(20.0)
-        .gap(12.0)
-        .radius(12.0)
-        .fill(p.raised)
-        .border(1.0, p.hairline)
+    // .lc-dialog, .lc-tune (shell.css:10705–10735,25036).
+    let mut modal = col().key("tune-modal").w(1040.0).mx(24.0).shrink()
+        .radius(14.0).role("dialog").label(format!("Tune {}", card.teammate_name))
+        .fill(l.c("bg-raised-2")).border(1.0, l.c("dialog-edge")).border_layout()
+        .box_shadow(rune::Shadow { y: 1.0, color: l.c("dialog-highlight"), inset: true, ..Default::default() });
+    for shadow in l.t.shadows("shadow-palette") { modal = modal.box_shadow(shadow); }
+    let head = row().key("tune-head").w_full().h(56.0).pl(20.0).pr(12.0).gap(10.0).center_y()
+        .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
+        .child(text("Tune this teammate").font(rune::TextStyle::new(15.0, 600.0).lh(23.25).tracking(-0.15)).color(l.c("text-name")))
+        .child(text(card.teammate_name.clone()).font(l.ty.body.lh(20.15)).color(p.secondary).grow(1.0))
+        .child(row().key("tune-close").size(28.0, 28.0).center().radius(8.0).role("button").label("Close")
+            .focusable(true).hover(l.c("hover-surface-strong"))
+            .child(crate::look::controls::glyph(&l, &crate::look::icons::CLOSE, 14.0, Some(p.muted)))
+            .on_press(move |s| cancel_tune(s, opening)));
+    let mut body = col().key("tune-body").w_full().padding(18.0).gap(12.0).max_h(548.0)
+        .scroll(ScrollSpec { stick_bottom: false });
+
+    body = body.child(col().gap(4.0).w_full()
+        .child(text("Ask to run again").font(l.ty.control.lh(21.7)).color(p.secondary))
         .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(
-                    text(format!("Tune {}", card.teammate_name))
-                        .font(rune::TextStyle::new(16.0, 600.0))
-                        .color(p.text)
-                        .grow(1.0),
-                )
-                .child(
-                    crate::look::controls::button(
-                        &l,
-                        "Cancel",
-                        crate::look::controls::Tone::Neutral,
-                        false,
-                    )
-                    .key("tune-cancel")
-                    .on_press(|s: &mut State| {
-                        s.tune_card = None;
-                    }),
-                ),
-        );
-
-    if let Some(note) = &card.draft_note {
-        modal = modal.child(
-            text(note.clone())
-                .key("tune-draft-note")
-                .font(l.ty.label)
-                .color(p.amber)
-                .wrap(),
-        );
-    }
-    if !card.summary.is_empty() {
-        modal = modal.child(
-            text(card.summary.clone())
-                .key("tune-summary")
-                .font(l.ty.body)
-                .color(p.secondary)
-                .wrap(),
-        );
-    }
-
-    modal = modal
-        .child(text("Ask to run again").font(l.ty.label).color(p.muted))
-        .child(
-            text_input(&card.ask, type_::BODY)
+            text_input(&card.ask, l.ty.control.lh(18.0))
                 .key("tune-ask")
                 .label("Ask to run again")
                 .w_full()
-                .padding(8.0)
-                .fill(p.field)
+                .min_h(52.0).px(11.0).py(7.0).radius(8.0)
+                .border(1.0, l.c("border-card")).fill(p.raised)
                 .color(p.text)
                 .on_edit(|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").ask),
-        )
+        ))
         .child(
             text(format!(
                 "{TUNE_DRAFT_COST} {}",
@@ -624,31 +646,28 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
             .wrap(),
         );
 
-    let mut cols = row().w_full().gap(10.0);
+    let mut cols = row().w_full().gap(12.0).key("tune-columns");
 
     cols = cols.child(
         col()
             .key("tune-current-box")
             .grow(1.0)
-            .padding(10.0)
+            .min_w(0.0)
             .gap(6.0)
-            .radius(8.0)
-            .fill(p.bg)
-            .border(1.0, p.hairline)
-            .child(text("Current").font(rune::TextStyle::new(13.0, 600.0)).color(p.text))
+            .child(text("Current").font(rune::TextStyle::new(14.0, 500.0).lh(21.7)).color(p.text))
             .child(
                 text("The teammate’s own standing instructions. Empty is allowed.")
-                    .font(l.ty.body)
+                    .font(l.ty.body.lh(19.5)).min_h(39.0)
                     .color(p.muted)
                     .wrap(),
             )
             .child(rune::auto_grow(
-                text_input(&card.current_instructions, type_::BODY)
+                text_input(&card.current_instructions, l.ty.control.lh(21.0))
                     .key("tune-current-input")
                     .label("Current instructions")
                     .w_full()
-                    .padding(8.0)
-                    .fill(p.field)
+                    .min_h(184.0).px(11.0).py(7.0).radius(8.0)
+                    .border(1.0, l.c("border-card")).fill(p.raised)
                     .color(p.text)
                     .on_edit(|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").current_instructions)
                     .on_submit(|s: &mut State, _| {
@@ -659,113 +678,70 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
                     .wrap_anywhere(),
                 2,
                 8,
-            ))
+            ).max_h(184.0))
             .child(instruction_count(&l, &card.current_instructions, MAX_TEAMMATE_INSTRUCTIONS)),
     );
 
     // Column 2: How it works
-    let mut work_hdr = row()
+    let work_hdr = row()
         .w_full()
         .gap(6.0)
         .center_y()
         .child(
             text("How it works")
-                .font(rune::TextStyle::new(13.0, 600.0))
+                .font(rune::TextStyle::new(14.0, 500.0).lh(21.7))
                 .color(p.text)
                 .grow(1.0),
         );
-    if let Some(first) = repeats.get(&1) {
-        work_hdr = work_hdr.child(crate::look::controls::chip(
-            &l,
-            &format!("Same as {first}"),
-            false,
-        ));
-    }
     let mut work_col = col()
         .key("tune-work-box")
         .grow(1.0)
-        .padding(10.0)
+        .min_w(0.0)
         .gap(6.0)
-        .radius(8.0)
-        .fill(p.bg)
-        .border(1.0, p.hairline)
         .child(work_hdr);
-    if !card.work_why.is_empty() {
-        work_col = work_col.child(text(card.work_why.clone()).font(l.ty.label).color(p.muted).wrap());
-    }
+    work_col = work_col.child(text(card.work_why.clone()).font(l.ty.body.lh(19.5)).min_h(39.0).color(p.muted).wrap());
     work_col = work_col.child(
-        rune::auto_grow(text_input(&card.work_inst, type_::BODY)
+        rune::auto_grow(text_input(&card.work_inst, l.ty.control.lh(21.0))
             .key("tune-work-input")
             .label("How it works instructions")
             .disabled(card.drafting)
             .w_full()
-            .padding(8.0)
-            .fill(p.field)
+            .min_h(184.0).px(11.0).py(7.0).radius(8.0)
+            .border(1.0, l.c("border-card")).fill(p.raised)
             .color(p.text)
             .on_edit(|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").work_inst)
-            .wrap_anywhere(), 2, 8),
+            .wrap_anywhere(), 2, 8).max_h(184.0),
     );
-    cols = cols.child(work_col.child(instruction_count(&l, &card.work_inst, MAX_TEAMMATE_INSTRUCTIONS)));
+    cols = cols.child(work_col.child(count_line(&l, &card.work_inst, MAX_TEAMMATE_INSTRUCTIONS, repeats.get(&1).copied())));
 
     // Column 3: What it knows (instructions or skill)
-    let mut know_hdr = row()
+    let know_hdr = row()
         .w_full()
         .gap(6.0)
         .center_y()
         .child(
             text("What it knows")
-                .font(rune::TextStyle::new(13.0, 600.0))
+                .font(rune::TextStyle::new(14.0, 500.0).lh(21.7))
                 .color(p.text)
                 .grow(1.0),
         );
-    if let Some(first) = repeats.get(&2) {
-        know_hdr = know_hdr.child(crate::look::controls::chip(
-            &l,
-            &format!("Same as {first}"),
-            false,
-        ));
-    }
     let mut know_col = col()
         .key("tune-know-box")
         .grow(1.0)
-        .padding(10.0)
+        .min_w(0.0)
         .gap(6.0)
-        .radius(8.0)
-        .fill(p.bg)
-        .border(1.0, p.hairline)
         .child(know_hdr);
-    if !card.know_why.is_empty() {
-        know_col = know_col.child(text(card.know_why.clone()).font(l.ty.label).color(p.muted).wrap());
-    }
-    if card.takes_skills {
-        let toggle_label = if card.know_skill_mode {
-            "Use instructions instead"
-        } else {
-            "Write a skill instead"
-        };
-        know_col = know_col.child(
-            crate::look::controls::button(
-                &l,
-                toggle_label,
-                crate::look::controls::Tone::Neutral,
-                false,
-            )
-            .key("tune-skill-toggle")
-            .on_press(|s: &mut State| {
-                if let Some(c) = s.tune_card.as_mut() {
-                    toggle_skill_mode(c);
-                }
-            }),
-        );
-    }
+    know_col = know_col.child(text(card.know_why.clone()).font(l.ty.body.lh(19.5)).min_h(39.0).color(p.muted).wrap());
     if card.know_skill_mode && card.takes_skills {
-        know_col = know_col
+        know_col = know_col.role("group").label("What it knows skill")
+            .child(text("A skill beside Current’s instructions: Claude Code loads it only when the work matches when to use it.")
+                .font(l.ty.body).color(p.muted).wrap())
             .child(text("Name").font(l.ty.label).color(p.muted))
             .child(
-                text_input(&card.skill_name, type_::BODY)
+                text_input(&card.skill_name, l.ty.control.mono())
                     .key("tune-skill-name")
                     .single_line()
-                    .placeholder("lowercase-hyphen", p.muted)
+                    .label("What it knows skill name")
                     .w_full()
                     .padding(6.0)
                     .fill(p.field)
@@ -776,18 +752,18 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
             .child(
                 text_input(&card.skill_desc, type_::BODY)
                     .key("tune-skill-desc")
-                    .placeholder("Short description", p.muted)
+                    .label("What it knows skill: when to use it")
                     .w_full()
                     .padding(6.0)
                     .fill(p.field)
                     .color(p.text)
                     .on_edit(|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").skill_desc),
             )
-            .child(text("What it tells the teammate").font(l.ty.label).color(p.muted))
+            .child(text("What it says").font(l.ty.label).color(p.muted))
             .child(
                 text_input(&card.skill_body, type_::BODY)
                     .key("tune-skill-body")
-                    .placeholder("Skill instructions", p.muted)
+                    .label("What it knows skill: what it says")
                     .w_full()
                     .padding(6.0)
                     .fill(p.field)
@@ -796,16 +772,16 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
             );
     } else {
         know_col = know_col.child(
-            rune::auto_grow(text_input(&card.know_inst, type_::BODY)
+            rune::auto_grow(text_input(&card.know_inst, l.ty.control.lh(21.0))
                 .key("tune-know-input")
                 .label("What it knows instructions")
                 .disabled(card.drafting)
                 .w_full()
-                .padding(8.0)
-                .fill(p.field)
+                .min_h(184.0).px(11.0).py(7.0).radius(8.0)
+                .border(1.0, l.c("border-card")).fill(p.raised)
                 .color(p.text)
                 .on_edit(|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").know_inst)
-                .wrap_anywhere(), 2, 8),
+                .wrap_anywhere(), 2, 8).max_h(184.0),
         );
     }
     let (counted, limit) = if card.know_skill_mode && card.takes_skills {
@@ -813,47 +789,71 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     } else {
         (&card.know_inst, MAX_TEAMMATE_INSTRUCTIONS)
     };
-    cols = cols.child(know_col.child(instruction_count(&l, counted, limit)));
-
-    modal = modal.child(cols).child(text(trial_warning(card)).font(l.ty.control.lh(21.0)).color(p.secondary).wrap());
-    if let Some(prob) = &card.problem {
-        modal = modal.child(text(prob.clone()).key("tune-problem").font(l.ty.body).color(p.red).wrap());
+    let mut know_foot = count_line(&l, counted, limit, repeats.get(&2).copied()).key("tune-know-foot");
+    if card.takes_skills && !card.drafting {
+        let words = if card.know_skill_mode { "Use instructions instead" } else { "Write a skill instead" };
+        know_foot = know_foot.child(row().key("tune-skill-toggle").role("button").label(words)
+            .focusable(true).child(text(words).font(l.ty.body.lh(20.925)).color(l.c("text-primary")))
+            .on_press(|s: &mut State| {
+                if let Some(c) = s.tune_card.as_mut().filter(|c| !c.drafting && c.takes_skills) {
+                    toggle_skill_mode(c);
+                }
+            }));
     }
-    modal = modal.child(
-        row()
-            .w_full()
-            .gap(8.0)
-            .child(
-                text("Blind run: columns are shuffled as Setup A, Setup B, Setup C.")
-                    .font(l.ty.label)
-                    .color(p.muted)
-                    .grow(1.0),
-            )
-            .child(
-                crate::look::controls::button(
-                    &l,
-                    "Run all three",
-                    crate::look::controls::Tone::Active,
-                    card.drafting,
-                )
-                .key("tune-run-all")
-                .on_press(run_all_three),
-            ),
-    );
+    know_col = know_col.child(know_foot);
+    if !skill_ready {
+        know_col = know_col.child(text(TUNE_SKILL_HINT).role("status").font(l.ty.body).color(l.c("red-text")).wrap());
+    }
+    cols = cols.child(know_col);
+    body = body.child(cols).child(text(trial_warning(card)).font(l.ty.control.lh(21.0)).color(p.secondary).wrap());
+    if !card.drafting && repeats.len() > 0 {
+        let note = if repeats.len() == 2 {
+            "All three setups are the same, so the runs only show how much one run changes by chance. Edit a draft to try something different."
+        } else {
+            "Two of the three setups are the same, so those two runs also show how much one run changes by chance."
+        };
+        body = body.child(text(note).font(l.ty.control.lh(21.0)).color(p.secondary).wrap());
+    }
+    if let Some(prob) = card.problem.as_ref().or(card.draft_note.as_ref()) {
+        body = body.child(text(prob.clone()).key("tune-problem").role("alert").font(l.ty.body)
+            .color(l.c("red-text")).wrap());
+    }
+    let ready = !card.drafting && !card.ask.text.trim().is_empty() && skill_ready;
+    let mut run = crate::look::controls::primary_button(&l, "Run all three", !ready).key("tune-run-all");
+    if ready {
+        let reviewed = card.run_words().map(|word| word.map(str::to_owned));
+        let using_skill = (card.know_skill_mode, card.takes_skills);
+        run = run.on_press(move |s: &mut State| {
+            // Rune can still deliver a press from the previous frame. Do not run words
+            // the person did not see, even if the replacement teammate has a valid route.
+            let still_reviewed = s.tune_card.as_ref().is_some_and(|c| {
+                c.opening == opening && (c.know_skill_mode, c.takes_skills) == using_skill
+                    && c.run_words() == reviewed.each_ref().map(|word| word.as_deref())
+            });
+            if still_reviewed { run_all_three(s); }
+        });
+    }
+    let foot = row().key("tune-footer").w_full().pl(20.0).pr(16.0).pt(13.0).pb(12.0).gap(10.0).center_y().justify_end()
+        .fill(l.c("bg-raised"))
+        .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline"))
+        .child(crate::look::controls::ghost_button(&l, "Cancel").key("tune-cancel").on_press(move |s| cancel_tune(s, opening)))
+        .child(run);
+    let modal = modal.child(head).child(body).child(foot);
 
     Some(
         el().key("tune-backdrop")
-            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .pin(Some(0.0), Some(crate::rail::TITLEBAR_HEIGHT), Some(0.0), Some(0.0))
             .center()
-            .fill(p.bg.alpha(0.7))
+            .fill(l.c("overlay-scrim")).backdrop_blur(4.0)
             // `useModal(box, onCancel)`: focus held inside, Escape cancels as Cancel does, focus goes back after.
-            .child(modal.modal(true, |s: &mut State| s.tune_card = None)),
+            .child(modal.modal(true, move |s| cancel_tune(s, opening))),
     )
 }
 
 #[cfg(test)]
 pub(super) fn sample_card(runtime: &str) -> TuneCardState {
     TuneCardState {
+        opening: locust_core::invariants::unique_nanos(),
         teammate_id: "tm_1".into(),
         teammate_name: "Codec".into(),
         runtime: runtime.into(),
@@ -870,9 +870,9 @@ pub(super) fn sample_card(runtime: &str) -> TuneCardState {
         know_inst: instruction_edit("Remember edge cases."),
         know_why: "domain".into(),
         know_skill_mode: false,
-        skill_name: text_edit(""),
-        skill_desc: text_edit(""),
-        skill_body: text_edit(""),
+        skill_name: text_edit("").max_utf16(locust_core::tune::MAX_SKILL_NAME),
+        skill_desc: text_edit("").max_utf16(locust_core::tune::MAX_SKILL_DESCRIPTION),
+        skill_body: text_edit("").max_utf16(locust_core::tune::MAX_SKILL_BODY),
         skill_aside: None,
         drafting: false,
         draft_mission_id: None,
@@ -970,3 +970,7 @@ mod tests {
 #[cfg(test)]
 #[path = "tune_current_tests.rs"]
 mod current_tests;
+
+#[cfg(test)]
+#[path = "tune_dialog_port_tests.rs"]
+mod port_tests;
