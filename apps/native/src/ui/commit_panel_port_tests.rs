@@ -127,3 +127,16 @@ fn a_late_busy_or_closed_commit_form_refuses_a_press_before_the_next_frame() {
         assert!(!rt.state.commit_job.is_pending() && rt.state.commit_job.take().is_none());
     }
 }
+
+#[test]
+fn changes_read_from_another_folder_cannot_be_committed_after_the_teammate_moves() {
+    // CommitChanges.tsx:104–106: the files shown must come from the folder being committed. The drawn button's own
+    // folder still matches; the teammate's folder changes after the frame, before the press.
+    let mut rt = rendered(fixture());
+    let selected = rt.state.selected;
+    let next = std::env::temp_dir().join("locust-job48-moved-teammate-folder");
+    rt.state.teammates[selected].folder = Some(next.to_string_lossy().into_owned());
+    press(&mut rt, "commit-action-commit");
+    assert_eq!(rt.state.commit.working, None, "files read from the old folder were committed");
+    assert!(!rt.state.commit_job.is_pending());
+}

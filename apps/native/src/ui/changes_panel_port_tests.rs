@@ -154,3 +154,67 @@ fn the_changes_route_mounts_the_file_rail_and_the_diff_in_the_application_window
     assert!(rt.find("changes-side").is_some(), "the real route drew the side column");
     assert!(rt.find("diff-view").is_some(), "the real route drew the diff");
 }
+
+#[test]
+fn a_second_undo_while_one_is_running_starts_nothing() {
+    // Native safety (Electron's ChangesPanel does not own undo): one undo at a time; a second press while the first
+    // is still putting files back is dropped, never queued behind it.
+    let mut s = State::default();
+    let folder = PathBuf::from("/no-such-locust-undo-twice-fixture");
+    undo_turn_in(&mut s, folder.clone(), "mission_first".into());
+    assert!(s.undo_job.is_pending());
+    undo_turn_in(&mut s, folder, "mission_second".into());
+    let start = std::time::Instant::now();
+    let (_, run, _) = loop {
+        if let Some(done) = s.undo_job.take() {
+            break done;
+        }
+        assert!(start.elapsed().as_secs() < 120, "the first undo never finished");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert_eq!(run, "mission_first");
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!(!s.undo_job.is_pending() && s.undo_job.take().is_none(), "a second undo ran");
+}
+
+#[test]
+fn pressing_a_commit_reads_that_commit_rather_than_all_changes() {
+    // case: ChangesPanel.tsx commit rows: a press shows that commit's changes (the call site of refresh's sha).
+    let repo = std::env::temp_dir().join(format!("locust-commit-row-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&repo);
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false"])
+            .args(args).current_dir(&repo).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    // A branch off main with two commits: the commit list holds both, and the press picks the first.
+    git(&["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+    git(&["add", "a.txt"]);
+    git(&["commit", "-q", "-m", "A"]);
+    git(&["checkout", "-q", "-b", "work"]);
+    for name in ["b.txt", "c.txt"] {
+        std::fs::write(repo.join(name), "x\n").unwrap();
+        git(&["add", name]);
+        git(&["commit", "-q", "-m", name]);
+    }
+    let first = git(&["rev-parse", "HEAD~1"]);
+    let mut s = panel();
+    s.changes.folder = repo.clone();
+    s.changes.diff.as_mut().unwrap().as_mut().unwrap().commits = vec![(first.clone(), "A".into())];
+    let mut rt = draw(s);
+    press(&mut rt, &format!("changes-commit-{first}"));
+    rt.frame(0.0);
+    let start = std::time::Instant::now();
+    while rt.state.changes_job.is_pending() {
+        assert!(start.elapsed().as_secs() < 20, "the commit's changes were never read");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    poll(&mut rt.state);
+    let read = rt.state.changes.diff.as_ref().expect("a read").as_ref().expect("the read worked");
+    assert_eq!(read.showing, first, "the press read something other than the pressed commit");
+    let _ = std::fs::remove_dir_all(&repo);
+}
