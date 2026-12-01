@@ -1,5 +1,6 @@
-//! The buddy's dot in the menu bar: one filled circle in the colour of what most needs the person, a tooltip saying
-//! so, and a menu with every session and the switches. The colour, the words and the menu are pure functions; the
+//! The buddy's item in the menu bar: the ghost as a monochrome template, tinted by macOS like the icons beside it
+//! (Colin, 1 Dec: a coloured dot stood out in a monochrome menu bar), a tooltip saying what most needs the person, and a
+//! menu with every session and the switches. The colour, the words and the menu are pure functions; the
 //! status item itself (`mac_dot`) is only ever made by the running helper, never by a test.
 use crate::buddy::State;
 use locust_core::buddy::hook_setup::Status;
@@ -143,7 +144,7 @@ mod mac {
     use objc2::runtime::AnyObject;
     use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel};
     use objc2_app_kit::NSImage;
-    use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
+    use objc2_foundation::{NSObject, NSObjectProtocol, NSSize, NSString};
     use std::sync::Arc;
 
     /// What a pick needs: where to send the id. Each menu item carries its own id (its `representedObject`), so a menu
@@ -183,25 +184,23 @@ mod mac {
     pub struct Dot {
         item: Retained<AnyObject>,
         target: Retained<DotTarget>,
-        /// The colour the image on show was drawn in.
-        drawn: Option<[u8; 3]>,
+        /// Whether the ghost has been put on the button.
+        drawn: bool,
     }
 
-    /// A 16-point filled circle, not a template: it keeps its colour in light and dark menu bars.
-    fn circle(colour: [u8; 3]) -> Option<Retained<NSImage>> {
-        let [r, g, b] = colour.map(|c| f64::from(c) / 255.0);
-        // SAFETY: plain AppKit drawing on the main thread: an image of a given size is focused, the oval is filled
-        // in an sRGB colour, and the focus is released again. Every receiver is a class or an object just made.
+    /// The ghost, 18 points (36 pixels), as a template image: macOS draws it in the menu bar's own ink, light or dark.
+    const GHOST_PNG: &[u8] = include_bytes!("../assets/tray/buddyGhostTemplate@2x.png");
+
+    fn ghost() -> Option<Retained<NSImage>> {
+        // SAFETY: an NSData over a static byte slice, an NSImage made from it (nil if it cannot decode), and its size
+        // and template flag set. Every receiver is a class or an object just made, on the main thread.
         unsafe {
-            let image: Retained<NSImage> = NSImage::initWithSize(NSImage::alloc(), NSSize::new(16.0, 16.0));
-            let _: () = msg_send![&*image, lockFocus];
-            let colour: Retained<AnyObject> = msg_send![class!(NSColor), colorWithSRGBRed: r, green: g, blue: b, alpha: 1.0f64];
-            let _: () = msg_send![&*colour, setFill];
-            let oval = NSRect::new(NSPoint::new(1.0, 1.0), NSSize::new(14.0, 14.0));
-            let path: Retained<AnyObject> = msg_send![class!(NSBezierPath), bezierPathWithOvalInRect: oval];
-            let _: () = msg_send![&*path, fill];
-            let _: () = msg_send![&*image, unlockFocus];
-            let _: () = msg_send![&*image, setTemplate: false];
+            let data: Retained<AnyObject> =
+                msg_send![class!(NSData), dataWithBytes: GHOST_PNG.as_ptr().cast::<std::ffi::c_void>(), length: GHOST_PNG.len()];
+            let image: Option<Retained<NSImage>> = msg_send![NSImage::alloc(), initWithData: &*data];
+            let image = image?;
+            let _: () = msg_send![&*image, setSize: NSSize::new(18.0, 18.0)];
+            let _: () = msg_send![&*image, setTemplate: true];
             Some(image)
         }
     }
@@ -216,7 +215,7 @@ mod mac {
                 let item: Retained<AnyObject> = msg_send![&*bar, statusItemWithLength: -1.0f64];
                 item
             };
-            Ok(Dot { item, target, drawn: None })
+            Ok(Dot { item, target, drawn: false })
         }
 
         fn button(&self) -> Option<Retained<AnyObject>> {
@@ -226,16 +225,17 @@ mod mac {
     }
 
     impl DotHost for Dot {
-        fn show(&mut self, colour: [u8; 3], tooltip: &str) {
+        /// The colour is for the recording host in tests; the Mac item is always the monochrome ghost.
+        fn show(&mut self, _colour: [u8; 3], tooltip: &str) {
             let Some(button) = self.button() else { return };
-            if self.drawn != Some(colour)
-                && let Some(image) = circle(colour)
+            if !self.drawn
+                && let Some(image) = ghost()
             {
                 // SAFETY: `setImage:` takes an NSImage.
                 unsafe {
                     let _: () = msg_send![&*button, setImage: &*image];
                 }
-                self.drawn = Some(colour);
+                self.drawn = true;
             }
             // SAFETY: `setToolTip:` takes an NSString.
             unsafe {
@@ -279,3 +279,7 @@ mod mac {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "the_menu_bar_ghost_is_monochrome_tests.rs"]
+mod the_menu_bar_ghost_is_monochrome_tests;
