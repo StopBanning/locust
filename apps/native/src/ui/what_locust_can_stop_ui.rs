@@ -17,9 +17,8 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
     let lede_style = type_::LABEL.lh(type_::LABEL.size * 1.42);
     let lede_measure = 58.0 * rune::text::advance("0", lede_style);
 
-    // Screens.tsx:2721–2727 is not the first section. Its settingcard is transparent and frameless
-    // inside the Settings pane (shell.css:12945–12952,25774–25779), not the standalone raised card.
-    // The card’s 4px top margin collapses against the lede’s 10px bottom margin.
+    // Kept as approved: the Runtimes rows sit on the pane, even where Electron wraps this section
+    // (Screens.tsx:2721–2727). Use only a hairline between rows, as the Settings pane guard requires.
     let mut list = col().w_full().gap(0.0).key("stop-rules-card");
     for (i, r) in WHAT_LOCUST_CAN_STOP.iter().enumerate() {
         list = list.child(details(s, &l, r, i == 0));
@@ -28,11 +27,6 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
     col()
         .w_full()
         .max_w(680.0)
-        .py(14.0)
-        .px(16.0)
-        .radius(12.0)
-        .fill(l.c("text-primary").alpha(0.035))
-        .box_shadow(rune::Shadow { spread: 0.5, color: l.c("text-primary").alpha(0.07), inset: true, ..Default::default() })
         .key("what-locust-can-stop")
         .child(text(HEADING).role("heading").level(2).font(type_::HOME_SECTION_HEAD).color(l.c("text-primary")).mb(4.0))
         .child(text(WHAT_LOCUST_CAN_STOP_LEDE).font(lede_style).color(l.c("text-secondary"))
@@ -74,9 +68,9 @@ fn details(s: &State, l: &Look, r: &StopRow, first: bool) -> El {
             let now = s.activity_open.get(&key).copied().unwrap_or(false);
             s.activity_open.insert(key.clone(), !now);
         });
-    let mut entry = col().w_full().child(head);
+    let mut entry = col().w_full().key(format!("stop-rules-row-{}", r.runtime)).child(head);
     if !first {
-        entry = entry.border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-card")).border_layout();
+        entry = entry.border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout();
     }
     if open {
         entry = entry.child(facts(l, r));

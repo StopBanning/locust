@@ -107,10 +107,10 @@ fn near(actual: f32, expected: f32) {
     assert!((actual - expected).abs() <= 0.2, "{actual} != {expected}");
 }
 
-// No Electron test for these dimensions. Measured from the real pane:
-// shell.css:25606–25623,25730–25739,25775–25792 and 26142–26175.
+// No Electron test for these dimensions. Measure the inner rows from shell.css:25730–25739,
+// 25775–25792 and 26142–26175. Keep the approved unboxed Runtimes pane around them.
 #[test]
-fn the_pane_uses_a_single_box_with_padded_brand_mark_rows_and_dot_reach() {
+fn the_pane_is_unboxed_and_keeps_padded_brand_mark_rows_and_dot_reach() {
     for dark in [true, false] {
         let rt = page_appearance(dark);
         let box_ = item(&rt, "what-locust-can-stop");
@@ -127,11 +127,17 @@ fn the_pane_uses_a_single_box_with_padded_brand_mark_rows_and_dot_reach() {
         let plain = item(&rt, "stops-cursor-reach");
         let l = Look::new(dark);
 
-        assert_eq!(box_.radius, 12.0);
-        assert_eq!(box_.fill, l.c("text-primary").alpha(0.035));
+        assert_eq!(box_.radius, 0.0, "the approved pane has no rounded card");
+        assert_eq!(box_.fill, rune::Color::TRANSPARENT, "the approved pane has no fill");
+        assert_eq!(box_.border_width, 0.0, "no outer frame");
         assert!(box_.target[2] <= 680.0);
         assert_eq!(lede.text_color, Some(l.c("text-secondary")));
-        near(card.target[0] - box_.target[0], 16.0);
+        near(card.target[0] - box_.target[0], 0.0);
+        let first_row = item(&rt, "stop-rules-row-codex");
+        let next_row = item(&rt, "stop-rules-row-claude");
+        assert_eq!(first_row.border_width, 0.0);
+        assert_eq!(next_row.border_width, 1.0);
+        assert_eq!(next_row.border, l.c("border-hairline"));
         near(card.target[1] - (lede.target[1] + lede.target[3]), 10.0);
         assert_eq!(card.fill, rune::Color::TRANSPARENT);
         assert_eq!(card.border_width, 0.0);
