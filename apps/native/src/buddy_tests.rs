@@ -225,6 +225,26 @@ fn it_says_the_alert_aloud_only_when_switched_on() {
 }
 
 #[test]
+fn a_voice_folder_plays_the_persons_own_line_instead_of_the_system_voice() {
+    let dir = std::env::temp_dir().join(format!("locust-buddy-voice-app-{}-{}", std::process::id(), locust_core::invariants::unique_nanos()));
+    std::fs::create_dir_all(dir.join("needs-you")).unwrap();
+    std::fs::write(dir.join("needs-you/1.wav"), b"RIFF").unwrap();
+    let mut s = State { voice: Some(dir.clone()), ..State::new(BuddySettings { speak: true, ..BuddySettings::default() }) };
+    let effects = on_event(&mut s, fixture(PERMISSION), Some(4242), &at(T0, NOON));
+    assert_eq!((effects.clip, effects.speak), (Some(dir.join("needs-you/1.wav")), None));
+    // Switched off, the folder stays silent too.
+    let mut s = State { voice: Some(dir.clone()), ..State::new(BuddySettings::default()) };
+    let effects = on_event(&mut s, fixture(PERMISSION), Some(4242), &at(T0, NOON));
+    assert_eq!((effects.clip, effects.speak), (None, None));
+    // Control: with no line for the state, it says its line in the system voice.
+    let empty = dir.join("nothing-here");
+    let mut s = State { voice: Some(empty), ..State::new(BuddySettings { speak: true, ..BuddySettings::default() }) };
+    let effects = on_event(&mut s, fixture(PERMISSION), Some(4242), &at(T0, NOON));
+    assert!(effects.clip.is_none() && effects.speak.is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_still_pet_when_motion_is_reduced() {
     // The view reads the system's setting into the state.
     for reduced in [false, true] {

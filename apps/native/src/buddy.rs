@@ -10,7 +10,7 @@ use locust_core::bot_spec::PetSource;
 use locust_core::buddy::hook_setup::{self, Status};
 use locust_core::buddy::settings::{self, Corner, Look};
 use locust_core::buddy::{
-    bubble as bubble_for, changes_from_hook, may_pop, may_speak, new_token, process, speak, spoken_line, start_listener, sweep, Board, Bubble, BuddySettings,
+    bubble as bubble_for, changes_from_hook, may_pop, may_speak, new_token, process, speak, spoken_line, start_listener, sweep, voice_clip, Board, Bubble, BuddySettings,
     BuddyState, Key, StartError, SWEEP_EVERY_MS,
 };
 use locust_core::login_item::{HostLoginItemSettings, LoginItem, LoginItemHost, LoginItemQuery};
@@ -164,6 +164,9 @@ pub struct State {
     dot_menu_shown: Option<Vec<DotItem>>,
     /// Start at login: `None` unless run from its app, where the menu offers it.
     pub login: Option<LoginSwitch>,
+    /// The person's own recorded lines (`<store>/buddy-voice`), if the running helper has a store; and which of them is next.
+    pub voice: Option<PathBuf>,
+    voice_turn: usize,
     /// Steps the ghost's rig while it moves, and holds it still once it settles.
     pub(crate) bot_stage: BotStage,
 }
@@ -196,6 +199,8 @@ impl State {
             dot: None,
             dot_shown: None,
             dot_menu_shown: None,
+            voice: None,
+            voice_turn: 0,
             login: None,
             bot_stage: BotStage::default(),
         }
@@ -282,6 +287,8 @@ impl Moment {
 #[derive(Debug, Default, PartialEq)]
 pub struct Effects {
     pub speak: Option<String>,
+    /// A line from the person's own voice folder, played instead of `speak` when there is one for the state.
+    pub clip: Option<PathBuf>,
 }
 
 /// The launch agent's label, and so its file's name in the person's LaunchAgents folder: its own, beside Locust's.
@@ -370,7 +377,13 @@ pub fn on_event(s: &mut State, body: Value, pid: Option<i32>, at: &Moment) -> Ef
         };
         if !seen_already && let Some(bubble) = bubble_for(session, at.now_ms) {
             if may_speak(&s.settings, at.minute_of_day) {
-                effects.speak = Some(spoken_line(&bubble));
+                match s.voice.as_deref().and_then(|dir| voice_clip(dir, &pop.state, s.voice_turn)) {
+                    Some(clip) => {
+                        s.voice_turn += 1;
+                        effects.clip = Some(clip);
+                    }
+                    None => effects.speak = Some(spoken_line(&bubble)),
+                }
             }
             s.bubble = Some(Shown { key: pop.key, state: pop.state, bubble });
         }
@@ -885,6 +898,17 @@ fn say(line: String) {
     });
 }
 
+/// Plays one of the person's recorded lines off the UI thread, and waits for it so no finished process is left behind.
+fn play(clip: PathBuf) {
+    std::thread::spawn(move || {
+        if let Some(mut command) = speak::play_command(std::env::consts::OS, &clip)
+            && let Ok(mut child) = command.spawn()
+        {
+            let _ = child.wait();
+        }
+    });
+}
+
 fn setup(s: &mut State, waker: Waker) {
     s.sweep_job.set_waker(waker.clone());
     s.sheet_job.set_waker(waker.clone());
@@ -961,7 +985,10 @@ fn listen(port: u16, token: &str, feed: OverlayHandle<State>) -> Result<locust_c
     start_listener(port, token, move |body, pid| {
         let at = Moment::at(epoch_ms());
         feed.update(move |s, _| {
-            if let Some(line) = on_event(s, body, pid, &at).speak {
+            let effects = on_event(s, body, pid, &at);
+            if let Some(clip) = effects.clip {
+                play(clip);
+            } else if let Some(line) = effects.speak {
                 say(line);
             }
             apply_window(s);
@@ -986,7 +1013,8 @@ pub fn run() {
     let options = OverlayOptions { placement: Some(placement(settings.corner)), input: OverlayInput::Regions, keys: KeyPolicy::None, ..OverlayOptions::default() };
     let spec = OverlaySpec::new("Locust Buddy", (PET, PET), crate::buddy_view::view).options(options).setup(setup).poll(poll);
     let port = settings.port;
-    let overlay = app.overlay(spec, State { paths, ..State::new(settings) });
+    let voice = store.as_ref().map(|store| store.root().join(locust_core::buddy::VOICE_DIR));
+    let overlay = app.overlay(spec, State { paths, voice, ..State::new(settings) });
 
     match listen(port, &token, overlay.clone()) {
         Ok(listening) => *LISTENING.lock().unwrap() = Some(listening),

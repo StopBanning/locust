@@ -16,4 +16,4 @@ pub use words::{bubble, cut, name_of, row_line, Bubble};
 pub use listener::{new_token, start as start_listener, Listening, StartError, DEFAULT_PORT};
 pub use stale::{sweep, SWEEP_EVERY_MS, TRANSCRIPT_MOVED_MS};
 pub use settings::{quiet_now, BuddySettings, Corner, Look, Quiet, QUIET_DEFAULT};
-pub use speak::{may_pop, may_speak, spoken_line};
+pub use speak::{may_pop, may_speak, play_command, spoken_line, voice_clip, VOICE_DIR};
