@@ -183,3 +183,48 @@ fn render_approval_card_for_parity() {
     );
     assert!(out.is_file(), "the approval card was rendered");
 }
+
+// Press the old button in its last drawn frame, not a newer frame that has already hidden it.
+#[test]
+fn a_replaced_cards_buttons_cannot_answer_the_new_card_before_redraw() {
+    let _engine = locust_core::native::hooks::no_saved_rules();
+    for key in ["approve-once", "approve-always", "dont-ask-again", "deny",
+        "approval-confirm-denial", "approval-save-deny", "approval-denial-back"] {
+        let mut state = State::default();
+        state.pending_approval = Some(request("touch approval-fixture.txt"));
+        state.approval_shown = std::time::Instant::now() - std::time::Duration::from_secs(2);
+        let mut rt = window(state, 1200.0);
+        if key.starts_with("approval-") {
+            press(&mut rt, "deny");
+        }
+        super::approval_active_thread_tests::settle(&mut rt);
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+        let denial_open = rt.state.approval_denying;
+        rt.state.pending_approval.as_mut().unwrap().approval_id = "replacement_approval_port".into();
+        // No frame here. Capture and release still reach the rendered old request's actual callback.
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        super::approval_active_thread_tests::settle(&mut rt);
+        let pending = rt.state.pending_approval.as_ref().expect("the replacement must remain");
+        assert_eq!(pending.approval_id, "replacement_approval_port", "{key}");
+        assert!(rt.state.approval_notice.is_none(), "{key} must not reach the approval boundary");
+        assert_eq!(rt.state.approval_denying, denial_open, "{key} must not change the new card's form");
+    }
+}
+
+// ApprovalCard.tsx:449–450 has no focused test for an unreadable patch. Read .lc-settings__note in the pinned CSS.
+#[test]
+fn an_unreadable_patch_uses_electrons_description_ink_and_paragraph() {
+    let css = include_str!("../../tests/fixtures/approval-card-3f8b2e0b2.css");
+    assert!(css.contains(".lc-settings__note {\n  font-size: var(--lc-text-description);\n  color: var(--lc-text-secondary);"));
+    let mut broken = request("");
+    broken.kind = approval::Kind::FileChange;
+    broken.patch = Some(ToolPatch { text: "not a unified diff".into(), added: 0, removed: 0, truncated: false });
+    let mut state = State::default();
+    state.pending_approval = Some(broken);
+    let rt = window(state, 900.0);
+    let note = item(&rt, "approval-unreadable-patch");
+    assert_eq!(note.text.as_deref(), Some("Codex sent a change this build could not read as a diff."));
+    assert_eq!(note.text_color, Some(crate::look::controls::Look::new(true).c("text-secondary")));
+    assert!((note.rect[3] - type_::BODY.line_height).abs() < 0.5);
+}

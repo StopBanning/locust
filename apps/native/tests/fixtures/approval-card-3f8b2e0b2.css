@@ -79,3 +79,8 @@
   --lc-text-control: 14px;
 
   --lc-text-description: 13px;
+.lc-settings__note {
+  font-size: var(--lc-text-description);
+  color: var(--lc-text-secondary);
+  text-wrap: pretty;
+}
