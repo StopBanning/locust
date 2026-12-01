@@ -11,10 +11,23 @@
 use super::*;
 use locust_core::route_rows::place_menu;
 
-/// The menu's width: Electron's `min-width: 208px` plus its 4px padding each side, rounded as its test measures.
+/// How far left of the ⋯ button's right edge App.tsx opens the header's menu (`at.right - 220`, App.tsx:10445 at
+/// 3f8b2e0b2); the menu itself is as wide as its longest row, between `MIN_WIDTH` and `MAX_WIDTH`.
 pub(super) const MENU_WIDTH: f32 = 220.0;
-const SUB_WIDTH: f32 = 188.0;
+/// `.lc-context` (shell.css:16007-16018): `min-width: 208px; max-width: 320px` under the global `border-box`
+/// (shell.css:14), so the edge and the padding are inside them.
+const MIN_WIDTH: f32 = 208.0;
+const MAX_WIDTH: f32 = 320.0;
+/// `.lc-context__sub` (shell.css:20893-20907): `min-width: 180px`, growing, and `max-height: 320px` with its own scroll.
+const SUB_MIN_WIDTH: f32 = 180.0;
+const SUB_MAX_HEIGHT: f32 = 320.0;
 const PAD: f32 = 4.0;
+/// `.lc-context__item` (shell.css:16020-16037): `padding: 4px 8px`, `border-radius: 5px`.
+const ROW_PAD_Y: f32 = 4.0;
+const ROW_PAD_X: f32 = 8.0;
+const ROW_RADIUS: f32 = 5.0;
+/// `.lc-context` and `.lc-context__sub` (:16007, :20893): `border-radius: 8px`.
+const RADIUS: f32 = 8.0;
 const ROW_H: f32 = 28.0;
 const WHY_H: f32 = 17.0;
 const SEP_H: f32 = 9.0;
@@ -106,7 +119,7 @@ pub(super) fn estimated_size(items: &[Item]) -> (f32, f32) {
         }
         h += row_height(item);
     }
-    (MENU_WIDTH, h)
+    (MIN_WIDTH, h)
 }
 
 /// Where the row of `index` starts below the menu's top.
@@ -278,17 +291,21 @@ fn close(s: &mut State) {
     s.row_menu = None;
 }
 
-fn sub_panel(l: &crate::look::controls::Look, menu: &MenuState, parent: &Item, at: (f32, f32), win: (f32, f32)) -> El {
+/// The list behind a row, its left edge at `at.0` (a pixel over the menu's right edge) and its top at `at.1`; `menu_left`
+/// is the menu's own left edge, for the side it opens on when the right has no room.
+fn sub_panel(l: &crate::look::controls::Look, menu: &MenuState, parent: &Item, at: (f32, f32), menu_left: f32, win: (f32, f32)) -> El {
     let entries = parent.submenu.clone().unwrap_or_default();
-    let h = PAD * 2.0 + 2.0 + entries.len() as f32 * ROW_H;
-    // To the right of its row, to the left when the right would cross the window's edge; lifted by however much it
-    // would hang below the bottom.
-    let left = if at.0 + SUB_WIDTH > win.0 - EDGE { at.0 - MENU_WIDTH - SUB_WIDTH + 2.0 } else { at.0 };
+    let h = (PAD * 2.0 + 2.0 + entries.len() as f32 * ROW_H).min(SUB_MAX_HEIGHT);
+    // To the right of its row, to the left when the right would cross the window's edge (`.is-left`, its right edge a
+    // pixel over the menu's left: `right: calc(100% - 1px)`); lifted by however much it would hang below the bottom.
+    let to_left = at.0 + SUB_MIN_WIDTH > win.0 - EDGE;
     let below = at.1 + h - (win.1 - EDGE);
     let top = if below > 0.0 { at.1 - below.min((at.1 - EDGE).max(0.0)) } else { at.1 };
     let mut panel = sub_surface(l, col().key(format!("row-menu-sub-{}", slug(&parent.label))).role("menu").label(parent.label.clone()))
-        .absolute(left, top)
-        .w(SUB_WIDTH);
+        .min_w(SUB_MIN_WIDTH)
+        .max_h(SUB_MAX_HEIGHT)
+        .scroll(ScrollSpec { stick_bottom: false });
+    panel = if to_left { panel.pin(None, Some(top), Some(win.0 - (menu_left + 1.0)), None) } else { panel.absolute(at.0, top) };
     let _ = menu;
     for entry in entries {
         let pick = entry.clone();
@@ -300,16 +317,19 @@ fn sub_panel(l: &crate::look::controls::Look, menu: &MenuState, parent: &Item, a
                 run(s, &menu.target, &pick.action, tx);
             });
         if entry.checked {
-            r = r.child(text("✓").key(format!("row-menu-tick-{}", slug(&entry.label))).font(l.ty.label).color(l.c("text-muted")).a11y_hidden());
+            // `.lc-context__tick` (shell.css:20914-20917): lime, at the row's own size.
+            r = r.child(text("✓").key(format!("row-menu-tick-{}", slug(&entry.label))).font(l.ty.control).color(l.c("lime")).a11y_hidden());
         }
         panel = panel.child(r);
     }
     panel
 }
 
+/// `.lc-context` (shell.css:16007-16018): the second raised ground, a 1px `border-strong` edge, corners of 8 and the
+/// popover's shadow, the same panel its lists open in.
 fn surface(l: &crate::look::controls::Look, e: El) -> El {
-    let mut e = e.padding(PAD).radius(10.0).fill(l.c("bg-raised")).border(1.0, l.c("border-strong"));
-    for shadow in l.t.shadows("shadow-dropdown") {
+    let mut e = e.padding(PAD).radius(RADIUS).fill(l.c("bg-raised-2")).border(1.0, l.c("border-strong"));
+    for shadow in l.t.shadows("shadow-popover") {
         e = e.box_shadow(shadow);
     }
     e
@@ -321,7 +341,7 @@ fn sub_surface(l: &crate::look::controls::Look, e: El) -> El {
     let edge = (1.0, l.c("border-strong"));
     #[cfg(test)]
     SUB_EDGE.with(|c| c.set(Some(edge)));
-    let mut e = e.padding(PAD).radius(8.0).fill(l.c("bg-raised-2")).border(edge.0, edge.1);
+    let mut e = e.padding(PAD).radius(RADIUS).fill(l.c("bg-raised-2")).border(edge.0, edge.1);
     for shadow in l.t.shadows("shadow-popover") {
         e = e.box_shadow(shadow);
     }
@@ -342,12 +362,16 @@ fn item_row(l: &crate::look::controls::Look, key: &str, label: &str, danger: boo
         .label(label.to_owned())
         .w_full()
         .min_h(ROW_H)
-        .px(10.0)
+        .px(ROW_PAD_X)
+        .py(ROW_PAD_Y)
         .gap(16.0)
-        .radius(6.0)
+        .radius(ROW_RADIUS)
         .center_y()
+        // The label's whole width counts toward the menu's (`.lc-context__label`, shell.css:16046-16052, cut with "…"
+        // only past `max-width`), and the key or arrow sits at the row's end. A growing label would count for nothing.
+        .justify_between()
         .hover(if danger { l.c("red-tint") } else { l.c("bg-selected") })
-        .child(text(label.to_owned()).key(format!("{key}-label")).font(l.ty.control).color(ink).grow(1.0).shrink().truncate())
+        .child(text(label.to_owned()).key(format!("{key}-label")).font(l.ty.control).color(ink).shrink().truncate())
 }
 
 /// The open menu, drawn over the whole window: a press anywhere else closes it, Escape closes it, and it sits where
@@ -359,8 +383,10 @@ pub(super) fn view(s: &State, p: &Palette, win: (f32, f32), measured: Option<(f3
     let (left, top) = place_menu((menu.x, menu.y), size, win);
     let mut list = surface(&l, col().key("row-menu").role("menu").label(menu.title.clone()))
         .absolute(left, top)
-        .w(MENU_WIDTH)
+        .min_w(MIN_WIDTH)
+        .max_w(MAX_WIDTH)
         .on_key(on_key);
+    let width = size.0;
     let mut sub = None;
     for (i, item) in menu.items.iter().enumerate() {
         if item.divider_above && i > 0 {
@@ -376,7 +402,8 @@ pub(super) fn view(s: &State, p: &Palette, win: (f32, f32), measured: Option<(f3
             let hovered = item.label.clone();
             let mut r = item_row(&l, &key, &item.label, false)
                 .expanded(open)
-                .child(text("›").key(format!("{key}-more")).font(l.ty.label).color(l.c("text-muted")).a11y_hidden())
+                // `.lc-context__more` (shell.css:20886-20889): muted, at the row's own size.
+                .child(text("›").key(format!("{key}-more")).font(l.ty.control).color(l.c("text-muted")).a11y_hidden())
                 .on_hover_change(move |s: &mut State, over, _| {
                     if over && let Some(m) = s.row_menu.as_mut() {
                         m.open_sub = Some(hovered.clone());
@@ -385,7 +412,7 @@ pub(super) fn view(s: &State, p: &Palette, win: (f32, f32), measured: Option<(f3
                 .on_press_tx(move |s: &mut State, tx| choose(s, &chosen, tx));
             if open {
                 r = r.fill(l.c("bg-selected"));
-                sub = Some(sub_panel(&l, menu, item, (left + MENU_WIDTH - 1.0, top + row_top(&menu.items, i) - PAD - 1.0), win));
+                sub = Some(sub_panel(&l, menu, item, (left + width - 1.0, top + row_top(&menu.items, i) - PAD - 1.0), left, win));
             }
             list = list.child(r);
             continue;
@@ -409,7 +436,7 @@ pub(super) fn view(s: &State, p: &Palette, win: (f32, f32), measured: Option<(f3
                 .disabled(true)
                 .w_full()
                 .min_h(ROW_H)
-                .px(10.0)
+                .px(ROW_PAD_X)
                 .py(6.0)
                 .gap(1.0)
                 .child(text(item.label.clone()).key(format!("{key}-label")).font(l.ty.control).color(l.c("text-muted")).truncate())
@@ -443,3 +470,6 @@ pub(super) fn view(s: &State, p: &Palette, win: (f32, f32), measured: Option<(f3
 #[cfg(test)]
 #[path = "context_menu_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "context_menu_look_tests.rs"]
+mod look_tests;

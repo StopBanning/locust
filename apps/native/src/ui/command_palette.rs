@@ -53,37 +53,56 @@ pub fn palette_matches(actions: &[PaletteAction], query: &str) -> Vec<PaletteAct
     grouped
 }
 
+/// The computer this window runs on, as `window.desktop.platform` names it: a Mac is "darwin".
+pub(super) fn host_platform() -> &'static str {
+    if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS }
+}
+
 pub fn default_palette_actions(
     conversations: &[SidebarMission],
     has_flight: bool,
     has_record_conversation: bool,
 ) -> Vec<PaletteAction> {
+    default_palette_actions_on(conversations, has_flight, has_record_conversation, host_platform())
+}
+
+/// The palette's actions on `platform`'s keys: App.tsx writes each shortcut hint through `windowKeys`, so a Mac's say
+/// Cmd where a PC's say Ctrl (keyboardShortcuts.ts `keysOn`).
+pub(super) fn default_palette_actions_on(
+    conversations: &[SidebarMission],
+    has_flight: bool,
+    has_record_conversation: bool,
+    platform: &str,
+) -> Vec<PaletteAction> {
     // App.tsx:11432-11545, in its order and groups. Electron supplies only commands the current build can execute.
-    let action = |id: &str, group: &str, label: &str, keywords: Option<&str>, hint: Option<&str>| PaletteAction {
+    let action = |id: &str, group: &str, label: &str, keywords: Option<&str>, hint: Option<String>| PaletteAction {
         id: id.into(),
         group: group.into(),
         label: label.into(),
         keywords: keywords.map(str::to_owned),
         when_typed: false,
-        hint: hint.map(str::to_owned),
+        hint,
     };
+    let words = |hint: &str| Some(hint.to_owned());
+    // keyboardShortcuts.ts `windowKeys`: the keys as this computer says them.
+    let window_keys = |keys: &str| Some(crate::keyboard_shortcuts::keys_on(keys, platform, false));
     let mut actions = vec![
         action("back", "This conversation", "Back to the conversation", None, None),
-        action("keyboard", "This conversation", "Keyboard shortcuts", None, None),
-        action("go-missions", "Go to", "Conversations", None, None),
-        action("go-teammates", "Go to", "Team", None, None),
-        action("settings", "Go to", "Settings", None, None),
-        action("go-rooms", "Go to", "Rooms", None, None),
-        action("go-memory", "Go to", "Memory", None, None),
-        action("usage", "Go to", "Usage", None, Some("every agent and model")),
+        action("keyboard", "This conversation", "Keyboard shortcuts", None, window_keys("Ctrl+/")),
+        action("go-missions", "Go to", "Conversations", None, window_keys("Ctrl 1")),
+        action("go-teammates", "Go to", "Team", None, window_keys("Ctrl 2")),
+        action("settings", "Go to", "Settings", None, window_keys("Ctrl 3")),
+        action("go-rooms", "Go to", "Rooms", None, window_keys("Ctrl 4")),
+        action("go-memory", "Go to", "Memory", None, window_keys("Ctrl 5")),
+        action("usage", "Go to", "Usage", None, words("every agent and model")),
         action("new-teammate", "Teammates", "New teammate", None, None),
-        action("inspector", "Conversation", "Open the Activity panel", None, None),
+        action("inspector", "Conversation", "Open the Activity panel", None, window_keys("Ctrl I")),
     ];
     if has_flight {
         actions.push(action("stop", "Conversation", "Stop the running reply", None, None));
     }
     if has_record_conversation {
-        actions.push(action("save-record", "Conversation", "Save the record…", None, Some("this conversation, as one file")));
+        actions.push(action("save-record", "Conversation", "Save the record…", None, words("this conversation, as one file")));
     }
     let now_ms = chrono::Utc::now().timestamp_millis();
     for (i, row) in conversations.iter().enumerate() {
@@ -133,6 +152,11 @@ pub(super) fn palette_head_edge(focused: bool, l: &crate::look::controls::Look) 
 /// bare box, the close ×; the list (13328-13362) padded space-3, its rows 9/10, radius-button, the chosen one and the
 /// one under the pointer on the strong hover surface; a group's name mono caption 600 muted, padded space-5 10 space-2.
 pub(super) fn command_palette(s: &State, p: &Palette) -> El {
+    command_palette_on(s, p, host_platform())
+}
+
+/// The palette drawn on `platform`: a shortcut hint is keycaps, in a Mac's marks on a Mac (CommandPalette.tsx:167-169).
+pub(super) fn command_palette_on(s: &State, p: &Palette, platform: &str) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let head_edge = palette_head_edge(s.palette_query.focused, &l);
     let actions = palette_matches(&s.palette_actions, &s.palette_query.text);
@@ -178,12 +202,23 @@ pub(super) fn command_palette(s: &State, p: &Palette) -> El {
                 .label(label.clone())
                 .child(text(label).key(format!("palette-label-{id}")).font(rune::TextStyle { size: l.t.px("text-body"), weight: 400.0, line_height: 0.0, ..l.ty.body }).color(l.c("text-primary")).grow(1.0).truncate());
             if let Some(hint) = &action.hint {
-                item = item.child(text(hint.clone()).key(format!("palette-hint-{id}")).font(rune::TextStyle { size: l.t.px("text-description"), weight: 400.0, line_height: 0.0, ..l.ty.body }).color(l.c("text-muted")));
+                // CommandPalette.tsx:167-169: a chord is keycaps (a Mac's marks only on a Mac), anything else the muted
+                // words of `.lc-palette__hint`.
+                item = item.child(if crate::keyboard_sheet::is_chord(hint) {
+                    crate::keyboard_sheet::caps(hint, platform == "darwin", format!("palette-hint-{id}"), p)
+                } else {
+                    text(hint.clone()).key(format!("palette-hint-{id}")).font(rune::TextStyle { size: l.t.px("text-description"), weight: 400.0, line_height: 0.0, ..l.ty.body }).color(l.c("text-muted"))
+                });
             }
+            // `:hover, .is-active` share the strong hover surface, and the row under the pointer becomes the chosen one
+            // (`onMouseEnter={() => setIndex(position)}`), so Enter runs the row that is lit.
             item = if selected { item.fill(l.c("hover-surface-strong")) } else { item.hover(l.c("hover-surface-strong")) };
-            list = list.child(item.on_press_tx(move |s: &mut State, tx| {
-                run_palette_action(s, &id, tx);
-            }));
+            list = list.child(
+                item.on_hover(move |s: &mut State| s.palette_index = i)
+                .on_press_tx(move |s: &mut State, tx| {
+                    run_palette_action(s, &id, tx);
+                }),
+            );
         }
     }
     let close = row()
@@ -239,10 +274,10 @@ pub(super) fn command_palette(s: &State, p: &Palette) -> El {
                                 .color(l.c("text-primary"))
                                 .placeholder("Search conversations, or type a command…", l.c("text-muted"))
                                 .label("Command palette search")
-                                .on_edit(|s: &mut State| {
-                                    s.palette_index = 0;
-                                    &mut s.palette_query
-                                }),
+                                // `on_edit` is how the field reaches its text, asked on any event, so the first row is
+                                // chosen again only when the words change (CommandPalette.tsx:78-80, `[query]`).
+                                .on_edit(|s: &mut State| &mut s.palette_query)
+                                .on_input_change(|s: &mut State, _| s.palette_index = 0),
                         )
                         .child(close),
                 )
@@ -257,6 +292,22 @@ pub(super) fn command_palette(s: &State, p: &Palette) -> El {
                 })
                 .child(list),
         )
+}
+
+/// `.lc-scrim.lc-scrim--top` (shell.css:10670-10680, 13277-13283): the dim starts under the title bar
+/// (`inset: var(--lc-titlebar-height) 0 0 0`), is `--lc-overlay-scrim` with its blur, and holds the palette at the top,
+/// `calc(120px - var(--lc-titlebar-height))` down, so the box sits 120 from the window's top; across, it is centred.
+pub(super) fn palette_scrim(p: &Palette) -> El {
+    let l = crate::look::controls::Look::new(p.dark);
+    let bar = l.t.px("titlebar-height");
+    col()
+        .key("dialog-scrim-palette")
+        .pin(Some(0.0), Some(bar), Some(0.0), Some(0.0))
+        .fill(l.c("overlay-scrim"))
+        .backdrop_blur(l.t.px("scrim-blur"))
+        .items_center()
+        .justify_start()
+        .pt(120.0 - bar)
 }
 
 pub(super) fn run_palette_action(s: &mut State, id: &str, tx: &mut Tx) {
@@ -297,6 +348,10 @@ fn chord(s: &mut State, key: char, tx: &mut Tx) {
 #[cfg(test)]
 #[path = "command_palette_ported_tests.rs"]
 mod command_palette_ported_tests;
+
+#[cfg(test)]
+#[path = "palette_hints_tests.rs"]
+mod palette_hints_tests;
 
 #[cfg(test)]
 #[path = "search_every_turn_tests.rs"]
