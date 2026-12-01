@@ -40,15 +40,17 @@ pub(super) struct Form {
     pub installed: Option<Vec<String>>,
     pub job: Latest<Answer>,
     pub installed_job: Latest<Vec<String>>,
+    #[cfg(test)]
+    test_agents: Option<std::sync::Arc<dyn Agents>>,
 }
 
 impl Default for Form {
     fn default() -> Self {
         Form {
             open: false,
-            name: TextEdit::new(""),
+            name: TextEdit::new("").max_utf16(64),
             kind: Kind::Command,
-            value: TextEdit::new(""),
+            value: TextEdit::new("").max_utf16(2000),
             left: Vec::new(),
             busy: None,
             problem: None,
@@ -56,6 +58,8 @@ impl Default for Form {
             installed: None,
             job: Latest::default(),
             installed_job: Latest::default(),
+            #[cfg(test)]
+            test_agents: None,
         }
     }
 }
@@ -109,13 +113,21 @@ fn agents() -> Option<std::sync::Arc<dyn Agents>> {
     Some(held.unwrap_or_else(|| std::sync::Arc::new(Real)))
 }
 
+fn agents_for(_form: &Form) -> Option<std::sync::Arc<dyn Agents>> {
+    #[cfg(test)]
+    if let Some(host) = &_form.test_agents {
+        return Some(host.clone());
+    }
+    agents()
+}
+
 /// Look for the installed agents off the window's thread, once.
 pub(super) fn request_installed(s: &mut State) {
     let form = &mut s.connectors.add;
     if form.installed.is_some() || form.installed_job.is_pending() {
         return;
     }
-    let Some(agents) = agents() else { return };
+    let Some(agents) = agents_for(form) else { return };
     form.installed_job.request((), move |()| agents.installed());
 }
 
@@ -136,8 +148,8 @@ pub(super) fn poll(s: &mut State) -> bool {
                 // typed, to change and try again.
                 if results.iter().all(|one| matches!(one.outcome, Outcome::Added | Outcome::Had)) {
                     form.open = false;
-                    form.name = TextEdit::new("");
-                    form.value = TextEdit::new("");
+                    form.name = TextEdit::new("").max_utf16(64);
+                    form.value = TextEdit::new("").max_utf16(2000);
                 }
                 let added = results.iter().any(|one| one.outcome == Outcome::Added);
                 form.results = Some((name, results.into_iter().map(|result| Row { result, undo: false }).collect()));
@@ -172,7 +184,7 @@ fn picked(form: &Form) -> Vec<String> {
 
 fn add(s: &mut State) {
     let form = &mut s.connectors.add;
-    if form.busy.is_some() {
+    if !form.open || form.busy.is_some() || form.job.is_pending() {
         return;
     }
     let (name, kind, value) = (form.name.text.clone(), form.kind, form.value.text.clone());
@@ -188,7 +200,7 @@ fn add(s: &mut State) {
         form.problem = Some("Choose at least one agent.".into());
         return;
     }
-    let Some(agents) = agents() else { return };
+    let Some(agents) = agents_for(form) else { return };
     form.problem = None;
     form.busy = Some(Busy::Adding);
     form.job.request((), move |()| {
@@ -197,14 +209,17 @@ fn add(s: &mut State) {
     });
 }
 
-fn undo(s: &mut State) {
+fn undo(s: &mut State, shown: &(String, Vec<Row>)) {
     let form = &mut s.connectors.add;
-    let Some((name, rows)) = form.results.clone() else { return };
-    let given: Vec<String> = rows.iter().filter(|row| row.result.outcome == Outcome::Added).map(|row| row.result.agent.clone()).collect();
-    if given.is_empty() || form.busy.is_some() {
+    if form.results.as_ref() != Some(shown) {
         return;
     }
-    let Some(agents) = agents() else { return };
+    let (name, rows) = shown.clone();
+    let given: Vec<String> = rows.iter().filter(|row| row.result.outcome == Outcome::Added).map(|row| row.result.agent.clone()).collect();
+    if given.is_empty() || form.busy.is_some() || form.job.is_pending() {
+        return;
+    }
+    let Some(agents) = agents_for(form) else { return };
     form.problem = None;
     form.busy = Some(Busy::Undoing);
     form.job.request((), move |()| {
@@ -226,48 +241,55 @@ pub(super) fn row_words(row: &Row) -> (&'static str, &'static str, Option<String
     (state, tone, row.result.said.clone().or(detail.map(str::to_owned)))
 }
 
-/// `.lc-fieldlabel`: the plain label over a field, not a section's spaced capitals.
+/// `.lc-fieldlabel`, shell.css:10815–10819.
 fn field_label(l: &crate::look::controls::Look, words: &str) -> El {
-    text(words.to_owned()).font(type_::LABEL).color(l.c("text-secondary"))
+    text(words.to_owned()).font(rune::TextStyle { weight: 600.0, ..type_::BODY }).color(l.c("text-secondary"))
 }
 
 fn hint(l: &crate::look::controls::Look, words: &str) -> El {
-    text(words.to_owned()).font(l.ty.body).color(l.c("text-muted")).wrap()
+    text(words.to_owned()).font(type_::BODY).color(l.c("text-muted")).wrap()
 }
 
+// shell.css:10821–10829, 10846–10862.
 fn input(l: &crate::look::controls::Look, edit: &TextEdit, key: &str, label: &str, placeholder: &str) -> El {
     text_input(edit, l.ty.control.mono())
         .key(key.to_owned())
         .label(label.to_owned())
         .w_full()
+        .h(34.0)
+        .single_line()
+        .spellcheck(false)
         .color(l.c("text-primary"))
         .placeholder(placeholder.to_owned(), l.c("text-faint"))
         .fill(l.c("bg-raised"))
-        .padding(8.0)
+        .px(12.0)
+        .border(1.0, if edit.focused { l.c("focus-edge") } else { l.c("border-card") })
+        .focus_ring(3.0, 0.0, l.c("focus-glow"))
         .radius(l.t.px("radius-button"))
+        .on_submit(|s: &mut State, _: &mut Tx| add(s))
 }
 
-fn tone_color(p: &Palette, tone: &str) -> Color {
-    match tone {
-        "good" => p.green,
-        "amber" => p.amber,
-        _ => p.muted,
-    }
+fn tone_color(l: &crate::look::controls::Look, tone: &str) -> Color {
+    l.c(match tone {
+        "good" => "green-text",
+        "amber" => "amber-text",
+        _ => "text-muted",
+    })
 }
 
 pub(super) fn section(s: &State, p: &Palette) -> El {
     use crate::look::controls::{Tone, button, primary_button};
     let l = crate::look::controls::Look::new(p.dark);
     let form = &s.connectors.add;
-    let offered = offered(form);
-    let mut body = col().w_full().gap(10.0).key("add-connector");
+    let choices = offered(form);
+    let mut body = col().w_full().gap(l.t.px("space-4")).key("add-connector");
     if !form.open {
-        let none = form.installed.as_ref().is_some_and(|_| offered.is_empty());
+        let none = form.installed.as_ref().is_some_and(|_| choices.is_empty());
         let label = if form.results.is_none() { "Add a connector…" } else { "Add another…" };
-        let disabled = offered.is_empty() || form.busy.is_some();
-        let mut start = row().gap(10.0).center_y().child(
+        let disabled = choices.is_empty() || form.busy.is_some();
+        let mut start = row().gap(l.t.px("space-4")).center_y().child(
             button(&l, label, Tone::Neutral, disabled).key("add-connector-start").on_press(move |s: &mut State| {
-                if disabled {
+                if offered(&s.connectors.add).is_empty() || s.connectors.add.busy.is_some() {
                     return;
                 }
                 s.connectors.add.problem = None;
@@ -282,29 +304,44 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
         let picked = picked(form);
         let busy = form.busy.is_some();
         let segment = |label: &str, kind: Kind, key: &str| {
-            button(&l, label, if form.kind == kind { Tone::Active } else { Tone::Neutral }, false)
-                .key(key.to_owned())
-                .role("radio")
-                .on_press(move |s: &mut State| s.connectors.add.kind = kind)
+            let on = form.kind == kind;
+            let mut e = row().key(key.to_owned()).role("radio").label(label.to_owned()).checked(on)
+                .focusable(true).focus_ring(1.0, 0.0, l.c("focus-edge")).center()
+                .min_w(34.0).h(32.0).px(l.t.px("space-5")).radius(7.0)
+                .child(text(label.to_owned()).font(rune::TextStyle { weight: 500.0, ..type_::BODY })
+                    .color(l.c(if on { "text-primary" } else { "text-muted" })))
+                .on_press(move |s: &mut State| s.connectors.add.kind = kind);
+            if on {
+                e = e.fill(l.c("segment-thumb"));
+                for shadow in l.t.shadows("segment-thumb-shadow") {
+                    e = e.box_shadow(shadow);
+                }
+            } else {
+                e = e.hover(l.c("hover-surface"));
+            }
+            e
         };
-        let mut agents_row = row().gap(6.0).flex_wrap();
-        for agent in &offered {
+        let mut agents_row = row().key("add-connector-agents").role("group").label("Give it to")
+            .gap(l.t.px("space-2")).flex_wrap();
+        for agent in &choices {
             let on = !form.left.contains(agent);
-            let name = locust_core::inspector::runtime_display_name(agent).to_owned();
-            let mark = crate::look::controls::agent_mark(&l, agent, 13.0, if on { l.c("text-primary") } else { l.c("text-faint") });
+            let name = locust_core::carry_on::display_name(agent).to_owned();
+            let mark = crate::look::controls::runtime_mark(&l, agent, 13.0,
+                l.c(if on { "text-primary" } else { "text-muted" }), None, !on);
             let toggle = agent.clone();
             agents_row = agents_row.child(
                 row()
-                    .gap(6.0)
+                    .gap(7.0)
                     .center_y()
                     .h(28.0)
-                    .px(10.0)
-                    .radius(999.0)
-                    .border(1.0, if on { l.c("border-control") } else { l.c("border-hairline") })
-                    .fill(if on { l.c("bg-control") } else { Color::TRANSPARENT })
+                    .px(l.t.px("space-4") + 1.0)
+                    .radius(l.t.px("radius-control"))
+                    .border(1.0, l.c(if on { "lime-border" } else { "border-control" }))
+                    .fill(if on { l.c("lime-tint") } else { Color::TRANSPARENT })
+                    .hover(l.c("hover-surface")).hover_border(l.c("hover-border"))
+                    .focusable(true).focus_ring(1.0, 0.0, l.c("focus-edge")).checked(on)
                     .children(mark)
-                    .child(text(name.clone()).font(l.ty.body).color(if on { l.c("text-primary") } else { l.c("text-muted") }))
-                    .opacity(if on { 1.0 } else { 0.55 })
+                    .child(text(name.clone()).font(type_::BODY).color(if on { l.c("text-primary") } else { l.c("text-muted") }))
                     .key(format!("add-connector-agent-{agent}"))
                     .role("button")
                     .label(format!("{name}{}", if on { ", chosen" } else { "" }))
@@ -326,25 +363,24 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
         };
         let command = form.kind == Kind::Command;
         body = body.child(
-            col()
-                .w_full()
-                .gap(12.0)
-                .key("add-connector-form")
-                .label("Add a connector")
-                .child(col().gap(6.0).child(field_label(&l, "Name")).child(
-                    input(&l, &form.name, "add-connector-name", "Name", "rea").on_edit(|s: &mut State| &mut s.connectors.add.name),
-                ))
-                .child(
-                    col().gap(6.0).child(field_label(&l, "It runs as")).child(
-                        row()
-                            .gap(6.0)
+            col().w_full().gap(l.t.px("space-4"))
+                .key("add-connector-form").role("form").label("Add a connector")
+                .px(l.t.px("space-5") + 1.0).py(l.t.px("space-4") + 1.0)
+                .radius(l.t.px("radius-card")).fill(l.c("bg-raised")).border(1.0, l.c("border-card"))
+                .child(row().w_full().items_start().gap(l.t.px("space-5"))
+                    .child(col().key("add-connector-name-field").min_w(0.0).grow(1.0).shrink().gap(l.t.px("space-2"))
+                        .child(field_label(&l, "Name"))
+                        .child(input(&l, &form.name, "add-connector-name", "Name", "rea").on_edit(|s: &mut State| &mut s.connectors.add.name)))
+                    .child(col().gap(l.t.px("space-2")).child(field_label(&l, "It runs as")).child(
+                        row().key("add-connector-track").role("radiogroup").label("It runs as")
+                            .gap(2.0).padding(2.0).radius(9.0).border(1.0, l.c("border-hairline"))
+                            .fill(l.c("segment-track"))
                             .child(segment("A command", Kind::Command, "add-connector-command"))
                             .child(segment("A web address", Kind::Url, "add-connector-url")),
-                    ),
-                )
+                    )))
                 .child(
                     col()
-                        .gap(6.0)
+                        .gap(l.t.px("space-2"))
                         .child(field_label(&l, if command { "Command" } else { "Address" }))
                         .child(
                             input(
@@ -367,14 +403,14 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                 )
                 .child(
                     col()
-                        .gap(6.0)
+                        .gap(l.t.px("space-2"))
                         .child(field_label(&l, "Give it to"))
                         .child(agents_row)
                         .child(hint(&l, "Cursor Agent has no command for this yet: add it in Cursor.")),
                 )
                 .child(
-                    row()
-                        .gap(8.0)
+                    row().w_full().key("add-connector-actions").justify_end()
+                        .gap(l.t.px("space-3"))
                         .child(button(&l, "Cancel", Tone::Neutral, busy).key("add-connector-cancel").on_press(|s: &mut State| {
                             if s.connectors.add.busy.is_none() {
                                 s.connectors.add.problem = None;
@@ -386,55 +422,50 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
         );
     }
     if let Some(problem) = &form.problem {
-        body = body.child(text(problem.clone()).font(l.ty.body).color(p.amber).wrap().key("add-connector-problem").role("alert"));
+        body = body.child(text(problem.clone()).font(type_::BODY).color(l.c("amber-text")).wrap().key("add-connector-problem").role("alert"));
     }
     if let Some((name, rows)) = &form.results {
-        let mut list = col().w_full().gap(0.0).radius(8.0).border(1.0, p.hairline);
+        // In Settings these rows lose their cards and become ruled columns (shell.css:7790,7831,13243–13260).
+        let mut list = col().w_full().key("add-connector-result-list").pt(1.0)
+            .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline"));
         for one in rows {
             let (state, tone, detail) = row_words(one);
             let agent = &one.result.agent;
-            let who = locust_core::inspector::runtime_display_name(agent).to_owned();
-            let mut words = col().gap(2.0).grow(1.0).shrink().child(
-                row()
-                    .gap(6.0)
-                    .center_y()
-                    .children(crate::look::controls::agent_mark(&l, agent, 13.0, p.text))
-                    .child(text(who).font(type_::LABEL).color(p.text)),
+            let who = locust_core::carry_on::display_name(agent).to_owned();
+            let color = tone_color(&l, tone);
+            let mut words = col().gap(2.0).grow(1.0).min_w(0.0).shrink().child(
+                row().gap(7.0).center_y().key(format!("add-connector-who-{agent}"))
+                    .children(crate::look::controls::agent_mark(&l, agent, 13.0, l.c("text-primary")))
+                    .child(text(who).font(rune::TextStyle { size: 13.5, line_height: 13.5 * type_::LEADING, ..type_::BODY })
+                        .color(l.c("text-primary"))),
             );
             if let Some(detail) = detail {
-                words = words.child(text(detail).font(type_::BODY).color(p.secondary).wrap());
+                words = words.child(text(detail).font(type_::BODY).color(l.c("text-muted")).wrap_anywhere());
             }
             list = list.child(
-                row()
-                    .w_full()
-                    .gap(10.0)
-                    .padding(10.0)
-                    .key(format!("add-connector-result-{agent}"))
-                    .label(state)
-                    .child(text(state.to_uppercase()).font(type_::LABEL).color(tone_color(p, tone)).px(8.0).py(2.0).radius(999.0).border(1.0, p.hairline).self_start())
+                row().w_full().gap(l.t.px("space-4")).pt(10.0).pb(11.0).items_start()
+                    .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
+                    .key(format!("add-connector-result-{agent}")).label(state)
+                    .child(row().w(112.0).gap(6.0).center_y().key(format!("add-connector-state-{agent}"))
+                        .child(el().size(6.0, 6.0).radius(3.0).fill(color))
+                        .child(text(state).font(rune::TextStyle { weight: 500.0, ..type_::LABEL }).color(color)))
                     .child(words),
             );
         }
-        let mut results = col()
-            .w_full()
-            .gap(8.0)
-            .key("add-connector-results")
-            .role("status")
-            .label(format!("What each agent said about {name}"))
-            .child(field_label(&l, name))
-            .child(list);
+        let mut results = col().w_full().gap(l.t.px("space-2")).key("add-connector-results").role("status")
+            .label(format!("What each agent said about {name}")).child(field_label(&l, name)).child(list);
         let added = rows.iter().filter(|row| row.result.outcome == Outcome::Added).count();
         if added > 0 {
             let undoing = form.busy == Some(Busy::Undoing);
+            let shown = (name.clone(), rows.clone());
             results = results.child(
-                row()
-                    .gap(10.0)
-                    .center_y()
+                row().w_full().justify_between().gap(l.t.px("space-4")).center_y()
+                    .key("add-connector-after").mt(l.t.px("space-2"))
                     .child(hint(&l, if added == 1 { "That agent has it from their next turn." } else { "Those agents have it from their next turn." }))
                     .child(
                         button(&l, if undoing { "Taking it back…" } else { "Undo" }, Tone::Neutral, form.busy.is_some())
                             .key("add-connector-undo")
-                            .on_press(undo),
+                            .on_press(move |s: &mut State| undo(s, &shown)),
                     ),
             );
         }
@@ -451,8 +482,8 @@ pub(super) fn scene(s: &mut State) {
     let form = &mut s.connectors.add;
     form.installed = Some(vec!["claude".into(), "codex".into(), "gemini".into()]);
     form.open = true;
-    form.name = TextEdit::new("rea");
-    form.value = TextEdit::new("npx -y rea-agents@6.3.0 mcp");
+    form.name = TextEdit::new("rea").max_utf16(64);
+    form.value = TextEdit::new("npx -y rea-agents@6.3.0 mcp").max_utf16(2000);
     form.left = vec!["gemini".into()];
 }
 
@@ -483,3 +514,7 @@ mod add_connector_every_agent_tests;
 #[cfg(test)]
 #[path = "add_connector_process_tests.rs"]
 mod add_connector_process_tests;
+
+#[cfg(test)]
+#[path = "add_connector_port_tests.rs"]
+mod add_connector_port_tests;

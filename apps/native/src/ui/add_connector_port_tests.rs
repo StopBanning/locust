@@ -1,0 +1,191 @@
+//! Inline AddConnector in Settings, measured with Electron's shell.css and pressed with a per-form fake host.
+use super::*;
+use rune::{ElementInfo, Env, Runtime};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, mpsc};
+
+const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+struct Fake(Mutex<Vec<Vec<String>>>);
+impl Agents for Fake {
+    fn launch(&self, agent: &str) -> Option<Launch> {
+        (agent == "codex").then(|| Launch { executable: PathBuf::from("/bin/codex"), prefix_args: Vec::new() })
+    }
+    fn runner(&self) -> &dyn connector_add::Runner { self }
+}
+impl connector_add::Runner for Fake {
+    fn run(&self, _: &Path, args: &[String], _: std::time::Duration) -> Result<connector_add::Ran, ()> {
+        self.0.lock().unwrap().push(args.to_vec());
+        Ok(connector_add::Ran { exit: Some(if args.iter().any(|arg| arg == "get") { 1 } else { 0 }), ..Default::default() })
+    }
+}
+
+fn mounted(
+    open: bool,
+    rows: Option<(String, Vec<Row>)>,
+) -> (Arc<Fake>, Runtime<State>, mpsc::Receiver<()>) {
+    let fake = Arc::new(Fake(Mutex::new(Vec::new())));
+    let mut s = State::default();
+    let form = &mut s.connectors.add;
+    form.open = open;
+    form.name.replace_text("rea");
+    form.value.replace_text("npx -y rea-agents@6.3.0 mcp");
+    form.installed = Some(vec!["codex".into(), "claude".into()]);
+    form.left = vec!["claude".into()];
+    form.results = rows;
+    form.test_agents = Some(fake.clone());
+    let (send, receive) = mpsc::channel();
+    form.job.set_waker(Arc::new(move || { let _ = send.send(()); }));
+    let mut rt = Runtime::new(s, |s, _| section(s, &Palette::new(true)), (720.0, 800.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    (fake, rt, receive)
+}
+
+fn keyed<'a>(els: &'a [ElementInfo], key: &str) -> &'a ElementInfo {
+    els.iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("missing {key}"))
+}
+
+fn close(actual: f32, expected: f32) {
+    assert!((actual - expected).abs() <= 1.0, "{actual} differs from {expected}");
+}
+
+fn press(rt: &mut Runtime<State>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+}
+
+fn result(name: &str) -> (String, Vec<Row>) {
+    let row = |agent: &str, outcome| Row { result: AgentResult { agent: agent.into(), outcome, said: None }, undo: false };
+    (name.into(), vec![row("codex", Outcome::Added), row("claude", Outcome::Had)])
+}
+
+// Electron CSS, not a distinct Electron case: measured in the real inline connector form.
+#[test]
+fn connector_form_aligns_the_fields_tracks_and_actions_in_the_settings_card() {
+    assert!(CSS.contains("grid-template-columns: minmax(0, 1fr) auto"));
+    let (_, rt, _) = mounted(true, None);
+    let els = rt.elements();
+    let get = |k| keyed(&els, k);
+    let form = get("add-connector-form");
+    let name = get("add-connector-name");
+    let track = get("add-connector-track");
+    let choice = get("add-connector-command");
+    let address = get("add-connector-value");
+    let agents = get("add-connector-agent-codex");
+    let off = get("add-connector-agent-claude");
+    let action = get("add-connector-add");
+    let tokens = crate::look::tokens(true);
+    assert_eq!(form.fill, tokens.color("bg-raised"));
+    assert_eq!(form.border, tokens.color("border-card"));
+    close(form.radius, 10.0);
+    close(name.rect[0] - form.rect[0], 13.0);
+    close(track.rect[0] - name.rect[0] - name.rect[2], 12.0);
+    close(name.rect[1], track.rect[1]);
+    close(name.rect[3], 34.0);
+    assert_eq!(name.border, tokens.color("border-card"));
+    close(choice.rect[3], 32.0);
+    assert_eq!(track.fill, tokens.color("segment-track"));
+    assert_eq!(choice.fill, tokens.color("segment-thumb"));
+    close(address.rect[0], name.rect[0]);
+    close(address.rect[0] + address.rect[2], form.rect[0] + form.rect[2] - 13.0);
+    close(agents.rect[3], 28.0);
+    close(agents.radius, 7.0);
+    assert_eq!(agents.fill, tokens.color("lime-tint"));
+    assert!(els.iter().any(|element| element.text.as_deref() == Some("Codex CLI")));
+    assert_eq!(agents.border, tokens.color("lime-border"));
+    assert_eq!(off.fill, Color::TRANSPARENT);
+    assert_eq!(off.opacity, 1.0);
+    close(off.rect[0] + off.rect[2] + 4.0, agents.rect[0]);
+    close(action.rect[0] + action.rect[2], form.rect[0] + form.rect[2] - 13.0);
+}
+
+#[test]
+fn connector_results_say_sentence_case_at_the_112_point_column_with_an_unboxed_rule() {
+    let (_, rt, _) = mounted(false, Some(result("rea")));
+    let els = rt.elements();
+    let row = keyed(&els, "add-connector-result-codex");
+    let list = keyed(&els, "add-connector-result-list");
+    let after = keyed(&els, "add-connector-after");
+    // shell.css:8561–8579, a 4px gap and the footer's own 4px top margin.
+    close(after.rect[1] - (list.rect[1] + list.rect[3]), 8.0);
+    let state = keyed(&els, "add-connector-state-codex");
+    let who = keyed(&els, "add-connector-who-codex");
+    assert!(els.iter().any(|element| element.text.as_deref() == Some("Codex CLI")));
+    assert_eq!(row.fill, Color::TRANSPARENT);
+    assert_eq!(row.border, crate::look::tokens(true).color("border-hairline"));
+    close(state.rect[2], 112.0);
+    close(who.rect[0] - state.rect[0] - state.rect[2], 8.0);
+    let added = els.iter().find(|e| e.text.as_deref() == Some("Added")).unwrap();
+    close(added.rect[0] - state.rect[0], 12.0);
+    assert_eq!(added.text_color, Some(crate::look::tokens(true).color("green-text")));
+    assert!(els.iter().any(|e| e.text.as_deref() == Some("It already has a connector by this name, and keeps its own.")));
+    assert!(!els.iter().any(|e| e.text.as_deref() == Some("ADDED")));
+}
+
+#[test]
+fn connector_add_dispatches_its_real_button_once_before_its_next_frame() {
+    let (fake, mut rt, landed) = mounted(true, None);
+    press(&mut rt, "add-connector-add");
+    press(&mut rt, "add-connector-add");
+    rt.frame(0.0);
+    assert_eq!(rt.state.connectors.add.busy, Some(Busy::Adding));
+    landed.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    assert!(poll(&mut rt.state));
+    assert!(!rt.state.connectors.add.open);
+    assert_eq!(
+        *fake.0.lock().unwrap(),
+        [["mcp", "get", "rea"].to_vec(), ["mcp", "add", "rea", "--", "npx", "-y", "rea-agents@6.3.0", "mcp"].to_vec()],
+    );
+}
+
+#[test]
+fn connector_add_does_not_start_from_an_old_frame_that_has_closed_or_become_busy() {
+    for busy in [false, true] {
+        let (fake, mut rt, _) = mounted(true, None);
+        if busy {
+            rt.state.connectors.add.busy = Some(Busy::Undoing);
+        } else {
+            rt.state.connectors.add.open = false;
+        }
+        press(&mut rt, "add-connector-add");
+        rt.frame(0.0);
+        assert_eq!(rt.state.connectors.add.busy, if busy { Some(Busy::Undoing) } else { None });
+        assert!(fake.0.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn connector_undo_dispatches_only_the_added_commands() {
+    let (fake, mut rt, landed) = mounted(false, Some(result("rea")));
+    press(&mut rt, "add-connector-undo");
+    rt.frame(0.0);
+    assert_eq!(rt.state.connectors.add.busy, Some(Busy::Undoing));
+    landed.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    assert!(poll(&mut rt.state));
+    assert_eq!(*fake.0.lock().unwrap(), [["mcp", "remove", "rea"].to_vec()]);
+}
+
+#[test]
+fn connector_undo_does_not_remove_the_new_receipt_from_an_old_frame() {
+    let (fake, mut rt, _) = mounted(false, Some(result("rea")));
+    rt.state.connectors.add.results = Some(result("replacement"));
+    press(&mut rt, "add-connector-undo");
+    rt.frame(0.0);
+    assert!(rt.state.connectors.add.busy.is_none());
+    assert!(fake.0.lock().unwrap().is_empty());
+}
+
+
+// AddConnector.tsx:149,174; measure textarea replacement through the input, using the same UTF-16 limit as HTML.
+#[test]
+fn connector_fields_clip_pasted_input_at_electrons_utf16_limits() {
+    let (_, mut rt, _) = mounted(true, None);
+    for (key, cap) in [("add-connector-name", 64), ("add-connector-value", 2000)] {
+        press(&mut rt, key);
+        rt.paste(&"x".repeat(cap + 10));
+        rt.frame(0.016);
+        let form = &rt.state.connectors.add;
+        let text = if cap == 64 { &form.name.text } else { &form.value.text };
+        assert_eq!(text.encode_utf16().count(), cap);
+    }
+}
