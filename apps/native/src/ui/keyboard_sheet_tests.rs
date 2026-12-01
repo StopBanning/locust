@@ -23,7 +23,16 @@ fn caps_of(rt: &Runtime<State>, does: &str) -> Vec<String> {
     let nth = SHORTCUTS.iter().filter(|r| r.group == row.group).position(|r| r.does == does).unwrap();
     let key = format!("keys-{}-{nth}", row.group.label());
     let at = els.iter().position(|e| e.key.as_deref() == Some(key.as_str())).unwrap_or_else(|| panic!("no {key}"));
-    els.iter().filter(|e| e.parent == Some(at)).filter_map(|e| e.text.clone()).collect()
+    // Every word under the row's keys, in drawn order: each chord is its own row of caps (Keycaps.tsx:18-28), so the
+    // caps are the keys' grandchildren, not their children.
+    let under = |mut i: usize| loop {
+        match els[i].parent {
+            Some(up) if up == at => break true,
+            Some(up) => i = up,
+            None => break false,
+        }
+    };
+    els.iter().enumerate().filter(|(i, _)| under(*i)).filter_map(|(_, e)| e.text.clone()).collect()
 }
 
 fn all_words(rt: &Runtime<State>) -> Vec<String> {

@@ -37,18 +37,50 @@ pub(super) fn is_chord(hint: &str) -> bool {
 }
 
 /// A shortcut's keys as keycaps (Keycaps.tsx): a cap to a key, "or" between chords, a Mac's marks on a Mac. The
-/// shortcuts sheet and the command palette draw them alike.
+/// shortcuts sheet and the command palette draw them alike (`.lc-keycaps`, shell.css:25267-25286): the chords wrap and
+/// sit at the end (`justify-content: flex-end`), 8 apart across and 4 between lines; a chord's caps 3 apart, its "or"
+/// first with 5 after it.
 pub(super) fn caps(keys: &str, mac: bool, at: String, p: &Palette) -> El {
-    let mut line = row().key(at).gap(4.0).center_y().flex_wrap();
+    let l = crate::look::controls::Look::new(p.dark);
+    // `.lc-keycaps__or` (:25269): `font-size: var(--lc-text-mono-caption)` in the face around it, muted.
+    let or_face = rune::TextStyle { size: l.t.px("text-mono-caption"), weight: 400.0, line_height: 0.0, ..l.ty.body };
+    // `.lc-keycaps kbd` (:25270-25285): the computer's own face (`system-ui, -apple-system, 'Segoe UI'`, then the
+    // interface face), 11.5px at 500, `line-height: 1`.
+    let cap_face = rune::TextStyle {
+        size: 11.5,
+        weight: 500.0,
+        line_height: 11.5,
+        family: rune::Family::Named("system-ui, -apple-system, Segoe UI"),
+        ..l.ty.body
+    };
+    // `min-width: 22px; height: 21px; padding: 0 6px`, a 1px `--lc-border-control` edge inside them (border-box), the
+    // words centred; corners of 6 on `--lc-chip-bg`, and the key's lip, `inset 0 -1px 0 var(--lc-border-control)`.
+    let (min_w, h, pad_x, edge) = (22.0, 21.0, 6.0, 1.0);
+    let mut line = row().key(at).flex_wrap().justify_end().center_y().gaps(4.0, 8.0);
     for (n, chord) in keycaps(keys, mac).into_iter().enumerate() {
+        let mut keys_row = row().center_y().gap(3.0);
         if n > 0 {
-            line = line.child(text("or".to_owned()).font(type_::LABEL).color(p.muted));
+            keys_row = keys_row.child(text("or".to_owned()).font(or_face).color(l.c("text-muted")).mr(5.0));
         }
         for key in chord {
-            line = line.child(
-                text(key).font(type_::LABEL).color(p.text).role("kbd").px(5.0).py(1.0).radius(4.0).fill(p.field).border(1.0, p.hairline),
+            keys_row = keys_row.child(
+                text(key)
+                    .font(cap_face)
+                    .color(l.c("text-secondary"))
+                    .align(Align::Center)
+                    .role("kbd")
+                    .min_w(min_w)
+                    .h(h)
+                    .px(pad_x)
+                    .py((h - 2.0 * edge - cap_face.line_height) / 2.0)
+                    .radius(6.0)
+                    .fill(l.c("chip-bg"))
+                    .border(edge, l.c("border-control"))
+                    .border_layout()
+                    .box_shadow(rune::Shadow { y: -1.0, inset: true, color: l.c("border-control"), ..rune::Shadow::default() }),
             );
         }
+        line = line.child(keys_row);
     }
     line
 }
@@ -152,3 +184,6 @@ mod tests {
 #[cfg(test)]
 #[path = "keyboard_sheet_tests.rs"]
 mod keyboard_sheet_tests;
+#[cfg(test)]
+#[path = "keycaps_look_tests.rs"]
+mod keycaps_look_tests;
