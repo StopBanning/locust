@@ -216,6 +216,10 @@ fn wear(s: &mut State, id: &str, source: PetSource) {
 
 /// A pick, picked: worn at once when it is on this computer, else added first (`wear` in PetPickTiles).
 fn pick(s: &mut State, id: &'static str) {
+    // A press from the just-replaced picker cannot wear a pet while a download or removal owns it.
+    if s.pet_picks.adding.is_some() || s.pet_picks.ticked.is_some() || s.pet_picks.removing {
+        return;
+    }
     s.pet_picks.report = None;
     let gone = s.pet_picks.removed.iter().any(|r| r == id);
     let here = !gone && s
@@ -229,9 +233,6 @@ fn pick(s: &mut State, id: &'static str) {
         return;
     }
     let Some(gallery) = s.pet_picks.gallery.clone() else { return };
-    if s.pet_picks.adding.is_some() {
-        return;
-    }
     s.pet_picks.adding = Some(id.to_owned());
     s.pet_picks.notice = None;
     s.pet_picks.add_job.request((), move |()| (id.to_owned(), gallery.add(id)));
@@ -239,13 +240,25 @@ fn pick(s: &mut State, id: &'static str) {
 
 /// Remove some...: the tiles turn into ticks.
 pub(crate) fn start_removing(s: &mut State) {
+    if s.pet_picks.ticked.is_some() || s.pet_picks.removing {
+        return;
+    }
     s.pet_picks.notice = None;
     s.pet_picks.report = None;
     s.pet_picks.show_removed = false;
     s.pet_picks.ticked = Some(Vec::new());
 }
 
+fn cancel_removing(s: &mut State) {
+    if !s.pet_picks.removing {
+        s.pet_picks.ticked = None;
+    }
+}
+
 pub(crate) fn toggle_tick(s: &mut State, id: &str) {
+    if s.pet_picks.removing || s.pet_picks.removed.iter().any(|gone| gone == id) {
+        return;
+    }
     if let Some(ticked) = s.pet_picks.ticked.as_mut() {
         if let Some(at) = ticked.iter().position(|t| t == id) {
             ticked.remove(at);
@@ -326,14 +339,34 @@ pub(crate) fn tile_help(name: &str, here: bool) -> String {
     if here { name.to_owned() } else { format!("{name}: downloads from openpets.dev when picked") }
 }
 
-fn picture(s: &State, id: &str, l: &crate::look::controls::Look) -> El {
-    match s.pet_picks.pictures.get(id) {
-        Some(Picture::Drawn(image)) => el().w(36.0).h(36.0).pixels_fit(image.pixels(), rune::SurfaceFit::Fit),
-        _ => row().w(36.0).h(36.0).radius(8.0).fill(l.c("bg-raised")),
-    }
+// shell.css:11092–11131. Step down six times in 1.2s, then step back up; no motion means 55%.
+const FETCHING: rune::Cycle = rune::Cycle {
+    period: 2.4, phase: 0.0, still: 0.55, fps: 5.0,
+    stops: &[
+        (0.0, 1.0), (1.0 / 12.0, 1.0), (1.0 / 12.0, 0.891667),
+        (2.0 / 12.0, 0.891667), (2.0 / 12.0, 0.783333),
+        (3.0 / 12.0, 0.783333), (3.0 / 12.0, 0.675),
+        (4.0 / 12.0, 0.675), (4.0 / 12.0, 0.566667),
+        (5.0 / 12.0, 0.566667), (5.0 / 12.0, 0.458333),
+        (6.0 / 12.0, 0.458333), (6.0 / 12.0, 0.35),
+        (7.0 / 12.0, 0.35), (7.0 / 12.0, 0.458333),
+        (8.0 / 12.0, 0.458333), (8.0 / 12.0, 0.566667),
+        (9.0 / 12.0, 0.566667), (9.0 / 12.0, 0.675),
+        (10.0 / 12.0, 0.675), (10.0 / 12.0, 0.783333),
+        (11.0 / 12.0, 0.783333), (11.0 / 12.0, 0.891667), (1.0, 0.891667),
+    ],
+};
+
+fn picture(s: &State, id: &str, l: &crate::look::controls::Look, busy: bool) -> El {
+    let content = match s.pet_picks.pictures.get(id) {
+        Some(Picture::Drawn(image)) => el().size(32.0, 34.0).pixels_fit(image.pixels(), rune::SurfaceFit::Fit),
+        _ => el().key(format!("team-pet-placeholder-{id}")).size(22.0, 22.0).radius(11.0).fill(l.c("hover-surface")),
+    };
+    let pic = row().key(format!("team-pet-picture-{id}")).size(32.0, 34.0).center().child(content).a11y_hidden();
+    if busy { pic.cycle(FETCHING) } else { pic }
 }
 
-fn tile(l: &crate::look::controls::Look, inner: El, key: String, label: &str, chosen: bool, busy: bool) -> El {
+fn tile(l: &crate::look::controls::Look, inner: El, key: String, label: &str, chosen: bool) -> El {
     let tile = row()
         .w(44.0)
         .h(44.0)
@@ -342,36 +375,76 @@ fn tile(l: &crate::look::controls::Look, inner: El, key: String, label: &str, ch
         .border(1.0, if chosen { l.c("lime-border") } else { l.c("border-card") })
         .child(inner)
         .key(key)
+        .opacity_motion(rune::Spring::NONE)
         .role("radio")
         .label(label.to_owned())
         .checked(chosen)
         .focusable(true)
         .focus_ring(2.0, 0.0, l.c("focus-ring"));
-    let tile = if chosen { tile.fill(l.c("lime-tint")) } else { tile.hover(l.c("hover-surface")) };
-    if busy { tile.opacity(0.6) } else { tile }
+    if chosen { tile.fill(l.c("lime-tint")) } else { tile.hover(l.c("hover-surface")) }
 }
 
-/// "Remove some..." or, while choosing, "Cancel" and "Remove N" (`PetRemovalControls`), beside the Pets heading.
+/// Bare actions in the Pets header and in the removed-count line (shell.css:11012–11035).
+fn pet_action(l: &crate::look::controls::Look, words: &str, key: &'static str, disabled: bool, destructive: bool) -> El {
+    let resting = l.c(if destructive && !disabled { "red-text" } else { "text-secondary" });
+    let hover = if destructive { resting } else { l.c("text-primary") };
+    // The action has no button surface or icon. Apply the disabled CSS opacity to its only paint.
+    let label = text(words).key(format!("{key}-label")).font(type_::BODY)
+        .color(if disabled { resting.alpha(0.6) } else { resting }).group_color(hover);
+    let action = row().key(key).child(label).role("button").label(words.to_owned())
+        .transition(rune::Transition::none())
+        .focusable(!disabled).focus_ring(2.0, 0.0, l.c("focus-ring")).disabled(disabled);
+    if disabled {
+        action
+    } else {
+        action.hover_group().border_sides([0.0, 0.0, 1.0, 0.0], rune::Color::TRANSPARENT).hover_border(hover)
+    }
+}
+
+/// "Remove some..." or, while choosing, "Cancel" and "Remove N" (PetPicks.tsx:159–184).
 fn removal_controls(s: &State, l: &crate::look::controls::Look) -> El {
-    let ghost = crate::look::controls::ghost_button;
     let Some(ticked) = &s.pet_picks.ticked else {
-        return ghost(l, "Remove some\u{2026}").key("team-pets-remove-some").on_press(start_removing);
+        return pet_action(l, "Remove some…", "team-pets-remove-some", false, false).on_press(start_removing);
     };
     let count = ticked.len();
     let label = if s.pet_picks.removing {
-        "Removing\u{2026}".to_owned()
+        "Removing…".to_owned()
     } else if count == 0 {
         "Tick the pets to remove".to_owned()
     } else {
         format!("Remove {count}")
     };
-    let mut cancel = ghost(l, "Cancel").key("team-pets-remove-cancel");
-    if !s.pet_picks.removing {
-        cancel = cancel.on_press(|s: &mut State| s.pet_picks.ticked = None);
-    }
-    let mut remove = ghost(l, &label).key("team-pets-remove-confirm");
-    remove = if count == 0 || s.pet_picks.removing { remove.opacity(0.45).disabled(true) } else { remove.on_press(confirm_removing) };
-    row().gap(4.0).child(cancel).child(remove)
+    let cancel = pet_action(l, "Cancel", "team-pets-remove-cancel", s.pet_picks.removing, false)
+        .on_press(cancel_removing);
+    let reviewed = ticked.clone();
+    let remove = pet_action(l, &label, "team-pets-remove-confirm", count == 0 || s.pet_picks.removing, true)
+        .on_press(move |s: &mut State| {
+            // Only a set that was shown under this press may be removed.
+            if s.pet_picks.ticked.as_ref() == Some(&reviewed) {
+                confirm_removing(s);
+            }
+        });
+    row().gap(6.0).child(cancel).child(remove)
+}
+
+/// The two glyph ranges are buttons in the same paragraph (PetPicks.tsx:308–317).
+fn credit(l: &crate::look::controls::Look, open: fn(&mut State, &'static str)) -> El {
+    const COPY: &str = "Pets from openpets.dev, made by its community; each downloads the first time it is picked. Rights stay with each pet’s maker. Report a pet";
+    let gallery = 10..22;
+    let report = COPY.len() - "Report a pet".len()..COPY.len();
+    let ink = l.c("text-secondary");
+    rune::rich(COPY, vec![
+        rune::Span::new(gallery.start, gallery.end).color(ink).underline(ink),
+        rune::Span::new(report.start, report.end).color(ink).underline(ink),
+    ])
+    .key("team-pets-credit").font(type_::BODY).color(l.c("text-muted")).wrap()
+    .link(rune::Link::new(gallery, OPENPETS_LINK).role("button"))
+    .link(rune::Link::new(report, OPENPETS_REPORT_LINK).role("button"))
+    .on_link(move |s: &mut State, url, _| match url {
+        OPENPETS_LINK => open(s, OPENPETS_LINK),
+        OPENPETS_REPORT_LINK => open(s, OPENPETS_REPORT_LINK),
+        _ => {}
+    })
 }
 
 /// The Pets heading, the tiles and the credit line, under the bots.
@@ -392,16 +465,25 @@ pub(crate) fn row_of_pets(s: &State, avatar: &AvatarSpec, l: &crate::look::contr
                 .h(44.0)
                 .center()
                 .radius(l.t.px("radius-control"))
-                .border(1.0, if on { l.c("amber") } else { l.c("border-card") })
-                .child(picture(s, id, l))
+                .border(1.0, if on { l.c("red-text") } else { l.c("border-card") })
+                .child(picture(s, id, l, false))
                 .key(format!("team-pet-{id}"))
+                .opacity_motion(rune::Spring::NONE)
                 .role("checkbox")
                 .label(format!("Remove {name}"))
                 .checked(on)
                 .focusable(true)
                 .focus_ring(2.0, 0.0, l.c("focus-ring"))
                 .help(if on { format!("{name} will be removed") } else { format!("Tick {name} to remove it") });
-            if !picks.removing {
+            if on {
+                t = t.child(row().key(format!("team-pet-tick-{id}"))
+                    .pin(None, Some(-4.0), Some(-4.0), None).size(16.0, 16.0).radius(8.0)
+                    .center().fill(l.c("red-text")).a11y_hidden()
+                    .child(text("×").font(type_::GROUP_LABEL).color(l.c("bg-window"))));
+            }
+            if picks.removing {
+                t = t.disabled(true).focusable(false).opacity(0.55);
+            } else {
                 t = t.on_press(move |s: &mut State| toggle_tick(s, id));
             }
             grid = grid.child(t);
@@ -411,17 +493,24 @@ pub(crate) fn row_of_pets(s: &State, avatar: &AvatarSpec, l: &crate::look::contr
         let here = picks.installed.as_ref().is_some_and(|pets| pets.iter().any(|p| p.source == PetSource::Gallery && p.id == id));
         let busy = picks.adding.as_deref() == Some(id);
         let said = if gone { format!("{name}: removed; pick it to bring it back") } else { tile_help(name, here) };
-        let mut t = tile(l, picture(s, id, l), format!("team-pet-{id}"), name, chosen, busy).help(said.clone());
+        let mut t = tile(l, picture(s, id, l, busy), format!("team-pet-{id}"), name, chosen).help(said.clone());
         if said != name {
             t = t.description(said);
         }
         if gone {
-            t = t.opacity(0.55);
+            t = t.border_dash(3.0, 2.0);
         }
-        if picks.adding.is_none() {
+        if picks.adding.is_some() && !busy {
+            t = t.disabled(true).focusable(false).opacity(0.55);
+        } else {
             t = t.on_press(move |s: &mut State| pick(s, id));
         }
-        grid = grid.child(t);
+        // Rune applies group styles to descendants, so the faded tile sits inside its hover owner.
+        grid = if gone && (picks.adding.is_none() || busy) {
+            grid.child(row().hover_group().child(t.group_opacity(0.45, 0.85)))
+        } else {
+            grid.child(t)
+        };
     }
     // Codex's pets, and a worn pet that is not offered, after the picks (`otherPets`); none while choosing to remove.
     if picks.ticked.is_none() {
@@ -434,54 +523,51 @@ pub(crate) fn row_of_pets(s: &State, avatar: &AvatarSpec, l: &crate::look::contr
             let said = format!("{}, {}", pet.display_name, pet_origin(pet.source));
             let (source, id) = (pet.source, pet.id.clone());
             grid = grid.child(
-                tile(l, inner, format!("team-pet-{}", pet.id), &pet.display_name, chosen, false)
+                tile(l, inner, format!("team-pet-{}", pet.id), &pet.display_name, chosen)
                     .help(said.clone())
                     .description(said)
                     .on_press(move |s: &mut State| {
-                        s.pet_picks.notice = None;
-                        wear(s, &id, source);
+                        if s.pet_picks.ticked.is_none() && !s.pet_picks.removing {
+                            s.pet_picks.notice = None;
+                            s.pet_picks.report = None;
+                            wear(s, &id, source);
+                        }
                     }),
             );
         }
     }
-    let muted = |words: String| text(words).font(type_::LABEL).color(l.c("text-muted")).wrap();
-    let credit = row()
-        .key("team-pets-credit")
-        .gap(4.0)
-        .flex_wrap()
-        .child(muted("Pets from".to_owned()))
-        .child(crate::look::controls::ghost_button(l, "openpets.dev").key("team-pets-openpets").on_press(|_: &mut State| open_link(OPENPETS_LINK)))
-        .child(muted(", made by its community; each downloads the first time it is picked. Rights stay with each pet\u{2019}s maker.".to_owned()))
-        .child(crate::look::controls::ghost_button(l, "Report a pet").key("team-pets-report").on_press(|_: &mut State| open_link(OPENPETS_REPORT_LINK)));
+    let muted = |words: String| text(words).font(type_::BODY).color(l.c("text-muted")).wrap();
     let head = row()
         .key("team-pets-head")
         .w_full()
-        .gap(8.0)
+        .gap(6.0)
         .center_y()
         .child(crate::people_panel::field_label(l, "Pets").grow(1.0))
         .child(removal_controls(s, l));
-    let mut out = col().key("team-pets-section").w_full().gap(8.0).pt(4.0).child(head).child(grid);
+    let mut out = col().key("team-pets-section").w_full().gap(8.0).mt(4.0).child(head).child(grid);
+    // NewTeammateDialog.tsx:475–482,754: say where a known worn pet comes from.
+    if let Some(pet) = worn.and_then(|r| picks.installed.as_ref()?.iter().find(|p| p.source == r.source && p.id == r.id)) {
+        out = out.child(muted(format!("{}, {}", pet.display_name, pet_origin(pet.source))).key("team-pets-caption"));
+    }
     if let Some(notice) = &picks.notice {
-        out = out.child(text(notice.clone()).key("team-pets-notice").font(type_::LABEL).color(l.c("amber")).wrap());
+        out = out.child(text(notice.clone()).key("team-pets-notice").font(type_::BODY).color(l.c("amber-text")).wrap());
     }
     if let Some((words, warn)) = &picks.report {
-        out = out.child(text(words.clone()).key("team-pets-report-line").font(type_::LABEL).color(if *warn { l.c("amber") } else { l.c("text-muted") }).wrap());
+        out = out.child(text(words.clone()).key("team-pets-report-line").font(type_::BODY).color(if *warn { l.c("amber-text") } else { l.c("text-muted") }).wrap());
     }
     if picks.ticked.is_none() && !picks.removed.is_empty() {
         out = out.child(
             row()
                 .key("team-pets-removed")
-                .gap(4.0)
                 .center_y()
                 .child(muted(format!("{} removed. ", picks.removed.len())))
                 .child(
-                    crate::look::controls::ghost_button(l, if picks.show_removed { "Hide removed" } else { "Show removed" })
-                        .key("team-pets-show-removed")
+                    pet_action(l, if picks.show_removed { "Hide removed" } else { "Show removed" }, "team-pets-show-removed", false, false)
                         .on_press(|s: &mut State| s.pet_picks.show_removed = !s.pet_picks.show_removed),
                 ),
         );
     }
-    out.child(credit)
+    out.child(credit(l, |_, url| open_link(url)))
 }
 
 #[cfg(test)]
