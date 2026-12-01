@@ -213,3 +213,69 @@ fn a_still_face_wears_the_body_lit_for_its_theme() {
     // Control: the two themes' bodies are two pictures.
     assert_ne!(lit_for(false), lit_for(true));
 }
+
+#[test]
+fn every_way_a_pose_moves_the_body_warps_it_again() {
+    // `body_pose_key`: each part of a pose that moves the body, changed alone, is a new picture.
+    let stage = BotStage::default();
+    let slot = "test-lit-body-every-move";
+    let mut snap = stage.snapshot_bot(
+        slot,
+        "tm_y",
+        FaceActivity::Idle,
+        None,
+        BotMotionLevel::Full,
+        false,
+        false,
+        true,
+    );
+    let with = FaceDrawing::Bot {
+        shape: "square".into(),
+        face: BotFace::Eyes,
+        hue: "clay".into(),
+        size: 40.0,
+        light_theme: false,
+        presence: None,
+        ring: false,
+    };
+    fn spec(snap: &crate::look::bot_stage::BotSnapshot) -> BotDrawSpec<'_> {
+        BotDrawSpec {
+            shape: "square",
+            face: BotFace::Eyes,
+            hue: "clay",
+            size: 40.0,
+            light_theme: false,
+            presence: None,
+            ring: false,
+            snap,
+        }
+    }
+    stage
+        .live_face(slot, with, rune::Shape::new())
+        .expect("the stage holds the face");
+    stage.live_body(slot, &spec(&snap)).expect("a lit body");
+    let moves: [(&str, fn(&mut crate::look::bot_stage::BotSnapshot)); 10] = [
+        ("a step across", |s| s.pose.x += 1.0),
+        ("a step down", |s| s.pose.y += 1.0),
+        ("a turn", |s| s.pose.yaw += 0.2),
+        ("a nod", |s| s.pose.pitch += 0.2),
+        ("a tilt", |s| s.pose.roll += 0.2),
+        ("a whirl", |s| s.pose.whirl_angle += 0.2),
+        ("a stretch", |s| s.pose.sx += 0.05),
+        ("a squash", |s| s.pose.sy += 0.05),
+        ("a breath", |s| s.pose.breath += 0.3),
+        ("a hop", |s| s.hop = !s.hop),
+    ];
+    for (k, (what, step)) in moves.iter().enumerate() {
+        step(&mut snap);
+        stage.live_body(slot, &spec(&snap)).expect("a lit body");
+        assert_eq!(
+            stage.body_warps(slot),
+            k as u64 + 2,
+            "{what} warps the body"
+        );
+    }
+    // Control: the same pose again warps nothing.
+    stage.live_body(slot, &spec(&snap)).expect("a lit body");
+    assert_eq!(stage.body_warps(slot), moves.len() as u64 + 1);
+}
