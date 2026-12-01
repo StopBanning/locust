@@ -116,7 +116,7 @@ import { recoverLiveRuns } from './recoverLiveRuns.js'
 import { savableMissionId } from './savableConversations.js'
 import { MemoryScreen } from './components/MemoryScreen.js'
 import { isMissionRuntime, runtimeDisplayName } from '../../shared/runtimes.js'
-import type { StartPhase } from '../../shared/ipc.js'
+import type { AppQueuedRow, StartPhase } from '../../shared/ipc.js'
 import { carriedStartPhase, startingLabelOf, withStartPhase } from './startPhase.js'
 import { lastWorkedPhrase, teamCardState, waitingLine } from './homeTeamState.js'
 import { glassStatus } from './homeCoverStatus.js'
@@ -3425,6 +3425,10 @@ export default function App(): ReactElement {
       }
       if (update.kind === 'routine-recovery-changed') {
         void reloadRoutines()
+        return
+      }
+      if (update.kind === 'app-queue') {
+        setAppQueued(update.rows)
         return
       }
       if (update.kind === 'relay-starting') {
@@ -7371,6 +7375,44 @@ export default function App(): ReactElement {
     void sendQueued(sendAfterStop, (going) => startMission(withAttachments(going.text, going.attachments ?? []), undefined, { requeue: going }))
   }, [sendAfterStop, runs, queued])
 
+  /**
+   * A2.10 for the person (main/mid-turn.ts): the words go to the live run on screen at its next step. True when it took
+   * them; false -- nothing handed over -- for files, a slash command, a run that is not on screen or not running, or a
+   * runtime that cannot take a message mid-turn.
+   */
+  const steerInto = async (key: string, text: string, attachments: readonly string[] = []): Promise<boolean> => {
+    const run = runs.get(key)
+    const missionId = run?.data?.missionId
+    const bridge = window.desktop
+    if (missionId === undefined || !liveRunIsActive(run) || bridge?.steerMission === undefined) return false
+    if (attachments.length > 0 || text.trim().length === 0 || text.trimStart().startsWith('/')) return false
+    try {
+      return (await bridge.steerMission(missionId, text, `steer_${crypto.randomUUID()}`)) !== 'refused'
+    } catch {
+      return false
+    }
+  }
+  /** Whether the run on screen takes a message at its next step: the queued card's Send now gives it there. */
+  const [steerableKey, setSteerableKey] = useState<string>()
+  const liveMissionId = shownKey === undefined ? undefined : runs.get(shownKey)?.data?.missionId
+  const shownIsLive = shownKey !== undefined && liveRunIsActive(runs.get(shownKey))
+  useEffect(() => {
+    const bridge = window.desktop
+    if (!shownIsLive || liveMissionId === undefined || bridge?.steerKindOf === undefined) { setSteerableKey(undefined); return undefined }
+    let current = true
+    void bridge.steerKindOf(liveMissionId).then((kind) => { if (current) setSteerableKey(kind === 'next-step' ? shownKey : undefined) }).catch(() => undefined)
+    return () => { current = false }
+  }, [liveMissionId, shownIsLive, shownKey])
+  /** What apps queued behind working turns (main/app-message-queue.ts), as the host last said. */
+  const [appQueued, setAppQueued] = useState<readonly AppQueuedRow[]>([])
+  useEffect(() => {
+    const bridge = window.desktop
+    if (bridge?.readAppQueue === undefined) return undefined
+    let current = true
+    void bridge.readAppQueue().then((rows) => { if (current) setAppQueued(rows) }).catch(() => undefined)
+    return () => { current = false }
+  }, [])
+
   /** The addressed teammate's live run, if they have one: they cannot be given a second. */
   /*
    * The run a message waits behind: the live one ON SCREEN, and no other
@@ -7420,6 +7462,9 @@ export default function App(): ReactElement {
           onScreen: queueKey === shownKey
         })
   const queuedNote = waitingVerdict?.kind === 'held' ? waitingVerdict.note : undefined
+  // What an app queued in the conversation the box shows (main/app-message-queue.ts): shown as from the app.
+  const queueMissionId = queueKey === undefined ? undefined : runs.get(queueKey)?.data?.missionId
+  const appQueuedHere = queueMissionId === undefined ? [] : appQueued.filter((row) => (row.turnId ?? row.conversationId) === queueMissionId)
 
   /**
    * Show a run's thread. A run the shell already knows about is shown as it
@@ -11121,6 +11166,12 @@ export default function App(): ReactElement {
               // Into the conversation the box shows the queue of (queueKey):
               // the live run on screen, else the addressed teammate's busy run.
               const key = queueKey
+              /*
+               * SENT WHILE IT WORKS (main/mid-turn.ts), as Claude Code and Codex take it: given to the running turn on
+               * screen, which reads it at its next step without stopping. Only words -- a file or a slash command goes on
+               * the queue -- and only where the runtime takes one then; anything refused queues as before.
+               */
+              if (key !== undefined && now !== true && await steerInto(key, text, attachments)) return true
               if (key !== undefined) {
                 const queuedIssue = pendingIssueRef.current !== undefined && text !== '/compact' && text.includes(`GitHub issue #${String(pendingIssueRef.current.number)}`) ? pendingIssueRef.current : undefined
                 if (queuedIssue !== undefined) pendingIssueRef.current = undefined
@@ -11145,6 +11196,28 @@ export default function App(): ReactElement {
                   }
                 }
               : {})}
+            {...(queueKey !== undefined && queueKey === steerableKey && queueKey === liveOnScreen
+              ? {
+                  // The queued card's main action where the run takes it (mid-turn.ts): given now, without stopping it.
+                  onSteerQueuedNow: () => {
+                    // Off the queue FIRST, so the run ending meanwhile cannot also send it as the next turn; put back
+                    // as it was, still waiting, if the run did not take it.
+                    const own = queuedIn(queued, queueKey)
+                    const folded = combineQueued(own)
+                    const going = folded[0]
+                    if (going === undefined) return
+                    const went = own.slice(0, own.length - (folded.length - 1))
+                    const taken = new Set(went)
+                    void (async () => {
+                      if (!(await setQueued((rows) => rows.filter((row) => !taken.has(row))))) return
+                      if (await steerInto(queueKey, going.text, going.attachments ?? [])) return
+                      await setQueued((rows) => [...went, ...rows])
+                    })()
+                  }
+                }
+              : {})}
+            appQueued={appQueuedHere}
+            onDiscardAppQueued={(id) => { void window.desktop?.removeAppQueued?.(id) }}
             onUnqueue={() => setQueued((rows) => withoutQueueOf(rows, queueKey))}
             onSendQueued={() => {
               if (queueKey === undefined) return

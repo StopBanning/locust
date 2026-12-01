@@ -12,6 +12,16 @@ export interface SavedQueuedMessage {
 
 export const QUEUED_MESSAGES_READ_CHANNEL = 'queued-messages:read'
 export const QUEUED_MESSAGES_WRITE_CHANNEL = 'queued-messages:write'
+/** A person's message, given to the running turn without stopping it (main/mid-turn.ts). */
+export const MISSION_STEER_CHANNEL = 'mission:steer'
+/** Whether a mission's running turn takes a message at its next step, only after it ends, or not at all. */
+export const MISSION_STEER_KIND_CHANNEL = 'mission:steer-kind'
+/** What apps queued behind working turns (main/app-message-queue.ts), and taking one out. */
+export const APP_QUEUE_READ_CHANNEL = 'app-queue:read'
+export const APP_QUEUE_REMOVE_CHANNEL = 'app-queue:remove'
+/** `refused`: nothing was handed over, so the window queues it as before. */
+export type MissionSteerResponse = 'steered' | 'already' | 'refused'
+export type MissionSteerKind = 'next-step' | 'after-turn' | null
 export type QueuedMessagesResponse =
   | { readonly ok: true; readonly rows: readonly SavedQueuedMessage[] }
   | { readonly ok: false; readonly message: string }

@@ -3853,6 +3853,12 @@ export interface DesktopApi {
   readonly ownCommands?: import('./own-commands.js').OwnCommandsApi
   readQueuedMessages(): Promise<QueuedMessagesResponse>
   writeQueuedMessages(rows: readonly SavedQueuedMessage[]): Promise<QueuedMessagesResponse>
+  /** A person's message, given to the running turn without stopping it (main/mid-turn.ts). */
+  steerMission?(missionId: string, text: string, messageId: string): Promise<import('./queued-messages.js').MissionSteerResponse>
+  steerKindOf?(missionId: string): Promise<import('./queued-messages.js').MissionSteerKind>
+  /** What apps queued behind working turns, and taking one out (main/app-message-queue.ts). */
+  readAppQueue?(): Promise<readonly AppQueuedRow[]>
+  removeAppQueued?(id: string): Promise<boolean>
   /**
    * Locust in a browser (0.830, shared/desk.ts): set only there, naming the computer it is the window of. The window
    * hides what means nothing in a browser -- its own window controls -- and opens links in the browser.
@@ -4402,4 +4408,6 @@ export interface AppQueuedRow {
   readonly from?: string
   readonly queuedAt: string
   readonly held?: string
+  /** The conversation's newest turn when the host said this: the one the window has on screen. */
+  readonly turnId?: string
 }

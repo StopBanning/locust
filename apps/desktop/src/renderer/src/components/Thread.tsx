@@ -564,6 +564,17 @@ export function ThreadItems({
             </div>
           )
         }
+        if (item.type === 'said-mid-turn') {
+          // The person's words, as their own bubble, marked as given while it worked (main/mid-turn.ts).
+          return (
+            <div key={item.key} className="lc-midturn">
+              <div className="lc-bubble lc-bubble--midturn"><LinkedWords text={item.text} /></div>
+              <div className="lc-midturn__mark">
+                {item.from === 'app' ? `From ${item.app ?? 'an app'} · ` : ''}Sent while it was working · it read this at its next step
+              </div>
+            </div>
+          )
+        }
         if (item.type === 'decision') {
           // Only where an answer can actually be given. buildThread already
           // withholds the item on earlier turns; this is the second half of
