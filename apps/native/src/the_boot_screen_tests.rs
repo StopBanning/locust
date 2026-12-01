@@ -26,6 +26,7 @@ fn bins(view: &BootView) -> Vec<&str> {
 
 // what the screen is made of
 
+// case: draws one row per runtime, from the moment its command is issued
 #[test]
 fn draws_one_row_per_runtime_from_the_moment_its_command_is_issued() {
     let state = fold(vec![started(0), probe("codex", "codex", "Codex CLI", 100), probe("claude", "claude", "Claude Code", 600)]);
@@ -35,12 +36,14 @@ fn draws_one_row_per_runtime_from_the_moment_its_command_is_issued() {
     assert_eq!(view.progress, "checking 0 of 2 AI agents ");
 }
 
+// case: counts elapsed from the moment the command was issued
 #[test]
 fn counts_elapsed_from_the_moment_the_command_was_issued() {
     let state = fold(vec![started(0), probe("codex", "codex", "Codex CLI", 100)]);
     assert_eq!(boot_view(&state, BootPhase::Probing, 1_600).rows[0].elapsed, "1.5s");
 }
 
+// case: stops counting and says so once a probe has taken too long
 #[test]
 fn stops_counting_and_says_so_once_a_probe_has_taken_too_long() {
     let state = fold(vec![started(0), probe("codex", "codex", "Codex CLI", 0)]);
@@ -48,6 +51,7 @@ fn stops_counting_and_says_so_once_a_probe_has_taken_too_long() {
     assert!(!boot_view(&state, BootPhase::Probing, 500).rows[0].stalled);
 }
 
+// case: counts the runtimes it shows, not every probe that ran
 #[test]
 fn counts_the_runtimes_it_shows_not_every_probe_that_ran() {
     let state = fold(vec![
@@ -62,12 +66,14 @@ fn counts_the_runtimes_it_shows_not_every_probe_that_ran() {
     assert_eq!(scanning.tag.as_deref(), Some("1 so far"));
 }
 
+// case: never invents a summary before discovery has finished
 #[test]
 fn never_invents_a_summary_before_discovery_has_finished() {
     let state = fold(vec![started(0), probe("codex", "codex", "Codex CLI", 0)]);
     assert_eq!(boot_view(&state, BootPhase::Probing, 500).summary, "");
 }
 
+// case: says what was found, once there is something to say
 #[test]
 fn says_what_was_found_once_there_is_something_to_say() {
     let state = fold(vec![
@@ -82,12 +88,14 @@ fn says_what_was_found_once_there_is_something_to_say() {
     assert!(view.summary.contains("nothing pooled, proxied, or sent anywhere you have not connected"), "{}", view.summary);
 }
 
+// case: does not claim a version it was never given
 #[test]
 fn does_not_claim_a_version_it_was_never_given() {
     let state = fold(vec![started(0), probe("opencode", "opencode", "OpenCode", 0), answer("opencode", 10, "ready", None)]);
     assert_eq!(boot_view(&state, BootPhase::Settled, 20).rows[0].result.as_deref(), Some("ready"));
 }
 
+// case: says an agent not added yet is ready to install, never "not installed"
 #[test]
 fn says_an_agent_not_added_yet_is_ready_to_install_never_not_installed() {
     let state = fold(vec![started(0), probe("muse", "muse", "Muse Code", 0), answer("muse", 10, "missing", None)]);
@@ -96,6 +104,7 @@ fn says_an_agent_not_added_yet_is_ready_to_install_never_not_installed() {
     assert!(!result.to_lowercase().contains("not installed"), "{result}");
 }
 
+// case: a second sweep is a new log, not more rows under the old one
 #[test]
 fn a_second_sweep_is_a_new_log_not_more_rows_under_the_old_one() {
     let state = fold(vec![started(0), probe("codex", "codex", "Codex CLI", 0), started(900), probe("codex", "codex", "Codex CLI", 900)]);
@@ -108,12 +117,14 @@ fn a_second_sweep_is_a_new_log_not_more_rows_under_the_old_one() {
 
 // the phases
 
+// case: waits a beat before settling, so the screen does not flinch
 #[test]
 fn waits_a_beat_before_settling_so_the_screen_does_not_flinch() {
     assert_eq!(phase_at(0, SETTLE_DELAY_MS - 1), BootPhase::Probing);
     assert_eq!(phase_at(0, SETTLE_DELAY_MS), BootPhase::Settling);
 }
 
+// case: runs settling, settled, dissolving, then gone, in that order
 #[test]
 fn runs_settling_settled_dissolving_then_gone_in_that_order() {
     assert_eq!(phase_at(0, SETTLE_DELAY_MS + SETTLE_MS - 1), BootPhase::Settling);
@@ -122,6 +133,7 @@ fn runs_settling_settled_dissolving_then_gone_in_that_order() {
     assert_eq!(phase_at(0, SETTLE_DELAY_MS + SETTLE_MS + SETTLED_HOLD_MS + DISSOLVE_MS), BootPhase::Gone);
 }
 
+// case: has NO minimum dwell
 #[test]
 fn has_no_minimum_dwell() {
     let fast = fold(vec![
@@ -138,12 +150,14 @@ fn has_no_minimum_dwell() {
 
 // a path a person can read
 
+// case: shortens a home path the way a terminal would
 #[test]
 fn shortens_a_home_path_the_way_a_terminal_would() {
     assert_eq!(home_relative(r"C:\Users\<home>\Documents\locust\mission-ledger"), r"~\Documents\locust\mission-ledger");
     assert_eq!(home_relative("/home/colin/.locust/missions"), "~/.locust/missions");
 }
 
+// case: leaves a path it does not recognise exactly as it is
 #[test]
 fn leaves_a_path_it_does_not_recognise_exactly_as_it_is() {
     assert_eq!(home_relative("/var/lib/locust"), "/var/lib/locust");
@@ -152,6 +166,7 @@ fn leaves_a_path_it_does_not_recognise_exactly_as_it_is() {
 
 // the two things Colin caught on a real launch
 
+// case: finds the row for a runtime whose binary is not its id
 #[test]
 fn finds_the_row_for_a_runtime_whose_binary_is_not_its_id() {
     let state = fold(vec![
@@ -166,6 +181,7 @@ fn finds_the_row_for_a_runtime_whose_binary_is_not_its_id() {
     assert!(!view.rows[0].stalled);
 }
 
+// case: does not report a probe result for a runtime this build cannot run
 #[test]
 fn does_not_report_a_probe_result_for_a_runtime_this_build_cannot_run() {
     let state = fold(vec![
@@ -177,6 +193,7 @@ fn does_not_report_a_probe_result_for_a_runtime_this_build_cannot_run() {
     assert_eq!(bins(&boot_view(&state, BootPhase::Probing, 200)), ["codex"]);
 }
 
+// case: counts only the runtimes it is actually showing
 #[test]
 fn counts_only_the_runtimes_it_is_actually_showing() {
     let state = fold(vec![
@@ -188,6 +205,7 @@ fn counts_only_the_runtimes_it_is_actually_showing() {
     assert_eq!(boot_view(&state, BootPhase::Probing, 20).progress, "checking 1 of 1 AI agents ");
 }
 
+// case: keeps antigravity, which is checked by the host rather than by a CLI
 #[test]
 fn keeps_antigravity_which_is_checked_by_the_host_rather_than_by_a_cli() {
     let state = fold(vec![
