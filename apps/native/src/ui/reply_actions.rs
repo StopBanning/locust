@@ -298,7 +298,7 @@ fn keep_office_document(root: &Path, path: &str, document: crate::office::Office
 }
 
 fn office_document_view(s: &State, path: &str, p: &Palette) -> Option<El> {
-    use crate::office::{DocumentBlock, DocumentKind};
+    use crate::office::DocumentKind;
     if !matches!(crate::file_menu::file_extension(path).as_str(), "docx" | "pptx") {
         return None;
     }
@@ -309,9 +309,22 @@ fn office_document_view(s: &State, path: &str, p: &Palette) -> Option<El> {
         reads.iter().find(|(root, name, _)| root == folder && name == path)?.2.clone()
     };
     let slides = document.kind == DocumentKind::Slides;
-    let note = |words: String| text(words).font(type_::LABEL).color(p.muted).wrap_anywhere();
-    let paragraph = |words: &str| text(words.to_owned()).font(type_::BODY).color(p.text).w_full().wrap_anywhere();
-    let mut body = col().key("office-document").w_full().gap(8.0).child(note(if slides {
+    Some(col().grow(1.0).min_h(0.0).w_full().scroll(ScrollSpec { stick_bottom: false })
+        .child(document_reading_view(&document, slides, &s.settings_panel.settings.reply_size, p)))
+}
+
+/// DocumentView.tsx. Each block is literal text, never reparsed as Markdown.
+fn document_reading_view(document: &crate::office::OfficeDocument, slides: bool, reply_size: &str, p: &Palette) -> El {
+    use crate::office::DocumentBlock;
+    let l = crate::look::controls::Look::new(p.dark);
+    let size = type_::prose_px(reply_size);
+    let leading: f32 = l.t.raw("leading-prose").parse().expect("--lc-leading-prose is a number");
+    let prose = type_::prose(reply_size).lh(size * leading);
+    let small_gap = l.t.px("space-2");
+    // shell.css:21417–21436. The Rust reply's prose family is the existing native fallback.
+    let paragraph = |words: &str| text(words.to_owned()).font(prose).color(l.c("text-primary")).wrap_anywhere();
+    let note = |words: String| text(words).font(l.ty.mono.lh(l.ty.mono.size * leading)).color(l.c("text-muted")).wrap_anywhere();
+    let mut body = col().key("office-document").w_full().min_w(0.0).gap(small_gap).child(note(if slides {
         "The words on each slide, in order. Pictures and layout are not shown.".into()
     } else {
         "The words in this document. Pictures and layout are not shown.".into()
@@ -319,37 +332,82 @@ fn office_document_view(s: &State, path: &str, p: &Palette) -> Option<El> {
     if document.blocks.is_empty() {
         body = body.child(paragraph(if slides { "This deck has no words on its slides." } else { "This document has no words in it." }));
     }
-    for block in &document.blocks {
+    let mut seen_h3 = false;
+    for (idx, block) in document.blocks.iter().enumerate() {
         let block = match block {
-            // DocumentView.tsx: the reply's own heading sizes, the third in the secondary ink (shell.css .lc-heading--3).
-            DocumentBlock::Heading { level, text: words } => match (*level).clamp(1, 3) {
-                1 => paragraph(words).role("heading").level(1).font(type_::HEADING_1),
-                2 => paragraph(words).role("heading").level(2).font(type_::HEADING_2),
-                _ => paragraph(words).role("heading").level(3).font(type_::HEADING_3).color(p.secondary),
-            },
+            // The document supplies the heading's inherited em. shell.css:17172–17191.
+            DocumentBlock::Heading { level, text: words } => {
+                let level = (*level).clamp(1, 3);
+                seen_h3 |= level == 1;
+                let px = size * match level { 1 => 1.15, 2 => 1.05, _ => 1.0 };
+                let face = rune::TextStyle { size: px, weight: 600.0, ..prose.lh(px * 1.3) };
+                paragraph(words).role("heading").level(level as u32).font(face).mt(small_gap)
+                    .color(l.c(if level == 3 { "text-secondary" } else { "text-primary" }))
+            }
             DocumentBlock::Paragraph { text } => paragraph(text),
-            DocumentBlock::Item { depth, text } => paragraph(text).pl(14.0 + (*depth).min(12) as f32 * 18.0),
+            DocumentBlock::Item { depth, text: words } => {
+                // shell.css:21442–21446: a 12px hanging bullet, not a prefix in the copied text.
+                row().w_full().min_w(0.0).items_start().pl(2.0 + *depth as f32 * 18.0)
+                    .child(text("•").font(prose).color(l.c("text-muted")).w(12.0).a11y_hidden())
+                    .child(paragraph(words).grow(1.0).min_w(0.0))
+            }
             DocumentBlock::Slide { number, title } => {
-                let words = format!("Slide {number}");
-                let label = match title.as_deref() { Some(title) => format!("{words}: {title}"), None => words };
-                paragraph(&label).role("heading").level(3).font(type_::HEADING_2)
+                let space_6 = l.t.px("space-3");
+                let title_size = size * 1.05;
+                // shell.css:21450–21470 splits the text on a line with a rule and one common baseline.
+                let mut slide = row().w_full().min_w(0.0).items_end().gap(small_gap)
+                    .mt(if seen_h3 { l.t.px("space-4") } else { small_gap })
+                    .pt(space_6)
+                    .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline"))
+                    .border_layout()
+                    .role("heading").level(3)
+                    .child(note(format!("Slide {number}")).no_wrap());
+                seen_h3 = true;
+                if let Some(title) = title {
+                    let face = rune::TextStyle { size: title_size, weight: 600.0, ..prose.lh(title_size * leading) };
+                    slide = slide.child(paragraph(title).font(face).min_w(0.0).shrink());
+                }
+                slide
             }
-            DocumentBlock::Table { rows } => {
-                let table = rows.iter().enumerate().fold(col().role("table").gap(2.0), |table, (index, cells)| {
-                    table.child(cells.iter().fold(row().role("row").gap(8.0), |line, cell| {
-                        line.child(text(cell.clone()).w(100.0).font(type_::LABEL).color(p.text).wrap_anywhere()
-                            .role(if index == 0 { "columnheader" } else { "cell" }))
-                    }))
-                });
-                col().w_full().scroll_xy().child(table)
-            }
+            DocumentBlock::Table { rows } => document_reading_table(rows, reply_size, &l),
         };
-        body = body.child(block);
+        body = body.child(block.key(format!("office-block-{idx}")));
     }
     if document.more > 0 {
         body = body.child(note(format!("{} more parts are not shown here.", document.more)));
     }
-    Some(col().grow(1.0).min_h(0.0).w_full().scroll(ScrollSpec { stick_bottom: false }).child(body))
+    body
+}
+
+/// shell.css:19045–19079. Rack literal cells at the widest unwrapped text in each column.
+fn document_reading_table(rows: &[Vec<String>], reply_size: &str, l: &crate::look::controls::Look) -> El {
+    let font = type_::reply_table(reply_size).features("'tnum' 1");
+    let header = rune::TextStyle { weight: 500.0, ..font };
+    let px = l.t.px("space-3");
+    let py = l.t.px("space-2");
+    let mut widths = vec![0.0f32; rows.iter().map(Vec::len).max().unwrap_or(0)];
+    for (index, cells) in rows.iter().enumerate() {
+        let face = if index == 0 { header } else { font };
+        for (col, cell) in cells.iter().enumerate() {
+            widths[col] = widths[col].max(rune::text::measure(cell, &[], face, None).0 + 2.0 * px);
+        }
+    }
+    let mut table = col().role("table").w(widths.iter().sum());
+    for (index, cells) in rows.iter().enumerate() {
+        let (face, ink, role) = if index == 0 {
+            (header, "text-secondary", "columnheader")
+        } else {
+            (font, "text-primary", "cell")
+        };
+        let line = cells.iter().zip(&widths).fold(row().role("row"), |line, (cell, width)| {
+            line.child(text(cell.clone()).w(*width).font(face).color(l.c(ink)).no_wrap().px(px).py(py).role(role))
+        });
+        table = table.child(line);
+        if index == 0 || index + 1 < rows.len() {
+            table = table.child(el().key(format!("rule-{index}")).w_full().h(1.0).fill(l.c("border-hairline")).a11y_hidden());
+        }
+    }
+    col().w_full().min_w(0.0).mt(py).mb(py).scroll_x().child(table)
 }
 
 fn format_workbook(book: &crate::office::Workbook) -> String {
@@ -1706,3 +1764,7 @@ mod blockers1_office_view_tests;
 #[cfg(test)]
 #[path = "messages_type_tests.rs"]
 mod messages_type_tests;
+
+#[cfg(test)]
+#[path = "document_view_port_tests.rs"]
+mod document_view_port_tests;

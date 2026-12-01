@@ -248,152 +248,61 @@ pub(super) fn poll(s: &mut State) -> bool {
 }
 
 pub(super) fn line_count_marks(added: usize, removed: usize, p: &Palette) -> El {
+    // The shared review file header inherits .lc-review__path's mono caption, shell.css:21065–21071.
+    let size = crate::look::tokens(p.dark).px("text-mono-caption");
+    line_count_marks_at(added, removed, p, size, type_::LEADING)
+}
+
+pub(super) fn line_count_marks_at(added: usize, removed: usize, p: &Palette, size: f32, leading: f32) -> El {
+    let style = rune::TextStyle { size, line_height: size * leading, ..type_::SIDEBAR_MONO_CAPTION };
+    let t = crate::look::tokens(p.dark);
+    let added_ink = t.color("diff-add-mark");
+    let removed_ink = t.color("diff-del-mark");
     if added > 0 && removed == 0 {
-        return text(changes::line_counts(added, 0)).color(p.green);
+        return text(changes::line_counts(added, 0)).font(style).color(added_ink);
     }
     if removed > 0 && added == 0 {
-        return text(changes::line_counts(0, removed)).color(p.red);
+        return text(changes::line_counts(0, removed)).font(style).color(removed_ink);
     }
     if added > 0 && removed > 0 {
         // Same zero-free words as `line_counts`, split so + is green and − is red.
         return row()
             .gap(0.0)
-            .child(text(format!("+{added}")).color(p.green))
-            .child(text(" "))
-            .child(text(format!("−{removed}")).color(p.red));
+            .child(text(format!("+{added}")).font(style).color(added_ink))
+            .child(text(" ").font(style))
+            .child(text(format!("−{removed}")).font(style).color(removed_ink));
     }
     row()
 }
-pub(super) fn code_row(
-    r: &changes::Row,
-    line: &str,
-    offset: usize,
-    highlights: &[rune_kit::syntax::Highlight],
-    marks: Option<&[changes::Span]>,
-    p: &Palette,
-) -> El {
-    use rune_kit::syntax::{Paint, Syntax};
-    // diff.ts `pairedSpans`: the bytes of `line` that changed from the line it replaced, drawn on Electron's word
-    // background (`--lc-diff-add-word`, `--lc-diff-del-word`).
-    let marked = marks.map_or((0, 0), |spans| {
-        let mut at = 0;
-        let mut range = (0, 0);
-        for span in spans {
-            if span.changed {
-                range = (at, at + span.text.len())
-            }
-            at += span.text.len();
-        }
-        range
-    });
-    let word = match (r.kind, p.dark) {
-        ('+', true) => color("#1f4029"),
-        ('+', false) => color("#c5e5cb"),
-        (_, true) => color("#4a2429"),
-        (_, false) => color("#f2c9c4"),
-    };
-    let piece = |spans: El, a: usize, b: usize, c: Color| -> El {
-        let mut spans = spans;
-        let cuts = [a, marked.0.clamp(a, b), marked.1.clamp(a, b), b];
-        for w in 0..3 {
-            let (x, y) = (cuts[w], cuts[w + 1]);
-            if x >= y || !line.is_char_boundary(x) || !line.is_char_boundary(y) {
-                continue;
-            }
-            let t = text(line[x..y].to_owned()).color(c);
-            spans = spans.child(if w == 1 { t.fill(word).radius(2.0) } else { t });
-        }
-        spans
-    };
-    let row_fill = if r.kind == '+' {
-        p.green
-    } else if r.kind == '-' {
-        p.red
-    } else {
-        p.secondary
-    };
-    let sign = match r.kind {
-        '+' => "+",
-        '-' => "−",
-        _ => "",
-    };
-    let sign_tone = match r.kind {
-        '+' => p.green,
-        '-' => p.red,
-        _ => p.secondary,
-    };
-    let mut spans = row().gap(0.0);
-    let mut cursor = 0;
-    for (range, paint) in highlights {
-        let a = range
-            .start
-            .max(offset)
-            .saturating_sub(offset)
-            .min(line.len());
-        let b = range.end.saturating_sub(offset).min(line.len());
-        if a >= b || a < cursor || !line.is_char_boundary(a) || !line.is_char_boundary(b) {
-            continue;
-        }
-        if cursor < a {
-            spans = piece(spans, cursor, a, p.text)
-        }
-        let c = match paint {
-            Paint::Color(c) => *c,
-            Paint::Kind(Syntax::Comment) => p.muted,
-            Paint::Kind(Syntax::String) => p.green,
-            Paint::Kind(Syntax::Number) => p.amber,
-            Paint::Kind(Syntax::Keyword | Syntax::Type | Syntax::Function) => {
-                if p.dark {
-                    color("#b6a1e8")
-                } else {
-                    color("#6c42a8")
-                }
-            }
-            _ => p.text,
-        };
-        spans = piece(spans, a, b, c);
-        cursor = b;
-    }
-    if cursor < line.len() {
-        spans = piece(spans, cursor, line.len(), p.text)
-    }
+/// .lc-viewer__action and .lc-viewer__close (shell.css:21167–21193).
+fn viewer_action(p: &Palette, icon: &'static rune::Icon, name: &'static str, active: bool) -> El {
+    let l = crate::look::controls::Look::new(p.dark);
     row()
-        .w_full()
-        .gap(8.0)
-        .px(6.0)
-        .py(2.0)
-        .fill(if r.kind == ' ' {
-            p.bg
-        } else {
-            row_fill.alpha(if p.dark { 0.12 } else { 0.09 })
-        })
-        .child(
-            text(format!(
-                "{:>4} {:>4}",
-                r.old.map(|n| n.to_string()).unwrap_or_default(),
-                r.new.map(|n| n.to_string()).unwrap_or_default(),
-            ))
-            .color(p.muted),
-        )
-        .child(text(sign.to_owned()).color(sign_tone))
-        .child(spans)
+        .key(format!("changes-action-{name}"))
+        .role("button")
+        .label(name)
+        .help(name)
+        .focusable(true)
+        .focus_ring(2.0, 2.0, l.c("focus-ring"))
+        .padding(3.0)
+        .radius(7.0)
+        .hover_group().hover(l.c("bg-control"))
+        .child(crate::look::controls::glyph(&l, icon, 13.0, Some(l.c(if active { "text-primary" } else { "text-muted" })))
+            .group_color(l.c("text-primary")))
 }
+
 /// ChangesPanel.tsx's head (`.lc-viewer__head`): the files toggle, the branch and the change's line counts, then More
 /// (show or hide files, collapse, expand, refresh) and Close, as icon buttons with their names.
 fn head(s: &State, p: &Palette) -> El {
     let panel = &s.changes;
     let l = crate::look::controls::Look::new(p.dark);
     let shortcut = if cfg!(target_os = "macos") { "Cmd+Shift+Y" } else { "Ctrl+Shift+Y" };
-    let files = crate::look::controls::head_icon(
-        &crate::look::icons::COLUMNS,
-        "Show files",
-        &format!("Show the files ({shortcut})"),
-    )
-    .on_press(|s: &mut State| s.changes.files = !s.changes.files)
-    .build(l.k)
-    .checked(panel.files)
-    .key("changes-files");
-    let files = if panel.files { files.fill(l.c("bg-selected")).radius(7.0) } else { files };
+    let files = viewer_action(p, &crate::look::icons::COLUMNS, "Show files", panel.files)
+        .help(format!("Show the files ({shortcut})"))
+        .on_press(|s: &mut State| s.changes.files = !s.changes.files)
+        .checked(panel.files)
+        .key("changes-files");
+    let files = if panel.files { files.fill(l.c("bg-control")) } else { files };
     let branch = match &panel.diff {
         Some(Ok(diff)) => format!("{} → {}", diff.base, diff.branch),
         _ => "Changes".into(),
@@ -401,16 +310,21 @@ fn head(s: &State, p: &Palette) -> El {
     let mut row_ = row()
         .w_full()
         .center_y()
-        .gap(10.0)
-        .pb(6.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
+        // The later .lc-viewer__head (shell.css:21152) wins over .lc-changes__head (7900).
+        .gap(6.0)
+        .px(12.0)
+        .py(8.0)
+        .key("changes-head")
+        .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout()
+        .border_layout()
         .child(files)
-        .child(text(branch).font(rune::TextStyle::new(12.0, 400.0).mono()).color(l.c("text-secondary")).shrink().truncate());
+        .child(text(branch).key("changes-branch").font(type_::BODY.mono()).color(l.c("text-secondary")).shrink().truncate());
     if let Some(Ok(diff)) = &panel.diff
         && !diff.files.is_empty()
     {
         let (a, d) = diff.files.iter().map(|f| f.counts()).fold((0, 0), |(x, y), (a, d)| (x + a, y + d));
-        row_ = row_.child(line_count_marks(a, d, p));
+        // .lc-changes__count, shell.css:7911–7914.
+        row_ = row_.child(line_count_marks_at(a, d, p, l.t.px("text-description"), type_::LEADING));
     }
     // Walk me through it: for the conversation on screen, when there is a change, and no walk shown or under way.
     if let Some((teammate, _)) = selected_conversation(s)
@@ -420,14 +334,15 @@ fn head(s: &State, p: &Palette) -> El {
         let tip = format!("{} goes through the change as its author would in a review", teammate.name);
         row_ = row_.child(rune::spacer()).child(
             row()
-                .gap(5.0)
+                .gap(6.0)
                 .center_y()
-                .py(4.0)
-                .px(8.0)
+                .py(3.0)
+                .px(9.0)
                 .radius(7.0)
-                .hover(l.c("bg-selected"))
+                .border(1.0, l.c("border-control"))
+                .hover(l.c("bg-control"))
                 .child(crate::look::controls::glyph(&l, &crate::look::icons::MESSAGE, 12.0, Some(l.c("text-secondary"))))
-                .child(text("Walk me through it").font(l.ty.control).color(l.c("text-secondary")))
+                .child(text("Walk me through it").font(type_::BODY).color(l.c("text-secondary")))
                 .key("changes-walk")
                 .role("button")
                 .label("Walk me through it")
@@ -439,18 +354,16 @@ fn head(s: &State, p: &Palette) -> El {
     }
     row_
         .child(
-            crate::look::controls::head_icon(&crate::look::icons::DOTS, "More", "More")
+            viewer_action(p, &crate::look::icons::DOTS, "More", false)
                 .on_press(|s: &mut State| s.changes.menu = !s.changes.menu)
-                .build(l.k)
                 .key("changes-more"),
         )
         .child(
-            crate::look::controls::head_icon(&crate::look::icons::CLOSE, "Close", "Close")
+            viewer_action(p, &crate::look::icons::CLOSE, "Close", false)
                 .on_press(|s: &mut State| {
                     s.changes.open = false;
                     s.changes.menu = false;
                 })
-                .build(l.k)
                 .key("changes-close"),
         )
 }
@@ -495,96 +408,99 @@ fn more_menu(s: &State, p: &Palette) -> El {
     )
 }
 
-/// A Markdown document's change as passages: old words struck (del mark) and new words marked (add mark),
-/// matching Electron's `DocumentChange.tsx`.
-fn document_change_view(file_index: usize, f: &changes::File, p: &Palette) -> El {
+/// A Markdown document's change as passages, `DocumentChange.tsx` / shell.css:21554–21608.
+fn document_change_view(file_index: usize, f: &changes::File, reply_size: &str, p: &Palette) -> El {
+    use locust_core::document_change::ChangedPassage;
+
+    let l = crate::look::controls::Look::new(p.dark);
+    let outer_pad = l.t.px("space-5");
+    let key = format!("changes-doc-{file_index}");
     let passages = locust_core::document_change::document_changes(f);
     if passages.is_empty() {
         return text("No words changed: only spacing or layout did.")
-            .color(p.muted)
+            .color(l.c("text-muted"))
             .wrap()
-            .key(format!("changes-doc-{file_index}"));
+            .px(outer_pad)
+            .pb(outer_pad)
+            .key(key);
     }
-    let del_bg = if p.dark { color("#4a2429") } else { color("#f2c9c4") };
-    let add_bg = if p.dark { color("#1f4029") } else { color("#c5e5cb") };
+
+    let prose_px = crate::look::type_::prose_px(reply_size);
+    let prose = crate::look::type_::prose(reply_size).lh(prose_px * 1.6);
+    // The final group rule overrides the earlier mono, wide tracked uppercase (shell.css:25942–25952).
+    let label = rune::TextStyle { size: 12.0, weight: 600.0, ..l.ty.body.lh(12.0 * 1.55) };
+    let card_gap = l.t.px("space-4");
+    let word = |words: String| text(words).font(prose).color(l.c("text-primary")).wrap_anywhere();
+    let marked = |words: String, idx: usize, removed: bool| {
+        let len = words.len();
+        let (kind, ground, ink) = if removed {
+            ("del", "diff-del-word", "diff-del-mark")
+        } else {
+            ("add", "diff-add-word", "diff-add-mark")
+        };
+        let word = word(words)
+            .fill(l.c(ground))
+            .color(l.c(ink))
+            .radius(3.0)
+            .px(2.0)
+            .key(format!("changes-doc-{file_index}-{kind}-{idx}"));
+        if removed { word.strike(0, len, None) } else { word }
+    };
+
     let mut list = col()
         .w_full()
-        .gap(6.0)
-        .px(8.0)
-        .py(4.0)
-        .key(format!("changes-doc-{file_index}"))
+        .gap(card_gap)
+        .px(outer_pad)
+        .pb(outer_pad)
+        .key(key)
+        .role("list")
         .label("What changed, in the document's words");
     for (idx, passage) in passages.into_iter().enumerate() {
-        let (what, mut words) = match passage {
-            locust_core::document_change::ChangedPassage::Changed {
-                before,
-                removed,
-                added,
-                after,
-            } => {
-                let mut w = row().gap(0.0).shrink();
+        let mut words = row().w_full().flex_wrap().items_start().key(format!("changes-doc-words-{file_index}-{idx}"));
+        let what = match passage {
+            ChangedPassage::Changed { before, removed, added, after } => {
                 if !before.is_empty() {
-                    w = w.child(text(before).color(p.text));
+                    words = words.child(word(before));
                 }
                 if !removed.is_empty() {
-                    w = w.child(
-                        text(removed)
-                            .color(p.red)
-                            .fill(del_bg)
-                            .radius(2.0)
-                            .px(2.0)
-                            .key(format!("changes-doc-{file_index}-del-{idx}")),
-                    );
+                    words = words.child(marked(removed, idx, true));
                 }
                 if !added.is_empty() {
-                    w = w.child(
-                        text(added)
-                            .color(p.green)
-                            .fill(add_bg)
-                            .radius(2.0)
-                            .px(2.0)
-                            .key(format!("changes-doc-{file_index}-add-{idx}")),
-                    );
+                    words = words.child(marked(added, idx, false));
                 }
                 if !after.is_empty() {
-                    w = w.child(text(after).color(p.text));
+                    words = words.child(word(after));
                 }
-                ("Changed", w)
+                "Changed"
             }
-            locust_core::document_change::ChangedPassage::Added { text: body } => {
-                let w = row().gap(0.0).shrink().child(
-                    text(body)
-                        .color(p.green)
-                        .fill(add_bg)
-                        .radius(2.0)
-                        .px(2.0)
-                        .key(format!("changes-doc-{file_index}-add-{idx}")),
-                );
-                ("Added", w)
+            ChangedPassage::Added { text: body } => {
+                words = words.child(marked(body, idx, false));
+                "Added"
             }
-            locust_core::document_change::ChangedPassage::Removed { text: body } => {
-                let w = row().gap(0.0).shrink().child(
-                    text(body)
-                        .color(p.red)
-                        .fill(del_bg)
-                        .radius(2.0)
-                        .px(2.0)
-                        .key(format!("changes-doc-{file_index}-del-{idx}")),
-                );
-                ("Removed", w)
+            ChangedPassage::Removed { text: body } => {
+                words = words.child(marked(body, idx, true));
+                "Removed"
             }
         };
-        words = words.center_y();
         list = list.child(
-            row()
+            col()
                 .w_full()
-                .gap(8.0)
-                .py(2.0)
-                .center_y()
+                .role("listitem")
+                .gap(l.t.px("space-2"))
+                // CSS's padding begins at the inside edge of its 1px border.
+                .px(outer_pad)
+                .py(card_gap)
+                .border(1.0, l.c("border-card"))
+                .border_layout()
+                .radius(l.t.px("radius-card"))
+                .fill(l.c("bg-raised"))
+                .key(format!("changes-doc-passage-{file_index}-{idx}"))
                 .child(
                     text(what)
-                        .font(rune::TextStyle::new(11.0, 500.0).mono())
-                        .color(p.muted),
+                        .self_start()
+                        .font(label)
+                        .color(l.c("text-secondary"))
+                        .key(format!("changes-doc-label-{file_index}-{idx}")),
                 )
                 .child(words),
         );
@@ -699,21 +615,80 @@ fn render_file_tree(
     for &i in &folder.files {
         let f = &files[i];
         let (a, d) = f.counts();
-        let badge = kind(&f.path);
+        let path = f.path.clone();
         let display_name = f.path.rsplit('/').next().unwrap_or(&f.path);
+        let l = crate::look::controls::Look::new(p.dark);
+        // ChangesPanel.tsx:357–373 and shell.css:7983–8014. FileTypeIcon is an activity-row detail;
+        // this tree has only a file name and counts.
         out.push(
-            row()
-                .pl(8.0 + depth as f32 * 12.0)
-                .gap(8.0)
-                .center_y()
-                .child(button(format!("{badge}  {display_name}"), p).on_press(
-                    move |s: &mut State| {
-                        s.changes.folded.remove(&i);
-                    },
-                ))
-                .child(line_count_marks(a, d, p)),
+            row().w_full().pl(20.0 + depth as f32 * 12.0).pr(8.0).py(3.0).gap(6.0).center_y()
+                .focusable(true).role("button").label(display_name.to_owned()).help(path.clone())
+                .key(format!("changes-tree-file-{i}"))
+                .hover(l.c("hover-surface"))
+                .child(text(display_name.to_owned()).font(l.ty.body).color(l.c("text-secondary")).grow(1.0).truncate())
+                .child(line_count_marks_at(a, d, p, 11.0, type_::LEADING))
+                .on_press_tx(move |s: &mut State, tx| {
+                    // A refresh can reorder rows between drawing the tree and pressing it.
+                    let Some(Ok(diff)) = &s.changes.diff else { return };
+                    let Some(active) = diff.files.iter().position(|file| file.path == path) else { return };
+                    s.changes.folded.remove(&active);
+                    tx.scroll_into_view_in("changes-diffs", format!("changes-file-{active}"));
+                }),
         );
     }
+}
+
+/// The file tree and commits occupy a 190-point rail, separate from the diff scroller (shell.css:7969–8046).
+fn changed_files(panel: &Panel, diff: &changes::Folder, p: &Palette) -> El {
+    let l = crate::look::controls::Look::new(p.dark);
+    let tree = changes::tree_of(&diff.files);
+    let mut rows = Vec::new();
+    render_file_tree(&tree, &diff.files, &panel.closed_folders, "", 0, p, &mut rows);
+    let mut files = col().w(190.0).h_full().min_h(0.0)
+        .key("changes-side")
+        .label("Changed files")
+        .border_sides([0.0, 1.0, 0.0, 0.0], l.c("border-hairline"))
+        .child(col().w_full().grow(1.0).min_h(0.0).py(4.0).key("changes-tree")
+            .scroll(ScrollSpec { stick_bottom: false }).children(rows));
+    if !diff.commits.is_empty() {
+        let commit_row = |words: String, sha: String, meta: Option<String>| {
+            let active = diff.showing == sha;
+            let mut commit = col().w_full().gap(1.0).py(5.0).px(10.0).role("button")
+                .label(words.clone()).key(format!("changes-commit-{sha}"))
+                .fill(if active { l.c("bg-control") } else { Color::TRANSPARENT })
+                .hover(l.c(if active { "bg-control" } else { "hover-surface" }))
+                .child(text(words).font(type_::BODY)
+                    .color(l.c(if active { "text-primary" } else { "text-secondary" })).truncate());
+            if let Some(meta) = meta {
+                commit = commit.child(text(meta).font(rune::TextStyle { size: 11.0, line_height: 11.0 * type_::LEADING, ..type_::LABEL.mono() }).color(l.c("text-muted")).truncate());
+            }
+            commit.on_press(move |s: &mut State| refresh(s, (sha != "all").then_some(sha.as_str())))
+        };
+        let mut commits = col().w_full().pb(4.0).key("changes-commits")
+            .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline"))
+            .child(row().w_full().py(6.0).px(10.0)
+                .child(text("Commits").font(type_::BODY).color(l.c("text-muted")))
+                .child(rune::spacer())
+                .child(text(diff.commits.len().to_string()).font(type_::BODY.mono()).color(l.c("text-muted"))))
+            .child(commit_row("All changes".into(), "all".into(), None));
+        for (sha, subject) in &diff.commits {
+            let meta = diff.commit_details.get(sha).map(|detail| format!(
+                "{} · {} · {}",
+                detail.short,
+                detail.author,
+                locust_core::home_team_state::ago_label(&detail.at, chrono::Utc::now()).unwrap_or_default(),
+            ));
+            commits = commits.child(commit_row(subject.clone(), sha.clone(), meta));
+        }
+        files = files.child(commits);
+    }
+    files
+}
+
+/// .lc-changes__note (shell.css:7964–7968).
+fn changes_note(words: impl Into<String>, p: &Palette) -> El {
+    let l = crate::look::controls::Look::new(p.dark);
+    text(words.into()).font(type_::BODY).color(l.c("text-muted")).padding(l.t.px("space-5")).wrap()
 }
 
 pub(super) fn view(s: &State, p: &Palette) -> El {
@@ -722,7 +697,8 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
     if panel.menu {
         head = head.child(more_menu(s, p));
     }
-    let mut body = col().w_full().gap(8.0);
+    let mut body = col().w_full();
+    let mut side = None;
     if let Some(result) = &panel.result {
         body = body.child(text(result.clone()).color(p.amber).wrap())
     }
@@ -766,8 +742,18 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                         .join(", ")
                 })
                 .unwrap_or_default();
+            let folder = panel.folder.clone();
+            let undo_button = button(if s.undo_job.is_pending() { "Undoing…" } else { "Undo" }, p)
+                .key(format!("changes-undo-{id}"))
+                .role("button")
+                .disabled(s.undo_job.is_pending())
+                .on_press(move |s: &mut State| {
+                    if s.changes.open && s.changes.asking.as_deref() == Some(run.as_str()) && s.changes.folder == folder {
+                        undo_turn(s, run.clone());
+                    }
+                });
             undo=undo.child(text(format!("Put back the {} this turn changed, as they were before it? A file changed since is left as it is.{}",if count==1{"1 file".into()}else{format!("{count} files")},if not.is_empty(){String::new()}else{format!(" Too large to have been kept: {not}.")})).color(p.text).wrap())
-            .child(row().w_full().gap(6.0).child(button(if s.undo_job.is_pending() { "Undoing\u{2026}" } else { "Undo" },p).key(format!("changes-undo-{id}")).on_press(move |s:&mut State| undo_turn(s, run.clone()))            ).child(button("Keep them",p).key("changes-undo-keep").on_press(|s:&mut State|s.changes.asking=None)));
+            .child(row().w_full().gap(6.0).child(undo_button).child(button("Keep them",p).key("changes-undo-keep").on_press(|s:&mut State|s.changes.asking=None)));
         } else {
             undo = undo.child(
                 button("Undo these changes", p)
@@ -778,25 +764,15 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         body = body.child(undo);
     }
     match &panel.diff {
-        Some(Err(e)) => body = body.child(text(e.clone()).color(p.muted).wrap()),
+        Some(Err(e)) => body = body.child(changes_note(e.clone(), p)),
         Some(Ok(diff)) => {
             if diff.files.is_empty() {
                 body = body.child(
-                    text(changes::empty_diff_words(diff.commits.len()).to_owned())
-                        .color(p.muted)
-                        .wrap(),
+                    changes_note(changes::empty_diff_words(diff.commits.len()), p),
                 )
             }
-            if !diff.commits.is_empty() {
-                body =
-                    body.child(button("All changes", p).on_press(|s: &mut State| refresh(s, None)));
-                for (sha, subject) in &diff.commits {
-                    let sha = sha.clone();
-                    body = body.child(
-                        button(subject.clone(), p)
-                            .on_press(move |s: &mut State| refresh(s, Some(&sha))),
-                    )
-                }
+            if panel.files {
+                side = Some(changed_files(panel, diff, p));
             }
             let teammate = selected_conversation(s).map_or_else(|| "Your teammate".to_owned(), |(t, _)| t.name.clone());
             match &panel.walk {
@@ -810,12 +786,15 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                 Some(Walk::Shown(walk)) => {
                     let l = crate::look::controls::Look::new(p.dark);
                     body = body.child(
-                        col()
+                        col().w_full().padding(12.0).child(col()
                             .w_full()
                             .gap(6.0)
-                            .padding(10.0)
-                            .radius(8.0)
-                            .fill(l.c("hover-surface"))
+                            .px(14.0)
+                            .py(12.0)
+                            .radius(l.t.px("radius-card"))
+                            .border(1.0, l.c("border-card"))
+                            .border_layout()
+                            .fill(l.c("bg-raised"))
                             .key("changes-walkthrough")
                             .role("status")
                             .label("Walkthrough")
@@ -823,7 +802,9 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                                 row()
                                     .w_full()
                                     .center_y()
-                                    .child(text(format!("{teammate}\u{2019}s walkthrough")).font(l.ty.control).color(l.c("text-secondary")))
+                                    .child(text(format!("{teammate}\u{2019}s walkthrough"))
+                                        .font(rune::TextStyle { size: 10.5, ..type_::LABEL.mono() }.tracking(10.5 * 0.14))
+                                        .text_case(rune::TextCase::Uppercase).color(l.c("text-muted")))
                                     .child(rune::spacer())
                                     .child(
                                         crate::look::controls::head_icon(&crate::look::icons::CLOSE, "Close the walkthrough", "Close the walkthrough")
@@ -833,16 +814,9 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                                             .key("changes-walk-close"),
                                     ),
                             )
-                            .child(text(walk.summary.clone()).color(l.c("text-primary")).wrap()),
+                            .child(text(walk.summary.clone()).font(type_::REPLY_LIST).color(l.c("text-primary")).wrap()),
+                        ),
                     );
-                }
-            }
-            if panel.files {
-                let tree = changes::tree_of(&diff.files);
-                let mut rows = Vec::new();
-                render_file_tree(&tree, &diff.files, &panel.closed_folders, "", 0, p, &mut rows);
-                for item in rows {
-                    body = body.child(item);
                 }
             }
             let shown = match &panel.walk {
@@ -850,28 +824,37 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                 _ => None,
             };
             let paths: Vec<&str> = diff.files.iter().map(|f| f.path.as_str()).collect();
-            for i in locust_core::walkthrough::reading_order(&paths, shown) {
+            for (position, i) in locust_core::walkthrough::reading_order(&paths, shown).into_iter().enumerate() {
                 let f = &diff.files[i];
                 let (a, d) = f.counts();
                 let open = !panel.folded.contains(&i);
-                // The file's head (`.lc-changes__file`): a chevron that folds it, its path in the code face, how it
-                // changed, its line counts, and a copy button at the right.
+                // .lc-changes__filehead, .lc-changes__filename and .lc-changes__filedir (shell.css:8171–8201).
                 let l = crate::look::controls::Look::new(p.dark);
                 let chevron = if open { &crate::look::icons::CHEVRON_DOWN } else { &crate::look::icons::CHEVRON_RIGHT };
+                let (folder, name) = f.path.rsplit_once('/').unwrap_or(("", f.path.as_str()));
                 let mut file_head = row()
                     .w_full()
-                    .gap(8.0)
+                    .gap(6.0)
                     .py(6.0)
-                    .px(8.0)
+                    .px(10.0)
                     .center_y()
-                    .radius(7.0)
-                    .fill(l.c("hover-surface"))
-                    .child(crate::look::controls::glyph(&l, chevron, 12.0, Some(l.c("text-muted"))))
-                    .child(text(f.path.clone()).font(rune::TextStyle::new(12.0, 500.0).mono()).color(l.c("text-primary")).shrink().truncate())
-                    .child(text(f.status.to_lowercase()).font(l.ty.body).color(l.c("text-muted")))
-                    .child(line_count_marks(a, d, p))
+                    .sticky_top(0.0)
+                    .fill(l.c("bg-chrome"))
+                    .border_layout()
+                    .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
+                    .border_layout()
+                    .child(crate::look::controls::glyph(&l, chevron, 12.0, Some(l.c("text-primary"))))
+                    .child(text(name.to_owned()).font(type_::TITLE.lh(type_::BODY.line_height)).color(l.c("text-primary")).truncate());
+                if !folder.is_empty() {
+                    file_head = file_head.child(
+                        text(folder.to_owned()).font(rune::TextStyle { size: 11.0, line_height: 11.0 * type_::LEADING, ..type_::LABEL.mono() }).color(l.c("text-muted")).shrink().truncate(),
+                    );
+                }
+                let file_head = file_head
                     .child(rune::spacer())
+                    .child(line_count_marks_at(a, d, p, 11.0, type_::LEADING))
                     .key(format!("changes-file-{i}"))
+                    .expanded(open)
                     .role("button")
                     .label(format!("{} · {}", f.path, f.status))
                     .on_press(move |s: &mut State| {
@@ -879,48 +862,40 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                             s.changes.folded.insert(i);
                         }
                     });
-                if open && f.status != "DELETED" {
-                    let folder = panel.folder.clone();
-                    let path = f.path.clone();
-                    file_head = file_head.child(
-                        crate::look::controls::head_icon(&crate::look::icons::COPY, &format!("Copy {}", f.path), "Copy the file")
-                            .control_size(rune_kit::ControlSize::Small)
-                            .on_press_tx(move |s: &mut State, tx| {
-                                let target = reply_actions::FileTarget { path: path.clone(), start: 1, end: 1 };
-                                match reply_actions::read_file(&folder, &target) {
-                                    Ok(body) => reply_actions::request_copy(tx, body),
-                                    Err(e) => s.changes.result = Some(e),
-                                }
-                            })
-                            .build(l.k),
-                    );
+                let mut file = col().w_full().child(file_head);
+                if position > 0 {
+                    file = file.border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline"));
                 }
-                let mut file = col().w_full().gap(4.0).child(file_head);
                 // Walked through: its place in the reading and its note, with what to check there.
                 if let Some(walk) = shown
                     && let Some((order, note)) = locust_core::walkthrough::note_on(walk, &f.path)
                 {
                     let l = crate::look::controls::Look::new(p.dark);
-                    let mut words = col().gap(3.0).shrink().child(text(note.why.clone()).color(l.c("text-primary")).wrap());
+                    let mut words = col().gap(4.0).shrink().child(
+                        text(note.why.clone()).font(type_::BODY).color(l.c("text-secondary")).wrap(),
+                    );
                     if let Some(check) = &note.check {
                         words = words.child(
                             row()
                                 .gap(6.0)
-                                .child(text("Check").font(l.ty.control).color(l.c("text-secondary")))
-                                .child(text(check.clone()).color(l.c("text-secondary")).wrap().shrink()),
+                                .child(text("Check").font(rune::TextStyle { weight: 500.0, ..type_::BODY }).color(l.c("amber-text")))
+                                .child(text(check.clone()).font(type_::BODY).color(l.c("text-muted")).wrap().shrink()),
                         );
                     }
                     file = file.child(
                         row()
                             .w_full()
-                            .gap(8.0)
-                            .px(8.0)
+                            .gap(10.0)
+                            .px(12.0)
+                            .py(10.0)
+                            .fill(l.c("bg-raised"))
+                            .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
                             .key(format!("changes-why-{i}"))
                             .child(
-                                text(order.to_string())
-                                    .font(rune::TextStyle::new(11.0, 500.0).mono())
-                                    .color(l.c("text-muted"))
-                                    .label(format!("Read it {order} of {}", walk.files.len())),
+                                row().w(18.0).h(18.0).center().radius(9.0).fill(l.c("bg-control"))
+                                    .key(format!("changes-order-{i}"))
+                                    .label(format!("Read it {order} of {}", walk.files.len()))
+                                    .child(text(order.to_string()).font(rune::TextStyle { size: 11.0, line_height: 11.0 * type_::LEADING, ..type_::LABEL.mono() }).color(l.c("text-secondary"))),
                             )
                             .child(words),
                     );
@@ -1022,14 +997,14 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                                 }
                                 file = file.child(note_row);
                                 if is_doc && !panel.as_lines.contains(&i) {
-                                    file = file.child(document_change_view(i, &version.file, p));
+                                    file = file.child(document_change_view(i, &version.file, &s.settings_panel.settings.reply_size, p));
                                 } else {
                                     for h in &version.file.hunks {
                                         file = file.child(
                                             text(format!("{} {}", h.range(), h.heading)).color(p.muted),
                                         );
                                         for r in &h.rows {
-                                            file = file.child(code_row(r, &r.text, 0, &[], None, p));
+                                            file = file.child(crate::diff_view::code_row(r, &r.text, 0, &[], None, p));
                                         }
                                     }
                                 }
@@ -1038,7 +1013,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                     } else {
                         let show_words = is_doc && !panel.as_lines.contains(&i);
                         if show_words {
-                            file = file.child(document_change_view(i, f, p));
+                            file = file.child(document_change_view(i, f, &s.settings_panel.settings.reply_size, p));
                             file = file.child(
                                 button("Show the lines that changed", p)
                                     .key(format!("changes-doc-lines-{i}"))
@@ -1074,77 +1049,30 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             }
             if diff.truncated {
                 body = body.child(
-                    text("The rest is too large to show here. Your own git has all of it.")
-                        .color(p.amber)
-                        .wrap(),
+                    changes_note("The rest is too large to show here. Your own git has all of it.", p),
                 );
             }
         }
-        None => body = body.child(text("Reading the folder’s changes…").color(p.muted)),
+        None => body = body.child(changes_note("Reading the folder’s changes…", p)),
     }
+    let mut content = row().w_full().grow(1.0).min_h(0.0);
+    if let Some(side) = side {
+        content = content.child(side);
+    }
+    let l = crate::look::controls::Look::new(p.dark);
+    // .lc-viewer, shell.css:20883–20902; the host still controls which pane contains it.
     col()
+        .key("changes-panel")
         .grow(1.0)
         .min_w(0.0)
         .h_full()
-        .padding(16.0)
-        .gap(12.0)
+        .fill(l.c("bg-chrome"))
+        .border_sides([0.0, 0.0, 0.0, 1.0], l.c("border-hairline"))
+        .border_layout()
         .child(head)
-        .child(body.grow(1.0).min_h(0.0).scroll(ScrollSpec {
-            stick_bottom: false,
-        }))
-}
-fn kind(path: &str) -> &'static str {
-    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-    let Some((stem, ext)) = name.rsplit_once('.') else {
-        return "▫";
-    };
-    if stem.is_empty() {
-        return "▫";
-    }
-    match ext.to_lowercase().as_str() {
-        "js" => "JS",
-        "mjs" => "JS",
-        "cjs" => "JS",
-        "jsx" => "JS",
-        "ts" => "TS",
-        "mts" => "TS",
-        "cts" => "TS",
-        "tsx" => "TS",
-        "py" => "PY",
-        "rs" => "RS",
-        "go" => "GO",
-        "java" => "JV",
-        "kt" => "KT",
-        "swift" => "SW",
-        "rb" => "RB",
-        "php" => "PH",
-        "cs" => "C#",
-        "c" => "C",
-        "h" => "H",
-        "cpp" => "C+",
-        "hpp" => "H+",
-        "html" => "<>",
-        "htm" => "<>",
-        "vue" => "V",
-        "svelte" => "S",
-        "css" => "#",
-        "scss" => "#",
-        "sass" => "#",
-        "json" => "{}",
-        "jsonl" => "{}",
-        "yml" => "YM",
-        "yaml" => "YM",
-        "toml" => "TM",
-        "sh" => "$",
-        "bash" => "$",
-        "ps1" => "$",
-        "bat" => "$",
-        "cmd" => "$",
-        "sql" => "SQ",
-        "md" | "mdx" | "txt" | "rst" | "csv" | "log" => "▤",
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "ico" | "bmp" | "avif" => "▧",
-        _ => "▫",
-    }
+        .child(content.child(
+            body.key("changes-diffs").grow(1.0).min_w(0.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }),
+        ))
 }
 pub(super) fn scene(s: &mut State) {
     team_scene(s);
@@ -1308,3 +1236,19 @@ mod file_versions_strip_tests;
 #[cfg(test)]
 #[path = "changes_files_highlight_tests.rs"]
 mod changes_files_highlight_tests;
+
+#[cfg(test)]
+#[path = "changes_panel_port_tests.rs"]
+mod port_tests;
+
+#[cfg(test)]
+#[path = "line_counts_ported_tests.rs"]
+mod line_counts_ported_tests;
+
+#[cfg(test)]
+#[path = "document_change_port_tests.rs"]
+mod document_change_port_tests;
+
+#[cfg(test)]
+#[path = "changes_tree_file_ported_tests.rs"]
+mod changes_tree_file_ported_tests;
