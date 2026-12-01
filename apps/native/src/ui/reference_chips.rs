@@ -31,11 +31,20 @@ pub(super) fn poll(s: &mut State) -> bool {
     s.reference_work.github = false;
     s.reference_work.busy = false;
     s.reference_work.repository = TextEdit::default();
+    s.reference_work.epoch = s.reference_work.epoch.wrapping_add(1);
+    read_list(s);
+    true
+}
+
+fn read_list(s: &mut State) {
+    s.reference_note = None;
+    s.reference_work.load_failed = false;
     s.reference_work.cwd = conversation_now(s).zip(s.data.clone()).and_then(|(id, store)| references::cwd(&store, &id));
     s.reference_items = match (conversation_now(s), s.data.as_ref()) {
         (Some(id), Some(store)) => match references::select(store, Some(&id), None) {
             Ok(items) => items,
             Err(why) => {
+                s.reference_work.load_failed = true;
                 s.reference_note = Some(why);
                 Vec::new()
             }
@@ -43,7 +52,6 @@ pub(super) fn poll(s: &mut State) -> bool {
         _ => Vec::new(),
     };
     refresh(s);
-    true
 }
 
 /// The ids a send passes: the chips on screen.
@@ -51,41 +59,117 @@ pub(super) fn ids(s: &State) -> Vec<String> {
     s.reference_items.iter().map(|i| i.id.clone()).collect()
 }
 
-/// A conversation's chips are saved as they change (set); a new conversation's wait for its first turn.
-fn save(s: &mut State) {
-    let (Some(id), Some(store)) = (conversation_now(s), s.data.clone()) else { return };
-    if let Err(why) = references::set(&store, &id, &ids(s)) {
-        s.reference_note = Some(why);
+/// The owner and generation of a drawn control. The cached poll key alone can be one frame behind.
+#[derive(Clone, PartialEq, Eq)]
+struct Target {
+    key: Option<String>,
+    epoch: u64,
+}
+
+impl Target {
+    fn read(s: &State) -> Self {
+        Self { key: key_now(s), epoch: s.reference_work.epoch }
+    }
+
+    fn current(&self, s: &State) -> bool {
+        *self == Self::read(s)
+            && (s.references_key.is_empty() || self.key.as_deref() == Some(s.references_key.as_str()))
     }
 }
 
-fn add_folder(s: &mut State, tx: &mut Tx) {
-    if s.reference_work.busy || s.reference_items.len() >= references::MAX {
+fn available(s: &State, owner: &Target) -> bool {
+    owner.current(s)
+        && s.reference_picker
+        && !s.reference_work.busy
+        && !s.reference_work.load_failed
+        && s.reference_items.len() < references::MAX
+}
+
+/// Saved conversations keep the new list first. No chip disappears if the list cannot be saved.
+fn change(s: &mut State, next: Vec<references::Item>) -> Result<(), String> {
+    if let Some(id) = conversation_now(s) {
+        let store = s.data.as_ref().ok_or("References could not be saved. Nothing was sent.")?;
+        let next_ids = next.iter().map(|item| item.id.clone()).collect::<Vec<_>>();
+        references::set(store, &id, &next_ids)?;
+    }
+    s.reference_items = next;
+    Ok(())
+}
+
+fn kept_add(s: &mut State, item: references::Item) {
+    let mut next = s.reference_items.clone();
+    next.push(item.clone());
+    match change(s, next) {
+        Ok(()) => {
+            s.reference_picker = false;
+            s.reference_work.github = false;
+            s.reference_work.repository = TextEdit::default();
+            s.reference_note = None;
+        }
+        Err(why) => {
+            if let Some(store) = &s.data {
+                let _ = references::discard(store, &item.id);
+            }
+            s.reference_note = Some(why);
+        }
+    }
+}
+
+fn add_folder(s: &mut State, tx: &mut Tx, owner: &Target) {
+    if !available(s, owner) {
         return;
     }
+    s.reference_work.epoch = s.reference_work.epoch.wrapping_add(1);
+    let owner = Target::read(s);
+    begin_add(s);
     let options = rune::FileDialogOptions { title: "Add a reference folder".into(), ..Default::default() };
-    tx.open_folder(options, |s: &mut State, answer, _tx| {
-        let Ok(Some(path)) = answer else { return };
-        let Some(store) = s.data.clone() else { return };
-        match references::add_folder(&store, &path) {
-            Ok(item) => {
-                if s.reference_items.len() < references::MAX {
-                    s.reference_items.push(item);
-                    s.reference_picker = false;
-                    s.reference_note = None;
-                    save(s);
-                }
+    tx.open_folder(options, move |s: &mut State, answer, _tx| {
+        if !owner.current(s) {
+            return;
+        }
+        s.reference_work.busy = false;
+        let path = match answer {
+            Ok(Some(path)) => path,
+            Ok(None) => return,
+            Err(_) => {
+                s.reference_note = Some("The reference could not be added. Nothing was sent.".into());
+                return;
             }
+        };
+        let Some(store) = s.data.as_ref() else {
+            s.reference_note = Some("References are not available yet. Nothing was added.".into());
+            return;
+        };
+        if s.reference_items.len() >= references::MAX || s.reference_work.load_failed {
+            return;
+        }
+        match references::add_folder(store, &path) {
+            Ok(item) => kept_add(s, item),
             Err(why) => s.reference_note = Some(why),
         }
     });
 }
 
-fn remove(s: &mut State, id: &str) {
-    s.reference_items.retain(|i| i.id != id);
-    save(s);
-    if let Some(store) = s.data.clone()
-        && let Err(why) = references::discard(&store, id)
+fn begin_add(s: &mut State) {
+    s.reference_work.busy = true;
+    s.reference_note = None;
+}
+
+fn remove(s: &mut State, owner: &Target, id: &str, path: &str) {
+    if !owner.current(s) || s.reference_work.busy
+        || !s.reference_items.iter().any(|item| item.id == id && item.path == path)
+    {
+        return;
+    }
+    let mut next = s.reference_items.clone();
+    next.retain(|i| i.id != id);
+    s.reference_work.epoch = s.reference_work.epoch.wrapping_add(1);
+    if let Err(why) = change(s, next) {
+        s.reference_note = Some(why);
+        return;
+    }
+    if let Some(store) = s.data.as_ref()
+        && let Err(why) = references::discard(store, id)
     {
         s.reference_note = Some(why);
     }
@@ -98,11 +182,15 @@ pub(super) fn folder_menu(s: &State, l: &crate::look::controls::Look) -> Option<
         return None;
     }
     use crate::thread_view::{menu_card, menu_item, FOLDER_MENU_W};
+    let owner = Target::read(s);
     let add = menu_item(l, "folder-menu-reference", "Add a reference...", Some(("Read another folder or GitHub repository", l.c("text-muted"))), false, true)
         .role("menuitem")
-        .on_press(|s: &mut State| {
-            s.reference_menu = false;
-            s.reference_picker = true;
+        .on_press(move |s: &mut State| {
+            if s.reference_menu && owner.current(s) {
+                s.reference_menu = false;
+                s.reference_work.github = false;
+                s.reference_picker = true;
+            }
         });
     let choose = menu_item(l, "folder-menu-choose", "Choose a folder...", None, false, true)
         .role("menuitem")
@@ -113,94 +201,137 @@ pub(super) fn folder_menu(s: &State, l: &crate::look::controls::Look) -> Option<
     Some(menu_card(l, "folder-menu", FOLDER_MENU_W, "folder-chip").label("Work in folder").child(add).child(choose))
 }
 
-/// The picker and the chips, above the message box. None when there is nothing to show.
+/// ReferenceChips.tsx:94–97; shell.css:21845–21875. This uses the same ring, top highlight and paddings as the
+/// composer chips without changing the composer or the shared controls for this picker.
+fn picker_button(l: &crate::look::controls::Look, words: &str, with_folder: bool, disabled: bool) -> El {
+    let ring = rune::Shadow { spread: 1.0, color: l.c("chip-ring"), inset: true, ..rune::Shadow::default() };
+    let top = rune::Shadow { y: 1.0, color: l.c("chip-highlight"), inset: true, ..rune::Shadow::default() };
+    let pill = row().h(36.0).pl(11.0).pr(14.0).center_y().gap(6.0).radius(50.0)
+        .fill(l.c("chip-bg")).box_shadow(ring).box_shadow(top)
+        .focusable(!disabled).disabled(disabled).role("button")
+        .focus_ring(2.0, 2.0, l.c("lime-border-strong")).label(words.to_owned());
+    let pill = if disabled {
+        pill.opacity(0.5)
+    } else {
+        let rest = l.c("chip-bg");
+        let hover = l.c("chip-bg-hover");
+        // Rune composites hover over the fill; CSS replaces it.
+        let hover = if rest.a < 1.0 && hover.a > rest.a {
+            let a = (hover.a - rest.a) / (1.0 - rest.a);
+            let channel = |w: f32, u: f32| ((w * hover.a - u * rest.a * (1.0 - a)) / a).clamp(0.0, 1.0);
+            Color { r: channel(hover.r, rest.r), g: channel(hover.g, rest.g), b: channel(hover.b, rest.b), a }
+        } else {
+            hover
+        };
+        pill.hover(hover)
+    };
+    let pill = if with_folder {
+        pill.child(crate::look::controls::glyph(l, &crate::look::icons::FOLDER, 13.0, Some(l.c("chip-text")))
+            .key("reference-folder-icon"))
+    } else {
+        pill
+    };
+    pill.child(text(words.to_owned()).font(type_::CHIP_BUTTON).color(l.c("chip-text")))
+}
+
+fn reference_note(l: &crate::look::controls::Look, words: impl Into<String>) -> El {
+    // shell.css:25011 (10.5px, UI face, inherited line height).
+    text(words.into()).font(label_font(l)).color(l.c("text-muted")).wrap()
+}
+
+fn label_font(l: &crate::look::controls::Look) -> rune::TextStyle {
+    let size = l.t.px("text-mono-label");
+    rune::TextStyle { size, ..type_::LABEL }.lh(size * type_::LEADING)
+}
+
+/// The picker and the chips beside the message box. Its mount is owned by thread_view.rs.
 pub(super) fn view(s: &State, l: &crate::look::controls::Look, teammate: &Teammate) -> Option<El> {
-    if !s.reference_picker && s.reference_items.is_empty() && s.reference_note.is_none() {
+    if !s.reference_picker && s.reference_items.is_empty() && s.reference_note.is_none() && !s.reference_work.busy {
         return None;
     }
-    let mut out = col().w_full().gap(6.0);
-    let edge = |e: El| e.radius(l.t.px("radius-control")).border(1.0, l.c("border-control")).fill(l.c("hover-surface"));
+    let owner = Target::read(s);
+    let gap = l.t.px("space-2");
+    let inset = l.t.px("space-3");
+    let body = type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING);
+    let edge = |e: El| e.radius(l.t.px("radius-control")).border(1.0, l.c("border-control"))
+        .border_layout().fill(l.c("hover-surface"));
+    let caption = |words: &str| text(words.to_owned()).font(body).color(l.c("text-muted")).wrap().mt(gap).mb(gap);
+    let mut out = col().w_full().key("conversation-reference-panel");
     if s.reference_picker {
         let mut picker = col()
+            .key("reference-picker")
+            .role("group")
+            .label("Add a reference")
             .w_full()
-            .gap(8.0)
-            .padding(10.0)
+            .mt(gap).mb(gap).padding(inset)
             .child(
-                row()
-                    .w_full()
-                    .center_y()
-                    .child(text("Add a reference").font(l.ty.control).color(l.c("text-primary")))
+                row().w_full().center_y()
+                    .child(text("Add a reference").font(body).color(l.c("text-primary")))
                     .child(rune::spacer())
                     .child(
-                        crate::look::controls::glyph(l, &crate::look::icons::CLOSE, 12.0, Some(l.c("text-muted")))
-                            .padding(4.0)
-                            .role("button")
-                            .label("Close reference picker")
-                            .on_press(|s: &mut State| s.reference_picker = false),
+                        reference_icon_button(l, "Close reference picker", false)
+                            .key("reference-picker-close")
+                            .on_press({
+                                let owner = owner.clone();
+                                move |s: &mut State| if owner.current(s) { s.reference_picker = false; }
+                            }),
                     ),
             )
-            .child(text("Another folder to read alongside this conversation. Your chosen mode stays the same.").font(l.ty.body).color(l.c("text-secondary")).wrap());
+            .child(caption("Another folder to read alongside this conversation. Your chosen mode stays the same."));
         picker = if s.reference_items.len() >= references::MAX {
-            picker.child(text("Five references are attached. Remove one to add another.").font(l.ty.body).color(l.c("text-muted")))
+            picker.child(caption("Five references are attached. Remove one to add another."))
         } else {
-            let busy = s.reference_work.busy;
-            let choices = row()
-                .gap(6.0)
-                .child(
-                    crate::look::controls::button(l, "Folder on this computer", crate::look::controls::Tone::Neutral, busy)
-                        .key("reference-add-folder")
-                        .on_press_tx(|s: &mut State, tx: &mut Tx| add_folder(s, tx)),
-                )
-                .child(
-                    crate::look::controls::button(l, "GitHub repository", crate::look::controls::Tone::Neutral, busy)
-                        .key("reference-github")
-                        .on_press(|s: &mut State| s.reference_work.github = true),
-                );
+            let busy = !available(s, &owner);
+            let folder = picker_button(l, "Folder on this computer", true, busy).key("reference-add-folder");
+            let github = picker_button(l, "GitHub repository", false, busy).key("reference-github");
+            let choices = row().gap(inset).flex_wrap()
+                .child(if busy { folder } else { folder.on_press_tx({
+                    let owner = owner.clone();
+                    move |s: &mut State, tx: &mut Tx| add_folder(s, tx, &owner)
+                }) })
+                .child(if busy { github } else { github.on_press({
+                    let owner = owner.clone();
+                    move |s: &mut State| if available(s, &owner) { show_github(s); }
+                }) });
             picker = picker.child(choices);
             if s.reference_work.github {
                 let empty = s.reference_work.repository.text.trim().is_empty();
+                let add = picker_button(l, "Add repository", false, busy || empty).key("reference-add-repository");
                 picker = picker.child(
-                    col()
-                        .w_full()
-                        .gap(6.0)
-                        .child(text("GitHub repository").font(l.ty.body).color(l.c("text-secondary")))
+                    col().w_full().mt(inset).items_start()
                         .child(
-                            row()
-                                .w_full()
-                                .gap(6.0)
-                                .center_y()
+                            col().w_full().gap(gap)
+                                .child(text("GitHub repository").font(body).color(l.c("text-primary")))
                                 .child(
-                                    text_input(&s.reference_work.repository, l.ty.control)
+                                    text_input(&s.reference_work.repository, body)
                                         .key("reference-repository")
                                         .label("GitHub reference repository")
-                                        .grow(1.0)
+                                        .w_full().min_w(0.0)
                                         .color(l.c("text-primary"))
                                         .placeholder("owner/repo or https://github.com/owner/repo", l.c("text-faint"))
-                                        .fill(l.c("bg-raised"))
-                                        .padding(8.0)
-                                        .radius(l.t.px("radius-button"))
-                                        .on_input_key(|s: &mut State, key: &KeyEvent, _: &mut Tx| {
-                                            if key.key == Key::Enter {
-                                                add_github(s);
-                                                true
-                                            } else {
-                                                false
+                                        .fill(Color::TRANSPARENT)
+                                        .padding(gap)
+                                        .border(1.0, l.c("border-control")).border_layout()
+                                        .radius(l.t.px("radius-control"))
+                                        .on_input_key({
+                                            let owner = owner.clone();
+                                            move |s: &mut State, key: &KeyEvent, _: &mut Tx| {
+                                                if key.key == Key::Enter {
+                                                    add_github(s, &owner);
+                                                    true
+                                                } else {
+                                                    false
+                                                }
                                             }
                                         })
                                         .on_edit(|s: &mut State| &mut s.reference_work.repository),
-                                )
-                                .child(
-                                    crate::look::controls::button(l, "Add repository", crate::look::controls::Tone::Neutral, busy || empty)
-                                        .key("reference-add-repository")
-                                        .on_press(add_github),
                                 ),
                         )
-                        .child(
-                            text("A shallow copy, up to 500 MB, kept on this computer. Private repositories use your gh sign-in; Locust never signs you in.")
-                                .font(l.ty.body)
-                                .color(l.c("text-muted"))
-                                .wrap(),
-                        ),
+                        .child(if busy || empty { add } else { add.on_press({
+                            let owner = owner.clone();
+                            move |s: &mut State| add_github(s, &owner)
+                        }) }.mt(inset))
+                        .child(caption("A shallow copy, up to 500 MB, kept on this computer. Private repositories use your gh sign-in; Locust never signs you in.")),
                 );
             }
             picker
@@ -208,16 +339,26 @@ pub(super) fn view(s: &State, l: &crate::look::controls::Look, teammate: &Teamma
         out = out.child(edge(picker));
     }
     if s.reference_work.busy {
-        out = out.child(text("Adding reference…").font(l.ty.mono).color(l.c("text-muted")).role("status"));
+        out = out.child(reference_note(l, "Adding reference…").role("status").key("reference-status"));
     }
     if let Some(note) = &s.reference_note {
-        out = out.child(text(note.clone()).font(l.ty.mono).color(l.c("text-muted")));
+        out = out.child(reference_note(l, note.clone()).role("alert").key("reference-error"));
+    }
+    if s.reference_work.load_failed {
+        out = out.child(row().key("reference-retry").self_start().role("button").focusable(true)
+            .label("Retry references").child(text("Retry references").font(body).color(l.c("text-primary")))
+            .on_press({
+                let owner = owner.clone();
+                move |s: &mut State| if owner.current(s) && s.reference_work.load_failed && !s.reference_work.busy {
+                    read_list(s);
+                }
+            }));
     }
     if !s.reference_items.is_empty() {
         let runtime = teammate.runtime.as_deref().unwrap_or("codex");
-        let mut chips = row().w_full().gap(6.0).flex_wrap();
+        let mut chips = row().w_full().gap(gap).py(gap).flex_wrap()
+            .role("group").label("Conversation references");
         for item in &s.reference_items {
-            // Against the folder this conversation's turns stood in, when it has one (Electron's hostCwd).
             let folder = s.reference_work.cwd.as_deref().or(teammate.folder.as_deref());
             let (include, note) = references::access(runtime, &teammate.runs_in, &item.path, folder, false);
             let note = match &item.problem {
@@ -225,43 +366,45 @@ pub(super) fn view(s: &State, l: &crate::look::controls::Look, teammate: &Teamma
                 None => note.to_owned(),
             };
             let id = item.id.clone();
-            let mut chip = row()
-                .gap(6.0)
-                .py(4.0)
-                .pl(8.0)
-                .pr(2.0)
-                .center_y()
+            let path = item.path.clone();
+            let busy = s.reference_work.busy || !owner.current(s);
+            let remove_button = reference_icon_button(l, &format!("Remove reference {}", item.name), busy)
+                .key(format!("reference-remove-{}", item.id));
+            let chip = row().key(format!("reference-chip-{}", item.id))
+                .gap(gap).padding(gap).min_w(0.0).center_y()
                 .child(crate::look::controls::glyph(l, &crate::look::icons::FOLDER, 12.0, Some(l.c("text-muted"))))
                 .child(
-                    col()
-                        .gap(2.0)
-                        .child(text(item.name.clone()).font(l.ty.mono).color(l.c("text-primary")))
-                        .child(text(note).font(l.ty.mono).color(l.c("text-muted"))),
+                    col().gap(2.0).min_w(0.0).shrink()
+                        .child(text(item.name.clone()).font(label_font(l).mono()).color(l.c("text-primary")).wrap())
+                        .child(reference_note(l, note)),
                 )
-                .child(
-                    crate::look::controls::glyph(l, &crate::look::icons::CLOSE, 12.0, Some(l.c("text-muted")))
-                        .padding(6.0)
-                        .role("button")
-                        .label(format!("Remove reference {}", item.name))
-                        .on_press(move |s: &mut State| remove(s, &id)),
-                )
-                .label(item.path.clone());
-            chip = edge(chip);
-            // `.is-unavailable`: a reference this mode leaves out is drawn dashed in Electron; here, faded.
-            if !include {
-                chip = chip.opacity(0.6);
-            }
-            chips = chips.child(chip);
+                .child(if busy { remove_button } else { remove_button.on_press({
+                    let owner = owner.clone();
+                    move |s: &mut State| remove(s, &owner, &id, &path)
+                }) })
+                .help(item.path.clone());
+            let chip = edge(chip);
+            // CSS leaves the words and controls at the same opacity on the unavailable chip.
+            chips = chips.child(if include { chip } else { chip.border_dash(3.0, 2.0) });
         }
         out = out.child(chips);
     }
     Some(out)
 }
 
+fn reference_icon_button(l: &crate::look::controls::Look, title: &str, disabled: bool) -> El {
+    // The 12px SVG is centered in the inherited line box, before the 4px button padding.
+    let line = type_::BODY_INHERITED.size * type_::LEADING;
+    row().padding(l.t.px("space-2")).center().role("button").label(title.to_owned())
+        .focusable(!disabled).disabled(disabled)
+        .child(row().h(line).center_y()
+            .child(crate::look::controls::glyph(l, &crate::look::icons::CLOSE, 12.0, Some(l.c("text-muted")))))
+}
+
 /// What a download answers, on its own thread: the chips' key it was asked for, and the copy or why not.
-pub(crate) enum Answer {
-    Listed(String, Result<Vec<references::Item>, String>),
-    Added(String, Result<references::Item, String>),
+enum Answer {
+    Listed(Target, Result<Vec<references::Item>, String>),
+    Added(Target, Result<references::Item, String>),
 }
 
 /// The GitHub half of the picker: the box, a download running, and where its answers arrive.
@@ -269,6 +412,8 @@ pub(crate) struct Work {
     pub(crate) github: bool,
     pub(crate) repository: TextEdit,
     pub(crate) busy: bool,
+    load_failed: bool,
+    epoch: u64,
     /// The folder this conversation's turns stood in (references.cwd), which the chips' notes are worked out against.
     pub(crate) cwd: Option<String>,
     tx: std::sync::mpsc::Sender<Answer>,
@@ -278,7 +423,7 @@ pub(crate) struct Work {
 impl Default for Work {
     fn default() -> Self {
         let (tx, rx) = std::sync::mpsc::channel();
-        Work { github: false, repository: TextEdit::default(), busy: false, cwd: None, tx, rx }
+        Work { github: false, repository: TextEdit::default(), busy: false, load_failed: false, epoch: 0, cwd: None, tx, rx }
     }
 }
 
@@ -289,9 +434,9 @@ fn refresh(s: &mut State) {
     if !s.reference_items.iter().any(|item| references::needs_refresh(item, now)) {
         return;
     }
-    let (key, tx) = (s.references_key.clone(), s.reference_work.tx.clone());
+    let (owner, tx) = (Target::read(s), s.reference_work.tx.clone());
     std::thread::spawn(move || {
-        let _ = tx.send(Answer::Listed(key, references::list(&store, &references::Copies::default(), Some(&id))));
+        let _ = tx.send(Answer::Listed(owner, references::list(&store, &references::Copies::default(), Some(&id))));
     });
 }
 
@@ -301,24 +446,19 @@ fn heard(s: &mut State) -> bool {
     while let Ok(answer) = s.reference_work.rx.try_recv() {
         changed = true;
         match answer {
-            Answer::Listed(key, listed) if key == s.references_key => match listed {
+            Answer::Listed(owner, listed) if owner.current(s) => match listed {
                 Ok(items) => s.reference_items = items,
                 Err(why) => s.reference_note = Some(why),
             },
             Answer::Listed(..) => {}
-            Answer::Added(key, added) => {
-                let here = key == s.references_key;
+            Answer::Added(owner, added) => {
+                let here = owner.current(s);
                 if here {
                     s.reference_work.busy = false;
                 }
                 match added {
                     Ok(item) if here && s.reference_items.len() < references::MAX => {
-                        s.reference_items.push(item);
-                        s.reference_picker = false;
-                        s.reference_work.github = false;
-                        s.reference_work.repository = TextEdit::default();
-                        s.reference_note = None;
-                        save(s);
+                        kept_add(s, item);
                     }
                     // Asked for in a conversation no longer on screen: the copy is kept by nothing, so it goes.
                     Ok(item) => {
@@ -335,17 +475,30 @@ fn heard(s: &mut State) -> bool {
     changed
 }
 
-fn add_github(s: &mut State) {
-    if s.reference_work.busy || s.reference_items.len() >= references::MAX || s.reference_work.repository.text.trim().is_empty() {
+fn show_github(s: &mut State) {
+    // ReferenceChips.tsx:97: move focus directly into the newly opened field.
+    s.reference_work.github = true;
+    s.reference_work.repository.focused = true;
+}
+
+fn add_github(s: &mut State, owner: &Target) {
+    if !available(s, owner) || !s.reference_work.github || s.reference_work.repository.text.trim().is_empty() {
         return;
     }
-    let Some(store) = s.data.clone() else { return };
-    // The box takes 240 characters, as Electron's does.
+    let Some(store) = s.data.clone() else {
+        s.reference_note = Some("References are not available yet. Nothing was added.".into());
+        return;
+    };
+    // ReferenceChips.tsx:98. The engine validates the GitHub target before it downloads.
     let value: String = s.reference_work.repository.text.chars().take(240).collect();
-    s.reference_work.busy = true;
-    s.reference_note = None;
-    let (key, tx) = (s.references_key.clone(), s.reference_work.tx.clone());
+    s.reference_work.epoch = s.reference_work.epoch.wrapping_add(1);
+    begin_add(s);
+    let (owner, tx) = (Target::read(s), s.reference_work.tx.clone());
     std::thread::spawn(move || {
-        let _ = tx.send(Answer::Added(key, references::github(&store, &references::Copies::default(), &value)));
+        let _ = tx.send(Answer::Added(owner, references::github(&store, &references::Copies::default(), &value)));
     });
 }
+
+#[cfg(test)]
+#[path = "reference_chips_port_tests.rs"]
+mod port_tests;
