@@ -105,3 +105,50 @@ fn saved_approvals_reports_read_and_remove_failures_without_lying_about_rules() 
     assert!(words(&rt).contains("The rules could not be removed. They still answer cards; try again."));
     assert_eq!(rt.state.people_panel.rules.len(), 1);
 }
+
+// case: then says how many go and that every card asks again, with a way back (the way back removes nothing)
+#[test]
+fn keep_them_goes_back_without_trying_to_remove_a_rule() {
+    // SavedApprovalRules (Electron 3f8b2e0b2): Keep them only closes the confirmation. With no data folder any remove
+    // fails and says so, so a Keep that removed would leave the failure words here.
+    let mut s = State::default();
+    s.people_panel.rules = (0..2).map(|i| rule(&i.to_string(), RuleEffect::Allow)).collect();
+    let mut rt = settings(s);
+    press(&mut rt, "ask-remove-all-rules");
+    press(&mut rt, "keep-saved-rules");
+    assert!(rt.state.people_panel.rules_problem.is_none(), "Keep them tried a remove: {:?}", rt.state.people_panel.rules_problem);
+    assert!(!words(&rt).contains("could not be removed"));
+    assert!(rt.find("ask-remove-all-rules").is_some(), "back to the offer to start over");
+}
+
+struct RuleStoreDir(std::path::PathBuf);
+impl Drop for RuleStoreDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+// case: removing one rule removes that rule and the list shows what is left
+#[test]
+fn removing_one_rule_removes_only_it_and_the_list_shows_the_rest() {
+    // SavedApprovalRules (Electron 3f8b2e0b2): each rule's Remove deletes that rule, then the list is read again.
+    let root = std::env::temp_dir().join(format!("locust-saved-rules-{}", locust_core::invariants::unique_nanos()));
+    let _dir = RuleStoreDir(root.clone());
+    let store = locust_core::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+    let draft = |pattern: &str| locust_core::approval_rules::ApprovalRuleDraft {
+        effect: RuleEffect::Allow, kind: RuleKind::Command, pattern: pattern.into(), teammate_id: None, folder: None,
+    };
+    let first = crate::approval_rule_store::add(&store, draft("echo one")).unwrap();
+    crate::approval_rule_store::add(&store, draft("echo two")).unwrap();
+    let mut s = State::default();
+    s.data = Some(store.clone());
+    reload_rules(&mut s);
+    assert_eq!(s.people_panel.rules.len(), 2);
+    let mut rt = settings(s);
+    press(&mut rt, &format!("rule-remove-{}", first.rule_id));
+    let left = crate::approval_rule_store::list(&store).unwrap();
+    assert_eq!(left.iter().map(|r| r.pattern.as_str()).collect::<Vec<_>>(), ["echo two"], "only the pressed rule goes");
+    assert_eq!(rt.state.people_panel.rules.iter().map(|r| r.pattern.as_str()).collect::<Vec<_>>(), ["echo two"],
+        "the list is read again after the remove");
+    assert!(rt.state.people_panel.rules_problem.is_none());
+}
