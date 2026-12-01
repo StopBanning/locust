@@ -10,18 +10,17 @@ pub(super) fn aria_label(working: bool) -> &'static str {
     if working { LABEL_WORKING } else { LABEL_IDLE }
 }
 
+/// `@keyframes lcDots` (shell.css:10461-10464 at 3f8b2e0b2): 0.35 at the start, whole at 40%, back to 0.35 by 80%,
+/// over `1.2s` (`.lc-dots span`, :10450), each dot 0.2 s after the one before (:10453-10458); 0.7 and still under
+/// reduced motion (:10466-10470).
+pub(super) const DOTS: Cycle = Cycle { period: 1.2, phase: 0.0, stops: &[(0.0, 0.35), (0.4, 1.0), (0.8, 0.35), (1.0, 0.35)], still: 0.7, fps: 30.0 };
+
 fn thinking_dots(color: Color) -> El {
-    let dot = |phase: f32| {
+    let dot = |delay: f32| {
         el().size(4.0, 4.0)
             .radius(2.0)
             .fill(color)
-            .cycle(Cycle {
-                period: 1.4,
-                phase,
-                stops: &[(0.0, 0.3), (0.5, 1.0), (1.0, 0.3)],
-                still: 0.7,
-                fps: 30.0,
-            })
+            .cycle(Cycle { phase: delay / DOTS.period, ..DOTS })
     };
     row()
         .key("jump-to-bottom-dots")
@@ -51,9 +50,16 @@ pub(super) fn view(shown: bool, working: bool, hovered: bool, p: &Palette) -> Op
     } else {
         vec![chevron]
     };
+    // `.lc-jumpdown` (shell.css:19140-19165): `bottom: var(--lc-space-4)` over the end of the conversation, ringed by a
+    // 4 halo of the window's ground and the window's shadow, so it reads as above the text.
+    let mut jump = el().key("jump-to-bottom")
+        .pin(None, None, None, Some(l.t.px("space-4")))
+        .box_shadow(rune::Shadow { spread: 4.0, color: l.c("bg-window"), ..rune::Shadow::default() });
+    for shadow in l.t.shadows("shadow-window") {
+        jump = jump.box_shadow(shadow);
+    }
     Some(
-        el().key("jump-to-bottom")
-            .pin(None, None, None, Some(16.0))
+        jump
             .size(30.0, 30.0)
             .radius(15.0)
             .center()
@@ -79,3 +85,7 @@ pub(super) fn view(shown: bool, working: bool, hovered: bool, p: &Palette) -> Op
 #[cfg(test)]
 #[path = "jump_way_down_tests.rs"]
 mod jump_way_down_tests;
+
+#[cfg(test)]
+#[path = "jump_to_bottom_port_tests.rs"]
+mod jump_to_bottom_port_tests;

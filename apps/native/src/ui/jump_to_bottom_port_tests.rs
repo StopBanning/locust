@@ -1,0 +1,203 @@
+//! The way down's look against Electron at main 3f8b2e0b2: shell.css `.lc-jumpdown` (:19140-19165 at 3f8b2e0b2) and
+//! `.lc-dots` / `@keyframes lcDots` (:10439-10471); the rules are the same text in this tree's shell.css, which the
+//! tests read. Electron's three cases for the way down are in jump_way_down_tests.rs; these measure what its stylesheet
+//! decides, through the button as the window draws it.
+use super::*;
+use rune::Color;
+
+const SHELL: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+
+/// A declaration of the last rule written for `selector` that sets `prop`, comments taken out.
+fn css(selector: &str, prop: &str) -> String {
+    let head = format!("\n{selector} {{");
+    let mut before = SHELL.len();
+    while let Some(at) = SHELL[..before].rfind(&head) {
+        let rest = &SHELL[at + head.len()..];
+        let mut body = rest[..rest.find('}').unwrap()].to_owned();
+        while let Some(open) = body.find("/*") {
+            let close = body[open..].find("*/").map_or(body.len(), |c| open + c + 2);
+            body.replace_range(open..close, "");
+        }
+        if let Some(value) = body.split(';').map(str::trim).find_map(|d| d.strip_prefix(&format!("{prop}:"))) {
+            return value.trim().to_owned();
+        }
+        before = at;
+    }
+    panic!("no {prop} in {selector}")
+}
+
+fn var(value: &str) -> Option<&str> {
+    value.strip_prefix("var(--lc-")?.strip_suffix(')')
+}
+
+fn length(value: &str) -> f32 {
+    if let Some(name) = var(value) {
+        return length(&crate::look::tokens(true).raw(name));
+    }
+    if value == "0" { 0.0 } else { value.strip_suffix("px").unwrap_or_else(|| panic!("{value}")).parse().unwrap() }
+}
+
+fn seconds(value: &str) -> f32 {
+    value.strip_suffix('s').unwrap_or_else(|| panic!("{value}")).parse().unwrap()
+}
+
+fn colour(value: &str) -> Color {
+    if let Some(name) = var(value) {
+        return crate::look::tokens(true).color(name);
+    }
+    crate::look::parse_color(value).unwrap_or_else(|| panic!("{value} is not a colour"))
+}
+
+/// `@keyframes lcDots`: each line's percentages and the opacity it sets, in order of time.
+fn dots_keyframes() -> Vec<(f32, f32)> {
+    let at = SHELL.find("@keyframes lcDots {").expect("lcDots");
+    let block = &SHELL[at..at + SHELL[at..].find("\n}").unwrap()];
+    let mut stops = Vec::new();
+    for line in block.lines().skip(1) {
+        let Some((when, rule)) = line.split_once('{') else { continue };
+        let opacity: f32 = rule.split(';').find_map(|d| d.trim().strip_prefix("opacity:")).unwrap().trim().parse().unwrap();
+        for percent in when.split(',') {
+            stops.push((percent.trim().strip_suffix('%').unwrap().parse::<f32>().unwrap() / 100.0, opacity));
+        }
+    }
+    stops.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    stops
+}
+
+type Rt = rune::Runtime<(State, bool)>;
+
+/// The way down over the end of a conversation 400 by 300, as thread_view.rs places it: pinned in the transcript's box.
+fn drawn(working: bool, reduced: bool) -> Rt {
+    let mut rt = rune::Runtime::new(
+        (State::default(), working),
+        |(_, working), _| col().w_full().h_full().children(view(true, *working, false, &Palette::new(true))),
+        (400.0, 300.0),
+        rune::Env::new(true, 1.0),
+    );
+    rt.set_system_reduced_motion(reduced);
+    rt.frame(0.0);
+    rt
+}
+
+fn info(rt: &Rt, key: &str) -> rune::ElementInfo {
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no {key}"))
+}
+
+// `.lc-jumpdown` (shell.css:19142, 19160): `bottom: var(--lc-space-4)` and `box-shadow: 0 0 0 4px var(--lc-bg-window),
+// var(--lc-shadow-window)`: 8 above the end of the conversation, a 4 halo of the window's own ground, then the window's
+// shadow, so it reads as lifted off the messages.
+#[test]
+fn the_way_down_sits_8_above_the_end_ringed_by_a_4_halo_of_the_window_and_its_shadow() {
+    let rt = drawn(false, false);
+    let button = info(&rt, "jump-to-bottom");
+    let bottom = length(&css(".lc-jumpdown", "bottom"));
+    assert!((300.0 - (button.rect[1] + button.rect[3]) - bottom).abs() < 0.01, "{bottom} above the end: {:?}", button.rect);
+    let shadow = css(".lc-jumpdown", "box-shadow");
+    let (halo, rest) = shadow.split_once(", ").expect("two shadows");
+    let parts: Vec<&str> = halo.split_whitespace().collect();
+    let want_halo = rune::Shadow {
+        x: length(parts[0]),
+        y: length(parts[1]),
+        blur: length(parts[2]),
+        spread: length(parts[3]),
+        color: colour(parts[4]),
+        inset: false,
+    };
+    let mut want = vec![want_halo];
+    want.extend(crate::look::tokens(true).shadows(var(rest).expect("a shadow token")));
+    let pose = rt.presented_pose("jump-to-bottom").expect("the way down's pose");
+    assert_eq!(pose.shadows(), want.as_slice(), "the halo, then the window's shadow");
+    assert!(pose.shadows()[0].spread > 0.0 && pose.shadows()[0].blur == 0.0, "a hard ring, not a blur");
+}
+
+// `.lc-dots span { animation: lcDots 1.2s ease-in-out infinite }`, the second and third 0.2 s and 0.4 s later
+// (shell.css:10450-10459), `@keyframes lcDots` 0.35 at 0, 80 and 100%, whole at 40% (:10461-10464): each dot's
+// opacity over the cycle, read where it paints.
+#[test]
+fn the_working_dots_brighten_and_fade_on_lcdots_cycle_each_a_fifth_of_a_second_behind() {
+    let animation = css(".lc-dots span", "animation");
+    let words: Vec<&str> = animation.split_whitespace().collect();
+    assert_eq!(words[0], "lcDots");
+    let period = seconds(words[1]);
+    let delays = [0.0, seconds(&css(".lc-dots span:nth-child(2)", "animation-delay")), seconds(&css(".lc-dots span:nth-child(3)", "animation-delay"))];
+    let stops = dots_keyframes();
+    let electron = |t: f32| {
+        let t = t.rem_euclid(period) / period;
+        let after = stops.iter().position(|s| s.0 >= t).unwrap();
+        if after == 0 {
+            return stops[0].1;
+        }
+        let (a, b) = (stops[after - 1], stops[after]);
+        a.1 + (b.1 - a.1) * (t - a.0) / (b.0 - a.0)
+    };
+    let mut rt = drawn(true, false);
+    let muted = crate::look::tokens(true).color("text-muted");
+    let mut clock = 0.0_f32;
+    // The keyframes' turning points and a point between, per dot: a linear reading of Electron's stops.
+    for at in [0.0_f32, 0.24, 0.48, 0.6, 0.96, 1.1] {
+        while clock + 1e-4 < at {
+            let step = (at - clock).min(1.0 / 60.0);
+            rt.frame(f64::from(step));
+            clock += step;
+        }
+        let mut by_x: Vec<(f32, f32)> = rt
+            .instances
+            .iter()
+            .filter(|i| i.params[1] == rune::render::KIND_RECT && (i.rect[2] - 4.0).abs() < 0.01 && (i.rect[3] - 4.0).abs() < 0.01)
+            .map(|i| (i.rect[0], i.fill[3]))
+            .collect();
+        by_x.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        assert_eq!(by_x.len(), 3, "three 4-point dots at {at}");
+        for (k, (_, alpha)) in by_x.iter().enumerate() {
+            let want = electron(at - delays[k]) * muted.a;
+            assert!((alpha - want).abs() < 0.06, "dot {k} at {at}s: {alpha} against Electron's {want}");
+        }
+    }
+}
+
+// `@media (prefers-reduced-motion: reduce) { .lc-dots span { animation: none; opacity: 0.7 } }` (shell.css:10466-10471).
+#[test]
+fn under_less_motion_the_dots_stand_still_at_seven_tenths() {
+    let at = SHELL.find("@media (prefers-reduced-motion: reduce) {\n  .lc-dots span {").expect("the reduced-motion rule");
+    let block = &SHELL[at..at + SHELL[at..].find("}\n}").unwrap()];
+    let still: f32 = block.split(';').find_map(|d| d.trim().strip_prefix("opacity:")).unwrap().trim().parse().unwrap();
+    let muted = crate::look::tokens(true).color("text-muted");
+    let mut rt = drawn(true, true);
+    for at in 0..4 {
+        rt.frame(0.3);
+        let alphas: Vec<f32> = rt
+            .instances
+            .iter()
+            .filter(|i| i.params[1] == rune::render::KIND_RECT && (i.rect[2] - 4.0).abs() < 0.01 && (i.rect[3] - 4.0).abs() < 0.01)
+            .map(|i| i.fill[3])
+            .collect();
+        assert_eq!(alphas.len(), 3);
+        for a in alphas {
+            assert!((a - still * muted.a).abs() < 0.02, "still at {still} at frame {at}: {a}");
+        }
+    }
+}
+
+// JumpToBottom.tsx:36 `onClick={onClick}` (Thread.tsx's scroll to the newest message): a press leaves the person at
+// the bottom, so the way down goes, and its hover goes with it.
+#[test]
+fn a_press_on_the_way_down_goes_to_the_newest_message_and_the_way_down_goes() {
+    let mut s = State::default();
+    s.thread_away = true;
+    s.jump_hover = true;
+    let mut rt = rune::Runtime::new(
+        s,
+        |s, _| col().w_full().h_full().children(view(s.thread_away, false, s.jump_hover, &Palette::new(true))),
+        (400.0, 300.0),
+        rune::Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    let r = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("jump-to-bottom")).expect("the way down").rect;
+    rt.pointer_down(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    rt.pointer_up(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.thread_away, "back at the newest message");
+    assert!(!rt.state.jump_hover, "no hover left behind");
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some("jump-to-bottom")), "the way down is gone");
+}
