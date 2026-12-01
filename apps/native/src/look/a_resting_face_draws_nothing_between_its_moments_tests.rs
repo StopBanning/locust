@@ -241,10 +241,13 @@ fn the_face_you_type_to_listens_and_stops_four_seconds_after_the_last_key() {
 
 /// A working face at `motion` stepped through `seconds`: the faces it went round, each switch-on as (the face it came in
 /// for, how long), and for each step whether it was in a beat and whether it hopped.
-fn at_work(
-    motion: BotMotionLevel,
-    seconds: f64,
-) -> (Vec<String>, Vec<(String, f64)>, Vec<(bool, bool)>) {
+struct AtWork {
+    keys: Vec<String>,
+    boots: Vec<(String, f64)>,
+    steps: Vec<(bool, bool)>,
+}
+
+fn at_work(motion: BotMotionLevel, seconds: f64) -> AtWork {
     let stage = BotStage::default();
     stage.set_awake(NEVER_RESTS);
     stage.snapshot_bot_living(
@@ -285,13 +288,13 @@ fn at_work(
             last_boot = boot;
         }
     }
-    (keys, boots, steps)
+    AtWork { keys, boots, steps }
 }
 
 #[test]
 fn at_work_about_one_beat_in_three_comes_in_with_a_flick() {
     // case: faceLife.ts:257 -- `if (to.startsWith('working:')) return seeded(seed, count, 5) < CRT_FLICK_SHARE ? 'flick'`.
-    let (keys, boots, _) = at_work(BotMotionLevel::Subtle, 150.0);
+    let AtWork { keys, boots, .. } = at_work(BotMotionLevel::Subtle, 150.0);
     let beats: Vec<&String> = keys.iter().filter(|k| k.starts_with("working:")).collect();
     assert!(beats.len() >= 6, "too few beats to judge: {keys:?}");
     let flicks: Vec<&(String, f64)> = boots
@@ -314,7 +317,7 @@ fn at_work_about_one_beat_in_three_comes_in_with_a_flick() {
 #[test]
 fn a_beat_at_work_eases_the_body_off_the_hop() {
     // case: TeammateBot.tsx:327-335 -- a beat's face is its own, with the rig's `state: 'default'`, not the hop.
-    let (keys, _, steps) = at_work(BotMotionLevel::Full, 30.0);
+    let AtWork { keys, steps, .. } = at_work(BotMotionLevel::Full, 30.0);
     assert!(
         keys.iter().any(|k| k.starts_with("working:")),
         "no beat came: {keys:?}"
