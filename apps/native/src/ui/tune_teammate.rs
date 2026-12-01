@@ -611,7 +611,8 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     for shadow in l.t.shadows("shadow-palette") { modal = modal.box_shadow(shadow); }
     let head = row().key("tune-head").w_full().h(56.0).pl(20.0).pr(12.0).gap(10.0).center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
-        .child(text("Tune this teammate").font(rune::TextStyle::new(15.0, 600.0).lh(23.25).tracking(-0.15)).color(l.c("text-name")))
+        .child(text("Tune this teammate")
+            .font(type_::HEADING_1.lh(23.25).tracking(-0.15)).color(l.c("text-name")))
         .child(text(card.teammate_name.clone()).font(l.ty.body.lh(20.15)).color(p.secondary).grow(1.0))
         .child(row().key("tune-close").size(28.0, 28.0).center().radius(8.0).role("button").label("Close")
             .focusable(true).hover(l.c("hover-surface-strong"))
@@ -654,7 +655,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
             .grow(1.0)
             .min_w(0.0)
             .gap(6.0)
-            .child(text("Current").font(rune::TextStyle::new(14.0, 500.0).lh(21.7)).color(p.text))
+            .child(text("Current").font(l.k.ty.body_medium.lh(l.k.ty.body_medium.size * type_::LEADING)).color(p.text))
             .child(
                 text("The teammate’s own standing instructions. Empty is allowed.")
                     .font(l.ty.body.lh(19.5)).min_h(39.0)
@@ -689,7 +690,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
         .center_y()
         .child(
             text("How it works")
-                .font(rune::TextStyle::new(14.0, 500.0).lh(21.7))
+                .font(l.k.ty.body_medium.lh(l.k.ty.body_medium.size * type_::LEADING))
                 .color(p.text)
                 .grow(1.0),
         );
@@ -721,7 +722,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
         .center_y()
         .child(
             text("What it knows")
-                .font(rune::TextStyle::new(14.0, 500.0).lh(21.7))
+                .font(l.k.ty.body_medium.lh(l.k.ty.body_medium.size * type_::LEADING))
                 .color(p.text)
                 .grow(1.0),
         );

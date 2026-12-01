@@ -501,10 +501,10 @@ fn render_panel(s: &State, side: &SideChatState, p: &Palette) -> El {
                 "Ask anything about this conversation: why it chose something, or what it has done so far. It keeps working while you ask.Nothing asked here reaches it. The answer comes from a read-only copy, which changes no file here; your connectors still work in it, as they do everywhere.",
             )
             .key("side-chat-empty")
-            .font(rune::TextStyle::new(13.0, 400.0).lh(19.5))
+            .font(type_::BODY.lh(type_::BODY.size * 1.5))
             .color(l.c("text-muted"))
             // CSS max-width includes the two 12px side paddings (shell.css:11–14).
-            .max_w((44.0 * rune::text::advance("0", rune::TextStyle::new(13.0, 400.0)) - 24.0).max(0.0))
+            .max_w((44.0 * rune::text::advance("0", type_::BODY) - 24.0).max(0.0))
             .w_full()
             .wrap(),
         );
@@ -668,7 +668,7 @@ fn render_panel(s: &State, side: &SideChatState, p: &Palette) -> El {
     let placeholder = if answering { "Answering..." } else { "Ask about this conversation..." };
     let submit_mount = side.mount.clone();
     let ask_generation = side.ask_generation;
-    let input = text_input(&side.draft, rune::TextStyle::new(14.0, 400.0).lh(19.6))
+    let input = text_input(&side.draft, l.ty.control.lh(l.ty.control.size * 1.4))
         .key("side-chat-input")
         .label("Ask about this conversation")
         .placeholder(placeholder, l.c("text-muted"))
@@ -765,7 +765,7 @@ fn render_panel(s: &State, side: &SideChatState, p: &Palette) -> El {
                         .child(text("On the side").font(type_::BODY_INHERITED.lh(13.5 * type_::LEADING))
                             .color(l.c("text-primary")).truncate())
                         .child(text(format!("{} · a copy of this conversation", side.model))
-                            .font(rune::TextStyle::new(11.5, 400.0).lh(11.5 * type_::LEADING))
+                            .font(type_::SIDEBAR_CAPTION.lh(type_::SIDEBAR_CAPTION.size * type_::LEADING))
                             .color(l.c("text-muted")).truncate()),
                 )
                 .child(

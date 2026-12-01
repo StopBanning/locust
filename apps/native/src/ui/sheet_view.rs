@@ -19,8 +19,8 @@ const HEAD_V_PAD: f32 = 2.0;
 const CELL_V_PAD: f32 = 4.0;
 const HEAD_H_PAD: f32 = 8.0;
 const CELL_H_PAD: f32 = 10.0;
-const HEADER_FACE: TextStyle = TextStyle::new(10.5, 400.0).mono().lh(10.5 * type_::LEADING);
-const FORMULA_FACE: TextStyle = TextStyle::new(11.5, 400.0).mono().lh(11.5 * type_::LEADING);
+const HEADER_FACE: TextStyle = type_::AWAY_LINE.lh(type_::AWAY_LINE.size * type_::LEADING);
+const FORMULA_FACE: TextStyle = type_::SIDEBAR_MONO_CAPTION.lh(type_::SIDEBAR_MONO_CAPTION.size * type_::LEADING);
 const CELL_FACE: TextStyle = type_::BODY.features("'tnum' 1");
 
 type WorkbookKey = (std::path::PathBuf, String);
