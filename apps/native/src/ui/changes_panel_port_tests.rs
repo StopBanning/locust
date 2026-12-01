@@ -161,9 +161,16 @@ fn a_second_undo_while_one_is_running_starts_nothing() {
     // is still putting files back is dropped, never queued behind it.
     let mut s = State::default();
     let folder = PathBuf::from("/no-such-locust-undo-twice-fixture");
-    undo_turn_in(&mut s, folder.clone(), "mission_first".into());
+    // The first undo is held open on purpose, so it is surely still running when the second press lands (an undo of
+    // a missing folder can finish before the next line on a fast machine).
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    s.undo_job.request(folder.clone(), move |folder| {
+        let _ = held.recv_timeout(std::time::Duration::from_secs(60));
+        (folder, "mission_first".to_owned(), Err("held".to_owned()))
+    });
     assert!(s.undo_job.is_pending());
     undo_turn_in(&mut s, folder, "mission_second".into());
+    release.send(()).unwrap();
     let start = std::time::Instant::now();
     let (_, run, _) = loop {
         if let Some(done) = s.undo_job.take() {
