@@ -8777,7 +8777,7 @@ svg.lc-filetype.is-image .lc-filetype__dot {
 }
 
 /* Readable, not the page's #4e4e4e: here the placeholder says who the
-   message goes to ("it goes to Yurt when this finishes"), which is not
+   message goes to ("Queue a message for Yurt…"), which is not
    decoration. */
 .lc-composer textarea::placeholder {
   color: var(--lc-text-muted);
