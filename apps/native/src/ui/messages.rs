@@ -351,7 +351,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                 // `.lc-turnfoot__trace`'s `--lc-text-description` (13), muted.
                 let l = crate::look::controls::Look::new(p.dark);
                 let mut line = row().w_full().flex_wrap().gap(TRACE_GAP).key(format!("{conversation}/trace/{index}"));
-                let file_count = locust_core::activity_entries::file_count(&trace.changed_paths, selected_conversation(s).and_then(|(t,_)|t.folder.as_deref()));
+                let file_count = locust_core::activity_entries::file_count(&trace.changed_paths, foot_workspace(s).as_deref());
                 let mut first = true;
                 for segment in &trace.segments {
                     if segment.key == "files" && foot.is_some() { continue; }
@@ -363,7 +363,22 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                     part = part.child(text(shown).font(font).color(if segment.tone.as_deref() == Some("amber") { l.c("amber-text") } else { ink }).shrink().truncate());
                     line = line.child(part);
                 }
-                let mut body = col().w_full().gap(4.0).children(foot).child(line);
+                // Thread.tsx:688: the finished turn's last reply offers Copy at the end of its trace.
+                if let Some(reply) = items[start..index].iter().rev().find_map(|item| match item {
+                    ledger::Item::Assistant { text, .. } => {
+                        let words = locust_core::protocol_tags::shown_text(text);
+                        (!words.trim().is_empty()).then_some(words)
+                    }
+                    _ => None,
+                }) {
+                    line = line.child(reply_actions::copy_button(s.copy_feedback.as_ref(), reply, p)
+                        .key(format!("{conversation}/trace-copy/{index}")).group_opacity(0.0, 1.0));
+                }
+                let show_undo = foot.is_some();
+                let mut body = col().w_full().gap(8.0).children(foot).child(line.hover_group());
+                if show_undo && let Some(undo) = mission.and_then(|m| crate::turn_undo::view(s, m, &format!("{conversation}/foot/{index}"), p)) {
+                    body = body.child(undo);
+                }
                 if !trace.notices.is_empty() {
                     let key = format!("{conversation}/trace/{index}/notices");
                     let open = s.activity_open.get(&key).copied().unwrap_or(false);
@@ -567,6 +582,11 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                 let face = (!locust_core::speech_runs::continues_speech(items, index, said)).then(|| thread_face(s, &key, 24.0, p));
                 let mut msg = col().w_full().gap(8.0);
                 if !shown.is_empty() {
+                    // Thread.tsx:327: when the trace takes Copy, the reply does not draw a second one.
+                    let foot_takes_copy = !running && items[index + 1..].iter()
+                        .take_while(|item| !matches!(item, ledger::Item::User(_) | ledger::Item::CheckFix { .. }))
+                        .find(|item| matches!(item, ledger::Item::Assistant { .. } | ledger::Item::Trace(_)))
+                        .is_some_and(|item| matches!(item, ledger::Item::Trace(_)));
                     let ask_scope = scope.clone();
                     let reply_box = col()
                         .w_full()
@@ -586,8 +606,8 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                             }
                         })
                         .child(reply_actions::with_hover_copy(
-                            reply_actions::reply_in_thread(s, &shown, locust_core::thread_view::streaming(*r#final, running), last_speech == Some(index), p),
-                            s, &shown, turn_ends.contains(&index) && last_speech != Some(index), p,
+                            reply_actions::reply_in_thread(s, &shown, locust_core::thread_view::streaming(*r#final, running), last_speech == Some(index) && !foot_takes_copy, p),
+                            s, &shown, turn_ends.contains(&index) && last_speech != Some(index) && !foot_takes_copy, p,
                         ));
                     msg = msg.child(reply_box);
                     if let Some(chips) = pull_request_chip::link_chips_for_text(s, &shown, p) {
@@ -985,6 +1005,10 @@ fn run_with_edits_row(prompt: String, p: &Palette) -> El {
                 }),
         )
 }
+
+#[cfg(test)]
+#[path = "thread_end_card_tests.rs"]
+mod thread_end_card_tests;
 
 /// `.lc-trace { gap: var(--lc-space-3) }` and its "·"'s `margin-right: var(--lc-space-3)` (shell.css:12355, 6px).
 const TRACE_GAP: f32 = 6.0;
