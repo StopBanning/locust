@@ -266,3 +266,29 @@ fn a_measure_in_the_band_goes_tight_once_and_holds() {
         assert!(tight, "step {step} went loose");
     }
 }
+
+// --- The claim fitted to the glass (2 Dec): spacing taken in before it steps aside
+
+#[test]
+fn a_claim_that_fits_at_full_spacing_keeps_it() {
+    assert_eq!(claim_tracking(300.0, 250.0, 320.0), Some(CLAIM_TRACKING));
+    assert_eq!(claim_tracking(320.0, 250.0, 320.0), Some(CLAIM_TRACKING));
+}
+
+#[test]
+fn a_claim_too_wide_at_full_spacing_is_tightened_just_enough_to_fit() {
+    // The measured case: 346pt at 0.16em, 280pt bare, 314pt of room -> 0.16 * 34/66.
+    let t = claim_tracking(346.0, 280.0, 314.0).expect("it fits tightened");
+    assert!((t - 0.16 * 34.0 / 66.0).abs() < 1e-9, "{t}");
+    assert!(t < CLAIM_TRACKING && t >= CLAIM_TRACKING_MIN);
+    // Set at that spacing it fills the room exactly.
+    assert!((280.0 + (346.0 - 280.0) * t / CLAIM_TRACKING - 314.0).abs() < 1e-9);
+}
+
+#[test]
+fn a_claim_that_would_need_spacing_under_the_floor_steps_aside() {
+    // 0.06em would still leave it 280 + 66 * 0.375 = 304.75 wide: over 300 of room.
+    assert_eq!(claim_tracking(346.0, 280.0, 300.0), None);
+    assert_eq!(claim_tracking(346.0, 280.0, 270.0), None);
+    assert_eq!(claim_tracking(346.0, 346.0, 300.0), None);
+}

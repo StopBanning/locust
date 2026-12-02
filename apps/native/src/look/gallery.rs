@@ -88,8 +88,11 @@ pub fn view(dark: bool) -> El {
     let sheet = dialog(
         &l,
         "Forget everything?",
-        "Codec forgets every memory it kept for this folder.",
-        vec![button(&l, "Cancel", Tone::Neutral, false), primary_button(&l, "Forget", false)],
+        None,
+        text("Codec forgets every memory it kept for this folder.").font(l.ty.body).color(l.c("text-secondary")).wrap(),
+        row().w_full().gap(10.0).justify_end()
+            .child(button(&l, "Cancel", Tone::Neutral, false)).child(primary_button(&l, "Forget", false)),
+        |close| close,
     );
 
     let left = col()

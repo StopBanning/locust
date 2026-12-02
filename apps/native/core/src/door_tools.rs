@@ -286,6 +286,20 @@ pub trait Locust: Send + Sync {
     fn cloud_read(&self, _id: &str) -> CloudRead {
         CloudRead::Failed("This Locust does not read Claude cloud chats for other apps.".into())
     }
+    /// A MESSAGE WHILE IT WORKS (mid_turn.rs): given to the running turn where its runtime takes one at its next step.
+    fn steer_message(&self, _mission: &str, _text: &str, _message_id: &str) -> crate::mid_turn::Given {
+        crate::mid_turn::Given::Refused
+    }
+    /// Where a message waits for the turn to end when it cannot be given (app_queue.rs); None: this server queues none.
+    fn app_queue(&self) -> Option<crate::app_queue::AppQueue> {
+        None
+    }
+    /// A host note in a running turn's record (an app's message waiting behind it).
+    fn note_in_run(&self, _mission: &str, _payload: Value) {}
+    /// Now, as `toISOString` writes it.
+    fn now_iso(&self) -> String {
+        crate::acp_capabilities::now_iso()
+    }
 }
 
 /// `text(value, max)`: a short string with something in it and no NUL.
@@ -455,11 +469,19 @@ pub struct Tools<L: Locust> {
     starting: Mutex<HashSet<String>>,
     /// The routines this server started: their status is readable here; a person's own runs are not.
     routines_started: Mutex<HashSet<String>>,
+    /// Turns a message was just queued behind, looked at again when send_message lets its claim go.
+    drain_after: Mutex<Vec<String>>,
 }
 
 impl<L: Locust> Tools<L> {
     pub fn new(locust: L) -> Self {
-        Self { locust, voice: None, starting: Mutex::new(HashSet::new()), routines_started: Mutex::new(HashSet::new()) }
+        Self {
+            locust,
+            voice: None,
+            starting: Mutex::new(HashSet::new()),
+            routines_started: Mutex::new(HashSet::new()),
+            drain_after: Mutex::new(Vec::new()),
+        }
     }
 
     /// The models an app may pick here: what this computer's agents offer, narrowed by the organization's policy
@@ -1662,8 +1684,173 @@ impl<L: Locust> Tools<L> {
         let result = self.send_or_read_claimed(id, sending, args);
         if sending {
             self.starting.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+            let behind = std::mem::take(&mut *crate::invariants::lock(&self.drain_after));
+            for mission in behind {
+                if !self.locust.live(&mission) {
+                    self.drain(&mission);
+                }
+            }
         }
         result
+    }
+
+    /// SENT WHILE IT WORKS (locust-mcp-tools.ts `whileWorking`): given to the running turn where its runtime takes a
+    /// message at its next step; otherwise queued, to go as the next turn once this one completes. message_id makes a
+    /// retry the same message: one already given is found in the turn's record, one already queued in the queue.
+    fn while_working(&self, id: &str, turn: &Turn, args: &Value, queue: &crate::app_queue::AppQueue) -> ToolResult {
+        let Some(message) = text_arg(&args["message"], 8000) else {
+            return ToolResult::refused("Give a message of up to 8,000 characters. Nothing was sent.");
+        };
+        if !args["message_id"].is_null() && text_arg(&args["message_id"], 200).is_none() {
+            return ToolResult::refused("message_id is short text of your own, up to 200 characters. Nothing was sent.");
+        }
+        let message_id = text_arg(&args["message_id"], 200)
+            .map(|m| m.trim().to_owned())
+            .unwrap_or_else(|| format!("door_{}_{}", std::process::id(), crate::invariants::unique_nanos()));
+        let steered = |message_id: &str| {
+            let mut r = ToolResult::ok("It was working, so your message was given to its running turn: it sees it at its next step, without stopping. read_reply for the answer.");
+            r.structured = Some(json!({"message": r.text, "status": "steered", "message_id": message_id}));
+            r
+        };
+        let queued = |position: usize, message_id: &str| {
+            let place = if position > 1 { format!(" (number {position} in line)") } else { String::new() };
+            let mut r = ToolResult::ok(format!("It is working and cannot take a message part-way through, so yours waits{place} and goes as its next turn when this one finishes. read_reply later."));
+            r.structured = Some(json!({"message": r.text, "status": "queued", "position": position, "message_id": message_id}));
+            r
+        };
+        if !args["message_id"].is_null() {
+            // A retry: answered from what already happened, never sent twice.
+            if crate::mid_turn::steered_before(&turn.events, &message_id) {
+                return steered(&message_id);
+            }
+            if let Ok(rows) = queue.list() {
+                let mine: Vec<_> = rows.iter().filter(|r| r.conversation_id == id).collect();
+                if let Some(at) = mine.iter().position(|r| r.message_id == message_id) {
+                    return queued(at + 1, &message_id);
+                }
+            }
+        }
+        match self.locust.steer_message(&turn.mission_id, message, &message_id) {
+            crate::mid_turn::Given::Steered | crate::mid_turn::Given::Already => return steered(&message_id),
+            crate::mid_turn::Given::Refused => {}
+            crate::mid_turn::Given::Unknown => {
+                // The engine may have given it: reconciled from the turn's record, which the run writes before it
+                // answers. A turn that ended without the record never took it (its end answers what waits no), so it
+                // is queued; one still running with no record after the wait is said as unconfirmed, never queued too.
+                let recorded = || self.locust.read(&turn.mission_id).is_some_and(|t| crate::mid_turn::steered_before(&t.events, &message_id));
+                let mut ended = false;
+                for _ in 0..70 {
+                    if recorded() {
+                        return steered(&message_id);
+                    }
+                    if !self.locust.live(&turn.mission_id) {
+                        ended = true;
+                        break;
+                    }
+                    self.locust.pause(500);
+                }
+                if recorded() {
+                    return steered(&message_id);
+                }
+                if !ended {
+                    let mut r = ToolResult::ok("It is working, and Locust could not confirm whether your message reached its running turn. read_reply before sending it again.");
+                    r.structured = Some(json!({"message": r.text, "status": "unconfirmed", "message_id": message_id}));
+                    return r;
+                }
+            }
+        }
+        match queue.add(id, message, &message_id, &self.locust.now_iso()) {
+            Ok((position, added)) => {
+                if added {
+                    self.locust.note_in_run(&turn.mission_id, crate::mid_turn::queued_payload(message, &message_id, position));
+                }
+                // The turn may have ended while this was queued, after its run end looked: looked at again once the
+                // send_message claim is let go.
+                crate::invariants::lock(&self.drain_after).push(turn.mission_id.clone());
+                queued(position, &message_id)
+            }
+            Err(why) => ToolResult::refused(format!("Still working, and the message could not be queued: {why} Nothing was sent.")),
+        }
+    }
+
+    /// A TURN ENDED (locust-mcp-tools.ts `drain`): what an app queued behind it goes now, one message at a time, the
+    /// next ones waiting behind the turn it starts. Only after a turn that COMPLETED; after a failed or stopped one they
+    /// are held for the person, with the reason.
+    pub fn drain(&self, ended: &str) {
+        let Some(queue) = self.locust.app_queue() else { return };
+        let Ok(rows) = queue.list() else { return };
+        if rows.iter().all(|r| r.held.is_some()) {
+            return;
+        }
+        // The run's end steps come before its slot is let go: wait for it to be over, briefly.
+        for _ in 0..40 {
+            if !self.locust.live(ended) {
+                break;
+            }
+            self.locust.pause(250);
+        }
+        let mut conversations: Vec<String> = Vec::new();
+        for row in rows.iter().filter(|r| r.held.is_none()) {
+            if !conversations.contains(&row.conversation_id) {
+                conversations.push(row.conversation_id.clone());
+            }
+        }
+        for conversation in conversations {
+            {
+                let mut starting = self.starting.lock().unwrap_or_else(|e| e.into_inner());
+                if starting.contains(&conversation) {
+                    continue;
+                }
+                starting.insert(conversation.clone());
+            }
+            self.drain_one(&queue, &conversation, ended);
+            self.starting.lock().unwrap_or_else(|e| e.into_inner()).remove(&conversation);
+        }
+    }
+
+    fn drain_one(&self, queue: &crate::app_queue::AppQueue, conversation: &str, ended: &str) {
+        let Some(turn) = self.lookup(conversation) else {
+            if self.locust.newest(conversation).as_deref() == Some(ended) {
+                let _ = queue.hold_all(conversation, "held — that conversation can no longer be read from here");
+            }
+            return;
+        };
+        // Whatever turn is now in front of it: the one it was queued behind, or one that started since.
+        let _ = ended;
+        if self.locust.live(&turn.mission_id) {
+            return;
+        }
+        if turn.phase() != "completed" {
+            let why = if turn.phase() == "failed" { "failed" } else { "was stopped or did not finish" };
+            let _ = queue.hold_all(conversation, &format!("held — the turn before it {why}"));
+            return;
+        }
+        let Ok(Some(row)) = queue.take(conversation) else { return };
+        let teammate = match self.owner_of(&turn) {
+            Ok(t) => t,
+            Err(why) => {
+                let _ = queue.put_back(row, Some(format!("held — {why}")));
+                return;
+            }
+        };
+        // A start that panics is one whose outcome is unknown: held, never sent again on its own.
+        let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.started(teammate, &row.text, Some(conversation), &json!({}), Some(&turn))
+        }));
+        match started {
+            Ok(result) if !result.is_error => {}
+            // Something else started first (the window's own queue): it waits for that turn to end.
+            Ok(result) if crate::native::is_room_teammate_busy_error(&result.text) || result.text.contains("already active") => {
+                let _ = queue.put_back(row, None);
+            }
+            Ok(result) => {
+                let why: String = result.text.chars().take(300).collect();
+                let _ = queue.put_back(row, Some(format!("held — {why}")));
+            }
+            Err(_) => {
+                let _ = queue.put_back(row, Some("held — Locust could not tell whether it was sent; check the conversation before sending it again".into()));
+            }
+        }
     }
 
     fn send_or_read_claimed(&self, id: &str, sending: bool, args: &Value) -> ToolResult {
@@ -1686,6 +1873,10 @@ impl<L: Locust> Tools<L> {
                 Some(t) => turn = t,
                 None => return unreadable(),
             }
+        }
+        // A server with neither (a voice call's) says it is still working, as before.
+        if sending && self.locust.live(&turn.mission_id) && let Some(queue) = self.locust.app_queue() {
+            return self.while_working(id, &turn, args, &queue);
         }
         if self.locust.live(&turn.mission_id) {
             // This app cannot answer a card: there is no tool for it, by design.
@@ -1741,3 +1932,7 @@ mod door_routines_tests;
 #[cfg(test)]
 #[path = "door_cloud_tools_tests.rs"]
 mod door_cloud_tools_tests;
+
+#[cfg(test)]
+#[path = "an_app_message_while_it_works_tests.rs"]
+mod an_app_message_while_it_works_tests;
