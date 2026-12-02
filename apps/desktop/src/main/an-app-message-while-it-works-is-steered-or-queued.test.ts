@@ -132,6 +132,40 @@ describe("an app's message while a turn works", () => {
     expect(f.start).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps a message waiting when its start is refused as busy, and sends it after the next turn ends', async () => {
+    const f = await door({ steer: 'refused' })
+    await f.call('send_message', { conversation_id: 'mission_a', message: 'Next.' })
+    // The window's own queue started a turn first.
+    f.start.mockImplementationOnce(async () => ({ ok: false, error: { code: 'RUN_ALREADY_ACTIVE', message: 'Codex is already active in another run.' } }) as unknown as CodexMissionStartResponse)
+    await f.end('mission_a', 'completed')
+    expect(await f.queue.list()).toEqual([expect.not.objectContaining({ held: expect.anything() })])
+    await f.end('mission_a', 'completed')
+    expect(f.start).toHaveBeenCalledTimes(2)
+    expect(f.start.mock.calls[1]?.[0]).toMatchObject({ prompt: 'Next.' })
+    expect(await f.queue.list()).toEqual([])
+  })
+
+  it('still sends a message queued just as the turn ended, after the run end had looked', async () => {
+    const f = await door({ steer: undefined })
+    // The turn ends while the call is queuing: the run end looks first, and finds nothing yet.
+    f.steer.mockImplementation(async () => {
+      f.live.delete('mission_a')
+      f.missions.set('mission_a', turn('mission_a', 'completed'))
+      await f.call.drain('mission_a')
+      return 'refused' as const
+    })
+    const call = createLocustMcpTools({
+      teammates: async () => teammates, busy: () => false, start: f.start,
+      read: async (id) => ({ ok: true, data: { mission: f.missions.get(id)! } }) as MissionReadResponse,
+      newest: async () => 'mission_a', owner: async () => undefined,
+      live: (id) => f.live.has(id), background: async () => [], steer: f.steer, appQueue: f.queue
+    })
+    const reply = await call('send_message', { conversation_id: 'mission_a', message: 'Late.' }) as Result
+    expect(reply.structuredContent).toMatchObject({ status: 'queued' })
+    await vi.waitFor(() => expect(f.start).toHaveBeenCalledTimes(1))
+    expect(f.start.mock.calls[0]?.[0]).toMatchObject({ prompt: 'Late.' })
+  })
+
   it('sends at once when nothing is working', async () => {
     const f = await door({ steer: 'steered' })
     f.live.delete('mission_a')
