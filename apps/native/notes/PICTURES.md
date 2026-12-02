@@ -152,13 +152,39 @@ A dump or result from another commit is refused. Bumping the referee is its own 
 sidebar, foot, header, content, composer), and when they are split across regions differently on the two sides the
 result is `ambiguous`, never a guess. A leftover on each side at the same spot (once the region's shift is taken out) is
 one `words` mismatch. Kinds: `missing` (Electron only), `extra` (Rust only), `words`, `ambiguous`, `moved`, `resized`,
-`text-colour`, `ground`, `fill`. Words that differ only in their numbers are marked `fixture`: the made-up states differ.
-Each list starts with each region's median shift: one offset high up moves every line under it, so find its source first.
+`text-colour`, `ground`, `fill`, `shifted`. Words that differ only in their numbers are marked `fixture`: the made-up
+states differ. Elements with no words are matched by `KEYED` (Rust key -> CSS selector) or by their label (round 2,
+below).
+
+**Round 2 (2 Dec, Big Brother's harness review, fixes 1-7):**
+- **Shifts, not cascades.** Each region's matched elements (words, keyed, labelled) give a median offset. An axis of it
+  beyond 2 px, in a region with at least 3 matched elements, is one `shifted` item (`region:NAME`), and every pair in the
+  region is measured after it. Under 3, a median is no shift: one moved element would drag the other.
+- **Signed ratchet.** A residual (`moved`, `resized`) passes within 2 px of the base's or of zero; a `shifted` passes when
+  each axis is no farther from zero than the base's and has not flipped sign. Fixing a 30 px source is one item gone.
+- **The base register is required.** `--base-register TSV`, `--base-ref REF`, or with neither the register at
+  `git merge-base HEAD stopbanning/exec/native-engine`. No base found is exit 2; never HEAD's own rows.
+- **Region-scoped rows.** `region:NAME/<glob>` approves a subject inside one region only. `region:NAME` alone approves
+  every mismatch of its kinds in the region: wide, so prefer the scoped form.
+- **No-words elements by label.** A Rust element with a `label`, no words of its own and none under it, against an
+  Electron element with that aria-label (or title) and no words: `label:LABEL`, compared by box and ground. A ring
+  Electron draws on one (border, outline, spread shadow) is `ring:LABEL`. **Rune's tree has no border field**
+  (vendor/rune trace.rs `tree_json` leaves `ElementInfo.border` out), so every Electron ring reads `missing` until it
+  does, and the detail says so. The selected face's ring is one: sidebar.rs draws a focus-edge border when the face is
+  on, but the tree cannot show it.
+- **Grounds masked only where Electron fell back.** The dump says per element whether the page drew its ground
+  (`groundFallback`) and which translucent layers it drew over the fallback (`groundLayers`, with the element). In the
+  title bar, sidebar and foot the ground is compared where the page drew one (an opaque row fill as it is, a translucent
+  one over the Rust region's ground), and masked only where it fell back with nothing but the region's own wash
+  (`.lc-sidebar` `#1313156b` dark, `#f6f4f275` light). The selected conversation row and the selected face are compared.
+- **Dead rows warn.** The compare, electron-refs.mjs and the ratchet print a WARNING per register row that approves
+  nothing in the scenes run (`behaviour` rows left out). On the 15 scenes: the two dark-glass rows.
+- **The re-pin rule** (below).
 
 **Tolerances**, per region (`REGION_RULES`): 2 px for position and size, 8 levels a channel for colour, and the ground
-masked in the title bar, sidebar and foot (the hidden Electron window cannot draw the vibrancy, so those grounds always
-differ). Text boxes are compared by their anchor (left edge, centre or right edge as Electron aligns them) and vertical
-centre, and by width only when Rust's words are narrower: Rune gives a label its row's width and the line's height. No
+masked in the title bar, sidebar and foot where Electron's fell back to the theme ground (the hidden Electron window
+cannot draw the vibrancy, so those grounds always differ; round 2 below). Text boxes are compared by their anchor (left
+edge, centre or right edge as Electron aligns them) and vertical centre, and by width only when Rust's words are narrower: Rune gives a label its row's width and the line's height. No
 font check: the Rust tree has no font field. **Tuned on the 8 locked scenes** (2 Dec): of 219 words that appear once on
 each side, 189 sit within 2 px across and 79 within 2 px down; the rest sit at real offsets, the nearest cluster a steady
 2.5 px (every Settings row under Code font, the sidebar foot), so 3 px would hide real drift. Colours are within 2 levels
@@ -175,11 +201,14 @@ failing on any mismatch HEAD has that the base does not (or has worse: moved fur
 no row approves. The Electron side is the referee's, the same for both, so only the Rust side is drawn twice:
 `--electron SHEETS/electron --base-bin BASE_BIN --head-bin HEAD_BIN`. A scene the base compared cannot be dropped.
 
-**A picture commit is a parity event**, `scripts/parity-pictures.mjs --commit SHA` (or `--range`): each
-`pictures/NAME.png` the change adds or alters needs an Electron twin in electron-refs.mjs and its compare (`--results`
-or drawn now), with every mismatch gone or approved. Today no locked scene passes: each has 30-50 open mismatches, so a
-re-pin waits for its scene to be fixed or its rows approved (Big Brother's cleanup step 2, re-judge the 8). The commit
-that pinned Boot screen into settings.png (f90ae91ea) is held by a test to fail this check.
+**A picture commit is a parity event**, `scripts/parity-pictures.mjs --commit SHA` (or `--range`) with
+`--base-results DIR --results DIR` (or `--electron DIR --base-bin BIN --head-bin BIN`): each `pictures/NAME.png` the
+change adds or alters needs an Electron twin in electron-refs.mjs, and its scene must pass the ratchet against the base
+(no new mismatch id, none worse), and the last commit changing it must carry the line `compare: NAME N open, ...` that
+electron-refs.mjs prints, with the open count the check finds. A scene in `parity/judged.tsv` (scene, date; read at the
+base and at HEAD) has been re-judged and must have no open mismatch. No scene is listed yet. A count alone is not the
+rule (fix one, break another, same count). The commit that pinned Boot screen into settings.png (f90ae91ea) is
+replayed by a test: stopped because it carried no compare, and once settings is judged, stopped by the row itself.
 
 **Every reference can be rebuilt.** `picture_tests` holds every `pictures/electron/*.png` to a `SCENES` entry in
 electron-refs.mjs. thread-command, thread-failed, thread-plan and thread-stop were drawn by an uncommitted copy of the
@@ -206,5 +235,20 @@ tolerance at 255, the ratchet never finding worse, a register change never refus
 the picture check always passing, the twin check gone, drawing this checkout's apps/desktop, a reference with no entry,
 an ambiguity guessed, a dropped scene allowed, the sidebar ground unmasked, the referee check dropped: 12 of 12 caught.
 
-**What it does not catch.** Elements with no words and no `KEYED` entry (icons, rings), fonts, motion, hover, and
-anything the fixtures do not draw. Pixel sheets stay the backstop there, and the map grows scene by scene.
+**Round 2 breaks** (2 Dec; ~/work/scratch/evidence/parity-harness-2/breaks, each alone against tests/parity_harness.rs
+and the referee picture tests): noWorse unsigned again (residuals; a shift allowed to flip), the ratchet falling back to
+HEAD's register (no base given; HEAD's rows applied as the base's), a region-scoped row approving outside its region,
+the label pass removed (Rust side; Electron side), the sidebar mask covering everything (the rule; page-drawn grounds
+masked; own layers ignored): 10 of 10 caught.
+
+**Second run** (2 Dec, ~/work/scratch/evidence/parity-harness-2/second-run and before-after.tsv; the 15 scenes, the
+round-1 gate's release binary, referee offscreen). Round 1's compare on the same renders against round 2's: words and
+keyed elements 519 open -> 440 (345 `moved` -> 220, plus 46 `shifted`), and 306 label and ring items checked for the
+first time. Thread scenes collapse (thread-rich content: 9 words 30 px low, now one shift). **Settings does not**
+(37 moved -> 30): its offset is a 2.5 px step from Code font down, half the content, not the region's median, so a
+region shift cannot take it out. A step finder (an offset that starts at one element and holds for the rest of the
+region) would. Applying a region's dx to its keyed elements can turn a raw 0 into a move (composer, content: the
+chips and plan rows sit 3-4.6 px right, the send button does not).
+
+**What it does not catch.** Elements with no words, no `KEYED` entry and no label; rings while the Rust tree has no
+border; fonts, motion, hover, and anything the fixtures do not draw. Pixel sheets stay the backstop there.
