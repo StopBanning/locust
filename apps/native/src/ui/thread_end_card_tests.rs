@@ -290,3 +290,13 @@ fn render_thread_end_for_review() {
     crate::picture_render(SCENES,vec!["--scene".into(),theme.clone(),
         "--snap".into(),dir.join(format!("{theme}.png")).to_string_lossy().into_owned(),"--at".into(),"2".into(),"--scale".into(),"1".into()]);
 }
+
+// Thread.tsx:700: an info notice is "a note" in its hover words, not "an info".
+#[test]
+fn an_info_notice_is_called_a_note() {
+    let mut s=fixture();
+    find_file_trace(&mut s).notices[0].level="info".into();
+    let rt=draw(s,FontSmoothing::On);
+    painted(&rt,|e| e.help.as_deref()==Some("Claude Code called this a note"));
+    assert!(!rt.elements().iter().any(|e| e.help.as_deref()==Some("Claude Code called this a info")));
+}
