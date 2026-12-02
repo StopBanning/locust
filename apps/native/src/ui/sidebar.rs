@@ -884,6 +884,20 @@ pub(super) fn apply_org_action(s: &mut State, mission_id: &str, action: &str) {
             s.rename_draft.focused = true;
             Ok(())
         }
+        "rename" if s.layout_compact.get() => {
+            // M35 (Sidebar.tsx:497-521): the rail has no list to rename in, so Rename pins the card of the teammate whose
+            // face holds the row, where the row becomes the field with its title in it (RailFlyout.tsx:166
+            // `defaultValue={mission.title}`); a row no face holds is not renamed.
+            if let Some(owner) = crate::rail::owner_of_row(s, mission_id) {
+                let title = row.as_ref().map(|r| r.title.clone()).unwrap_or_default();
+                s.rename_id = Some(mission_id.into());
+                s.rename_draft.replace_text(&title);
+                s.rename_draft.focused = true;
+                s.rail_open = Some(owner);
+                s.rail_pinned = true;
+            }
+            Ok(())
+        }
         "rename" => {
             s.rename_id = Some(mission_id.into());
             let current = s.org.titles.get(mission_id).cloned().unwrap_or_default();

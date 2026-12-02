@@ -109,6 +109,10 @@ pub(super) fn layout_lede(preference: &str, compact_now: bool) -> String {
 }
 
 fn close(s: &mut State) {
+    // The card going takes the field in it with it, and a field that loses focus commits (RailFlyout.tsx `onBlur`).
+    if s.layout_compact.get() {
+        commit_rename(s);
+    }
     s.rail_open = None;
     s.rail_pinned = false;
     s.rail_left_at = None;
@@ -369,12 +373,19 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
         .w(268.0)
         .fill(l.c("bg-raised-2"))
         .border(1.0, l.c("border-strong"))
+        // `* { box-sizing: border-box }` (shell.css:10-13): the 268 holds the 1px border, and everything in the card
+        // sits inside it; rune's border takes no layout room, so the card keeps it as padding.
+        .padding(1.0)
         .radius(12.0)
         .shadow(if p.dark { 24.0 } else { 18.0 }, if p.dark { 60.0 } else { 48.0 }, Color::BLACK.alpha(if p.dark { 0.6 } else { 0.16 }))
         .child(head)
         .child(rule());
     if owned.is_empty() {
-        card = card.child(text(empty_line(&teammate.name)).font(rune::TextStyle::new(13.0, 400.0)).color(l.c("text-muted")).w_full().px(12.0).py(10.0).wrap());
+        // `.lc-railflyout__empty` (shell.css:18671 at 3f8b2e0b2): `padding: 2px 12px 12px`.
+        card = card.child(
+            col().key("rail-empty").w_full().pt(FLYOUT_EMPTY_PAD[0]).px(FLYOUT_EMPTY_PAD[1]).pb(FLYOUT_EMPTY_PAD[2])
+                .child(text(empty_line(&teammate.name)).key("rail-empty-words").font(rune::TextStyle::new(13.0, 400.0)).color(l.c("text-muted")).w_full().wrap()),
+        );
     } else {
         let (shown, count) = rail_rows(&owned);
         card = card.child(
@@ -385,8 +396,11 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
                 .px(12.0)
                 .pb(5.0)
                 .center_y()
-                .child(crate::look::controls::label(&l, "Conversations").grow(1.0))
-                .child(text(count).font(rune::TextStyle::new(10.5, 400.0).mono()).color(l.c("text-muted"))),
+                // `<span className="lc-fieldlabel">Conversations</span>` (RailFlyout.tsx:144): `.lc-fieldlabel`
+                // (shell.css:10815) is the description size, weight 600, text-secondary, in its own case.
+                .child(text("Conversations").key("rail-conversations").font(field_label(&l)).color(l.c("text-secondary")))
+                // `.lc-railflyout__count { margin-left: auto }` (shell.css:18595): the count at the row's right end.
+                .child(row().grow(1.0).justify_end().child(text(count).key("rail-count").font(mono_label(&l)).color(l.c("text-muted")))),
         );
         let now = chrono::Utc::now().timestamp_millis();
         let open_id = s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.clone());
@@ -394,12 +408,20 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
         for mission in shown {
             let live = mission.phase == "running";
             let active = open_id.as_ref().is_some_and(|o| &mission.mission_id == o || mission.member_ids.contains(o));
-            let dot = match mission.phase.as_str() {
-                "running" => p.green,
-                "failed" => p.red,
-                "waiting" | "blocked" => p.amber,
-                _ => l.c("text-faint"),
-            };
+            // The row becomes the field while it is the one being renamed (RailFlyout.tsx:157-180, M35).
+            let renaming = s.rename_id.as_deref().filter(|id| !id.starts_with('@'))
+                .is_some_and(|id| mission.mission_id == id || mission.member_ids.iter().any(|m| m == id));
+            if renaming {
+                list = list.child(rename_field(s, &l, &mission));
+                continue;
+            }
+            // `<span className={`lc-dot lc-tone-${view.tone}${live ? ' is-pulsing' : ''}`} />` (RailFlyout.tsx:187), the
+            // tone `missionPhaseView` gives (status.ts:490-507), with no list quieting: a finished one is blue.
+            let view = crate::missions_screen::mission_phase_view(&mission.phase, mission.integrity_issue_count > 0);
+            let mut dot = el().key(format!("rail-dot-{}", mission.mission_id)).size(6.0, 6.0).radius(3.0).fill(tone_ink(&l, view.tone));
+            if live {
+                dot = dot.cycle(PULSE);
+            }
             let mut line = row()
                 .key(format!("rail-row-{}", mission.mission_id))
                 .w_full()
@@ -409,8 +431,11 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
                 .center_y()
                 .radius(7.0)
                 .fill(if live || active { l.c("bg-selected") } else { l.c("bg-raised-2") })
-                .hover(l.c("hover-surface"))
-                .child(el().size(6.0, 6.0).radius(3.0).fill(dot));
+                .child(dot);
+            // `.lc-railflyout__row.is-live` comes after `:hover` at the same weight, so a live or open row keeps its fill.
+            if !(live || active) {
+                line = line.hover(l.c("hover-surface"));
+            }
             if mission.app_started {
                 line = line.child(sidebar::app_origin_mark(s, &l, format!("rail-app-{}", mission.mission_id)));
             }
@@ -425,7 +450,7 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
             if mission.member_ids.len() > 1 {
                 line = line.child(
                     text(mission.member_ids.len().to_string())
-                        .font(rune::TextStyle::new(10.5, 400.0).mono())
+                        .font(mono_label(&l))
                         .color(l.c("text-muted"))
                         .px(4.0)
                         .radius(4.0)
@@ -433,12 +458,21 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
                 );
             }
             if let Some(age) = short_ago(mission.last_at.as_deref(), now) {
-                line = line.child(text(age).font(rune::TextStyle::new(10.5, 400.0).mono()).color(l.c("text-muted")));
+                line = line.child(text(age).font(mono_label(&l)).color(l.c("text-muted")));
             }
-            list = list.child(line.role("button").label(mission.title.clone()).on_press_tx(move |s: &mut State, tx| {
-                close(s);
-                sidebar::open_sidebar_mission(s, &mission, tx);
-            }));
+            let (menu_id, menu_title) = (mission.mission_id.clone(), mission.title.clone());
+            list = list.child(line.role("button").label(mission.title.clone())
+                .on_press_tx(move |s: &mut State, tx| {
+                    close(s);
+                    sidebar::open_sidebar_mission(s, &mission, tx);
+                })
+                // The same conversation menu the sidebar's rows open, at the pointer (RailFlyout.tsx:181-185), so Save
+                // the record and Rename are reachable from the rail.
+                .on_secondary_press(move |s: &mut State, at: rune::PointerPress, _| {
+                    if sidebar::still_listed(s, &menu_id) {
+                        s.row_menu = Some(crate::context_menu::conversation_menu(s, &menu_id, &menu_title, (at.x, at.y)));
+                    }
+                }));
         }
         card = card.child(list);
     }
@@ -462,7 +496,11 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
             .w_full()
             .padding(6.0)
             .gap(1.0)
-            .child(action(&crate::look::icons::INBOX, format!("All of {}'s conversations", teammate.name)).key("rail-all-theirs").on_press({
+            .child(action(&crate::look::icons::INBOX, format!("All of {}'s conversations", teammate.name)).key("rail-all-theirs")
+                // `<span className="lc-mono lc-railflyout__key">Ctrl 1</span>` (RailFlyout.tsx:211), `.lc-railflyout__key`
+                // (shell.css:18716): the mono label size, muted.
+                .child(text(ALL_THEIRS_KEY).key("rail-all-theirs-key").font(mono_label(&l)).color(l.c("text-muted")))
+                .on_press({
                 let name = teammate.name.clone();
                 move |s: &mut State| {
                     close(s);
@@ -491,10 +529,120 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
             s.rail_left_at = Some(std::time::Instant::now());
         }
     });
-    let card = if s.rail_pinned { card.modal(true, close) } else { card };
     // Beside the rail, or beside the wide sidebar's faces row.
     let left = if s.layout_compact.get() { RAIL_WIDTH } else { crate::window_glass::sidebar_width(s) };
-    Some(el().absolute(left + 8.0, (top - 6.0).max(8.0)).child(card))
+    let placed = el().absolute(left + 8.0, (top - 6.0).max(8.0)).child(card);
+    if !s.rail_pinned {
+        return Some(placed);
+    }
+    // PINNED, A PRESS OUTSIDE CLOSES IT, BUT NOT ONE ON THE RAIL (RailFlyout.tsx:93-111): Esc or a mousedown anywhere
+    // outside the card unpins, except on a `.lc-railslot`, whose own press moves the card to that face or closes it.
+    // The card is not modal: the rail beside it stays live, so another face opens its card in one press.
+    Some(
+        el().key("rail-flyout-layer")
+            .role("none")
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .child(
+                el().key("rail-flyout-outside")
+                    .role("none")
+                    .absolute(left, 0.0)
+                    .w_full()
+                    .h_full()
+                    .on_press(close)
+                    .on_secondary_press(|s: &mut State, _, _| close(s)),
+            )
+            // A press inside the card is not outside: the card takes it, so it never reaches the layer under it.
+            .child(placed.role("none").on_press(|_: &mut State| {}).on_secondary_press(|_: &mut State, _, _| {})),
+    )
+}
+
+/// `lcPulse 1.6s` (shell.css:478 `.lc-dot.is-pulsing`) on shell.css's own keyframes (:7641, the later of the two, so
+/// they win over tokens.css's): 1, 0.28 half way, 1.
+const PULSE: Cycle = Cycle { period: 1.6, phase: 0.0, stops: &[(0.0, 1.0), (0.5, 0.28), (1.0, 1.0)], still: 1.0, fps: 30.0 };
+
+/// What "All of X's conversations" says at its right (RailFlyout.tsx:211), as Electron writes it on every platform.
+const ALL_THEIRS_KEY: &str = "Ctrl 1";
+
+/// `.lc-railflyout__empty { padding: 2px 12px 12px }` (shell.css:18671 at 3f8b2e0b2): top, sides, bottom.
+const FLYOUT_EMPTY_PAD: [f32; 3] = [2.0, 12.0, 12.0];
+
+/// `.lc-fieldlabel` (shell.css:10815): `--lc-text-description`, weight 600.
+fn field_label(l: &crate::look::controls::Look) -> rune::TextStyle {
+    rune::TextStyle { weight: 600.0, line_height: 0.0, ..l.ty.body }
+}
+
+/// `--lc-text-mono-label` in the mono face at 400 (`.lc-railflyout__count`, `__age`, `__turns`, `__key`).
+fn mono_label(l: &crate::look::controls::Look) -> rune::TextStyle {
+    rune::TextStyle { size: l.t.px("text-mono-label"), ..l.ty.mono }
+}
+
+/// `.lc-tone-<tone>.lc-tone-<tone>` (shell.css:19011-19033): the colour a `.lc-dot` takes as `currentColor`.
+fn tone_ink(l: &crate::look::controls::Look, tone: &str) -> Color {
+    l.c(match tone {
+        "live" => "text-primary",
+        "blue" => "blue-text",
+        "amber" => "amber-text",
+        "red" => "red-text",
+        _ => "text-muted",
+    })
+}
+
+/// The row as a rename field (`.lc-railflyout__list > .lc-railflyout__rename`, shell.css:18612): the row's own 30 and
+/// its 0 8 inset, the description size, `.lc-input`'s edge and ground (shell.css:10821). Enter commits, Escape
+/// abandons, losing focus commits; a name the same as the title it had renames nothing (RailFlyout.tsx:161-176).
+fn rename_field(s: &State, l: &crate::look::controls::Look, mission: &SidebarMission) -> El {
+    text_input(&s.rename_draft, rune::TextStyle { line_height: 0.0, ..l.ty.body })
+        .key(format!("rail-rename-{}", mission.mission_id))
+        .label("Name this conversation")
+        .w_full()
+        .h(30.0)
+        .px(8.0 + 1.0)
+        .center_y()
+        .radius(l.t.px("radius-button"))
+        .border(1.0, l.c("border-card"))
+        .fill(l.c("bg-raised"))
+        .color(l.c("text-primary"))
+        .on_edit(|s: &mut State| &mut s.rename_draft)
+        .on_submit(|s: &mut State, _| commit_rename(s))
+        .on_input_key(|s: &mut State, key, _| {
+            if key.key != Key::Escape {
+                return false;
+            }
+            s.rename_id = None;
+            s.rename_draft.clear();
+            true
+        })
+        .on_physical_input(|s: &mut State, event, _| {
+            if matches!(event, rune::PhysicalInput::FocusLost) {
+                commit_rename(s);
+            }
+            false
+        })
+}
+
+/// The flyout's rename, ended (RailFlyout.tsx `commit`): the field goes, and the name is written only if it is not the
+/// title the row had. A commit that lands after the field already went (a second Enter, a close after Escape) writes
+/// nothing.
+fn commit_rename(s: &mut State) {
+    let Some(id) = s.rename_id.clone().filter(|id| !id.starts_with('@')) else { return };
+    let title = sidebar::recent_as_missions(s).into_iter()
+        .find(|m| m.mission_id == id || m.member_ids.iter().any(|k| k == &id))
+        .map(|m| m.title);
+    let next = s.rename_draft.text.clone();
+    s.rename_id = None;
+    s.rename_draft.clear();
+    if title.is_some_and(|title| next.trim() != title) {
+        sidebar::rename_listed(s, &id, &next);
+    }
+}
+
+/// Whose card a conversation's row sits in: the teammate whose face holds it (`owned_by`).
+pub(super) fn owner_of_row(s: &State, id: &str) -> Option<String> {
+    s.teammates.iter()
+        .find(|t| owned_by(s, t).iter().any(|m| m.mission_id == id || m.member_ids.iter().any(|k| k == id)))
+        .map(|t| t.id.clone())
 }
 
 /// Everything waiting on the person in this window (`needsYou.ts::needsYou`), gathered from live approvals,
@@ -890,6 +1038,10 @@ mod attention_rail_tests;
 #[cfg(test)]
 #[path = "rail_flyout_tone_tests.rs"]
 mod rail_flyout_tone_tests;
+
+#[cfg(test)]
+#[path = "rail_flyout_port_tests.rs"]
+mod rail_flyout_port_tests;
 
 #[cfg(test)]
 #[path = "title_bar_press_tests.rs"]
