@@ -41,18 +41,28 @@ pub fn sweep_text(word: &str) -> String {
     format!("{first}{}\u{2026}", chars.as_str())
 }
 
-/// The plan's step under way (missionView.ts `planAction` and `planAside`): its words without its own full stop (an
-/// ellipsis the model wrote stays), and "step 2 of 3".
-fn plan_step(event: &Value) -> Option<(String, String)> {
-    let steps = event["payload"]["plan"]["plan"].as_array()?;
-    let at = steps.iter().position(|s| s["status"] == "in_progress")?;
-    let words = steps[at]["step"].as_str().unwrap_or("").trim();
-    let words = if words.ends_with('.') && !words.ends_with("..") { &words[..words.len() - 1] } else { words };
+/// The plan's step under way (missionView.ts:4233-4239 `planAction` and `planAside`, at 3f8b2e0b2): its words with
+/// whitespace collapsed and without its own full stop (an ellipsis the model wrote stays), and "step 2 of 3".
+fn plan_step(steps: &[PlanStepView]) -> Option<(String, String)> {
+    let at = steps.iter().position(|s| s.state == "running")?;
+    let collapsed = steps[at].text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let words = if collapsed.ends_with('.') && !collapsed.ends_with("..") {
+        &collapsed[..collapsed.len() - 1]
+    } else {
+        collapsed.as_str()
+    };
     Some((words.to_owned(), format!("step {} of {}", at + 1, steps.len())))
 }
 
+/// Read a provider plan into steps (missionView.ts:1397-1425 `readPlan` at 3f8b2e0b2): accepts either a bare array
+/// (`payload.plan = [...]`, as `thread_rich_scene` and OpenCode emit) or the nested object (`payload.plan.plan`).
 fn plan_steps(event: &Value) -> Vec<PlanStepView> {
-    let list = event["payload"]["plan"]["plan"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let plan = &event["payload"]["plan"];
+    let list = plan
+        .as_array()
+        .or_else(|| plan.get("plan").and_then(Value::as_array))
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
     list.iter()
         .filter_map(|entry| {
             let (text, status) = match entry {
@@ -339,8 +349,8 @@ pub fn live_line_in(
                 open_orbs.retain(|(id, _)| id != s("itemId"));
             }
             "plan.updated" => {
-                plan = plan_step(e);
                 plan_list = plan_steps(e);
+                plan = plan_step(&plan_list);
             }
             "message.delta" => {
                 let final_ = p["final"] == true;
@@ -753,3 +763,7 @@ mod live_action_read_helper_tests {
 #[cfg(test)]
 #[path = "thinking_is_not_a_tool_tests.rs"]
 mod thinking_is_not_a_tool_tests;
+
+#[cfg(test)]
+#[path = "plan_step_bare_list_tests.rs"]
+mod plan_step_bare_list_tests;

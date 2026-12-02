@@ -1004,7 +1004,7 @@ thread_local! {
 }
 
 /// Now, for the live line's clock and its gone-quiet note.
-fn wall_now_ms() -> i64 {
+pub(crate) fn wall_now_ms() -> i64 {
     #[cfg(test)]
     if let Some(now) = TEST_NOW_MS.with(std::cell::Cell::get) {
         return now;

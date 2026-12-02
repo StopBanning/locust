@@ -284,11 +284,15 @@ fn the_light_people_screen_keeps_its_approved_look() {
 
 #[test]
 fn a_rich_thread_keeps_its_approved_look() {
+    // The live row's "3s" reads the window's clock: pinned, so a slow render never draws "4s".
+    crate::messages::TEST_NOW_MS.with(|now| now.set(Some(1_796_000_000_000)));
     holds("thread-rich");
 }
 
 #[test]
 fn a_light_rich_thread_keeps_its_approved_look() {
+    // The live row's "3s" reads the window's clock: pinned, so a slow render never draws "4s".
+    crate::messages::TEST_NOW_MS.with(|now| now.set(Some(1_796_000_000_000)));
     holds("thread-rich-light");
 }
 
