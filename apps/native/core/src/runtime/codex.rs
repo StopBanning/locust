@@ -799,6 +799,9 @@ impl Runtime for Codex {
     fn can_steer(&self) -> bool {
         true
     }
+    fn steers_mid_turn(&self) -> bool {
+        true
+    }
     /// Taken only when the server says so; before a turn has started, once it is over, or while stopping, no is said
     /// without asking.
     fn goal(&mut self, ask: super::goal::GoalAsk) -> super::goal::GoalAnswer {
