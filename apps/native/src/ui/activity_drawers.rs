@@ -1346,7 +1346,9 @@ pub(super) fn turn_foot_card(turn: &[ledger::Item], p: &Palette, s: &State, scop
     let heading = locust_core::turn_foot::files_heading(foot.edited, foot.seen, undone);
     let counts = foot.rows.iter().try_fold((0, 0), |(a, d), row| match row {
         Row::File { entry, .. } => entry.row_counts().map(|(x, y)| (a + x, d + y)),
-        Row::Unreported { .. } => None,
+        // ActivityCard.tsx:410-413: totals add the file rows only (an unreported change is not one) and only when every
+        // file row's counts are known.
+        Row::Unreported { .. } => Some((a, d)),
     });
     let epoch = guard.clone();
     let toggle = key.clone();

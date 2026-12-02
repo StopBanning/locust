@@ -1606,12 +1606,13 @@ mod tests {
         t.apply(events.into_iter().map(|event| serde_json::json!({"recordType":"mission.event","event":event})).collect());
         let index = t.items.iter().position(|i| matches!(i, ledger::Item::Trace(_))).expect("ledger trace");
         let mut s = State::default();
-        let folded = thread_text(&t.items, &mut s);
-        assert!(folded.contains("4s") && folded.contains("ran ls"), "{folded}");
-        assert!(!folded.contains("Skill descriptions were shortened."), "{folded}");
-        s.activity_open.insert(format!("preview/trace/{index}/notices"), true);
-        let opened = thread_text(&t.items, &mut s);
-        assert!(opened.contains("claude · Skill descriptions were shortened."), "{opened}");
+        let _ = index;
+        let shown = thread_text(&t.items, &mut s);
+        assert!(shown.contains("4s") && shown.contains("ran ls"), "{shown}");
+        // Thread.tsx:696-704 draws each notice under the finished turn, its source named, with no fold to open
+        // (this test once held them in a fold; Electron never did).
+        assert!(shown.contains("Skill descriptions were shortened."), "{shown}");
+        assert!(shown.contains("Claude Code"), "the notice names its runtime: {shown}");
     }
 
     // case: wraps a turn's closing line by whole parts instead of cutting it at the Copy button

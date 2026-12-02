@@ -70,7 +70,11 @@ fn the_finished_window_draws_one_card_with_names_statuses_and_no_partial_total()
         assert_eq!(said(&rt, "+1").text_color, Some(ink.color("diff-add-mark")));
         assert_eq!(said(&rt, "−1").text_color, Some(ink.color("diff-del-mark")));
         assert!(!rt.elements().iter().any(|e| e.text.as_ref().is_some_and(|v| v.contains("MODIFIED") || v.contains("ADDED"))));
-        assert!(!rt.elements().iter().any(|e| e.key.as_ref().is_some_and(|k| k.ends_with("/files/totals"))));
+        // ActivityCard.tsx:410-413: the unreported change is not a file row, so the six known rows are totalled, as
+        // Electron's render of this fixture shows (+5 −5).
+        let totals = rt.elements().into_iter().find(|e| e.key.as_ref().is_some_and(|k| k.ends_with("/files/totals"))).expect("the head totals");
+        let inside: Vec<String> = rt.elements().into_iter().filter(|e| e.text.is_some() && e.rect[1] >= totals.rect[1] && e.rect[1] < totals.rect[1] + totals.rect[3] && e.rect[0] >= totals.rect[0] && e.rect[0] < totals.rect[0] + totals.rect[2]).filter_map(|e| e.text).collect();
+        assert!(inside.iter().any(|t| t == "+5") && inside.iter().any(|t| t == "−5"), "{inside:?}");
         assert!(!rt.elements().iter().any(|e| e.key.as_ref().is_some_and(|k| k.contains("/trace/") && k.ends_with("/files"))));
     }
 }
