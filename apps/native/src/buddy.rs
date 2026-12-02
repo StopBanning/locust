@@ -232,6 +232,12 @@ pub struct State {
     voice_turn: usize,
     /// Steps the ghost's rig while it moves, and holds it still once it settles.
     pub(crate) bot_stage: BotStage,
+    /// The ghost's slow float, in points: bound to the ghost's node (`El::live_offset`), so a float step only redraws.
+    /// Moved by the stage, it rebuilt and laid out the whole window 30 times a second at rest (Colin, 2 Dec: "5% is
+    /// still too much").
+    pub(crate) float_offset: rune::Live<[f32; 2]>,
+    /// The overlay window whose layer Core Animation floats, while the ghost is alone on screen (`buddy_float`).
+    float_layer: Option<u32>,
     /// The asks Claude Code is waiting on the bubble for: at most one a session.
     pub holds: Vec<Held>,
 }
@@ -271,6 +277,8 @@ impl State {
             voice_turn: 0,
             login: None,
             bot_stage: BotStage::default(),
+            float_offset: rune::Live::new([0.0, 0.0]),
+            float_layer: None,
             holds: Vec::new(),
         }
     }
@@ -826,10 +834,11 @@ pub fn next_wake_ms(s: &State, now_ms: u64) -> Option<u64> {
         let elapsed = now_ms.saturating_sub(s.pet_since.1);
         pet_next_change_in(pet_state_for(face_for(top)), elapsed as f64, s.still()).map(|ms| now_ms + (ms.ceil() as u64).max(1))
     });
-    // A ghost that jumps (waiting) or floats (every other mood) moves all the time, so it asks for its next step: the
-    // float is stepped with the rig (`step_ghost`), and an idle ghost's stage would otherwise wake only for its moments.
-    // Drawn still, it asks for nothing.
-    let moving = s.ghost_activity_at(now_ms).is_some_and(|a| a == FaceActivity::Waiting || s.ghost_floats()) && !s.ghost_still_at(now_ms);
+    // A ghost that jumps (waiting) moves all the time, so it asks for its next step; so does one the view floats (the
+    // bubble or a panel showing), as an idle ghost's stage would otherwise wake only for its moments. Floating alone,
+    // Core Animation moves it and it asks for nothing (`buddy_float`). Drawn still, nothing.
+    let in_view = s.ghost_floats() && s.float_layer.is_none();
+    let moving = s.ghost_activity_at(now_ms).is_some_and(|a| a == FaceActivity::Waiting || in_view) && !s.ghost_still_at(now_ms);
     let ghost = moving.then_some(now_ms + GHOST_STEP_MS);
     let done = s.done_ends_at(now_ms).map(|at| at.max(now_ms + 1));
     [sweep, pet, ghost, done].into_iter().flatten().min()
@@ -1042,6 +1051,7 @@ fn apply_sweep(s: &mut State, now_ms: u64, facts: &Facts) -> bool {
 
 /// Shows, hides and resizes the overlay to what the state shows; nothing when that has not changed.
 fn apply_window(s: &mut State) {
+    sync_float_layer(s);
     let Some(overlay) = &s.overlay else { return };
     let want = overlay_shown(s).then(|| overlay_size(s));
     if want == s.applied {
@@ -1057,6 +1067,25 @@ fn apply_window(s: &mut State) {
         None => overlay.hide(),
     }
     s.applied = want;
+}
+
+/// Whether the ghost floats on its layer (Core Animation) or in the view: on the layer while it floats alone, since the
+/// whole layer moves, so with the bubble or a panel showing the view floats the ghost instead.
+fn sync_float_layer(s: &mut State) {
+    let window = s.overlay.as_ref().and_then(|overlay| overlay.window_number());
+    let alone = s.bubble.is_none() && s.panel == Panel::None;
+    let want = window.filter(|_| alone && s.ghost_floats());
+    if want == s.float_layer {
+        return;
+    }
+    if let Some(old) = s.float_layer.take() {
+        crate::buddy_float::set_on_layer(old, false);
+    }
+    if let Some(window) = want {
+        if crate::buddy_float::set_on_layer(window, true) {
+            s.float_layer = Some(window);
+        }
+    }
 }
 
 /// Shows the dot and its menu as the state now has them, and only what changed.
@@ -1214,16 +1243,30 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
 
 /// Steps the ghost's rig on the window's clock, awake to have its moments, its hops a gentle bob unless it needs you.
 /// True when it drew anything.
+/// How high the float holds the ghost at `clock` seconds, in points: `lcBotFloat`'s curve (`FLOAT_CURVE`), up
+/// `FLOAT_RISE` of the ghost and back over `FLOAT_PERIOD_S`.
+pub(crate) fn float_lift(clock: f64) -> f32 {
+    let curve = crate::buddy_view::FLOAT_CURVE;
+    let phase = (clock / FLOAT_PERIOD_S).rem_euclid(1.0) as f32;
+    let at = curve.windows(2).find(|w| phase <= w[1][0]).unwrap_or(&curve[curve.len() - 2..]);
+    let ([t0, v0], [t1, v1]) = (at[0], at[1]);
+    let k = if t1 > t0 { ((phase - t0) / (t1 - t0)).clamp(0.0, 1.0) } else { 0.0 };
+    (v0 + (v1 - v0) * k) * FLOAT_RISE * PET
+}
+
 pub(crate) fn step_ghost(s: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
     s.bot_stage.set_awake(s.ghost_awake_until());
     // 30 steps a second, Electron's drawing beat (`FLOAT_FPS`).
     s.bot_stage.step_at(crate::buddy_view::FLOAT_FPS as f64);
     // Only a ghost that needs you jumps; in every other mood its hops are a gentle bob.
     s.bot_stage.set_grounded(GHOST_SLOT, s.ghost_activity() != Some(FaceActivity::Waiting));
-    // The slow float is stepped with the rig, so the whole ghost moves once a step: as its own loop at the same rate,
-    // the float and the rig took turns, a big step then a small one.
-    let float = s.ghost_floats().then_some((FLOAT_PERIOD_S, f64::from(FLOAT_RISE) * 100.0, crate::buddy_view::FLOAT_CURVE));
-    s.bot_stage.set_float(GHOST_SLOT, float);
+    // The slow float: Core Animation's while the ghost is alone (`buddy_float`); else set on the rig's own step, so the
+    // two land on the same frame (as a loop of its own at the same rate they took turns, a big step then a small one),
+    // as a live offset that alone only redraws. Both on Core Animation's clock, so the hand-over never jumps.
+    sync_float_layer(s);
+    let in_view = s.ghost_floats() && s.float_layer.is_none();
+    let lift = if in_view { float_lift(crate::buddy_float::media_now().unwrap_or(clock)) } else { 0.0 };
+    s.float_offset.set([0.0, -lift]);
     s.bot_stage.poll(clock, s.ghost_still(), true, tx)
 }
 

@@ -154,7 +154,10 @@ fn lit_body_for(spec: &BotDrawSpec<'_>, scale: f32) -> Arc<LitBody> {
 /// A premultiplied bilinear read of a lit body at body coordinates.
 /// How many lit samples have been taken, for the tests that count the work a body costs.
 #[cfg(test)]
-pub(crate) static SAMPLES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+thread_local! {
+    /// Samples taken on this thread: per thread, so tests drawing bodies at the same time do not add to another's count.
+    pub(crate) static SAMPLES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// `sample_lit` for a whole frame: the same taps, weights and sums in the same order (so the same bits), with the
 /// texture's scale worked out once and the four bounds checks done once for a tap square wholly inside.
@@ -172,13 +175,13 @@ impl<'a> LitSampler<'a> {
     #[inline]
     fn at(&self, x: f64, y: f64) -> [f32; 4] {
         #[cfg(test)]
-        SAMPLES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        SAMPLES.with(|n| n.set(n.get() + 1));
         let fx = (x + bot_material::MARGIN + bot_material::FUR_PAD) * self.k - 0.5;
         let fy = (y + bot_material::MARGIN + bot_material::FUR_PAD) * self.k - 0.5;
         let (x0, y0) = (fx.floor(), fy.floor());
         if !(x0 >= 0.0 && y0 >= 0.0 && x0 + 1.0 < self.side && y0 + 1.0 < self.side) {
             #[cfg(test)]
-            SAMPLES.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+            SAMPLES.with(|n| n.set(n.get() - 1));
             return sample_lit(self.lit, x, y);
         }
         let (tx, ty) = ((fx - x0) as f32, (fy - y0) as f32);
@@ -202,7 +205,7 @@ impl<'a> LitSampler<'a> {
 
 fn sample_lit(lit: &LitBody, x: f64, y: f64) -> [f32; 4] {
     #[cfg(test)]
-    SAMPLES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    SAMPLES.with(|n| n.set(n.get() + 1));
     let k = 1.0 / lit.unit();
     let fx = (x + bot_material::MARGIN + bot_material::FUR_PAD) * k - 0.5;
     let fy = (y + bot_material::MARGIN + bot_material::FUR_PAD) * k - 0.5;

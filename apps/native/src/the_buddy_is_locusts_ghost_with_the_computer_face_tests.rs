@@ -174,15 +174,13 @@ fn only_a_ghost_that_needs_you_jumps() {
         }
         top
     };
-    // A gentle bob of a few units, on the float's slow rise (6 view units, 1.1 a pose unit).
-    let float = f64::from(FLOAT_RISE) * 100.0 / 1.1;
     for state in [BuddyState::Working, BuddyState::Idle, BuddyState::Ready] {
         let lift = lowest(state);
-        assert!(lift > -(8.0 + float), "{state:?} lifted {lift} units: it hopped");
+        assert!(lift > -8.0, "{state:?} lifted {lift} units: it hopped");
     }
-    // Control: a ghost that needs you jumps well up, and does not float.
+    // Control: a ghost that needs you jumps well up.
     let lift = lowest(BuddyState::NeedsYou);
-    assert!(lift < -20.0, "a waiting ghost lifted only {lift}");
+    assert!(lift < -10.0, "a waiting ghost lifted only {lift}");
 }
 
 #[test]
@@ -219,10 +217,13 @@ fn a_ghost_with_nothing_to_do_has_a_moment_now_and_then_and_rests_between() {
     for _ in 0..12 {
         t = step(&mut rt, t, 0.5);
         faces.push(face(&rt));
-        heights.push((body_drawn(&rt).0[1] * 100.0).round() as i64);
+        heights.push((rt.state.float_offset.get()[1] * 100.0).round() as i64);
     }
     faces.dedup();
     assert_eq!(faces.len(), 1, "the face holds in the first quiet seconds: {faces:?}");
+    // Floating moves the painted fur; it is not painted again (Colin, 2 Dec: "5% is still too much").
+    let painted = rt.state.bot_stage.body_warps(GHOST_SLOT);
+    assert!(painted <= 2, "{painted} fur paints in 6 quiet seconds of floating");
     heights.sort_unstable();
     heights.dedup();
     assert!(heights.len() >= 4, "while its body floats: {heights:?}");
@@ -259,6 +260,41 @@ fn the_ghost_floats_on_the_cover_ghosts_slow_bob_except_when_it_jumps_or_should_
     let s = in_state(BuddyState::Idle);
     s.reduced_motion.set(true);
     assert!(!s.ghost_floats());
+    // The float's height over a period: at rest at the start, at the top halfway, eased at both ends.
+    let top = FLOAT_RISE * PET;
+    assert_eq!(float_lift(0.0), 0.0);
+    assert!((float_lift(FLOAT_PERIOD_S / 2.0) - top).abs() < 1e-4);
+    assert!((float_lift(FLOAT_PERIOD_S * 0.1) - 0.095 * top).abs() < 1e-4);
+    assert!((float_lift(FLOAT_PERIOD_S * 1.5) - top).abs() < 1e-3, "and again each period");
+}
+
+#[test]
+fn the_float_moves_the_ghost_without_rebuilding_the_window() {
+    // A float step sets a live offset on the ghost's node: Rune redraws it, with no view built and no layout.
+    let mut rt = runtime(in_state(BuddyState::Idle));
+    let mut tx = rune::Tx::default();
+    let mut rebuilt = 0;
+    let mut offsets = Vec::new();
+    let mut t = 0.0;
+    while t < 6.0 {
+        rt.frame(1.0 / 30.0);
+        rebuilt += usize::from(step_ghost(&mut rt.state, t, &mut tx));
+        offsets.push((rt.state.float_offset.get()[1] * 100.0).round() as i64);
+        t += 1.0 / 30.0;
+    }
+    offsets.dedup();
+    assert!(offsets.len() > 100, "the offset moved {} times in 180 steps", offsets.len());
+    assert!(rebuilt <= 2, "{rebuilt} rebuilds in 6 quiet seconds");
+    // Control: a ghost that needs you jumps on its rig, which builds the view as it moves, and does not float.
+    let mut rt = runtime(in_state(BuddyState::NeedsYou));
+    let (mut rebuilt, mut t) = (0, 0.0);
+    while t < 6.0 {
+        rt.frame(1.0 / 30.0);
+        rebuilt += usize::from(step_ghost(&mut rt.state, t, &mut tx));
+        t += 1.0 / 30.0;
+    }
+    assert!(rebuilt > 30, "a jumping ghost rebuilt only {rebuilt} times");
+    assert_eq!(rt.state.float_offset.get(), [0.0, 0.0]);
 }
 
 #[test]
@@ -310,3 +346,22 @@ fn the_ghost_wears_a_body_lit_like_electrons_and_relights_it_only_when_it_moves(
     assert!(lifted < -10.0, "the rig jumped ({lifted})");
     assert!(highest < rest - 5.0, "a jumping body follows its pose: {rest} -> {highest}");
 }
+
+#[test]
+fn a_ghost_floating_alone_is_floated_by_core_animation_and_asks_for_no_frames() {
+    // The layer's keyframes are lcBotFloat's curve in points: at rest, up 6% of the ghost halfway, down again.
+    let frames = crate::buddy_float::keyframes();
+    let top = f64::from(FLOAT_RISE * PET);
+    assert_eq!(frames.len(), 11);
+    assert_eq!(frames[0], (0.0, 0.0));
+    assert!((frames[5].0 - 0.5).abs() < 1e-6 && (frames[5].1 - top).abs() < 1e-4);
+    assert_eq!(frames[10].1, 0.0);
+    // Floated on its layer, an idle ghost asks for no frames of its own (Colin, 2 Dec: "5% is still too much").
+    let mut s = in_state(BuddyState::Idle);
+    s.float_layer = Some(7);
+    assert_eq!(next_wake_ms(&s, T0 + 100), None);
+    // Control: floated by the view (the bubble showing), it asks for its next step.
+    s.float_layer = None;
+    assert_eq!(next_wake_ms(&s, T0 + 100), Some(T0 + 100 + GHOST_STEP_MS));
+}
+

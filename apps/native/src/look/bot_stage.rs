@@ -274,29 +274,6 @@ struct BotSlot {
     drawn: Drawn,
     /// Hops flattened to a gentle bob (`set_grounded`).
     grounded: bool,
-    /// A slow float stepped with the rig (`set_float`): the whole face rises and falls on the rig's own beat.
-    float: Option<Float>,
-}
-
-/// A float the stage steps with a face's rig: `rise` view units up and back over `period_s`, on `curve` (time, height
-/// as fractions), from `start_s`.
-#[derive(Debug, Clone, Copy)]
-struct Float {
-    period_s: f64,
-    rise: f64,
-    curve: &'static [[f32; 2]],
-    start_s: f64,
-}
-
-impl Float {
-    /// How far up it is at `now_s`, in view units (0 at rest, `rise` at the top).
-    fn lift(&self, now_s: f64) -> f64 {
-        let phase = ((now_s - self.start_s) / self.period_s).rem_euclid(1.0) as f32;
-        let at = self.curve.windows(2).find(|w| phase <= w[1][0]).unwrap_or(&self.curve[self.curve.len().saturating_sub(2)..]);
-        let ([t0, v0], [t1, v1]) = (at[0], at.get(1).copied().unwrap_or(at[0]));
-        let k = if t1 > t0 { (phase - t0) / (t1 - t0) } else { 0.0 };
-        f64::from(v0 + (v1 - v0) * k.clamp(0.0, 1.0)) * self.rise
-    }
 }
 
 struct BuddySlot {
@@ -615,11 +592,7 @@ fn build_bot_frame(
     slot.settled =
         reduced_motion || (still && !hover_notice && held.is_none() && !follows && frame.settled && power_on.is_none());
 
-    let (mut pose, hop) = if slot.grounded { (grounded(frame.pose), false) } else { (frame.pose, frame.hop) };
-    if let (Some(float), false) = (slot.float, reduced_motion) {
-        // `map` puts a pose's y at 1.1 view units a unit.
-        pose.y -= float.lift(now_s) / 1.1;
-    }
+    let (pose, hop) = if slot.grounded { (grounded(frame.pose), false) } else { (frame.pose, frame.hop) };
     BotSnapshot {
         pose,
         eyes: active_eyes,
@@ -937,7 +910,6 @@ impl BotStage {
                 cached,
                 drawn: Drawn::default(),
                 grounded: false,
-                float: None,
             };
             if slot.glance.give(glance, now_s) {
                 slot.settled = false;
@@ -1095,21 +1067,6 @@ impl BotStage {
         }
     }
 
-    /// Floats the bot in `slot_key` on its rig's own beat: `rise` view units up and back over `period_s`, on `curve`;
-    /// `None` stops it. Stepped with the rig, the float and the rig's own moves land on the same frames (as a separate
-    /// loop at the same rate they took turns, and the ghost juddered).
-    pub fn set_float(&self, slot_key: &str, float: Option<(f64, f64, &'static [[f32; 2]])>) {
-        let mut inner = self.inner.borrow_mut();
-        let now_s = inner.now_s;
-        if let Some(slot) = inner.bots.get_mut(slot_key) {
-            match (float, slot.float) {
-                (None, _) => slot.float = None,
-                (Some(_), Some(_)) => {}
-                (Some((period_s, rise, curve)), None) => slot.float = Some(Float { period_s, rise, curve, start_s: now_s }),
-            }
-        }
-    }
-
     pub fn set_awake(&self, until: Option<f64>) {
         self.inner.borrow_mut().awake_until = until;
     }
@@ -1187,7 +1144,7 @@ impl BotStage {
             if live {
                 slot.settled = false;
             }
-            let active = !is_motionless(slot.desired.activity) || !slot.settled || hover_active || slot.float.is_some();
+            let active = !is_motionless(slot.desired.activity) || !slot.settled || hover_active;
             if active {
                 if slot.desired.motion == BotMotionLevel::Full {
                     any_full = true;
@@ -1267,7 +1224,7 @@ impl BotStage {
                 .zip(slot.hover_until_s)
                 .is_some_and(|(_, u)| now_s < u);
             let hover_active = hover_notice || slot.hovered;
-            if is_motionless(slot.desired.activity) && slot.settled && !hover_active && slot.float.is_none() {
+            if is_motionless(slot.desired.activity) && slot.settled && !hover_active {
                 slot.last_step_s = now_s;
                 continue;
             }

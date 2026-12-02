@@ -27,9 +27,9 @@ fn every_pose_is_drawn_exactly_as_the_whole_square_draws_it() {
             let lit = lit_body_for(&spec, BODY_SCALE);
             let vt = view_of(&spec);
             let count = |only: bool| {
-                SAMPLES.store(0, std::sync::atomic::Ordering::Relaxed);
+                SAMPLES.with(|n| n.set(0));
                 let frame = warp_body_within(&lit, &vt, BODY_SCALE, true, only);
-                (frame, SAMPLES.load(std::sync::atomic::Ordering::Relaxed))
+                (frame, SAMPLES.with(std::cell::Cell::get))
             };
             let (boxed, boxed_samples) = count(true);
             let (whole, whole_samples) = count(false);
