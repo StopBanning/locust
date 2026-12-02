@@ -1,0 +1,4 @@
+core/src/mid_turn.rs|||        if !ids.insert(message_id.to_owned()) { ==>         if false && !ids.insert(message_id.to_owned()) {
+core/src/door_tools.rs|||            if crate::mid_turn::steered_before(&turn.events, &message_id) { ==>             if false {
+core/src/door.rs|||        crate::engine_api::api().steer_message(mission, text, "app", message_id) ==>         crate::mid_turn::Given::Refused
+core/src/door_tools.rs|||                if !ended { ==>                 if false {
