@@ -55,17 +55,23 @@ fn fonts() -> rune::text::TextSystem {
     rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono"))
 }
 
+thread_local! {
+    /// How many turns run, for the view (a view is a plain fn, and the bar's chip keeps its rect on the app's own state type).
+    static RUNNING: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The title bar, dark, with two things waiting and `running` turns running.
-fn bar(running: usize) -> Runtime<(State, usize)> {
+fn bar(running: usize) -> Runtime<State> {
     let mut s = State::default();
     s.home.folder_path = Some("/work/tides".into());
-    let mut rt = Runtime::with_text((s, running), |(s, running), _| title_bar_with_needs_you(s, &Palette::new(true), false, *running, 2, true),
+    RUNNING.with(|r| r.set(running));
+    let mut rt = Runtime::with_text(s, |s, _| title_bar_with_needs_you(s, &Palette::new(true), false, RUNNING.with(|r| r.get()), 2, true),
         (1000.0, 60.0), Env::new(true, 1.0), fonts());
     rt.frame(0.0);
     rt
 }
 
-fn info(rt: &Runtime<(State, usize)>, key: &str) -> rune::ElementInfo {
+fn info(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
     rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no {key}"))
 }
 
@@ -87,7 +93,7 @@ fn mono(size: f32) -> rune::TextStyle {
 }
 
 /// The instance an element's own box draws in: (fill, border), premultiplied.
-fn painted(rt: &Runtime<(State, usize)>, rect: [f32; 4]) -> Option<([f32; 4], [f32; 4])> {
+fn painted(rt: &Runtime<State>, rect: [f32; 4]) -> Option<([f32; 4], [f32; 4])> {
     rt.instances.iter()
         .find(|i| (0..4).all(|k| (i.rect[k] - rect[k]).abs() < 0.75) && i.params[1] != rune::render::KIND_GLYPH)
         .map(|i| (i.fill, i.border))
@@ -177,7 +183,7 @@ fn the_running_dot_is_text_primary_and_pulses_down_to_0_28() {
     as_wide(words.rect[2], fonts().measure("4 running", mono(size), 1.0).0, "mono caption");
     assert_eq!((mark.rect[2], mark.rect[3], mark.fill), (dot, dot, live));
     close(words.rect[0] - right(mark.rect), gap, "6 between the dot and the words");
-    let alpha = |rt: &Runtime<(State, usize)>| painted(rt, info(rt, "titlebar-working-dot").rect).expect("the dot").0[3];
+    let alpha = |rt: &Runtime<State>| painted(rt, info(rt, "titlebar-working-dot").rect).expect("the dot").0[3];
     assert!((alpha(&rt) - 1.0).abs() < 0.05, "starts whole: {}", alpha(&rt));
     for _ in 0..48 {
         rt.frame(1.0 / 60.0);

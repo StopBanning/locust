@@ -617,6 +617,15 @@ fn needs_you_action(item: &locust_core::needs_you::NeedsYouItem) -> String {
     }
 }
 
+thread_local! {
+    /// Where the title bar's needs-you chip was last laid out: the box its list hangs from (Electron measures the chip
+    /// on the press, `anchor.getBoundingClientRect()`; Rune hands a press no rect, so the layout keeps it).
+    static NEEDS_YOU_AT: std::cell::Cell<[f32; 4]> = const { std::cell::Cell::new([0.0, 0.0, 0.0, TITLEBAR_HEIGHT]) };
+}
+
+/// How far under the chip its list opens (App.tsx:8781 `y: box.bottom + 4`).
+pub(super) const NEEDS_YOU_MENU_DROP: f32 = 4.0;
+
 /// Open (or toggle closed) the title bar's "Waiting for you" list (`App.tsx::openNeedsYou`).
 pub(super) fn open_needs_you_menu(s: &mut State) {
     if s.row_menu.as_ref().is_some_and(|m| m.title == "Waiting for you") {
@@ -631,9 +640,11 @@ pub(super) fn open_needs_you_menu(s: &mut State) {
         s.row_menu = None;
         return;
     }
+    // Hung from the chip: its left edge, 4 under it (App.tsx:8777-8781, `x: box.left, y: box.bottom + 4`).
+    let chip = NEEDS_YOU_AT.with(|at| at.get());
     s.row_menu = Some(crate::context_menu::MenuState {
-        x: 680.0,
-        y: TITLEBAR_HEIGHT + 4.0,
+        x: chip[0],
+        y: chip[1] + chip[3] + NEEDS_YOU_MENU_DROP,
         title: "Waiting for you".to_owned(),
         target: String::new(),
         anchor: None,
@@ -725,6 +736,7 @@ pub(super) fn title_bar_with_needs_you(
                     .key("titlebar-needs-you-words"))
                 .role("button")
                 .label(chip)
+                .on_layout(|_: &mut State, r| NEEDS_YOU_AT.with(|at| at.set(r)))
                 .on_press(|s: &mut State| open_needs_you_menu(s)),
         );
     }
@@ -878,3 +890,7 @@ mod attention_rail_tests;
 #[cfg(test)]
 #[path = "rail_flyout_tone_tests.rs"]
 mod rail_flyout_tone_tests;
+
+#[cfg(test)]
+#[path = "title_bar_press_tests.rs"]
+mod title_bar_press_tests;
