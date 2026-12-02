@@ -886,7 +886,7 @@ fn a_key_in_the_message_box_makes_the_face_you_type_to_listen() {
             true,
             false,
             false,
-            LifeAsk { size: 56.0, hears: true, live: false },
+            LifeAsk { size: 56.0, hears: true },
         );
     };
     hear(&s);
@@ -933,7 +933,7 @@ fn the_apps_tick_tells_the_faces_it_is_awake_so_a_resting_face_has_its_moments()
             true,
             false,
             false,
-            LifeAsk { size: 56.0, hears: false, live: false },
+            LifeAsk { size: 56.0, hears: false },
         );
         crate::poll(&mut s, now, &mut tx);
         keys.extend(s.bot_stage.face_key(KEY));

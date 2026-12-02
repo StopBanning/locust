@@ -11,7 +11,7 @@ use locust_core::bot_rig::{BotMotionLevel, FaceActivity};
 use locust_core::bot_spec::BotFace;
 use locust_core::buddy::hook_setup::{self, Status};
 use locust_core::buddy::settings::{Corner, Look};
-use locust_core::buddy::{row_line, BuddyState, Key};
+use locust_core::buddy::{row_state, BuddyState, Key};
 use locust_core::buddy::answer::Buttons;
 use rune::{canvas, canvas_live, col, el, row, spacer, text, Color, Cx, El, ScrollSpec, TextStyle};
 
@@ -68,7 +68,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     let panel = match s.panel {
         Panel::None => None,
-        Panel::List => Some(list(s, &p)),
+        Panel::List => Some(list(s, &p, cx.system_dark())),
         Panel::Setup => Some(setup(s, &p)),
     };
 
@@ -83,6 +83,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     stack
 }
+
+/// How often the overlay draws the float. At display rate the buddy sat at ~5% CPU at rest, at
+/// 30 (Electron's `steps(11)` pace) 1.8%. The ghost moves at most ~9 device pixels a second, so
+/// 15 steps a second keep each step under a pixel: it looks the same.
+pub(crate) const FLOAT_FPS: f32 = 15.0;
 
 /// `@keyframes lcBotFloat` (shell.css:5387 at 3f8b2e0b2), sampled every 10% as Electron steps it, drawn smooth: the
 /// same curve as Home's cover ghost (home_panel.rs `FLOAT_CURVE`).
@@ -100,7 +105,7 @@ fn pet(s: &State, light_theme: bool) -> El {
             .key("buddy-float")
             .size(PET, PET)
             .child(ghost(s, activity, light_theme))
-            .looping(rune::LoopSpec::slide(FLOAT_PERIOD_S, [0.0, 0.0], [0.0, -FLOAT_RISE]).easing(rune::Easing::Piecewise(FLOAT_CURVE))),
+            .looping(rune::LoopSpec::slide(FLOAT_PERIOD_S, [0.0, 0.0], [0.0, -FLOAT_RISE]).easing(rune::Easing::Piecewise(FLOAT_CURVE)).max_fps(FLOAT_FPS)),
         (None, Some(activity)) => ghost(s, activity, light_theme),
         (None, None) => el().size(PET, PET),
     };
@@ -119,10 +124,9 @@ fn ghost(s: &State, activity: FaceActivity, light_theme: bool) -> El {
         _ => None,
     };
     let ring = activity == FaceActivity::Waiting;
-    // A presence at its size, live: while it is awake (idle, motion not reduced: `State::ghost_awake_until`) its rig steps
-    // on as an unpaused `<Bot>` does (Bot.tsx 2005-2045), so it blinks, drifts and looks about, with a resting
-    // teammate face's moments on top (faceLife.ts).
-    let life = LifeAsk { size: PET, hears: false, live: true };
+    // A presence at its size: at rest it keeps still between a resting teammate face's moments (faceLife.ts), each one a
+    // single wake of the stage's, as Locust's own faces do.
+    let life = LifeAsk { size: PET, hears: false };
     let snap = s.bot_stage.snapshot_bot_living(GHOST_SLOT, GHOST_SHAPE, activity, None, BotMotionLevel::Full, true, GHOST_PLUSH, s.ghost_still(), life);
     let face = BotFace::Eyes;
     let spec = BotDrawSpec { shape: GHOST_SHAPE, face, hue: GHOST_HUE, size: PET, light_theme, presence, ring, snap: &snap };
@@ -144,16 +148,16 @@ fn ghost(s: &State, activity: FaceActivity, light_theme: bool) -> El {
     }
 }
 
-/// A list row's Open: a quiet square button, as the rows' other controls are.
-fn row_open_button(p: &Palette, key: Key) -> El {
+/// A list row's Open: a quiet capsule on the glass, as the bubble's Open is.
+fn row_open_button(ink: Color, key: Key) -> El {
     row()
         .h(28.0)
         .px(12.0)
         .center_y()
-        .radius(8.0)
-        .fill(p.selected)
-        .hover(p.hairline)
-        .child(text("Open").font(type_::LABEL).color(p.text))
+        .radius(14.0)
+        .fill(ink.alpha(0.14))
+        .hover(ink.alpha(0.24))
+        .child(text("Open").font(type_::LABEL).color(ink))
         .on_press(move |s: &mut State| {
             buddy::open_session(s, &key);
         })
@@ -281,25 +285,38 @@ fn panel(key: &str, p: &Palette) -> El {
     col().key(key.to_owned()).w(BUBBLE_W).padding(PANEL_PAD).gap(2.0).radius(14.0).fill(p.raised).border(1.0, p.hairline).shadow(4.0, 16.0, Color::BLACK.alpha(0.18)).hit()
 }
 
-fn list(s: &State, p: &Palette) -> El {
+/// A list row's session name: the label size, a step bolder.
+const ROW_NAME: TextStyle = TextStyle::new(13.0, 600.0);
+
+/// The list as the bubble is: liquid glass (Colin, 2 Dec: "This part should be liquid glass").
+fn glass_panel(key: &str, ink: Color, dark: bool) -> El {
+    col()
+        .key(key.to_owned())
+        .w(BUBBLE_W)
+        .padding(PANEL_PAD)
+        .gap(2.0)
+        .radius(18.0)
+        .system_material(rune::SystemMaterial::Glass)
+        .fill(ink.alpha(if dark { 0.10 } else { 0.18 }))
+        .border(1.0, Color::WHITE.alpha(if dark { 0.22 } else { 0.5 }))
+        .shadow(6.0, 22.0, Color::BLACK.alpha(0.22))
+        .hit()
+}
+
+fn list(s: &State, p: &Palette, dark: bool) -> El {
+    let ink = if dark { Color::WHITE } else { p.text };
     let mut rows = col().key("buddy-rows").w_full().gap(2.0).shrink().scroll(ScrollSpec { stick_bottom: false });
     let sessions = s.board.rows();
     if sessions.is_empty() {
-        rows = rows.child(row().w_full().h(ROW_H).px(8.0).center_y().child(text("No Claude Code sessions yet").font(type_::LABEL).color(p.muted)));
+        rows = rows.child(row().w_full().h(ROW_H).px(8.0).center_y().child(text("No Claude Code sessions yet").font(type_::LABEL).color(ink.alpha(0.62))));
     }
+    // The chat's own title (the Claude app's), so two sessions in one folder read apart; then what it is doing, quieter.
     for session in sessions {
         let dot = el().size(8.0, 8.0).radius(4.0).fill(state_colour(session.state));
-        rows = rows.child(
-            row()
-                .w_full()
-                .h(ROW_H)
-                .px(8.0)
-                .gap(8.0)
-                .center_y()
-                .child(dot)
-                .child(text(row_line(session)).font(type_::LABEL).color(p.text).grow(1.0).shrink().truncate())
-                .child(row_open_button(p, session.key.clone())),
-        );
+        let words = row().gap(6.0).center_y().grow(1.0).shrink().min_w(0.0)
+            .child(text(buddy::session_name(s, session)).font(ROW_NAME).color(ink).single_line().truncate().shrink().min_w(0.0))
+            .child(text(row_state(session)).font(type_::LABEL).color(ink.alpha(0.62)).single_line().truncate().shrink().min_w(0.0));
+        rows = rows.child(row().w_full().h(ROW_H).px(8.0).gap(8.0).center_y().child(dot).child(words).child(row_open_button(ink, session.key.clone())));
     }
     let setup_label = match s.hooks {
         Status::Present { .. } => "Remove from Claude Code…",
@@ -313,10 +330,10 @@ fn list(s: &State, p: &Palette) -> El {
         .px(8.0)
         .center_y()
         .radius(8.0)
-        .hover(p.hairline)
-        .child(text(setup_label).font(type_::LABEL).color(p.secondary))
+        .hover(ink.alpha(0.12))
+        .child(text(setup_label).font(type_::LABEL).color(ink.alpha(0.72)))
         .on_press(buddy::setup_pressed);
-    panel("buddy-list", p).max_h(LIST_MAX_H).child(rows).child(setup_row)
+    glass_panel("buddy-list", ink, dark).max_h(LIST_MAX_H).child(rows).child(setup_row)
 }
 
 fn plain_button(p: &Palette, key: &str, label: &str) -> El {

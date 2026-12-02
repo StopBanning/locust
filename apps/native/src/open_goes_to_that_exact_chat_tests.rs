@@ -47,3 +47,20 @@ fn no_chat_or_an_odd_id_gives_no_link_and_open_brings_the_app_forward_as_before(
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_dir_all(&misnamed);
 }
+
+#[test]
+fn the_list_calls_a_session_by_its_claude_app_chat_title() {
+    const OTHER: &str = "aaaaaaaa-0000-0000-0000-000000000000";
+    const TERMINAL: &str = "bbbbbbbb-0000-0000-0000-000000000000";
+    let root = sessions(&[
+        (&format!("{CHAT}.json"), format!(r#"{{"cliSessionId":"{ID}","title":"  Buddy port  "}}"#)),
+        ("local_11111111-2222-3333-4444-555555555555.json", format!(r#"{{"cliSessionId":"old","lastAssistantCliSessionId":"{OTHER}","title":"Rocky voice"}}"#)),
+        // A chat file that names the id only in its text is not that session's.
+        ("local_22222222-2222-3333-4444-555555555555.json", format!(r#"{{"cliSessionId":"zzz","title":"Wrong","note":"{TERMINAL}"}}"#)),
+    ]);
+    let titles = chat_titles_in(&root, &[ID.to_owned(), OTHER.to_owned(), TERMINAL.to_owned(), "../x".to_owned()]);
+    assert_eq!(titles.get(ID).map(String::as_str), Some("Buddy port"), "trimmed");
+    assert_eq!(titles.get(OTHER).map(String::as_str), Some("Rocky voice"), "a resumed chat is known by its last id");
+    assert!(!titles.contains_key(TERMINAL) && titles.len() == 2, "a terminal session, or an odd id, has no title");
+    let _ = std::fs::remove_dir_all(&root);
+}

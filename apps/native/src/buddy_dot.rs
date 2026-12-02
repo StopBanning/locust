@@ -5,7 +5,8 @@
 use crate::buddy::State;
 use locust_core::buddy::hook_setup::Status;
 use locust_core::buddy::settings::{self, Corner, Look, Volume, QUIET_DEFAULT};
-use locust_core::buddy::{name_of, row_line, Board, BuddySettings, BuddyState};
+use locust_core::buddy::{folder_name, name_of, row_state, Board, BuddySettings, BuddyState, Session};
+use std::collections::HashMap;
 use locust_core::store::Store;
 
 /// What the dot shows and how its menu is made. The real one is the Mac's status item; tests pass one that records.
@@ -60,9 +61,18 @@ fn item(id: &str, label: &str, checked: bool) -> DotItem {
 }
 
 /// The menu: each session, then the switches. `login` is whether the helper starts at login, or `None` when it cannot
-/// (not run from its app), and the item is left out.
+/// (not run from its app), and the item is left out. Sessions go by folder name; the app passes chat titles in.
+#[cfg(test)]
 pub fn dot_menu(board: &Board, settings: &BuddySettings, login: Option<bool>, hooks: &Status) -> Vec<DotItem> {
-    let mut menu: Vec<DotItem> = board.rows().into_iter().enumerate().map(|(i, session)| DotItem { id: format!("row:{i}"), label: row_line(session), checked: false }).collect();
+    dot_menu_named(board, settings, login, hooks, &HashMap::new())
+}
+
+/// [`dot_menu`] with the Claude app's chat titles by session id: a row says the chat's title, else its folder, then
+/// what it is doing, as the list does.
+pub fn dot_menu_named(board: &Board, settings: &BuddySettings, login: Option<bool>, hooks: &Status, titles: &HashMap<String, String>) -> Vec<DotItem> {
+    let name = |session: &Session| titles.get(&session.key.id).cloned().unwrap_or_else(|| folder_name(session));
+    let mut menu: Vec<DotItem> =
+        board.rows().into_iter().enumerate().map(|(i, session)| DotItem { id: format!("row:{i}"), label: format!("{} · {}", name(session), row_state(session)), checked: false }).collect();
     let setup = match hooks {
         Status::Present { .. } => "Remove from Claude Code…",
         Status::Outdated { .. } => "Update Claude Code…",

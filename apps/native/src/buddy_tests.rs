@@ -1,7 +1,7 @@
 use super::*;
 use locust_core::buddy::hook_setup::with_ours;
 use locust_core::buddy::settings::{QUIET_DEFAULT, Quiet, Volume};
-use locust_core::buddy::{row_line, spoken_line, Bubble, Session, Source};
+use locust_core::buddy::{folder_name, row_state, spoken_line, Bubble, Session, Source};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -162,9 +162,10 @@ fn two_sessions(panel: Panel) -> State {
 #[test]
 fn the_list_has_a_row_for_each_session() {
     let s = two_sessions(Panel::List);
-    let lines: Vec<String> = s.board.rows().into_iter().map(row_line).collect();
-    assert_eq!(lines, ["Claude Code · beta · needs you · touch made-allow.txt", "Claude Code · alpha · working"]);
+    // Each row: the session's name (its folder here, with no chat title known), then what it is doing; needs-you first.
+    let lines: Vec<String> = ["beta", "needs you · touch made-allow.txt", "alpha", "working"].map(String::from).to_vec();
     let all = drawn(s);
+    assert!(!words_in(&all).iter().any(|w| w.starts_with("Claude Code ·")), "no runtime prefix on a row");
     for line in &lines {
         assert!(has(&all, line), "no row {line}: {:?}", words_in(&all));
     }
@@ -268,10 +269,6 @@ fn an_idle_buddy_schedules_nothing() {
     bubble_pressed(&mut s);
     assert_eq!(state_of(&s, "ready-one"), Some(BuddyState::Ready));
     assert_eq!(state_of(&s, SESSION), Some(BuddyState::Idle));
-    // No sweep and no pet timer: the only wake left is the ghost's own float (Ready only floats), and held still it
-    // asks for none at all.
-    assert_eq!(next_wake_ms(&s, T0 + 70_000), Some(T0 + 70_000 + FLOAT_STEP_MS));
-    s.reduced_motion.set(true);
     assert_eq!(next_wake_ms(&s, T0 + 70_000), None);
     // Control: one Working session wakes the helper for the next sweep.
     on_event(&mut s, as_session(PROMPT, "working-one", "/Users/you/web"), None, &at(T0 + 70_000, NOON));
@@ -316,7 +313,7 @@ fn the_buddy_mode_is_asked_for_by_flag_or_by_name() {
 
 // ---- the menu bar dot ----
 
-use crate::buddy_dot::{dot_colour, dot_menu, dot_picked, dot_tooltip, DotEffect, DotHost, DotItem};
+use crate::buddy_dot::{dot_colour, dot_menu, dot_menu_named, dot_picked, dot_tooltip, DotEffect, DotHost, DotItem};
 use locust_core::buddy::hook_setup::Status;
 use locust_core::buddy::settings::Corner;
 use std::cell::{Cell, RefCell};
@@ -460,7 +457,12 @@ fn the_menu_lists_each_session_then_the_switches() {
     assert!(checked("speak") && checked("quiet") && checked("login") && !checked("pet"));
     let quiet = BuddySettings { volume: Volume::Quiet, ..BuddySettings::default() };
     assert_eq!(label(&dot_menu(&s.board, &quiet, Some(false), &Status::Absent), "volume"), "Voice volume: Quiet");
-    assert_eq!(menu[0].label, row_line(s.board.rows()[0]));
+    // A row says its folder (no "Claude Code ·": the buddy hears only Claude Code), then what it is doing.
+    assert_eq!(menu[0].label, format!("{} · {}", folder_name(s.board.rows()[0]), row_state(s.board.rows()[0])));
+    assert!(!menu[0].label.starts_with("Claude Code"));
+    // With the Claude app's title for the chat, the row says that instead, so two chats in one folder read apart.
+    let titles = HashMap::from([(s.board.rows()[0].key.id.clone(), "Buddy port".to_owned())]);
+    assert!(dot_menu_named(&s.board, &on, Some(true), &Status::Absent, &titles)[0].label.starts_with("Buddy port · "));
     // With nothing on the board there are only the switches.
     assert_eq!(ids(&dot_menu(&Board::new(), &BuddySettings::default(), Some(false), &Status::Absent))[0], "pet");
 }

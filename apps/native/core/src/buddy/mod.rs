@@ -13,7 +13,7 @@ pub mod words;
 
 pub use board::{Ask, AskKind, Board, BuddyState, Change, Key, Pop, Session, Source, FINISH_WORTH_A_BUBBLE_MS};
 pub use claude_events::changes_from_hook;
-pub use words::{bubble, cut, name_of, row_line, Bubble};
+pub use words::{bubble, cut, folder_name, name_of, row_line, row_state, Bubble};
 pub use listener::{new_token, start as start_listener, start_holding, Answer, Listening, StartError, DEFAULT_PORT};
 pub use stale::{sweep, SWEEP_EVERY_MS, TRANSCRIPT_MOVED_MS};
 pub use settings::{quiet_now, BuddySettings, Corner, Look, Quiet, Volume, QUIET_DEFAULT};

@@ -18,6 +18,27 @@ pub fn name_of(session: &Session) -> String {
     }
 }
 
+/// The session's folder name alone ("now-coding"), or "Claude Code" when it has none: what the list falls back to
+/// when the Claude app has no title for the session.
+pub fn folder_name(session: &Session) -> String {
+    session.folder.file_name().and_then(|n| n.to_str()).filter(|n| !n.is_empty()).unwrap_or("Claude Code").to_owned()
+}
+
+/// What a list row says after the session's name: "needs you", "finished", "working"... with what an ask wants.
+pub fn row_state(session: &Session) -> String {
+    let words = match session.state {
+        BuddyState::NeedsYou => match &session.ask {
+            Some(ask @ Ask { kind: AskKind::Run | AskKind::Change | AskKind::Use, .. }) => format!("needs you · {}", short(&ask.what)),
+            _ => "needs you".to_owned(),
+        },
+        BuddyState::Blocked => "stuck".to_owned(),
+        BuddyState::Ready => "finished".to_owned(),
+        BuddyState::Working => "working".to_owned(),
+        BuddyState::Idle => "idle".to_owned(),
+    };
+    cut(&words, NEEDS_YOU_TEXT).0
+}
+
 /// Text of at most `limit` characters, ending in "…" when it was cut; and whether it was cut. Counts characters, so a
 /// cut never splits one.
 pub fn cut(text: &str, limit: usize) -> (String, bool) {

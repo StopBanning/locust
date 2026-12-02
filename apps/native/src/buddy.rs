@@ -18,7 +18,7 @@ use locust_core::login_item::{HostLoginItemSettings, LoginItem, LoginItemHost, L
 use locust_core::pet_motion::{pet_cell_at, pet_next_change_in, pet_state_for, PetCell};
 use crate::buddy_open;
 use crate::look::bot_stage::BotStage;
-use crate::buddy_dot::{dot_colour, dot_menu, dot_picked, dot_tooltip, DotEffect, DotHost, DotItem};
+use crate::buddy_dot::{dot_colour, dot_menu_named, dot_picked, dot_tooltip, DotEffect, DotHost, DotItem};
 use rune::{
     App, AppSpec, ImageCache, KeyPolicy, Latest, OverlayHandle, OverlayInput, OverlayOptions, OverlayPlacement, OverlaySpec, RunOptions, ScreenEdge, Tx, Waker,
     WindowSpec,
@@ -51,9 +51,6 @@ pub const FLOAT_RISE: f32 = 0.06;
 /// One step of the ghost's rig while it moves, in milliseconds: the rig's full rate, as the face you are talking to has
 /// in the main app (Electron `DRAWING_BEAT`, 30 a second; the side faces' 15 read choppy at the buddy's size).
 const GHOST_STEP_MS: u64 = (1000.0 / BOT_FRAMES_PER_SECOND) as u64;
-/// How often a ghost that only floats (its rig drawn still) is redrawn: its 6% bob over 1.9 s moves well under a point a
-/// frame at ten frames a second, so it reads smooth without the rig's full rate.
-pub(crate) const FLOAT_STEP_MS: u64 = 100;
 /// The bubble's and the panels' width, in points.
 pub const BUBBLE_W: f32 = 320.0;
 /// The bubble's widest: one line of glass hugs its words up to this, and they are cut short past it.
@@ -200,6 +197,10 @@ pub struct State {
     applied: Option<(f32, f32)>,
     images: Option<Arc<ImageCache>>,
     sweep_job: Latest<Facts>,
+    titles_job: Latest<HashMap<String, String>>,
+    /// The Claude app's titles for the sessions on the board, by session id: what the list calls each one, so two
+    /// sessions in one folder are told apart. Read off the UI thread when the list opens.
+    pub chat_titles: HashMap<String, String>,
     sheet_job: Latest<Option<Cells>>,
     hooks_job: Latest<(u64, Status)>,
     /// The menu bar dot and what it last showed: its colour and tooltip, and its menu.
@@ -240,6 +241,8 @@ impl State {
             applied: None,
             images: None,
             sweep_job: Latest::default(),
+            titles_job: Latest::default(),
+            chat_titles: HashMap::new(),
             sheet_job: Latest::default(),
             hooks_job: Latest::default(),
             dot: None,
@@ -547,6 +550,7 @@ pub fn pet_pressed(s: &mut State) {
     } else {
         s.panel = Panel::List;
         request_sweep(s);
+        request_titles(s);
     }
 }
 
@@ -791,15 +795,9 @@ pub fn next_wake_ms(s: &State, now_ms: u64) -> Option<u64> {
         let elapsed = now_ms.saturating_sub(s.pet_since.1);
         pet_next_change_in(pet_state_for(face_for(top)), elapsed as f64, s.still()).map(|ms| now_ms + (ms.ceil() as u64).max(1))
     });
-    // The overlay draws only when woken, so a ghost that moves (a waiting one's jump, an idle one's living eyes) asks for
-    // its next frame at the rig's rate, one that only floats at the float's; drawn still and not floating, nothing.
-    let ghost = s.ghost_activity_at(now_ms).and_then(|_| {
-        if !s.ghost_still_at(now_ms) {
-            Some(now_ms + GHOST_STEP_MS)
-        } else {
-            s.ghost_floats().then_some(now_ms + FLOAT_STEP_MS)
-        }
-    });
+    // Only a waiting ghost moves all the time; an idle one's moments are the stage's own few wakes, and the float is
+    // Rune's own loop, which needs no wake. Drawn still, it asks for nothing.
+    let ghost = s.ghost_activity_at(now_ms).filter(|a| *a == FaceActivity::Waiting && !s.ghost_still_at(now_ms)).map(|_| now_ms + GHOST_STEP_MS);
     [sweep, pet, ghost].into_iter().flatten().min()
 }
 
@@ -941,6 +939,20 @@ fn modified_ms(path: &Path) -> Option<u64> {
     modified.duration_since(UNIX_EPOCH).ok().map(|d| d.as_millis() as u64)
 }
 
+/// Reads the Claude app's chat titles for the board's sessions, off the UI thread.
+fn request_titles(s: &mut State) {
+    if s.overlay.is_none() || s.titles_job.is_pending() {
+        return;
+    }
+    let ids: Vec<String> = s.board.rows().iter().map(|session| session.key.id.clone()).collect();
+    s.titles_job.request(ids, |ids| buddy_open::chat_titles(&ids));
+}
+
+/// What the list and the menu call a session: the Claude app's chat title when it has one, else its folder's name.
+pub fn session_name(s: &State, session: &locust_core::buddy::Session) -> String {
+    s.chat_titles.get(&session.key.id).cloned().unwrap_or_else(|| locust_core::buddy::folder_name(session))
+}
+
 /// Asks, off the UI thread, what the sweep needs to know. Only the running helper sweeps.
 fn request_sweep(s: &mut State) {
     if s.overlay.is_none() || s.sweep_job.is_pending() {
@@ -997,7 +1009,7 @@ fn refresh_dot(s: &mut State) {
         dot.show(shown.0, &shown.1);
         s.dot_shown = Some(shown);
     }
-    let menu = dot_menu(&s.board, &s.settings, s.login.as_ref().map(LoginSwitch::on), &s.hooks);
+    let menu = dot_menu_named(&s.board, &s.settings, s.login.as_ref().map(LoginSwitch::on), &s.hooks, &s.chat_titles);
     if s.dot_menu_shown.as_ref() != Some(&menu) {
         dot.set_menu(&menu);
         s.dot_menu_shown = Some(menu);
@@ -1071,6 +1083,7 @@ fn play(clip: PathBuf, gain: f32) {
 
 fn setup(s: &mut State, waker: Waker) {
     s.sweep_job.set_waker(waker.clone());
+    s.titles_job.set_waker(waker.clone());
     s.sheet_job.set_waker(waker.clone());
     s.hooks_job.set_waker(waker.clone());
     s.images = Some(Arc::new(ImageCache::new(waker)));
@@ -1106,6 +1119,10 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     }
     if let Some((generation, status)) = s.hooks_job.take() {
         changed |= hooks_read_done(s, generation, status);
+    }
+    if let Some(titles) = s.titles_job.take() {
+        changed |= titles != s.chat_titles;
+        s.chat_titles = titles;
     }
     if let Some(facts) = s.sweep_job.take() {
         changed |= apply_sweep(s, now, &facts);
