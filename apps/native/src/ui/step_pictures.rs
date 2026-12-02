@@ -398,32 +398,58 @@ pub(super) enum LinkPicture {
 
 /// A picture a finished reply links to (1 Dec 2026, `locust_core::reply_pictures`): inside the conversation's folder, or
 /// outside it and named by a teammate's own record (`workspace_image::reply_picture`), asked of the disk once.
+///
+/// The folder check is a few file-system calls and runs here. The named lookup reads every ledger the app keeps -- some
+/// hundreds of megabytes on a well-used machine -- so it runs on a thread of its own, and the frame says "decoding"
+/// until it answers; the decode it starts there wakes the window when the picture is ready.
 pub(super) fn link_picture(s: &State, path: &str) -> LinkPicture {
     let Some(folder) = selected_conversation(s).and_then(|(t, _)| t.folder.clone()).filter(|f| !f.is_empty()) else {
         return LinkPicture::Refused("No workspace.");
     };
-    let Some(cache) = s.image_cache.as_ref() else { return LinkPicture::Decoding };
+    let Some(cache) = s.image_cache.clone() else { return LinkPicture::Decoding };
     let folder = std::path::PathBuf::from(folder);
     let key = (folder.clone(), path.to_owned());
-    let mut kept = s.link_pictures.borrow_mut();
-    if !kept.contains_key(&key) {
-        if kept.len() >= PICTURES_KEPT {
-            kept.clear();
+    let known = s.link_pictures.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key).cloned();
+    let answer = match known {
+        Some(answer) => answer,
+        None => {
+            let quick = crate::workspace_image::workspace_image(path, &folder, std::slice::from_ref(&folder));
+            let mut kept = s.link_pictures.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if kept.len() >= PICTURES_KEPT {
+                kept.clear();
+            }
+            if quick != Err("Outside the workspace.") {
+                let answer = Some(quick.map(|real| cache.file(real, PICTURE_MAX_HEIGHT, 2.0)));
+                kept.insert(key, answer.clone());
+                answer
+            } else {
+                kept.insert(key.clone(), None);
+                drop(kept);
+                // The folders a relative name in a record counts against: every teammate's, and this conversation's.
+                let mut folders: Vec<String> = s.teammates.iter().filter_map(|t| t.folder.clone()).filter(|f| !f.is_empty()).collect();
+                folders.push(folder.to_string_lossy().into_owned());
+                let shared = s.link_pictures.clone();
+                let asked = path.to_owned();
+                let ask = move || {
+                    let named = |file: &std::path::Path| locust_core::named_files::named_by_a_teammate(&locust_core::named_files::ledger_dirs(), &file.to_string_lossy(), &folders);
+                    let answer = crate::workspace_image::reply_picture(&asked, &folder, named).map(|real| cache.file(real, PICTURE_MAX_HEIGHT, 2.0));
+                    shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, Some(answer));
+                };
+                // A snapshot, a video or a test draws one frame: it asks before paint, then reads its own answer.
+                if HEADLESS.load(std::sync::atomic::Ordering::Relaxed) || cfg!(test) {
+                    ask();
+                    return link_picture(s, path);
+                }
+                std::thread::spawn(ask);
+                None
+            }
         }
-        // The folders a relative name in a record counts against: every teammate's, and this conversation's (handed_files).
-        let mut folders: Vec<String> = s.teammates.iter().filter_map(|t| t.folder.clone()).filter(|f| !f.is_empty()).collect();
-        folders.push(folder.to_string_lossy().into_owned());
-        let named = |file: &std::path::Path| locust_core::named_files::named_by_a_teammate(&locust_core::named_files::ledger_dirs(), &file.to_string_lossy(), &folders);
-        let picture = crate::workspace_image::reply_picture(path, &folder, named).map(|real| cache.file(real, PICTURE_MAX_HEIGHT, 2.0));
-        kept.insert(key.clone(), picture);
-    }
-    let image = match kept.get(&key) {
-        Some(Ok(image)) => image.clone(),
+    };
+    let image = match answer {
+        Some(Ok(image)) => image,
         Some(Err(why)) => return LinkPicture::Refused(why),
         None => return LinkPicture::Decoding,
     };
-    drop(kept);
-    // A snapshot, a video or a test draws one frame: it needs the decode done before paint.
     if HEADLESS.load(std::sync::atomic::Ordering::Relaxed) || cfg!(test) {
         let _ = image.wait();
     }
