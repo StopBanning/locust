@@ -62,14 +62,24 @@ pub(crate) fn segmented(l: &Look, key: &str, label: &str, choices: impl IntoIter
 }
 
 pub(crate) fn segmented_choice(l: &Look, key: &str, words: &str, checked: bool) -> El {
-    // shell.css:3624–3649, taking font size and side padding from .lc-button and tokens.css.
+    segmented_choice_in_family(l, key, words, checked, None)
+}
+
+pub(crate) fn segmented_choice_in_family(l: &Look, key: &str, words: &str, checked: bool, family: Option<rune::Family>) -> El {
+    // shell.css:3624–3649; Code font alone previews each option in that face (Screens.tsx:3146–3154).
     let label = TextStyle { weight: 500.0, line_height: l.ty.body.size * 1.55, ..l.ty.body };
     let colour = if checked { "text-primary" } else { "text-muted" };
-    let mut choice = row().key(key.to_owned()).role("radio").label(words.to_owned()).checked(checked)
+    let mut choice = if let Some(family) = family {
+        // Keep the actual label on the keyed radio; it is also the preview glyph run.
+        text(words.to_owned()).font(label.family(family)).color(l.c(colour)).align(rune::Align::Center)
+            .py((24.0 - label.line_px()) / 2.0)
+    } else {
+        row().center().hover_group().child(text(words.to_owned()).font(label).color(l.c(colour))
+            .group_color(l.c(if checked { "text-primary" } else { "text-secondary" })))
+    };
+    choice = choice.key(key.to_owned()).role("radio").label(words.to_owned()).checked(checked)
         .focusable(true).focus_ring(1.0, 0.0, l.c("focus-ring")).min_w(34.0).h(24.0).px(l.t.px("space-5"))
-        .center().radius(7.0).hover_group()
-        .child(text(words.to_owned()).font(label).color(l.c(colour))
-            .group_color(l.c(if checked { "text-primary" } else { "text-secondary" })));
+        .radius(7.0);
     if checked {
         choice = choice.fill(l.c("segment-thumb"));
         for shadow in l.t.shadows("segment-thumb-shadow") {

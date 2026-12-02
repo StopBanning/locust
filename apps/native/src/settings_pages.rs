@@ -240,7 +240,6 @@ pub const SETTINGS_PAGES: &[SettingsPage] = &[
             "What a face says",
             "Plush",
             "Sidebar",
-            "Send button",
             "Boot screen",
         ],
         also_known_as: &[
@@ -248,25 +247,6 @@ pub const SETTINGS_PAGES: &[SettingsPage] = &[
             (
                 "Sidebar",
                 &["colour", "color", "width"],
-            ),
-            (
-                "Send button",
-                &[
-                    "metal",
-                    "chromatic",
-                    "silver",
-                    "gold",
-                    "shine",
-                    "shimmer",
-                    "hover",
-                    "send",
-                    "button",
-                    "effect",
-                    "bend",
-                    "gooey",
-                    "animation",
-                    "motion",
-                ],
             ),
             (
                 "Reply text size",
