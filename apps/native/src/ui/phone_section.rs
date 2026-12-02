@@ -2568,8 +2568,10 @@ mod tests {
             last.clone(),
         ];
         relay.push_frame(serde_json::json!({ "t": "letter", "item": last }));
+        // The card shows before the cursor is saved: wait for both, or the cursor check races the save.
         pump_until(&mut rt, "native Scout cards from the phone receiver", |s| {
             s.scout.state.as_ref().is_some_and(|st| st.cards.iter().any(|card| card.fact.said == "New valid result"))
+                && saved_away(&store)["cursor"] == "0000000000015-aaaaaaaa"
         });
         let scout = &rt.state.scout.host.as_ref().unwrap().scout;
         assert_eq!(scout.state().cards.len(), 2);

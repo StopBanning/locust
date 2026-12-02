@@ -2810,6 +2810,8 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     }
                 }
                 Err(error) => {
+                    // A refused send may be the runner finding the conversation's folder gone: the chip looks again.
+                    thread_view::forget_run_folders();
                     s.scout.in_flight_comment_card = None;
                     if let Some(message) = message
                         && !requeued_after_busy(s, &error)
@@ -3297,6 +3299,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             // Back from a sign-in window: its row offers the button again and the agents are asked again.
             if focused {
                 agents_section::window_focused(s, std::time::Instant::now());
+                // A folder deleted or added while the window was away: the chip and the title look again.
+                thread_view::forget_run_folders();
             }
         });
     // KeychainNote.tsx, drawn by keychain_note::view. Electron sits it in the thread column after the usual notices;
