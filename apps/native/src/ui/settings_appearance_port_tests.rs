@@ -1,0 +1,173 @@
+//! Appearance mounted as Settings draws it. CSS-only where no Electron renderer case exercises these rows.
+use super::*;
+use rune::{ElementInfo, Env, Runtime};
+
+const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+const SCREENS: &str = include_str!("../../../desktop/src/renderer/src/components/Screens.tsx");
+const SMOOTH: [rune::FontSmoothing; 2] = [rune::FontSmoothing::On, rune::FontSmoothing::Off];
+
+fn draw(s: &State, _: &mut Cx<State>) -> El {
+    super::view(s, &Palette::new(s.appearance.unwrap_or(true)))
+}
+
+fn window(smoothing: rune::FontSmoothing) -> Runtime<State> {
+    let mut s = State::default();
+    s.appearance = Some(true);
+    s.settings_panel.open = true;
+    s.settings_panel.page = Some(SettingsPageId::Appearance);
+    s.settings_panel.theme = ThemeChoice::Dark;
+    s.settings_panel.settings.terminal_faces = true;
+    s.settings_panel.settings.plush = false;
+    let text = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let mut rt = Runtime::with_text(s, draw, (947.0, 1000.0), Env::new(true, 1.0), text);
+    rt.set_font_smoothing(smoothing);
+    rt.frame(0.0);
+    rt
+}
+
+fn elem(rt: &Runtime<State>, key: &str) -> ElementInfo {
+    rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("missing {key}"))
+}
+
+fn says(rt: &Runtime<State>, words: &str) {
+    assert!(rt.elements().into_iter().any(|e| !e.exiting && e.text.as_deref() == Some(words)), "missing {words}");
+}
+
+fn press(rt: &mut Runtime<State>, key: &str) {
+    let (x,y) = rt.find(key).unwrap_or_else(|| panic!("cannot press {key}"));
+    rt.pointer_down(x,y);
+    rt.pointer_up(x,y);
+    for _ in 0..24 { rt.frame(0.016); }
+}
+
+fn css(selector: &str, property: &str) -> &'static str {
+    CSS.rsplit_once(selector).unwrap().1.split('}').next().unwrap().lines().map(str::trim)
+        .find_map(|line| line.strip_prefix(property).and_then(|v| v.strip_prefix(':')))
+        .unwrap().trim().trim_end_matches(';')
+}
+
+fn px(selector: &str, property: &str) -> f32 {
+    css(selector, property).strip_suffix("px").unwrap().parse().unwrap()
+}
+
+fn near(a: f32, b: f32) { assert!((a-b).abs() < 0.2, "{a} vs {b}"); }
+
+#[test]
+fn the_real_settings_mount_places_search_in_navigation_and_the_appearance_rows_in_one_group() {
+    // Screens.tsx:2004–2064 and shell.css:5917–5939,25614–25645,25696–25701.
+    let _fonts = rune::text::with_families("Figtree", "Geist Mono");
+    for smoothing in SMOOTH {
+        let rt = window(smoothing);
+        let l = crate::look::controls::Look::new(true);
+        let nav = elem(&rt, "settings-nav");
+        let search = elem(&rt, "settings-search");
+        let title = elem(&rt, "settings-appearance-title");
+        let frame = elem(&rt, "settings-theme");
+        assert_eq!(nav.role, "navigation");
+        assert_eq!(search.label.as_deref(), Some("Search settings"));
+        near(nav.rect[2], px(".lc-settings__nav {", "width"));
+        near(search.rect[0], nav.rect[0]);
+        near(search.rect[2], nav.rect[2] - px("\n::-webkit-scrollbar {", "width"));
+        near(search.rect[1], nav.rect[1]);
+        near(title.rect[0] - nav.rect[0] - nav.rect[2], l.t.px("space-7"));
+        near(title.rect[1] - nav.rect[1], 2.0);
+        let title_size = px(".lc-settings__pane .lc-settings__pagehead,\n.lc-settings__pane > :first-child > .lc-settings__heading:first-child:not(.lc-settings__heading--section) {", "font-size");
+        near(title.rect[3], title_size * type_::LEADING);
+        near(frame.rect[1] - title.rect[1] - title.rect[3], 18.0);
+        near(frame.radius, px(".lc-settings__pane .lc-settings__section--line {\n  max-width", "border-radius"));
+        assert_eq!(frame.fill, l.c("text-primary").alpha(0.035));
+        let mut y = frame.rect[1];
+        for key in ["settings-theme-row", "settings-line-reply-size", "settings-line-code-font", "settings-line-terminal-faces",
+            "settings-face-legend-row", "settings-line-plush", "settings-line-sidebar"] {
+            let row = elem(&rt, key);
+            assert!(row.rect[1] > y, "{key} is earlier than its preceding row");
+            assert!(row.rect[1] + row.rect[3] <= frame.rect[1] + frame.rect[3] + 0.2);
+            y = row.rect[1];
+        }
+        assert!(!rt.elements().into_iter().any(|e| e.label.as_deref() == Some("Close")));
+    }
+}
+
+#[test]
+fn terminal_and_plush_show_electrons_preview_shapes_and_hit_targets_in_both_font_smoothings() {
+    let _fonts = rune::text::with_families("Figtree", "Geist Mono");
+    for smoothing in SMOOTH {
+        let rt = window(smoothing);
+        let l = crate::look::controls::Look::new(true);
+        let legend = elem(&rt, "settings-face-legend");
+        let legend_words = elem(&rt, "settings-face-legend-name");
+        near(legend.rect[2], px("\n.lc-facelegend {", "min-width"));
+        near(legend_words.rect[3], type_::BODY.size * 1.2);
+        near(legend.rect[3], 40.0 + px("\n.lc-facelegend {", "gap") + legend_words.rect[3] + 4.0);
+        for (which, label, shapes, on) in [
+            ("terminal-faces", "Terminal faces", ["droid","ghost","cat"], true),
+            ("plush", "Plush", ["cat","cloud","clover"], false),
+        ] {
+            let track = elem(&rt, &format!("settings-{which}"));
+            assert_eq!(track.role, "radiogroup");
+            assert_eq!(track.label.as_deref(), Some(label));
+            let strip = elem(&rt, &format!("settings-{which}-preview"));
+            let size = px(".lc-settingline__bot {", "width");
+            let gap = l.t.px("space-3");
+            near(strip.rect[2], 3.0 * size + 2.0 * gap);
+            near(track.rect[0] - strip.rect[0] - strip.rect[2], 24.0);
+            for (idx, shape) in shapes.into_iter().enumerate() {
+                let bot = elem(&rt, &format!("settings-{which}-bot-{shape}"));
+                near(bot.rect[0] - strip.rect[0], idx as f32 * (size + gap));
+                near(bot.rect[1], strip.rect[1]);
+                near(bot.rect[2], size);
+                near(bot.rect[3], px(".lc-settingline__bot {", "height"));
+            }
+            for (suffix, words, state) in [("on", "On", on), ("off", "Off", !on)] {
+                let button = elem(&rt, &format!("settings-{which}-{suffix}"));
+                assert_eq!(button.role, "radio");
+                assert_eq!(button.label.as_deref(), Some(words));
+                assert_eq!(button.fill == l.c("segment-thumb"), state);
+                near(button.rect[3], px("\n.lc-segmented > .lc-button {", "height"));
+            }
+        }
+    }
+}
+
+#[test]
+fn terminal_faces_and_plush_presses_set_the_named_option_and_change_their_own_electron_copy() {
+    let _fonts = rune::text::with_families("Figtree", "Geist Mono");
+    for smoothing in SMOOTH {
+        let mut rt = window(smoothing);
+        let terminal_on = "On. A teammate with a screen for a face wears it, its eyes lit code that says what it is doing. Choose each one's face in its look.";
+        let terminal_off = "Off. Every teammate keeps its own eyes.";
+        let plush_on = "On. Every teammate is soft faux fur, with a shorter pile where it is drawn small.";
+        let plush_off = "Off. Every teammate is smooth plastic.";
+        for line in [terminal_on, terminal_off, plush_on, plush_off] { assert!(SCREENS.contains(line)); }
+        says(&rt, terminal_on);
+        says(&rt, plush_off);
+        press(&mut rt, "settings-terminal-faces-off");
+        assert!(!rt.state.settings_panel.settings.terminal_faces);
+        assert!(!rt.state.settings_panel.settings.plush);
+        says(&rt, terminal_off);
+        press(&mut rt, "settings-plush-on");
+        assert!(!rt.state.settings_panel.settings.terminal_faces);
+        assert!(rt.state.settings_panel.settings.plush);
+        says(&rt, plush_on);
+        press(&mut rt, "settings-terminal-faces-on");
+        assert!(rt.state.settings_panel.settings.terminal_faces);
+        says(&rt, terminal_on);
+        press(&mut rt, "settings-plush-off");
+        assert!(!rt.state.settings_panel.settings.plush);
+        says(&rt, plush_off);
+    }
+}
+
+#[test]
+fn stale_old_frame_press_does_not_write_a_hidden_appearance_option() {
+    let _fonts = rune::text::with_families("Figtree", "Geist Mono");
+    let mut rt = window(rune::FontSmoothing::Off);
+    let (x,y) = rt.find("settings-terminal-faces-off").unwrap();
+    rt.pointer_down(x,y);
+    rt.update(|s, _| s.settings_panel.search.replace_text("Boot screen"));
+    rt.pointer_up(x,y);
+    for _ in 0..24 { rt.frame(0.016); }
+    assert!(rt.state.settings_panel.settings.terminal_faces);
+    assert!(!rt.elements().into_iter().any(|e| !e.exiting && e.key.as_deref() == Some("settings-terminal-faces-off")));
+}
