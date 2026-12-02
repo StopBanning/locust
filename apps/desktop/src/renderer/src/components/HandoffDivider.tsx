@@ -97,14 +97,15 @@ export function HandoffDivider({
             {carriedFor === 'provider'
               ? `${fromLabel}’s provider failed before it did anything, so Locust carried the work on with ${toLabel}.`
               : carriedFor === 'process' ? `${fromLabel}’s process failed, so Locust carried the work on with ${toLabel}.`
-              : `${fromLabel} ran out of its plan, so Locust carried the work on with ${toLabel}.`}
+              : `${fromLabel} hit its limit.${unsettledCount === 0 ? ' Nothing left half-done.' : ''}`}
           </span>
         )}
-        <span className="lc-handoff__note">
+        {/* Colin, 2026-12-02: "clean stop" misled after a usage limit and was too wordy. A limit says who hit it, once. */}
+        {!(carriedOn === true && carriedFor !== 'provider' && carriedFor !== 'process' && unsettledCount === 0) && <span className="lc-handoff__note">
           {unsettledCount === 0
-            ? `Nothing was in flight, so ${toLabel} picked up from a clean stop.`
+            ? 'Nothing left half-done.'
             : `${unsettledCount} action${unsettledCount === 1 ? '' : 's'} had started and never reported back. ${toLabel} was told to check ${unsettledCount === 1 ? 'it' : 'them'} before building on ${unsettledCount === 1 ? 'it' : 'them'}.`}
-        </span>
+        </span>}
         {omittedBriefing.length > 0 && (
           /*
             Said out loud rather than hidden: the next runtime is working from
