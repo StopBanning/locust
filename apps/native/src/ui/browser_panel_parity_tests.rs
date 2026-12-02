@@ -91,7 +91,10 @@ fn own_browser_switch_forgets_teammate_tabs_when_turned_off_or_removed() {
         .add(Profile(Some("tm_wren".into())))
         .unwrap();
 
-    // The menu shows Wren's switch as "on".
+    // The switch lives in Wren's dialog (a-teammate-signs-in-apart-in-the-browser.test.ts:147 reads it from the dialog's
+    // source at 3f8b2e0b2), and the panel's whose-tab row offers "As Wren" beside "New tab" (BrowserPanel.tsx:262-283),
+    // with no switch line of its own.
+    assert!(include_str!("people_panel.rs").contains("\"Own browser sign-ins\""), "the switch is in the teammate's dialog");
     let mut rt = rune::Runtime::new(
         s,
         |s, _| browser_panel::view(s, &Palette::new(true)).unwrap_or_else(col),
@@ -100,10 +103,8 @@ fn own_browser_switch_forgets_teammate_tabs_when_turned_off_or_removed() {
     );
     rt.frame(0.0);
     let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
-    assert!(
-        texts.iter().any(|line| line.contains("Wren · Own browser sign-ins: on")),
-        "{texts:?}"
-    );
+    assert!(texts.iter().any(|line| line == "As Wren"), "{texts:?}");
+    assert!(!texts.iter().any(|line| line.contains("Own browser sign-ins")), "{texts:?}");
 
     // Turning ownBrowser off in teammates.json causes keep_up to forget Wren's tabs and keep the shared tab.
     store
