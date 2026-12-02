@@ -19,7 +19,10 @@
 //  3. renders the Rust side with the release binary's headless scene mode (`--scene NAME --snap out.png --at 1
 //     --scale 1`, through scripts/isolated-test-runner.py, as scripts/picture-lock.sh does) and writes one sheet per
 //     scene, Rust | Electron | difference, into --sheets (default ~/work/scratch/evidence/electron-refs), with the
-//     share of pixels that differ by more than picture_tests.rs's tolerance (8 levels).
+//     share of pixels that differ by more than picture_tests.rs's tolerance (8 levels): pictures for eyes only;
+//  4. the element compare (scripts/parity-compare.mjs): each full scene's Rust `--tree` (SHEETS/rust/NAME.tree.json)
+//     against the page's own elements (SHEETS/electron/NAME.dom.json, domElements below), matched by their words. The
+//     mismatches go to SHEETS/compare/NAME.mismatches.tsv and .json. The share of pixels is never the ranking.
 //
 // Dependencies: Electron, esbuild (vite's) and the renderer's packages come from a node_modules that has them:
 // --deps, else LOCUST_ELECTRON_DEPS, else apps/desktop/node_modules when installed, else the main checkout's
@@ -33,6 +36,7 @@ import { createRequire } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { KEYED, compareFolder } from './parity-compare.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const NATIVE = resolve(here, '..')
@@ -507,13 +511,15 @@ await mkdir(OUT, { recursive: true })
 /* The Rust side first: the release binary's headless scene mode, at picture-lock.sh's time and scale, isolated. */
 const RUST_DIR = join(SHEETS, 'rust')
 const sheets = !replay && !args.includes('--no-sheets')
+if (sheets) await mkdir(join(SHEETS, 'electron'), { recursive: true })
 if (sheets) {
   if (!existsSync(RUST_BIN)) throw new Error(`no release binary at ${RUST_BIN}: pass --rust-bin or set LOCUST_NATIVE_BIN`)
   await mkdir(RUST_DIR, { recursive: true })
   for (const scene of wanted) {
     const { rustScene, rustKey } = SCENES[scene]
     const crop = rustKey ? ['--size', WIDTH + 'x' + (SCENES[scene].command ? 800 : HEIGHT), '--fps', '10', '--crop', rustKey] : []
-    const run = spawnSync('python3', [join(NATIVE, 'scripts', 'isolated-test-runner.py'), RUST_BIN, '--scene', rustScene ?? scene, '--snap', join(RUST_DIR, scene + '.png'), '--at', '1', '--scale', '1', ...crop], { cwd: NATIVE, stdio: ['ignore', 'ignore', 'inherit'] })
+    const tree = rustKey ? [] : ['--tree', join(RUST_DIR, scene + '.tree.json')]
+    const run = spawnSync('python3', [join(NATIVE, 'scripts', 'isolated-test-runner.py'), RUST_BIN, '--scene', rustScene ?? scene, '--snap', join(RUST_DIR, scene + '.png'), ...tree, '--at', '1', '--scale', '1', ...crop], { cwd: NATIVE, stdio: ['ignore', 'ignore', 'inherit'] })
     if (run.status !== 0) {
       if (!settingsSections) throw new Error(`rust render of ${scene} failed (${run.status})`)
       console.error(`rust: ${scene} unavailable (${run.status})`)
@@ -570,6 +576,8 @@ const STEPS = {
   'open-command': ['Build the release and run its tests.']
 }
 const NAMES = { codec: 'Codec' }
+const KEYED = ${JSON.stringify(KEYED)}
+const ELEMENTS_DIR = ${JSON.stringify(sheets ? join(SHEETS, 'electron') : '')}
 const REPLAY_ID = ${JSON.stringify(replay?.id ?? null)}
 const visibleText = () => {
   const runs = []
@@ -611,6 +619,111 @@ const visibleText = () => {
     }
   }
   return runs
+}
+
+/*
+ * THE ELEMENT DUMP the compare reads (scripts/parity-compare.mjs), from the page as drawn:
+ *  - one text item per element that holds words directly (its inline children folded in, as a line of a paragraph
+ *    reads), with the words as shown (text-transform applied), the box of the words themselves, the text colour, the
+ *    ground behind them (every background from the first opaque one down, laid over each other) and the alignment;
+ *  - one keyed item per element of KEYED (Rust key -> its selector) found on the page: elements with no words of their own
+ *    (the send button, rings) that the words cannot anchor.
+ * Every colour is #rrggbbaa in sRGB, read back through a canvas, as the Rust tree writes its colours.
+ */
+const domElements = (KEYED, themeGround) => {
+  const canvas = document.createElement('canvas')
+  canvas.width = canvas.height = 1
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })
+  const rgba = (css) => {
+    ctx.clearRect(0, 0, 1, 1)
+    ctx.fillStyle = '#00000000'
+    ctx.fillStyle = css
+    ctx.fillRect(0, 0, 1, 1)
+    return [...ctx.getImageData(0, 0, 1, 1).data]
+  }
+  const hex = (c) => '#' + c.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')
+  const over = (top, under) => {
+    const a = top[3] / 255
+    return [0, 1, 2].map((i) => top[i] * a + under[i] * (1 - a)).concat(255)
+  }
+  const ground = (el) => {
+    const layers = []
+    for (let at = el; at; at = at.parentElement) {
+      const c = rgba(getComputedStyle(at).backgroundColor)
+      if (c[3] > 0) layers.push(c)
+      if (c[3] === 255) break
+    }
+    let g = layers.length && layers[layers.length - 1][3] === 255 ? layers.pop() : rgba(themeGround)
+    while (layers.length) g = over(layers.pop(), g)
+    return hex(g)
+  }
+  const visibleIn = (el, rects) => {
+    if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false
+    let bounds = [0, 0, innerWidth, innerHeight]
+    for (let parent = el; parent; parent = parent.parentElement) {
+      const css = getComputedStyle(parent)
+      if (css.overflowX === 'visible' && css.overflowY === 'visible') continue
+      const rect = parent.getBoundingClientRect()
+      if (css.overflowX !== 'visible') { bounds[0] = Math.max(bounds[0], rect.left); bounds[2] = Math.min(bounds[2], rect.right) }
+      if (css.overflowY !== 'visible') { bounds[1] = Math.max(bounds[1], rect.top); bounds[3] = Math.min(bounds[3], rect.bottom) }
+    }
+    const inside = rects.filter((r) => r.width > 0 && r.height > 0 && r.right > bounds[0] && r.left < bounds[2] && r.bottom > bounds[1] && r.top < bounds[3])
+    // The part that shows: words cut off by an ellipsis or a scroll edge count only up to that edge.
+    return inside.length ? inside.map((r) => DOMRect.fromRect({ x: Math.max(r.left, bounds[0]), y: Math.max(r.top, bounds[1]),
+      width: Math.min(r.right, bounds[2]) - Math.max(r.left, bounds[0]), height: Math.min(r.bottom, bounds[3]) - Math.max(r.top, bounds[1]) })) : undefined
+  }
+  const transform = (text, how) => how === 'uppercase' ? text.toUpperCase() : how === 'lowercase' ? text.toLowerCase()
+    : how === 'capitalize' ? text.replace(/\\b\\p{L}/gu, (c) => c.toUpperCase()) : text
+  const holders = new Map()
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const parent = node.parentElement
+    if (!node.data.trim() || !parent || parent.closest('script,style,svg,template')) continue
+    let holder = parent
+    while (holder.parentElement && ['inline', 'contents'].includes(getComputedStyle(holder).display) && holder !== document.body) holder = holder.parentElement
+    const range = document.createRange()
+    range.selectNodeContents(node)
+    const rects = visibleIn(parent, [...range.getClientRects()])
+    if (!rects) continue
+    const css = getComputedStyle(parent)
+    if (!holders.has(holder)) holders.set(holder, { parts: [], rects: [], color: css.color, font: parseFloat(css.fontSize) })
+    const h = holders.get(holder)
+    const drawn = rects
+    const last = h.rects[h.rects.length - 1]
+    const gap = last && drawn[0] && Math.abs(drawn[0].top - last.top) < 2 && drawn[0].left - last.right > 2
+    if (gap && !/\\s$/.test(h.parts[h.parts.length - 1]) && !/^\\s/.test(node.data)) h.parts.push(' ')
+    h.parts.push(transform(node.data, css.textTransform))
+    h.rects.push(...drawn)
+  }
+  const box = (rects) => {
+    const l = Math.min(...rects.map((r) => r.left)), t = Math.min(...rects.map((r) => r.top))
+    const r = Math.max(...rects.map((r) => r.right)), b = Math.max(...rects.map((r) => r.bottom))
+    return [l, t, r - l, b - t].map((v) => Math.round(v * 100) / 100)
+  }
+  const where = (el) => {
+    const names = []
+    for (let at = el; at && at !== document.body; at = at.parentElement) {
+      const cls = [...at.classList].filter((c) => c.startsWith('lc-')).slice(0, 2)
+      if (cls.length) names.push(cls.join('.'))
+    }
+    return names.reverse().join(' > ')
+  }
+  const items = []
+  for (const [holder, h] of holders) {
+    const text = h.parts.join('').replace(/\\s+/g, ' ').trim()
+    if (!text || !h.rects.length) continue
+    const css = getComputedStyle(holder)
+    items.push({ kind: 'text', text, rect: box(h.rects), color: hex(rgba(h.color)), ground: ground(holder), font: h.font,
+      align: ['center', '-webkit-center'].includes(css.textAlign) ? 'center' : ['right', 'end', '-webkit-right'].includes(css.textAlign) ? 'right' : 'left',
+      where: where(holder) })
+  }
+  for (const [key, { selector }] of Object.entries(KEYED)) {
+    const el = [...document.querySelectorAll(selector)].find((one) => visibleIn(one, [one.getBoundingClientRect()]))
+    if (!el) continue
+    const r = el.getBoundingClientRect()
+    items.push({ kind: 'keyed', key, rect: box([r]), fill: hex(rgba(getComputedStyle(el).backgroundColor)), ground: ground(el), where: where(el) })
+  }
+  return { viewport: [innerWidth, innerHeight], elements: items }
 }
 
 /* Rust | Electron | difference, side by side; the difference is red where a channel differs by more than 8. */
@@ -716,6 +829,11 @@ async function main() {
       const faked = asked.filter(channel => !['mission-history:list', 'mission-history:read'].includes(channel))
       process.stdout.write('stubbed IPC: ' + faked.sort().join(', ') + '\\n')
     }
+    if (ELEMENTS_DIR && !scene.crop) {
+      const ground = JSON.stringify(scene.theme === 'light' ? '#f3f2ee' : '#090a0c')
+      const dump = await win.webContents.executeJavaScript('(' + domElements.toString() + ')(' + JSON.stringify(KEYED) + ', ' + ground + ')')
+      writeFileSync(join(ELEMENTS_DIR, name + '.dom.json'), JSON.stringify({ scene: name, referee: ${JSON.stringify(REFEREE)}, ...dump }, null, 1))
+    }
     if (scene.command) {
       const command = JSON.stringify('!' + scene.command)
       await win.webContents.executeJavaScript('(() => { const el = document.querySelector("textarea[aria-label=Message]"); if (!el) throw Error("missing command composer"); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(el, ' + command + '); el.dispatchEvent(new InputEvent("input",{bubbles:true})); })()')
@@ -768,6 +886,13 @@ const code = await new Promise((done) => {
   const child = spawn(electron, [mainPath, '--force-device-scale-factor=1', ...flags], { stdio: ['ignore', 'inherit', 'inherit'] })
   child.on('close', done)
 })
+/* The element compare: each full scene's Rust tree against its Electron dump, mismatches into SHEETS/compare. */
+if (code === 0 && sheets) {
+  const compared = compareFolder(SHEETS, wanted.filter((name) => !SCENES[name].crop))
+  for (const [name, { counts }] of Object.entries(compared)) {
+    console.log(`compare: ${name} ${counts.open} open, ${counts.approved} approved ${JSON.stringify(counts.byKind)}`)
+  }
+}
 if (!args.includes('--keep')) await rm(work, { recursive: true, force: true })
 else console.log(`kept ${work}`)
 process.exit(code ?? 1)

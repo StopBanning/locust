@@ -1,0 +1,275 @@
+//! The parity harness (notes/PICTURES.md, "The element compare"): the element compare against Electron
+//! (scripts/parity-compare.mjs), the in-tree register (parity/differences.tsv), the ratchet (scripts/parity-ratchet.mjs)
+//! and the picture-commit check (scripts/parity-pictures.mjs). Each test drives the real script with node on a made-up
+//! Rust tree and Electron dump, so none needs Electron, a release binary or a GPU.
+
+use serde_json::{Value, json};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+const NATIVE: &str = env!("CARGO_MANIFEST_DIR");
+
+fn script(name: &str) -> PathBuf {
+    Path::new(NATIVE).join("scripts").join(name)
+}
+
+struct Temp(PathBuf);
+impl Temp {
+    fn new() -> Self {
+        static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("locust-parity-{}-{n}-{stamp}", std::process::id()));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+    fn write(&self, name: &str, body: &str) -> PathBuf {
+        let path = self.0.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, body).unwrap();
+        path
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Runs `body` (an async function body over the scripts' modules, imported as `c`, and `input`)
+/// and returns what it returns, as JSON.
+fn js(body: &str, input: Value) -> Value {
+    let url = |name: &str| format!("file://{}", script(name).display());
+    let code = format!(
+        "import * as c from '{}'; import {{ readFileSync }} from 'node:fs';\n\
+         const input = JSON.parse(readFileSync(0, 'utf8'));\n\
+         const out = await (async () => {{ {body} }})();\n\
+         process.stdout.write(JSON.stringify(out === undefined ? null : out));",
+        url("parity-compare.mjs"),
+    );
+    let mut child = Command::new("node")
+        .args(["--input-type=module", "-e", &code])
+        .current_dir(NATIVE)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("node");
+    child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "node failed: {}", String::from_utf8_lossy(&out.stderr));
+    serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stdout)))
+}
+
+/* A made-up pair, shaped as the two dumps are: a Rust `--tree` (paths, keys, #rrggbbaa) and an Electron element dump. */
+
+fn rust_el(path: &str, rect: [f64; 4], fill: &str, text: Option<(&str, &str)>, key: Option<&str>) -> Value {
+    let mut e = json!({"path": path, "role": "text", "rect": rect, "opacity": 1.0, "fill": fill});
+    if let Some((words, colour)) = text {
+        e["text"] = json!(words);
+        e["color"] = json!(colour);
+    }
+    if let Some(k) = key {
+        e["key"] = json!(k);
+    }
+    e
+}
+
+/// The Rust window of the pair: a title bar, a sidebar with two places, a header, a plan line, a live step whose peek
+/// reads "step 2 of 3", a composer with its send button.
+fn rust_tree() -> Value {
+    json!({"viewport": [1215.0, 800.0], "elements": [
+        rust_el("app-window", [0.0, 0.0, 1215.0, 800.0], "#121415ff", None, Some("app-window")),
+        rust_el("app-window/titlebar", [0.0, 0.0, 1215.0, 38.0], "#16191aff", None, Some("titlebar")),
+        rust_el("app-window/titlebar/#1", [587.0, 11.0, 41.0, 16.0], "#00000000", Some(("Locust", "#8b9190ff")), None),
+        rust_el("app-window/app-body/sidebar", [0.0, 38.0, 268.0, 762.0], "#17191aff", None, Some("sidebar")),
+        rust_el("app-window/app-body/sidebar/#2/sidebar-place-rooms", [139.0, 134.0, 38.0, 15.0], "#00000000", Some(("Rooms", "#c7c3bcff")), Some("sidebar-place-rooms")),
+        rust_el("app-window/app-body/sidebar/#2/sidebar-place-routines", [208.0, 134.0, 48.0, 15.0], "#00000000", Some(("Routines", "#c7c3bcff")), Some("sidebar-place-routines")),
+        rust_el("app-window/app-body/app-panes/#0/#0/#0/#1/#0/thread-header-name", [340.0, 48.0, 45.0, 19.0], "#00000000", Some(("Codec", "#f4f1ebff")), Some("thread-header-name")),
+        rust_el("app-window/app-body/app-panes/#0/#0/#0/#1/#1/thread-header-route", [340.0, 70.0, 121.0, 15.0], "#00000000", Some(("GPT-6.1 Sol · running", "#8b9190ff")), Some("thread-header-route")),
+        rust_el("app-window/app-body/app-panes/#0/#0/#1/messages/#0", [381.0, 229.0, 742.0, 17.0], "#00000000", Some(("Read the fixture", "#c7c3bcff")), None),
+        rust_el("app-window/app-body/app-panes/#0/#0/#1/messages/#1", [556.0, 382.0, 76.0, 15.0], "#00000000", Some(("step 2 of 3", "#8b9190ff")), Some("live-step-peek-words")),
+        rust_el("app-window/app-body/app-panes/#0/#0/#5/composer-column", [304.0, 686.0, 874.0, 114.0], "#00000000", None, Some("composer-column")),
+        rust_el("app-window/app-body/app-panes/#0/#0/#5/composer-column/composer-box", [328.0, 686.0, 826.0, 56.0], "#1d1d1dff", None, Some("composer-box")),
+        rust_el("app-window/app-body/app-panes/#0/#0/#5/composer-column/composer-box/send", [1107.0, 706.0, 40.0, 40.0], "#2b2f30ff", None, Some("send")),
+    ]})
+}
+
+fn dom_el(text: &str, rect: [f64; 4], colour: &str, ground: &str, wh: &str) -> Value {
+    json!({"kind": "text", "text": text, "rect": rect, "color": colour, "ground": ground, "align": "left", "where": wh})
+}
+
+/// Electron's twin of rust_tree, drawn the same.
+fn electron_dump() -> Value {
+    json!({"referee": "3f8b2e0b2f3c9a0a2500d15667b7afe7d0c53d9f", "viewport": [1215, 800], "elements": [
+        dom_el("Locust", [587.0, 11.5, 41.0, 15.0], "#8b9190ff", "#0d0e10ff", "lc-shell > lc-titlebar > lc-titlebar__title"),
+        dom_el("Rooms", [139.0, 134.0, 37.0, 15.0], "#c7c3bcff", "#0d0e10ff", "lc-shell > lc-body > lc-sidebar > lc-sidebar__nav.lc-sidebar__places"),
+        dom_el("Routines", [208.0, 134.0, 47.0, 15.0], "#c7c3bcff", "#0d0e10ff", "lc-shell > lc-body > lc-sidebar > lc-sidebar__nav.lc-sidebar__places"),
+        dom_el("Codec", [340.0, 48.5, 43.0, 18.0], "#f4f1ebff", "#121415ff", "lc-body > lc-workroom > lc-workroom__header > lc-workroom__name"),
+        dom_el("GPT-6.1 Sol · running", [340.0, 70.0, 121.0, 15.0], "#8b9190ff", "#121415ff", "lc-body > lc-workroom > lc-workroom__header > lc-workroom__mission"),
+        dom_el("Read the fixture", [381.0, 229.0, 123.0, 17.0], "#c7c3bcff", "#121415ff", "lc-workroom > lc-thread > lc-plancard > lc-plan > lc-plan__step"),
+        dom_el("step 2 of 3", [556.0, 382.0, 76.0, 15.0], "#8b9190ff", "#121415ff", "lc-workroom > lc-thread > lc-livestep > lc-livestep__step"),
+        {"kind": "keyed", "key": "send", "rect": [1107.0, 706.0, 40.0, 40.0], "fill": "#2b2f30ff", "ground": "#2b2f30ff",
+         "where": "lc-workroom > lc-composer > lc-composer__box > lc-send"},
+    ]})
+}
+
+/// Mismatches of the pair after `edit` changes the Rust tree (a JS statement over `tree`).
+fn mismatches_after(edit: &str) -> Vec<Value> {
+    let out = js(
+        &format!("const tree = input.tree; {edit}; return c.compareScene(tree, input.dom, 'made-up')"),
+        json!({"tree": rust_tree(), "dom": electron_dump()}),
+    );
+    out.as_array().unwrap().clone()
+}
+fn kinds(list: &[Value]) -> Vec<(String, String)> {
+    list.iter().map(|m| (m["kind"].as_str().unwrap().to_owned(), m["subject"].as_str().unwrap().to_owned())).collect()
+}
+const AT: &str = "const at = (words) => tree.elements.find((e) => e.text === words || e.key === words)";
+
+/* ---------------------------------------------------------------- part 1: the element compare ----------------- */
+
+#[test]
+fn a_pair_drawn_alike_has_no_mismatch_and_no_percentage() {
+    let list = mismatches_after("");
+    assert!(list.is_empty(), "{list:#?}");
+    let result = js(
+        "return c.writeResult(input.dir, 'made-up', c.compareScene(input.tree, input.dom, 'made-up'))",
+        json!({"tree": rust_tree(), "dom": electron_dump(), "dir": Temp::new().0}),
+    );
+    // The result is a list and its counts, never a share of pixels to rank by.
+    let keys: Vec<&String> = result.as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["scene", "referee", "counts", "shifts", "mismatches"]);
+}
+
+#[test]
+fn words_gone_from_rust_are_missing() {
+    // The step pill's words removed (break 1).
+    let list = mismatches_after(&format!("{AT}; at('step 2 of 3').text = ''"));
+    assert_eq!(kinds(&list), [("missing".into(), "step 2 of 3".into())], "{list:#?}");
+    assert_eq!(list[0]["region"], "content");
+}
+
+#[test]
+fn words_only_rust_shows_are_extra_and_two_words_in_one_spot_are_one_words_mismatch() {
+    let list = mismatches_after(
+        "tree.elements.push({path: 'app-window/app-body/app-panes/#0/#0/#1/messages/#9', rect: [700, 500, 60, 15], opacity: 1, fill: '#00000000', text: 'Only Rust', color: '#8b9190ff'})",
+    );
+    assert_eq!(kinds(&list), [("extra".into(), "Only Rust".into())]);
+    let list = mismatches_after(&format!("{AT}; at('step 2 of 3').text = 'step 2'"));
+    assert_eq!(kinds(&list), [("words".into(), "step 2 of 3".into())], "{list:#?}");
+    assert_eq!(list[0]["detail"], "Rust: step 2");
+}
+
+#[test]
+fn swapped_labels_are_caught() {
+    // Break 2: the sidebar's Rooms reads Routines. Both words still exist in Rust, so each is matched to the wrong place.
+    let list = mismatches_after(&format!("{AT}; at('sidebar-place-rooms').text = 'Routines'; at('sidebar-place-routines').text = 'Rooms'"));
+    let found = kinds(&list);
+    assert!(found.contains(&("moved".into(), "Rooms".into())) && found.contains(&("moved".into(), "Routines".into())), "{list:#?}");
+}
+
+#[test]
+fn a_keyed_element_moved_6px_is_moved_and_2px_is_not() {
+    // Break 3: the send button 6 px right.
+    let list = mismatches_after(&format!("{AT}; at('send').rect[0] += 6"));
+    assert_eq!(kinds(&list), [("moved".into(), "key:send".into())], "{list:#?}");
+    assert_eq!(list[0]["measure"], json!([6, 0]));
+    assert!(mismatches_after(&format!("{AT}; at('send').rect[0] += 2")).is_empty(), "2 px is within the tolerance");
+    let list = mismatches_after(&format!("{AT}; at('send').rect[2] += 6"));
+    assert_eq!(kinds(&list), [("resized".into(), "key:send".into())]);
+}
+
+#[test]
+fn words_moved_past_2px_are_moved_and_within_are_not() {
+    assert!(mismatches_after(&format!("{AT}; at('Read the fixture').rect[1] += 2")).is_empty());
+    let list = mismatches_after(&format!("{AT}; at('Read the fixture').rect[1] += 2.5"));
+    assert_eq!(kinds(&list), [("moved".into(), "Read the fixture".into())]);
+    // A Rust row wider than the words (its allotted width) is not a size difference; narrower words are.
+    assert!(mismatches_after(&format!("{AT}; at('Read the fixture').rect[2] = 900")).is_empty());
+    let list = mismatches_after(&format!("{AT}; at('Read the fixture').rect[2] = 100"));
+    assert_eq!(kinds(&list), [("resized".into(), "Read the fixture".into())]);
+}
+
+#[test]
+fn a_recoloured_text_is_caught_beyond_8_levels() {
+    // Break 4: one label's colour.
+    let list = mismatches_after(&format!("{AT}; at('Routines').color = '#d9775cff'"));
+    assert_eq!(kinds(&list), [("text-colour".into(), "Routines".into())], "{list:#?}");
+    assert!(mismatches_after(&format!("{AT}; at('Routines').color = '#cfcbc4ff'")).is_empty(), "8 levels pass");
+    // Gradient words (background-clip: text) have no DOM colour to compare.
+    let out = js(
+        "input.dom.elements[2].color = '#00000000'; return c.compareScene(input.tree, input.dom, 'x')",
+        json!({"tree": rust_tree(), "dom": electron_dump()}),
+    );
+    assert_eq!(out, json!([]));
+}
+
+#[test]
+fn the_ground_is_compared_except_where_the_region_masks_it() {
+    // Content: the ground behind the plan line is the app window's, laid over by nothing.
+    let list = mismatches_after(&format!("{AT}; at('app-window').fill = '#303030ff'"));
+    let found = kinds(&list);
+    assert!(found.contains(&("ground".into(), "Read the fixture".into())), "{list:#?}");
+    // The sidebar's ground never is: the hidden Electron window cannot draw its vibrancy.
+    assert!(!found.iter().any(|(_, s)| s == "Rooms" || s == "Locust"), "{list:#?}");
+    let list = mismatches_after(&format!("{AT}; at('sidebar').fill = '#ff0000ff'"));
+    assert!(list.is_empty(), "{list:#?}");
+}
+
+#[test]
+fn repeated_words_pair_in_order_within_a_region_and_a_split_across_regions_is_ambiguous() {
+    let two = js(
+        "const add = (side, region, y) => side === 'r' ? {path: region === 's' ? 'app-window/app-body/sidebar/#' + y : 'app-window/app-body/app-panes/#0/#0/#1/messages/#' + y, rect: [300, y, 50, 15], opacity: 1, fill: '#00000000', text: 'Codec', color: '#8b9190ff'} \
+           : {kind: 'text', text: 'Codec', rect: [300, y, 50, 15], color: '#8b9190ff', ground: '#121415ff', align: 'left', where: region === 's' ? 'lc-sidebar' : 'lc-thread'};\
+         const tree = {viewport: [1215, 800], elements: [{path: 'app-window', rect: [0,0,1215,800], opacity: 1, fill: '#121415ff'}]};\
+         const same = {elements: []}, split = {elements: []};\
+         tree.elements.push(add('r', 'c', 300), add('r', 'c', 400));\
+         same.elements.push(add('e', 'c', 300), add('e', 'c', 400));\
+         split.elements.push(add('e', 's', 300), add('e', 'c', 400));\
+         return [c.compareScene(tree, same, 'x'), c.compareScene(tree, split, 'x')]",
+        json!({}),
+    );
+    assert_eq!(two[0], json!([]), "two in one region pair in order");
+    let split = two[1].as_array().unwrap();
+    assert_eq!(split.len(), 1, "{split:#?}");
+    assert_eq!(split[0]["kind"], "ambiguous", "never guessed");
+}
+
+#[test]
+fn the_step_pill_rust_draws_where_electron_draws_plain_words_is_an_extra_element() {
+    // The running step's "step 2 of 3": Rust's pill (a button keyed live-step-peek) where Electron, with the plan card on
+    // screen, draws the words alone (ThreadItems.tsx PlanPeek). The words match; the pill is the difference.
+    let pill = "tree.elements.push({path: 'app-window/app-body/app-panes/#0/#0/#1/messages/live-step-peek', key: 'live-step-peek', role: 'button', rect: [550, 380, 100, 20], opacity: 1, fill: '#00000000'})";
+    let list = mismatches_after(pill);
+    assert_eq!(kinds(&list), [("extra".into(), "key:live-step-peek".into())], "{list:#?}");
+    // Rust's words-only form of the key is not the pill.
+    let list = mismatches_after(&pill.replace("role: 'button'", "role: 'text'"));
+    assert!(list.is_empty(), "{list:#?}");
+}
+
+#[test]
+fn words_that_differ_only_in_their_numbers_are_flagged_as_the_fixture() {
+    let list = mismatches_after(&format!("{AT}; at('step 2 of 3').text = 'step 0 of 3'"));
+    assert_eq!(list[0]["kind"], "words");
+    assert_eq!(list[0]["fixture"], true);
+}
+
+#[test]
+fn every_region_is_named_on_both_sides() {
+    let out = js(
+        "return [c.electronRegion('lc-shell > lc-titlebar > lc-titlebar__title'), c.electronRegion('lc-sidebar > lc-sidebar__footer > x'),\
+          c.electronRegion('lc-body > lc-sidebar > lc-convlist'), c.electronRegion('lc-workroom > lc-workroom__header > y'),\
+          c.electronRegion('lc-screen > lc-screen__header'), c.electronRegion('lc-workroom > lc-composer > lc-send'), c.electronRegion('lc-workroom > lc-thread'),\
+          c.rustRegion('app-window/titlebar/#1'), c.rustRegion('app-window/app-body/sidebar/sidebar-footer/x'), c.rustRegion('app-window/app-body/sidebar/#1'),\
+          c.rustRegion('app-window/app-body/app-panes/#0/people-screen/team-header/team-heading'), c.rustRegion('a/app-panes/#0/#0/#0/#1', 'a/app-panes/#0/#0/#0'),\
+          c.rustRegion('a/composer-column/composer-box/send'), c.rustRegion('a/app-panes/#0/#0/#1/messages/#0', 'a/app-panes/#0/#0/#0')]",
+        json!({}),
+    );
+    assert_eq!(
+        out,
+        json!(["title", "foot", "sidebar", "header", "header", "composer", "content", "title", "foot", "sidebar", "header", "header", "composer", "content"])
+    );
+}
+

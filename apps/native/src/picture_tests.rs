@@ -729,11 +729,13 @@ fn every_electron_reference_has_a_scene_in_the_committed_script() {
 #[test]
 fn every_electron_render_is_drawn_from_the_one_referee() {
     let script = electron_refs_script();
+    let compare = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/parity-compare.mjs")).unwrap();
     let referee = |text: &str| -> String {
         let at = text.find("REFEREE = '").expect("a REFEREE") + "REFEREE = '".len();
         text[at..at + 40].to_owned()
     };
     assert_eq!(referee(&script), "3f8b2e0b2f3c9a0a2500d15667b7afe7d0c53d9f");
+    assert_eq!(referee(&compare), referee(&script), "the compare checks dumps against the same referee");
     // Drawn from an archive of the referee (or a checkout proven to be at it), never from this checkout's apps/desktop.
     assert!(script.contains("['archive', REFEREE, 'apps/desktop'"), "the archive is the referee's");
     assert!(script.contains("const REPO = referee ? resolve(referee) : join(work, 'referee')"), "no path draws this checkout's apps/desktop");
