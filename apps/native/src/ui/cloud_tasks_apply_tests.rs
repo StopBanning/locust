@@ -277,12 +277,30 @@ fn show_the_change_loads_and_renders_the_tasks_diff_and_hides_on_second_click() 
     let shown = words(&rt);
     assert!(shown.contains("greet.js"), "{shown}");
     assert!(shown.contains("+1 \u{2212}1"), "{shown}");
-    assert!(shown.contains("-export const hi = () => 'hi'"), "{shown}");
-    assert!(shown.contains("+export const hi = () => 'hello!'"), "{shown}");
+    // CloudTasks.tsx:234–244 mounts DiffView; DiffView.tsx:322–345 draws the sign
+    // apart from the painted code runs. Join exactly those two cells, never the gutters.
+    let drawn = rt.elements();
+    let file_lines = |path: &str| -> Vec<String> {
+        let key = format!("codex-task-file-task_e_ready-{path}");
+        let file = drawn.iter().find(|e| e.key.as_deref() == Some(&key)).expect("rendered file");
+        let prefix = format!("{}/", file.path);
+        drawn.iter().filter(|e| {
+            e.path.starts_with(&prefix) && e.key.as_deref().is_some_and(|k| k.starts_with("diff-row-"))
+        }).map(|line| {
+            ["diff-sign", "diff-code"].into_iter().flat_map(|cell| {
+                let prefix = format!("{}/{cell}/", line.path);
+                drawn.iter().filter(move |e| e.path.starts_with(&prefix)).filter_map(|e| e.text.as_deref())
+            }).collect::<String>()
+        }).collect()
+    };
+    let greeting = file_lines("greet.js");
+    assert!(greeting.iter().any(|line| line == "−export const hi = () => 'hi'"), "{greeting:?}");
+    assert!(greeting.iter().any(|line| line == "+export const hi = () => 'hello!'"), "{greeting:?}");
     assert!(shown.contains("The whole change is shown"), "{shown}");
     assert!(shown.contains("notes.txt"), "{shown}");
     assert!(shown.lines().any(|line| line == "added"), "non-MODIFIED status shown lowercase: {shown}");
-    assert!(shown.contains("+first line"), "{shown}");
+    let notes = file_lines("notes.txt");
+    assert!(notes.iter().any(|line| line == "+first line"), "{notes:?}");
     let diff_calls = |calls: &Mutex<Vec<Vec<String>>>| -> Vec<Vec<String>> {
         calls
             .lock()

@@ -4744,10 +4744,10 @@ apps/desktop/src/renderer/src/a-wrapped-bullet-stays-one-bullet.test.ts	wraps a 
 apps/desktop/src/renderer/src/a-wrapped-bullet-stays-one-bullet.test.ts	still ends the list at a blank line	yes
 apps/desktop/src/renderer/src/a-wrapped-bullet-stays-one-bullet.test.ts	still ends the list at UNINDENTED prose, which a model usually means as prose	yes
 apps/desktop/src/renderer/src/a-wrapped-bullet-stays-one-bullet.test.ts	drops nothing	yes
-apps/desktop/src/renderer/src/across-your-benchmarks.test.tsx	averages each model over the benchmarks it ran in, each counted once, and counts its runs over all of them	no
-apps/desktop/src/renderer/src/across-your-benchmarks.test.tsx	leaves a tune's setups out: one tune's Setup A is not another's (0.811)	no
-apps/desktop/src/renderer/src/across-your-benchmarks.test.tsx	reads nothing across until two models have each run in two benchmarks	no
-apps/desktop/src/renderer/src/across-your-benchmarks.test.tsx	stands over the list on the Benchmarks screen, in a benchmark table's own columns, and not for one benchmark	no
+apps/desktop/src/renderer/src/across-your-benchmarks.test.tsx	averages each model over the benchmarks it ran in, each counted once, and counts its runs over all of them	yes
+apps/desktop/src/renderer/src/across-your-benchmarks.test.tsx	leaves a tune's setups out: one tune's Setup A is not another's (0.811)	yes
+apps/desktop/src/renderer/src/across-your-benchmarks.test.tsx	reads nothing across until two models have each run in two benchmarks	yes
+apps/desktop/src/renderer/src/across-your-benchmarks.test.tsx	stands over the list on the Benchmarks screen, in a benchmark table's own columns, and not for one benchmark	yes
 apps/desktop/src/renderer/src/agent-updates-say-what-happened.test.ts	says nothing when the agent is current	yes
 apps/desktop/src/renderer/src/agent-updates-say-what-happened.test.ts	says a newer version is out, and what it is waiting for	yes
 apps/desktop/src/renderer/src/agent-updates-say-what-happened.test.ts	offers Update when the download is the person's to start -- not for a release too new to update on its own	yes
@@ -5096,10 +5096,10 @@ apps/desktop/src/renderer/src/effortScale.test.ts	leaves an already-sorted list 
 apps/desktop/src/renderer/src/effortScale.test.ts	keeps a word it has never seen after the ones it knows, in the runtime order	yes
 apps/desktop/src/renderer/src/effortScale.test.ts	still finds the fast variants wherever they were listed	yes
 apps/desktop/src/renderer/src/effortScale.test.ts	a level the scale holds can always be found on it	yes
-apps/desktop/src/renderer/src/every-benchmark-is-listed-in-one-place.test.tsx	names the leader, and says a tie as a tie	no
-apps/desktop/src/renderer/src/every-benchmark-is-listed-in-one-place.test.tsx	puts the running ones first, then the newest	no
-apps/desktop/src/renderer/src/every-benchmark-is-listed-in-one-place.test.tsx	draws a row a benchmark, with what it is, who leads it, and where it is while it runs	no
-apps/desktop/src/renderer/src/every-benchmark-is-listed-in-one-place.test.tsx	says what a benchmark is, and how to make one, when there is none	no
+apps/desktop/src/renderer/src/every-benchmark-is-listed-in-one-place.test.tsx	names the leader, and says a tie as a tie	yes
+apps/desktop/src/renderer/src/every-benchmark-is-listed-in-one-place.test.tsx	puts the running ones first, then the newest	yes
+apps/desktop/src/renderer/src/every-benchmark-is-listed-in-one-place.test.tsx	draws a row a benchmark, with what it is, who leads it, and where it is while it runs	yes
+apps/desktop/src/renderer/src/every-benchmark-is-listed-in-one-place.test.tsx	says what a benchmark is, and how to make one, when there is none	yes
 apps/desktop/src/renderer/src/every-bot-is-drawn-by-the-rig.test.ts	is the library's own for its eighteen: its path, its face and where it sits	yes
 apps/desktop/src/renderer/src/every-bot-is-drawn-by-the-rig.test.ts	is Locust's own for its two, as it always was	yes
 apps/desktop/src/renderer/src/every-bot-is-drawn-by-the-rig.test.ts	is BotAvatar's treatment for a library shape: a hue a touch more vivid, the palette more so	yes
