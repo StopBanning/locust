@@ -165,6 +165,8 @@ mod scout_setting;
 mod settings_pages;
 #[path = "ui/settings_panel.rs"]
 mod settings_panel;
+#[path = "ui/settings_reference_scenes.rs"]
+mod settings_reference_scenes;
 #[path = "ui/how_it_works.rs"]
 mod how_it_works;
 #[path = "ui/voice_settings.rs"]
@@ -984,6 +986,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.model_job.set_waker(waker.clone());
     s.picker_usage_job.set_waker(waker.clone());
     s.settings_panel.agents_job.set_waker(waker.clone());
+    s.own_models.set_waker(waker.clone());
     s.runtime_commands_job.set_waker(waker.clone());
     s.own_commands_job.set_waker(waker.clone());
     s.own_commands_expand_job.set_waker(waker.clone());
@@ -3182,6 +3185,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     let compact = rail::compact_for(&s.layout_pref, width);
     s.layout_compact.set(compact);
+    terminal_panel::read_command_cap(s, cx);
     let sidebar = if compact { rail::rail(s, &p) } else { sidebar(s, &p) };
     let flyout_top = if compact {
         s.rail_open.as_ref().and_then(|id| cx.layout(&format!("rail-{id}"))).map(|r| r[1])
@@ -4083,6 +4087,11 @@ fn main() {
             ("routines", routines_panel::scene),
             ("routines-light", routines_panel::light_scene),
             ("settings", settings_panel::scene),
+            ("settings-reference-general", settings_reference_scenes::general),
+            ("settings-reference-agents", settings_reference_scenes::agents),
+            ("settings-reference-approvals", settings_reference_scenes::approvals),
+            ("settings-reference-models", settings_reference_scenes::models),
+            ("settings-reference-command", settings_reference_scenes::command),
             ("chat-apps", chat_apps_section::scene),
             ("settings-door", settings_panel::door_scene),
             ("settings-connectors", add_connector::scene),

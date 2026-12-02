@@ -264,7 +264,6 @@ pub(super) struct State {
     /// (`failed_turn_cards::note_live`), until the conversation is opened again (`begin_ledger`).
     pub(crate) ledger_restored: bool,
     pub(super) own_models: crate::own_models_card::Card,
-    pub(super) own_models_job: Latest<crate::own_models_card::TestAnswer>,
     /// Settings › AI agents › Your own agents: the saved ACP agents, the form, and a Test or Add under way.
     pub(super) own_agents: crate::settings_panel::own_agents_section::Card,
     /// Why a sign-in window could not be opened.
@@ -670,7 +669,6 @@ impl Default for State {
             stopped_by_you: None,
             ledger_restored: true,
             own_models: Default::default(),
-            own_models_job: Latest::default(),
             own_agents: Default::default(),
             agents_sign_in_said: None,
             agents_signed_in: Vec::new(),

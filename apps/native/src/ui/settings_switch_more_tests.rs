@@ -58,7 +58,13 @@ fn has_key(rt: &Runtime<State>, key: &str) -> bool {
 /// its "Off." names the choice, so it is left as it is.)
 fn no_line_opens_with_its_state(rt: &Runtime<State>) {
     for t in said(rt) {
-        if t.starts_with("Off. Locust goes straight to the workspace") {
+        if t.starts_with("Off. Locust goes straight to the workspace")
+            // Electron PhoneSettings.tsx:107–113 and RemoteMcpSettings.tsx:57–66 put their state in the lede.
+            || t.starts_with(crate::phone_section::OFF)
+            || t.starts_with(crate::remote_mcp_card::LEDE_OFF)
+            // ScoutSetting.tsx:227–249 follows the same state-in-lede rule.
+            || t == locust_core::scout::view::SCOUT_OFF_LEDE
+        {
             continue;
         }
         assert!(!t.starts_with("On. ") && !t.starts_with("Off. "), "a switch still opens with its state: {t}");
@@ -187,15 +193,18 @@ fn general_with_phone_and_remote() -> Runtime<State> {
 fn your_phone_and_use_from_anywhere_each_say_what_they_do_with_their_off_words_under_more() {
     let mut rt = general_with_phone_and_remote();
     no_line_opens_with_its_state(&rt);
-    assert!(says(&rt, crate::phone_section::LINE));
-    assert!(says(&rt, crate::remote_mcp_card::LINE));
-    assert!(!says(&rt, crate::phone_section::OFF));
-    assert!(!says(&rt, crate::remote_mcp_card::LEDE_OFF));
-    press(&mut rt, "more-phone");
-    assert!(text_in(&rt, "more-phone-text").contains(crate::phone_section::OFF));
+    // Electron PhoneSettings.tsx:104–118,186 and Screens.tsx:3504–3519: current state above More, explanation inside it.
+    assert!(says(&rt, crate::phone_section::OFF));
+    // Electron RemoteMcpSettings.tsx:57–66: Off. is visible with the switch, not under More.
+    assert!(says(&rt, crate::remote_mcp_card::LEDE_OFF));
+    assert!(has_key(&rt, "remote-mcp-door-box"));
+    assert!(!has_key(&rt, "more-remote-mcp"));
+    assert!(!has_key(&rt, "how-it-works-phone-text"));
+    press(&mut rt, "how-it-works-phone");
+    assert!(text_in(&rt, "how-it-works-phone-text").contains("this computer keeps one connection"));
+    assert!(says(&rt, crate::phone_section::OFF));
     assert!(!has_key(&rt, "more-remote-mcp-text"));
-    press(&mut rt, "more-remote-mcp");
-    assert!(text_in(&rt, "more-remote-mcp-text").contains(crate::remote_mcp_card::LEDE_OFF));
+    assert!(says(&rt, crate::remote_mcp_card::LEDE_OFF), "opening another fold does not hide the subrow");
 }
 
 #[test]
@@ -204,7 +213,8 @@ fn your_phone_on_with_no_network_still_says_so_out_loud() {
     s.settings_panel.phone = Some(locust_core::phone_host::PhoneSettings { enabled: true, url: None, addresses: vec![], message: None });
     let rt = window(s, SettingsPageId::App);
     assert!(says(&rt, crate::phone_section::NO_NETWORK), "a problem to fix is not folded away");
-    assert!(!has_key(&rt, "more-phone"));
+    // Electron Screens.tsx:3504–3519 keeps More even when network setup reports a problem.
+    assert!(has_key(&rt, "how-it-works-phone"));
 }
 
 #[test]
@@ -219,48 +229,47 @@ fn scout_says_what_it_does_and_its_more_holds_what_off_used_to_say() {
         today: None,
         notes: vec![],
     });
-    let mut rt = window(s, SettingsPageId::App);
-    no_line_opens_with_its_state(&rt);
-    assert!(says(&rt, crate::scout_setting::SCOUT_LINE));
-    assert!(!says(&rt, "Turn it on and Scout joins your team"));
-    press(&mut rt, "more-scout");
-    assert_eq!(text_in(&rt, "more-scout-text"), without_state(locust_core::scout::view::SCOUT_OFF_LEDE));
-    assert!(text_in(&rt, "more-scout-text").starts_with("Turn it on and Scout joins your team"));
+    let rt = window(s, SettingsPageId::App);
+    // ScoutSetting.tsx:227–249: the exact Off sentence belongs with the switch, without More.
+    assert!(says(&rt, locust_core::scout::view::SCOUT_OFF_LEDE));
+    assert!(!has_key(&rt, "more-scout"));
+    assert!(!has_key(&rt, "more-scout-text"));
 }
 
+// Electron YourAccountSettings.tsx:93–103 renders the signed-in lede and status together.
 #[test]
-fn your_account_off_says_what_the_switch_does_and_folds_what_off_went_on_to_say() {
+fn your_account_off_keeps_the_status_with_the_switch_without_a_second_fold() {
     use locust_core::your_account::{AccountSyncState, SignedInAccount};
     let mut s = State::default();
     s.settings_panel.account.status.signed_in = Some(SignedInAccount { login: "colin".into() });
     s.settings_panel.account.status.sync = AccountSyncState::Off;
     s.settings_panel.account.status.has_key = true;
-    let mut rt = window(s, SettingsPageId::App);
-    no_line_opens_with_its_state(&rt);
-    assert!(says(&rt, "Keep a copy of this Locust on Locust\u{2019}s relay."));
-    assert!(!says(&rt, crate::your_account_section::SYNC_OFF));
-    press(&mut rt, "more-account-sync");
-    assert_eq!(text_in(&rt, "more-account-sync-text"), crate::your_account_section::SYNC_OFF);
+    let rt = window(s, SettingsPageId::App);
+    let line = text_in(&rt, "account-sync-line");
+    assert!(line.contains("Signed in with GitHub as colin. Keep a copy of this Locust on Locust’s relay."));
+    assert!(line.contains("Off. Your copy stays as it was; turning sync on again needs no new code."));
+    assert!(!has_key(&rt, "more-account-sync"));
+    assert!(!has_key(&rt, "more-account-sync-text"));
 }
 
 #[test]
-fn remote_control_on_or_off_says_what_it_does_and_folds_claude_codes_words_while_starting_says_so() {
+fn remote_control_reads_the_state_and_account_before_any_output() {
     use locust_core::remote_control::{NEEDS_SIGN_IN, Phase, RemoteControlState};
     let mut s = State::default();
+    s.settings_panel.agents = Some(vec![crate::remote_control_card::found_claude(true)]);
     s.remote_control = Some(RemoteControlState::default());
-    let mut rt = window(s, SettingsPageId::Runtimes);
-    no_line_opens_with_its_state(&rt);
-    assert!(says(&rt, crate::remote_control_card::LINE));
-    assert!(!says(&rt, "When on, you can start Claude Code sessions"));
-    press(&mut rt, "more-remote-control");
-    let more = text_in(&rt, "more-remote-control-text");
-    assert!(more.contains("When on, you can start Claude Code sessions in this folder from claude.ai while Locust is open"), "{more}");
-    assert!(more.contains(NEEDS_SIGN_IN), "{more}");
+    let rt = window(s, SettingsPageId::Runtimes);
+    // Electron RemoteControlSetting.tsx:66–74 expects these in the quiet lede, without a More.
+    let lede = text_in(&rt, "remote-control-lede");
+    assert!(lede.starts_with("Off. When on, you can start Claude Code sessions in this folder from claude.ai while Locust is open"), "{lede}");
+    assert!(lede.ends_with(NEEDS_SIGN_IN), "{lede}");
+    assert!(!has_key(&rt, "more-remote-control"));
 
     let mut s = State::default();
+    s.settings_panel.agents = Some(vec![crate::remote_control_card::found_claude(true)]);
     s.remote_control = Some(RemoteControlState { enabled: true, phase: Phase::Starting, ..RemoteControlState::default() });
     let rt = window(s, SettingsPageId::Runtimes);
-    assert!(says(&rt, "Starting Claude Code\u{2026}"), "news about the switch is said, not folded");
+    assert!(says(&rt, "Starting Claude Code…"), "news about the switch is said, not folded");
     assert!(!has_key(&rt, "more-remote-control"));
 }
 

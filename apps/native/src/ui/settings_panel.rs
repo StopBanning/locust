@@ -1,6 +1,9 @@
 //! Categorized Settings screen (Area 11).
 
 use super::*;
+
+#[path = "settings_components.rs"]
+pub(crate) mod components;
 use crate::settings_pages::{
     self, RUNS_IN_LOCUST, SEARCH_EMPTY, SEARCH_PLACEHOLDER, SETTINGS_PAGES,
     SETTINGS_TITLE, SettingsGroup, SettingsPageId,
@@ -72,6 +75,7 @@ pub(super) struct Panel {
     pub update_service: Option<locust_core::updates::UpdateService<Box<dyn locust_core::updates::UpdaterLike>>>,
     /// "Voice typing": the model picked, whether a key is kept, and the key field.
     pub voice: crate::voice_settings::Line,
+    pub select: components::SelectState,
 }
 
 fn button(label: impl Into<String>, p: &Palette) -> El {
@@ -126,6 +130,7 @@ pub(super) fn read_login_item(s: &mut State) {
 pub(super) fn open(s: &mut State) {
     crate::room_screen::close(s);
     s.settings_panel.open = true;
+    s.settings_panel.select = Default::default();
     // Electron Screens.tsx 1943: Settings opens on General (`app`) unless a caller names another page.
     s.settings_panel.page = SettingsPageId::from_str("app");
     reload(s);
@@ -222,6 +227,7 @@ fn reload(s: &mut State) {
     crate::chat_apps_section::reload(s);
     crate::claude_app_card::request(s);
     crate::agent_accounts_card::reload(s);
+    crate::people_panel::reload_rules(s);
     crate::own_models_card::reload(s);
     crate::connectors_section::request(s, false);
     crate::backup_section::reload(s);
@@ -1234,6 +1240,31 @@ fn face_legend(s: &State, p: &Palette, l: &crate::look::controls::Look, first: b
     line(l, "settings-face-legend-row", 10.0, first, words, legend)
 }
 
+/// Screens.tsx:3068–3073 puts Theme first in Appearance.
+pub(super) fn theme_line(s: &State, p: &Palette) -> El {
+    let l = crate::look::controls::Look::new(p.dark);
+    let theme = s.settings_panel.theme;
+    let words = components::line_words(&l, THEME_HEADING, &workspace_settings::theme_lede(theme, Some(p.dark)));
+    let choices = [
+        (ThemeChoice::Dark, "settings-theme-dark"),
+        (ThemeChoice::Light, "settings-theme-light"),
+        (ThemeChoice::System, "settings-theme-system"),
+    ].into_iter().map(|(option, key)| {
+        components::segmented_choice(&l, key, option.label(), option == theme)
+            .on_press(move |s: &mut State| set_theme(s, option))
+    });
+    let control = components::segmented(&l, "settings-theme-choice", "Which theme Locust is drawn in", choices);
+    let line = components::setting_row("settings-theme-row", words, control);
+    // shell.css:13150–13153 is more specific than the regular box padding:
+    // the first line after the page title has only --lc-space-2 above it.
+    let pad = l.t.px("space-2");
+    if s.settings_panel.search.text.trim().is_empty() {
+        components::joined_box(&l, "settings-theme", true, pad, line)
+    } else {
+        components::settings_box(&l, "settings-theme", line).pt(pad)
+    }
+}
+
 fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
     let query = s.settings_panel.search.text.trim().to_owned();
     let meta = settings_pages::page_by_id(page);
@@ -1242,7 +1273,7 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
     } else {
         settings_pages::matched_headings(meta, &query)
     };
-    let mut body = col().w_full().gap(8.0).padding(12.0);
+    let mut body = col().w_full().gap(8.0);
     // A page whose name is also one of its section headings draws that heading itself (Electron's h2), so the name
     // is not said twice.
     if !meta.headings.contains(&meta.label) {
@@ -1252,66 +1283,10 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
     match page {
         SettingsPageId::Appearance => {
             let mut first_section = true;
-            // Theme is drawn on Appearance (Electron ThemeSetting), even though
-            // it is not in the search-index headings list.
-            if query.is_empty()
-                || settings_pages::matches("theme", &query)
-                || settings_pages::matches("dark", &query)
-                || settings_pages::matches("light", &query)
-            {
+            // ThemeSetting.tsx:41: Theme is the first real heading on Appearance.
+            if headings.contains(&THEME_HEADING) {
                 first_section = false;
-                let theme = s.settings_panel.theme;
-                body = body.child(
-                    col()
-                        .w_full()
-                        .gap(6.0)
-                        .padding(10.0)
-                        .child(
-                            text(THEME_HEADING.to_owned())
-                                .font(type_::TITLE)
-                                .color(p.text),
-                        )
-                        .child(
-                            text(workspace_settings::theme_lede(
-                                theme,
-                                Some(p.bg == Palette::new(true).bg),
-                            ))
-                            .font(type_::LABEL)
-                            .color(p.secondary)
-                            .wrap(),
-                        )
-                        .child(
-                            row()
-                                .gap(6.0)
-                                .child(
-                                    active_button(
-                                        ThemeChoice::Dark.label(),
-                                        p,
-                                        theme == ThemeChoice::Dark,
-                                    )
-                                    .key("settings-theme-dark")
-                                    .on_press(|s: &mut State| set_theme(s, ThemeChoice::Dark)),
-                                )
-                                .child(
-                                    active_button(
-                                        ThemeChoice::Light.label(),
-                                        p,
-                                        theme == ThemeChoice::Light,
-                                    )
-                                    .key("settings-theme-light")
-                                    .on_press(|s: &mut State| set_theme(s, ThemeChoice::Light)),
-                                )
-                                .child(
-                                    active_button(
-                                        ThemeChoice::System.label(),
-                                        p,
-                                        theme == ThemeChoice::System,
-                                    )
-                                    .key("settings-theme-system")
-                                    .on_press(|s: &mut State| set_theme(s, ThemeChoice::System)),
-                                ),
-                        ),
-                );
+                body = body.child(theme_line(s, p));
             }
             if s.settings_panel.liquid_offered
                 && (query.is_empty()
@@ -1404,7 +1379,7 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
             let terminal_faces = s.settings_panel.settings.terminal_faces;
             let plush = s.settings_panel.settings.plush;
             let l = crate::look::controls::Look::new(p.bg == Palette::new(true).bg);
-            for heading in headings {
+            for heading in headings.into_iter().filter(|heading| *heading != THEME_HEADING) {
                 let first = std::mem::replace(&mut first_section, false);
                 if heading == "Sidebar" {
                     body = body.child(sidebar_line(s, p, first));
@@ -1505,17 +1480,13 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
                 }
                 let first = std::mem::replace(&mut first_section, false);
                 if heading == DOOR_HEADING {
-                    body = body.child(door_section_at(s, p, first));
+                    body = body.child(crate::remote_mcp_card::in_door_box(s, p, door_section_at(s, p, first)));
                 } else if heading == "Chat apps" {
                     body = body.child(crate::chat_apps_section::section(s, p)).child(more(s, p, "chat-apps"));
                 } else if heading == crate::your_account_section::HEADING {
                     body = body.child(crate::your_account_section::section(s, p));
                 } else if heading == crate::phone_section::HEADING {
                     body = body.child(crate::phone_section::section(s, p));
-                    if let Some(remote) = crate::remote_mcp_card::section(s, p) {
-                        body = body.child(remote);
-                    }
-                    body = body.child(more(s, p, "phone"));
                 } else if heading == crate::voice_settings::HEADING {
                     body = body.child(crate::voice_settings::section(s, p, first));
                 } else if heading == "Startup" {
@@ -1589,9 +1560,6 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
                     if let Some(accounts) = crate::agent_accounts_card::section(s, p) {
                         body = body.child(accounts);
                     }
-                    if let Some(remote) = crate::remote_control_card::section(s, p) {
-                        body = body.child(remote);
-                    }
                     body = body.child(more(s, p, "agents"));
                 } else if heading == own_agents_section::HEADING {
                     body = body.child(own_agents_section::section(s, p));
@@ -1605,32 +1573,7 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
             for heading in headings {
                 let first = std::mem::replace(&mut first_section, false);
                 match heading {
-                    "Saved approvals" => {
-                        body = body
-                            .child(
-                                text(
-                                    crate::approval_rule_store::SAVED_APPROVALS_HEADING.to_owned(),
-                                )
-                                .role("heading")
-                                .level(2)
-                                .font(type_::TITLE)
-                                .color(p.text)
-                                .padding(10.0),
-                            )
-                            .child(
-                                text(crate::approval_rule_store::SAVED_APPROVALS_LEDE.to_owned())
-                                    .font(type_::LABEL)
-                                    .color(p.secondary)
-                                    .wrap()
-                                    .padding(10.0),
-                            )
-                            .child(button("Open saved approvals", p).on_press(|s: &mut State| {
-                                s.settings_panel.open = false;
-                                crate::people_panel::open(s);
-                                s.people_panel.tab = 2;
-                                s.people_panel.memory_tab = false;
-                            }));
-                    }
+                    "Saved approvals" => body = body.child(crate::people_panel::saved_approvals(s, p)),
                     "Auto mode" => body = body.child(auto_mode_section(s, p, first)),
                     "Plans" => body = body.child(plans_line(s, p, first)).child(more(s, p, "plans")),
                     "Your skills" => body = body.child(own_skills_line(s, p, first)).child(more(s, p, "own-skills")),
@@ -2026,7 +1969,9 @@ pub(crate) fn settings_meta(version: &str, development: bool) -> String {
 
 pub(super) fn view(s: &State, p: &Palette) -> El {
     let query = s.settings_panel.search.text.trim().to_owned();
-    let mut nav = col().w(200.0).gap(2.0).padding(8.0);
+    let css = crate::look::tokens(p.dark);
+    // Electron shell.css:5908–5923,6029–6037: Settings owns both the list and this pane inset.
+    let mut nav = col().w(208.0).gap(2.0).padding(8.0).pb(22.0);
     let mut last_group: Option<SettingsGroup> = None;
     for page in SETTINGS_PAGES {
         if !query.is_empty() && !settings_pages::page_matches(page, &query) {
@@ -2066,6 +2011,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                         .color(if selected { p.text } else { p.secondary }),
                 )
                 .on_press(move |s: &mut State| {
+                    s.settings_panel.select = Default::default();
                     s.settings_panel.page = Some(id);
                 }),
         );
@@ -2141,15 +2087,27 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                 .padding(12.0),
         );
     }
-    shell.child(
+    let shell = shell.child(
         row()
             .w_full()
             .grow(1.0)
             .shrink()
             .min_h(0.0)
+            .gap(css.px("space-7"))
+            .px(css.px("space-7"))
+            .pt(14.0)
             .child(nav.fill(p.sidebar).h_full())
-            .child(content.fill(p.bg).h_full()),
-    )
+            .child(content.fill(p.bg).pr(css.px("space-6")).pb(22.0).h_full()),
+    );
+    let l = crate::look::controls::Look::new(p.dark);
+    if page == Some(SettingsPageId::App)
+        && let Some(menu) = crate::scout_setting::settings_select_menu(s, &l)
+            .or_else(|| crate::voice_settings::typing_menu(s, &l))
+            .or_else(|| crate::voice_settings::talk_menu(s, &l))
+    {
+        return shell.child(menu);
+    }
+    shell
 }
 
 pub(super) fn scene(s: &mut State) {
@@ -2814,3 +2772,7 @@ mod settings_install_update_state_tests;
 #[cfg(test)]
 #[path = "code_font_tests.rs"]
 mod code_font_tests;
+
+#[cfg(test)]
+#[path = "settings_theme_port_tests.rs"]
+mod settings_theme_port_tests;

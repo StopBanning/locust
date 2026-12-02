@@ -18,16 +18,8 @@ struct Drawn {
 }
 
 fn drawn(state: RemoteControlState) -> Drawn {
-    drawn_with(state, false)
-}
-
-/// Drawn with the switch's More open (`more_open`): on or off, what Claude Code's state says is there (review change 6).
-fn drawn_with(state: RemoteControlState, more_open: bool) -> Drawn {
     let mut s = State::default();
     s.remote_control = Some(state);
-    if more_open {
-        s.settings_panel.folds.toggle("more-remote-control");
-    }
     let mut rt = Runtime::new(s, view, (900.0, 900.0), Env::new(true, 1.0));
     rt.frame(0.0);
     let all = rt.elements();
@@ -46,9 +38,10 @@ fn off() -> RemoteControlState {
     RemoteControlState::default()
 }
 
+// case: The off switch explains its lifetime and account requirements.
 #[test]
 fn the_off_switch_explains_its_lifetime_and_account_requirements() {
-    let d = drawn_with(off(), true);
+    let d = drawn(off());
     let all = d.texts.join("\n");
     assert!(all.contains("Let me start sessions on this computer from claude.ai"), "{all}");
     assert_eq!(d.checked, Some(false));
@@ -57,20 +50,22 @@ fn the_off_switch_explains_its_lifetime_and_account_requirements() {
     }
 }
 
+// case: Off, it reads as one switch: its state opens its own line, and nothing sits under it.
 #[test]
 fn off_it_reads_as_one_switch_its_state_opens_its_own_line_and_nothing_sits_under_it() {
-    // Review change 6: off, the line says what the switch does; what "Off." went on to say opens its More.
     let d = drawn(off());
-    assert!(d.texts.iter().any(|t| t == LINE), "{:?}", d.texts);
-    assert!(!d.texts.iter().any(|t| t.starts_with("Off.")), "{:?}", d.texts);
-    let open = drawn_with(off(), true);
-    assert!(open.texts.iter().any(|t| t.starts_with("When on, you can start Claude Code sessions in this folder from claude.ai")), "{:?}", open.texts);
+    // Electron RemoteControlSetting.tsx:66–74 and its off-line case render .lc-settings__lede with a status first.
+    let line = d.status.as_deref().expect("the one visible status line");
+    assert!(line.starts_with("Off. When on, you can start Claude Code sessions in this folder from claude.ai"), "{line}");
+    assert!(line.ends_with(NEEDS_SIGN_IN), "{line}");
+    assert!(!d.keys.iter().any(|k| k == "more-remote-control"));
     for under in ["remote-control-output", "remote-control-errors", "remote-control-problem"] {
         assert!(!d.keys.iter().any(|k| k == under), "{under} drawn while off");
     }
     assert!(!d.texts.iter().any(|t| t == "Off."), "no Off line of its own");
 }
 
+// case: A running switch shows Claude output and errors without summarizing or trimming them.
 #[test]
 fn a_running_switch_shows_claude_output_and_errors_without_summarizing_or_trimming_them() {
     let d = drawn(RemoteControlState {
@@ -87,6 +82,7 @@ fn a_running_switch_shows_claude_output_and_errors_without_summarizing_or_trimmi
     }
 }
 
+// case: A trust handoff stays off and asks the person to finish setup and deliberately enable again.
 #[test]
 fn a_trust_handoff_stays_off_and_asks_the_person_to_finish_setup_and_deliberately_enable_again() {
     let d = drawn(RemoteControlState { phase: Phase::NeedsPerson, ..off() });
@@ -94,6 +90,7 @@ fn a_trust_handoff_stays_off_and_asks_the_person_to_finish_setup_and_deliberatel
     assert!(d.texts.join("\n").contains("Complete setup in the Claude Code terminal, then enable this switch again."));
 }
 
+// case: The switch is disabled while ending and states when later output was omitted.
 #[test]
 fn the_switch_is_disabled_while_ending_and_states_when_later_output_was_omitted() {
     let d = drawn(RemoteControlState { phase: Phase::Stopping, truncated: true, ..off() });
@@ -104,6 +101,7 @@ fn the_switch_is_disabled_while_ending_and_states_when_later_output_was_omitted(
     assert_eq!(drawn(off()).pressable, Some(true), "the control: an off switch takes a press");
 }
 
+// case: Settings search finds Remote Control and claude.ai under AI agents, and phone at Your phone (0.775).
 #[test]
 fn settings_search_finds_remote_control_and_claude_ai_under_ai_agents_and_phone_at_your_phone_0_775() {
     use crate::settings_pages::{SettingsPageId, page_by_id, page_matches};

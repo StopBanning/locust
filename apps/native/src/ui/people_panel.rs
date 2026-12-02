@@ -22,6 +22,7 @@ pub(super) struct Panel {
     pub team: Value,
     pub memories: Value,
     pub rules: Vec<crate::approval_rules::ApprovalRule>,
+    rules_problem: Option<String>,
     tried_rule: TextEdit,
     pub confirming_remove_all: bool,
     /// Forget everything, pressed once: `Some("workspace")` for this folder, `Some("all")` for every memory (MemoryScreen
@@ -177,18 +178,17 @@ fn reload(s: &mut State) {
             Ok((
                 people::team(store)?,
                 people::memories(store)?,
-                crate::approval_rule_store::list(store).unwrap_or_default(),
             ))
         });
+    reload_rules(s);
     match result {
-        Ok((team, memories, rules)) => {
+        Ok((team, memories)) => {
             s.people_panel.memory_mode = team["settings"]["memoryMode"].as_str().unwrap_or(crate::workspace_settings::DEFAULT_MEMORY_MODE).to_owned();
             s.people_panel.note = field(team["settings"]["aboutYou"].as_str().unwrap_or(""));
             s.people_panel.last_runs = recorded_last_runs(&team, s.data.as_ref());
             s.people_panel.team = team;
             s.people_panel.changed_since = changed_in_folder(&memories, s.home.folder_path.as_deref());
             s.people_panel.memories = memories;
-            s.people_panel.rules = rules;
             agent_accounts_card::reload(s);
         }
         Err(e) => s.people_panel.error = e,
@@ -676,10 +676,14 @@ fn tried_rule_sentence(
 fn try_saved_rule(panel: &Panel, p: &Palette) -> El {
     const LABEL: &str = "What would happen if a teammate asked to run:";
     let command = &panel.tried_rule.text;
-    let mut body = col().key("try-saved-rule").w_full().padding(10.0).gap(6.0)
-        .child(text(LABEL).font(type_::LABEL).color(p.muted).wrap())
-        .child(text_input(&panel.tried_rule, crate::look::controls::Look::new(p.dark).ty.mono)
-            .key("try-saved-rule-command").label(LABEL).w_full().padding(8.0).fill(p.field).color(p.text)
+    let l = crate::look::controls::Look::new(p.dark);
+    // .lc-ruletry inherits the pane's transparent settingcard and the input's own border (shell.css:10821,25775).
+    let mut body = col().key("try-saved-rule").w_full().mt(4.0).gap(l.t.px("space-3"))
+        .child(saved_rule_note(&l, LABEL))
+        .child(text_input(&panel.tried_rule, l.ty.control.mono())
+            .key("try-saved-rule-command").label(LABEL).w_full().h(34.0).px(11.0)
+            .radius(l.t.px("radius-button")).border(1.0, l.c("border-card")).border_layout()
+            .fill(l.c("bg-raised")).color(l.c("text-primary"))
             .single_line().placeholder("npm run test -- --watch", p.muted)
             .on_edit(|s: &mut State| &mut s.people_panel.tried_rule));
     // Rune has no input maxLength. Do not give a verdict for a truncated command.
@@ -703,8 +707,137 @@ fn try_saved_rule(panel: &Panel, p: &Palette) -> El {
         }
         body = body.child(answers);
     }
-    body.child(text("Nothing runs here. It asks the saved rules the same question a card would.")
-        .font(type_::LABEL).color(p.muted).w_full().wrap())
+    body.child(saved_rule_note(&l, "Nothing runs here. It asks the saved rules the same question a card would.")
+        .my(12.0))
+}
+
+// SavedApprovalRules.tsx mounts in Settings > Teammates, not behind a second Open button.
+pub(super) fn reload_rules(s: &mut State) {
+    let result = s.data.as_ref().ok_or(()).and_then(|store| {
+        crate::approval_rule_store::list(store).map_err(|_| ())
+    });
+    match result {
+        Ok(rules) => {
+            s.people_panel.rules = rules;
+            s.people_panel.rules_problem = None;
+        }
+        Err(()) => {
+            s.people_panel.rules.clear();
+            s.people_panel.rules_problem = Some("The saved rules could not be read. Every card asks until they can.".into());
+        }
+    }
+}
+
+fn remove_rule(s: &mut State, id: Option<&str>) {
+    let result = s.data.as_ref().ok_or(()).and_then(|store| {
+        match id {
+            Some(id) => crate::approval_rule_store::remove(store, id),
+            None => crate::approval_rule_store::remove_all(store).map(|_| ()),
+        }
+        .map_err(|_| ())
+    });
+    if id.is_none() {
+        s.people_panel.confirming_remove_all = false;
+    }
+    match result {
+        Ok(()) => reload_rules(s),
+        Err(()) => {
+            s.people_panel.rules_problem = Some(if id.is_some() {
+                "That rule could not be removed. It still answers cards; try again."
+            } else {
+                "The rules could not be removed. They still answer cards; try again."
+            }.into());
+        }
+    }
+}
+
+// shell.css .lc-policyrow (12333), with the Settings pane's overrides (25777–25791).
+fn saved_rule_row(l: &crate::look::controls::Look, first: bool) -> El {
+    let row = row().w_full().gap(l.t.px("space-5")).py(11.0).center_y();
+    if first {
+        row
+    } else {
+        row.child(el().key("separator").w_full().h(1.0).fill(l.c("text-primary").alpha(0.08)).absolute(0.0, 0.0))
+    }
+}
+
+fn saved_rule_note(l: &crate::look::controls::Look, words: impl Into<String>) -> El {
+    crate::settings_panel::components::note(l, words)
+}
+
+pub(super) fn saved_approvals(s: &State, p: &Palette) -> El {
+    use crate::approval_rule_store as rules;
+    use crate::look::controls::{Look, deny_button, ghost_button};
+    let panel = &s.people_panel;
+    let l = Look::new(p.dark);
+    let mut body = col().key("saved-approvals").w_full().max_w(680.0).mb(20.0).px(16.0).py(14.0)
+        .radius(12.0).fill(l.c("text-primary").alpha(0.035))
+        .box_shadow(rune::Shadow { inset: true, spread: 0.5, color: l.c("text-primary").alpha(0.07), ..Default::default() })
+        .child(text(rules::SAVED_APPROVALS_HEADING).role("heading").level(2).font(type_::TITLE).color(p.text).mb(4.0))
+        .child(saved_rule_note(&l, rules::SAVED_APPROVALS_LEDE).mb(12.0))
+        .child(saved_rule_note(&l, rules::SAVED_APPROVALS_NOTE).mb(8.0));
+    if let Some(problem) = &panel.rules_problem {
+        body = body.child(saved_rule_note(&l, problem.clone()).role("status"));
+    }
+    if panel.rules.is_empty() {
+        return if panel.rules_problem.is_some() {
+            body
+        } else {
+            body.child(saved_rule_note(&l, rules::SAVED_APPROVALS_EMPTY))
+        };
+    }
+    // The pane removes the inner card's fill and outline (shell.css:12945–12952,25775–25792).
+    let mut card = col().key("saved-approval-list").w_full().mt(4.0);
+    for (idx, rule) in panel.rules.iter().enumerate() {
+        let allow = rule.effect == crate::approval_rules::RuleEffect::Allow;
+        let class_ink = l.c(if allow { "lime-text" } else { "red-text" });
+        let class_words = if allow { "Allow" } else { "Never" };
+        let id = rule.rule_id.clone();
+        let name = rule.teammate_id.as_deref().and_then(|id| {
+            panel.team["teammates"].as_array()?.iter()
+                .find(|teammate| teammate["teammateId"].as_str() == Some(id))?["name"].as_str()
+        }).or_else(|| rule.teammate_id.as_deref().and_then(|id| {
+            s.teammates.iter().find(|mate| mate.id == id).map(|mate| mate.name.as_str())
+        }));
+        let sentence = crate::approval_rules::rule_sentence(rule, name);
+        let uses = rule.uses.filter(|&n| n > 0)
+            .map(|n| format!(" Answered {n} {}.", if n == 1 { "card" } else { "cards" }))
+            .unwrap_or_default();
+        // .lc-tag draws the dot three points in from the left, then leaves six points to the type.
+        let tag = row().key(format!("rule-tag-{id}")).gap(6.0).center_y()
+            .child(el().key("dot").size(6.0, 6.0).radius(3.0).fill(class_ink).a11y_hidden())
+            .child(text(class_words).font(rune::TextStyle { weight: 500.0, ..type_::LABEL }).color(class_ink));
+        card = card.child(saved_rule_row(&l, idx == 0)
+            .child(tag)
+            .child(col().grow(1.0).shrink().min_w(0.0).child(
+                saved_rule_note(&l, format!("{sentence}{uses}"))
+                    .spans(vec![rune::Span::new(sentence.len(), sentence.len() + uses.len()).color(l.c("text-muted"))]),
+            ))
+            .child(ghost_button(&l, rules::SAVED_APPROVALS_REMOVE).key(format!("rule-remove-{id}"))
+                .hover(l.c("hover-surface-strong")).hover_border(l.c("hover-border"))
+                .on_press(move |s: &mut State| remove_rule(s, Some(&id)))));
+    }
+    let controls = saved_rule_row(&l, false).key("saved-approval-remove-all").mt(l.t.px("space-4"));
+    let controls = if panel.confirming_remove_all {
+        let count = panel.rules.len();
+        let confirm = if count == 1 {
+            "Remove the 1 saved rule? Every card asks again afterwards.".to_owned()
+        } else {
+            format!("Remove all {count} saved rules? Every card asks again afterwards.")
+        };
+        controls
+            .child(col().grow(1.0).shrink().min_w(0.0).child(saved_rule_note(&l, confirm)))
+            .child(deny_button(&l, rules::SAVED_APPROVALS_REMOVE_ALL).key("confirm-remove-all-rules")
+                .on_press(|s: &mut State| remove_rule(s, None)))
+            .child(ghost_button(&l, rules::SAVED_APPROVALS_KEEP_THEM).key("keep-saved-rules")
+                .on_press(|s: &mut State| s.people_panel.confirming_remove_all = false))
+    } else {
+        controls
+            .child(col().grow(1.0).shrink().min_w(0.0).child(saved_rule_note(&l, rules::SAVED_APPROVALS_START_OVER)))
+            .child(ghost_button(&l, rules::SAVED_APPROVALS_REMOVE_ALL_RULES).key("ask-remove-all-rules")
+                .on_press(|s: &mut State| s.people_panel.confirming_remove_all = true))
+    };
+    body.child(card.child(controls)).child(try_saved_rule(panel, p))
 }
 
 pub(super) fn view(s: &State, p: &Palette) -> El {
@@ -752,143 +885,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             })),
     );
     if panel.tab == 2 {
-        body = body
-            .child(
-                text(crate::approval_rule_store::SAVED_APPROVALS_HEADING)
-                    .font(type_::TITLE)
-                    .color(p.text),
-            )
-            .child(
-                text(crate::approval_rule_store::SAVED_APPROVALS_LEDE)
-                    .font(type_::LABEL)
-                    .color(p.muted)
-                    .wrap(),
-            )
-            .child(
-                text(crate::approval_rule_store::SAVED_APPROVALS_NOTE)
-                    .font(type_::LABEL)
-                    .color(p.muted)
-                    .wrap(),
-            );
-        if panel.rules.is_empty() {
-            body = body.child(
-                text(crate::approval_rule_store::SAVED_APPROVALS_EMPTY)
-                    .font(type_::LABEL)
-                    .color(p.secondary)
-                    .wrap(),
-            );
-        } else {
-            for rule in &panel.rules {
-                let id = rule.rule_id.clone();
-                let tag = if rule.effect == crate::approval_rules::RuleEffect::Allow {
-                    "ALLOW"
-                } else {
-                    "NEVER"
-                };
-                let sentence = crate::approval_rules::rule_sentence(rule, None);
-                let uses = rule
-                    .uses
-                    .filter(|&n| n > 0)
-                    .map(|n| format!(" Answered {n} {}.", if n == 1 { "card" } else { "cards" }))
-                    .unwrap_or_default();
-                body = body.child(
-                    row()
-                        .w_full()
-                        .gap(8.0)
-                        .child(
-                            text(tag.to_owned())
-                                .font(type_::LABEL)
-                                .color(if tag == "ALLOW" { p.green } else { p.red }),
-                        )
-                        .child(
-                            text(format!("{sentence}{uses}"))
-                                .font(type_::LABEL)
-                                .color(p.text)
-                                .grow(1.0)
-                                .wrap(),
-                        )
-                        .child(
-                            button(crate::approval_rule_store::SAVED_APPROVALS_REMOVE, p).on_press(
-                                move |s: &mut State| {
-                                    let result = s
-                                        .data
-                                        .as_ref()
-                                        .ok_or("No native data folder".into())
-                                        .and_then(|store| {
-                                            crate::approval_rule_store::remove(store, &id)?;
-                                            Ok(())
-                                        });
-                                    done(s, result);
-                                },
-                            ),
-                        ),
-                );
-            }
-            if panel.confirming_remove_all {
-                let count = panel.rules.len();
-                let confirm = if count == 1 {
-                    "Remove the 1 saved rule? Every card asks again afterwards.".to_owned()
-                } else {
-                    format!("Remove all {count} saved rules? Every card asks again afterwards.")
-                };
-                body = body.child(
-                    row()
-                        .w_full()
-                        .gap(8.0)
-                        .child(
-                            text(confirm)
-                                .font(type_::LABEL)
-                                .color(p.text)
-                                .grow(1.0)
-                                .wrap(),
-                        )
-                        .child(
-                            button(crate::approval_rule_store::SAVED_APPROVALS_REMOVE_ALL, p)
-                                .on_press(|s: &mut State| {
-                                    let result = s
-                                        .data
-                                        .as_ref()
-                                        .ok_or("No native data folder".into())
-                                        .and_then(|store| {
-                                            crate::approval_rule_store::remove_all(store)?;
-                                            Ok(())
-                                        });
-                                    s.people_panel.confirming_remove_all = false;
-                                    done(s, result);
-                                }),
-                        )
-                        .child(
-                            button(crate::approval_rule_store::SAVED_APPROVALS_KEEP_THEM, p)
-                                .on_press(|s: &mut State| {
-                                    s.people_panel.confirming_remove_all = false;
-                                }),
-                        ),
-                );
-            } else {
-                body = body.child(
-                    row()
-                        .w_full()
-                        .gap(8.0)
-                        .child(
-                            text(crate::approval_rule_store::SAVED_APPROVALS_START_OVER)
-                                .font(type_::LABEL)
-                                .color(p.muted)
-                                .grow(1.0)
-                                .wrap(),
-                        )
-                        .child(
-                            button(
-                                crate::approval_rule_store::SAVED_APPROVALS_REMOVE_ALL_RULES,
-                                p,
-                            )
-                            .on_press(|s: &mut State| {
-                                s.people_panel.confirming_remove_all = true;
-                            }),
-                        ),
-                );
-            }
-            body = body.child(try_saved_rule(panel, p));
-        }
+        body = body.child(saved_approvals(s, p));
     } else if !panel.memory_tab {
         let count = panel.team["teammates"].as_array().map_or(0, Vec::len);
         body = body.child(
@@ -3878,3 +3875,7 @@ mod new_teammate_dialog_ported_tests;
 #[cfg(test)]
 #[path = "try_saved_rule_tests.rs"]
 mod try_saved_rule_tests;
+
+#[cfg(test)]
+#[path = "saved_approval_settings_tests.rs"]
+mod saved_approval_settings_tests;
