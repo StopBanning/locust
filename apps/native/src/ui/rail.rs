@@ -219,7 +219,7 @@ pub(super) fn rail(s: &State, p: &Palette) -> El {
         .py(4.0)
         .child(place(&l, &crate::look::icons::INBOX, "All conversations", home_panel::open_board))
         .child(place(&l, &crate::look::icons::MESSAGE, "Rooms", crate::room_screen::open_list).key("rail-rooms"))
-        .child(place(&l, &crate::look::icons::USERS, "Teammates & Memory", crate::people_panel::open))
+        .child(place(&l, &crate::look::icons::USERS, "Team", crate::people_panel::open_team).key("rail-place-teammates-memory"))
         .child(place(&l, &crate::look::icons::CLOCK, "Routines", crate::routines_panel::open));
 
     let selected_id = s
@@ -691,9 +691,9 @@ pub(super) fn title_bar_with_needs_you(
     has_list: bool,
 ) -> El {
     let l = crate::look::controls::Look::new(p.dark);
-    let name = s
-        .home
-        .folder_path
+    // The open conversation's own folder, as its chip names it (thread_view::conversation_run_folder).
+    let name = super::thread_view::chip_folder(&super::thread_view::conversation_run_folder(s, None))
+        .0
         .as_deref()
         .and_then(|path| std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()))
         .filter(|n| !n.is_empty())

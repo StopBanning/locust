@@ -193,17 +193,28 @@ fn read_sheet_text(root: &Path, target: &FileTarget) -> Result<String, String> {
     }
 }
 
-/// CopyButton.tsx: the copy glyph, a check with "Copied" once it lands, "Not copied" in amber if the clipboard refused.
+/// The refusal CopyButton.tsx:37 says in its hover words when the clipboard did not take the text.
+pub(super) const CLIPBOARD_REFUSED: &str = "The clipboard did not take it, so nothing was copied.";
+
+/// CopyButton.tsx: the copy glyph, a check with "Copied" once it lands, "Not copied" if the clipboard refused; the words
+/// at `--lc-text-description` in the button's own colour, `--lc-space-1` after the icon (`.lc-copy__said`,
+/// shell.css:23117 at 3f8b2e0b2, inside `.lc-agentline__copy`'s `gap: var(--lc-space-1)`, :23086), and the hover words
+/// "Copy", "Copied" or why nothing was copied (CopyButton.tsx:45).
 pub(super) fn copy_button(feedback: Option<&CopyFeedback>, body: String, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
     let label = copy_label(feedback, &body, Instant::now());
-    let (glyph, said, tone) = match label {
-        "Copied" => (&crate::look::icons::CHECK, Some(label), l.c("text-secondary")),
-        "Not copied" => (&crate::look::icons::COPY, Some(label), l.c("amber-text")),
-        _ => (&crate::look::icons::COPY, None, l.c("text-muted")),
+    copy_button_after_reading_label(label, body, p)
+}
+
+fn copy_button_after_reading_label(label: &'static str, body: String, p: &Palette) -> El {
+    let l = crate::look::controls::Look::new(p.dark);
+    let (glyph, said, help) = match label {
+        "Copied" => (&crate::look::icons::CHECK, Some(label), "Copied"),
+        "Not copied" => (&crate::look::icons::COPY, Some(label), CLIPBOARD_REFUSED),
+        _ => (&crate::look::icons::COPY, None, "Copy"),
     };
+    let tone = l.c("text-muted");
     let mut e = row()
-        .gap(5.0)
+        .gap(l.t.px("space-1"))
         .py(4.0)
         .px(6.0)
         .center_y()
@@ -211,10 +222,16 @@ pub(super) fn copy_button(feedback: Option<&CopyFeedback>, body: String, p: &Pal
         .hover(l.c("hover-surface"))
         .child(crate::look::controls::glyph(&l, glyph, 12.0, Some(tone)));
     if let Some(said) = said {
-        e = e.child(text(said).font(l.ty.mono).color(tone));
+        e = e.child(
+            text(said)
+                .font(rune::TextStyle { size: l.t.px("text-description"), ..type_::BODY })
+                .color(tone)
+                .ml(l.t.px("space-1")),
+        );
     }
     e.role("button")
         .label(if said == Some("Copied") { "Copied reply" } else { "Copy reply" })
+        .help(help)
         .on_press_tx(move |_s: &mut State, tx| request_copy(tx, body.clone()))
 }
 
@@ -1178,6 +1195,12 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
     let diagram_tabs = s.diagram_code_tab.clone();
     let image_cache = s.image_cache.clone();
     let pictures = crate::step_pictures::reply_pictures(s, &prepared);
+    // The pictures its links name, once the reply is final: nothing is read while the words are arriving (1 Dec 2026).
+    let link_pictures = if live { Vec::new() } else { crate::step_pictures::link_pictures(s, body) };
+    let link_refusals: std::collections::HashMap<String, String> = link_pictures
+        .iter()
+        .filter_map(|(link, said)| crate::step_pictures::picture_link_help(&link.href, said).map(|help| (link.href.clone(), help)))
+        .collect();
     let framed: std::collections::HashSet<String> = pictures.keys().cloned().collect();
     let style = reply_style(p, &s.settings_panel.settings.reply_size);
     let dark = p.dark;
@@ -1192,6 +1215,7 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
         let image_cache = image_cache.clone();
         let pictures = pictures.clone();
         let framed = framed.clone();
+        let link_refusals = link_refusals.clone();
         Markdown::new(chunk)
             .prose_lines()
             .streaming(live)
@@ -1209,7 +1233,8 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
                 }
             })
             // Where a web link really goes, under the pointer, so its label cannot lie about it (linkHost).
-            .link_help(crate::markdown_prep::link_host)
+            // A link to a local picture the host would not draw says why (1 Dec 2026, step_pictures::link_picture).
+            .link_help(move |url| link_refusals.get(url).cloned().or_else(|| crate::markdown_prep::link_host(url)))
             // A table's status as a chip, a colour code's swatch (statusChips.ts, hexColourOf).
             .link_style(move |url| crate::markdown_prep::reply_link_look(url, dark))
             .image_frame(move |shown, frame| {
@@ -1395,6 +1420,10 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
         stack
     };
     let mut out = col().w_full().gap(8.0).child(body_el);
+    // The pictures its links name, under it (Electron's ReplyPictureStrip).
+    if let Some(strip) = crate::step_pictures::reply_link_strip(&format!("reply-{chip_reply}"), &link_pictures, p) {
+        out = out.child(strip);
+    }
     // Electron Thread.tsx:339–340 only gives a published link a control once the reply is whole.
     if !live && let Some(cards) = crate::published_cards::cards(s, body, p) {
         out = out.child(cards);
@@ -1594,7 +1623,7 @@ pub(super) fn viewer_on(s: &State, p: &Palette, platform: &'static str, editor_i
         Ok(_) if office.is_some() => pane = pane.children(office),
         Ok(_) if picture => {
             // ThreadImage's press: the picture at the pane's width, with zoom and pan controls (ZoomableImage.tsx).
-            pane = match crate::step_pictures::thread_picture(s, &target.path).and_then(|image| crate::step_pictures::viewer_picture(s, &image, &target.path, p)) {
+            pane = match crate::step_pictures::thread_picture(s, &target.path).or_else(|| match crate::step_pictures::link_picture(s, &target.path) { crate::step_pictures::LinkPicture::Shown(image) => Some(image), _ => None }).and_then(|image| crate::step_pictures::viewer_picture(s, &image, &target.path, p)) {
                 Some(shown) => pane.child(shown),
                 None => pane.child(text("This picture cannot be shown here.").color(p.muted).wrap_anywhere()),
             };
@@ -1769,3 +1798,7 @@ mod messages_type_tests;
 #[cfg(test)]
 #[path = "document_view_port_tests.rs"]
 mod document_view_port_tests;
+
+#[cfg(test)]
+#[path = "copy_button_port_tests.rs"]
+mod copy_button_port_tests;

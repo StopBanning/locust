@@ -198,28 +198,46 @@ pub fn field(l: &Look, value: &str, placeholder: &str, focused: bool) -> El {
     e.role("textbox").label(placeholder.to_owned())
 }
 
-/// `.lc-dialog`: raised-2, a light edge, radius 14, an inner top highlight and the palette's deep shadow; a head with a
-/// hairline under it, the body, then the actions right-aligned.
-pub fn dialog(l: &Look, title: &str, body: &str, actions: Vec<El>) -> El {
+/// Electron shell.css:10705–10795,11262–11270. The caller owns the scrim, actions and modal policy.
+pub fn dialog(l: &Look, title: &str, subtitle: Option<El>, body: El, foot: El, close: impl FnOnce(El) -> El) -> El {
     let mut shadows = l.t.shadows("shadow-palette");
     shadows.insert(0, Shadow { y: 1.0, color: l.c("dialog-highlight"), inset: true, ..Shadow::default() });
-    let mut e = col().w(420.0).radius(14.0).fill(l.c("bg-raised-2")).border(1.0, l.c("dialog-edge"));
+    // A dialog leaves 16 points per side in the centered scrim row even when it needs to shrink.
+    let mut e = col().w_full().ml(16.0).mr(16.0).max_w(560.0).min_h(0.0).shrink().radius(14.0).clip_rounded(14.0)
+        .fill(l.c("bg-raised-2")).border(1.0, l.c("dialog-edge")).border_layout();
     for s in shadows {
         e = e.box_shadow(s);
     }
-    e.child(
-        row()
-            .h(56.0)
-            .px(20.0)
-            .center_y()
-            .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
-            .child(text(title.to_owned()).font(TextStyle { weight: 600.0, ..l.ty.control }).color(l.c("text-primary"))),
-    )
-    .child(col().w_full().padding(20.0).child(text(body.to_owned()).font(l.ty.body).color(l.c("text-secondary")).wrap()))
-    .child(row().px(20.0).pb(16.0).gap(8.0).justify_end().children(actions))
-    .role("dialog")
-    .label(title.to_owned())
+    let dismiss = close(
+        row().size(28.0, 28.0).center().radius(l.t.px("radius-button"))
+            .hover(l.c("hover-surface-strong")).hover_group().press(l.c("lime-tint-strong"))
+            .role("button").label("Close").focusable(true)
+            .focus_ring(2.0, 2.0, l.c("focus-ring"))
+            .child(glyph(l, &crate::look::icons::CLOSE, 14.0, Some(l.c("text-muted")))
+                .group_color(l.c("text-primary"))),
+    );
+    let mut head = row().w_full().min_h(56.0).pl(20.0).pr(12.0).py(12.0).gap(10.0)
+        .key("dialog-head").center_y()
+        .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout()
+        .child(text(title.to_owned()).key("dialog-title")
+            .font(TextStyle { size: 15.0, weight: 600.0, ..l.ty.body }.tracking(-0.15).lh(15.0 * 1.55))
+            .color(l.c("text-name")));
+    if let Some(subtitle) = subtitle {
+        head = head.child(subtitle);
+    }
+    e.child(head.child(rune::spacer()).child(dismiss))
+        .child(col().w_full().min_h(0.0).shrink().padding(18.0).key("dialog-body")
+            .scroll(rune::ScrollSpec { stick_bottom: false }).child(body))
+        .child(col().w_full().pl(20.0).pr(16.0).py(12.0).key("dialog-foot")
+            .fill(l.c("bg-raised"))
+            .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout().child(foot))
+        .role("dialog")
+        .label(title.to_owned())
 }
+
+#[cfg(test)]
+#[path = "dialog_frame_port_tests.rs"]
+mod dialog_frame_port_tests;
 
 /// A screen or section title, set as the wordmark: bold capitals spaced wide.
 pub fn title(l: &Look, words: &str) -> El {

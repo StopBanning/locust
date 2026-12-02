@@ -396,6 +396,10 @@ fn the_accounts_scenes_draw_every_state_on_screen_in_both_themes() {
         // The headless window's size (main.rs, `placement` when headless).
         let mut rt = Runtime::new(s, crate::view, (1215.0, 800.0), Env::new(true, 1.0));
         settle(&mut rt);
+        // Screens.tsx:2337–2345 puts Remote Control before the accounts on a machine with Claude.
+        // The pane scrolls. Reveal the card before checking that the full thing still fits on screen.
+        rt.update(|_, tx| tx.scroll_into_view("accounts-claude"));
+        settle(&mut rt);
         let ([_, y, _, h], _) = rt.presented("accounts-claude").expect("the Claude Code accounts");
         assert!(y >= 0.0 && y + h <= 800.0, "the card is on screen: {y} {h}");
         let claude = text_in(&rt, "accounts-claude");

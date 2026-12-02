@@ -421,6 +421,29 @@ pub fn static_bot_body(
     pixels
 }
 
+/// A still lit body in a pose of its own (the cover's sleeper lies down, the others stand at rest): drawn once per body,
+/// size, scale and pose, then shared, as `static_bot_body` is for the rest pose.
+pub fn posed_bot_body(spec: &BotDrawSpec<'_>, scale: f32) -> rune::Pixels {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static POSED: OnceLock<Mutex<HashMap<(BodyKey, [u64; 10]), rune::Pixels>>> = OnceLock::new();
+    let key = (body_key(spec, scale).0, body_pose_key(spec));
+    let mut posed = POSED
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(pixels) = posed.get(&key) {
+        return pixels.clone();
+    }
+    let pixels = rune::Pixels::new();
+    paint_bot_body(&pixels, spec, scale);
+    if posed.len() >= 32 {
+        posed.clear();
+    }
+    posed.insert(key, pixels.clone());
+    pixels
+}
+
 /// Device pixels a point that views light their bodies at: they are not told the window's scale, and a Retina
 /// display is two.
 pub const BODY_SCALE: f32 = 2.0;

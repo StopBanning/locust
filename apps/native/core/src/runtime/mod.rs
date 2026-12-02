@@ -100,6 +100,12 @@ pub trait Runtime {
     fn can_steer(&self) -> bool {
         false
     }
+    /// Whether a steer reaches the RUNNING turn at its next step (Codex app-server's `turn/steer`, Claude Code's open
+    /// stream-json input), not only the next prompt once it ends (ACP). Only these take a person's or an app's message
+    /// mid-turn (mid_turn.rs); the rest queue it.
+    fn steers_mid_turn(&self) -> bool {
+        false
+    }
     /// The runtime's own slash commands, when it announced a list during the run (Claude Code, at its start).
     fn learned_commands(&mut self) -> Option<Vec<crate::runtime_commands::CommandInfo>> {
         None

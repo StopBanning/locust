@@ -1,0 +1,369 @@
+/* Electron main 3f8b2e0b2, shell.css excerpts: 686–707, 3608–3651, 9095–9112, 9123–9131, 10821–10831, 13018–13042, 13457–13535, 20057–20061 and 25606–25755. */
+.lc-button {
+  height: 30px;
+  padding: 0 var(--lc-space-5);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border: 1px solid var(--lc-border-control);
+  border-radius: var(--lc-radius-control);
+  background: var(--lc-bg-control);
+  color: var(--lc-text-secondary);
+  font-size: var(--lc-text-description);
+  cursor: pointer;
+  transition: background var(--lc-motion-hover) var(--lc-ease), border-color var(--lc-motion-hover) var(--lc-ease);
+}
+
+.lc-button:hover:not(:disabled) {
+  background: var(--lc-hover-surface);
+  border-color: var(--lc-hover-border);
+}
+
+.lc-button:active:not(:disabled) {
+  transform: scale(0.98);
+.lc-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--lc-segment-track);
+  box-shadow: inset 0 0 0 1px var(--lc-border-hairline);
+  overflow: hidden;
+}
+/*
+ * A TRACK WITH THE CHOICE RAISED OUT OF IT (polish pass, 2026-11-01), as a Mac's segmented control is drawn. It was
+ * a bordered strip of joined buttons with the chosen one tinted -- two near-identical greys to tell apart, and a
+ * divider between every pair. Now the segments are words on the track and the chosen one is a lifted pill.
+ */
+.lc-segmented > .lc-button {
+  min-width: 34px;
+  height: 24px;
+  padding: 0 var(--lc-space-5);
+  justify-content: center;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--lc-text-muted);
+  font-weight: 500;
+  transition: background var(--lc-motion-hover) var(--lc-ease), color var(--lc-motion-hover) var(--lc-ease), box-shadow var(--lc-motion-hover) var(--lc-ease);
+}
+.lc-segmented > .lc-button:hover:not(:disabled):not(.is-active) {
+  background: var(--lc-hover-surface);
+  color: var(--lc-text-secondary);
+}
+.lc-segmented > .lc-button.is-active,
+.lc-segmented > .lc-button.is-active:hover:not(:disabled) {
+  background: var(--lc-segment-thumb);
+  color: var(--lc-text-primary);
+  box-shadow: var(--lc-segment-thumb-shadow);
+}
+
+.lc-segmented > .lc-button:focus-visible {
+  outline-offset: 0;
+}
+
+/* Who carries the work on when a plan runs out (0.774): one choice of up to eight agents, so a row that wraps
+.lc-control {
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--lc-text-secondary);
+  font-size: var(--lc-text-control);
+  cursor: pointer;
+  padding: var(--lc-space-2) var(--lc-space-3);
+  border-radius: var(--lc-radius-control);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lc-space-3);
+  white-space: nowrap;
+}
+
+.lc-control:hover:not(:disabled) {
+  background: var(--lc-hover-surface);
+}
+.lc-control--boxed {
+  border: 1px solid var(--lc-border-control);
+  background: var(--lc-bg-control);
+}
+
+.lc-control--boxed:hover:not(:disabled) {
+  border-color: var(--lc-border-hover);
+  background: var(--lc-hover-surface);
+}
+.lc-input {
+  height: 34px;
+  padding: 0 11px;
+  border-radius: var(--lc-radius-button);
+  border: 1px solid var(--lc-border-card);
+  background: var(--lc-bg-raised);
+  color: var(--lc-text-primary);
+  font-size: var(--lc-text-control);
+  outline: none;
+}
+
+.lc-settingline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--lc-space-6);
+}
+
+.lc-settingline__text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.lc-voice-settings {
+  width: 260px;
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--lc-space-2);
+}
+
+.lc-voice-settings .lc-input {
+  width: 100%;
+}
+.lc-select {
+  position: relative;
+  display: inline-flex;
+  max-width: 100%;
+  min-width: 0;
+  vertical-align: middle;
+}
+
+.lc-select__button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  max-width: 100%;
+  min-width: 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+.lc-select__button:focus-visible {
+  outline: none;
+  border-color: var(--lc-focus-edge);
+  box-shadow: 0 0 0 3px var(--lc-focus-glow);
+}
+
+.lc-select__button:disabled {
+  cursor: default;
+}
+
+.lc-select__value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lc-select__menu.lc-menu {
+  position: fixed;
+  top: 0;
+  bottom: auto;
+  left: 0;
+  width: max-content;
+  min-width: 12rem;
+  max-width: min(360px, calc(100vw - 16px));
+  max-height: min(320px, 50vh);
+  overflow: auto;
+  z-index: 40;
+}
+
+.lc-select__menu .lc-menu__item {
+  width: max-content;
+  min-width: 100%;
+  white-space: nowrap;
+}
+
+.lc-menu__item.is-active {
+  background: var(--lc-hover-surface-strong);
+}
+
+.lc-select__group {
+  padding: 8px 12px 2px;
+  font-family: var(--lc-font-mono);
+  font-size: var(--lc-text-mono-label);
+  letter-spacing: var(--lc-tracking-label-wide);
+  text-transform: uppercase;
+  color: var(--lc-text-muted);
+}
+
+.lc-voice-settings > .lc-select {
+  width: 100%;
+}
+
+.lc-voice-settings > .lc-select > .lc-select__button {
+  width: 100%;
+}
+
+.lc-voicepick > .lc-select > .lc-select__button {
+  width: 100%;
+}
+.lc-voicepick { display: flex; align-items: center; gap: var(--lc-space-3); min-width: 0; }
+.lc-voicepick > .lc-select { flex: 1; min-width: 0; }
+.lc-voiceplay { display: inline-flex; align-items: center; gap: var(--lc-space-3); flex: none; }
+.lc-voiceplay > button { white-space: nowrap; }
+.lc-voiceplay__note { font-size: var(--lc-text-description); color: var(--lc-text-muted); }
+.lc-settings__pane {
+  --lc-settings-box: color-mix(in srgb, var(--lc-text-primary) 3.5%, transparent);
+  --lc-settings-box-edge: color-mix(in srgb, var(--lc-text-primary) 7%, transparent);
+  --lc-settings-rule: color-mix(in srgb, var(--lc-text-primary) 8%, transparent);
+  --lc-settings-box-pad: 16px;
+}
+
+/* Every section is a box. */
+.lc-settings__pane .lc-settings__section,
+.lc-settings__pane .lc-settings__section--line {
+  max-width: 680px;
+  margin: 0 0 20px;
+  padding: 14px var(--lc-settings-box-pad);
+  border: 0;
+  border-radius: 12px;
+  background: var(--lc-settings-box);
+  box-shadow: inset 0 0 0 0.5px var(--lc-settings-box-edge);
+}
+
+/* A run of one-switch rows is one box: joined, with a hairline inset from its edges between each. A row with more
+   in it (a choice under it, a list, a second line of controls) is a box of its own, and so breaks the run. Said
+   without a :has() inside another, which Chromium drops whole. */
+.lc-settings__pane .lc-settings__section--line:has(+ .lc-settings__section--line) {
+  margin-bottom: 0;
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+  box-shadow: inset 0.5px 0 0 var(--lc-settings-box-edge), inset -0.5px 0 0 var(--lc-settings-box-edge), inset 0 0.5px 0 var(--lc-settings-box-edge);
+}
+
+.lc-settings__pane .lc-settings__section--line + .lc-settings__section--line {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+  background:
+    linear-gradient(var(--lc-settings-rule), var(--lc-settings-rule)) top center / calc(100% - 2 * var(--lc-settings-box-pad)) 1px no-repeat,
+    var(--lc-settings-box);
+  box-shadow: inset 0.5px 0 0 var(--lc-settings-box-edge), inset -0.5px 0 0 var(--lc-settings-box-edge), inset 0 -0.5px 0 var(--lc-settings-box-edge);
+}
+
+.lc-settings__pane .lc-settings__section--line + .lc-settings__section--line:has(+ .lc-settings__section--line) {
+  box-shadow: inset 0.5px 0 0 var(--lc-settings-box-edge), inset -0.5px 0 0 var(--lc-settings-box-edge);
+}
+
+/* The row before a box of its own closes its run. */
+.lc-settings__pane .lc-settings__section--line:has(+ .lc-settings__section--line > :not(.lc-settingline, .lc-settings__more)) {
+  margin-bottom: 20px;
+  border-bottom-left-radius: 12px;
+  border-bottom-right-radius: 12px;
+}
+
+.lc-settings__pane :not(.lc-settings__section--line) + .lc-settings__section--line:has(+ .lc-settings__section--line > :not(.lc-settingline, .lc-settings__more)),
+.lc-settings__pane .lc-settings__section--line:first-child:has(+ .lc-settings__section--line > :not(.lc-settingline, .lc-settings__more)) {
+  box-shadow: inset 0 0 0 0.5px var(--lc-settings-box-edge);
+}
+
+.lc-settings__pane .lc-settings__section--line + .lc-settings__section--line:has(+ .lc-settings__section--line > :not(.lc-settingline, .lc-settings__more)) {
+  box-shadow: inset 0.5px 0 0 var(--lc-settings-box-edge), inset -0.5px 0 0 var(--lc-settings-box-edge), inset 0 -0.5px 0 var(--lc-settings-box-edge);
+}
+
+/* A box of its own, and the row after it opens a new run. */
+.lc-settings__pane .lc-settings__section--line:has(> :not(.lc-settingline, .lc-settings__more)),
+.lc-settings__pane .lc-settings__section--line:has(> :not(.lc-settingline, .lc-settings__more)) + .lc-settings__section--line {
+  border-top-left-radius: 12px;
+  border-top-right-radius: 12px;
+  background: var(--lc-settings-box);
+}
+
+.lc-settings__pane .lc-settings__section--line:has(> :not(.lc-settingline, .lc-settings__more)) {
+  margin-bottom: 20px;
+  border-bottom-left-radius: 12px;
+  border-bottom-right-radius: 12px;
+  box-shadow: inset 0 0 0 0.5px var(--lc-settings-box-edge);
+}
+
+.lc-settings__pane .lc-settings__section--line:has(> :not(.lc-settingline, .lc-settings__more)) + .lc-settings__section--line {
+  box-shadow: inset 0.5px 0 0 var(--lc-settings-box-edge), inset -0.5px 0 0 var(--lc-settings-box-edge), inset 0 0.5px 0 var(--lc-settings-box-edge);
+}
+
+.lc-settings__pane .lc-settings__section--line:has(> :not(.lc-settingline, .lc-settings__more)) + .lc-settings__section--line:not(:has(+ .lc-settings__section--line)) {
+  box-shadow: inset 0 0 0 0.5px var(--lc-settings-box-edge);
+}
+
+.lc-settings__pane .lc-settings__section--line + .lc-settings__section--line:not(:has(+ .lc-settings__section--line)) {
+  margin-bottom: 20px;
+}
+
+.lc-settings__pane .lc-settings__section--line:first-child {
+  padding-top: 14px;
+}
+
+/* The page's name stands above its boxes, as a Mac pane's title does. */
+.lc-settings__pane .lc-settings__pagehead,
+.lc-settings__pane > :first-child > .lc-settings__heading:first-child:not(.lc-settings__heading--section) {
+  margin: 2px 0 18px;
+  font-size: 22px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+}
+
+/* A page that opens on a section whose heading is its name: the heading stands above the box, not inside it. */
+.lc-settings__pane > .lc-settings__section:first-child:has(> .lc-settings__heading:first-child:not(.lc-settings__heading--section)) {
+  padding-top: 0;
+  background: none;
+  box-shadow: none;
+  padding-left: 0;
+  padding-right: 0;
+}
+
+/* A box's name: a Mac's bold 13, one step over its rows. */
+.lc-settings__pane .lc-settings__section > .lc-settings__heading:not(.lc-settings__heading--section) {
+  margin: 0 0 4px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+/* A row's name, in the row. */
+.lc-settings__pane .lc-settingline .lc-settings__heading:not(.lc-settings__heading--section) {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
+/* What a setting is doing, said one size down and quieter, at a reading width. */
+.lc-settings__pane .lc-settings__lede,
+.lc-settings__pane .lc-settings__note {
+  max-width: 58ch;
+  font-size: 12px;
+  line-height: 1.42;
+  color: var(--lc-text-secondary);
+}
+
+.lc-settings__pane .lc-settings__section > .lc-settings__lede {
+  margin: 0 0 10px;
+}
+
+.lc-settings__pane .lc-settings__section > .lc-settings__lede:last-child,
+.lc-settings__pane .lc-settings__section > .lc-settings__note:last-child {
+  margin-bottom: 0;
+}
+
+.lc-settings__pane .lc-settingline {
+  gap: 24px;
+  min-height: 24px;
+}
+
+.lc-settings__pane .lc-settingline__text {
+  gap: 1px;
+}
+
+
+.lc-settings__pane .lc-settings__pagehead + .lc-settings__section--line {
+  padding-top: var(--lc-space-2);
+  border-top: 0;
+}

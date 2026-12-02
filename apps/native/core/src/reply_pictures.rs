@@ -1,0 +1,107 @@
+//! The local pictures a finished reply links to (Electron's `shared/local-image-link.ts` and `replyPictures.ts`, 1 Dec
+//! 2026).
+//!
+//! Antigravity reports a render it made as a plain Markdown link to a file URL -- `[lineup-2.png](file:///…/lineup-2.png)`
+//! -- which its own window draws as the picture. Locust drew the file name only. Now the link stays where it was written
+//! and the picture is drawn in a strip under the reply, captioned with the link's words.
+//!
+//! This decides only which links name a local picture, and which path. Whether that path may be read is the window's
+//! `workspace_image` check (the conversation's folder, or a file the teammate's own record names; 8 MB; never SVG). What
+//! is refused here never reaches that check: every web address (local-first: a reply never makes this app fetch
+//! anything), every scheme but `file:`, a `file:` URL naming another machine, a `\\server\share` or `//server/share` path,
+//! and anything that is not a format the app paints.
+
+use crate::image_files::is_image_path;
+
+/// More than this many and the rest stay links: a reply listing a folder of renders is not a gallery.
+pub const MAX_REPLY_PICTURES: usize = 12;
+
+/// One local picture a reply links to: the link's target as written, the path it names, and the link's words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplyPictureLink {
+    pub href: String,
+    pub path: String,
+    pub caption: String,
+}
+
+/// The path on this computer a link names, when it is a local picture.
+pub fn local_image_path(href: &str) -> Option<String> {
+    let trimmed = href.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    let drive = crate::invariants::regex(r"(?i)^[a-z]:[\\/]");
+    let scheme = crate::invariants::regex(r"(?i)^[a-z][a-z\d+.-]*:");
+    let path = if scheme.is_match(trimmed) && !drive.is_match(trimmed) {
+        if !trimmed.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:")) {
+            return None;
+        }
+        // `file:///abs` or `file://localhost/abs`; any other host is another machine, and a query or fragment is no file.
+        let url = url::Url::parse(trimmed).ok()?;
+        if url.query().is_some() || url.fragment().is_some() {
+            return None;
+        }
+        if url.host_str().is_some_and(|host| !host.eq_ignore_ascii_case("localhost")) {
+            return None;
+        }
+        let mut path = url.to_file_path().ok()?.to_string_lossy().into_owned();
+        // `file:///C:/x.png` names `C:/x.png`, wherever this runs.
+        if crate::invariants::regex(r"(?i)^/[a-z]:[\\/]").is_match(&path) {
+            path.remove(0);
+        }
+        path
+    } else {
+        trimmed.to_owned()
+    };
+    if path.starts_with("//") || path.starts_with("\\\\") || path.starts_with("/\\") || path.starts_with("\\/") || path.chars().any(char::is_control) {
+        return None;
+    }
+    is_image_path(&path).then_some(path)
+}
+
+/// The local pictures a reply's links name, in the order written, each path once, at most [`MAX_REPLY_PICTURES`]. A
+/// link in code -- a fenced block or a `span` -- is never one, and neither is `![]()` image syntax, which the reply
+/// already draws where it stands.
+pub fn reply_picture_links(body: &str) -> Vec<ReplyPictureLink> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let fence = crate::invariants::regex(r"^[ \t]{0,3}(`{3,}|~{3,})");
+    let code_span = crate::invariants::regex(r"`[^`\n]+`");
+    let link = crate::invariants::regex(r"(!?)\[([^\]\n]*)\]\(\s*<?([^)\s>]+)>?\s*\)");
+    let mut open_fence: Option<String> = None;
+    for line in body.lines() {
+        if let Some(marker) = fence.captures(line).map(|c| c[1].to_owned()) {
+            match &open_fence {
+                None => open_fence = Some(marker),
+                Some(open) if marker.starts_with(open.as_str()) && marker.chars().next() == open.chars().next() => open_fence = None,
+                Some(_) => {}
+            }
+            continue;
+        }
+        if open_fence.is_some() {
+            continue;
+        }
+        let prose = code_span.replace_all(line, "");
+        for found in link.captures_iter(&prose) {
+            if out.len() >= MAX_REPLY_PICTURES {
+                return out;
+            }
+            if !found[1].is_empty() {
+                continue;
+            }
+            let href = found[3].to_owned();
+            let Some(path) = local_image_path(&href) else { continue };
+            if !seen.insert(path.clone()) {
+                continue;
+            }
+            let words = found[2].trim();
+            let caption = if words.is_empty() { path.clone() } else { words.to_owned() };
+            out.push(ReplyPictureLink { href, path, caption });
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+#[path = "reply_pictures_tests.rs"]
+mod tests;

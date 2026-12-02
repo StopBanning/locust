@@ -49,6 +49,8 @@ fn drawn(rt: &Runtime<State>, key: &str) -> bool {
 #[test]
 fn ctrl_2_opens_teammates_over_whatever_screen_was_up() {
     let mut rt = window();
+    // Share team is drawn only for a real teammate (Screens.tsx:922–925).
+    rt.state.people_panel.team = serde_json::json!({"teammates":[{"teammateId":"tm","name":"Codec","role":"Custom"}]});
     accel(&mut rt, '3');
     assert!(rt.state.settings_panel.open);
     rt.state.people_panel.tab = 1;

@@ -141,9 +141,9 @@ fn chooses_a_command_by_filling_the_box() {
 
 /// a-bang-in-the-box-is-command-mode.test.tsx: a folder's command with a `!` line asks first with CommandAsk's words,
 /// Enter in the box neither sends nor chooses while it waits, Escape is Not now, and Allow runs the line and fills the box.
+// case: asks before a project command runs, and choosing one fills the box instead of sending
 #[test]
 fn asks_before_a_project_command_runs_and_choosing_one_fills_the_box_instead_of_sending() {
-    // case: asks before a project command runs, and choosing one fills the box instead of sending
     let (dir, mut s) = state();
     write(&dir.0.join("work/.locust/commands/status.md"), "Status:\n\n!`echo project-bang`\n");
     read_now(&mut s);

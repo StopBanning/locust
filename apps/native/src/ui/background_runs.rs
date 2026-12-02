@@ -4,7 +4,7 @@
 //! prompts for them, and brings finished runs back into their conversation.
 
 use super::*;
-use crate::look::controls::{self, Look, Tone};
+use crate::look::{controls::{self, Look, Tone}, icons};
 use locust_core::claude_background::{
     BACKGROUND_TRADE, BackgroundRun, BackgroundRuns, BackgroundState, background_is_live,
     background_state_words,
@@ -39,6 +39,44 @@ pub(crate) struct Panel {
     pub(super) last_stopped_id: Option<String>,
     pub(super) last_shown_mission_id: Option<String>,
     pub(super) setup_requested: bool,
+    stopping: std::collections::HashSet<RunIdentity>,
+    #[cfg(test)]
+    terminal_fixture: Option<Vec<TerminalRequest>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct RunIdentity {
+    id: String,
+    started_at: String,
+    folder: String,
+    account: Option<String>,
+}
+
+impl From<&BackgroundRun> for RunIdentity {
+    fn from(run: &BackgroundRun) -> Self {
+        Self {
+            id: run.id.clone(),
+            started_at: run.started_at.clone(),
+            folder: run.folder.clone(),
+            account: run.account.clone(),
+        }
+    }
+}
+
+impl RunIdentity {
+    fn current<'a>(&self, panel: &'a Panel) -> Option<&'a BackgroundRun> {
+        panel.runs.iter().find(|run| {
+            run.id == self.id && run.started_at == self.started_at
+                && run.folder == self.folder && run.account == self.account
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TerminalRequest {
+    args: Vec<String>,
+    cwd: String,
+    account: Option<String>,
 }
 
 /// Creates the watcher once at window startup and resumes any persisted open background runs.
@@ -72,6 +110,9 @@ pub(super) fn poll(s: &mut State, now: f64) -> bool {
     s.background_runs.next_poll_at = now + POLL_INTERVAL_SECS;
     let _ = watcher.poll_once();
     let latest = watcher.list();
+    s.background_runs.stopping.retain(|key| {
+        latest.iter().any(|run| background_is_live(run.state) && RunIdentity::from(run) == *key)
+    });
     if latest != s.background_runs.runs {
         s.background_runs.runs = latest;
         return true;
@@ -91,12 +132,105 @@ pub(super) fn sorted_newest_first(runs: &[BackgroundRun]) -> Vec<BackgroundRun> 
     out
 }
 
-/// Stops a live run through the watcher and records the requested id.
-pub(super) fn stop_run(s: &mut State, id: &str) {
-    if let Some(watcher) = s.background_runs.watcher.as_mut() {
-        let _ = watcher.stop(id);
+/// A drawn Stop can outlive its run; do not send it to a replacement or send it twice.
+fn stop_run(s: &mut State, run: &RunIdentity) {
+    if !s.background_runs.open
+        || !run.current(&s.background_runs).is_some_and(|r| background_is_live(r.state))
+        || s.background_runs.stopping.contains(run)
+    {
+        return;
     }
-    s.background_runs.last_stopped_id = Some(id.to_string());
+    if !s.background_runs.watcher.as_mut().is_some_and(|watcher| watcher.stop(&run.id)) {
+        s.background_runs.note = Some(BackgroundNote {
+            text: "That background turn could not be stopped. It may still be working.".into(),
+            set_up: false,
+        });
+        return;
+    }
+    s.background_runs.stopping.insert(run.clone());
+    s.background_runs.last_stopped_id = Some(run.id.clone());
+}
+
+fn launch_terminal(s: &mut State, request: TerminalRequest) -> Result<(), String> {
+    use locust_core::{org_policy, runtime_terminal};
+    use std::path::Path;
+    let policy = org_policy::current();
+    if let Some(why) = org_policy::unmetered_refusal(
+        Some(&policy), "claude", None, "auto", false, request.account.is_some(),
+    ) {
+        return Err(why);
+    }
+    #[cfg(test)]
+    if let Some(fixture) = &mut s.background_runs.terminal_fixture {
+        fixture.push(request);
+        return Ok(());
+    }
+    if s.demo {
+        return Err("Claude Code could not be opened. The turn goes on as it was.".into());
+    }
+    let folder = Path::new(&request.cwd);
+    if !folder.is_dir() {
+        return Err("Claude Code could not be opened. The turn goes on as it was.".into());
+    }
+    let claude = crate::runtime::find_executable("claude")
+        .map_err(|_| "Claude Code is not installed or not signed in on this computer.")?;
+    let store = s.data.as_ref().ok_or("Native data folder is unavailable.")?;
+    let env = native::account_launch_env(store, "claude", request.account.as_deref())?;
+    let pairs: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let dir = store.attachments_dir().map_err(|e| e.to_string())?;
+    let script = dir.join(format!("terminal-{}.command", native::uuid_v4().map_err(|e| e.to_string())?));
+    runtime_terminal::open_with_env(&claude, &request.args, folder, &script, store, &pairs)
+}
+
+/// Electron's openBackground asks Claude to attach to this exact session, never to start or resume a new one.
+fn open_run(s: &mut State, run: &RunIdentity) {
+    if !s.background_runs.open
+        || !run.current(&s.background_runs).is_some_and(|r| background_is_live(r.state))
+        || s.background_runs.stopping.contains(run)
+        || !locust_core::claude_background::is_valid_session_id(&run.id)
+    {
+        return;
+    }
+    let request = TerminalRequest {
+        args: vec!["attach".into(), run.id.clone()],
+        cwd: run.folder.clone(),
+        account: run.account.clone(),
+    };
+    match launch_terminal(s, request) {
+        Ok(()) => s.background_runs.last_opened_id = Some(run.id.clone()),
+        Err(text) => s.background_runs.note = Some(BackgroundNote { text, set_up: false }),
+    }
+}
+
+fn open_setup(s: &mut State, drawn: &BackgroundNote, folder: Option<&str>) {
+    if !s.background_runs.open || s.background_runs.note.as_ref() != Some(drawn)
+        || s.home.folder_path.as_deref() != folder
+    {
+        return;
+    }
+    let Some(cwd) = folder else { return };
+    let request = TerminalRequest { args: Vec::new(), cwd: cwd.into(), account: None };
+    let text = match launch_terminal(s, request) {
+        Ok(()) => {
+            s.background_runs.setup_requested = true;
+            "Claude Code is open in a terminal. Answer its question about this folder, then send again.".into()
+        }
+        Err(text) => text,
+    };
+    // The request is consumed. In particular, a second press on the old control cannot open another terminal.
+    s.background_runs.note = Some(BackgroundNote { text, set_up: false });
+}
+
+fn show_run(s: &mut State, run: &RunIdentity, mission: &str, tx: &mut Tx) {
+    if !s.background_runs.open
+        || !run.current(&s.background_runs).is_some_and(|r| {
+            !background_is_live(r.state) && r.brought_in.as_deref() == Some(mission)
+        })
+    {
+        return;
+    }
+    s.background_runs.last_shown_mission_id = Some(mission.to_owned());
+    peer_thread::open_mission_by_id(s, mission.to_owned(), tx);
 }
 
 /// Dismisses an ended run from the watcher and panel state (live runs stay in the list).
@@ -157,164 +291,185 @@ pub(super) fn header_badge(s: &State, p: &Palette) -> Option<El> {
     )
 }
 
-/// Renders the "In the background" side panel when open.
+/// Renders the background pane on the existing window call path. The true viewport width belongs to main.rs;
+/// use the two CSS clamp bounds here rather than compute 44vw against the narrower right column.
 pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
+    let width = if s.layout_compact.get() { 420.0 } else { 520.0 };
+    view_at(s, p, width, chrono::Utc::now())
+}
+
+fn view_at(s: &State, p: &Palette, width: f32, now: chrono::DateTime<chrono::Utc>) -> Option<El> {
     let panel = &s.background_runs;
     if !panel.open {
         return None;
     }
     let l = Look::new(p.dark);
     let newest_first = sorted_newest_first(&panel.runs);
+    let gap = l.t.px("space-3"); // shell.css .lc-viewer__head / .lc-cloudtask: 6px.
+    let inset = l.t.px("space-5"); // .lc-cloudtasks__list: 12px padding and gap.
 
     let header = row()
         .key("background-runs-head")
         .w_full()
-        .gap(8.0)
+        .gap(gap)
+        .px(inset)
+        .py(l.t.px("space-4"))
         .center_y()
-        .child(text(TITLE).font(l.ty.control).color(l.c("text-primary")))
-        .child(text(SUBTITLE).font(l.ty.mono).color(l.c("text-secondary")))
+        .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
+        .border_layout()
+        .child(controls::glyph(&l, &icons::CLOCK, 14.0, Some(l.c("text-muted"))).key("background-runs-clock"))
         .child(
-            controls::ghost_button(&l, "Close")
-                .key("background-runs-close")
+            col().gap(1.0).min_w(0.0)
+                .child(text(TITLE).key("background-runs-title")
+                    .font(inherited_body(&l)).color(l.c("text-primary")).truncate())
+                .child(text(SUBTITLE).key("background-runs-subtitle")
+                    .font(l.ty.mono.lh(l.ty.mono.size * crate::look::type_::LEADING))
+                    .color(l.c("text-muted")).truncate()),
+        )
+        .child(el().grow(1.0))
+        .child(
+            row().key("background-runs-close").size(19.0, 19.0).center()
+                .radius(l.t.px("radius-control")).hover(l.c("bg-control"))
+                .focusable(true).role("button").label("Close").help("Close")
+                .child(controls::glyph(&l, &icons::CLOSE, 13.0, Some(l.c("text-muted"))).key("background-runs-close-glyph"))
                 .on_press(|s: &mut State| {
                     s.background_runs.open = false;
                 }),
         );
 
-    let mut body = col()
-        .key("background-runs-panel")
-        .role("region")
-        .label(TITLE)
-        .w_full()
-        .gap(8.0)
-        .px(16.0)
-        .py(12.0)
-        .fill(p.raised)
-        .border(1.0, p.hairline)
-        .child(header);
-
+    let mut list = col().key("background-runs-list").w_full().grow(1.0).min_h(0.0)
+        .gap(inset).px(inset).py(inset).scroll(rune::ScrollSpec { stick_bottom: false });
     if let Some(ref note) = panel.note {
         let mut note_box = col()
             .key("background-runs-note")
-            .gap(6.0)
+            .gap(gap)
             .child(
-                text(note.text.clone())
-                    .key("background-runs-problem")
-                    .font(l.ty.body)
-                    .color(l.c("amber-text"))
-                    .wrap(),
+                text(note.text.clone()).key("background-runs-problem").role("alert")
+                    .font(l.ty.body.lh(l.ty.body.size * type_::LEADING)).color(l.c("amber-text")).wrap(),
             );
         if note.set_up {
+            let drawn = note.clone();
+            let folder = s.home.folder_path.clone();
             note_box = note_box.child(
                 controls::button(&l, SETUP_LABEL, Tone::Neutral, false)
-                    .key("background-runs-setup")
-                    .on_press(|s: &mut State| {
-                        s.background_runs.setup_requested = true;
-                    }),
+                    .self_start().key("background-runs-setup")
+                    .on_press(move |s: &mut State| open_setup(s, &drawn, folder.as_deref())),
             );
         }
-        body = body.child(note_box);
+        list = list.child(note_box);
     }
 
-    body = body.child(
-        text(BACKGROUND_TRADE)
-            .key("background-runs-trade")
-            .font(l.ty.body)
-            .color(l.c("text-secondary"))
-            .wrap(),
+    list = list.child(
+        text(BACKGROUND_TRADE).key("background-runs-trade").font(l.ty.body.lh(l.ty.body.size * type_::LEADING)).color(l.c("text-muted")).wrap(),
     );
-
     if newest_first.is_empty() && panel.note.is_none() {
-        body = body.child(
-            text(EMPTY_NOTE)
-                .key("background-runs-empty")
-                .font(l.ty.body)
-                .color(l.c("text-secondary"))
-                .wrap(),
+        list = list.child(
+            text(EMPTY_NOTE).key("background-runs-empty").font(l.ty.body.lh(l.ty.body.size * type_::LEADING)).color(l.c("text-muted")).wrap(),
         );
     }
 
     for run in newest_first {
-        let live = background_is_live(run.state);
-        let state_line = background_state_words(&run);
-        let id = run.id.clone();
-        let mut actions = row().key(format!("bg-actions-{}", run.id)).gap(6.0);
-        if live {
-            let open_label = if run.state == BackgroundState::Blocked {
-                OPEN_TO_ANSWER_LABEL
-            } else {
-                OPEN_TERMINAL_LABEL
-            };
-            let tone = if run.state == BackgroundState::Blocked {
-                Tone::Active
-            } else {
-                Tone::Neutral
-            };
-            let open_id = id.clone();
-            actions = actions.child(
-                controls::button(&l, open_label, tone, false)
-                    .key(format!("bg-open-{}", run.id))
-                    .on_press(move |s: &mut State| {
-                        s.background_runs.last_opened_id = Some(open_id.clone());
-                    }),
-            );
-            let stop_id = id.clone();
-            actions = actions.child(
-                controls::ghost_button(&l, STOP_LABEL)
-                    .key(format!("bg-stop-{}", run.id))
-                    .on_press(move |s: &mut State| {
-                        stop_run(s, &stop_id);
-                    }),
-            );
-        } else {
-            if let Some(ref mission_id) = run.brought_in {
-                let target = mission_id.clone();
-                actions = actions.child(
-                    controls::ghost_button(&l, SHOW_IN_CONVERSATION_LABEL)
-                        .key(format!("bg-show-{}", run.id))
-                        .on_press(move |s: &mut State| {
-                            s.background_runs.last_shown_mission_id = Some(target.clone());
-                        }),
-                );
-            }
-            let dismiss_id = id.clone();
-            actions = actions.child(
-                controls::ghost_button(&l, REMOVE_LABEL)
-                    .key(format!("bg-dismiss-{}", run.id))
-                    .on_press(move |s: &mut State| {
-                        dismiss_run(s, &dismiss_id);
-                    }),
-            );
-        }
-
-        let card = col()
-            .key(format!("bg-card-{}", run.id))
-            .w_full()
-            .gap(4.0)
-            .px(10.0)
-            .py(8.0)
-            .border(1.0, p.hairline)
-            .child(
-                text(run.prompt.clone())
-                    .key(format!("bg-prompt-{}", run.id))
-                    .font(l.ty.control)
-                    .color(l.c("text-primary"))
-                    .wrap(),
-            )
-            .child(
-                text(state_line)
-                    .key(format!("bg-state-{}", run.id))
-                    .font(l.ty.body)
-                    .color(l.c("text-secondary"))
-                    .wrap(),
-            )
-            .child(actions);
-
-        body = body.child(card);
+        list = list.child(run_row(s, &l, &run, now));
     }
 
-    Some(body)
+    Some(
+        col().key("background-runs-panel").role("region").label(TITLE)
+            .w(width).min_w(width).h_full().min_h(0.0).fill(l.c("bg-chrome"))
+            .border_sides([0.0, 0.0, 0.0, 1.0], l.c("border-hairline")).border_layout()
+            .child(header).child(list),
+    )
 }
+
+// The body and viewer's inherited line-height, shell.css:24–30.
+fn inherited_body(l: &Look) -> rune::TextStyle {
+    let style = crate::look::type_::BODY_INHERITED;
+    style.lh(l.t.px("text-body") * crate::look::type_::LEADING)
+}
+
+fn run_row(s: &State, l: &Look, run: &BackgroundRun, now: chrono::DateTime<chrono::Utc>) -> El {
+    let key = RunIdentity::from(run);
+    let live = background_is_live(run.state);
+    let gap = l.t.px("space-3");
+    let waiting = s.background_runs.stopping.contains(&key);
+    let mut actions = row().key(format!("bg-actions-{}", run.id)).gap(gap).flex_wrap();
+    if live {
+        let open = if run.state == BackgroundState::Blocked {
+            controls::primary_button(l, OPEN_TO_ANSWER_LABEL, waiting)
+        } else {
+            controls::button(l, OPEN_TERMINAL_LABEL, Tone::Neutral, waiting)
+        };
+        let open_key = key.clone();
+        actions = actions.child(
+            open.key(format!("bg-open-{}", run.id))
+                .on_press(move |s: &mut State| open_run(s, &open_key)),
+        );
+        let stop_key = key.clone();
+        actions = actions.child(
+            controls::button(l, STOP_LABEL, Tone::Neutral, waiting).key(format!("bg-stop-{}", run.id))
+                .on_press(move |s: &mut State| stop_run(s, &stop_key)),
+        );
+    } else {
+        if let Some(ref mission_id) = run.brought_in {
+            let target = mission_id.clone();
+            let show_key = key.clone();
+            actions = actions.child(
+                controls::button(l, SHOW_IN_CONVERSATION_LABEL, Tone::Neutral, false)
+                    .key(format!("bg-show-{}", run.id))
+                    .on_press_tx(move |s: &mut State, tx: &mut Tx| show_run(s, &show_key, &target, tx)),
+            );
+        }
+        actions = actions.child(
+            controls::button(l, REMOVE_LABEL, Tone::Neutral, false).key(format!("bg-dismiss-{}", run.id))
+                .on_press(move |s: &mut State| {
+                    if s.background_runs.open && key.current(&s.background_runs).is_some_and(|r| !background_is_live(r.state)) {
+                        dismiss_run(s, &key.id);
+                    }
+                }),
+        );
+    }
+
+    let state_color = l.c(match run.state {
+        BackgroundState::Blocked | BackgroundState::Failed => "amber-text",
+        _ if live => "text-secondary",
+        _ => "lime-text",
+    });
+    let mut state_line = row().key(format!("bg-status-{}", run.id)).gap(gap).center_y();
+    if live {
+        let dot = el().key(format!("bg-dot-{}", run.id)).size(7.0, 7.0).radius(3.5).fill(l.c("amber"));
+        let dot = if s.reduced_motion.get() {
+            dot
+        } else {
+            dot.looping(rune::LoopSpec::opacity(1.8, 0.0, 0.35, 1.0))
+        };
+        state_line = state_line.child(dot);
+    }
+    state_line = state_line.child(
+        text(background_state_words(run)).key(format!("bg-state-{}", run.id))
+            .font(l.ty.body.lh(l.ty.body.size * type_::LEADING)).color(state_color).min_w(0.0).wrap(),
+    );
+    if let Some(ago) = locust_core::home_team_state::ago_label(&run.started_at, now) {
+        // .lc-mono changes the face, not the state row's 13px description size.
+        state_line = state_line.child(
+            text(format!("· {ago}")).key(format!("bg-ago-{}", run.id))
+                .font(l.ty.body.mono()).color(state_color),
+        );
+    }
+
+    col().key(format!("bg-card-{}", run.id)).role("region")
+        .label(run.name.as_ref().unwrap_or(&run.prompt).clone())
+        .w_full().gap(gap).pb(l.t.px("space-5"))
+        .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout()
+        .child(
+            text(run.prompt.clone()).key(format!("bg-prompt-{}", run.id))
+                .font(inherited_body(l)).color(l.c("text-primary")).wrap().max_lines(3),
+        )
+        .child(state_line)
+        .child(actions)
+}
+
+#[cfg(test)]
+#[path = "background_runs_port_tests.rs"]
+mod port_tests;
 
 #[cfg(test)]
 mod tests {

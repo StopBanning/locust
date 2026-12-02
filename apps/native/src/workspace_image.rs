@@ -29,6 +29,11 @@ pub fn workspace_image(requested: &str, folder: &Path, roots: &[PathBuf]) -> Res
     if !crate::file_menu::contains(folder, &wanted) {
         return Err("Outside the workspace.");
     }
+    // Said as missing, not as unreadable (1 Dec 2026): a reply's link to a render it never made says why on hover.
+    // Asked only of a path the check above already allowed, so it tells nothing about anywhere else.
+    if std::fs::symlink_metadata(&wanted).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
+        return Err("No such file.");
+    }
     let (Ok(real_folder), Ok(real)) = (folder.canonicalize(), wanted.canonicalize()) else {
         return Err("Could not be read.");
     };
@@ -44,6 +49,36 @@ pub fn workspace_image(requested: &str, folder: &Path, roots: &[PathBuf]) -> Res
         return Err("Too large to preview.");
     }
     Ok(real)
+}
+
+/// A picture a finished reply links to (1 Dec 2026, Electron's `readWorkspaceImage` with its `named` lookup): one
+/// [`workspace_image`] allows, or one outside the folder that a teammate's own record names (`decide_teammate_file`,
+/// 0.787) -- which is how a lane's renders in its own worktree show. Refusals in Electron's words.
+pub fn reply_picture(requested: &str, folder: &Path, named: impl FnOnce(&Path) -> bool) -> Result<PathBuf, &'static str> {
+    let inside = workspace_image(requested, folder, &[folder.to_path_buf()]);
+    if inside != Err("Outside the workspace.") {
+        return inside;
+    }
+    let wanted = folder.join(requested);
+    let crate::file_menu::RevealDecision::Ok { path, named: true } = crate::file_menu::decide_teammate_file(&wanted.to_string_lossy(), &[folder.to_path_buf()], named) else {
+        return inside;
+    };
+    // A link beside the named file that leads somewhere else is not the file the teammate named.
+    if !crate::file_menu::inside_on_disk(&path, &crate::file_menu::read_roots(&path, true, &[])) {
+        return Err("Outside the workspace.");
+    }
+    let measured = match std::fs::metadata(&path) {
+        Ok(measured) => measured,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err("No such file."),
+        Err(_) => return Err("Could not be read."),
+    };
+    if !measured.is_file() {
+        return Err("Not a file.");
+    }
+    if measured.len() > MAX_PREVIEW_BYTES {
+        return Err("Too large to preview.");
+    }
+    path.canonicalize().map_err(|_| "Could not be read.")
 }
 
 #[cfg(test)]

@@ -637,6 +637,14 @@ thread_local! {
 
 #[cfg(test)]
 thread_local! {
+    /// Each cover bot drawn over a lit body, in order, with whether it wore the plush (a test clears it first).
+    pub(super) static COVER_LIT_BODIES: std::cell::RefCell<Vec<(&'static str, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Whether each cover bot drew the face-only shape over its lit body (never the vector bot with its own body).
+    pub(super) static COVER_FACE_SHAPES: std::cell::RefCell<Vec<(&'static str, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+thread_local! {
     /// Every frame wake the cover's lighting asked on this thread (the window's own tests).
     pub(super) static COVER_FRAME_WAKES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
@@ -907,14 +915,24 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
     let mark_h = mark_w * 176.39 / 306.89;
     let name_size = 48.0 * k;
     let m = at.machine;
-    // The claim steps aside when the glass is narrower than it (0.405): out of the layout, still measured, so it comes
-    // back when it fits again.
+    // The claim on the glass at its floor size, its spacing taken in to sit inside a clean margin, and stepping aside
+    // only when even the tightest spacing would not (`home_cover::claim_tracking`). Measured as it will be set, with the
+    // window's own fonts, so it never runs into the bezel as Electron's stale measure lets it.
     let glass_w = m.width as f32 - 2.0 * 9.0 * k - 2.0;
-    let claim_fits = rune::memo::layout("home-cover-line").is_none_or(|r| r[2] + 24.0 <= glass_w);
-    let claim_style = rune::TextStyle::new(claim_size(at.drawn) as f32, 400.0).mono().tracking(0.16 * claim_size(at.drawn) as f32);
+    let claim_px = claim_size(at.drawn) as f32;
+    let shout = line.to_uppercase();
+    let claim_at = |em: f64| rune::TextStyle::new(claim_px, 400.0).mono().tracking(em as f32 * claim_px);
+    let room = f64::from(glass_w) - 2.0 * locust_core::home_cover::CLAIM_INSET * at.drawn;
+    let tracking = locust_core::home_cover::claim_tracking(
+        f64::from(rune::text::measure(&shout, &[], claim_at(locust_core::home_cover::CLAIM_TRACKING), None).0),
+        f64::from(rune::text::measure(&shout, &[], claim_at(0.0), None).0),
+        room,
+    );
+    let claim_fits = tracking.is_some();
+    let claim_style = claim_at(tracking.unwrap_or(locust_core::home_cover::CLAIM_TRACKING));
     #[cfg(test)]
     DRAWN_LOCKUP.with(|d| d.set(LockupDrawn { name: Some(lockup_name(name_size)), claim: Some(claim_style), scan: None, sweep: None }));
-    let mut claim = text(line.to_uppercase())
+    let mut claim = text(shout)
         .font(claim_style)
         .color(if claim_fits { l.c("boot-ink-muted") } else { l.c("boot-ink-muted").alpha(0.0) })
         .key("home-cover-line");
@@ -1068,7 +1086,7 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
         };
         let face = locust_core::bot_spec::preset_of(mate.bot).map_or(locust_core::bot_spec::BotFace::Eyes, |p| p.face);
         // No presence dot and no waiting ring on a character (0.610): who is really working is said on the glass.
-        let shape = crate::look::bots::draw_bot_shape(&crate::look::bots::BotDrawSpec {
+        let spec = crate::look::bots::BotDrawSpec {
             shape: mate.bot,
             face,
             hue: mate.hue.unwrap_or(""),
@@ -1077,13 +1095,24 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
             presence: None,
             ring: false,
             snap: &snap,
-        });
+        };
+        // The face over its lit body, as everywhere else a bot is drawn (Bot.tsx: "one material from the sidebar to
+        // the cover"): bot-avatars' plastic, or its fabric under Plush, not the vector body's outline and tufts.
+        let body = crate::look::bots::bot_body::posed_bot_body(&spec, crate::look::bots::bot_body::BODY_SCALE);
+        #[cfg(test)]
+        COVER_LIT_BODIES.with(|d| d.borrow_mut().push((mate.key, snap.plush)));
+        let shape = crate::look::bots::draw_bot_face_shape(&spec);
+        #[cfg(test)]
+        COVER_FACE_SHAPES.with(|d| d.borrow_mut().push((mate.key, shape == crate::look::bots::draw_bot_face_shape(&spec))));
         let beat_name = if ready { beat.name } else { "still" };
         let floating = ready && mate.floats;
-        let mut bot = rune::canvas(shape).size(size, size).key(format!("home-cover-bot-{}-{beat_name}", mate.key)).a11y_hidden();
+        let mut bot = crate::look::bots::bot_body::lit_bot(&body, rune::canvas(shape).size(size, size), size)
+            .key(format!("home-cover-bot-{}-{beat_name}", mate.key))
+            .a11y_hidden();
         if floating {
             // `.lc-bot.is-floating.is-resting` (shell.css:5505 at 3f8b2e0b2): a resting cover holds the float where it is.
-            bot = bot.looping(rune::LoopSpec::slide(3.8, [0.0, 0.0], [0.0, -0.06 * size]).easing(rune::Easing::Piecewise(FLOAT_CURVE)))
+            // A slide's offsets are fractions of the node's own size (rune-motion looping.rs): -0.06 is lcBotFloat's -6%.
+            bot = bot.looping(rune::LoopSpec::slide(3.8, [0.0, 0.0], [0.0, -0.06]).easing(rune::Easing::Piecewise(FLOAT_CURVE)))
                 .time_scale(if resting { 0.0 } else { 1.0 });
         }
         let asleep = ready && sleeper && !s.home.cover_sleeper.awake;
@@ -2293,131 +2322,20 @@ fn board_card(
     col().w_full().gap(8.0).child(conv).child(wait)
 }
 
+#[path = "boot_screen.rs"]
+mod boot_screen;
+
 pub(super) fn boot_view_ui(s: &State, p: &Palette) -> El {
-    let now = s.home.boot.finished.map(|(at, _, _)| at + 800).unwrap_or(0);
-    let phase = s
-        .home
-        .boot
-        .finished
-        .map(|(at, _, _)| boot_view::phase_at(at, now))
-        .unwrap_or(boot_view::BootPhase::Idle);
-    let _ = matches!(
-        phase,
-        boot_view::BootPhase::Settling
-            | boot_view::BootPhase::Dissolving
-            | boot_view::BootPhase::Gone
-            | boot_view::BootPhase::Settled
-            | boot_view::BootPhase::Probing
-            | boot_view::BootPhase::Idle
-    );
-    let view = s
-        .home
-        .boot_view
-        .clone()
-        .unwrap_or_else(|| boot_view::boot_view(&s.home.boot, phase, now));
-    let mut body = col().w_full().gap(8.0).padding(16.0);
-    body = body
-        .child(
-            text(boot_view::COVER_CLAIM.to_owned())
-                .font(type_::TITLE)
-                .color(p.text),
-        )
-        .child(
-            text(boot_view::LOOKING_AGENTS.to_owned())
-                .font(type_::LABEL)
-                .color(p.muted),
-        )
-        .child(
-            text(boot_view::INTRO_WITH_FREE.to_owned())
-                .font(type_::BODY)
-                .color(p.secondary)
-                .wrap(),
-        )
-        .child(
-            text(boot_view::INTRO.to_owned())
-                .font(type_::LABEL)
-                .color(p.muted)
-                .wrap(),
-        )
-        .child(
-            row()
-                .gap(8.0)
-                .child(button(boot_view::USE_FREE, p).on_press(|s: &mut State| {
-                    s.status = boot_view::USE_FREE.into();
-                    s.status_tone = StatusTone::Muted;
-                }))
-                .child(
-                    text(boot_view::CONNECTED_ACCOUNTS.to_owned())
-                        .font(type_::LABEL)
-                        .color(p.text),
-                )
-                .child(button(boot_view::SHOW_ALL, p).on_press(|s: &mut State| {
-                    s.status = boot_view::SHOW_ALL.into();
-                })),
-        )
-        .child(
-            // The first-launch section here is still a stand-in with no agent rows to hide; FirstLaunch.tsx derives this
-            // list from the rows it does not draw.
-            text(boot_view::deferred_others_sentence(&[true, false]))
-                .font(type_::LABEL)
-                .color(p.muted)
-                .wrap(),
-        )
-        .child(
-            text(view.progress.clone())
-                .font(type_::LABEL)
-                .color(p.secondary),
-        );
-    if view.rows.is_empty() {
-        body = body.child(
-            text(boot_view::DISCOVERY_ERROR.to_owned())
-                .font(type_::LABEL)
-                .color(p.red)
-                .wrap(),
-        );
-    }
-    for pre in &view.preamble {
-        let line = match &pre.tag {
-            Some(tag) => format!("{}  {}  [{tag}]", pre.key, pre.value),
-            None => format!("{}  {}", pre.key, pre.value),
-        };
-        body = body.child(text(line).font(type_::LABEL).color(p.muted));
-    }
-    for row in &view.rows {
-        let result = row.result.clone().unwrap_or_else(|| "…".into());
-        body = body.child(
-            text(format!("{}  {result}  {}", row.product, row.elapsed))
-                .font(type_::LABEL)
-                .color(match row.tone {
-                    "ready" => p.green,
-                    "needs-signin" | "missing" => p.amber,
-                    "error" => p.red,
-                    _ => p.secondary,
-                }),
-        );
-    }
-    if !view.summary.is_empty() {
-        body = body.child(
-            text(view.summary.clone())
-                .font(type_::LABEL)
-                .color(p.text)
-                .wrap(),
-        );
-    }
-    body = body.child(
-        row()
-            .gap(8.0)
-            .child(primary("Continue", p).on_press(|s: &mut State| {
-                s.home.boot_open = false;
-                s.home.first_launch_done = true;
-                open_home(s);
-            }))
-            .child(button("Skip", p).on_press(|s: &mut State| {
-                s.home.boot_open = false;
-                open_home(s);
-            })),
-    );
-    body
+    let fallback;
+    let view = if let Some(view) = &s.home.boot_view {
+        view
+    } else {
+        let now = s.home.boot.finished.map(|(at, _, _)| at + 800).or(s.home.boot.started_at).unwrap_or(0);
+        let phase = s.home.boot.finished.map_or(s.home.boot.phase, |(at, _, _)| boot_view::phase_at(at, now));
+        fallback = boot_view::boot_view(&s.home.boot, phase, now);
+        &fallback
+    };
+    boot_screen::view(s, p, view)
 }
 
 /// A teammate's route as Home's card says it (routeName.ts `homeRouteOf`, 0.384/0.386): the whole route, runtime and

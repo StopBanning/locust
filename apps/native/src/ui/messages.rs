@@ -291,7 +291,19 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
     // A turn stopped before it said anything and then sent again with the same words gives way to the one sent again:
     // one message, not two (Thread.tsx `sentAgainBy`, 0.496).
     let given_way = locust_core::sent_again::given_way(items);
+    // Thread.tsx:1755,1911: memory is a receipt for this turn, not for the
+    // next bubble or the conversation's foot. A fix sent by Locust has its
+    // own turn even though it does not increment the person's bubble index.
+    let starts_turn = |item: &ledger::Item| matches!(item, ledger::Item::User(_) | ledger::Item::CheckFix { .. });
+    let mut memory_turns = s.ledger.as_ref().into_iter().flat_map(|pane| &pane.snapshot.turn_metas)
+        .skip(items[..first_item].iter().filter(|item| starts_turn(item)).count());
+    let mut memory_mission = None;
+    let memory_receipt = |mission| crate::memory_card::view(s, mission, p);
     for (index, item) in items.iter().enumerate().skip(first_item) {
+        if starts_turn(item) {
+            let next = memory_turns.next().map(|meta| meta.mission_id.as_str());
+            messages = messages.children(memory_receipt(std::mem::replace(&mut memory_mission, next)));
+        }
         for marker in markers.iter().filter(|m| m.before_item == index) {
             messages = messages.child(time_marker::view(marker, p));
         }
@@ -343,33 +355,37 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                 }
                 let mission = s.ledger.as_ref().and_then(|pane| pane.snapshot.turn_metas.get(user_index.saturating_sub(1))).map(|m| m.mission_id.as_str());
                 let foot = turn_foot_card(&items[start..index], p, s, &format!("{conversation}/foot/{index}"), mission);
-                // Beside the browser (~418px, the-thread-beside-the-browser-keeps-its-parts-whole, 0.867) the line wraps
-                // by whole parts, each with the "·" before it, and a part longer than the line gives way to its own
-                // ellipsis rather than being cut mid-word at the column's edge.
-                // `.lc-trace` (shell.css:12355): its parts `--lc-space-3` (6) apart, each after the first led by a muted
-                // "·" 6 before it; the first (the time) in the mono caption at `--lc-text-secondary`, the rest at
-                // `.lc-turnfoot__trace`'s `--lc-text-description` (13), muted.
-                let l = crate::look::controls::Look::new(p.dark);
-                let mut line = row().w_full().flex_wrap().gap(TRACE_GAP).key(format!("{conversation}/trace/{index}"));
-                let file_count = locust_core::activity_entries::file_count(&trace.changed_paths, selected_conversation(s).and_then(|(t,_)|t.folder.as_deref()));
-                let mut first = true;
-                for segment in &trace.segments {
-                    if segment.key == "files" && foot.is_some() { continue; }
-                    let shown = if segment.key == "files" && file_count > 0 { format!("{file_count} file{}", if file_count==1 {""} else {"s"}) } else {segment.text.clone()};
-                    let mut part = row().shrink().gap(TRACE_GAP).key(format!("{conversation}/trace/{index}/{}", segment.key));
-                    let (font, ink) = if first { (RAIL_META, l.c("text-secondary")) } else { (type_::BODY, l.c("text-muted")) };
-                    if !first { part = part.child(text("·").font(type_::BODY).color(l.c("text-muted"))); }
-                    first = false;
-                    part = part.child(text(shown).font(font).color(if segment.tone.as_deref() == Some("amber") { l.c("amber-text") } else { ink }).shrink().truncate());
-                    line = line.child(part);
+                let file_count = locust_core::activity_entries::file_count(
+                    &trace.changed_paths, foot_workspace(s).as_deref(),
+                );
+                let segments = trace.segments.iter().filter(|segment| finished_trace_has_segment(segment, foot.is_some()))
+                    .map(|segment| {
+                        let shown = if segment.key == "files" && file_count > 0 {
+                            format!("{file_count} file{}", if file_count == 1 { "" } else { "s" })
+                        } else {
+                            segment.text.clone()
+                        };
+                        (segment, shown)
+                    }).collect();
+                let mut line = finished_turn_meta(&format!("{conversation}/trace/{index}"), segments, p);
+                // Thread.tsx:688: the finished turn's last reply offers Copy at the end of its trace.
+                if let Some(reply) = items[start..index].iter().rev().find_map(|item| match item {
+                    ledger::Item::Assistant { text, .. } => {
+                        let words = locust_core::protocol_tags::shown_text(text);
+                        (!words.trim().is_empty()).then_some(words)
+                    }
+                    _ => None,
+                }) {
+                    line = line.child(reply_actions::copy_button(s.copy_feedback.as_ref(), reply, p)
+                        .key(format!("{conversation}/trace-copy/{index}")).group_opacity(0.0, 1.0));
                 }
-                let mut body = col().w_full().gap(4.0).children(foot).child(line);
-                if !trace.notices.is_empty() {
-                    let key = format!("{conversation}/trace/{index}/notices");
-                    let open = s.activity_open.get(&key).copied().unwrap_or(false);
-                    body = body.child(disclosure(key, "Runtime notices".into(), open, p));
-                    if open { for n in &trace.notices { body = body.child(text(format!("{} · {}", n.source, n.message)).font(type_::LABEL).color(p.muted).w_full().wrap()); } }
+                let show_undo = foot.is_some();
+                let mut body = col().w_full().gap(8.0).children(foot).child(line.hover_group());
+                if show_undo && let Some(undo) = mission.and_then(|m| crate::turn_undo::view(s, m, &format!("{conversation}/foot/{index}"), p)) {
+                    body = body.child(undo);
                 }
+                // Thread.tsx:692–705: notices follow files, trace and Undo; informational regardless of level.
+                body = body.children(finished_runtime_notices(&trace.notices, &format!("{conversation}/notice/{index}"), p));
                 body
             }
             ledger::Item::CarryOn { conversation_id, from, why } => {
@@ -401,7 +417,6 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                         messages = messages.children(cloud_readout(ui - 1));
                     }
                     messages = emit_turn_peers(messages, ui - 1, false);
-                    messages = messages.children(crate::memory_card::view(s, s.ledger.as_ref().and_then(|pane| person_turn_at(&pane.snapshot.turn_metas, ui - 1).and_then(|i| pane.snapshot.turn_metas.get(i))).map(|m| m.mission_id.as_str()), p));
                     messages = emit_turn_peers(messages, ui, true);
                 }
                 // The ui-th bubble's own turn: a fix turn Locust sent draws a line, not a bubble, so it is passed over.
@@ -567,6 +582,11 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                 let face = (!locust_core::speech_runs::continues_speech(items, index, said)).then(|| thread_face(s, &key, 24.0, p));
                 let mut msg = col().w_full().gap(8.0);
                 if !shown.is_empty() {
+                    // Thread.tsx:327: when the trace takes Copy, the reply does not draw a second one.
+                    let foot_takes_copy = !running && items[index + 1..].iter()
+                        .take_while(|item| !matches!(item, ledger::Item::User(_) | ledger::Item::CheckFix { .. }))
+                        .find(|item| matches!(item, ledger::Item::Assistant { .. } | ledger::Item::Trace(_)))
+                        .is_some_and(|item| matches!(item, ledger::Item::Trace(_)));
                     let ask_scope = scope.clone();
                     let reply_box = col()
                         .w_full()
@@ -586,8 +606,8 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                             }
                         })
                         .child(reply_actions::with_hover_copy(
-                            reply_actions::reply_in_thread(s, &shown, locust_core::thread_view::streaming(*r#final, running), last_speech == Some(index), p),
-                            s, &shown, turn_ends.contains(&index) && last_speech != Some(index), p,
+                            reply_actions::reply_in_thread(s, &shown, locust_core::thread_view::streaming(*r#final, running), last_speech == Some(index) && !foot_takes_copy, p),
+                            s, &shown, turn_ends.contains(&index) && last_speech != Some(index) && !foot_takes_copy, p,
                         ));
                     msg = msg.child(reply_box);
                     if let Some(chips) = pull_request_chip::link_chips_for_text(s, &shown, p) {
@@ -601,7 +621,8 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                     && s.flight.is_none()
                     && !s.sending.is_pending()
                     && s.pending_approval.is_none();
-                if let Some(steps_el) = next_steps::view(s, &steps, &scope, can_here, p) {
+                // Thread.tsx:1853 passes no `nextSteps` while a turn is running: the cards come once it is over.
+                if !running && let Some(steps_el) = next_steps::view(s, &steps, &scope, can_here, p) {
                     msg = msg.child(steps_el);
                 }
                 agentline(face, msg)
@@ -732,7 +753,9 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
         messages = messages.children(cloud_readout(user_index - 1));
     }
     messages = emit_turn_peers(messages, user_index.saturating_sub(1), false);
-    messages = messages.children(crate::memory_card::view(s, s.ledger.as_ref().and_then(|pane| pane.snapshot.turn_metas.last()).map(|m| m.mission_id.as_str()), p));
+    if !turn_running(s) {
+        messages = messages.children(memory_receipt(memory_mission));
+    }
     messages = emit_group_lines_at(
         messages,
         &group_joins,
@@ -985,8 +1008,73 @@ fn run_with_edits_row(prompt: String, p: &Palette) -> El {
         )
 }
 
-/// `.lc-trace { gap: var(--lc-space-3) }` and its "·"'s `margin-right: var(--lc-space-3)` (shell.css:12355, 6px).
+fn finished_runtime_notices(notices: &[locust_core::activity_trace::Notice], scope: &str, p: &Palette) -> Vec<El> {
+    let l = crate::look::controls::Look::new(p.dark);
+    notices.iter().enumerate().map(|(n, notice)| {
+        let runtime = locust_core::engine::runtime_name(&notice.source);
+        let level = if notice.level == "info" { "note" } else { notice.level.as_str() };
+        // shell.css:25934–25953 replaces the original mono uppercase with the shared 12/600 label.
+        row().w_full().key(format!("{scope}/{n}")).gap(l.t.px("space-3")).center_y()
+            .pl(l.t.px("space-3")).border_sides([0.0, 0.0, 0.0, 2.0], l.c("border-card")).border_layout()
+            .help(format!("{runtime} called this a {level}"))
+            .child(text(runtime.to_owned()).font(type_::FACT_LABEL).color(l.c("text-secondary")).no_wrap())
+            .child(text(notice.message.clone()).font(type_::BODY).color(l.c("text-muted")).shrink().wrap())
+    }).collect()
+}
+
+#[cfg(test)]
+#[path = "thread_end_memory_tests.rs"]
+mod thread_end_memory_tests;
+
+#[cfg(test)]
+#[path = "thread_end_card_tests.rs"]
+mod thread_end_card_tests;
+
+// An empty edit vector is also the missing/unreadable checkpoint fallback.
+// No affirmative zero until the finished snapshot carries a verified read.
+fn finished_trace_has_segment(segment: &locust_core::activity_trace::Segment, files_card: bool) -> bool {
+    if segment.key != "files" {
+        return true;
+    }
+    if files_card {
+        return false;
+    }
+    segment.text != "no files changed"
+}
+
+/// TurnFoot's trailing dot has 6px on each side (shell.css:15089–15096, `--lc-space-3`).
 const TRACE_GAP: f32 = 6.0;
+const TRACE_LEADING: f32 = 1.6;
+
+/// Thread.tsx:682–688 keeps the activity trace in order. The finished footer
+/// overrides the fold's prefix dots and ellipsis (shell.css:15072–15097):
+/// move a normal part whole, wrap a part longer than the line, end the previous
+/// part with the dot so a line never starts with punctuation.
+fn finished_turn_meta(key: &str, segments: Vec<(&locust_core::activity_trace::Segment, String)>, p: &Palette) -> El {
+    let l = crate::look::controls::Look::new(p.dark);
+    let body = type_::BODY.lh(type_::BODY.size * TRACE_LEADING);
+    let duration = RAIL_META.lh(body.line_px());
+    let mut line = row().w_full().flex_wrap().gaps(0.0, TRACE_GAP).items_end().key(key.to_owned());
+    let mut segments = segments.into_iter().enumerate().peekable();
+    while let Some((i, (segment, shown))) = segments.next() {
+        let key = format!("{key}/{}", segment.key);
+        let (font, ordinary_ink) = if i == 0 { (duration, "text-secondary") } else { (body, "text-muted") };
+        let ink = if segment.tone.as_deref() == Some("amber") { "amber-text" } else { ordinary_ink };
+        let words = text(shown).key(format!("{}/words", key.replace("/trace/", "/trace-words/"))).font(font).color(l.c(ink));
+        let words = if i == 0 { words.no_wrap() } else { words.shrink().min_w(0.0).wrap() };
+        let mut part = row().shrink().min_w(0.0).items_end().gap(TRACE_GAP).key(key.clone()).child(words);
+        if segments.peek().is_some() {
+            part = part.child(text("·").key(format!("{}/dot", key.replace("/trace/", "/trace-dots/"))).font(body).color(l.c("text-muted")));
+        }
+        line = line.child(part);
+    }
+    line
+}
+
+#[cfg(test)]
+#[path = "finished_turn_meta_tests.rs"]
+mod finished_turn_meta_tests;
+
 /// `.lc-livestep { gap: var(--lc-space-4) }` (shell.css:10052, tokens.css 8px).
 const LIVE_GAP: f32 = 8.0;
 /// `.lc-livestep__stop { margin-left: var(--lc-space-2) }` (shell.css:10186, tokens.css 4px).
@@ -1004,7 +1092,7 @@ thread_local! {
 }
 
 /// Now, for the live line's clock and its gone-quiet note.
-fn wall_now_ms() -> i64 {
+pub(crate) fn wall_now_ms() -> i64 {
     #[cfg(test)]
     if let Some(now) = TEST_NOW_MS.with(std::cell::Cell::get) {
         return now;
@@ -1518,12 +1606,13 @@ mod tests {
         t.apply(events.into_iter().map(|event| serde_json::json!({"recordType":"mission.event","event":event})).collect());
         let index = t.items.iter().position(|i| matches!(i, ledger::Item::Trace(_))).expect("ledger trace");
         let mut s = State::default();
-        let folded = thread_text(&t.items, &mut s);
-        assert!(folded.contains("4s") && folded.contains("ran ls"), "{folded}");
-        assert!(!folded.contains("Skill descriptions were shortened."), "{folded}");
-        s.activity_open.insert(format!("preview/trace/{index}/notices"), true);
-        let opened = thread_text(&t.items, &mut s);
-        assert!(opened.contains("claude · Skill descriptions were shortened."), "{opened}");
+        let _ = index;
+        let shown = thread_text(&t.items, &mut s);
+        assert!(shown.contains("4s") && shown.contains("ran ls"), "{shown}");
+        // Thread.tsx:696-704 draws each notice under the finished turn, its source named, with no fold to open
+        // (this test once held them in a fold; Electron never did).
+        assert!(shown.contains("Skill descriptions were shortened."), "{shown}");
+        assert!(shown.contains("Claude Code"), "the notice names its runtime: {shown}");
     }
 
     // case: wraps a turn's closing line by whole parts instead of cutting it at the Copy button

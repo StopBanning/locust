@@ -112,6 +112,7 @@ fn state_of(rt: &Runtime<State>, agent: &str) -> Option<String> {
     rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key.as_str())).and_then(|e| e.label)
 }
 
+// case: starts as one button, and says so when no agent here can take one
 #[test]
 fn starts_as_one_button_and_says_so_when_no_agent_here_can_take_one() {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
@@ -130,6 +131,7 @@ fn starts_as_one_button_and_says_so_when_no_agent_here_can_take_one() {
     assert!(rt.find("add-connector-form").is_none(), "disabled: pressing it opens nothing");
 }
 
+// case: says what each agent did in the connector list’s own words and tones
 #[test]
 fn says_what_each_agent_did_in_the_connector_lists_own_words_and_tones() {
     let row = |agent: &str, outcome, said: Option<&str>, undo| Row { result: AgentResult { agent: agent.into(), outcome, said: said.map(str::to_owned) }, undo };
@@ -148,6 +150,7 @@ fn says_what_each_agent_did_in_the_connector_lists_own_words_and_tones() {
     assert_eq!(row_words(&row("claude", Outcome::Removed, None, true)).0, "Taken back");
 }
 
+// case: is found by the words a person types for it
 #[test]
 fn is_found_by_the_words_a_person_types_for_it() {
     use crate::settings_pages::{SETTINGS_PAGES, SettingsPageId, matched_headings};

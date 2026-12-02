@@ -127,7 +127,13 @@ fn main_window_every_dialog_over_it_closes_on_escape_and_keeps_tab_inside() {
 #[test]
 fn people_panel_share_your_team_gives_the_focus_back_to_the_button_that_opened_it() {
     let mut rt = window();
-    rt.update(|s, _| crate::people_panel::open(s));
+    rt.update(|s, _| {
+        crate::people_panel::open(s);
+        // Screens.tsx:922 shows Share team only when there is someone to share.
+        s.people_panel.team = serde_json::json!({"schemaVersion": 1, "teammates": [
+            {"teammateId": "tm_wren", "name": "Wren", "role": "Custom"}
+        ]});
+    });
     settle(&mut rt);
     // From the keyboard: Tab to the button, Space opens the card.
     let mut on_button = false;

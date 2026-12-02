@@ -386,3 +386,22 @@ fn a_resting_cover_holds_the_float_and_the_zs_where_they_are() {
     }
     assert!(moved, "in front, the ghost floats");
 }
+
+#[test]
+fn the_ghost_floats_six_percent_of_its_height_and_no_further() {
+    // case: shell.css:5387 lcBotFloat -- translateY to -6% of the bot's own height at the top of its 3.8 s bob.
+    assert!(SHELL.contains("  50% {\n    transform: translateY(-6%);"));
+    let ghost = |rt: &Runtime<State>| rt.elements().into_iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("home-cover-bot-wren-"))).expect("the ghost").rect;
+    let mut rt = home(true, false);
+    let start = ghost(&rt);
+    let size = start[3];
+    let (mut highest, mut lowest) = (start[1], start[1]);
+    for _ in 0..80 {
+        rt.frame(0.05);
+        let y = ghost(&rt)[1];
+        highest = highest.min(y);
+        lowest = lowest.max(y);
+    }
+    let travel = lowest - highest;
+    assert!((travel - 0.06 * size).abs() <= 0.01 * size, "the bob spans {travel} of a {size} face: lcBotFloat's 6% is {}", 0.06 * size);
+}
