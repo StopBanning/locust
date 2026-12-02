@@ -152,23 +152,32 @@ pub(super) fn limit(s: &State, items: &[Item], index: usize, key: &str, p: &Pale
     card
 }
 
-/// `DiagnosticLine`: the notice's sentence on a rule in its own colour, the shield before it, nothing like "error:" in
+/// `DiagnosticLine`: the notice's sentence beside the card rule, the shield before it, nothing like "error:" in
 /// front. An error is red, a warning amber, anything else quiet.
 pub(super) fn diagnostic(level: &str, said: &str, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
-    let (rule, ink) = match level {
-        "error" => (l.c("red-border"), l.c("red-text")),
-        "warning" => (l.c("amber-border"), l.c("amber-text")),
-        _ => (l.c("border-card"), l.c("text-muted")),
+    // ThreadItems.tsx:1456 `lc-tone-red` / `lc-tone-amber` / `lc-tone-muted`: the tone colours the words and the shield;
+    // the rule is `.lc-diagnostic`'s own `border-left: 2px solid var(--lc-border-card)` (shell.css:10609-10617) at
+    // every level.
+    let ink = match level {
+        "error" => l.c("red-text"),
+        "warning" => l.c("amber-text"),
+        _ => l.c("text-muted"),
     };
     row()
         .w_full()
-        .gap(8.0)
-        .pl(8.0)
-        .border_sides([0.0, 0.0, 0.0, 2.0], rule)
+        .items_start()
+        .gap(l.t.px("space-4"))
+        .pl(l.t.px("space-4"))
+        .border_sides([0.0, 0.0, 0.0, DIAGNOSTIC_RULE], l.c("border-card"))
+        .border_layout()
         .child(crate::look::controls::glyph(&l, &crate::look::icons::SHIELD, 12.0, Some(ink)))
-        .child(text(said.to_owned()).font(type_::LABEL).color(ink).grow(1.0).shrink().wrap_anywhere().selectable(true))
+        // `.lc-diagnostic { font-size: var(--lc-text-description) }`: 13, on the thread's prose leading.
+        .child(text(said.to_owned()).font(type_::BODY).color(ink).grow(1.0).shrink().wrap_anywhere().selectable(true))
 }
+
+/// `.lc-diagnostic { border-left: 2px solid ... }` (shell.css:10615).
+const DIAGNOSTIC_RULE: f32 = 2.0;
 
 /// What the receipt of the turn at the end of the thread holds, from the ledger's own projection of it.
 #[derive(Debug, PartialEq, Eq)]

@@ -7,6 +7,8 @@
 //! theme.
 
 use super::*;
+use crate::settings_panel::components::{note, segmented, segmented_choice, setting_row, settings_box};
+use rune::TextStyle;
 use locust_core::phone_anywhere::{
     DEFAULT_RELAY, PHONE_ANYWHERE_FILE, PairedDeviceView, PhoneAnywhere, PhoneAnywhereOptions,
     PhoneAnywhereSettings, RelayConnector,
@@ -30,14 +32,15 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 pub(crate) const HEADING: &str = "Your phone";
 const SWITCH_LABEL: &str = "Use Locust from your phone";
 
-/// Its one line (review change 6). What OFF, ON and ON_ANYWHERE used to say after their state is under its More;
-/// NO_NETWORK is a problem to fix, so it stays said.
+// The state paragraph is on the switch line (Electron PhoneSettings.tsx:108–114).
+#[cfg(test)]
+#[allow(dead_code)]
 pub(crate) const LINE: &str = "Check on your teammates from your phone, answer approval cards and send the next message.";
 pub(crate) const OFF: &str =
-    "Turn it on to check on your teammates from your phone, answer approval cards and send the next message.";
-pub(crate) const ON_ANYWHERE: &str = "From anywhere. Your phone reaches Locust through Locust\u{2019}s relay. Every message is locked on this computer and opened on your phone, so the relay passes along what it cannot read.";
+    "Off. Turn it on to check on your teammates from your phone, answer approval cards and send the next message.";
+pub(crate) const ON_ANYWHERE: &str = "On, from anywhere. Your phone reaches Locust through Locust\u{2019}s relay. Every message is locked on this computer and opened on your phone, so the relay passes along what it cannot read.";
 pub(crate) const NO_NETWORK: &str = "On, but this computer is not on a network Locust can find. Connect it to your Wi-Fi, then turn this off and on again.";
-pub(crate) const ON: &str = "Scan the code with your phone\u{2019}s camera to see your conversations, answer approval cards and send the next message. Your phone must be on the same Wi-Fi as this computer.";
+pub(crate) const ON: &str = "On. Scan the code with your phone\u{2019}s camera to see your conversations, answer approval cards and send the next message. Your phone must be on the same Wi-Fi as this computer.";
 pub(crate) const ANYONE: &str = "Anyone who scans this code can do what you can from your phone. Lost a phone, or shared the code? Make a new one: every phone has to scan again.";
 const QR_LABEL_WIFI: &str = "A code for your phone\u{2019}s camera. It opens Locust on your phone.";
 const QR_LABEL_ANYWHERE: &str = "A code for your phone\u{2019}s camera. It pairs your phone with Locust.";
@@ -45,6 +48,9 @@ const CONNECTED_RELAY: &str = "Connected to Locust\u{2019}s relay.";
 const CONNECTING_RELAY: &str = "Connecting to Locust\u{2019}s relay\u{2026}";
 const SCAN_ANYWHERE: &str = "Scan it with your phone\u{2019}s camera. It pairs one phone, once, within ten minutes, then a new one takes its place.";
 const ANOTHER_COMPUTER: &str = "On another computer, open this code as a link in its browser instead.";
+const READ_FAILED: &str = "This setting could not be read. It is unchanged.";
+const CHANGE_FAILED: &str = "This setting could not be changed. It is unchanged.";
+const FULL_WINDOW: &str = "With Full window on, open app.locust.lol/desk in that device’s browser: the whole window, while this computer shows that it is open there.";
 const LOST_PHONE: &str = "Lost a phone? Remove it below, and it stops at once.";
 const OPEN_BROWSER_OFF: &str = "Or open Locust\u{2019}s whole window in this computer\u{2019}s browser. It turns this on, from anywhere.";
 const OPEN_BROWSER_ON: &str = "Or open the whole window in this computer\u{2019}s browser, paired at once.";
@@ -71,6 +77,7 @@ enum PhoneMode {
 #[derive(Default)]
 pub(crate) struct PhoneAnywhereLink {
     live: Option<PhoneAnywhere>,
+    settings_failure: Option<&'static str>,
     away: Option<Arc<ScoutAway>>,
     away_status: Option<ScoutAwayStatus>,
     away_job: rune::Latest<ScoutAwayStatus>,
@@ -1143,6 +1150,15 @@ fn current_mode(s: &State) -> PhoneMode {
 }
 
 fn set_mode(s: &mut State, mode: PhoneMode) {
+    s.phone_anywhere_link.settings_failure = None;
+    // Do not turn off Wi-Fi if the replacement cannot be opened at all.
+    if mode == PhoneMode::Anywhere && s.phone_anywhere_link.live.is_none() {
+        let Some(live) = make_anywhere(s) else {
+            s.phone_anywhere_link.settings_failure = Some(CHANGE_FAILED);
+            return;
+        };
+        s.phone_anywhere_link.set_live(Some(live));
+    }
     match mode {
         PhoneMode::Anywhere => {
             if let Some(host) = HOST.get() {
@@ -1216,6 +1232,11 @@ pub(crate) fn open() {}
 pub(crate) fn read(s: &mut State) {
     if let Some(host) = HOST.get() {
         s.settings_panel.phone = Some(host.settings());
+        if s.phone_anywhere_link.settings_failure == Some(READ_FAILED) {
+            s.phone_anywhere_link.settings_failure = None;
+        }
+    } else if !s.demo && s.engine == Some(Kind::Native) && s.settings_panel.phone.is_none() {
+        s.phone_anywhere_link.settings_failure = Some(READ_FAILED);
     }
     if let Some(pa) = s.phone_anywhere_link.live.as_ref() {
         s.phone_anywhere = Some(pa.settings());
@@ -1242,14 +1263,48 @@ fn new_code(s: &mut State) {
 }
 
 fn pick_way(s: &mut State, wifi: bool) {
-    s.phone_picked_wifi = wifi;
     let mode = current_mode(s);
-    if mode != PhoneMode::Off {
-        let next = if wifi { PhoneMode::Wifi } else { PhoneMode::Anywhere };
-        if mode != next {
-            set_mode(s, next);
-        }
+    if mode == PhoneMode::Off {
+        s.phone_picked_wifi = wifi;
+        return;
     }
+    let next = if wifi { PhoneMode::Wifi } else { PhoneMode::Anywhere };
+    if mode != next {
+        set_mode(s, next);
+    }
+}
+
+fn with_phone_link(s: &mut State, work: impl FnOnce(&PhoneAnywhere) -> PhoneAnywhereSettings) {
+    if locust_core::org_policy::feature_refusal(Some(&locust_core::org_policy::current()), "phone").is_some()
+        || !s.phone_anywhere.as_ref().is_some_and(|phone| phone.enabled)
+    {
+        return;
+    }
+    let Some(live) = s.phone_anywhere_link.live.as_ref() else {
+        s.phone_anywhere_link.settings_failure = Some(CHANGE_FAILED);
+        return;
+    };
+    s.phone_anywhere_link.settings_failure = None;
+    s.phone_anywhere = Some(work(live));
+}
+
+fn pair_phone(s: &mut State) {
+    with_phone_link(s, PhoneAnywhere::new_code);
+}
+
+fn remove_phone(s: &mut State, id: &str) {
+    with_phone_link(s, |live| live.remove(id));
+}
+
+fn set_full_window(s: &mut State, id: &str) {
+    with_phone_link(s, |live| {
+        let on = live.settings().devices.iter().any(|d| d.id == id && d.desk == Some(true));
+        live.set_desk(id, !on)
+    });
+}
+
+fn set_night_approvals(s: &mut State) {
+    with_phone_link(s, |live| live.set_night_approvals(!live.settings().night_approvals));
 }
 
 fn open_for_person(s: &State, url: &str) {
@@ -1381,10 +1436,18 @@ pub(crate) fn device_state(device: &PairedDeviceView, now: chrono::DateTime<chro
 
 /// The code as rows of dark runs on white, with PhoneSettings.tsx's four-square margin.
 pub(crate) fn qr_with_label(url: &str, label: &str) -> Option<El> {
+    qr(url, label, None)
+}
+
+fn qr(url: &str, label: &str, size: Option<f32>) -> Option<El> {
     let code = locust_core::qr::qr_code(url)?;
-    let mut rows = col().fill(Color::WHITE).padding(4.0 * SQUARE).role("img").label(label.to_owned()).key("phone-code");
+    let square = size.map_or(SQUARE, |px| px / (code.size + 8) as f32);
+    let mut rows = col().fill(Color::WHITE).padding(4.0 * square).role("img").label(label.to_owned()).key("phone-code");
+    if let Some(px) = size {
+        rows = rows.w(px).h(px).radius(10.0).clip_rounded(10.0);
+    }
     for r in 0..code.size {
-        let mut line = row().h(SQUARE);
+        let mut line = row().h(square);
         let mut c = 0;
         while c < code.size {
             let dark = code.is_dark(r, c);
@@ -1392,7 +1455,7 @@ pub(crate) fn qr_with_label(url: &str, label: &str) -> Option<El> {
             while c < code.size && code.is_dark(r, c) == dark {
                 c += 1;
             }
-            let run = row().w((c - start) as f32 * SQUARE).h(SQUARE);
+            let run = row().w((c - start) as f32 * square).h(square);
             line = line.child(if dark { run.fill(Color::BLACK) } else { run });
         }
         rows = rows.child(line);
@@ -1400,16 +1463,25 @@ pub(crate) fn qr_with_label(url: &str, label: &str) -> Option<El> {
     Some(rows)
 }
 
+/// PhoneSettings.tsx uses boxed controls rather than a 30-point .lc-button except for Remove.
+/// shell.css:9095–9130.
+pub(super) fn phone_boxed(l: &crate::look::controls::Look, words: &str, disabled: bool) -> El {
+    let style = TextStyle { line_height: l.ty.control.size * 1.55, ..l.ty.control };
+    let control = row().role("button").label(words.to_owned()).focusable(!disabled).disabled(disabled)
+        .px(l.t.px("space-3")).py(l.t.px("space-2")).center_y().radius(l.t.px("radius-control"))
+        .border(1.0, l.c("border-control")).border_layout().fill(l.c("bg-control"))
+        .focus_ring(2.0, 2.0, l.c("focus-ring"))
+        .child(text(words.to_owned()).font(style).color(l.c("text-secondary")));
+    if disabled { control } else { control.hover(l.c("hover-surface")).hover_border(l.c("border-hover")) }
+}
+
+/// shell.css:24623–24625. The quiet zone is part of the 176px square, not added to it.
+fn settings_qr(url: &str, label: &str) -> Option<El> {
+    qr(url, label, Some(176.0))
+}
+
 pub(crate) fn section(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
-    if s.settings_panel.phone.is_none() && s.phone_anywhere.is_none() {
-        return col()
-            .w_full()
-            .gap(4.0)
-            .padding(10.0)
-            .child(text(HEADING).role("heading").level(2).font(type_::TITLE).color(p.text))
-            .child(text("Your phone opens when Locust runs on its own engine.").font(type_::LABEL).color(p.muted).wrap());
-    }
     let default_wifi = PhoneSettings { enabled: false, url: None, addresses: Vec::new(), message: None };
     let phone = s.settings_panel.phone.as_ref().unwrap_or(&default_wifi);
     let anywhere = s.phone_anywhere.as_ref();
@@ -1434,72 +1506,59 @@ pub(crate) fn section(s: &State, p: &Palette) -> El {
     } else {
         lede(phone, managed)
     };
-    let mut words = col()
-        .grow(1.0)
-        .gap(4.0)
-        .child(text(HEADING).role("heading").level(2).font(l.ty.control).color(l.c("text-primary")))
-        .child(text(LINE).font(l.ty.body).color(l.c("text-secondary")).wrap());
-    words = if lede_text == NO_NETWORK {
-        words.child(text(lede_text).font(l.ty.body).color(l.c("text-secondary")).wrap())
-    } else {
-        words.child(crate::settings_panel::switch_more(s, &l, "phone", &[lede_text]))
-    };
+    let mut words = col().grow(1.0).shrink().min_w(0.0).gap(1.0)
+        .child(text(HEADING).key("phone-heading").role("heading").level(2)
+            .font(TextStyle { size: 13.0, weight: 500.0, line_height: 13.0 * 1.55, ..l.ty.body })
+            .color(l.c("text-primary")));
+    if managed {
+        words = words.child(note(&l, "Set by your organization").key("phone-managed"));
+    }
+    words = words.child(note(&l, lede_text).key("phone-lede"));
     if let Some(message) = &phone.message
         && mode != PhoneMode::Anywhere
     {
-        words = words.child(text(message.clone()).key("phone-message").font(l.ty.body).color(l.c("text-secondary")).wrap());
+        words = words.child(note(&l, message.clone()).key("phone-message").role("status"));
     }
-    if managed {
-        words = words.child(text("Set by your organization.").font(l.ty.body).color(l.c("text-muted")));
+    if let Some(failure) = s.phone_anywhere_link.settings_failure {
+        words = words.child(note(&l, failure).key("phone-error").role("status"));
     }
-    let mut switch = crate::look::controls::switch(&l, on, SWITCH_LABEL, managed).key("phone-switch");
-    if !managed {
+
+    let controls_ready = s.settings_panel.phone.is_some() && anywhere.is_some();
+    let mut switch = crate::look::controls::switch(&l, on, SWITCH_LABEL, managed || !controls_ready)
+        .key("phone-switch");
+    if !managed && controls_ready {
         switch = switch.on_press(toggle);
     }
-
     let way_button = |label: &str, key: &str, active: bool, wifi: bool| {
-        let mut btn = row()
-            .key(key)
-            .role("radio")
-            .label(label.to_owned())
-            .checked(active)
-            .py(6.0)
-            .px(10.0)
-            .radius(l.t.px("radius-control"))
-            .fill(if active { l.c("bg-selected") } else { l.c("bg-control") })
-            .child(text(label.to_owned()).font(l.ty.control).color(if active { l.c("text-primary") } else { l.c("text-secondary") }));
-        if !managed {
-            btn = btn.on_press(move |s: &mut State| pick_way(s, wifi));
-        }
-        btn
+        let button = segmented_choice(&l, key, label, active).disabled(managed).focusable(!managed);
+        if managed { button } else { button.on_press(move |s: &mut State| pick_way(s, wifi)) }
     };
-    let ways = row()
-        .key("phone-ways")
-        .role("radiogroup")
-        .label("How your phone reaches Locust".to_owned())
-        .gap(6.0)
-        .px(10.0)
-        .child(way_button("From anywhere", "phone-way-anywhere", shown == PhoneMode::Anywhere, false))
-        .child(way_button("Only on this Wi-Fi", "phone-way-wifi", shown == PhoneMode::Wifi, true));
-
+    let ways = segmented(&l, "phone-ways", "How your phone reaches Locust", [
+        way_button("From anywhere", "phone-way-anywhere", shown == PhoneMode::Anywhere, false),
+        way_button("Only on this Wi-Fi", "phone-way-wifi", shown == PhoneMode::Wifi, true),
+    ]);
     let mut section = col()
         .key("phone-section")
         .w_full()
-        .gap(8.0)
-        .child(row().w_full().gap(16.0).padding(10.0).center_y().child(words).child(switch))
-        .child(ways);
+        .child(setting_row("phone-setting-line", words, switch))
+        .child(row().pt(l.t.px("space-3")).child(ways));
 
-    if !on && !managed && shown == PhoneMode::Anywhere {
+    let has_browser_paragraph = !on && !managed && shown == PhoneMode::Anywhere;
+    if has_browser_paragraph {
         section = section.child(
             row()
                 .w_full()
-                .gap(8.0)
-                .px(10.0)
+                .key("phone-open-browser-paragraph")
+                // shell.css:25551–25563: a paragraph with the last control keeps its full
+                // measure, with the control to its right or wrapped on the next line.
+                .gap(l.t.px("space-5"))
+                .py(12.0)
                 .center_y()
-                .child(col().grow(1.0).child(text(OPEN_BROWSER_OFF).font(l.ty.body).color(l.c("text-secondary")).wrap()))
+                .justify_between()
+                .flex_wrap()
+                .child(note(&l, OPEN_BROWSER_OFF).key("phone-open-browser-words").max_w(f32::MAX))
                 .child(
-                    crate::look::controls::button(&l, "Open in your browser", crate::look::controls::Tone::Neutral, false)
-                        .key("phone-open-browser")
+                    phone_boxed(&l, "Open in your browser", anywhere.is_none()).key("phone-open-browser")
                         .on_press(open_in_browser),
                 ),
         );
@@ -1512,43 +1571,28 @@ pub(crate) fn section(s: &State, p: &Palette) -> El {
             .unwrap_or(if anywhere.connected { CONNECTED_RELAY } else { CONNECTING_RELAY });
         let mut side = col()
             .grow(1.0)
+            .min_w(0.0)
             .gap(8.0)
-            .child(text(status_line.to_owned()).key("phone-anywhere-status").role("status").font(l.ty.body).color(l.c("text-secondary")).wrap());
+            .child(note(&l, status_line).key("phone-anywhere-status").role("status"));
         let is_desk_code = anywhere.code.as_ref().is_some_and(|c| c.desk);
         if let Some(code) = &anywhere.code {
             let link = code.url.clone();
             if code.desk {
                 side = side
-                    .child(text(OPENING_IN_BROWSER).font(l.ty.body).color(l.c("text-secondary")).wrap())
+                    .child(note(&l, OPENING_IN_BROWSER))
                     .child(
                         row().child(
-                            text("Copy the link")
-                                .key("phone-copy")
-                                .font(l.ty.control)
-                                .color(l.c("text-primary"))
-                                .py(6.0)
-                                .px(10.0)
-                                .radius(l.t.px("radius-control"))
-                                .fill(l.c("bg-control"))
-                                .role("button")
+                            phone_boxed(&l, "Copy the link", false).key("phone-copy")
                                 .on_press_tx(move |_s: &mut State, tx| crate::reply_actions::request_copy(tx, link.clone())),
                         ),
                     );
             } else {
                 side = side
-                    .child(text(SCAN_ANYWHERE).font(l.ty.body).color(l.c("text-secondary")).wrap())
-                    .child(text(ANOTHER_COMPUTER).font(l.ty.body).color(l.c("text-secondary")).wrap())
+                    .child(note(&l, SCAN_ANYWHERE))
+                    .child(note(&l, ANOTHER_COMPUTER))
                     .child(
                         row().child(
-                            text("Copy the link")
-                                .key("phone-copy")
-                                .font(l.ty.control)
-                                .color(l.c("text-primary"))
-                                .py(6.0)
-                                .px(10.0)
-                                .radius(l.t.px("radius-control"))
-                                .fill(l.c("bg-control"))
-                                .role("button")
+                            phone_boxed(&l, "Copy the link", false).key("phone-copy")
                                 .on_press_tx(move |_s: &mut State, tx| crate::reply_actions::request_copy(tx, link.clone())),
                         ),
                     );
@@ -1556,15 +1600,7 @@ pub(crate) fn section(s: &State, p: &Palette) -> El {
         } else {
             side = side.child(
                 row().child(
-                    text("Pair a phone")
-                        .key("phone-pair")
-                        .font(l.ty.control)
-                        .color(l.c("text-primary"))
-                        .py(6.0)
-                        .px(10.0)
-                        .radius(l.t.px("radius-control"))
-                        .fill(l.c("bg-control"))
-                        .role("button"),
+                    phone_boxed(&l, "Pair a phone", false).key("phone-pair").on_press(pair_phone),
                 ),
             );
         }
@@ -1574,21 +1610,24 @@ pub(crate) fn section(s: &State, p: &Palette) -> El {
                     .w_full()
                     .gap(8.0)
                     .center_y()
-                    .child(col().grow(1.0).child(text(OPEN_BROWSER_ON).font(l.ty.body).color(l.c("text-secondary")).wrap()))
+                    .child(col().grow(1.0).child(note(&l, OPEN_BROWSER_ON)))
                     .child(
-                        crate::look::controls::button(&l, "Open in your browser", crate::look::controls::Tone::Neutral, false)
+                        phone_boxed(&l, "Open in your browser", false)
                             .key("phone-open-browser")
                             .on_press(open_in_browser),
                     ),
             );
         }
         if !anywhere.devices.is_empty() {
-            side = side.child(text(LOST_PHONE).font(l.ty.body).color(l.c("text-secondary")).wrap());
+            side = side.child(note(&l, LOST_PHONE));
         }
-        let mut body_row = row().w_full().gap(16.0).px(10.0);
+        if anywhere.devices.iter().any(|device| device.desk == Some(true)) {
+            side = side.child(note(&l, FULL_WINDOW).key("phone-full-window-note"));
+        }
+        let mut body_row = row().key("phone-pairing").w_full().gap(16.0).pt(12.0).flex_wrap().items_start();
         if let Some(code) = &anywhere.code
             && !code.desk
-            && let Some(qr_el) = qr_with_label(&code.url, QR_LABEL_ANYWHERE)
+            && let Some(qr_el) = settings_qr(&code.url, QR_LABEL_ANYWHERE)
         {
             body_row = body_row.child(qr_el);
         }
@@ -1596,32 +1635,37 @@ pub(crate) fn section(s: &State, p: &Palette) -> El {
 
         if !anywhere.devices.is_empty() {
             let now = chrono::Utc::now();
-            let mut list = col().w_full().gap(6.0).px(10.0).key("phone-devices").label("Paired phones".to_owned());
+            let mut list = col().w_full().pt(l.t.px("space-4"))
+                .key("phone-devices").role("list").label("Paired phones".to_owned());
+            list = list.child(el().w_full().h(1.0).fill(l.c("border-hairline")));
             for device in &anywhere.devices {
+                let id = device.id.clone();
+                let remove_id = id.clone();
+                let desk_on = device.desk == Some(true);
+                let desk_label = format!("Let {} open the full window", device.name);
                 list = list.child(
                     row()
                         .w_full()
-                        .gap(8.0)
-                        .center_y()
+                        .gap(l.t.px("space-4"))
+                        .py(l.t.px("space-3"))
+                        .center_y().flex_wrap().role("listitem")
                         .key(format!("phone-device-{}", device.id))
                         .child(
                             col()
-                                .grow(1.0)
+                                .grow(1.0).shrink().min_w(0.0).gap(2.0)
                                 .child(text(device.name.clone()).font(l.ty.control).color(l.c("text-primary")))
-                                .child(text(device_state(device, now)).font(l.ty.body).color(l.c("text-secondary")).wrap()),
+                                .child(text(device_state(device, now)).font(l.ty.body).color(l.c("text-muted")).wrap()),
                         )
-                        .child(
-                            text("Remove")
-                                .key(format!("phone-remove-{}", device.id))
-                                .font(l.ty.control)
-                                .color(l.c("text-primary"))
-                                .py(6.0)
-                                .px(10.0)
-                                .radius(l.t.px("radius-control"))
-                                .fill(l.c("bg-control"))
-                                .role("button"),
-                        ),
-                );
+                        .child(row().center_y().gap(8.0)
+                            .child(text("Full window").font(l.ty.control).color(l.c("text-secondary")))
+                            .child(crate::look::controls::switch(&l, desk_on, &desk_label, false)
+                                .key(format!("phone-desk-{}", device.id))
+                                .on_press(move |s: &mut State| set_full_window(s, &id))))
+                        .child(crate::look::controls::button(
+                            &l, "Remove", crate::look::controls::Tone::Neutral, false,
+                        ).key(format!("phone-remove-{}", device.id))
+                            .on_press(move |s: &mut State| remove_phone(s, &remove_id))),
+                ).child(el().w_full().h(1.0).fill(l.c("border-hairline")));
             }
             section = section.child(list);
         }
@@ -1636,7 +1680,7 @@ pub(crate) fn section(s: &State, p: &Palette) -> El {
         } else {
             (GITHUB_OFF_LEDE.to_owned(), GITHUB_OFF_NOTE, "Sign in with GitHub")
         };
-        let mut github_btn = crate::look::controls::button(&l, github_label, crate::look::controls::Tone::Neutral, !anywhere.connected)
+        let mut github_btn = phone_boxed(&l, github_label, !anywhere.connected)
             .key("phone-github-btn");
         if anywhere.connected {
             github_btn = if github_signed_in {
@@ -1645,88 +1689,61 @@ pub(crate) fn section(s: &State, p: &Palette) -> El {
                 github_btn.on_press(github_sign_in)
             };
         }
-        section = section.child(
-            row()
-                .w_full()
-                .gap(16.0)
-                .padding(10.0)
-                .center_y()
-                .key("phone-github")
-                .child(
-                    col()
-                        .grow(1.0)
-                        .gap(4.0)
-                        .child(text(github_lede).font(l.ty.body).color(l.c("text-primary")).wrap())
-                        .child(text(github_note).font(l.ty.body).color(l.c("text-secondary")).wrap()),
-                )
-                .child(github_btn),
-        );
+        section = section.child(col().w_full().pt(l.t.px("space-3")).child(setting_row(
+            "phone-github",
+            col().grow(1.0).shrink().min_w(0.0).gap(1.0)
+                .child(note(&l, github_lede))
+                .child(note(&l, github_note)),
+            github_btn,
+        )));
 
         if anywhere.devices.iter().any(|d| d.alerts) {
             let night_switch = crate::look::controls::switch(&l, anywhere.night_approvals, NIGHT_APPROVALS_LABEL, false)
-                .key("phone-night-approvals");
-            section = section.child(
-                row()
-                    .w_full()
-                    .gap(16.0)
-                    .padding(10.0)
-                    .center_y()
-                    .child(col().grow(1.0).child(text(NIGHT_APPROVALS_LEDE).font(l.ty.body).color(l.c("text-secondary")).wrap()))
-                    .child(night_switch),
-            );
+                .key("phone-night-approvals").on_press(set_night_approvals);
+            section = section.child(col().w_full().pt(l.t.px("space-3")).child(setting_row(
+                "phone-night", col().grow(1.0).shrink().child(note(&l, NIGHT_APPROVALS_LEDE)), night_switch,
+            )));
         }
     }
 
     if on && mode == PhoneMode::Wifi && let Some(url) = &phone.url {
-        let link = url.clone();
-        let mut side = col()
-            .grow(1.0)
-            .gap(8.0)
-            .child(
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .padding(10.0)
-                    .radius(l.t.px("radius-control"))
-                    .fill(l.c("bg-control"))
-                    .child(col().grow(1.0).child(text(url.clone()).key("phone-link").font(l.ty.mono).color(l.c("text-primary")).wrap_anywhere()))
-                    .child(
-                        text("Copy the link")
-                            .key("phone-copy")
-                            .font(l.ty.control)
-                            .color(l.c("text-secondary"))
-                            .py(4.0)
-                            .px(8.0)
-                            .radius(l.t.px("radius-control"))
-                            .hover(l.c("hover-surface"))
-                            .role("button")
-                            .on_press_tx(move |_s: &mut State, tx| crate::reply_actions::request_copy(tx, link.clone())),
-                    ),
-            );
-        if cfg!(windows) {
-            side = side.child(text(WINDOWS_ASKS).font(l.ty.body).color(l.c("text-secondary")).wrap());
-        }
-        side = side.child(text(ANYONE).font(l.ty.body).color(l.c("text-secondary")).wrap()).child(
-            row().child(
-                text("New code")
-                    .key("phone-new-code")
-                    .font(l.ty.control)
-                    .color(l.c("text-primary"))
-                    .py(6.0)
-                    .px(10.0)
-                    .radius(l.t.px("radius-control"))
-                    .fill(l.c("bg-control"))
-                    .role("button")
-                    .on_press(new_code),
-            ),
-        );
-        let mut code_row = row().w_full().gap(16.0).px(10.0);
-        if let Some(code) = qr_with_label(url, QR_LABEL_WIFI) {
+        let side = col().grow(1.0).min_w(0.0).gap(8.0)
+            .child(note(&l, WINDOWS_ASKS))
+            .child(note(&l, ANYONE))
+            .child(row().child(phone_boxed(&l, "New code", false)
+                .key("phone-new-code").on_press(new_code)));
+        let mut code_row = row().key("phone-pairing").w_full().gap(16.0).pt(12.0).flex_wrap().items_start();
+        if let Some(code) = settings_qr(url, QR_LABEL_WIFI) {
             code_row = code_row.child(code);
         }
         section = section.child(code_row.child(side));
     }
-    section
+    settings_box(&l, "phone-settings-box", section.child(phone_help(s, &l, has_browser_paragraph)))
+}
+
+fn phone_help(s: &State, l: &crate::look::controls::Look, after_paragraph: bool) -> El {
+    // shell.css:12435–12469, 13125–13130, 25755–25765: the in-box details summary.
+    let open = s.settings_panel.folds.is_open("phone");
+    let muted = l.c("text-muted");
+    let secondary = l.c("text-secondary");
+    let style = TextStyle { size: 12.0, line_height: 12.0 * 1.55, ..l.ty.body };
+    // The paragraph's 12px bottom margin collapses with details' 6px top margin on Electron.
+    let top = if after_paragraph { 0.0 } else { l.t.px("space-3") };
+    let mut help = col().w_full().pt(top).gap(l.t.px("space-3")).items_start().child(
+        row().key("how-it-works-phone").role("button").label("How it works").expanded(open)
+            .focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring")).gap(6.0).center_y().hover_group()
+            .child(text("›").w(10.0).font(style).color(muted).group_color(secondary)
+                .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }))
+            .child(text("How it works").font(style).color(muted).group_color(secondary))
+            .on_press(|s: &mut State| s.settings_panel.folds.toggle("phone")),
+    );
+    if open {
+        let paragraphs = crate::how_it_works::words("phone").iter()
+            .map(|words| text(*words).font(l.ty.body).color(muted).wrap());
+        help = help.child(col().key("how-it-works-phone-text").w_full()
+            .gap(l.t.px("space-3")).children(paragraphs));
+    }
+    help
 }
 
 /// General with the phone on: the link a phone on this Wi-Fi opens, and New code.
@@ -1746,6 +1763,10 @@ pub(super) fn light_scene(s: &mut State) {
     s.appearance = Some(false);
     s.settings_panel.theme = crate::workspace_settings::ThemeChoice::Light;
 }
+
+#[cfg(test)]
+#[path = "phone_settings_port_tests.rs"]
+mod phone_settings_port_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1784,8 +1805,6 @@ mod tests {
         let mut s = State::default();
         s.settings_panel.phone = Some(wifi);
         s.phone_anywhere = Some(anywhere);
-        // What each state says after the switch's one line is under its More (review change 6): read with it open.
-        s.settings_panel.folds.toggle("more-phone");
         let mut rt = rune::Runtime::new(
             s,
             |s, _| section(s, &Palette::new(true)),
@@ -1812,8 +1831,8 @@ mod tests {
         assert_eq!(lede(&settings(true, Some("http://192.168.1.20:47740/#k")), true), OFF);
         assert_eq!(
             OFF,
-            "Turn it on to check on your teammates from your phone, answer approval cards and send the next message."
-        );
+            "Off. Turn it on to check on your teammates from your phone, answer approval cards and send the next message."
+        ); // Electron PhoneSettings.tsx:108–109 includes the state.
         assert_eq!(
             NO_NETWORK,
             "On, but this computer is not on a network Locust can find. Connect it to your Wi-Fi, then turn this off and on again."
@@ -1825,7 +1844,7 @@ mod tests {
     }
 
     fn radio_active(e: &rune::ElementInfo) -> bool {
-        e.fill == crate::look::controls::Look::new(true).c("bg-selected")
+        e.fill == crate::look::controls::Look::new(true).c("segment-thumb") // Electron shell.css:3640–3645
     }
 
     #[test]
@@ -1857,7 +1876,7 @@ mod tests {
         let switch = by_key(&els, "phone-switch").expect("phone switch");
         assert!(switch_on(switch));
         let text = all_text(&els);
-        assert!(text.contains("From anywhere. Your phone reaches Locust"), "{text}");
+        assert!(text.contains("On, from anywhere. Your phone reaches Locust"), "{text}");
         assert!(text.contains("the relay passes along what it cannot read"), "{text}");
         let qr = by_key(&els, "phone-code").expect("QR code");
         assert_eq!(qr.label.as_deref(), Some("A code for your phone\u{2019}s camera. It pairs your phone with Locust."));
@@ -2127,6 +2146,7 @@ mod tests {
         );
         assert!(text.contains("Sign out of GitHub"), "{text}");
         assert!(text.contains("Open now \u{b7} signed in with GitHub"), "{text}");
+        assert!(text.contains("With Full window on, open app.locust.lol/desk"), "{text}");
     }
 
     struct FakeRelayLine {
@@ -2288,10 +2308,10 @@ mod tests {
     ) -> rune::Runtime<State> {
         let mut s = State::default();
         s.engine = Some(Kind::Native);
+        s.settings_panel.phone = Some(off_wifi());
         s.data = Some(store);
         s.settings_panel.open = true;
         s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::App);
-        s.settings_panel.folds.toggle("more-phone");
         // What a browser holding the window hears comes from a stand-in engine: the process's own is shared by every
         // test running beside this one, and their cards would be told (and withdrawn) here.
         s.phone_anywhere_link.desk_engine = Some(Arc::new(|| (Vec::new(), Vec::new())));
@@ -2548,8 +2568,10 @@ mod tests {
             last.clone(),
         ];
         relay.push_frame(serde_json::json!({ "t": "letter", "item": last }));
+        // The card shows before the cursor is saved: wait for both, or the cursor check races the save.
         pump_until(&mut rt, "native Scout cards from the phone receiver", |s| {
             s.scout.state.as_ref().is_some_and(|st| st.cards.iter().any(|card| card.fact.said == "New valid result"))
+                && saved_away(&store)["cursor"] == "0000000000015-aaaaaaaa"
         });
         let scout = &rt.state.scout.host.as_ref().unwrap().scout;
         assert_eq!(scout.state().cards.len(), 2);
@@ -2896,6 +2918,21 @@ mod tests {
             })
             .filter(|said| said["kind"] == "desk")
             .collect()
+    }
+
+    #[test]
+    fn the_night_approvals_switch_turns_them_on_and_off_again_through_the_live_link() {
+        let (_root, store) = temp_store("night");
+        let relay = FakeRelay::new();
+        let mut rt = headless_phone_window(store, &relay);
+        click_key(&mut rt, "phone-switch");
+        pump_until(&mut rt, "connected", |s| s.phone_anywhere.as_ref().is_some_and(|a| a.enabled && a.connected));
+        assert!(!rt.state.phone_anywhere.as_ref().unwrap().night_approvals);
+        set_night_approvals(&mut rt.state);
+        assert!(rt.state.phone_anywhere.as_ref().unwrap().night_approvals, "the first press turns them on");
+        assert!(rt.state.phone_anywhere_link.live.as_ref().unwrap().settings().night_approvals);
+        set_night_approvals(&mut rt.state);
+        assert!(!rt.state.phone_anywhere.as_ref().unwrap().night_approvals, "the second press turns them off");
     }
 
     #[test]
@@ -3337,7 +3374,7 @@ mod tests {
         });
         assert!(rt.state.phone_anywhere.as_ref().and_then(|a| a.code.as_ref()).is_some());
         let text = all_text(&rt.elements());
-        assert!(text.contains("From anywhere. Your phone reaches Locust"), "{text}");
+        assert!(text.contains("On, from anywhere. Your phone reaches Locust"), "{text}");
         assert!(text.contains("Connected to Locust\u{2019}s relay."), "{text}");
 
         // Switch OFF in the headless window: drops PhoneAnywhere and updates State to off.

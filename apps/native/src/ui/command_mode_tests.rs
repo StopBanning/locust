@@ -25,9 +25,9 @@ impl Drop for Dir {
     }
 }
 
+// case: shows command mode in the box, and Escape leaves it
 #[test]
 fn shows_command_mode_in_the_box_and_escape_leaves_it() {
-    // case: shows command mode in the box, and Escape leaves it
     let mut s = State::default();
     s.draft.replace_text("!echo hello");
     let rt = drawn(s);
@@ -50,9 +50,9 @@ fn shows_command_mode_in_the_box_and_escape_leaves_it() {
     assert!(!words(&rt).iter().any(|w| w.contains("Command mode")), "the note goes with the mark");
 }
 
+// case: shows the person's command, its output and its exit code, and Stop only while it runs
 #[test]
 fn shows_the_persons_command_its_output_and_its_exit_code_and_stop_only_while_it_runs() {
-    // case: shows the person's command, its output and its exit code, and Stop only while it runs
     let dir = Dir(std::env::temp_dir().join(format!("locust-command-mode-{}-{}", std::process::id(), locust_core::invariants::unique_nanos())));
     std::fs::create_dir_all(&dir.0).unwrap();
     let mut s = State::default();

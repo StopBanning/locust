@@ -162,6 +162,8 @@ pub mod cli_sessions;
 pub mod door;
 pub mod door_cloud;
 pub mod door_tools;
+pub mod mid_turn;
+pub mod app_queue;
 pub mod door_routines;
 pub mod edit_check;
 pub mod engine;

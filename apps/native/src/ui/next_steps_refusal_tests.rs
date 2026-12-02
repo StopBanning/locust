@@ -29,15 +29,18 @@ fn next_steps_refuse_without_losing_the_suggestion_or_the_persons_draft() {
     assert_eq!(rt.state.draft.text, "My unfinished draft.", "Do it here must keep the draft when refused");
     assert!(rt.state.next_steps_gone.is_empty() && rt.state.flight.is_none());
 
+    // The turn starts before the window draws again (Thread.tsx:1853 draws no cards while it runs): Start, pressed on
+    // the card drawn a moment before, starts nothing.
     rt.update(|s, _| {
         s.route_can_run = true;
         s.ledger.as_mut().unwrap().snapshot.running = true;
     });
-    rt.frame(0.05);
     press(&mut rt, "next-step-start-");
     assert_eq!(rt.state.draft.text, "My unfinished draft.", "Start while busy leaves the draft alone");
     assert!(rt.state.ledger.is_some() && rt.state.next_steps_gone.is_empty() && rt.state.flight.is_none());
 
+    rt.update(|s, _| s.ledger.as_mut().unwrap().snapshot.running = false);
+    rt.frame(0.05);
     press(&mut rt, "next-step-away-");
     assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("1 suggested task")));
     assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Tell people in What's new")));

@@ -1,10 +1,22 @@
 //! Settings › Your own models (Electron `OwnModels.tsx`, 0.357): each model kept, with what it is and where, whether a
 //! key is kept, and Uses tools or Chat only; and the form that adds one. The key field is masked, goes straight to the
-//! operating system's protection, and is cleared once added; the window never sees it again. Test (asking the endpoint
-//! what it serves) remains: this window has no network client yet.
+//! operating system's protection, and is cleared once added; the window never sees it again. Test reads what the
+//! endpoint serves and whether the model takes tools, before or after it is kept.
 
 use super::*;
+use locust_core::endpoint_test::{self, Fetch, Tested};
 use locust_core::own_models::PublicOwnModel;
+use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
+
+// OwnModels.tsx:25,99,219. A rejected host call is not an endpoint answer.
+const TESTING: &str = "Testing… A model that is starting up can take a minute to answer.";
+const KEPT_TEST_REJECTED: &str = "That model could not be tested. It is kept as it was.";
+const DRAFT_TEST_REJECTED: &str = "That model could not be tested. Nothing was added.";
+const TEST_REFUSED: &str = "That model could not be tested.";
+
+type Probe = Latest<Result<Tested, String>>;
 
 #[derive(Default)]
 pub(super) struct Card {
@@ -17,50 +29,127 @@ pub(super) struct Card {
     /// What the last change said, and whether it went well.
     pub said: Option<(String, bool)>,
     /// What Test said for each kept model, and whether it went well.
-    pub tested: std::collections::HashMap<String, (String, bool)>,
+    pub tested: HashMap<String, (String, bool)>,
+    pending_kept: HashMap<String, Probe>,
+    pending_draft: Option<Probe>,
+    waker: Option<Waker>,
+    #[cfg(test)]
+    fetch: Option<Arc<dyn Fetch>>,
 }
 
-/// Test's answer for one kept model.
-pub(super) type TestAnswer = (String, locust_core::endpoint_test::Tested);
+impl Card {
+    pub(super) fn set_waker(&mut self, waker: Waker) {
+        self.waker = Some(waker);
+    }
 
-static FETCH: std::sync::Mutex<Option<std::sync::Arc<dyn locust_core::endpoint_test::Fetch>>> = std::sync::Mutex::new(None);
+    fn job(&self) -> Probe {
+        self.waker.clone().map_or_else(Probe::default, Probe::new)
+    }
 
-fn fetch() -> std::sync::Arc<dyn locust_core::endpoint_test::Fetch> {
-    FETCH.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(|| std::sync::Arc::new(locust_core::endpoint_test::Curl))
+    fn fetch(&self) -> Arc<dyn Fetch> {
+        #[cfg(test)]
+        if let Some(fetch) = &self.fetch {
+            return fetch.clone();
+        }
+        Arc::new(endpoint_test::Curl)
+    }
+}
+
+pub(super) fn seed_testing_reference(s: &mut State, id: &str) {
+    s.own_models.pending_kept.insert(id.into(), Probe::default());
+    s.own_models.tested.insert(id.into(), (TESTING.into(), true));
 }
 
 #[cfg(test)]
-pub(super) fn use_fetch(f: std::sync::Arc<dyn locust_core::endpoint_test::Fetch>) {
-    *FETCH.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
+pub(super) fn use_fetch(s: &mut State, fetch: Arc<dyn Fetch>) {
+    s.own_models.fetch = Some(fetch);
 }
 
-/// Ask the endpoint what it serves and whether it takes tools, off the window's thread.
-fn test(s: &mut State, own_id: String) {
-    let Some(models) = store(s) else { return };
-    let Some(kept) = s.own_models.models.iter().find(|m| m.own_id == own_id).cloned() else { return };
-    s.own_models.tested.insert(own_id.clone(), (locust_core::endpoint_test::TESTING.into(), true));
-    let fetch = fetch();
-    s.own_models_job.request((models, kept, own_id, fetch), |(models, kept, own_id, fetch)| {
-        let route = locust_core::own_models::own_route_model(&kept.own_id, &kept.model);
-        let key = match models.provider_for(&route) {
-            Ok(Some((_, provider))) => provider.api_key,
-            Ok(None) => None,
-            Err(why) => return (own_id, locust_core::endpoint_test::Tested { ok: false, said: why, tools: None }),
-        };
-        let tested = locust_core::endpoint_test::test_own_endpoint(&kept.base_url, &kept.model, key.as_deref(), fetch.as_ref());
-        (own_id, tested)
-    });
-}
-
-/// Test's answer: said beside the model, and a model found to take tools or not set to match.
-pub(super) fn poll(s: &mut State) -> bool {
-    let Some((own_id, tested)) = s.own_models_job.take() else { return false };
-    if let (Some(tools), Some(models)) = (tested.tools, store(s)) {
-        let _ = models.set_chat_only(&own_id, !tools);
+fn test_kept(s: &mut State, own_id: String) {
+    let card = &mut s.own_models;
+    if card.pending_kept.contains_key(&own_id) {
+        return;
     }
-    s.own_models.tested.insert(own_id, (tested.said, tested.ok));
-    reload(s);
-    true
+    let Some(kept) = card.models.iter().find(|m| m.own_id == own_id).cloned() else { return };
+    let Some(models) = store(s) else { return };
+    let card = &mut s.own_models;
+    let job = card.job();
+    let fetch = card.fetch();
+    card.tested.insert(own_id.clone(), (TESTING.into(), true));
+    job.request((models, kept, fetch), |(models, kept, fetch)| {
+        catch_unwind(AssertUnwindSafe(|| {
+            let route = locust_core::own_models::own_route_model(&kept.own_id, &kept.model);
+            let Some((_, provider)) = models.provider_for(&route).map_err(|_| TEST_REFUSED.to_owned())? else {
+                return Err("That model is no longer kept.".into());
+            };
+            let result = endpoint_test::test_own_endpoint(
+                &kept.base_url, &kept.model, provider.api_key.as_deref(), fetch.as_ref(),
+            );
+            if let Some(tools) = result.tools
+                && kept.chat_only == tools
+            {
+                models.set_chat_only(&kept.own_id, !tools).map_err(|_| TEST_REFUSED.to_owned())?;
+            }
+            Ok(result)
+        })).unwrap_or_else(|_| Err(KEPT_TEST_REJECTED.into()))
+    });
+    card.pending_kept.insert(own_id, job);
+}
+
+fn test_draft(s: &mut State) {
+    let card = &mut s.own_models;
+    let (address, model) = (card.address.text.trim(), card.model.text.trim());
+    if address.is_empty() || model.is_empty() || card.pending_draft.is_some() {
+        return;
+    }
+    let address = locust_core::own_models::own_model_address(address);
+    let model = locust_core::own_models::own_model_id(model);
+    let key = card.key.text.trim();
+    let key = (!key.is_empty()).then(|| key.to_owned());
+    let fetch = card.fetch();
+    let job = card.job();
+    card.said = Some((TESTING.into(), true));
+    job.request((address, model, key, fetch), |(address, model, key, fetch)| {
+        let (Some(address), Some(model)) = (address, model) else {
+            return Err("Fill in the address and the model first.".into());
+        };
+        catch_unwind(AssertUnwindSafe(|| endpoint_test::test_own_endpoint(&address, &model, key.as_deref(), fetch.as_ref())))
+            .map_err(|_| DRAFT_TEST_REJECTED.into())
+    });
+    card.pending_draft = Some(job);
+}
+
+fn words(answer: Result<Tested, String>) -> (String, bool) {
+    match answer {
+        Ok(result) => (result.said, result.ok),
+        Err(said) => (said, false),
+    }
+}
+
+/// Take read-only Test replies. No typed model is added by Test.
+pub(super) fn poll(s: &mut State) -> bool {
+    let card = &mut s.own_models;
+    let mut changed = false;
+    if let Some(answer) = card.pending_draft.as_ref().and_then(Probe::take) {
+        card.pending_draft = None;
+        if let Ok(result) = &answer
+            && let Some(tools) = result.tools
+        {
+            card.chat_only = !tools;
+        }
+        card.said = Some(words(answer));
+        changed = true;
+    }
+    let mut reload_kept = false;
+    card.pending_kept.retain(|id, job| {
+        let Some(answer) = job.take() else { return true };
+        reload_kept |= answer.as_ref().is_ok_and(|result| result.tools.is_some());
+        card.tested.insert(id.clone(), words(answer));
+        changed = true;
+        false
+    });
+    if reload_kept { reload(s); }
+    changed
 }
 
 fn store(s: &State) -> Option<locust_core::own_models::OwnModels> {
@@ -103,46 +192,61 @@ fn host_of(base_url: &str) -> String {
     base_url.split("://").nth(1).unwrap_or(base_url).split('/').next().unwrap_or(base_url).to_owned()
 }
 
-fn field(l: &crate::look::controls::Look, edit: &TextEdit, key: &str, label: &str, placeholder: &str, pick: fn(&mut State) -> &mut TextEdit) -> El {
-    col()
-        .gap(4.0)
-        .grow(1.0)
-        .child(text(label.to_owned()).font(type_::LABEL).color(l.c("text-muted")))
-        .child(
-            text_input(edit, l.ty.body)
-                .key(key.to_owned())
-                .single_line()
-                .label(label.to_owned())
-                .placeholder(placeholder, l.c("text-muted"))
-                .w_full()
-                .h(32.0)
-                .padding(6.0)
-                .radius(6.0)
-                .fill(l.c("bg-control"))
-                .color(l.c("text-primary"))
-                .on_edit(pick),
-        )
+fn field(
+    l: &crate::look::controls::Look, edit: &TextEdit, key: &str, label: &str, placeholder: &str,
+    pick: fn(&mut State) -> &mut TextEdit,
+) -> El {
+    // OwnModels.tsx:148–188 and shell.css .lc-fieldlabel, .lc-input. Only Name uses the reading face.
+    let caption = rune::TextStyle { weight: 600.0, ..type_::BODY };
+    let face = if label == "Name" { l.ty.control } else { l.ty.control.mono() };
+    let input = text_input(edit, face)
+        .key(key.to_owned())
+        .single_line()
+        .label(label.to_owned())
+        .placeholder(placeholder, l.c("text-muted"))
+        .w_full()
+        .h(34.0)
+        .px(12.0)
+        .radius(l.t.px("radius-button"))
+        .fill(l.c("bg-raised"))
+        .border(1.0, l.c("border-card"))
+        .focus_within_ring(1.0, -1.0, l.c("focus-edge"))
+        .focus_within_glow(3.0, l.c("focus-glow"))
+        .color(l.c("text-primary"))
+        .on_edit(pick);
+    col().w_full().gap(l.t.px("space-2")).min_w(0.0)
+        .child(text(label.to_owned()).font(caption).color(l.c("text-secondary")))
+        .child(if label == "Key" { input.secure() } else { input })
 }
 
 pub(super) fn section(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let card = &s.own_models;
-    let mut out = col().w_full().gap(10.0).padding(10.0).key("own-models");
-    for kept in &card.models {
+    let mut out = col().w_full().gap(l.t.px("space-4")).key("own-models");
+    let mut kept_rows = col().w_full().mt(4.0);
+    let name_style = rune::TextStyle { weight: 600.0, ..l.ty.control };
+    for (index, kept) in card.models.iter().enumerate() {
+        if index > 0 {
+            kept_rows = kept_rows.child(el().w_full().h(1.0).fill(l.c("text-primary").alpha(0.08)));
+        }
         let (id, id2, name) = (kept.own_id.clone(), kept.own_id.clone(), kept.name.clone());
         let meta = format!("{} \u{b7} {} \u{b7} {}{}", kept.model, host_of(&kept.base_url), if kept.has_key { "key kept" } else { "no key" }, if kept.chat_only { " \u{b7} chat only" } else { "" });
         let tested = card.tested.get(&kept.own_id).cloned();
         let chat_only = kept.chat_only;
-        out = out.child(
+        kept_rows = kept_rows.child(
             row()
                 .w_full()
-                .gap(12.0)
+                .min_h(44.0)
+                .py(11.0)
+                .gap(l.t.px("space-3"))
                 .center_y()
                 .key(format!("own-model-{}", kept.own_id))
                 .child({
-                    let mut words = col().grow(1.0).gap(2.0).child(text(kept.name.clone()).font(l.ty.control).color(l.c("text-primary"))).child(text(meta).font(type_::LABEL.mono()).color(l.c("text-secondary")).wrap_anywhere());
+                    let mut words = col().grow(1.0).min_w(0.0).gap(2.0)
+                        .child(text(kept.name.clone()).font(name_style).color(l.c("text-primary")))
+                        .child(text(meta).font(l.ty.mono).color(l.c("text-muted")).truncate());
                     if let Some((said, good)) = tested {
-                        words = words.child(text(said).font(type_::LABEL).color(if good { l.c("text-secondary") } else { l.c("amber-text") }).wrap().key(format!("own-model-said-{}", kept.own_id)));
+                        words = words.child(text(said).font(type_::BODY).color(if good { l.c("text-secondary") } else { l.c("amber-text") }).wrap().key(format!("own-model-said-{}", kept.own_id)));
                     }
                     words
                 })
@@ -156,12 +260,8 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                 }))
                 .child({
                     let id = kept.own_id.clone();
-                    let busy = card.tested.get(&kept.own_id).is_some_and(|(said, _)| said == locust_core::endpoint_test::TESTING);
-                    crate::look::controls::button(&l, "Test", crate::look::controls::Tone::Neutral, busy).key(format!("own-model-test-{}", kept.own_id)).on_press(move |s: &mut State| {
-                        if !s.own_models_job.is_pending() {
-                            test(s, id.clone());
-                        }
-                    })
+                    crate::look::controls::button(&l, "Test", crate::look::controls::Tone::Neutral, card.pending_kept.contains_key(&id))
+                        .key(format!("own-model-test-{}", kept.own_id)).on_press(move |s: &mut State| test_kept(s, id.clone()))
                 })
                 .child(crate::look::controls::button(&l, "Remove", crate::look::controls::Tone::Neutral, false).key(format!("own-model-remove-{}", kept.own_id)).label(format!("Remove {name}")).on_press(move |s: &mut State| {
                     if let Some(models) = store(s)
@@ -173,52 +273,48 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                 })),
         );
     }
+    if !card.models.is_empty() {
+        out = out.child(kept_rows);
+    }
     let filled = !card.name.text.trim().is_empty() && !card.model.text.trim().is_empty() && !card.address.text.trim().is_empty();
-    out = out
-        .child(row().w_full().gap(10.0).child(field(&l, &card.name, "own-model-name", "Name", "Acme Chat", |s| &mut s.own_models.name)).child(field(&l, &card.model, "own-model-model", "Model", "acme-70b", |s| &mut s.own_models.model)))
+    let mut form = col().key("own-model-form").w_full().gap(l.t.px("space-3"))
+        .px(l.t.px("space-5") + 1.0).py(l.t.px("space-4") + 1.0).radius(l.t.px("radius-card"))
+        .fill(l.c("bg-raised")).border(1.0, l.c("border-card"))
+        .child(row().w_full().gap(l.t.px("space-4"))
+            .child(field(&l, &card.name, "own-model-name", "Name", "Acme Chat", |s| &mut s.own_models.name).grow(1.0))
+            .child(field(&l, &card.model, "own-model-model", "Model", "acme-70b", |s| &mut s.own_models.model).grow(1.0)))
         .child(field(&l, &card.address, "own-model-address", "Address", "https://llm.example.com/v1", |s| &mut s.own_models.address))
-        .child(
-            col()
-                .gap(4.0)
-                .child(text("Key").font(type_::LABEL).color(l.c("text-muted")))
-                .child(
-                    text_input(&card.key, l.ty.body)
-                        .key("own-model-key")
-                        .single_line()
-                        .secure()
-                        .label("Key")
-                        .placeholder("Leave empty if it asks for none", l.c("text-muted"))
-                        .w_full()
-                        .h(32.0)
-                        .padding(6.0)
-                        .radius(6.0)
-                        .fill(l.c("bg-control"))
-                        .color(l.c("text-primary"))
-                        .on_edit(|s: &mut State| &mut s.own_models.key),
-                ),
-        )
+        .child(field(&l, &card.key, "own-model-key", "Key", "Leave empty if it asks for none",
+            |s| &mut s.own_models.key))
         .child(
             row()
                 .w_full()
-                .gap(12.0)
-                .center_y()
+                .gap(l.t.px("space-3"))
+                .items_start()
                 .child(crate::look::controls::switch(&l, !card.chat_only, "Uses tools", false).key("own-model-new-tools").on_press(|s: &mut State| s.own_models.chat_only = !s.own_models.chat_only))
                 .child(
                     col()
                         .grow(1.0)
                         .gap(2.0)
-                        .child(text(if card.chat_only { "Chat only" } else { "Uses tools" }).font(l.ty.control).color(l.c("text-primary")))
+                        .child(text(if card.chat_only { "Chat only" } else { "Uses tools" }).font(name_style).color(l.c("text-primary")))
                         .child(
                             text(if card.chat_only {
                                 "Its teammates talk with it, and it reads and changes no files. For a model that cannot take tools."
                             } else {
                                 "It may read and change files in the project, as other models do. Test turns this off if it cannot."
                             })
-                            .font(type_::LABEL)
-                            .color(l.c("text-secondary"))
+                            .font(type_::BODY)
+                            .color(l.c("text-muted"))
                             .wrap(),
                         ),
                 )
+        )
+        .child(
+            row().key("own-model-actions").w_full().justify_end().gap(l.t.px("space-3"))
+                .child(crate::look::controls::button(
+                    &l, "Test", crate::look::controls::Tone::Neutral,
+                    card.model.text.trim().is_empty() || card.address.text.trim().is_empty() || card.pending_draft.is_some(),
+                ).key("own-model-test-draft").on_press(test_draft))
                 .child(crate::look::controls::primary_button(&l, "Add model", !filled).key("own-model-add").on_press(|s: &mut State| {
                     if !s.own_models.name.text.trim().is_empty() && !s.own_models.model.text.trim().is_empty() && !s.own_models.address.text.trim().is_empty() {
                         add(s);
@@ -226,7 +322,12 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                 })),
         );
     if let Some((words, good)) = &card.said {
-        out = out.child(text(words.clone()).font(l.ty.body).color(if *good { l.c("text-secondary") } else { l.c("amber-text") }).wrap().key("own-model-said"));
+        form = form.child(text(words.clone()).font(type_::BODY).color(if *good { l.c("text-secondary") } else { l.c("amber-text") })
+            .wrap().key("own-model-said").role("status"));
     }
-    out
+    out.child(form)
 }
+
+#[cfg(test)]
+#[path = "own_model_port_tests.rs"]
+mod own_model_port_tests;

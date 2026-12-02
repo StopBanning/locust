@@ -678,6 +678,9 @@ pub(super) fn nobodys_conversation_scene(s: &mut State) {
 
 pub(super) fn thread_rich_scene(s: &mut State) {
     ledger_scene(s, true, false);
+    // Three seconds before the clock the live row reads (messages::wall_now_ms), so a picture test that pins that
+    // clock always draws "3s", as Electron's thread-rich does.
+    let began = chrono::DateTime::from_timestamp_millis(crate::messages::wall_now_ms() - 3_000).unwrap_or_default().to_rfc3339();
     let mut transcript = ledger::Transcript::default();
     let rows = [
         ("run.started", serde_json::json!({})),
@@ -718,13 +721,29 @@ pub(super) fn thread_rich_scene(s: &mut State) {
             serde_json::json!({"itemId":"helper","name":"Agent","output":"The synthetic fixture contains one passing check."}),
         ),
     ];
-    let records = rows.into_iter().enumerate().map(|(n,(kind,payload))| serde_json::json!({"event":{"sequence":n,"type":kind,"occurredAt":"2026-01-01T00:00:00Z","payload":payload}})).collect();
+    let events: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|(kind, payload)| serde_json::json!({"type": kind, "occurredAt": began, "payload": payload}))
+        .collect();
+    let records = rows
+        .into_iter()
+        .enumerate()
+        .map(|(n, (kind, payload))| serde_json::json!({"event":{"sequence":n,"type":kind,"occurredAt":began,"payload":payload}}))
+        .collect();
     transcript.apply(records);
     if let Some(pane) = s.ledger.as_mut() {
         pane.items = vec![ledger::Item::User("Inspect this synthetic fixture.".into())];
         pane.items.extend(transcript.items);
         pane.snapshot.items = pane.items.clone();
+        pane.snapshot.live = locust_core::thread_view::live_line_in(&events, true, &began, false, None, false);
     }
+    // Same running state as Electron's `thread-rich` fixture (`scripts/electron-refs.mjs:325-329`): this window's
+    // own live turn at the open tip, so the composer draws Electron's Stop disc while `s.demo` stays true.
+    s.own_turn = Some(OwnTurn {
+        conversation: "synthetic-ledger".into(),
+        tip: Some("synthetic-ledger".into()),
+        before: None,
+    });
 }
 /// A turn shaped like Claude's own app: words, a step that took two screenshots, words, a step with a failed command
 /// and one more screenshot, words. Its pictures are whatever PNGs sit in `<temp>/locust-scene-pictures` as `a.png`,
@@ -1450,6 +1469,10 @@ mod live_scenes_tests;
 #[cfg(test)]
 #[path = "thread_stop_scene_tests.rs"]
 mod thread_stop_scene_tests;
+
+#[cfg(test)]
+#[path = "thread_rich_running_tests.rs"]
+mod thread_rich_running_tests;
 
 /// The words of the `thread-next` scene's reply: a finished answer that ends in two suggested tasks, the second with a
 /// brief long enough to be cut at two lines. scripts/electron-refs.mjs's `thread-next` turn carries the same words.

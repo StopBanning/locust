@@ -82,6 +82,18 @@ fn keep(store: &Store, key: &str, value: Value) -> Result<(), String> {
     store.save_json(FILE, &settings)
 }
 
+/// The Settings reader can name an unavailable profile. Like Electron main/index.ts:4817–4828,
+/// a missing file, an old profile or a default voice is not a failure.
+pub fn read_chosen_voice(store: &Store) -> Result<Option<String>, String> {
+    let path = store.check(&store.root().join(FILE)).map_err(|e| e.to_string())?;
+    let value: Value = match std::fs::read(path) {
+        Ok(body) => serde_json::from_slice(&body).unwrap_or(Value::Null),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Value::Null,
+        Err(error) => return Err(error.to_string()),
+    };
+    Ok(value["voice"].as_str().filter(|voice| crate::voice_call_rules::is_voice(voice)).map(str::to_owned))
+}
+
 pub fn chosen_voice(store: &Store) -> Option<String> {
     settings(store)["voice"]
         .as_str()

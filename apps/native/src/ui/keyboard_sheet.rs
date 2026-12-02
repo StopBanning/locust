@@ -6,16 +6,11 @@ use crate::keyboard_shortcuts::{SHEET_TITLE, keycaps, keys_on, lacking_note, sho
 #[derive(Default)]
 pub(super) struct Panel {
     pub open: bool,
-}
-
-fn button(label: impl Into<String>, p: &Palette) -> El {
-    text(label.into())
-        .font(type_::LABEL)
-        .color(p.secondary)
-        .padding(7.0)
+    generation: u64,
 }
 
 pub(super) fn open(s: &mut State) {
+    s.keyboard_sheet.generation = s.keyboard_sheet.generation.wrapping_add(1);
     s.keyboard_sheet.open = true;
 }
 
@@ -25,7 +20,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
     } else {
         "other"
     };
-    view_on(s, p, platform)
+    view_on(s, p, platform).key("keyboard-sheet-boundary")
 }
 
 /// Keycaps.tsx `isChord`: a hint that is a chord to press ("Ctrl 1", "Cmd+/"), not words about the action ("every agent
@@ -86,81 +81,105 @@ pub(super) fn caps(keys: &str, mac: bool, at: String, p: &Palette) -> El {
 }
 
 /// The sheet with `platform`'s keys (KeyboardSheet's `platform`): a Mac says Cmd and Option, in its own marks.
-pub(super) fn view_on(_s: &State, p: &Palette, platform: &str) -> El {
-    let mut body = col().w_full().gap(10.0).padding(16.0);
-    body = body.child(
-        row()
-            .w_full()
-            .center_y()
-            .child(
-                text(SHEET_TITLE.to_owned())
-                    .font(type_::TITLE)
-                    .color(p.text)
-                    .grow(1.0),
-            )
-            .child(button("Close", p).on_press(|s: &mut State| s.keyboard_sheet.open = false)),
-    );
+pub(super) fn view_on(s: &State, p: &Palette, platform: &str) -> El {
+    use crate::look::{controls::{Look, glyph}, icons};
 
+    let l = Look::new(p.dark);
+    let generation = s.keyboard_sheet.generation;
+    // KeyboardSheet.tsx:28–33. shell.css:10719–10783.
+    let header = row()
+        .key("keyboard-head")
+        .w_full()
+        .h(56.0)
+        .pl(20.0)
+        .pr(12.0)
+        .gap(10.0)
+        .center_y()
+        .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
+        .child(text(SHEET_TITLE.to_owned()).key("keyboard-title")
+            .font(type_::HEADING_1.lh(15.0 * type_::LEADING).tracking(-0.15)).color(l.c("text-name")))
+        .child(rune::spacer())
+        .child(el()
+            .key("keyboard-close")
+            .role("button")
+            .label("Close shortcuts")
+            .focusable(true)
+            .size(28.0, 28.0)
+            .radius(l.t.px("radius-button"))
+            .hover_group()
+            .hover(l.c("hover-surface-strong"))
+            .press(l.c("lime-tint-strong"))
+            .center()
+            .child(glyph(&l, &icons::CLOSE, 14.0, Some(l.c("text-muted"))).key("keyboard-close-icon").group_color(l.c("text-primary")))
+            .on_press(move |s: &mut State| close(s, generation)));
+
+    // .lc-dialog__body, .lc-shortcuts__body and group rules (shell.css:10785–10794, 25164–25173).
+    let mut body = col().key("keyboard-body").w_full().gap(16.0).padding(18.0);
     for (group, rows) in shortcut_groups() {
-        body = body.child(
-            text(group.label().to_owned())
-                .font(type_::TITLE)
-                .color(p.text),
-        );
+        let mut list = col().key(format!("keyboard-list-{}", group.label())).w_full().gap(4.0);
         for (i, shortcut) in rows.into_iter().enumerate() {
             let keys = keys_on(shortcut.keys, platform, shortcut.control_on_mac);
             let at = format!("keys-{}-{i}", group.label());
-            let mut line = col().w_full().gap(2.0).padding(6.0);
-            line = line.child(
-                row()
-                    .w_full()
-                    .gap(12.0)
-                    .child(caps(&keys, platform == "darwin", at, p).w(220.0))
-                    .child(
-                        text(shortcut.does.to_owned())
-                            .font(type_::LABEL)
-                            .color(p.secondary)
-                            .grow(1.0)
-                            .wrap(),
-                    ),
-            );
-            if let Some(note) = lacking_note(shortcut.native) {
-                line = line.child(
-                    row().w_full().child(col().w(232.0)).child(
-                        text(note.to_owned())
-                            .font(type_::LABEL)
-                            .color(p.muted)
-                            .grow(1.0)
-                            .wrap(),
-                    ),
-                );
-            }
-            body = body.child(line);
+            let action = text(shortcut.does.to_owned())
+                .font(type_::BODY_INHERITED.lh(13.5 * type_::LEADING))
+                .color(l.c("text-primary"))
+                .shrink()
+                .wrap();
+            let line = row().key(format!("keyboard-row-{}-{i}", group.label()))
+                .w_full().min_h(26.0).gap(16.0).center_y().justify_between()
+                .child(action)
+                .child(caps(&keys, platform == "darwin", at, p).shrink());
+            // The native reference already promises to distinguish shortcuts not bound here
+            // (PARITY.md; keyboard_sheet_tests::groups_them_for_a_person_and_every_row_is_a_key_the_code_actually_handles).
+            let entry = if let Some(note) = lacking_note(shortcut.native) {
+                col().w_full().child(line).child(text(note.to_owned()).font(type_::LABEL).color(p.muted))
+            } else {
+                line
+            };
+            list = list.child(entry);
         }
+        body = body.child(col().key(format!("keyboard-group-{}", group.label())).w_full().gap(6.0)
+            .child(text(group.label().to_owned()).font(type_::GROUP_LABEL.lh(12.0 * type_::LEADING))
+                .color(l.c("text-secondary")))
+            .child(list));
     }
 
-    col()
+    // .lc-dialog and .lc-shortcuts (shell.css:10705–10717, 25163). The scrim is still the window's own.
+    let mut frame = col()
         .key("keyboard-sheet")
-        .w(720.0)
-        .h(780.0)
-        .radius(10.0)
-        .fill(p.raised)
-        .border(1.0, p.hairline)
-        .child(
-            col()
-                .w_full()
-                .h_full()
-                .scroll(ScrollSpec {
-                    stick_bottom: false,
-                })
-                .child(body),
-        )
+        .role("dialog")
+        .label(SHEET_TITLE)
+        .w_full()
+        .max_w(540.0)
+        .shrink()
+        .min_h(0.0)
+        .radius(14.0)
+        .clip_rounded(14.0)
+        .fill(l.c("bg-raised-2"))
+        .border(1.0, l.c("dialog-edge"))
+        .border_layout()
+        .box_shadow(rune::Shadow { y: 1.0, color: l.c("dialog-highlight"), inset: true, ..rune::Shadow::default() });
+    for shadow in l.t.shadows("shadow-palette") {
+        frame = frame.box_shadow(shadow);
+    }
+    // Keep focus and outside dismissal on the inner frame, not on this sizing box.
+    col().w_full().h_full().padding(l.t.px("space-8") / 2.0).center().child(frame
+        .modal(false, move |s: &mut State| close(s, generation))
+        .child(header)
+        .child(col().key("keyboard-scroll").w_full().min_h(0.0).shrink()
+            .scroll(ScrollSpec { stick_bottom: false }).child(body)))
+}
+
+fn close(s: &mut State, generation: u64) {
+    if s.keyboard_sheet.generation == generation {
+        s.keyboard_sheet.open = false;
+    }
 }
 
 pub(super) fn scene(s: &mut State) {
     team_scene(s);
     s.appearance = Some(true);
-    s.keyboard_sheet.open = true;
+    open(s);
 }
 
 pub(super) fn light_scene(s: &mut State) {
@@ -187,3 +206,7 @@ mod keyboard_sheet_tests;
 #[cfg(test)]
 #[path = "keycaps_look_tests.rs"]
 mod keycaps_look_tests;
+
+#[cfg(test)]
+#[path = "keyboard_sheet_port_tests.rs"]
+mod keyboard_sheet_port_tests;

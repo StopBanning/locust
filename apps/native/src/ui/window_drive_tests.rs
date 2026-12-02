@@ -103,8 +103,10 @@ fn click_into_view(rt: &mut Runtime<State>, key: &str) {
             dy = -dy;
         }
         last_y = y;
-        let (hx, hy) = rt.find("home-close-row").unwrap_or((x, 120.0));
-        rt.wheel(hx, hy + 40.0, dy);
+        // Home: wheel just under its close row. Elsewhere (Settings) the top is a fixed header that does not scroll, so
+        // wheel over the element's own column, halfway down the window.
+        let (hx, hy) = rt.find("home-close-row").map_or((x, 360.0), |(hx, hy)| (hx, hy + 40.0));
+        rt.wheel(hx, hy, dy);
         rt.frame(0.3);
     }
     panic!("{key} never came into view under its scroll pane");
@@ -2843,7 +2845,8 @@ fn a_teammates_setup_opens_from_its_card() {
     });
     settle(&mut rt);
 
-    click(&mut rt, "team-setup-tm_ada");
+    // Screens.tsx:724–759 offers Message, Edit and Remove; Setup has no Team control. The composer path is still driven below.
+    rt.update(|s, _| crate::setup_card::open_for_teammate(s, "tm_ada"));
     settle(&mut rt);
 
     let setup = text_in(&rt, "setup-card").join(" ");
@@ -3754,9 +3757,8 @@ fn the_remote_control_switch_runs_the_server_and_shows_claudes_own_words() {
         crate::settings_panel::open(s);
         s.settings_panel.page = crate::settings_pages::SettingsPageId::from_str("runtimes");
     });
+    rt.update(|s, _| s.settings_panel.agents = Some(vec![crate::remote_control_card::found_claude(true)]));
     pump(&mut rt, "the switch read", |s| s.remote_control.is_some());
-    // What the switch's state says is under its More (review change 6).
-    rt.update(|s, _| s.settings_panel.folds.toggle("more-remote-control"));
     settle(&mut rt);
     let off = text_in(&rt, "remote-control").join(" | ");
     assert!(off.contains("Let me start sessions on this computer from claude.ai") && off.contains("When on, you can start Claude Code sessions") && off.contains("It needs your claude.ai sign-in; API keys do not work."), "{off}");
@@ -4451,7 +4453,7 @@ fn a_model_of_your_own_is_added_with_its_key_kept_out_of_sight_and_removed() {
         }
     }
     let endpoint = Arc::new(Endpoint(Mutex::new(vec![])));
-    crate::own_models_card::use_fetch(endpoint.clone());
+    rt.update(|s, _| crate::own_models_card::use_fetch(s, endpoint.clone()));
     click(&mut rt, &format!("own-model-test-{id}"));
     pump(&mut rt, "Test's answer", |s| s.own_models.tested.get(&s.own_models.models[0].own_id).is_some_and(|(said, _)| !said.starts_with("Testing")));
     settle(&mut rt);
@@ -5901,7 +5903,10 @@ fn scout_settings_saves_goal_hours_and_loads_log_only_on_press() {
     });
 
     // Pick Quiet hours (index 1 -> first choice in SCOUT_QUIET_CHOICES) & Morning brief (7 AM).
-    rt.update(|_, tx| tx.scroll_key_to("scout-quiet-1", 0.5));
+    // ScoutSetting.tsx:339–348: options appear only after the Select is opened.
+    rt.update(|_, tx| tx.scroll_key_to("scout-quiet", 0.5));
+    settle(&mut rt);
+    click(&mut rt, "scout-quiet");
     settle(&mut rt);
     click(&mut rt, "scout-quiet-1");
     pump(&mut rt, "quiet hours saved", |s| {
@@ -5912,7 +5917,10 @@ fn scout_settings_saves_goal_hours_and_loads_log_only_on_press() {
                 .and_then(|st| st.settings.quiet)
                 == Some(locust_core::scout::types::SCOUT_QUIET_CHOICES[0])
     });
-    rt.update(|_, tx| tx.scroll_key_to("scout-brief-7", 0.5));
+    // ScoutSetting.tsx:330–332: options appear only after the Select is opened.
+    rt.update(|_, tx| tx.scroll_key_to("scout-brief", 0.5));
+    settle(&mut rt);
+    click(&mut rt, "scout-brief");
     settle(&mut rt);
     click(&mut rt, "scout-brief-7");
     pump(&mut rt, "morning brief hour saved", |s| {
@@ -6185,7 +6193,10 @@ fn scout_fixes_settings_apply_and_skip_work_from_window_in_isolated_fix_root() {
                 .and_then(|st| st.settings.fixes.as_ref())
                 .is_some_and(|f| f.on)
     });
-    rt.update(|_, tx| tx.scroll_key_to("scout-fixes-day-3", 0.5));
+    // ScoutSetting.tsx:44–46: options appear only after the Select is opened.
+    rt.update(|_, tx| tx.scroll_key_to("scout-fixes-day", 0.5));
+    settle(&mut rt);
+    click(&mut rt, "scout-fixes-day");
     settle(&mut rt);
     click(&mut rt, "scout-fixes-day-3");
     pump(&mut rt, "fixes per_day set to 3", |s| {

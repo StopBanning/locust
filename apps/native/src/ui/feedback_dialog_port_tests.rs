@@ -1,0 +1,322 @@
+//! FeedbackDialog.tsx and feedback-says-what-it-sends.test.tsx at 3f8b2e0b2.
+//! The production window is driven without an external mail app, web browser or OS file picker.
+use super::*;
+use rune::{ElementInfo, Env, Mods, Runtime};
+
+fn window(conversation: Option<&str>, suppress: bool) -> Runtime<State> {
+    let mut s = State::default();
+    s.feedback_dialog.suppress_os_open = suppress;
+    open(&mut s, conversation.map(str::to_owned));
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono"));
+    let mut rt = Runtime::with_text(s, crate::view, (920.0, 690.0), Env::new(true, 1.0), fonts);
+    settle(&mut rt);
+    rt
+}
+
+fn settle(rt: &mut Runtime<State>) {
+    for _ in 0..24 {
+        rt.frame(0.02);
+    }
+}
+
+fn press(rt: &mut Runtime<State>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(rt);
+}
+
+fn paste(rt: &mut Runtime<State>, words: &str) {
+    press(rt, "feedback-description");
+    rt.paste(words);
+    settle(rt);
+}
+
+fn keyed(rt: &Runtime<State>, key: &str) -> ElementInfo {
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+        .unwrap_or_else(|| panic!("missing {key}"))
+}
+
+fn words(rt: &Runtime<State>, key: &str) -> String {
+    let e = keyed(rt, key);
+    e.text.or(e.label).unwrap()
+}
+
+fn os_name() -> &'static str {
+    // FeedbackDialog.tsx:164. The Electron test is SSR (Windows fallback); this is the actual local window.
+    match std::env::consts::OS {
+        "macos" => "macOS",
+        "linux" => "Linux",
+        _ => "Windows",
+    }
+}
+
+// case: is Claude Code's: a title, one box, Cancel and Send -- Send off until something is written
+#[test]
+fn feedback_opens_its_own_focused_box_and_cancel_does_not_send() {
+    let mut rt = window(None, true);
+    let sheet = keyed(&rt, "feedback-sheet");
+    assert_eq!(sheet.label.as_deref(), Some("Send feedback"));
+    assert_eq!(sheet.role, "dialog");
+    let desc = keyed(&rt, "feedback-description");
+    assert_eq!(desc.role, "textbox");
+    assert_eq!(desc.label.as_deref(), Some("Describe the issue"));
+    assert!(desc.focused, "opening the sheet focuses its only message box");
+    assert!(!keyed(&rt, "feedback-send").focusable);
+    press(&mut rt, "feedback-send");
+    assert!(rt.state.feedback_dialog.last_sent.is_none());
+    assert!(rt.state.feedback_dialog.open);
+    assert_eq!(words(&rt, "feedback-cancel"), "Cancel");
+    paste(&mut rt, "Draft feedback");
+    press(&mut rt, "feedback-cancel");
+    assert!(!rt.state.feedback_dialog.open);
+    assert!(rt.state.feedback_dialog.last_sent.is_none());
+}
+
+// case: also offers Email and Save as a file, off until something is written, and says where each goes
+#[test]
+fn feedback_private_actions_wait_for_words_then_use_their_own_destinations() {
+    let mut rt = window(None, true);
+    assert_eq!(words(&rt, "feedback-save"), "Save as a file");
+    assert_eq!(words(&rt, "feedback-email"), "Email");
+    let destinations = words(&rt, "feedback-destinations");
+    for phrase in ["Email opens your mail app to support@locust.lol", "Save as a file keeps all of it", "Send opens a public GitHub issue"] {
+        assert!(destinations.contains(phrase), "{destinations}");
+    }
+    paste(&mut rt, "   ");
+    for key in ["feedback-save", "feedback-email", "feedback-send"] {
+        assert!(!keyed(&rt, key).focusable, "{key} should wait for words");
+        press(&mut rt, key);
+        assert!(rt.state.feedback_dialog.last_sent.is_none());
+    }
+    paste(&mut rt, "The panel stays blank.");
+    press(&mut rt, "feedback-email");
+    let Some(FeedbackSent::Email(mail)) = &rt.state.feedback_dialog.last_sent else { panic!("Email did not act") };
+    let mail = url::Url::parse(mail).unwrap();
+    assert_eq!(mail.scheme(), "mailto");
+    assert_eq!(mail.path(), "support@locust.lol");
+    assert!(mail.query_pairs().any(|(k, v)| k == "body" && v.contains("The panel stays blank.")));
+    press(&mut rt, "feedback-save");
+    let Some(FeedbackSent::File(file)) = &rt.state.feedback_dialog.last_sent else { panic!("Save did not act") };
+    assert!(file.contains("The panel stays blank."));
+}
+
+// case: says what goes with it, that it is public, and that the person sends it on GitHub
+#[test]
+fn feedback_says_it_opens_a_public_issue_without_sending_it_for_you() {
+    let mut rt = window(None, true);
+    assert_eq!(words(&rt, "feedback-claim"), format!(
+        "This report will include your description and your Locust and {} versions. It opens on GitHub as a public issue that anyone can read, and you send it from there.", os_name()
+    ));
+    assert!(rt.find("feedback-include-conversation").is_none());
+    paste(&mut rt, "The plan card stayed empty.");
+    assert!(rt.state.feedback_dialog.last_sent.is_none());
+    press(&mut rt, "feedback-send");
+    let Some(FeedbackSent::Issue(issue)) = &rt.state.feedback_dialog.last_sent else { panic!("Send did not act") };
+    let issue = url::Url::parse(issue).unwrap();
+    assert_eq!(issue.host_str(), Some("github.com"));
+    assert_eq!(issue.path(), "/StopBanning/locust/issues/new");
+    assert!(issue.query_pairs().any(|(_, body)| body.contains("The plan card stayed empty.")));
+}
+
+// case: offers the conversation it was opened from, unticked, and does not claim to send it
+#[test]
+fn feedback_includes_the_conversation_only_after_its_checkbox_is_pressed() {
+    let thread = "You: hi";
+    let mut rt = window(Some(thread), true);
+    let include = keyed(&rt, "feedback-include-conversation");
+    assert_eq!(include.role, "checkbox");
+    assert_eq!(include.label.as_deref(), Some("Include this conversation"));
+    assert!(!rt.state.feedback_dialog.include_conversation);
+    assert!(!words(&rt, "feedback-claim").contains("this conversation,"));
+    paste(&mut rt, "Feedback.");
+    press(&mut rt, "feedback-send");
+    let issue_body = |s: &State| {
+        let Some(FeedbackSent::Issue(issue)) = &s.feedback_dialog.last_sent else { panic!("no issue") };
+        url::Url::parse(issue).unwrap().query_pairs().find(|(key, _)| key == "body").unwrap().1.into_owned()
+    };
+    assert!(!issue_body(&rt.state).contains(thread));
+    press(&mut rt, "feedback-include-conversation");
+    assert!(rt.state.feedback_dialog.include_conversation);
+    assert!(words(&rt, "feedback-claim").contains(", this conversation,"));
+    assert!(!issue_body(&rt.state).contains(thread), "ticking alone does not send or change a prior report");
+    press(&mut rt, "feedback-send");
+    assert!(issue_body(&rt.state).contains(thread));
+}
+
+// case: is what was asked and what was said, and how a turn ended when it went wrong
+#[test]
+fn feedback_conversation_lists_the_questions_the_replies_and_a_failed_turn() {
+    use locust_core::report_problem::{ReportTurn, conversation_text};
+    let txt = conversation_text(&[
+        ReportTurn { prompt: "List the files".into(), reply: "Three files.".into(), failed_message: None },
+        ReportTurn { prompt: "Count the lines".into(), reply: String::new(),
+            failed_message: Some("The runtime did not answer in time.".into()) },
+    ], "Wren (Codex CLI, GPT-5.6 Luna)");
+    for phrase in ["You: List the files", "Wren (Codex CLI, GPT-5.6 Luna): Three files.", "You: Count the lines",
+        "Wren (Codex CLI, GPT-5.6 Luna): (nothing said)", "(the turn failed: The runtime did not answer in time.)"] {
+        assert!(txt.contains(phrase), "{txt}");
+    }
+    assert!(!txt.contains("(the turn failed)\n\nYou: List"));
+}
+
+// Code-only: FeedbackDialog.tsx:147–154. Enter types a new line; only Ctrl/Cmd+Enter sends.
+#[test]
+fn feedback_chord_sends_and_the_editor_clamps_its_own_utf16_limit() {
+    let mut rt = window(None, true);
+    paste(&mut rt, &"🥑".repeat(1001));
+    assert_eq!(rt.state.feedback_dialog.description.text.encode_utf16().count(), 2000);
+    for mods in [Mods { ctrl: true, ..Default::default() }, Mods { cmd: true, ..Default::default() }] {
+        let mut rt = window(None, true);
+        paste(&mut rt, "First line");
+        rt.key(KeyEvent { key: Key::Enter, mods: Mods::default() });
+        settle(&mut rt);
+        assert_eq!(rt.state.feedback_dialog.description.text, "First line\n");
+        assert!(rt.state.feedback_dialog.last_sent.is_none());
+        rt.key(KeyEvent { key: Key::Enter, mods });
+        settle(&mut rt);
+        assert!(matches!(rt.state.feedback_dialog.last_sent, Some(FeedbackSent::Issue(_))));
+    }
+}
+
+struct Scratch(std::path::PathBuf);
+impl Scratch {
+    fn new(stem: &str) -> Self {
+        let root = std::env::temp_dir().join(format!("locust-feedback-{stem}-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        Self(root)
+    }
+}
+impl Drop for Scratch {
+    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+}
+
+#[test]
+fn feedback_file_picker_keeps_other_actions_off_and_only_writes_to_a_chosen_path() {
+    let folder = Scratch::new("save-port");
+    let target = folder.0.join("chosen.md");
+    let mut rt = window(None, false);
+    paste(&mut rt, "Keep this on this machine.");
+    press(&mut rt, "feedback-save");
+    let (kind, opts) = rt.file_dialog().expect("native Save picker requested, but no OS picker is launched");
+    assert_eq!(kind, rune::FileDialogKind::Save);
+    assert_eq!(opts.file_name.as_deref(), Some("locust-report.md"));
+    for key in ["feedback-email", "feedback-send", "feedback-save"] {
+        assert!(!keyed(&rt, key).focusable, "only one destination can be chosen while Save is pending");
+    }
+    let file_unsent = !target.exists() && rt.state.feedback_dialog.last_sent.is_none();
+    assert!(file_unsent);
+    rt.resolve_file_dialog(None).unwrap();
+    settle(&mut rt);
+    assert!(rt.state.feedback_dialog.open && keyed(&rt, "feedback-save").focusable);
+    assert_eq!(rt.state.feedback_dialog.description.text, "Keep this on this machine.");
+    press(&mut rt, "feedback-save");
+    rt.resolve_file_dialog(Some(target.clone())).unwrap();
+    settle(&mut rt);
+    assert!(std::fs::read_to_string(&target).unwrap().contains("Keep this on this machine."));
+    assert_eq!(rt.state.feedback_dialog.saved_path.as_deref(), target.to_str());
+    assert!(words(&rt, "feedback-saved").starts_with("Saved to "));
+}
+
+#[test]
+fn feedback_ignores_a_stale_file_picker_reply_after_the_sheet_has_reopened() {
+    let folder = Scratch::new("stale-port");
+    let target = folder.0.join("stale.md");
+    let mut rt = window(None, false);
+    paste(&mut rt, "Words from the closed sheet.");
+    press(&mut rt, "feedback-save");
+    assert!(rt.file_dialog().is_some());
+    // Browser, OS picker and state handovers are all between frames. This queues the native
+    // callback as if it arrived after the old sheet went away and the person opened another.
+    rt.update(|s, _| {
+        close(s);
+        open(s, None);
+        s.feedback_dialog.description.insert("New sheet.");
+    });
+    settle(&mut rt);
+    rt.resolve_file_dialog(Some(target.clone())).unwrap();
+    settle(&mut rt);
+    assert!(!target.exists(), "closing the old sheet invalidates its file-picker result");
+    assert_eq!(rt.state.feedback_dialog.description.text, "New sheet.");
+    assert!(rt.state.feedback_dialog.last_sent.is_none());
+    assert!(rt.state.feedback_dialog.saved_path.is_none());
+    assert!(rt.state.feedback_dialog.error.is_none());
+    assert!(rt.state.feedback_dialog.open && keyed(&rt, "feedback-save").focusable);
+}
+
+// Code-only measures: Electron shell.css:10705–10731,10821–10861,11262–11288,20535–20578.
+#[test]
+fn feedback_draws_the_pinned_dialog_field_checkbox_and_action_bands() {
+    let mut rt = window(Some("You: hi"), true);
+    rt.update(|s, _| s.feedback_dialog.error = Some("Your browser could not be opened. What you wrote is still here.".into()));
+    settle(&mut rt);
+    let n = |key| keyed(&rt, key);
+    let l = Look::new(true);
+    let close = |got: f32, want: f32| assert!((got - want).abs() <= 0.5, "{got} instead of {want}");
+    let sheet = n("feedback-sheet");
+    close(sheet.rect[2], 560.0);
+    close(sheet.radius, 14.0);
+    assert_eq!(sheet.fill, l.c("bg-raised-2"));
+    let input = n("feedback-description");
+    close(input.rect[3], 120.0);
+    close(input.radius, l.t.px("radius-button"));
+    assert_eq!(input.fill, l.c("bg-raised"));
+    let checkbox = n("feedback-checkbox");
+    let label = rt.elements().into_iter().find(|e| e.text.as_deref() == Some("Include this conversation")).unwrap();
+    close(label.rect[0] - checkbox.rect[0] - checkbox.rect[2], l.t.px("space-3"));
+    assert_eq!(label.text_color, Some(l.c("text-secondary")));
+    assert_eq!(n("feedback-claim").text_color, Some(l.c("text-muted")));
+    assert_eq!(n("feedback-error").text_color, Some(l.c("amber-text")));
+    assert_eq!(n("feedback-destinations").text_color, Some(l.c("text-muted")));
+    let (cancel, save, email, send) = (n("feedback-cancel"), n("feedback-save"), n("feedback-email"), n("feedback-send"));
+    close(cancel.rect[3], 30.0);
+    for action in [&save, &email, &send] { close(action.rect[3], 32.0); }
+    for ghost in [&save, &email] {
+        assert_eq!(ghost.fill, Color::TRANSPARENT);
+        assert_eq!(ghost.border, l.c("border-strong"));
+    }
+    let gap = |a: &ElementInfo, b: &ElementInfo| b.rect[0] - a.rect[0] - a.rect[2];
+    assert!(gap(&cancel, &save) > 10.0 && gap(&save, &email) > 10.0);
+    close(gap(&cancel, &save), gap(&save, &email));
+    close(gap(&email, &send), 10.0);
+}
+
+#[test]
+fn feedback_a_press_from_a_closed_sheet_cannot_open_an_issue_for_its_replacement() {
+    let mut rt = window(None, true);
+    paste(&mut rt, "Old draft.");
+    let (x, y) = rt.find("feedback-send").expect("ready Send");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    // The queued reactive press closes over the first sheet, before the next window commit.
+    close(&mut rt.state);
+    open(&mut rt.state, None);
+    rt.state.feedback_dialog.description.insert("New draft.");
+    settle(&mut rt);
+    assert!(rt.state.feedback_dialog.last_sent.is_none());
+    assert_eq!(rt.state.feedback_dialog.description.text, "New draft.");
+    assert!(rt.state.feedback_dialog.open);
+}
+
+// Code-only state: Electron shell.css:20552–20558 gives the textarea a native vertical resize grip.
+#[test]
+fn feedback_resizes_vertically_without_opening_a_destination() {
+    let mut rt = window(None, true);
+    let before = keyed(&rt, "feedback-description");
+    let move_grip = |rt: &mut Runtime<State>, dx: f32, dy: f32| {
+        let (x, y) = rt.find("feedback-resize-description").unwrap();
+        rt.pointer_down(x, y);
+        rt.frame(0.016);
+        rt.pointer_move(x + dx, y + dy);
+        rt.frame(0.016);
+        rt.pointer_up(x + dx, y + dy);
+        settle(rt);
+    };
+    move_grip(&mut rt, 20.0, 40.0);
+    let taller = keyed(&rt, "feedback-description");
+    assert_eq!(taller.rect[2], before.rect[2], "the native grip never widens the field");
+    assert_eq!(taller.rect[3], before.rect[3] + 40.0);
+    move_grip(&mut rt, 0.0, -90.0);
+    assert_eq!(keyed(&rt, "feedback-description").rect[3], 120.0);
+    assert!(rt.state.feedback_dialog.last_sent.is_none());
+}

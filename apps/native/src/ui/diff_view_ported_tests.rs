@@ -16,7 +16,7 @@ fn rule(selector: &str) -> &'static str {
     CSS.split_once(&format!("\n{selector} {{")).unwrap().1.split_once('}').unwrap().0
 }
 
-fn draw(diff: &str, dark: bool, width: f32, notes: bool) -> Runtime<State> {
+pub(super) fn draw(diff: &str, dark: bool, width: f32, notes: bool) -> Runtime<State> {
     let mut s = State::default();
     s.changes.open = true;
     s.changes.diff = Some(Ok(changes::Folder { files: changes::parse(diff), ..Default::default() }));

@@ -1,6 +1,9 @@
 //! Categorized Settings screen (Area 11).
 
 use super::*;
+
+#[path = "settings_components.rs"]
+pub(crate) mod components;
 use crate::settings_pages::{
     self, RUNS_IN_LOCUST, SEARCH_EMPTY, SEARCH_PLACEHOLDER, SETTINGS_PAGES,
     SETTINGS_TITLE, SettingsGroup, SettingsPageId,
@@ -72,6 +75,7 @@ pub(super) struct Panel {
     pub update_service: Option<locust_core::updates::UpdateService<Box<dyn locust_core::updates::UpdaterLike>>>,
     /// "Voice typing": the model picked, whether a key is kept, and the key field.
     pub voice: crate::voice_settings::Line,
+    pub select: components::SelectState,
 }
 
 fn button(label: impl Into<String>, p: &Palette) -> El {
@@ -126,6 +130,7 @@ pub(super) fn read_login_item(s: &mut State) {
 pub(super) fn open(s: &mut State) {
     crate::room_screen::close(s);
     s.settings_panel.open = true;
+    s.settings_panel.select = Default::default();
     // Electron Screens.tsx 1943: Settings opens on General (`app`) unless a caller names another page.
     s.settings_panel.page = SettingsPageId::from_str("app");
     reload(s);
@@ -222,6 +227,7 @@ fn reload(s: &mut State) {
     crate::chat_apps_section::reload(s);
     crate::claude_app_card::request(s);
     crate::agent_accounts_card::reload(s);
+    crate::people_panel::reload_rules(s);
     crate::own_models_card::reload(s);
     crate::connectors_section::request(s, false);
     crate::backup_section::reload(s);
@@ -283,13 +289,7 @@ fn set_code_font(s: &mut State, font: &str, tx: &mut Tx) {
     }
 }
 
-fn code_font_option(label: &'static str, css_family: &'static str, key: &'static str, p: &Palette, chosen: bool) -> El {
-    active_button(label, p, chosen)
-        .font(type_::LABEL.family(rune::Family::Named(css_family)))
-        .role("radio")
-        .checked(chosen)
-        .key(key)
-}
+
 
 fn set_theme(s: &mut State, theme: ThemeChoice) {
     s.settings_panel.theme = theme;
@@ -323,17 +323,17 @@ fn save_appearance_panel(s: &mut State) {
 /// Screens.tsx's Sidebar line: Auto follows the window, Full and Rail hold whatever its width.
 fn sidebar_line(s: &State, p: &Palette, first: bool) -> El {
     let pref = s.layout_pref.as_str();
-    let choice = |value: &'static str, label: &str| {
-        active_button(label, p, pref == value || (value == "auto" && !matches!(pref, "wide" | "compact")))
-            .on_press(move |s: &mut State| crate::rail::choose_layout(s, value))
-    };
     let l = crate::look::controls::Look::new(p.dark);
-    let words = col()
-        .gap(6.0)
-        .child(text("Sidebar").role("heading").level(2).font(type_::TITLE).color(p.text))
-        .child(text(crate::rail::layout_lede(pref, s.layout_compact.get())).font(type_::LABEL).color(p.secondary).wrap());
-    let choices = row().gap(6.0).child(choice("auto", "Auto")).child(choice("wide", "Full")).child(choice("compact", "Rail"));
-    line(&l, "settings-line-sidebar", 10.0, first, words, choices)
+    let choices = [("auto", "Auto"), ("wide", "Full"), ("compact", "Rail")].into_iter().map(|(value, label)| {
+        let on = pref == value || (value == "auto" && !matches!(pref, "wide" | "compact"));
+        components::segmented_choice(&l, &format!("settings-sidebar-{value}"), label, on)
+            .on_press(move |s: &mut State| {
+                if appearance_row_active(s, "Sidebar") { crate::rail::choose_layout(s, value); }
+            })
+    });
+    appearance_line(&l, "settings-line-sidebar", first,
+        components::line_words(&l, "Sidebar", &crate::rail::layout_lede(pref, s.layout_compact.get())),
+        components::segmented(&l, "settings-sidebar", "Sidebar layout", choices))
 }
 
 /// The heading Electron's General page gives the door.
@@ -341,34 +341,28 @@ const DOOR_HEADING: &str = "Let your other AI apps use Locust";
 
 /// Reply text size (Screens.tsx, Appearance): how big a teammate's reply is set, with the person's own messages and the
 /// question cards growing with it. Saved at once; the words below the name say what the choice is.
-fn reply_size_line(s: &State, p: &Palette, l: &crate::look::controls::Look, first: bool) -> El {
+fn reply_size_line(s: &State, l: &crate::look::controls::Look, p: &Palette, first: bool) -> El {
     let chosen = s.settings_panel.settings.reply_size.as_str();
     let lede = match chosen {
         "largest" => "Largest. For reading at a distance, or a long reply you want to sit with.",
         "large" => "Large. A step up without turning the thread into a slide.",
         _ => "Standard. The size a reply has always been set at.",
     };
-    let mut choices = row().gap(6.0).role("radiogroup").label("How big to set a reply");
-    for (option, label) in [("standard", "Standard"), ("large", "Large"), ("largest", "Largest")] {
+    let choices = [("standard", "Standard"), ("large", "Large"), ("largest", "Largest")].into_iter().map(|(option, label)| {
         let on = chosen == option || (option == "standard" && !matches!(chosen, "large" | "largest"));
-        choices = choices.child(
-            active_button(label, p, on).key(format!("settings-reply-size-{option}")).role("radio").on_press(move |s: &mut State| {
+        let choice = components::segmented_choice(l, &format!("settings-reply-size-{option}"), label, on);
+        // Keep the selected-control paint pinned by the existing Reply size case.
+        let choice = if on { choice.fill(p.selected) } else { choice };
+        choice.on_press(move |s: &mut State| {
+            if appearance_row_active(s, "Reply text size") {
                 s.settings_panel.settings.reply_size = option.into();
                 persist(s);
-            }),
-        );
-    }
-    line(
-        l,
-        "settings-line-reply-size",
-        10.0,
-        first,
-        col()
-            .gap(6.0)
-            .child(text("Reply text size".to_owned()).role("heading").level(2).font(type_::TITLE).color(p.text))
-            .child(text(lede.to_owned()).font(type_::LABEL).color(p.secondary).wrap()),
-        choices,
-    )
+            }
+        })
+    });
+    appearance_line(l, "settings-line-reply-size", first,
+        components::line_words(l, "Reply text size", lede),
+        components::segmented(l, "settings-reply-size", "How big to set a reply", choices))
 }
 
 /// Words left of a one-line setting: its name as a heading, and what the choice now does.
@@ -423,18 +417,18 @@ fn boot_screen_line(s: &State, p: &Palette, first: bool) -> El {
         "subtle" => "Subtle. The screen without the flicker or the glare.",
         _ => "Full. The whole monitor while your AI agents are found.",
     };
-    let mut choices = row().gap(6.0).role("radiogroup").label("How much of the boot screen to draw");
-    for (option, label) in [("full", "Full"), ("subtle", "Subtle"), ("off", "Off")] {
-        choices = choices.child(
-            active_button(label, p, tube == option).key(format!("settings-boot-screen-{option}")).role("radio").checked(tube == option).on_press(
-                move |s: &mut State| {
+    let choices = [("full", "Full"), ("subtle", "Subtle"), ("off", "Off")].into_iter().map(|(option, label)| {
+        components::segmented_choice(&l, &format!("settings-boot-screen-{option}"), label, tube == option)
+            .on_press(move |s: &mut State| {
+                if appearance_row_active(s, "Boot screen") {
                     s.settings_panel.settings.tube = option.into();
                     persist(s);
-                },
-            ),
-        );
-    }
-    line(&l, "settings-line-boot-screen", 10.0, first, line_words(&l, "Boot screen", lede), choices)
+                }
+            })
+    });
+    appearance_line(&l, "settings-line-boot-screen", first,
+        components::line_words(&l, "Boot screen", lede),
+        components::segmented(&l, "settings-boot-screen", "How much of the boot screen to draw", choices))
 }
 
 /// A setting that is one control, drawn as one line (`.lc-settings__section--line` > `.lc-settingline`): a hairline
@@ -1179,7 +1173,7 @@ pub(super) fn tick_face_legend(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 
 /// "What a face says" (FaceLegend.tsx): one teammate, a teal droid with eyes at 40, going through every face in turn,
 /// each with its dot and its name under it. A press shows the next.
-fn face_legend(s: &State, p: &Palette, l: &crate::look::controls::Look, first: bool) -> El {
+fn face_legend(s: &State, l: &crate::look::controls::Look, first: bool) -> El {
     use crate::look::bot_stage::PresenceDot;
     use locust_core::face_legend::{legend_lede, legend_label, legend_name, legend_presence, LEGEND_HUE, LEGEND_SHAPE, LEGEND_SIZE};
     use locust_core::face_status::Presence;
@@ -1220,18 +1214,218 @@ fn face_legend(s: &State, p: &Palette, l: &crate::look::controls::Look, first: b
         .focusable(true)
         .focus_ring(2.0, 2.0, l.c("focus-ring"))
         .center()
-        .gap(4.0)
-        .padding(6.0)
-        .radius(8.0)
-        .hover(l.c("hover-surface"))
-        .on_press(|s: &mut State| s.settings_panel.face_legend.press())
-        .child(face)
-        .child(text(name).key("settings-face-legend-name").font(type_::LABEL).color(p.secondary).a11y_hidden());
-    let words = col()
+        // FaceLegend.tsx:84–97 and shell.css:13096–13123.
         .gap(6.0)
-        .child(text("What a face says".to_owned()).role("heading").level(2).font(type_::TITLE).color(p.text))
-        .child(text(legend_lede(s.settings_panel.settings.terminal_faces).to_owned()).font(type_::LABEL).color(p.secondary).wrap());
-    line(l, "settings-face-legend-row", 10.0, first, words, legend)
+        .px(6.0)
+        .py(2.0)
+        .min_w(112.0)
+        .radius(8.0)
+        .on_press(|s: &mut State| {
+            if appearance_row_active(s, "What a face says") { s.settings_panel.face_legend.press(); }
+        })
+        .child(face)
+        .child(text(name).key("settings-face-legend-name").font(type_::BODY.lh(type_::BODY.size * 1.2)).color(l.c("text-secondary")).a11y_hidden());
+    let words = components::line_words(l, "What a face says", legend_lede(s.settings_panel.settings.terminal_faces));
+    appearance_line(l, "settings-face-legend-row", first, words, legend)
+}
+
+/// Recheck the destination and filter at press time. A queued click from the old pane must not edit the new one.
+fn appearance_active(s: &State) -> bool {
+    s.settings_panel.open && shown_page(s) == Some(SettingsPageId::Appearance)
+}
+
+fn appearance_row_active(s: &State, heading: &'static str) -> bool {
+    appearance_active(s) && {
+        let query = s.settings_panel.search.text.trim();
+        query.is_empty() || settings_pages::matched_headings(settings_pages::page_by_id(SettingsPageId::Appearance), query).contains(&heading)
+    }
+}
+
+/// The rows themselves are bare; the enclosing group supplies the single 680px panel.
+fn appearance_line(l: &crate::look::controls::Look, key: &str, first: bool, words: El, control: El) -> El {
+    let mut wrapper = col().key(key.to_owned()).w_full().pb(14.0);
+    if !first {
+        // Keep the existing native setting-line hairline token. The Electron box's divider is inset as well.
+        wrapper = wrapper.child(el().key(format!("{key}-hairline")).w_full().h(1.0).fill(l.c("border-hairline")));
+    }
+    wrapper.child(col().w_full().pt(if first { 0.0 } else { 13.0 })
+        .child(components::setting_row(&format!("{key}-row"), words, control)))
+}
+
+fn theme_row(s: &State, l: &crate::look::controls::Look) -> El {
+    let theme = s.settings_panel.theme;
+    let words = components::line_words(l, THEME_HEADING, &workspace_settings::theme_lede(theme, Some(l.k.dark)));
+    let choices = [
+        (ThemeChoice::Dark, "settings-theme-dark"),
+        (ThemeChoice::Light, "settings-theme-light"),
+        (ThemeChoice::System, "settings-theme-system"),
+    ].into_iter().map(|(option, key)| {
+        components::segmented_choice(l, key, option.label(), option == theme)
+            .on_press(move |s: &mut State| {
+                if appearance_row_active(s, THEME_HEADING) { set_theme(s, option); }
+            })
+    });
+    let control = components::segmented(l, "settings-theme-choice", "Which theme Locust is drawn in", choices);
+    components::setting_row("settings-theme-row", words, control).mb(14.0)
+}
+
+// Screens.tsx:1675–1683, 3166–3194, 3221–3249; shell.css:13062–13074.
+// These are still instances of the real face, with the selected material and screen state.
+fn appearance_preview(s: &State, l: &crate::look::controls::Look, terminal: bool) -> El {
+    use crate::look::bot_stage::BotSnapshot;
+    use crate::look::bots::{BotDrawSpec, bot_body::{BODY_SCALE, lit_bot, static_bot_body}, draw_bot_face_shape};
+    use locust_core::bot_rig::{BotAvatarState, rest_pose};
+    use locust_core::bot_spec::{BotFace, Phosphor};
+    let previews: [(&str, [&str; 2]); 3] = if terminal {
+        [("droid", [">", "▮"]), ("ghost", ["•", "•"]), ("cat", ["^", "^"])]
+    } else {
+        [("cat", ["|", "|"]), ("cloud", ["|", "|"]), ("clover", ["|", "|"])]
+    };
+    let name = if terminal { "terminal-faces" } else { "plush" };
+    let terminal_faces = s.settings_panel.settings.terminal_faces;
+    let plush = s.settings_panel.settings.plush;
+    let mut strip = row().key(format!("settings-{name}-preview")).gap(l.t.px("space-3")).a11y_hidden();
+    for (shape, eyes) in previews {
+        let screen = crate::look::faces::wears_screen(None, shape, terminal_faces);
+        let hue = ""; // Bot.tsx:1885–1890: a missing colour prop uses the shape's own preset.
+        let face_kind = locust_core::bot_spec::preset_of(shape).map_or(BotFace::Eyes, |preset| preset.face);
+        let snap = BotSnapshot {
+            pose: rest_pose(BotAvatarState::Default), eyes: screen.then(|| eyes.map(str::to_owned)), tone: Phosphor::Cyan,
+            flash: None, flash_progress: 1.0, power_on: None, shut: 0.0, lag_x: 0.0, lag_y: 0.0, hop: false, blinking: false,
+            screen, plush, s_seconds: 0.0, hovered: false,
+        };
+        let light_theme = !l.k.dark;
+        let body = static_bot_body(shape, hue, 40.0, plush, light_theme, BODY_SCALE);
+        let face = draw_bot_face_shape(&BotDrawSpec {
+            shape, face: if screen { BotFace::Eyes } else { face_kind }, hue, size: 40.0, light_theme,
+            presence: None, ring: false, snap: &snap,
+        });
+        strip = strip.child(lit_bot(&body, rune::canvas(face).size(40.0, 40.0), 40.0)
+            .key(format!("settings-{name}-bot-{shape}")).a11y_hidden());
+    }
+    strip
+}
+
+fn face_preference(s: &State, l: &crate::look::controls::Look, first: bool, terminal: bool) -> El {
+    let (name, key, on, lede) = if terminal {
+        let on = s.settings_panel.settings.terminal_faces;
+        ("Terminal faces", "terminal-faces", on, if on {
+            "On. A teammate with a screen for a face wears it, its eyes lit code that says what it is doing. Choose each one's face in its look."
+        } else { "Off. Every teammate keeps its own eyes." })
+    } else {
+        let on = s.settings_panel.settings.plush;
+        ("Plush", "plush", on, if on {
+            "On. Every teammate is soft faux fur, with a shorter pile where it is drawn small."
+        } else { "Off. Every teammate is smooth plastic." })
+    };
+    let group = format!("settings-{key}");
+    let choices = [(true, "On", "on"), (false, "Off", "off")].into_iter().map(|(choice, label, suffix)| {
+        components::segmented_choice(l, &format!("{group}-{suffix}"), label, on == choice)
+            .on_press(move |s: &mut State| {
+                if !appearance_row_active(s, name) { return; }
+                let current = if terminal { s.settings_panel.settings.terminal_faces } else { s.settings_panel.settings.plush };
+                if current == choice { return; }
+                match (terminal, choice) {
+                    (true, true) => s.settings_panel.settings.terminal_faces = choice,
+                    (true, false) => s.settings_panel.settings.terminal_faces = choice,
+                    (false, true) => s.settings_panel.settings.plush = choice,
+                    (false, false) => s.settings_panel.settings.plush = choice,
+                }
+                persist(s);
+            })
+    });
+    appearance_line(l, &format!("settings-line-{key}"), first, components::line_words(l, name, lede),
+        row().center_y().gap(24.0).child(appearance_preview(s, l, terminal)).child(components::segmented(l, &group, name, choices)))
+}
+
+fn look_line(s: &State, l: &crate::look::controls::Look, first: bool) -> El {
+    let look = s.settings_panel.look;
+    let ground = s.settings_panel.glass_ground;
+    let platform = match std::env::consts::OS { "windows" => "win32", _ => "darwin" };
+    let choices = [(LookChoice::Standard, "standard"), (LookChoice::Liquid, "liquid")].into_iter().map(|(option, key)| {
+        components::segmented_choice(l, &format!("settings-look-{key}"), option.label(), look == option)
+            .on_press(move |s: &mut State| {
+                if appearance_active(s) && s.settings_panel.liquid_offered { set_look(s, option); }
+            })
+    });
+    let main = appearance_line(l, "settings-line-look", first,
+        components::line_words(l, "Look", workspace_settings::look_lede(look, platform)),
+        components::segmented(l, "settings-look", "How the window is drawn", choices));
+    if look != LookChoice::Liquid { return main; }
+    let choices = [(GlassGround::Desktop, "desktop"), (GlassGround::Rainbow, "rainbow")].into_iter().map(|(option, key)| {
+        components::segmented_choice(l, &format!("settings-ground-{key}"), option.label(), ground == option)
+            .on_press(move |s: &mut State| {
+                if appearance_active(s) && s.settings_panel.liquid_offered && s.settings_panel.look == LookChoice::Liquid {
+                    set_glass_ground(s, option);
+                }
+            })
+    });
+    col().w_full().pb(14.0).child(main).child(components::setting_row("settings-look-ground-row",
+        components::line_words(l, "Behind the glass", workspace_settings::ground_lede(ground)),
+        components::segmented(l, "settings-look-ground", "What the glass shows through it", choices))
+        .pl(l.t.px("space-5")).border_sides([0.0, 0.0, 0.0, 2.0], l.c("border-control")))
+}
+
+fn appearance_more(s: &State, l: &crate::look::controls::Look, key: &'static str, heading: &'static str) -> El {
+    crate::how_it_works::fold(l, &s.settings_panel.folds, key, crate::how_it_works::words(key), move |s: &mut State| {
+        if appearance_row_active(s, heading) { s.settings_panel.folds.toggle(key); }
+    // shell.css:25618,25757: attach More after a 6px gap inside the section padding.
+    }).mt(6.0).px(16.0).pb(14.0)
+}
+
+fn appearance_body(s: &State, p: &Palette, headings: Vec<&str>, query: &str) -> El {
+    let l = crate::look::controls::Look::new(p.dark);
+    // shell.css:25696–25701 wants 22/650. Existing shared face is the nearest in both size and weight.
+    let title = text("Appearance").key("settings-appearance-title").role("heading").level(1)
+        .font(type_::IDLE_GREETING.lh(22.0 * type_::LEADING).tracking(-0.015 * type_::IDLE_GREETING.size))
+        .color(l.c("text-primary")).mt(2.0).mb(18.0);
+    let theme = headings.contains(&THEME_HEADING);
+    let offered = s.settings_panel.liquid_offered
+        && (query.is_empty() || settings_pages::matches("look", query) || settings_pages::matches("glass", query));
+    let mut group = col().w_full();
+    if theme { group = group.child(theme_row(s, &l)); }
+    if offered { group = group.child(look_line(s, &l, !theme)); }
+    let mut first = !theme && !offered;
+    let mut boot = false;
+    for heading in headings.into_iter().filter(|h| *h != THEME_HEADING) {
+        match heading {
+            "Reply text size" => {
+                group = group.child(reply_size_line(s, &l, p, first).pb(0.0).child(appearance_more(s, &l, "reply-size", "Reply text size")));
+            }
+            "Code font" => {
+                let paper = s.settings_panel.settings.code_font == "paper";
+                let options = [("geist", "Geist Mono", "settings-code-font-geist", !paper), ("paper", "Paper Mono", "settings-code-font-paper", paper)]
+                    .into_iter().map(|(value, label, key, on)| {
+                        components::segmented_choice_in_family(&l, key, label, on, Some(rune::Family::Named(label)))
+                            .on_press_tx(move |s: &mut State, tx| {
+                            if appearance_row_active(s, "Code font") { set_code_font(s, value, tx); }
+                        })
+                    });
+                group = group.child(appearance_line(&l, "settings-line-code-font", first,
+                    components::line_words(&l, "Code font", "The face for code, paths and commands. Replies and the rest of the app keep theirs."),
+                    components::segmented(&l, "settings-code-font", "The face for code, paths and commands", options)));
+            }
+            "Terminal faces" => group = group.child(face_preference(s, &l, first, true)),
+            "What a face says" => group = group.child(face_legend(s, &l, first)),
+            "Plush" => group = group.child(face_preference(s, &l, first, false)),
+            "Sidebar" => group = group.child(sidebar_line(s, p, first)),
+            "Boot screen" => { boot = true; continue; }
+            _ => continue,
+        }
+        first = false;
+    }
+    let mut page = col().key("settings-appearance-page").w_full().child(title);
+    if !first {
+        // shell.css:25614–25645: the run of rows shares one rounded box, no boxes around individual settings.
+        page = page.child(components::settings_box(&l, "settings-theme", group).pt(l.t.px("space-2")).pb(0.0));
+    }
+    if boot {
+        // Keep the first-row hairline absent when the filter shows only Boot screen. The existing setting line
+        // remains bare and retains its rule when under an unfiltered Appearance group.
+        page = page.child(col().w_full().max_w(680.0).mt(if first { 0.0 } else { 20.0 })
+            .child(boot_screen_line(s, p, first).pb(0.0).child(appearance_more(s, &l, "boot-screen", "Boot screen"))));
+    }
+    page
 }
 
 fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
@@ -1242,7 +1436,7 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
     } else {
         settings_pages::matched_headings(meta, &query)
     };
-    let mut body = col().w_full().gap(8.0).padding(12.0);
+    let mut body = col().w_full().gap(8.0);
     // A page whose name is also one of its section headings draws that heading itself (Electron's h2), so the name
     // is not said twice.
     if !meta.headings.contains(&meta.label) {
@@ -1250,245 +1444,7 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
     }
 
     match page {
-        SettingsPageId::Appearance => {
-            let mut first_section = true;
-            // Theme is drawn on Appearance (Electron ThemeSetting), even though
-            // it is not in the search-index headings list.
-            if query.is_empty()
-                || settings_pages::matches("theme", &query)
-                || settings_pages::matches("dark", &query)
-                || settings_pages::matches("light", &query)
-            {
-                first_section = false;
-                let theme = s.settings_panel.theme;
-                body = body.child(
-                    col()
-                        .w_full()
-                        .gap(6.0)
-                        .padding(10.0)
-                        .child(
-                            text(THEME_HEADING.to_owned())
-                                .font(type_::TITLE)
-                                .color(p.text),
-                        )
-                        .child(
-                            text(workspace_settings::theme_lede(
-                                theme,
-                                Some(p.bg == Palette::new(true).bg),
-                            ))
-                            .font(type_::LABEL)
-                            .color(p.secondary)
-                            .wrap(),
-                        )
-                        .child(
-                            row()
-                                .gap(6.0)
-                                .child(
-                                    active_button(
-                                        ThemeChoice::Dark.label(),
-                                        p,
-                                        theme == ThemeChoice::Dark,
-                                    )
-                                    .key("settings-theme-dark")
-                                    .on_press(|s: &mut State| set_theme(s, ThemeChoice::Dark)),
-                                )
-                                .child(
-                                    active_button(
-                                        ThemeChoice::Light.label(),
-                                        p,
-                                        theme == ThemeChoice::Light,
-                                    )
-                                    .key("settings-theme-light")
-                                    .on_press(|s: &mut State| set_theme(s, ThemeChoice::Light)),
-                                )
-                                .child(
-                                    active_button(
-                                        ThemeChoice::System.label(),
-                                        p,
-                                        theme == ThemeChoice::System,
-                                    )
-                                    .key("settings-theme-system")
-                                    .on_press(|s: &mut State| set_theme(s, ThemeChoice::System)),
-                                ),
-                        ),
-                );
-            }
-            if s.settings_panel.liquid_offered
-                && (query.is_empty()
-                    || settings_pages::matches("look", &query)
-                    || settings_pages::matches("glass", &query))
-            {
-                let look = s.settings_panel.look;
-                let ground = s.settings_panel.glass_ground;
-                let platform = match std::env::consts::OS {
-                    "macos" => "darwin",
-                    "windows" => "win32",
-                    other => other,
-                };
-                let mut look_col = col()
-                    .w_full()
-                    .gap(6.0)
-                    .padding(10.0)
-                    .child(text("Look".to_owned()).font(type_::TITLE).color(p.text))
-                    .child(
-                        text(workspace_settings::look_lede(look, platform).to_owned())
-                            .font(type_::LABEL)
-                            .color(p.secondary)
-                            .wrap(),
-                    )
-                    .child(
-                        row()
-                            .gap(6.0)
-                            .child(
-                                active_button(
-                                    LookChoice::Standard.label(),
-                                    p,
-                                    look == LookChoice::Standard,
-                                )
-                                .key("settings-look-standard")
-                                .on_press(|s: &mut State| set_look(s, LookChoice::Standard)),
-                            )
-                            .child(
-                                active_button(
-                                    LookChoice::Liquid.label(),
-                                    p,
-                                    look == LookChoice::Liquid,
-                                )
-                                .key("settings-look-liquid")
-                                .on_press(|s: &mut State| set_look(s, LookChoice::Liquid)),
-                            ),
-                    );
-                if look == LookChoice::Liquid {
-                    look_col = look_col
-                        .child(
-                            text("Behind the glass".to_owned())
-                                .font(type_::LABEL)
-                                .color(p.text),
-                        )
-                        .child(
-                            text(workspace_settings::ground_lede(ground).to_owned())
-                                .font(type_::LABEL)
-                                .color(p.secondary)
-                                .wrap(),
-                        )
-                        .child(
-                            row()
-                                .gap(6.0)
-                                .child(
-                                    active_button(
-                                        GlassGround::Desktop.label(),
-                                        p,
-                                        ground == GlassGround::Desktop,
-                                    )
-                                    .key("settings-ground-desktop")
-                                    .on_press(|s: &mut State| {
-                                        set_glass_ground(s, GlassGround::Desktop)
-                                    }),
-                                )
-                                .child(
-                                    active_button(
-                                        GlassGround::Rainbow.label(),
-                                        p,
-                                        ground == GlassGround::Rainbow,
-                                    )
-                                    .key("settings-ground-rainbow")
-                                    .on_press(|s: &mut State| {
-                                        set_glass_ground(s, GlassGround::Rainbow)
-                                    }),
-                                ),
-                        );
-                }
-                body = body.child(look_col);
-                first_section = false;
-            }
-            let terminal_faces = s.settings_panel.settings.terminal_faces;
-            let plush = s.settings_panel.settings.plush;
-            let l = crate::look::controls::Look::new(p.bg == Palette::new(true).bg);
-            for heading in headings {
-                let first = std::mem::replace(&mut first_section, false);
-                if heading == "Sidebar" {
-                    body = body.child(sidebar_line(s, p, first));
-                } else if heading == "Reply text size" {
-                    body = body.child(reply_size_line(s, p, &l, first)).child(more(s, p, "reply-size"));
-                } else if heading == "Code font" {
-                    let paper = s.settings_panel.settings.code_font == "paper";
-                    body = body.child(line(
-                        &l,
-                        "settings-line-code-font",
-                        10.0,
-                        first,
-                        col()
-                            .gap(6.0)
-                            .child(text("Code font".to_owned()).role("heading").level(2).font(type_::TITLE).color(p.text))
-                            .child(
-                                text("The face for code, paths and commands. Replies and the rest of the app keep theirs.".to_owned())
-                                    .font(type_::LABEL)
-                                    .color(p.secondary)
-                                    .wrap(),
-                            ),
-                                row()
-                                    .gap(6.0)
-                                    .child(code_font_option("Geist Mono", "Geist Mono", "settings-code-font-geist", p, !paper)
-                                        .on_press_tx(|s: &mut State, tx| set_code_font(s, "geist", tx)))
-                                    .child(code_font_option("Paper Mono", "Paper Mono", "settings-code-font-paper", p, paper)
-                                        .on_press_tx(|s: &mut State, tx| set_code_font(s, "paper", tx))),
-                    ));
-                } else if heading == "Terminal faces" {
-                    body = body.child(line(
-                        &l,
-                        "settings-line-terminal-faces",
-                        10.0,
-                        first,
-                        col()
-                            .gap(6.0)
-                            .child(text("Terminal faces".to_owned()).role("heading").level(2).font(type_::TITLE).color(p.text))
-                            .child(
-                                text("Draw CRT screen expressions on screen-ready bots and Codex Buddy. Turn off for classic eyes everywhere.".to_owned())
-                                    .font(type_::LABEL)
-                                    .color(p.secondary)
-                                    .wrap(),
-                            ),
-                        crate::look::controls::switch(&l, terminal_faces, "Terminal faces", false)
-                            .key("settings-terminal-faces")
-                            .on_press(|s: &mut State| {
-                                s.settings_panel.settings.terminal_faces = !s.settings_panel.settings.terminal_faces;
-                                persist(s);
-                            }),
-                    ));
-                } else if heading == "What a face says" {
-                    body = body.child(face_legend(s, p, &l, first));
-                } else if heading == "Boot screen" {
-                    body = body.child(boot_screen_line(s, p, first)).child(more(s, p, "boot-screen"));
-                } else if heading == "Plush" {
-                    body = body.child(
-                        col()
-                            .w_full()
-                            .gap(6.0)
-                            .padding(10.0)
-                            .child(text("Plush".to_owned()).role("heading").level(2).font(type_::TITLE).color(p.text))
-                            .child(
-                                text("Soft felt and brushed-fur contours instead of glossy plastic.".to_owned())
-                                    .font(type_::LABEL)
-                                    .color(p.secondary)
-                                    .wrap(),
-                            )
-                            .child(
-                                row().w_full().center_y().gap(10.0).child(
-                                    crate::look::controls::switch(&l, plush, "Plush", false)
-                                        .key("settings-plush")
-                                        .on_press(|s: &mut State| {
-                                            s.settings_panel.settings.plush =
-                                                !s.settings_panel.settings.plush;
-                                            persist(s);
-                                        }),
-                                ),
-                            ),
-                    );
-                } else {
-                    body = body.child(deferred(heading, p));
-                }
-            }
-        }
+        SettingsPageId::Appearance => return appearance_body(s, p, headings, &query),
         SettingsPageId::App => {
             let check_command = active_project_folder(s).and_then(|folder| {
                 let ws = workspace_settings::workspace_id_for(std::path::Path::new(&folder));
@@ -1505,17 +1461,13 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
                 }
                 let first = std::mem::replace(&mut first_section, false);
                 if heading == DOOR_HEADING {
-                    body = body.child(door_section_at(s, p, first));
+                    body = body.child(crate::remote_mcp_card::in_door_box(s, p, door_section_at(s, p, first)));
                 } else if heading == "Chat apps" {
                     body = body.child(crate::chat_apps_section::section(s, p)).child(more(s, p, "chat-apps"));
                 } else if heading == crate::your_account_section::HEADING {
                     body = body.child(crate::your_account_section::section(s, p));
                 } else if heading == crate::phone_section::HEADING {
                     body = body.child(crate::phone_section::section(s, p));
-                    if let Some(remote) = crate::remote_mcp_card::section(s, p) {
-                        body = body.child(remote);
-                    }
-                    body = body.child(more(s, p, "phone"));
                 } else if heading == crate::voice_settings::HEADING {
                     body = body.child(crate::voice_settings::section(s, p, first));
                 } else if heading == "Startup" {
@@ -1589,9 +1541,6 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
                     if let Some(accounts) = crate::agent_accounts_card::section(s, p) {
                         body = body.child(accounts);
                     }
-                    if let Some(remote) = crate::remote_control_card::section(s, p) {
-                        body = body.child(remote);
-                    }
                     body = body.child(more(s, p, "agents"));
                 } else if heading == own_agents_section::HEADING {
                     body = body.child(own_agents_section::section(s, p));
@@ -1605,32 +1554,7 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
             for heading in headings {
                 let first = std::mem::replace(&mut first_section, false);
                 match heading {
-                    "Saved approvals" => {
-                        body = body
-                            .child(
-                                text(
-                                    crate::approval_rule_store::SAVED_APPROVALS_HEADING.to_owned(),
-                                )
-                                .role("heading")
-                                .level(2)
-                                .font(type_::TITLE)
-                                .color(p.text)
-                                .padding(10.0),
-                            )
-                            .child(
-                                text(crate::approval_rule_store::SAVED_APPROVALS_LEDE.to_owned())
-                                    .font(type_::LABEL)
-                                    .color(p.secondary)
-                                    .wrap()
-                                    .padding(10.0),
-                            )
-                            .child(button("Open saved approvals", p).on_press(|s: &mut State| {
-                                s.settings_panel.open = false;
-                                crate::people_panel::open(s);
-                                s.people_panel.tab = 2;
-                                s.people_panel.memory_tab = false;
-                            }));
-                    }
+                    "Saved approvals" => body = body.child(crate::people_panel::saved_approvals(s, p)),
                     "Auto mode" => body = body.child(auto_mode_section(s, p, first)),
                     "Plans" => body = body.child(plans_line(s, p, first)).child(more(s, p, "plans")),
                     "Your skills" => body = body.child(own_skills_line(s, p, first)).child(more(s, p, "own-skills")),
@@ -1677,6 +1601,10 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
                                     )),
                             ),
                     );
+                    // Screens.tsx:3094–3103: the Memory page opens the one shared Memory screen.
+                    body = body.child(row().w_full().justify_end()
+                        .child(crate::look::controls::ghost_button(&crate::look::controls::Look::new(p.dark), "Open memory")
+                            .key("open-memory-from-settings").on_press(crate::people_panel::open_memory)));
                     body = body.child(more(s, p, "memory"));
                 } else {
                     body = body.child(deferred(heading, p));
@@ -2026,61 +1954,62 @@ pub(crate) fn settings_meta(version: &str, development: bool) -> String {
 
 pub(super) fn view(s: &State, p: &Palette) -> El {
     let query = s.settings_panel.search.text.trim().to_owned();
-    let mut nav = col().w(200.0).gap(2.0).padding(8.0);
+    let l = crate::look::controls::Look::new(p.dark);
+    let css = l.t;
+    let page = shown_page(s);
+    // Screens.tsx:2004–2047 and shell.css:5917–6027 put the single search before the first nav group.
+    let search = text_input(&s.settings_panel.search, type_::BODY)
+        .key("settings-search").label(SEARCH_PLACEHOLDER).single_line().w_full()
+        .px(10.0).py(6.0).border_layout().border(1.0, l.c("border-control"))
+        .radius(css.px("radius-control")).fill(l.c("bg-control")).color(l.c("text-primary"))
+        .focus_ring(2.0, 1.0, l.c("border-hover")).mb(css.px("space-4"))
+        .placeholder(SEARCH_PLACEHOLDER, l.c("text-muted"))
+        .on_edit(|s: &mut State| &mut s.settings_panel.search);
+    let mut nav = col().key("settings-nav").role("navigation").label("Settings sections")
+        .w(208.0).gap(css.px("space-2")).pb(22.0).child(search);
     let mut last_group: Option<SettingsGroup> = None;
-    for page in SETTINGS_PAGES {
-        if !query.is_empty() && !settings_pages::page_matches(page, &query) {
+    for entry in SETTINGS_PAGES {
+        if !query.is_empty() && !settings_pages::page_matches(entry, &query) {
             continue;
         }
-        if last_group != Some(page.group) {
-            last_group = Some(page.group);
+        if last_group != Some(entry.group) {
+            let top = css.px(if last_group.is_none() { "space-2" } else { "space-6" });
+            last_group = Some(entry.group);
             nav = nav.child(
-                text(page.group.label().to_owned())
-                    .font(type_::LABEL)
-                    .color(p.muted)
-                    .px(8.0)
-                    .py(6.0),
+                text(entry.group.label())
+                    .font(type_::SIDEBAR_CAPTION.lh(type_::SIDEBAR_CAPTION.size * type_::LEADING))
+                    .color(l.c("text-muted")).px(10.0).mt(top).mb(css.px("space-2")),
             );
         }
-        let id = page.id;
-        let selected = s.settings_panel.page == Some(id);
-        // Screens.tsx: `<span className="lc-settings__navicon"><Icon name={entry.icon} size={16} /></span>` before the name.
-        let l = crate::look::controls::Look::new(p.dark);
-        let icon = crate::look::controls::glyph(&l, page.icon, 16.0, Some(if selected { p.text } else { p.secondary }))
-            .key(format!("settings-navicon-{}", id.as_str()));
-        nav = nav.child(
-            row()
-                .key(format!("settings-nav-{}", id.as_str()))
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .padding(7.0)
-                .fill(if selected { p.selected } else { p.field })
-                .radius(6.0)
-                .role("button")
-                .label(page.label)
-                .child(icon)
-                .child(
-                    text(page.label)
-                        .font(type_::LABEL)
-                        .color(if selected { p.text } else { p.secondary }),
-                )
-                .on_press(move |s: &mut State| {
+        let id = entry.id;
+        let selected = page == Some(id);
+        let label = if selected { "text-primary" } else { "text-secondary" };
+        let icon = crate::look::controls::glyph(&l, entry.icon, 16.0, Some(l.c(if selected { "text-primary" } else { "text-muted" })))
+            .key(format!("settings-navicon-{}", id.as_str())).group_color(l.c("text-primary"));
+        let label_row = row().gap(10.0).center_y().child(icon)
+            .child(text(entry.label).font(type_::BODY).color(l.c(label)).group_color(l.c("text-primary")));
+        let mut item = col().key(format!("settings-nav-{}", id.as_str())).w_full().gap(2.0)
+            .px(11.0).py(7.0).radius(9.0).role("button").label(entry.label).focusable(true)
+            .hover_group().hover(l.c("bg-raised-2")).child(label_row)
+            .on_press(move |s: &mut State| {
+                let query = s.settings_panel.search.text.trim();
+                if s.settings_panel.open && (query.is_empty() || settings_pages::page_matches(settings_pages::page_by_id(id), query)) {
+                    s.settings_panel.select = Default::default();
                     s.settings_panel.page = Some(id);
-                }),
-        );
+                }
+            });
+        if selected { item = item.fill(l.c("bg-selected")); }
+        if !query.is_empty() {
+            let hits = settings_pages::matched_headings(entry, &query).join(" · ");
+            if !hits.is_empty() {
+                item = item.child(text(hits).font(type_::SIDEBAR_CAPTION).color(l.c("text-muted")).truncate());
+            }
+        }
+        nav = nav.child(item);
     }
     if last_group.is_none() {
-        nav = nav.child(
-            text(SEARCH_EMPTY.to_owned())
-                .font(type_::LABEL)
-                .color(p.muted)
-                .wrap()
-                .padding(8.0),
-        );
+        nav = nav.child(text(SEARCH_EMPTY).font(type_::LABEL).color(l.c("text-muted")).wrap());
     }
-
-    let page = shown_page(s);
 
     let mut content = col().grow(1.0).min_h(0.0).min_w(0.0).scroll(ScrollSpec {
         stick_bottom: false,
@@ -2089,49 +2018,25 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         // as_str keeps the page id vocabulary tied to SETTINGS_PAGES.
         let _page_id = page.as_str();
         content = content.child(page_body(s, p, page));
-    } else {
-        content = content.child(
-            text(SEARCH_EMPTY.to_owned())
-                .font(type_::LABEL)
-                .color(p.muted)
-                .wrap()
-                .padding(16.0),
-        );
     }
 
-    let mut shell = col()
-        .w_full()
-        .h_full()
-        .fill(p.bg)
-        .child(
-            row()
-                .w_full()
-                .padding(12.0)
-                .gap(8.0)
-                .center_y()
-                .child(text(SETTINGS_TITLE.to_owned()).font(type_::TITLE).color(p.text))
-                .child(
-                    text(settings_meta(&running_version(s), cfg!(debug_assertions)))
-                        .key("settings-meta")
-                        .font(type_::LABEL)
-                        .color(p.muted)
-                        .grow(1.0),
-                )
-                .child(button("Close", p).on_press(|s: &mut State| s.settings_panel.open = false)),
-        )
-        .child(
-            col().w_full().padding(12.0).child(
-                text_input(&s.settings_panel.search, type_::BODY)
-                    .key("settings-search")
-                    .w_full()
-                    .padding(10.0)
-                    .radius(6.0)
-                    .fill(p.field)
-                    .color(p.text)
-                    .placeholder(SEARCH_PLACEHOLDER, p.muted)
-                    .on_edit(|s: &mut State| &mut s.settings_panel.search),
-            ),
-        );
+    let title = text(SETTINGS_TITLE).color(l.c("text-primary"));
+    let meta = text(settings_meta(&running_version(s), cfg!(debug_assertions))).key("settings-meta").color(l.c("text-muted"));
+    let header = if page == Some(SettingsPageId::Appearance) {
+        // ScreenHeader has no Close action here (Screens.tsx:1995–2003); Escape still leaves Settings in main.rs.
+        // shell.css:26130–26135: shared Settings title target is 20/650; preserve the existing shared heading.
+        row().key("settings-header").w_full().h(60.0).px(css.px("space-7")).gap(css.px("space-5")).center_y()
+            .fill(l.c("bg-chrome")).border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
+            .child(title.font(type_::REPLY_HEADING_1.lh(20.0 * type_::LEADING).tracking(-0.015 * type_::REPLY_HEADING_1.size)))
+            // Electron's .lc-screen__meta is 13pt (shell.css:25967–25972). Keep the
+            // native picture's unlocked one-line build suffix within its existing 20px budget.
+            .child(meta.font(type_::BODY.lh(18.0)))
+    } else {
+        row().w_full().padding(12.0).gap(8.0).center_y()
+            .child(title.font(type_::TITLE)).child(meta.font(type_::LABEL).grow(1.0))
+            .child(button("Close", p).on_press(|s: &mut State| s.settings_panel.open = false))
+    };
+    let mut shell = col().w_full().h_full().fill(p.bg).child(header);
     if !s.settings_panel.error.is_empty() {
         shell = shell.child(
             text(s.settings_panel.error.clone())
@@ -2141,15 +2046,28 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                 .padding(12.0),
         );
     }
-    shell.child(
+    // Electron reserves the shell scrollbar’s 10px lane (shell.css:18082–18085).
+    let scroll_lane = if page == Some(SettingsPageId::Appearance) { 10.0 } else { 0.0 };
+    let shell = shell.child(
         row()
             .w_full()
             .grow(1.0)
             .shrink()
             .min_h(0.0)
-            .child(nav.fill(p.sidebar).h_full())
-            .child(content.fill(p.bg).h_full()),
-    )
+            .gap(css.px("space-7"))
+            .px(css.px("space-7"))
+            .pt(14.0)
+            .child(nav.pr(scroll_lane).min_h(0.0).h_full().scroll(ScrollSpec { stick_bottom: false }))
+            .child(content.fill(p.bg).pr(css.px("space-6") + scroll_lane).pb(22.0).h_full()),
+    );
+    if page == Some(SettingsPageId::App)
+        && let Some(menu) = crate::scout_setting::settings_select_menu(s, &l)
+            .or_else(|| crate::voice_settings::typing_menu(s, &l))
+            .or_else(|| crate::voice_settings::talk_menu(s, &l))
+    {
+        return shell.child(menu);
+    }
+    shell
 }
 
 pub(super) fn scene(s: &mut State) {
@@ -2814,3 +2732,11 @@ mod settings_install_update_state_tests;
 #[cfg(test)]
 #[path = "code_font_tests.rs"]
 mod code_font_tests;
+
+#[cfg(test)]
+#[path = "settings_theme_port_tests.rs"]
+mod settings_theme_port_tests;
+
+#[cfg(test)]
+#[path = "settings_appearance_port_tests.rs"]
+mod settings_appearance_port_tests;

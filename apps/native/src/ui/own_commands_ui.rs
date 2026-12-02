@@ -179,19 +179,25 @@ fn enable_auto_mode(s: &mut State) {
 pub(super) fn ask_card(s: &State, p: &Palette) -> Option<El> {
     let ask = s.own_commands.ask.as_ref()?;
     let l = crate::look::controls::Look::new(p.dark);
-    let mut lines = col().w_full().gap(2.);
+    let mono = l.ty.mono.lh(l.ty.mono.size * crate::look::type_::LEADING);
+    let mut lines = col().key("command-ask-lines").w_full().pl(l.t.px("space-6")).role("list");
     for line in &ask.lines {
-        lines = lines.child(text(line.clone()).font(crate::terminal_panel::mono()).color(p.text).w_full().wrap().selectable(true));
+        lines = lines.child(row().w_full().role("listitem").gap(l.t.px("space-2"))
+            .child(text("•").font(mono).color(l.c("text-primary")))
+            .child(text(line.clone()).font(mono).color(l.c("text-primary"))
+                .shrink().wrap().selectable(true)));
     }
     Some(
         col()
             .key("command-ask")
-            .w_full()
-            .gap(8.)
-            .padding(10.)
-            .radius(9.)
-            .fill(p.raised)
-            .border(1., p.hairline)
+            .self_stretch()
+            .mx(l.t.px("space-2"))
+            .mb(l.t.px("space-3"))
+            .gap(l.t.px("space-3"))
+            .padding(l.t.px("space-4") + 1.0)
+            .radius(l.t.px("radius-card"))
+            .fill(l.c("bg-raised-2"))
+            .border(1.0, l.c("border-strong"))
             .role("dialog")
             .label("Allow this folder's commands")
             .child(
@@ -203,7 +209,7 @@ pub(super) fn ask_card(s: &State, p: &Palette) -> Option<El> {
             .child(lines)
             .child(
                 row()
-                    .gap(8.)
+                    .gap(l.t.px("space-3"))
                     .child(crate::look::controls::button(&l, "Allow", crate::look::controls::Tone::Neutral, false).key("command-ask-allow").on_press(allow_ask))
                     .child(crate::look::controls::button(&l, "Not now", crate::look::controls::Tone::Neutral, false).key("command-ask-not-now").on_press(not_now)),
             ),

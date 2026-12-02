@@ -5,6 +5,8 @@
 //! ask/approve flow, and Sync now / Delete my copy actions.
 
 use super::*;
+use crate::settings_panel::components::{note, setting_row, settings_box};
+use rune::TextStyle;
 use chrono::{DateTime, Utc};
 use locust_core::your_account::{
     AccountSyncState, BringHereResult, YourAccount, YourAccountStatus,
@@ -13,8 +15,10 @@ use std::sync::OnceLock;
 
 pub(crate) const HEADING: &str = "Your account";
 const SWITCH_LABEL: &str = "Keep a copy on Locust\u{2019}s relay";
-/// What the switch said off, once a key is kept (YourAccountSettings.tsx:99), after its "Off.": under its More.
-pub(crate) const SYNC_OFF: &str = "Your copy stays as it was; turning sync on again needs no new code.";
+/// Electron YourAccountSettings.tsx:96–100: this is visible next to the signed-in lede.
+pub(crate) const SYNC_OFF: &str = "Off. Your copy stays as it was; turning sync on again needs no new code.";
+const READ_FAILED: &str = "Your account could not be read. Nothing changed.";
+const CHANGE_FAILED: &str = "That did not finish. Nothing changed.";
 
 #[derive(Default)]
 pub(crate) struct AccountPanelState {
@@ -82,6 +86,11 @@ pub(crate) fn open() {}
 pub(crate) fn read(s: &mut State) {
     if let Some(account) = ACCOUNT.get() {
         s.settings_panel.account.status = account.status();
+        if s.settings_panel.account.failure.as_deref() == Some(READ_FAILED) {
+            s.settings_panel.account.failure = None;
+        }
+    } else if !s.demo && s.engine == Some(Kind::Native) {
+        s.settings_panel.account.failure = Some(READ_FAILED.to_owned());
     }
 }
 
@@ -119,8 +128,7 @@ pub(crate) fn ago_of(at: &str, now_ms: i64) -> String {
 
 fn toggle_sync(s: &mut State) {
     let on = s.settings_panel.account.status.sync == AccountSyncState::On;
-    s.settings_panel.account.failure = None;
-    if let Some(account) = ACCOUNT.get() {
+    if let Some(account) = account_for_action(s) {
         if on {
             s.settings_panel.account.status = account.turn_off();
         } else {
@@ -134,8 +142,10 @@ fn toggle_sync(s: &mut State) {
 }
 
 fn sync_now(s: &mut State) {
-    s.settings_panel.account.failure = None;
-    if let Some(account) = ACCOUNT.get() {
+    if s.settings_panel.account.status.syncing {
+        return;
+    }
+    if let Some(account) = account_for_action(s) {
         s.settings_panel.account.status = account.sync_now();
     }
 }
@@ -146,21 +156,23 @@ fn delete_copy(s: &mut State) {
         return;
     }
     s.settings_panel.account.armed_delete = false;
-    s.settings_panel.account.failure = None;
-    if let Some(account) = ACCOUNT.get() {
+    if let Some(account) = account_for_action(s) {
         s.settings_panel.account.status = account.delete_copy();
     }
 }
 
 fn bring_here(s: &mut State) {
+    let acct = &mut s.settings_panel.account;
+    if acct.bringing.is_some() || acct.recovery_input.text.trim().encode_utf16().count() < 10 {
+        return;
+    }
     if !s.settings_panel.account.armed_bring {
         s.settings_panel.account.armed_bring = true;
         return;
     }
     s.settings_panel.account.armed_bring = false;
-    s.settings_panel.account.failure = None;
     let typed = s.settings_panel.account.recovery_input.text.clone();
-    if let Some(account) = ACCOUNT.get() {
+    if let Some(account) = account_for_action(s) {
         match account.bring_here(&typed) {
             BringHereResult::Ok { computer } => {
                 s.settings_panel.account.bringing = Some(computer);
@@ -174,15 +186,13 @@ fn bring_here(s: &mut State) {
 }
 
 fn ask_computer(s: &mut State) {
-    s.settings_panel.account.failure = None;
-    if let Some(account) = ACCOUNT.get() {
+    if let Some(account) = account_for_action(s) {
         s.settings_panel.account.status = account.ask();
     }
 }
 
 fn stop_asking(s: &mut State) {
-    s.settings_panel.account.failure = None;
-    if let Some(account) = ACCOUNT.get() {
+    if let Some(account) = account_for_action(s) {
         s.settings_panel.account.status = account.stop_asking();
     }
 }
@@ -193,29 +203,38 @@ fn approve_ask(s: &mut State, room: String, match_code: String) {
         return;
     }
     s.settings_panel.account.armed_approve = None;
-    s.settings_panel.account.failure = None;
-    if let Some(account) = ACCOUNT.get() {
+    if let Some(account) = account_for_action(s) {
         s.settings_panel.account.status = account.approve(&room, &match_code);
     }
 }
 
 fn ignore_ask(s: &mut State, room: String) {
     s.settings_panel.account.armed_approve = None;
-    s.settings_panel.account.failure = None;
-    if let Some(account) = ACCOUNT.get() {
+    if let Some(account) = account_for_action(s) {
         s.settings_panel.account.status = account.ignore(&room);
     }
 }
 
-fn boxed_button(label: impl Into<String>, l: &crate::look::controls::Look) -> El {
-    text(label.into())
-        .font(l.ty.control)
-        .color(l.c("text-primary"))
-        .py(6.0)
-        .px(10.0)
-        .radius(l.t.px("radius-control"))
-        .fill(l.c("bg-control"))
-        .role("button")
+/// The account status is a note paragraph, not the zero-margin lede.
+fn account_paragraph(content: El) -> El {
+    // shell.css:13050 resets the lede only; the <p> note retains a 1em block margin at 12px (25730–25736).
+    col().w_full().py(12.0).child(content)
+}
+
+fn code_text(words: &str, l: &crate::look::controls::Look) -> El {
+    // Electron shell.css:25330 .lc-account__codetext.
+    text(words.to_owned()).font(TextStyle { size: 15.0, line_height: 15.0 * 1.55, tracking: 15.0 * 0.06, ..l.ty.mono })
+        .py(l.t.px("space-2")).color(l.c("text-primary")).wrap_anywhere().selectable(true)
+}
+
+fn boxed_button(label: &str, l: &crate::look::controls::Look) -> El {
+    crate::phone_section::phone_boxed(l, label, false)
+}
+
+fn account_for_action(s: &mut State) -> Option<&'static YourAccount> {
+    let account = ACCOUNT.get();
+    s.settings_panel.account.failure = account.is_none().then(|| CHANGE_FAILED.to_owned());
+    account
 }
 
 pub(crate) fn section(s: &State, p: &Palette) -> El {
@@ -228,43 +247,26 @@ pub(crate) fn section_at(s: &State, p: &Palette, now_ms: i64) -> El {
     let acct = &s.settings_panel.account;
     let status = &acct.status;
 
-    let mut root = col()
-        .key("your-account-section")
-        .w_full()
-        .gap(8.0)
-        .child(
-            text(HEADING)
-                .role("heading")
-                .level(2)
-                .font(l.ty.control)
-                .color(l.c("text-primary"))
-                .px(10.0),
-        );
+    // Direct box heading, not the 500-weight heading nested inside a setting line.
+    // Electron shell.css:25713–25719.
+    let mut root = col().key("your-account-section").w_full()
+        .child(col().pb(l.t.px("space-2")).child(
+            text(HEADING).key("account-heading").role("heading").level(2)
+                .font(TextStyle { weight: 600.0, line_height: l.ty.body.size * 1.55, ..l.ty.body })
+                .color(l.c("text-primary")),
+        ));
 
     let Some(signed_in) = &status.signed_in else {
         root = root.child(
-            col()
-                .w_full()
-                .gap(4.0)
-                .padding(10.0)
-                .child(
-                    text("Sign in once, and your teammates, routines, memories and conversations follow you to any computer where you sign in.")
-                        .font(l.ty.body)
-                        .color(l.c("text-primary"))
-                        .wrap(),
-                )
-                .child(
-                    text("It is your GitHub sign-in. Turn on From anywhere under Your phone, then press Sign in with GitHub there. Locust works fully without one.")
-                        .font(l.ty.body)
-                        .color(l.c("text-secondary"))
-                        .wrap(),
-                ),
+            col().w_full().min_h(24.0).gap(1.0)
+                .child(note(&l, "Sign in once, and your teammates, routines, memories and conversations follow you to any computer where you sign in."))
+                .child(account_paragraph(note(&l, "It is your GitHub sign-in. Turn on From anywhere under Your phone, then press Sign in with GitHub there. Locust works fully without one."))),
         );
-        return append_footer(root, acct, &l);
+        return settings_box(&l, "your-account-settings-box", append_footer(root, acct, &l));
     };
 
     let on = status.sync == AccountSyncState::On;
-    let note = if on {
+    let status_words = if on {
         let sync_part = if status.syncing {
             "Syncing now.".to_owned()
         } else if let Some(last) = &status.last_synced {
@@ -282,7 +284,7 @@ pub(crate) fn section_at(s: &State, p: &Palette, now_ms: i64) -> El {
         });
         format!("{sync_part}{storage_part}")
     } else if status.has_key {
-        String::new()
+        SYNC_OFF.to_owned()
     } else {
         "Each file is sealed on this computer before it leaves, with a key only your computers hold, so the relay cannot read it. Agent sign-ins and keys are never sent.".to_owned()
     };
@@ -291,66 +293,38 @@ pub(crate) fn section_at(s: &State, p: &Palette, now_ms: i64) -> El {
         .key("account-switch")
         .on_press(toggle_sync);
 
-    root = root.child(
-        row()
-            .w_full()
-            .gap(16.0)
-            .padding(10.0)
-            .center_y()
-            .child(
-                col()
-                    .grow(1.0)
-                    .gap(4.0)
-                    .child(
-                        text(format!(
-                            "Signed in with GitHub as {}. Keep a copy of this Locust on Locust\u{2019}s relay.",
-                            signed_in.login
-                        ))
-                        .font(l.ty.body)
-                        .color(l.c("text-primary"))
-                        .wrap(),
-                    )
-                    .child(if !on && status.has_key {
-                        // Off with a key: the line above says what the switch does, and what "Off." went on to say is
-                        // under More (review change 6).
-                        crate::settings_panel::switch_more(s, &l, "account-sync", &[SYNC_OFF])
-                    } else {
-                        text(note).font(l.ty.body).color(l.c("text-secondary")).wrap()
-                    }),
-            )
-            .child(switch),
-    );
+    root = root.child(setting_row(
+        "account-sync-line",
+        col().grow(1.0).shrink().min_w(0.0).gap(1.0)
+            .child(note(&l, format!(
+                "Signed in with GitHub as {}. Keep a copy of this Locust on Locust’s relay.",
+                signed_in.login,
+            )))
+            .child(account_paragraph(note(&l, status_words).key("account-sync-note"))),
+        switch,
+    ));
 
     if let Some(code) = &acct.code {
         root = root.child(
             row()
                 .key("account-recovery-alert")
+                .role("alert")
                 .w_full()
-                .gap(12.0)
-                .padding(10.0)
+                .gap(24.0)
+                .min_h(24.0)
                 .center_y()
                 .child(
                     col()
                         .grow(1.0)
-                        .gap(4.0)
+                        .gap(1.0)
                         .child(
-                            text("Write down your recovery code. It is shown only now.")
-                                .font(l.ty.body)
-                                .color(l.c("text-primary"))
-                                .wrap(),
+                            note(&l, "Write down your recovery code. It is shown only now."),
                         )
                         .child(
-                            text(code.clone())
-                                .key("account-recovery-code")
-                                .font(l.ty.mono)
-                                .color(l.c("text-primary"))
-                                .wrap_anywhere(),
+                            code_text(code, &l).key("account-recovery-code"),
                         )
                         .child(
-                            text("A new computer opens your copy with this code, or with an OK from a computer already signed in. Lose every computer and this code, and the copy cannot be opened by anyone, Locust included.")
-                                .font(l.ty.body)
-                                .color(l.c("text-secondary"))
-                                .wrap(),
+                            note(&l, "A new computer opens your copy with this code, or with an OK from a computer already signed in. Lose every computer and this code, and the copy cannot be opened by anyone, Locust included."),
                         ),
                 )
                 .child(
@@ -364,6 +338,8 @@ pub(crate) fn section_at(s: &State, p: &Palette, now_ms: i64) -> El {
     }
 
     if !on && let Some(elsewhere) = &status.elsewhere {
+        let input_disabled = acct.bringing.is_some();
+        let bring_disabled = input_disabled || acct.recovery_input.text.trim().encode_utf16().count() < 10;
         let who = if elsewhere.computers == 1 {
             "Another computer keeps".to_owned()
         } else {
@@ -378,42 +354,37 @@ pub(crate) fn section_at(s: &State, p: &Palette, now_ms: i64) -> El {
             row()
                 .key("account-bring-code")
                 .w_full()
-                .gap(12.0)
-                .padding(10.0)
-                .center_y()
+                .gap(24.0)
+                .min_h(24.0)
+                .items_end()
                 .child(
                     col()
                         .grow(1.0)
-                        .gap(4.0)
+                        .gap(1.0)
                         .child(
-                            text(format!(
+                            note(&l, format!(
                                 "{who} a copy of your Locust, last changed {}. Bring it here with your recovery code.",
                                 ago_of(&elsewhere.at, now_ms)
-                            ))
-                            .font(l.ty.body)
-                            .color(l.c("text-primary"))
-                            .wrap(),
+                            )),
                         )
                         .child(
-                            text("Locust restarts once. What it replaces on this computer is moved aside first, not deleted.")
-                                .font(l.ty.body)
-                                .color(l.c("text-secondary"))
-                                .wrap(),
+                            note(&l, "Locust restarts once. What it replaces on this computer is moved aside first, not deleted."),
                         )
                         .child(
-                            text_input(&acct.recovery_input, type_::BODY)
-                                .key("account-code-input")
-                                .label("Recovery code")
-                                .padding(8.0)
-                                .radius(6.0)
-                                .fill(p.field)
-                                .color(p.text)
-                                .placeholder("XXXXX-XXXXX-\u{2026}", p.muted)
-                                .on_edit(|s: &mut State| &mut s.settings_panel.account.recovery_input),
+                            col().pt(l.t.px("space-2")).child(
+                                text_input(&acct.recovery_input, l.ty.control.mono())
+                                    .key("account-code-input").label("Recovery code")
+                                    .w_full().max_w(560.0).h(34.0).px(11.0)
+                                    .radius(l.t.px("radius-button")).border(1.0, l.c("border-card"))
+                                    .fill(l.c("bg-raised")).color(l.c("text-primary"))
+                                    .placeholder("XXXXX-XXXXX-…", p.muted)
+                                    .disabled(input_disabled).focusable(!input_disabled)
+                                    .on_edit(|s: &mut State| &mut s.settings_panel.account.recovery_input),
+                            ),
                         ),
                 )
                 .child(
-                    boxed_button(bring_label, &l)
+                    crate::phone_section::phone_boxed(&l, bring_label, bring_disabled)
                         .key("account-bring-button")
                         .label("Bring your Locust here")
                         .on_press(bring_here),
@@ -425,30 +396,21 @@ pub(crate) fn section_at(s: &State, p: &Palette, now_ms: i64) -> El {
                 row()
                     .key("account-asking")
                     .w_full()
-                    .gap(12.0)
-                    .padding(10.0)
-                    .center_y()
+                    .gap(24.0)
+                    .min_h(24.0)
+                    .items_end()
                     .child(
                         col()
                             .grow(1.0)
-                            .gap(4.0)
+                            .gap(1.0)
                             .child(
-                                text("Asking. On your other computer, open Settings \u{203a} General \u{203a} Your account, and approve there only if it shows this code:")
-                                    .font(l.ty.body)
-                                    .color(l.c("text-primary"))
-                                    .wrap(),
+                                note(&l, "Asking. On your other computer, open Settings \u{203a} General \u{203a} Your account, and approve there only if it shows this code:"),
                             )
                             .child(
-                                text(asking.match_code.clone())
-                                    .key("account-asking-match")
-                                    .font(l.ty.mono)
-                                    .color(l.c("text-primary")),
+                                code_text(&asking.match_code, &l).key("account-asking-match"),
                             )
                             .child(
-                                text("If the codes differ, choose Not mine there. Locust restarts here once it is approved.")
-                                    .font(l.ty.body)
-                                    .color(l.c("text-secondary"))
-                                    .wrap(),
+                                note(&l, "If the codes differ, choose Not mine there. Locust restarts here once it is approved."),
                             ),
                     )
                     .child(
@@ -460,15 +422,12 @@ pub(crate) fn section_at(s: &State, p: &Palette, now_ms: i64) -> El {
                 row()
                     .key("account-ask-offer")
                     .w_full()
-                    .gap(12.0)
-                    .padding(10.0)
-                    .center_y()
+                    .gap(24.0)
+                    .min_h(24.0)
+                    .items_end()
                     .child(
                         col().grow(1.0).child(
-                            text("No code to hand? Ask the computer that has your Locust, and approve this one there.")
-                                .font(l.ty.body)
-                                .color(l.c("text-primary"))
-                                .wrap(),
+                            note(&l, "No code to hand? Ask the computer that has your Locust, and approve this one there."),
                         ),
                     )
                     .child(
@@ -483,22 +442,16 @@ pub(crate) fn section_at(s: &State, p: &Palette, now_ms: i64) -> El {
 
     if let Some(computer) = &acct.bringing {
         root = root.child(
-            text(format!(
-                "Your Locust from {computer} is ready. Restarting to bring it in\u{2026}"
-            ))
-            .key("account-bringing")
-            .px(10.0)
-            .font(l.ty.body)
-            .color(l.c("text-secondary"))
-            .wrap(),
+            note(&l, format!("Your Locust from {computer} is ready. Restarting to bring it in…"))
+                .key("account-bringing").role("status").color(l.c("green-text")),
         );
     }
 
     if on || status.has_key {
-        let mut acts = row().key("account-acts").w_full().gap(8.0).padding(10.0);
+        let mut acts = row().key("account-acts").w_full().gap(4.0).min_h(24.0);
         if on {
             acts = acts.child(
-                boxed_button("Sync now", &l)
+                crate::phone_section::phone_boxed(&l, "Sync now", status.syncing)
                     .key("account-sync-now")
                     .on_press(sync_now),
             );
@@ -526,38 +479,30 @@ pub(crate) fn section_at(s: &State, p: &Palette, now_ms: i64) -> El {
         root = root.child(
             row()
                 .key(format!("account-ask-{}", ask.room))
+                .role("alert")
                 .w_full()
-                .gap(12.0)
-                .padding(10.0)
-                .center_y()
+                .gap(24.0)
+                .min_h(24.0)
+                .pt(l.t.px("space-3"))
+                .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline"))
+                .items_end()
                 .child(
                     col()
                         .grow(1.0)
-                        .gap(4.0)
+                        .gap(1.0)
                         .child(
-                            text(format!(
-                                "{} asks for your Locust. Approve only if its screen shows this code:",
-                                ask.name
-                            ))
-                            .font(l.ty.body)
-                            .color(l.c("text-primary"))
-                            .wrap(),
+                            note(&l, format!("{} asks for your Locust. Approve only if its screen shows this code:", ask.name)),
                         )
                         .child(
-                            text(ask.match_code.clone())
-                                .font(l.ty.mono)
-                                .color(l.c("text-primary")),
+                            code_text(&ask.match_code, &l),
                         )
                         .child(
-                            text("Approving hands that computer the key to your copy, sealed so only it can open it. If the codes differ, or it is not your computer, choose Not mine.")
-                                .font(l.ty.body)
-                                .color(l.c("text-secondary"))
-                                .wrap(),
+                            note(&l, "Approving hands that computer the key to your copy, sealed so only it can open it. If the codes differ, or it is not your computer, choose Not mine."),
                         ),
                 )
                 .child(
                     row()
-                        .gap(8.0)
+                        .gap(4.0)
                         .child(
                             boxed_button(approve_label, &l)
                                 .key(format!("account-approve-{}", ask.room))
@@ -577,7 +522,7 @@ pub(crate) fn section_at(s: &State, p: &Palette, now_ms: i64) -> El {
         );
     }
 
-    append_footer(root, acct, &l)
+    settings_box(&l, "your-account-settings-box", append_footer(root, acct, &l))
 }
 
 fn append_footer(mut root: El, acct: &AccountPanelState, l: &crate::look::controls::Look) -> El {
@@ -587,16 +532,16 @@ fn append_footer(mut root: El, acct: &AccountPanelState, l: &crate::look::contro
         .or(acct.status.message.as_deref());
     if let Some(msg) = text_out {
         root = root.child(
-            text(msg.to_owned())
-                .key("account-message")
-                .px(10.0)
-                .font(l.ty.body)
-                .color(l.c("text-secondary"))
-                .wrap(),
+            note(l, msg).key("account-message")
+                .color(l.c(if acct.failure.is_none() && acct.status.good == Some(true) { "green-text" } else { "amber-text" })),
         );
     }
     root
 }
+
+#[cfg(test)]
+#[path = "your_account_settings_port_tests.rs"]
+mod your_account_settings_port_tests;
 
 #[cfg(test)]
 mod tests {

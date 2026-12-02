@@ -637,6 +637,14 @@ thread_local! {
 
 #[cfg(test)]
 thread_local! {
+    /// Each cover bot drawn over a lit body, in order, with whether it wore the plush (a test clears it first).
+    pub(super) static COVER_LIT_BODIES: std::cell::RefCell<Vec<(&'static str, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Whether each cover bot drew the face-only shape over its lit body (never the vector bot with its own body).
+    pub(super) static COVER_FACE_SHAPES: std::cell::RefCell<Vec<(&'static str, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+thread_local! {
     /// Every frame wake the cover's lighting asked on this thread (the window's own tests).
     pub(super) static COVER_FRAME_WAKES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
@@ -907,14 +915,24 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
     let mark_h = mark_w * 176.39 / 306.89;
     let name_size = 48.0 * k;
     let m = at.machine;
-    // The claim steps aside when the glass is narrower than it (0.405): out of the layout, still measured, so it comes
-    // back when it fits again.
+    // The claim on the glass at its floor size, its spacing taken in to sit inside a clean margin, and stepping aside
+    // only when even the tightest spacing would not (`home_cover::claim_tracking`). Measured as it will be set, with the
+    // window's own fonts, so it never runs into the bezel as Electron's stale measure lets it.
     let glass_w = m.width as f32 - 2.0 * 9.0 * k - 2.0;
-    let claim_fits = rune::memo::layout("home-cover-line").is_none_or(|r| r[2] + 24.0 <= glass_w);
-    let claim_style = rune::TextStyle::new(claim_size(at.drawn) as f32, 400.0).mono().tracking(0.16 * claim_size(at.drawn) as f32);
+    let claim_px = claim_size(at.drawn) as f32;
+    let shout = line.to_uppercase();
+    let claim_at = |em: f64| rune::TextStyle::new(claim_px, 400.0).mono().tracking(em as f32 * claim_px);
+    let room = f64::from(glass_w) - 2.0 * locust_core::home_cover::CLAIM_INSET * at.drawn;
+    let tracking = locust_core::home_cover::claim_tracking(
+        f64::from(rune::text::measure(&shout, &[], claim_at(locust_core::home_cover::CLAIM_TRACKING), None).0),
+        f64::from(rune::text::measure(&shout, &[], claim_at(0.0), None).0),
+        room,
+    );
+    let claim_fits = tracking.is_some();
+    let claim_style = claim_at(tracking.unwrap_or(locust_core::home_cover::CLAIM_TRACKING));
     #[cfg(test)]
     DRAWN_LOCKUP.with(|d| d.set(LockupDrawn { name: Some(lockup_name(name_size)), claim: Some(claim_style), scan: None, sweep: None }));
-    let mut claim = text(line.to_uppercase())
+    let mut claim = text(shout)
         .font(claim_style)
         .color(if claim_fits { l.c("boot-ink-muted") } else { l.c("boot-ink-muted").alpha(0.0) })
         .key("home-cover-line");
@@ -1068,7 +1086,7 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
         };
         let face = locust_core::bot_spec::preset_of(mate.bot).map_or(locust_core::bot_spec::BotFace::Eyes, |p| p.face);
         // No presence dot and no waiting ring on a character (0.610): who is really working is said on the glass.
-        let shape = crate::look::bots::draw_bot_shape(&crate::look::bots::BotDrawSpec {
+        let spec = crate::look::bots::BotDrawSpec {
             shape: mate.bot,
             face,
             hue: mate.hue.unwrap_or(""),
@@ -1077,13 +1095,24 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
             presence: None,
             ring: false,
             snap: &snap,
-        });
+        };
+        // The face over its lit body, as everywhere else a bot is drawn (Bot.tsx: "one material from the sidebar to
+        // the cover"): bot-avatars' plastic, or its fabric under Plush, not the vector body's outline and tufts.
+        let body = crate::look::bots::bot_body::posed_bot_body(&spec, crate::look::bots::bot_body::BODY_SCALE);
+        #[cfg(test)]
+        COVER_LIT_BODIES.with(|d| d.borrow_mut().push((mate.key, snap.plush)));
+        let shape = crate::look::bots::draw_bot_face_shape(&spec);
+        #[cfg(test)]
+        COVER_FACE_SHAPES.with(|d| d.borrow_mut().push((mate.key, shape == crate::look::bots::draw_bot_face_shape(&spec))));
         let beat_name = if ready { beat.name } else { "still" };
         let floating = ready && mate.floats;
-        let mut bot = rune::canvas(shape).size(size, size).key(format!("home-cover-bot-{}-{beat_name}", mate.key)).a11y_hidden();
+        let mut bot = crate::look::bots::bot_body::lit_bot(&body, rune::canvas(shape).size(size, size), size)
+            .key(format!("home-cover-bot-{}-{beat_name}", mate.key))
+            .a11y_hidden();
         if floating {
             // `.lc-bot.is-floating.is-resting` (shell.css:5505 at 3f8b2e0b2): a resting cover holds the float where it is.
-            bot = bot.looping(rune::LoopSpec::slide(3.8, [0.0, 0.0], [0.0, -0.06 * size]).easing(rune::Easing::Piecewise(FLOAT_CURVE)))
+            // A slide's offsets are fractions of the node's own size (rune-motion looping.rs): -0.06 is lcBotFloat's -6%.
+            bot = bot.looping(rune::LoopSpec::slide(3.8, [0.0, 0.0], [0.0, -0.06]).easing(rune::Easing::Piecewise(FLOAT_CURVE)))
                 .time_scale(if resting { 0.0 } else { 1.0 });
         }
         let asleep = ready && sleeper && !s.home.cover_sleeper.awake;

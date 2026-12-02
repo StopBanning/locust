@@ -385,6 +385,13 @@ impl Door {
     pub fn for_store(store: Store, exe: &str) -> Self {
         let settings = Arc::new(Mutex::new(Settings::default()));
         let tools = Arc::new(Tools::new(Engine { store: store.clone(), settings: settings.clone(), voice: false }));
+        // What apps queued behind a working turn goes as runs end in this engine (app_queue.rs).
+        let draining = Arc::downgrade(&tools);
+        crate::app_queue::set_drain(Arc::new(move |ended: &str| {
+            if let Some(tools) = draining.upgrade() {
+                tools.drain(ended);
+            }
+        }));
         let dir = store.root().to_path_buf();
         let host = Editors { engine: Engine { store, settings: settings.clone(), voice: false }, dir: dir.clone() };
         let editors = Arc::new(crate::cli_sessions::CliSessions::live(Arc::new(host)));
@@ -883,6 +890,20 @@ fn job_of(request: StartRequest, saved_effort: Option<String>) -> (crate::native
 }
 
 impl Locust for Engine {
+    // A2.10 for apps (mid_turn.rs): given to the running turn through the engine that runs it, or queued here.
+    fn steer_message(&self, mission: &str, text: &str, message_id: &str) -> crate::mid_turn::Given {
+        crate::engine_api::api().steer_message(mission, text, "app", message_id)
+    }
+
+    fn app_queue(&self) -> Option<crate::app_queue::AppQueue> {
+        // A voice call's copy queues nothing, as Electron's: it says the turn is still working.
+        (!self.voice).then(|| crate::app_queue::AppQueue::at(self.store.root()))
+    }
+
+    fn note_in_run(&self, mission: &str, payload: Value) {
+        crate::mid_turn::note_in_run(mission, payload);
+    }
+
     fn teammates(&self) -> Result<Vec<(Teammate, Option<String>)>, String> {
         let efforts = self.efforts();
         Ok(crate::native::roster_in(&self.store)?
@@ -1223,11 +1244,11 @@ pub fn tool_list() -> Value {
     let flag = json!({"type": "boolean"});
     let mode = json!({"type": "string", "enum": ["ask", "plan", "accept-edits", "approve-each", "auto"]});
     let folder = json!({"type": "string", "minLength": 1, "maxLength": 1000});
-    let turn = json!({"conversation_id": string, "message": message, "model": string, "effort": effort, "read_only": flag, "mode": mode, "folder": folder});
+    let turn = json!({"conversation_id": string, "message": message, "model": string, "effort": effort, "read_only": flag, "mode": mode, "folder": folder, "message_id": string});
     let tools = [
         ("list_teammates", "List Locust teammates: id, name, role, the folder Locust has open (every turn works there; the person changes it in Locust), runtime, model, whether busy, and runs_in: the mode a turn started from here would use. Read only.", schema(json!({}), &[]), true),
         ("start_conversation", "Ask a Locust teammate by name or id, or start a conversation with no teammate on an AI agent you name as runtime, from list_models with no teammate, as the person can in Locust's window. Ask mode (read only), unless the person has turned on \"Use each teammate's own mode\" in Locust; then the mode the teammate is set to there, or the mode you name: ask, plan, accept-edits, approve-each or auto (Auto only if Locust's Settings allow it). With that switch on you may also name a folder, a full path: one Locust knows, a folder inside one, or a worktree of one of their repositories; the turn works there instead of the open folder, and the conversation stays there. Any approval is answered by the person in Locust's window, never from here. read_only true runs it in Ask whatever else is named. The reply says the mode and folder used. No automatic teammate handoffs. Shares remain visible in Locust. API/account usage and Locust monthly limits apply. cloud true sends the task to Claude's cloud instead, as the Cloud chat type in Locust's window does: it works on Anthropic's machines on a copy of the folder's GitHub repository, starting from the newest pushed commit of the folder's branch (commits not pushed and uncommitted changes are not seen), so the folder must be a git checkout pushed to GitHub. It needs a Claude teammate (any other agent is refused, nothing started), takes model and effort and, with the switch above on, a folder, takes no mode or read_only, and takes a task of up to 4,000 characters. The reply gives the conversation id, the folder, the repository and its claude.ai link; send_message, read_reply and stop_turn then act on that cloud chat. Returns a conversation id; use read_reply to poll.", schema(json!({"teammate": string, "runtime": effort, "message": message, "model": string, "effort": effort, "read_only": flag, "mode": mode, "folder": folder, "cloud": flag}), &["message"]), false),
-        ("send_message", "Continue a conversation started by this server: in the conversation's own mode and folder, unless you name others as start_conversation takes them. No automatic teammate handoffs. No message is queued while it is working; poll read_reply before sending. On a Claude cloud chat (a cc_ id) the message goes to the session itself, takes up to 4,000 characters and no mode, folder, model, effort or read_only; if the answer says it could not confirm the send, look at the session before sending again.", schema(turn, &["conversation_id", "message"]), false),
+        ("send_message", "Continue a conversation started by this server: in the conversation's own mode and folder, unless you name others as start_conversation takes them. No automatic teammate handoffs. While it is working, the message is given to its running turn, which sees it at its next step without stopping (status steered), where its AI agent can take one; otherwise it waits and goes as the next turn once this one finishes (status queued, with its place in line). Give message_id, an id of your own, so a retried call is the same message, steered or queued once. On a Claude cloud chat (a cc_ id) the message goes to the session itself, takes up to 4,000 characters and no mode, folder, model, effort or read_only; if the answer says it could not confirm the send, look at the session before sending again.", schema(turn, &["conversation_id", "message"]), false),
         ("read_reply", "Read the newest finished answer, current activity while still working (including a wait for the person to approve an action in Locust), or Locust's own failure words. An answer that asks the person to choose also gives the question and its numbered options, for answer_question. Optionally wait_seconds, up to 20, to wait for the turn to finish first. A Claude cloud chat (a cc_ id) is read once per call, as the window's Check reads it: Claude Code brings the session into a worktree of its own beside the folder, which can take up to two minutes, and wait_seconds is ignored; it says still working until the session has a reply, and an answer lists the files the session changed. Read only.", schema(json!({"conversation_id": string, "wait_seconds": {"type": "integer", "minimum": 0, "maximum": 20}}), &["conversation_id"]), true),
         ("answer_question", "Answer the question a finished turn asked with choices (its card in Locust), by the option's number or label from read_reply: the next turn is sent exactly what pressing that option in Locust sends, in the conversation's own mode and folder. Approvals of an action are never answered from here.", schema(json!({"conversation_id": string, "choice": {"oneOf": [{"type": "integer", "minimum": 1, "maximum": 4}, {"type": "string", "minLength": 1, "maxLength": 90}]}}), &["conversation_id", "choice"]), false),
         ("stop_turn", "Stop a turn started from here that is still working, by its conversation id. What it already changed stays, and the person can undo it in Locust. Never stops a turn the person started, unless they let apps see their conversations. A Claude cloud chat (a cc_ id) cannot be stopped from here: the answer says so and gives its claude.ai link.", schema(json!({"conversation_id": string}), &["conversation_id"]), false),
