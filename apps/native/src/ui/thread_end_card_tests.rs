@@ -248,6 +248,34 @@ fn the_runtime_note_is_below_the_trace_and_mutes_even_a_warning() {
     }
 }
 
+#[test]
+fn locust_tv_without_a_native_change_record_never_claims_that_nothing_changed() {
+    let mut s=fixture();
+    let pane=s.ledger.as_mut().unwrap();
+    pane.conversation.conversation_id=Some("locust.tv-import".into());
+    pane.items.retain(|i| !matches!(i,ledger::Item::Tool { .. }));
+    let t=find_file_trace(&mut s);
+    t.changed_paths.clear();
+    t.segments.push(locust_core::activity_trace::Segment { key:"files".into(),text:"no files changed".into(),tone:None });
+    let rt=draw(s,FontSmoothing::Off);
+    assert!(!rt.elements().iter().any(|e| e.text.as_deref()==Some("no files changed")));
+    assert!(!rt.elements().iter().any(|e| e.key.as_ref().is_some_and(|k|k.ends_with("/turn-foot"))));
+    assert!(said(&rt,"7m 41s").rect[3]>0.0);
+}
+
+#[test]
+fn a_nonzero_recorded_count_still_reads_when_there_is_no_card() {
+    let mut s = fixture();
+    s.ledger.as_mut().unwrap().items.retain(|i| !matches!(i, ledger::Item::Tool { .. }));
+    let trace = find_file_trace(&mut s);
+    trace.segments.retain(|part| part.key != "files");
+    trace.changed_paths.clear();
+    trace.segments.push(locust_core::activity_trace::Segment { key: "files".into(), text: "2 files".into(), tone: None });
+    let rt = draw(s, FontSmoothing::Off);
+    assert!(said(&rt, "2 files").rect[3] > 0.0);
+    assert!(said(&rt, "7m 41s").rect[3] > 0.0);
+}
+
 // Invisible to the test suite: explicitly run this one test in its own process to capture the two review frames.
 #[test]
 fn render_thread_end_for_review() {

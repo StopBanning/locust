@@ -366,7 +366,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                 let file_count = locust_core::activity_entries::file_count(&trace.changed_paths, foot_workspace(s).as_deref());
                 let mut first = true;
                 for segment in &trace.segments {
-                    if segment.key == "files" && foot.is_some() { continue; }
+                    if !finished_trace_has_segment(segment, foot.is_some()) { continue; }
                     let shown = if segment.key == "files" && file_count > 0 { format!("{file_count} file{}", if file_count==1 {""} else {"s"}) } else {segment.text.clone()};
                     let mut part = row().shrink().gap(TRACE_GAP).key(format!("{conversation}/trace/{index}/{}", segment.key));
                     let (font, ink) = if first { (RAIL_META, l.c("text-secondary")) } else { (type_::BODY, l.c("text-muted")) };
@@ -1036,6 +1036,18 @@ mod thread_end_memory_tests;
 #[cfg(test)]
 #[path = "thread_end_card_tests.rs"]
 mod thread_end_card_tests;
+
+// An empty edit vector is also the missing/unreadable checkpoint fallback.
+// No affirmative zero until the finished snapshot carries a verified read.
+fn finished_trace_has_segment(segment: &locust_core::activity_trace::Segment, files_card: bool) -> bool {
+    if segment.key != "files" {
+        return true;
+    }
+    if files_card {
+        return false;
+    }
+    segment.text != "no files changed"
+}
 
 /// `.lc-trace { gap: var(--lc-space-3) }` and its "·"'s `margin-right: var(--lc-space-3)` (shell.css:12355, 6px).
 const TRACE_GAP: f32 = 6.0;
