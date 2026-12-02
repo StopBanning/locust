@@ -184,7 +184,9 @@ describe('a follow-up resumes its runtime session only when no other Locust is r
     // The other app, asking now, would be refused.
     finish()
     await drain()
-    expect(readdirSync(seams.root)).toEqual([])
+    // The run's end lets the lock go without waiting (codex-mission.ts clearActive): its read and delete are real disk
+    // calls, slower than a few ticks on Windows CI, so wait for the folder itself to empty.
+    await vi.waitFor(() => expect(readdirSync(seams.root)).toEqual([]), { timeout: 5000 })
   })
 
   it('takes over a lock the other app left when it quit, and starts', async () => {
