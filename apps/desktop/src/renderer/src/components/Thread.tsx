@@ -280,7 +280,7 @@ export function ThreadItems({
   readonly workspaceId?: string | undefined
   /** How to answer a question the run ended on. Absent on earlier turns. */
   readonly decision:
-    | { readonly onChoose: (option: DecisionOption) => void; readonly busy: boolean; readonly standing: string }
+    | { readonly onChoose: (option: DecisionOption) => void; readonly busy: boolean; readonly standing: string; readonly refusal?: string }
     | undefined
 }): ReactElement {
   /*
@@ -577,6 +577,7 @@ export function ThreadItems({
               standing={decision.standing}
               busy={decision.busy}
               onChoose={decision.onChoose}
+              {...(decision.refusal === undefined ? {} : { refusal: decision.refusal })}
             />
           )
         }
@@ -958,6 +959,8 @@ export interface ThreadProps {
    * with no way to answer it.
    */
   readonly onAnswer?: (option: DecisionOption) => void
+  /** Why the last choice on the decision card was not sent, shown on that card (session-lock.ts, 2 Dec 2026). */
+  readonly answerRefusal?: string
   /** A suggested task, as this conversation's next turn (2026-10-30, NextSteps.tsx); absent while it cannot be sent. */
   readonly onNextHere?: (step: NextStep) => void
   /** A suggested task, as a new conversation with the same teammate. */
@@ -1171,6 +1174,7 @@ export function Thread({
   onOpenSenderRun,
   wasPlan,
   onAnswer,
+  answerRefusal,
   onNextHere,
   onNextStart,
   busyModel,
@@ -1861,7 +1865,7 @@ onResume,
           decision={
             onAnswer === undefined
               ? undefined
-              : { onChoose: onAnswer, busy: running, standing: decisionStanding({ sandbox: sandbox ?? restoredMission?.sandbox, events }) }
+              : { onChoose: onAnswer, busy: running, standing: decisionStanding({ sandbox: sandbox ?? restoredMission?.sandbox, events }), ...(answerRefusal === undefined ? {} : { refusal: answerRefusal }) }
           }
           {...(busyModel === undefined || !running ? {} : { busyModel })}
           {...(onStopRun === undefined || !running ? {} : { onStop: onStopRun })}

@@ -2528,6 +2528,12 @@ export type CodexMissionErrorCode =
    * started; the words go back in the box, and the window asks once, over it: Choose another folder, or Start here.
    */
   | 'FOLDER_NOT_CONFIRMED'
+  /**
+   * The other Locust app is running this conversation's runtime session right now (session-lock.ts, 2 Dec 2026).
+   * Nothing was recorded or started, and it is never queued (a queued send would continue from this app's older
+   * record): the words go back in the box with the refusal.
+   */
+  | 'SESSION_HELD'
 
 export interface CodexMissionError {
   readonly code: CodexMissionErrorCode

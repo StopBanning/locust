@@ -4828,8 +4828,12 @@ export default function App(): ReactElement {
    * runs, or every slot taken -- came back into the box with no reason.
    */
   const startRefusal = useRef<string | undefined>(undefined)
+  /** The same refusal as said on a decision card, whose words were never in the box (SESSION_HELD only). */
+  const cardRefusal = useRef<string | undefined>(undefined)
   /** M28: why the last Resume from checkpoint did not start, for the card that was pressed. */
   const [resumeRefusal, setResumeRefusal] = useState<{ readonly missionId: string; readonly message: string }>()
+  /** Why a choice on a decision card was not sent (the other Locust app holds the conversation), shown on that card. */
+  const [answerRefusal, setAnswerRefusal] = useState<{ readonly missionId: string; readonly message: string }>()
   /*
    * COMPARE (0.441, shared/compare.ts, docs/PLAN-2026-09-28-COMPARE.md).
    *
@@ -5995,6 +5999,19 @@ export default function App(): ReactElement {
           const signIn = response.error.cloudSignIn
           setCloudSetup({ phase: 'sign-in', repo: signIn.repo, computer: signIn.computer, agent: signIn.agent })
           startRefusal.current = `Not sent: ${response.error.message} Your message is back in the box.`
+          return false
+        }
+        // The other Locust app is running this conversation (session-lock.ts): nothing started and nothing is queued,
+        // so the words go back in the box with the refusal, as any start that never began.
+        if (response.error.code === 'SESSION_HELD') {
+          setRuns((current) => {
+            const next = new Map(current)
+            next.delete(key)
+            return next
+          })
+          setShownKey((current) => (current === key ? previousKey : current))
+          startRefusal.current = `Not sent: ${response.error.message} Your message is back in the box.`
+          cardRefusal.current = `Not sent: ${response.error.message} Choose again once it finishes there.`
           return false
         }
         /*
@@ -10617,6 +10634,7 @@ export default function App(): ReactElement {
                 }
                 {...runAgainOffer(liveRun, running, () => void startMission(liveRun.prompt))}
                 resumeRefusal={resumeRefusal !== undefined && resumeRefusal.missionId === liveRun.restoredMission?.missionId ? resumeRefusal.message : undefined}
+                {...(answerRefusal !== undefined && answerRefusal.missionId === liveRun.restoredMission?.missionId ? { answerRefusal: answerRefusal.message } : {})}
                 onResume={
                   // Offered only for a mission that is not running and whose
                   // record the app will vouch for -- ResumeCard decides that
@@ -10635,7 +10653,14 @@ export default function App(): ReactElement {
                   // anything yet, and one with no prompt cannot be continued.
                   !running && liveRun.prompt.trim().length > 0
                     ? (option) => {
-                        void startMission(decisionReply(option))
+                        // A refused choice is said on the card (the composer path shows its own refusal); the card stays.
+                        const missionId = liveRun.restoredMission?.missionId
+                        setAnswerRefusal(undefined)
+                        cardRefusal.current = undefined
+                        void startMission(decisionReply(option)).then((sent) => {
+                          const refusal = cardRefusal.current
+                          if (!sent && missionId !== undefined && refusal !== undefined) setAnswerRefusal({ missionId, message: refusal })
+                        })
                       }
                     : undefined
                 }

@@ -154,6 +154,7 @@ import { execFile } from 'node:child_process'
 import { createVoicePreviews, speakHello } from './voice-preview.js'
 import { setTimeout as delay } from 'node:timers/promises'
 import { MAX_PROMPT_LENGTH, createCodexMissionService, resumableThreadOf, runtimeThreadIdOf } from './codex-mission.js'
+import { appSessionLockSeams } from './session-lock.js'
 import { chosenLeaveOut, howTurnEnded } from './handoff.js'
 import { officeWordsSection } from './office-words.js'
 import { createRoutineCopies } from './routine-copy.js'
@@ -2921,6 +2922,8 @@ if (!ownsSingleInstanceLock) {
       organizationPolicy,
       accountForNew: (runtime) => agentAccounts.forNew(runtime),
       workspacePath,
+      // One runtime process per runtime session across Locust's two apps (session-lock.ts).
+      sessionLocks: appSessionLockSeams(app.getPath('userData')),
       kiloHome: async (conversation) => {
         const folder = join(app.getPath('userData'), KILO_CONVERSATIONS_FOLDER, conversation)
         // mkdir names the first folder it made, and nothing when the folder was there already
@@ -3080,6 +3083,10 @@ if (!ownsSingleInstanceLock) {
       onShared: (mission, posted) => runEnd.onShared(mission, posted),
       onRunEnded: (mission) => runEnd.onRunEnded(mission)
     })
+    // A Mac that slept or stalled has not beaten its turns' session locks: beat them now, before the other app judges
+    // them stale (session-lock.ts).
+    powerMonitor.on('resume', () => codexMissions.beatSessionLocks())
+    powerMonitor.on('unlock-screen', () => codexMissions.beatSessionLocks())
     // The approval transport. It only runs for the mode that asked for it, so
     // an experimental protocol failing cannot take the ordinary paths with it.
     let approvalWindow: BrowserWindow | undefined
@@ -7891,6 +7898,8 @@ if (!ownsSingleInstanceLock) {
           ok: false,
           name: teammate.name,
           message: response.error.message,
+          // SESSION_HELD (the other app runs this session, session-lock.ts) is NOT retryable on purpose: a retry
+          // would continue from this app's older tip of the conversation, so the post is recorded as refused.
           retryable: response.error.code === 'RUN_ALREADY_ACTIVE',
           // Every slot taken, as against this teammate being mid-run.
           pool: response.error.code === 'RUN_ALREADY_ACTIVE' && response.error.busy === 'pool'

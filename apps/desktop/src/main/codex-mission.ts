@@ -168,6 +168,7 @@ import type { TurnOutcome } from './turn-checkpoint.js'
 import type { CheckpointMessage, CheckpointResult } from './worktrees.js'
 import type { CloudTurns, ServeSpawn } from './cloud-turns.js'
 import { cloudAppServerSpawn, cloudLaunchOf, cloudProcessSpawn } from './cloud-computer.js'
+import { BEAT_MS, heldBy, takeSessionLock, type HeldLock, type SessionLockSeams } from './session-lock.js'
 
 export const MAX_PROMPT_LENGTH = 8_000
 /**
@@ -182,6 +183,10 @@ export { MAX_LIVE_MISSIONS } from '../shared/live-missions.js'
 const NOBODY = ''
 
 interface ActiveCodexMission {
+  /** The runtime session's lock across Locust's two apps (session-lock.ts), when this run resumed one. */
+  readonly sessionLock?: HeldLock
+  /** Host notes about the session lock, recorded once the run's stream opens (host.* codes: never Runtime notices). */
+  readonly lockNotes: Array<{ readonly code: string; readonly message: string }>
   readonly account?: string
   /** Whether this mission has already explained a refused read. Once is enough. */
   saidWhyAReadFailed: boolean
@@ -300,6 +305,8 @@ export const SIDE_QUESTION_PREFACE =
 export const SIDE_RUNNING_ASK_CHARS = 2_000
 
 export interface CodexMissionService {
+  /** Beats every running turn's session lock now (after the Mac wakes or the screen unlocks: session-lock.ts). */
+  beatSessionLocks(): void
   start(
     prompt: unknown,
     runtime: MissionRuntimeId,
@@ -545,6 +552,11 @@ interface CodexMissionServiceOptions {
     cwd?: string
   ) => AppServerRunProcess
   readonly ledger: MissionLedger
+  /**
+   * One runtime process per runtime session across Locust's two apps (session-lock.ts, 2 Dec 2026): a resumed
+   * session is locked before its runtime starts. Left out, nothing is locked (tests that do not ask about it).
+   */
+  readonly sessionLocks?: SessionLockSeams
   readonly references?: ReferenceStore
   readonly claudeContext?: Pick<ClaudeContextReader, 'remember' | 'beforeStart'>
   /**
@@ -799,7 +811,7 @@ interface CodexMissionServiceOptions {
 }
 
 function error(
-  code: 'INVALID_PROMPT' | 'RUN_ALREADY_ACTIVE' | 'CODEX_UNAVAILABLE' | 'RUNTIME_START_FAILED' | 'PERSISTENCE_FAILED' | 'RUN_NOT_ACTIVE' | 'HANDOFF_REFUSED' | 'SPEND_LIMIT_REACHED' | 'POLICY_REFUSED',
+  code: 'INVALID_PROMPT' | 'RUN_ALREADY_ACTIVE' | 'CODEX_UNAVAILABLE' | 'RUNTIME_START_FAILED' | 'PERSISTENCE_FAILED' | 'RUN_NOT_ACTIVE' | 'HANDOFF_REFUSED' | 'SPEND_LIMIT_REACHED' | 'POLICY_REFUSED' | 'SESSION_HELD',
   message: string,
   busy?: 'pool'
 ): CodexMissionStartResponse | CodexMissionCancelResponse | MissionHandoffResponse {
@@ -1091,6 +1103,14 @@ export function createCodexMissionService(options: CodexMissionServiceOptions): 
   const interruptedMissionIds = new Set<string>()
   const startOperations = new Set<Promise<void>>()
   const consumeOperations = new Set<Promise<void>>()
+  // Each running turn's session lock is beaten while the run is in `active`; one that left without a release stops
+  // beating and the other app may take it over once it is stale (session-lock.ts).
+  const lockBeat = options.sessionLocks === undefined
+    ? undefined
+    : setInterval(() => {
+        for (const mission of active.values()) void mission.sessionLock?.beat().catch(() => undefined)
+      }, BEAT_MS)
+  lockBeat?.unref?.()
   // A comparison's column holds its own slot (0.441), teammate or not; everything else, its owner's.
   const ownerKeyOf = (peer: MissionPeerContext | undefined, slot?: string): string => slot ?? peer?.self.teammateId ?? NOBODY
   const peerExchange: PeerExchange | undefined =
@@ -1121,6 +1141,8 @@ export function createCodexMissionService(options: CodexMissionServiceOptions): 
 
   const clearActive = (candidate: ActiveCodexMission): void => {
     if (active.get(candidate.runId) === candidate) active.delete(candidate.runId)
+    // However the run ended, its runtime session is free for the next turn, in this app or the other.
+    void candidate.sessionLock?.release().catch(() => undefined)
     for (const resolve of clearedWaiters.get(candidate.runId) ?? []) resolve()
     clearedWaiters.delete(candidate.runId)
     // The run is over, so nobody can answer a permission it was still asking:
@@ -1217,6 +1239,15 @@ export function createCodexMissionService(options: CodexMissionServiceOptions): 
     })
     mission.flushEvents = () => batches.flush()
     mission.injectEvents = (events) => batches.push(events)
+    // The session lock's notes, first in the turn's stream (AGENTS.md: a switch is visible in the record).
+    for (const note of mission.lockNotes.splice(0)) {
+      const sequence = mission.sequencer.next(mission.lastSequence)
+      batches.push([{
+        id: `${mission.runId}:session-lock:${String(sequence)}`, runId: mission.runId, missionId: mission.missionId, sequence,
+        type: 'adapter.diagnostic', occurredAt: now().toISOString(), sourceAdapter: mission.runtime,
+        payload: { level: 'info', code: note.code, message: note.message, terminal: false, evidence: { redacted: true } }
+      }] as unknown as ReturnType<CodexEventNormalizer['accept']>)
+    }
     try {
       for await (const record of mission.process.records) {
         try {
@@ -1828,6 +1859,9 @@ export function createCodexMissionService(options: CodexMissionServiceOptions): 
       let claimed = false
       let referenceRun: string | undefined
       let pendingRunSkills: PreparedRunSkills | undefined
+      // The session's lock between its take and the run that owns it: every earlier return or exception lets it go.
+      let pendingLock: HeldLock | undefined
+      const lockNotes: Array<{ readonly code: string; readonly message: string }> = []
       try {
         if (disposed) {
           return error(
@@ -3025,6 +3059,29 @@ ${sentPrompt.trim()}`
           runtimePrompt = [runtimePrompt, planSection()].join('\n\n')
         }
 
+        // One runtime process per runtime session (session-lock.ts): a resumed session is locked before anything is
+        // recorded or spawned. Held by the other app, the send is refused and never queued (its queue would continue
+        // from this app's older record); held by this app, it waits in the queue as any busy reply does.
+        if (options.sessionLocks !== undefined && resumeThreadId !== undefined && side === undefined && cloud === undefined) {
+          const lock = await takeSessionLock(options.sessionLocks, { runtime, sessionId: resumeThreadId, missionId })
+          if (lock.ok === false) {
+            // No mission exists yet, so the refusal goes to the app's log, never a ledger record.
+            options.note?.('session-lock-refused', `${runtime} session held by ${lock.holder.app} ${lock.holder.missionId}`)
+            return (lock.own
+              ? error('RUN_ALREADY_ACTIVE', 'This conversation is still working. Send when it finishes.')
+              : error('SESSION_HELD', heldBy(lock.holder.app))) as CodexMissionStartResponse
+          }
+          if (lock.ok === 'unlocked') {
+            // The lock folder could not be used: the turn runs as it did before the guard, and says why.
+            lockNotes.push({ code: 'host.session_lock.unavailable', message: `The session lock could not be used (${lock.why}), so this turn ran without it.` })
+          } else {
+            pendingLock = lock
+            if (lock.tookOver !== undefined) {
+              lockNotes.push({ code: 'host.session_lock.taken_over', message: `Took over the session lock left by ${lock.tookOver.app === 'native' ? 'the Rust app' : 'Locust'} (${lock.tookOver.missionId}), whose run had ended.` })
+            }
+          }
+        }
+
         try {
           await options.ledger.createMission({
             missionId,
@@ -3519,9 +3576,13 @@ ${sentPrompt.trim()}`
           startTiming: { sentAt, phaseAt },
           persisted: [],
           runKeys,
-          deliverMessages: deliverWhenRuntimeStarts(peerExchange, missionId, delivered)
+          deliverMessages: deliverWhenRuntimeStarts(peerExchange, missionId, delivered),
+          lockNotes,
+          ...(pendingLock === undefined ? {} : { sessionLock: pendingLock })
         }
         active.set(runId, mission)
+        // The run owns the lock now: clearActive lets it go, however the run ends.
+        pendingLock = undefined
         /*
          * Before anything runs: has Cursor been told not to look at this
          * folder?
@@ -3579,6 +3640,7 @@ ${sentPrompt.trim()}`
         }
       } finally {
         await pendingRunSkills?.dispose().catch(() => undefined)
+        await pendingLock?.release().catch(() => undefined)
         if (referenceRun !== undefined && !active.has(referenceRun)) await options.references?.release(referenceRun).catch(() => undefined)
         if (claimed) starting.delete(claimKey)
         contextStarting.delete(claimKey)
@@ -3961,8 +4023,13 @@ ${sentPrompt.trim()}`
       }
     },
 
+    beatSessionLocks(): void {
+      for (const mission of active.values()) void mission.sessionLock?.beat().catch(() => undefined)
+    },
+
     async dispose(): Promise<void> {
       disposed = true
+      if (lockBeat !== undefined) clearInterval(lockBeat)
       lifecycleVersion += 1
       starting.clear()
       for (const mission of active.values()) {
