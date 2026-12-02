@@ -104,6 +104,18 @@ fn unchanged(hidden: usize) -> String {
     if hidden == 1 { "1 unchanged line".into() } else { format!("{hidden} unchanged lines") }
 }
 
+// DiffView.tsx:93–107 paints both sides together; codeColors.ts:101,158–160 declines an oversized
+// source. JavaScript counts UTF-16 units, so a surrogate pair counts twice.
+fn colour_hunk(lang: Option<&str>, before: &str, after: &str) -> [std::rc::Rc<[rune_kit::syntax::Highlight]>; 2] {
+    const MAX_COLOURED_CHARACTERS: usize = 60_000;
+    let within_limit = |code: &str| code.encode_utf16().take(MAX_COLOURED_CHARACTERS + 1).count()
+        <= MAX_COLOURED_CHARACTERS;
+    if !within_limit(before) || !within_limit(after) {
+        return std::array::from_fn(|_| std::rc::Rc::from([]));
+    }
+    [rune_kit::syntax::highlight(lang, before), rune_kit::syntax::highlight(lang, after)]
+}
+
 /// The file's hunks and its foot. `notes` is the folder and whether a note can be written on a row (review notes);
 /// `copy` is the Copy control the caller draws for the code as it reads after the change, if it offers one.
 /// `reported` is what the runtime counted across the whole change, before the record bounded it.
@@ -130,8 +142,7 @@ pub(super) fn diff_view(
     for (j, h) in f.hunks.iter().take(shown).enumerate() {
         out = out.child(hunk_header(&l, h).key(format!("diff-hunk-{j}")));
         let (before, after) = h.sides();
-        let bh = rune_kit::syntax::highlight(lang.as_deref(), &before);
-        let ah = rune_kit::syntax::highlight(lang.as_deref(), &after);
+        let [bh, ah] = colour_hunk(lang.as_deref(), &before, &after);
         let mut offsets = (0, 0);
         let mut hidden = 0;
         let keep_mask = changes::kept_context(&h.rows);
@@ -291,3 +302,7 @@ pub(super) fn code_row(
 #[cfg(test)]
 #[path = "diff_view_ported_tests.rs"]
 mod diff_view_ported_tests;
+
+#[cfg(test)]
+#[path = "diff_coloured_code_tests.rs"]
+mod diff_coloured_code_tests;

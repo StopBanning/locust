@@ -130,8 +130,19 @@ fn a_chords_caps_sit_3_apart_and_chords_8_with_or_and_5_after_it() {
 fn the_caps_sit_at_the_end_of_their_room() {
     // `.lc-keycaps { justify-content: flex-end }` (:25267): the group's last cap ends where its room ends.
     assert!(rule(".lc-keycaps").contains("justify-content: flex-end"));
-    let rt = sheet("darwin");
-    let (group, words) = drawn_under(&rt, "Open the command palette");
+    // KeyboardSheet.tsx:39–42 and shell.css:25167,25267 give the sheet's inline-flex caps
+    // their intrinsic width (capped), not a full lane. Give the shared caps a wider room
+    // here to exercise justify-content; the sheet's own trailing position is tested separately.
+    let mut rt = Runtime::new((), |_, _| {
+        let shortcut = crate::keyboard_shortcuts::SHORTCUTS.iter()
+            .find(|item| item.does == "Open the command palette").unwrap();
+        let keys = keys_on(shortcut.keys, "darwin", shortcut.control_on_mac);
+        caps(&keys, true, "keycaps-with-room".into(), &Palette::new(true)).w_full()
+    }, (220.0, 80.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let nodes = rt.elements();
+    let group = nodes.iter().find(|el| el.key.as_deref() == Some("keycaps-with-room")).unwrap();
+    let words: Vec<_> = nodes.iter().filter(|el| el.text.is_some()).collect();
     let last = words.last().unwrap();
     assert!(near(last.rect[0] + last.rect[2], group.rect[0] + group.rect[2]), "at the end: {:?} in {:?}", last.rect, group.rect);
     assert!(words[0].rect[0] > group.rect[0] + 1.0, "not at the start");
