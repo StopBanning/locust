@@ -37,17 +37,18 @@ impl Drop for Temp {
     }
 }
 
-/// Runs `body` (an async function body over the scripts' modules, imported as `c`, `r`, and `input`)
+/// Runs `body` (an async function body over `c`, `r` and `p`: the compare, ratchet and pictures modules, and `input`)
 /// and returns what it returns, as JSON.
 fn js(body: &str, input: Value) -> Value {
     let url = |name: &str| format!("file://{}", script(name).display());
     let code = format!(
-        "import * as c from '{}'; import * as r from '{}'; import {{ readFileSync }} from 'node:fs';\n\
+        "import * as c from '{}'; import * as r from '{}'; import * as p from '{}'; import {{ readFileSync }} from 'node:fs';\n\
          const input = JSON.parse(readFileSync(0, 'utf8'));\n\
          const out = await (async () => {{ {body} }})();\n\
          process.stdout.write(JSON.stringify(out === undefined ? null : out));",
         url("parity-compare.mjs"),
         url("parity-ratchet.mjs"),
+        url("parity-pictures.mjs"),
     );
     let mut child = Command::new("node")
         .args(["--input-type=module", "-e", &code])
@@ -448,3 +449,44 @@ fn results_drawn_against_another_referee_are_refused() {
     assert_eq!(out.status.code(), Some(2), "{}", said(&out));
 }
 
+/* ---------------------------------------------------------------- part 5: a picture commit is a parity event -- */
+
+#[test]
+fn a_changed_pin_must_match_electron_or_be_approved() {
+    let out = js(
+        "const rows = c.parseRegister(input.reg).rows;\
+         return p.judge(['settings', 'people', 'kit', 'empty'], {settings: input.open, people: input.approved, kit: []}, rows, ['settings', 'people', 'empty'])\
+           .map((v) => [v.scene, v.ok, v.open.length])",
+        json!({
+            "reg": format!("{HEADER}people\tregion:title\twords\tw\tColin\t2026-12-02\n"),
+            "open": [{"scene": "settings", "kind": "words", "region": "content", "subject": "Send button"}],
+            "approved": [{"scene": "people", "kind": "words", "region": "title", "subject": "Locust 0.883.0"}],
+        }),
+    );
+    // settings: open mismatch; people: all approved; kit: no Electron twin; empty: no compare.
+    assert_eq!(out, json!([["settings", false, 1], ["people", true, 0], ["kit", false, 0], ["empty", false, 0]]));
+    let picked = js("return p.pinnedPictures(input)", json!([
+        "apps/native/pictures/settings.png", "apps/native/pictures/electron/settings.png", "apps/native/pictures/README.md",
+        "apps/native/pictures/settings.new.png", "apps/native/pictures/thread-rich-light.png"
+    ]));
+    assert_eq!(picked, json!(["settings", "thread-rich-light"]));
+}
+
+#[test]
+fn the_commit_that_pinned_boot_screen_into_settings_would_have_been_stopped() {
+    // f90ae91ea pinned settings.png while Appearance showed Boot screen where Electron has Send button (Big Brother's
+    // review, "How today's three slipped through"). Its compare (this harness's first run on that scene) fails it.
+    let t = Temp::new();
+    let boot = json!([{"scene": "settings", "kind": "words", "region": "content", "subject": "Send button", "detail": "Rust: Boot screen", "id": "settings|words|Send button|1"}]);
+    for scene in ["settings", "settings-light", "people", "people-light"] {
+        t.write(&format!("{scene}.mismatches.json"), &result(scene, if scene == "settings" { boot.clone() } else { json!([]) }));
+    }
+    let out = run("parity-pictures.mjs", &["--commit", "f90ae91ea", "--results", t.0.to_str().unwrap()], &[]);
+    assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+    let text = said(&out);
+    assert!(text.contains("FAIL: settings: 1 mismatch(es)") && text.contains("Send button\tRust: Boot screen"), "{text}");
+    assert!(text.contains("ok: people:") && text.contains("ok: settings-light:"), "{text}");
+    // A range with no picture in it has nothing to judge.
+    let out = run("parity-pictures.mjs", &["--range", "HEAD..HEAD"], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+}
