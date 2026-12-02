@@ -228,6 +228,26 @@ fn a_cut_multi_file_diff_has_large_words_but_none_of_its_partial_counts() {
     }));
 }
 
+#[test]
+fn the_runtime_note_is_below_the_trace_and_mutes_even_a_warning() {
+    for mode in [FontSmoothing::On, FontSmoothing::Off] {
+        let mut s=fixture();
+        find_file_trace(&mut s).notices[0].level="warning".into();
+        let rt=draw(s,mode);
+        let notice=said(&rt,"Claude Code kept its setup note with this turn.");
+        let source=said(&rt,"Claude Code");
+        let footer=ends(&rt,"/turn-foot");
+        let duration=said(&rt,"7m 41s");
+        let host=painted(&rt,|e| e.help.as_deref()==Some("Claude Code called this a warning"));
+        assert!(footer.rect[1]+footer.rect[3] <= duration.rect[1]);
+        assert!(duration.rect[1]+duration.rect[3] <= notice.rect[1]);
+        assert_eq!(notice.text_color,Some(crate::look::tokens(true).color("text-muted")));
+        assert_eq!(source.rect[0]-host.rect[0],8.0);
+        assert!((notice.rect[0]-(source.rect[0]+source.rect[2])-6.0).abs()<0.1);
+        assert!(!rt.elements().iter().any(|e| e.text.as_deref()==Some("Runtime notices")));
+    }
+}
+
 // Invisible to the test suite: explicitly run this one test in its own process to capture the two review frames.
 #[test]
 fn render_thread_end_for_review() {

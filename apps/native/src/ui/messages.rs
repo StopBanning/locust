@@ -391,12 +391,8 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                 if show_undo && let Some(undo) = mission.and_then(|m| crate::turn_undo::view(s, m, &format!("{conversation}/foot/{index}"), p)) {
                     body = body.child(undo);
                 }
-                if !trace.notices.is_empty() {
-                    let key = format!("{conversation}/trace/{index}/notices");
-                    let open = s.activity_open.get(&key).copied().unwrap_or(false);
-                    body = body.child(disclosure(key, "Runtime notices".into(), open, p));
-                    if open { for n in &trace.notices { body = body.child(text(format!("{} · {}", n.source, n.message)).font(type_::LABEL).color(p.muted).w_full().wrap()); } }
-                }
+                // Thread.tsx:692–705: notices follow files, trace and Undo; informational regardless of level.
+                body = body.children(finished_runtime_notices(&trace.notices, &format!("{conversation}/notice/{index}"), p));
                 body
             }
             ledger::Item::CarryOn { conversation_id, from, why } => {
@@ -1017,6 +1013,20 @@ fn run_with_edits_row(prompt: String, p: &Palette) -> El {
                     s.draft.replace_text(kept);
                 }),
         )
+}
+
+fn finished_runtime_notices(notices: &[locust_core::activity_trace::Notice], scope: &str, p: &Palette) -> Vec<El> {
+    let l = crate::look::controls::Look::new(p.dark);
+    notices.iter().enumerate().map(|(n, notice)| {
+        let runtime = locust_core::engine::runtime_name(&notice.source);
+        let level = if notice.level == "info" { "note" } else { notice.level.as_str() };
+        // shell.css:25934–25953 replaces the original mono uppercase with the shared 12/600 label.
+        row().w_full().key(format!("{scope}/{n}")).gap(l.t.px("space-3")).center_y()
+            .pl(l.t.px("space-3")).border_sides([0.0, 0.0, 0.0, 2.0], l.c("border-card")).border_layout()
+            .help(format!("{runtime} called this a {level}"))
+            .child(text(runtime.to_owned()).font(type_::FACT_LABEL).color(l.c("text-secondary")).no_wrap())
+            .child(text(notice.message.clone()).font(type_::BODY).color(l.c("text-muted")).shrink().wrap())
+    }).collect()
 }
 
 #[cfg(test)]
