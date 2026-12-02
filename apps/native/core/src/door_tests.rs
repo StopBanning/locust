@@ -589,3 +589,35 @@ fn a_refused_request_still_hears_its_refusal_while_its_body_is_arriving() {
     assert!(read.is_ok(), "the refusal was lost to a reset: {read:?}");
     assert!(answer.starts_with("HTTP/1.1 401"), "{answer}");
 }
+
+// case: the door's engine hands an app's message to the running turn itself (steer #55 break 03: a door that refused
+// without asking the engine went unseen, since every steer test used a fake door)
+#[test]
+fn the_doors_engine_gives_an_apps_message_to_the_running_turn() {
+    let dir = temp("steer");
+    let store = Store::new(dir.join("native"), dir.join("electron")).unwrap();
+    let engine = Engine { store, settings: Arc::new(Mutex::new(Settings { own_mode: true, ..Settings::default() })), voice: false };
+    let mission = format!("mission_door_steer_{}", crate::invariants::unique_nanos());
+    crate::mid_turn::run_began(&mission, true);
+    let loop_side = {
+        let mission = mission.clone();
+        std::thread::spawn(move || {
+            let deadline = Instant::now() + crate::load_waits::UNDER_LOAD;
+            while Instant::now() < deadline {
+                let (offered, _) = crate::mid_turn::take_for(&mission);
+                if let Some(one) = offered.into_iter().next() {
+                    let seen = (one.text.clone(), one.from.clone());
+                    one.answer(true);
+                    return Some(seen);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            None
+        })
+    };
+    let given = Locust::steer_message(&engine, &mission, "Stop at 100.", "msg_door_1");
+    let seen = loop_side.join().unwrap();
+    crate::mid_turn::run_ended(&mission);
+    assert_eq!(given, crate::mid_turn::Given::Steered);
+    assert_eq!(seen, Some(("Stop at 100.".to_owned(), "app".to_owned())), "the run's loop got it, marked as the app's");
+}

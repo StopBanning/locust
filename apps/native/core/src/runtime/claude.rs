@@ -871,6 +871,10 @@ impl Runtime for Claude {
         true
     }
 
+    fn steers_mid_turn(&self) -> bool {
+        true
+    }
+
     fn steer(&mut self, text: &str) -> bool {
         self.stdin_open && self.stopping.is_none() && !text.trim().is_empty() && self.send(user_line(text)).is_ok()
     }

@@ -565,6 +565,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    // case: speaks in Locust's words, not the plumbing's
     #[test]
     fn speaks_in_locusts_words_not_the_plumbings() {
         for sandbox in ["read-only", "workspace-write", "full-access"] {
@@ -582,6 +583,7 @@ mod tests {
         }
     }
 
+    // case: says why its Artifacts are empty for THIS run, not that every empty one was read-only (0.362)
     #[test]
     fn says_why_artifacts_are_empty_for_this_run() {
         assert_eq!(
@@ -606,6 +608,7 @@ mod tests {
         );
     }
 
+    // case: never denies what Auto allows
     #[test]
     fn never_denies_what_auto_allows() {
         let auto = what_it_may_do("cursor", "full-access", None);
@@ -616,6 +619,7 @@ mod tests {
             .any(|r| r.text.contains("anywhere your account can reach")));
     }
 
+    // case: says what the header says, from the same function
     #[test]
     fn says_what_the_header_says_from_the_same_function() {
         assert_eq!(
@@ -629,6 +633,7 @@ mod tests {
         assert_eq!(sandbox_phrase(Some("read-only")), "read-only");
     }
 
+    // case: still denies what a workspace-write run cannot do
     #[test]
     fn still_denies_what_workspace_write_cannot_do() {
         let scoped = what_it_may_do("opencode", "workspace-write", None);
@@ -642,6 +647,7 @@ mod tests {
             .any(|r| r.verdict == "allow" && r.text.contains("change files in this folder")));
     }
 
+    // case: says an OpenCode run may search the web, and no runtime is told a network rule it was not given
     #[test]
     fn says_opencode_may_search_the_web_and_no_runtime_has_false_network_rule() {
         let oc = what_it_may_do("opencode", "workspace-write", None);
@@ -668,6 +674,7 @@ mod tests {
         }
     }
 
+    // case: leaves the rest to the runtime's own settings, by name
     #[test]
     fn leaves_the_rest_to_the_runtimes_own_settings_by_name() {
         let agy = what_it_may_do("antigravity", "workspace-write", None);
@@ -677,6 +684,7 @@ mod tests {
         );
     }
 
+    // case: says Approve each asks, rather than drawing Edit
     #[test]
     fn says_approve_each_asks_rather_than_drawing_edit() {
         let asking = what_it_may_do("opencode", "workspace-write", Some("approve-each"));
@@ -690,6 +698,7 @@ mod tests {
             .all(|r| !r.text.contains("opening files outside this folder, other than")));
     }
 
+    // case: still refuses every write for a read-only run
     #[test]
     fn still_refuses_every_write_for_read_only() {
         let ro = what_it_may_do("cursor", "read-only", None);
