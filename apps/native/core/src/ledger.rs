@@ -52,6 +52,8 @@ pub struct Metadata {
     pub check_fix: Option<crate::edit_check::CheckFixStarter>,
     pub side: bool,
     pub cli_version: Option<String>,
+    /// The folder the turn ran in, as mission.created's `workspaceId` (a folders.json id; "native" names none).
+    pub workspace_id: Option<String>,
     pub resolved_route_id: String,
     pub sandbox: String,
     pub mode: Option<String>,
@@ -487,6 +489,7 @@ pub fn metadata(record: &Record) -> Option<Metadata> {
             .get("cliVersion")
             .and_then(Value::as_str)
             .map(str::to_owned),
+        workspace_id: m["workspaceId"].as_str().filter(|id| !id.is_empty() && *id != "native").map(str::to_owned),
         resolved_route_id: string(m, "resolvedRouteId"),
         sandbox: string(m, "sandbox"),
         mode: m.get("mode").and_then(Value::as_str).map(str::to_owned),

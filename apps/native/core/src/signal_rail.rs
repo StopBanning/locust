@@ -145,7 +145,7 @@ pub fn build(events: &[Value], running: bool) -> Vec<SignalRow> {
         let name = match ty {
             "run.started" => format!(
                 "Started on {}",
-                crate::inspector::runtime_display_name(e["sourceAdapter"].as_str().unwrap_or(""))
+                crate::carry_on::display_name(e["sourceAdapter"].as_str().unwrap_or(""))
             ),
             "tool.started" | "tool.completed" | "tool.failed" => {
                 if p["parentItemId"].as_str().is_some_and(|id| !id.is_empty()) {

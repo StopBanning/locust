@@ -493,6 +493,8 @@ pub enum ClaudeCloudAnswer {
     Err { message: String },
 }
 
+type ResolvedLaunch = (String, Vec<String>, Option<BTreeMap<String, String>>);
+
 type SpendRefusal<'a> = dyn Fn(&crate::org_policy::PolicyState, Option<&str>) -> Option<String> + 'a;
 
 /// Claude Cloud does not return spending receipts or enforce a lower permission mode.
@@ -694,7 +696,7 @@ impl<'a> ClaudeCloud<'a> {
             .map(|(_, id)| id)
     }
 
-    fn launch_of(&self) -> Result<(String, Vec<String>, Option<BTreeMap<String, String>>), String> {
+    fn launch_of(&self) -> Result<ResolvedLaunch, String> {
         if !matches!(self.platform, CloudPlatform::Win32 | CloudPlatform::Darwin) {
             return Err("Claude's cloud opens from here on Windows and macOS so far. Run claude --cloud in a terminal in this folder.".into());
         }
@@ -718,7 +720,18 @@ impl<'a> ClaudeCloud<'a> {
         session_id: Option<&str>,
         choice: Option<&CloudChoice>,
     ) -> Result<(), String> {
-        let (file, prefix, env) = self.launch_of()?;
+        self.open_discovered(folder, action, task, session_id, choice, self.launch_of()?)
+    }
+
+    fn open_discovered(
+        &self,
+        folder: &str,
+        action: CloudAction,
+        task: Option<&str>,
+        session_id: Option<&str>,
+        choice: Option<&CloudChoice>,
+        (file, prefix, env): ResolvedLaunch,
+    ) -> Result<(), String> {
         let start = action == CloudAction::Start;
         let run = if self.platform != CloudPlatform::Win32 {
             let mut args = prefix;
@@ -811,6 +824,50 @@ impl<'a> ClaudeCloud<'a> {
         ) {
             Ok(()) => CloudSendResult::Ok,
             Err(message) => CloudSendResult::Err { message },
+        }
+    }
+
+    /// Continue in a new detached checkout, not the person's folder or the hidden reading.
+    /// Electron: claude-cloud.ts:487–506; keep command and arguments separate in this terminal.
+    pub fn continue_in_terminal(&self, id: &str, folder: &str, shown_session_id: &str) -> CloudSendResult {
+        let failed = |message: &str| CloudSendResult::Err { message: message.into() };
+        let policy = crate::org_policy::current();
+        if let Some(message) = launch_refusal(&policy, None).or_else(|| crate::org_policy::terminal_refusal(Some(&policy))) {
+            return CloudSendResult::Err { message };
+        }
+        let name = reading_worktree_name(id);
+        if !worktree_name_re().is_match(&name)
+            || !crate::runtime_terminal::is_resumable_session_id(shown_session_id)
+            || !self.read_sessions().iter().any(|session| {
+                session.id == id && session.folder == folder && session.session_id.as_deref() == Some(shown_session_id)
+            })
+        {
+            return failed("Locust does not know a valid id for this cloud session. Open it on claude.ai.");
+        }
+        // The native terminal host only opens scripts on macOS. Refuse before creating a checkout.
+        if self.platform != CloudPlatform::Darwin {
+            return failed("Continue in terminal works here on macOS. Open it on claude.ai.");
+        }
+        let launch = match self.launch_of() {
+            Ok(launch) => launch,
+            Err(message) => return CloudSendResult::Err { message },
+        };
+        let Some(where_) = self.worktree_of(folder, &format!("{name}-here")) else {
+            return failed("This folder is not a git checkout. Open this session on claude.ai.");
+        };
+        let Some(where_) = where_.to_str() else {
+            return failed("This folder is not a git checkout. Open this session on claude.ai.");
+        };
+        if (self.git)(&["worktree", "add", "--detach", where_, "HEAD"], folder, None).code != 0 {
+            return failed("The terminal worktree could not be created. An earlier copy may still be open; finish there or open the session on claude.ai.");
+        }
+        match self.open_discovered(where_, CloudAction::Home, None, Some(shown_session_id), None, launch) {
+            Ok(()) => CloudSendResult::Ok,
+            Err(message) => {
+                // Do not force away anything a person or a partially started terminal has written.
+                (self.git)(&["worktree", "remove", where_], folder, None);
+                CloudSendResult::Err { message }
+            }
         }
     }
 
@@ -1624,3 +1681,7 @@ mod exec_tests;
 #[cfg(test)]
 #[path = "claude_cloud_policy_tests.rs"]
 mod policy_tests;
+
+#[cfg(test)]
+#[path = "claude_cloud_continue_tests.rs"]
+mod continue_tests;

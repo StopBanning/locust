@@ -794,6 +794,60 @@ fn known_folder_of(store: &Store, electron: &Path, id: &str) -> Result<Option<St
     Ok(None)
 }
 
+/// Where a conversation's next turn runs, decided once for the runner (resolve_run_folder) and the window (the folder
+/// chip and the title), so the window never names a folder the runner would not use.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RunFolder {
+    /// The turn runs here.
+    Here(PathBuf),
+    /// The conversation ran in this folder and it is not there any more: the turn is refused.
+    Gone(String),
+    /// The conversation ran in a folder Locust does not know: the turn is refused.
+    Unknown,
+}
+
+impl RunFolder {
+    /// The runner's own words when it refuses, which the window's chip shows as its hover.
+    pub fn refusal(&self) -> Option<String> {
+        match self {
+            RunFolder::Here(_) => None,
+            RunFolder::Gone(path) => Some(format!("This conversation ran in {path}, and that folder is not there any more.")),
+            RunFolder::Unknown => Some("Locust does not know which folder this conversation ran in, so it will not continue it somewhere else. Start a new conversation instead.".into()),
+        }
+    }
+}
+
+/// The choice itself: the folder a new turn would use (`named`, else folder_for), unless the conversation's last turn
+/// recorded another (`recorded`, its mission.created `workspaceId`; "native" names none): then that folder, refused
+/// when unknown or gone. Err only when there is no folder to work in at all (folder_for's words).
+pub fn run_folder_choice(
+    store: &Store,
+    electron: &Path,
+    teammate: &Teammate,
+    named: Option<PathBuf>,
+    recorded: Option<&str>,
+) -> Result<RunFolder, String> {
+    let current = match named {
+        Some(named) => named,
+        None => folder_for(teammate, electron)?,
+    };
+    if let Some(earlier_ws) = recorded
+        // "native" is the placeholder a record written without its folder carries (older Rust builds, the terminal's
+        // records): it names no folder, so it is never a reason to refuse; the turn runs where it is asked to.
+        && earlier_ws != "native"
+        && earlier_ws != crate::workspace_settings::workspace_id_for(&current)
+    {
+        let Some(path) = known_folder_of(store, electron, earlier_ws)? else {
+            return Ok(RunFolder::Unknown);
+        };
+        if !Path::new(&path).is_dir() {
+            return Ok(RunFolder::Gone(path));
+        }
+        return Ok(RunFolder::Here(PathBuf::from(path)));
+    }
+    Ok(RunFolder::Here(current))
+}
+
 /// Resolves the working folder for a turn: continuing turns run in the conversation's own folder rather than the
 /// window's current folder, and refuse when that folder is unknown or missing.
 fn resolve_run_folder(
@@ -807,27 +861,11 @@ fn resolve_run_folder(
     if let Some(slot_cwd) = origin.slot.as_ref().and_then(|s| s.cwd.clone()) {
         return Ok((slot_cwd, None));
     }
-    let current = match &origin.folder {
-        Some(named) => named.clone(),
-        None => folder_for(teammate, electron)?,
+    let recorded = continues_mission_id.and_then(turn_records).and_then(|earlier| earlier.metadata["workspaceId"].as_str().map(str::to_owned));
+    let run_folder = match run_folder_choice(store, electron, teammate, origin.folder.clone(), recorded.as_deref())? {
+        RunFolder::Here(folder) => folder,
+        refused => return Err(refused.refusal().unwrap_or_default()),
     };
-    let mut run_folder = current.clone();
-    if let Some(earlier_id) = continues_mission_id
-        && let Some(earlier) = turn_records(earlier_id)
-        && let Some(earlier_ws) = earlier.metadata["workspaceId"].as_str()
-        // "native" is the placeholder a record written without its folder carries (older Rust builds, the terminal's
-        // records): it names no folder, so it is never a reason to refuse; the turn runs where it is asked to.
-        && earlier_ws != "native"
-        && earlier_ws != crate::workspace_settings::workspace_id_for(&current)
-    {
-        let Some(path) = known_folder_of(store, electron, earlier_ws)? else {
-            return Err("Locust does not know which folder this conversation ran in, so it will not continue it somewhere else. Start a new conversation instead.".into());
-        };
-        if !Path::new(&path).is_dir() {
-            return Err(format!("This conversation ran in {path}, and that folder is not there any more."));
-        }
-        run_folder = PathBuf::from(path);
-    }
     if origin.slot.is_none() {
         let _ = crate::folders::use_folder(store, &run_folder, &chrono::Utc::now().to_rfc3339());
     }
@@ -2312,6 +2350,7 @@ pub(crate) fn reset_relay_state() {
     crate::invariants::lock(&ACTIVE_TEAMMATES).clear();
     *crate::invariants::lock(&STEER_CAPABLE) = None;
     *crate::invariants::lock(&STEER_QUEUES) = None;
+    crate::mid_turn::reset();
     crate::invariants::lock(&RELAY_NOTICES).clear();
     crate::invariants::lock(&RELAY_STARTING).clear();
     crate::invariants::lock(&ROOM_NOTICES).clear();
@@ -4031,6 +4070,8 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
             crate::approval_record_note::on_run_ended(&memory_store, &memory_id);
             crate::scout::host::on_run_ended(&memory_store, &memory_id);
             crate::chat_host::on_run_ended(&memory_id);
+            // Last of the hosts' steps: a message an app queued behind this turn starts the next one (app_queue.rs).
+            crate::app_queue::on_run_ended(&memory_id);
             if person_sent {
                 carry_on_without_asking(&memory_store, &memory_id);
             }
@@ -4622,6 +4663,8 @@ fn drive_runtime(
             .get_or_insert_with(std::collections::HashSet::new)
             .insert(mission_id.to_owned());
     }
+    // A person's or an app's message mid-turn (mid_turn.rs): only where it reaches the running turn.
+    crate::mid_turn::run_began(mission_id, runtime.steers_mid_turn());
     let finish_steer = || {
         if let Some(capable) = crate::invariants::lock(&STEER_CAPABLE).as_mut() {
             capable.remove(mission_id);
@@ -4629,6 +4672,7 @@ fn drive_runtime(
         if let Some(queues) = crate::invariants::lock(&STEER_QUEUES).as_mut() {
             queues.remove(mission_id);
         }
+        crate::mid_turn::run_ended(mission_id);
     };
     let mut stopped = false;
     // Text is held up to 50 ms and written in one go; anything else writes it at once, ahead of itself.
@@ -4679,6 +4723,30 @@ fn drive_runtime(
                 for msg in msgs {
                     let _ = runtime.steer(&msg);
                 }
+            }
+            // mid_turn.rs: each message handed over, recorded where it was given once taken, and answered either way.
+            let (offered, notes) = crate::mid_turn::take_for(mission_id);
+            let mut records: Vec<crate::runtime::Event> = notes
+                .into_iter()
+                .map(|payload| crate::runtime::Event { kind: "adapter.diagnostic".into(), payload, thread: None })
+                .collect();
+            let mut answers = Vec::new();
+            for one in offered {
+                let taken = runtime.steer(&one.text);
+                if taken {
+                    records.push(crate::runtime::Event {
+                        kind: "adapter.diagnostic".into(),
+                        payload: crate::mid_turn::steered_payload(&one.text, &one.from, &one.message_id),
+                        thread: None,
+                    });
+                }
+                answers.push((one, taken));
+            }
+            if !records.is_empty() {
+                let _ = text.push(records, std::time::Instant::now(), |batch| write_text(writer, batch));
+            }
+            for (one, taken) in answers {
+                one.answer(taken);
             }
         }
         let event = match ahead {

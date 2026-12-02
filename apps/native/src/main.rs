@@ -2810,6 +2810,8 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     }
                 }
                 Err(error) => {
+                    // A refused send may be the runner finding the conversation's folder gone: the chip looks again.
+                    thread_view::forget_run_folders();
                     s.scout.in_flight_comment_card = None;
                     if let Some(message) = message
                         && !requeued_after_busy(s, &error)
@@ -3297,31 +3299,14 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             // Back from a sign-in window: its row offers the button again and the agents are asked again.
             if focused {
                 agents_section::window_focused(s, std::time::Instant::now());
+                // A folder deleted or added while the window was away: the chip and the title look again.
+                thread_view::forget_run_folders();
             }
         });
-    if s.keychain_asking {
-        app = col()
-            .w_full()
-            .h_full()
-            .child(
-                row()
-                    .key("keychain-note")
-                    .w_full()
-                    .gap(8.0)
-                    .padding(10.0)
-                    .fill(p.amber.alpha(0.2))
-                    // KeychainNote.tsx's role="alert": a reader says it the moment macOS may be asking.
-                    .role("alert")
-                    .label(crate::keychain_note::KEYCHAIN_NOTE)
-                    .child(
-                        text(crate::keychain_note::KEYCHAIN_NOTE.to_owned())
-                            .font(type_::LABEL)
-                            .color(p.amber)
-                            .wrap()
-                            .grow(1.0),
-                    ),
-            )
-            .child(app);
+    // KeychainNote.tsx, drawn by keychain_note::view. Electron sits it in the thread column after the usual notices;
+    // here it is still the band above the window (placement left: KNOWN-DIFFERENCES to note when it moves).
+    if let Some(note) = crate::keychain_note::view(s.keychain_asking, s.appearance.unwrap_or_else(|| cx.system_dark())) {
+        app = col().w_full().h_full().child(note).child(app);
     }
     if !compact {
         // The sidebar's Conversation source list, open (sidebar.rs `source_menu_layer`).

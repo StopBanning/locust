@@ -102,7 +102,9 @@ fn the_claim_is_centred_under_the_lockup_in_mono_capitals_never_under_10_5px() {
         let style = drawn_lockup().claim.unwrap();
         assert_eq!(style.family, rune::Family::Mono, "font-family: var(--lc-font-mono)");
         assert!(style.size >= 10.5, "font-size: max(10.5px, ..) at {width}: {}", style.size);
-        assert!((style.tracking - 0.16 * style.size).abs() < 1e-3, "letter-spacing: 0.16em");
+        // letter-spacing: 0.16em, taken in (never under 0.06em) when that is what fits it on the glass (2 Dec).
+        let em = f64::from(style.tracking / style.size);
+        assert!((locust_core::home_cover::CLAIM_TRACKING_MIN - 1e-3..=locust_core::home_cover::CLAIM_TRACKING + 1e-3).contains(&em), "letter-spacing {em}em at {width}");
     }
 }
 

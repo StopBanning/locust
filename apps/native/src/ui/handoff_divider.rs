@@ -319,6 +319,7 @@ mod tests {
             left_out_by_you: vec![],
             carried_on_for: None,
             cwd: None,
+            workspace_id: None,
         }
     }
 

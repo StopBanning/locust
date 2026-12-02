@@ -2,6 +2,7 @@
 //! (Electron `renderer/src/components/Inspector.tsx`, PARITY row 26).
 
 use super::*;
+use crate::look::controls::Look;
 use locust_core::ran_on::{folder_name, ran_on_line};
 use locust_core::inspector::{
     self, RunReport, SignalTone, build_conversation_reports, checkpoint_label, no_artifacts_line,
@@ -78,37 +79,140 @@ fn reports_for_state(s: &State) -> Vec<RunReport> {
     build_conversation_reports(&inputs, workspace)
 }
 
-fn tone_color(tone: SignalTone, p: &Palette) -> Color {
-    match tone {
-        SignalTone::Muted => p.muted,
-        SignalTone::Green => p.green,
-        SignalTone::Blue => crate::look::controls::Look::new(p.dark).c("blue"),
-        SignalTone::Violet => color(if p.dark {"#bb9af7"} else {"#7550a5"}),
-        SignalTone::Amber => p.amber,
-        SignalTone::Red => p.red,
-        SignalTone::Live => p.text,
-    }
+fn tone_color(tone: SignalTone, l: &Look) -> Color {
+    // shell.css:19011–19034 sets the tone on the dot. Violet has no CSS rule; it inherits the body's ink.
+    l.c(match tone {
+        SignalTone::Muted => "text-muted",
+        SignalTone::Green => "green-text",
+        SignalTone::Blue => "blue-text",
+        SignalTone::Amber => "amber-text",
+        SignalTone::Red => "red-text",
+        SignalTone::Live | SignalTone::Violet => "text-primary",
+    })
 }
 
-fn detail_row(label: &str, value: String, _mono: bool, p: &Palette) -> El {
+fn prose(l: &Look, size: &str, weight: f32) -> rune::TextStyle {
+    let size = l.t.px(size);
+    rune::TextStyle { size, weight, ..type_::BODY }.lh(size * type_::LEADING)
+}
+
+fn field_label(l: &Look, said: &str, mono: bool) -> El {
+    let style = prose(l, "text-description", 600.0);
+    text(said).font(if mono { style.mono() } else { style }).color(l.c("text-secondary"))
+}
+
+fn empty(l: &Look, said: &str) -> El {
+    text(said).font(prose(l, "text-description", 400.0)).color(l.c("text-muted")).wrap()
+}
+
+fn receipt_wait(l: &Look, running: bool) -> El {
+    // Inspector.tsx:263–277: a live report is not written yet; a stored one may still be loading.
+    empty(l, if running {
+        "The receipt is written when this run finishes: its phase, checkpoints, event count and whether the ledger verifies."
+    } else {
+        "Reading this run’s receipt from the ledger…"
+    })
+}
+
+/// shell.css:2826–2849 and 25915–25954. The late field-label override wins over the
+/// original .lc-receipt dt rule: sentence case, 12/600 UI, secondary instead of stamped mono.
+fn detail_grid(l: &Look, facts: Vec<(&str, String, bool, &str)>) -> El {
+    let label_style = type_::FACT_LABEL.lh(type_::FACT_LABEL.size * type_::LEADING);
+    let description = prose(l, "text-description", 400.0);
+    let label_width = facts.iter().map(|(label, _, _, _)| rune::text::measure(label, &[], label_style, None).0)
+        .fold(0.0, f32::max);
+    let max_value = 60.0 * rune::text::measure("0", &[], description, None).0;
+    // Inspector.tsx gives the dl .lc-receipt--flush (no padding) and leaves its one-em margins.
+    let mut grid = col().key("inspector-facts").w_full().mt(description.size).mb(description.size).gap(l.t.px("space-3"));
+    for (label, value, mono, colour) in facts {
+        grid = grid.child(row().w_full().gap(l.t.px("space-6"))
+            .child(text(label).w(label_width).pt(2.0).font(label_style).color(l.c("text-secondary")).key(format!("inspector-fact-{label}")))
+            .child(text(value).font(if mono { description.mono() } else { description }).color(l.c(colour))
+                .grow(1.0).shrink().max_w(max_value).wrap_anywhere().key(format!("inspector-value-{label}"))));
+    }
+    grid
+}
+
+// Inspector.tsx requests size 13, but shell.css:9361–9366 gives the SVG the final 14px and stroke-width 2.
+static CLOSE: rune::Icon = rune::Icon {
+    name: "inspector-close", view: 24.0,
+    body: r#"<path d="m7 7 10 10M17 7 7 17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+fn inspector_head(l: &Look) -> El {
     row()
+        .key("inspector-head")
         .w_full()
-        .gap(8.0)
-        .py(3.0)
+        .h(60.0)
+        .center_y()
+        .gap(l.t.px("space-4"))
+        .px(14.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout()
         .child(
-            text(label.to_owned())
-                .w(88.0)
-                .font(type_::LABEL)
-                .color(p.muted),
+            text("About this reply")
+                .key("inspector-title")
+                .font(prose(l, "text-body", 500.0))
+                .color(l.c("text-primary"))
+                .grow(1.0),
         )
         .child(
-            text(value)
-                .font(type_::LABEL)
-                .color(p.text)
-                .grow(1.0)
-                .shrink()
-                .wrap_anywhere(),
+            row().key("inspector-close")
+                .size(28.0, 28.0)
+                .justify_center().center_y()
+                .radius(l.t.px("radius-button"))
+                .hover(l.c("hover-surface-strong")).hover_group()
+                .role("button").label("Close About this reply")
+                .focusable(true).cursor(rune::Cursor::Pointer)
+                .child(rune::icon(&CLOSE, 14.0).color(l.c("text-muted"))
+                    .group_color(l.c("text-primary")).key("inspector-close-icon"))
+                .on_press(|s: &mut State| s.inspector_open = false),
         )
+}
+
+fn inspector_tabs(selected: Tab, l: &Look) -> El {
+    let mut tabs = row().key("inspector-tabs").w_full().gap(l.t.px("space-2")).px(l.t.px("space-5")).py(10.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout()
+        .role("tablist").label("About this reply").focus_group();
+    for tab in Tab::ALL {
+        let active = selected == tab;
+        tabs = tabs.child(
+            row().key(tab.key()).px(10.0).py(5.0)
+                .fill(if active { l.c("bg-bubble-user") } else { Color::TRANSPARENT })
+                .border(1.0, if active { l.c("border-card") } else { Color::TRANSPARENT }).border_layout()
+                .radius(l.t.px("radius-control"))
+                .role("tab").label(tab.label()).focus_selected(active).focusable(true)
+                .cursor(rune::Cursor::Pointer)
+                .child(text(tab.label()).font(prose(l, "text-description", 400.0))
+                    .color(l.c(if active { "text-primary" } else { "text-muted" })))
+                .on_press_tx(move |s: &mut State, tx| {
+                    s.inspector_tab = tab;
+                    // .lc-tab.is-active (shell.css:9395–9399) switches without a paint transition.
+                    tx.instant();
+                }),
+        );
+    }
+    tabs
+}
+
+/// Inspector.tsx:141–151 / shell.css:9420–9461. The gutter's line reaches the next row, through the
+/// row's bottom padding. .lc-rail__dot gets is-pulsing in JSX, but the pinned stylesheet's animation
+/// selector is .lc-dot.is-pulsing, not .lc-rail__dot.is-pulsing, so the computed dot is still.
+fn signal_rail(report: &RunReport, l: &Look) -> El {
+    let mut rail = col().key("inspector-signal-rail").w_full();
+    for event in &report.signal_rail {
+        rail = rail.child(
+            row().key(format!("rail-{}", event.key)).w_full().gap(10.0)
+                .child(col().w(7.0).items_center()
+                    .child(el().size(7.0, 7.0).radius(3.5).fill(tone_color(event.tone, l)).key("inspector-event-dot"))
+                    .child(el().w(1.0).grow(1.0).fill(l.c("border-strong")).key("inspector-event-line")))
+                .child(col().grow(1.0).shrink().min_w(0.0).pb(l.t.px("space-5"))
+                    .child(text(event.name.clone()).font(prose(l, "text-description", 400.0))
+                        .color(l.c("text-primary")).wrap_anywhere().key("inspector-event-name"))
+                    .child(text(event.meta.clone()).font(prose(l, "text-mono-caption", 400.0).mono())
+                        .color(l.c("text-muted")).wrap_anywhere().key("inspector-event-meta"))),
+        );
+    }
+    rail
 }
 
 pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
@@ -121,68 +225,21 @@ pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
     }
     selected_conversation(s)?;
     let reports = reports_for_state(s);
-
-    let header = row()
-        .w_full()
-        .center_y()
-        .gap(8.0)
-        .px(12.0)
-        .py(10.0)
-        .border(1.0, p.hairline)
-        .child(
-            text("About this reply")
-                .key("inspector-title")
-                .font(type_::BODY)
-                .color(p.text)
-                .grow(1.0),
-        )
-        .child(
-            text("Close")
-                .key("inspector-close")
-                .font(type_::LABEL)
-                .color(p.secondary)
-                .px(8.0)
-                .py(4.0)
-                .fill(p.field)
-                .radius(6.0)
-                .on_press(|s: &mut State| {
-                    s.inspector_open = false;
-                }),
-        );
-
-    let mut tabs = row().w_full().gap(4.0).px(12.0).py(6.0);
-    for tab in Tab::ALL {
-        let active = s.inspector_tab == tab;
-        tabs = tabs.child(
-            text(tab.label().to_owned())
-                .key(tab.key())
-                .font(type_::LABEL)
-                .color(if active { p.text } else { p.secondary })
-                .px(8.0)
-                .py(5.0)
-                .fill(if active { p.selected } else { p.field })
-                .radius(6.0)
-                .on_press(move |s: &mut State| {
-                    s.inspector_tab = tab;
-                }),
-        );
-    }
-
-    let mut body = col()
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec { stick_bottom: false })
-        .gap(10.0)
-        .padding(12.0);
+    let l = Look::new(p.dark);
+    let header = inspector_head(&l);
+    let tabs = inspector_tabs(s.inspector_tab, &l);
+    let mut body = col().key("inspector-scroll").w_full().grow(1.0).min_h(0.0)
+        .scroll(ScrollSpec { stick_bottom: false }).px(14.0).pt(14.0).pb(18.0);
 
     if reports.is_empty() {
-        body = body.child(
-            text("No events yet.")
-                .font(type_::LABEL)
-                .color(p.muted)
-                .wrap(),
-        );
+        if s.inspector_tab == Tab::Activity {
+            body = body.child(field_label(&l, "What happened", true).key("inspector-activity-heading").mb(10.0));
+        }
+        body = body.child(if s.inspector_tab == Tab::Receipt {
+            receipt_wait(&l, turn_running(s))
+        } else {
+            empty(&l, "No events yet.")
+        });
     } else {
         let selected_idx = s
             .inspector_turn
@@ -190,7 +247,7 @@ pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
             .min(reports.len().saturating_sub(1));
 
         if reports.len() > 1 {
-            let mut switcher = row().w_full().gap(4.0).wrap();
+            let mut switcher = row().w_full().gap(4.0).wrap().mb(10.0);
             for (idx, r) in reports.iter().enumerate() {
                 let on = idx == selected_idx;
                 let label = format!("Turn {} · {}", idx + 1, inspector::runtime_display_name(&r.runtime));
@@ -214,38 +271,11 @@ pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
         let report = &reports[selected_idx];
         match s.inspector_tab {
             Tab::Activity => {
-                body = body.child(
-                    text("What happened")
-                        .font(type_::LABEL)
-                        .color(p.muted),
-                );
+                body = body.child(field_label(&l, "What happened", true).key("inspector-activity-heading").mb(10.0));
                 if report.signal_rail.is_empty() {
-                    body = body.child(text("No events yet.").font(type_::LABEL).color(p.muted));
+                    body = body.child(empty(&l, "No events yet."));
                 } else {
-                    let mut rail = col().w_full().gap(6.0);
-                    for r in &report.signal_rail {
-                        rail = rail.child(
-                            col()
-                                .key(format!("rail-{}", r.key))
-                                .w_full()
-                                .gap(1.0)
-                                .padding(6.0)
-                                .fill(p.field)
-                                .radius(6.0)
-                                .child(
-                                    text(r.name.clone())
-                                        .font(type_::LABEL)
-                                        .color(tone_color(r.tone, p))
-                                        .wrap_anywhere(),
-                                )
-                                .child(
-                                    text(r.meta.clone())
-                                        .font(type_::LABEL)
-                                        .color(p.muted),
-                                ),
-                        );
-                    }
-                    body = body.child(rail);
+                    body = body.child(signal_rail(report, &l));
                 }
 
                 if let Some(note) = &report.recovery_note {
@@ -268,79 +298,46 @@ pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
                 }
 
                 if let Some(may) = &report.may_do {
-                    let mut perms = col()
-                        .key("inspector-permissions")
-                        .w_full()
-                        .gap(6.0)
-                        .padding(8.0)
-                        .fill(p.field)
-                        .radius(6.0)
-                        .child(
-                            row()
-                                .w_full()
-                                .center_y()
-                                .gap(8.0)
-                                .child(
-                                    text("What it may do")
-                                        .font(type_::LABEL)
-                                        .color(p.text)
-                                        .grow(1.0),
-                                )
-                                .child(
-                                    text(report.sandbox_label.to_owned())
-                                        .font(type_::LABEL)
-                                        .color(p.muted),
-                                ),
-                        );
+                    // Inspector.tsx:156–181, shell.css:9464–9511. Keep each recorded permission and rest note unchanged.
+                    let verdict_type = prose(&l, "text-description", 400.0);
+                    let verdict_width = may.rows.iter().map(|row| rune::text::measure(row.verdict, &[], verdict_type, None).0)
+                        .fold(0.0, f32::max);
+                    let mut rows = col().w_full().gap(7.0);
                     for row_item in &may.rows {
-                        let color = if row_item.verdict == "deny" {
-                            p.red
-                        } else if row_item.wide {
-                            p.amber
-                        } else {
-                            p.green
-                        };
-                        perms = perms.child(
-                            row()
-                                .w_full()
-                                .gap(6.0)
-                                .child(text(row_item.verdict.to_owned()).w(36.0).font(type_::LABEL).color(color))
-                                .child(
-                                    text(row_item.text.clone())
-                                        .font(type_::LABEL)
-                                        .color(p.secondary)
-                                        .grow(1.0)
-                                        .shrink()
-                                        .wrap(),
-                                ),
-                        );
+                        let tone = if row_item.verdict == "deny" { "red-text" } else if row_item.wide { "amber-text" } else { "green-text" };
+                        rows = rows.child(row().w_full().gap(l.t.px("space-7"))
+                            .child(text(row_item.verdict).w(verdict_width).font(verdict_type).color(l.c(tone)))
+                            .child(text(row_item.text.clone()).font(verdict_type).color(l.c("text-secondary")).grow(1.0).shrink().wrap()));
                     }
-                    perms = perms.child(
-                        text(format!(
+                    body = body.child(col().key("inspector-permissions").w_full().mt(l.t.px("space-3"))
+                        .padding(l.t.px("space-5")).fill(l.c("bg-raised")).radius(9.0).border(1.0, l.c("border-card")).border_layout()
+                        .child(row().w_full().center_y().gap(l.t.px("space-4")).mb(9.0)
+                            .child(field_label(&l, "What it may do", false).grow(1.0).shrink())
+                            .child(text(report.sandbox_label).font(prose(&l, "text-mono-caption", 400.0).mono())
+                                .color(l.c("text-muted")).shrink().wrap_anywhere()))
+                        .child(rows)
+                        .child(text(format!(
                             "Locust sets the folder, the tool and these limits when the mission starts; nothing here changes while it runs. {}",
                             may.rest
-                        ))
-                        .font(type_::LABEL)
-                        .color(p.muted)
-                        .wrap(),
-                    );
-                    body = body.child(perms);
+                        )).font(prose(&l, "text-mono-caption", 400.0).mono().lh(l.t.px("text-mono-caption") * 1.5))
+                            .color(l.c("text-muted")).wrap().mt(l.t.px("space-5"))));
                 }
             }
             Tab::Details => {
-                body = body
-                    .child(detail_row("Runtime", report.runtime_label.clone(), false, p))
-                    .child(detail_row("Model", report.model.clone(), false, p))
-                    .child(detail_row("Account", report.account.clone(), false, p))
-                    .child(detail_row("Run", short_mission_id(&report.mission_id), true, p))
-                    .child(detail_row("Sandbox", report.sandbox_label.to_owned(), false, p))
-                    .child(detail_row(
-                        "Events",
-                        locust_core::inspector::events_line(report),
-                        false,
-                        p,
-                    ))
-                    .child(detail_row(report.cost_label, report.cost_line.clone(), true, p));
+                let secondary = "text-secondary";
+                body = body.child(detail_grid(&l, vec![
+                    ("Runtime", report.runtime_label.clone(), false, secondary),
+                    ("Model", report.model.clone(), false, secondary),
+                    ("Account", report.account.clone(), false, secondary),
+                    ("Run", short_mission_id(&report.mission_id), true, secondary),
+                    ("Sandbox", report.sandbox_label.to_owned(), false, secondary),
+                    ("Events", if report.events_truncated {
+                        locust_core::inspector::events_line(report)
+                    } else {
+                        format!("{} recorded in this view", report.event_count)
+                    }, false, secondary),
+                    (report.cost_label, report.cost_line.clone(), true, secondary),
+                ]));
             }
             Tab::Artifacts => {
                 if report.artifacts.is_empty() {
@@ -379,12 +376,7 @@ pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
             }
             Tab::Receipt => {
                 if report.running {
-                    body = body.child(
-                        text("The receipt is written when this run finishes: its phase, checkpoints, event count and whether the ledger verifies.")
-                            .font(type_::LABEL)
-                            .color(p.muted)
-                            .wrap(),
-                    );
+                    body = body.child(receipt_wait(&l, true));
                 } else {
                     let cwd = s.ledger.as_ref().and_then(|pane| {
                         pane.snapshot.turn_metas.iter()
@@ -404,12 +396,15 @@ pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
                     } else {
                         report.checkpoints_count.to_string()
                     };
-                    body = body
-                        .child(detail_row("Phase", report.phase.clone(), false, p))
-                        .child(detail_row("Ran on", ran_on_line(platform, folder.as_deref()), true, p))
-                        .child(detail_row("Checkpoints", cp_line, false, p))
-                        .child(detail_row("Events", report.event_count.to_string(), false, p))
-                        .child(detail_row("Ledger", report.ledger_label.to_owned(), false, p));
+                    let secondary = "text-secondary";
+                    let verified = if report.integrity_issue_count == 0 { "green-text" } else { "amber-text" };
+                    body = body.child(detail_grid(&l, vec![
+                        ("Phase", report.phase.clone(), false, secondary),
+                        ("Ran on", ran_on_line(platform, folder.as_deref()), true, secondary),
+                        ("Checkpoints", cp_line, false, secondary),
+                        ("Events", report.event_count.to_string(), false, secondary),
+                        ("Ledger", report.ledger_label.to_owned(), false, verified),
+                    ]));
                 }
             }
         }
@@ -418,10 +413,11 @@ pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
     Some(
         col()
             .key("inspector-panel")
-            .w(340.0)
+            .w(l.t.px("inspector-width"))
             .h_full()
-            .fill(p.raised)
-            .border(1.0, p.hairline)
+            .fill(l.c("bg-chrome"))
+            .border_sides([0.0, 0.0, 0.0, 1.0], l.c("border-hairline")).border_layout()
+            .role("complementary").label("About this reply")
             .child(header)
             .child(tabs)
             .child(body),
@@ -431,3 +427,7 @@ pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
 #[cfg(test)]
 #[path = "inspector_panel_receipt_tests.rs"]
 mod receipt_tests;
+
+#[cfg(test)]
+#[path = "inspector_panel_port_tests.rs"]
+mod port_tests;

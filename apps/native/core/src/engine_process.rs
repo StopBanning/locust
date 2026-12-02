@@ -384,6 +384,11 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
         }
         "stop" => engine.stop(&needed(request, "conversation")?).map(Value::from),
         "owns" => Ok(Value::from(engine.owns(&needed(request, "conversation")?))),
+        "steer" => Ok(Value::from(
+            engine
+                .steer_message(&needed(request, "mission")?, &needed(request, "text")?, &needed(request, "from")?, &needed(request, "messageId")?)
+                .word(),
+        )),
         "running" => Ok(json!(engine.running())),
         "running_checks" => Ok(json!(engine.running_checks())),
         "waiting" => Ok(Value::Array(engine.waiting().iter().map(card_json).collect())),
@@ -933,6 +938,13 @@ impl EngineApi for Client {
     }
     fn owns(&self, conversation: &str) -> bool {
         self.reads().is_some_and(|r| r.running.iter().any(|id| id == conversation))
+    }
+    fn steer_message(&self, mission: &str, text: &str, from: &str, message_id: &str) -> crate::mid_turn::Given {
+        // A lost answer is not a no: the engine may have given it, so the caller reconciles from the run's record.
+        match self.call(json!({"op": "steer", "mission": mission, "text": text, "from": from, "messageId": message_id})) {
+            Ok(v) => crate::mid_turn::Given::from_word(v.as_str().unwrap_or("refused")),
+            Err(_) => crate::mid_turn::Given::Unknown,
+        }
     }
     fn running(&self) -> Vec<String> {
         self.reads().map(|r| r.running).unwrap_or_default()
