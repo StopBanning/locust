@@ -2773,6 +2773,10 @@ pub fn propose_tidy_from(
 mod owner_kept_tests;
 
 #[cfg(test)]
+#[path = "people_roster_owners_tests.rs"]
+mod roster_owners_tests;
+
+#[cfg(test)]
 #[path = "memory_store_cases_tests.rs"]
 mod memory_store_cases_tests;
 

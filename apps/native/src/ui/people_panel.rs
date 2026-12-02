@@ -1691,12 +1691,18 @@ fn disarm_team_removal(s: &mut State, id: &str) -> bool {
     true
 }
 
+/// The second press removes only 400 ms or more after the first (ArmedButton.tsx:39-73), on the live clock and the
+/// test clock alike.
+fn armed_long_enough(ms: u128) -> bool {
+    ms >= 400
+}
+
 fn confirm_team_removal(s: &mut State, id: &str, tx: &Tx) {
     if !team_has(s, id) || s.people_panel.removing.as_deref() != Some(id) { return; }
     let settled = s.people_panel.removing_at.is_some_and(|at| match (roster_press(s, tx), at) {
-        (RosterPress::Live(now), RosterPress::Live(at)) => now.saturating_duration_since(at).as_millis() >= 400,
+        (RosterPress::Live(now), RosterPress::Live(at)) => armed_long_enough(now.saturating_duration_since(at).as_millis()),
         #[cfg(test)]
-        (RosterPress::Fixture(now), RosterPress::Fixture(at)) => now.saturating_sub(at) >= 400,
+        (RosterPress::Fixture(now), RosterPress::Fixture(at)) => armed_long_enough(u128::from(now.saturating_sub(at))),
         #[cfg(test)]
         _ => false,
     });

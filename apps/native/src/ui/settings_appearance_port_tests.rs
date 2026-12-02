@@ -171,3 +171,15 @@ fn stale_old_frame_press_does_not_write_a_hidden_appearance_option() {
     assert!(rt.state.settings_panel.settings.terminal_faces);
     assert!(!rt.elements().into_iter().any(|e| !e.exiting && e.key.as_deref() == Some("settings-terminal-faces-off")));
 }
+
+// Screens.tsx:3094-3103: Settings → Memory's "Open memory" opens the Memory page itself, not Team.
+#[test]
+fn open_memory_in_settings_opens_the_memory_page_not_team() {
+    let _fonts = rune::text::with_families("Figtree", "Geist Mono");
+    let mut rt = window(rune::FontSmoothing::On);
+    rt.update(|s, _| s.settings_panel.page = Some(SettingsPageId::Memory));
+    rt.frame(0.1);
+    press(&mut rt, "open-memory-from-settings");
+    assert!(rt.state.people_panel.open, "the people page opens");
+    assert!(rt.state.people_panel.memory_tab && rt.state.people_panel.tab == 1, "on Memory, not Team");
+}
