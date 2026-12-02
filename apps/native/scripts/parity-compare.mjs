@@ -23,9 +23,10 @@
 // tree carries no border today (Rune's tree_json leaves ElementInfo.border out), so every Electron ring reads `missing`
 // until it does; the detail says so.
 //
-// SHIFTS FIRST. Each region's matched words give a median offset; where an axis of it is beyond the region's `box` (and
-// the region has at least SHIFT_MIN matched words), the region gets one `shifted` item and every pair in it is measured
-// after that offset is taken out. One offset high on a screen is then one item, not every line under it.
+// SHIFTS FIRST. Each region's matched elements (words, keyed and labelled) give a median offset; where an axis of it is
+// beyond the region's `box` (and the region has at least SHIFT_MIN matched elements), the region gets one `shifted` item
+// and every pair in it is measured after that offset is taken out. One offset high on a screen is then one item, not
+// every line under it.
 //
 // WHAT IS MEASURED per matched pair (after its region's shift), against REGION_RULES:
 //  - position: the words' anchor (left edge, centre or right edge, as the Electron text is aligned) and vertical centre,
@@ -301,30 +302,34 @@ const median = (list) => {
 }
 
 /**
- * How far each region's matched words sit from Electron's, as the median of their offsets: one offset high on a screen
+ * How far each region's matched elements sit from Electron's, as the median of their offsets: one offset high on a screen
  * moves every line under it, so the report names the region's shift once (find its source first) and the same-spot
- * pairing below looks for leftovers where the shift puts them.
+ * pairing below looks for leftovers where the shift puts them. Words count by their anchor and vertical centre, keyed
+ * and labelled elements by their top left, as each is measured; rings are their element's, so they are not counted twice.
  */
 export function regionShifts (pairs) {
   const shifts = {}
   for (const region of REGIONS) {
-    const here = pairs.filter(([r, e]) => e.region === region && r.region === region && e.kind === 'text')
+    const here = pairs.filter(([r, e]) => e.region === region && r.region === region && e.kind !== 'ring')
     if (!here.length) continue
+    const offset = ([r, e]) => e.kind === 'text'
+      ? [anchorX(r.rect, e.align) - anchorX(e.rect, e.align), centreY(r.rect) - centreY(e.rect)]
+      : [r.rect[0] - e.rect[0], r.rect[1] - e.rect[1]]
     shifts[region] = {
-      dx: round(median(here.map(([r, e]) => anchorX(r.rect, e.align) - anchorX(e.rect, e.align)))),
-      dy: round(median(here.map(([r, e]) => centreY(r.rect) - centreY(e.rect)))),
+      dx: round(median(here.map((p) => offset(p)[0]))),
+      dy: round(median(here.map((p) => offset(p)[1]))),
       matched: here.length
     }
   }
   return shifts
 }
 
-/** The least matched words a region needs before its median is a shift: with two, one moved word drags the other. */
+/** The least matched elements a region needs before its median is a shift: with two, one moved element drags the other. */
 export const SHIFT_MIN = 3
 
 /**
  * The part of each region's shift the compare takes out (Big Brother's harness review, fix 1): an axis whose median is
- * beyond the region's `box`, in a region with at least SHIFT_MIN matched words; 0 otherwise. It is reported once, as the
+ * beyond the region's `box`, in a region with at least SHIFT_MIN matched elements; 0 otherwise. It is reported once, as the
  * region's `shifted` item, and every matched pair in the region is measured after it, so a 30 px offset at the top of a
  * screen is one item, never a cascade of every line under it, and fixing its source is one item getting better.
  */
@@ -402,7 +407,7 @@ export function compare (rust, electron, scene) {
     if (!t.dx && !t.dy) continue
     const s = shifts[region]
     add('shifted', region, 'region:' + region, undefined, undefined,
-      `Rust's words sit dx ${s.dx}, dy ${s.dy} from Electron's (median of ${s.matched}): one offset, find its source; every pair here is measured after it`,
+      `Rust's elements sit dx ${s.dx}, dy ${s.dy} from Electron's (median of ${s.matched}): one offset, find its source; every pair here is measured after it`,
       [t.dx, t.dy])
   }
 
@@ -574,7 +579,7 @@ export function summary (mismatches) {
 
 const cell = (v) => String(v ?? '').replace(/[\t\n]/g, ' ')
 export function toTsv (mismatches) {
-  const lines = Object.entries(mismatches.shifts ?? {}).map(([region, s]) => `# ${region}: Rust's words sit dx ${s.dx}, dy ${s.dy} from Electron's (median of ${s.matched})`)
+  const lines = Object.entries(mismatches.shifts ?? {}).map(([region, s]) => `# ${region}: Rust's elements sit dx ${s.dx}, dy ${s.dy} from Electron's (median of ${s.matched})`)
   lines.push(['region', 'kind', 'subject', 'detail', 'rust_rect', 'electron_rect', 'approved'].join('\t'))
   for (const m of mismatches) {
     lines.push([m.region, m.kind, m.subject, m.detail, m.rust?.rect?.join(','), m.electron?.rect?.join(','), m.approved ?? ''].map(cell).join('\t'))

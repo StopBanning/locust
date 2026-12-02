@@ -310,6 +310,23 @@ fn a_region_shifted_as_one_is_one_shifted_item_not_a_cascade() {
 }
 
 #[test]
+fn a_region_with_few_words_is_shifted_by_all_its_matched_elements() {
+    // The second run (2 Dec): the thread header has one word Electron also shows and three toggles with no words, all
+    // about 30 px low. Counting only words left the header with no shift and four moves; every matched element counts.
+    let out = js(
+        "const tree = input.tree, dom = input.dom;\
+         tree.elements.push({path: 'app-window/app-body/app-panes/#0/#0/#0/#1/#2/terminal-toggle', key: 'terminal-toggle', role: 'button', rect: [1101, 51, 30, 30], opacity: 1, fill: '#00000000', label: 'Terminal'});\
+         dom.elements.push({kind: 'labelled', label: 'Terminal', rect: [1101, 51, 30, 30], fill: '#00000000', ground: '#121415ff', where: 'lc-workroom > lc-workroom__header > lc-control'});\
+         for (const e of tree.elements) if (/thread-header|terminal-toggle/.test(e.path)) e.rect[1] += 30;\
+         return c.compareScene(tree, dom, 'made-up')",
+        json!({"tree": rust_tree(), "dom": electron_dump()}),
+    );
+    let list = out.as_array().unwrap();
+    assert_eq!(kinds(list), [("shifted".into(), "region:header".into())], "{list:#?}");
+    assert_eq!(list[0]["measure"], json!([0, 30]));
+}
+
+#[test]
 fn a_recoloured_text_is_caught_beyond_8_levels() {
     // Break 4: one label's colour.
     let list = mismatches_after(&format!("{AT}; at('Routines').color = '#d9775cff'"));
