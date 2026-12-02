@@ -147,9 +147,9 @@ fn a_held_question_pops_its_options_and_a_pick_answers_it() {
 #[test]
 fn the_window_grows_for_the_card_and_back() {
     let (mut s, _rx) = holding(ask("npm test"));
-    assert_eq!(overlay_size(&s).1, APPROVE_CARD_H);
+    assert_eq!(overlay_size(&s).1, APPROVE_CARD_H + PET_HEADROOM);
     let (q, _qrx) = holding(question());
-    assert_eq!(overlay_size(&q).1, choose_card_h(2));
+    assert_eq!(overlay_size(&q).1, choose_card_h(2) + PET_HEADROOM);
     open_pressed(&mut s, &key());
-    assert!(overlay_size(&s).1 < APPROVE_CARD_H);
+    assert!(overlay_size(&s).1 < APPROVE_CARD_H + PET_HEADROOM);
 }

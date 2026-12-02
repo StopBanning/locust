@@ -961,3 +961,26 @@ fn the_buddys_launch_agent_is_its_own_and_carries_no_arguments() {
     assert!(!agent.0.file.exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_window_has_room_above_the_pet_for_its_hops() {
+    // 2 Dec: a hop cut the ghost's head off flat at the window's top edge, the window being the pet's own size.
+    let s = new_state();
+    let size = overlay_size(&s);
+    assert_eq!(size, (PET + 2.0 * PET_SIDE_ROOM, PET + PET_HEADROOM));
+    let mut rt = rune::Runtime::new(s, |s, cx| crate::buddy_view::view(s, cx), size, rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    let pet = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(PET_KEY)).expect("the pet");
+    assert_eq!(pet.rect, [PET_SIDE_ROOM, PET_HEADROOM, PET, PET], "the pet sits at the bottom, room above it and beside it");
+    // With a bubble beside it, the bubble keeps level with the pet's middle.
+    let mut s = new_state();
+    on_event(&mut s, fixture(PERMISSION), Some(4242), &at(T0, NOON));
+    let size = overlay_size(&s);
+    let mut rt = rune::Runtime::new(s, |s, cx| crate::buddy_view::view(s, cx), size, rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    let all = rt.elements();
+    let pet = all.iter().find(|e| e.key.as_deref() == Some(PET_KEY)).expect("the pet");
+    let open = all.iter().find(|e| e.key.as_deref() == Some("buddy-open")).expect("the bubble's Open");
+    let (pet_mid, open_mid) = (pet.rect[1] + pet.rect[3] / 2.0, open.rect[1] + open.rect[3] / 2.0);
+    assert!((pet_mid - open_mid).abs() < 1.0, "pet middle {pet_mid}, the bubble's Open {open_mid}");
+}

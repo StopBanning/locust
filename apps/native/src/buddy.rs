@@ -35,6 +35,12 @@ pub const PET_KEY: &str = "buddy-pet";
 /// The pet, square, in points. 96, not 64 (Colin, 1 Dec: "a lil small"): the ghost is vector and its lit body is
 /// lit for the size it is drawn at, so it stays sharp at any size.
 pub const PET: f32 = 96.0;
+/// Room above the pet for the ghost's hops and flips (the rig lifts it up to ~29 units of its 100) and the float: the
+/// window was the pet's own size, and a hop cut the ghost's head off flat at its top edge (2 Dec). Nothing is drawn
+/// or pressed there; the bubble beside it gets the same room, so the two stay level.
+pub const PET_HEADROOM: f32 = 36.0;
+/// Room either side of the pet for a lean or a tilt, which the window's sides cut off the same way.
+pub const PET_SIDE_ROOM: f32 = 12.0;
 /// With no pet drawn, the buddy is Locust's own ghost with the computer face (Teammates > Look: the ghost, its face on
 /// Screen), stepped by the same rig and stage as a teammate's face.
 pub const GHOST_SHAPE: &str = "ghost";
@@ -796,13 +802,14 @@ pub fn overlay_shown(s: &State) -> bool {
 pub fn overlay_size(s: &State) -> (f32, f32) {
     let pet = s.settings.look == Look::Pet;
     let bubble = s.bubble.is_some();
-    let line_w = if pet { PET } else { 0.0 } + if bubble { PILL_W + if pet { GAP } else { 0.0 } } else { 0.0 };
+    let line_w = if pet { PET + 2.0 * PET_SIDE_ROOM } else { 0.0 } + if bubble { PILL_W + if pet { GAP } else { 0.0 } } else { 0.0 };
     let bubble_h = match s.bubble.as_ref().and_then(|shown| held(s, &shown.key)).map(|held| &held.buttons) {
         Some(Buttons::Approve) => APPROVE_CARD_H,
         Some(Buttons::Choose { options, .. }) => choose_card_h(options.len()),
         None => BUBBLE_H,
     };
-    let line_h = if bubble { bubble_h } else { 0.0 }.max(if pet { PET } else { 0.0 });
+    let room = if pet { PET_HEADROOM } else { 0.0 };
+    let line_h = if bubble { bubble_h + room } else { 0.0 }.max(if pet { PET + room } else { 0.0 });
     let panel_h = match s.panel {
         Panel::None => 0.0,
         // Every session, the empty-list line when there are none, and the setup row.
@@ -1207,9 +1214,12 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-/// Steps the ghost's rig on the window's clock, awake to live and have its moments. True when it drew anything.
+/// Steps the ghost's rig on the window's clock, awake to have its moments, its hops a gentle bob unless it needs you.
+/// True when it drew anything.
 pub(crate) fn step_ghost(s: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
     s.bot_stage.set_awake(s.ghost_awake_until());
+    // Only a ghost that needs you jumps; in every other mood its hops are a gentle bob.
+    s.bot_stage.set_grounded(GHOST_SLOT, s.ghost_activity() != Some(FaceActivity::Waiting));
     s.bot_stage.poll(clock, s.ghost_still(), true, tx)
 }
 

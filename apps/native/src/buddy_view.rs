@@ -1,7 +1,7 @@
 //! The buddy's overlay: the pet in its corner, the bubble beside it, and the list or the setup panel on the side away
 //! from the screen's edge. The root has no fill, so whatever the parts leave clear stays transparent; only the parts
 //! are hit regions, so clicks anywhere else reach the apps underneath.
-use crate::buddy::{self, Choice, Panel, Shown, State, ASK_LINES, CARD_BUTTON_H, CARD_GAP, BUBBLE_H, BUBBLE_W, PILL_W, GAP, FLOAT_PERIOD_S, FLOAT_RISE, GHOST_HUE, GHOST_PLUSH, GHOST_SHAPE, GHOST_SLOT, LIST_MAX_H, PANEL_PAD, PET, PET_KEY, ROW_H, SETUP_H};
+use crate::buddy::{self, Choice, Panel, Shown, State, ASK_LINES, CARD_BUTTON_H, CARD_GAP, BUBBLE_H, BUBBLE_W, PILL_W, GAP, FLOAT_PERIOD_S, FLOAT_RISE, PET_HEADROOM, PET_SIDE_ROOM, GHOST_HUE, GHOST_PLUSH, GHOST_SHAPE, GHOST_SLOT, LIST_MAX_H, PANEL_PAD, PET, PET_KEY, ROW_H, SETUP_H};
 use crate::look::bot_stage::{FaceDrawing, LifeAsk, PresenceDot};
 use crate::look::bots::bot_body::lit_bot;
 use crate::look::bots::{draw_bot_face_shape, draw_bot_shape, BotDrawSpec};
@@ -57,6 +57,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Some(held) => ask_card(shown, held, &p, cx.system_dark()),
         None => bubble(shown, &p, cx.system_dark()),
     });
+    // The pet's slot has room above it for a hop (`PET_HEADROOM`); the same room above the bubble keeps it level.
+    let bubble = bubble.map(|b| if pet.is_some() { col().pt(PET_HEADROOM).child(b) } else { b });
     let mut line = row().key("buddy-line").gap(GAP);
     // The glass line sits level with the ghost's middle, as a word said beside it.
     line = line.center_y();
@@ -108,7 +110,9 @@ fn pet(s: &State, light_theme: bool) -> El {
         (None, Some(activity)) => ghost(s, activity, light_theme),
         (None, None) => el().size(PET, PET),
     };
-    el().key(PET_KEY).size(PET, PET).child(drawing).label("Locust Buddy").hit().on_press(buddy::pet_pressed)
+    // The ghost hops and flips up into the room above it; only the pet itself is pressed, so a click on the empty
+    // room goes to whatever is under it.
+    col().size(PET + 2.0 * PET_SIDE_ROOM, PET + PET_HEADROOM).justify_end().items_center().child(el().key(PET_KEY).size(PET, PET).child(drawing).label("Locust Buddy").hit().on_press(buddy::pet_pressed))
 }
 
 /// The ghost on the bot rig, its face a screen: the stage steps it and redraws the drawing the window shows, so a
@@ -125,9 +129,9 @@ fn ghost(s: &State, activity: FaceActivity, light_theme: bool) -> El {
     let ring = activity == FaceActivity::Waiting;
     // A presence at its size: at rest it keeps still between a resting teammate face's moments (faceLife.ts), each one a
     // single wake of the stage's, as Locust's own faces do.
-    // Live, as Electron's unpaused `<Bot>` (Bot.tsx 2005-2045): while awake it blinks, drifts and looks about between
-    // its moments. Colin, 2 Dec: "the other one used to look around ... there's like a lot missing".
-    let life = LifeAsk { size: PET, hears: false, live: true };
+    // At rest, as Electron's teammate face: still between its moments (faceState.ts MOTIONLESS), no breathing drift.
+    // Colin, 2 Dec, on the always-live face: "he also has this like breathing motion where he's like throbbing".
+    let life = LifeAsk { size: PET, hears: false, live: false };
     let snap = s.bot_stage.snapshot_bot_living(GHOST_SLOT, GHOST_SHAPE, activity, None, BotMotionLevel::Full, true, GHOST_PLUSH, s.ghost_still(), life);
     let face = BotFace::Eyes;
     let spec = BotDrawSpec { shape: GHOST_SHAPE, face, hue: GHOST_HUE, size: PET, light_theme, presence, ring, snap: &snap };

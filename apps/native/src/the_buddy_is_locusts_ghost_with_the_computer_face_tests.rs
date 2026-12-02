@@ -145,6 +145,28 @@ fn a_working_ghost_bobs_and_looks_about_as_electrons_does() {
 }
 
 #[test]
+fn only_a_ghost_that_needs_you_jumps() {
+    // Colin, 2 Dec: "Jumping is usually something you do when you try to get someone's attention".
+    let lowest = |state: BuddyState| {
+        let mut rt = runtime(in_state(state));
+        let mut t = 0.0;
+        let mut top = 0.0_f64;
+        for _ in 0..200 {
+            t = step(&mut rt, t, 0.1);
+            top = top.min(rt.state.bot_stage.drawn_pose(GHOST_SLOT).expect("a ghost").y);
+        }
+        top
+    };
+    for state in [BuddyState::Working, BuddyState::Idle, BuddyState::Ready] {
+        let lift = lowest(state);
+        assert!(lift > -8.0, "{state:?} lifted {lift} units: it hopped");
+    }
+    // Control: a ghost that needs you jumps well up.
+    let lift = lowest(BuddyState::NeedsYou);
+    assert!(lift < -10.0, "a waiting ghost lifted only {lift}");
+}
+
+#[test]
 fn only_a_stuck_ghost_keeps_still() {
     // faceState.ts: idle and blocked are the motionless states; the buddy's idle lives (it looks about), blocked holds.
     let mut rt = runtime(in_state(BuddyState::Blocked));
@@ -162,13 +184,18 @@ fn only_a_stuck_ghost_keeps_still() {
 }
 
 #[test]
-fn a_ghost_with_nothing_to_do_looks_about_and_blinks_all_the_time() {
-    // Colin, 1 Dec: "latent motion and blinking, and only make him super distracting when he needs to be"; 2 Dec: "the
-    // other one used to look around". Live, as Electron's unpaused <Bot>: it never sits still while awake.
+fn a_ghost_with_nothing_to_do_has_a_moment_now_and_then_and_rests_between() {
+    // Electron's resting face (faceState.ts MOTIONLESS): still, with a moment now and then (a blink, a look, a tilt).
+    // Colin, 2 Dec, on the always-live face's breathing: "he's like throbbing".
     let mut rt = runtime(in_state(BuddyState::Idle));
     assert!(!rt.state.ghost_still());
     assert_eq!(rt.state.ghost_awake_until(), Some(f64::INFINITY));
-    assert_eyes_live_and_body_holds(&mut rt);
+    let t = step(&mut rt, 0.0, 6.0);
+    assert_eq!(rt.state.bot_stage.wake_count(), 0, "nothing drawn in the first quiet seconds");
+    step(&mut rt, t, 24.0);
+    let woke = rt.state.bot_stage.wake_count();
+    assert!(woke > 0, "a moment came and was drawn");
+    assert!(woke < 300, "{woke} frames: it rests between moments");
     // Control: asked for less motion, an idle ghost has no moments at all.
     let s = in_state(BuddyState::Idle);
     s.reduced_motion.set(true);
