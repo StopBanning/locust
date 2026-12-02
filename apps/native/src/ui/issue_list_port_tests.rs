@@ -5,7 +5,7 @@
 use super::*;
 use rune::{Color, ElementInfo, Env, Runtime};
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const SHELL: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
 
@@ -128,7 +128,7 @@ fn list_of(issues: Vec<ListedIssue>, smoothing: rune::FontSmoothing) -> List {
     s.issues.issues = issues;
     let mut rt = Runtime::with_text(
         s,
-        |s, _| col().w(640.0).child(view(s, &Palette::new(true)).unwrap_or_else(col)),
+        |s, _| col().w(640.0).child(view_at(s, &Palette::new(true), 1_792_402_200_000).unwrap_or_else(col)),
         (640.0, 900.0),
         Env::new(true, 1.0),
         fonts(smoothing),
@@ -348,35 +348,31 @@ fn the_pointer_over_a_row_makes_it_the_chosen_one_even_after_the_search_moved_th
 /// closed before the next frame reads nothing.
 #[test]
 fn a_press_reads_the_issue_its_row_names_and_nothing_once_the_list_closed() {
-    {
-        let mut held = GH.lock().unwrap_or_else(|e| e.into_inner());
-        if held.is_none() {
-            *held = Some(Arc::new(|_args: &[&str], _at: &Path| {
+    let fixture = || {
+        let mut rt = list_of(vec![issue(5, "Crashes on start", &[])], rune::FontSmoothing::default());
+        let (wake, answer) = std::sync::mpsc::channel();
+        rt.update(move |s, _| {
+            s.issues.gh = Some(Arc::new(|_args: &[&str], _at: &Path| {
                 Ok(serde_json::json!({"title": "Crashes on start", "url": "https://github.com/acme/hearth/issues/5", "body": "It dies.", "labels": [], "comments": []}).to_string())
             }));
-        }
-    }
-    let wait = |rt: &mut List| {
-        let stop = Instant::now() + Duration::from_secs(4);
-        while rt.state.issues_job.is_pending() {
-            assert!(Instant::now() < stop, "the read did not finish");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+            s.issues_job.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+        });
+        (rt, answer)
     };
-    let mut rt = list_of(vec![issue(5, "Crashes on start", &[])], rune::FontSmoothing::default());
+    let (mut rt, _) = fixture();
     let r = keyed(&rt, "issue-5").rect;
     rt.update(|s, _| s.issues.open = false);
     rt.pointer_down(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
     rt.pointer_up(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
     rt.frame(1.0 / 60.0);
-    wait(&mut rt);
+    assert!(!rt.state.issues_job.is_pending(), "a closed list queues no read");
     assert!(rt.state.issues_job.take().is_none(), "a closed list reads nothing");
-    let mut rt = list_of(vec![issue(5, "Crashes on start", &[])], rune::FontSmoothing::default());
+    let (mut rt, answer) = fixture();
     let r = keyed(&rt, "issue-5").rect;
     rt.pointer_down(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
     rt.pointer_up(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
     rt.frame(1.0 / 60.0);
-    wait(&mut rt);
+    answer.recv_timeout(Duration::from_secs(4)).expect("the read did not finish");
     assert!(matches!(rt.state.issues_job.take(), Some(Answer::Opened(..))), "the press reads #5");
     assert_eq!(keyed(&rt, "issue-5").role, "option");
 }

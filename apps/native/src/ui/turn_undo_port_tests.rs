@@ -477,11 +477,11 @@ fn hold_changes_undo(rt: &mut Runtime<State>) -> Held {
 #[test]
 fn undo_pressed_after_an_undo_started_starts_no_second_one_and_puts_nothing_back() {
     let (_t, store, work) = turn_that_wrote("mission_twice");
-    let _hook = locust_core::native::hooks::install(store.clone(), None);
     let marker = (work.clone(), "mission_twice".to_owned(), "an earlier refusal".to_owned());
 
     // Its own undo running.
     let mut rt = window(&work, "mission_twice", ready(2, &[]), 1400.0);
+    rt.update(|s, _| s.data = Some(store.clone()));
     rt.update(|s, _| s.turn_undo.asking = Some("mission_twice".into()));
     settle(&mut rt);
     assert!(keyed(&rt, "/undo-go").focusable, "Undo drawn live");
@@ -498,6 +498,7 @@ fn undo_pressed_after_an_undo_started_starts_no_second_one_and_puts_nothing_back
 
     // The Changes panel's undo running.
     let mut rt = window(&work, "mission_twice", ready(2, &[]), 1400.0);
+    rt.update(|s, _| s.data = Some(store.clone()));
     rt.update(|s, _| s.turn_undo.asking = Some("mission_twice".into()));
     settle(&mut rt);
     assert!(keyed(&rt, "/undo-go").focusable, "Undo drawn live");
@@ -518,8 +519,8 @@ fn undo_pressed_after_an_undo_started_starts_no_second_one_and_puts_nothing_back
 #[test]
 fn keep_them_pressed_after_an_undo_started_keeps_the_ask() {
     let (_t, store, work) = turn_that_wrote("mission_keep");
-    let _hook = locust_core::native::hooks::install(store.clone(), None);
     let mut rt = window(&work, "mission_keep", ready(2, &[]), 1400.0);
+    rt.update(|s, _| s.data = Some(store.clone()));
     rt.update(|s, _| s.turn_undo.asking = Some("mission_keep".into()));
     settle(&mut rt);
     rt.update(|s, _| s.turn_undo.undoing = true);
@@ -540,8 +541,8 @@ fn keep_them_pressed_after_an_undo_started_keeps_the_ask() {
 #[test]
 fn undo_these_changes_only_asks() {
     let (_t, store, work) = turn_that_wrote("mission_ask");
-    let _hook = locust_core::native::hooks::install(store.clone(), None);
     let mut rt = window(&work, "mission_ask", ready(2, &[]), 1400.0);
+    rt.update(|s, _| s.data = Some(store.clone()));
     press(&mut rt, "/undo-ask");
     assert_eq!(rt.state.turn_undo.asking.as_deref(), Some("mission_ask"));
     assert!(!rt.state.turn_undo_job.is_pending() && !rt.state.turn_undo.undoing, "asking starts no undo");
@@ -549,6 +550,7 @@ fn undo_these_changes_only_asks() {
     // Drawn as an ask, then the turn is undone elsewhere before the next frame: the press only marks the ask, and the
     // foot still says what was done.
     let mut rt = window(&work, "mission_ask", ready(2, &[]), 1400.0);
+    rt.update(|s, _| s.data = Some(store.clone()));
     rt.update(|s, _| {
         s.turn_undo.states.insert("mission_ask".into(), UndoState::from_receipt(&json!({"restored": ["report.md"], "leftAlone": []})));
     });

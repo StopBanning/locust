@@ -106,6 +106,8 @@ fn undo(s: &mut State, folder: PathBuf, run: String) {
     s.turn_undo.undoing = true;
     s.turn_undo.refusal = None;
     let store = locust_core::native::store();
+    #[cfg(test)]
+    let store = s.data.clone().or(store);
     s.turn_undo_job.request((folder, run, store), |(folder, run, store)| {
         let answer = store.ok_or_else(|| "No native store".to_owned()).and_then(|store| {
             checkpoints::undo(&store, &folder, &run).map_err(|e| e.to_string())

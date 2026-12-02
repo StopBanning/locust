@@ -202,6 +202,27 @@ fn strip_of(store: &locust_core::store::Store, cmp: Compare, smoothing: rune::Fo
     rt
 }
 
+/// Through the Compare page's production mount, not just the strip's renderer.
+#[test]
+fn the_compare_page_offers_the_kept_instructions_without_saving_them() {
+    let (_dir, store) = wren("opencode", "opencode/example-free");
+    let cmp = tune("opencode", "opencode/example-free", edit("Check your work."), edit("Name assumptions."), CompareSlotId::B);
+    let mut s = State::default();
+    s.data = Some(store.clone());
+    s.compare.active_id = Some(cmp.compare_id.clone());
+    s.compare.compares = vec![cmp];
+    let mut rt = Runtime::with_text(
+        s,
+        |s, _| view(s, &Palette::new(true)),
+        (960.0, 600.0),
+        Env::new(true, 1.0),
+        fonts(rune::FontSmoothing::default()),
+    );
+    settle(&mut rt);
+    assert_eq!(label(&rt, "tune-use-instructions"), "Use these instructions for Wren");
+    assert_eq!(saved_words(&store), "Be concise.");
+}
+
 /// Frames enough for what was pressed to land and for anything new to finish coming in.
 fn settle(rt: &mut Strip) {
     for _ in 0..60 {

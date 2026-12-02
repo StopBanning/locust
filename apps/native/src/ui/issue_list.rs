@@ -35,6 +35,8 @@ pub(super) struct Picker {
     pub pending: Option<StartedIssue>,
     picker_target: Option<Target>,
     staged: Option<StagedIssue>,
+    #[cfg(test)]
+    gh: Option<Arc<GhIn>>,
     /// Whether the folder on screen is one `gh` can read, once asked.
     pub ready: Option<(PathBuf, bool)>,
 }
@@ -47,7 +49,13 @@ pub(super) enum Answer {
 
 static GH: Mutex<Option<Arc<GhIn>>> = Mutex::new(None);
 
-fn gh() -> Option<Arc<GhIn>> {
+fn gh(s: &State) -> Option<Arc<GhIn>> {
+    #[cfg(test)]
+    if let Some(gh) = &s.issues.gh {
+        return Some(gh.clone());
+    }
+    #[cfg(not(test))]
+    let _ = s;
     let mut held = GH.lock().unwrap_or_else(|e| e.into_inner());
     // Tests never run the real gh: without a fake of their own there is no list.
     if cfg!(test) {
@@ -110,7 +118,7 @@ pub(super) fn poll(s: &mut State) -> bool {
     if let Some(now) = folder(s)
         && s.issues.ready.as_ref().is_none_or(|(at, _)| *at != now)
         && !s.issues_job.is_pending()
-        && let Some(gh) = gh()
+        && let Some(gh) = gh(s)
     {
         s.issues.ready = Some((now.clone(), false));
         s.issues_job.request((gh, now), |(gh, now)| {
@@ -126,7 +134,7 @@ pub(super) fn open_list(s: &mut State) {
     if !offered(s) {
         return;
     }
-    let (Some(at), Some(gh)) = (target(s), gh()) else { return };
+    let (Some(at), Some(gh)) = (target(s), gh(s)) else { return };
     s.issues.open = true;
     s.issues.picker_target = Some(at.clone());
     s.issues.empty = None;
@@ -140,7 +148,7 @@ pub(super) fn open_list(s: &mut State) {
 }
 
 fn choose(s: &mut State, number: u64) {
-    let (Some(at), Some(gh)) = (target(s), gh()) else { return };
+    let (Some(at), Some(gh)) = (target(s), gh(s)) else { return };
     if !picker_is_current(s, &at) || !s.issues.issues.iter().any(|issue| issue.number == number) {
         return;
     }
@@ -200,6 +208,10 @@ pub(super) fn key(s: &mut State, event: &KeyEvent) -> bool {
 }
 
 pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
+    view_at(s, p, chrono::Utc::now().timestamp_millis())
+}
+
+fn view_at(s: &State, p: &Palette, now: i64) -> Option<El> {
     if !s.issues.open {
         let staged = s.issues.staged.as_ref()?;
         let issue = s.issues.pending.as_ref()?;
@@ -209,7 +221,6 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
         return Some(row().key(format!("issue-draft-{}", issue.number)).role("status")
             .child(text(format!("#{} · {}", issue.number, issue.title)).font(type_::LABEL).color(p.secondary)));
     }
-    let now = chrono::Utc::now().timestamp_millis();
     let list = shown(s);
     let l = crate::look::controls::Look::new(p.dark);
     let t = l.t;
