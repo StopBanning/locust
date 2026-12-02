@@ -43,6 +43,9 @@ pub const GHOST_HUE: &str = "pearl";
 pub const GHOST_PLUSH: bool = true;
 /// The stage's slot for the ghost.
 pub const GHOST_SLOT: &str = "buddy-ghost";
+/// The float's period and rise (`.lc-bot.is-floating`, shell.css:5381-5420 at 3f8b2e0b2): 3.8 s up 6% of the face and back.
+pub const FLOAT_PERIOD_S: f64 = 3.8;
+pub const FLOAT_RISE: f32 = 0.06;
 /// One step of the ghost's rig while it moves, in milliseconds: the rig's full rate, as the face you are talking to has
 /// in the main app (Electron `DRAWING_BEAT`, 30 a second; the side faces' 15 read choppy at the buddy's size).
 const GHOST_STEP_MS: u64 = (1000.0 / BOT_FRAMES_PER_SECOND) as u64;
@@ -239,6 +242,13 @@ impl State {
     /// does (Colin, 1 Dec: "latent motion and blinking, and only make him super distracting when he needs to be").
     pub(crate) fn ghost_still_at(&self, now_ms: u64) -> bool {
         self.still() || !matches!(self.ghost_activity_at(now_ms), Some(FaceActivity::Waiting | FaceActivity::Idle))
+    }
+
+    /// Whether the ghost floats on a slow bob, as Home's cover ghost does (`lcBotFloat`): in every mood but a waiting
+    /// one, which jumps instead, and never when the person asked for less motion. Colin, 1 Dec: "I don't want it to be
+    /// completely still ... just sitting there kind of latently alive, not bouncing around".
+    pub(crate) fn ghost_floats(&self) -> bool {
+        !self.still() && self.ghost_activity_at(self.now_ms).is_some_and(|a| a != FaceActivity::Waiting)
     }
 
     /// Until when the ghost may come alive on its own (`useAwake`): always while it rests with nothing to do and moves

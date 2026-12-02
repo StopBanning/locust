@@ -163,6 +163,23 @@ fn a_ghost_with_nothing_to_do_has_a_moment_now_and_then_and_rests_between() {
 }
 
 #[test]
+fn the_ghost_floats_on_the_cover_ghosts_slow_bob_except_when_it_jumps_or_should_keep_still() {
+    // shell.css:5381-5420 at 3f8b2e0b2: lcBotFloat, 3.8 s, up 6% of the face and back, the curve sampled every 10%.
+    assert_eq!((FLOAT_PERIOD_S, FLOAT_RISE), (3.8, 0.06));
+    let curve = crate::buddy_view::FLOAT_CURVE;
+    assert_eq!((curve.len(), curve[0], curve[5], curve[10]), (11, [0.0, 0.0], [0.5, 1.0], [1.0, 0.0]));
+    for state in [BuddyState::Idle, BuddyState::Working, BuddyState::Ready, BuddyState::Blocked] {
+        assert!(in_state(state).ghost_floats(), "{state:?} floats");
+    }
+    // A waiting ghost jumps instead of floating.
+    assert!(!in_state(BuddyState::NeedsYou).ghost_floats());
+    // Asked for less motion, it holds still.
+    let s = in_state(BuddyState::Idle);
+    s.reduced_motion.set(true);
+    assert!(!s.ghost_floats());
+}
+
+#[test]
 fn the_ghost_moves_at_the_rigs_full_rate() {
     assert_eq!(GHOST_STEP_MS, (1000.0 / locust_core::bot_rig::BOT_FRAMES_PER_SECOND) as u64);
     // Control: not the side faces' half rate it had before.
