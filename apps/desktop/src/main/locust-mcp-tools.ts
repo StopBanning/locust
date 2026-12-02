@@ -8,6 +8,9 @@ import { unwrapProtocolTags } from '../shared/protocolTags.js'
 import { decisionReply, parseDecision, type DecisionRequest } from '../shared/decision.js'
 import { mcpText, type McpToolResult } from './locust-mcp-host.js'
 import { conversationFolder } from './conversation-folder.js'
+import { randomUUID } from 'node:crypto'
+import type { AppMessageQueue } from './app-message-queue.js'
+import { steeredBefore, type MidTurnSender } from './mid-turn.js'
 
 /** A routine step in flight, as the routine runner reports it. */
 export interface McpRoutineStep {
@@ -124,6 +127,17 @@ export function createLocustMcpTools(options: {
   readonly saveModel?: (teammateId: string, route: TeammateRoute) => Promise<string | undefined>
   /** How a read_reply that was asked to wait sleeps between looks; tests pass one that does not. */
   readonly pause?: (ms: number) => Promise<void>
+  /**
+   * A MESSAGE WHILE IT WORKS (mid-turn.ts): handed to the running turn where its runtime takes one at its next step.
+   * `refused` means nothing was handed over.
+   */
+  readonly steer?: (missionId: string, message: { readonly text: string; readonly from: MidTurnSender; readonly messageId: string }) => Promise<'steered' | 'already' | 'refused'>
+  /** Where a message waits for the turn to end when it cannot be handed over; drained by `drain` as runs end. */
+  readonly appQueue?: AppMessageQueue
+  /** Records in the running turn that a message waits behind it. */
+  readonly noteQueued?: (missionId: string, message: { readonly text: string; readonly from: MidTurnSender; readonly messageId: string; readonly position: number }) => boolean
+  /** Tells the window the app queue changed, so it can show what waits. */
+  readonly queueChanged?: () => void
 }) {
   const pause = options.pause ?? ((ms: number) => new Promise<void>(done => setTimeout(done, ms)))
   const starting = new Set<string>()
@@ -204,6 +218,8 @@ export function createLocustMcpTools(options: {
     const kept = effort ?? (route.effort !== undefined && efforts(model).includes(route.effort) ? route.effort : undefined)
     return { runtime: route.runtime, model: model.id, ...(kept === undefined ? {} : { effort: kept }), ...(route.account === undefined ? {} : { account: route.account }), ...(teammateId === undefined ? {} : { routeOverrideFor: teammateId }) }
   }
+  /** Answers `started` gave because something else was running: the drain keeps those rows waiting. */
+  const busyRefusals = new WeakSet<McpToolResult>()
   const started = async (request: Pick<CodexMissionStartRequest, 'prompt' | 'teammateId' | 'followUpOf'>, conversation?: string, args: Record<string, unknown> = {}, previous?: PublicRecoveredMission, alone?: MissionRuntimeId): Promise<McpToolResult> => {
     // This is the only request shape that can reach the start path. A saved route is never changed from here.
     const choice = await choiceOf(request.teammateId, args, previous, alone)
@@ -245,7 +261,12 @@ export function createLocustMcpTools(options: {
     const kept = previous?.runtime === undefined ? undefined : (await options.followUpRoute?.(previous.missionId)) ?? { runtime: previous.runtime, model: previous.model }
     const result = await options.start({ ...request, ...kept, ...(kept === undefined || request.teammateId === undefined ? {} : { routeOverrideFor: request.teammateId }), ...choice, mode, keepSavedRoute: true } as CodexMissionStartRequest, origin)
     const shown = result.ok ? await options.turnFolder?.(result.data.missionId) ?? folder ?? options.folder?.() : undefined
-    if (!result.ok) return mcpText(result.error.message, true)
+    if (!result.ok) {
+      const refused = mcpText(result.error.message, true)
+      // Busy, not refused: a message the app queued waits for the next turn's end instead of being held.
+      if (result.error.code === 'RUN_ALREADY_ACTIVE') busyRefusals.add(refused)
+      return refused
+    }
     /*
      * WHAT RAN, NOT WHAT WAS ASKED (0.872). The host decides the mode a turn really runs in -- a question to Scout is
      * always Ask -- and its receipt says so. The reply used to echo the app's own mode back, so a turn held in Ask
@@ -329,7 +350,96 @@ export function createLocustMcpTools(options: {
     const matches = all.filter(r => r.routineId === given || r.name.toLowerCase() === given.toLowerCase())
     return matches.length === 1 ? matches[0]! : 'That routine could not be identified. Use its id from list_routines.'
   }
-  return async (name: string, arguments_: unknown): Promise<McpToolResult> => {
+  const from: MidTurnSender = { kind: 'app' }
+  /*
+   * SENT WHILE IT WORKS (mid-turn.ts). Handed to the running turn where its runtime takes a message at its next step;
+   * otherwise queued, to go as the next turn once this one completes. The app's message_id makes a retry the same
+   * message: one already given is found in the turn's record, one already queued in the queue, and neither is sent
+   * again. Without an id, each call is a new message.
+   */
+  /** Turns a message was just queued behind, looked at again when send_message lets its claim go. */
+  const drainAfter = new Set<string>()
+  const whileWorking = async (id: string, mission: PublicRecoveredMission, args: Record<string, unknown>): Promise<McpToolResult> => {
+    if (!text(args.message, 8_000)) return mcpText('Give a message of up to 8,000 characters. Nothing was sent.', true)
+    if (args.message_id !== undefined && !text(args.message_id, 200)) return mcpText('message_id is short text of your own, up to 200 characters. Nothing was sent.', true)
+    const messageId = typeof args.message_id === 'string' ? args.message_id.trim() : randomUUID()
+    const steeredMessage = (): McpToolResult => ({ ...mcpText('It was working, so your message was given to its running turn: it sees it at its next step, without stopping. read_reply for the answer.'), structuredContent: { status: 'steered', message_id: messageId } })
+    const queuedMessage = (position: number): McpToolResult => ({ ...mcpText(`It is working and cannot take a message part-way through, so yours waits${position > 1 ? ` (number ${String(position)} in line)` : ''} and goes as its next turn when this one finishes. read_reply later.`), structuredContent: { status: 'queued', position, message_id: messageId } })
+    if (typeof args.message_id === 'string') {
+      // A retry: answered from what already happened, never sent twice.
+      if (steeredBefore(mission.events, messageId)) return steeredMessage()
+      const waiting = (await options.appQueue?.list().catch(() => undefined))?.filter(row => row.conversationId === id)
+      const found = waiting?.findIndex(row => row.messageId === messageId) ?? -1
+      if (found >= 0) return queuedMessage(found + 1)
+    }
+    const given = await options.steer?.(mission.missionId, { text: args.message, from, messageId }).catch(() => 'refused' as const) ?? 'refused'
+    if (given !== 'refused') return steeredMessage()
+    if (options.appQueue === undefined) return withStatus(mcpText('Still working, and its AI agent cannot take a message part-way through. read_reply until it is done, then send. Nothing was sent.', true), mission)
+    let queued
+    try {
+      queued = await options.appQueue.add({ conversationId: id, text: args.message, messageId })
+    } catch (error) {
+      return mcpText(`Still working, and the message could not be queued: ${error instanceof Error ? error.message : 'the queue could not be saved'}. Nothing was sent.`, true)
+    }
+    if (queued.added) {
+      options.noteQueued?.(mission.missionId, { text: args.message, from, messageId, position: queued.position })
+      options.queueChanged?.()
+    }
+    // The turn may have ended while this was queued, after the run's end looked: looked at again once the claim goes.
+    drainAfter.add(mission.missionId)
+    return queuedMessage(queued.position)
+  }
+  /*
+   * A TURN ENDED: what an app queued behind it goes now, one message at a time, the next ones waiting behind the turn
+   * it starts. Only after a turn that COMPLETED, the window's rule (steering.ts): after a failed or stopped one they are
+   * held for the person, with the reason. Run by the host on every run's end, so it never waits for a window to look.
+   */
+  const drain = async (endedMissionId: string): Promise<void> => {
+    const queue = options.appQueue
+    if (queue === undefined) return
+    const rows = await queue.list().catch(() => [])
+    for (const conversationId of [...new Set(rows.filter(row => row.held === undefined).map(row => row.conversationId))]) {
+      if (starting.has(conversationId)) continue
+      const mission = await lookup(conversationId)
+      if (mission === undefined) {
+        // Gone, or no longer the app's to see: held for the person.
+        if ((await options.newest(conversationId).catch(() => undefined)) === endedMissionId) await queue.holdAll(conversationId, 'held — that conversation can no longer be read from here').catch(() => undefined)
+        continue
+      }
+      // Whatever turn is now in front of it: the one it was queued behind, or one that started since.
+      if (options.live(mission.missionId)) continue
+      if (mission.phase !== 'completed') {
+        await queue.holdAll(conversationId, `held — the turn before it ${mission.phase === 'failed' ? 'failed' : 'was stopped or did not finish'}`).catch(() => undefined)
+        options.queueChanged?.()
+        continue
+      }
+      starting.add(conversationId)
+      let row
+      try {
+        row = await queue.take(conversationId).catch(() => undefined)
+        if (row === undefined) continue
+        options.queueChanged?.()
+        const owner = await options.owner(mission.missionId)
+        let result: McpToolResult | undefined
+        try {
+          result = await started({ prompt: row.text, ...(owner === undefined ? {} : { teammateId: owner }), followUpOf: mission.missionId }, conversationId, {}, mission)
+        } catch {
+          result = undefined
+        }
+        if (result === undefined) {
+          // Not known whether it started: never sent again on its own.
+          await queue.putBack(row, 'held — Locust could not tell whether it was sent; check the conversation before sending it again').catch(() => undefined)
+        } else if (busyRefusals.has(result)) {
+          // Something else started first (the window's own queue goes on run.completed): it waits for that to end.
+          await queue.putBack(row).catch(() => undefined)
+        } else if (result.isError === true) {
+          await queue.putBack(row, `held — ${result.content.map(part => part.text).join(' ').slice(0, 300)}`).catch(() => undefined)
+        }
+        options.queueChanged?.()
+      } finally { starting.delete(conversationId) }
+    }
+  }
+  const call = async (name: string, arguments_: unknown): Promise<McpToolResult> => {
     const args = typeof arguments_ === 'object' && arguments_ !== null && !Array.isArray(arguments_) ? arguments_ as Record<string, unknown> : {}
     if (name === 'list_teammates') {
       const list = await options.teammates()
@@ -579,6 +689,8 @@ export function createLocustMcpTools(options: {
           mission = await lookup(id)
           if (mission === undefined) return mcpText('That conversation could not be read from the local ledger. Use an id returned by this server.', true)
         }
+        // A server with neither (a voice call's) says it is still working, as before.
+        if (name === 'send_message' && options.live(mission.missionId) && (options.steer !== undefined || options.appQueue !== undefined)) return await whileWorking(id, mission, args)
         if (options.live(mission.missionId)) {
           // This app cannot answer a card: there is no tool for it, by design.
           if (options.waiting?.(mission.missionId) === true) return withStatus(mcpText("Waiting for the person to approve or deny an action in Locust's window. This app cannot answer it; read_reply again later."), mission)
@@ -593,8 +705,17 @@ export function createLocustMcpTools(options: {
           return await started({ prompt: args.message, ...(owner === undefined ? {} : { teammateId: owner }), followUpOf: mission.missionId }, id, args, mission)
         }
         return withStatus(answerOf(mission), mission)
-      } finally { if (name === 'send_message') starting.delete(id) }
+      } finally {
+        if (name === 'send_message') {
+          starting.delete(id)
+          for (const behind of [...drainAfter]) {
+            drainAfter.delete(behind)
+            if (!options.live(behind)) void drain(behind).catch(() => undefined)
+          }
+        }
+      }
     }
     return mcpText('That tool is not offered by Locust.', true)
   }
+  return Object.assign(call, { drain })
 }

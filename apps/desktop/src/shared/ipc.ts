@@ -3556,6 +3556,14 @@ export type CodexMissionUpdate =
       /** Lines suggested for the person's About-you note, now waiting for them (0.424). */
       readonly aboutYouSuggested?: readonly string[]
     }
+  /**
+   * What apps sent to working conversations and wait for their turns to end (main/app-message-queue.ts), whole, each
+   * time it changes. Shown under the conversation it waits in as "from an app".
+   */
+  | {
+      readonly kind: 'app-queue'
+      readonly rows: readonly AppQueuedRow[]
+    }
   /** Why a teammate did NOT reply on their own, said in the thread that shared. */
   | {
       readonly kind: 'relay-notice'
@@ -4377,4 +4385,15 @@ export const ROLE_DESCRIPTIONS: Readonly<Record<TeammateRole, string>> = {
 export function roleLabelOf(teammate: Pick<PublicTeammate, 'role' | 'roleTitle'>): string {
   const title = teammate.roleTitle?.trim() ?? ''
   return teammate.role === 'Custom' && title.length > 0 ? title : teammate.role
+}
+
+/** One message an app queued behind a working turn (main/app-message-queue.ts), as the window is told of it. */
+export interface AppQueuedRow {
+  readonly id: string
+  readonly conversationId: string
+  readonly text: string
+  readonly messageId: string
+  readonly from?: string
+  readonly queuedAt: string
+  readonly held?: string
 }

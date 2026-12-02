@@ -184,6 +184,7 @@ import { bundledNpmBinDirectory, bundledNpmPrefix, findBundledNpm } from './bund
 import { createModelCatalog } from './model-catalog.js'
 import { describeGone, diagnosticLine, shouldRoll, startupDetail } from './diagnostics.js'
 import { createGroupStore } from './group-store.js'
+import { createAppMessageQueue } from './app-message-queue.js'
 import { createQueuedMessageStore } from './queued-message-store.js'
 import { QUEUED_MESSAGES_READ_CHANNEL, QUEUED_MESSAGES_WRITE_CHANNEL } from '../shared/queued-messages.js'
 import { createBriefSessions } from './brief-sessions.js'
@@ -2724,6 +2725,8 @@ if (!ownsSingleInstanceLock) {
     let scout: Scout | undefined
     // Scout's fixes (0.828, scout-fix.ts): each fix's turn is waited on as runs end.
     let scoutFixes: ScoutFixes | undefined
+    // What apps queued behind a working turn (app-message-queue.ts) goes as runs end; set once the MCP tools exist.
+    let drainAppQueue: ((missionId: string) => Promise<void>) | undefined
     const runEnd = createRunEnd({
       memory: () => memoryReader,
       relay: () => relay,
@@ -2744,7 +2747,9 @@ if (!ownsSingleInstanceLock) {
         { label: 'scout', step: () => scout },
         { label: 'scout fixes', step: () => scoutFixes },
         // A turn started in a chat app is answered there (0.831, 0.832), after carry-on has said whether it carries on.
-        { label: 'chat apps', step: () => (chatLinks.length === 0 ? undefined : { onRunEnded: async (mission) => { for (const link of chatLinks) await link.onRunEnded(mission).catch(() => undefined) } }) }
+        { label: 'chat apps', step: () => (chatLinks.length === 0 ? undefined : { onRunEnded: async (mission) => { for (const link of chatLinks) await link.onRunEnded(mission).catch(() => undefined) } }) },
+        // Last: a message an app sent while the turn worked starts the next one only after everything above has had it.
+        { label: 'app queue', step: () => (drainAppQueue === undefined ? undefined : { onRunEnded: (mission) => drainAppQueue!(mission.missionId) }) }
       ],
       note
     })
@@ -10397,7 +10402,13 @@ if (!ownsSingleInstanceLock) {
       }
       return newest
     }
+    const appQueue = createAppMessageQueue(app.getPath('userData'))
     const mcpTools = createLocustMcpTools({
+      // A2.10 for apps (mid-turn.ts): a message while it works is given to the running turn, or waits for its end.
+      steer: (missionId, message) => codexMissions.steerMessage(missionId, message),
+      noteQueued: (missionId, message) => codexMissions.noteQueued(missionId, message),
+      appQueue,
+      queueChanged: () => void appQueue.list().then((rows) => sendToWindow({ kind: 'app-queue', rows })).catch(() => undefined),
       teammates: listTeammates,
       busy: id => codexMissions.runIdOwnedBy(id) !== undefined || antigravityMissions.runIdOwnedBy(id) !== undefined,
       start: async (request, origin) => {
@@ -10459,6 +10470,7 @@ if (!ownsSingleInstanceLock) {
         }
       }
     })
+    drainAppQueue = (missionId) => mcpTools.drain(missionId)
     const cliSessions = createLocustCliSessions({
       teammates: async () => {
         const list = await listTeammates()

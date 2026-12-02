@@ -490,6 +490,8 @@ function applyMissionUpdate(run: LiveRunState, update: CodexMissionUpdate): Live
   if (update.kind === 'peer-message') {
     return { ...live, peerMessages: [...(live.peerMessages ?? []), update.message] }
   }
+  // Not about one run: the window's app-queue listener has it (mid-turn.ts).
+  if (update.kind === 'app-queue') return run
   if (update.kind === 'peer-share-failed' || update.kind === 'relay-notice') {
     return {
       ...live,
