@@ -4333,3 +4333,66 @@ mod b07_start_route;
 
 #[path = "daily_account_route_tests.rs"]
 mod daily_account_route_tests;
+
+/// Big Brother, 2 Dec: the window's folder chip and the runner make one choice (run_folder_choice). Each case goes
+/// through the runner itself (resolve_run_folder, reading the earlier turn's record) and through the choice the window
+/// asks, and the two must agree: the folder the turn runs in, or the same refusal words.
+#[test]
+fn the_runner_and_the_windows_choice_agree_on_where_a_continuing_turn_runs() {
+    let t = Temp::new();
+    let store = t.store();
+    let _hook = hooks::install(store.clone(), None);
+    let open = t.0.join("work");
+    set_open_folder(&store, &open).unwrap();
+    let ran = t.0.join("Codex");
+    fs::create_dir_all(&ran).unwrap();
+    let gone = t.0.join("Gone");
+    fs::create_dir_all(&gone).unwrap();
+    let ran_id = crate::folders::use_folder(&store, &ran, "2026-12-01T00:00:00Z").unwrap().id;
+    let gone_id = crate::folders::use_folder(&store, &gone, "2026-12-01T00:00:00Z").unwrap().id;
+    fs::remove_dir_all(&gone).unwrap();
+    let ledgers = store.ledger_dir().unwrap();
+    let earlier = |id: &str, ws: Option<&str>| {
+        let mut metadata = json!({"missionId": id, "prompt": "Earlier", "runtime": "claude", "createdAt": "2026-12-01T00:00:00Z"});
+        if let Some(ws) = ws {
+            metadata["workspaceId"] = json!(ws);
+        }
+        let line = json!({"schemaVersion": 27, "recordType": "mission.created", "ledgerSequence": 1, "metadata": metadata});
+        fs::write(ledgers.join(format!("{id}.jsonl")), format!("{line}\n")).unwrap();
+    };
+    let mate = |folder: Option<PathBuf>| Teammate { folder: folder.map(|f| f.to_string_lossy().into_owned()), ..nobody(Some("claude".into()), None) };
+    let canon = |p: &Path| p.canonicalize().unwrap();
+    // (case, earlier turn's workspaceId, the teammate's folder, the expected choice)
+    let cases: Vec<(&str, Option<&str>, Option<PathBuf>, RunFolder)> = vec![
+        ("recorded folder", Some(ran_id.as_str()), None, RunFolder::Here(ran.clone())),
+        ("recorded folder gone", Some(gone_id.as_str()), None, RunFolder::Gone(gone.to_string_lossy().into_owned())),
+        ("recorded folder unknown", Some("ws_nobody_knows"), None, RunFolder::Unknown),
+        ("native names none", Some("native"), None, RunFolder::Here(canon(&open))),
+        ("no record", None, None, RunFolder::Here(canon(&open))),
+        ("the teammate's folder missing", None, Some(t.0.join("missing")), RunFolder::Here(canon(&open))),
+    ];
+    for (n, (case, ws, folder, expected)) in cases.into_iter().enumerate() {
+        let id = format!("m_earlier_{n}");
+        earlier(&id, ws);
+        let teammate = mate(folder);
+        let choice = run_folder_choice(&store, &t.electron(), &teammate, None, ws).unwrap();
+        let normal = |c: RunFolder| match c {
+            RunFolder::Here(p) => RunFolder::Here(p.canonicalize().unwrap_or(p)),
+            other => other,
+        };
+        assert_eq!(normal(choice.clone()), normal(expected.clone()), "{case}: the window's choice");
+        let runner = resolve_run_folder(&store, &t.electron(), &teammate, "claude", &Origin::default(), Some(&id));
+        match &choice {
+            RunFolder::Here(folder) => assert_eq!(runner.map(|(p, _)| canon(&p)), Ok(canon(folder)), "{case}: the runner runs where the chip says"),
+            refused => assert_eq!(runner.err(), refused.refusal(), "{case}: the runner refuses in the words the chip shows"),
+        }
+    }
+}
+
+#[test]
+fn a_turn_record_keeps_the_folder_it_ran_in_and_native_names_none() {
+    let record = |ws: &str| serde_json::json!({"recordType":"mission.created","metadata":{"missionId":"m_tv","prompt":"p","workspaceId":ws}});
+    assert_eq!(crate::ledger::metadata(&record("ws_codex")).unwrap().workspace_id.as_deref(), Some("ws_codex"));
+    assert_eq!(crate::ledger::metadata(&record("native")).unwrap().workspace_id, None, "the placeholder names no folder");
+    assert_eq!(crate::ledger::metadata(&record("")).unwrap().workspace_id, None);
+}

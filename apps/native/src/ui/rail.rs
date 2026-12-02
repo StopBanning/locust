@@ -691,9 +691,9 @@ pub(super) fn title_bar_with_needs_you(
     has_list: bool,
 ) -> El {
     let l = crate::look::controls::Look::new(p.dark);
-    let name = s
-        .home
-        .folder_path
+    // The open conversation's own folder, as its chip names it (thread_view::conversation_run_folder).
+    let name = super::thread_view::chip_folder(&super::thread_view::conversation_run_folder(s, None))
+        .0
         .as_deref()
         .and_then(|path| std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()))
         .filter(|n| !n.is_empty())

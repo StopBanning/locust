@@ -344,6 +344,14 @@ pub fn composer_chip(l: &Look, lead: Option<El>, words: &str, chevron: bool) -> 
     e.role("button").label(words)
 }
 
+/// A composer chip whose words take a tone of their own (the folder chip when the next turn would be refused).
+pub fn composer_chip_toned(l: &Look, lead: Option<El>, words: &str, tone: Color) -> El {
+    composer_chip_row(l, lead)
+        .child(text(words.to_owned()).font(TextStyle::new(13.0, 400.0)).color(tone).truncate().shrink())
+        .role("button")
+        .label(words)
+}
+
 fn composer_chip_row(l: &Look, lead: Option<El>) -> El {
     row().py(4.0).px(6.0).gap(6.0).center_y().radius(l.t.px("radius-control")).hover(l.c("hover-surface"))
         .children(lead)

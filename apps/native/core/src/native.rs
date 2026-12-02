@@ -794,6 +794,60 @@ fn known_folder_of(store: &Store, electron: &Path, id: &str) -> Result<Option<St
     Ok(None)
 }
 
+/// Where a conversation's next turn runs, decided once for the runner (resolve_run_folder) and the window (the folder
+/// chip and the title), so the window never names a folder the runner would not use.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RunFolder {
+    /// The turn runs here.
+    Here(PathBuf),
+    /// The conversation ran in this folder and it is not there any more: the turn is refused.
+    Gone(String),
+    /// The conversation ran in a folder Locust does not know: the turn is refused.
+    Unknown,
+}
+
+impl RunFolder {
+    /// The runner's own words when it refuses, which the window's chip shows as its hover.
+    pub fn refusal(&self) -> Option<String> {
+        match self {
+            RunFolder::Here(_) => None,
+            RunFolder::Gone(path) => Some(format!("This conversation ran in {path}, and that folder is not there any more.")),
+            RunFolder::Unknown => Some("Locust does not know which folder this conversation ran in, so it will not continue it somewhere else. Start a new conversation instead.".into()),
+        }
+    }
+}
+
+/// The choice itself: the folder a new turn would use (`named`, else folder_for), unless the conversation's last turn
+/// recorded another (`recorded`, its mission.created `workspaceId`; "native" names none): then that folder, refused
+/// when unknown or gone. Err only when there is no folder to work in at all (folder_for's words).
+pub fn run_folder_choice(
+    store: &Store,
+    electron: &Path,
+    teammate: &Teammate,
+    named: Option<PathBuf>,
+    recorded: Option<&str>,
+) -> Result<RunFolder, String> {
+    let current = match named {
+        Some(named) => named,
+        None => folder_for(teammate, electron)?,
+    };
+    if let Some(earlier_ws) = recorded
+        // "native" is the placeholder a record written without its folder carries (older Rust builds, the terminal's
+        // records): it names no folder, so it is never a reason to refuse; the turn runs where it is asked to.
+        && earlier_ws != "native"
+        && earlier_ws != crate::workspace_settings::workspace_id_for(&current)
+    {
+        let Some(path) = known_folder_of(store, electron, earlier_ws)? else {
+            return Ok(RunFolder::Unknown);
+        };
+        if !Path::new(&path).is_dir() {
+            return Ok(RunFolder::Gone(path));
+        }
+        return Ok(RunFolder::Here(PathBuf::from(path)));
+    }
+    Ok(RunFolder::Here(current))
+}
+
 /// Resolves the working folder for a turn: continuing turns run in the conversation's own folder rather than the
 /// window's current folder, and refuse when that folder is unknown or missing.
 fn resolve_run_folder(
@@ -807,27 +861,11 @@ fn resolve_run_folder(
     if let Some(slot_cwd) = origin.slot.as_ref().and_then(|s| s.cwd.clone()) {
         return Ok((slot_cwd, None));
     }
-    let current = match &origin.folder {
-        Some(named) => named.clone(),
-        None => folder_for(teammate, electron)?,
+    let recorded = continues_mission_id.and_then(turn_records).and_then(|earlier| earlier.metadata["workspaceId"].as_str().map(str::to_owned));
+    let run_folder = match run_folder_choice(store, electron, teammate, origin.folder.clone(), recorded.as_deref())? {
+        RunFolder::Here(folder) => folder,
+        refused => return Err(refused.refusal().unwrap_or_default()),
     };
-    let mut run_folder = current.clone();
-    if let Some(earlier_id) = continues_mission_id
-        && let Some(earlier) = turn_records(earlier_id)
-        && let Some(earlier_ws) = earlier.metadata["workspaceId"].as_str()
-        // "native" is the placeholder a record written without its folder carries (older Rust builds, the terminal's
-        // records): it names no folder, so it is never a reason to refuse; the turn runs where it is asked to.
-        && earlier_ws != "native"
-        && earlier_ws != crate::workspace_settings::workspace_id_for(&current)
-    {
-        let Some(path) = known_folder_of(store, electron, earlier_ws)? else {
-            return Err("Locust does not know which folder this conversation ran in, so it will not continue it somewhere else. Start a new conversation instead.".into());
-        };
-        if !Path::new(&path).is_dir() {
-            return Err(format!("This conversation ran in {path}, and that folder is not there any more."));
-        }
-        run_folder = PathBuf::from(path);
-    }
     if origin.slot.is_none() {
         let _ = crate::folders::use_folder(store, &run_folder, &chrono::Utc::now().to_rfc3339());
     }

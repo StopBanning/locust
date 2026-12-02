@@ -974,8 +974,10 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         let has_connectors = s.connectors.connectors.as_ref().is_some_and(|c| !c.is_empty());
         let mode_tip = locust_core::mode_facts::connectors_note(mode_runtime, &mode_now, has_connectors)
             .unwrap_or_else(|| "Permission mode".to_owned());
-        // Where the turn will run, as native::folder_for chooses: the teammate's own folder, else the one Locust has open.
-        let folder = teammate.folder.as_deref().or(s.home.folder_path.as_deref());
+        // Where the turn runs: the conversation's own folder once it has one (native::resolve_run_folder), else where
+        // native::folder_for starts a new one: the teammate's own folder, else the one Locust has open.
+        let (run_folder, refusal) = chip_folder(&conversation_run_folder(s, Some(&teammate)));
+        let folder = run_folder.as_deref();
         let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).ok();
         let system = std::env::var("SystemRoot").ok();
         let mode_btn = crate::look::controls::composer_chip(&l, None, mode_word, true)
@@ -995,7 +997,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .child(crate::compare_view::composer_mode_chip(s, &l))
             .child(crate::hover::tip(s, &l, "mode-chip-tip", &mode_tip, el().child(mode_btn)))
             .child(
-                folder_chip(&l, folder, home.as_deref(), cfg!(windows), system.as_deref())
+                folder_chip(&l, folder, home.as_deref(), cfg!(windows), system.as_deref(), refusal.as_deref())
                     .on_press(|s: &mut State| s.reference_menu = !s.reference_menu),
             )
             .child(rune::spacer())
@@ -1586,6 +1588,10 @@ fn picker_card_with(l: &crate::look::controls::Look, head: Option<El>, list: El,
 mod picker_empty_tests;
 
 #[cfg(test)]
+#[path = "run_folder_tests.rs"]
+mod run_folder_tests;
+
+#[cfg(test)]
 #[path = "status_case_tests.rs"]
 mod status_case_tests;
 
@@ -1984,6 +1990,69 @@ fn plus_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate) ->
         .anchored("plus", rune::Side::Top, rune::Align::Start, 0.0)
 }
 
+/// Where the open conversation's next turn runs, for the folder chip and the window title: the runner's own choice
+/// (native::run_folder_choice), so neither names a folder the runner would not use. Before a conversation is open, or
+/// with no data folder, where a new turn would run.
+pub(crate) fn conversation_run_folder(s: &State, teammate: Option<&Teammate>) -> native::RunFolder {
+    let recorded = s
+        .ledger
+        .as_ref()
+        .filter(|pane| teammate.is_none_or(|t| pane.header.id == t.id))
+        // The runner reads only the turn it continues (the last one: resolve_run_folder's turn_records), never an
+        // earlier turn's folder.
+        .and_then(|pane| pane.snapshot.turn_metas.last().and_then(|m| m.workspace_id.clone()));
+    let mate = teammate.or_else(|| s.ledger.as_ref().map(|pane| &pane.header));
+    // Nothing to ask the runner (no data folder or no teammate): where a new turn would start. An empty path means
+    // no folder is known at all; chip_folder names it as none (the chip's "No folder").
+    let open = || {
+        native::RunFolder::Here(
+            mate.and_then(|t| t.folder.clone()).or_else(|| s.home.folder_path.clone()).map(std::path::PathBuf::from).unwrap_or_default(),
+        )
+    };
+    let (Some(store), Some(mate)) = (s.data.as_ref(), mate) else {
+        return open();
+    };
+    let turns = s.ledger.as_ref().map_or((0, false), |pane| (pane.snapshot.turn_metas.len(), pane.snapshot.running));
+    let key = (store.root().to_path_buf(), mate.folder.clone(), s.home.folder_path.clone(), recorded.clone(), turns);
+    if let Some(known) = RUN_FOLDERS.with(|m| m.borrow().get(&key).cloned()) {
+        return known;
+    }
+    let choice = native::run_folder_choice(store, store.electron(), mate, None, recorded.as_deref()).unwrap_or_else(|_| open());
+    RUN_FOLDERS.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.len() >= 64 {
+            m.clear();
+        }
+        m.insert(key, choice.clone());
+    });
+    choice
+}
+
+type RunFolderKey = (std::path::PathBuf, Option<String>, Option<String>, Option<String>, (usize, bool));
+
+/// Forgets the choices made so far: a folder deleted or added since is seen on the next frame. Called when the window
+/// gains focus (main.rs on_window_focus); a turn that starts or ends changes the key itself.
+pub(crate) fn forget_run_folders() {
+    RUN_FOLDERS.with(|m| m.borrow_mut().clear());
+}
+
+thread_local! {
+    /// Choices already made, so a frame reads no file: keyed by what the window holds that the choice reads (the
+    /// files it reads are seen again on focus and when a turn starts or ends).
+    static RUN_FOLDERS: std::cell::RefCell<std::collections::HashMap<RunFolderKey, native::RunFolder>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// The chip's folder, and the runner's refusal when it would refuse (said on hover, the name in the warning tone).
+pub(crate) fn chip_folder(choice: &native::RunFolder) -> (Option<String>, Option<String>) {
+    let folder = match choice {
+        native::RunFolder::Here(path) if !path.as_os_str().is_empty() => Some(path.to_string_lossy().into_owned()),
+        native::RunFolder::Gone(path) => Some(path.clone()),
+        _ => None,
+    };
+    (folder, choice.refusal())
+}
+
 /// Settings folders retain the ordinary chip treatment; the hover explains why.
 fn folder_chip(
     l: &crate::look::controls::Look,
@@ -1991,27 +2060,35 @@ fn folder_chip(
     home: Option<&str>,
     windows: bool,
     system: Option<&str>,
+    refusal: Option<&str>,
 ) -> El {
     let word = folder
         .map(locust_core::folders::folder_name)
         .unwrap_or_else(|| "No folder".into());
-    crate::look::controls::composer_chip(
-        l,
-        Some(crate::look::controls::glyph(
+    let chip = match refusal {
+        // The runner would refuse this conversation's next turn: its own words on hover, the name in the warning tone.
+        Some(_) => crate::look::controls::composer_chip_toned(
             l,
-            &crate::look::icons::FOLDER,
-            13.0,
-            Some(l.c("text-muted")),
-        )),
-        &word,
-        false,
-    )
-    .key("folder-chip")
-    .max_w(260.0)
-    .role("button")
-    .help(locust_core::thread_view::folder_help(
-        folder, home, windows, system,
-    ))
+            Some(crate::look::controls::glyph(l, &crate::look::icons::FOLDER, 13.0, Some(l.c("amber-text")))),
+            &word,
+            l.c("amber-text"),
+        ),
+        None => crate::look::controls::composer_chip(
+            l,
+            Some(crate::look::controls::glyph(
+                l,
+                &crate::look::icons::FOLDER,
+                13.0,
+                Some(l.c("text-muted")),
+            )),
+            &word,
+            false,
+        ),
+    };
+    chip.key("folder-chip")
+        .max_w(260.0)
+        .role("button")
+        .help(refusal.map(str::to_owned).unwrap_or_else(|| locust_core::thread_view::folder_help(folder, home, windows, system)))
 }
 
 #[cfg(test)]
@@ -2027,6 +2104,7 @@ mod renderer_folder_chip_tests {
                     Some(path),
                     Some(r"C:\Users\person"),
                     true,
+                    None,
                     None,
                 ))
             },
