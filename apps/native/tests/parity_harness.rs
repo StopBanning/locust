@@ -971,27 +971,50 @@ fn small_repo() -> (Temp, PathBuf, impl Fn(&[&str]) -> String) {
 /* ---------------------------------------------------------------- part 5: a picture commit is a parity event -- */
 
 #[test]
-fn a_changed_pin_must_match_electron_or_be_approved() {
+fn a_re_pin_passes_the_ratchet_against_the_base_carries_its_compare_and_is_zero_open_once_judged() {
+    // Fix 7 (Big Brother's harness review, Q4): a re-pin passes when its scene passes the ratchet against the base (no
+    // new id, none worse) and the commit carries the compare; a scene in parity/judged.tsv must be zero-open.
     let out = js(
-        "const rows = c.parseRegister(input.reg).rows;\
-         return p.judge(['settings', 'people', 'kit', 'empty'], {settings: input.open, people: input.approved, kit: []}, rows, ['settings', 'people', 'empty'])\
-           .map((v) => [v.scene, v.ok, v.open.length])",
+        "const rows = c.parseRegister(input.reg).rows; const twins = ['settings', 'people', 'empty', 'thread-rich', 'thread-plan'];\
+         const carried = {settings: {open: 1}, people: {open: 0}, 'thread-rich': {open: 2}, 'thread-plan': {open: 1}, empty: {open: 1}};\
+         const ok = (judged, carriedHere) => p.judge(['settings', 'people', 'kit', 'empty', 'thread-rich', 'thread-plan'], input, rows, twins, judged, carriedHere)\
+           .map((v) => [v.scene, v.ok, v.open.length, v.failures.length]);\
+         return [ok([], carried), ok(['settings', 'people'], carried), ok([], {...carried, settings: undefined, people: {open: 3}})]",
         json!({
-            "reg": format!("{HEADER}people\tregion:title\twords\tw\tColin\t2026-12-02\n"),
-            "open": [{"scene": "settings", "kind": "words", "region": "content", "subject": "Send button"}],
-            "approved": [{"scene": "people", "kind": "words", "region": "title", "subject": "Locust 0.883.0"}],
+            "reg": format!("{HEADER}people\tregion:title/Locust *\twords\tw\tColin\t2026-12-02\n"),
+            "base": {
+                "settings": [mm("settings", "words", "Send button", json!(["Boot screen"]))],
+                "people": [],
+                "thread-rich": [mm("thread-rich", "moved", "Team", json!([0.0, 3.0]))],
+                "thread-plan": [],
+            },
+            "head": {
+                "settings": [mm("settings", "words", "Send button", json!(["Boot screen"]))],
+                "people": [{"scene": "people", "kind": "words", "region": "title", "subject": "Locust 0.883.0", "id": "people|words|Locust 0.883.0|1"}],
+                "empty": [mm("empty", "moved", "Team", json!([0.0, 3.0]))],
+                "thread-rich": [mm("thread-rich", "moved", "Team", json!([0.0, 9.0])), mm("thread-rich", "missing", "Codec", json!(null))],
+                "thread-plan": [mm("thread-plan", "missing", "step 2 of 3", json!(null))],
+            },
         }),
     );
-    // settings: open mismatch; people: all approved; kit: no Electron twin; empty: no compare.
     assert_eq!(
-        out,
+        out[0],
         json!([
-            ["settings", false, 1],
-            ["people", true, 0],
-            ["kit", false, 0],
-            ["empty", false, 0]
-        ])
+            ["settings", true, 1, 0],    // the base had it: the re-pin adds nothing
+            ["people", true, 0, 0],      // approved by a register row
+            ["kit", false, 0, 0],        // no Electron twin
+            ["empty", false, 0, 0],      // no compare on the base
+            ["thread-rich", false, 2, 2], // a move 6 px worse and a new missing
+            ["thread-plan", false, 1, 1]  // new against the base
+        ]),
+        "{out}"
     );
+    // Once re-judged, open mismatches fail even when the base had them.
+    assert_eq!(out[1][0], json!(["settings", false, 1, 0]), "{out}");
+    assert_eq!(out[1][1], json!(["people", true, 0, 0]), "{out}");
+    // The commit must carry the compare, with the count this check finds.
+    assert_eq!(out[2][0], json!(["settings", false, 1, 0]), "{out}");
+    assert_eq!(out[2][1], json!(["people", false, 0, 0]), "{out}");
     let picked = js(
         "return p.pinnedPictures(input)",
         json!([
@@ -1003,26 +1026,25 @@ fn a_changed_pin_must_match_electron_or_be_approved() {
         ]),
     );
     assert_eq!(picked, json!(["settings", "thread-rich-light"]));
+    // The judged list in the tree reads cleanly; no scene has been re-judged yet.
+    let judged = js("return p.parseJudged(input)", json!(std::fs::read_to_string(Path::new(NATIVE).join("parity/judged.tsv")).unwrap()));
+    assert_eq!(judged, json!({"scenes": [], "errors": []}));
 }
 
 #[test]
 fn the_commit_that_pinned_boot_screen_into_settings_would_have_been_stopped() {
     // f90ae91ea pinned settings.png while Appearance showed Boot screen where Electron has Send button (Big Brother's
-    // review, "How today's three slipped through"). Its compare (this harness's first run on that scene) fails it.
+    // review, "How today's three slipped through"). Its body named the difference in prose and carried no compare, so
+    // the re-pin rule stops it; and once settings is re-judged, the Boot screen row alone stops it even with a compare.
     let t = Temp::new();
-    let boot = json!([{"scene": "settings", "kind": "words", "region": "content", "subject": "Send button", "detail": "Rust: Boot screen", "id": "settings|words|Send button|1"}]);
-    for scene in ["settings", "settings-light", "people", "people-light"] {
-        t.write(
-            &format!("{scene}.mismatches.json"),
-            &result(
-                scene,
-                if scene == "settings" {
-                    boot.clone()
-                } else {
-                    json!([])
-                },
-            ),
-        );
+    let boot = json!([{"scene": "settings", "kind": "words", "region": "content", "subject": "Send button", "detail": "Rust: Boot screen", "measure": ["Boot screen"], "id": "settings|words|Send button|1"}]);
+    for side in ["base", "head"] {
+        for scene in ["settings", "settings-light", "people", "people-light"] {
+            t.write(
+                &format!("{side}/{scene}.mismatches.json"),
+                &result(scene, if scene == "settings" { boot.clone() } else { json!([]) }),
+            );
+        }
     }
     // CI checks out one commit, so f90ae91ea is not there to diff: replay its change in a small repo instead. It
     // re-pinned the four settings and people pictures; the scripts and register are this checkout's own.
@@ -1033,26 +1055,41 @@ fn the_commit_that_pinned_boot_screen_into_settings_would_have_been_stopped() {
     }
     git(&["add", "."]);
     git(&["commit", "-q", "-m", "before"]);
-    for scene in pictures {
-        std::fs::write(native.join(format!("pictures/{scene}.png")), b"after").unwrap();
-    }
-    git(&["commit", "-qam", "pin"]);
-    let out = Command::new("node")
-        .arg(native.join("scripts/parity-pictures.mjs"))
-        .args(["--commit", "HEAD", "--results", t.0.to_str().unwrap()])
-        .current_dir(&native)
-        .env_remove("PARITY_REGISTER_APPROVED")
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(1), "{}", said(&out));
-    let text = said(&out);
+    let pin = |body: &str, judged: Option<&str>| {
+        for scene in pictures {
+            std::fs::write(native.join(format!("pictures/{scene}.png")), format!("after {body}")).unwrap();
+        }
+        if let Some(j) = judged {
+            std::fs::write(native.join("parity/judged.tsv"), j).unwrap();
+        }
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", body]);
+        let out = Command::new("node")
+            .arg(native.join("scripts/parity-pictures.mjs"))
+            .args(["--commit", "HEAD", "--base-results", t.0.join("base").to_str().unwrap(), "--results", t.0.join("head").to_str().unwrap()])
+            .current_dir(&native)
+            .env_remove("PARITY_REGISTER_APPROVED")
+            .output()
+            .unwrap();
+        (out.status.code(), said(&out))
+    };
+    let (code, text) = pin("Pin settings and people. Boot screen against Electron's Send button card is logged in the port plan.", None);
+    assert_eq!(code, Some(1), "{text}");
     assert!(
-        text.contains("FAIL: settings: 1 mismatch(es)")
-            && text.contains("Send button\tRust: Boot screen"),
+        text.contains("FAIL: settings: the commit does not carry the compare") && text.contains("FAIL: people: the commit does not carry the compare"),
         "{text}"
     );
+    // The same pin carrying its compare passes the ratchet: the Boot screen row was already on the base.
+    let carried = "Pin settings and people.\n\ncompare: settings 1 open, 0 approved\ncompare: settings-light 0 open, 0 approved\ncompare: people 0 open, 0 approved\ncompare: people-light 0 open, 0 approved";
+    let (code, text) = pin(carried, None);
+    assert_eq!(code, Some(0), "{text}");
+    // Once settings is re-judged, it must be zero-open: the Boot screen row stops the pin.
+    let (code, text) = pin(&format!("{carried}\n"), Some("scene\tdate\nsettings\t2026-12-03\n"));
+    assert_eq!(code, Some(1), "{text}");
     assert!(
-        text.contains("ok: people:") && text.contains("ok: settings-light:"),
+        text.contains("FAIL: settings: re-judged (parity/judged.tsv), so it must have no open mismatch: 1 open")
+            && text.contains("open: content\twords\tSend button\tRust: Boot screen")
+            && text.contains("ok: people:"),
         "{text}"
     );
     // A range with no picture in it has nothing to judge.
