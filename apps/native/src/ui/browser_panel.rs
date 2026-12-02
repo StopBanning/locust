@@ -352,6 +352,15 @@ pub(super) fn viewer_action(l: &crate::look::controls::Look, icon: &'static rune
         .disabled(disabled)
 }
 
+/// `.lc-viewer` (shell.css:20883-20903 at 3f8b2e0b2): `--lc-viewer-width`, clamp(420px, 44vw, 520px) (tokens.css:655),
+/// held, a column on the chrome ground with a hairline on its left. The window does not float the panel in its compact
+/// layout as Electron's does (shell.css:9835-9842), so there it gives way before the conversation loses its message box.
+pub(super) fn viewer_pane(l: &crate::look::controls::Look, compact: bool) -> El {
+    let pane = col().w_frac(0.44).max_w(520.);
+    let pane = if compact { pane.min_w(240.).shrink() } else { pane.min_w(420.) };
+    pane.h_full().fill(l.c("bg-chrome")).border_sides([0., 0., 0., 1.], l.c("border-hairline")).border_layout()
+}
+
 /// `.lc-viewer__head` (shell.css:21152-21159 at 3f8b2e0b2): 6 between, 8 by 12 of padding, a hairline under it.
 pub(super) fn viewer_head(l: &crate::look::controls::Look, key: &str) -> El {
     row()
@@ -533,20 +542,10 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
                 }),
         );
 
-    let mut out = col()
+    let mut out = viewer_pane(&l, s.layout_compact.get())
         .key("browser-panel")
         .role("complementary")
-        .label("Browser panel");
-    // `.lc-viewer` (shell.css:20883-20903): `--lc-viewer-width`, clamp(420px, 44vw, 520px) (tokens.css:655), held, on
-    // the chrome ground with a hairline on its left. The window does not float the panel in its compact layout as
-    // Electron's does (shell.css:9835-9842), so there it gives way before the conversation loses its message box.
-    out = out.w_frac(0.44).max_w(520.);
-    out = if s.layout_compact.get() { out.min_w(240.).shrink() } else { out.min_w(420.) };
-    out = out
-        .h_full()
-        .fill(l.c("bg-chrome"))
-        .border_sides([0., 0., 0., 1.], l.c("border-hairline"))
-        .border_layout()
+        .label("Browser panel")
         .child(head);
 
     // Whose tab, a row of its own (BrowserPanel.tsx:257-287; `.lc-browser__newtabmenu`, shell.css:24686-24688).
