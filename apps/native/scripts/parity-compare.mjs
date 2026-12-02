@@ -17,7 +17,11 @@
 // "words" mismatch (different words in one spot), not a missing plus an extra. Elements with no words are matched by
 // KEYED (Rust key -> CSS selector) only: the map grows scene by scene.
 //
-// WHAT IS MEASURED per matched pair, against REGION_RULES:
+// SHIFTS FIRST. Each region's matched words give a median offset; where an axis of it is beyond the region's `box` (and
+// the region has at least SHIFT_MIN matched words), the region gets one `shifted` item and every pair in it is measured
+// after that offset is taken out. One offset high on a screen is then one item, not every line under it.
+//
+// WHAT IS MEASURED per matched pair (after its region's shift), against REGION_RULES:
 //  - position: the words' anchor (left edge, centre or right edge, as the Electron text is aligned) and vertical centre,
 //    within `box` px. Text boxes are compared by anchor, not by their four edges: Rune gives a label the width its row
 //    allots and the line's height, where the DOM range is the words' own ink box, so a 742 px Rust step row and its 123 px
@@ -70,7 +74,7 @@ export const REGION_RULES = {
   composer: { box: 2, colour: 8, ground: true }
 }
 export const REGIONS = Object.keys(REGION_RULES)
-export const KINDS = ['missing', 'extra', 'words', 'ambiguous', 'moved', 'resized', 'text-colour', 'ground', 'fill']
+export const KINDS = ['shifted', 'missing', 'extra', 'words', 'ambiguous', 'moved', 'resized', 'text-colour', 'ground', 'fill']
 /** A register row may also approve a difference the pictures cannot show (a hover, a state over time): `behaviour`. */
 export const REGISTER_KINDS = [...KINDS, 'behaviour']
 
@@ -278,6 +282,25 @@ export function regionShifts (pairs) {
   return shifts
 }
 
+/** The least matched words a region needs before its median is a shift: with two, one moved word drags the other. */
+export const SHIFT_MIN = 3
+
+/**
+ * The part of each region's shift the compare takes out (Big Brother's harness review, fix 1): an axis whose median is
+ * beyond the region's `box`, in a region with at least SHIFT_MIN matched words; 0 otherwise. It is reported once, as the
+ * region's `shifted` item, and every matched pair in the region is measured after it, so a 30 px offset at the top of a
+ * screen is one item, never a cascade of every line under it, and fixing its source is one item getting better.
+ */
+export function takenShifts (shifts) {
+  const out = {}
+  for (const [region, s] of Object.entries(shifts)) {
+    const box = (REGION_RULES[region] ?? REGION_RULES.content).box
+    const axis = (v) => s.matched >= SHIFT_MIN && Math.abs(v) > box ? v : 0
+    out[region] = { dx: axis(s.dx), dy: axis(s.dy) }
+  }
+  return out
+}
+
 /** Words that differ only in their numbers ("0 agents ready", "3 agents ready"): the two made-up states differ there. */
 export const fixtureOnly = (a, b) => a !== b && a.replace(/\d+/g, '#') === b.replace(/\d+/g, '#')
 
@@ -285,6 +308,7 @@ export const fixtureOnly = (a, b) => a !== b && a.replace(/\d+/g, '#') === b.rep
 export function compare (rust, electron, scene) {
   const { pairs, leftR, leftE, ambiguous } = pairUp(rust, electron)
   const shifts = regionShifts(pairs)
+  const taken = takenShifts(shifts)
   const out = []
   const add = (kind, region, subject, r, e, detail, measure) =>
     out.push({ scene, kind, region, subject, detail, measure, ...(r?.surface ? { surface: r.surface } : {}), rust: brief(r), electron: brief(e) })
@@ -313,15 +337,27 @@ export function compare (rust, electron, scene) {
       'repeated words left unpaired: Rust ' + JSON.stringify(a.rust) + ', Electron ' + JSON.stringify(a.electron))
   }
 
+  for (const [region, t] of Object.entries(taken)) {
+    if (!t.dx && !t.dy) continue
+    const s = shifts[region]
+    add('shifted', region, 'region:' + region, undefined, undefined,
+      `Rust's words sit dx ${s.dx}, dy ${s.dy} from Electron's (median of ${s.matched}): one offset, find its source; every pair here is measured after it`,
+      [t.dx, t.dy])
+  }
+
+  // Every pair is measured after its region's shift is taken out (takenShifts): what is left is the pair's own move.
+  const after = (region) => taken[region] ?? { dx: 0, dy: 0 }
+  const shiftNote = (region) => after(region).dx || after(region).dy ? ` after the region's shift` : ''
   for (const [r, e] of pairs) {
     const region = e.region
     const rule = REGION_RULES[region]
     const subject = subjectOf(e)
+    const off = after(region)
     if (e.kind === 'text') {
-      const dx = anchorX(r.rect, e.align) - anchorX(e.rect, e.align)
-      const dy = centreY(r.rect) - centreY(e.rect)
+      const dx = anchorX(r.rect, e.align) - anchorX(e.rect, e.align) - off.dx
+      const dy = centreY(r.rect) - centreY(e.rect) - off.dy
       if (Math.abs(dx) > rule.box || Math.abs(dy) > rule.box || r.region !== e.region) {
-        add('moved', region, subject, r, e, `dx ${round(dx)}, dy ${round(dy)}` + (r.region !== e.region ? `, Rust in ${r.region}` : ''), [round(dx), round(dy)])
+        add('moved', region, subject, r, e, `dx ${round(dx)}, dy ${round(dy)}${shiftNote(region)}` + (r.region !== e.region ? `, Rust in ${r.region}` : ''), [round(dx), round(dy)])
       }
       const dw = r.rect[2] - e.rect[2]
       if (dw < -rule.box) add('resized', region, subject, r, e, `Rust's words ${round(-dw)} px narrower`, [round(dw), 0])
@@ -331,7 +367,8 @@ export function compare (rust, electron, scene) {
       }
     } else {
       const d = [0, 1, 2, 3].map((i) => r.rect[i] - e.rect[i])
-      if (Math.abs(d[0]) > rule.box || Math.abs(d[1]) > rule.box) add('moved', region, subject, r, e, `dx ${round(d[0])}, dy ${round(d[1])}`, [round(d[0]), round(d[1])])
+      d[0] -= off.dx; d[1] -= off.dy
+      if (Math.abs(d[0]) > rule.box || Math.abs(d[1]) > rule.box) add('moved', region, subject, r, e, `dx ${round(d[0])}, dy ${round(d[1])}${shiftNote(region)}`, [round(d[0]), round(d[1])])
       if (Math.abs(d[2]) > rule.box || Math.abs(d[3]) > rule.box) add('resized', region, subject, r, e, `dw ${round(d[2])}, dh ${round(d[3])}`, [round(d[2]), round(d[3])])
       if (colourGap(r.fill, e.fill) > rule.colour) add('fill', region, subject, r, e, `Rust ${r.fill}, Electron ${e.fill}`, [r.fill])
     }
@@ -342,7 +379,7 @@ export function compare (rust, electron, scene) {
 
   // Stable order and identity: the nth mismatch of one kind on one subject in a scene.
   out.sort((a, b) => REGIONS.indexOf(a.region) - REGIONS.indexOf(b.region) || KINDS.indexOf(a.kind) - KINDS.indexOf(b.kind) ||
-    readingOrder({ rect: (a.electron ?? a.rust).rect }, { rect: (b.electron ?? b.rust).rect }))
+    readingOrder({ rect: (a.electron ?? a.rust)?.rect ?? [0, 0, 0, 0] }, { rect: (b.electron ?? b.rust)?.rect ?? [0, 0, 0, 0] }))
   const seen = new Map()
   for (const m of out) {
     const base = [m.scene, m.kind, m.subject].join('|')

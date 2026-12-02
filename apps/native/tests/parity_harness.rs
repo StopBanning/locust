@@ -265,6 +265,50 @@ fn words_moved_past_2px_are_moved_and_within_are_not() {
     );
 }
 
+/// The pair with a third line in the content, so the region has the SHIFT_MIN words a median needs; `edit` runs after.
+fn shifted_after(edit: &str) -> Vec<Value> {
+    let out = js(
+        &format!(
+            "const tree = input.tree, dom = input.dom;\
+             tree.elements.push({{path: 'app-window/app-body/app-panes/#0/#0/#1/messages/#2', rect: [381, 300, 742, 17], opacity: 1, fill: '#00000000', text: 'Run the tests', color: '#c7c3bcff'}});\
+             dom.elements.push({{kind: 'text', text: 'Run the tests', rect: [381, 300, 90, 17], color: '#c7c3bcff', ground: '#121415ff', align: 'left', where: 'lc-workroom > lc-thread > lc-msg'}});\
+             const content = tree.elements.filter((e) => e.path.includes('/messages/'));\
+             {edit}; return c.compareScene(tree, dom, 'made-up')"
+        ),
+        json!({"tree": rust_tree(), "dom": electron_dump()}),
+    );
+    out.as_array().unwrap().clone()
+}
+
+#[test]
+fn a_region_shifted_as_one_is_one_shifted_item_not_a_cascade() {
+    assert!(shifted_after("").is_empty());
+    // Fix 1 (Big Brother's harness review): every content line 30 px low is one offset, reported once, and no line in
+    // it is `moved`.
+    let list = shifted_after("content.forEach((e) => { e.rect[1] += 30 })");
+    assert_eq!(
+        kinds(&list),
+        [("shifted".into(), "region:content".into())],
+        "{list:#?}"
+    );
+    assert_eq!(list[0]["measure"], json!([0, 30]));
+    // Each pair is measured after the shift: one line 6 px further is its own move of 6, not of 36.
+    let list = shifted_after("content.forEach((e) => { e.rect[1] += 30 }); content[0].rect[1] += 6");
+    assert_eq!(
+        kinds(&list),
+        [
+            ("shifted".into(), "region:content".into()),
+            ("moved".into(), "Read the fixture".into())
+        ],
+        "{list:#?}"
+    );
+    assert_eq!(list[1]["measure"], json!([0, 6]));
+    // Within 2 px the region is not shifted, and a median of two words is no shift: one moved word would drag the other.
+    assert!(shifted_after("content.forEach((e) => { e.rect[1] += 2 })").is_empty());
+    let list = mismatches_after(&format!("{AT}; at('Read the fixture').rect[1] += 30; at('step 2 of 3').rect[1] += 30"));
+    assert!(list.iter().all(|m| m["kind"] == "moved"), "{list:#?}");
+}
+
 #[test]
 fn a_recoloured_text_is_caught_beyond_8_levels() {
     // Break 4: one label's colour.
@@ -589,6 +633,32 @@ fn a_mismatch_that_gets_worse_is_new() {
     assert_eq!(ratchet(colour("#8b9190ff"), colour("#d9775cff")).0, 1);
     let words = |w: &str| json!({"x": [mm("x", "words", "Send button", json!([w]))]});
     assert_eq!(ratchet(words("Boot screen"), words("Something else")).0, 1);
+}
+
+#[test]
+fn a_move_is_judged_signed_and_a_fixed_shift_is_one_item_getting_better() {
+    // Fix 1: noWorse read |head| <= |base| + 2, so an element 30 px low that jumped to 30 px high (a 60 px move) passed.
+    let moved = |v: f64| json!({"x": [mm("x", "moved", "Team", json!([0.0, v]))]});
+    let (code, out) = ratchet(moved(-30.0), moved(30.0));
+    assert_eq!(code, 1, "a -30 px element jumping to +30 is worse: {out}");
+    assert_eq!(ratchet(moved(-30.0), moved(-29.0)).0, 0, "within 2 px of the base's own residual");
+    assert_eq!(ratchet(moved(-30.0), moved(-1.5)).0, 0, "within 2 px of zero");
+    assert_eq!(ratchet(moved(-30.0), moved(-20.0)).0, 1, "neither: it moved 10 px");
+    // A region's shift: no farther from zero, and not flipped to the other side.
+    let shifted = |v: f64| {
+        let mut m = mm("x", "shifted", "region:content", json!([0.0, v]));
+        m["id"] = json!("x|shifted|region:content|1");
+        json!({"x": [m]})
+    };
+    assert_eq!(ratchet(shifted(30.0), shifted(12.0)).0, 0, "nearer zero");
+    let (code, out) = ratchet(shifted(30.0), shifted(-30.0));
+    assert_eq!(code, 1, "flipped: {out}");
+    assert_eq!(ratchet(shifted(30.0), shifted(31.0)).0, 1, "farther");
+    assert_eq!(ratchet(shifted(30.0), shifted(-3.0)).0, 1, "flipped, even nearer zero");
+    // Fixing the 30 px source: the shift is gone and nothing is new.
+    let (code, out) = ratchet(shifted(30.0), json!({"x": []}));
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("0 new, 1 gone"), "{out}");
 }
 
 #[test]

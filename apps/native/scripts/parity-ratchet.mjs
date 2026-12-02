@@ -13,8 +13,9 @@
 // (`python3 scripts/gentle-cargo.py build --release`, one in a scratch checkout of the base).
 //
 // A mismatch counts as the base's when the base has one of the same scene, kind, words (and place among repeats), and
-// HEAD's is no worse: a move or size no larger than the base's plus the region's tolerance, a colour within the
-// tolerance of the base's colour, the same other words. Anything else is new.
+// HEAD's is no worse (noWorse, signed): a move or size within the region's tolerance of the base's own or of zero, a
+// region's shift no farther from zero and on the same side, a colour within the tolerance of the base's colour, the
+// same other words. Anything else is new.
 //
 // THE REGISTER: lanes never write a row. With --base-ref, the rows HEAD's apps/native/parity/differences.tsv adds or
 // changes against the base are a failure of their own unless PARITY_REGISTER_APPROVED names the decision that approved
@@ -34,12 +35,25 @@ import {
 const MEASURED = new Set(['moved', 'resized'])
 const COLOURED = new Set(['text-colour', 'ground', 'fill'])
 
-/** Whether HEAD's mismatch is no worse than the base's of the same id. */
+/**
+ * Whether HEAD's mismatch is no worse than the base's of the same id. Every measure is signed: an element 30 px low that
+ * jumps to 30 px high moved 60 px, and is worse.
+ *  - a residual (moved, resized: measured after the region's shift) passes within the region's `box` of the base's
+ *    residual, or within `box` of zero;
+ *  - a region's `shifted` passes when each axis is no farther from zero than the base's and has not flipped sign
+ *    (SHIFT_SLACK only absorbs rounding), so fixing the source of a 30 px offset is one item getting better;
+ *  - a colour within the region's tolerance of the base's colour; other words must be the same other words.
+ */
+export const SHIFT_SLACK = 0.01
 export function noWorse (head, base) {
   const rule = REGION_RULES[head.region] ?? REGION_RULES.content
   if (head.region !== base.region) return false
+  const pairs = (head.measure ?? []).map((v, i) => [v ?? 0, base.measure?.[i] ?? 0])
+  if (head.kind === 'shifted') {
+    return pairs.every(([h, b]) => Math.abs(h) <= Math.abs(b) + SHIFT_SLACK && !(h * b < 0))
+  }
   if (MEASURED.has(head.kind)) {
-    return (head.measure ?? []).every((v, i) => Math.abs(v) <= Math.abs(base.measure?.[i] ?? 0) + rule.box)
+    return pairs.every(([h, b]) => Math.abs(h - b) <= rule.box || Math.abs(h) <= rule.box)
   }
   if (COLOURED.has(head.kind)) return colourGap(head.measure?.[0], base.measure?.[0]) <= rule.colour
   if (head.kind === 'words') return head.measure?.[0] === base.measure?.[0]
