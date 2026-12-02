@@ -4,13 +4,14 @@
 //
 //   node scripts/electron-refs.mjs [--only empty,people] [--deps <node_modules>] [--rust-bin <locust-native>]
 //        [--sheets <folder>] [--no-sheets] [--keep]
-//   --settings-sections --referee <3f8b2e0b2 checkout>: match Settings sections at their own bounds.
+//   --settings-sections: match Settings sections at their own bounds.
+//   --referee <checkout at REFEREE>: draw from that checkout instead of an archive of REFEREE (below).
 //   node scripts/electron-refs.mjs --replay <cut.jsonl> --now <ms> [--assume-live] --out <folder>
 //   --keep leaves the bundle and main.cjs in the temp folder.
 //
 // What it does, all of it offscreen:
-//  1. bundles apps/desktop's own renderer (this checkout's source) with esbuild, behind a made-up `window.desktop`:
-//     the real desktopApiOver (shared/desktop-api.ts) over a fake ipcRenderer that answers each call from the scene's
+//  1. bundles apps/desktop's own renderer as it was at the referee commit (REFEREE below) with esbuild, behind a
+//     made-up `window.desktop`: the real desktopApiOver (shared/desktop-api.ts) over a fake ipcRenderer that answers each call from the scene's
 //     state below -- the Rust scene's teammates, conversations and settings, never a real profile;
 //  2. opens it in an Electron BrowserWindow with show:false (never on screen), 1215x800 at scale 1 as the Rust
 //     pictures are, puts the window where the scene is (a click or two, as a person would) and captures the page into
@@ -22,7 +23,7 @@
 //
 // Dependencies: Electron, esbuild (vite's) and the renderer's packages come from a node_modules that has them:
 // --deps, else LOCUST_ELECTRON_DEPS, else apps/desktop/node_modules when installed, else the main checkout's
-// (~/work/locust/apps/desktop/node_modules). The source drawn is always this checkout's. Nothing is sent anywhere,
+// (~/work/locust/apps/desktop/node_modules). The source drawn is always the referee's. Nothing is sent anywhere,
 // nothing is signed in to, and no Locust data folder is read: the window's profile is a throwaway folder.
 
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
@@ -58,21 +59,29 @@ if (replayFile) {
 }
 const work = await mkdtemp(join(tmpdir(), 'locust-electron-refs-'))
 const settingsSections = args.includes('--settings-sections')
+/*
+ * THE REFEREE: every Electron picture, crop and element dump is drawn from apps/desktop at this one commit of main, never
+ * from this checkout's own apps/desktop (which follows whatever branch it is on) and never from a moving main. Bumping it
+ * is a decision of its own: change it here, rerun the whole compare, and commit the new pictures with it, so a
+ * "regression" is never Electron moving under the Rust window (Big Brother's parity review, 2 Dec).
+ * --referee <checkout> may stand in for the archive when that checkout is at exactly this commit.
+ */
+const REFEREE = '3f8b2e0b2f3c9a0a2500d15667b7afe7d0c53d9f'
 const referee = option('--referee')
-if (settingsSections && (!referee || execFileSync('git', ['rev-parse', 'HEAD'], { cwd: referee, encoding: 'utf8' }).trim() !== '3f8b2e0b2f3c9a0a2500d15667b7afe7d0c53d9f')) {
-  throw new Error('--settings-sections needs --referee with Electron at 3f8b2e0b2')
+if (referee && execFileSync('git', ['rev-parse', 'HEAD'], { cwd: referee, encoding: 'utf8' }).trim() !== REFEREE) {
+  throw new Error('--referee must be a checkout at ' + REFEREE.slice(0, 9))
 }
-const REPO = replayFile ? join(work, 'referee') : referee ? resolve(referee) : WORKTREE
-if (replayFile) {
+const REPO = referee ? resolve(referee) : join(work, 'referee')
+if (!referee) {
   await mkdir(REPO)
-  const archive = execFileSync('git', ['archive', '3f8b2e0b2', 'apps/desktop', 'packages', 'tsconfig.base.json'], {
+  const archive = execFileSync('git', ['archive', REFEREE, 'apps/desktop', 'packages', 'tsconfig.base.json'], {
     cwd: WORKTREE, maxBuffer: 128 * 1024 * 1024
   })
   execFileSync('tar', ['-xf', '-', '-C', REPO], { input: archive })
 }
 const DESKTOP = join(REPO, 'apps', 'desktop')
 
-const depsCandidates = [option('--deps'), process.env.LOCUST_ELECTRON_DEPS, join(DESKTOP, 'node_modules'), join(homedir(), 'work', 'locust', 'apps', 'desktop', 'node_modules')]
+const depsCandidates = [option('--deps'), process.env.LOCUST_ELECTRON_DEPS, join(WORKTREE, 'apps', 'desktop', 'node_modules'), join(homedir(), 'work', 'locust', 'apps', 'desktop', 'node_modules')]
 const DEPS = depsCandidates.find((dir) => dir !== undefined && existsSync(join(dir, 'electron', 'package.json')))
 if (DEPS === undefined) throw new Error(`no node_modules with Electron in: ${depsCandidates.filter(Boolean).join(', ')}`)
 const require = createRequire(join(DEPS, '..', 'package.json'))
@@ -156,6 +165,34 @@ const TURNS = {
       ['run.completed', {}]
     ]
   },
+  // scenes.rs thread_command_scene (THREAD_COMMAND_PROMPT, THREAD_COMMAND_LINE): live, begun 8 minutes ago, its one
+  // command open for 7m 54s.
+  command: {
+    prompt: 'Build the release and run its tests.',
+    live: true,
+    events: [
+      ['run.started', {}, 8],
+      ['message.delta', { itemId: 'm1', operation: 'replace', text: 'Building the release first.', final: true }, 477 / 60],
+      ['tool.started', { itemId: 'c1', toolKind: 'commandExecution', name: 'shell', command: 'export CARGO_TARGET_DIR=/tmp/locust-target && cargo test --release' }, 474 / 60]
+    ]
+  },
+  // scenes.rs thread_failed_scene (THREAD_FAILED_PROMPT): a step of two commands, one failing, then a lone failure.
+  failed: {
+    prompt: 'Run the tests and the build.',
+    events: [
+      ['run.started', {}],
+      reply('m1', 'Running the tests first.'),
+      ['tool.started', { itemId: 'c1', name: 'Bash', command: 'npm test' }],
+      ['tool.failed', { itemId: 'c1', name: 'Bash', output: '1 failing', exitCode: 1, durationMs: 4200 }],
+      ['tool.started', { itemId: 'c2', name: 'Bash', command: 'npm run lint' }],
+      ['tool.completed', { itemId: 'c2', name: 'Bash', output: 'no problems', exitCode: 0, durationMs: 1800 }],
+      reply('m2', 'One test fails. Now the build.'),
+      ['tool.started', { itemId: 'c3', name: 'Bash', title: 'Build the release', command: 'npm run build' }],
+      ['tool.failed', { itemId: 'c3', name: 'Bash', output: 'build failed', exitCode: 2, durationMs: 900 }],
+      reply('m3', 'The build fails too.'),
+      ['run.completed', {}]
+    ]
+  },
   // scenes.rs thread_next_scene (THREAD_NEXT_PROMPT, THREAD_NEXT_REPLY).
   next: {
     prompt: 'Clean up the update images.',
@@ -182,7 +219,15 @@ const SCENES = {
   'settings-light': { theme: 'light', open: 'codec', go: ['settings-appearance'] },
   'thread-next': { theme: 'dark', turn: 'next', go: ['open-next'] },
   'thread-quiet': { theme: 'dark', turn: 'quiet', go: [] },
-  'thread-steps': { theme: 'dark', turn: 'steps', go: ['open-steps'] }
+  'thread-steps': { theme: 'dark', turn: 'steps', go: ['open-steps'] },
+  // The quiet turn with Stop offered (scenes.rs thread_stop_scene): Electron's run is live, so the same turn, opened by
+  // its row so the composer addresses its owner (status.ts ownerToSelect), as Rust's open conversation does.
+  'thread-stop': { theme: 'dark', turn: 'quiet', go: ['open-quiet'] },
+  'thread-failed': { theme: 'dark', turn: 'failed', go: ['open-failed'] },
+  // A live turn with a command running (scenes.rs thread_command_scene), opened by its row.
+  'thread-command': { theme: 'dark', turn: 'command', go: ['open-command'] },
+  // thread-rich's live turn, its planned step running (scenes.rs thread_plan_scene).
+  'thread-plan': { theme: 'dark', open: 'codec', thread: true, go: [] }
 }
 if (settingsSections) {
   // Resolve each crop in the real app after navigating to its Settings page.
@@ -519,7 +564,10 @@ const STEPS = {
   'settings-models': ['Settings', 'Your own models'],
   // A finished turn's sidebar row, by its title (TURNS above).
   'open-next': ['Clean up the update images.'],
-  'open-steps': ['What does this project do? Check its tests.']
+  'open-steps': ['What does this project do? Check its tests.'],
+  'open-failed': ['Run the tests and the build.'],
+  'open-quiet': ['Create notes/a.txt containing the word ALPHA. Then say ONE.'],
+  'open-command': ['Build the release and run its tests.']
 }
 const NAMES = { codec: 'Codec' }
 const REPLAY_ID = ${JSON.stringify(replay?.id ?? null)}

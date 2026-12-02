@@ -687,3 +687,60 @@ fn the_lock_script_refuses_a_scene_the_tests_do_not_lock_and_writes_nothing() {
     assert_eq!(std::fs::read_dir(root.join("pictures")).unwrap().count(), 0, "nothing was approved");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/* ---------------------------------------------------------------- Electron's references (notes/PICTURES.md, "The element compare") */
+
+fn electron_refs_script() -> String {
+    std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/electron-refs.mjs")).expect("electron-refs.mjs")
+}
+
+/// The names electron-refs.mjs's `SCENES` map draws: its entries, one per line, two spaces in, up to the map's close.
+fn electron_scene_names(script: &str) -> Vec<String> {
+    let start = script.find("\nconst SCENES = {").expect("a SCENES map in electron-refs.mjs");
+    let body = &script[start..start + script[start..].find("\n}\n").expect("the SCENES map closes")];
+    body.lines()
+        .filter_map(|line| line.strip_prefix("  ").filter(|l| !l.starts_with(' ')))
+        .filter_map(|line| line.split_once(": {").map(|(name, _)| name.trim_matches('\'').to_owned()))
+        .collect()
+}
+
+#[test]
+fn every_electron_reference_has_a_scene_in_the_committed_script() {
+    // Four references (thread-command, thread-failed, thread-plan, thread-stop) were once drawn by a copy of the script
+    // that was never committed, so nobody could rebuild them. Every reference names its scene in the script.
+    let names = electron_scene_names(&electron_refs_script());
+    assert!(names.len() >= 15, "{names:?}");
+    let pictures: Vec<String> = std::fs::read_dir(pictures_dir().join("electron"))
+        .unwrap()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter_map(|f| f.strip_suffix(".png").map(str::to_owned))
+        .collect();
+    assert!(pictures.len() >= 15, "{pictures:?}");
+    let orphans: Vec<&String> = pictures.iter().filter(|p| !names.contains(p)).collect();
+    assert!(orphans.is_empty(), "pictures/electron has references no SCENES entry can rebuild: {orphans:?}");
+    for orphan in ["thread-command", "thread-failed", "thread-plan", "thread-stop"] {
+        assert!(names.iter().any(|n| n == orphan), "{orphan}");
+    }
+    // The reader itself: an entry left out of the map, or a picture with no entry, is seen.
+    let without = electron_refs_script().replace("  'thread-plan': {", "  // 'thread-plan': {");
+    assert!(!electron_scene_names(&without).iter().any(|n| n == "thread-plan"));
+}
+
+#[test]
+fn every_electron_render_is_drawn_from_the_one_referee() {
+    let script = electron_refs_script();
+    let referee = |text: &str| -> String {
+        let at = text.find("REFEREE = '").expect("a REFEREE") + "REFEREE = '".len();
+        text[at..at + 40].to_owned()
+    };
+    assert_eq!(referee(&script), "3f8b2e0b2f3c9a0a2500d15667b7afe7d0c53d9f");
+    // Drawn from an archive of the referee (or a checkout proven to be at it), never from this checkout's apps/desktop.
+    assert!(script.contains("['archive', REFEREE, 'apps/desktop'"), "the archive is the referee's");
+    assert!(script.contains("const REPO = referee ? resolve(referee) : join(work, 'referee')"), "no path draws this checkout's apps/desktop");
+    assert!(script.contains(") !== REFEREE) {"), "a --referee checkout is held to the commit");
+    // No other commit is named anywhere a render could be drawn from.
+    let commits = script.split(|c: char| !c.is_ascii_hexdigit()).filter(|w| w.len() >= 9 && w.chars().any(|c| c.is_ascii_digit()) && w.chars().any(|c| c.is_ascii_alphabetic()));
+    for commit in commits {
+        assert!(referee(&script).starts_with(commit), "electron-refs.mjs names another commit: {commit}");
+    }
+}
