@@ -13,7 +13,6 @@ use std::time::Duration;
 pub const KEYCHAIN_NOTE: &str = "macOS may ask for your Mac’s password so Locust can open the keys it keeps (“@teammate/desktop Safe Storage”). Type it and choose Always Allow. If you don’t see the box, it may be behind this window.";
 
 /// The renderer component, independently of the keychain backend and of its placement in the window.
-#[allow(dead_code)] // Ready for main.rs to replace its inline note; that caller is owned by another lane.
 pub(crate) fn view(asking: bool, dark: bool) -> Option<rune::El> {
     if !asking {
         return None;
