@@ -758,6 +758,26 @@ pub(super) fn thread_pictures_scene(s: &mut State) {
         pane.snapshot.items = items;
     }
 }
+/// A finished reply that links its renders (1 Dec 2026, step_pictures::reply_link_strip): `a.png` by a file URL, `b.png`
+/// and `c.png` by relative paths, and `gone.png`, which is not there and stays a link. The pictures are whatever PNGs
+/// sit in `<temp>/locust-scene-pictures`, as for `thread-pictures`.
+pub(super) fn reply_link_pictures_scene(s: &mut State) {
+    ledger_scene(s, false, false);
+    let folder = std::env::temp_dir().join("locust-scene-pictures");
+    let a = format!("file://{}", folder.join("a.png").to_string_lossy());
+    let reply = format!(
+        "Task 2 is done. Two rounds, each looked at full size next to the reference frames.\n\n- Round 1: [lineup-1.png]({a})\n- Round 2: [lineup-2.png](b.png), with Claufari as one word\n- Locust alone: [round-4.png](c.png)\n- Larynx: [round-5.png](gone.png)\n\nLocust and Larynx no longer copy the reel's compositions."
+    );
+    let items = vec![
+        ledger::Item::User("Do task 2 and show me the lineups.".into()),
+        ledger::Item::Assistant { item_id: "a1".into(), text: reply, r#final: true },
+    ];
+    if let Some(pane) = s.ledger.as_mut() {
+        pane.header.folder = Some(folder.to_string_lossy().into_owned());
+        pane.items = items.clone();
+        pane.snapshot.items = items;
+    }
+}
 pub(super) fn thread_rich_open_scene(s: &mut State) {
     thread_rich_scene(s);
     for key in [

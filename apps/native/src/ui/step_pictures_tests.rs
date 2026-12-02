@@ -150,3 +150,79 @@ fn a_picture_written_as_code_stays_its_words() {
     assert!(pictures.is_empty(), "{pictures:?}");
     assert!(words.contains("![literal](chart.png)"), "{words}");
 }
+
+/// The reply drawn whole, or while it is still arriving: its link-strip pictures (by label) and its links' hovers.
+fn link_strip_drawn(body: &str, s: State, live: bool) -> (Vec<String>, Vec<(String, Option<String>)>, String) {
+    let body = body.to_owned();
+    let mut rt = rune::Runtime::new(
+        (s, body, live),
+        |(s, body, live), _| {
+            if *live {
+                crate::reply_actions::live_reply_markdown_for_tests(s, body, &Palette::new(true))
+            } else {
+                crate::reply_actions::reply_markdown_for_tests(s, body, &Palette::new(true))
+            }
+        },
+        (700.0, 700.0),
+        rune::Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    let elements = rt.elements();
+    let pictures = elements.iter().filter(|e| e.key.as_deref().is_some_and(|k| k.contains("/link-picture:"))).map(|e| e.label.clone().unwrap_or_default()).collect();
+    let links = elements.iter().filter(|e| e.role == "link").map(|e| (e.key.clone().unwrap_or_default(), e.help.clone())).collect();
+    let words = elements.iter().filter_map(|e| e.text.clone()).collect::<Vec<_>>().join("\n");
+    (pictures, links, words)
+}
+
+#[test]
+fn a_file_url_picture_link_inside_the_folder_shows_under_the_reply_with_its_words_as_caption() {
+    let (s, dir) = state_in_folder();
+    let href = format!("file://{}", dir.0.join("chart.png").to_string_lossy());
+    let (pictures, links, words) = link_strip_drawn(&format!("Lineup: [lineup-2.png]({href})"), s, false);
+    assert_eq!(pictures, ["Open lineup-2.png"]);
+    // The link stays in the words, and the caption repeats them under the picture.
+    assert!(words.contains("Lineup: lineup-2.png"), "{words}");
+    assert!(words.lines().any(|line| line == "lineup-2.png"), "{words}");
+    assert_eq!(links, [(href, None)]);
+}
+
+#[test]
+fn a_picture_link_outside_the_folder_keeps_the_link_and_says_why() {
+    let (s, _dir) = state_in_folder();
+    let (pictures, links, _) = link_strip_drawn("See [secret](../private-1-dec.png).", s, false);
+    assert!(pictures.is_empty(), "{pictures:?}");
+    assert_eq!(links, [("../private-1-dec.png".to_owned(), Some("../private-1-dec.png\n\nPicture not shown: Outside the workspace.".to_owned()))]);
+}
+
+#[test]
+fn a_missing_picture_link_keeps_the_link_with_the_reason() {
+    let (s, _dir) = state_in_folder();
+    let (pictures, links, _) = link_strip_drawn("[gone.png](rounds/gone.png)", s, false);
+    assert!(pictures.is_empty(), "{pictures:?}");
+    assert_eq!(links[0].1.as_deref(), Some("rounds/gone.png\n\nPicture not shown: No such file."));
+}
+
+#[test]
+fn a_link_that_is_not_a_local_picture_is_unchanged() {
+    let (s, _dir) = state_in_folder();
+    let (pictures, links, _) = link_strip_drawn("Read [the notes](notes.md) and [the chart](https://example.com/chart.png).", s, false);
+    assert!(pictures.is_empty(), "{pictures:?}");
+    assert_eq!(links, [("notes.md".to_owned(), None), ("https://example.com/chart.png".to_owned(), Some("example.com".to_owned()))]);
+}
+
+#[test]
+fn a_reply_still_arriving_reads_and_draws_no_linked_picture() {
+    let (s, _dir) = state_in_folder();
+    let (pictures, _, _) = link_strip_drawn("Lineup: [chart](chart.png)\n\nMore words coming", s, true);
+    assert!(pictures.is_empty(), "{pictures:?}");
+    let (s, _dir) = state_in_folder();
+    let (pictures, _, _) = link_strip_drawn("Lineup: [chart](chart.png)\n\nMore words coming", s, false);
+    assert_eq!(pictures, ["Open chart"]);
+}
+
+#[test]
+fn a_file_url_image_span_draws_by_its_path() {
+    let (s, dir) = state_in_folder();
+    let (pictures, _) = reply_drawn(&format!("![Revenue chart](file://{})", dir.0.join("chart.png").to_string_lossy()), s);
+    assert_eq!(pictures, ["Revenue chart"]);
+}

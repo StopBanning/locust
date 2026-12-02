@@ -526,6 +526,9 @@ pub(super) struct State {
     /// Pictures a step or reply draws, by (conversation folder, path as written): the handle keeps the decode alive
     /// between frames, and None remembers a refusal so the disk is asked once (`step_pictures.rs`).
     pub(super) thread_pictures: std::cell::RefCell<HashMap<(std::path::PathBuf, String), Option<rune::Image>>>,
+    /// Pictures a finished reply links to, by (conversation folder, path the link names), or the host's refusal, said on
+    /// the link's hover (`step_pictures::link_picture`, 1 Dec 2026).
+    pub(super) link_pictures: std::cell::RefCell<HashMap<(std::path::PathBuf, String), Result<rune::Image, &'static str>>>,
     /// The last answer to whether the idle teammate's folder holds nothing yet: the folder, when it was asked, and the
     /// answer (idle_teammate::folder_holds_nothing_yet).
     pub(super) folder_empty_seen: std::cell::RefCell<Option<(std::path::PathBuf, std::time::Instant, bool)>>,
@@ -843,6 +846,7 @@ impl Default for State {
             diagram_code_tab: HashMap::new(),
             image_cache: None,
             thread_pictures: std::cell::RefCell::new(HashMap::new()),
+            link_pictures: std::cell::RefCell::new(HashMap::new()),
             folder_empty_seen: std::cell::RefCell::new(None),
             next_steps_gone: std::collections::HashSet::new(),
             handed_file_refusal: None,
