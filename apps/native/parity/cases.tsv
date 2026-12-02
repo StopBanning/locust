@@ -6041,9 +6041,9 @@ apps/desktop/src/renderer/src/status.test.ts	never resurrects a route the runtim
 apps/desktop/src/renderer/src/status.test.ts	stops at the limit rather than repeating the whole list	yes
 apps/desktop/src/renderer/src/status.test.ts	names the mode the teammate actually last ran in	yes
 apps/desktop/src/renderer/src/status.test.ts	says a teammate who has never run has no mode yet, rather than inventing one	yes
-apps/desktop/src/renderer/src/status.test.ts	keeps a run that has a mission id, settled or not	no
-apps/desktop/src/renderer/src/status.test.ts	keeps a run that is still starting, because that is how a teammate reads as working	no
-apps/desktop/src/renderer/src/status.test.ts	drops a refused send, which settled without ever being given a mission id	no
+apps/desktop/src/renderer/src/status.test.ts	keeps a run that has a mission id, settled or not	yes
+apps/desktop/src/renderer/src/status.test.ts	keeps a run that is still starting, because that is how a teammate reads as working	yes
+apps/desktop/src/renderer/src/status.test.ts	drops a refused send, which settled without ever being given a mission id	yes
 apps/desktop/src/renderer/src/status.test.ts	never issues ACTIVE or READY for a runtime that is not ready	yes
 apps/desktop/src/renderer/src/status.test.ts	marks a ready runtime active only when it is the active one	yes
 apps/desktop/src/renderer/src/status.test.ts	a runtime whose last run ended on the usage limit says so instead of READY	yes

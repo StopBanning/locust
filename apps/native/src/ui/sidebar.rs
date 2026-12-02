@@ -16,6 +16,194 @@ pub(super) fn is_background_run(s: &State, id: &str) -> bool {
         )
 }
 
+/// Electron's `listedAsMission` (`apps/desktop/src/renderer/src/status.ts:1528-1533` at `3f8b2e0b2`):
+/// a run belongs in the sidebar once it has a mission id (settled or live), or while it is still starting
+/// (active without an id yet, so the teammate reads as working from the moment Send is pressed).
+/// A refused send that settled without ever being given an id is dropped.
+pub(super) fn listed_as_mission(mission_id: Option<&str>, active: bool) -> bool {
+    mission_id.is_some_and(|id| !id.is_empty()) || active
+}
+
+/// Deterministic timestamp one second newer than the newest row in `s.recent` (never reading the wall clock),
+/// so a newly sent or open conversation with no timestamp yet sorts first in the sidebar and in `faces_by_recency`.
+fn newer_than_recent(recent: &[ConversationRow]) -> Option<String> {
+    recent
+        .iter()
+        .filter_map(|r| chrono::DateTime::parse_from_rfc3339(&r.updated).ok())
+        .max()
+        .map(|dt| (dt + chrono::Duration::seconds(1)).to_rfc3339())
+}
+
+/// The open or starting conversation row when `s.recent` has not listed it yet (`App.tsx:8263-8362` at `3f8b2e0b2`).
+fn append_open_conversations(
+    s: &State,
+    by_id: &HashMap<&str, &ConversationRow>,
+    judges: &std::collections::HashSet<String>,
+    reruns: &std::collections::HashSet<String>,
+    rows: &mut Vec<SidebarMission>,
+) {
+    let is_listed_or_hidden = |id: &str, rows: &[SidebarMission]| -> bool {
+        by_id.contains_key(id)
+            || judges.contains(id)
+            || reruns.contains(id)
+            || is_background_run(s, id)
+            || rows.iter().any(|r| conversation_keys(r).iter().any(|k| k == id))
+    };
+
+    if let Some(pane) = &s.ledger {
+        let tip = (!pane.snapshot.tip.is_empty()).then_some(pane.snapshot.tip.as_str());
+        let conv_id = pane.conversation.conversation_id.as_deref().filter(|id| !id.is_empty());
+        let mission_id = tip.or(conv_id);
+        let active = pane.snapshot.running
+            || pane.after_tip.is_some()
+            || s.flight.as_ref().is_some_and(|f| {
+                f.teammate_id == pane.header.id
+                    && (f.conversation_id.as_deref() == conv_id || f.conversation_id.as_deref() == tip)
+            });
+        let mut member_ids: Vec<String> = Vec::new();
+        for id in pane
+            .snapshot
+            .turn_metas
+            .iter()
+            .map(|m| m.mission_id.as_str())
+            .chain(conv_id)
+            .chain(tip)
+        {
+            if !id.is_empty() && !member_ids.iter().any(|k| k == id) {
+                member_ids.push(id.to_owned());
+            }
+        }
+        if (active || !s.demo)
+            && listed_as_mission(mission_id, active)
+            && !member_ids.iter().any(|id| is_listed_or_hidden(id, rows))
+        {
+            let id = mission_id
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("pending:{}", pane.header.id));
+            if member_ids.is_empty() {
+                member_ids.push(id.clone());
+            }
+            let root_id = pane
+                .snapshot
+                .turn_metas
+                .first()
+                .map(|m| m.mission_id.as_str())
+                .filter(|id| !id.is_empty())
+                .or(conv_id)
+                .unwrap_or(id.as_str())
+                .to_owned();
+            let prompt = pane
+                .snapshot
+                .turn_metas
+                .first()
+                .map(|m| m.prompt.as_str())
+                .filter(|t| !t.trim().is_empty())
+                .or_else(|| {
+                    pane.items.iter().find_map(|item| match item {
+                        ledger::Item::User(words) if !words.trim().is_empty() => Some(words.as_str()),
+                        _ => None,
+                    })
+                })
+                .or_else(|| {
+                    pane.conversation
+                        .turns
+                        .iter()
+                        .find(|(who, text)| who == "You" && !text.trim().is_empty())
+                        .map(|(_, text)| text.as_str())
+                })
+                .or_else(|| s.flight.as_ref().and_then(|f| f.message.as_deref()).filter(|t| !t.trim().is_empty()))
+                .unwrap_or("");
+            let title = locust_core::ledger::mission_title(prompt);
+            let title = if title.is_empty() { "Conversation".into() } else { title };
+            let last_at = pane
+                .snapshot
+                .timings
+                .last()
+                .and_then(|t| t.last_at.as_deref().or(t.first_at.as_deref()))
+                .filter(|t| !t.is_empty())
+                .or_else(|| pane.snapshot.live.as_ref().map(|l| l.started_at.as_str()).filter(|t| !t.is_empty()))
+                .or_else(|| pane.snapshot.turn_metas.last().map(|m| m.created_at.as_str()).filter(|t| !t.is_empty()))
+                .map(str::to_owned)
+                .or_else(|| newer_than_recent(&s.recent));
+            let phase = if active {
+                "running"
+            } else if pane.snapshot.failed {
+                "failed"
+            } else {
+                "completed"
+            };
+            let mut mission = SidebarMission {
+                mission_id: id,
+                title,
+                phase: phase.into(),
+                last_at,
+                root_id: Some(root_id),
+                member_ids,
+                owner_id: (pane.header.id != LEDGER_TARGET).then(|| pane.header.id.clone()),
+                said: prompt.to_owned(),
+                nested_under: None,
+                integrity_issue_count: 0,
+                needs_you: false,
+                app_started: pane
+                    .snapshot
+                    .turn_metas
+                    .first()
+                    .and_then(|m| m.started_by_kind.as_deref())
+                    == Some("mcp"),
+            };
+            if let Some(named) = held_for(&mission, &s.org.titles) {
+                mission.title = named.clone();
+            }
+            rows.push(mission);
+        }
+    }
+
+    if let Some(flight) = &s.flight {
+        let mission_id = flight.conversation_id.as_deref().filter(|id| !id.is_empty());
+        let active = s.sending.is_pending() || flight.message.is_some() || mission_id.is_some();
+        let covered = mission_id.is_some_and(|id| is_listed_or_hidden(id, rows))
+            || (mission_id.is_none() && is_listed_or_hidden(&format!("pending:{}", flight.teammate_id), rows));
+        if listed_as_mission(mission_id, active) && !covered {
+            let id = mission_id
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("pending:{}", flight.teammate_id));
+            let prompt = flight
+                .message
+                .as_deref()
+                .filter(|t| !t.trim().is_empty())
+                .or_else(|| {
+                    s.conversations.get(&flight.teammate_id).and_then(|c| {
+                        c.turns
+                            .iter()
+                            .find(|(who, text)| who == "You" && !text.trim().is_empty())
+                            .map(|(_, text)| text.as_str())
+                    })
+                })
+                .unwrap_or("");
+            let title = locust_core::ledger::mission_title(prompt);
+            let title = if title.is_empty() { "Conversation".into() } else { title };
+            let mut mission = SidebarMission {
+                mission_id: id.clone(),
+                title,
+                phase: "running".into(),
+                last_at: newer_than_recent(&s.recent),
+                root_id: Some(id.clone()),
+                member_ids: vec![id],
+                owner_id: (flight.teammate_id != LEDGER_TARGET).then(|| flight.teammate_id.clone()),
+                said: prompt.to_owned(),
+                nested_under: None,
+                integrity_issue_count: 0,
+                needs_you: false,
+                app_started: false,
+            };
+            if let Some(named) = held_for(&mission, &s.org.titles) {
+                mission.title = named.clone();
+            }
+            rows.push(mission);
+        }
+    }
+}
+
 pub(super) fn recent_as_missions(s: &State) -> Vec<SidebarMission> {
     let judges = locust_core::compare::judge_mission_ids(&s.compare.compares);
     let reruns = locust_core::compare::rerun_mission_ids(&s.compare.compares);
@@ -96,6 +284,7 @@ pub(super) fn recent_as_missions(s: &State) -> Vec<SidebarMission> {
         );
         rows.push(mission);
     }
+    append_open_conversations(s, &by_id, &judges, &reruns, &mut rows);
     let mut list = crate::conversation_list::conversation_rows(&rows);
     let nested_rows: Vec<locust_core::relay::NestedRow> = list
         .iter()
@@ -1026,9 +1215,12 @@ pub(super) fn shimmering(s: &State) -> bool {
         return false;
     }
     // A drawn row is running only when the turn it shows, a listed row, is (`recent_as_missions` takes a row's phase
-    // from its leaf's state): with none running the drawn list is not built at all, so a resting window's every poll
-    // costs a scan of the list, not the whole sidebar's work (speed-2 row 4).
-    if s.recent.iter().any(|row| row.state == "running") && drawn_missions(s).iter().any(|item| item.phase == "running") {
+    // from its leaf's state, or from an unlisted open/starting conversation): with none running the drawn list is not
+    // built at all, so a resting window's every poll costs a scan of the list, not the whole sidebar's work (speed-2 row 4).
+    let may_run = s.recent.iter().any(|row| row.state == "running")
+        || s.flight.is_some()
+        || s.ledger.as_ref().is_some_and(|p| p.snapshot.running || p.after_tip.is_some());
+    if may_run && drawn_missions(s).iter().any(|item| item.phase == "running") {
         return true;
     }
     let running = locust_core::engine_api::api().running();
@@ -1393,11 +1585,19 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
         );
     } else {
         let is_picked = |item: &SidebarMission| {
+            let keys = conversation_keys(item);
             selected_conversation(s)
-                .and_then(|(_, c)| c.conversation_id.as_deref())
-                == Some(item.mission_id.as_str())
+                .and_then(|(t, c)| {
+                    c.conversation_id.as_deref().map(str::to_owned).or_else(|| {
+                        s.flight
+                            .as_ref()
+                            .filter(|f| f.teammate_id == t.id && f.conversation_id.is_none())
+                            .map(|f| format!("pending:{}", f.teammate_id))
+                    })
+                })
+                .is_some_and(|id| keys.iter().any(|k| k == &id))
                 || s.ledger.as_ref().is_some_and(|p| {
-                    !p.snapshot.tip.is_empty() && p.snapshot.tip == item.mission_id
+                    !p.snapshot.tip.is_empty() && keys.iter().any(|k| k == &p.snapshot.tip)
                 })
         };
         let append_rows = |mut container: El, list: &[SidebarMission]| -> El {
@@ -2649,3 +2849,7 @@ mod sidebar_dot_slot_tests;
 #[cfg(test)]
 #[path = "sidebar_port_tests.rs"]
 mod sidebar_port_tests;
+
+#[cfg(test)]
+#[path = "sidebar_open_conversation_tests.rs"]
+mod sidebar_open_conversation_tests;
