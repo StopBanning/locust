@@ -97,6 +97,9 @@ fn near(a: f32, b: f32, what: &str) {
 }
 
 fn fonts(smoothing: rune::FontSmoothing) -> rune::text::TextSystem {
+    // TextSystem::new notes its families for rune::text::measure process-wide; scoped, so a test measuring on another
+    // thread of the same process keeps its own (scripts/linux-tests.sh runs a whole test binary in one process).
+    let _scope = rune::text::with_families("Figtree", "Geist Mono");
     let mut fonts = rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono"));
     fonts.set_font_smoothing(smoothing);
     fonts

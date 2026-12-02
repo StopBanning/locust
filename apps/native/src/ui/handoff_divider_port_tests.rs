@@ -127,6 +127,9 @@ type Rt = rune::Runtime<(ledger::Metadata, ledger::Metadata)>;
 /// The app's fonts, glyphs rasterised as `smoothing` has it: `On` is macOS's default (CoreText's dilation, which grows
 /// each glyph's mask by a radius set by its ink and size), `Off` the default elsewhere.
 fn fonts(smoothing: rune::FontSmoothing) -> rune::text::TextSystem {
+    // TextSystem::new notes its families for rune::text::measure process-wide; scoped, so a test measuring on another
+    // thread of the same process keeps its own (scripts/linux-tests.sh runs a whole test binary in one process).
+    let _scope = rune::text::with_families("Figtree", "Geist Mono");
     let mut fonts = rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono"));
     fonts.set_font_smoothing(smoothing);
     fonts
@@ -231,7 +234,7 @@ fn ch_in(style: rune::TextStyle) -> f32 {
         },
         (400.0, 100.0),
         rune::Env::new(true, 1.0),
-        rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono")),
+        { let _scope = rune::text::with_families("Figtree", "Geist Mono"); rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono")) },
     );
     probe.frame(0.0);
     CH.with(std::cell::Cell::get)

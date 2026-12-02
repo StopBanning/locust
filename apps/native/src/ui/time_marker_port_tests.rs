@@ -86,7 +86,7 @@ fn drawn() -> rune::Runtime<ThreadMarker> {
         },
         (700.0, 200.0),
         rune::Env::new(true, 1.0),
-        rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono")),
+        { let _scope = rune::text::with_families("Figtree", "Geist Mono"); rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono")) },
     );
     rt.frame(0.0);
     rt
@@ -117,7 +117,7 @@ fn laid_width(words: &str, px: f32, mono: bool) -> f32 {
         },
         (900.0, 100.0),
         rune::Env::new(true, 1.0),
-        rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono")),
+        { let _scope = rune::text::with_families("Figtree", "Geist Mono"); rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono")) },
     );
     probe.frame(0.0);
     probe.elements().into_iter().find(|e| e.key.as_deref() == Some("probe")).expect("the probe").rect[2]
