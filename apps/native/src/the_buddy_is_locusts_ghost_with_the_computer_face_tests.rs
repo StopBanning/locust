@@ -52,6 +52,7 @@ fn step(rt: &mut rune::Runtime<State>, from_s: f64, span_s: f64) -> f64 {
     while t < from_s + span_s {
         rt.frame(1.0 / 30.0);
         let still = rt.state.ghost_still();
+        rt.state.bot_stage.set_awake(rt.state.ghost_awake_until());
         rt.state.bot_stage.poll(t, still, true, &mut tx);
         t += 1.0 / 30.0;
     }
@@ -123,14 +124,14 @@ fn a_finish_shows_its_happy_eyes_still_for_as_long_as_it_is_ready() {
 
 #[test]
 fn only_a_ghost_that_needs_the_person_moves() {
-    for state in [BuddyState::Idle, BuddyState::Working, BuddyState::Blocked, BuddyState::Ready] {
+    for state in [BuddyState::Working, BuddyState::Blocked, BuddyState::Ready] {
         let mut rt = runtime(in_state(state));
         assert!(rt.state.ghost_still(), "{state:?}");
         step(&mut rt, 0.0, 2.0);
         assert_eq!(rt.state.bot_stage.wake_count(), 0, "{state:?}: the stage asked for no frame");
         assert_ne!(next_wake_ms(&rt.state, T0 + 2_000), Some(T0 + 2_000 + GHOST_STEP_MS), "{state:?}: no ghost frame");
     }
-    // An idle board has nothing at all to do.
+    // An idle board asks for no ghost frames of its own: its moments are the stage's few wakes.
     let rt = runtime(in_state(BuddyState::Idle));
     assert_eq!(next_wake_ms(&rt.state, T0), None);
     // Control: Needs you, the ghost jumps at the rig's full rate.
@@ -138,6 +139,27 @@ fn only_a_ghost_that_needs_the_person_moves() {
     assert_eq!(next_wake_ms(&rt.state, T0), Some(T0 + GHOST_STEP_MS));
     step(&mut rt, 0.0, 2.0);
     assert!(rt.state.bot_stage.wake_count() > 10, "the stage stepped the waiting ghost");
+}
+
+#[test]
+fn a_ghost_with_nothing_to_do_has_a_moment_now_and_then_and_rests_between() {
+    // Colin, 1 Dec: "latent motion and blinking, and only make him super distracting when he needs to be".
+    let mut rt = runtime(in_state(BuddyState::Idle));
+    assert!(!rt.state.ghost_still());
+    assert_eq!(rt.state.ghost_awake_until(), Some(f64::INFINITY));
+    // The first moment comes a whole gap after it is at rest (7-14 s at full motion), never as it gets there.
+    let t = step(&mut rt, 0.0, 6.0);
+    assert_eq!(rt.state.bot_stage.wake_count(), 0, "nothing drawn in the first quiet seconds");
+    step(&mut rt, t, 24.0);
+    let woke = rt.state.bot_stage.wake_count();
+    assert!(woke > 0, "a moment came and was drawn");
+    // Between moments it rests: far fewer frames than a ghost that moves all the time (24 s at 30 fps is 720).
+    assert!(woke < 240, "{woke} frames: it rests between moments");
+    // Control: asked for less motion, an idle ghost has no moments at all.
+    let s = in_state(BuddyState::Idle);
+    s.reduced_motion.set(true);
+    assert!(s.ghost_still());
+    assert_eq!(s.ghost_awake_until(), None);
 }
 
 #[test]

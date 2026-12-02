@@ -233,10 +233,18 @@ impl State {
         Some(face_for(self.board.top()))
     }
 
-    /// Whether the ghost is drawn still: always, except while a session needs the person (Colin, 30 Nov: "only be
-    /// jumping when it's waiting for our approval"), and always when the person asked for less motion.
+    /// Whether the ghost is drawn still: while sessions work, are stuck or have finished, and always when the person
+    /// asked for less motion. It jumps while a session needs the person (Colin, 30 Nov: "only be jumping when it's
+    /// waiting for our approval"), and with nothing to do it has a moment now and then, as a resting teammate face
+    /// does (Colin, 1 Dec: "latent motion and blinking, and only make him super distracting when he needs to be").
     pub(crate) fn ghost_still_at(&self, now_ms: u64) -> bool {
-        self.still() || self.ghost_activity_at(now_ms) != Some(FaceActivity::Waiting)
+        self.still() || !matches!(self.ghost_activity_at(now_ms), Some(FaceActivity::Waiting | FaceActivity::Idle))
+    }
+
+    /// Until when the ghost may come alive on its own (`useAwake`): always while it rests with nothing to do and moves
+    /// at all, since the buddy has no window to leave; never otherwise.
+    pub(crate) fn ghost_awake_until(&self) -> Option<f64> {
+        (self.ghost_activity_at(self.now_ms) == Some(FaceActivity::Idle) && !self.ghost_still()).then_some(f64::INFINITY)
     }
 
     /// Whether the ghost is drawn still now, on the pet's clock.
@@ -662,8 +670,9 @@ pub fn next_wake_ms(s: &State, now_ms: u64) -> Option<u64> {
         let elapsed = now_ms.saturating_sub(s.pet_since.1);
         pet_next_change_in(pet_state_for(face_for(top)), elapsed as f64, s.still()).map(|ms| now_ms + (ms.ceil() as u64).max(1))
     });
-    // Only a waiting ghost moves; drawn still, it asks for nothing.
-    let ghost = s.ghost_activity_at(now_ms).filter(|_| !s.ghost_still_at(now_ms)).map(|_| now_ms + GHOST_STEP_MS);
+    // Only a waiting ghost moves all the time; an idle one's moments are the stage's own few wakes, and drawn still it
+    // asks for nothing.
+    let ghost = s.ghost_activity_at(now_ms).filter(|a| *a == FaceActivity::Waiting && !s.ghost_still_at(now_ms)).map(|_| now_ms + GHOST_STEP_MS);
     [sweep, pet, ghost].into_iter().flatten().min()
 }
 
@@ -969,6 +978,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     // The ghost's rig steps on the window's clock. The overlay never takes key focus, so it counts as focused; the
     // stage asks for frames only while the ghost moves or settles, and none once it rests.
     if s.ghost_activity().is_some() {
+        s.bot_stage.set_awake(s.ghost_awake_until());
         changed |= s.bot_stage.poll(clock, s.ghost_still(), true, tx);
     }
     apply_window(s);

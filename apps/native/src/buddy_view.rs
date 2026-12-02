@@ -2,7 +2,7 @@
 //! from the screen's edge. The root has no fill, so whatever the parts leave clear stays transparent; only the parts
 //! are hit regions, so clicks anywhere else reach the apps underneath.
 use crate::buddy::{self, Panel, Shown, State, BUBBLE_H, BUBBLE_W, PILL_W, GAP, GHOST_HUE, GHOST_PLUSH, GHOST_SHAPE, GHOST_SLOT, LIST_MAX_H, PANEL_PAD, PET, PET_KEY, ROW_H, SETUP_H};
-use crate::look::bot_stage::{FaceDrawing, PresenceDot};
+use crate::look::bot_stage::{FaceDrawing, LifeAsk, PresenceDot};
 use crate::look::bots::bot_body::lit_bot;
 use crate::look::bots::{draw_bot_face_shape, draw_bot_shape, BotDrawSpec};
 use crate::look::type_;
@@ -93,7 +93,7 @@ fn pet(s: &State, light_theme: bool) -> El {
 /// The ghost on the bot rig, its face a screen: the stage steps it and redraws the drawing the window shows, so a
 /// moving ghost rebuilds nothing. Its presence dot and a waiting face's amber ring are a teammate face's
 /// (`TeammateBot`). Its motion is full, as the face you talk to in the main app, but it moves only while a session
-/// needs the person (`State::ghost_still`); every other mood is drawn still.
+/// needs the person, and has a moment now and then with nothing to do (`State::ghost_still`); every other mood is still.
 fn ghost(s: &State, activity: FaceActivity, light_theme: bool) -> El {
     let presence = match activity {
         FaceActivity::Working => Some(PresenceDot::Working),
@@ -102,7 +102,9 @@ fn ghost(s: &State, activity: FaceActivity, light_theme: bool) -> El {
         _ => None,
     };
     let ring = activity == FaceActivity::Waiting;
-    let snap = s.bot_stage.snapshot_bot(GHOST_SLOT, GHOST_SHAPE, activity, None, BotMotionLevel::Full, true, GHOST_PLUSH, s.ghost_still());
+    // A presence at its size: with nothing to do it has a resting teammate face's moments (faceLife.ts).
+    let life = LifeAsk { size: PET, hears: false };
+    let snap = s.bot_stage.snapshot_bot_living(GHOST_SLOT, GHOST_SHAPE, activity, None, BotMotionLevel::Full, true, GHOST_PLUSH, s.ghost_still(), life);
     let face = BotFace::Eyes;
     let spec = BotDrawSpec { shape: GHOST_SHAPE, face, hue: GHOST_HUE, size: PET, light_theme, presence, ring, snap: &snap };
     let with = FaceDrawing::Bot { shape: GHOST_SHAPE.to_owned(), face, hue: GHOST_HUE.to_owned(), size: PET, light_theme, presence, ring };
