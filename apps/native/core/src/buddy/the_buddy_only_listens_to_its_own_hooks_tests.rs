@@ -202,3 +202,56 @@ fn a_post_with_no_length_or_a_chunked_body_is_answered_and_dropped() {
     only_the_control_arrived(port, &token, &rx);
     listening.stop();
 }
+
+const ASK: &[u8] = br#"{"hook_event_name":"PermissionRequest","session_id":"s1","tool_name":"Bash","tool_input":{"command":"ls"}}"#;
+const HOLD: &str = "x-locust-buddy-hold: 1";
+
+/// A listener that hands each held ask's answer out, so the test can press it.
+fn up_holding() -> (Listening, String, Receiver<(Value, Option<Answer>)>) {
+    let (tx, rx) = channel();
+    let tx = Mutex::new(tx);
+    let token = new_token();
+    let listening = start_holding(0, &token, move |event, _pid, answer| {
+        let _ = tx.lock().unwrap().send((event, answer));
+    })
+    .expect("start on a free port");
+    (listening, token, rx)
+}
+
+#[test]
+fn a_waiting_ask_is_answered_with_what_the_bubble_sends() {
+    let (listening, token, rx) = up_holding();
+    let port = listening.port;
+    let post = std::thread::spawn(move || hook(port, &token, &[HOLD], ASK));
+    let (event, answer) = rx.recv_timeout(Duration::from_secs(5)).expect("the ask arrived");
+    assert_eq!(event["hook_event_name"], "PermissionRequest");
+    let answer = answer.expect("a waiting ask can be answered");
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!post.is_finished(), "the reply is held until the bubble answers");
+    answer.send(r#"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}"#.to_owned());
+    let (status, body) = post.join().unwrap();
+    assert_eq!(status, "HTTP/1.1 200 OK");
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["hookSpecificOutput"]["decision"]["behavior"], "allow");
+    listening.stop();
+}
+
+#[test]
+fn an_answer_let_go_or_an_ask_not_marked_to_wait_gets_an_empty_reply_at_once() {
+    let (listening, token, rx) = up_holding();
+    // Let go: the bubble had nothing to offer, or the person answered in Claude Code.
+    let port = listening.port;
+    let t = token.clone();
+    let post = std::thread::spawn(move || hook(port, &t, &[HOLD], ASK));
+    let (_, answer) = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    drop(answer);
+    assert_eq!(post.join().unwrap(), ("HTTP/1.1 200 OK".to_owned(), String::new()));
+    // Not marked to wait (an older install's quick hook): answered first, never handed an answer.
+    let started = Instant::now();
+    assert_eq!(hook(listening.port, &token, &[], ASK), ("HTTP/1.1 200 OK".to_owned(), String::new()));
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(rx.recv_timeout(Duration::from_secs(5)).unwrap().1.is_none());
+    // Marked, but not an ask or a question: nothing to wait for.
+    assert_eq!(hook(listening.port, &token, &[HOLD], GOOD).1, "");
+    assert!(rx.recv_timeout(Duration::from_secs(5)).unwrap().1.is_none());
+    listening.stop();
+}

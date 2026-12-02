@@ -1,7 +1,7 @@
 //! The buddy's overlay: the pet in its corner, the bubble beside it, and the list or the setup panel on the side away
 //! from the screen's edge. The root has no fill, so whatever the parts leave clear stays transparent; only the parts
 //! are hit regions, so clicks anywhere else reach the apps underneath.
-use crate::buddy::{self, Panel, Shown, State, BUBBLE_H, BUBBLE_W, PILL_W, GAP, FLOAT_PERIOD_S, FLOAT_RISE, GHOST_HUE, GHOST_PLUSH, GHOST_SHAPE, GHOST_SLOT, LIST_MAX_H, PANEL_PAD, PET, PET_KEY, ROW_H, SETUP_H};
+use crate::buddy::{self, Choice, Panel, Shown, State, ASK_LINES, CARD_BUTTON_H, CARD_GAP, BUBBLE_H, BUBBLE_W, PILL_W, GAP, FLOAT_PERIOD_S, FLOAT_RISE, GHOST_HUE, GHOST_PLUSH, GHOST_SHAPE, GHOST_SLOT, LIST_MAX_H, PANEL_PAD, PET, PET_KEY, ROW_H, SETUP_H};
 use crate::look::bot_stage::{FaceDrawing, LifeAsk, PresenceDot};
 use crate::look::bots::bot_body::lit_bot;
 use crate::look::bots::{draw_bot_face_shape, draw_bot_shape, BotDrawSpec};
@@ -12,7 +12,8 @@ use locust_core::bot_spec::BotFace;
 use locust_core::buddy::hook_setup::{self, Status};
 use locust_core::buddy::settings::{Corner, Look};
 use locust_core::buddy::{row_line, BuddyState, Key};
-use rune::{canvas, canvas_live, col, el, row, text, Color, Cx, El, ScrollSpec, TextStyle};
+use locust_core::buddy::answer::Buttons;
+use rune::{canvas, canvas_live, col, el, row, spacer, text, Color, Cx, El, ScrollSpec, TextStyle};
 
 #[cfg(test)]
 thread_local! {
@@ -52,7 +53,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 
     // The pet sits in the corner and the bubble beside it, on the inner side.
     let pet = (s.settings.look == Look::Pet).then(|| pet(s, !cx.system_dark()));
-    let bubble = s.bubble.as_ref().map(|shown| bubble(shown, &p, cx.system_dark()));
+    let bubble = s.bubble.as_ref().map(|shown| match buddy::held(s, &shown.key) {
+        Some(held) => ask_card(shown, held, &p, cx.system_dark()),
+        None => bubble(shown, &p, cx.system_dark()),
+    });
     let mut line = row().key("buddy-line").gap(GAP);
     // The glass line sits level with the ghost's middle, as a word said beside it.
     line = line.center_y();
@@ -203,6 +207,76 @@ fn bubble(shown: &Shown, p: &Palette, dark: bool) -> El {
         .child(open_button(p, dark, shown.key.clone()))
 }
 
+/// The command's words on the card: monospaced, as Claude Code shows it, so what is allowed is read exactly.
+const ASK_MONO: TextStyle = TextStyle::new(12.5, 450.0).mono();
+
+/// One of the card's buttons. `strong` is the one that lets Claude go on.
+fn card_button(key: String, label: &str, ink: Color, strong: bool, press: impl Fn(&mut State) + 'static) -> El {
+    row()
+        .key(key)
+        .h(CARD_BUTTON_H)
+        .px(14.0)
+        .center_y()
+        .radius(CARD_BUTTON_H / 2.0)
+        .fill(ink.alpha(if strong { 0.30 } else { 0.12 }))
+        .hover(ink.alpha(if strong { 0.40 } else { 0.22 }))
+        .child(text(label.to_owned()).font(PILL_OPEN).color(ink).single_line().truncate().shrink().min_w(0.0))
+        .on_press(press)
+}
+
+/// The bubble grown into a card for an ask Claude Code is waiting on (spec 6.3): who asks, the exact command or file, and
+/// Allow once and Deny; or the question and its options. Open still hands it back to Claude Code. Mouse only: the
+/// overlay never takes key focus, so no key press can answer for the person.
+fn ask_card(shown: &Shown, held: &buddy::Held, p: &Palette, dark: bool) -> El {
+    let ink = if dark { Color::WHITE } else { p.text };
+    let title = shown.bubble.title.strip_prefix("Claude Code · ").unwrap_or(&shown.bubble.title).to_owned();
+    let key = shown.key.clone();
+    let open = {
+        let key = key.clone();
+        card_button("buddy-card-open".into(), "Open", ink, false, move |s: &mut State| buddy::open_session(s, &key))
+    };
+    let head = row().key("buddy-card-head").gap(8.0).center_y()
+        .child(text(title).font(PILL_NAME).color(ink).single_line().truncate().shrink().min_w(0.0))
+        .child(spacer())
+        .child(open);
+    let mut card = col()
+        .key("buddy-card")
+        .w(PILL_W)
+        .padding(14.0)
+        .gap(10.0)
+        .radius(20.0)
+        .system_material(rune::SystemMaterial::Glass)
+        .fill(ink.alpha(if dark { 0.10 } else { 0.18 }))
+        .border(1.0, Color::WHITE.alpha(if dark { 0.22 } else { 0.5 }))
+        .shadow(6.0, 22.0, Color::BLACK.alpha(0.22))
+        .hit()
+        .child(head);
+    match &held.buttons {
+        Buttons::Approve => {
+            let what = col().key("buddy-card-what").padding(8.0).radius(8.0).fill(ink.alpha(0.08))
+                .child(text(held.what()).font(ASK_MONO).color(ink).max_lines(ASK_LINES).truncate());
+            let (deny_key, allow_key) = (key.clone(), key.clone());
+            let buttons = row().key("buddy-card-buttons").gap(8.0).justify_end()
+                .child(card_button("buddy-card-deny".into(), "Deny", ink, false, move |s: &mut State| buddy::answer_pressed(s, &deny_key, Choice::Deny)))
+                .child(card_button("buddy-card-allow".into(), "Allow once", ink, true, move |s: &mut State| buddy::answer_pressed(s, &allow_key, Choice::Allow)));
+            card = card.child(what).child(buttons);
+        }
+        Buttons::Choose { question, options } => {
+            card = card.child(text(question.clone()).font(PILL_WORDS).color(ink.alpha(0.85)).max_lines(2).truncate());
+            let mut list = col().key("buddy-card-options").gap(CARD_GAP);
+            for (i, label) in options.iter().enumerate() {
+                let (key, chosen) = (key.clone(), label.clone());
+                // Every option looks the same: the bubble never leans the person toward one.
+                list = list.child(card_button(format!("buddy-card-option-{i}"), label, ink, false, move |s: &mut State| {
+                    buddy::answer_pressed(s, &key, Choice::Option(chosen.clone()))
+                }));
+            }
+            card = card.child(list);
+        }
+    }
+    card
+}
+
 fn panel(key: &str, p: &Palette) -> El {
     col().key(key.to_owned()).w(BUBBLE_W).padding(PANEL_PAD).gap(2.0).radius(14.0).fill(p.raised).border(1.0, p.hairline).shadow(4.0, 16.0, Color::BLACK.alpha(0.18)).hit()
 }
@@ -227,7 +301,11 @@ fn list(s: &State, p: &Palette) -> El {
                 .child(row_open_button(p, session.key.clone())),
         );
     }
-    let setup_label = if matches!(s.hooks, Status::Present { .. }) { "Remove from Claude Code…" } else { "Set up Claude Code…" };
+    let setup_label = match s.hooks {
+        Status::Present { .. } => "Remove from Claude Code…",
+        Status::Outdated { .. } => "Update Claude Code…",
+        _ => "Set up Claude Code…",
+    };
     let setup_row = row()
         .key("buddy-setup-row")
         .w_full()
@@ -257,7 +335,9 @@ fn setup(s: &State, p: &Palette) -> El {
         Ok(()) => text(hook_setup::shown_to_the_person(s.settings.port, &s.paths.header_file)).font(MONO).color(p.secondary).w_full().wrap_anywhere().selectable(true),
         Err(error) => text(error.clone()).font(type_::LABEL).color(p.red).w_full().wrap(),
     };
-    let title = if present { "Remove from Claude Code" } else { "Set up Claude Code" };
+    // An older buddy's lines are replaced whole by Add: the new ones let the bubble answer an everyday ask.
+    let outdated = matches!(s.hooks, Status::Outdated { .. });
+    let title = if present { "Remove from Claude Code" } else if outdated { "Update Claude Code's lines" } else { "Set up Claude Code" };
     let mut panel = panel("buddy-setup", p)
         .h(SETUP_H)
         .gap(8.0)
@@ -273,7 +353,7 @@ fn setup(s: &State, p: &Palette) -> El {
     if present {
         buttons = buttons.child(plain_button(p, "buddy-setup-remove", "Remove them").on_press(buddy::remove_pressed));
     } else if usable.is_ok() {
-        buttons = buttons.child(plain_button(p, "buddy-setup-add", "Add these lines").on_press(buddy::add_pressed));
+        buttons = buttons.child(plain_button(p, "buddy-setup-add", if outdated { "Replace with these lines" } else { "Add these lines" }).on_press(buddy::add_pressed));
     }
     panel.child(buttons)
 }

@@ -63,7 +63,11 @@ fn item(id: &str, label: &str, checked: bool) -> DotItem {
 /// (not run from its app), and the item is left out.
 pub fn dot_menu(board: &Board, settings: &BuddySettings, login: Option<bool>, hooks: &Status) -> Vec<DotItem> {
     let mut menu: Vec<DotItem> = board.rows().into_iter().enumerate().map(|(i, session)| DotItem { id: format!("row:{i}"), label: row_line(session), checked: false }).collect();
-    let setup = if matches!(hooks, Status::Present { .. }) { "Remove from Claude Code…" } else { "Set up Claude Code…" };
+    let setup = match hooks {
+        Status::Present { .. } => "Remove from Claude Code…",
+        Status::Outdated { .. } => "Update Claude Code…",
+        _ => "Set up Claude Code…",
+    };
     menu.extend([
         item("pet", "Show the pet", settings.look == Look::Pet),
         item("corner", "Move to the next corner", false),

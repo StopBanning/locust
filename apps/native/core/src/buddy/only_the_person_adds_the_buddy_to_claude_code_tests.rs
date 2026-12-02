@@ -23,9 +23,42 @@ fn the_buddy_adds_one_line_to_each_event_and_nothing_else() {
     assert_eq!(after["permissions"], before["permissions"]);
     assert_eq!(after["model"], "opus");
     for event in EVENTS {
-        assert_eq!(after["hooks"][event].as_array().unwrap().len(), 1, "{event}");
+        // PreToolUse has a second group, for Claude's multiple-choice questions only.
+        let groups = if event == "PreToolUse" { 2 } else { 1 };
+        assert_eq!(after["hooks"][event].as_array().unwrap().len(), groups, "{event}");
     }
     assert_eq!(after["hooks"].as_object().unwrap().len(), EVENTS.len());
+}
+
+#[test]
+fn only_an_ask_and_a_question_wait_for_the_bubble() {
+    let after = with_ours(&json!({}), 47_615, Path::new("/tmp/h"));
+    let held = |event: &str, group: usize| after["hooks"][event][group]["hooks"][0]["args"][1].as_str().unwrap().contains(HOLD_MARK);
+    assert!(held("PermissionRequest", 0));
+    assert!(held("PreToolUse", 1));
+    assert_eq!(after["hooks"]["PreToolUse"][1]["matcher"], "AskUserQuestion");
+    let waiting = &after["hooks"]["PermissionRequest"][0]["hooks"][0];
+    assert!(waiting["args"][1].as_str().unwrap().contains(&format!("-m {HOLD_CURL_S} ")));
+    assert!(waiting["timeout"].as_u64().unwrap() > HOLD_CURL_S, "the hook outlasts its curl");
+    // Every other event posts and goes, as before.
+    for event in EVENTS.iter().filter(|e| **e != "PermissionRequest") {
+        assert!(!held(event, 0), "{event}");
+        assert_eq!(after["hooks"][event][0]["hooks"][0]["timeout"], 10, "{event}");
+    }
+}
+
+#[test]
+fn an_older_buddys_lines_read_as_outdated_until_added_again() {
+    // The lines an older buddy added: one quick handler on every event, the ask included.
+    let mut old = json!({"hooks": {}});
+    for event in EVENTS {
+        old["hooks"][event] = json!([{"hooks": [handler(47_615, Path::new("/tmp/h"))]}]);
+    }
+    assert_eq!(status(&old), Status::Outdated { port: 47_615 });
+    let updated = with_ours(&old, 47_615, Path::new("/tmp/h"));
+    assert_eq!(status(&updated), Status::Present { port: 47_615 });
+    // Control: removing them leaves nothing of ours.
+    assert_eq!(status(&without_ours(&updated)), Status::Absent);
 }
 
 #[test]

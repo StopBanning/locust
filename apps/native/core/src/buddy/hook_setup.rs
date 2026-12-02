@@ -10,6 +10,12 @@ use std::path::{Path, PathBuf};
 
 /// The header every one of our hooks sends; it is also how we recognise our own lines.
 pub const MARK: &str = "X-Locust-Buddy: 1";
+/// The header a hook sends when it waits for the buddy's answer (a permission ask, Claude's question): the listener
+/// holds its reply only for these, so a press on the bubble can answer.
+pub const HOLD_MARK: &str = "X-Locust-Buddy-Hold: 1";
+/// How long a waiting hook's curl lets the buddy hold its reply, in seconds; the hook's own timeout is a little longer,
+/// and the listener lets go a little sooner (`listener::HOLD_FOR`), so the reply always gets back.
+pub const HOLD_CURL_S: u64 = 600;
 
 /// The Claude Code events the buddy listens to.
 pub const EVENTS: [&str; 11] = [
@@ -62,6 +68,27 @@ pub fn handler(port: u16, header_file: &Path) -> Value {
     json!({"type": "command", "command": "/bin/sh", "timeout": 10, "args": ["-c", command]})
 }
 
+/// The handler for a hook that waits for the buddy's answer: the same post, marked [`HOLD_MARK`], with curl allowed to
+/// wait [`HOLD_CURL_S`]. What the buddy answers is the hook's output; an empty answer changes nothing in Claude Code.
+/// With no buddy listening it returns at once, as every handler does.
+pub fn held_handler(port: u16, header_file: &Path) -> Value {
+    let command = format!(
+        "/usr/bin/curl -s -m {HOLD_CURL_S} -X POST -H @'{}' -H '{MARK}' -H '{HOLD_MARK}' -H \"X-Claude-Pid: $PPID\" -H 'Content-Type: application/json' --data-binary @- {URL_START}{port}/claude/hook 2>/dev/null || true",
+        header_file.display()
+    );
+    json!({"type": "command", "command": "/bin/sh", "timeout": HOLD_CURL_S + 10, "args": ["-c", command]})
+}
+
+/// Our groups on one event: one handler each, except that a permission ask waits for the bubble, and `PreToolUse`
+/// has a second, waiting group for Claude's multiple-choice question only.
+pub fn groups_for(event: &str, port: u16, header_file: &Path) -> Vec<Value> {
+    match event {
+        "PermissionRequest" => vec![json!({"hooks": [held_handler(port, header_file)]})],
+        "PreToolUse" => vec![json!({"hooks": [handler(port, header_file)]}), json!({"matcher": "AskUserQuestion", "hooks": [held_handler(port, header_file)]})],
+        _ => vec![json!({"hooks": [handler(port, header_file)]})],
+    }
+}
+
 fn is_ours(handler: &Value) -> bool {
     handler["args"].as_array().is_some_and(|args| args.iter().any(|a| a.as_str().is_some_and(|s| s.contains(MARK))))
 }
@@ -87,7 +114,7 @@ pub fn with_ours(settings: &Value, port: u16, header_file: &Path) -> Value {
         if !groups.is_array() {
             *groups = json!([]);
         }
-        groups.as_array_mut().expect("made an array above").push(json!({"hooks": [handler(port, header_file)]}));
+        groups.as_array_mut().expect("made an array above").extend(groups_for(event, port, header_file));
     }
     out
 }
@@ -132,11 +159,14 @@ pub fn without_ours(settings: &Value) -> Value {
 /// Exactly what [`install`] adds, in words and JSON, for the person to read before they press the button.
 pub fn shown_to_the_person(port: u16, header_file: &Path) -> String {
     let handler = handler(port, header_file);
+    let held = held_handler(port, header_file);
     let command = handler["args"][1].as_str().unwrap_or_default();
+    let waits = held["args"][1].as_str().unwrap_or_default();
     let events = EVENTS.join(", ");
     let json = serde_json::to_string_pretty(&handler).unwrap_or_default();
+    let minutes = HOLD_CURL_S / 60;
     format!(
-        "Locust Buddy will add one hook to each of these Claude Code events in your settings file:\n{events}\n\nEach hook runs this command, which sends the event to Locust Buddy on this computer and does nothing if the buddy is not running:\n{command}\n\nThe hook, as it is written to the file:\n{json}\n\nYour own settings and hooks are not changed, and the buddy can take these lines out again. Your login token is not written to the settings file; it stays in {}.\n",
+        "Locust Buddy will add one hook to each of these Claude Code events in your settings file:\n{events}\n\nEach hook runs this command, which sends the event to Locust Buddy on this computer and does nothing if the buddy is not running:\n{command}\n\nThe hook, as it is written to the file:\n{json}\n\nTwo of them wait for your answer on the bubble, for up to {minutes} minutes: the PermissionRequest hook, and a second PreToolUse hook for Claude's multiple-choice questions only. You can still answer in Claude Code at any time, and whichever comes first counts. They run this command:\n{waits}\n\nYour own settings and hooks are not changed, and the buddy can take these lines out again. Your login token is not written to the settings file; it stays in {}.\n",
         header_file.display()
     )
 }
@@ -147,7 +177,10 @@ pub enum Status {
     Absent,
     /// Every event has exactly one of our handlers, all pointing at this port.
     Present { port: u16 },
-    /// Some of ours, but not one on every event (or a different count, or different ports).
+    /// Ours on every event at one port, but not the lines this buddy adds now (an older buddy's): adding again updates
+    /// them.
+    Outdated { port: u16 },
+    /// Some of ours, but not on every event (or different ports).
     Partly,
 }
 
@@ -160,7 +193,7 @@ fn port_of(handler: &Value) -> Option<u16> {
 
 pub fn status(settings: &Value) -> Status {
     let mut total = 0;
-    let mut every_event_has_one = true;
+    let mut every_event_has_ours = true;
     let mut ports = Vec::new();
     for event in EVENTS {
         let mut here = 0;
@@ -171,20 +204,42 @@ pub fn status(settings: &Value) -> Status {
             }
         }
         total += here;
-        every_event_has_one &= here == 1;
+        every_event_has_ours &= here > 0;
     }
     // Ours on a hooks key that is not one of EVENTS would still be ours.
     let elsewhere = settings["hooks"].as_object().is_some_and(|hooks| {
         hooks.iter().any(|(event, groups)| !EVENTS.contains(&event.as_str()) && groups.as_array().into_iter().flatten().any(|g| ours_in(g) > 0))
     });
-    match (total, every_event_has_one && !elsewhere) {
-        (0, _) if !elsewhere => Status::Absent,
-        (_, true) => match ports.first().copied().flatten() {
-            Some(port) if ports.iter().all(|p| *p == Some(port)) => Status::Present { port },
-            _ => Status::Partly,
-        },
+    if total == 0 && !elsewhere {
+        return Status::Absent;
+    }
+    let one_port = match ports.first().copied().flatten() {
+        Some(port) if ports.iter().all(|p| *p == Some(port)) => Some(port),
+        _ => None,
+    };
+    match (one_port, every_event_has_ours && !elsewhere) {
+        (Some(port), true) => {
+            // Exactly the groups this buddy adds, at that port: anything else of ours is an older install.
+            let ours_now = |event: &str| -> Vec<Value> {
+                settings["hooks"][event].as_array().into_iter().flatten().filter(|g| ours_in(g) > 0).cloned().collect()
+            };
+            let header = header_of(settings).unwrap_or_default();
+            if EVENTS.iter().all(|event| ours_now(event) == groups_for(event, port, Path::new(&header))) {
+                Status::Present { port }
+            } else {
+                Status::Outdated { port }
+            }
+        }
         _ => Status::Partly,
     }
+}
+
+/// The header file our installed lines read, so the lines can be compared with what this buddy would add.
+fn header_of(settings: &Value) -> Option<String> {
+    let hooks = settings["hooks"].as_object()?;
+    let command = hooks.values().flat_map(|g| g.as_array().into_iter().flatten()).flat_map(|g| g["hooks"].as_array().into_iter().flatten()).filter(|h| is_ours(h)).find_map(|h| h["args"][1].as_str())?;
+    let rest = &command[command.find("-H @'")? + 5..];
+    Some(rest[..rest.find('\'')?].to_owned())
 }
 
 /// Reads the settings file: missing means `{}`; anything that is not a JSON object, or keeps `hooks` in a form we

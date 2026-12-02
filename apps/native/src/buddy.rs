@@ -9,9 +9,10 @@ use locust_core::bot_rig::{FaceActivity, BOT_FRAMES_PER_SECOND};
 use locust_core::bot_spec::PetSource;
 use locust_core::buddy::hook_setup::{self, Status};
 use locust_core::buddy::settings::{self, Corner, Look};
+use locust_core::buddy::answer::{self, Buttons};
 use locust_core::buddy::{
-    bubble as bubble_for, changes_from_hook, may_pop, may_speak, new_token, process, speak, spoken_line, start_listener, sweep, voice_clip, Board, Bubble, BuddySettings,
-    BuddyState, Key, StartError, SWEEP_EVERY_MS,
+    bubble as bubble_for, changes_from_hook, may_pop, may_speak, new_token, process, speak, spoken_line, start_holding, sweep, voice_clip, Answer, Ask, AskKind,
+    Board, Bubble, BuddySettings, BuddyState, Change, Key, StartError, SWEEP_EVERY_MS,
 };
 use locust_core::login_item::{HostLoginItemSettings, LoginItem, LoginItemHost, LoginItemQuery};
 use locust_core::pet_motion::{pet_cell_at, pet_next_change_in, pet_state_for, PetCell};
@@ -60,6 +61,16 @@ pub const PILL_W: f32 = 400.0;
 /// The bubble's height: one line of glass, a capsule as Larynx's pill is (Colin, 1 Dec: style A, no close button; Open
 /// opens the session and closes the bubble).
 pub const BUBBLE_H: f32 = 44.0;
+/// The ask card (a bubble grown for buttons): the most lines of a command it shows, its buttons' height, the gap between
+/// options, and its height for an approve or for a question with `n` options. A command too long for these lines never
+/// gets buttons (`answer::SHOWN_MAX`).
+pub const ASK_LINES: usize = 3;
+pub const CARD_BUTTON_H: f32 = 32.0;
+pub const CARD_GAP: f32 = 6.0;
+pub const APPROVE_CARD_H: f32 = 14.0 * 2.0 + CARD_BUTTON_H * 2.0 + 10.0 * 2.0 + 16.0 + ASK_LINES as f32 * 17.0;
+pub fn choose_card_h(n: usize) -> f32 {
+    14.0 * 2.0 + CARD_BUTTON_H + 10.0 * 2.0 + 2.0 * 19.0 + n as f32 * (CARD_BUTTON_H + CARD_GAP)
+}
 pub const GAP: f32 = 8.0;
 /// One row of the list.
 pub const ROW_H: f32 = 40.0;
@@ -113,6 +124,32 @@ pub struct Shown {
     pub key: Key,
     pub state: BuddyState,
     pub bubble: Bubble,
+}
+
+/// An ask Claude Code is waiting on the bubble to answer (spec 6.3): which buttons it gets, the hook's own payload, and
+/// the way back to the hook still waiting on it. Dropped unanswered, the hook hears nothing and Claude Code asks as usual.
+pub struct Held {
+    pub key: Key,
+    pub buttons: Buttons,
+    event: Value,
+    answer: Answer,
+}
+
+impl Held {
+    /// What the person is allowing, exactly as Claude Code asked: the whole command, or the file it changes.
+    pub fn what(&self) -> String {
+        let input = self.event.get("tool_input");
+        let field = |name: &str| input.and_then(|i| i.get(name)).and_then(Value::as_str);
+        field("command").or_else(|| field("file_path")).or_else(|| field("notebook_path")).unwrap_or_default().to_owned()
+    }
+}
+
+/// The person's answer from the bubble.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Choice {
+    Allow,
+    Deny,
+    Option(String),
 }
 
 /// A pet sheet cut into cells: (row, column) to its pixels' size and bytes, and how many rows it has.
@@ -176,6 +213,8 @@ pub struct State {
     voice_turn: usize,
     /// Steps the ghost's rig while it moves, and holds it still once it settles.
     pub(crate) bot_stage: BotStage,
+    /// The asks Claude Code is waiting on the bubble for: at most one a session.
+    pub holds: Vec<Held>,
 }
 
 impl State {
@@ -210,6 +249,7 @@ impl State {
             voice_turn: 0,
             login: None,
             bot_stage: BotStage::default(),
+            holds: Vec::new(),
         }
     }
 
@@ -378,8 +418,39 @@ pub fn pet_cell(state: BuddyState, elapsed_ms: f64, rows: u8, still: bool) -> Pe
 /// Applies one hook post. A change worth a bubble pops one, unless it is quiet; it is said aloud only when that is
 /// switched on too.
 pub fn on_event(s: &mut State, body: Value, pid: Option<i32>, at: &Moment) -> Effects {
+    on_event_held(s, body, pid, at, None)
+}
+
+/// [`on_event`] for a hook that waits on the bubble, with the way back to it. Any newer event from the same session lets
+/// go of what that session was holding (the person answered in Claude Code, or it moved on), except the permission
+/// prompt's own Notification, which only repeats the ask. A held everyday ask keeps its way back for the buttons; any
+/// other is let go of at once, so Claude Code asks as it always does. A held question is an ask of its own: Claude Code
+/// sends it as a tool starting, so it is raised here.
+pub fn on_event_held(s: &mut State, body: Value, pid: Option<i32>, at: &Moment, answer: Option<Answer>) -> Effects {
+    let key = body.get("session_id").and_then(Value::as_str).filter(|id| !id.is_empty()).map(|id| Key { source: locust_core::buddy::Source::ClaudeCode, id: id.to_owned() });
+    let repeats_the_ask = body.get("hook_event_name").and_then(Value::as_str) == Some("Notification");
+    if let Some(key) = &key
+        && !repeats_the_ask
+    {
+        s.holds.retain(|held| &held.key != key);
+    }
+    let held = match (key, answer, answer::buttons_for(&body)) {
+        (Some(key), Some(answer), Some(buttons)) => Some(Held { key, buttons, event: body.clone(), answer }),
+        _ => None,
+    };
+    let mut changes = changes_from_hook(&body, pid);
+    if let Some(Held { key, buttons: Buttons::Choose { question, .. }, .. }) = &held {
+        changes.push(Change::Asked { key: key.clone(), ask: Ask { kind: AskKind::Question, what: question.clone() } });
+    }
+    let effects = on_changes(s, changes, pid, at);
+    // Held only while its bubble shows it: a quiet hour, or a bubble that did not pop, lets go at once.
+    s.holds.extend(held.filter(|held| s.bubble.as_ref().is_some_and(|shown| shown.key == held.key)));
+    effects
+}
+
+fn on_changes(s: &mut State, changes: Vec<Change>, pid: Option<i32>, at: &Moment) -> Effects {
     let mut popped = None;
-    for change in changes_from_hook(&body, pid) {
+    for change in changes {
         if let Some(pop) = s.board.apply(change, at.now_ms) {
             popped = Some(pop);
         }
@@ -423,9 +494,35 @@ fn keep_bubble_current(s: &mut State) {
     }
 }
 
-/// The person pressed Open for `key`: a finished or stuck session has been seen, and its bubble goes. Gives the pid to
-/// bring forward.
+/// The buttons the bubble shows for `key`'s held ask, if it holds one.
+pub fn held<'a>(s: &'a State, key: &Key) -> Option<&'a Held> {
+    s.holds.iter().find(|held| &held.key == key)
+}
+
+/// The person answered `key`'s held ask from the bubble: the reply goes to the hook once, and the ask is let go of either
+/// way. The bubble goes and the session counts as answered; what Claude does next shows on the board.
+pub fn answer_pressed(s: &mut State, key: &Key, choice: Choice) {
+    let Some(at) = s.holds.iter().position(|held| &held.key == key) else { return };
+    let held = s.holds.remove(at);
+    let reply = match (&choice, &held.buttons) {
+        (Choice::Allow, Buttons::Approve) => Some(answer::allow_reply()),
+        (Choice::Deny, Buttons::Approve) => Some(answer::deny_reply()),
+        (Choice::Option(label), Buttons::Choose { .. }) => answer::choice_reply(&held.event, label),
+        _ => None,
+    };
+    let Some(reply) = reply else { return };
+    held.answer.send(reply);
+    s.board.apply(Change::Answered { key: key.clone() }, s.now_ms);
+    if s.bubble.as_ref().is_some_and(|shown| &shown.key == key) {
+        s.bubble = None;
+    }
+    keep_bubble_current(s);
+}
+
+/// The person pressed Open for `key`: a finished or stuck session has been seen, and its bubble goes. A held ask is let
+/// go of, so Claude Code asks there as usual. Gives the pid to bring forward.
 pub fn open_pressed(s: &mut State, key: &Key) -> Option<i32> {
+    s.holds.retain(|held| &held.key != key);
     let pid = s.board.get(key)?.pid;
     s.board.dismiss(key);
     if s.bubble.as_ref().is_some_and(|shown| &shown.key == key) {
@@ -438,6 +535,7 @@ pub fn open_pressed(s: &mut State, key: &Key) -> Option<i32> {
 /// The person pressed the bubble away: it hides, and a finished or stuck session counts as seen.
 pub fn bubble_pressed(s: &mut State) {
     if let Some(shown) = s.bubble.take() {
+        s.holds.retain(|held| held.key != shown.key);
         s.board.dismiss(&shown.key);
     }
 }
@@ -667,7 +765,12 @@ pub fn overlay_size(s: &State) -> (f32, f32) {
     let pet = s.settings.look == Look::Pet;
     let bubble = s.bubble.is_some();
     let line_w = if pet { PET } else { 0.0 } + if bubble { PILL_W + if pet { GAP } else { 0.0 } } else { 0.0 };
-    let line_h = if bubble { BUBBLE_H } else { 0.0 }.max(if pet { PET } else { 0.0 });
+    let bubble_h = match s.bubble.as_ref().and_then(|shown| held(s, &shown.key)).map(|held| &held.buttons) {
+        Some(Buttons::Approve) => APPROVE_CARD_H,
+        Some(Buttons::Choose { options, .. }) => choose_card_h(options.len()),
+        None => BUBBLE_H,
+    };
+    let line_h = if bubble { bubble_h } else { 0.0 }.max(if pet { PET } else { 0.0 });
     let panel_h = match s.panel {
         Panel::None => 0.0,
         // Every session, the empty-list line when there are none, and the setup row.
@@ -732,6 +835,28 @@ fn asking_scene(s: &mut State) {
     scene_event(s, "PermissionRequest", json!({ "tool_name": "Bash", "tool_input": { "command": "npm test -- --watch=false" } }), 5_000);
 }
 
+/// A scene's held hook: the reply end is kept for the life of the process, so the card stays held.
+fn scene_held(s: &mut State, event: &str, extra: Value, at_ms: u64) {
+    let mut body = json!({ "session_id": "scene-1", "cwd": "/Users/you/now-coding", "hook_event_name": event, "transcript_path": "" });
+    if let (Some(body), Some(extra)) = (body.as_object_mut(), extra.as_object()) {
+        body.extend(extra.clone());
+    }
+    let (answer, rx) = Answer::channel();
+    std::mem::forget(rx);
+    on_event_held(s, body, None, &Moment { now_ms: at_ms, minute_of_day: 12 * 60, front_app: None, owner_app: None }, Some(answer));
+}
+
+fn allow_scene(s: &mut State) {
+    scene_event(s, "UserPromptSubmit", json!({}), 1_000);
+    scene_held(s, "PermissionRequest", json!({ "tool_name": "Bash", "tool_input": { "command": "cargo test --release -p locust-core -- buddy" } }), 5_000);
+}
+
+fn question_scene(s: &mut State) {
+    scene_event(s, "UserPromptSubmit", json!({}), 1_000);
+    scene_held(s, "PreToolUse", json!({ "tool_name": "AskUserQuestion", "tool_input": { "questions": [{ "question": "Which test runner should the new suite use?", "header": "Runner", "multiSelect": false,
+        "options": [{ "label": "cargo nextest", "description": "" }, { "label": "cargo test", "description": "" }, { "label": "Both, nextest in CI", "description": "" }] }] } }), 5_000);
+}
+
 fn finished_scene(s: &mut State) {
     scene_event(s, "UserPromptSubmit", json!({}), 1_000);
     scene_event(s, "Stop", json!({ "last_assistant_message": "All 42 tests pass, and the fix is in src/board.rs." }), 1_000 + 4 * 60_000);
@@ -759,6 +884,8 @@ pub fn scenes() -> AppSpec<State> {
         scenes: &[
             ("buddy-idle", idle_scene),
             ("buddy-asking", asking_scene),
+            ("buddy-allow", allow_scene),
+            ("buddy-question", question_scene),
             ("buddy-finished", finished_scene),
             ("buddy-list", list_scene),
             ("buddy-setup", setup_scene),
@@ -1016,10 +1143,10 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
 /// Listens for the hooks on `port`. Each post is queued on the overlay, in the order it arrived, and applied on the UI
 /// thread one at a time; which app is in front and which owns the session are looked up there, as the event is handled.
 fn listen(port: u16, token: &str, feed: OverlayHandle<State>) -> Result<locust_core::buddy::Listening, StartError> {
-    start_listener(port, token, move |body, pid| {
+    start_holding(port, token, move |body, pid, answer| {
         let at = Moment::at(epoch_ms());
         feed.update(move |s, _| {
-            let effects = on_event(s, body, pid, &at);
+            let effects = on_event_held(s, body, pid, &at, answer);
             if let Some(clip) = effects.clip {
                 play(clip, s.settings.volume.gain());
             } else if let Some(line) = effects.speak {
@@ -1098,3 +1225,7 @@ mod buddy_tests;
 #[cfg(test)]
 #[path = "the_buddy_is_locusts_ghost_with_the_computer_face_tests.rs"]
 mod the_buddy_is_locusts_ghost_with_the_computer_face_tests;
+
+#[cfg(test)]
+#[path = "the_bubble_answers_an_everyday_ask_tests.rs"]
+mod the_bubble_answers_an_everyday_ask_tests;
