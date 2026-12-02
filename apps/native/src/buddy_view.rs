@@ -1,7 +1,7 @@
 //! The buddy's overlay: the pet in its corner, the bubble beside it, and the list or the setup panel on the side away
 //! from the screen's edge. The root has no fill, so whatever the parts leave clear stays transparent; only the parts
 //! are hit regions, so clicks anywhere else reach the apps underneath.
-use crate::buddy::{self, Choice, Panel, Shown, State, ASK_LINES, CARD_BUTTON_H, CARD_GAP, BUBBLE_H, BUBBLE_W, PILL_W, GAP, FLOAT_PERIOD_S, FLOAT_RISE, PET_HEADROOM, PET_SIDE_ROOM, GHOST_HUE, GHOST_PLUSH, GHOST_SHAPE, GHOST_SLOT, LIST_MAX_H, PANEL_PAD, PET, PET_KEY, ROW_H, SETUP_H};
+use crate::buddy::{self, Choice, Panel, Shown, State, ASK_LINES, CARD_BUTTON_H, CARD_GAP, BUBBLE_H, BUBBLE_W, PILL_W, GAP, PET_HEADROOM, PET_SIDE_ROOM, GHOST_HUE, GHOST_PLUSH, GHOST_SHAPE, GHOST_SLOT, LIST_MAX_H, PANEL_PAD, PET, PET_KEY, ROW_H, SETUP_H};
 use crate::look::bot_stage::{FaceDrawing, LifeAsk, PresenceDot};
 use crate::look::bots::bot_body::lit_bot_placed;
 use crate::look::bots::{draw_bot_face_shape, draw_bot_shape, BotDrawSpec};
@@ -86,9 +86,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     stack
 }
 
-/// How often the overlay draws the float: 60 a second. At 15 it looked choppy to Colin (2 Dec: "why does this still
-/// feel so low frame so choppy"); 60 is the main screen's rate, and a 240 Hz screen does not get four times the work.
-pub(crate) const FLOAT_FPS: f32 = 60.0;
+/// How often the ghost's rig steps, its float with it (`step_ghost`): 30 a second, Electron's
+/// own drawing beat for its faces (Bot.tsx `DRAWING_BEAT`). At 15 it looked choppy, but what read as choppy was the
+/// pixel snapping (see `pet`); unsnapped, 30 glides, at half the cost of 60.
+pub(crate) const FLOAT_FPS: f32 = 30.0;
 
 /// `@keyframes lcBotFloat` (shell.css:5387 at 3f8b2e0b2), sampled every 10% as Electron steps it, drawn smooth: the
 /// same curve as Home's cover ghost (home_panel.rs `FLOAT_CURVE`).
@@ -101,12 +102,6 @@ pub(crate) const FLOAT_CURVE: &[[f32; 2]] = &[
 fn pet(s: &State, light_theme: bool) -> El {
     let drawing = match (s.pet_image(), s.ghost_activity()) {
         (Some(image), _) => el().size(PET, PET).pixels_fit(image.pixels(), rune::SurfaceFit::Fit),
-        // One fixed key on the floating node, so a rebuild never restarts the float at phase 0.
-        (None, Some(activity)) if s.ghost_floats() => el()
-            .key("buddy-float")
-            .size(PET, PET)
-            .child(ghost(s, activity, light_theme))
-            .looping(rune::LoopSpec::slide(FLOAT_PERIOD_S, [0.0, 0.0], [0.0, -FLOAT_RISE]).easing(rune::Easing::Piecewise(FLOAT_CURVE)).max_fps(FLOAT_FPS)),
         (None, Some(activity)) => ghost(s, activity, light_theme),
         (None, None) => el().size(PET, PET),
     };
@@ -119,19 +114,14 @@ fn pet(s: &State, light_theme: bool) -> El {
 }
 
 /// The ghost on the bot rig, its face a screen: the stage steps it and redraws the drawing the window shows, so a
-/// moving ghost rebuilds nothing. Its presence dot and a waiting face's amber ring are a teammate face's
-/// (`TeammateBot`). Its motion is full, as the face you talk to in the main app, but it moves only while a session
-/// needs the person, and has a moment now and then with nothing to do (`State::ghost_still`); every other mood is still.
+/// moving ghost rebuilds nothing. A waiting face's amber ring is a teammate face's (`TeammateBot`); it wears no
+/// presence dot. It moves as Electron's face does (`State::ghost_still`), its hops a gentle bob unless it needs you.
 fn ghost(s: &State, activity: FaceActivity, light_theme: bool) -> El {
-    let presence = match s.ghost_dot().unwrap_or(activity) {
-        FaceActivity::Working => Some(PresenceDot::Working),
-        FaceActivity::Waiting => Some(PresenceDot::Waiting),
-        FaceActivity::Blocked => Some(PresenceDot::Blocked),
-        _ => None,
-    };
+    // No presence dot: a teammate face's dot is sized for Locust's small faces, and on the buddy's ghost it was a big
+    // white disc (Colin, 2 Dec: "What's the big ass white dot for?"). The face already says it: `>▮` working, red ✕
+    // stuck; a waiting ghost keeps its amber ring, the one that should catch the eye.
+    let presence: Option<PresenceDot> = None;
     let ring = activity == FaceActivity::Waiting;
-    // A presence at its size: at rest it keeps still between a resting teammate face's moments (faceLife.ts), each one a
-    // single wake of the stage's, as Locust's own faces do.
     // At rest, as Electron's teammate face: still between its moments (faceState.ts MOTIONLESS), no breathing drift.
     // Colin, 2 Dec, on the always-live face: "he also has this like breathing motion where he's like throbbing".
     let life = LifeAsk { size: PET, hears: false, live: false };

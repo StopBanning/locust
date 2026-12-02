@@ -312,10 +312,6 @@ impl State {
         (self.pet_since.0 == BuddyState::Ready && self.ghost_activity_at(now_ms) == Some(FaceActivity::Done)).then(|| self.pet_since.1 + DONE_SHOW_MS)
     }
 
-    /// The ghost's presence dot: the board's own mood, whatever face it wears.
-    pub(crate) fn ghost_dot(&self) -> Option<FaceActivity> {
-        self.ghost_activity().map(|_| face_for(self.board.top()))
-    }
 
     /// Whether the ghost is drawn still: while a session is stuck (Electron's blocked face is motionless), and always
     /// when the person asked for less motion. Otherwise it lives as Electron's face does: it jumps while a session
@@ -830,9 +826,11 @@ pub fn next_wake_ms(s: &State, now_ms: u64) -> Option<u64> {
         let elapsed = now_ms.saturating_sub(s.pet_since.1);
         pet_next_change_in(pet_state_for(face_for(top)), elapsed as f64, s.still()).map(|ms| now_ms + (ms.ceil() as u64).max(1))
     });
-    // Only a waiting ghost moves all the time; an idle one's moments are the stage's own few wakes, and the float is
-    // Rune's own loop, which needs no wake. Drawn still, it asks for nothing.
-    let ghost = s.ghost_activity_at(now_ms).filter(|a| *a == FaceActivity::Waiting && !s.ghost_still_at(now_ms)).map(|_| now_ms + GHOST_STEP_MS);
+    // A ghost that jumps (waiting) or floats (every other mood) moves all the time, so it asks for its next step: the
+    // float is stepped with the rig (`step_ghost`), and an idle ghost's stage would otherwise wake only for its moments.
+    // Drawn still, it asks for nothing.
+    let moving = s.ghost_activity_at(now_ms).is_some_and(|a| a == FaceActivity::Waiting || s.ghost_floats()) && !s.ghost_still_at(now_ms);
+    let ghost = moving.then_some(now_ms + GHOST_STEP_MS);
     let done = s.done_ends_at(now_ms).map(|at| at.max(now_ms + 1));
     [sweep, pet, ghost, done].into_iter().flatten().min()
 }
@@ -1218,11 +1216,14 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
 /// True when it drew anything.
 pub(crate) fn step_ghost(s: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
     s.bot_stage.set_awake(s.ghost_awake_until());
-    // In step with the float, which moves on every display frame: stepped at the bot beat's 30, the body moved on the
-    // frames between the float's, and the ghost juddered (Colin, 2 Dec: "it doesn't even look like it's at 15 frames").
+    // 30 steps a second, Electron's drawing beat (`FLOAT_FPS`).
     s.bot_stage.step_at(crate::buddy_view::FLOAT_FPS as f64);
     // Only a ghost that needs you jumps; in every other mood its hops are a gentle bob.
     s.bot_stage.set_grounded(GHOST_SLOT, s.ghost_activity() != Some(FaceActivity::Waiting));
+    // The slow float is stepped with the rig, so the whole ghost moves once a step: as its own loop at the same rate,
+    // the float and the rig took turns, a big step then a small one.
+    let float = s.ghost_floats().then_some((FLOAT_PERIOD_S, f64::from(FLOAT_RISE) * 100.0, crate::buddy_view::FLOAT_CURVE));
+    s.bot_stage.set_float(GHOST_SLOT, float);
     s.bot_stage.poll(clock, s.ghost_still(), true, tx)
 }
 

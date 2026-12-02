@@ -1,6 +1,6 @@
 use super::*;
 use crate::buddy_view::drawn_ghost;
-use crate::look::bot_stage::{FaceDrawing, PresenceDot};
+use crate::look::bot_stage::FaceDrawing;
 use locust_core::bot_spec::BotFace;
 
 /// Some afternoon in 2027, as milliseconds since the Unix epoch.
@@ -120,17 +120,17 @@ fn a_chosen_pet_still_wins_over_the_ghost() {
 #[test]
 fn each_board_state_puts_the_ghost_in_its_mood() {
     let cases = [
-        (BuddyState::NeedsYou, FaceActivity::Waiting, Some(PresenceDot::Waiting), true),
-        (BuddyState::Blocked, FaceActivity::Blocked, Some(PresenceDot::Blocked), false),
+        (BuddyState::NeedsYou, FaceActivity::Waiting, None, true),
+        (BuddyState::Blocked, FaceActivity::Blocked, None, false),
         (BuddyState::Ready, FaceActivity::Done, None, false),
-        (BuddyState::Working, FaceActivity::Working, Some(PresenceDot::Working), false),
+        (BuddyState::Working, FaceActivity::Working, None, false),
         (BuddyState::Idle, FaceActivity::Idle, None, false),
     ];
     for (state, activity, dot, ringed) in cases {
         let rt = runtime(in_state(state));
         assert_eq!(rt.state.bot_stage.desired_activity(GHOST_SLOT), Some(activity), "{state:?}");
         let Some((FaceDrawing::Bot { presence, ring, .. }, _)) = drawn_ghost() else { panic!("{state:?}: no ghost") };
-        assert_eq!((presence, ring), (dot, ringed), "{state:?}: the teammate face's dot, and the amber ring only when it waits");
+        assert_eq!((presence, ring), (dot, ringed), "{state:?}: no presence dot (the face says it), and the amber ring only when it waits");
     }
 }
 
@@ -139,12 +139,16 @@ fn a_finish_shows_its_happy_eyes_for_a_few_seconds_then_rests_and_blinks() {
     // Colin, 2 Dec: the eyes never blinked, as a finished session held Done's face still for as long as it was Ready.
     let mut rt = runtime(in_state(BuddyState::Ready));
     assert_eq!(rt.state.bot_stage.desired_activity(GHOST_SLOT), Some(FaceActivity::Done));
-    assert_eq!(next_wake_ms(&rt.state, T0 + 100), Some(T0 + DONE_SHOW_MS), "one wake, when the happy eyes end");
+    assert_eq!(rt.state.done_ends_at(T0 + 100), Some(T0 + DONE_SHOW_MS), "a wake when the happy eyes end");
     rt.update(|s, _| s.now_ms = T0 + DONE_SHOW_MS);
     rt.frame(0.0);
     assert_eq!(rt.state.bot_stage.desired_activity(GHOST_SLOT), Some(FaceActivity::Idle));
     assert_eq!(rt.state.ghost_awake_until(), Some(f64::INFINITY), "resting, it has its moments");
-    assert_eq!(next_wake_ms(&rt.state, T0 + DONE_SHOW_MS), None, "and asks for no frames of its own");
+    assert_eq!(rt.state.done_ends_at(T0 + DONE_SHOW_MS), None, "and the happy eyes' wake is spent");
+    // It still floats, so it asks for its next step; held still, nothing at all.
+    assert_eq!(next_wake_ms(&rt.state, T0 + DONE_SHOW_MS), Some(T0 + DONE_SHOW_MS + GHOST_STEP_MS));
+    rt.state.reduced_motion.set(true);
+    assert_eq!(next_wake_ms(&rt.state, T0 + DONE_SHOW_MS), None);
 }
 
 #[test]
@@ -153,8 +157,6 @@ fn a_working_ghost_bobs_and_looks_about_as_electrons_does() {
     let mut rt = runtime(in_state(BuddyState::Working));
     assert_eq!(rt.state.bot_stage.desired_activity(GHOST_SLOT), Some(FaceActivity::Working));
     assert!(!rt.state.ghost_still());
-    let Some((FaceDrawing::Bot { presence, .. }, _)) = drawn_ghost() else { panic!("no ghost") };
-    assert_eq!(presence, Some(PresenceDot::Working));
     assert_eq!(rt.state.ghost_awake_until(), Some(f64::INFINITY));
     assert_eyes_live_and_body_holds(&mut rt);
 }
@@ -172,13 +174,15 @@ fn only_a_ghost_that_needs_you_jumps() {
         }
         top
     };
+    // A gentle bob of a few units, on the float's slow rise (6 view units, 1.1 a pose unit).
+    let float = f64::from(FLOAT_RISE) * 100.0 / 1.1;
     for state in [BuddyState::Working, BuddyState::Idle, BuddyState::Ready] {
         let lift = lowest(state);
-        assert!(lift > -8.0, "{state:?} lifted {lift} units: it hopped");
+        assert!(lift > -(8.0 + float), "{state:?} lifted {lift} units: it hopped");
     }
-    // Control: a ghost that needs you jumps well up.
+    // Control: a ghost that needs you jumps well up, and does not float.
     let lift = lowest(BuddyState::NeedsYou);
-    assert!(lift < -10.0, "a waiting ghost lifted only {lift}");
+    assert!(lift < -20.0, "a waiting ghost lifted only {lift}");
 }
 
 #[test]
@@ -202,15 +206,37 @@ fn only_a_stuck_ghost_keeps_still() {
 fn a_ghost_with_nothing_to_do_has_a_moment_now_and_then_and_rests_between() {
     // Electron's resting face (faceState.ts MOTIONLESS): still, with a moment now and then (a blink, a look, a tilt).
     // Colin, 2 Dec, on the always-live face's breathing: "he's like throbbing".
+    // It floats all the while (the stage steps it for that), but its face holds between moments.
     let mut rt = runtime(in_state(BuddyState::Idle));
     assert!(!rt.state.ghost_still());
     assert_eq!(rt.state.ghost_awake_until(), Some(f64::INFINITY));
-    let t = step(&mut rt, 0.0, 6.0);
-    assert_eq!(rt.state.bot_stage.wake_count(), 0, "nothing drawn in the first quiet seconds");
-    step(&mut rt, t, 24.0);
-    let woke = rt.state.bot_stage.wake_count();
-    assert!(woke > 0, "a moment came and was drawn");
-    assert!(woke < 300, "{woke} frames: it rests between moments");
+    let face = |rt: &rune::Runtime<State>| {
+        let p = rt.state.bot_stage.drawn_pose(GHOST_SLOT).expect("a ghost");
+        [p.look_x, p.look_y, p.blink_l, p.blink_r, p.roll, p.breath].map(|v| (v * 1000.0).round() as i64)
+    };
+    let (mut faces, mut heights) = (Vec::new(), Vec::new());
+    let mut t = 0.0;
+    for _ in 0..12 {
+        t = step(&mut rt, t, 0.5);
+        faces.push(face(&rt));
+        heights.push((body_drawn(&rt).0[1] * 100.0).round() as i64);
+    }
+    faces.dedup();
+    assert_eq!(faces.len(), 1, "the face holds in the first quiet seconds: {faces:?}");
+    heights.sort_unstable();
+    heights.dedup();
+    assert!(heights.len() >= 4, "while its body floats: {heights:?}");
+    let rest = faces[0];
+    let mut moments = 0;
+    let mut was_rest = true;
+    while t < 30.0 {
+        t = step(&mut rt, t, 1.0 / 30.0);
+        let is_rest = face(&rt) == rest;
+        moments += usize::from(was_rest && !is_rest);
+        was_rest = is_rest;
+    }
+    assert!(moments > 0, "a moment came and was drawn");
+    assert!(moments < 20, "{moments} moments in 24 s: it rests between them");
     // Control: asked for less motion, an idle ghost has no moments at all.
     let s = in_state(BuddyState::Idle);
     s.reduced_motion.set(true);

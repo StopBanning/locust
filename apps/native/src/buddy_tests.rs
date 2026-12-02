@@ -269,8 +269,11 @@ fn an_idle_buddy_schedules_nothing() {
     bubble_pressed(&mut s);
     assert_eq!(state_of(&s, "ready-one"), Some(BuddyState::Ready));
     assert_eq!(state_of(&s, SESSION), Some(BuddyState::Idle));
+    // The ghost floats, so it asks for its next step; asked for less motion it holds still, and nothing is scheduled.
+    assert_eq!(next_wake_ms(&s, T0 + 70_000), Some(T0 + 70_000 + GHOST_STEP_MS));
+    s.reduced_motion.set(true);
     assert_eq!(next_wake_ms(&s, T0 + 70_000), None);
-    // Control: one Working session wakes the helper for the next sweep.
+    // Control: one Working session wakes the helper for the next sweep (still held still, so the sweep alone).
     on_event(&mut s, as_session(PROMPT, "working-one", "/Users/you/web"), None, &at(T0 + 70_000, NOON));
     assert_eq!(next_wake_ms(&s, T0 + 70_000), Some(T0 + 70_000 + SWEEP_EVERY_MS));
 }
