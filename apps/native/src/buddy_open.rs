@@ -20,6 +20,47 @@ pub fn owner_app(pid: i32, parent: &dyn Fn(i32) -> Option<i32>, is_app: &dyn Fn(
     None
 }
 
+/// Whether `id` is a plain session id (hex and dashes, the length of a UUID), safe to search for and to put in a link.
+fn plain_id(id: &str) -> bool {
+    id.len() == 36 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+}
+
+/// The Claude app's link to the chat a Claude Code session runs in (its Code tab), found in the app's own session files
+/// under `root` (`<root>/<account>/<org>/local_<id>.json`, each holding the session's `cliSessionId`, or the one it last
+/// answered as after a resume). `None` for a session run in a terminal, or an id that is not a plain one. Only the two
+/// id fields are matched, exactly, and the chat's id is the file's own name: nothing else in those files is read.
+pub fn chat_link_in(root: &std::path::Path, cli_session_id: &str) -> Option<String> {
+    if !plain_id(cli_session_id) {
+        return None;
+    }
+    let needles = [format!(r#""cliSessionId":"{cli_session_id}""#), format!(r#""lastAssistantCliSessionId":"{cli_session_id}""#)];
+    let chat_of = |name: &str| name.strip_suffix(".json").filter(|chat| chat.strip_prefix("local_").is_some_and(plain_id)).map(str::to_owned);
+    for account in std::fs::read_dir(root).ok()?.flatten() {
+        for org in std::fs::read_dir(account.path()).into_iter().flatten().flatten() {
+            for file in std::fs::read_dir(org.path()).into_iter().flatten().flatten() {
+                let name = file.file_name();
+                let Some(chat) = name.to_str().and_then(chat_of) else { continue };
+                let Ok(bytes) = std::fs::read(file.path()) else { continue };
+                if needles.iter().any(|n| bytes.windows(n.len()).any(|w| w == n.as_bytes())) {
+                    return Some(format!("claude://claude.ai/epitaxy/{chat}"));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// [`chat_link_in`] in the Claude app's own folder.
+pub fn chat_link(cli_session_id: &str) -> Option<String> {
+    let home = std::env::var_os("HOME")?;
+    chat_link_in(&std::path::Path::new(&home).join("Library/Application Support/Claude/claude-code-sessions"), cli_session_id)
+}
+
+/// Opens a link the Claude app answers (`claude://`), with the system's `open`, the link one argument, no shell.
+pub fn open_link(link: &str) -> bool {
+    link.starts_with("claude://") && std::process::Command::new("/usr/bin/open").arg(link).status().is_ok_and(|s| s.success())
+}
+
 /// [`owner_app`] with the real process table and the real list of running applications.
 pub fn owner_of(pid: i32) -> Option<i32> {
     owner_app(pid, &locust_core::buddy::process::parent, &is_app)
@@ -102,3 +143,7 @@ pub fn bring_forward(_pid: i32) -> bool {
 pub fn front_app() -> Option<i32> {
     None
 }
+
+#[cfg(test)]
+#[path = "open_goes_to_that_exact_chat_tests.rs"]
+mod open_goes_to_that_exact_chat_tests;

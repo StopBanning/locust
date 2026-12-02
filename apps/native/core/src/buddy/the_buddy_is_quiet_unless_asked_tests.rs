@@ -88,6 +88,7 @@ fn settings_come_back_as_they_were_saved() {
         corner: Corner::TopLeft,
         pet: Some(("codex".into(), "dewey".into())),
         speak: true,
+        volume: Volume::Quiet,
         quiet: Some(Quiet { from_min: 23 * 60 + 30, to_min: 6 * 60 + 15 }),
         port: 50_123,
     };

@@ -1,6 +1,6 @@
 use super::*;
 use locust_core::buddy::hook_setup::with_ours;
-use locust_core::buddy::settings::{QUIET_DEFAULT, Quiet};
+use locust_core::buddy::settings::{QUIET_DEFAULT, Quiet, Volume};
 use locust_core::buddy::{row_line, spoken_line, Bubble, Session, Source};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -268,6 +268,10 @@ fn an_idle_buddy_schedules_nothing() {
     bubble_pressed(&mut s);
     assert_eq!(state_of(&s, "ready-one"), Some(BuddyState::Ready));
     assert_eq!(state_of(&s, SESSION), Some(BuddyState::Idle));
+    // No sweep and no pet timer: the only wake left is the ghost's own float (Ready only floats), and held still it
+    // asks for none at all.
+    assert_eq!(next_wake_ms(&s, T0 + 70_000), Some(T0 + 70_000 + FLOAT_STEP_MS));
+    s.reduced_motion.set(true);
     assert_eq!(next_wake_ms(&s, T0 + 70_000), None);
     // Control: one Working session wakes the helper for the next sweep.
     on_event(&mut s, as_session(PROMPT, "working-one", "/Users/you/web"), None, &at(T0 + 70_000, NOON));
@@ -426,6 +430,15 @@ fn a_row_pick_acts_like_open_on_that_session() {
     assert_eq!(state_of(&s, SESSION), Some(BuddyState::Idle));
     // Control: a row that is not there changes nothing.
     assert_eq!(dot_picked(&mut s, "row:9", None), DotEffect::Nothing);
+    // Voice volume steps a level each pick, never above the file as recorded, and comes round again.
+    let start = s.settings.volume;
+    let mut heard = vec![];
+    for _ in 0..3 {
+        assert_eq!(dot_picked(&mut s, "volume", None), DotEffect::Nothing);
+        heard.push(s.settings.volume.gain());
+    }
+    assert_eq!(heard, [0.3, 0.6, 1.0]);
+    assert_eq!(s.settings.volume, start);
     assert_eq!(dot_picked(&mut s, "setup", None), DotEffect::Nothing);
     assert_eq!(s.panel, Panel::Setup);
 }
@@ -434,15 +447,19 @@ fn a_row_pick_acts_like_open_on_that_session() {
 fn the_menu_lists_each_session_then_the_switches() {
     let s = busy_state(1);
     let menu = dot_menu(&s.board, &s.settings, Some(false), &Status::Absent);
-    assert_eq!(ids(&menu), ["row:0", "row:1", "pet", "corner", "speak", "quiet", "login", "setup", "quit"]);
+    assert_eq!(ids(&menu), ["row:0", "row:1", "pet", "corner", "speak", "volume", "quiet", "login", "setup", "quit"]);
     let checked = |id: &str| menu.iter().find(|item| item.id == id).unwrap().checked;
     assert!(checked("pet"));
+    let label = |menu: &[DotItem], id: &str| menu.iter().find(|item| item.id == id).unwrap().label.clone();
+    assert_eq!(label(&menu, "volume"), "Voice volume: Full");
     // Control: spoken alerts, quiet hours and start at login are off to begin with, and on once they are.
     assert!(!checked("speak") && !checked("quiet") && !checked("login"));
     let on = BuddySettings { speak: true, quiet: Some(QUIET_DEFAULT), look: Look::DotOnly, ..BuddySettings::default() };
     let menu = dot_menu(&s.board, &on, Some(true), &Status::Absent);
     let checked = |id: &str| menu.iter().find(|item| item.id == id).unwrap().checked;
     assert!(checked("speak") && checked("quiet") && checked("login") && !checked("pet"));
+    let quiet = BuddySettings { volume: Volume::Quiet, ..BuddySettings::default() };
+    assert_eq!(label(&dot_menu(&s.board, &quiet, Some(false), &Status::Absent), "volume"), "Voice volume: Quiet");
     assert_eq!(menu[0].label, row_line(s.board.rows()[0]));
     // With nothing on the board there are only the switches.
     assert_eq!(ids(&dot_menu(&Board::new(), &BuddySettings::default(), Some(false), &Status::Absent))[0], "pet");

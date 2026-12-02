@@ -74,12 +74,12 @@ pub fn voice_clip(dir: &Path, state: &BuddyState, turn: usize) -> Option<PathBuf
 
 /// The command that plays a recorded line on this platform, or `None` where the buddy does not speak. The path is one
 /// argument and never goes through a shell.
-pub fn play_command(platform: &str, clip: &Path) -> Option<Command> {
+pub fn play_command(platform: &str, clip: &Path, gain: f32) -> Option<Command> {
     if platform != "macos" {
         return None;
     }
     let mut command = Command::new("/usr/bin/afplay");
-    command.arg(clip);
+    command.arg("-v").arg(format!("{gain}")).arg(clip);
     Some(command)
 }
 

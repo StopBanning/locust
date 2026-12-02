@@ -30,6 +30,46 @@ pub struct Quiet {
     pub to_min: u16,
 }
 
+/// How loud the buddy plays its voice folder's lines: the gain `afplay -v` takes, 1 being the file as recorded. Levels
+/// only go down from the file: afplay's volume tops out at 1, so a line is made loud enough in the file itself.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Volume {
+    Quiet,
+    Medium,
+    Full,
+}
+
+impl Volume {
+    pub fn gain(self) -> f32 {
+        match self {
+            Volume::Quiet => 0.3,
+            Volume::Medium => 0.6,
+            Volume::Full => 1.0,
+        }
+    }
+
+    /// The next level the menu steps to: full, quiet, medium, round again.
+    pub fn next(self) -> Volume {
+        match self {
+            Volume::Full => Volume::Quiet,
+            Volume::Quiet => Volume::Medium,
+            Volume::Medium => Volume::Full,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Volume::Quiet => "quiet",
+            Volume::Medium => "medium",
+            Volume::Full => "full",
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Volume> {
+        [Volume::Quiet, Volume::Medium, Volume::Full].into_iter().find(|v| v.name() == name)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct BuddySettings {
     pub look: Look,
@@ -37,13 +77,15 @@ pub struct BuddySettings {
     /// (source, id) as the pet library names a pet.
     pub pet: Option<(String, String)>,
     pub speak: bool,
+    /// How loud recorded lines play (Colin, 1 Dec: "a volume slider ... It's a little low").
+    pub volume: Volume,
     pub quiet: Option<Quiet>,
     pub port: u16,
 }
 
 impl Default for BuddySettings {
     fn default() -> Self {
-        BuddySettings { look: Look::Pet, corner: Corner::BottomRight, pet: None, speak: false, quiet: None, port: DEFAULT_PORT }
+        BuddySettings { look: Look::Pet, corner: Corner::BottomRight, pet: None, speak: false, volume: Volume::Full, quiet: None, port: DEFAULT_PORT }
     }
 }
 
@@ -112,6 +154,7 @@ fn from_json(value: &Value) -> BuddySettings {
         corner: field("corner").and_then(Value::as_str).and_then(Corner::from_name).unwrap_or(default.corner),
         pet: field("pet").and_then(pet_from_json),
         speak: field("speak").and_then(Value::as_bool).unwrap_or(default.speak),
+        volume: field("volume").and_then(Value::as_str).and_then(Volume::from_name).unwrap_or(default.volume),
         quiet: field("quiet").and_then(quiet_from_json),
         port: field("port").and_then(Value::as_u64).filter(|port| (1..=u64::from(u16::MAX)).contains(port)).map_or(default.port, |port| port as u16),
     }
@@ -134,6 +177,7 @@ pub fn save(store: &Store, settings: &BuddySettings) -> Result<(), String> {
     object.insert("corner".into(), json!(settings.corner.name()));
     object.insert("pet".into(), settings.pet.as_ref().map_or(Value::Null, |(source, id)| json!({ "source": source, "id": id })));
     object.insert("speak".into(), json!(settings.speak));
+    object.insert("volume".into(), json!(settings.volume.name()));
     object.insert("quiet".into(), settings.quiet.map_or(Value::Null, |q| json!({ "from": q.from_min, "to": q.to_min })));
     object.insert("port".into(), json!(settings.port));
     store.save_json(FILE, &Value::Object(object))

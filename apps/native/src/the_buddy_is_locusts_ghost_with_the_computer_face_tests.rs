@@ -110,7 +110,8 @@ fn a_finish_shows_its_happy_eyes_still_for_as_long_as_it_is_ready() {
     let mut rt = runtime(in_state(BuddyState::Ready));
     assert_eq!(rt.state.bot_stage.desired_activity(GHOST_SLOT), Some(FaceActivity::Done));
     assert!(rt.state.ghost_still());
-    assert_eq!(next_wake_ms(&rt.state, T0 + 100), None, "a finish schedules nothing");
+    // It only floats: redrawn at the float's slow rate, never the rig's.
+    assert_eq!(next_wake_ms(&rt.state, T0 + 100), Some(T0 + 100 + FLOAT_STEP_MS), "a finish only floats");
     step(&mut rt, 0.0, 3.0);
     assert_eq!(rt.state.bot_stage.wake_count(), 0, "the stage asked for no frame");
     // Long after, it still wears Done: it no longer falls back to Idle.
@@ -123,7 +124,7 @@ fn a_finish_shows_its_happy_eyes_still_for_as_long_as_it_is_ready() {
 }
 
 #[test]
-fn only_a_ghost_that_needs_the_person_moves() {
+fn a_busy_ghost_holds_its_rig_still_and_only_an_idle_or_waiting_one_moves() {
     for state in [BuddyState::Working, BuddyState::Blocked, BuddyState::Ready] {
         let mut rt = runtime(in_state(state));
         assert!(rt.state.ghost_still(), "{state:?}");
@@ -131,9 +132,9 @@ fn only_a_ghost_that_needs_the_person_moves() {
         assert_eq!(rt.state.bot_stage.wake_count(), 0, "{state:?}: the stage asked for no frame");
         assert_ne!(next_wake_ms(&rt.state, T0 + 2_000), Some(T0 + 2_000 + GHOST_STEP_MS), "{state:?}: no ghost frame");
     }
-    // An idle board asks for no ghost frames of its own: its moments are the stage's few wakes.
+    // An idle ghost's eyes are alive: the overlay draws only when woken, so it asks for frames at the rig's rate.
     let rt = runtime(in_state(BuddyState::Idle));
-    assert_eq!(next_wake_ms(&rt.state, T0), None);
+    assert_eq!(next_wake_ms(&rt.state, T0), Some(T0 + GHOST_STEP_MS));
     // Control: Needs you, the ghost jumps at the rig's full rate.
     let mut rt = runtime(in_state(BuddyState::NeedsYou));
     assert_eq!(next_wake_ms(&rt.state, T0), Some(T0 + GHOST_STEP_MS));
@@ -142,20 +143,21 @@ fn only_a_ghost_that_needs_the_person_moves() {
 }
 
 #[test]
-fn a_ghost_with_nothing_to_do_has_a_moment_now_and_then_and_rests_between() {
-    // Colin, 1 Dec: "latent motion and blinking, and only make him super distracting when he needs to be".
+fn a_ghost_with_nothing_to_do_keeps_its_eyes_alive_and_blinks() {
+    // Colin, 1 Dec: "There's like stuff the eyes do. There is latent motion". Electron's unpaused <Bot> steps its rig on
+    // every frame (Bot.tsx 2005-2045): blinks every 2.2-4.8 s, drift and gaze, with face_life's moments on top.
     let mut rt = runtime(in_state(BuddyState::Idle));
     assert!(!rt.state.ghost_still());
     assert_eq!(rt.state.ghost_awake_until(), Some(f64::INFINITY));
-    // The first moment comes a whole gap after it is at rest (7-14 s at full motion), never as it gets there.
-    let t = step(&mut rt, 0.0, 6.0);
-    assert_eq!(rt.state.bot_stage.wake_count(), 0, "nothing drawn in the first quiet seconds");
-    step(&mut rt, t, 24.0);
-    let woke = rt.state.bot_stage.wake_count();
-    assert!(woke > 0, "a moment came and was drawn");
-    // Between moments it rests: far fewer frames than a ghost that moves all the time (24 s at 30 fps is 720).
-    assert!(woke < 240, "{woke} frames: it rests between moments");
-    // Control: asked for less motion, an idle ghost has no moments at all.
+    let mut t = 0.0;
+    let mut blinked = false;
+    while t < 8.0 {
+        t = step(&mut rt, t, 1.0 / 30.0);
+        blinked |= rt.state.bot_stage.last_blinking(GHOST_SLOT).unwrap_or(false);
+    }
+    assert!(blinked, "the idle ghost blinked in 8 s");
+    assert!(rt.state.bot_stage.wake_count() > 120, "its rig stepped on: {} frames", rt.state.bot_stage.wake_count());
+    // Control: asked for less motion, an idle ghost is not awake and keeps still.
     let s = in_state(BuddyState::Idle);
     s.reduced_motion.set(true);
     assert!(s.ghost_still());
@@ -211,8 +213,17 @@ fn the_ghost_wears_a_body_lit_like_electrons_and_relights_it_only_when_it_moves(
     let mut rt = runtime(in_state(BuddyState::Idle));
     let warps = rt.state.bot_stage.body_warps(GHOST_SLOT);
     assert!(warps >= 1, "the ghost's face is laid over a lit body");
-    // A still ghost keeps the picture it has.
+    // An idle ghost is latently alive (Electron's unpaused `<Bot>`): it breathes, so its body follows.
     step(&mut rt, 0.0, 1.0);
+    assert!(rt.state.bot_stage.body_warps(GHOST_SLOT) > warps, "an idle ghost breathes");
+    // Asked for less motion, it holds still and keeps the picture it has.
+    let s = in_state(BuddyState::Idle);
+    s.reduced_motion.set(true);
+    let mut rt = runtime(s);
+    rt.set_system_reduced_motion(true);
+    let t = step(&mut rt, 0.0, 0.5);
+    let warps = rt.state.bot_stage.body_warps(GHOST_SLOT);
+    step(&mut rt, t, 1.0);
     assert_eq!(rt.state.bot_stage.body_warps(GHOST_SLOT), warps, "a still body is not re-lit");
     // Control: a ghost that needs the person jumps, and its body is warped as it moves.
     let mut rt = runtime(in_state(BuddyState::NeedsYou));

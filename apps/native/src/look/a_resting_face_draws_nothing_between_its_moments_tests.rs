@@ -20,7 +20,7 @@ fn face(stage: &BotStage, activity: FaceActivity, size: f32, hears: bool, screen
         screen,
         false,
         false,
-        LifeAsk { size, hears },
+        LifeAsk { size, hears, live: false },
     );
 }
 
@@ -232,6 +232,7 @@ fn the_face_you_type_to_listens_and_stops_four_seconds_after_the_last_key() {
         LifeAsk {
             size: 56.0,
             hears: false,
+            live: false,
         },
     );
     other.note_typing();
@@ -262,6 +263,7 @@ fn at_work(motion: BotMotionLevel, seconds: f64) -> AtWork {
         LifeAsk {
             size: 56.0,
             hears: false,
+            live: false,
         },
     );
     let (mut keys, mut boots, mut steps) = (Vec::new(), Vec::new(), Vec::new());

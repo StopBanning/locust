@@ -41,10 +41,13 @@ fn only_sound_files_count_and_a_missing_folder_falls_back_to_the_spoken_line() {
 }
 
 #[test]
-fn a_clip_plays_through_afplay_as_one_argument_and_only_on_a_mac() {
+fn a_clip_plays_through_afplay_as_one_argument_at_its_volume_and_only_on_a_mac() {
     let clip = Path::new("/tmp/voice/needs-you/a line.wav");
-    let command = play_command("macos", clip).unwrap();
+    let command = play_command("macos", clip, 0.6).unwrap();
     assert_eq!(command.get_program(), "/usr/bin/afplay");
-    assert_eq!(command.get_args().collect::<Vec<_>>(), [clip.as_os_str()]);
-    assert!(play_command("linux", clip).is_none());
+    assert_eq!(command.get_args().collect::<Vec<_>>(), [std::ffi::OsStr::new("-v"), std::ffi::OsStr::new("0.6"), clip.as_os_str()]);
+    // Control: full, the file as recorded, is a gain of 1.
+    let command = play_command("macos", clip, 1.0).unwrap();
+    assert_eq!(command.get_args().nth(1), Some(std::ffi::OsStr::new("1")));
+    assert!(play_command("linux", clip, 1.0).is_none());
 }

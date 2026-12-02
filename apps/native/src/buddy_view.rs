@@ -91,7 +91,11 @@ pub(crate) const FLOAT_CURVE: &[[f32; 2]] = &[
 fn pet(s: &State, light_theme: bool) -> El {
     let drawing = match (s.pet_image(), s.ghost_activity()) {
         (Some(image), _) => el().size(PET, PET).pixels_fit(image.pixels(), rune::SurfaceFit::Fit),
-        (None, Some(activity)) if s.ghost_floats() => ghost(s, activity, light_theme)
+        // One fixed key on the floating node, so a rebuild never restarts the float at phase 0.
+        (None, Some(activity)) if s.ghost_floats() => el()
+            .key("buddy-float")
+            .size(PET, PET)
+            .child(ghost(s, activity, light_theme))
             .looping(rune::LoopSpec::slide(FLOAT_PERIOD_S, [0.0, 0.0], [0.0, -FLOAT_RISE]).easing(rune::Easing::Piecewise(FLOAT_CURVE))),
         (None, Some(activity)) => ghost(s, activity, light_theme),
         (None, None) => el().size(PET, PET),
@@ -111,8 +115,10 @@ fn ghost(s: &State, activity: FaceActivity, light_theme: bool) -> El {
         _ => None,
     };
     let ring = activity == FaceActivity::Waiting;
-    // A presence at its size: with nothing to do it has a resting teammate face's moments (faceLife.ts).
-    let life = LifeAsk { size: PET, hears: false };
+    // A presence at its size, live: while it is awake (idle, motion not reduced: `State::ghost_awake_until`) its rig steps
+    // on as an unpaused `<Bot>` does (Bot.tsx 2005-2045), so it blinks, drifts and looks about, with a resting
+    // teammate face's moments on top (faceLife.ts).
+    let life = LifeAsk { size: PET, hears: false, live: true };
     let snap = s.bot_stage.snapshot_bot_living(GHOST_SLOT, GHOST_SHAPE, activity, None, BotMotionLevel::Full, true, GHOST_PLUSH, s.ghost_still(), life);
     let face = BotFace::Eyes;
     let spec = BotDrawSpec { shape: GHOST_SHAPE, face, hue: GHOST_HUE, size: PET, light_theme, presence, ring, snap: &snap };

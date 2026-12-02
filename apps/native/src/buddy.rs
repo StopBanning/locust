@@ -50,6 +50,9 @@ pub const FLOAT_RISE: f32 = 0.06;
 /// One step of the ghost's rig while it moves, in milliseconds: the rig's full rate, as the face you are talking to has
 /// in the main app (Electron `DRAWING_BEAT`, 30 a second; the side faces' 15 read choppy at the buddy's size).
 const GHOST_STEP_MS: u64 = (1000.0 / BOT_FRAMES_PER_SECOND) as u64;
+/// How often a ghost that only floats (its rig drawn still) is redrawn: its 6% bob over 1.9 s moves well under a point a
+/// frame at ten frames a second, so it reads smooth without the rig's full rate.
+pub(crate) const FLOAT_STEP_MS: u64 = 100;
 /// The bubble's and the panels' width, in points.
 pub const BUBBLE_W: f32 = 320.0;
 /// The bubble's widest: one line of glass hugs its words up to this, and they are cut short past it.
@@ -474,9 +477,13 @@ pub fn open_in_app(s: &mut State, key: &Key, owner: &dyn Fn(i32) -> Option<i32>,
     false
 }
 
-/// The Open button and a list row: [`open_in_app`] with the real process table and applications.
+/// The Open button and a list row: [`open_in_app`] with the real process table and applications. A session in the
+/// Claude app's Code tab opens at its own chat (Colin, 1 Dec: "actually open the chat that the bubble is for as opposed
+/// to just opening Claude Code"); one in a terminal brings its app forward, as before.
 pub fn open_session(s: &mut State, key: &Key) {
-    open_in_app(s, key, &buddy_open::owner_of, &buddy_open::bring_forward);
+    let id = key.id.clone();
+    let bring = move |pid: i32| buddy_open::chat_link(&id).is_some_and(|link| buddy_open::open_link(&link)) || buddy_open::bring_forward(pid);
+    open_in_app(s, key, &buddy_open::owner_of, &bring);
 }
 
 /// The list's last row: what setting up Claude Code adds, for the person to read. Nothing is written. Where Claude
@@ -681,9 +688,15 @@ pub fn next_wake_ms(s: &State, now_ms: u64) -> Option<u64> {
         let elapsed = now_ms.saturating_sub(s.pet_since.1);
         pet_next_change_in(pet_state_for(face_for(top)), elapsed as f64, s.still()).map(|ms| now_ms + (ms.ceil() as u64).max(1))
     });
-    // Only a waiting ghost moves all the time; an idle one's moments are the stage's own few wakes, and drawn still it
-    // asks for nothing.
-    let ghost = s.ghost_activity_at(now_ms).filter(|a| *a == FaceActivity::Waiting && !s.ghost_still_at(now_ms)).map(|_| now_ms + GHOST_STEP_MS);
+    // The overlay draws only when woken, so a ghost that moves (a waiting one's jump, an idle one's living eyes) asks for
+    // its next frame at the rig's rate, one that only floats at the float's; drawn still and not floating, nothing.
+    let ghost = s.ghost_activity_at(now_ms).and_then(|_| {
+        if !s.ghost_still_at(now_ms) {
+            Some(now_ms + GHOST_STEP_MS)
+        } else {
+            s.ghost_floats().then_some(now_ms + FLOAT_STEP_MS)
+        }
+    });
     [sweep, pet, ghost].into_iter().flatten().min()
 }
 
@@ -919,9 +932,9 @@ fn say(line: String) {
 }
 
 /// Plays one of the person's recorded lines off the UI thread, and waits for it so no finished process is left behind.
-fn play(clip: PathBuf) {
+fn play(clip: PathBuf, gain: f32) {
     std::thread::spawn(move || {
-        if let Some(mut command) = speak::play_command(std::env::consts::OS, &clip)
+        if let Some(mut command) = speak::play_command(std::env::consts::OS, &clip, gain)
             && let Ok(mut child) = command.spawn()
         {
             let _ = child.wait();
@@ -1008,7 +1021,7 @@ fn listen(port: u16, token: &str, feed: OverlayHandle<State>) -> Result<locust_c
         feed.update(move |s, _| {
             let effects = on_event(s, body, pid, &at);
             if let Some(clip) = effects.clip {
-                play(clip);
+                play(clip, s.settings.volume.gain());
             } else if let Some(line) = effects.speak {
                 say(line);
             }
@@ -1061,7 +1074,10 @@ pub fn run() {
     };
     let _ = PICKS.set(overlay.clone());
     let own = overlay.clone();
-    overlay.update(move |s, _| {
+    overlay.update(move |s, tx| {
+        // One poll at start: the ghost's stage and the sweep ask for their own wakes only from a poll, so an idle
+        // ghost with no hook yet would otherwise never take its first step.
+        tx.wake_after(Duration::ZERO);
         s.overlay = Some(own);
         s.restart_listener = Some(Box::new(restart));
         // Offered only from the app (a bare binary has no bundle to open at login). Reading it sets nothing.

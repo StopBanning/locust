@@ -4,7 +4,7 @@
 //! status item itself (`mac_dot`) is only ever made by the running helper, never by a test.
 use crate::buddy::State;
 use locust_core::buddy::hook_setup::Status;
-use locust_core::buddy::settings::{self, Corner, Look, QUIET_DEFAULT};
+use locust_core::buddy::settings::{self, Corner, Look, Volume, QUIET_DEFAULT};
 use locust_core::buddy::{name_of, row_line, Board, BuddySettings, BuddyState};
 use locust_core::store::Store;
 
@@ -47,6 +47,14 @@ pub fn dot_tooltip(board: &Board) -> String {
     }
 }
 
+fn volume_label(volume: Volume) -> &'static str {
+    match volume {
+        Volume::Quiet => "Quiet",
+        Volume::Medium => "Medium",
+        Volume::Full => "Full",
+    }
+}
+
 fn item(id: &str, label: &str, checked: bool) -> DotItem {
     DotItem { id: id.to_owned(), label: label.to_owned(), checked }
 }
@@ -60,6 +68,7 @@ pub fn dot_menu(board: &Board, settings: &BuddySettings, login: Option<bool>, ho
         item("pet", "Show the pet", settings.look == Look::Pet),
         item("corner", "Move to the next corner", false),
         item("speak", "Speak alerts", settings.speak),
+        item("volume", &format!("Voice volume: {}", volume_label(settings.volume)), false),
         item("quiet", "Quiet from 10 PM to 8 AM", settings.quiet.is_some()),
     ]);
     menu.extend(login.map(|checked| item("login", "Start at login", checked)));
@@ -92,6 +101,7 @@ pub fn dot_picked(s: &mut State, id: &str, store: Option<&Store>) -> DotEffect {
     match id {
         "pet" => s.settings.look = if s.settings.look == Look::Pet { Look::DotOnly } else { Look::Pet },
         "speak" => s.settings.speak = !s.settings.speak,
+        "volume" => s.settings.volume = s.settings.volume.next(),
         "quiet" => s.settings.quiet = if s.settings.quiet.is_some() { None } else { Some(QUIET_DEFAULT) },
         "corner" => {
             s.settings.corner = next_corner(s.settings.corner);
