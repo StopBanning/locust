@@ -1,6 +1,6 @@
 //! `main/an-image-preview-stays-in-its-folder.test.ts`.
 
-use super::workspace_image;
+use super::{reply_picture, workspace_image};
 use std::path::PathBuf;
 
 struct Folders {
@@ -90,4 +90,33 @@ fn draws_no_svg_network_address_missing_file_folder_or_oversized_image() {
     assert_eq!(workspace_image("big.png", &f.folder, roots), Err("Too large to preview."));
     assert_eq!(workspace_image("directory.png", &f.folder, roots), Err("Not a file."));
     assert_eq!(workspace_image("https://example.com/chart.png", &f.folder, roots), Err("Not a local image."));
+}
+
+#[test]
+fn a_missing_picture_is_said_missing_and_an_outside_one_outside_1_dec_2026() {
+    let f = folders();
+    let roots = std::slice::from_ref(&f.folder);
+    assert_eq!(workspace_image("rounds/gone.png", &f.folder, roots), Err("No such file."));
+    assert_eq!(workspace_image(&f.folder.join("gone.png").to_string_lossy(), &f.folder, roots), Err("No such file."));
+    // Outside, missing or not, it says the same, and the named lookup is asked only of a whole path outside.
+    let mut asked = Vec::new();
+    for outside in [f.root.join("private.png"), f.root.join("nowhere.png")] {
+        assert_eq!(reply_picture(&outside.to_string_lossy(), &f.folder, |p| { asked.push(p.to_path_buf()); false }), Err("Outside the workspace."));
+    }
+    assert_eq!(asked, [f.root.join("private.png"), f.root.join("nowhere.png")]);
+    // A relative path that leads out is asked about as the whole path it resolves to, as Electron's `resolve` does.
+    let mut resolved = None;
+    assert_eq!(reply_picture("../private.png", &f.folder, |p| { resolved = Some(p.to_path_buf()); false }), Err("Outside the workspace."));
+    assert_eq!(resolved, Some(f.root.join("private.png")));
+}
+
+#[test]
+fn a_reply_picture_inside_the_folder_or_named_by_a_teammate_is_drawn() {
+    let f = folders();
+    assert_eq!(reply_picture("chart.png", &f.folder, |_| panic!("inside needs no lookup")), Ok(f.folder.join("chart.png")));
+    // A lane's render in its own worktree: outside this folder, named by the teammate's own record (0.787).
+    let outside = f.root.join("private.png");
+    assert_eq!(reply_picture(&outside.to_string_lossy(), &f.folder, |_| true), Ok(outside.clone()));
+    assert_eq!(reply_picture(&f.root.join("gone.png").to_string_lossy(), &f.folder, |_| true), Err("No such file."));
+    assert_eq!(reply_picture("//server/share/a.png", &f.folder, |_| panic!("a share is never looked up")), Err("Not a local image."));
 }

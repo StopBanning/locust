@@ -78,6 +78,7 @@ pub mod updates;
 pub mod tool_fold;
 pub mod turn_foot;
 pub mod step_pictures;
+pub mod reply_pictures;
 pub mod speech_runs;
 #[cfg(test)]
 mod thinking_dots_tests;

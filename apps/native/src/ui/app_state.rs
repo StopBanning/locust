@@ -525,6 +525,10 @@ pub(super) struct State {
     /// Pictures a step or reply draws, by (conversation folder, path as written): the handle keeps the decode alive
     /// between frames, and None remembers a refusal so the disk is asked once (`step_pictures.rs`).
     pub(super) thread_pictures: std::cell::RefCell<HashMap<(std::path::PathBuf, String), Option<rune::Image>>>,
+    /// Pictures a finished reply links to, by (conversation folder, path the link names), or the host's refusal, said on
+    /// the link's hover; None while a teammate's records are still being asked about one outside the folder, off the
+    /// frame (`step_pictures::link_picture`, 1 Dec 2026).
+    pub(super) link_pictures: LinkPictures,
     /// The last answer to whether the idle teammate's folder holds nothing yet: the folder, when it was asked, and the
     /// answer (idle_teammate::folder_holds_nothing_yet).
     pub(super) folder_empty_seen: std::cell::RefCell<Option<(std::path::PathBuf, std::time::Instant, bool)>>,
@@ -841,6 +845,7 @@ impl Default for State {
             diagram_code_tab: HashMap::new(),
             image_cache: None,
             thread_pictures: std::cell::RefCell::new(HashMap::new()),
+            link_pictures: LinkPictures::default(),
             folder_empty_seen: std::cell::RefCell::new(None),
             next_steps_gone: std::collections::HashSet::new(),
             handed_file_refusal: None,
@@ -889,3 +894,8 @@ impl Default for State {
         }
     }
 }
+
+/// The window's answers about the pictures replies link to (see `State::link_pictures`): shared with the thread that asks
+/// a teammate's records about a picture outside the folder.
+pub(super) type LinkPictures =
+    std::sync::Arc<std::sync::Mutex<HashMap<(std::path::PathBuf, String), Option<Result<rune::Image, &'static str>>>>>;
