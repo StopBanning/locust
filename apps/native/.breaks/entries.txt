@@ -1,0 +1,4 @@
+core/src/reply_pictures.rs|||        if url.host_str().is_some_and(|host| !host.eq_ignore_ascii_case("localhost")) { ==>         if false {
+core/src/reply_pictures.rs|||        if open_fence.is_some() { ==>         if false {
+src/ui/reply_actions.rs|||    let pictures = crate::step_pictures::reply_pictures(s, &prepared); ==>     let pictures = Vec::new();
+src/ui/step_pictures.rs|||    locust_core::reply_pictures::reply_picture_links(body).into_iter().map(|link| { ==>     Vec::<locust_core::reply_pictures::ReplyPictureLink>::new().into_iter().map(|link| {
