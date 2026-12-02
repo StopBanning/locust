@@ -1,0 +1,9 @@
+src/ui/thread_view.rs|||        let (run_folder, refusal) = chip_folder(&conversation_run_folder(s, Some(&teammate))); ==>         let (run_folder, refusal) = (teammate.folder.clone().or_else(|| s.home.folder_path.clone()), None::<String>);
+src/ui/rail.rs|||    let name = super::thread_view::chip_folder(&super::thread_view::conversation_run_folder(s, None)) ==>     let name = super::thread_view::chip_folder(&locust_core::native::RunFolder::Here(s.home.folder_path.clone().map(std::path::PathBuf::from).unwrap_or_default()))
+core/src/ledger.rs|||        workspace_id: m["workspaceId"].as_str().filter(|id| !id.is_empty() && *id != "native").map(str::to_owned), ==>         workspace_id: m["workspaceId"].as_str().filter(|id| !id.is_empty()).map(str::to_owned),
+core/src/native.rs|||        && earlier_ws != "native" ==>         && true
+src/ui/thread_view.rs|||        .and_then(|pane| pane.snapshot.turn_metas.last().and_then(|m| m.workspace_id.clone())); ==>         .and_then(|_| None::<String>);
+src/ui/thread_view.rs|||        .and_then(|pane| pane.snapshot.turn_metas.last().and_then(|m| m.workspace_id.clone())); ==>         .and_then(|pane| pane.snapshot.turn_metas.iter().rev().find_map(|m| m.workspace_id.clone()));
+src/main.rs|||                // A folder deleted or added while the window was away: the chip and the title look again.
+                thread_view::forget_run_folders(); ==>                 // A folder deleted or added while the window was away: the chip and the title look again.
+src/ui/thread_view.rs|||        .help(refusal.map(str::to_owned).unwrap_or_else(|| locust_core::thread_view::folder_help(folder, home, windows, system))) ==>         .help(locust_core::thread_view::folder_help(folder, home, windows, system))
