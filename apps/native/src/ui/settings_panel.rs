@@ -1373,6 +1373,128 @@ fn appearance_more(s: &State, l: &crate::look::controls::Look, key: &'static str
     }).mt(6.0).px(16.0).pb(14.0)
 }
 
+// Screens.tsx:3301–3424, App.tsx:1714–1740. Four controls, one shared workspace setting write.
+#[derive(Clone, Copy)]
+enum SendMetalField {
+    Preset,
+    Strength,
+    Motion,
+    Bend,
+}
+
+impl SendMetalField {
+    fn current(self, settings: &workspace_settings::WorkspaceSettings) -> &str {
+        match self {
+            Self::Preset => &settings.metal,
+            Self::Strength => &settings.metal_strength,
+            Self::Motion => &settings.metal_motion,
+            Self::Bend => if settings.metal_bend { "on" } else { "off" },
+        }
+    }
+
+    fn choose(self, s: &mut State, choice: &str) {
+        let settings = &s.settings_panel.settings;
+        if !appearance_row_active(s, "Send button") {
+            return;
+        }
+        if !matches!(self, Self::Preset) && settings.metal == "off" {
+            return;
+        }
+        let Some(store) = s.data.as_ref() else {
+            s.settings_panel.error = "Native data folder could not be determined.".into();
+            return;
+        };
+        let mut wanted = serde_json::json!({
+            "metal": settings.metal,
+            "metalStrength": settings.metal_strength,
+            "metalMotion": settings.metal_motion,
+            "metalBend": settings.metal_bend,
+        });
+        match self {
+            Self::Preset => wanted["metal"] = choice.into(),
+            Self::Strength => wanted["metalStrength"] = choice.into(),
+            Self::Motion => wanted["metalMotion"] = choice.into(),
+            Self::Bend => wanted["metalBend"] = (choice == "on").into(),
+        }
+        // Use the saved readback only on success. A refused write leaves all four visible choices unchanged.
+        match workspace_settings::write_settings(store, &wanted) {
+            Ok(saved) => {
+                let settings = &mut s.settings_panel.settings;
+                settings.metal = saved.metal;
+                settings.metal_strength = saved.metal_strength;
+                settings.metal_motion = saved.metal_motion;
+                settings.metal_bend = saved.metal_bend;
+                s.settings_panel.error.clear();
+            }
+            Err(e) => s.settings_panel.error = e,
+        }
+    }
+}
+
+const SEND_METALS: &[(&str, &str)] = &[("off", "Off"), ("chromatic", "Chromatic"), ("silver", "Silver"), ("gold", "Gold")];
+const SEND_METAL_MORE: &[&str] = &[
+    "Every option here is one the design pass put forward, on screen rather than buried in the source, because a look is settled by seeing it rather than by describing it.",
+    "Its recommendation was silver at Standard, on hover only — the argument being that in this app a thing that moves means work is happening, so a button that shimmers all the time says \"running\" on a screen where nothing is. Always on is here so you can disagree with that after looking at it.",
+    "Off is not only a matter of taste: the effect is WebGL, and a plain button costs nothing and cannot fail to appear.",
+];
+
+fn send_metal_card(s: &State, l: &crate::look::controls::Look) -> El {
+    let settings = &s.settings_panel.settings;
+    let off = settings.metal == "off";
+    let name = SEND_METALS.iter().find(|(value, _)| *value == settings.metal)
+        .map(|&(_, name)| name).unwrap_or("Silver");
+    let lede = if off {
+        "Off. A plain button, and no shader running in the composer.".into()
+    } else if settings.metal_motion == "always" {
+        format!("Always on. {name}, moving whether or not you are there.")
+    } else {
+        format!("On hover. {name}, still until you point at it.")
+    };
+    let more = crate::how_it_works::fold(l, &s.settings_panel.folds, "send-button", SEND_METAL_MORE, |s: &mut State| {
+        if appearance_row_active(s, "Send button") { s.settings_panel.folds.toggle("send-button"); }
+    }).px(0.0).pb(0.0);
+    use SendMetalField::*;
+    let fields: [(SendMetalField, &str, &str, &str, &[(&str, &str)]); 4] = [
+        (Preset, "metal", "Which metal", "Which metal", SEND_METALS),
+        (Strength, "strength", "How strong", "How strong the metal is",
+            &[("subtle", "Subtle"), ("standard", "Standard"), ("strong", "Strong")]),
+        (Motion, "motion", "When it moves", "When the metal moves", &[("hover", "On hover"), ("always", "Always on")]),
+        (Bend, "bend", "Cursor bend: a liquid dent that rides the ring as you move across it", "The cursor bend",
+            &[("on", "On"), ("off", "Off")]),
+    ];
+    let mut rows = col().w_full().mt(4.0);
+    for (i, (field, key, label, group_label, options)) in fields.into_iter().enumerate() {
+        let group = format!("settings-send-{key}");
+        let disabled = i != 0 && off;
+        let options = options.iter().map(|&(value, label)| {
+            let option = components::segmented_choice(l, &format!("{group}-{value}"), label,
+                field.current(settings) == value);
+            if disabled {
+                // shell.css:710–713,3636–3645. Disabled choices keep the selected pill, without responding.
+                option.disabled(true).focusable(false).opacity(0.5)
+            } else {
+                option.on_press(move |s: &mut State| field.choose(s, value))
+            }
+        });
+        // shell.css:12584–12596,12970–12978,25774–25798. This rule between rows paints no nested card.
+        let mut line = row().key(format!("settings-send-row-{key}")).w_full().min_h(44.0).center_y()
+            .gap(l.t.px("space-6")).py(11.0)
+            .child(text(label).font(type_::BODY.lh(13.0 * 1.42)).color(l.c("text-primary"))
+                .grow(1.0).shrink().min_w(0.0).wrap())
+            .child(components::segmented(l, &group, group_label, options));
+        if i > 0 {
+            line = line.pt(12.0).border_sides([1.0, 0.0, 0.0, 0.0], l.c("text-primary").alpha(0.08));
+        }
+        rows = rows.child(line);
+    }
+    components::settings_box(l, "settings-send-button", col().w_full()
+        .child(text("Send button").key("settings-send-button-title").role("heading").level(2)
+            .font(type_::TITLE.lh(13.0 * type_::LEADING)).color(l.c("text-primary")).mb(4.0))
+        .child(components::setting_lede(l, "settings-send-button-lede", lede).mb(10.0))
+        .child(more)
+        .child(rows))
+}
+
 fn appearance_body(s: &State, p: &Palette, headings: Vec<&str>, query: &str) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     // shell.css:25696–25701 wants 22/650. Existing shared face is the nearest in both size and weight.
@@ -1387,6 +1509,7 @@ fn appearance_body(s: &State, p: &Palette, headings: Vec<&str>, query: &str) -> 
     if offered { group = group.child(look_line(s, &l, !theme)); }
     let mut first = !theme && !offered;
     let mut boot = false;
+    let mut send_metal = false;
     for heading in headings.into_iter().filter(|h| *h != THEME_HEADING) {
         match heading {
             "Reply text size" => {
@@ -1409,6 +1532,7 @@ fn appearance_body(s: &State, p: &Palette, headings: Vec<&str>, query: &str) -> 
             "What a face says" => group = group.child(face_legend(s, &l, first)),
             "Plush" => group = group.child(face_preference(s, &l, first, false)),
             "Sidebar" => group = group.child(sidebar_line(s, p, first)),
+            "Send button" => { send_metal = true; continue; }
             "Boot screen" => { boot = true; continue; }
             _ => continue,
         }
@@ -1419,10 +1543,13 @@ fn appearance_body(s: &State, p: &Palette, headings: Vec<&str>, query: &str) -> 
         // shell.css:25614–25645: the run of rows shares one rounded box, no boxes around individual settings.
         page = page.child(components::settings_box(&l, "settings-theme", group).pt(l.t.px("space-2")).pb(0.0));
     }
+    if send_metal {
+        page = page.child(send_metal_card(s, &l).mt(if first { 0.0 } else { 20.0 }));
+    }
     if boot {
         // Keep the first-row hairline absent when the filter shows only Boot screen. The existing setting line
         // remains bare and retains its rule when under an unfiltered Appearance group.
-        page = page.child(col().w_full().max_w(680.0).mt(if first { 0.0 } else { 20.0 })
+        page = page.child(col().w_full().max_w(680.0).mt(if first && !send_metal { 0.0 } else { 20.0 })
             .child(boot_screen_line(s, p, first).pb(0.0).child(appearance_more(s, &l, "boot-screen", "Boot screen"))));
     }
     page
@@ -2740,3 +2867,7 @@ mod settings_theme_port_tests;
 #[cfg(test)]
 #[path = "settings_appearance_port_tests.rs"]
 mod settings_appearance_port_tests;
+
+#[cfg(test)]
+#[path = "settings_send_metal_tests.rs"]
+mod settings_send_metal_tests;
