@@ -355,26 +355,19 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                 }
                 let mission = s.ledger.as_ref().and_then(|pane| pane.snapshot.turn_metas.get(user_index.saturating_sub(1))).map(|m| m.mission_id.as_str());
                 let foot = turn_foot_card(&items[start..index], p, s, &format!("{conversation}/foot/{index}"), mission);
-                // Beside the browser (~418px, the-thread-beside-the-browser-keeps-its-parts-whole, 0.867) the line wraps
-                // by whole parts, each with the "·" before it, and a part longer than the line gives way to its own
-                // ellipsis rather than being cut mid-word at the column's edge.
-                // `.lc-trace` (shell.css:12355): its parts `--lc-space-3` (6) apart, each after the first led by a muted
-                // "·" 6 before it; the first (the time) in the mono caption at `--lc-text-secondary`, the rest at
-                // `.lc-turnfoot__trace`'s `--lc-text-description` (13), muted.
-                let l = crate::look::controls::Look::new(p.dark);
-                let mut line = row().w_full().flex_wrap().gap(TRACE_GAP).key(format!("{conversation}/trace/{index}"));
-                let file_count = locust_core::activity_entries::file_count(&trace.changed_paths, foot_workspace(s).as_deref());
-                let mut first = true;
-                for segment in &trace.segments {
-                    if !finished_trace_has_segment(segment, foot.is_some()) { continue; }
-                    let shown = if segment.key == "files" && file_count > 0 { format!("{file_count} file{}", if file_count==1 {""} else {"s"}) } else {segment.text.clone()};
-                    let mut part = row().shrink().gap(TRACE_GAP).key(format!("{conversation}/trace/{index}/{}", segment.key));
-                    let (font, ink) = if first { (RAIL_META, l.c("text-secondary")) } else { (type_::BODY, l.c("text-muted")) };
-                    if !first { part = part.child(text("·").font(type_::BODY).color(l.c("text-muted"))); }
-                    first = false;
-                    part = part.child(text(shown).font(font).color(if segment.tone.as_deref() == Some("amber") { l.c("amber-text") } else { ink }).shrink().truncate());
-                    line = line.child(part);
-                }
+                let file_count = locust_core::activity_entries::file_count(
+                    &trace.changed_paths, foot_workspace(s).as_deref(),
+                );
+                let segments = trace.segments.iter().filter(|segment| finished_trace_has_segment(segment, foot.is_some()))
+                    .map(|segment| {
+                        let shown = if segment.key == "files" && file_count > 0 {
+                            format!("{file_count} file{}", if file_count == 1 { "" } else { "s" })
+                        } else {
+                            segment.text.clone()
+                        };
+                        (segment, shown)
+                    }).collect();
+                let mut line = finished_turn_meta(&format!("{conversation}/trace/{index}"), segments, p);
                 // Thread.tsx:688: the finished turn's last reply offers Copy at the end of its trace.
                 if let Some(reply) = items[start..index].iter().rev().find_map(|item| match item {
                     ledger::Item::Assistant { text, .. } => {
@@ -1049,8 +1042,39 @@ fn finished_trace_has_segment(segment: &locust_core::activity_trace::Segment, fi
     segment.text != "no files changed"
 }
 
-/// `.lc-trace { gap: var(--lc-space-3) }` and its "·"'s `margin-right: var(--lc-space-3)` (shell.css:12355, 6px).
+/// TurnFoot's trailing dot has 6px on each side (shell.css:15089–15096, `--lc-space-3`).
 const TRACE_GAP: f32 = 6.0;
+const TRACE_LEADING: f32 = 1.6;
+
+/// Thread.tsx:682–688 keeps the activity trace in order. The finished footer
+/// overrides the fold's prefix dots and ellipsis (shell.css:15072–15097):
+/// move a normal part whole, wrap a part longer than the line, end the previous
+/// part with the dot so a line never starts with punctuation.
+fn finished_turn_meta(key: &str, segments: Vec<(&locust_core::activity_trace::Segment, String)>, p: &Palette) -> El {
+    let l = crate::look::controls::Look::new(p.dark);
+    let body = type_::BODY.lh(type_::BODY.size * TRACE_LEADING);
+    let duration = RAIL_META.lh(body.line_px());
+    let mut line = row().w_full().flex_wrap().gaps(0.0, TRACE_GAP).items_end().key(key.to_owned());
+    let mut segments = segments.into_iter().enumerate().peekable();
+    while let Some((i, (segment, shown))) = segments.next() {
+        let key = format!("{key}/{}", segment.key);
+        let (font, ordinary_ink) = if i == 0 { (duration, "text-secondary") } else { (body, "text-muted") };
+        let ink = if segment.tone.as_deref() == Some("amber") { "amber-text" } else { ordinary_ink };
+        let words = text(shown).key(format!("{}/words", key.replace("/trace/", "/trace-words/"))).font(font).color(l.c(ink));
+        let words = if i == 0 { words.no_wrap() } else { words.shrink().min_w(0.0).wrap() };
+        let mut part = row().shrink().min_w(0.0).items_end().gap(TRACE_GAP).key(key.clone()).child(words);
+        if segments.peek().is_some() {
+            part = part.child(text("·").key(format!("{}/dot", key.replace("/trace/", "/trace-dots/"))).font(body).color(l.c("text-muted")));
+        }
+        line = line.child(part);
+    }
+    line
+}
+
+#[cfg(test)]
+#[path = "finished_turn_meta_tests.rs"]
+mod finished_turn_meta_tests;
+
 /// `.lc-livestep { gap: var(--lc-space-4) }` (shell.css:10052, tokens.css 8px).
 const LIVE_GAP: f32 = 8.0;
 /// `.lc-livestep__stop { margin-left: var(--lc-space-2) }` (shell.css:10186, tokens.css 4px).
