@@ -44,6 +44,7 @@ pub const GHOST_PLUSH: bool = true;
 /// The stage's slot for the ghost.
 pub const GHOST_SLOT: &str = "buddy-ghost";
 /// The float's period and rise (`.lc-bot.is-floating`, shell.css:5381-5420 at 3f8b2e0b2): 3.8 s up 6% of the face and back.
+/// The rise is a fraction of the face: Rune slides in fractions of the node's own size, never pixels.
 pub const FLOAT_PERIOD_S: f64 = 3.8;
 pub const FLOAT_RISE: f32 = 0.06;
 /// One step of the ghost's rig while it moves, in milliseconds: the rig's full rate, as the face you are talking to has

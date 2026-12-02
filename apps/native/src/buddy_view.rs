@@ -92,7 +92,7 @@ fn pet(s: &State, light_theme: bool) -> El {
     let drawing = match (s.pet_image(), s.ghost_activity()) {
         (Some(image), _) => el().size(PET, PET).pixels_fit(image.pixels(), rune::SurfaceFit::Fit),
         (None, Some(activity)) if s.ghost_floats() => ghost(s, activity, light_theme)
-            .looping(rune::LoopSpec::slide(FLOAT_PERIOD_S, [0.0, 0.0], [0.0, -FLOAT_RISE * PET]).easing(rune::Easing::Piecewise(FLOAT_CURVE))),
+            .looping(rune::LoopSpec::slide(FLOAT_PERIOD_S, [0.0, 0.0], [0.0, -FLOAT_RISE]).easing(rune::Easing::Piecewise(FLOAT_CURVE))),
         (None, Some(activity)) => ghost(s, activity, light_theme),
         (None, None) => el().size(PET, PET),
     };
