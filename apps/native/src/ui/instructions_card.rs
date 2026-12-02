@@ -11,10 +11,21 @@ use serde_json::json;
 
 #[derive(Default)]
 pub(super) struct InstructionsCardState {
-    pub(super) key: String,
+    key: Option<InterviewKey>,
     pub(super) draft: TextEdit,
     pub(super) problem: Option<String>,
     pub(super) saved: bool,
+}
+
+/// Electron mounts the card with the shown mission ID (Thread.tsx:1872–1878).
+/// Keep the painted Save bound to its own offer, even across identical replies from the same teammate.
+#[derive(Clone, PartialEq, Eq)]
+struct InterviewKey {
+    teammate_id: String,
+    conversation_id: Option<String>,
+    tip: Option<String>,
+    final_item: String,
+    written: String,
 }
 
 fn current_teammate_instructions(s: &State, teammate_id: &str) -> Option<String> {
@@ -30,7 +41,7 @@ fn current_teammate_instructions(s: &State, teammate_id: &str) -> Option<String>
 }
 
 /// The active interview instructions block on the latest finished turn, if any.
-pub(super) fn active_interview_instructions(s: &State) -> Option<(String, String, String)> {
+fn active_interview_instructions(s: &State) -> Option<(InterviewKey, String)> {
     if turn_running(s) || s.flight.is_some() || s.sending.is_pending() {
         return None;
     }
@@ -77,29 +88,34 @@ pub(super) fn active_interview_instructions(s: &State) -> Option<(String, String
         .rposition(|item| matches!(item, ledger::Item::User(_)))
         .map(|i| i + 1)
         .unwrap_or(0);
-    let last_final = items[turn_start..].iter().rev().find_map(|item| match item {
-        ledger::Item::Assistant {
-            text, r#final: true, ..
-        } => Some(text.as_str()),
+    let (final_item, last_final) = items[turn_start..].iter().rev().find_map(|item| match item {
+        ledger::Item::Assistant { item_id, text, r#final: true } => Some((item_id, text)),
         _ => None,
     })?;
     let written = instructions_block(last_final)?;
-    Some((teammate.id.clone(), teammate.name.clone(), written))
+    let key = InterviewKey {
+        teammate_id: teammate.id.clone(),
+        conversation_id: conversation.conversation_id.clone(),
+        tip: s.ledger.as_ref().map(|p| p.snapshot.tip.clone()),
+        final_item: final_item.clone(),
+        written,
+    };
+    Some((key, teammate.name.clone()))
+}
+
+fn prepare_draft(s: &mut State, key: InterviewKey) {
+    if s.instructions_card.key.as_ref() != Some(&key) {
+        let current = current_teammate_instructions(s, &key.teammate_id);
+        s.instructions_card.draft.replace_text(key.written.clone());
+        s.instructions_card.problem = None;
+        s.instructions_card.saved = current.as_deref().is_some_and(|c| c.trim() == key.written.trim());
+        s.instructions_card.key = Some(key);
+    }
 }
 
 pub(super) fn sync_state(s: &mut State) {
-    let Some((teammate_id, _, written)) = active_interview_instructions(s) else {
-        return;
-    };
-    let key = format!("{teammate_id}:{written}");
-    if s.instructions_card.key != key {
-        let current = current_teammate_instructions(s, &teammate_id);
-        s.instructions_card.key = key;
-        s.instructions_card.draft.replace_text(written.clone());
-        s.instructions_card.problem = None;
-        s.instructions_card.saved = current
-            .as_deref()
-            .is_some_and(|c| c.trim() == written.trim());
+    if let Some((key, _)) = active_interview_instructions(s) {
+        prepare_draft(s, key);
     }
 }
 
@@ -115,15 +131,14 @@ fn diagnostic(l: &controls::Look, saved: bool) -> El {
 }
 
 pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
-    let (teammate_id, name, written) = active_interview_instructions(s)?;
-    let key = format!("{teammate_id}:{written}");
+    let (key, name) = active_interview_instructions(s)?;
     let l = controls::Look::new(p.dark);
-    let current = current_teammate_instructions(s, &teammate_id);
-    let state_matches = s.instructions_card.key == key;
+    let current = current_teammate_instructions(s, &key.teammate_id);
+    let state_matches = s.instructions_card.key.as_ref() == Some(&key);
     let saved = if state_matches {
         s.instructions_card.saved
     } else {
-        current.as_deref().is_some_and(|c| c.trim() == written.trim())
+        current.as_deref().is_some_and(|c| c.trim() == key.written.trim())
     };
     if saved {
         return Some(
@@ -141,13 +156,14 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
         );
     }
 
-    let fallback = TextEdit::new(written.clone());
+    let fallback = TextEdit::new(key.written.clone());
     let draft = if state_matches { &s.instructions_card.draft } else { &fallback };
     let can_save = !draft.text.trim().is_empty();
     // The later .lc-input and .lc-input:where(textarea) rules override .lc-interview__text's font and line height.
     let input_line = 18.0;
     // InstructionsCard.tsx:42–48 and shell.css:10572–10577,10596–10599,10821–10845.
     let mut body = col()
+        .key("instructions-card-body")
         .grow(1.0)
         .min_w(0.0)
         .gap(l.t.px("space-3"))
@@ -155,6 +171,7 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
             text(format!(
                 "{name} wrote its own instructions from your answers. Change anything, then save them: every turn {name} takes is given these."
             ))
+            .key("instructions-card-intro")
             .font(type_::BODY)
             .color(l.c("text-muted"))
             .wrap(),
@@ -169,7 +186,9 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
                 .min_h(120.0)
                 .px(11.0)
                 .py(7.0)
-                .border(1.0, l.c("border-card"))
+                // shell.css:10846–10861, the soft edge and three-point glow of .lc-input:focus-visible.
+                .border(1.0, l.c(if draft.focused { "focus-edge" } else { "border-card" }))
+                .focus_within_glow(3.0, l.c("focus-glow"))
                 .border_layout()
                 .radius(l.t.px("radius-button"))
                 .fill(l.c("bg-raised"))
@@ -206,9 +225,8 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
     let mut save = controls::button(&l, &format!("Save as {name}’s instructions"), controls::Tone::Neutral, !can_save)
         .key("instructions-card-save");
     if can_save {
-        let save_id = teammate_id;
         let save_name = name.clone();
-        save = save.on_press(move |s: &mut State| keep(s, &save_id, &save_name));
+        save = save.on_press(move |s: &mut State| keep(s, &key, &save_name));
     }
     Some(
         diagnostic(&l, false)
@@ -231,12 +249,17 @@ fn limit_draft(s: &mut State) {
     }
 }
 
-fn keep(s: &mut State, teammate_id: &str, name: &str) {
-    // A card rebuilt for another conversation must never save to the previous teammate.
-    if !active_interview_instructions(s).is_some_and(|(active, _, _)| active == teammate_id) {
+fn keep(s: &mut State, painted: &InterviewKey, name: &str) {
+    // Rune may deliver a press from the old frame after the thread or shown turn has changed.
+    if !active_interview_instructions(s).is_some_and(|(active, _)| &active == painted) {
         return;
     }
-    sync_state(s);
+    prepare_draft(s, painted.clone());
+    // The write finishes synchronously. A second press before paint must not write again.
+    if s.instructions_card.saved {
+        return;
+    }
+    let teammate_id = &painted.teammate_id;
     let trimmed = s.instructions_card.draft.text.trim();
     if trimmed.is_empty() {
         return;
@@ -258,7 +281,7 @@ fn keep(s: &mut State, teammate_id: &str, name: &str) {
             let team = people::team(store)?;
             let mut entry = team["teammates"]
                 .as_array()
-                .and_then(|arr| arr.iter().find(|t| t["teammateId"] == teammate_id).cloned())
+                .and_then(|arr| arr.iter().find(|t| t["teammateId"] == teammate_id.as_str()).cloned())
                 .ok_or_else(|| "That teammate is not in Locust any more. Nothing was saved.".to_owned())?;
             entry["instructions"] = json!(text_to_save);
             people::save_teammate(store, entry)?;

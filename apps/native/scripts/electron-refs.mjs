@@ -4,6 +4,7 @@
 //
 //   node scripts/electron-refs.mjs [--only empty,people] [--deps <node_modules>] [--rust-bin <locust-native>]
 //        [--sheets <folder>] [--no-sheets] [--keep]
+//   --settings-sections --referee <3f8b2e0b2 checkout>: match Settings sections at their own bounds.
 //   node scripts/electron-refs.mjs --replay <cut.jsonl> --now <ms> [--assume-live] --out <folder>
 //   --keep leaves the bundle and main.cjs in the temp folder.
 //
@@ -56,7 +57,12 @@ if (replayFile) {
   throw new Error('--now and --assume-live require --replay')
 }
 const work = await mkdtemp(join(tmpdir(), 'locust-electron-refs-'))
-const REPO = replayFile ? join(work, 'referee') : WORKTREE
+const settingsSections = args.includes('--settings-sections')
+const referee = option('--referee')
+if (settingsSections && (!referee || execFileSync('git', ['rev-parse', 'HEAD'], { cwd: referee, encoding: 'utf8' }).trim() !== '3f8b2e0b2f3c9a0a2500d15667b7afe7d0c53d9f')) {
+  throw new Error('--settings-sections needs --referee with Electron at 3f8b2e0b2')
+}
+const REPO = replayFile ? join(work, 'referee') : referee ? resolve(referee) : WORKTREE
 if (replayFile) {
   await mkdir(REPO)
   const archive = execFileSync('git', ['archive', '3f8b2e0b2', 'apps/desktop', 'packages', 'tsconfig.base.json'], {
@@ -77,7 +83,7 @@ const OUT = resolve(option('--out', join(NATIVE, 'pictures', 'electron')))
 const SHEETS = option('--sheets', join(homedir(), 'work', 'scratch', 'evidence', 'electron-refs'))
 const RUST_BIN = option('--rust-bin', process.env.LOCUST_NATIVE_BIN ?? join(process.env.CARGO_TARGET_DIR ?? join(homedir(), 'work', 'scratch', 'native-target'), 'release', 'locust-native'))
 const WIDTH = replayFile ? 1100 : 1215
-const HEIGHT = replayFile ? 780 : 800
+const HEIGHT = settingsSections ? 3800 : replayFile ? 780 : 800
 
 /*
  * THE MADE-UP STATE, as the Rust scenes build it (src/ui/scenes.rs team_scene, empty_scene, thread_rich_scene,
@@ -178,6 +184,28 @@ const SCENES = {
   'thread-quiet': { theme: 'dark', turn: 'quiet', go: [] },
   'thread-steps': { theme: 'dark', turn: 'steps', go: ['open-steps'] }
 }
+if (settingsSections) {
+  // Resolve each crop in the real app after navigating to its Settings page.
+  const settings = (page, scene, heading, crop, rustKey, pressed) =>
+    ({ theme: 'dark', open: 'codec', go: [page], rustScene: scene, heading, crop, rustKey, pressed })
+  const general = (heading, crop, rustKey) => settings('settings-general', 'settings-reference-general', heading, crop, rustKey)
+  Object.assign(SCENES, {
+    'settings-theme': settings('settings-appearance', 'settings', 'Theme', '.lc-settings__section', 'settings-theme'),
+    'settings-voice-typing': general('Voice typing', '[data-setting=voice-typing]', 'settings-line-voice-typing'),
+    'settings-talk-voice': general('Talk’s voice', '[data-setting=talk-voice]', 'settings-line-talk-voice'),
+    'settings-phone': general('Your phone', '[data-setting=phone]', 'phone-settings-box'),
+    'settings-account': general('Your account', '[data-setting=your-account]', 'your-account-settings-box'),
+    'settings-remote-mcp': general('Use from anywhere', '.lc-settingline--sub', 'remote-mcp'),
+    'settings-remote-control': settings('settings-agents', 'settings-reference-agents', undefined, '.lc-settingrows:has(button[aria-label="Let me start sessions on this computer from claude.ai"])', 'remote-control'),
+    'settings-scout': general('Scout keeps watch', '[data-setting=scout]', 'scout-setting'),
+    'settings-saved-approvals': settings('settings-teammates', 'settings-reference-approvals', 'Saved approvals', '.lc-settings__section', 'saved-approvals'),
+    'settings-own-command': {
+      theme: 'dark', open: 'codec', go: [], rustScene: 'settings-reference-command', crop: '.lc-commandlog',
+      rustKey: 'command-log', command: 'printf hello'
+    },
+    'settings-own-models': settings('settings-models', 'settings-reference-models', undefined, '.lc-ownmodels', 'own-models', 'Test')
+  })
+}
 const packageEntry = (name) => join(REPO, 'packages', name, 'src', 'index.ts')
 const aliases = {
   '@teammate/mission-store': packageEntry('mission-store'),
@@ -230,7 +258,8 @@ async function readReplay() {
 
 const replay = replayFile ? await readReplay() : null
 if (replay) SCENES.replay = { theme: 'dark', go: [] }
-const only = replay ? ['replay'] : option('--only')?.split(',')
+const only = replay ? ['replay'] : option('--only')?.split(',') ??
+  (settingsSections ? Object.keys(SCENES).filter((name) => SCENES[name].crop) : undefined)
 const wanted = Object.keys(SCENES).filter((name) => only === undefined || only.includes(name))
 for (const name of only ?? []) if (!(name in SCENES)) throw new Error(`no scene ${name}: one of ${Object.keys(SCENES).join(', ')}`)
 
@@ -308,7 +337,7 @@ if (scene.turn) {
 const owners = Object.fromEntries(missions.map((m) => [m.missionId, RECENT.find((r) => r[0] === m.missionId)?.[1] ?? 'codec']))
 const titles = Object.fromEntries(RECENT.map(([id, , title]) => [id, title]))
 const SETTINGS = { swarm: false, relay: true, relayHopCap: 2, memoryMode: 'auto', autoMode: false, askConnectors: false, keepATodoList: false, layout: 'auto', tube: 'full', replySize: 'standard' }
-const READY = TEAM.map((t) => t.route.runtime)
+const READY = [...TEAM.map((t) => t.route.runtime), ...(${settingsSections} ? ['claude'] : [])]
 const RUNTIMES = ['codex', 'claude', 'opencode', 'antigravity', 'cursor', 'copilot']
 const ok = (data) => ({ ok: true, data })
 Object.assign(window.__refAnswers, {
@@ -355,6 +384,21 @@ Object.assign(window.__refAnswers, {
   'cloud-turn:list': [],
   'runtime-artifacts:list': [],
   'conversation:references': { ok: true, references: [] }
+})
+if (${settingsSections}) Object.assign(window.__refAnswers, {
+  'appearance:get': { theme: 'dark', resolved: 'dark', liquid: false },
+  'voice:settings-read': { mode: 'openai', hasKey: true, openaiConsent: false },
+  'voice-call:voices': 'cove',
+  'phone:settings': { enabled: false, addresses: [] },
+  'phone:anywhere': { enabled: false, connected: false, devices: [], nightApprovals: false },
+  'account:status': { signedIn: { login: 'sample' }, sync: 'off', hasKey: true, syncing: false },
+  'claude-remote-control:get': { enabled: false, phase: 'off', stdout: 'synthetic output', stderr: 'synthetic error', truncated: false },
+  'scout:state': { settings: { on: true, everyMinutes: 10, watches: { comments: true, github: true, teammates: true, check: false }, notify: true, waitWhileWorking: true }, cards: [], lookIds: [] },
+  'scout:away-status': { state: 'off' },
+  'approval-rules:list': { ok: true, rules: [{ ruleId: 'sample-rule', effect: 'allow', kind: 'command', pattern: 'git status', createdAt: '2026-11-08T21:00:00Z', uses: 2 }] },
+  'ownModels:list': ok({ models: [{ ownId: 'sample-model', name: 'Acme Chat', model: 'sample-model', baseUrl: 'https://example.invalid/v1', hasKey: false, chatOnly: false, createdAt: '2026-11-08T21:00:00Z' }] }),
+  'ownModels:test': () => new Promise(() => {}),
+  'own-commands:run': () => ({ ok: true, id: 'reference-command' })
 })
 if (replay) {
   Object.assign(window.__refAnswers['app:info'], { workspacePath: replay.folder.path, workspaceName: replay.folder.name, workspaceMade: true })
@@ -422,8 +466,14 @@ if (sheets) {
   if (!existsSync(RUST_BIN)) throw new Error(`no release binary at ${RUST_BIN}: pass --rust-bin or set LOCUST_NATIVE_BIN`)
   await mkdir(RUST_DIR, { recursive: true })
   for (const scene of wanted) {
-    const run = spawnSync('python3', [join(NATIVE, 'scripts', 'isolated-test-runner.py'), RUST_BIN, '--scene', scene, '--snap', join(RUST_DIR, scene + '.png'), '--at', '1', '--scale', '1'], { cwd: NATIVE, stdio: ['ignore', 'ignore', 'inherit'] })
-    if (run.status !== 0) throw new Error(`rust render of ${scene} failed (${run.status})`)
+    const { rustScene, rustKey } = SCENES[scene]
+    const crop = rustKey ? ['--size', WIDTH + 'x' + (SCENES[scene].command ? 800 : HEIGHT), '--fps', '10', '--crop', rustKey] : []
+    const run = spawnSync('python3', [join(NATIVE, 'scripts', 'isolated-test-runner.py'), RUST_BIN, '--scene', rustScene ?? scene, '--snap', join(RUST_DIR, scene + '.png'), '--at', '1', '--scale', '1', ...crop], { cwd: NATIVE, stdio: ['ignore', 'ignore', 'inherit'] })
+    if (run.status !== 0) {
+      if (!settingsSections) throw new Error(`rust render of ${scene} failed (${run.status})`)
+      console.error(`rust: ${scene} unavailable (${run.status})`)
+      continue
+    }
     console.log(`rust: ${scene}`)
   }
 }
@@ -463,6 +513,10 @@ const click = (label) => \`(() => {
 const STEPS = {
   team: ['Team'],
   'settings-appearance': ['Settings', 'Appearance'],
+  'settings-general': ['Settings', 'General'],
+  'settings-agents': ['Settings', 'AI agents'],
+  'settings-teammates': ['Settings', 'Teammates'],
+  'settings-models': ['Settings', 'Your own models'],
   // A finished turn's sidebar row, by its title (TURNS above).
   'open-next': ['Clean up the update images.'],
   'open-steps': ['What does this project do? Check its tests.']
@@ -512,6 +566,34 @@ const visibleText = () => {
 }
 
 /* Rust | Electron | difference, side by side; the difference is red where a channel differs by more than 8. */
+// Sections can be different heights. Align their top left and count uncovered pixels as different.
+function sectionSheet(scene, electronPng) {
+  const rustPath = join(RUST_DIR, scene + '.png')
+  if (!existsSync(rustPath)) return undefined
+  const rust = nativeImage.createFromPath(rustPath)
+  const rs = rust.getSize(), es = electronPng.getSize()
+  const r = rust.toBitmap(), e = electronPng.toBitmap()
+  const w = Math.max(rs.width, es.width), h = Math.max(rs.height, es.height)
+  const out = Buffer.alloc(w * 3 * h * 4)
+  let differ = 0
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const rp = x < rs.width && y < rs.height ? (y * rs.width + x) * 4 : -1
+    const ep = x < es.width && y < es.height ? (y * es.width + x) * 4 : -1
+    const off = (y * w * 3 + x) * 4
+    if (rp >= 0) r.copy(out, off, rp, rp + 4)
+    if (ep >= 0) e.copy(out, off + w * 4, ep, ep + 4)
+    const diff = rp < 0 || ep < 0 || [0, 1, 2].some(i => Math.abs(r[rp + i] - e[ep + i]) > TOLERANCE)
+    if (diff) differ++
+    const p = off + w * 8
+    out[p] = diff ? 40 : 60
+    out[p + 1] = diff ? 40 : 60
+    out[p + 2] = diff ? 230 : 60
+    out[p + 3] = 255
+  }
+  console.log(scene + ' size: Rust ' + rs.width + '×' + rs.height + ', Electron ' + es.width + '×' + es.height)
+  writeFileSync(join(SHEETS, scene + '.sheet.png'), nativeImage.createFromBitmap(out, { width: w * 3, height: h }).toPNG())
+  return differ / (w * h)
+}
 function sheet(scene, electronPng) {
   const rustPath = join(RUST_DIR, scene + '.png')
   if (!existsSync(rustPath)) return undefined
@@ -542,7 +624,7 @@ async function main() {
   const report = {}
   for (const name of Object.keys(SCENES)) {
     const scene = SCENES[name]
-    const win = new BrowserWindow({ show: false, width: W, height: H, useContentSize: true, paintWhenInitiallyHidden: true, backgroundColor: scene.theme === 'light' ? '#f3f2ee' : '#090a0c', webPreferences: { backgroundThrottling: false } })
+    const win = new BrowserWindow({ show: false, width: W, height: scene.command ? 800 : H, useContentSize: true, paintWhenInitiallyHidden: true, backgroundColor: scene.theme === 'light' ? '#f3f2ee' : '#090a0c', webPreferences: { backgroundThrottling: false } })
     win.webContents.on('console-message', (e) => { if (e.level === 'error') process.stderr.write('[' + name + '] ' + String(e.message).slice(0, process.env.REF_LONG ? 4000 : 300) + '\\n') })
     await win.loadFile(${JSON.stringify(join(work, 'page', 'index.html'))}, { query: { scene: name } })
     await sleep(2500)
@@ -586,10 +668,39 @@ async function main() {
       const faked = asked.filter(channel => !['mission-history:list', 'mission-history:read'].includes(channel))
       process.stdout.write('stubbed IPC: ' + faked.sort().join(', ') + '\\n')
     }
+    if (scene.command) {
+      const command = JSON.stringify('!' + scene.command)
+      await win.webContents.executeJavaScript('(() => { const el = document.querySelector("textarea[aria-label=Message]"); if (!el) throw Error("missing command composer"); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(el, ' + command + '); el.dispatchEvent(new InputEvent("input",{bubbles:true})); })()')
+      await win.webContents.executeJavaScript('document.querySelector("textarea[aria-label=Message]").dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}))')
+      await win.webContents.executeJavaScript('window.__refEmit("own-commands:done",{id:"reference-command",output:"hello",exitCode:0,stopped:false})')
+      await win.webContents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+    }
+    let clip
+    if (scene.crop) {
+      const label = JSON.stringify(scene.heading ?? ''), selector = JSON.stringify(scene.crop)
+      clip = await win.webContents.executeJavaScript('(() => { const heading = [...document.querySelectorAll("h2,h3")].find(el => el.textContent.trim() === ' + label + '); const parent = heading && heading.closest(' + selector + '); const el = ' + label + ' ? parent : document.querySelector(' + selector + '); if (!el) return; el.setAttribute("data-locust-reference-section", ""); el.scrollIntoView({block:"nearest"}); const r = el.getBoundingClientRect(); if (r.y < 0 || r.bottom > innerHeight) return; return {x: Math.floor(r.x), y: Math.floor(r.y), width: Math.ceil(r.right) - Math.floor(r.x), height: Math.ceil(r.bottom) - Math.floor(r.y)}; })()')
+      if (!clip) throw new Error('unavailable or clipped section: ' + name + ' (' + scene.heading + ')')
+      if (scene.pressed) {
+        const tool = JSON.stringify(scene.pressed), section = JSON.stringify('[data-locust-reference-section]')
+        const pressed = await win.webContents.executeJavaScript('(() => { const el = document.querySelector(' + section + '); const b = el && [...el.querySelectorAll("button")].find(b => b.innerText.trim() === ' + tool + '); if (!b) return false; b.click(); return true; })()')
+        if (!pressed) throw new Error('could not press ' + scene.pressed + ' in ' + name)
+        await win.webContents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+        clip = await win.webContents.executeJavaScript('(() => {const r = document.querySelector(' + section + ').getBoundingClientRect();return {x:Math.floor(r.x),y:Math.floor(r.y),width:Math.ceil(r.right)-Math.floor(r.x),height:Math.ceil(r.bottom)-Math.floor(r.y)};})()')
+      }
+    }
+    if (clip) {
+      const selector = JSON.stringify('[data-locust-reference-section]')
+      const visible = await win.webContents.executeJavaScript('(() => { const element = document.querySelector(' + selector + '); if (!element) return ""; return element.innerText; })()')
+      if (scene.command && (!visible.includes('!printf hello') || !visible.includes('Exit 0'))) {
+        throw new Error('command fixture did not reach the completed row: ' + visible)
+      }
+      await win.webContents.executeJavaScript('Promise.allSettled([...(document.querySelector(' + selector + ')?.getAnimations({subtree:true}) ?? [])].filter(a => Number.isFinite(a.effect.getComputedTiming().endTime)).map(a => a.finished))')
+    }
     let picture = await win.webContents.capturePage()
-    if (picture.getSize().width !== W) picture = picture.resize({ width: W, height: H, quality: 'best' })
+    if (clip) picture = picture.crop(clip)
+    if (!clip && picture.getSize().width !== W) picture = picture.resize({ width: W, height: H, quality: 'best' })
     writeFileSync(join(OUT, name + '.png'), picture.toPNG())
-    const share = RUST_DIR ? sheet(name, picture) : undefined
+    const share = RUST_DIR ? (clip ? sectionSheet(name, picture) : sheet(name, picture)) : undefined
     report[name] = { steps, differ: share }
     process.stdout.write('electron: ' + name + ' ' + steps.join('; ') + (share === undefined ? '' : ' | ' + (share * 100).toFixed(1) + '% of pixels differ') + '\\n')
     win.destroy()
@@ -605,7 +716,8 @@ const check = spawnSync(process.execPath, ['--check', mainPath], { stdio: 'inher
 if (check.status !== 0) throw new Error(`main.cjs failed node --check (${mainPath}): Electron not started`)
 
 const code = await new Promise((done) => {
-  const child = spawn(electron, [mainPath, '--force-device-scale-factor=1'], { stdio: ['ignore', 'inherit', 'inherit'] })
+  const flags = settingsSections && process.platform === 'linux' && process.env.DISPLAY ? ['--ozone-platform=x11', '--disable-gpu'] : []
+  const child = spawn(electron, [mainPath, '--force-device-scale-factor=1', ...flags], { stdio: ['ignore', 'inherit', 'inherit'] })
   child.on('close', done)
 })
 if (!args.includes('--keep')) await rm(work, { recursive: true, force: true })

@@ -1117,6 +1117,27 @@ impl PhoneAnywhere {
         self.inner.settings_snapshot()
     }
 
+    /// phone-anywhere.ts:1032–1037. The choice lives on the saved phone link.
+    pub fn set_night_approvals(&self, on: bool) -> PhoneAnywhereSettings {
+        let _guard = self.inner.serial_lock.lock().unwrap();
+        {
+            let mut st = self.inner.state.lock().unwrap();
+            if st.disposed {
+                return self.inner.settings_from(&st);
+            }
+            let Some(held) = st.saved.as_mut().filter(|saved| !saved.closing) else {
+                return self.inner.settings_from(&st);
+            };
+            held.night_approvals = on;
+        }
+        if self.inner.persist().is_err() {
+            self.inner.state.lock().unwrap().message =
+                Some("That setting could not be saved. It lasts until Locust closes.".into());
+        }
+        self.inner.tell();
+        self.inner.settings_snapshot()
+    }
+
     pub fn remove(&self, device: &str) -> PhoneAnywhereSettings {
         let _guard = self.inner.serial_lock.lock().unwrap();
         let (found, is_connected) = {

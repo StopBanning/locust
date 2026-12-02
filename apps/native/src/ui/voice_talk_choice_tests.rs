@@ -52,7 +52,8 @@ fn voice_choice_is_in_mac_talk_settings_but_not_linux() {
     )));
     let mut mac = settings(&profile, "darwin");
     assert!(words(&mac, "Talk’s voice"));
-    assert!(words(&mac, "Cove"));
+    // TalkVoice.tsx:41 and Select.tsx:190–194: the trigger shows the selected option’s full words.
+    assert!(words(&mac, "Cove — Composed and direct"));
     composer_uses_voice(&profile, "cove");
     click(&mut mac, "settings-talk-voice");
     for (id, title) in [
@@ -70,10 +71,10 @@ fn voice_choice_is_in_mac_talk_settings_but_not_linux() {
         assert!(words(&mac, title));
     }
     click(&mut mac, "settings-talk-voice-sol");
-    assert!(words(&mac, "Sol"));
+    assert!(words(&mac, "Sol — Savvy and relaxed"));
     let reopened = settings(&profile, "darwin");
     assert!(
-        words(&reopened, "Sol"),
+        words(&reopened, "Sol — Savvy and relaxed"),
         "the real option button must save the choice"
     );
     assert_eq!(

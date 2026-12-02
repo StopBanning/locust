@@ -6,6 +6,7 @@ pub(super) struct Panel {
     pub active: usize,
     pub error: Option<String>,
     pub commands: Vec<Entry>,
+    command_log_cap: std::cell::Cell<Option<f32>>,
     pub preview: Option<vt100::Parser>,
     pub catchup: Latest<Result<usize, String>>,
     /// The turn the last catch-up was asked from, and whether the window had focus at the last poll (App.tsx 0.391:
@@ -395,13 +396,22 @@ pub(super) fn carry(s: &mut State, prompt: String) -> String {
         format!("{}\n\n{prompt}", blocks.join("\n\n"))
     }
 }
+/// .lc-commandlog uses the regular width token even in Electron's compact shell.
+pub(super) fn read_command_cap(s: &State, cx: &mut Cx<State>) {
+    if !s.terminal.commands.is_empty() || s.own_commands.ask.is_some() {
+        s.terminal.command_log_cap.set(cx.layout_with("app-body", |r| (r[2] * 0.68).clamp(760.0, 840.0)));
+    }
+}
+
 pub(super) fn commands(s: &State, p: &Palette) -> El {
+    let l = crate::look::controls::Look::new(p.dark);
     let mut out = col()
+        .key("command-log")
         .w_full()
-        .max_h(230.)
+        .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: true })
-        .gap(5.)
-        .px(16.);
+        .gap(l.t.px("space-4"))
+        .px(l.t.px("space-6"));
     if own_command::bang(&s.draft.text).is_some() {
         out = out.child(
             text(own_command::MODE_NOTE)
@@ -416,69 +426,59 @@ pub(super) fn commands(s: &State, p: &Palette) -> El {
     if let Some(card) = crate::own_commands_ui::ask_card(s, p) {
         out = out.child(card);
     }
-    for (i, e) in s
-        .terminal
-        .commands
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| e.key == key(s))
-    {
-        let mut entry = col().w_full().gap(4.).child(
-            text(format!("!{}", e.command))
-                .font(type_::LABEL)
-                .color(p.text)
-                .w_full()
-                .wrap()
-                .selectable(true),
+    let space = l.t.px("space-2");
+    let card_radius = l.t.px("radius-card");
+    let mono = l.ty.mono.lh(l.ty.mono.size * type_::LEADING);
+    let said = locust_core::workspace_settings::ask_sizes(&s.settings_panel.settings.reply_size).said;
+    let conversation = key(s);
+    let entries = s.terminal.commands.iter().enumerate().filter(|(_, e)| e.key == conversation && !e.carried);
+    if entries.clone().next().is_some() {
+        out = out.pb(l.t.px("space-3"));
+    }
+    for (i, e) in entries {
+        // OwnCommand.tsx: the person's entry takes at most 78% and its bubble takes all that remains.
+        let mut entry = col().key(format!("command-entry-{i}")).items_end().shrink().gap(space).child(
+            col().key(format!("command-bubble-{i}")).px(l.t.px("space-6")).py(l.t.px("space-5"))
+                .radius(card_radius).fill(l.c("bg-bubble-user"))
+                .child(text(format!("!{}", e.command)).font(type_::said(said)).color(l.c("text-primary"))
+                    .shrink().wrap_anywhere().selectable(true)),
         );
-        if let Some(r) = &e.result {
-            entry = entry.child(
-                text(r.output.clone())
-                    .font(mono())
-                    .color(p.secondary)
-                    .w_full()
-                    .wrap()
-                    .selectable(true),
-            );
-            if let Some(n) = &r.omitted {
-                entry = entry.child(text(n.clone()).color(p.muted).w_full().wrap());
+        let mut bar = row().key(format!("command-bar-{i}")).center_y().gap(l.t.px("space-3"));
+        let status = if let Some(r) = &e.result {
+            if !r.output.is_empty() {
+                entry = entry.child(
+                    col().key(format!("command-output-{i}")).max_h(240.0).shrink()
+                        .padding(l.t.px("space-4") + 1.0).radius(card_radius).fill(l.c("bg-raised"))
+                        .border(1.0, l.c("border-card")).scroll_xy()
+                        .child(text(r.output.clone()).font(mono).color(l.c("text-primary")).wrap().selectable(true)),
+                );
             }
-            let status = if r.stopped {
-                "Stopped".into()
-            } else {
-                r.exit
-                    .map(|c| format!("Exit {c}"))
-                    .unwrap_or_else(|| "Ended".into())
-            };
-            entry = entry.child(
-                text(format!("{status} · {}", ledger::duration_text(r.elapsed)))
-                    .font(type_::LABEL)
-                    .color(p.muted),
-            );
+            if let Some(n) = &r.omitted {
+                entry = entry.child(text(n.clone()).key(format!("command-omitted-{i}"))
+                    .font(type_::COMMAND_NOTE).color(l.c("text-muted")).wrap());
+            }
+            if r.stopped { "Stopped".into() }
+            else { r.exit.map(|c| format!("Exit {c}")).unwrap_or_else(|| "Ended".into()) }
         } else {
-            entry = entry.child(
-                row().gap(8.).child(text("Running").color(p.amber)).child(
-                    text("Stop")
-                        .color(p.secondary)
-                        .key(format!("command-stop-{i}"))
-                        .role("button")
-                        .label("Stop this command")
-                        .on_press(move |s: &mut State| {
-                            if let Some(r) = s
-                                .terminal
-                                .commands
-                                .get_mut(i)
-                                .and_then(|e| e.running.as_mut())
-                            {
-                                r.stop();
-                            }
-                        }),
-                ),
+            "Running".into()
+        };
+        bar = bar.child(text(status).key(format!("command-status-{i}")).font(mono).color(l.c("text-muted")));
+        if e.result.is_none() {
+            bar = bar.child(
+                crate::look::controls::button(&l, "Stop", crate::look::controls::Tone::Neutral, false)
+                    .key(format!("command-stop-{i}")).label("Stop this command")
+                    .on_press(move |s: &mut State| {
+                        if let Some(r) = s.terminal.commands.get_mut(i).and_then(|e| e.running.as_mut()) {
+                            r.stop();
+                        }
+                    }),
             );
         }
-        out = out.child(entry);
+        let entry = entry.child(bar);
+        out = out.child(row().w_full().justify_end()
+            .child(row().key(format!("command-width-{i}")).w_frac(0.78).justify_end().child(entry)));
     }
-    out
+    row().w_full().justify_center().child(out.max_w(s.terminal.command_log_cap.get().unwrap_or(840.0)))
 }
 pub(super) fn mono() -> rune::TextStyle {
     rune::TextStyle {
@@ -941,6 +941,11 @@ pub(super) fn scene(s: &mut State) {
     let mut p = terminal::parser(24, 43);
     p.process(b"$ printf 'hello'\r\n\x1b[32mhello\x1b[0m\r\n$ ");
     s.terminal.preview = Some(p);
+    seed_command_scene(s);
+}
+
+/// Add a completed command without running a process, for the port's picture fixture.
+pub(super) fn seed_command_scene(s: &mut State) {
     s.terminal.commands.push(Entry {
         key: key(s),
         command: "printf hello".into(),
@@ -1176,3 +1181,7 @@ mod terminal_panel_port_tests;
 #[cfg(test)]
 #[path = "terminal_toggle_port_tests.rs"]
 mod terminal_toggle_port_tests;
+
+#[cfg(test)]
+#[path = "own_command_port_tests.rs"]
+mod own_command_port_tests;

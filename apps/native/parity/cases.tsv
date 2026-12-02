@@ -6512,8 +6512,8 @@ apps/desktop/src/renderer/src/the-terminal-turns-are-drawn-as-yours.test.tsx	say
 apps/desktop/src/renderer/src/the-terminal-turns-are-drawn-as-yours.test.tsx	draws the terminal turns between one seam going in and one coming back, the words in order	yes
 apps/desktop/src/renderer/src/the-terminal-turns-are-drawn-as-yours.test.tsx	keeps the flag on every copy of a turn the window makes, the one a reply carries included	no
 apps/desktop/src/renderer/src/the-terminal-turns-are-drawn-as-yours.test.tsx	opens on a conversation whose newest turn was the terminal’s with the seam going in and none coming back	yes
-apps/desktop/src/renderer/src/the-theme-control-says-what-it-chose.test.tsx	offers the three, and marks Dark until the saved choice is read	no
-apps/desktop/src/renderer/src/the-theme-control-says-what-it-chose.test.tsx	says what each choice means, and what the computer is now under Match computer	no
+apps/desktop/src/renderer/src/the-theme-control-says-what-it-chose.test.tsx	offers the three, and marks Dark until the saved choice is read	yes
+apps/desktop/src/renderer/src/the-theme-control-says-what-it-chose.test.tsx	says what each choice means, and what the computer is now under Match computer	yes
 apps/desktop/src/renderer/src/the-thinking-dots-never-jump.test.ts	end each loop where the next begins: no wrap to jump across	yes
 apps/desktop/src/renderer/src/the-thinking-dots-never-jump.test.ts	never move farther in one frame than the bounce does, at the face's 30 frames a second	yes
 apps/desktop/src/renderer/src/the-thinking-dots-never-jump.test.ts	hold still while the face looks about, then bounce in turn: the loop itself is kept	yes

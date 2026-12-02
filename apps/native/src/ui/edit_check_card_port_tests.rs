@@ -165,3 +165,96 @@ fn render_edit_check_card_for_job47() {
         ["--snap", &out, "--crop", "edit-check-card-m1", "--scale", "1", "--at", "0"].map(str::to_owned).into()
     ));
 }
+
+// CSS-only: EditCheckCard.tsx:61–82, shell.css:10609–10617,19019–19033.
+#[test]
+fn a_settled_check_is_a_13_point_note_with_a_12_point_shield_in_its_own_tone() {
+    for dark in [true, false] {
+        for (outcome, lines, unchanged, expected, tone) in [
+            (EditCheckOutcome::Passed, &[][..], false, "The check npm test passed after this turn.", "text-muted"),
+            (EditCheckOutcome::TimedOut, &[][..], false,
+                "The check npm test ran past three minutes and was stopped, so it said nothing about this turn.", "amber-text"),
+            (EditCheckOutcome::CouldNotRun, &["Permission denied".to_owned()][..], false,
+                "The check npm test could not be run: Permission denied. Change it in Settings.", "amber-text"),
+            (EditCheckOutcome::Failed, &["old failure".to_owned()][..], true,
+                "The check npm test still fails after this turn, with nothing new in it.", "amber-text"),
+        ] {
+            let mut s = State::default();
+            let mut pane = check_pane();
+            pane.items.push(ledger::Item::EditCheck {
+                mission_id: "m1".into(),
+                command: "npm test".into(),
+                outcome,
+                new_lines: lines.to_vec(),
+                unchanged,
+                first: false,
+                fix: None,
+            });
+            s.ledger = Some(pane);
+            let mut rt = Runtime::new(
+                (s, dark),
+                |(s, dark), _| message_column(&s.ledger.as_ref().unwrap().items, "Wren", &Palette::new(*dark), s),
+                (900.0, 500.0),
+                Env::new(dark, 1.0),
+            );
+            rt.frame(0.0);
+            let items = rt.elements();
+            let l = Look::new(dark);
+            let words = row_named(&items, "edit-check-words");
+            let shield = row_named(&items, "edit-check-shield");
+            let rule = row_named(&items, "edit-check-rule");
+            assert_eq!(words.text.as_deref(), Some(expected));
+            assert_eq!(words.text_color, Some(l.c(tone)));
+            assert!((words.rect[3] - (13.0 * 1.55)).abs() < 0.5, "{:?}", words.rect);
+            assert_eq!(&shield.rect[2..], &[12.0, 12.0]);
+            assert_eq!(rule.rect[2], 2.0);
+            assert_eq!(rule.fill, l.c("border-card"));
+            assert!(rt.find("edit-check-send-m1").is_none());
+        }
+    }
+}
+
+#[test]
+fn a_press_on_the_last_drawn_check_cannot_send_to_a_new_tip() {
+    let mut rt = failed_sample(vec!["failed before the thread moved".into()], true);
+    let (x, y) = rt.find("edit-check-send-m1").unwrap();
+    rt.pointer_down(x, y);
+    rt.state.ledger.as_mut().unwrap().snapshot.tip = "m2".into();
+    rt.state.draft.replace_text("the newer turn's draft");
+    rt.pointer_up(x, y);
+    rt.frame(0.02);
+    assert_eq!(rt.state.draft.text, "the newer turn's draft");
+    assert!(rt.state.composer_note.is_none());
+    assert!(rt.find("edit-check-send-m1").is_none());
+}
+
+#[test]
+fn a_press_on_a_replaced_check_cannot_send_the_old_failure() {
+    let mut rt = failed_sample(vec!["a diagnostic that has now changed".into()], true);
+    let (x, y) = rt.find("edit-check-send-m1").unwrap();
+    rt.pointer_down(x, y);
+    let [ledger::Item::EditCheck { new_lines, .. }] = rt.state.ledger.as_mut().unwrap().items.as_mut_slice() else {
+        panic!("one live failed check");
+    };
+    *new_lines = vec!["the replacement diagnostic".into()];
+    rt.state.draft.replace_text("not the old prompt");
+    rt.pointer_up(x, y);
+    rt.frame(0.02);
+    assert_eq!(rt.state.draft.text, "not the old prompt");
+    assert!(rt.state.composer_note.is_none());
+    assert!(rt.find("edit-check-send-m1").is_some(), "the replacement still offers Send");
+}
+
+#[test]
+fn a_press_on_the_last_drawn_check_cannot_send_while_another_check_runs() {
+    let mut rt = failed_sample(vec!["old diagnostic".into()], true);
+    let (x, y) = rt.find("edit-check-send-m1").unwrap();
+    rt.pointer_down(x, y);
+    rt.state.running_checks.insert("m1".into(), "npm test".into());
+    rt.state.draft.replace_text("keep the draft");
+    rt.pointer_up(x, y);
+    rt.frame(0.02);
+    assert_eq!(rt.state.draft.text, "keep the draft");
+    assert!(rt.state.composer_note.is_none());
+    assert!(rt.find("edit-check-send-m1").is_none());
+}

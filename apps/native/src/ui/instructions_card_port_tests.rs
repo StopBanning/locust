@@ -14,6 +14,10 @@ impl Drop for Scratch {
 }
 
 fn window(current: Option<&str>) -> (Scratch, Runtime<State>) {
+    window_with(current, crate::view)
+}
+
+fn window_with(current: Option<&str>, view: fn(&State, &mut Cx<State>) -> El) -> (Scratch, Runtime<State>) {
     let root = std::env::temp_dir().join(format!(
         "locust-instructions-card-{}-{}", std::process::id(), locust_core::invariants::unique_nanos()
     ));
@@ -36,7 +40,7 @@ fn window(current: Option<&str>) -> (Scratch, Runtime<State>) {
         ("Ada".into(), format!("Thanks, that is enough.\n\n<locust-instructions>\n{WRITTEN}\n</locust-instructions>")),
     ];
     sync_state(&mut s);
-    let mut rt = Runtime::new(s, crate::view, (1280.0, 1200.0), Env::new(true, 1.0));
+    let mut rt = Runtime::new(s, view, (1280.0, 1200.0), Env::new(true, 1.0));
     frame(&mut rt);
     (Scratch(root), rt)
 }
@@ -198,4 +202,101 @@ fn job47_render_instructions_card() {
         "--crop".to_owned(), "instructions-card".to_owned(),
     ];
     rune::tooling::headless(rune::App::new(fixture), rune::tooling::Args::parse_from(args));
+}
+
+/// CSS-only: .lc-diagnostic and .lc-editcheck__body (shell.css:10572–10577,10609–10617);
+/// .lc-input:focus-visible (shell.css:10846–10861).
+#[test]
+fn instructions_keep_the_note_gaps_and_soft_textarea_focus() {
+    let (_root, mut rt) = window(None);
+    let l = controls::Look::new(true);
+    let note = element(&rt, "instructions-card");
+    let icon = element(&rt, "instructions-card-icon");
+    let body = element(&rt, "instructions-card-body");
+    let intro = element(&rt, "instructions-card-intro");
+    let input = element(&rt, "instructions-card-input");
+    let near = |actual: f32, expected: f32| assert!((actual - expected).abs() < 0.1, "{actual} != {expected}");
+    near(icon.rect[0] - note.rect[0], 2.0 + l.t.px("space-4"));
+    near(body.rect[0] - (icon.rect[0] + icon.rect[2]), l.t.px("space-4"));
+    near(input.rect[1] - (intro.rect[1] + intro.rect[3]), l.t.px("space-3"));
+    assert_eq!(intro.text_color, Some(l.c("text-muted")));
+    click(&mut rt, "instructions-card-input");
+    let focused = element(&rt, "instructions-card-input");
+    assert!(focused.focused);
+    assert_eq!(focused.border, l.c("focus-edge"));
+}
+
+/// Reveal the still-painted Save before starting a press; subsequent state edits do not redraw it.
+fn painted_save_target(rt: &mut Runtime<State>) -> (f32, f32) {
+    let key = "instructions-card-save";
+    rt.update(move |_, tx| tx.scroll_into_view(key));
+    frame(rt);
+    let node = element(rt, key);
+    let [x, y, w, h] = node.visible;
+    assert!(w > 1.0 && h > 1.0, "{key} is clipped: {node:?}");
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    let hit = rt.element_at(x, y).expect("Save is reachable");
+    assert!(hit.path() == node.path || hit.path().starts_with(&format!("{}/", node.path)));
+    (x, y)
+}
+
+/// An old painted control can still receive the release after an interview switches, even for the same teammate.
+#[test]
+fn the_painted_save_cannot_save_another_interview_of_the_same_teammate() {
+    let (_root, mut rt) = window(Some(PRIOR));
+    edit(&mut rt, "This is the first interview's draft.");
+    let (x, y) = painted_save_target(&mut rt);
+    rt.pointer_down(x, y);
+    rt.update(|s, _| {
+        // Exactly the same model words, but in another conversation that now owns the thread.
+        s.conversations.get_mut("tm_ada").unwrap().conversation_id = Some("m_other_interview".into());
+    });
+    // No frame between the change and the click: it is the still-painted Save.
+    rt.pointer_up(x, y);
+    assert_eq!(current_teammate_instructions(&rt.state, "tm_ada").as_deref(), Some(PRIOR));
+    frame(&mut rt);
+    assert_eq!(element(&rt, "instructions-card-input").text.as_deref(), Some(WRITTEN));
+}
+
+/// An already dispatched Save cannot write again while its replacement receipt is still unpainted.
+#[test]
+fn a_second_still_painted_save_does_not_undo_a_later_settings_write() {
+    let (_root, mut rt) = window_with(Some(PRIOR), |s, cx| {
+        col().w_full().h_full().child(crate::view(s, cx)).child(
+            el().absolute(1080.0, 60.0).size(80.0, 24.0).raise().key("test-settings-writer")
+                .on_press(|s: &mut State| {
+                    assert_eq!(current_teammate_instructions(s, "tm_ada").as_deref(), Some("Answer only in English."));
+                    let store = s.data.as_ref().unwrap();
+                    let mut row = people::team(store).unwrap()["teammates"][0].clone();
+                    row["instructions"] = json!("Change made in Settings.");
+                    people::save_teammate(store, row).unwrap();
+                }),
+        )
+    });
+    edit(&mut rt, "Answer only in English.");
+    let save = painted_save_target(&mut rt);
+    let writer = rt.find("test-settings-writer").expect("separate fixture write");
+    // All three presses are dispatched in order from the same painted tree.
+    for (x, y) in [save, writer, save] {
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+    }
+    frame(&mut rt);
+    assert_eq!(current_teammate_instructions(&rt.state, "tm_ada").as_deref(), Some("Change made in Settings."));
+    assert!(rt.state.instructions_card.saved);
+}
+
+#[test]
+fn a_key_is_refused_even_without_a_writable_team_store() {
+    let (_root, mut rt) = window(Some(PRIOR));
+    edit(&mut rt, &format!("Use the key sk-ant-{} for the API.", "abcdefghijklmnopqrstuvwxyz0123"));
+    let (x, y) = painted_save_target(&mut rt);
+    let store = rt.state.data.take();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    frame(&mut rt);
+    assert_eq!(rt.state.instructions_card.problem.as_deref(),
+        Some("They hold an Anthropic API key, and Ada’s model is given them on every turn, so they were not saved. Take it out first."));
+    rt.state.data = store;
+    assert_eq!(current_teammate_instructions(&rt.state, "tm_ada").as_deref(), Some(PRIOR));
 }

@@ -31,6 +31,7 @@ mod noticed_rows;
 #[derive(Clone, Debug)]
 pub(super) enum ActionOutcome {
     State(ScoutState),
+    SettingFailed,
     Looked(ScoutState),
     TurnedOn {
         outcome: TurnOnOutcome,
@@ -229,6 +230,13 @@ pub(super) fn poll(s: &mut State) -> bool {
     if let Some(outcome) = s.scout.action_job.take() {
         changed = true;
         match outcome {
+            ActionOutcome::SettingFailed => {
+                s.scout.setting_busy = false;
+                s.scout.setting_message = Some(SCOUT_SETTING_FAILED.to_owned());
+                if let Some(pending) = s.scout.goal_pending.take() {
+                    s.scout.goal_draft.get_or_insert_with(|| TextEdit::new(&pending));
+                }
+            }
             ActionOutcome::State(st) => {
                 s.scout.setting_busy = false;
                 if let Some(pending) = s.scout.goal_pending.take() {
@@ -436,13 +444,21 @@ pub(super) fn turn_on_scout(s: &mut State, from_invite: bool) {
     });
 }
 
+const SCOUT_SETTING_FAILED: &str = "Scout’s setting was not changed. Try again.";
+
 pub(super) fn apply_change(s: &mut State, change: ScoutChange) {
-    let Some(host) = ensure_host(s) else { return };
+    let Some(host) = ensure_host(s) else {
+        s.scout.setting_message = Some(SCOUT_SETTING_FAILED.to_owned());
+        return;
+    };
     s.scout.setting_busy = true;
     s.scout.setting_message = None;
     s.scout
         .action_job
-        .request((), move |()| ActionOutcome::State(host.scout.set(&change)));
+        .request((), move |()| match host.scout.set_from_settings(&change) {
+            Ok(state) => ActionOutcome::State(state),
+            Err(_) => ActionOutcome::SettingFailed,
+        });
 }
 
 pub(super) fn save_notes(s: &mut State, text: String) {

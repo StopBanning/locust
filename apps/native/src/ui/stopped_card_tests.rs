@@ -117,6 +117,19 @@ fn a_turn_with_no_recorded_time_says_no_time() {
 
 // --- a-stopped-card-counts-the-plan-and-says-what-is-unknown.test.tsx
 
+// case: counts plan states even when unrelated tools and disk observations settled
+#[test]
+fn counts_plan_states_even_when_unrelated_tools_and_disk_observations_settled() {
+    let mut rows = vec![plan_of(json!([
+        {"step": "One", "status": "completed"}, {"step": "Two", "status": "in_progress"},
+        {"step": "Three", "status": "pending"}, {"step": "Four", "status": "pending"}
+    ]))];
+    rows.extend(tool_ran("read", "README.md"));
+    rows.extend(tool_ran("disk", "started.txt"));
+    let card = stopped_thread(turn_items(&rows), "opencode", Some("C:/work/project"), true, None);
+    assert!(card.words.iter().any(|w| w == "1 finished · 1 cut off · 2 never started (4 steps)"), "{:?}", card.words);
+}
+
 // case: uses the latest plan and never treats extra tool calls as completed plan steps
 #[test]
 fn uses_the_latest_plan_and_never_treats_extra_tool_calls_as_completed_plan_steps() {
@@ -145,6 +158,17 @@ fn does_not_invent_a_plan_for_a_stopped_command_without_one() {
     let card = stopped_thread(turn_items(&tool_ran("command", "pnpm test")), "opencode", Some("C:/work/project"), true, None);
     assert!(card.row_of("Plan").is_none(), "{:?}", card.words);
     assert!(card.row_of("Finished").is_some_and(|r| r.contains("pnpm test")), "{:?}", card.words);
+}
+
+// case: excludes the workspace root and its relative spellings without hiding a file with the same basename
+#[test]
+fn excludes_the_workspace_root_and_its_relative_spellings_without_hiding_a_file_with_the_same_basename() {
+    let rows = [r"c:\WORK\project\", ".", "./", "project", "C:/work/project", "project/answer.txt", "C:/other/project"]
+        .into_iter().enumerate().flat_map(|(i, path)| tool_ran(&i.to_string(), path)).collect::<Vec<_>>();
+    let card = stopped_thread(turn_items(&rows), "opencode", Some("C:/work/project"), true, None);
+    let finished = card.row_of("Finished").expect("a Finished row");
+    let paths: Vec<_> = finished.lines().filter(|line| !matches!(*line, "Finished" | "•")).collect();
+    assert_eq!(paths, vec!["project/answer.txt", "C:/other/project"]);
 }
 
 // case: offers an unreported OpenCode command under Cut off with its warning once
