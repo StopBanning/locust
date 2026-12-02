@@ -201,8 +201,8 @@ pub fn steer_message(mission: &str, text: &str, from: &str, message_id: &str) ->
             forget();
             Given::Refused
         }
-        // The loop holds it and has not answered: it may yet be given, so it is never queued too. Said as given.
-        Err(_) => Given::Steered,
+        // The loop holds it and has not answered: it may yet be given, so it is never queued too. Said as unknown.
+        Err(_) => Given::Unknown,
     }
 }
 

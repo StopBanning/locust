@@ -15,7 +15,10 @@ struct Fake {
     steered: Mutex<Vec<(String, String, String)>>,
     notes: Mutex<Vec<(String, Value)>>,
     queue: AppQueue,
-    start_fails: bool,
+    /// The start's refusal, when it refuses.
+    start_fails: Option<&'static str>,
+    /// The turn ends while the steer is offered (the race between a send and a run's end).
+    ends_while_steering: bool,
 }
 
 fn turn(id: &str, events: Vec<Value>) -> Turn {
@@ -61,7 +64,8 @@ impl Fake {
             steered: Mutex::new(Vec::new()),
             notes: Mutex::new(Vec::new()),
             queue: AppQueue::at(&root),
-            start_fails: false,
+            start_fails: None,
+            ends_while_steering: false,
         }
     }
 }
@@ -74,8 +78,8 @@ impl Locust for Fake {
         false
     }
     fn start(&self, request: StartRequest) -> Result<Begun, String> {
-        if self.start_fails {
-            return Err("Codex is already active in another run.".into());
+        if let Some(why) = self.start_fails {
+            return Err(why.into());
         }
         let mut started = self.started.lock().unwrap();
         started.push(request);
@@ -144,6 +148,13 @@ impl Locust for Fake {
             .lock()
             .unwrap()
             .push((mission.into(), text.into(), message_id.into()));
+        if self.ends_while_steering {
+            self.live.lock().unwrap().remove(mission);
+            self.turns
+                .lock()
+                .unwrap()
+                .insert(mission.into(), completed(mission));
+        }
         let mut answers = self.steer.lock().unwrap();
         if answers.is_empty() {
             Given::Refused
@@ -309,15 +320,40 @@ fn a_lost_answer_is_reconciled_from_the_record() {
         &json!({"conversation_id": "mission_a", "message": "Go.", "message_id": "m9"}),
     );
     assert_eq!(status(&reply)["status"], "steered");
-    let tools = Tools::new(Fake::new("unknown-none", vec![Given::Unknown]));
-    tools.locust.live.lock().unwrap().clear();
-    tools.locust.live.lock().unwrap().insert("mission_a".into());
+    // Still running, and not in the record after the wait: unconfirmed, and never queued as well.
+    let tools = Tools::new(Fake::new("unknown-live", vec![Given::Unknown]));
     let reply = tools.call(
         "send_message",
         &json!({"conversation_id": "mission_a", "message": "Go."}),
     );
-    // Not in the record: nothing was given, so it waits.
+    assert_eq!(status(&reply)["status"], "unconfirmed");
+    assert!(tools.locust.queue.list().unwrap().is_empty());
+    // The turn ended without the record: it never took it, so it is queued, and goes at once.
+    let mut fake = Fake::new("unknown-ended", vec![Given::Unknown]);
+    fake.ends_while_steering = true;
+    let tools = Tools::new(fake);
+    let reply = tools.call(
+        "send_message",
+        &json!({"conversation_id": "mission_a", "message": "Go."}),
+    );
     assert_eq!(status(&reply)["status"], "queued");
+    assert_eq!(tools.locust.started.lock().unwrap().len(), 1);
+}
+
+// case: a message queued just as the turn ended, after its run end had looked, still goes
+#[test]
+fn a_message_queued_as_the_turn_ended_still_goes() {
+    let mut fake = Fake::new("race", vec![Given::Refused]);
+    fake.ends_while_steering = true;
+    let tools = Tools::new(fake);
+    let reply = tools.call(
+        "send_message",
+        &json!({"conversation_id": "mission_a", "message": "Late."}),
+    );
+    assert_eq!(status(&reply)["status"], "queued");
+    let started = tools.locust.started.lock().unwrap();
+    assert_eq!(started.len(), 1);
+    assert_eq!(started[0].prompt, "Late.");
 }
 
 // case: holds what waits behind a turn that failed or was stopped, and sends nothing
@@ -336,11 +372,27 @@ fn holds_what_waits_behind_a_failed_turn() {
     );
 }
 
+// case: a start refused as busy keeps the message waiting for the next turn's end
+#[test]
+fn a_busy_start_keeps_the_message_waiting() {
+    let mut fake = Fake::new("start-busy", vec![]);
+    fake.start_fails = Some("Codex is already active in another run.");
+    let tools = Tools::new(fake);
+    tools.call(
+        "send_message",
+        &json!({"conversation_id": "mission_a", "message": "Next."}),
+    );
+    end(&tools, "mission_a", completed("mission_a"));
+    let rows = tools.locust.queue.list().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].held, None);
+}
+
 // case: a refused start puts the message back held, and it is not sent again on its own
 #[test]
 fn a_refused_start_holds_the_message() {
     let mut fake = Fake::new("start-fails", vec![]);
-    fake.start_fails = true;
+    fake.start_fails = Some("That agent is not set up here.");
     let tools = Tools::new(fake);
     tools.call(
         "send_message",

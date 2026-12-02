@@ -469,11 +469,19 @@ pub struct Tools<L: Locust> {
     starting: Mutex<HashSet<String>>,
     /// The routines this server started: their status is readable here; a person's own runs are not.
     routines_started: Mutex<HashSet<String>>,
+    /// Turns a message was just queued behind, looked at again when send_message lets its claim go.
+    drain_after: Mutex<Vec<String>>,
 }
 
 impl<L: Locust> Tools<L> {
     pub fn new(locust: L) -> Self {
-        Self { locust, voice: None, starting: Mutex::new(HashSet::new()), routines_started: Mutex::new(HashSet::new()) }
+        Self {
+            locust,
+            voice: None,
+            starting: Mutex::new(HashSet::new()),
+            routines_started: Mutex::new(HashSet::new()),
+            drain_after: Mutex::new(Vec::new()),
+        }
     }
 
     /// The models an app may pick here: what this computer's agents offer, narrowed by the organization's policy
@@ -1676,6 +1684,12 @@ impl<L: Locust> Tools<L> {
         let result = self.send_or_read_claimed(id, sending, args);
         if sending {
             self.starting.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+            let behind = std::mem::take(&mut *crate::invariants::lock(&self.drain_after));
+            for mission in behind {
+                if !self.locust.live(&mission) {
+                    self.drain(&mission);
+                }
+            }
         }
         result
     }
@@ -1720,18 +1734,28 @@ impl<L: Locust> Tools<L> {
             crate::mid_turn::Given::Steered | crate::mid_turn::Given::Already => return steered(&message_id),
             crate::mid_turn::Given::Refused => {}
             crate::mid_turn::Given::Unknown => {
-                // The engine may have given it: reconciled from the turn's record, which it writes before answering.
+                // The engine may have given it: reconciled from the turn's record, which the run writes before it
+                // answers. A turn that ended without the record never took it (its end answers what waits no), so it
+                // is queued; one still running with no record after the wait is said as unconfirmed, never queued too.
+                let recorded = || self.locust.read(&turn.mission_id).is_some_and(|t| crate::mid_turn::steered_before(&t.events, &message_id));
+                let mut ended = false;
                 for _ in 0..70 {
-                    if self.locust.read(&turn.mission_id).is_some_and(|t| crate::mid_turn::steered_before(&t.events, &message_id)) {
+                    if recorded() {
                         return steered(&message_id);
                     }
                     if !self.locust.live(&turn.mission_id) {
+                        ended = true;
                         break;
                     }
                     self.locust.pause(500);
                 }
-                if self.locust.read(&turn.mission_id).is_some_and(|t| crate::mid_turn::steered_before(&t.events, &message_id)) {
+                if recorded() {
                     return steered(&message_id);
+                }
+                if !ended {
+                    let mut r = ToolResult::ok("It is working, and Locust could not confirm whether your message reached its running turn. read_reply before sending it again.");
+                    r.structured = Some(json!({"message": r.text, "status": "unconfirmed", "message_id": message_id}));
+                    return r;
                 }
             }
         }
@@ -1740,6 +1764,9 @@ impl<L: Locust> Tools<L> {
                 if added {
                     self.locust.note_in_run(&turn.mission_id, crate::mid_turn::queued_payload(message, &message_id, position));
                 }
+                // The turn may have ended while this was queued, after its run end looked: looked at again once the
+                // send_message claim is let go.
+                crate::invariants::lock(&self.drain_after).push(turn.mission_id.clone());
                 queued(position, &message_id)
             }
             Err(why) => ToolResult::refused(format!("Still working, and the message could not be queued: {why} Nothing was sent.")),
@@ -1788,7 +1815,9 @@ impl<L: Locust> Tools<L> {
             }
             return;
         };
-        if turn.mission_id != ended || self.locust.live(&turn.mission_id) {
+        // Whatever turn is now in front of it: the one it was queued behind, or one that started since.
+        let _ = ended;
+        if self.locust.live(&turn.mission_id) {
             return;
         }
         if turn.phase() != "completed" {
@@ -1810,6 +1839,10 @@ impl<L: Locust> Tools<L> {
         }));
         match started {
             Ok(result) if !result.is_error => {}
+            // Something else started first (the window's own queue): it waits for that turn to end.
+            Ok(result) if crate::native::is_room_teammate_busy_error(&result.text) || result.text.contains("already active") => {
+                let _ = queue.put_back(row, None);
+            }
             Ok(result) => {
                 let why: String = result.text.chars().take(300).collect();
                 let _ = queue.put_back(row, Some(format!("held — {why}")));
