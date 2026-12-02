@@ -175,3 +175,17 @@ fn thread_rich_matches_electrons_five_running_thread_elements_in_both_themes_and
         assert_eq!(running_words.text.as_deref(), Some("2 running"));
     }
 }
+
+// case: the live row began three seconds before the window's clock, so with that clock pinned it says "3s", as
+// Electron's thread-rich picture does (the picture tests pin the clock the same way, before the scene is built)
+#[test]
+fn the_live_row_began_three_seconds_before_the_windows_clock() {
+    let _pin = PinNow::at(1_796_000_000_000);
+    let mut s = State::default();
+    thread_rich_scene(&mut s);
+    let mut rt = Runtime::new(s, crate::view, (1215.0, 800.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.016);
+    let words: Vec<String> = rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| e.text).collect();
+    assert!(words.iter().any(|w| w.trim().trim_start_matches('·').trim() == "3s"), "no \"3s\" in the live row: {words:?}");
+}
