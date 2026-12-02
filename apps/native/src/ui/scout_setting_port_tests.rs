@@ -100,3 +100,28 @@ fn scout_cadence_select_shows_a_saved_hour_without_opening_it() {
     assert!(rt.find("scout-every").is_some());
     assert!(rt.find("scout-every-60").is_none());
 }
+
+// The other half of the test above: with somewhere to save, the press saves and no failure line shows.
+#[test]
+fn a_scout_setting_with_somewhere_to_save_is_saved_and_says_nothing_went_wrong() {
+    let root = std::env::temp_dir().join(format!("locust-scout-save-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("electron")).unwrap();
+    let store = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+    let mut s = state();
+    s.data = Some(store);
+    let before = s.scout.state.as_ref().unwrap().settings.notify;
+    let mut rt = settings(s);
+    click_key(&mut rt, "scout-notify");
+    let started = std::time::Instant::now();
+    while rt.state.scout.setting_busy && started.elapsed() < std::time::Duration::from_secs(20) {
+        crate::scout_cards::poll(&mut rt.state);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    rt.frame(0.0);
+    assert!(!rt.state.scout.setting_busy, "the save never finished");
+    assert_eq!(rt.state.scout.setting_message, None);
+    assert!(!collect_rt_text(&rt).contains("Scout’s setting was not changed. Try again."));
+    assert_eq!(rt.state.scout.state.as_ref().unwrap().settings.notify, !before);
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -2919,6 +2919,21 @@ mod tests {
     }
 
     #[test]
+    fn the_night_approvals_switch_turns_them_on_and_off_again_through_the_live_link() {
+        let (_root, store) = temp_store("night");
+        let relay = FakeRelay::new();
+        let mut rt = headless_phone_window(store, &relay);
+        click_key(&mut rt, "phone-switch");
+        pump_until(&mut rt, "connected", |s| s.phone_anywhere.as_ref().is_some_and(|a| a.enabled && a.connected));
+        assert!(!rt.state.phone_anywhere.as_ref().unwrap().night_approvals);
+        set_night_approvals(&mut rt.state);
+        assert!(rt.state.phone_anywhere.as_ref().unwrap().night_approvals, "the first press turns them on");
+        assert!(rt.state.phone_anywhere_link.live.as_ref().unwrap().settings().night_approvals);
+        set_night_approvals(&mut rt.state);
+        assert!(!rt.state.phone_anywhere.as_ref().unwrap().night_approvals, "the second press turns them off");
+    }
+
+    #[test]
     // case: says what the computer is, and who has the window
     // case: lets the window go when the browser that has it may no longer have it
     fn a_browser_with_the_full_window_is_answered_by_this_windows_desk_host_and_covers_it_until_let_go() {
