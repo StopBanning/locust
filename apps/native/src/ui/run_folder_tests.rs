@@ -99,7 +99,7 @@ fn the_window_title_names_the_folder_the_conversation_runs_in_not_the_open_one()
 }
 
 #[test]
-fn a_conversation_whose_folder_is_gone_names_it_in_the_warning_tone_with_the_runners_refusal() {
+fn a_conversation_whose_folder_is_gone_names_it_in_the_chips_grey_with_the_runners_refusal_on_hover() {
     let (_dirs, _hook, mut s) = opened_elsewhere();
     let store = s.data.clone().unwrap();
     let gone = store.root().parent().unwrap().join("Gone");
@@ -117,8 +117,9 @@ fn a_conversation_whose_folder_is_gone_names_it_in_the_warning_tone_with_the_run
         .filter(|e| !e.exiting)
         .find(|e| e.text.as_deref() == Some("Gone"))
         .expect("the chip names the folder the conversation ran in");
-    let amber = crate::look::controls::Look::new(true).c("amber-text");
-    assert_eq!(name.text_color, Some(amber), "the folder's name in the warning tone");
+    // Composer.tsx:2700-2702 (0.803): the folder chip is never yellow; the refusal is said in the hover.
+    let grey = crate::look::controls::Look::new(true).c("text-secondary");
+    assert_eq!(name.text_color, Some(grey), "the folder's name keeps the chip's grey");
     let (x, y) = rt.find("folder-chip").unwrap();
     rt.pointer_move(x, y);
     for _ in 0..100 {
@@ -183,4 +184,22 @@ fn a_folder_deleted_while_the_window_was_away_shows_as_gone_once_it_has_focus_ag
         matches!(crate::thread_view::conversation_run_folder(&rt.state, None), native::RunFolder::Gone(_)),
         "back in focus, the chip sees the folder is gone, as the runner does"
     );
+}
+
+#[test]
+fn the_hover_names_both_folders_when_the_conversation_runs_elsewhere_than_a_new_one_would() {
+    // KNOWN-DIFFERENCES (Big Brother, 2 Dec): Electron's hover says only where new conversations work.
+    let (_dirs, _hook, s) = opened_elsewhere();
+    let store = s.data.clone().unwrap();
+    let open = store.root().parent().unwrap().join("locust").canonicalize().unwrap();
+    let mut rt = Runtime::new(s, |s: &State, _| thread_view(s, &Palette::new(true)), (1100.0, 780.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let (x, y) = rt.find("folder-chip").unwrap();
+    rt.pointer_move(x, y);
+    for _ in 0..100 {
+        rt.frame(0.016);
+    }
+    let words = rt.accessibility_json().to_string();
+    assert!(words.contains("This conversation works in ") && words.contains("Codex. New conversations work in "), "both folders: {words}");
+    assert!(words.contains(&format!("New conversations work in {}.", open.display())), "the folder a new conversation starts in: {words}");
 }

@@ -624,6 +624,13 @@ mod renderer_newest_tests {
 }
 
 /// Folder hover copy. Lexical paths only: no directory or credential reads.
+/// The folder chip's hover when the open conversation runs in a folder other than the one a new conversation would
+/// start in (a continuing turn runs where it ran before). KNOWN-DIFFERENCES, Big Brother 2 Dec: Electron's chip names
+/// only the window's folder.
+pub fn conversation_folder_help(run: &str, new_folder: &str) -> String {
+    format!("This conversation works in {run}. New conversations work in {new_folder}.")
+}
+
 pub fn folder_help(
     folder: Option<&str>,
     home: Option<&str>,
