@@ -6,8 +6,7 @@ use locust_core::session_import::{
 };
 use rune::{El, ScrollSpec, TextEdit, col, row, text, text_input};
 
-use crate::look::controls::{Look, ghost_button, glyph, primary_button};
-use crate::look::icons;
+use crate::look::controls::{self, Look, Tone};
 use crate::{Latest, Palette, State, refresh_recent, type_};
 
 pub(super) struct Panel {
@@ -20,6 +19,7 @@ pub(super) struct Panel {
     pub list_job: Latest<(Vec<ImportableSession>, Vec<String>)>,
     pub import_job: Latest<Result<ImportSuccess, String>>,
     pub opencode_enabled: bool,
+    generation: u64,
 }
 
 impl Default for Panel {
@@ -34,6 +34,7 @@ impl Default for Panel {
             list_job: Latest::default(),
             import_job: Latest::default(),
             opencode_enabled: false,
+            generation: 0,
         }
     }
 }
@@ -47,6 +48,7 @@ impl OpenCodeRunner for NoOpOpenCodeRunner {
 }
 
 pub(super) fn open(s: &mut State) {
+    s.import_dialog.generation = s.import_dialog.generation.wrapping_add(1);
     s.import_dialog.open = true;
     s.import_dialog.sessions = None;
     s.import_dialog.problem = None;
@@ -75,8 +77,15 @@ pub(super) fn close(s: &mut State) {
     s.import_dialog.import_job.cancel();
 }
 
-pub(super) fn start_import(s: &mut State, session: ImportableSession) {
-    if s.import_dialog.importing.is_some() || session.folder_missing {
+fn start_import(s: &mut State, generation: u64, session: ImportableSession) {
+    // A stale row must not authorize an import from a different panel or a changed host list.
+    let panel = &s.import_dialog;
+    if !panel.open || panel.generation != generation || panel.importing.is_some() || session.folder_missing {
+        return;
+    }
+    if !panel.sessions.as_ref().is_some_and(|sessions| sessions.contains(&session))
+        || !matches_query(&session, &panel.query.text.trim().to_lowercase())
+    {
         return;
     }
     let (Some(store), Some(places)) = (s.data.clone(), s.session_places.clone()) else {
@@ -143,66 +152,42 @@ pub(crate) fn age_of(iso: &str, now_ms: i64) -> String {
 }
 
 fn runtime_display_name(rt: ImportRuntime) -> &'static str {
-    rt.display_name()
+    locust_core::carry_on::display_name(rt.as_str())
+}
+
+fn matches_query(session: &ImportableSession, query: &str) -> bool {
+    query.is_empty() || format!("{} {}", session.title, session.folder_name).to_lowercase().contains(query)
 }
 
 pub(super) fn view(s: &State, p: &Palette) -> El {
+    view_at(s, p, Utc::now().timestamp_millis())
+}
+
+fn view_at(s: &State, p: &Palette, now_ms: i64) -> El {
     let l = Look::new(p.dark);
-    let now_ms = Utc::now().timestamp_millis();
     let query = s.import_dialog.query.text.trim().to_lowercase();
 
-    let mut card = col()
-        .w(560.0)
-        .padding(20.0)
-        .gap(14.0)
-        .fill(p.raised)
-        .border(1.0, p.hairline)
-        .radius(12.0)
-        .key("import-dialog")
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(8.0)
-                .child(
-                    text("Import a conversation")
-                        .font(type_::TITLE)
-                        .color(p.text),
-                )
-                .child(
-                    text("the last 30 days")
-                        .font(type_::LABEL)
-                        .color(p.muted)
-                        .grow(1.0),
-                )
-                .child(
-                    glyph(&l, &icons::CLOSE, 18.0, Some(p.muted))
-                        .padding(4.0)
-                        .radius(6.0)
-                        .key("import-dialog-x")
-                        .on_press(close),
-                ),
-        )
-        .child(
-            text_input(&s.import_dialog.query, type_::BODY)
-                .key("import-dialog-search")
-                .placeholder("Search by title or folder", p.muted)
-                .color(p.text)
-                .w_full()
-                .px(10.0)
-                .py(7.0)
-                .fill(p.bg)
-                .border(1.0, p.hairline)
-                .radius(8.0)
-                .on_edit(|s: &mut State| &mut s.import_dialog.query),
-        );
-
+    // ImportDialog.tsx:83–92; shell.css:10821,22432,22521.
+    let mut card = col().w_full().gap(10.0).child(
+        text_input(&s.import_dialog.query, type_::COMPOSER_CHIP)
+            .key("import-dialog-search")
+            .label("Search sessions")
+            .placeholder("Search by title or folder", l.c("text-muted"))
+            .color(l.c("text-primary"))
+            .w_full().h(34.0).px(11.0).single_line()
+            .fill(l.c("bg-raised")).border(1.0, l.c("border-card")).border_layout()
+            .radius(l.t.px("radius-button"))
+            .focus_within_ring(1.0, 0.0, l.c("focus-edge"))
+            .focus_within_glow(3.0, l.c("focus-glow"))
+            .on_edit(|s: &mut State| &mut s.import_dialog.query),
+    );
     if let Some(problem) = &s.import_dialog.problem {
         card = card.child(
             text(problem)
                 .key("import-dialog-problem")
-                .font(type_::LABEL)
-                .color(p.red),
+                .role("alert")
+                .font(type_::BODY)
+                .color(l.c("amber")).wrap(),
         );
     }
 
@@ -218,12 +203,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         Some(sessions) => {
             let shown: Vec<&ImportableSession> = sessions
                 .iter()
-                .filter(|sess| {
-                    query.is_empty()
-                        || format!("{} {}", sess.title, sess.folder_name)
-                            .to_lowercase()
-                            .contains(&query)
-                })
+                .filter(|sess| matches_query(sess, &query))
                 .collect();
             if shown.is_empty() {
                 let empty_msg = if sessions.is_empty() {
@@ -241,12 +221,13 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                 let mut list = col()
                     .key("import-dialog-list")
                     .w_full()
-                    .max_h(340.0)
-                    .gap(8.0)
+                    .max_h(420.0)
+                    .border(1.0, l.c("border-hairline")).border_layout().radius(8.0).clip_rounded(8.0)
+                    .role("list")
                     .scroll(ScrollSpec {
                         stick_bottom: false,
                     });
-                for sess in shown {
+                for (index, sess) in shown.into_iter().enumerate() {
                     let mut meta = format!(
                         "{} · {} · {}",
                         runtime_display_name(sess.runtime),
@@ -277,66 +258,48 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                     };
                     let session_clone = sess.clone();
                     let btn_key = format!("import-session-{}", sess.session_id);
-                    let mut btn = primary_button(&l, btn_label, disabled)
+                    let generation = s.import_dialog.generation;
+                    let mut btn = controls::button(&l, btn_label, Tone::Neutral, disabled)
                         .key(btn_key)
                         .help(tip);
                     if !disabled {
                         btn = btn.on_press(move |s: &mut State| {
-                            start_import(s, session_clone.clone());
+                            start_import(s, generation, session_clone.clone());
                         });
                     }
-                    list = list.child(
-                        row()
-                            .w_full()
-                            .center_y()
-                            .gap(10.0)
-                            .px(10.0)
-                            .py(8.0)
-                            .fill(p.bg)
-                            .border(1.0, p.hairline)
-                            .radius(8.0)
-                            .child(
-                                col()
-                                    .grow(1.0)
-                                    .min_w(0.0)
-                                    .gap(2.0)
-                                    .child(
-                                        text(&sess.title)
-                                            .font(type_::BODY)
-                                            .color(p.text)
-                                            .truncate(),
-                                    )
-                                    .child(
-                                        text(meta)
-                                            .font(type_::LABEL)
-                                            .color(p.muted)
-                                            .help(&sess.cwd)
-                                            .truncate(),
-                                    ),
-                            )
-                            .child(btn),
-                    );
+                    let mut item = row().w_full().center_y().gap(10.0).px(10.0).py(8.0)
+                        .key(format!("import-dialog-row-{index}")).role("listitem");
+                    if index > 0 {
+                        item = item.border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout();
+                    }
+                    if let Some(mark) = controls::agent_mark(&l, sess.runtime.as_str(), 14.0, l.c("text-muted")) {
+                        item = item.child(mark.key(format!("import-dialog-mark-{index}")));
+                    }
+                    item = item.child(col().grow(1.0).min_w(0.0).gap(2.0)
+                        .child(text(&sess.title).font(type_::COMPOSER_CHIP.lh(14.0 * 1.55))
+                            .color(l.c("text-primary")).truncate())
+                        .child(text(meta).font(type_::REPLY_CODE_BADGE.tracking(0.0).lh(10.5 * 1.55))
+                            .color(l.c("text-muted")).help(&sess.cwd).truncate()))
+                        .child(btn);
+                    list = list.child(item);
                 }
                 card = card.child(list);
             }
         }
     }
 
-    card.child(
-        row()
-            .w_full()
-            .center_y()
-            .gap(12.0)
-            .child(
-                text("Only the words come in; the steps it took stay in the session. Your next message continues it in its own folder.")
-                    .font(type_::LABEL)
-                    .color(p.muted)
-                    .grow(1.0),
-            )
-            .child(
-                ghost_button(&l, "Close")
-                    .key("import-dialog-close")
-                    .on_press(close),
-            ),
-    )
+    // The note's own 12px margin combines with the shared footer's 10px gap.
+    let foot = row().w_full().center_y().gap(22.0)
+        .child(text("Only the words come in; the steps it took stay in the session. Your next message continues it in its own folder.")
+            .key("import-dialog-note").font(type_::BODY).color(l.c("text-muted")).grow(1.0).min_w(0.0).wrap())
+        .child(controls::button(&l, "Close", Tone::Neutral, false).key("import-dialog-close").on_press(close));
+    controls::dialog(&l, "Import a conversation",
+        Some(text("the last 30 days").font(type_::BODY).color(l.c("text-muted")).shrink().truncate()),
+        card, foot, |x| x.key("import-dialog-x").on_press(close))
+        // shell.css:22428—Import overrides the shared 560px cap.
+        .max_w(640.0).key("import-dialog")
 }
+
+#[cfg(test)]
+#[path = "import_dialog_port_tests.rs"]
+mod port_tests;

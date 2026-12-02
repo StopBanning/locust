@@ -232,6 +232,33 @@ pub fn claim_size(drawn: f64) -> f64 {
     (13.0 * drawn).max(10.5)
 }
 
+/// The claim's letter spacing at the cover's own size, in ems (`.lc-cover__claim`'s 0.16em).
+pub const CLAIM_TRACKING: f64 = 0.16;
+/// The tightest spacing the claim is set at to fit the glass before it steps aside: still spaced, as a tube's caps are.
+pub const CLAIM_TRACKING_MIN: f64 = 0.06;
+/// How far the claim keeps from each side of the glass, on the cover's grid (times `drawn`).
+pub const CLAIM_INSET: f64 = 12.0;
+
+/// The spacing the claim is set at on a glass with `room` points inside its insets, from its width set at the full
+/// spacing and at none: the full spacing when it fits, tightened just enough when that fits, or None (it steps aside).
+///
+/// Electron hides the claim when it is wider than the glass less 24px (HomeCover.tsx, 0.405), but measures it only when
+/// the size or the status changes, before Geist Mono has loaded, so in a real window its claim runs into the bezel at
+/// both ends. At the 10.5px floor the claim is wider than any glass Home draws, so the rule as written would never show
+/// it. Kept here instead: the claim at its floor size, its spacing taken in so it sits inside a clean margin
+/// (KNOWN-DIFFERENCES, 2 Dec, Big Brother's yes).
+pub fn claim_tracking(width_full: f64, width_bare: f64, room: f64) -> Option<f64> {
+    if width_full <= room {
+        return Some(CLAIM_TRACKING);
+    }
+    let per_em = (width_full - width_bare) / CLAIM_TRACKING;
+    if per_em <= 0.0 {
+        return None;
+    }
+    let fitted = (room - width_bare) / per_em;
+    (fitted >= CLAIM_TRACKING_MIN).then_some(fitted.min(CLAIM_TRACKING))
+}
+
 // --- One measure of Home, as FirstLaunch.tsx runs it on every resize ---
 
 /// What one measure decides: whether Home's spacing is tight, and how much the cover grows.

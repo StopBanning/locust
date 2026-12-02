@@ -54,8 +54,9 @@ fn b09_call_words_live_divider_and_spoken_lines() {
     let said = words(&rt);
     assert!(said.to_ascii_lowercase().contains("call with ada"), "{said}");
     assert!(said.contains("Ada, check the readme for the secret ingredient.") && said.contains("Let me check."), "{said}");
-    assert_eq!(said.matches("· Said").count(), 2, "{said}");
-    assert!(said.contains("Still looking") && !said.contains("CALL ENDED") && !said.contains("Show what was said"), "{said}");
+    // Electron CallWords.tsx:32-49 uses a standalone Said mark under each finished line.
+    assert_eq!(said.lines().filter(|line| *line == "Said").count(), 2, "{said}");
+    assert!(said.contains("Still looking") && !said.contains("Call ended") && !said.contains("Show what was said"), "{said}");
     rt.update(|s, _| s.ledger.as_mut().unwrap().conversation.conversation_id = Some("m_else".into()));
     settle(&mut rt);
     assert!(!words(&rt).contains("Let me check."), "another thread cannot show this call");

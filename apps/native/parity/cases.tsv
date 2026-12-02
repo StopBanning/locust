@@ -4744,10 +4744,10 @@ apps/desktop/src/renderer/src/a-wrapped-bullet-stays-one-bullet.test.ts	wraps a 
 apps/desktop/src/renderer/src/a-wrapped-bullet-stays-one-bullet.test.ts	still ends the list at a blank line	yes
 apps/desktop/src/renderer/src/a-wrapped-bullet-stays-one-bullet.test.ts	still ends the list at UNINDENTED prose, which a model usually means as prose	yes
 apps/desktop/src/renderer/src/a-wrapped-bullet-stays-one-bullet.test.ts	drops nothing	yes
-apps/desktop/src/renderer/src/across-your-benchmarks.test.tsx	averages each model over the benchmarks it ran in, each counted once, and counts its runs over all of them	no
-apps/desktop/src/renderer/src/across-your-benchmarks.test.tsx	leaves a tune's setups out: one tune's Setup A is not another's (0.811)	no
-apps/desktop/src/renderer/src/across-your-benchmarks.test.tsx	reads nothing across until two models have each run in two benchmarks	no
-apps/desktop/src/renderer/src/across-your-benchmarks.test.tsx	stands over the list on the Benchmarks screen, in a benchmark table's own columns, and not for one benchmark	no
+apps/desktop/src/renderer/src/across-your-benchmarks.test.tsx	averages each model over the benchmarks it ran in, each counted once, and counts its runs over all of them	yes
+apps/desktop/src/renderer/src/across-your-benchmarks.test.tsx	leaves a tune's setups out: one tune's Setup A is not another's (0.811)	yes
+apps/desktop/src/renderer/src/across-your-benchmarks.test.tsx	reads nothing across until two models have each run in two benchmarks	yes
+apps/desktop/src/renderer/src/across-your-benchmarks.test.tsx	stands over the list on the Benchmarks screen, in a benchmark table's own columns, and not for one benchmark	yes
 apps/desktop/src/renderer/src/agent-updates-say-what-happened.test.ts	says nothing when the agent is current	yes
 apps/desktop/src/renderer/src/agent-updates-say-what-happened.test.ts	says a newer version is out, and what it is waiting for	yes
 apps/desktop/src/renderer/src/agent-updates-say-what-happened.test.ts	offers Update when the download is the person's to start -- not for a release too new to update on its own	yes
@@ -5096,10 +5096,10 @@ apps/desktop/src/renderer/src/effortScale.test.ts	leaves an already-sorted list 
 apps/desktop/src/renderer/src/effortScale.test.ts	keeps a word it has never seen after the ones it knows, in the runtime order	yes
 apps/desktop/src/renderer/src/effortScale.test.ts	still finds the fast variants wherever they were listed	yes
 apps/desktop/src/renderer/src/effortScale.test.ts	a level the scale holds can always be found on it	yes
-apps/desktop/src/renderer/src/every-benchmark-is-listed-in-one-place.test.tsx	names the leader, and says a tie as a tie	no
-apps/desktop/src/renderer/src/every-benchmark-is-listed-in-one-place.test.tsx	puts the running ones first, then the newest	no
-apps/desktop/src/renderer/src/every-benchmark-is-listed-in-one-place.test.tsx	draws a row a benchmark, with what it is, who leads it, and where it is while it runs	no
-apps/desktop/src/renderer/src/every-benchmark-is-listed-in-one-place.test.tsx	says what a benchmark is, and how to make one, when there is none	no
+apps/desktop/src/renderer/src/every-benchmark-is-listed-in-one-place.test.tsx	names the leader, and says a tie as a tie	yes
+apps/desktop/src/renderer/src/every-benchmark-is-listed-in-one-place.test.tsx	puts the running ones first, then the newest	yes
+apps/desktop/src/renderer/src/every-benchmark-is-listed-in-one-place.test.tsx	draws a row a benchmark, with what it is, who leads it, and where it is while it runs	yes
+apps/desktop/src/renderer/src/every-benchmark-is-listed-in-one-place.test.tsx	says what a benchmark is, and how to make one, when there is none	yes
 apps/desktop/src/renderer/src/every-bot-is-drawn-by-the-rig.test.ts	is the library's own for its eighteen: its path, its face and where it sits	yes
 apps/desktop/src/renderer/src/every-bot-is-drawn-by-the-rig.test.ts	is Locust's own for its two, as it always was	yes
 apps/desktop/src/renderer/src/every-bot-is-drawn-by-the-rig.test.ts	is BotAvatar's treatment for a library shape: a hue a touch more vivid, the palette more so	yes
@@ -5171,11 +5171,11 @@ apps/desktop/src/renderer/src/faceState.test.ts	hops once when a mission just fi
 apps/desktop/src/renderer/src/faceState.test.ts	reads "subagent working" while an Agent or Task call is open, and working again once it reports back	yes
 apps/desktop/src/renderer/src/faceState.test.ts	is closed by its one completion	yes
 apps/desktop/src/renderer/src/faceState.test.ts	is still open until then	yes
-apps/desktop/src/renderer/src/feedback-says-what-it-sends.test.tsx	is Claude Code's: a title, one box, Cancel and Send -- Send off until something is written	no
-apps/desktop/src/renderer/src/feedback-says-what-it-sends.test.tsx	also offers Email and Save as a file, off until something is written, and says where each goes	no
-apps/desktop/src/renderer/src/feedback-says-what-it-sends.test.tsx	says what goes with it, that it is public, and that the person sends it on GitHub	no
-apps/desktop/src/renderer/src/feedback-says-what-it-sends.test.tsx	offers the conversation it was opened from, unticked, and does not claim to send it	no
-apps/desktop/src/renderer/src/feedback-says-what-it-sends.test.tsx	is what was asked and what was said, and how a turn ended when it went wrong	no
+apps/desktop/src/renderer/src/feedback-says-what-it-sends.test.tsx	is Claude Code's: a title, one box, Cancel and Send -- Send off until something is written	yes
+apps/desktop/src/renderer/src/feedback-says-what-it-sends.test.tsx	also offers Email and Save as a file, off until something is written, and says where each goes	yes
+apps/desktop/src/renderer/src/feedback-says-what-it-sends.test.tsx	says what goes with it, that it is public, and that the person sends it on GitHub	yes
+apps/desktop/src/renderer/src/feedback-says-what-it-sends.test.tsx	offers the conversation it was opened from, unticked, and does not claim to send it	yes
+apps/desktop/src/renderer/src/feedback-says-what-it-sends.test.tsx	is what was asked and what was said, and how a turn ended when it went wrong	yes
 apps/desktop/src/renderer/src/finishedToast.test.ts	says who finished, the first line of what they said, and how long it took	yes
 apps/desktop/src/renderer/src/finishedToast.test.ts	stays quiet for a reply the person was very likely watching arrive	yes
 apps/desktop/src/renderer/src/finishedToast.test.ts	stays quiet for a stop the person pressed, and for anything not theirs or not new	yes
@@ -5695,8 +5695,8 @@ apps/desktop/src/renderer/src/other-app-access-is-an-explicit-setting.test.tsx	t
 apps/desktop/src/renderer/src/other-app-access-is-an-explicit-setting.test.tsx	shows the editor switch only once an editor has connected, off until a press, and says who answers	yes
 apps/desktop/src/renderer/src/other-app-access-is-an-explicit-setting.test.tsx	keeps an externally sent message visible without turning it into relay instructions	yes
 apps/desktop/src/renderer/src/permissions-panel-is-true.test.tsx	speaks in Locust's words, not the plumbing's	yes
-apps/desktop/src/renderer/src/permissions-panel-is-true.test.tsx	says why its Artifacts are empty for THIS run, not that every empty one was read-only (0.362)	no
-apps/desktop/src/renderer/src/permissions-panel-is-true.test.tsx	is called what it is about, not "inspector" (0.361)	no
+apps/desktop/src/renderer/src/permissions-panel-is-true.test.tsx	says why its Artifacts are empty for THIS run, not that every empty one was read-only (0.362)	yes
+apps/desktop/src/renderer/src/permissions-panel-is-true.test.tsx	is called what it is about, not "inspector" (0.361)	yes
 apps/desktop/src/renderer/src/permissions-panel-is-true.test.tsx	never denies what Auto allows	yes
 apps/desktop/src/renderer/src/permissions-panel-is-true.test.tsx	says what the header says, from the same function	yes
 apps/desktop/src/renderer/src/permissions-panel-is-true.test.tsx	still denies what a workspace-write run cannot do	yes
