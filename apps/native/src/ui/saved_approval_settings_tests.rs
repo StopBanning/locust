@@ -14,7 +14,8 @@ fn rule(id: &str, effect: RuleEffect) -> ApprovalRule {
 fn settings(mut s: State) -> rune::Runtime<State> {
     s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Teammates);
     let mut rt = rune::Runtime::new(s, |s, _| crate::settings_panel::view(s, &Palette::new(true)),
-        (1200.0, 1800.0), rune::Env::new(true, 1.0));
+        // Tall enough for the whole Teammates page: the saved approvals sit below the teammates' own sections.
+        (1200.0, 2600.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     rt
 }
@@ -152,3 +153,4 @@ fn removing_one_rule_removes_only_it_and_the_list_shows_the_rest() {
         "the list is read again after the remove");
     assert!(rt.state.people_panel.rules_problem.is_none());
 }
+

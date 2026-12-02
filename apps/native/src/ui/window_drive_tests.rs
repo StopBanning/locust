@@ -103,8 +103,10 @@ fn click_into_view(rt: &mut Runtime<State>, key: &str) {
             dy = -dy;
         }
         last_y = y;
-        let (hx, hy) = rt.find("home-close-row").unwrap_or((x, 120.0));
-        rt.wheel(hx, hy + 40.0, dy);
+        // Home: wheel just under its close row. Elsewhere (Settings) the top is a fixed header that does not scroll, so
+        // wheel over the element's own column, halfway down the window.
+        let (hx, hy) = rt.find("home-close-row").map_or((x, 360.0), |(hx, hy)| (hx, hy + 40.0));
+        rt.wheel(hx, hy, dy);
         rt.frame(0.3);
     }
     panic!("{key} never came into view under its scroll pane");
