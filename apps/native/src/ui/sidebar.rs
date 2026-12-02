@@ -468,14 +468,28 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
         title = title.child(if menu_shown { part.opacity(0.0).a11y_hidden() } else { part });
     }
     if menu_shown {
-        let menu_id = item.mission_id.clone();
+        let (menu_id, menu_title) = (item.mission_id.clone(), item.title.clone());
         let menu_key = format!("org-menu-open-{menu_id}");
+        let laid_key = menu_key.clone();
+        // The conversation's own menu, the one a right-click opens, hung from the button's bottom-right corner
+        // (Sidebar.tsx:1049-1053: `onMissionMenu(mission.missionId, { x: box.right, y: box.bottom })`). Its Delete asks
+        // "Delete for good?" before it acts and is refused while the conversation runs (App.tsx:1368-1388).
         title = title.child(
             crate::look::controls::head_icon(&crate::look::icons::DOTS, &format!("Actions for {}", item.title), ROW_MENU_HOVER)
                 .control_size(rune_kit::ControlSize::Small)
-                .on_press(move |s: &mut State| s.org_menu_id = Some(menu_id.clone()))
+                .on_press(move |s: &mut State| {
+                    if !still_listed(s, &menu_id) {
+                        return;
+                    }
+                    let at = ROW_MENU_AT.with(|at| at.borrow().get(&menu_key).copied()).unwrap_or_default();
+                    s.org_menu_id = None;
+                    s.row_menu = Some(crate::context_menu::conversation_menu(s, &menu_id, &menu_title, (at[0] + at[2], at[1] + at[3])));
+                })
                 .build(l.k)
-                .key(menu_key)
+                .on_layout(move |_: &mut State, r| ROW_MENU_AT.with(|at| {
+                    at.borrow_mut().insert(laid_key.clone(), r);
+                }))
+                .key(format!("org-menu-open-{}", item.mission_id))
                 .size(ROW_MENU, ROW_MENU)
                 .pin(None, Some((CONVERSATION_ROW_HEIGHT - ROW_MENU) / 2.0), Some(ROW_MENU_RIGHT), None),
         );
@@ -504,6 +518,9 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
         .on_secondary_press({
             let (menu_id, menu_title) = (item.mission_id.clone(), item.title.clone());
             move |s: &mut State, at: rune::PointerPress, _| {
+                if !still_listed(s, &menu_id) {
+                    return;
+                }
                 s.org_menu_id = None;
                 s.row_menu = Some(crate::context_menu::conversation_menu(s, &menu_id, &menu_title, (at.x, at.y)));
             }
@@ -512,6 +529,18 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
         row_el = row_el.child(org_menu(s, p, &item.mission_id));
     }
     row_el
+}
+
+/// Whether the row `id` stands for is still a conversation in the list: a press that lands on a row the list has
+/// already let go (deleted, or folded into another) before the window draws again opens no menu for it.
+pub(super) fn still_listed(s: &State, id: &str) -> bool {
+    recent_as_missions(s).iter().any(|m| m.mission_id == id)
+}
+
+thread_local! {
+    /// Where each row's `⋯` was last laid out, by its key: the corner its menu hangs from (Electron measures the button
+    /// on the press, `event.currentTarget.getBoundingClientRect()`; Rune hands a press no rect, so the layout keeps it).
+    static ROW_MENU_AT: std::cell::RefCell<HashMap<String, [f32; 4]>> = std::cell::RefCell::new(HashMap::new());
 }
 
 /// What a conversation row's left dot says (Sidebar.tsx:976-985 over status.ts `missionPhaseView`).
@@ -929,6 +958,20 @@ pub(super) fn apply_org_action(s: &mut State, mission_id: &str, action: &str) {
         s.status_tone = StatusTone::Amber;
     }
     s.org_menu_id = None;
+}
+
+/// Give a listed conversation the name `title`, every turn of it (App.tsx `onRenameMission`). A conversation no longer
+/// in the list renames nothing: Electron's field goes with its row, so there is no row left to name.
+pub(super) fn rename_listed(s: &mut State, id: &str, title: &str) {
+    let Some(store) = s.data.clone() else { return };
+    let Some(keys) = recent_as_missions(s).iter().find(|m| conversation_keys(m).iter().any(|k| k == id)).map(conversation_keys)
+    else {
+        return;
+    };
+    if let Err(words) = org::rename_conversation(&store, &mut s.org, id, &keys, title) {
+        s.status = words;
+        s.status_tone = StatusTone::Amber;
+    }
 }
 
 /// Delete one conversation, every turn of it (`keys`): the one path the row menu's Delete and the Conversations
@@ -1722,41 +1765,31 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                         .font(type_::LABEL)
                         .color(p.secondary)
                         .on_press(move |s: &mut State| {
-                            if let Some(store) = s.data.clone() {
-                                let title = s.rename_draft.text.clone();
-                                if let Err(words) = if let Some(mission) =
-                                    id.strip_prefix("@new-project:")
-                                {
-                                    org::create_group(&store, &mut s.org, &title).and_then(|gid| {
+                            // Electron's field goes with its rename (Sidebar.tsx `renamingMissionId`): a second press
+                            // landing before the field is gone saves nothing, rather than the emptied draft over the
+                            // name just given.
+                            if s.rename_id.as_deref() != Some(id.as_str()) {
+                                return;
+                            }
+                            let title = s.rename_draft.text.clone();
+                            s.rename_id = None;
+                            s.rename_draft.clear();
+                            if let Some(mission) = id.strip_prefix("@new-project:") {
+                                if let Some(store) = s.data.clone()
+                                    && let Err(words) = org::create_group(&store, &mut s.org, &title).and_then(|gid| {
                                         if mission.is_empty() {
                                             Ok(())
                                         } else {
-                                            org::assign_to_group(
-                                                &store,
-                                                &mut s.org,
-                                                mission,
-                                                Some(&gid),
-                                            )
+                                            org::assign_to_group(&store, &mut s.org, mission, Some(&gid))
                                         }
                                     })
-                                } else {
-                                    {
-                                        let keys = recent_as_missions(s)
-                                            .iter()
-                                            .find(|m| conversation_keys(m).contains(&id))
-                                            .map(conversation_keys)
-                                            .unwrap_or_else(|| vec![id.clone()]);
-                                        org::rename_conversation(
-                                            &store, &mut s.org, &id, &keys, &title,
-                                        )
-                                    }
-                                } {
+                                {
                                     s.status = words;
                                     s.status_tone = StatusTone::Amber;
                                 }
+                            } else {
+                                rename_listed(s, &id, &title);
                             }
-                            s.rename_id = None;
-                            s.rename_draft.clear();
                         }),
                 ),
         );
@@ -2649,3 +2682,7 @@ mod sidebar_dot_slot_tests;
 #[cfg(test)]
 #[path = "sidebar_port_tests.rs"]
 mod sidebar_port_tests;
+
+#[cfg(test)]
+#[path = "sidebar_press_safety_tests.rs"]
+mod sidebar_press_safety_tests;
