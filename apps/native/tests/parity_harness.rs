@@ -37,16 +37,17 @@ impl Drop for Temp {
     }
 }
 
-/// Runs `body` (an async function body over the scripts' modules, imported as `c`, and `input`)
+/// Runs `body` (an async function body over the scripts' modules, imported as `c`, `r`, and `input`)
 /// and returns what it returns, as JSON.
 fn js(body: &str, input: Value) -> Value {
     let url = |name: &str| format!("file://{}", script(name).display());
     let code = format!(
-        "import * as c from '{}'; import {{ readFileSync }} from 'node:fs';\n\
+        "import * as c from '{}'; import * as r from '{}'; import {{ readFileSync }} from 'node:fs';\n\
          const input = JSON.parse(readFileSync(0, 'utf8'));\n\
          const out = await (async () => {{ {body} }})();\n\
          process.stdout.write(JSON.stringify(out === undefined ? null : out));",
         url("parity-compare.mjs"),
+        url("parity-ratchet.mjs"),
     );
     let mut child = Command::new("node")
         .args(["--input-type=module", "-e", &code])
@@ -354,5 +355,96 @@ fn a_malformed_register_is_an_error_never_a_skipped_row() {
         ]),
     );
     assert_eq!(bad, json!([1, 1, 1, 1, 1, 1, 0]));
+}
+
+/* ---------------------------------------------------------------- part 3: the ratchet ------------------------- */
+
+fn result(scene: &str, mismatches: Value) -> String {
+    json!({"scene": scene, "referee": "3f8b2e0b2f3c9a0a2500d15667b7afe7d0c53d9f", "mismatches": mismatches}).to_string()
+}
+fn mm(scene: &str, kind: &str, subject: &str, measure: Value) -> Value {
+    json!({"scene": scene, "kind": kind, "region": "content", "subject": subject, "detail": format!("{kind} {measure}"), "measure": measure, "id": format!("{scene}|{kind}|{subject}|1")})
+}
+const HEADER: &str = "scene\telement\tdifference\twhy\tdecided_by\tdate\n";
+
+/// The ratchet command on two result folders, with the base's register and HEAD's (header only when None).
+fn ratchet_with(base: Value, head: Value, base_register: Option<&str>, head_register: Option<&str>, env: &[(&str, &str)]) -> (i32, String) {
+    let t = Temp::new();
+    for (side, list) in [("base", &base), ("head", &head)] {
+        std::fs::create_dir_all(t.0.join(side)).unwrap();
+        for (scene, mismatches) in list.as_object().unwrap() {
+            t.write(&format!("{side}/{scene}.mismatches.json"), &result(scene, mismatches.clone()));
+        }
+    }
+    let head_reg = t.write("head.tsv", head_register.unwrap_or(HEADER));
+    let (b, h) = (t.0.join("base"), t.0.join("head"));
+    let mut args = vec!["--base".to_owned(), b.display().to_string(), "--head".to_owned(), h.display().to_string(), "--register".to_owned(), head_reg.display().to_string()];
+    if let Some(text) = base_register {
+        args.extend(["--base-register".to_owned(), t.write("base.tsv", text).display().to_string()]);
+    }
+    let args: Vec<&str> = args.iter().map(|a| a.as_str()).collect();
+    let out = run("parity-ratchet.mjs", &args, env);
+    (out.status.code().unwrap_or(-1), said(&out))
+}
+fn ratchet(base: Value, head: Value) -> (i32, String) {
+    ratchet_with(base, head, None, None, &[])
+}
+
+#[test]
+fn the_ratchet_passes_what_the_base_had_and_fails_what_is_new() {
+    let base = json!({"settings": [mm("settings", "words", "Send button", json!(["Boot screen"]))]});
+    let (code, out) = ratchet(base.clone(), base.clone());
+    assert_eq!(code, 0, "{out}");
+    let head = json!({"settings": [mm("settings", "words", "Send button", json!(["Boot screen"])), mm("settings", "missing", "step 2 of 3", json!(null))]});
+    let (code, out) = ratchet(base.clone(), head);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("NEW: settings\tcontent\tmissing\tstep 2 of 3"), "{out}");
+    // Fewer is always fine.
+    let (code, out) = ratchet(base, json!({"settings": []}));
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("1 gone"), "{out}");
+}
+
+#[test]
+fn a_mismatch_that_gets_worse_is_new() {
+    let base = json!({"empty": [mm("empty", "moved", "key:send", json!([0.0, -11.5]))]});
+    let (code, _) = ratchet(base.clone(), json!({"empty": [mm("empty", "moved", "key:send", json!([1.5, -11.5]))]}));
+    assert_eq!(code, 0, "within the region's 2 px of the base's own offset");
+    let (code, out) = ratchet(base, json!({"empty": [mm("empty", "moved", "key:send", json!([6.0, -11.5]))]}));
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("(base: moved [0.0,-11.5])"), "{out}");
+    let colour = |c: &str| json!({"x": [mm("x", "text-colour", "Team", json!([c]))]});
+    assert_eq!(ratchet(colour("#8b9190ff"), colour("#8e9493ff")).0, 0);
+    assert_eq!(ratchet(colour("#8b9190ff"), colour("#d9775cff")).0, 1);
+    let words = |w: &str| json!({"x": [mm("x", "words", "Send button", json!([w]))]});
+    assert_eq!(ratchet(words("Boot screen"), words("Something else")).0, 1);
+}
+
+#[test]
+fn a_scene_the_base_compared_cannot_be_dropped() {
+    let (code, out) = ratchet(json!({"a": [], "b": []}), json!({"a": []}));
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("LOST: b"), "{out}");
+}
+
+#[test]
+fn a_register_row_a_lane_writes_is_refused_and_not_applied() {
+    let new = json!({"x": [mm("x", "missing", "step 2 of 3", json!(null))]});
+    let row = format!("{HEADER}x\tstep 2 of 3\tmissing\tw\tBig Brother\t2026-12-02\n");
+    let (code, out) = ratchet_with(json!({"x": []}), new.clone(), Some(HEADER), Some(&row), &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("REGISTER: 1 row(s) added or changed without an approval") && out.contains("NEW: x"), "the base's rows applied: {out}");
+    let (code, out) = ratchet_with(json!({"x": []}), new, Some(HEADER), Some(&row), &[("PARITY_REGISTER_APPROVED", "main chat with Big Brother, 2 Dec")]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("approved as: main chat with Big Brother, 2 Dec"), "{out}");
+}
+
+#[test]
+fn results_drawn_against_another_referee_are_refused() {
+    let t = Temp::new();
+    t.write("base/x.mismatches.json", &json!({"scene": "x", "referee": "0000000", "mismatches": []}).to_string());
+    t.write("head/x.mismatches.json", &result("x", json!([])));
+    let out = run("parity-ratchet.mjs", &["--base", t.0.join("base").to_str().unwrap(), "--head", t.0.join("head").to_str().unwrap()], &[]);
+    assert_eq!(out.status.code(), Some(2), "{}", said(&out));
 }
 
