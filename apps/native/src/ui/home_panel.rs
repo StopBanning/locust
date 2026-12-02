@@ -2293,131 +2293,20 @@ fn board_card(
     col().w_full().gap(8.0).child(conv).child(wait)
 }
 
+#[path = "boot_screen.rs"]
+mod boot_screen;
+
 pub(super) fn boot_view_ui(s: &State, p: &Palette) -> El {
-    let now = s.home.boot.finished.map(|(at, _, _)| at + 800).unwrap_or(0);
-    let phase = s
-        .home
-        .boot
-        .finished
-        .map(|(at, _, _)| boot_view::phase_at(at, now))
-        .unwrap_or(boot_view::BootPhase::Idle);
-    let _ = matches!(
-        phase,
-        boot_view::BootPhase::Settling
-            | boot_view::BootPhase::Dissolving
-            | boot_view::BootPhase::Gone
-            | boot_view::BootPhase::Settled
-            | boot_view::BootPhase::Probing
-            | boot_view::BootPhase::Idle
-    );
-    let view = s
-        .home
-        .boot_view
-        .clone()
-        .unwrap_or_else(|| boot_view::boot_view(&s.home.boot, phase, now));
-    let mut body = col().w_full().gap(8.0).padding(16.0);
-    body = body
-        .child(
-            text(boot_view::COVER_CLAIM.to_owned())
-                .font(type_::TITLE)
-                .color(p.text),
-        )
-        .child(
-            text(boot_view::LOOKING_AGENTS.to_owned())
-                .font(type_::LABEL)
-                .color(p.muted),
-        )
-        .child(
-            text(boot_view::INTRO_WITH_FREE.to_owned())
-                .font(type_::BODY)
-                .color(p.secondary)
-                .wrap(),
-        )
-        .child(
-            text(boot_view::INTRO.to_owned())
-                .font(type_::LABEL)
-                .color(p.muted)
-                .wrap(),
-        )
-        .child(
-            row()
-                .gap(8.0)
-                .child(button(boot_view::USE_FREE, p).on_press(|s: &mut State| {
-                    s.status = boot_view::USE_FREE.into();
-                    s.status_tone = StatusTone::Muted;
-                }))
-                .child(
-                    text(boot_view::CONNECTED_ACCOUNTS.to_owned())
-                        .font(type_::LABEL)
-                        .color(p.text),
-                )
-                .child(button(boot_view::SHOW_ALL, p).on_press(|s: &mut State| {
-                    s.status = boot_view::SHOW_ALL.into();
-                })),
-        )
-        .child(
-            // The first-launch section here is still a stand-in with no agent rows to hide; FirstLaunch.tsx derives this
-            // list from the rows it does not draw.
-            text(boot_view::deferred_others_sentence(&[true, false]))
-                .font(type_::LABEL)
-                .color(p.muted)
-                .wrap(),
-        )
-        .child(
-            text(view.progress.clone())
-                .font(type_::LABEL)
-                .color(p.secondary),
-        );
-    if view.rows.is_empty() {
-        body = body.child(
-            text(boot_view::DISCOVERY_ERROR.to_owned())
-                .font(type_::LABEL)
-                .color(p.red)
-                .wrap(),
-        );
-    }
-    for pre in &view.preamble {
-        let line = match &pre.tag {
-            Some(tag) => format!("{}  {}  [{tag}]", pre.key, pre.value),
-            None => format!("{}  {}", pre.key, pre.value),
-        };
-        body = body.child(text(line).font(type_::LABEL).color(p.muted));
-    }
-    for row in &view.rows {
-        let result = row.result.clone().unwrap_or_else(|| "…".into());
-        body = body.child(
-            text(format!("{}  {result}  {}", row.product, row.elapsed))
-                .font(type_::LABEL)
-                .color(match row.tone {
-                    "ready" => p.green,
-                    "needs-signin" | "missing" => p.amber,
-                    "error" => p.red,
-                    _ => p.secondary,
-                }),
-        );
-    }
-    if !view.summary.is_empty() {
-        body = body.child(
-            text(view.summary.clone())
-                .font(type_::LABEL)
-                .color(p.text)
-                .wrap(),
-        );
-    }
-    body = body.child(
-        row()
-            .gap(8.0)
-            .child(primary("Continue", p).on_press(|s: &mut State| {
-                s.home.boot_open = false;
-                s.home.first_launch_done = true;
-                open_home(s);
-            }))
-            .child(button("Skip", p).on_press(|s: &mut State| {
-                s.home.boot_open = false;
-                open_home(s);
-            })),
-    );
-    body
+    let fallback;
+    let view = if let Some(view) = &s.home.boot_view {
+        view
+    } else {
+        let now = s.home.boot.finished.map(|(at, _, _)| at + 800).or(s.home.boot.started_at).unwrap_or(0);
+        let phase = s.home.boot.finished.map_or(s.home.boot.phase, |(at, _, _)| boot_view::phase_at(at, now));
+        fallback = boot_view::boot_view(&s.home.boot, phase, now);
+        &fallback
+    };
+    boot_screen::view(s, p, view)
 }
 
 /// A teammate's route as Home's card says it (routeName.ts `homeRouteOf`, 0.384/0.386): the whole route, runtime and

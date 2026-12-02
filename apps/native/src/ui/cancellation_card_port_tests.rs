@@ -1,7 +1,7 @@
 //! Code-only layout comparisons, Electron shell.css .lc-card.is-standing, .lc-card__head,
 //! .lc-tag, .lc-receipt and .lc-cancel__note at 3f8b2e0b2. Behavior has its own named cases.
 use super::*;
-use rune::{ElementInfo, Env, Runtime, TextStyle};
+use rune::{ElementInfo, Env, Runtime};
 
 fn rendered() -> Vec<ElementInfo> {
     let items = vec![
@@ -66,6 +66,16 @@ fn a_stopped_receipt_has_the_amber_title_and_small_state_dot() {
     near(dot.rect[2], 6.0);
     near(dot.rect[3], 6.0);
     near(tag.rect[0] - (dot.rect[0] + dot.rect[2]), 6.0);
+}
+
+#[test]
+fn the_stopped_badge_dot_sits_at_fifty_five_percent_of_its_own_line() {
+    // CSS-only: shell.css:26142–26175 sets 12/500 UI text and center (3px, 55%).
+    let items = rendered();
+    let tag = node(&items, "stopped-tag");
+    let dot = node(&items, "stopped-dot");
+    near(dot.rect[0] + 3.0 - tag.rect[0], 3.0);
+    assert!((dot.rect[1] + 3.0 - tag.rect[1] - tag.rect[3] * 0.55).abs() < 0.05);
 }
 
 #[test]
