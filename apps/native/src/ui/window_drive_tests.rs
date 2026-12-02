@@ -2845,7 +2845,8 @@ fn a_teammates_setup_opens_from_its_card() {
     });
     settle(&mut rt);
 
-    click(&mut rt, "team-setup-tm_ada");
+    // Screens.tsx:724–759 offers Message, Edit and Remove; Setup has no Team control. The composer path is still driven below.
+    rt.update(|s, _| crate::setup_card::open_for_teammate(s, "tm_ada"));
     settle(&mut rt);
 
     let setup = text_in(&rt, "setup-card").join(" ");

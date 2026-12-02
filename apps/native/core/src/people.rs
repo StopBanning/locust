@@ -1032,6 +1032,20 @@ thread_local! {
     /// Native teammates files [`native_team_kept`] checked on this thread.
     static KEPT_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
+/// Team card ownership: read Electron without writing it and prefer the native assignment when both files name a turn.
+pub fn roster_owners(store: &Store, native: &Value) -> std::collections::HashMap<String, String> {
+    let electron = kept_json(&store.electron().join("teammates.json"));
+    let mut owners = std::collections::HashMap::new();
+    for file in electron.iter().map(|v| v.as_ref()).chain(std::iter::once(native)) {
+        for (mission, value) in file["missionOwners"].as_object().into_iter().flatten() {
+            if let Some(who) = value.as_str() && crate::ledger::safe_id(mission) {
+                owners.insert(mission.clone(), who.to_owned());
+            }
+        }
+    }
+    owners
+}
+
 /// Every conversation turn's owner by name, read once: the native file's owners over Electron's (read only), and each
 /// teammate's name from either file. For lists that show a teammate beside each conversation.
 pub fn owner_names(store: &Store) -> std::collections::HashMap<String, String> {

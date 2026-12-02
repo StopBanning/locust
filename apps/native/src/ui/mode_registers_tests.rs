@@ -50,11 +50,12 @@ fn draw(s: State) -> Runtime<State> {
 #[test]
 fn a_teammates_card_says_read_only_for_ask_and_plan_and_whole_machine_for_auto() {
     let rt = draw(team());
-    assert_eq!(text_in(&rt, "team-mode-tm_ask"), "ask · read-only");
-    assert_eq!(text_in(&rt, "team-mode-tm_plan"), "plan · read-only");
-    assert_eq!(text_in(&rt, "team-mode-tm_auto"), "auto · whole machine");
-    assert_eq!(text_in(&rt, "team-mode-tm_edit"), "edit");
-    assert_eq!(text_in(&rt, "team-mode-tm_none"), "not set yet");
+    // Screens.tsx:776 provides the same mode facts; shell.css:26235–26243 capitalizes this tag.
+    assert_eq!(text_in(&rt, "team-mode-tm_ask"), "Ask · Read-Only");
+    assert_eq!(text_in(&rt, "team-mode-tm_plan"), "Plan · Read-Only");
+    assert_eq!(text_in(&rt, "team-mode-tm_auto"), "Auto · Whole Machine");
+    assert_eq!(text_in(&rt, "team-mode-tm_edit"), "Edit");
+    assert_eq!(text_in(&rt, "team-mode-tm_none"), "Not Set Yet");
 }
 
 // case: names each mode the same way everywhere it is named

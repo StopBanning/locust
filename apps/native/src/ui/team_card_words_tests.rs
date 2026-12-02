@@ -73,7 +73,8 @@ fn a_route_is_the_runtime_and_the_models_own_name_never_a_raw_id() {
 fn the_screen_has_no_line_about_a_copy_seeded_from_electron() {
     let said = words(state());
     assert!(!said.iter().any(|t| t.contains("Native copy") || t.contains("seeded once")), "{said:?}");
-    assert!(said.iter().any(|t| t == "Teammates & Memory"), "{said:?}");
+    // The shared Team page header is named by Screens.tsx:911–914.
+    assert!(said.iter().any(|t| t == "Team"), "{said:?}");
 }
 
 #[test]

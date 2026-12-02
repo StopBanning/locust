@@ -1620,6 +1620,10 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
                                     )),
                             ),
                     );
+                    // Screens.tsx:3094–3103: the Memory page opens the one shared Memory screen.
+                    body = body.child(row().w_full().justify_end()
+                        .child(crate::look::controls::ghost_button(&crate::look::controls::Look::new(p.dark), "Open memory")
+                            .key("open-memory-from-settings").on_press(crate::people_panel::open_memory)));
                     body = body.child(more(s, p, "memory"));
                 } else {
                     body = body.child(deferred(heading, p));
