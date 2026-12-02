@@ -627,7 +627,8 @@ const visibleText = () => {
  * THE ELEMENT DUMP the compare reads (scripts/parity-compare.mjs), from the page as drawn:
  *  - one text item per element that holds words directly (its inline children folded in, as a line of a paragraph
  *    reads), with the words as shown (text-transform applied), the box of the words themselves, the text colour, the
- *    ground behind them (every background from the first opaque one down, laid over each other) and the alignment;
+ *    ground behind them (every background from the first opaque one down, laid over each other; groundFallback and
+ *    groundLayers when no opaque one was found and the theme ground stood in) and the alignment;
  *  - one keyed item per element of KEYED (Rust key -> its selector) found on the page: elements with no words of their own
  *    (the send button, rings) that the words cannot anchor;
  *  - one labelled item per other element with an aria-label (or a title) and no words (the mic, the face buttons, the
@@ -651,16 +652,22 @@ const domElements = (KEYED, themeGround) => {
     const a = top[3] / 255
     return [0, 1, 2].map((i) => top[i] * a + under[i] * (1 - a)).concat(255)
   }
-  const ground = (el) => {
-    const layers = []
+  // The ground behind an element, and whether the page drew it: groundFallback is true when no element under it has an
+  // opaque background, so the theme ground stands in for the window's vibrancy the hidden window cannot draw; then
+  // groundLayers holds the translucent backgrounds it does draw over that (a selected row's fill), top first, each with
+  // the lc- classes (or tag) of the element that draws it.
+  const groundOf = (el) => {
+    const layers = [], from = []
     for (let at = el; at; at = at.parentElement) {
       const c = rgba(getComputedStyle(at).backgroundColor)
-      if (c[3] > 0) layers.push(c)
+      if (c[3] > 0) { layers.push(c); from.push(([...at.classList].filter((n) => n.startsWith('lc-')).slice(0, 2).join('.')) || at.tagName.toLowerCase()) }
       if (c[3] === 255) break
     }
-    let g = layers.length && layers[layers.length - 1][3] === 255 ? layers.pop() : rgba(themeGround)
+    const drawn = layers.length > 0 && layers[layers.length - 1][3] === 255
+    const own = drawn ? [] : layers.map((c, i) => ({ color: hex(c), at: from[i] }))
+    let g = drawn ? layers.pop() : rgba(themeGround)
     while (layers.length) g = over(layers.pop(), g)
-    return hex(g)
+    return { ground: hex(g), groundFallback: !drawn, ...(own.length ? { groundLayers: own } : {}) }
   }
   const visibleIn = (el, rects) => {
     if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false
@@ -718,7 +725,7 @@ const domElements = (KEYED, themeGround) => {
     const text = h.parts.join('').replace(/\\s+/g, ' ').trim()
     if (!text || !h.rects.length) continue
     const css = getComputedStyle(holder)
-    items.push({ kind: 'text', text, rect: box(h.rects), color: hex(rgba(h.color)), ground: ground(holder), font: h.font,
+    items.push({ kind: 'text', text, rect: box(h.rects), color: hex(rgba(h.color)), ...groundOf(holder), font: h.font,
       align: ['center', '-webkit-center'].includes(css.textAlign) ? 'center' : ['right', 'end', '-webkit-right'].includes(css.textAlign) ? 'right' : 'left',
       where: where(holder) })
   }
@@ -726,7 +733,7 @@ const domElements = (KEYED, themeGround) => {
     const el = [...document.querySelectorAll(selector)].find((one) => visibleIn(one, [one.getBoundingClientRect()]))
     if (!el) continue
     const r = el.getBoundingClientRect()
-    items.push({ kind: 'keyed', key, rect: box([r]), fill: hex(rgba(getComputedStyle(el).backgroundColor)), ground: ground(el), where: where(el) })
+    items.push({ kind: 'keyed', key, rect: box([r]), fill: hex(rgba(getComputedStyle(el).backgroundColor)), ...groundOf(el), where: where(el) })
   }
   const keyedEls = new Set(Object.values(KEYED).flatMap(({ selector }) => [...document.querySelectorAll(selector)]))
   const ringOf = (css) => {
@@ -747,7 +754,7 @@ const domElements = (KEYED, themeGround) => {
     if (!visibleIn(el, [r])) continue
     const css = getComputedStyle(el)
     const ring = ringOf(css)
-    items.push({ kind: 'labelled', label, rect: box([r]), fill: hex(rgba(css.backgroundColor)), ground: ground(el), ...(ring ? { ring } : {}), where: where(el) })
+    items.push({ kind: 'labelled', label, rect: box([r]), fill: hex(rgba(css.backgroundColor)), ...groundOf(el), ...(ring ? { ring } : {}), where: where(el) })
   }
   return { viewport: [innerWidth, innerHeight], elements: items }
 }

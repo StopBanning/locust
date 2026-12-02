@@ -37,7 +37,7 @@
 //  - text colour, each channel within `colour` levels (skipped when Electron's is fully transparent: gradient words
 //    such as the working shimmer draw through background-clip, so the DOM colour is not what shows);
 //  - the ground behind the words (or a keyed element's own fill), every background from the first opaque one down,
-//    laid over each other, within `colour` levels, except where the region masks it (ground: false).
+//    laid over each other, within `colour` levels, except where the region masks it (REGION_RULES, `fallback`).
 // No font family or size check: the Rust tree has no font field (left to the eye).
 
 import { spawnSync } from 'node:child_process'
@@ -68,13 +68,18 @@ export const KEYED = {
  * 1x (Rune draws a ring inside the box where CSS draws it outside, 1 px a side), colours within 8 levels a channel (the
  * pins' own tolerance). Tuned against the 8 locked scenes on 2 Dec (notes/PICTURES.md, "The element compare"): matched
  * words sit within 2 px or far outside it, so 2 stays.
- * The ground is masked in the title bar, the sidebar and its foot: the hidden Electron window cannot draw the window's
- * vibrancy, so those grounds always differ, and a region that is always red teaches everyone to ignore red.
+ * The ground in the title bar, the sidebar and its foot is `fallback` (Big Brother's harness review, fix 5): masked only
+ * where Electron's ground fell back to the theme ground, no background of the page's own under the words, because the
+ * hidden Electron window cannot draw the window's vibrancy there and a region always red teaches everyone to ignore red.
+ * Where the page draws its own ground it is compared: an opaque one as it is, and translucent ones over the fallback (a
+ * selected row's fill; not the region's own wash, WASH) laid over the Rust region's own ground (groundAgainst), so a
+ * missing selection fill is caught.
+ * A dump without groundFallback (drawn before it existed) is masked there as it was.
  */
 export const REGION_RULES = {
-  title: { box: 2, colour: 8, ground: false },
-  sidebar: { box: 2, colour: 8, ground: false },
-  foot: { box: 2, colour: 8, ground: false },
+  title: { box: 2, colour: 8, ground: 'fallback' },
+  sidebar: { box: 2, colour: 8, ground: 'fallback' },
+  foot: { box: 2, colour: 8, ground: 'fallback' },
   header: { box: 2, colour: 8, ground: true },
   content: { box: 2, colour: 8, ground: true },
   composer: { box: 2, colour: 8, ground: true }
@@ -124,6 +129,7 @@ export function electronItems (dom) {
   const out = []
   for (const e of dom.elements ?? []) {
     const item = { side: 'electron', kind: e.kind, rect: e.rect, region: electronRegion(e.where), where: e.where }
+    if (e.groundFallback !== undefined) Object.assign(item, { groundFallback: e.groundFallback, groundLayers: e.groundLayers ?? [] })
     if (e.kind === 'text') Object.assign(item, { text: fold(e.text), color: e.color, ground: e.ground, align: e.align ?? 'left' })
     else if (e.kind === 'keyed') Object.assign(item, { key: e.key, fill: e.fill, ground: e.ground })
     else if (e.kind === 'labelled') Object.assign(item, { label: fold(e.label), fill: e.fill, ground: e.ground })
@@ -213,17 +219,25 @@ export function rustItems (tree, keyed = KEYED) {
     const c = channels(e.border)
     return c && c[3] > 0 && e.borderWidth > 0 ? { color: e.border, width: e.borderWidth } : undefined
   }
+  // The ground of the region's own root (the title bar, the sidebar): Rust's stand-in for the vibrancy Electron's
+  // hidden window cannot draw, under which a translucent Electron fill is laid (groundAgainst).
+  const ROOTS = { title: 'titlebar', sidebar: 'sidebar', foot: 'sidebar' }
+  const regionGround = (e, region) => {
+    const root = ROOTS[region] && [e, ...ancestors(e.path)].find((at) => segments(at.path).pop() === ROOTS[region] || at.key === ROOTS[region])
+    return root ? ground(root) : undefined
+  }
   const out = []
   out.bordersKnown = elements.some((e) => 'border' in e)
   for (const e of visible) {
     const region = rustRegion(e.path, headerRoot)
+    const under = regionGround(e, region)
     if (fold(e.text)) {
-      out.push({ side: 'rust', kind: 'text', text: fold(e.text), rect: e.rect, color: e.color, ground: ground(e), surface: surface(e), region, path: e.path })
+      out.push({ side: 'rust', kind: 'text', text: fold(e.text), rect: e.rect, color: e.color, ground: ground(e), ...(under ? { regionGround: under } : {}), surface: surface(e), region, path: e.path })
     }
     if (keyedHere(e)) {
-      out.push({ side: 'rust', kind: 'keyed', key: e.key, rect: e.rect, fill: e.fill, ground: ground(e), surface: surface(e), region, path: e.path })
+      out.push({ side: 'rust', kind: 'keyed', key: e.key, rect: e.rect, fill: e.fill, ground: ground(e), ...(under ? { regionGround: under } : {}), surface: surface(e), region, path: e.path })
     } else if (fold(e.label) && !fold(e.text) && !wordsUnder(e)) {
-      const item = { side: 'rust', kind: 'labelled', label: fold(e.label), rect: e.rect, fill: e.fill, ground: ground(e), surface: surface(e), region, path: e.path }
+      const item = { side: 'rust', kind: 'labelled', label: fold(e.label), rect: e.rect, fill: e.fill, ground: ground(e), ...(under ? { regionGround: under } : {}), surface: surface(e), region, path: e.path }
       out.push(item)
       const ring = ringOf(e)
       if (ring) out.push({ ...item, kind: 'ring', ring })
@@ -324,6 +338,29 @@ export function takenShifts (shifts) {
   return out
 }
 
+/**
+ * The Electron ground a Rust ground is compared with, or undefined where it is masked (REGION_RULES): the region's
+ * `ground: true` compares always; `fallback` masks only where Electron's ground fell back to the theme ground with no
+ * layer of its own (or the dump does not say), and lays its own translucent layers over the Rust region's ground.
+ */
+export function groundAgainst (rule, r, e) {
+  if (rule.ground === true) return e.ground
+  if (rule.ground !== 'fallback' || e.groundFallback === undefined) return undefined
+  if (!e.groundFallback) return e.ground
+  const own = ownLayers(e.groundLayers)
+  if (!own.length) return undefined
+  let g = channels(r.regionGround ?? r.ground)
+  for (const layer of [...own].reverse()) g = over(channels(layer.color), g)
+  return hex(g)
+}
+/**
+ * The translucent layers an element has of its own over the fallback: the shell's, the title bar's and the sidebar's
+ * own wash are left out (Rust's region ground already stands for the vibrancy with its wash), so what is left is a row's
+ * or a button's fill: the selection a mask must not hide.
+ */
+export const WASH = /^lc-(shell|body|titlebar|sidebar)(\.|$)/
+export const ownLayers = (layers) => (layers ?? []).filter((l) => !WASH.test(l.at ?? ''))
+
 /** Words that differ only in their numbers ("0 agents ready", "3 agents ready"): the two made-up states differ there. */
 export const fixtureOnly = (a, b) => a !== b && a.replace(/\d+/g, '#') === b.replace(/\d+/g, '#')
 
@@ -400,8 +437,9 @@ export function compare (rust, electron, scene) {
       if (Math.abs(d[2]) > rule.box || Math.abs(d[3]) > rule.box) add('resized', region, subject, r, e, `dw ${round(d[2])}, dh ${round(d[3])}`, [round(d[2]), round(d[3])])
       if (e.kind === 'keyed' && colourGap(r.fill, e.fill) > rule.colour) add('fill', region, subject, r, e, `Rust ${r.fill}, Electron ${e.fill}`, [r.fill])
     }
-    if (rule.ground && colourGap(r.ground, e.ground, false) > rule.colour) {
-      add('ground', region, subject, r, e, `Rust ${r.ground}, Electron ${e.ground}`, [r.ground])
+    const against = groundAgainst(rule, r, e)
+    if (against && colourGap(r.ground, against, false) > rule.colour) {
+      add('ground', region, subject, r, e, `Rust ${r.ground}, Electron ${against}` + (against !== e.ground ? ` (its own ${ownLayers(e.groundLayers).map((l) => l.color + ' at ' + l.at).join(' over ')} over Rust's region ground)` : ''), [r.ground])
     }
   }
 

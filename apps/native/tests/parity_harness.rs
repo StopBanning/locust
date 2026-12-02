@@ -349,6 +349,31 @@ fn the_ground_is_compared_except_where_the_region_masks_it() {
 }
 
 #[test]
+fn the_sidebar_ground_is_masked_only_where_electron_fell_back_to_the_theme_ground() {
+    // Fix 5 (Big Brother's harness review): the sidebar's whole ground was masked, so a missing selected-row fill passed.
+    // Now only where Electron's ground fell back to the theme ground with no layer of its own (the sidebar's wash is
+    // the region's, not the row's) is it masked.
+    let wash = json!([{"color": "#1313156b", "at": "lc-sidebar"}]);
+    let row = json!([{"color": "#ffffff1a", "at": "lc-convrow.is-selected"}, {"color": "#1313156b", "at": "lc-sidebar"}]);
+    let run = |rooms: Value, edit: &str| {
+        let out = js(
+            &format!("const tree = input.tree, dom = input.dom; Object.assign(dom.elements[1], input.rooms); {AT}; {edit}; return c.compareScene(tree, dom, 'x')"),
+            json!({"tree": rust_tree(), "dom": electron_dump(), "rooms": rooms}),
+        );
+        kinds(out.as_array().unwrap())
+    };
+    let rooms_ground = vec![("ground".to_owned(), "Rooms".to_owned())];
+    // Fell back, the sidebar's own wash only: masked, whatever Rust draws.
+    assert!(run(json!({"groundFallback": true, "groundLayers": wash}), "at('sidebar').fill = '#ff0000ff'").is_empty());
+    // Selected: an opaque row fill of the page's own is compared, and Rust's row without it is caught.
+    assert_eq!(run(json!({"ground": "#1e2223ff", "groundFallback": false}), ""), rooms_ground);
+    assert!(run(json!({"ground": "#1e2223ff", "groundFallback": false}), "at('sidebar-place-rooms').fill = '#1e2223ff'").is_empty());
+    // A translucent row fill over the fallback is laid over Rust's sidebar ground: missing in Rust is caught, drawn passes.
+    assert_eq!(run(json!({"groundFallback": true, "groundLayers": row}), ""), rooms_ground);
+    assert!(run(json!({"groundFallback": true, "groundLayers": row}), "at('sidebar-place-rooms').fill = '#ffffff1a'").is_empty());
+}
+
+#[test]
 fn repeated_words_pair_in_order_within_a_region_and_a_split_across_regions_is_ambiguous() {
     let two = js(
         "const add = (side, region, y) => side === 'r' ? {path: region === 's' ? 'app-window/app-body/sidebar/#' + y : 'app-window/app-body/app-panes/#0/#0/#1/messages/#' + y, rect: [300, y, 50, 15], opacity: 1, fill: '#00000000', text: 'Codec', color: '#8b9190ff'} \
