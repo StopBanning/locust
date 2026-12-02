@@ -173,6 +173,19 @@ fn open_it_to_answer_attaches_to_the_same_account_and_refuses_stale_or_finished_
 }
 
 #[test]
+fn open_it_to_answer_never_hands_claude_an_id_that_is_not_a_session_id() {
+    // open-in-terminal.ts checks the id before `claude attach <id>`; a damaged saved row must not reach the terminal.
+    test_policy(serde_json::json!({}));
+    let bad = "ad39859g";
+    let mut rt = pane(vec![sample(bad, BackgroundState::Blocked)], |s| {
+        s.background_runs.terminal_fixture = Some(Vec::new());
+    });
+    press(&mut rt, "bg-open-ad39859g");
+    assert!(rt.state.background_runs.terminal_fixture.as_ref().unwrap().is_empty());
+    locust_core::org_policy::use_policy_on_this_thread(None);
+}
+
+#[test]
 fn the_setup_press_does_not_open_a_different_folder_or_open_twice() {
     // BackgroundRuns.tsx:52–59 and main/index.ts:6142 set up the workspace without attaching or sending.
     test_policy(serde_json::json!({}));
