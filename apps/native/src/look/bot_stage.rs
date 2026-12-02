@@ -91,7 +91,7 @@ struct Drawn {
     this_build: bool,
     /// A bot's lit body (`bot_body`), behind `live`, and the pose and finish it was last warped for.
     body: Option<rune::Pixels>,
-    body_at: Option<([u64; 10], bool)>,
+    body_at: Option<([u64; 9], bool)>,
     /// How many times the body was warped: a face at rest warps none.
     warps: u64,
 }
@@ -176,6 +176,9 @@ struct DesiredState {
 pub struct LifeAsk {
     pub size: f32,
     pub hears: bool,
+    /// Keeps the face stepping while the app is awake and motion is not reduced, idle or not, as a `<Bot>` that is not
+    /// `paused` does (Bot.tsx 2005-2045): it blinks, drifts and looks about between its moments. False rests as before.
+    pub live: bool,
 }
 
 /// A face's everyday life (faceLife.ts): its moments at rest, its beats at work, whether it listens, and the face they
@@ -184,6 +187,8 @@ struct FaceLife {
     /// From PRESENCE_MIN a face is a presence, the teammate itself: it has its moments (TeammateBot.tsx 287-292).
     presence: bool,
     hears: bool,
+    /// `LifeAsk::live`: steps on while awake (`live_now`).
+    live: bool,
     pick: MomentPick,
     moments: MomentClock,
     beats: MomentClock,
@@ -198,6 +203,7 @@ impl FaceLife {
         Self {
             presence: ask.size >= PRESENCE_MIN,
             hears: ask.hears,
+            live: ask.live,
             pick: idle_pick,
             moments: MomentClock::default(),
             beats: MomentClock::default(),
@@ -234,8 +240,6 @@ struct BotSlot {
     settled: bool,
     cached: BotSnapshot,
     drawn: Drawn,
-    /// The body keeps its resting pose while the eyes live (`hold_body`): its lit picture is warped once, not per step.
-    body_held: bool,
 }
 
 struct BuddySlot {
@@ -342,6 +346,11 @@ fn shown_face_from(face: &EverydayFace, worn: FaceActivity, screen: bool) -> Sho
     }
 }
 
+/// Whether a live face steps on now: asked to (`LifeAsk::live`) and the app is awake. Reduced motion is the caller's.
+fn live_now(life: &FaceLife, now_s: f64) -> bool {
+    life.live && life.awake_until.is_some_and(|until| now_s < until)
+}
+
 /// Steps the face's life to `now_s` (TeammateBot.tsx 417-423) and answers whether the face it makes changed. At rest it
 /// listens while you type to it, and otherwise has a moment now and then; at work, a beat of another face between the
 /// leads. Only a presence, only while the app is awake, and never while you point at it.
@@ -401,24 +410,6 @@ fn build_bot_snapshot(
     build_bot_frame(slot, now_s, dt_s, reduced_motion, hover_notice, false)
 }
 
-/// `pose` with its body at rest (upright, centred, unscaled, not breathing) and its eyes as they are: a blink, a look
-/// or a squint still shows, and the body's lit picture never needs warping again.
-fn held_body(pose: BotAvatarPose) -> BotAvatarPose {
-    let rest = rest_pose(BotAvatarState::Default);
-    BotAvatarPose {
-        yaw: rest.yaw,
-        pitch: rest.pitch,
-        roll: rest.roll,
-        x: rest.x,
-        y: rest.y,
-        sx: rest.sx,
-        sy: rest.sy,
-        breath: rest.breath,
-        whirl_angle: rest.whirl_angle,
-        ..pose
-    }
-}
-
 /// A new bot's first picture: Bot.tsx draws once before its clock's first step (`draw()`, 2007), so the face shows the
 /// rig as it was made, upright, not a step taken at no time. That step would show a working bot's hop at phase 0, its
 /// landing squash (1.16 wide, 0.82 high), which flattened the ghost's hem in the picker's preview.
@@ -439,7 +430,8 @@ fn build_bot_frame(
     let face = slot.life.face.clone();
     let worn = worn_activity(desired.activity);
     // A face answering you or having a moment moves though its activity would keep it still (EverydayFace `lively`).
-    let still = reduced_motion || (is_motionless(worn) && !face.lively);
+    // A live face steps on while awake (Bot.tsx's unpaused `<Bot>`), so it is never still then.
+    let still = reduced_motion || (is_motionless(worn) && !face.lively && !live_now(&slot.life, now_s));
     let target_state = face.state.unwrap_or_else(|| avatar_state_for(worn, still && !hover_notice));
     slot.sim.set_state(target_state);
     // Bot.tsx 2393-2400, in its order: a glance while it holds, then the pointer for a face that has noticed it
@@ -548,9 +540,8 @@ fn build_bot_frame(
     slot.settled =
         reduced_motion || (still && !hover_notice && held.is_none() && !follows && frame.settled && power_on.is_none());
 
-    let pose = if slot.body_held { held_body(frame.pose) } else { frame.pose };
     BotSnapshot {
-        pose,
+        pose: frame.pose,
         eyes: active_eyes,
         tone: slot.changes.shown().tone,
         flash: active_flash,
@@ -670,6 +661,12 @@ impl BotStage {
         let mut inner = self.inner.borrow_mut();
         let drawn = &mut inner.bots.get_mut(slot_key)?.drawn;
         Some(drawn.body_for(spec))
+    }
+
+    /// The rig pose `slot_key`'s face was last drawn in.
+    #[cfg(test)]
+    pub fn drawn_pose(&self, slot_key: &str) -> Option<BotAvatarPose> {
+        self.inner.borrow().bots.get(slot_key).map(|slot| slot.cached.pose)
     }
 
     /// How many times the body behind `slot_key`'s face has been warped.
@@ -801,7 +798,7 @@ impl BotStage {
             let mut face_life = FaceLife::new(life, activity);
             face_life.awake_until = awake_until;
             let shown = shown_face_from(&face_life.face, worn_activity(activity), screen);
-            let resting_at_start = is_motionless(activity) || reduced_motion;
+            let resting_at_start = (is_motionless(activity) && !live_now(&face_life, now_s)) || reduced_motion;
             let mut sim = BotAvatarSim::new(seed, avatar_state_for(activity, resting_at_start));
             // Bot.tsx: `sim.setTurn(outline.turn)` once, when the rig is made.
             if turned {
@@ -851,7 +848,6 @@ impl BotStage {
                 settled: resting_at_start,
                 cached,
                 drawn: Drawn::default(),
-                body_held: false,
             };
             if slot.glance.give(glance, now_s) {
                 slot.settled = false;
@@ -861,9 +857,10 @@ impl BotStage {
         });
         entry.seen_this_frame = true;
         let presence = life.size >= PRESENCE_MIN;
-        if (entry.life.presence, entry.life.hears) != (presence, life.hears) {
+        if (entry.life.presence, entry.life.hears, entry.life.live) != (presence, life.hears, life.live) {
             entry.life.presence = presence;
             entry.life.hears = life.hears;
+            entry.life.live = life.live;
             entry.settled = false;
         }
         // A new glance wakes a face at rest (Bot.tsx 2476-2481: `wake.current?.()`).
@@ -990,14 +987,6 @@ impl BotStage {
 
     /// Whether the app is awake for faces' own lives (`useAwake`, the cover's rule), and until when: None while it rests.
     /// Asked before each `poll`.
-    /// Keeps the body of the bot in `slot_key` at rest while its eyes live (the buddy's ghost, whose big lit body costs
-    /// a whole repaint per step that moves it). Its float is its window's own loop.
-    pub fn hold_body(&self, slot_key: &str, held: bool) {
-        if let Some(slot) = self.inner.borrow_mut().bots.get_mut(slot_key) {
-            slot.body_held = held;
-        }
-    }
-
     pub fn set_awake(&self, until: Option<f64>) {
         self.inner.borrow_mut().awake_until = until;
     }
@@ -1069,6 +1058,12 @@ impl BotStage {
                 .hover_until_s
                 .is_some_and(|until| now_s < until)
                 || slot.hovered;
+            // A live face steps on while awake though it is idle and settled (Bot.tsx's unpaused `<Bot>`); made while the
+            // app rested, it settled at once, so waking must unsettle it here or it would never step again.
+            let live = live_now(&slot.life, now_s);
+            if live {
+                slot.settled = false;
+            }
             let active = !is_motionless(slot.desired.activity) || !slot.settled || hover_active;
             if active {
                 if slot.desired.motion == BotMotionLevel::Full {
@@ -1215,6 +1210,13 @@ impl BotStage {
     #[cfg(test)]
     pub fn last_hop(&self, key: &str) -> Option<bool> {
         self.inner.borrow().bots.get(key).map(|slot| slot.cached.hop)
+    }
+
+    /// Whether a bot's last drawn frame had its eyes mid-blink (the rig's `blink_l`/`blink_r`, past half shut), for the
+    /// window's own tests. `BotSnapshot::blinking` is something else: the face-change blink of a face with no screen.
+    #[cfg(test)]
+    pub fn last_blinking(&self, key: &str) -> Option<bool> {
+        self.inner.borrow().bots.get(key).map(|slot| slot.cached.pose.blink_l.max(slot.cached.pose.blink_r) > 0.5)
     }
 
     /// Every wake asked for while every face rested, as the time it was asked for.
@@ -1505,6 +1507,9 @@ mod window_focus_faces_sweep_tests;
 #[path = "full_face_sweep_tests.rs"]
 mod full_face_sweep_tests;
 
+#[cfg(test)]
+#[path = "a_live_face_keeps_its_eyes_alive_while_awake_tests.rs"]
+mod a_live_face_keeps_its_eyes_alive_while_awake_tests;
 #[cfg(test)]
 #[path = "a_resting_face_draws_nothing_between_its_moments_tests.rs"]
 mod a_resting_face_draws_nothing_between_its_moments_tests;

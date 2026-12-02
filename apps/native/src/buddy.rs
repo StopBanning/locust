@@ -287,18 +287,15 @@ impl State {
     }
 
     /// What the ghost plays, or `None` when a pet is drawn in its place (or no pet look at all). The ghost stands in for
-    /// a chosen pet until its sheet is ready, as a teammate's bot does. It wears the face it rests with, which blinks
-    /// and glances now and then, in every mood but these: a waiting one jumps, a stuck one shows Blocked, and a finish
-    /// shows Done's happy eyes for `DONE_SHOW_MS` and then rests. A working session shows on its presence dot
-    /// (`ghost_dot`). Colin, 2 Dec, on the eyes never blinking: he nearly always has a session working or finished, and
-    /// the face held still in both.
+    /// a chosen pet until its sheet is ready, as a teammate's bot does. It plays the top state's activity, as Electron's
+    /// face does (faceState.ts), except that a finish shows Done's happy eyes for `DONE_SHOW_MS` and then rests. Colin,
+    /// 2 Dec, on the eyes never moving: he nearly always has a session working or finished, and both held still.
     pub(crate) fn ghost_activity_at(&self, now_ms: u64) -> Option<FaceActivity> {
         if self.settings.look != Look::Pet || self.drawn_cell().is_some() {
             return None;
         }
         let top = self.board.top();
         Some(match top {
-            BuddyState::Working => FaceActivity::Idle,
             BuddyState::Ready if self.pet_since.0 == top && now_ms.saturating_sub(self.pet_since.1) >= DONE_SHOW_MS => FaceActivity::Idle,
             _ => face_for(top),
         })
@@ -309,17 +306,17 @@ impl State {
         (self.pet_since.0 == BuddyState::Ready && self.ghost_activity_at(now_ms) == Some(FaceActivity::Done)).then(|| self.pet_since.1 + DONE_SHOW_MS)
     }
 
-    /// The ghost's presence dot: the board's own mood, so a working session shows even while the face rests.
+    /// The ghost's presence dot: the board's own mood, whatever face it wears.
     pub(crate) fn ghost_dot(&self) -> Option<FaceActivity> {
         self.ghost_activity().map(|_| face_for(self.board.top()))
     }
 
-    /// Whether the ghost is drawn still: while sessions work, are stuck or have finished, and always when the person
-    /// asked for less motion. It jumps while a session needs the person (Colin, 30 Nov: "only be jumping when it's
-    /// waiting for our approval"), and with nothing to do it has a moment now and then, as a resting teammate face
-    /// does (Colin, 1 Dec: "latent motion and blinking, and only make him super distracting when he needs to be").
+    /// Whether the ghost is drawn still: while a session is stuck (Electron's blocked face is motionless), and always
+    /// when the person asked for less motion. Otherwise it lives as Electron's face does: it jumps while a session
+    /// needs the person, bobs and looks about while one works, and at rest blinks and looks about with a moment now and
+    /// then (Colin, 2 Dec, comparing it with Electron's ghost: "the other one used to look around").
     pub(crate) fn ghost_still_at(&self, now_ms: u64) -> bool {
-        self.still() || !matches!(self.ghost_activity_at(now_ms), Some(FaceActivity::Waiting | FaceActivity::Idle))
+        self.still() || matches!(self.ghost_activity_at(now_ms), None | Some(FaceActivity::Blocked))
     }
 
     /// Whether the ghost floats on a slow bob, as Home's cover ghost does (`lcBotFloat`): in every mood but a waiting
@@ -329,10 +326,10 @@ impl State {
         !self.still() && self.ghost_activity_at(self.now_ms).is_some_and(|a| a != FaceActivity::Waiting)
     }
 
-    /// Until when the ghost may come alive on its own (`useAwake`): always while it rests with nothing to do and moves
-    /// at all, since the buddy has no window to leave; never otherwise.
+    /// Until when the ghost may come alive on its own (`useAwake`): always while it moves at all, since the buddy has
+    /// no window to leave; never otherwise.
     pub(crate) fn ghost_awake_until(&self) -> Option<f64> {
-        (self.ghost_activity_at(self.now_ms) == Some(FaceActivity::Idle) && !self.ghost_still()).then_some(f64::INFINITY)
+        (!self.ghost_still()).then_some(f64::INFINITY)
     }
 
     /// Whether the ghost is drawn still now, on the pet's clock.
@@ -1210,11 +1207,9 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-/// Steps the ghost's rig on the window's clock: awake to have its moments while it rests, its body held still but for
-/// a waiting one's jump (resting, its eyes live and the float moves it). True when it drew anything.
+/// Steps the ghost's rig on the window's clock, awake to live and have its moments. True when it drew anything.
 pub(crate) fn step_ghost(s: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
     s.bot_stage.set_awake(s.ghost_awake_until());
-    s.bot_stage.hold_body(GHOST_SLOT, s.ghost_activity() != Some(FaceActivity::Waiting));
     s.bot_stage.poll(clock, s.ghost_still(), true, tx)
 }
 

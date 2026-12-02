@@ -84,10 +84,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     stack
 }
 
-/// How often the overlay draws the float. At display rate the buddy sat at ~5% CPU at rest, at
-/// 30 (Electron's `steps(11)` pace) 1.8%. The ghost moves at most ~9 device pixels a second, so
-/// 15 steps a second keep each step under a pixel: it looks the same.
-pub(crate) const FLOAT_FPS: f32 = 15.0;
+/// How often the overlay draws the float: 60 a second. At 15 it looked choppy to Colin (2 Dec: "why does this still
+/// feel so low frame so choppy"); 60 is the main screen's rate, and a 240 Hz screen does not get four times the work.
+pub(crate) const FLOAT_FPS: f32 = 60.0;
 
 /// `@keyframes lcBotFloat` (shell.css:5387 at 3f8b2e0b2), sampled every 10% as Electron steps it, drawn smooth: the
 /// same curve as Home's cover ghost (home_panel.rs `FLOAT_CURVE`).
@@ -126,7 +125,9 @@ fn ghost(s: &State, activity: FaceActivity, light_theme: bool) -> El {
     let ring = activity == FaceActivity::Waiting;
     // A presence at its size: at rest it keeps still between a resting teammate face's moments (faceLife.ts), each one a
     // single wake of the stage's, as Locust's own faces do.
-    let life = LifeAsk { size: PET, hears: false };
+    // Live, as Electron's unpaused `<Bot>` (Bot.tsx 2005-2045): while awake it blinks, drifts and looks about between
+    // its moments. Colin, 2 Dec: "the other one used to look around ... there's like a lot missing".
+    let life = LifeAsk { size: PET, hears: false, live: true };
     let snap = s.bot_stage.snapshot_bot_living(GHOST_SLOT, GHOST_SHAPE, activity, None, BotMotionLevel::Full, true, GHOST_PLUSH, s.ghost_still(), life);
     let face = BotFace::Eyes;
     let spec = BotDrawSpec { shape: GHOST_SHAPE, face, hue: GHOST_HUE, size: PET, light_theme, presence, ring, snap: &snap };
