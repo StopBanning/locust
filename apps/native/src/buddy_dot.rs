@@ -2,7 +2,7 @@
 //! (Colin, 1 Dec: a coloured dot stood out in a monochrome menu bar), a tooltip saying what most needs the person, and a
 //! menu with every session and the switches. The colour, the words and the menu are pure functions; the
 //! status item itself (`mac_dot`) is only ever made by the running helper, never by a test.
-use crate::buddy::State;
+use crate::buddy::{PetChoice, State};
 use locust_core::buddy::hook_setup::Status;
 use locust_core::buddy::settings::{self, Corner, Look, Volume, QUIET_DEFAULT};
 use locust_core::buddy::{folder_name, name_of, row_state, Board, BuddySettings, BuddyState, Session};
@@ -64,12 +64,12 @@ fn item(id: &str, label: &str, checked: bool) -> DotItem {
 /// (not run from its app), and the item is left out. Sessions go by folder name; the app passes chat titles in.
 #[cfg(test)]
 pub fn dot_menu(board: &Board, settings: &BuddySettings, login: Option<bool>, hooks: &Status) -> Vec<DotItem> {
-    dot_menu_named(board, settings, login, hooks, &HashMap::new())
+    dot_menu_named(board, settings, login, hooks, &HashMap::new(), &[])
 }
 
 /// [`dot_menu`] with the Claude app's chat titles by session id: a row says the chat's title, else its folder, then
 /// what it is doing, as the list does.
-pub fn dot_menu_named(board: &Board, settings: &BuddySettings, login: Option<bool>, hooks: &Status, titles: &HashMap<String, String>) -> Vec<DotItem> {
+pub fn dot_menu_named(board: &Board, settings: &BuddySettings, login: Option<bool>, hooks: &Status, titles: &HashMap<String, String>, pets: &[PetChoice]) -> Vec<DotItem> {
     let name = |session: &Session| titles.get(&session.key.id).cloned().unwrap_or_else(|| folder_name(session));
     let mut menu: Vec<DotItem> =
         board.rows().into_iter().enumerate().map(|(i, session)| DotItem { id: format!("row:{i}"), label: format!("{} · {}", name(session), row_state(session)), checked: false }).collect();
@@ -80,6 +80,7 @@ pub fn dot_menu_named(board: &Board, settings: &BuddySettings, login: Option<boo
     };
     menu.extend([
         item("pet", "Show the pet", settings.look == Look::Pet),
+        item("avatar", &format!("Avatar: {}", avatar_label(settings, pets)), false),
         item("corner", "Move to the next corner", false),
         item("speak", "Speak alerts", settings.speak),
         item("volume", &format!("Voice volume: {}", volume_label(settings.volume)), false),
@@ -88,6 +89,28 @@ pub fn dot_menu_named(board: &Board, settings: &BuddySettings, login: Option<boo
     menu.extend(login.map(|checked| item("login", "Start at login", checked)));
     menu.extend([item("setup", setup, false), item("quit", "Quit Locust Buddy", false)]);
     menu
+}
+
+/// The chosen pet's name in the menu: Locust's ghost when none is chosen, else the pet's own name (its id when it is
+/// no longer installed).
+fn avatar_label(settings: &BuddySettings, pets: &[PetChoice]) -> String {
+    match &settings.pet {
+        None => "Ghost".to_owned(),
+        Some((source, id)) => pets.iter().find(|pet| &pet.source == source && &pet.id == id).map_or_else(|| id.clone(), |pet| pet.name.clone()),
+    }
+}
+
+/// The avatar after `current`: the ghost, then each installed pet in turn, then the ghost again. A pet that is no
+/// longer installed steps back to the ghost.
+pub fn next_avatar(current: &Option<(String, String)>, pets: &[PetChoice]) -> Option<(String, String)> {
+    let at = match current {
+        None => 0,
+        Some((source, id)) => match pets.iter().position(|pet| &pet.source == source && &pet.id == id) {
+            Some(i) => i + 1,
+            None => return None,
+        },
+    };
+    pets.get(at).map(|pet| (pet.source.clone(), pet.id.clone()))
 }
 
 /// What the helper must do beyond changing its state after a pick.
@@ -116,6 +139,15 @@ pub fn dot_picked(s: &mut State, id: &str, store: Option<&Store>) -> DotEffect {
         "pet" => s.settings.look = if s.settings.look == Look::Pet { Look::DotOnly } else { Look::Pet },
         "speak" => s.settings.speak = !s.settings.speak,
         "volume" => s.settings.volume = s.settings.volume.next(),
+        "avatar" => {
+            // Read again, so a pet installed since the helper started is offered too.
+            let library = store.map(crate::pet_picks::library_for);
+            if let Some(library) = &library {
+                s.pets = crate::buddy::installed_pets(library);
+            }
+            s.settings.pet = next_avatar(&s.settings.pet, &s.pets);
+            crate::buddy::pet_changed(s, library);
+        }
         "quiet" => s.settings.quiet = if s.settings.quiet.is_some() { None } else { Some(QUIET_DEFAULT) },
         "corner" => {
             s.settings.corner = next_corner(s.settings.corner);
@@ -307,3 +339,7 @@ mod mac {
 #[cfg(test)]
 #[path = "the_menu_bar_ghost_is_monochrome_tests.rs"]
 mod the_menu_bar_ghost_is_monochrome_tests;
+
+#[cfg(test)]
+#[path = "the_avatar_item_swaps_the_pet_tests.rs"]
+mod the_avatar_item_swaps_the_pet_tests;

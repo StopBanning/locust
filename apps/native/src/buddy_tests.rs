@@ -444,7 +444,7 @@ fn a_row_pick_acts_like_open_on_that_session() {
 fn the_menu_lists_each_session_then_the_switches() {
     let s = busy_state(1);
     let menu = dot_menu(&s.board, &s.settings, Some(false), &Status::Absent);
-    assert_eq!(ids(&menu), ["row:0", "row:1", "pet", "corner", "speak", "volume", "quiet", "login", "setup", "quit"]);
+    assert_eq!(ids(&menu), ["row:0", "row:1", "pet", "avatar", "corner", "speak", "volume", "quiet", "login", "setup", "quit"]);
     let checked = |id: &str| menu.iter().find(|item| item.id == id).unwrap().checked;
     assert!(checked("pet"));
     let label = |menu: &[DotItem], id: &str| menu.iter().find(|item| item.id == id).unwrap().label.clone();
@@ -462,7 +462,7 @@ fn the_menu_lists_each_session_then_the_switches() {
     assert!(!menu[0].label.starts_with("Claude Code"));
     // With the Claude app's title for the chat, the row says that instead, so two chats in one folder read apart.
     let titles = HashMap::from([(s.board.rows()[0].key.id.clone(), "Buddy port".to_owned())]);
-    assert!(dot_menu_named(&s.board, &on, Some(true), &Status::Absent, &titles)[0].label.starts_with("Buddy port · "));
+    assert!(dot_menu_named(&s.board, &on, Some(true), &Status::Absent, &titles, &[])[0].label.starts_with("Buddy port · "));
     // With nothing on the board there are only the switches.
     assert_eq!(ids(&dot_menu(&Board::new(), &BuddySettings::default(), Some(false), &Status::Absent))[0], "pet");
 }

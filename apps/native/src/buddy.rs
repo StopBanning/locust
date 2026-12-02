@@ -153,6 +153,14 @@ pub enum Choice {
 type Cells = (Vec<((u32, u32), u32, u32, Vec<u8>)>, u8);
 
 /// The chosen pet's cells, ready to draw; `None` draws the plain round face.
+/// A pet the menu's avatar item can switch to: how the settings name it, and its name in the menu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PetChoice {
+    pub source: String,
+    pub id: String,
+    pub name: String,
+}
+
 pub enum PetSheet {
     None,
     Ready { cells: HashMap<(u32, u32), rune::Image>, rows: u8 },
@@ -171,6 +179,8 @@ pub struct State {
     pub bubble: Option<Shown>,
     pub panel: Panel,
     pub sheet: PetSheet,
+    /// The pets installed on this computer, in the pet library's order: what the avatar item steps through.
+    pub pets: Vec<PetChoice>,
     /// Whether Claude Code's settings hold the buddy's hooks.
     pub hooks: Status,
     /// The files setting up Claude Code reads and writes, named in the setup panel.
@@ -227,6 +237,7 @@ impl State {
             bubble: None,
             panel: Panel::None,
             sheet: PetSheet::None,
+            pets: Vec::new(),
             hooks: Status::Absent,
             paths: SetupPaths { settings: PathBuf::from("settings.json"), header_file: PathBuf::from(HEADER_FILE), backups: PathBuf::from(BACKUPS_DIR) },
             setup_error: None,
@@ -918,6 +929,30 @@ fn read_hook_status(path: &Path) -> Status {
     std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()).map_or(Status::Absent, |settings| hook_setup::status(&settings))
 }
 
+fn source_name(source: PetSource) -> &'static str {
+    match source {
+        PetSource::Gallery => "gallery",
+        PetSource::Codex => "codex",
+        PetSource::Bundled => "bundled",
+    }
+}
+
+/// Every pet the library has, as the avatar item offers them.
+pub(crate) fn installed_pets(library: &locust_core::pet_library::PetLibrary) -> Vec<PetChoice> {
+    library.list().into_iter().map(|pet| PetChoice { source: source_name(pet.source).to_owned(), id: pet.id, name: pet.display_name }).collect()
+}
+
+/// The chosen pet changed: the ghost stands in until the new sheet is read, and the ghost itself drops any read
+/// still on its way.
+pub(crate) fn pet_changed(s: &mut State, library: Option<locust_core::pet_library::PetLibrary>) {
+    s.sheet = PetSheet::None;
+    s.sheet_job.cancel();
+    let chosen = s.settings.pet.as_ref().and_then(|(source, id)| Some((pet_source(source)?, id.clone())));
+    if let (Some((source, id)), Some(library)) = (chosen, library) {
+        s.sheet_job.request((), move |()| read_sheet(&library, source, &id));
+    }
+}
+
 fn pet_source(name: &str) -> Option<PetSource> {
     match name {
         "gallery" => Some(PetSource::Gallery),
@@ -1009,7 +1044,7 @@ fn refresh_dot(s: &mut State) {
         dot.show(shown.0, &shown.1);
         s.dot_shown = Some(shown);
     }
-    let menu = dot_menu_named(&s.board, &s.settings, s.login.as_ref().map(LoginSwitch::on), &s.hooks, &s.chat_titles);
+    let menu = dot_menu_named(&s.board, &s.settings, s.login.as_ref().map(LoginSwitch::on), &s.hooks, &s.chat_titles, &s.pets);
     if s.dot_menu_shown.as_ref() != Some(&menu) {
         dot.set_menu(&menu);
         s.dot_menu_shown = Some(menu);
@@ -1098,12 +1133,10 @@ fn setup(s: &mut State, waker: Waker) {
         Err(error) => eprintln!("Locust Buddy has no menu bar dot: {error}"),
     }
     refresh_dot(s);
-    let chosen = s.settings.pet.as_ref().and_then(|(source, id)| Some((pet_source(source)?, id.clone())));
-    if let Some((source, id)) = chosen
-        && let Some(store) = locust_core::native::store()
-    {
+    if let Some(store) = locust_core::native::store() {
         let library = crate::pet_picks::library_for(&store);
-        s.sheet_job.request((), move |()| read_sheet(&library, source, &id));
+        s.pets = installed_pets(&library);
+        pet_changed(s, Some(library));
     }
 }
 
