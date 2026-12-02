@@ -112,7 +112,10 @@ fn pet(s: &State, light_theme: bool) -> El {
     };
     // The ghost hops and flips up into the room above it; only the pet itself is pressed, so a click on the empty
     // room goes to whatever is under it.
-    col().size(PET + 2.0 * PET_SIDE_ROOM, PET + PET_HEADROOM).justify_end().items_center().child(el().key(PET_KEY).size(PET, PET).child(drawing).label("Locust Buddy").hit().on_press(buddy::pet_pressed))
+    // The ghost moves a fraction of a pixel a frame (the float, the rig's bob and tilt): snapped to whole device pixels
+    // it stepped one pixel every six or seven frames, which read as ~9 frames a second (Colin, 2 Dec: "it doesn't even
+    // look like it's at 15 frames"). Unsnapped it glides, as Electron's canvas draws it.
+    col().size(PET + 2.0 * PET_SIDE_ROOM, PET + PET_HEADROOM).justify_end().items_center().pixel_snap(false).child(el().key(PET_KEY).size(PET, PET).child(drawing).label("Locust Buddy").hit().on_press(buddy::pet_pressed))
 }
 
 /// The ghost on the bot rig, its face a screen: the stage steps it and redraws the drawing the window shows, so a

@@ -305,6 +305,8 @@ struct StageInner {
     rest_asks: Vec<f64>,
     beat_full: FrameBeat,
     beat_subtle: FrameBeat,
+    /// How often a fully moving face steps, in ms (`FULL_STEP_MS` unless `step_every_frame`).
+    full_step_ms: u64,
     bots: HashMap<String, BotSlot>,
     buddies: HashMap<String, BuddySlot>,
     reduced_snap_pending: bool,
@@ -326,6 +328,7 @@ impl Default for StageInner {
             rest_asks: Vec::new(),
             beat_full: FrameBeat::new(BOT_FRAMES_PER_SECOND),
             beat_subtle: FrameBeat::new(BOT_FRAMES_PER_SECOND / 2.0),
+            full_step_ms: FULL_STEP_MS,
             bots: HashMap::new(),
             buddies: HashMap::new(),
             reduced_snap_pending: false,
@@ -1053,6 +1056,17 @@ impl BotStage {
         }
     }
 
+    /// Steps a fully moving face `per_second` times a second instead of the bot beat's 30: the buddy's ghost, whose
+    /// float moves on every display frame, stepped at 30 its body moved on alternate frames to the float, and juddered.
+    pub fn step_at(&self, per_second: f64) {
+        let mut inner = self.inner.borrow_mut();
+        let step_ms = (1000.0 / per_second).floor() as u64;
+        if inner.full_step_ms != step_ms {
+            inner.beat_full = FrameBeat::new(per_second);
+            inner.full_step_ms = step_ms;
+        }
+    }
+
     pub fn set_awake(&self, until: Option<f64>) {
         self.inner.borrow_mut().awake_until = until;
     }
@@ -1184,7 +1198,7 @@ impl BotStage {
             inner.beat_subtle.due(now_ms)
         };
         let step_ms = if any_full {
-            FULL_STEP_MS
+            inner.full_step_ms
         } else {
             SUBTLE_STEP_MS
         };

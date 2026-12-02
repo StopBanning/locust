@@ -1218,6 +1218,9 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
 /// True when it drew anything.
 pub(crate) fn step_ghost(s: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
     s.bot_stage.set_awake(s.ghost_awake_until());
+    // In step with the float, which moves on every display frame: stepped at the bot beat's 30, the body moved on the
+    // frames between the float's, and the ghost juddered (Colin, 2 Dec: "it doesn't even look like it's at 15 frames").
+    s.bot_stage.step_at(crate::buddy_view::FLOAT_FPS as f64);
     // Only a ghost that needs you jumps; in every other mood its hops are a gentle bob.
     s.bot_stage.set_grounded(GHOST_SLOT, s.ghost_activity() != Some(FaceActivity::Waiting));
     s.bot_stage.poll(clock, s.ghost_still(), true, tx)
