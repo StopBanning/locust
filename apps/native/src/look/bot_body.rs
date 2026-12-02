@@ -151,8 +151,7 @@ fn lit_body_for(spec: &BotDrawSpec<'_>, scale: f32) -> Arc<LitBody> {
     bot_material::lit_body(&key, outlines)
 }
 
-/// A premultiplied bilinear read of a lit body at body coordinates.
-/// How many lit samples have been taken, for the tests that count the work a body costs.
+// How many lit samples have been taken, for the tests that count the work a body costs.
 #[cfg(test)]
 thread_local! {
     /// Samples taken on this thread: per thread, so tests drawing bodies at the same time do not add to another's count.
@@ -203,6 +202,7 @@ impl<'a> LitSampler<'a> {
     }
 }
 
+/// A premultiplied bilinear read of a lit body at body coordinates.
 fn sample_lit(lit: &LitBody, x: f64, y: f64) -> [f32; 4] {
     #[cfg(test)]
     SAMPLES.with(|n| n.set(n.get() + 1));
@@ -426,7 +426,7 @@ pub fn static_bot_body(
 pub fn posed_bot_body(spec: &BotDrawSpec<'_>, scale: f32) -> rune::Pixels {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
-    static POSED: OnceLock<Mutex<HashMap<(BodyKey, [u64; 10]), rune::Pixels>>> = OnceLock::new();
+    static POSED: OnceLock<Mutex<HashMap<(BodyKey, [u64; 9]), rune::Pixels>>> = OnceLock::new();
     let key = (body_key(spec, scale).0, body_pose_key(spec));
     let mut posed = POSED
         .get_or_init(|| Mutex::new(HashMap::new()))

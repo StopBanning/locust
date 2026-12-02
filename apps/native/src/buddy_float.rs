@@ -4,7 +4,7 @@
 //! second at rest (Colin, 2 Dec: "5% is still too much"). With the bubble or a panel showing, the whole layer would bob
 //! with it, so the app floats the ghost itself (`State::float_offset`), on the same clock, so the hand-over never jumps.
 
-use crate::buddy::{FLOAT_PERIOD_S, FLOAT_RISE, PET};
+use crate::buddy::{FLOAT_RISE, PET};
 
 /// The float's keyframes for Core Animation: (fraction of the period, points up), from `lcBotFloat`'s curve.
 pub(crate) fn keyframes() -> Vec<(f64, f64)> {
@@ -33,6 +33,7 @@ pub(crate) fn media_now() -> Option<f64> {
 /// layer was found. The main thread only; never in tests.
 #[cfg(all(target_os = "macos", not(test)))]
 pub(crate) fn set_on_layer(window: u32, on: bool) -> bool {
+    use crate::buddy::FLOAT_PERIOD_S;
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
     use objc2::{class, msg_send};
