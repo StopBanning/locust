@@ -428,3 +428,47 @@ fn in_the_window_a_home_with_room_grows_its_cover_and_stays_loose() {
     let short = in_window(crowded(), (1215.0, 700.0)).state.home.fit;
     assert!(short.tight && short.grow == Some(COVER_MIN_GROW), "{short:?}");
 }
+
+// Colin, 2 Dec: the claim was missing from the Rust cover. At the 10.5px floor it is wider than any glass Home draws,
+// so the honest 24px rule hid it at every size; it is now set at its floor size, its spacing taken in.
+#[test]
+fn the_claim_shows_on_the_glass_at_every_window_inside_a_clean_margin() {
+    // At 700 the glass (~278pt) is narrower than the claim set with no spacing at all at 10.5px: it steps aside there.
+    let narrow = drawn(on(), (700.0, 900.0));
+    let line = narrow.elements().into_iter().find(|e| e.key.as_deref() == Some("home-cover-line")).expect("still measured");
+    assert!(line.text_color.is_some_and(|c| c.a == 0.0), "steps aside on a glass too narrow for it: {:?}", line.text_color);
+    for w in [800.0f32, 900.0, 1000.0, 1205.0, 1400.0] {
+        let rt = drawn(on(), (w, 900.0));
+        let glass = rect(&rt, "home-cover-glass");
+        let line = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("home-cover-line")).expect("the claim");
+        let claim = line.rect;
+        assert!(line.text_color.is_some_and(|c| c.a > 0.5), "the claim is shown at {w}: {:?}", line.text_color);
+        let k = cover_place(rt.state.home.fit.card_width.unwrap_or(0.0), rt.state.home.fit.grow.unwrap_or(1.0)).drawn as f32;
+        let inset = locust_core::home_cover::CLAIM_INSET as f32 * k - 1.0;
+        assert!(claim[0] >= glass[0] + inset && claim[0] + claim[2] <= glass[0] + glass[2] - inset,
+            "inside the glass with {inset} each side at {w}: glass {glass:?}, claim {claim:?}");
+    }
+}
+
+// Colin, 2 Dec: the cover's bots looked redrawn (fuzzy outline and tufts under Plush); Electron draws them in the same
+// material as every other face (Bot.tsx: "one material from the sidebar to the cover").
+#[test]
+fn the_cover_bots_stand_on_their_lit_bodies_in_the_plush_when_it_is_on() {
+    for plush in [false, true] {
+        COVER_LIT_BODIES.with(|d| d.borrow_mut().clear());
+        let mut s = on();
+        s.settings_panel.settings.plush = plush;
+        let rt = drawn(s, (1205.0, 900.0));
+        // Each bot is the lit body's picture with the face over it, not one vector canvas.
+        let all = rt.elements();
+        for key in ["wren", "atlas", "sable"] {
+            let at = all.iter().position(|e| e.key.as_deref().is_some_and(|k| k.starts_with(&format!("home-cover-bot-{key}-")))).expect("the bot");
+            let layers = all.iter().filter(|e| e.parent == Some(at)).count();
+            assert_eq!(layers, 2, "{key}: its lit body and its face over it");
+        }
+        let drawn = COVER_LIT_BODIES.with(|d| d.borrow().clone());
+        for key in ["wren", "atlas", "sable"] {
+            assert!(drawn.contains(&(key, plush)), "{key} on a lit body, plush {plush}: {drawn:?}");
+        }
+    }
+}
