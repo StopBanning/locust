@@ -4681,9 +4681,9 @@ apps/desktop/src/renderer/src/a-tune-can-give-a-claude-teammate-a-skill.test.tsx
 apps/desktop/src/renderer/src/a-tune-can-give-a-claude-teammate-a-skill.test.tsx	holds Run all three until the skill reads whole, and says what it needs	yes
 apps/desktop/src/renderer/src/a-tune-can-give-a-claude-teammate-a-skill.test.tsx	stays instructions for a teammate whose draft brought no skill, with a switch to write one	no
 apps/desktop/src/renderer/src/a-tune-can-give-a-claude-teammate-a-skill.test.tsx	switches either way round, setting a skill aside rather than losing it	no
-apps/desktop/src/renderer/src/a-tune-can-give-a-claude-teammate-a-skill.test.tsx	is offered with Use this skill for the teammate, its words to review, and used only when pressed	no
-apps/desktop/src/renderer/src/a-tune-can-give-a-claude-teammate-a-skill.test.tsx	with How it works kept, offers the other setup’s skill beside the kept instructions	no
-apps/desktop/src/renderer/src/a-tune-can-give-a-claude-teammate-a-skill.test.tsx	is not offered once used from this tune, when Current was kept, or for a teammate off Claude Code	no
+apps/desktop/src/renderer/src/a-tune-can-give-a-claude-teammate-a-skill.test.tsx	is offered with Use this skill for the teammate, its words to review, and used only when pressed	yes
+apps/desktop/src/renderer/src/a-tune-can-give-a-claude-teammate-a-skill.test.tsx	with How it works kept, offers the other setup’s skill beside the kept instructions	yes
+apps/desktop/src/renderer/src/a-tune-can-give-a-claude-teammate-a-skill.test.tsx	is not offered once used from this tune, when Current was kept, or for a teammate off Claude Code	yes
 apps/desktop/src/renderer/src/a-tune-can-give-a-claude-teammate-a-skill.test.tsx	lists the skills a teammate keeps, each with Remove	yes
 apps/desktop/src/renderer/src/a-tune-can-give-a-claude-teammate-a-skill.test.tsx	says when they wait for Claude Code, and shows nothing when there are none	yes
 apps/desktop/src/renderer/src/a-tune-is-measured-on-screen.test.tsx	keeps a row a setup, by its column, though all three are one model	yes
@@ -4693,7 +4693,7 @@ apps/desktop/src/renderer/src/a-tune-is-measured-on-screen.test.tsx	says neither
 apps/desktop/src/renderer/src/a-tune-names-its-setups.test.tsx	as Setup A, B and C while blind, and Model A, B and C in any other comparison	no
 apps/desktop/src/renderer/src/a-tune-names-its-setups.test.tsx	names the setup a column tried from its label, and nothing for a column of an ordinary comparison	no
 apps/desktop/src/renderer/src/a-tune-names-its-setups.test.tsx	says which setup was kept, in the bar over the conversation	no
-apps/desktop/src/renderer/src/a-tune-names-its-setups.test.tsx	offers the kept setup’s words with its two choices side by side, the words folded beneath	no
+apps/desktop/src/renderer/src/a-tune-names-its-setups.test.tsx	offers the kept setup’s words with its two choices side by side, the words folded beneath	yes
 apps/desktop/src/renderer/src/a-tune-says-when-a-setup-repeats.test.tsx	names the first setup a draft matches, ignoring spaces at either end, and counts the different setups	no
 apps/desktop/src/renderer/src/a-tune-says-when-a-setup-repeats.test.tsx	says nothing when the three setups differ	no
 apps/desktop/src/renderer/src/a-tune-says-when-a-setup-repeats.test.tsx	marks the repeating draft and says what two runs of one setup show	yes
@@ -5006,8 +5006,8 @@ apps/desktop/src/renderer/src/combine-queued.test.ts	trims each part but keeps t
 apps/desktop/src/renderer/src/combining-a-tunes-two-edits.test.tsx	are the kept draft and the other one, each over Current	no
 apps/desktop/src/renderer/src/combining-a-tunes-two-edits.test.tsx	are none when Current was kept, or the other draft changed nothing, or matches the kept one	no
 apps/desktop/src/renderer/src/combining-a-tunes-two-edits.test.tsx	takes one set of instructions and one line, through a fence or a think block, and nothing else	no
-apps/desktop/src/renderer/src/combining-a-tunes-two-edits.test.tsx	is offered beside Note what this tune showed when there are two edits to combine, and runs only when pressed	no
-apps/desktop/src/renderer/src/combining-a-tunes-two-edits.test.tsx	is not offered when Current was kept or there is no second edit	no
+apps/desktop/src/renderer/src/combining-a-tunes-two-edits.test.tsx	is offered beside Note what this tune showed when there are two edits to combine, and runs only when pressed	yes
+apps/desktop/src/renderer/src/combining-a-tunes-two-edits.test.tsx	is not offered when Current was kept or there is no second edit	yes
 apps/desktop/src/renderer/src/command-output.test.tsx	a clean run keeps a green exit badge, after the command	yes
 apps/desktop/src/renderer/src/command-output.test.tsx	a failing run is red, and still says so	yes
 apps/desktop/src/renderer/src/command-output.test.tsx	a command that printed nothing says so, and does not offer to open	yes
@@ -5660,8 +5660,8 @@ apps/desktop/src/renderer/src/notes-on-a-diff-go-as-one-message.test.tsx	follows
 apps/desktop/src/renderer/src/notes-on-a-diff-go-as-one-message.test.tsx	offers a note on every line where one can be sent, and nowhere else	yes
 apps/desktop/src/renderer/src/notes-on-a-diff-go-as-one-message.test.tsx	shows a note under its line, and marks the line	yes
 apps/desktop/src/renderer/src/notes-on-a-diff-go-as-one-message.test.tsx	holds the notes as one tile that says how many, and none when there are none	yes
-apps/desktop/src/renderer/src/noting-what-a-tune-showed-is-explicit.test.tsx	runs nothing before Note what this tune showed is pressed, whether or not the person used the instructions	no
-apps/desktop/src/renderer/src/noting-what-a-tune-showed-is-explicit.test.tsx	shows the lesson as When … do … with Remove in the kept strip and in Edit teammate	no
+apps/desktop/src/renderer/src/noting-what-a-tune-showed-is-explicit.test.tsx	runs nothing before Note what this tune showed is pressed, whether or not the person used the instructions	yes
+apps/desktop/src/renderer/src/noting-what-a-tune-showed-is-explicit.test.tsx	shows the lesson as When … do … with Remove in the kept strip and in Edit teammate	yes
 apps/desktop/src/renderer/src/older-claude-versions-are-folded.test.tsx	keeps older versions out of the list until it is opened, and says how many it holds	yes
 apps/desktop/src/renderer/src/older-claude-versions-are-folded.test.tsx	never folds away the route in use	yes
 apps/desktop/src/renderer/src/older-claude-versions-are-folded.test.tsx	lets a search reach into it without opening it	yes
@@ -6556,7 +6556,7 @@ apps/desktop/src/renderer/src/tuning-never-applies-instructions-by-itself.test.t
 apps/desktop/src/renderer/src/tuning-never-applies-instructions-by-itself.test.tsx	keeps the same model and account on three explicit candidates, including Current and empty instructions	yes
 apps/desktop/src/renderer/src/tuning-never-applies-instructions-by-itself.test.tsx	does not turn a model’s votes against its own setups into model leaderboard results	no
 apps/desktop/src/renderer/src/tuning-never-applies-instructions-by-itself.test.tsx	offers the kept draft, never an unkept column, Current or another teammate’s words	no
-apps/desktop/src/renderer/src/tuning-never-applies-instructions-by-itself.test.tsx	never applies instructions on render or Not now; only the explicit button calls the save path	no
+apps/desktop/src/renderer/src/tuning-never-applies-instructions-by-itself.test.tsx	never applies instructions on render or Not now; only the explicit button calls the save path	yes
 apps/desktop/src/renderer/src/two-files-with-one-name-stay-two.test.ts	are two rows, each with its own change${workspacePath === undefined ? ' (no workspace known)' : ''}	yes
 apps/desktop/src/renderer/src/two-teammates-look-at-each-other.test.ts	turns them toward each other along a row	yes
 apps/desktop/src/renderer/src/two-teammates-look-at-each-other.test.ts	and along a column	yes
