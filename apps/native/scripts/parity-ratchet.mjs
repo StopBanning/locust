@@ -1,0 +1,174 @@
+#!/usr/bin/env node
+// The parity ratchet: the element compare on the base and on HEAD, and a failure for any mismatch HEAD has that the
+// base does not, unless a register row approves it. Mismatches may only go down. It needs no judgement about which
+// scenes a change touches: it runs every scene with an Electron twin (Big Brother's parity review, rule 3).
+//
+//   node scripts/parity-ratchet.mjs --base DIR --head DIR [--base-ref REF | --base-register TSV] [--register TSV]
+//       DIR: compare results (NAME.mismatches.json, as electron-refs.mjs writes into SHEETS/compare).
+//   node scripts/parity-ratchet.mjs --electron DIR --base-bin BIN --head-bin BIN [--scenes a,b] [--work DIR] ...
+//       DIR: Electron dumps (NAME.dom.json, electron-refs.mjs's SHEETS/electron). The Electron side is the referee's,
+//       the same for base and head, so only the Rust side is drawn twice: each binary's --tree, compared to it.
+//
+// The Electron dumps come from `node scripts/electron-refs.mjs` (Mac, offscreen); BIN is a release build of each side
+// (`python3 scripts/gentle-cargo.py build --release`, one in a scratch checkout of the base).
+//
+// A mismatch counts as the base's when the base has one of the same scene, kind, words (and place among repeats), and
+// HEAD's is no worse: a move or size no larger than the base's plus the region's tolerance, a colour within the
+// tolerance of the base's colour, the same other words. Anything else is new.
+//
+// THE REGISTER: lanes never write a row. With --base-ref, the rows HEAD's apps/native/parity/differences.tsv adds or
+// changes against the base are a failure of their own unless PARITY_REGISTER_APPROVED names the decision that approved
+// them (the main chat with Big Brother, or Colin), and without it the base's rows are the ones applied: a lane cannot
+// approve its own mismatch by writing a row.
+//
+// Exit 0: nothing new. 1: new mismatches or an unapproved register change. 2: the run itself could not be made.
+
+import { execFileSync } from 'node:child_process'
+import { readFileSync, readdirSync, writeFileSync, mkdirSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import {
+  NATIVE, REFEREE, REGION_RULES, REGISTER_PATH, colourGap, compareScene, parseRegister, renderRustTree, withRegister, writeResult
+} from './parity-compare.mjs'
+
+const MEASURED = new Set(['moved', 'resized'])
+const COLOURED = new Set(['text-colour', 'ground', 'fill'])
+
+/** Whether HEAD's mismatch is no worse than the base's of the same id. */
+export function noWorse (head, base) {
+  const rule = REGION_RULES[head.region] ?? REGION_RULES.content
+  if (head.region !== base.region) return false
+  if (MEASURED.has(head.kind)) {
+    return (head.measure ?? []).every((v, i) => Math.abs(v) <= Math.abs(base.measure?.[i] ?? 0) + rule.box)
+  }
+  if (COLOURED.has(head.kind)) return colourGap(head.measure?.[0], base.measure?.[0]) <= rule.colour
+  if (head.kind === 'words') return head.measure?.[0] === base.measure?.[0]
+  return true
+}
+
+/**
+ * base, head: { scene: [mismatch] }. rows: the register to apply. Returns the new mismatches (failures), the base's
+ * that are gone, and the scenes the base had and HEAD lost (a scene dropped is never a way out).
+ */
+export function ratchet (base, head, rows) {
+  const failures = [], gone = [], lostScenes = []
+  for (const scene of Object.keys(base)) if (!(scene in head)) lostScenes.push(scene)
+  for (const [scene, list] of Object.entries(head)) {
+    const before = new Map((base[scene] ?? []).map((m) => [m.id, m]))
+    for (const m of withRegister(list, rows)) {
+      if (m.approved) continue
+      const was = before.get(m.id)
+      if (!was || !noWorse(m, was)) failures.push(was ? { ...m, was: was.detail } : m)
+    }
+    const now = new Set(list.map((m) => m.id))
+    for (const m of base[scene] ?? []) if (!now.has(m.id)) gone.push(m)
+  }
+  return { failures, gone, lostScenes }
+}
+
+const key = (row) => [row.scene, row.element, row.difference, row.why, row.decided_by, row.date].join('\t')
+/** The rows HEAD's register adds or changes against the base's. */
+export function registerChange (baseRows, headRows) {
+  const had = new Set(baseRows.map(key))
+  return headRows.filter((row) => !had.has(key(row)))
+}
+
+/** Which rows apply, and whether the register itself fails: lanes never write a row (see the header). */
+export function chooseRegister (baseRows, headRows, approval = process.env.PARITY_REGISTER_APPROVED) {
+  const changed = registerChange(baseRows, headRows)
+  const removed = registerChange(headRows, baseRows)
+  if (!changed.length) return { rows: headRows, changed, removed, refused: false }
+  if (approval && approval.trim()) return { rows: headRows, changed, removed, refused: false, approval: approval.trim() }
+  return { rows: baseRows, changed, removed, refused: true }
+}
+
+export function readResults (dir) {
+  const out = {}
+  for (const file of readdirSync(dir).filter((f) => f.endsWith('.mismatches.json')).sort()) {
+    const result = JSON.parse(readFileSync(join(dir, file), 'utf8'))
+    if (result.referee !== REFEREE) throw new Error(`${join(dir, file)} was drawn against ${result.referee}, not the referee ${REFEREE}`)
+    out[result.scene] = result.mismatches
+  }
+  return out
+}
+
+export function registerAt (ref) {
+  try {
+    return execFileSync('git', ['show', ref + ':apps/native/parity/differences.tsv'], { cwd: NATIVE, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+  } catch {
+    return 'scene\telement\tdifference\twhy\tdecided_by\tdate\n'
+  }
+}
+export const rowsOf = (text, where) => {
+  const { rows, errors } = parseRegister(text)
+  if (errors.length) throw new Error(where + ': ' + errors.join('; '))
+  return rows
+}
+
+/** Both sides from one set of Electron dumps and two binaries; results under work/base and work/head. */
+export function drawBoth ({ electron, baseBin, headBin, scenes, work }) {
+  const names = scenes ?? readdirSync(electron).filter((f) => f.endsWith('.dom.json')).map((f) => f.slice(0, -9)).sort()
+  const sides = {}
+  for (const [side, bin] of [['base', baseBin], ['head', headBin]]) {
+    sides[side] = {}
+    for (const scene of names) {
+      const dom = JSON.parse(readFileSync(join(electron, scene + '.dom.json'), 'utf8'))
+      if (dom.referee !== REFEREE) throw new Error(`${scene}: Electron dump drawn from ${dom.referee}, not the referee`)
+      const tree = renderRustTree(bin, scene, join(work, side, 'rust'))
+      sides[side][scene] = writeResult(join(work, side, 'compare'), scene, compareScene(tree, dom, scene)).mismatches
+    }
+  }
+  return sides
+}
+
+export function report ({ failures, gone, lostScenes }, register) {
+  const lines = []
+  if (register.refused) {
+    lines.push(`REGISTER: ${register.changed.length} row(s) added or changed without an approval. Lanes never write a register row;`)
+    lines.push('  propose it in your report. The base\'s rows were applied. Rows:')
+    for (const row of register.changed) lines.push(`  ${row.scene}\t${row.element}\t${row.difference}`)
+  } else if (register.approval) {
+    lines.push(`register: ${register.changed.length} new row(s) applied, approved as: ${register.approval}`)
+  }
+  for (const scene of lostScenes) lines.push(`LOST: ${scene} is compared on the base and not on HEAD`)
+  for (const m of failures) {
+    lines.push(`NEW: ${m.scene}\t${m.region}\t${m.kind}\t${m.subject}\t${m.detail}` + (m.was ? `\t(base: ${m.was})` : ''))
+  }
+  lines.push(`ratchet: ${failures.length} new, ${gone.length} gone, ${lostScenes.length} scene(s) lost` +
+    (register.refused ? ', register change refused' : ''))
+  return lines.join('\n')
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const args = process.argv.slice(2)
+  const option = (name) => { const i = args.indexOf(name); return i < 0 ? undefined : args[i + 1] }
+  let base, head, register
+  try {
+    const headRows = rowsOf(readFileSync(option('--register') ?? REGISTER_PATH, 'utf8'), 'HEAD register')
+    const baseText = option('--base-ref') ? registerAt(option('--base-ref'))
+      : option('--base-register') ? readFileSync(option('--base-register'), 'utf8') : undefined
+    register = chooseRegister(baseText === undefined ? headRows : rowsOf(baseText, 'base register'), headRows)
+    if (option('--electron')) {
+      const work = resolve(option('--work') ?? join(process.env.HOME, 'work', 'scratch', 'parity-ratchet'))
+      const sides = drawBoth({ electron: option('--electron'), baseBin: option('--base-bin'), headBin: option('--head-bin'),
+        scenes: option('--scenes')?.split(','), work })
+      base = sides.base; head = sides.head
+      console.log(`drawn into ${work}`)
+    } else if (option('--base') && option('--head')) {
+      base = readResults(option('--base')); head = readResults(option('--head'))
+    } else {
+      throw new Error('usage: --base DIR --head DIR, or --electron DIR --base-bin BIN --head-bin BIN (see the header)')
+    }
+    if (!Object.keys(head).length) throw new Error('no compare results on HEAD')
+  } catch (error) {
+    console.error('parity-ratchet: ' + error.message)
+    process.exit(2)
+  }
+  const outcome = ratchet(base, head, register.rows)
+  console.log(report(outcome, register))
+  if (option('--json')) {
+    mkdirSync(resolve(option('--json'), '..'), { recursive: true })
+    writeFileSync(option('--json'), JSON.stringify({ ...outcome, register: { refused: register.refused, changed: register.changed } }, null, 1))
+  }
+  process.exit(outcome.failures.length || outcome.lostScenes.length || register.refused ? 1 : 0)
+}

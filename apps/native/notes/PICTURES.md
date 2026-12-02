@@ -128,3 +128,83 @@ was caught by a failing test, not by a failed build.
   built outside `main_window_look`. 5 of 5 caught.
 - **Row 2, the lock script:** a time of 0, a scale of 2, the old loose `LOCKED` grep, a prefix-matching grep, a refused
   name that does not exit, the isolated runner bypassed, the `.new`/`.diff` files left behind. 7 of 7 caught.
+
+## The element compare: Rust against Electron (parity harness, 2 Dec 2026)
+
+The pinned pictures above hold Rust to **Rust**: a pin stops drift from the day it was locked, but it never proved the
+look matched Electron, and every re-pin quietly accepts whatever Rust now draws. The share of differing pixels between
+the two renderers cannot judge parity either: dark pairs sit at 28-30% and light ones at 11-16% whatever is fixed (the
+sidebar's vibrancy, the title bar, every line under one offset). So Rust against Electron is judged element by element,
+anchored on the words both show (Big Brother's parity review, 2 Dec).
+
+**What runs.** `node scripts/electron-refs.mjs` (Mac, offscreen; `--rust-bin` the release binary) now also writes, per
+full-window scene, the Rust `--tree` (`SHEETS/rust/NAME.tree.json`), the Electron page's own elements
+(`SHEETS/electron/NAME.dom.json`: words, the box of the words, text colour, the ground behind them, alignment, and the
+`KEYED` elements with no words such as the send button) and the compare (`SHEETS/compare/NAME.mismatches.tsv` and
+`.json`, by `scripts/parity-compare.mjs`). The sheets stay, as pictures for eyes; the pixel share is printed, never
+ranked.
+
+**One referee.** Every Electron render, crop and dump is drawn from apps/desktop at `3f8b2e0b2` (`REFEREE` in
+electron-refs.mjs and parity-compare.mjs), from a `git archive` of that commit, never from this checkout's apps/desktop.
+A dump or result from another commit is refused. Bumping the referee is its own change: rerun everything with it.
+
+**Matching.** Words that appear once on each side pair wherever they are; repeated words pair within a region (title,
+sidebar, foot, header, content, composer), and when they are split across regions differently on the two sides the
+result is `ambiguous`, never a guess. A leftover on each side at the same spot (once the region's shift is taken out) is
+one `words` mismatch. Kinds: `missing` (Electron only), `extra` (Rust only), `words`, `ambiguous`, `moved`, `resized`,
+`text-colour`, `ground`, `fill`. Words that differ only in their numbers are marked `fixture`: the made-up states differ.
+Each list starts with each region's median shift: one offset high up moves every line under it, so find its source first.
+
+**Tolerances**, per region (`REGION_RULES`): 2 px for position and size, 8 levels a channel for colour, and the ground
+masked in the title bar, sidebar and foot (the hidden Electron window cannot draw the vibrancy, so those grounds always
+differ). Text boxes are compared by their anchor (left edge, centre or right edge as Electron aligns them) and vertical
+centre, and by width only when Rust's words are narrower: Rune gives a label its row's width and the line's height. No
+font check: the Rust tree has no font field. **Tuned on the 8 locked scenes** (2 Dec): of 219 words that appear once on
+each side, 189 sit within 2 px across and 79 within 2 px down; the rest sit at real offsets, the nearest cluster a steady
+2.5 px (every Settings row under Code font, the sidebar foot), so 3 px would hide real drift. Colours are within 2 levels
+(201) or more than 16 apart (12): nothing between, so 8 stays.
+
+**The register**, `parity/differences.tsv`: scene, element, difference, why, decided_by, date. A mismatch a row covers
+is `approved`. **Lanes never write a row**: they propose one in their report; a row lands only in the change the main
+chat names as approved with Big Brother (or by Colin). `tests/parity_harness.rs` holds the rows, so a row added without
+editing that test fails, and the ratchet refuses new rows without `PARITY_REGISTER_APPROVED`. No quotes in the file (the
+repository is public); Colin's words stay in the private docs/KNOWN-DIFFERENCES.md, which each row names.
+
+**The ratchet**, `scripts/parity-ratchet.mjs`: the compare on the base and on HEAD, every scene with an Electron twin,
+failing on any mismatch HEAD has that the base does not (or has worse: moved further, another colour, other words) and
+no row approves. The Electron side is the referee's, the same for both, so only the Rust side is drawn twice:
+`--electron SHEETS/electron --base-bin BASE_BIN --head-bin HEAD_BIN`. A scene the base compared cannot be dropped.
+
+**A picture commit is a parity event**, `scripts/parity-pictures.mjs --commit SHA` (or `--range`): each
+`pictures/NAME.png` the change adds or alters needs an Electron twin in electron-refs.mjs and its compare (`--results`
+or drawn now), with every mismatch gone or approved. Today no locked scene passes: each has 30-50 open mismatches, so a
+re-pin waits for its scene to be fixed or its rows approved (Big Brother's cleanup step 2, re-judge the 8). The commit
+that pinned Boot screen into settings.png (f90ae91ea) is held by a test to fail this check.
+
+**Every reference can be rebuilt.** `picture_tests` holds every `pictures/electron/*.png` to a `SCENES` entry in
+electron-refs.mjs. thread-command, thread-failed, thread-plan and thread-stop were drawn by an uncommitted copy of the
+script; their entries are now in it.
+
+**The step pill** has the same words in both apps, so it is a `KEYED` element: Rust's `live-step-peek` button against
+Electron's `.lc-livestep__peek` (drawn only while the plan card is off screen). In thread-rich and thread-plan it is
+an `extra` element today.
+
+**Breaks** (2 Dec; lists in ~/work/scratch/evidence/parity-harness/breaks). Each was put into the Rust source alone, the
+release binary rebuilt, and the ratchet run against the clean binary on all 15 pairs; the source was put back each time.
+The ratchet with no change: 0 new, exit 0.
+- The step pill's words removed (messages.rs `live-step-peek-words` empty): `missing step 2 of 3` in thread-plan,
+  thread-rich and thread-rich-light; exit 1.
+- A label's words swapped (the sidebar's Rooms reads Routines): `missing Rooms`, `extra Routines` and a `moved` in all 15
+  scenes; exit 1.
+- The send button 6 px right (`.offset(6.0, 0.0)`): `moved key:send dx 6` in the 11 scenes with a composer. Every one
+  already sat 11.5 px high, so it was a mismatch on the base too; the ratchet fails it because it moved further; exit 1.
+- One text recoloured (the sidebar's Team words in text-primary): `text-colour Team` in 13 scenes (on the Team page itself
+  it is already lit); exit 1. A first try named a colour token that does not exist and the window drew its crash
+  screen instead: caught too (every word missing), but not as a recolour, so it was redone.
+And the harness itself, each mutation alone against `tests/parity_harness.rs` and the two `picture_tests`: the
+tolerance at 255, the ratchet never finding worse, a register change never refused, the register approving everything,
+the picture check always passing, the twin check gone, drawing this checkout's apps/desktop, a reference with no entry,
+an ambiguity guessed, a dropped scene allowed, the sidebar ground unmasked, the referee check dropped: 12 of 12 caught.
+
+**What it does not catch.** Elements with no words and no `KEYED` entry (icons, rings), fonts, motion, hover, and
+anything the fixtures do not draw. Pixel sheets stay the backstop there, and the map grows scene by scene.
