@@ -117,7 +117,7 @@ fn pet(s: &State, light_theme: bool) -> El {
 /// (`TeammateBot`). Its motion is full, as the face you talk to in the main app, but it moves only while a session
 /// needs the person, and has a moment now and then with nothing to do (`State::ghost_still`); every other mood is still.
 fn ghost(s: &State, activity: FaceActivity, light_theme: bool) -> El {
-    let presence = match activity {
+    let presence = match s.ghost_dot().unwrap_or(activity) {
         FaceActivity::Working => Some(PresenceDot::Working),
         FaceActivity::Waiting => Some(PresenceDot::Waiting),
         FaceActivity::Blocked => Some(PresenceDot::Blocked),

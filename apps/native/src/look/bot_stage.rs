@@ -234,6 +234,8 @@ struct BotSlot {
     settled: bool,
     cached: BotSnapshot,
     drawn: Drawn,
+    /// The body keeps its resting pose while the eyes live (`hold_body`): its lit picture is warped once, not per step.
+    body_held: bool,
 }
 
 struct BuddySlot {
@@ -399,6 +401,24 @@ fn build_bot_snapshot(
     build_bot_frame(slot, now_s, dt_s, reduced_motion, hover_notice, false)
 }
 
+/// `pose` with its body at rest (upright, centred, unscaled, not breathing) and its eyes as they are: a blink, a look
+/// or a squint still shows, and the body's lit picture never needs warping again.
+fn held_body(pose: BotAvatarPose) -> BotAvatarPose {
+    let rest = rest_pose(BotAvatarState::Default);
+    BotAvatarPose {
+        yaw: rest.yaw,
+        pitch: rest.pitch,
+        roll: rest.roll,
+        x: rest.x,
+        y: rest.y,
+        sx: rest.sx,
+        sy: rest.sy,
+        breath: rest.breath,
+        whirl_angle: rest.whirl_angle,
+        ..pose
+    }
+}
+
 /// A new bot's first picture: Bot.tsx draws once before its clock's first step (`draw()`, 2007), so the face shows the
 /// rig as it was made, upright, not a step taken at no time. That step would show a working bot's hop at phase 0, its
 /// landing squash (1.16 wide, 0.82 high), which flattened the ghost's hem in the picker's preview.
@@ -528,8 +548,9 @@ fn build_bot_frame(
     slot.settled =
         reduced_motion || (still && !hover_notice && held.is_none() && !follows && frame.settled && power_on.is_none());
 
+    let pose = if slot.body_held { held_body(frame.pose) } else { frame.pose };
     BotSnapshot {
-        pose: frame.pose,
+        pose,
         eyes: active_eyes,
         tone: slot.changes.shown().tone,
         flash: active_flash,
@@ -830,6 +851,7 @@ impl BotStage {
                 settled: resting_at_start,
                 cached,
                 drawn: Drawn::default(),
+                body_held: false,
             };
             if slot.glance.give(glance, now_s) {
                 slot.settled = false;
@@ -968,6 +990,14 @@ impl BotStage {
 
     /// Whether the app is awake for faces' own lives (`useAwake`, the cover's rule), and until when: None while it rests.
     /// Asked before each `poll`.
+    /// Keeps the body of the bot in `slot_key` at rest while its eyes live (the buddy's ghost, whose big lit body costs
+    /// a whole repaint per step that moves it). Its float is its window's own loop.
+    pub fn hold_body(&self, slot_key: &str, held: bool) {
+        if let Some(slot) = self.inner.borrow_mut().bots.get_mut(slot_key) {
+            slot.body_held = held;
+        }
+    }
+
     pub fn set_awake(&self, until: Option<f64>) {
         self.inner.borrow_mut().awake_until = until;
     }

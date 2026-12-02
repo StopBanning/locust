@@ -51,6 +51,8 @@ pub const FLOAT_RISE: f32 = 0.06;
 /// One step of the ghost's rig while it moves, in milliseconds: the rig's full rate, as the face you are talking to has
 /// in the main app (Electron `DRAWING_BEAT`, 30 a second; the side faces' 15 read choppy at the buddy's size).
 const GHOST_STEP_MS: u64 = (1000.0 / BOT_FRAMES_PER_SECOND) as u64;
+/// How long a finish shows its happy eyes before the ghost rests (and blinks) again.
+pub(crate) const DONE_SHOW_MS: u64 = 6_000;
 /// The bubble's and the panels' width, in points.
 pub const BUBBLE_W: f32 = 320.0;
 /// The bubble's widest: one line of glass hugs its words up to this, and they are cut short past it.
@@ -285,13 +287,31 @@ impl State {
     }
 
     /// What the ghost plays, or `None` when a pet is drawn in its place (or no pet look at all). The ghost stands in for
-    /// a chosen pet until its sheet is ready, as a teammate's bot does. It plays the top state's activity; only a
-    /// waiting one moves (`ghost_still_at`), so a finish shows Done's happy eyes, still, for as long as it is Ready.
-    pub(crate) fn ghost_activity_at(&self, _now_ms: u64) -> Option<FaceActivity> {
+    /// a chosen pet until its sheet is ready, as a teammate's bot does. It wears the face it rests with, which blinks
+    /// and glances now and then, in every mood but these: a waiting one jumps, a stuck one shows Blocked, and a finish
+    /// shows Done's happy eyes for `DONE_SHOW_MS` and then rests. A working session shows on its presence dot
+    /// (`ghost_dot`). Colin, 2 Dec, on the eyes never blinking: he nearly always has a session working or finished, and
+    /// the face held still in both.
+    pub(crate) fn ghost_activity_at(&self, now_ms: u64) -> Option<FaceActivity> {
         if self.settings.look != Look::Pet || self.drawn_cell().is_some() {
             return None;
         }
-        Some(face_for(self.board.top()))
+        let top = self.board.top();
+        Some(match top {
+            BuddyState::Working => FaceActivity::Idle,
+            BuddyState::Ready if self.pet_since.0 == top && now_ms.saturating_sub(self.pet_since.1) >= DONE_SHOW_MS => FaceActivity::Idle,
+            _ => face_for(top),
+        })
+    }
+
+    /// When a finish's happy eyes give way to the resting face, if they are showing now.
+    pub(crate) fn done_ends_at(&self, now_ms: u64) -> Option<u64> {
+        (self.pet_since.0 == BuddyState::Ready && self.ghost_activity_at(now_ms) == Some(FaceActivity::Done)).then(|| self.pet_since.1 + DONE_SHOW_MS)
+    }
+
+    /// The ghost's presence dot: the board's own mood, so a working session shows even while the face rests.
+    pub(crate) fn ghost_dot(&self) -> Option<FaceActivity> {
+        self.ghost_activity().map(|_| face_for(self.board.top()))
     }
 
     /// Whether the ghost is drawn still: while sessions work, are stuck or have finished, and always when the person
@@ -809,7 +829,8 @@ pub fn next_wake_ms(s: &State, now_ms: u64) -> Option<u64> {
     // Only a waiting ghost moves all the time; an idle one's moments are the stage's own few wakes, and the float is
     // Rune's own loop, which needs no wake. Drawn still, it asks for nothing.
     let ghost = s.ghost_activity_at(now_ms).filter(|a| *a == FaceActivity::Waiting && !s.ghost_still_at(now_ms)).map(|_| now_ms + GHOST_STEP_MS);
-    [sweep, pet, ghost].into_iter().flatten().min()
+    let done = s.done_ends_at(now_ms).map(|at| at.max(now_ms + 1));
+    [sweep, pet, ghost, done].into_iter().flatten().min()
 }
 
 /// Where the overlay sits for a corner: the screen's top or bottom edge, at its start or end.
@@ -1179,8 +1200,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     // The ghost's rig steps on the window's clock. The overlay never takes key focus, so it counts as focused; the
     // stage asks for frames only while the ghost moves or settles, and none once it rests.
     if s.ghost_activity().is_some() {
-        s.bot_stage.set_awake(s.ghost_awake_until());
-        changed |= s.bot_stage.poll(clock, s.ghost_still(), true, tx);
+        changed |= step_ghost(s, clock, tx);
     }
     apply_window(s);
     refresh_dot(s);
@@ -1188,6 +1208,14 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         tx.wake_after(Duration::from_millis(at.saturating_sub(now)));
     }
     changed
+}
+
+/// Steps the ghost's rig on the window's clock: awake to have its moments while it rests, its body held still but for
+/// a waiting one's jump (resting, its eyes live and the float moves it). True when it drew anything.
+pub(crate) fn step_ghost(s: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
+    s.bot_stage.set_awake(s.ghost_awake_until());
+    s.bot_stage.hold_body(GHOST_SLOT, s.ghost_activity() != Some(FaceActivity::Waiting));
+    s.bot_stage.poll(clock, s.ghost_still(), true, tx)
 }
 
 /// Listens for the hooks on `port`. Each post is queued on the overlay, in the order it arrived, and applied on the UI

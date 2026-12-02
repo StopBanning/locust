@@ -51,9 +51,7 @@ fn step(rt: &mut rune::Runtime<State>, from_s: f64, span_s: f64) -> f64 {
     let mut t = from_s;
     while t < from_s + span_s {
         rt.frame(1.0 / 30.0);
-        let still = rt.state.ghost_still();
-        rt.state.bot_stage.set_awake(rt.state.ghost_awake_until());
-        rt.state.bot_stage.poll(t, still, true, &mut tx);
+        step_ghost(&mut rt.state, t, &mut tx);
         t += 1.0 / 30.0;
     }
     t
@@ -94,7 +92,7 @@ fn each_board_state_puts_the_ghost_in_its_mood() {
         (BuddyState::NeedsYou, FaceActivity::Waiting, Some(PresenceDot::Waiting), true),
         (BuddyState::Blocked, FaceActivity::Blocked, Some(PresenceDot::Blocked), false),
         (BuddyState::Ready, FaceActivity::Done, None, false),
-        (BuddyState::Working, FaceActivity::Working, Some(PresenceDot::Working), false),
+        (BuddyState::Working, FaceActivity::Idle, Some(PresenceDot::Working), false),
         (BuddyState::Idle, FaceActivity::Idle, None, false),
     ];
     for (state, activity, dot, ringed) in cases {
@@ -106,34 +104,52 @@ fn each_board_state_puts_the_ghost_in_its_mood() {
 }
 
 #[test]
-fn a_finish_shows_its_happy_eyes_still_for_as_long_as_it_is_ready() {
+fn a_finish_shows_its_happy_eyes_for_a_few_seconds_then_rests_and_blinks() {
+    // Colin, 2 Dec: the eyes never blinked, as a finished session held Done's face still for as long as it was Ready.
     let mut rt = runtime(in_state(BuddyState::Ready));
     assert_eq!(rt.state.bot_stage.desired_activity(GHOST_SLOT), Some(FaceActivity::Done));
     assert!(rt.state.ghost_still());
-    assert_eq!(next_wake_ms(&rt.state, T0 + 100), None, "a finish schedules nothing");
-    step(&mut rt, 0.0, 3.0);
-    assert_eq!(rt.state.bot_stage.wake_count(), 0, "the stage asked for no frame");
-    // Long after, it still wears Done: it no longer falls back to Idle.
-    rt.update(|s, _| s.now_ms = T0 + 60_000);
+    assert_eq!(next_wake_ms(&rt.state, T0 + 100), Some(T0 + DONE_SHOW_MS), "one wake, when the happy eyes end");
+    rt.update(|s, _| s.now_ms = T0 + DONE_SHOW_MS);
     rt.frame(0.0);
-    assert_eq!(rt.state.bot_stage.desired_activity(GHOST_SLOT), Some(FaceActivity::Done));
-    // Control: a ghost that needs the person does move.
-    let rt = runtime(in_state(BuddyState::NeedsYou));
-    assert!(!rt.state.ghost_still());
+    assert_eq!(rt.state.bot_stage.desired_activity(GHOST_SLOT), Some(FaceActivity::Idle));
+    assert_eq!(rt.state.ghost_awake_until(), Some(f64::INFINITY), "resting, it has its moments");
+    assert_eq!(next_wake_ms(&rt.state, T0 + DONE_SHOW_MS), None, "and asks for no frames of its own");
+}
+
+#[test]
+fn a_working_session_shows_on_the_dot_while_the_face_rests_and_blinks() {
+    let mut rt = runtime(in_state(BuddyState::Working));
+    assert_eq!(rt.state.bot_stage.desired_activity(GHOST_SLOT), Some(FaceActivity::Idle));
+    let Some((FaceDrawing::Bot { presence, .. }, _)) = drawn_ghost() else { panic!("no ghost") };
+    assert_eq!(presence, Some(PresenceDot::Working));
+    assert_eq!(rt.state.ghost_awake_until(), Some(f64::INFINITY));
+    let t = step(&mut rt, 0.0, 6.0);
+    assert_eq!(rt.state.bot_stage.wake_count(), 0, "nothing drawn in the first quiet seconds");
+    step(&mut rt, t, 24.0);
+    let woke = rt.state.bot_stage.wake_count();
+    assert!(woke > 0 && woke < 240, "{woke} frames: a moment came, and it rests between moments");
+    // Its eyes lived, but its big lit body was not warped again for each step of a moment: only as a moment's hop
+    // starts and ends (one at each edge), not 30 times a second.
+    let warps = rt.state.bot_stage.body_warps(GHOST_SLOT);
+    assert!(warps < 10, "{warps} body warps over 30 s of moments");
 }
 
 #[test]
 fn only_a_ghost_that_needs_the_person_moves() {
-    for state in [BuddyState::Working, BuddyState::Blocked, BuddyState::Ready] {
+    for state in [BuddyState::Blocked, BuddyState::Ready] {
         let mut rt = runtime(in_state(state));
         assert!(rt.state.ghost_still(), "{state:?}");
         step(&mut rt, 0.0, 2.0);
         assert_eq!(rt.state.bot_stage.wake_count(), 0, "{state:?}: the stage asked for no frame");
         assert_ne!(next_wake_ms(&rt.state, T0 + 2_000), Some(T0 + 2_000 + GHOST_STEP_MS), "{state:?}: no ghost frame");
     }
-    // An idle board asks for no ghost frames of its own: its moments are the stage's few wakes.
+    // An idle or working board asks for no ghost frames of its own: its moments are the stage's few wakes (a working
+    // board's one wake is the sweep).
     let rt = runtime(in_state(BuddyState::Idle));
     assert_eq!(next_wake_ms(&rt.state, T0), None);
+    let rt = runtime(in_state(BuddyState::Working));
+    assert_eq!(next_wake_ms(&rt.state, T0), Some(T0 + SWEEP_EVERY_MS));
     // Control: Needs you, the ghost jumps at the rig's full rate.
     let mut rt = runtime(in_state(BuddyState::NeedsYou));
     assert_eq!(next_wake_ms(&rt.state, T0), Some(T0 + GHOST_STEP_MS));
