@@ -531,6 +531,40 @@ fn the_compare_command_writes_its_list_and_applies_the_register() {
     );
 }
 
+#[test]
+fn a_register_row_that_approves_nothing_is_a_warning() {
+    // Fix 6 (Big Brother's harness review): a row that approves nothing today will one day approve something nobody
+    // looked at. The compare and the ratchet name each one; a behaviour row (what no picture shows) is not one.
+    let t = Temp::new();
+    let mut tree = rust_tree();
+    tree["elements"][9]["text"] = json!("");
+    let rust = t.write("rust/x.tree.json", &tree.to_string());
+    let dom = t.write("electron/x.dom.json", &electron_dump().to_string());
+    let register = t.write(
+        "register.tsv",
+        &format!("{HEADER}x\tstep * of *\tmissing\tused\tBig Brother\t2026-12-02\n*\tregion:title/Locust *\twords\tdead\tBig Brother\t2026-12-02\n*\tbehaviour:running-elsewhere\tbehaviour\tw\tBig Brother\t2026-11-30\n"),
+    );
+    let out = run(
+        "parity-compare.mjs",
+        &["--rust", rust.to_str().unwrap(), "--electron", dom.to_str().unwrap(), "--scene", "x", "--register", register.to_str().unwrap()],
+        &[],
+    );
+    let text = said(&out);
+    assert!(out.status.success(), "{text}");
+    assert!(
+        text.contains("WARNING: register row differences.tsv:3 approves nothing in the 1 scene(s) compared (x): *\tregion:title/Locust *\twords"),
+        "{text}"
+    );
+    assert_eq!(text.matches("WARNING").count(), 1, "the used row and the behaviour row are not dead: {text}");
+    // The ratchet warns the same, and still passes: a dead row is a warning, not a failure.
+    let rows = std::fs::read_to_string(&register).unwrap();
+    let list = json!({"x": [mm("x", "missing", "step 2 of 3", json!(null))]});
+    let (code, out) = ratchet_with(list.clone(), list, Some(&rows), Some(&rows), &[]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("WARNING: register row differences.tsv:3 approves nothing"), "{out}");
+    assert_eq!(out.matches("WARNING").count(), 1, "{out}");
+}
+
 /* ---------------------------------------------------------------- part 2: the register ----------------------- */
 
 #[test]

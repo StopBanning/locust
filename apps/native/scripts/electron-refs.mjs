@@ -38,7 +38,7 @@ import { createRequire } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { KEYED, compareFolder } from './parity-compare.mjs'
+import { KEYED, REGISTER_PATH, compareFolder, deadRowWarnings, readRegister } from './parity-compare.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const NATIVE = resolve(here, '..')
@@ -925,6 +925,8 @@ if (code === 0 && sheets) {
   for (const [name, { counts }] of Object.entries(compared)) {
     console.log(`compare: ${name} ${counts.open} open, ${counts.approved} approved ${JSON.stringify(counts.byKind)}`)
   }
+  const lists = Object.fromEntries(Object.entries(compared).map(([name, { mismatches }]) => [name, mismatches]))
+  for (const line of deadRowWarnings(readRegister(option('--register') ?? REGISTER_PATH), lists)) console.log(line)
 }
 if (!args.includes('--keep')) await rm(work, { recursive: true, force: true })
 else console.log(`kept ${work}`)

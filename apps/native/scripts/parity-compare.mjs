@@ -550,6 +550,20 @@ export function withRegister (mismatches, rows) {
   return out
 }
 
+/**
+ * The register rows that approve nothing in the results given ({ scene: mismatches, the register applied }): a row that
+ * approves nothing today will one day approve something nobody looked at (Big Brother's harness review, fix 6). Rows
+ * whose every kind is `behaviour` are left out: they approve what no picture shows.
+ */
+export function deadRows (rows, results) {
+  const used = new Set()
+  for (const list of Object.values(results)) for (const m of list) if (m.approved) used.add(m.approved)
+  return rows.filter((row) => !row.difference.split('|').every((k) => k === 'behaviour') && !used.has(`differences.tsv:${row.line}`))
+}
+export const deadRowWarnings = (rows, results) => deadRows(rows, results).map((row) =>
+  `WARNING: register row differences.tsv:${row.line} approves nothing in the ${Object.keys(results).length} scene(s) compared ` +
+  `(${Object.keys(results).sort().join(', ')}): ${row.scene}\t${row.element}\t${row.difference}`)
+
 /* ---------------------------------------------------------------- output --------------------------------------- */
 
 export function summary (mismatches) {
@@ -617,6 +631,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const out = option('--out') ?? join(dirname(resolve(domPath)), '..', 'compare')
     const result = writeResult(out, scene, withRegister(compareScene(tree, dom, scene), rows))
     console.log(`${scene}: ${result.counts.open} open, ${result.counts.approved} approved ${JSON.stringify(result.counts.byKind)}`)
+    for (const line of deadRowWarnings(rows, { [scene]: result.mismatches })) console.log(line)
   } catch (error) {
     console.error('parity-compare: ' + error.message)
     process.exit(2)

@@ -32,7 +32,7 @@ import { readFileSync, readdirSync, writeFileSync, mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
-  NATIVE, REFEREE, REGION_RULES, REGISTER_PATH, colourGap, compareScene, parseRegister, renderRustTree, withRegister, writeResult
+  NATIVE, REFEREE, REGION_RULES, REGISTER_PATH, colourGap, compareScene, deadRowWarnings, parseRegister, renderRustTree, withRegister, writeResult
 } from './parity-compare.mjs'
 
 const MEASURED = new Set(['moved', 'resized'])
@@ -68,11 +68,12 @@ export function noWorse (head, base) {
  * that are gone, and the scenes the base had and HEAD lost (a scene dropped is never a way out).
  */
 export function ratchet (base, head, rows) {
-  const failures = [], gone = [], lostScenes = []
+  const failures = [], gone = [], lostScenes = [], applied = {}
   for (const scene of Object.keys(base)) if (!(scene in head)) lostScenes.push(scene)
   for (const [scene, list] of Object.entries(head)) {
     const before = new Map((base[scene] ?? []).map((m) => [m.id, m]))
-    for (const m of withRegister(list, rows)) {
+    applied[scene] = withRegister(list, rows)
+    for (const m of applied[scene]) {
       if (m.approved) continue
       const was = before.get(m.id)
       if (!was || !noWorse(m, was)) failures.push(was ? { ...m, was: was.detail } : m)
@@ -80,7 +81,8 @@ export function ratchet (base, head, rows) {
     const now = new Set(list.map((m) => m.id))
     for (const m of base[scene] ?? []) if (!now.has(m.id)) gone.push(m)
   }
-  return { failures, gone, lostScenes }
+  // Rows that approve nothing on HEAD: a warning, never a failure (fix 6).
+  return { failures, gone, lostScenes, warnings: deadRowWarnings(rows, applied) }
 }
 
 const key = (row) => [row.scene, row.element, row.difference, row.why, row.decided_by, row.date].join('\t')
@@ -168,8 +170,8 @@ export function drawBoth ({ electron, baseBin, headBin, scenes, work }) {
   return sides
 }
 
-export function report ({ failures, gone, lostScenes }, register) {
-  const lines = []
+export function report ({ failures, gone, lostScenes, warnings = [] }, register) {
+  const lines = [...warnings]
   if (register.refused) {
     lines.push(`REGISTER: ${register.changed.length} row(s) added or changed without an approval. Lanes never write a register row;`)
     lines.push('  propose it in your report. The base\'s rows were applied. Rows:')
