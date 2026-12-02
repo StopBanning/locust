@@ -96,7 +96,12 @@ pub(super) fn view(
         .shrink()
         .child(title);
 
-    if carried_on {
+    let unsettled = to_meta.checkpoint_epoch.and_then(|epoch| from_meta?.checkpoint_unsettled.get(&epoch).copied()).unwrap_or(0);
+    // Colin's yes, 2026-12-02, docs/PLAN-port-not-trace-2026-11-29.md: one note for a clean usage-limit handoff.
+    let clean_limit = carried_on && matches!(to_meta.carried_on_for.as_deref(), None | Some("plan")) && unsettled == 0;
+    if clean_limit {
+        body = body.child(note(format!("{from_label} hit its limit. Nothing left half-done."), muted));
+    } else if carried_on {
         let carried_note = match to_meta.carried_on_for.as_deref() {
             Some("provider") => format!(
                 "{from_label}’s provider failed before it did anything, so Locust carried the work on with {to_label}."
@@ -109,14 +114,15 @@ pub(super) fn view(
         body = body.child(note(carried_note, muted));
     }
 
-    let unsettled = to_meta.checkpoint_epoch.and_then(|epoch| from_meta?.checkpoint_unsettled.get(&epoch).copied()).unwrap_or(0);
-    let in_flight = if unsettled == 0 {
-        format!("Nothing was in flight, so {to_label} picked up from a clean stop.")
-    } else {
-        format!("{unsettled} action{} had started and never reported back. {to_label} was told to check {} before building on {}.",
-            if unsettled == 1 { "" } else { "s" }, if unsettled == 1 { "it" } else { "them" }, if unsettled == 1 { "it" } else { "them" })
-    };
-    body = body.child(note(in_flight, muted));
+    if !clean_limit {
+        let in_flight = if unsettled == 0 {
+            "Nothing left half-done.".to_owned()
+        } else {
+            format!("{unsettled} action{} had started and never reported back. {to_label} was told to check {} before building on {}.",
+                if unsettled == 1 { "" } else { "s" }, if unsettled == 1 { "it" } else { "them" }, if unsettled == 1 { "it" } else { "them" })
+        };
+        body = body.child(note(in_flight, muted));
+    }
 
     if !to_meta.omitted_briefing.is_empty() {
         // `lc-tone-amber` (HandoffDivider.tsx:113, shell.css:19019): the amber meant for words.
@@ -399,7 +405,8 @@ mod tests {
         let mut carried = meta("m2", "claude", "account-default");
         carried.started_by_kind = Some("carry-on".into());
         let plan = divider_said(carried.clone());
-        assert!(plan.contains("Codex ran out of its plan, so Locust carried the work on with Claude Code."), "{plan}");
+        // Colin's yes, 2026-12-02, docs/PLAN-port-not-trace-2026-11-29.md replaces HandoffDivider.tsx:95–107.
+        assert!(plan.contains("Codex hit its limit. Nothing left half-done."), "{plan}");
         // A plain switch of agent is the person's own and says nothing about a plan.
         let mut plain = meta("m2", "claude", "account-default");
         plain.continues_reason = Some("route-switch".into());
@@ -469,3 +476,8 @@ mod handoff_carry_reason_tests;
 #[cfg(test)]
 #[path = "handoff_divider_port_tests.rs"]
 mod handoff_divider_port_tests;
+
+
+#[cfg(test)]
+#[path = "handoff_note_tests.rs"]
+mod handoff_note_tests;

@@ -288,7 +288,7 @@ fn the_handoff_is_a_hairline_either_side_of_its_centred_words_not_a_card() {
     let notes: Vec<rune::ElementInfo> = rt
         .elements()
         .into_iter()
-        .filter(|e| e.text.as_deref().is_some_and(|t| t.starts_with("Nothing was in flight") || t.starts_with("Left out of the summary") || t.starts_with("You left out ")))
+        .filter(|e| e.text.as_deref().is_some_and(|t| t == "Nothing left half-done." || t.starts_with("Left out of the summary") || t.starts_with("You left out ")))
         .collect();
     assert_eq!(notes.len(), 3, "the three notes");
     for note in &notes {
@@ -395,7 +395,8 @@ fn left_out_to_fit_is_in_amber_words_and_a_side_named_by_its_model_is_titled_wit
     let rt = drawn(switch(("codex", "gpt-6.1-sol"), ("claude", "account-default"), |to| to.omitted_briefing = vec!["earlier".into()]), 900.0);
     let left = rt.elements().into_iter().find(|e| e.text.as_deref().is_some_and(|t| t.starts_with("Left out of the summary to fit: "))).expect("the note");
     assert_eq!(left.text_color, Some(colour(&css(".lc-tone-amber.lc-tone-amber", "color"))), "the amber words colour");
-    let calm = said(&rt, "Nothing was in flight, so Claude Code picked up from a clean stop.");
+    // Colin's yes, 2026-12-02, docs/PLAN-port-not-trace-2026-11-29.md replaces HandoffDivider.tsx:105.
+    let calm = said(&rt, "Nothing left half-done.");
     assert_eq!(calm.text_color, Some(colour(&css(".lc-handoff__note", "color"))));
     for note in [&left, &calm] {
         let lines = (note.rect[3] / (note_size * leading())).round();
