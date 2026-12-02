@@ -4516,7 +4516,7 @@ apps/desktop/src/renderer/src/a-step-that-never-ran-is-not-still-to-come.test.ts
 apps/desktop/src/renderer/src/a-step-that-never-ran-is-not-still-to-come.test.ts	says nothing of the sort while the run is still going	yes
 apps/desktop/src/renderer/src/a-step-that-never-ran-is-not-still-to-come.test.ts	says the run stopped short only when it failed or was stopped (0.368)	yes
 apps/desktop/src/renderer/src/a-step-that-never-ran-is-not-still-to-come.test.ts	has nothing to report when the runtime closed its own plan	yes
-apps/desktop/src/renderer/src/a-stop-on-a-finished-run-changes-nothing.test.ts	marks a running run cancelling, clearing its error	no
+apps/desktop/src/renderer/src/a-stop-on-a-finished-run-changes-nothing.test.ts	marks a running run cancelling, clearing its error	yes
 apps/desktop/src/renderer/src/a-stop-on-a-finished-run-changes-nothing.test.ts	leaves a run that has already finished exactly as it was	yes
 apps/desktop/src/renderer/src/a-stopped-card-counts-the-plan-and-says-what-is-unknown.test.tsx	counts plan states even when unrelated tools and disk observations settled	yes
 apps/desktop/src/renderer/src/a-stopped-card-counts-the-plan-and-says-what-is-unknown.test.tsx	uses the latest plan and never treats extra tool calls as completed plan steps	yes

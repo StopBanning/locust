@@ -271,7 +271,9 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         .on_drop_files(|s: &mut State, files, _| attach_dropped_paths(s, files));
 
         let queueing = can_queue(s);
-        let stopping = stop_press_ui::offered(s) && !queueing && own_command::bang(&s.draft.text).is_none();
+        let stopping = (stop_press_ui::offered(s) || demo_own_turn_running(s))
+            && !queueing
+            && own_command::bang(&s.draft.text).is_none();
         let blocked = send_blocked_now(s);
         let send_enabled =
             (own_command::bang(&s.draft.text).is_some() || can_send(s) || queueing || stopping)
@@ -295,7 +297,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         }
         if send_enabled {
             button = if stopping {
-                button.on_press(stop)
+                button.on_press(press_composer_stop)
             } else {
                 button.on_press_tx(|s: &mut State, tx: &mut Tx| submit_composer(s, tx, false))
             };
@@ -2179,6 +2181,37 @@ mod composer_box_outline_tests;
 #[path = "model_chip_layout_tests.rs"]
 mod model_chip_layout_tests;
 
+/// Whether a synthetic scene (`s.demo`) marks this window's own running turn at the open tip (`s.own_turn`),
+/// so the composer draws Electron's Stop disc (`Composer.tsx:2315` `running && !canQueue`) while `can_stop`
+/// stays false (keeping `setup`/`poll` off disk and demo presses harmless).
+fn demo_own_turn_running(s: &State) -> bool {
+    s.demo
+        && !s.sending.is_pending()
+        && s.flight.is_some()
+        && s.own_turn.as_ref().is_some_and(|own| {
+            selected_conversation(s)
+                .is_some_and(|(_, c)| c.conversation_id.as_deref() == Some(own.conversation.as_str()))
+                && s.ledger.as_ref().is_none_or(|p| {
+                    p.snapshot.running && own.tip.as_deref() == Some(p.snapshot.tip.as_str())
+                })
+        })
+}
+
+/// Electron's `markedCancelling` (`App.tsx:757-759` at `3f8b2e0b2`): a Stop press clears any transient
+/// composer error and cancels only while the turn is still stoppable. A press landing after the turn has
+/// ended (state changed after the draw and before the next frame) must leave the state untouched.
+fn press_composer_stop(s: &mut State) {
+    if !stop_press_ui::offered(s) || s.stopping.is_pending() {
+        return;
+    }
+    s.composer_note = None;
+    stop(s);
+}
+
 #[cfg(test)]
 #[path = "composer_send_controls_tests.rs"]
 mod composer_send_controls_tests;
+
+#[cfg(test)]
+#[path = "running_thread_stop_tests.rs"]
+mod running_thread_stop_tests;
