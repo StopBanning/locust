@@ -26,6 +26,9 @@ pub(super) struct Picker {
     pub issues: Vec<ListedIssue>,
     pub query: TextEdit,
     pub at: usize,
+    /// The search `at` was chosen under: a new search starts again at the first row (IssueList.tsx
+    /// `useEffect(() => { setAt(0) }, [needle])`).
+    at_needle: String,
     /// Said when the folder has no open issues, or the list or an issue could not be read.
     pub empty: Option<String>,
     /// The issue the next send starts from.
@@ -150,15 +153,29 @@ fn choose(s: &mut State, number: u64) {
     });
 }
 
+fn needle(s: &State) -> String {
+    s.issues.query.text.trim().to_lowercase()
+}
+
+/// The chosen row, as the search now stands.
+fn active_at(s: &State) -> usize {
+    if s.issues.at_needle == needle(s) { s.issues.at } else { 0 }
+}
+
+fn set_at(s: &mut State, at: usize) {
+    s.issues.at = at;
+    s.issues.at_needle = needle(s);
+}
+
 fn choose_active(s: &mut State) {
     let list = shown(s);
-    if let Some(number) = list.get(s.issues.at.min(list.len().saturating_sub(1))).map(|i| i.number) {
+    if let Some(number) = list.get(active_at(s).min(list.len().saturating_sub(1))).map(|i| i.number) {
         choose(s, number);
     }
 }
 
 fn shown(s: &State) -> Vec<&ListedIssue> {
-    let needle = s.issues.query.text.trim().to_lowercase();
+    let needle = needle(s);
     s.issues
         .issues
         .iter()
@@ -174,8 +191,8 @@ pub(super) fn key(s: &mut State, event: &KeyEvent) -> bool {
     let count = shown(s).len();
     match event.key {
         Key::Escape => s.issues.open = false,
-        Key::Down if count > 0 => s.issues.at = (s.issues.at + 1) % count,
-        Key::Up if count > 0 => s.issues.at = (s.issues.at + count - 1) % count,
+        Key::Down if count > 0 => set_at(s, (active_at(s) + 1) % count),
+        Key::Up if count > 0 => set_at(s, (active_at(s) + count - 1) % count),
         Key::Enter => choose_active(s),
         _ => return false,
     }
@@ -194,70 +211,111 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     }
     let now = chrono::Utc::now().timestamp_millis();
     let list = shown(s);
+    let l = crate::look::controls::Look::new(p.dark);
+    let t = l.t;
+    // Text that sets no size of its own: the list's search (`font: inherit`), its rows and its notes are the body's
+    // 13.5 at its 1.55 leading (shell.css:24-38 at 3f8b2e0b2).
+    let face = type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING);
+    // `.lc-issuelist` (shell.css:24923-24933 at 3f8b2e0b2): a column 4 apart, padded 6, on `--lc-bg-raised-2` inside a
+    // card edge with the card's radius, 4 in from either side and 6 above the box, at most 280 high (its rows scroll).
     let mut body = col()
         .w_full()
-        .gap(4.0)
-        .padding(8.0)
-        .radius(10.0)
-        .fill(p.raised)
-        .border(1.0, p.hairline)
+        .gap(t.px("space-2"))
+        .padding(t.px("space-3"))
+        .radius(t.px("radius-card"))
+        .fill(l.c("bg-raised-2"))
+        .border(1.0, l.c("border-card"))
+        .border_layout()
+        .max_h(ISSUE_LIST_MAX_H)
         .key("issue-list")
         .label("Start from an issue")
         .child(
-            text_input(&s.issues.query, type_::BODY)
+            // `.lc-issuelist__search` (:24934-24948): padded 4/6 in the control edge with its radius, on the field fill,
+            // primary words; focused, the focus edge with a 3 glow.
+            text_input(&s.issues.query, face)
                 .key("issue-search")
                 .placeholder("Search issues", p.muted)
                 .label("Search issues")
                 .w_full()
-                .padding(6.0)
-                .radius(6.0)
-                .fill(p.field)
-                .color(p.text)
-                .on_edit(|s: &mut State| {
-                    s.issues.at = 0;
-                    &mut s.issues.query
-                })
+                .py(t.px("space-2"))
+                .px(t.px("space-3"))
+                .radius(t.px("radius-control"))
+                .border(1.0, l.c("border-control"))
+                .border_layout()
+                .focus_within_ring(1.0, -1.0, l.c("focus-edge"))
+                .focus_within_glow(3.0, l.c("focus-glow"))
+                .fill(l.c("bg-field"))
+                .color(l.c("text-primary"))
+                .on_edit(|s: &mut State| &mut s.issues.query)
                 // Enter in the search field chooses the highlighted issue (the field holds the keyboard).
                 .on_submit(|s: &mut State, _tx: &mut Tx| choose_active(s)),
         );
+    // `.lc-issuelist__empty` (:24978-24982): muted, at the body's size.
+    let note = |words: String, key: &str| text(words).key(key.to_owned()).font(face).color(l.c("text-muted")).w_full().wrap();
     if let Some(empty) = &s.issues.empty
         && !s.issues.issues.is_empty()
     {
-        body = body.child(text(empty.clone()).font(type_::BODY).color(p.secondary));
+        body = body.child(note(empty.clone(), "issue-empty-note"));
     }
     if list.is_empty() {
         let words = if s.issues.issues.is_empty() { s.issues.empty.clone().unwrap_or_else(|| "No open issues.".into()) } else { "No issue matches that.".into() };
-        return Some(body.child(text(words).font(type_::BODY).color(p.secondary).key("issue-empty")));
+        return Some(col().key("issue-list-place").w_full().px(t.px("space-2")).pb(t.px("space-3")).child(body.child(note(words, "issue-empty"))));
     }
-    let active = s.issues.at.min(list.len() - 1);
+    let active = active_at(s).min(list.len() - 1);
+    // `.lc-issuelist__rows` (:24949-24953): the rows scroll once the list reaches its 280, the room the card leaves under
+    // its edge, padding, search and any note (an `overflow: auto` item shrinks to what is left).
+    let field_h = face.line_height + 2.0 * (t.px("space-2") + 1.0);
+    let note_h = if s.issues.empty.is_some() { face.line_height + t.px("space-2") } else { 0.0 };
+    let room = ISSUE_LIST_MAX_H - 2.0 * (1.0 + t.px("space-3")) - field_h - t.px("space-2") - note_h;
+    let mut rows = col()
+        .key("issue-rows")
+        .w_full()
+        .max_h(room)
+        .role("listbox")
+        .label("Open issues")
+        .scroll(ScrollSpec { stick_bottom: false });
     for (index, issue) in list.iter().enumerate() {
         let meta: Vec<String> = issue.author.iter().cloned().chain(std::iter::once(github_issues::issue_age(&issue.created_at, now))).chain(issue.labels.iter().cloned()).filter(|p| !p.is_empty()).collect();
         let number = issue.number;
+        // `.lc-issuelist__title` (:24970-24972): `#N` in the code face (`.lc-mono`, :54-56) and the title, one primary
+        // line that wraps.
+        let mark = format!("#{number}");
+        let title = format!("{mark} {}", issue.title);
+        // `.lc-issuelist__row` (:24954-24969): padded 4/6, 4 between title and meta, the control radius, primary; the
+        // chosen row on the hover wash. The pointer over a row makes it the chosen one (IssueList.tsx `onMouseEnter`).
         let mut line = col()
             .w_full()
-            .gap(2.0)
-            .px(8.0)
-            .py(5.0)
-            .radius(6.0)
+            .gap(t.px("space-2"))
+            .py(t.px("space-2"))
+            .px(t.px("space-3"))
+            .radius(t.px("radius-control"))
             .key(format!("issue-{number}"))
-            .role("button")
-            .child(
-                row()
-                    .gap(6.0)
-                    .child(text(format!("#{number}")).font(type_::LABEL.mono()).color(p.muted))
-                    .child(text(issue.title.clone()).font(type_::LABEL).color(p.text).truncate()),
-            )
+            .role("option")
+            .label(title.clone())
+            .focus_selected(index == active)
+            .cursor(rune::Cursor::Pointer)
+            .child(text(title).key(format!("issue-{number}-title")).font(face).color(l.c("text-primary")).spans(vec![rune::Span::new(0, mark.len()).mono()]).w_full().wrap())
+            .on_hover_change(move |s: &mut State, on, _| {
+                // Read the list as it is now: a row drawn before the search changed points at its own issue only.
+                if on && let Some(at) = shown(s).iter().position(|i| i.number == number) {
+                    set_at(s, at);
+                }
+            })
             .on_press(move |s: &mut State| choose(s, number));
         if !meta.is_empty() {
-            line = line.child(text(meta.join(" · ")).font(type_::LABEL).color(p.muted));
+            // `.lc-issuelist__meta` (:24973-24976): muted, at the body's size.
+            line = line.child(text(meta.join(" · ")).key(format!("issue-{number}-meta")).font(face).color(l.c("text-muted")).w_full().wrap());
         }
         if index == active {
-            line = line.fill(p.selected);
+            line = line.fill(l.c("hover-surface"));
         }
-        body = body.child(line);
+        rows = rows.child(line);
     }
-    Some(body)
+    Some(col().key("issue-list-place").w_full().px(t.px("space-2")).pb(t.px("space-3")).child(body.child(rows)))
 }
+
+/// `.lc-issuelist { max-height: 280px }` (shell.css:24932 at 3f8b2e0b2).
+pub(super) const ISSUE_LIST_MAX_H: f32 = 280.0;
 
 #[cfg(test)]
 #[path = "next_steps_issue_handoff_tests.rs"]
@@ -270,3 +328,7 @@ mod issue_picker_target_change_tests;
 #[cfg(test)]
 #[path = "issue_choose_guard_tests.rs"]
 mod issue_choose_guard_tests;
+
+#[cfg(test)]
+#[path = "issue_list_port_tests.rs"]
+mod issue_list_port_tests;
