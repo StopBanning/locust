@@ -1083,7 +1083,8 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
         let mut bot = rune::canvas(shape).size(size, size).key(format!("home-cover-bot-{}-{beat_name}", mate.key)).a11y_hidden();
         if floating {
             // `.lc-bot.is-floating.is-resting` (shell.css:5505 at 3f8b2e0b2): a resting cover holds the float where it is.
-            bot = bot.looping(rune::LoopSpec::slide(3.8, [0.0, 0.0], [0.0, -0.06 * size]).easing(rune::Easing::Piecewise(FLOAT_CURVE)))
+            // A slide's offsets are fractions of the node's own size (rune-motion looping.rs): -0.06 is lcBotFloat's -6%.
+            bot = bot.looping(rune::LoopSpec::slide(3.8, [0.0, 0.0], [0.0, -0.06]).easing(rune::Easing::Piecewise(FLOAT_CURVE)))
                 .time_scale(if resting { 0.0 } else { 1.0 });
         }
         let asleep = ready && sleeper && !s.home.cover_sleeper.awake;
