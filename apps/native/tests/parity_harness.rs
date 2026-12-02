@@ -527,6 +527,32 @@ fn a_register_row_approves_by_scene_element_and_difference() {
 }
 
 #[test]
+fn a_region_scoped_row_approves_its_subject_inside_that_region_only() {
+    // Fix 3 (Big Brother's harness review): a subject glob applied in every region, and `region:X` approves every
+    // mismatch of its kinds there. `region:NAME/<glob>` ties the glob to one region.
+    let out = js(
+        "const rows = c.parseRegister(input.tsv).rows; const m = (kind, subject, region) => ({scene: 'settings', kind, subject, region});\
+         return [m('words', 'Locust 0.883.0', 'title'), m('words', 'Locust 0.883.0', 'header'), m('words', 'Send button', 'title'),\
+           m('moved', 'Locust 0.883.0', 'title'), m('words', 'Anything at all', 'header'), m('words', 'Codec', 'content')]\
+           .map((x) => c.approvedBy(x, rows)?.line ?? null)",
+        json!({"tsv": format!("{HEADER}*\tregion:title/Locust *\twords\tw\tBig Brother\t2026-12-02\n*\tregion:header\twords\tw\tBig Brother\t2026-12-02\n")}),
+    );
+    // Title words only in the title; the header row alone approves any words in the header: it is wide.
+    assert_eq!(out, json!([2, 3, null, null, 3, null]));
+    let bad = js(
+        "return input.map((t) => c.parseRegister(t).errors)",
+        json!([
+            format!("{HEADER}x\tregion:nowhere/Locust *\twords\tw\tColin\t2026-12-02\n"),
+            format!("{HEADER}x\tregion:title/\twords\tw\tColin\t2026-12-02\n"),
+            format!("{HEADER}x\tregion:title/Locust *\twords\tw\tColin\t2026-12-02\n"),
+        ]),
+    );
+    assert_eq!(bad[0].as_array().unwrap().len(), 1, "{bad}");
+    assert_eq!(bad[1].as_array().unwrap().len(), 1, "{bad}");
+    assert_eq!(bad[2], json!([]));
+}
+
+#[test]
 fn a_malformed_register_is_an_error_never_a_skipped_row() {
     let bad = js(
         "return input.map((t) => c.parseRegister(t).errors.length)",

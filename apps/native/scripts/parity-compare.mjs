@@ -403,7 +403,7 @@ export const REGISTER_PATH = join(dirname(fileURLToPath(import.meta.url)), '..',
 /**
  * apps/native/parity/differences.tsv: tab-separated, the header row first, `#` lines are comments. Each row approves
  * one difference: `scene` a name or a glob (`*`, `thread-*`), `element` the mismatch's subject (its words, `key:NAME`)
- * or `region:NAME` for a whole region, either may be a glob; `difference` one of KINDS, or several joined by `|`;
+ * as a glob, `region:NAME/<glob>` for that subject inside one region, or `region:NAME` for a whole region; `difference` one of KINDS, or several joined by `|`;
  * `decided_by` names Colin or Big Brother; `date` YYYY-MM-DD. Anything else is an error, never a silent skip.
  */
 export function parseRegister (text) {
@@ -425,7 +425,11 @@ export function parseRegister (text) {
     if (kinds.some((k) => !REGISTER_KINDS.includes(k))) errors.push(`line ${n + 1}: difference ${row.difference} is not one of ${REGISTER_KINDS.join(', ')}`)
     if (!/^\d{4}-\d{2}-\d{2}$/.test(row.date)) errors.push(`line ${n + 1}: date ${row.date} is not YYYY-MM-DD`)
     if (!/\b(Colin|Big Brother)\b/.test(row.decided_by)) errors.push(`line ${n + 1}: decided_by must name Colin or Big Brother`)
-    if (row.element.startsWith('region:') && !REGIONS.includes(row.element.slice(7))) errors.push(`line ${n + 1}: no region ${row.element.slice(7)}`)
+    if (row.element.startsWith('region:')) {
+      const { region, glob: within } = regionPattern(row.element)
+      if (!REGIONS.includes(region)) errors.push(`line ${n + 1}: no region ${region}`)
+      if (within === '') errors.push(`line ${n + 1}: ${row.element} has no glob after the /`)
+    }
     rows.push(row)
   })
   if (!header) errors.push('no header row')
@@ -444,9 +448,27 @@ export const sceneMatches = (pattern, scene) => {
   const parts = pattern.split(',').map((p) => p.trim())
   return parts.some((p) => !p.startsWith('!') && glob(p, scene)) && !parts.some((p) => p.startsWith('!') && glob(p.slice(1), scene))
 }
-/** `element`: `region:NAME` (a whole region), `surface:KEY` (on the Rust element of that key), or a glob of the subject. */
-export const elementMatches = (pattern, m) => pattern.startsWith('region:') ? pattern.slice(7) === m.region
-  : pattern.startsWith('surface:') ? glob(pattern.slice(8), m.surface ?? '') : glob(pattern, m.subject)
+/** `region:NAME` or `region:NAME/<glob>` split: { region, glob } (glob undefined for the whole region). */
+export function regionPattern (pattern) {
+  const rest = pattern.slice('region:'.length)
+  const slash = rest.indexOf('/')
+  return slash < 0 ? { region: rest, glob: undefined } : { region: rest.slice(0, slash), glob: rest.slice(slash + 1) }
+}
+/**
+ * `element`:
+ *  - `region:NAME/<glob>`: a subject matching the glob, inside that region only (Big Brother's harness review, fix 3);
+ *  - `region:NAME`: every mismatch of the row's kinds in the whole region. It is wide: it approves whatever lands there
+ *    later, so prefer the scoped form;
+ *  - `surface:KEY`: on the Rust element of that key;
+ *  - anything else: a glob of the subject, in every region.
+ */
+export const elementMatches = (pattern, m) => {
+  if (pattern.startsWith('region:')) {
+    const { region, glob: within } = regionPattern(pattern)
+    return region === m.region && (within === undefined || glob(within, m.subject))
+  }
+  return pattern.startsWith('surface:') ? glob(pattern.slice(8), m.surface ?? '') : glob(pattern, m.subject)
+}
 
 /** The register row that approves a mismatch, or undefined. */
 export function approvedBy (m, rows) {
