@@ -362,8 +362,9 @@ pub(super) fn reply_pictures(s: &State, body: &str) -> HashMap<String, rune::Ima
     }
     for found in locust_core::invariants::regex(r"!\[[^\]]*\]\(\s*<?([^)\s>]+)>?").captures_iter(body) {
         let src = found[1].to_owned();
+        // A `file://` picture names a path like any other (1 Dec 2026): `workspace_image` never takes a URL.
         if !out.contains_key(&src)
-            && let Some(image) = thread_picture(s, &src)
+            && let Some(image) = thread_picture(s, &locust_core::reply_pictures::local_image_path(&src).unwrap_or_else(|| src.clone()))
         {
             out.insert(src, image);
         }
@@ -379,6 +380,137 @@ pub(super) fn reply_picture_card(image: &rune::Image, src: &str, alt: &str, p: &
         out = out.child(text(alt).font(type_::LABEL).color(p.muted));
     }
     Some(out)
+}
+
+/// How tall each picture in a reply's link strip is framed (Electron's `.lc-replypicture__frame`: one height, so a row
+/// of renders lines up).
+pub(super) const LINK_PICTURE_HEIGHT: f32 = 140.0;
+/// The widest each picture in a reply's link strip draws (`.lc-replypicture__img`).
+pub(super) const LINK_PICTURE_MAX_WIDTH: f32 = 220.0;
+
+/// What the window may say about a picture a reply links to: drawn, still decoding, or refused and why.
+#[derive(Clone)]
+pub(super) enum LinkPicture {
+    Shown(rune::Image),
+    Decoding,
+    Refused(&'static str),
+}
+
+/// A picture a finished reply links to (1 Dec 2026, `locust_core::reply_pictures`): inside the conversation's folder, or
+/// outside it and named by a teammate's own record (`workspace_image::reply_picture`), asked of the disk once.
+///
+/// The folder check is a few file-system calls and runs here. The named lookup reads every ledger the app keeps -- some
+/// hundreds of megabytes on a well-used machine -- so it runs on a thread of its own, and the frame says "decoding"
+/// until it answers; the decode it starts there wakes the window when the picture is ready.
+pub(super) fn link_picture(s: &State, path: &str) -> LinkPicture {
+    let Some(folder) = selected_conversation(s).and_then(|(t, _)| t.folder.clone()).filter(|f| !f.is_empty()) else {
+        return LinkPicture::Refused("No workspace.");
+    };
+    let Some(cache) = s.image_cache.clone() else { return LinkPicture::Decoding };
+    let folder = std::path::PathBuf::from(folder);
+    let key = (folder.clone(), path.to_owned());
+    let known = s.link_pictures.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key).cloned();
+    let answer = match known {
+        Some(answer) => answer,
+        None => {
+            let quick = crate::workspace_image::workspace_image(path, &folder, std::slice::from_ref(&folder));
+            let mut kept = s.link_pictures.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if kept.len() >= PICTURES_KEPT {
+                kept.clear();
+            }
+            if quick != Err("Outside the workspace.") {
+                let answer = Some(quick.map(|real| cache.file(real, PICTURE_MAX_HEIGHT, 2.0)));
+                kept.insert(key, answer.clone());
+                answer
+            } else {
+                kept.insert(key.clone(), None);
+                drop(kept);
+                // The folders a relative name in a record counts against: every teammate's, and this conversation's.
+                let mut folders: Vec<String> = s.teammates.iter().filter_map(|t| t.folder.clone()).filter(|f| !f.is_empty()).collect();
+                folders.push(folder.to_string_lossy().into_owned());
+                let shared = s.link_pictures.clone();
+                let asked = path.to_owned();
+                let ask = move || {
+                    let named = |file: &std::path::Path| locust_core::named_files::named_by_a_teammate(&locust_core::named_files::ledger_dirs(), &file.to_string_lossy(), &folders);
+                    let answer = crate::workspace_image::reply_picture(&asked, &folder, named).map(|real| cache.file(real, PICTURE_MAX_HEIGHT, 2.0));
+                    shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, Some(answer));
+                };
+                // A snapshot, a video or a test draws one frame: it asks before paint, then reads its own answer.
+                if HEADLESS.load(std::sync::atomic::Ordering::Relaxed) || cfg!(test) {
+                    ask();
+                    return link_picture(s, path);
+                }
+                std::thread::spawn(ask);
+                None
+            }
+        }
+    };
+    let image = match answer {
+        Some(Ok(image)) => image,
+        Some(Err(why)) => return LinkPicture::Refused(why),
+        None => return LinkPicture::Decoding,
+    };
+    if HEADLESS.load(std::sync::atomic::Ordering::Relaxed) || cfg!(test) {
+        let _ = image.wait();
+    }
+    if image.error().is_some() {
+        LinkPicture::Refused("Could not be read.")
+    } else if image.is_ready() {
+        LinkPicture::Shown(image)
+    } else {
+        LinkPicture::Decoding
+    }
+}
+
+/// The host's answer for each picture a finished reply links to, by the link as written (for the strip and the hover).
+pub(super) fn link_pictures(s: &State, body: &str) -> Vec<(locust_core::reply_pictures::ReplyPictureLink, LinkPicture)> {
+    locust_core::reply_pictures::reply_picture_links(body).into_iter().map(|link| {
+        let said = link_picture(s, &link.path);
+        (link, said)
+    }).collect()
+}
+
+/// A picture link's hover: where it points, and why its picture is not under the reply when the host said no.
+pub(super) fn picture_link_help(href: &str, said: &LinkPicture) -> Option<String> {
+    match said {
+        LinkPicture::Refused(why) => Some(format!("{href}\n\nPicture not shown: {why}")),
+        _ => None,
+    }
+}
+
+/// The strip under a finished reply (Electron's `ReplyPictureStrip`): each picture it links to that may be drawn, on one
+/// height, with the link's words beneath; pressing one opens it in the viewer beside the conversation. A refused picture
+/// is not here: its link says why.
+pub(super) fn reply_link_strip(scope: &str, pictures: &[(locust_core::reply_pictures::ReplyPictureLink, LinkPicture)], p: &Palette) -> Option<El> {
+    let mut strip = row().key(format!("{scope}/link-pictures")).w_full().flex_wrap().items_start().gap(12.0).pt(6.0).pb(4.0);
+    let mut any = false;
+    for (link, said) in pictures {
+        let LinkPicture::Shown(image) = said else { continue };
+        let Some(size) = image.size() else { continue };
+        let (w, h) = fitted(size, LINK_PICTURE_MAX_WIDTH, LINK_PICTURE_HEIGHT);
+        let target = crate::reply_actions::FileTarget { path: link.path.clone(), start: 0, end: 0 };
+        let picture = el().size(w, h).pixels(image.pixels());
+        let frame = row()
+            .key(format!("{scope}/link-picture:{}", link.path))
+            .size(w + 2.0, LINK_PICTURE_HEIGHT + 2.0)
+            .center()
+            .fill(p.raised)
+            .radius(6.0)
+            .clip_rounded(6.0)
+            .border(1.0, p.hairline)
+            .child(picture)
+            .role("button")
+            .label(format!("Open {}", link.caption))
+            .help(format!("Open {}", link.path))
+            .cursor(rune::Cursor::Pointer)
+            .focusable(true)
+            .on_press(move |s: &mut State| crate::reply_actions::open_file(s, target.clone()));
+        strip = strip.child(
+            col().gap(4.0).max_w(w + 2.0).child(frame).child(text(link.caption.clone()).font(type_::LABEL).color(p.muted).truncate()),
+        );
+        any = true;
+    }
+    any.then_some(strip)
 }
 
 #[cfg(test)]

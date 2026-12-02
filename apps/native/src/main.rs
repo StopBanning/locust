@@ -4029,6 +4029,7 @@ fn main() {
             ("live-after-send", live_after_send_scene),
             ("thread-rich", thread_rich_scene),
             ("thread-pictures", thread_pictures_scene),
+            ("reply-link-pictures", reply_link_pictures_scene),
             ("thread-rich-open", thread_rich_open_scene),
             ("thread-rich-open-light", thread_rich_open_light_scene),
             ("thread-rich-light", thread_rich_light_scene),
