@@ -2,6 +2,7 @@
 //! continuing turn runs in the folder its last turn recorded: native::resolve_run_folder). Electron names "Codex" in
 //! both places. Both now name the folder the runner would use (native::run_folder_choice, the runner's own choice).
 use crate::*;
+use crate::rail::title_bar_with_needs_you;
 use locust_core::ledger::{Metadata, Snapshot};
 use rune::{Env, Runtime};
 use std::path::PathBuf;
