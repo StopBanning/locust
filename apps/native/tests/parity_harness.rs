@@ -383,6 +383,64 @@ fn the_step_pill_rust_draws_where_electron_draws_plain_words_is_an_extra_element
     assert!(list.is_empty(), "{list:#?}");
 }
 
+/// The pair with the sidebar's Codec face (selected: Electron draws its focus edge) and Electron's mic, both elements
+/// with no words; `edit` runs after over `tree`, `dom`, `face` (Rust's) and `mic` (Electron's).
+fn labelled_after(edit: &str) -> Vec<Value> {
+    let out = js(
+        &format!(
+            "const tree = input.tree, dom = input.dom;\
+             const face = {{path: 'app-window/app-body/sidebar/sidebar-faces/teammate-codec', key: 'teammate-codec', role: 'button', rect: [86, 165, 36, 36], opacity: 1, fill: '#1e2223ff', label: 'Codec — open their conversation'}};\
+             tree.elements.push(face, {{path: face.path + '/#0/bot-roster-codec', key: 'bot-roster-codec', role: 'image', rect: [88, 167, 32, 32], opacity: 1, fill: '#00000000'}});\
+             dom.elements.push({{kind: 'labelled', label: 'Codec — open their conversation', rect: [86, 165, 36, 36], fill: '#1e2223ff', ground: '#1e2223ff', ring: {{color: '#5a5f60ff', width: 1}}, where: 'lc-sidebar > lc-faces > lc-faces__one.is-on'}});\
+             const mic = {{kind: 'labelled', label: 'Voice typing', rect: [1062, 711, 28, 28], fill: '#00000000', ground: '#1d1d1dff', where: 'lc-workroom > lc-composer > lc-voice > lc-control.lc-voice__button'}};\
+             dom.elements.push(mic);\
+             {edit}; return c.compareScene(tree, dom, 'made-up')"
+        ),
+        json!({"tree": rust_tree(), "dom": electron_dump()}),
+    );
+    out.as_array().unwrap().clone()
+}
+
+#[test]
+fn elements_with_no_words_are_matched_by_their_label() {
+    // Fix 4 (Big Brother's harness review): apart from the keyed send button, elements with no words went unchecked,
+    // so the empty scene listed nothing for Electron's mic (VoiceButton, Composer.tsx:2298 at the referee, aria-label
+    // "Voice typing") or the selected face's ring. Today's Rust tree has no border field, so the ring is missing and
+    // says why.
+    let list = labelled_after("");
+    assert_eq!(
+        kinds(&list),
+        [
+            ("missing".into(), "ring:Codec — open their conversation".into()),
+            ("missing".into(), "label:Voice typing".into())
+        ],
+        "{list:#?}"
+    );
+    assert_eq!(list[0]["region"], "sidebar");
+    assert!(
+        list[0]["detail"].as_str().unwrap().contains("the Rust tree carries no border"),
+        "{list:#?}"
+    );
+    assert_eq!(list[1]["region"], "composer");
+    // A Rust mic and a ring on the face (once the tree carries borders) pair with Electron's.
+    let both = "tree.elements.push({path: 'app-window/app-body/app-panes/#0/#0/#5/composer-column/composer-box/mic', role: 'button', rect: [1062, 711, 28, 28], opacity: 1, fill: '#00000000', label: 'Voice typing'});\
+                face.border = '#5a5f60ff'; face.borderWidth = 1";
+    assert_eq!(labelled_after(both), Vec::<Value>::new());
+    // Paired by label, compared by box: the face 6 px down is a move, and a ring of another colour a fill.
+    let list = labelled_after(&format!("{both}; face.rect[1] += 6; face.border = '#d9775cff'"));
+    assert_eq!(
+        kinds(&list),
+        [
+            ("moved".into(), "label:Codec — open their conversation".into()),
+            ("fill".into(), "ring:Codec — open their conversation".into())
+        ],
+        "{list:#?}"
+    );
+    // An element whose label its own words already say is anchored by the words, not counted twice.
+    let list = labelled_after(&format!("{both}; tree.elements.find((e) => e.key === 'sidebar-place-rooms').label = 'Rooms'"));
+    assert_eq!(list, Vec::<Value>::new());
+}
+
 #[test]
 fn words_that_differ_only_in_their_numbers_are_flagged_as_the_fixture() {
     let list = mismatches_after(&format!("{AT}; at('step 2 of 3').text = 'step 0 of 3'"));

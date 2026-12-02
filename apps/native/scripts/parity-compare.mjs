@@ -15,7 +15,13 @@
 // when both sides have some left over in different regions, that is reported as "ambiguous", never guessed. Then an
 // element left over on one side and one left over on the other at the same place in the same region are one
 // "words" mismatch (different words in one spot), not a missing plus an extra. Elements with no words are matched by
-// KEYED (Rust key -> CSS selector) only: the map grows scene by scene.
+// KEYED (Rust key -> CSS selector), and the rest by their label (Big Brother's harness review, fix 4): a Rust element
+// with a `label`, no words of its own and none under it, against an Electron element with that aria-label (or title)
+// and no words (subject `label:LABEL`; buttons with words are already anchored by them). Their box is compared as a
+// keyed element's is. Where Electron draws a ring on one (a border, outline or spread shadow: the selected face's
+// focus edge), that ring is its own element, `ring:LABEL`, and Rust's twin is a border on the labelled element. The Rust
+// tree carries no border today (Rune's tree_json leaves ElementInfo.border out), so every Electron ring reads `missing`
+// until it does; the detail says so.
 //
 // SHIFTS FIRST. Each region's matched words give a median offset; where an axis of it is beyond the region's `box` (and
 // the region has at least SHIFT_MIN matched words), the region gets one `shifted` item and every pair in it is measured
@@ -120,9 +126,12 @@ export function electronItems (dom) {
     const item = { side: 'electron', kind: e.kind, rect: e.rect, region: electronRegion(e.where), where: e.where }
     if (e.kind === 'text') Object.assign(item, { text: fold(e.text), color: e.color, ground: e.ground, align: e.align ?? 'left' })
     else if (e.kind === 'keyed') Object.assign(item, { key: e.key, fill: e.fill, ground: e.ground })
+    else if (e.kind === 'labelled') Object.assign(item, { label: fold(e.label), fill: e.fill, ground: e.ground })
     else continue
     if (item.kind === 'text' && !item.text) continue
+    if (item.kind === 'labelled' && !item.label) continue
     out.push(item)
+    if (item.kind === 'labelled' && e.ring) out.push({ ...item, kind: 'ring', ring: e.ring })
   }
   return out
 }
@@ -196,15 +205,28 @@ export function rustItems (tree, keyed = KEYED) {
   }
   const keyOf = new Set(Object.keys(keyed))
   const keyedHere = (e) => e.key && keyOf.has(e.key) && (!keyed[e.key].role || keyed[e.key].role === e.role)
+  const visible = elements.filter(shown)
+  // An element with words under it is anchored by them: the label pass is for elements with no words at all.
+  const worded = visible.filter((e) => fold(e.text)).map((e) => e.path + '/')
+  const wordsUnder = (e) => worded.some((p) => p.startsWith(e.path + '/'))
+  const ringOf = (e) => {
+    const c = channels(e.border)
+    return c && c[3] > 0 && e.borderWidth > 0 ? { color: e.border, width: e.borderWidth } : undefined
+  }
   const out = []
-  for (const e of elements) {
-    if (!shown(e)) continue
+  out.bordersKnown = elements.some((e) => 'border' in e)
+  for (const e of visible) {
     const region = rustRegion(e.path, headerRoot)
     if (fold(e.text)) {
       out.push({ side: 'rust', kind: 'text', text: fold(e.text), rect: e.rect, color: e.color, ground: ground(e), surface: surface(e), region, path: e.path })
     }
     if (keyedHere(e)) {
       out.push({ side: 'rust', kind: 'keyed', key: e.key, rect: e.rect, fill: e.fill, ground: ground(e), surface: surface(e), region, path: e.path })
+    } else if (fold(e.label) && !fold(e.text) && !wordsUnder(e)) {
+      const item = { side: 'rust', kind: 'labelled', label: fold(e.label), rect: e.rect, fill: e.fill, ground: ground(e), surface: surface(e), region, path: e.path }
+      out.push(item)
+      const ring = ringOf(e)
+      if (ring) out.push({ ...item, kind: 'ring', ring })
     }
   }
   return out
@@ -215,7 +237,8 @@ export function rustItems (tree, keyed = KEYED) {
 const centreY = (r) => r[1] + r[3] / 2
 const readingOrder = (a, b) => Math.round(centreY(a.rect) / 4) - Math.round(centreY(b.rect) / 4) || a.rect[0] - b.rect[0]
 const anchorX = (r, align) => align === 'center' ? r[0] + r[2] / 2 : align === 'right' ? r[0] + r[2] : r[0]
-const subjectOf = (item) => item.kind === 'keyed' ? 'key:' + item.key : item.text
+const subjectOf = (item) => item.kind === 'keyed' ? 'key:' + item.key : item.kind === 'labelled' ? 'label:' + item.label
+  : item.kind === 'ring' ? 'ring:' + item.label : item.text
 const brief = (item) => item && { rect: item.rect.map(round), region: item.region, ...(item.color ? { color: item.color } : {}), ...(item.fill ? { fill: item.fill } : {}), ground: item.ground }
 
 function pairUp (rust, electron) {
@@ -330,7 +353,8 @@ export function compare (rust, electron, scene) {
       if (fixtureOnly(near[0].text, e.text)) out[out.length - 1].fixture = true
     }
   }
-  for (const e of leftE) if (!e.used) add('missing', e.region, subjectOf(e), undefined, e, 'in Electron, not in Rust')
+  const unseenRing = rust.bordersKnown === false ? ' (the Rust tree carries no border, so a ring there cannot be seen)' : ''
+  for (const e of leftE) if (!e.used) add('missing', e.region, subjectOf(e), undefined, e, 'in Electron, not in Rust' + (e.kind === 'ring' ? unseenRing : ''))
   for (const r of leftR) if (!usedR.has(r)) add('extra', r.region, subjectOf(r), r, undefined, 'in Rust, not in Electron')
   for (const a of ambiguous) {
     add('ambiguous', a.region, a.subject, undefined, a.first,
@@ -365,12 +389,16 @@ export function compare (rust, electron, scene) {
       if (textAlpha > 0 && colourGap(r.color, e.color) > rule.colour) {
         add('text-colour', region, subject, r, e, `Rust ${r.color}, Electron ${e.color}`, [r.color])
       }
+    } else if (e.kind === 'ring') {
+      // The ring's box is its element's (the labelled pair measures it); its colour is what is compared.
+      if (colourGap(r.ring.color, e.ring.color) > rule.colour) add('fill', region, subject, r, e, `ring Rust ${r.ring.color}, Electron ${e.ring.color}`, [r.ring.color])
+      continue
     } else {
       const d = [0, 1, 2, 3].map((i) => r.rect[i] - e.rect[i])
       d[0] -= off.dx; d[1] -= off.dy
       if (Math.abs(d[0]) > rule.box || Math.abs(d[1]) > rule.box) add('moved', region, subject, r, e, `dx ${round(d[0])}, dy ${round(d[1])}${shiftNote(region)}`, [round(d[0]), round(d[1])])
       if (Math.abs(d[2]) > rule.box || Math.abs(d[3]) > rule.box) add('resized', region, subject, r, e, `dw ${round(d[2])}, dh ${round(d[3])}`, [round(d[2]), round(d[3])])
-      if (colourGap(r.fill, e.fill) > rule.colour) add('fill', region, subject, r, e, `Rust ${r.fill}, Electron ${e.fill}`, [r.fill])
+      if (e.kind === 'keyed' && colourGap(r.fill, e.fill) > rule.colour) add('fill', region, subject, r, e, `Rust ${r.fill}, Electron ${e.fill}`, [r.fill])
     }
     if (rule.ground && colourGap(r.ground, e.ground, false) > rule.colour) {
       add('ground', region, subject, r, e, `Rust ${r.ground}, Electron ${e.ground}`, [r.ground])

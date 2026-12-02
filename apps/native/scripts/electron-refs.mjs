@@ -629,7 +629,10 @@ const visibleText = () => {
  *    reads), with the words as shown (text-transform applied), the box of the words themselves, the text colour, the
  *    ground behind them (every background from the first opaque one down, laid over each other) and the alignment;
  *  - one keyed item per element of KEYED (Rust key -> its selector) found on the page: elements with no words of their own
- *    (the send button, rings) that the words cannot anchor.
+ *    (the send button, rings) that the words cannot anchor;
+ *  - one labelled item per other element with an aria-label (or a title) and no words (the mic, the face buttons, the
+ *    header's toggles), with its box, fill, ground and, when it draws one, its ring (a border, outline or spread shadow:
+ *    the selected face's focus edge). Form fields are left out: their words are a placeholder or a value.
  * Every colour is #rrggbbaa in sRGB, read back through a canvas, as the Rust tree writes its colours.
  */
 const domElements = (KEYED, themeGround) => {
@@ -724,6 +727,27 @@ const domElements = (KEYED, themeGround) => {
     if (!el) continue
     const r = el.getBoundingClientRect()
     items.push({ kind: 'keyed', key, rect: box([r]), fill: hex(rgba(getComputedStyle(el).backgroundColor)), ground: ground(el), where: where(el) })
+  }
+  const keyedEls = new Set(Object.values(KEYED).flatMap(({ selector }) => [...document.querySelectorAll(selector)]))
+  const ringOf = (css) => {
+    const line = (style, width, color) => {
+      const w = style === 'none' || style === 'hidden' ? 0 : parseFloat(width) || 0
+      const c = rgba(color)
+      return w > 0 && c[3] > 0 ? { color: hex(c), width: w } : undefined
+    }
+    const shadow = /^(rgba?[(][^)]*[)]) 0px 0px 0px ([0-9.]+)px/.exec(css.boxShadow)
+    const spread = shadow && line('solid', shadow[2], shadow[1])
+    return line(css.borderTopStyle, css.borderTopWidth, css.borderTopColor) ?? line(css.outlineStyle, css.outlineWidth, css.outlineColor) ?? spread
+  }
+  for (const el of document.querySelectorAll('[aria-label], [title]')) {
+    if (keyedEls.has(el) || el.closest('script,style,template') || el.matches('input, textarea, select')) continue
+    const label = (el.getAttribute('aria-label') || el.getAttribute('title') || '').replace(/\\s+/g, ' ').trim()
+    if (!label || (el instanceof HTMLElement && el.innerText.trim())) continue
+    const r = el.getBoundingClientRect()
+    if (!visibleIn(el, [r])) continue
+    const css = getComputedStyle(el)
+    const ring = ringOf(css)
+    items.push({ kind: 'labelled', label, rect: box([r]), fill: hex(rgba(css.backgroundColor)), ground: ground(el), ...(ring ? { ring } : {}), where: where(el) })
   }
   return { viewport: [innerWidth, innerHeight], elements: items }
 }
