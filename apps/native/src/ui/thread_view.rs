@@ -2182,11 +2182,11 @@ mod composer_box_outline_tests;
 mod model_chip_layout_tests;
 
 /// Whether a synthetic scene (`s.demo`) marks this window's own running turn at the open tip (`s.own_turn`),
-/// so the composer draws Electron's Stop disc (`Composer.tsx:2315` `running && !canQueue`) while `can_stop`
+/// so the composer draws Electron's Stop disc (`stopPress.ts:6-9, 37-39`, `App.tsx:463, 7176`,
+/// `Composer.tsx:2315` `running && !canQueue`, including while `starting`/sending) while `can_stop`
 /// stays false (keeping `setup`/`poll` off disk and demo presses harmless).
 fn demo_own_turn_running(s: &State) -> bool {
     s.demo
-        && !s.sending.is_pending()
         && s.flight.is_some()
         && s.own_turn.as_ref().is_some_and(|own| {
             selected_conversation(s)

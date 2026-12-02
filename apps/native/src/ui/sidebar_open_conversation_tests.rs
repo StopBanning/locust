@@ -119,6 +119,7 @@ fn a_conversation_appears_in_the_sidebar_the_moment_its_first_message_is_sent() 
         let mut s = State::default();
         empty_scene(&mut s);
         s.demo = false;
+        s.sending = rune::Latest::default().debounce(std::time::Duration::from_secs(60));
         s.engine = Some(Kind::Native);
         s.selected_ready = true;
         s.route_can_run = true;
@@ -197,4 +198,79 @@ fn open_ledger_row_deduplicates_once_recent_contains_it() {
     let rows = recent_as_missions(&s);
     assert_eq!(rows.len(), 5, "never duplicated once s.recent carries the mission id");
     assert_eq!(rows.iter().filter(|r| r.mission_id == "synthetic-ledger").count(), 1);
+}
+
+// case: an open or starting conversation sorts above the newest row in `s.recent` (`conversationList.ts:45-47, 61-69, 78-80`, `Sidebar.tsx:554`, `App.tsx:8348`)
+#[test]
+fn open_or_starting_conversation_sorts_above_the_newest_recent_row() {
+    // 1. Starting conversation vs. a running row that already holds the newest timestamp in `s.recent`.
+    let make_starting = || {
+        let mut s = State::default();
+        empty_scene(&mut s);
+        s.recent[0].state = "running".into(); // sample-1 has the newest updated timestamp (2026-11-08T21:23:37.380Z).
+        s.flight = Some(Flight {
+            teammate_id: "codec".into(),
+            conversation_id: None,
+            header: Some(s.teammates[0].clone()),
+            after_tip: None,
+            message: Some("Brand new starting turn".into()),
+        });
+        s
+    };
+    let rows = recent_as_missions(&make_starting());
+    assert_eq!(rows[0].mission_id, "pending:codec", "starting row must sort above the newest running recent row");
+    assert_eq!(rows[1].mission_id, "sample-1", "newest running recent row follows right below it");
+    for smoothing in [FontSmoothing::Off, FontSmoothing::On] {
+        let rt = draw_window(make_starting(), smoothing);
+        let els: Vec<_> = rt.elements().into_iter().filter(|e| !e.exiting).collect();
+        let pending = els
+            .iter()
+            .find(|e| e.key.as_deref() == Some("recent-pending:codec"))
+            .expect("starting row drawn");
+        let newest = els
+            .iter()
+            .find(|e| e.key.as_deref() == Some("recent-sample-1"))
+            .expect("newest running recent row drawn");
+        assert!(
+            pending.rect[1] < newest.rect[1],
+            "starting row draws above newest running recent row ({smoothing:?}): {:?} vs {:?}",
+            pending.rect,
+            newest.rect
+        );
+    }
+
+    // 2. Settled open conversation with no own timestamp yet vs. newest completed row in `s.recent`.
+    let mut settled = State::default();
+    ledger_scene(&mut settled, false, false);
+    settled.demo = false;
+    for row in &mut settled.recent {
+        row.state = "completed".into();
+    }
+    if let Some(pane) = settled.ledger.as_mut() {
+        pane.snapshot.timings.clear();
+        pane.snapshot.turn_metas.clear();
+        pane.snapshot.live = None;
+        pane.items = vec![ledger::Item::User("Settled open conversation".into())];
+        pane.snapshot.items = pane.items.clone();
+    }
+    let rows = recent_as_missions(&settled);
+    assert_eq!(rows[0].mission_id, "synthetic-ledger", "open conversation sorts above the newest recent row");
+    assert_eq!(rows[1].mission_id, "sample-1");
+}
+
+// case: drops a settled run whose mission id is empty (`listedAsMission`, `status.ts:1528-1533`)
+#[test]
+fn drops_a_settled_run_with_an_empty_mission_id() {
+    assert!(!listed_as_mission(Some(""), false), "empty mission id on a settled run must not be listed");
+    assert!(listed_as_mission(Some(""), true), "an active run with an empty mission id stays listed while starting");
+    let mut s = State::default();
+    ledger_scene(&mut s, false, false);
+    s.demo = false;
+    if let Some(pane) = s.ledger.as_mut() {
+        pane.snapshot.tip.clear();
+        pane.conversation.conversation_id = Some(String::new());
+        pane.snapshot.turn_metas.clear();
+    }
+    let rows = recent_as_missions(&s);
+    assert_eq!(rows.len(), 4, "settled open pane with empty mission id is not listed");
 }

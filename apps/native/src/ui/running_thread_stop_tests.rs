@@ -25,6 +25,9 @@ fn live_own_turn() -> State {
     let mut s = State::default();
     crate::scenes::thread_rich_scene(&mut s);
     s.demo = false;
+    // Debounce the stop request in unit tests so the background worker does not race to finish
+    // (failing or hitting a real local door) before `rt.frame(0.016)` returns.
+    s.stopping = rune::Latest::default().debounce(std::time::Duration::from_secs(60));
     s
 }
 
@@ -154,4 +157,23 @@ fn synthetic_running_scene_draws_stop_disc_without_allowing_demo_stop() {
     rt.frame(0.016);
     assert_eq!(rt.state.composer_note.as_deref(), Some("demo note"), "demo Stop press does nothing");
     assert!(!rt.state.stopping.is_pending());
+}
+
+// case: composer draws the Stop disc while a send is in flight (`starting`), including in a synthetic running scene (`stopPress.ts:6-9, 37-39`, `App.tsx:463, 7176`, `Composer.tsx:2315`)
+#[test]
+fn demo_running_scene_with_send_in_flight_still_draws_stop_disc() {
+    let mut s = State::default();
+    crate::scenes::thread_rich_scene(&mut s);
+    s.sending = rune::Latest::default().debounce(std::time::Duration::from_secs(60));
+    s.sending.request((), |_| Err("unused".into()));
+    assert!(s.demo && s.sending.is_pending() && !crate::can_stop(&s));
+    let rt = draw(s);
+    let els: Vec<_> = rt.elements().into_iter().filter(|e| !e.exiting).collect();
+    let send = els.iter().find(|e| e.key.as_deref() == Some("send")).expect("composer send/stop button");
+    assert_eq!(send.label.as_deref(), Some("Stop the running reply"));
+    assert!(
+        els.iter().any(|e| !e.exiting && e.key.as_deref() == Some("stop-square")),
+        "a synthetic running scene with a send in flight still draws the Stop disc"
+    );
+    rt.state.sending.cancel();
 }
