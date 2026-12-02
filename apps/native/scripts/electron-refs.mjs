@@ -8,6 +8,7 @@
 //   --referee <checkout at REFEREE>: draw from that checkout instead of an archive of REFEREE (below).
 //   node scripts/electron-refs.mjs --replay <cut.jsonl> --now <ms> [--assume-live] --out <folder>
 //   --keep leaves the bundle and main.cjs in the temp folder.
+//   --register <tsv>: the register the compare applies (default apps/native/parity/differences.tsv).
 //
 // What it does, all of it offscreen:
 //  1. bundles apps/desktop's own renderer as it was at the referee commit (REFEREE below) with esbuild, behind a
@@ -22,7 +23,8 @@
 //     share of pixels that differ by more than picture_tests.rs's tolerance (8 levels): pictures for eyes only;
 //  4. the element compare (scripts/parity-compare.mjs): each full scene's Rust `--tree` (SHEETS/rust/NAME.tree.json)
 //     against the page's own elements (SHEETS/electron/NAME.dom.json, domElements below), matched by their words. The
-//     mismatches go to SHEETS/compare/NAME.mismatches.tsv and .json. The share of pixels is never the ranking.
+//     mismatches, each approved or not by apps/native/parity/differences.tsv, go to SHEETS/compare/NAME.mismatches.tsv
+//     and .json, which parity-ratchet.mjs and parity-pictures.mjs read. The share of pixels is never the ranking.
 //
 // Dependencies: Electron, esbuild (vite's) and the renderer's packages come from a node_modules that has them:
 // --deps, else LOCUST_ELECTRON_DEPS, else apps/desktop/node_modules when installed, else the main checkout's
@@ -888,7 +890,7 @@ const code = await new Promise((done) => {
 })
 /* The element compare: each full scene's Rust tree against its Electron dump, mismatches into SHEETS/compare. */
 if (code === 0 && sheets) {
-  const compared = compareFolder(SHEETS, wanted.filter((name) => !SCENES[name].crop))
+  const compared = compareFolder(SHEETS, wanted.filter((name) => !SCENES[name].crop), option('--register'))
   for (const [name, { counts }] of Object.entries(compared)) {
     console.log(`compare: ${name} ${counts.open} open, ${counts.approved} approved ${JSON.stringify(counts.byKind)}`)
   }

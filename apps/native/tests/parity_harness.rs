@@ -6,7 +6,7 @@
 use serde_json::{Value, json};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 
 const NATIVE: &str = env!("CARGO_MANIFEST_DIR");
 
@@ -60,6 +60,18 @@ fn js(body: &str, input: Value) -> Value {
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success(), "node failed: {}", String::from_utf8_lossy(&out.stderr));
     serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stdout)))
+}
+
+fn run(name: &str, args: &[&str], env: &[(&str, &str)]) -> Output {
+    let mut cmd = Command::new("node");
+    cmd.arg(script(name)).args(args).current_dir(NATIVE).env_remove("PARITY_REGISTER_APPROVED");
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    cmd.output().expect("node")
+}
+fn said(out: &Output) -> String {
+    format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
 }
 
 /* A made-up pair, shaped as the two dumps are: a Rust `--tree` (paths, keys, #rrggbbaa) and an Electron element dump. */
@@ -271,5 +283,76 @@ fn every_region_is_named_on_both_sides() {
         out,
         json!(["title", "foot", "sidebar", "header", "header", "composer", "content", "title", "foot", "sidebar", "header", "header", "composer", "content"])
     );
+}
+
+#[test]
+fn the_compare_command_writes_its_list_and_applies_the_register() {
+    let t = Temp::new();
+    let mut tree = rust_tree();
+    tree["elements"][9]["text"] = json!("");
+    let rust = t.write("rust/x.tree.json", &tree.to_string());
+    let dom = t.write("electron/x.dom.json", &electron_dump().to_string());
+    let register = t.write(
+        "register.tsv",
+        "scene\telement\tdifference\twhy\tdecided_by\tdate\nx\tstep * of *\tmissing\tmade up\tBig Brother\t2026-12-02\n",
+    );
+    let out = run("parity-compare.mjs", &["--rust", rust.to_str().unwrap(), "--electron", dom.to_str().unwrap(), "--scene", "x", "--register", register.to_str().unwrap()], &[]);
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(said(&out).contains("x: 0 open, 1 approved"), "{}", said(&out));
+    let tsv = std::fs::read_to_string(t.0.join("compare/x.mismatches.tsv")).unwrap();
+    assert!(tsv.contains("content\tmissing\tstep 2 of 3\t") && tsv.contains("differences.tsv:2"), "{tsv}");
+}
+
+/* ---------------------------------------------------------------- part 2: the register ----------------------- */
+
+#[test]
+fn the_register_in_the_tree_reads_cleanly_and_holds_only_approved_rows() {
+    // LANES NEVER WRITE A REGISTER ROW. This list changes only in the change the main chat names as approved with Big
+    // Brother (or by Colin), with the same rows added to parity/differences.tsv. A lane that finds a difference
+    // proposes the row in its report; adding it here to pass a check is the slip this harness exists to stop.
+    let rows = js("return c.readRegister().map((r) => [r.scene, r.element, r.difference, r.decided_by, r.date])", json!({}));
+    assert_eq!(
+        rows,
+        json!([
+            ["*", "behaviour:running-elsewhere", "behaviour", "Big Brother", "2026-11-30"],
+            ["*", "region:title", "words", "Big Brother, for Colin", "2026-12-02"],
+            ["*", "region:header", "words", "Big Brother, for Colin", "2026-12-02"],
+            ["*,!*-light", "surface:composer-box", "ground|fill", "Big Brother, for Colin", "2026-12-02"],
+            ["*,!*-light", "surface:app-window", "ground", "Big Brother, for Colin", "2026-12-02"],
+            ["*", "key:folder-chip", "behaviour", "Big Brother", "2026-12-02"],
+        ])
+    );
+    let text = std::fs::read_to_string(Path::new(NATIVE).join("parity/differences.tsv")).unwrap();
+    assert!(text.contains("LANES NEVER WRITE A ROW HERE"), "the file says who may write it");
+    assert!(!text.contains('"') && !text.contains('“'), "no quotes in the public register: they stay in the private docs");
+}
+
+#[test]
+fn a_register_row_approves_by_scene_element_and_difference() {
+    let out = js(
+        "const rows = c.parseRegister(input.tsv).rows; const m = (scene, kind, subject, region, surface) => ({scene, kind, subject, region, surface});\
+         return [m('settings', 'words', 'Locust 0.883.0', 'title'), m('settings', 'moved', 'Locust', 'title'), m('empty', 'ground', 'send', 'composer', 'composer-box'),\
+           m('empty-light', 'ground', 'send', 'composer', 'composer-box'), m('thread-plan', 'missing', 'step 2 of 3', 'content'), m('people', 'missing', 'step 2 of 3', 'content')]\
+           .map((x) => c.approvedBy(x, rows)?.line ?? null)",
+        json!({"tsv": "scene\telement\tdifference\twhy\tdecided_by\tdate\n*\tregion:title\twords\tw\tBig Brother\t2026-12-02\n*,!*-light\tsurface:composer-box\tground|fill\tw\tColin\t2026-12-02\nthread-*\tstep * of *\tmissing\tw\tColin\t2026-12-02\n"}),
+    );
+    assert_eq!(out, json!([2, null, 3, null, 4, null]));
+}
+
+#[test]
+fn a_malformed_register_is_an_error_never_a_skipped_row() {
+    let bad = js(
+        "return input.map((t) => c.parseRegister(t).errors.length)",
+        json!([
+            "scene\telement\tdifference\twhy\tdecided_by\tdate\nx\ty\tbetter\tw\tColin\t2026-12-02\n",
+            "scene\telement\tdifference\twhy\tdecided_by\tdate\nx\ty\tmoved\tw\ta lane\t2026-12-02\n",
+            "scene\telement\tdifference\twhy\tdecided_by\tdate\nx\ty\tmoved\tw\tColin\t2 Dec\n",
+            "scene\telement\tdifference\twhy\tdecided_by\tdate\nx\ty\tmoved\tw\tColin\n",
+            "scene\telement\tkind\twhy\tdecided_by\tdate\n",
+            "scene\telement\tdifference\twhy\tdecided_by\tdate\nx\tregion:nowhere\tmoved\tw\tColin\t2026-12-02\n",
+            "scene\telement\tdifference\twhy\tdecided_by\tdate\nx\ty\tmoved\tw\tColin\t2026-12-02\n",
+        ]),
+    );
+    assert_eq!(bad, json!([1, 1, 1, 1, 1, 1, 0]));
 }
 

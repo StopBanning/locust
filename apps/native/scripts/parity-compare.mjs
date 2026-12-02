@@ -4,7 +4,7 @@
 // percentage: the share of differing pixels between two renderers is a floor (dark 28-30%, light 11-16% whatever is
 // fixed), so it cannot rank anything (Big Brother's parity review, 2 Dec 2026, "The pixel share is a floor").
 //
-//   node scripts/parity-compare.mjs --rust R.tree.json --electron E.dom.json --scene NAME [--out DIR]
+//   node scripts/parity-compare.mjs --rust R.tree.json --electron E.dom.json --scene NAME [--register TSV] [--out DIR]
 //
 // Writes DIR/NAME.mismatches.json and DIR/NAME.mismatches.tsv (default DIR: the --electron file's folder's parent) and
 // prints the counts. Exit 0 whatever it finds: deciding is the ratchet's job (parity-ratchet.mjs) and the picture
@@ -71,6 +71,8 @@ export const REGION_RULES = {
 }
 export const REGIONS = Object.keys(REGION_RULES)
 export const KINDS = ['missing', 'extra', 'words', 'ambiguous', 'moved', 'resized', 'text-colour', 'ground', 'fill']
+/** A register row may also approve a difference the pictures cannot show (a hover, a state over time): `behaviour`. */
+export const REGISTER_KINDS = [...KINDS, 'behaviour']
 
 const fold = (text) => String(text ?? '').replace(/\s+/g, ' ').trim()
 const round = (v) => Math.round(v * 100) / 100
@@ -356,6 +358,73 @@ export function compareScene (tree, dom, scene) {
   return compare(rustItems(tree), electronItems(dom), scene)
 }
 
+/* ---------------------------------------------------------------- the register --------------------------------- */
+
+export const REGISTER_COLUMNS = ['scene', 'element', 'difference', 'why', 'decided_by', 'date']
+export const REGISTER_PATH = join(dirname(fileURLToPath(import.meta.url)), '..', 'parity', 'differences.tsv')
+
+/**
+ * apps/native/parity/differences.tsv: tab-separated, the header row first, `#` lines are comments. Each row approves
+ * one difference: `scene` a name or a glob (`*`, `thread-*`), `element` the mismatch's subject (its words, `key:NAME`)
+ * or `region:NAME` for a whole region, either may be a glob; `difference` one of KINDS, or several joined by `|`;
+ * `decided_by` names Colin or Big Brother; `date` YYYY-MM-DD. Anything else is an error, never a silent skip.
+ */
+export function parseRegister (text) {
+  const rows = [], errors = []
+  let header
+  String(text).split('\n').forEach((line, n) => {
+    if (!line.trim() || line.startsWith('#')) return
+    const cells = line.split('\t')
+    if (!header) {
+      header = cells
+      if (cells.join('\t') !== REGISTER_COLUMNS.join('\t')) errors.push(`line ${n + 1}: header must be ${REGISTER_COLUMNS.join(', ')}`)
+      return
+    }
+    if (cells.length !== REGISTER_COLUMNS.length) { errors.push(`line ${n + 1}: ${cells.length} cells, not ${REGISTER_COLUMNS.length}`); return }
+    const row = Object.fromEntries(REGISTER_COLUMNS.map((c, i) => [c, cells[i].trim()]))
+    row.line = n + 1
+    if (REGISTER_COLUMNS.some((c) => !row[c])) errors.push(`line ${n + 1}: an empty cell`)
+    const kinds = row.difference.split('|')
+    if (kinds.some((k) => !REGISTER_KINDS.includes(k))) errors.push(`line ${n + 1}: difference ${row.difference} is not one of ${REGISTER_KINDS.join(', ')}`)
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(row.date)) errors.push(`line ${n + 1}: date ${row.date} is not YYYY-MM-DD`)
+    if (!/\b(Colin|Big Brother)\b/.test(row.decided_by)) errors.push(`line ${n + 1}: decided_by must name Colin or Big Brother`)
+    if (row.element.startsWith('region:') && !REGIONS.includes(row.element.slice(7))) errors.push(`line ${n + 1}: no region ${row.element.slice(7)}`)
+    rows.push(row)
+  })
+  if (!header) errors.push('no header row')
+  return { rows, errors }
+}
+
+export function readRegister (path = REGISTER_PATH) {
+  const { rows, errors } = parseRegister(readFileSync(path, 'utf8'))
+  if (errors.length) throw new Error(path + ': ' + errors.join('; '))
+  return rows
+}
+
+const glob = (pattern, value) => new RegExp('^' + pattern.split('*').map((s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$').test(value)
+/** `scene`: globs joined by commas; one starting with ! takes scenes out (`*,!*-light`: every dark scene). */
+export const sceneMatches = (pattern, scene) => {
+  const parts = pattern.split(',').map((p) => p.trim())
+  return parts.some((p) => !p.startsWith('!') && glob(p, scene)) && !parts.some((p) => p.startsWith('!') && glob(p.slice(1), scene))
+}
+/** `element`: `region:NAME` (a whole region), `surface:KEY` (on the Rust element of that key), or a glob of the subject. */
+export const elementMatches = (pattern, m) => pattern.startsWith('region:') ? pattern.slice(7) === m.region
+  : pattern.startsWith('surface:') ? glob(pattern.slice(8), m.surface ?? '') : glob(pattern, m.subject)
+
+/** The register row that approves a mismatch, or undefined. */
+export function approvedBy (m, rows) {
+  return rows.find((row) => sceneMatches(row.scene, m.scene) && row.difference.split('|').includes(m.kind) && elementMatches(row.element, m))
+}
+
+export function withRegister (mismatches, rows) {
+  const out = mismatches.map(({ approved, ...m }) => {
+    const row = approvedBy(m, rows)
+    return row ? { ...m, approved: `differences.tsv:${row.line}` } : m
+  })
+  out.shifts = mismatches.shifts
+  return out
+}
+
 /* ---------------------------------------------------------------- output --------------------------------------- */
 
 export function summary (mismatches) {
@@ -383,13 +452,14 @@ export function writeResult (dir, scene, mismatches, extra = {}) {
 }
 
 /** electron-refs.mjs's last step: each scene's rust/NAME.tree.json against electron/NAME.dom.json, results beside them. */
-export function compareFolder (sheets, scenes) {
+export function compareFolder (sheets, scenes, registerPath = REGISTER_PATH) {
+  const rows = readRegister(registerPath)
   const results = {}
   for (const scene of scenes) {
     const tree = JSON.parse(readFileSync(join(sheets, 'rust', scene + '.tree.json'), 'utf8'))
     const dom = JSON.parse(readFileSync(join(sheets, 'electron', scene + '.dom.json'), 'utf8'))
     if (dom.referee !== REFEREE) throw new Error(`${scene}: Electron dump drawn from ${dom.referee}, not the referee ${REFEREE}`)
-    results[scene] = writeResult(join(sheets, 'compare'), scene, compareScene(tree, dom, scene))
+    results[scene] = writeResult(join(sheets, 'compare'), scene, withRegister(compareScene(tree, dom, scene), rows))
   }
   return results
 }
@@ -415,12 +485,13 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const option = (name) => { const i = args.indexOf(name); return i < 0 ? undefined : args[i + 1] }
   try {
     const rustPath = option('--rust'), domPath = option('--electron'), scene = option('--scene')
-    if (!rustPath || !domPath || !scene) throw new Error('usage: --rust TREE --electron DOM --scene NAME [--out DIR]')
+    if (!rustPath || !domPath || !scene) throw new Error('usage: --rust TREE --electron DOM --scene NAME [--register TSV] [--out DIR]')
+    const rows = readRegister(option('--register') ?? REGISTER_PATH)
     const tree = JSON.parse(readFileSync(rustPath, 'utf8'))
     const dom = JSON.parse(readFileSync(domPath, 'utf8'))
     const out = option('--out') ?? join(dirname(resolve(domPath)), '..', 'compare')
-    const result = writeResult(out, scene, compareScene(tree, dom, scene))
-    console.log(`${scene}: ${result.counts.open} open ${JSON.stringify(result.counts.byKind)}`)
+    const result = writeResult(out, scene, withRegister(compareScene(tree, dom, scene), rows))
+    console.log(`${scene}: ${result.counts.open} open, ${result.counts.approved} approved ${JSON.stringify(result.counts.byKind)}`)
   } catch (error) {
     console.error('parity-compare: ' + error.message)
     process.exit(2)
