@@ -422,6 +422,21 @@ fn a_mismatch_that_gets_worse_is_new() {
 }
 
 #[test]
+fn a_mismatch_that_moves_to_another_region_is_new_even_at_the_same_size() {
+    // The same subject, kind and offset, but HEAD finds it in another region: the element moved somewhere else
+    // entirely, so the base's mismatch does not cover it (parity-ratchet.mjs noWorse).
+    let in_region = |region: &str| {
+        let mut m = mm("thread-rich", "moved", "Team", json!([3.0, 0.0]));
+        m["region"] = json!(region);
+        json!({"thread-rich": [m]})
+    };
+    assert_eq!(ratchet(in_region("sidebar"), in_region("sidebar")).0, 0);
+    let (code, out) = ratchet(in_region("sidebar"), in_region("content"));
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("NEW: thread-rich\tcontent\tmoved\tTeam"), "{out}");
+}
+
+#[test]
 fn a_scene_the_base_compared_cannot_be_dropped() {
     let (code, out) = ratchet(json!({"a": [], "b": []}), json!({"a": []}));
     assert_eq!(code, 1, "{out}");
