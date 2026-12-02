@@ -291,7 +291,19 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
     // A turn stopped before it said anything and then sent again with the same words gives way to the one sent again:
     // one message, not two (Thread.tsx `sentAgainBy`, 0.496).
     let given_way = locust_core::sent_again::given_way(items);
+    // Thread.tsx:1755,1911: memory is a receipt for this turn, not for the
+    // next bubble or the conversation's foot. A fix sent by Locust has its
+    // own turn even though it does not increment the person's bubble index.
+    let starts_turn = |item: &ledger::Item| matches!(item, ledger::Item::User(_) | ledger::Item::CheckFix { .. });
+    let mut memory_turns = s.ledger.as_ref().into_iter().flat_map(|pane| &pane.snapshot.turn_metas)
+        .skip(items[..first_item].iter().filter(|item| starts_turn(item)).count());
+    let mut memory_mission = None;
+    let memory_receipt = |mission| crate::memory_card::view(s, mission, p);
     for (index, item) in items.iter().enumerate().skip(first_item) {
+        if starts_turn(item) {
+            let next = memory_turns.next().map(|meta| meta.mission_id.as_str());
+            messages = messages.children(memory_receipt(std::mem::replace(&mut memory_mission, next)));
+        }
         for marker in markers.iter().filter(|m| m.before_item == index) {
             messages = messages.child(time_marker::view(marker, p));
         }
@@ -416,7 +428,6 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                         messages = messages.children(cloud_readout(ui - 1));
                     }
                     messages = emit_turn_peers(messages, ui - 1, false);
-                    messages = messages.children(crate::memory_card::view(s, s.ledger.as_ref().and_then(|pane| person_turn_at(&pane.snapshot.turn_metas, ui - 1).and_then(|i| pane.snapshot.turn_metas.get(i))).map(|m| m.mission_id.as_str()), p));
                     messages = emit_turn_peers(messages, ui, true);
                 }
                 // The ui-th bubble's own turn: a fix turn Locust sent draws a line, not a bubble, so it is passed over.
@@ -753,7 +764,9 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
         messages = messages.children(cloud_readout(user_index - 1));
     }
     messages = emit_turn_peers(messages, user_index.saturating_sub(1), false);
-    messages = messages.children(crate::memory_card::view(s, s.ledger.as_ref().and_then(|pane| pane.snapshot.turn_metas.last()).map(|m| m.mission_id.as_str()), p));
+    if !turn_running(s) {
+        messages = messages.children(memory_receipt(memory_mission));
+    }
     messages = emit_group_lines_at(
         messages,
         &group_joins,
@@ -1005,6 +1018,10 @@ fn run_with_edits_row(prompt: String, p: &Palette) -> El {
                 }),
         )
 }
+
+#[cfg(test)]
+#[path = "thread_end_memory_tests.rs"]
+mod thread_end_memory_tests;
 
 #[cfg(test)]
 #[path = "thread_end_card_tests.rs"]
