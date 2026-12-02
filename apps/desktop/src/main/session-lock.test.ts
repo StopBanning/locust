@@ -178,7 +178,9 @@ describe('one runtime process per runtime session, across both apps', () => {
   })
 
   it('lives beside both apps\' data folders, never inside either', () => {
-    expect(defaultLockRoot('/Users/x/Library/Application Support/@teammate/desktop')).toBe('/Users/x/Library/Application Support/@teammate/session-locks')
-    expect(defaultLockRoot('/Users/x/Library/Application Support/@teammate/desktop-native')).toBe('/Users/x/Library/Application Support/@teammate/session-locks')
+    // Built with the platform's own separators: CI runs this on Windows too.
+    const teammate = join('Users', 'x', 'Library', 'Application Support', '@teammate')
+    expect(defaultLockRoot(join(teammate, 'desktop'))).toBe(join(teammate, 'session-locks'))
+    expect(defaultLockRoot(join(teammate, 'desktop-native'))).toBe(join(teammate, 'session-locks'))
   })
 })
