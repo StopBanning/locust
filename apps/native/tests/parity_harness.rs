@@ -581,12 +581,11 @@ fn ratchet_with(
         "--register".to_owned(),
         head_reg.display().to_string(),
     ];
-    if let Some(text) = base_register {
-        args.extend([
-            "--base-register".to_owned(),
-            t.write("base.tsv", text).display().to_string(),
-        ]);
-    }
+    // The base's register is always named: the command never falls back to HEAD's own (fix 2).
+    args.extend([
+        "--base-register".to_owned(),
+        t.write("base.tsv", base_register.unwrap_or(HEADER)).display().to_string(),
+    ]);
     let args: Vec<&str> = args.iter().map(|a| a.as_str()).collect();
     let out = run("parity-ratchet.mjs", &args, env);
     (out.status.code().unwrap_or(-1), said(&out))
@@ -715,6 +714,58 @@ fn a_register_row_a_lane_writes_is_refused_and_not_applied() {
 }
 
 #[test]
+fn the_ratchet_takes_the_base_register_from_the_base_and_never_from_head() {
+    // Fix 2 (Big Brother's harness review): with --base-ref optional, a run without it applied HEAD's rows as the base's,
+    // so a row a lane added approved its own mismatch silently. With neither option the base is HEAD's merge-base with
+    // stopbanning/exec/native-engine; with no base to be found the run fails.
+    let (repo, native, git) = small_repo();
+    std::fs::write(native.join("parity/differences.tsv"), HEADER).unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "base"]);
+    git(&["update-ref", "refs/remotes/stopbanning/exec/native-engine", "HEAD"]);
+    let row = format!("{HEADER}x\tstep 2 of 3\tmissing\tw\tBig Brother\t2026-12-02\n");
+    std::fs::write(native.join("parity/differences.tsv"), &row).unwrap();
+    git(&["commit", "-qam", "a lane writes a row"]);
+    let results = Temp::new();
+    results.write("base/x.mismatches.json", &result("x", json!([])));
+    results.write(
+        "head/x.mismatches.json",
+        &result("x", json!([mm("x", "missing", "step 2 of 3", json!(null))])),
+    );
+    let ratchet = |extra: &[&str]| {
+        let out = Command::new("node")
+            .arg(native.join("scripts/parity-ratchet.mjs"))
+            .args(["--base", results.0.join("base").to_str().unwrap(), "--head", results.0.join("head").to_str().unwrap()])
+            .args(extra)
+            .current_dir(&native)
+            .env_remove("PARITY_REGISTER_APPROVED")
+            .output()
+            .unwrap();
+        (out.status.code(), said(&out))
+    };
+    let (code, out) = ratchet(&[]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.contains("(merge-base with stopbanning/exec/native-engine)")
+            && out.contains("REGISTER: 1 row(s) added or changed without an approval")
+            && out.contains("NEW: x\tcontent\tmissing\tstep 2 of 3"),
+        "the merge-base's rows applied, not HEAD's: {out}"
+    );
+    let (code, out) = ratchet(&["--base-ref", "HEAD~1"]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("NEW: x"), "{out}");
+    // No base to be found: the run itself fails, never HEAD's register in its place.
+    git(&["update-ref", "-d", "refs/remotes/stopbanning/exec/native-engine"]);
+    let (code, out) = ratchet(&[]);
+    assert_eq!(code, Some(2), "{out}");
+    assert!(out.contains("pass --base-ref REF or --base-register TSV"), "{out}");
+    let (code, out) = ratchet(&["--base-ref", "no-such-ref"]);
+    assert_eq!(code, Some(2), "{out}");
+    assert!(out.contains("base no-such-ref is not a commit here"), "{out}");
+    drop(repo);
+}
+
+#[test]
 fn results_drawn_against_another_referee_are_refused() {
     let t = Temp::new();
     t.write(
@@ -729,10 +780,49 @@ fn results_drawn_against_another_referee_are_refused() {
             t.0.join("base").to_str().unwrap(),
             "--head",
             t.0.join("head").to_str().unwrap(),
+            "--base-register",
+            t.write("base.tsv", HEADER).to_str().unwrap(),
         ],
         &[],
     );
     assert_eq!(out.status.code(), Some(2), "{}", said(&out));
+    assert!(said(&out).contains("not the referee"), "{}", said(&out));
+}
+
+/// A small git repository holding this checkout's parity scripts and register at apps/native, for the commands that read
+/// git (the ratchet's base register, the picture check's commits). Returns it, its apps/native and a git runner.
+fn small_repo() -> (Temp, PathBuf, impl Fn(&[&str]) -> String) {
+    let repo = Temp::new();
+    let native = repo.0.join("apps/native");
+    for dir in ["scripts", "parity", "pictures"] {
+        std::fs::create_dir_all(native.join(dir)).unwrap();
+    }
+    for name in [
+        "parity-compare.mjs",
+        "parity-ratchet.mjs",
+        "parity-pictures.mjs",
+        "electron-refs.mjs",
+    ] {
+        std::fs::copy(script(name), native.join("scripts").join(name)).unwrap();
+    }
+    std::fs::copy(
+        Path::new(NATIVE).join("parity/differences.tsv"),
+        native.join("parity/differences.tsv"),
+    )
+    .unwrap();
+    let root = repo.0.clone();
+    let git = move |args: &[&str]| {
+        let out = Command::new("git")
+            .args(["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", said(&out));
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    git(&["init", "-q"]);
+    (repo, native, git)
 }
 
 /* ---------------------------------------------------------------- part 5: a picture commit is a parity event -- */
@@ -793,35 +883,8 @@ fn the_commit_that_pinned_boot_screen_into_settings_would_have_been_stopped() {
     }
     // CI checks out one commit, so f90ae91ea is not there to diff: replay its change in a small repo instead. It
     // re-pinned the four settings and people pictures; the scripts and register are this checkout's own.
-    let repo = Temp::new();
-    let native = repo.0.join("apps/native");
-    for dir in ["scripts", "parity", "pictures"] {
-        std::fs::create_dir_all(native.join(dir)).unwrap();
-    }
-    for name in [
-        "parity-compare.mjs",
-        "parity-ratchet.mjs",
-        "parity-pictures.mjs",
-        "electron-refs.mjs",
-    ] {
-        std::fs::copy(script(name), native.join("scripts").join(name)).unwrap();
-    }
-    std::fs::copy(
-        Path::new(NATIVE).join("parity/differences.tsv"),
-        native.join("parity/differences.tsv"),
-    )
-    .unwrap();
-    let git = |args: &[&str]| {
-        let out = Command::new("git")
-            .args(["-c", "user.email=t@t", "-c", "user.name=t"])
-            .args(args)
-            .current_dir(&repo.0)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "git {args:?}: {}", said(&out));
-    };
+    let (_repo, native, git) = small_repo();
     let pictures = ["settings", "settings-light", "people", "people-light"];
-    git(&["init", "-q"]);
     for scene in pictures {
         std::fs::write(native.join(format!("pictures/{scene}.png")), b"before").unwrap();
     }

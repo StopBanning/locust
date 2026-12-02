@@ -17,10 +17,13 @@
 // region's shift no farther from zero and on the same side, a colour within the tolerance of the base's colour, the
 // same other words. Anything else is new.
 //
-// THE REGISTER: lanes never write a row. With --base-ref, the rows HEAD's apps/native/parity/differences.tsv adds or
-// changes against the base are a failure of their own unless PARITY_REGISTER_APPROVED names the decision that approved
-// them (the main chat with Big Brother, or Colin), and without it the base's rows are the ones applied: a lane cannot
-// approve its own mismatch by writing a row.
+// THE REGISTER: lanes never write a row. The rows HEAD's apps/native/parity/differences.tsv adds or changes against the
+// base's are a failure of their own unless PARITY_REGISTER_APPROVED names the decision that approved them (the main chat
+// with Big Brother, or Colin), and without it the base's rows are the ones applied: a lane cannot approve its own
+// mismatch by writing a row. The base's register always comes from the base: --base-register TSV, or the register at
+// --base-ref REF, or, with neither, at `git merge-base HEAD stopbanning/exec/native-engine` (BASE_BRANCH). There is no
+// fallback to HEAD's own register: when no base can be found the run fails (exit 2). lane-check never sets
+// PARITY_REGISTER_APPROVED; only the main chat does, in the commit that lands a decided row.
 //
 // Exit 0: nothing new. 1: new mismatches or an unapproved register change. 2: the run itself could not be made.
 
@@ -106,12 +109,42 @@ export function readResults (dir) {
   return out
 }
 
+const git = (args) => execFileSync('git', args, { cwd: NATIVE, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+
+/** The branch every lane lands on: the ratchet's base, when none is named, is HEAD's merge-base with it. */
+export const BASE_BRANCH = 'stopbanning/exec/native-engine'
+
+/**
+ * The register at REF: its apps/native/parity/differences.tsv, or a header alone when that commit has none (it is older
+ * than the register). A REF that is not a commit is an error, never an empty register.
+ */
 export function registerAt (ref) {
   try {
-    return execFileSync('git', ['show', ref + ':apps/native/parity/differences.tsv'], { cwd: NATIVE, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+    git(['rev-parse', '--verify', '--quiet', ref + '^{commit}'])
+  } catch {
+    throw new Error(`base ${ref} is not a commit here`)
+  }
+  try {
+    return git(['show', ref + ':apps/native/parity/differences.tsv'])
   } catch {
     return 'scene\telement\tdifference\twhy\tdecided_by\tdate\n'
   }
+}
+
+/** The base commit when none is named: HEAD's merge-base with BASE_BRANCH. No base found is an error. */
+export function defaultBaseRef () {
+  try {
+    return git(['merge-base', 'HEAD', BASE_BRANCH]).trim()
+  } catch {
+    throw new Error(`no base register: pass --base-ref REF or --base-register TSV (HEAD has no merge-base with ${BASE_BRANCH} here)`)
+  }
+}
+
+/** The base's register text and where it came from: --base-register, --base-ref, else the merge-base. Never HEAD's own. */
+export function baseRegister ({ baseRef, baseRegisterPath }) {
+  if (baseRegisterPath) return { text: readFileSync(baseRegisterPath, 'utf8'), from: baseRegisterPath }
+  const ref = baseRef ?? defaultBaseRef()
+  return { text: registerAt(ref), from: baseRef ? ref : `${ref} (merge-base with ${BASE_BRANCH})` }
 }
 export const rowsOf = (text, where) => {
   const { rows, errors } = parseRegister(text)
@@ -159,9 +192,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   let base, head, register
   try {
     const headRows = rowsOf(readFileSync(option('--register') ?? REGISTER_PATH, 'utf8'), 'HEAD register')
-    const baseText = option('--base-ref') ? registerAt(option('--base-ref'))
-      : option('--base-register') ? readFileSync(option('--base-register'), 'utf8') : undefined
-    register = chooseRegister(baseText === undefined ? headRows : rowsOf(baseText, 'base register'), headRows)
+    const baseRows = baseRegister({ baseRef: option('--base-ref'), baseRegisterPath: option('--base-register') })
+    register = chooseRegister(rowsOf(baseRows.text, 'base register'), headRows)
+    console.log(`base register: ${baseRows.from}`)
     if (option('--electron')) {
       const work = resolve(option('--work') ?? join(process.env.HOME, 'work', 'scratch', 'parity-ratchet'))
       const sides = drawBoth({ electron: option('--electron'), baseBin: option('--base-bin'), headBin: option('--head-bin'),
