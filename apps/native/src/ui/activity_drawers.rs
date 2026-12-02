@@ -416,21 +416,46 @@ pub(super) fn plan_answer(steps: &[ledger::PlanStep], scope: &str, p: &Palette) 
     if steps.is_empty() {
         return None;
     }
+    let l = crate::look::controls::Look::new(p.dark);
     let wide = steps.len() > 9;
-    let gutter = if wide { 22.0 } else { 14.0 };
-    let mut list = col().w_full().gap(6.0).key(format!("{scope}/plan-answer{}", if wide { "/is-wide" } else { "" }));
+    let gutter = if wide { ANSWER_GUTTER_WIDE } else { ANSWER_GUTTER };
+    let gap = l.t.px("space-3");
+    let mut list = col().w_full().gap(gap).key(format!("{scope}/plan-answer{}", if wide { "/is-wide" } else { "" }));
     for (index, step) in steps.iter().enumerate() {
         list = list.child(
             row()
                 .w_full()
-                .gap(8.0)
-                .child(text(format!("{}", index + 1)).font(type_::BODY.mono()).color(p.muted).w(gutter).key(format!("{scope}/plan-ordinal/{index}")))
-                .child(text(step.text.clone()).font(type_::BODY).color(p.text).grow(1.0).shrink().wrap()),
+                .items_start()
+                .gap(gap)
+                .child(
+                    text(format!("{}", index + 1))
+                        .font(ANSWER_ORDINAL)
+                        .color(l.c("text-muted"))
+                        .align(rune::Align::End)
+                        .w(gutter)
+                        .key(format!("{scope}/plan-ordinal/{index}")),
+                )
+                .child(text(step.text.clone()).font(ANSWER_STEP).color(l.c("text-primary")).grow(1.0).shrink().wrap().key(format!("{scope}/plan-answer-step/{index}"))),
         );
     }
-    // The thread keys each item it draws, so the list's own key sits one level in.
-    Some(col().w_full().child(list))
+    // The thread keys each item it draws, so the list's own key sits one level in; `.lc-plan.is-answer { margin:
+    // var(--lc-space-3) 0 0 }` (shell.css:9938-9942 at 3f8b2e0b2) puts the list a `--lc-space-3` under what comes
+    // before it.
+    Some(col().w_full().pt(gap).child(list))
 }
+
+/// `.lc-plan__step` (shell.css:9914-9922 at 3f8b2e0b2) is the mono face, tracked `-0.01em`; `.lc-plan.is-answer
+/// .lc-plan__step` (:9944-9951) sets it at the body's `--lc-text-body` (13.5) in `--lc-text-primary`, on the reply's
+/// prose leading.
+const ANSWER_STEP: rune::TextStyle = type_::REPLY_LIST.mono().tracking(-0.01 * type_::REPLY_BASE_PX);
+/// `.lc-plan__ordinal` (:9953-9960): `--lc-text-mono-caption` (11.5) in the step's mono face and tracking, muted, on the
+/// step's line height so it sits on the step's first line, its baseline in the step's pixel row (`align-items: baseline`;
+/// rune aligns no baselines).
+const ANSWER_ORDINAL: rune::TextStyle = type_::REPLY_LIST_MARKER.tracking(-0.01 * type_::REPLY_LIST_MARKER.size);
+/// `.lc-plan__ordinal { flex: 0 0 18px; text-align: right }` (:9954-9955).
+const ANSWER_GUTTER: f32 = 18.0;
+/// `.lc-plan.is-answer.is-wide .lc-plan__ordinal { flex-basis: 24px }` (:9964-9966).
+const ANSWER_GUTTER_WIDE: f32 = 24.0;
 
 /// ThreadItems.tsx PlanCard (`.lc-plancard`): a card with a head ("PLAN", how many are done) over the steps, each with
 /// its marker: green once done, a pulsing dot on the step underway, faded when the run ended without reaching it.
@@ -480,11 +505,13 @@ fn plan_card(s: &State, id: &str, steps: &[ledger::PlanStep], finished: bool, st
         .child(counts.key(format!("{id}/plan-head-counts")));
     let mut list = col().w_full().gap(8.0).pt(12.0).px(12.0).pb(12.0);
     for (index, step) in steps.iter().enumerate() {
-        let running = step.state == "running" && !finished;
+        // `.lc-plan__step.is-running` is the step's state, finished or not; only the pulse stops once the run has.
+        let is_running = step.state == "running";
+        let running = is_running && !finished;
         let is_done = step.state == "done";
         let (edge, fill, ink) = if is_done {
             (l.c("green-border"), Some(l.c("green-tint")), l.c("green-text"))
-        } else if running {
+        } else if is_running {
             (l.c("lime-border-strong"), None, l.c("lime-text"))
         } else {
             (l.c("border-card"), None, l.c("text-muted"))
@@ -494,7 +521,7 @@ fn plan_card(s: &State, id: &str, steps: &[ledger::PlanStep], finished: bool, st
         let orb = (running && underway).then(|| {
             orb(format!("{id}/plan-orb/{PLAN_ORB}"), PLAN_ORB, Surface::PlanStep, s, p.dark)
         }).flatten();
-        let marker = row().size(20.0, 20.0).center().child(orb.unwrap_or_else(|| {
+        let marker = row().key(format!("{id}/plan-marker/{index}")).size(20.0, 20.0).center().child(orb.unwrap_or_else(|| {
             // A done step wears the check in its filled green ring (ThreadItems.tsx `<Icon name="check" size={11} />`),
             // never a dot, which read as one more pending step.
             let mut dot = if is_done {
@@ -505,18 +532,23 @@ fn plan_card(s: &State, id: &str, steps: &[ledger::PlanStep], finished: bool, st
             if running {
                 dot = dot.cycle(Cycle { period: 1.6, phase: 0.0, stops: &[(0.0, 0.35), (0.5, 1.0), (1.0, 0.35)], still: 1.0, fps: 30.0 }).key(format!("{id}/plan-dot/{index}/is-pulsing"));
             }
+            // `.lc-plan__step.is-running .lc-plan__marker` (shell.css:21718-21723, after :10036): the running step's
+            // marker is the orb's 20 box with its ring gone, whether the orb is in it or its lime dot is.
+            if is_running {
+                return dot;
+            }
             let mut marker = row().size(16.0, 16.0).center().radius(8.0).border(1.0, edge).child(dot);
             if let Some(fill) = fill {
                 marker = marker.fill(fill);
             }
             marker
         }));
-        let words = if running {
+        let words = if is_running {
             rune::TextStyle::new(13.0, 500.0).mono()
         } else {
             mono(13.0)
         };
-        let ink_words = if running { l.c("text-primary") } else if is_done { l.c("text-secondary") } else { l.c("text-muted") };
+        let ink_words = if is_running { l.c("text-primary") } else if is_done { l.c("text-secondary") } else { l.c("text-muted") };
         let mut line = row().w_full().gap(8.0).child(marker).child(text(step.text.clone()).font(words).color(ink_words).grow(1.0).shrink().wrap());
         if finished && !is_done {
             line = line.opacity(0.55);
@@ -1113,6 +1145,10 @@ mod nothing_still_running_tests;
 #[cfg(test)]
 #[path = "reach_says_so_tests.rs"]
 mod reach_says_so_tests;
+
+#[cfg(test)]
+#[path = "thread_items_port_tests.rs"]
+mod thread_items_port_tests;
 
 #[cfg(test)]
 mod tests {
