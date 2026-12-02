@@ -456,6 +456,7 @@ fn the_claim_shows_on_the_glass_at_every_window_inside_a_clean_margin() {
 fn the_cover_bots_stand_on_their_lit_bodies_in_the_plush_when_it_is_on() {
     for plush in [false, true] {
         COVER_LIT_BODIES.with(|d| d.borrow_mut().clear());
+        COVER_FACE_SHAPES.with(|d| d.borrow_mut().clear());
         let mut s = on();
         s.settings_panel.settings.plush = plush;
         let rt = drawn(s, (1205.0, 900.0));
@@ -469,6 +470,11 @@ fn the_cover_bots_stand_on_their_lit_bodies_in_the_plush_when_it_is_on() {
         let drawn = COVER_LIT_BODIES.with(|d| d.borrow().clone());
         for key in ["wren", "atlas", "sable"] {
             assert!(drawn.contains(&(key, plush)), "{key} on a lit body, plush {plush}: {drawn:?}");
+        }
+        // Over the lit body only the face is drawn: the vector bot (draw_bot_shape) would paint a second body on top.
+        let faces = COVER_FACE_SHAPES.with(|d| d.borrow().clone());
+        for key in ["wren", "atlas", "sable"] {
+            assert!(faces.contains(&(key, true)), "{key} draws its face shape alone: {faces:?}");
         }
     }
 }
