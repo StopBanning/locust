@@ -265,6 +265,67 @@ fn words_moved_past_2px_are_moved_and_within_are_not() {
     );
 }
 
+/// The pair with a third line in the content, so the region has the SHIFT_MIN words a median needs; `edit` runs after.
+fn shifted_after(edit: &str) -> Vec<Value> {
+    let out = js(
+        &format!(
+            "const tree = input.tree, dom = input.dom;\
+             tree.elements.push({{path: 'app-window/app-body/app-panes/#0/#0/#1/messages/#2', rect: [381, 300, 742, 17], opacity: 1, fill: '#00000000', text: 'Run the tests', color: '#c7c3bcff'}});\
+             dom.elements.push({{kind: 'text', text: 'Run the tests', rect: [381, 300, 90, 17], color: '#c7c3bcff', ground: '#121415ff', align: 'left', where: 'lc-workroom > lc-thread > lc-msg'}});\
+             const content = tree.elements.filter((e) => e.path.includes('/messages/'));\
+             {edit}; return c.compareScene(tree, dom, 'made-up')"
+        ),
+        json!({"tree": rust_tree(), "dom": electron_dump()}),
+    );
+    out.as_array().unwrap().clone()
+}
+
+#[test]
+fn a_region_shifted_as_one_is_one_shifted_item_not_a_cascade() {
+    assert!(shifted_after("").is_empty());
+    // Fix 1 (Big Brother's harness review): every content line 30 px low is one offset, reported once, and no line in
+    // it is `moved`.
+    let list = shifted_after("content.forEach((e) => { e.rect[1] += 30 })");
+    assert_eq!(
+        kinds(&list),
+        [("shifted".into(), "region:content".into())],
+        "{list:#?}"
+    );
+    assert_eq!(list[0]["measure"], json!([0, 30]));
+    // Each pair is measured after the shift: one line 6 px further is its own move of 6, not of 36.
+    let list = shifted_after("content.forEach((e) => { e.rect[1] += 30 }); content[0].rect[1] += 6");
+    assert_eq!(
+        kinds(&list),
+        [
+            ("shifted".into(), "region:content".into()),
+            ("moved".into(), "Read the fixture".into())
+        ],
+        "{list:#?}"
+    );
+    assert_eq!(list[1]["measure"], json!([0, 6]));
+    // Within 2 px the region is not shifted, and a median of two words is no shift: one moved word would drag the other.
+    assert!(shifted_after("content.forEach((e) => { e.rect[1] += 2 })").is_empty());
+    let list = mismatches_after(&format!("{AT}; at('Read the fixture').rect[1] += 30; at('step 2 of 3').rect[1] += 30"));
+    assert!(list.iter().all(|m| m["kind"] == "moved"), "{list:#?}");
+}
+
+#[test]
+fn a_region_with_few_words_is_shifted_by_all_its_matched_elements() {
+    // The second run (2 Dec): the thread header has one word Electron also shows and three toggles with no words, all
+    // about 30 px low. Counting only words left the header with no shift and four moves; every matched element counts.
+    let out = js(
+        "const tree = input.tree, dom = input.dom;\
+         tree.elements.push({path: 'app-window/app-body/app-panes/#0/#0/#0/#1/#2/terminal-toggle', key: 'terminal-toggle', role: 'button', rect: [1101, 51, 30, 30], opacity: 1, fill: '#00000000', label: 'Terminal'});\
+         dom.elements.push({kind: 'labelled', label: 'Terminal', rect: [1101, 51, 30, 30], fill: '#00000000', ground: '#121415ff', where: 'lc-workroom > lc-workroom__header > lc-control'});\
+         for (const e of tree.elements) if (/thread-header|terminal-toggle/.test(e.path)) e.rect[1] += 30;\
+         return c.compareScene(tree, dom, 'made-up')",
+        json!({"tree": rust_tree(), "dom": electron_dump()}),
+    );
+    let list = out.as_array().unwrap();
+    assert_eq!(kinds(list), [("shifted".into(), "region:header".into())], "{list:#?}");
+    assert_eq!(list[0]["measure"], json!([0, 30]));
+}
+
 #[test]
 fn a_recoloured_text_is_caught_beyond_8_levels() {
     // Break 4: one label's colour.
@@ -305,6 +366,31 @@ fn the_ground_is_compared_except_where_the_region_masks_it() {
 }
 
 #[test]
+fn the_sidebar_ground_is_masked_only_where_electron_fell_back_to_the_theme_ground() {
+    // Fix 5 (Big Brother's harness review): the sidebar's whole ground was masked, so a missing selected-row fill passed.
+    // Now only where Electron's ground fell back to the theme ground with no layer of its own (the sidebar's wash is
+    // the region's, not the row's) is it masked.
+    let wash = json!([{"color": "#1313156b", "at": "lc-sidebar"}]);
+    let row = json!([{"color": "#ffffff1a", "at": "lc-convrow.is-selected"}, {"color": "#1313156b", "at": "lc-sidebar"}]);
+    let run = |rooms: Value, edit: &str| {
+        let out = js(
+            &format!("const tree = input.tree, dom = input.dom; Object.assign(dom.elements[1], input.rooms); {AT}; {edit}; return c.compareScene(tree, dom, 'x')"),
+            json!({"tree": rust_tree(), "dom": electron_dump(), "rooms": rooms}),
+        );
+        kinds(out.as_array().unwrap())
+    };
+    let rooms_ground = vec![("ground".to_owned(), "Rooms".to_owned())];
+    // Fell back, the sidebar's own wash only: masked, whatever Rust draws.
+    assert!(run(json!({"groundFallback": true, "groundLayers": wash}), "at('sidebar').fill = '#ff0000ff'").is_empty());
+    // Selected: an opaque row fill of the page's own is compared, and Rust's row without it is caught.
+    assert_eq!(run(json!({"ground": "#1e2223ff", "groundFallback": false}), ""), rooms_ground);
+    assert!(run(json!({"ground": "#1e2223ff", "groundFallback": false}), "at('sidebar-place-rooms').fill = '#1e2223ff'").is_empty());
+    // A translucent row fill over the fallback is laid over Rust's sidebar ground: missing in Rust is caught, drawn passes.
+    assert_eq!(run(json!({"groundFallback": true, "groundLayers": row}), ""), rooms_ground);
+    assert!(run(json!({"groundFallback": true, "groundLayers": row}), "at('sidebar-place-rooms').fill = '#ffffff1a'").is_empty());
+}
+
+#[test]
 fn repeated_words_pair_in_order_within_a_region_and_a_split_across_regions_is_ambiguous() {
     let two = js(
         "const add = (side, region, y) => side === 'r' ? {path: region === 's' ? 'app-window/app-body/sidebar/#' + y : 'app-window/app-body/app-panes/#0/#0/#1/messages/#' + y, rect: [300, y, 50, 15], opacity: 1, fill: '#00000000', text: 'Codec', color: '#8b9190ff'} \
@@ -337,6 +423,64 @@ fn the_step_pill_rust_draws_where_electron_draws_plain_words_is_an_extra_element
     // Rust's words-only form of the key is not the pill.
     let list = mismatches_after(&pill.replace("role: 'button'", "role: 'text'"));
     assert!(list.is_empty(), "{list:#?}");
+}
+
+/// The pair with the sidebar's Codec face (selected: Electron draws its focus edge) and Electron's mic, both elements
+/// with no words; `edit` runs after over `tree`, `dom`, `face` (Rust's) and `mic` (Electron's).
+fn labelled_after(edit: &str) -> Vec<Value> {
+    let out = js(
+        &format!(
+            "const tree = input.tree, dom = input.dom;\
+             const face = {{path: 'app-window/app-body/sidebar/sidebar-faces/teammate-codec', key: 'teammate-codec', role: 'button', rect: [86, 165, 36, 36], opacity: 1, fill: '#1e2223ff', label: 'Codec — open their conversation'}};\
+             tree.elements.push(face, {{path: face.path + '/#0/bot-roster-codec', key: 'bot-roster-codec', role: 'image', rect: [88, 167, 32, 32], opacity: 1, fill: '#00000000'}});\
+             dom.elements.push({{kind: 'labelled', label: 'Codec — open their conversation', rect: [86, 165, 36, 36], fill: '#1e2223ff', ground: '#1e2223ff', ring: {{color: '#5a5f60ff', width: 1}}, where: 'lc-sidebar > lc-faces > lc-faces__one.is-on'}});\
+             const mic = {{kind: 'labelled', label: 'Voice typing', rect: [1062, 711, 28, 28], fill: '#00000000', ground: '#1d1d1dff', where: 'lc-workroom > lc-composer > lc-voice > lc-control.lc-voice__button'}};\
+             dom.elements.push(mic);\
+             {edit}; return c.compareScene(tree, dom, 'made-up')"
+        ),
+        json!({"tree": rust_tree(), "dom": electron_dump()}),
+    );
+    out.as_array().unwrap().clone()
+}
+
+#[test]
+fn elements_with_no_words_are_matched_by_their_label() {
+    // Fix 4 (Big Brother's harness review): apart from the keyed send button, elements with no words went unchecked,
+    // so the empty scene listed nothing for Electron's mic (VoiceButton, Composer.tsx:2298 at the referee, aria-label
+    // "Voice typing") or the selected face's ring. Today's Rust tree has no border field, so the ring is missing and
+    // says why.
+    let list = labelled_after("");
+    assert_eq!(
+        kinds(&list),
+        [
+            ("missing".into(), "ring:Codec — open their conversation".into()),
+            ("missing".into(), "label:Voice typing".into())
+        ],
+        "{list:#?}"
+    );
+    assert_eq!(list[0]["region"], "sidebar");
+    assert!(
+        list[0]["detail"].as_str().unwrap().contains("the Rust tree carries no border"),
+        "{list:#?}"
+    );
+    assert_eq!(list[1]["region"], "composer");
+    // A Rust mic and a ring on the face (once the tree carries borders) pair with Electron's.
+    let both = "tree.elements.push({path: 'app-window/app-body/app-panes/#0/#0/#5/composer-column/composer-box/mic', role: 'button', rect: [1062, 711, 28, 28], opacity: 1, fill: '#00000000', label: 'Voice typing'});\
+                face.border = '#5a5f60ff'; face.borderWidth = 1";
+    assert_eq!(labelled_after(both), Vec::<Value>::new());
+    // Paired by label, compared by box: the face 6 px down is a move, and a ring of another colour a fill.
+    let list = labelled_after(&format!("{both}; face.rect[1] += 6; face.border = '#d9775cff'"));
+    assert_eq!(
+        kinds(&list),
+        [
+            ("moved".into(), "label:Codec — open their conversation".into()),
+            ("fill".into(), "ring:Codec — open their conversation".into())
+        ],
+        "{list:#?}"
+    );
+    // An element whose label its own words already say is anchored by the words, not counted twice.
+    let list = labelled_after(&format!("{both}; tree.elements.find((e) => e.key === 'sidebar-place-rooms').label = 'Rooms'"));
+    assert_eq!(list, Vec::<Value>::new());
 }
 
 #[test]
@@ -402,6 +546,40 @@ fn the_compare_command_writes_its_list_and_applies_the_register() {
         tsv.contains("content\tmissing\tstep 2 of 3\t") && tsv.contains("differences.tsv:2"),
         "{tsv}"
     );
+}
+
+#[test]
+fn a_register_row_that_approves_nothing_is_a_warning() {
+    // Fix 6 (Big Brother's harness review): a row that approves nothing today will one day approve something nobody
+    // looked at. The compare and the ratchet name each one; a behaviour row (what no picture shows) is not one.
+    let t = Temp::new();
+    let mut tree = rust_tree();
+    tree["elements"][9]["text"] = json!("");
+    let rust = t.write("rust/x.tree.json", &tree.to_string());
+    let dom = t.write("electron/x.dom.json", &electron_dump().to_string());
+    let register = t.write(
+        "register.tsv",
+        &format!("{HEADER}x\tstep * of *\tmissing\tused\tBig Brother\t2026-12-02\n*\tregion:title/Locust *\twords\tdead\tBig Brother\t2026-12-02\n*\tbehaviour:running-elsewhere\tbehaviour\tw\tBig Brother\t2026-11-30\n"),
+    );
+    let out = run(
+        "parity-compare.mjs",
+        &["--rust", rust.to_str().unwrap(), "--electron", dom.to_str().unwrap(), "--scene", "x", "--register", register.to_str().unwrap()],
+        &[],
+    );
+    let text = said(&out);
+    assert!(out.status.success(), "{text}");
+    assert!(
+        text.contains("WARNING: register row differences.tsv:3 approves nothing in the 1 scene(s) compared (x): *\tregion:title/Locust *\twords"),
+        "{text}"
+    );
+    assert_eq!(text.matches("WARNING").count(), 1, "the used row and the behaviour row are not dead: {text}");
+    // The ratchet warns the same, and still passes: a dead row is a warning, not a failure.
+    let rows = std::fs::read_to_string(&register).unwrap();
+    let list = json!({"x": [mm("x", "missing", "step 2 of 3", json!(null))]});
+    let (code, out) = ratchet_with(list.clone(), list, Some(&rows), Some(&rows), &[]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("WARNING: register row differences.tsv:3 approves nothing"), "{out}");
+    assert_eq!(out.matches("WARNING").count(), 1, "{out}");
 }
 
 /* ---------------------------------------------------------------- part 2: the register ----------------------- */
@@ -483,6 +661,32 @@ fn a_register_row_approves_by_scene_element_and_difference() {
 }
 
 #[test]
+fn a_region_scoped_row_approves_its_subject_inside_that_region_only() {
+    // Fix 3 (Big Brother's harness review): a subject glob applied in every region, and `region:X` approves every
+    // mismatch of its kinds there. `region:NAME/<glob>` ties the glob to one region.
+    let out = js(
+        "const rows = c.parseRegister(input.tsv).rows; const m = (kind, subject, region) => ({scene: 'settings', kind, subject, region});\
+         return [m('words', 'Locust 0.883.0', 'title'), m('words', 'Locust 0.883.0', 'header'), m('words', 'Send button', 'title'),\
+           m('moved', 'Locust 0.883.0', 'title'), m('words', 'Anything at all', 'header'), m('words', 'Codec', 'content')]\
+           .map((x) => c.approvedBy(x, rows)?.line ?? null)",
+        json!({"tsv": format!("{HEADER}*\tregion:title/Locust *\twords\tw\tBig Brother\t2026-12-02\n*\tregion:header\twords\tw\tBig Brother\t2026-12-02\n")}),
+    );
+    // Title words only in the title; the header row alone approves any words in the header: it is wide.
+    assert_eq!(out, json!([2, 3, null, null, 3, null]));
+    let bad = js(
+        "return input.map((t) => c.parseRegister(t).errors)",
+        json!([
+            format!("{HEADER}x\tregion:nowhere/Locust *\twords\tw\tColin\t2026-12-02\n"),
+            format!("{HEADER}x\tregion:title/\twords\tw\tColin\t2026-12-02\n"),
+            format!("{HEADER}x\tregion:title/Locust *\twords\tw\tColin\t2026-12-02\n"),
+        ]),
+    );
+    assert_eq!(bad[0].as_array().unwrap().len(), 1, "{bad}");
+    assert_eq!(bad[1].as_array().unwrap().len(), 1, "{bad}");
+    assert_eq!(bad[2], json!([]));
+}
+
+#[test]
 fn a_malformed_register_is_an_error_never_a_skipped_row() {
     let bad = js(
         "return input.map((t) => c.parseRegister(t).errors.length)",
@@ -537,12 +741,11 @@ fn ratchet_with(
         "--register".to_owned(),
         head_reg.display().to_string(),
     ];
-    if let Some(text) = base_register {
-        args.extend([
-            "--base-register".to_owned(),
-            t.write("base.tsv", text).display().to_string(),
-        ]);
-    }
+    // The base's register is always named: the command never falls back to HEAD's own (fix 2).
+    args.extend([
+        "--base-register".to_owned(),
+        t.write("base.tsv", base_register.unwrap_or(HEADER)).display().to_string(),
+    ]);
     let args: Vec<&str> = args.iter().map(|a| a.as_str()).collect();
     let out = run("parity-ratchet.mjs", &args, env);
     (out.status.code().unwrap_or(-1), said(&out))
@@ -589,6 +792,32 @@ fn a_mismatch_that_gets_worse_is_new() {
     assert_eq!(ratchet(colour("#8b9190ff"), colour("#d9775cff")).0, 1);
     let words = |w: &str| json!({"x": [mm("x", "words", "Send button", json!([w]))]});
     assert_eq!(ratchet(words("Boot screen"), words("Something else")).0, 1);
+}
+
+#[test]
+fn a_move_is_judged_signed_and_a_fixed_shift_is_one_item_getting_better() {
+    // Fix 1: noWorse read |head| <= |base| + 2, so an element 30 px low that jumped to 30 px high (a 60 px move) passed.
+    let moved = |v: f64| json!({"x": [mm("x", "moved", "Team", json!([0.0, v]))]});
+    let (code, out) = ratchet(moved(-30.0), moved(30.0));
+    assert_eq!(code, 1, "a -30 px element jumping to +30 is worse: {out}");
+    assert_eq!(ratchet(moved(-30.0), moved(-29.0)).0, 0, "within 2 px of the base's own residual");
+    assert_eq!(ratchet(moved(-30.0), moved(-1.5)).0, 0, "within 2 px of zero");
+    assert_eq!(ratchet(moved(-30.0), moved(-20.0)).0, 1, "neither: it moved 10 px");
+    // A region's shift: no farther from zero, and not flipped to the other side.
+    let shifted = |v: f64| {
+        let mut m = mm("x", "shifted", "region:content", json!([0.0, v]));
+        m["id"] = json!("x|shifted|region:content|1");
+        json!({"x": [m]})
+    };
+    assert_eq!(ratchet(shifted(30.0), shifted(12.0)).0, 0, "nearer zero");
+    let (code, out) = ratchet(shifted(30.0), shifted(-30.0));
+    assert_eq!(code, 1, "flipped: {out}");
+    assert_eq!(ratchet(shifted(30.0), shifted(31.0)).0, 1, "farther");
+    assert_eq!(ratchet(shifted(30.0), shifted(-3.0)).0, 1, "flipped, even nearer zero");
+    // Fixing the 30 px source: the shift is gone and nothing is new.
+    let (code, out) = ratchet(shifted(30.0), json!({"x": []}));
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("0 new, 1 gone"), "{out}");
 }
 
 #[test]
@@ -645,6 +874,58 @@ fn a_register_row_a_lane_writes_is_refused_and_not_applied() {
 }
 
 #[test]
+fn the_ratchet_takes_the_base_register_from_the_base_and_never_from_head() {
+    // Fix 2 (Big Brother's harness review): with --base-ref optional, a run without it applied HEAD's rows as the base's,
+    // so a row a lane added approved its own mismatch silently. With neither option the base is HEAD's merge-base with
+    // stopbanning/exec/native-engine; with no base to be found the run fails.
+    let (repo, native, git) = small_repo();
+    std::fs::write(native.join("parity/differences.tsv"), HEADER).unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "base"]);
+    git(&["update-ref", "refs/remotes/stopbanning/exec/native-engine", "HEAD"]);
+    let row = format!("{HEADER}x\tstep 2 of 3\tmissing\tw\tBig Brother\t2026-12-02\n");
+    std::fs::write(native.join("parity/differences.tsv"), &row).unwrap();
+    git(&["commit", "-qam", "a lane writes a row"]);
+    let results = Temp::new();
+    results.write("base/x.mismatches.json", &result("x", json!([])));
+    results.write(
+        "head/x.mismatches.json",
+        &result("x", json!([mm("x", "missing", "step 2 of 3", json!(null))])),
+    );
+    let ratchet = |extra: &[&str]| {
+        let out = Command::new("node")
+            .arg(native.join("scripts/parity-ratchet.mjs"))
+            .args(["--base", results.0.join("base").to_str().unwrap(), "--head", results.0.join("head").to_str().unwrap()])
+            .args(extra)
+            .current_dir(&native)
+            .env_remove("PARITY_REGISTER_APPROVED")
+            .output()
+            .unwrap();
+        (out.status.code(), said(&out))
+    };
+    let (code, out) = ratchet(&[]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.contains("(merge-base with stopbanning/exec/native-engine)")
+            && out.contains("REGISTER: 1 row(s) added or changed without an approval")
+            && out.contains("NEW: x\tcontent\tmissing\tstep 2 of 3"),
+        "the merge-base's rows applied, not HEAD's: {out}"
+    );
+    let (code, out) = ratchet(&["--base-ref", "HEAD~1"]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("NEW: x"), "{out}");
+    // No base to be found: the run itself fails, never HEAD's register in its place.
+    git(&["update-ref", "-d", "refs/remotes/stopbanning/exec/native-engine"]);
+    let (code, out) = ratchet(&[]);
+    assert_eq!(code, Some(2), "{out}");
+    assert!(out.contains("pass --base-ref REF or --base-register TSV"), "{out}");
+    let (code, out) = ratchet(&["--base-ref", "no-such-ref"]);
+    assert_eq!(code, Some(2), "{out}");
+    assert!(out.contains("base no-such-ref is not a commit here"), "{out}");
+    drop(repo);
+}
+
+#[test]
 fn results_drawn_against_another_referee_are_refused() {
     let t = Temp::new();
     t.write(
@@ -659,70 +940,18 @@ fn results_drawn_against_another_referee_are_refused() {
             t.0.join("base").to_str().unwrap(),
             "--head",
             t.0.join("head").to_str().unwrap(),
+            "--base-register",
+            t.write("base.tsv", HEADER).to_str().unwrap(),
         ],
         &[],
     );
     assert_eq!(out.status.code(), Some(2), "{}", said(&out));
+    assert!(said(&out).contains("not the referee"), "{}", said(&out));
 }
 
-/* ---------------------------------------------------------------- part 5: a picture commit is a parity event -- */
-
-#[test]
-fn a_changed_pin_must_match_electron_or_be_approved() {
-    let out = js(
-        "const rows = c.parseRegister(input.reg).rows;\
-         return p.judge(['settings', 'people', 'kit', 'empty'], {settings: input.open, people: input.approved, kit: []}, rows, ['settings', 'people', 'empty'])\
-           .map((v) => [v.scene, v.ok, v.open.length])",
-        json!({
-            "reg": format!("{HEADER}people\tregion:title\twords\tw\tColin\t2026-12-02\n"),
-            "open": [{"scene": "settings", "kind": "words", "region": "content", "subject": "Send button"}],
-            "approved": [{"scene": "people", "kind": "words", "region": "title", "subject": "Locust 0.883.0"}],
-        }),
-    );
-    // settings: open mismatch; people: all approved; kit: no Electron twin; empty: no compare.
-    assert_eq!(
-        out,
-        json!([
-            ["settings", false, 1],
-            ["people", true, 0],
-            ["kit", false, 0],
-            ["empty", false, 0]
-        ])
-    );
-    let picked = js(
-        "return p.pinnedPictures(input)",
-        json!([
-            "apps/native/pictures/settings.png",
-            "apps/native/pictures/electron/settings.png",
-            "apps/native/pictures/README.md",
-            "apps/native/pictures/settings.new.png",
-            "apps/native/pictures/thread-rich-light.png"
-        ]),
-    );
-    assert_eq!(picked, json!(["settings", "thread-rich-light"]));
-}
-
-#[test]
-fn the_commit_that_pinned_boot_screen_into_settings_would_have_been_stopped() {
-    // f90ae91ea pinned settings.png while Appearance showed Boot screen where Electron has Send button (Big Brother's
-    // review, "How today's three slipped through"). Its compare (this harness's first run on that scene) fails it.
-    let t = Temp::new();
-    let boot = json!([{"scene": "settings", "kind": "words", "region": "content", "subject": "Send button", "detail": "Rust: Boot screen", "id": "settings|words|Send button|1"}]);
-    for scene in ["settings", "settings-light", "people", "people-light"] {
-        t.write(
-            &format!("{scene}.mismatches.json"),
-            &result(
-                scene,
-                if scene == "settings" {
-                    boot.clone()
-                } else {
-                    json!([])
-                },
-            ),
-        );
-    }
-    // CI checks out one commit, so f90ae91ea is not there to diff: replay its change in a small repo instead. It
-    // re-pinned the four settings and people pictures; the scripts and register are this checkout's own.
+/// A small git repository holding this checkout's parity scripts and register at apps/native, for the commands that read
+/// git (the ratchet's base register, the picture check's commits). Returns it, its apps/native and a git runner.
+fn small_repo() -> (Temp, PathBuf, impl Fn(&[&str]) -> String) {
     let repo = Temp::new();
     let native = repo.0.join("apps/native");
     for dir in ["scripts", "parity", "pictures"] {
@@ -741,42 +970,143 @@ fn the_commit_that_pinned_boot_screen_into_settings_would_have_been_stopped() {
         native.join("parity/differences.tsv"),
     )
     .unwrap();
-    let git = |args: &[&str]| {
+    let root = repo.0.clone();
+    let git = move |args: &[&str]| {
         let out = Command::new("git")
-            .args(["-c", "user.email=t@t", "-c", "user.name=t"])
+            .args(["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"])
             .args(args)
-            .current_dir(&repo.0)
+            .current_dir(&root)
             .output()
             .unwrap();
         assert!(out.status.success(), "git {args:?}: {}", said(&out));
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
     };
-    let pictures = ["settings", "settings-light", "people", "people-light"];
     git(&["init", "-q"]);
+    (repo, native, git)
+}
+
+/* ---------------------------------------------------------------- part 5: a picture commit is a parity event -- */
+
+#[test]
+fn a_re_pin_passes_the_ratchet_against_the_base_carries_its_compare_and_is_zero_open_once_judged() {
+    // Fix 7 (Big Brother's harness review, Q4): a re-pin passes when its scene passes the ratchet against the base (no
+    // new id, none worse) and the commit carries the compare; a scene in parity/judged.tsv must be zero-open.
+    let out = js(
+        "const rows = c.parseRegister(input.reg).rows; const twins = ['settings', 'people', 'empty', 'thread-rich', 'thread-plan'];\
+         const carried = {settings: {open: 1}, people: {open: 0}, 'thread-rich': {open: 2}, 'thread-plan': {open: 1}, empty: {open: 1}};\
+         const ok = (judged, carriedHere) => p.judge(['settings', 'people', 'kit', 'empty', 'thread-rich', 'thread-plan'], input, rows, twins, judged, carriedHere)\
+           .map((v) => [v.scene, v.ok, v.open.length, v.failures.length]);\
+         return [ok([], carried), ok(['settings', 'people'], carried), ok([], {...carried, settings: undefined, people: {open: 3}})]",
+        json!({
+            "reg": format!("{HEADER}people\tregion:title/Locust *\twords\tw\tColin\t2026-12-02\n"),
+            "base": {
+                "settings": [mm("settings", "words", "Send button", json!(["Boot screen"]))],
+                "people": [],
+                "thread-rich": [mm("thread-rich", "moved", "Team", json!([0.0, 3.0]))],
+                "thread-plan": [],
+            },
+            "head": {
+                "settings": [mm("settings", "words", "Send button", json!(["Boot screen"]))],
+                "people": [{"scene": "people", "kind": "words", "region": "title", "subject": "Locust 0.883.0", "id": "people|words|Locust 0.883.0|1"}],
+                "empty": [mm("empty", "moved", "Team", json!([0.0, 3.0]))],
+                "thread-rich": [mm("thread-rich", "moved", "Team", json!([0.0, 9.0])), mm("thread-rich", "missing", "Codec", json!(null))],
+                "thread-plan": [mm("thread-plan", "missing", "step 2 of 3", json!(null))],
+            },
+        }),
+    );
+    assert_eq!(
+        out[0],
+        json!([
+            ["settings", true, 1, 0],    // the base had it: the re-pin adds nothing
+            ["people", true, 0, 0],      // approved by a register row
+            ["kit", false, 0, 0],        // no Electron twin
+            ["empty", false, 0, 0],      // no compare on the base
+            ["thread-rich", false, 2, 2], // a move 6 px worse and a new missing
+            ["thread-plan", false, 1, 1]  // new against the base
+        ]),
+        "{out}"
+    );
+    // Once re-judged, open mismatches fail even when the base had them.
+    assert_eq!(out[1][0], json!(["settings", false, 1, 0]), "{out}");
+    assert_eq!(out[1][1], json!(["people", true, 0, 0]), "{out}");
+    // The commit must carry the compare, with the count this check finds.
+    assert_eq!(out[2][0], json!(["settings", false, 1, 0]), "{out}");
+    assert_eq!(out[2][1], json!(["people", false, 0, 0]), "{out}");
+    let picked = js(
+        "return p.pinnedPictures(input)",
+        json!([
+            "apps/native/pictures/settings.png",
+            "apps/native/pictures/electron/settings.png",
+            "apps/native/pictures/README.md",
+            "apps/native/pictures/settings.new.png",
+            "apps/native/pictures/thread-rich-light.png"
+        ]),
+    );
+    assert_eq!(picked, json!(["settings", "thread-rich-light"]));
+    // The judged list in the tree reads cleanly; no scene has been re-judged yet.
+    let judged = js("return p.parseJudged(input)", json!(std::fs::read_to_string(Path::new(NATIVE).join("parity/judged.tsv")).unwrap()));
+    assert_eq!(judged, json!({"scenes": [], "errors": []}));
+}
+
+#[test]
+fn the_commit_that_pinned_boot_screen_into_settings_would_have_been_stopped() {
+    // f90ae91ea pinned settings.png while Appearance showed Boot screen where Electron has Send button (Big Brother's
+    // review, "How today's three slipped through"). Its body named the difference in prose and carried no compare, so
+    // the re-pin rule stops it; and once settings is re-judged, the Boot screen row alone stops it even with a compare.
+    let t = Temp::new();
+    let boot = json!([{"scene": "settings", "kind": "words", "region": "content", "subject": "Send button", "detail": "Rust: Boot screen", "measure": ["Boot screen"], "id": "settings|words|Send button|1"}]);
+    for side in ["base", "head"] {
+        for scene in ["settings", "settings-light", "people", "people-light"] {
+            t.write(
+                &format!("{side}/{scene}.mismatches.json"),
+                &result(scene, if scene == "settings" { boot.clone() } else { json!([]) }),
+            );
+        }
+    }
+    // CI checks out one commit, so f90ae91ea is not there to diff: replay its change in a small repo instead. It
+    // re-pinned the four settings and people pictures; the scripts and register are this checkout's own.
+    let (_repo, native, git) = small_repo();
+    let pictures = ["settings", "settings-light", "people", "people-light"];
     for scene in pictures {
         std::fs::write(native.join(format!("pictures/{scene}.png")), b"before").unwrap();
     }
     git(&["add", "."]);
     git(&["commit", "-q", "-m", "before"]);
-    for scene in pictures {
-        std::fs::write(native.join(format!("pictures/{scene}.png")), b"after").unwrap();
-    }
-    git(&["commit", "-qam", "pin"]);
-    let out = Command::new("node")
-        .arg(native.join("scripts/parity-pictures.mjs"))
-        .args(["--commit", "HEAD", "--results", t.0.to_str().unwrap()])
-        .current_dir(&native)
-        .env_remove("PARITY_REGISTER_APPROVED")
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(1), "{}", said(&out));
-    let text = said(&out);
+    let pin = |body: &str, judged: Option<&str>| {
+        for scene in pictures {
+            std::fs::write(native.join(format!("pictures/{scene}.png")), format!("after {body}")).unwrap();
+        }
+        if let Some(j) = judged {
+            std::fs::write(native.join("parity/judged.tsv"), j).unwrap();
+        }
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", body]);
+        let out = Command::new("node")
+            .arg(native.join("scripts/parity-pictures.mjs"))
+            .args(["--commit", "HEAD", "--base-results", t.0.join("base").to_str().unwrap(), "--results", t.0.join("head").to_str().unwrap()])
+            .current_dir(&native)
+            .env_remove("PARITY_REGISTER_APPROVED")
+            .output()
+            .unwrap();
+        (out.status.code(), said(&out))
+    };
+    let (code, text) = pin("Pin settings and people. Boot screen against Electron's Send button card is logged in the port plan.", None);
+    assert_eq!(code, Some(1), "{text}");
     assert!(
-        text.contains("FAIL: settings: 1 mismatch(es)")
-            && text.contains("Send button\tRust: Boot screen"),
+        text.contains("FAIL: settings: the commit does not carry the compare") && text.contains("FAIL: people: the commit does not carry the compare"),
         "{text}"
     );
+    // The same pin carrying its compare passes the ratchet: the Boot screen row was already on the base.
+    let carried = "Pin settings and people.\n\ncompare: settings 1 open, 0 approved\ncompare: settings-light 0 open, 0 approved\ncompare: people 0 open, 0 approved\ncompare: people-light 0 open, 0 approved";
+    let (code, text) = pin(carried, None);
+    assert_eq!(code, Some(0), "{text}");
+    // Once settings is re-judged, it must be zero-open: the Boot screen row stops the pin.
+    let (code, text) = pin(&format!("{carried}\n"), Some("scene\tdate\nsettings\t2026-12-03\n"));
+    assert_eq!(code, Some(1), "{text}");
     assert!(
-        text.contains("ok: people:") && text.contains("ok: settings-light:"),
+        text.contains("FAIL: settings: re-judged (parity/judged.tsv), so it must have no open mismatch: 1 open")
+            && text.contains("open: content\twords\tSend button\tRust: Boot screen")
+            && text.contains("ok: people:"),
         "{text}"
     );
     // A range with no picture in it has nothing to judge.

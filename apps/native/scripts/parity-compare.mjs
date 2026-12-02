@@ -15,9 +15,20 @@
 // when both sides have some left over in different regions, that is reported as "ambiguous", never guessed. Then an
 // element left over on one side and one left over on the other at the same place in the same region are one
 // "words" mismatch (different words in one spot), not a missing plus an extra. Elements with no words are matched by
-// KEYED (Rust key -> CSS selector) only: the map grows scene by scene.
+// KEYED (Rust key -> CSS selector), and the rest by their label (Big Brother's harness review, fix 4): a Rust element
+// with a `label`, no words of its own and none under it, against an Electron element with that aria-label (or title)
+// and no words (subject `label:LABEL`; buttons with words are already anchored by them). Their box is compared as a
+// keyed element's is. Where Electron draws a ring on one (a border, outline or spread shadow: the selected face's
+// focus edge), that ring is its own element, `ring:LABEL`, and Rust's twin is a border on the labelled element. The Rust
+// tree carries no border today (Rune's tree_json leaves ElementInfo.border out), so every Electron ring reads `missing`
+// until it does; the detail says so.
 //
-// WHAT IS MEASURED per matched pair, against REGION_RULES:
+// SHIFTS FIRST. Each region's matched elements (words, keyed and labelled) give a median offset; where an axis of it is
+// beyond the region's `box` (and the region has at least SHIFT_MIN matched elements), the region gets one `shifted` item
+// and every pair in it is measured after that offset is taken out. One offset high on a screen is then one item, not
+// every line under it.
+//
+// WHAT IS MEASURED per matched pair (after its region's shift), against REGION_RULES:
 //  - position: the words' anchor (left edge, centre or right edge, as the Electron text is aligned) and vertical centre,
 //    within `box` px. Text boxes are compared by anchor, not by their four edges: Rune gives a label the width its row
 //    allots and the line's height, where the DOM range is the words' own ink box, so a 742 px Rust step row and its 123 px
@@ -27,7 +38,7 @@
 //  - text colour, each channel within `colour` levels (skipped when Electron's is fully transparent: gradient words
 //    such as the working shimmer draw through background-clip, so the DOM colour is not what shows);
 //  - the ground behind the words (or a keyed element's own fill), every background from the first opaque one down,
-//    laid over each other, within `colour` levels, except where the region masks it (ground: false).
+//    laid over each other, within `colour` levels, except where the region masks it (REGION_RULES, `fallback`).
 // No font family or size check: the Rust tree has no font field (left to the eye).
 
 import { spawnSync } from 'node:child_process'
@@ -58,19 +69,24 @@ export const KEYED = {
  * 1x (Rune draws a ring inside the box where CSS draws it outside, 1 px a side), colours within 8 levels a channel (the
  * pins' own tolerance). Tuned against the 8 locked scenes on 2 Dec (notes/PICTURES.md, "The element compare"): matched
  * words sit within 2 px or far outside it, so 2 stays.
- * The ground is masked in the title bar, the sidebar and its foot: the hidden Electron window cannot draw the window's
- * vibrancy, so those grounds always differ, and a region that is always red teaches everyone to ignore red.
+ * The ground in the title bar, the sidebar and its foot is `fallback` (Big Brother's harness review, fix 5): masked only
+ * where Electron's ground fell back to the theme ground, no background of the page's own under the words, because the
+ * hidden Electron window cannot draw the window's vibrancy there and a region always red teaches everyone to ignore red.
+ * Where the page draws its own ground it is compared: an opaque one as it is, and translucent ones over the fallback (a
+ * selected row's fill; not the region's own wash, WASH) laid over the Rust region's own ground (groundAgainst), so a
+ * missing selection fill is caught.
+ * A dump without groundFallback (drawn before it existed) is masked there as it was.
  */
 export const REGION_RULES = {
-  title: { box: 2, colour: 8, ground: false },
-  sidebar: { box: 2, colour: 8, ground: false },
-  foot: { box: 2, colour: 8, ground: false },
+  title: { box: 2, colour: 8, ground: 'fallback' },
+  sidebar: { box: 2, colour: 8, ground: 'fallback' },
+  foot: { box: 2, colour: 8, ground: 'fallback' },
   header: { box: 2, colour: 8, ground: true },
   content: { box: 2, colour: 8, ground: true },
   composer: { box: 2, colour: 8, ground: true }
 }
 export const REGIONS = Object.keys(REGION_RULES)
-export const KINDS = ['missing', 'extra', 'words', 'ambiguous', 'moved', 'resized', 'text-colour', 'ground', 'fill']
+export const KINDS = ['shifted', 'missing', 'extra', 'words', 'ambiguous', 'moved', 'resized', 'text-colour', 'ground', 'fill']
 /** A register row may also approve a difference the pictures cannot show (a hover, a state over time): `behaviour`. */
 export const REGISTER_KINDS = [...KINDS, 'behaviour']
 
@@ -114,11 +130,15 @@ export function electronItems (dom) {
   const out = []
   for (const e of dom.elements ?? []) {
     const item = { side: 'electron', kind: e.kind, rect: e.rect, region: electronRegion(e.where), where: e.where }
+    if (e.groundFallback !== undefined) Object.assign(item, { groundFallback: e.groundFallback, groundLayers: e.groundLayers ?? [] })
     if (e.kind === 'text') Object.assign(item, { text: fold(e.text), color: e.color, ground: e.ground, align: e.align ?? 'left' })
     else if (e.kind === 'keyed') Object.assign(item, { key: e.key, fill: e.fill, ground: e.ground })
+    else if (e.kind === 'labelled') Object.assign(item, { label: fold(e.label), fill: e.fill, ground: e.ground })
     else continue
     if (item.kind === 'text' && !item.text) continue
+    if (item.kind === 'labelled' && !item.label) continue
     out.push(item)
+    if (item.kind === 'labelled' && e.ring) out.push({ ...item, kind: 'ring', ring: e.ring })
   }
   return out
 }
@@ -192,15 +212,36 @@ export function rustItems (tree, keyed = KEYED) {
   }
   const keyOf = new Set(Object.keys(keyed))
   const keyedHere = (e) => e.key && keyOf.has(e.key) && (!keyed[e.key].role || keyed[e.key].role === e.role)
+  const visible = elements.filter(shown)
+  // An element with words under it is anchored by them: the label pass is for elements with no words at all.
+  const worded = visible.filter((e) => fold(e.text)).map((e) => e.path + '/')
+  const wordsUnder = (e) => worded.some((p) => p.startsWith(e.path + '/'))
+  const ringOf = (e) => {
+    const c = channels(e.border)
+    return c && c[3] > 0 && e.borderWidth > 0 ? { color: e.border, width: e.borderWidth } : undefined
+  }
+  // The ground of the region's own root (the title bar, the sidebar): Rust's stand-in for the vibrancy Electron's
+  // hidden window cannot draw, under which a translucent Electron fill is laid (groundAgainst).
+  const ROOTS = { title: 'titlebar', sidebar: 'sidebar', foot: 'sidebar' }
+  const regionGround = (e, region) => {
+    const root = ROOTS[region] && [e, ...ancestors(e.path)].find((at) => segments(at.path).pop() === ROOTS[region] || at.key === ROOTS[region])
+    return root ? ground(root) : undefined
+  }
   const out = []
-  for (const e of elements) {
-    if (!shown(e)) continue
+  out.bordersKnown = elements.some((e) => 'border' in e)
+  for (const e of visible) {
     const region = rustRegion(e.path, headerRoot)
+    const under = regionGround(e, region)
     if (fold(e.text)) {
-      out.push({ side: 'rust', kind: 'text', text: fold(e.text), rect: e.rect, color: e.color, ground: ground(e), surface: surface(e), region, path: e.path })
+      out.push({ side: 'rust', kind: 'text', text: fold(e.text), rect: e.rect, color: e.color, ground: ground(e), ...(under ? { regionGround: under } : {}), surface: surface(e), region, path: e.path })
     }
     if (keyedHere(e)) {
-      out.push({ side: 'rust', kind: 'keyed', key: e.key, rect: e.rect, fill: e.fill, ground: ground(e), surface: surface(e), region, path: e.path })
+      out.push({ side: 'rust', kind: 'keyed', key: e.key, rect: e.rect, fill: e.fill, ground: ground(e), ...(under ? { regionGround: under } : {}), surface: surface(e), region, path: e.path })
+    } else if (fold(e.label) && !fold(e.text) && !wordsUnder(e)) {
+      const item = { side: 'rust', kind: 'labelled', label: fold(e.label), rect: e.rect, fill: e.fill, ground: ground(e), ...(under ? { regionGround: under } : {}), surface: surface(e), region, path: e.path }
+      out.push(item)
+      const ring = ringOf(e)
+      if (ring) out.push({ ...item, kind: 'ring', ring })
     }
   }
   return out
@@ -211,7 +252,8 @@ export function rustItems (tree, keyed = KEYED) {
 const centreY = (r) => r[1] + r[3] / 2
 const readingOrder = (a, b) => Math.round(centreY(a.rect) / 4) - Math.round(centreY(b.rect) / 4) || a.rect[0] - b.rect[0]
 const anchorX = (r, align) => align === 'center' ? r[0] + r[2] / 2 : align === 'right' ? r[0] + r[2] : r[0]
-const subjectOf = (item) => item.kind === 'keyed' ? 'key:' + item.key : item.text
+const subjectOf = (item) => item.kind === 'keyed' ? 'key:' + item.key : item.kind === 'labelled' ? 'label:' + item.label
+  : item.kind === 'ring' ? 'ring:' + item.label : item.text
 const brief = (item) => item && { rect: item.rect.map(round), region: item.region, ...(item.color ? { color: item.color } : {}), ...(item.fill ? { fill: item.fill } : {}), ground: item.ground }
 
 function pairUp (rust, electron) {
@@ -260,23 +302,69 @@ const median = (list) => {
 }
 
 /**
- * How far each region's matched words sit from Electron's, as the median of their offsets: one offset high on a screen
+ * How far each region's matched elements sit from Electron's, as the median of their offsets: one offset high on a screen
  * moves every line under it, so the report names the region's shift once (find its source first) and the same-spot
- * pairing below looks for leftovers where the shift puts them.
+ * pairing below looks for leftovers where the shift puts them. Words count by their anchor and vertical centre, keyed
+ * and labelled elements by their top left, as each is measured; rings are their element's, so they are not counted twice.
  */
 export function regionShifts (pairs) {
   const shifts = {}
   for (const region of REGIONS) {
-    const here = pairs.filter(([r, e]) => e.region === region && r.region === region && e.kind === 'text')
+    const here = pairs.filter(([r, e]) => e.region === region && r.region === region && e.kind !== 'ring')
     if (!here.length) continue
+    const offset = ([r, e]) => e.kind === 'text'
+      ? [anchorX(r.rect, e.align) - anchorX(e.rect, e.align), centreY(r.rect) - centreY(e.rect)]
+      : [r.rect[0] - e.rect[0], r.rect[1] - e.rect[1]]
     shifts[region] = {
-      dx: round(median(here.map(([r, e]) => anchorX(r.rect, e.align) - anchorX(e.rect, e.align)))),
-      dy: round(median(here.map(([r, e]) => centreY(r.rect) - centreY(e.rect)))),
+      dx: round(median(here.map((p) => offset(p)[0]))),
+      dy: round(median(here.map((p) => offset(p)[1]))),
       matched: here.length
     }
   }
   return shifts
 }
+
+/** The least matched elements a region needs before its median is a shift: with two, one moved element drags the other. */
+export const SHIFT_MIN = 3
+
+/**
+ * The part of each region's shift the compare takes out (Big Brother's harness review, fix 1): an axis whose median is
+ * beyond the region's `box`, in a region with at least SHIFT_MIN matched elements; 0 otherwise. It is reported once, as the
+ * region's `shifted` item, and every matched pair in the region is measured after it, so a 30 px offset at the top of a
+ * screen is one item, never a cascade of every line under it, and fixing its source is one item getting better.
+ */
+export function takenShifts (shifts) {
+  const out = {}
+  for (const [region, s] of Object.entries(shifts)) {
+    const box = (REGION_RULES[region] ?? REGION_RULES.content).box
+    const axis = (v) => s.matched >= SHIFT_MIN && Math.abs(v) > box ? v : 0
+    out[region] = { dx: axis(s.dx), dy: axis(s.dy) }
+  }
+  return out
+}
+
+/**
+ * The Electron ground a Rust ground is compared with, or undefined where it is masked (REGION_RULES): the region's
+ * `ground: true` compares always; `fallback` masks only where Electron's ground fell back to the theme ground with no
+ * layer of its own (or the dump does not say), and lays its own translucent layers over the Rust region's ground.
+ */
+export function groundAgainst (rule, r, e) {
+  if (rule.ground === true) return e.ground
+  if (rule.ground !== 'fallback' || e.groundFallback === undefined) return undefined
+  if (!e.groundFallback) return e.ground
+  const own = ownLayers(e.groundLayers)
+  if (!own.length) return undefined
+  let g = channels(r.regionGround ?? r.ground)
+  for (const layer of [...own].reverse()) g = over(channels(layer.color), g)
+  return hex(g)
+}
+/**
+ * The translucent layers an element has of its own over the fallback: the shell's, the title bar's and the sidebar's
+ * own wash are left out (Rust's region ground already stands for the vibrancy with its wash), so what is left is a row's
+ * or a button's fill: the selection a mask must not hide.
+ */
+export const WASH = /^lc-(shell|body|titlebar|sidebar)(\.|$)/
+export const ownLayers = (layers) => (layers ?? []).filter((l) => !WASH.test(l.at ?? ''))
 
 /** Words that differ only in their numbers ("0 agents ready", "3 agents ready"): the two made-up states differ there. */
 export const fixtureOnly = (a, b) => a !== b && a.replace(/\d+/g, '#') === b.replace(/\d+/g, '#')
@@ -285,6 +373,7 @@ export const fixtureOnly = (a, b) => a !== b && a.replace(/\d+/g, '#') === b.rep
 export function compare (rust, electron, scene) {
   const { pairs, leftR, leftE, ambiguous } = pairUp(rust, electron)
   const shifts = regionShifts(pairs)
+  const taken = takenShifts(shifts)
   const out = []
   const add = (kind, region, subject, r, e, detail, measure) =>
     out.push({ scene, kind, region, subject, detail, measure, ...(r?.surface ? { surface: r.surface } : {}), rust: brief(r), electron: brief(e) })
@@ -306,22 +395,35 @@ export function compare (rust, electron, scene) {
       if (fixtureOnly(near[0].text, e.text)) out[out.length - 1].fixture = true
     }
   }
-  for (const e of leftE) if (!e.used) add('missing', e.region, subjectOf(e), undefined, e, 'in Electron, not in Rust')
+  const unseenRing = rust.bordersKnown === false ? ' (the Rust tree carries no border, so a ring there cannot be seen)' : ''
+  for (const e of leftE) if (!e.used) add('missing', e.region, subjectOf(e), undefined, e, 'in Electron, not in Rust' + (e.kind === 'ring' ? unseenRing : ''))
   for (const r of leftR) if (!usedR.has(r)) add('extra', r.region, subjectOf(r), r, undefined, 'in Rust, not in Electron')
   for (const a of ambiguous) {
     add('ambiguous', a.region, a.subject, undefined, a.first,
       'repeated words left unpaired: Rust ' + JSON.stringify(a.rust) + ', Electron ' + JSON.stringify(a.electron))
   }
 
+  for (const [region, t] of Object.entries(taken)) {
+    if (!t.dx && !t.dy) continue
+    const s = shifts[region]
+    add('shifted', region, 'region:' + region, undefined, undefined,
+      `Rust's elements sit dx ${s.dx}, dy ${s.dy} from Electron's (median of ${s.matched}): one offset, find its source; every pair here is measured after it`,
+      [t.dx, t.dy])
+  }
+
+  // Every pair is measured after its region's shift is taken out (takenShifts): what is left is the pair's own move.
+  const after = (region) => taken[region] ?? { dx: 0, dy: 0 }
+  const shiftNote = (region) => after(region).dx || after(region).dy ? ` after the region's shift` : ''
   for (const [r, e] of pairs) {
     const region = e.region
     const rule = REGION_RULES[region]
     const subject = subjectOf(e)
+    const off = after(region)
     if (e.kind === 'text') {
-      const dx = anchorX(r.rect, e.align) - anchorX(e.rect, e.align)
-      const dy = centreY(r.rect) - centreY(e.rect)
+      const dx = anchorX(r.rect, e.align) - anchorX(e.rect, e.align) - off.dx
+      const dy = centreY(r.rect) - centreY(e.rect) - off.dy
       if (Math.abs(dx) > rule.box || Math.abs(dy) > rule.box || r.region !== e.region) {
-        add('moved', region, subject, r, e, `dx ${round(dx)}, dy ${round(dy)}` + (r.region !== e.region ? `, Rust in ${r.region}` : ''), [round(dx), round(dy)])
+        add('moved', region, subject, r, e, `dx ${round(dx)}, dy ${round(dy)}${shiftNote(region)}` + (r.region !== e.region ? `, Rust in ${r.region}` : ''), [round(dx), round(dy)])
       }
       const dw = r.rect[2] - e.rect[2]
       if (dw < -rule.box) add('resized', region, subject, r, e, `Rust's words ${round(-dw)} px narrower`, [round(dw), 0])
@@ -329,20 +431,26 @@ export function compare (rust, electron, scene) {
       if (textAlpha > 0 && colourGap(r.color, e.color) > rule.colour) {
         add('text-colour', region, subject, r, e, `Rust ${r.color}, Electron ${e.color}`, [r.color])
       }
+    } else if (e.kind === 'ring') {
+      // The ring's box is its element's (the labelled pair measures it); its colour is what is compared.
+      if (colourGap(r.ring.color, e.ring.color) > rule.colour) add('fill', region, subject, r, e, `ring Rust ${r.ring.color}, Electron ${e.ring.color}`, [r.ring.color])
+      continue
     } else {
       const d = [0, 1, 2, 3].map((i) => r.rect[i] - e.rect[i])
-      if (Math.abs(d[0]) > rule.box || Math.abs(d[1]) > rule.box) add('moved', region, subject, r, e, `dx ${round(d[0])}, dy ${round(d[1])}`, [round(d[0]), round(d[1])])
+      d[0] -= off.dx; d[1] -= off.dy
+      if (Math.abs(d[0]) > rule.box || Math.abs(d[1]) > rule.box) add('moved', region, subject, r, e, `dx ${round(d[0])}, dy ${round(d[1])}${shiftNote(region)}`, [round(d[0]), round(d[1])])
       if (Math.abs(d[2]) > rule.box || Math.abs(d[3]) > rule.box) add('resized', region, subject, r, e, `dw ${round(d[2])}, dh ${round(d[3])}`, [round(d[2]), round(d[3])])
-      if (colourGap(r.fill, e.fill) > rule.colour) add('fill', region, subject, r, e, `Rust ${r.fill}, Electron ${e.fill}`, [r.fill])
+      if (e.kind === 'keyed' && colourGap(r.fill, e.fill) > rule.colour) add('fill', region, subject, r, e, `Rust ${r.fill}, Electron ${e.fill}`, [r.fill])
     }
-    if (rule.ground && colourGap(r.ground, e.ground, false) > rule.colour) {
-      add('ground', region, subject, r, e, `Rust ${r.ground}, Electron ${e.ground}`, [r.ground])
+    const against = groundAgainst(rule, r, e)
+    if (against && colourGap(r.ground, against, false) > rule.colour) {
+      add('ground', region, subject, r, e, `Rust ${r.ground}, Electron ${against}` + (against !== e.ground ? ` (its own ${ownLayers(e.groundLayers).map((l) => l.color + ' at ' + l.at).join(' over ')} over Rust's region ground)` : ''), [r.ground])
     }
   }
 
   // Stable order and identity: the nth mismatch of one kind on one subject in a scene.
   out.sort((a, b) => REGIONS.indexOf(a.region) - REGIONS.indexOf(b.region) || KINDS.indexOf(a.kind) - KINDS.indexOf(b.kind) ||
-    readingOrder({ rect: (a.electron ?? a.rust).rect }, { rect: (b.electron ?? b.rust).rect }))
+    readingOrder({ rect: (a.electron ?? a.rust)?.rect ?? [0, 0, 0, 0] }, { rect: (b.electron ?? b.rust)?.rect ?? [0, 0, 0, 0] }))
   const seen = new Map()
   for (const m of out) {
     const base = [m.scene, m.kind, m.subject].join('|')
@@ -366,7 +474,7 @@ export const REGISTER_PATH = join(dirname(fileURLToPath(import.meta.url)), '..',
 /**
  * apps/native/parity/differences.tsv: tab-separated, the header row first, `#` lines are comments. Each row approves
  * one difference: `scene` a name or a glob (`*`, `thread-*`), `element` the mismatch's subject (its words, `key:NAME`)
- * or `region:NAME` for a whole region, either may be a glob; `difference` one of KINDS, or several joined by `|`;
+ * as a glob, `region:NAME/<glob>` for that subject inside one region, or `region:NAME` for a whole region; `difference` one of KINDS, or several joined by `|`;
  * `decided_by` names Colin or Big Brother; `date` YYYY-MM-DD. Anything else is an error, never a silent skip.
  */
 export function parseRegister (text) {
@@ -388,7 +496,11 @@ export function parseRegister (text) {
     if (kinds.some((k) => !REGISTER_KINDS.includes(k))) errors.push(`line ${n + 1}: difference ${row.difference} is not one of ${REGISTER_KINDS.join(', ')}`)
     if (!/^\d{4}-\d{2}-\d{2}$/.test(row.date)) errors.push(`line ${n + 1}: date ${row.date} is not YYYY-MM-DD`)
     if (!/\b(Colin|Big Brother)\b/.test(row.decided_by)) errors.push(`line ${n + 1}: decided_by must name Colin or Big Brother`)
-    if (row.element.startsWith('region:') && !REGIONS.includes(row.element.slice(7))) errors.push(`line ${n + 1}: no region ${row.element.slice(7)}`)
+    if (row.element.startsWith('region:')) {
+      const { region, glob: within } = regionPattern(row.element)
+      if (!REGIONS.includes(region)) errors.push(`line ${n + 1}: no region ${region}`)
+      if (within === '') errors.push(`line ${n + 1}: ${row.element} has no glob after the /`)
+    }
     rows.push(row)
   })
   if (!header) errors.push('no header row')
@@ -407,9 +519,27 @@ export const sceneMatches = (pattern, scene) => {
   const parts = pattern.split(',').map((p) => p.trim())
   return parts.some((p) => !p.startsWith('!') && glob(p, scene)) && !parts.some((p) => p.startsWith('!') && glob(p.slice(1), scene))
 }
-/** `element`: `region:NAME` (a whole region), `surface:KEY` (on the Rust element of that key), or a glob of the subject. */
-export const elementMatches = (pattern, m) => pattern.startsWith('region:') ? pattern.slice(7) === m.region
-  : pattern.startsWith('surface:') ? glob(pattern.slice(8), m.surface ?? '') : glob(pattern, m.subject)
+/** `region:NAME` or `region:NAME/<glob>` split: { region, glob } (glob undefined for the whole region). */
+export function regionPattern (pattern) {
+  const rest = pattern.slice('region:'.length)
+  const slash = rest.indexOf('/')
+  return slash < 0 ? { region: rest, glob: undefined } : { region: rest.slice(0, slash), glob: rest.slice(slash + 1) }
+}
+/**
+ * `element`:
+ *  - `region:NAME/<glob>`: a subject matching the glob, inside that region only (Big Brother's harness review, fix 3);
+ *  - `region:NAME`: every mismatch of the row's kinds in the whole region. It is wide: it approves whatever lands there
+ *    later, so prefer the scoped form;
+ *  - `surface:KEY`: on the Rust element of that key;
+ *  - anything else: a glob of the subject, in every region.
+ */
+export const elementMatches = (pattern, m) => {
+  if (pattern.startsWith('region:')) {
+    const { region, glob: within } = regionPattern(pattern)
+    return region === m.region && (within === undefined || glob(within, m.subject))
+  }
+  return pattern.startsWith('surface:') ? glob(pattern.slice(8), m.surface ?? '') : glob(pattern, m.subject)
+}
 
 /** The register row that approves a mismatch, or undefined. */
 export function approvedBy (m, rows) {
@@ -425,6 +555,20 @@ export function withRegister (mismatches, rows) {
   return out
 }
 
+/**
+ * The register rows that approve nothing in the results given ({ scene: mismatches, the register applied }): a row that
+ * approves nothing today will one day approve something nobody looked at (Big Brother's harness review, fix 6). Rows
+ * whose every kind is `behaviour` are left out: they approve what no picture shows.
+ */
+export function deadRows (rows, results) {
+  const used = new Set()
+  for (const list of Object.values(results)) for (const m of list) if (m.approved) used.add(m.approved)
+  return rows.filter((row) => !row.difference.split('|').every((k) => k === 'behaviour') && !used.has(`differences.tsv:${row.line}`))
+}
+export const deadRowWarnings = (rows, results) => deadRows(rows, results).map((row) =>
+  `WARNING: register row differences.tsv:${row.line} approves nothing in the ${Object.keys(results).length} scene(s) compared ` +
+  `(${Object.keys(results).sort().join(', ')}): ${row.scene}\t${row.element}\t${row.difference}`)
+
 /* ---------------------------------------------------------------- output --------------------------------------- */
 
 export function summary (mismatches) {
@@ -435,7 +579,7 @@ export function summary (mismatches) {
 
 const cell = (v) => String(v ?? '').replace(/[\t\n]/g, ' ')
 export function toTsv (mismatches) {
-  const lines = Object.entries(mismatches.shifts ?? {}).map(([region, s]) => `# ${region}: Rust's words sit dx ${s.dx}, dy ${s.dy} from Electron's (median of ${s.matched})`)
+  const lines = Object.entries(mismatches.shifts ?? {}).map(([region, s]) => `# ${region}: Rust's elements sit dx ${s.dx}, dy ${s.dy} from Electron's (median of ${s.matched})`)
   lines.push(['region', 'kind', 'subject', 'detail', 'rust_rect', 'electron_rect', 'approved'].join('\t'))
   for (const m of mismatches) {
     lines.push([m.region, m.kind, m.subject, m.detail, m.rust?.rect?.join(','), m.electron?.rect?.join(','), m.approved ?? ''].map(cell).join('\t'))
@@ -492,6 +636,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const out = option('--out') ?? join(dirname(resolve(domPath)), '..', 'compare')
     const result = writeResult(out, scene, withRegister(compareScene(tree, dom, scene), rows))
     console.log(`${scene}: ${result.counts.open} open, ${result.counts.approved} approved ${JSON.stringify(result.counts.byKind)}`)
+    for (const line of deadRowWarnings(rows, { [scene]: result.mismatches })) console.log(line)
   } catch (error) {
     console.error('parity-compare: ' + error.message)
     process.exit(2)

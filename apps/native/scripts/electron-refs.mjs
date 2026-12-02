@@ -38,7 +38,7 @@ import { createRequire } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { KEYED, compareFolder } from './parity-compare.mjs'
+import { KEYED, REGISTER_PATH, compareFolder, deadRowWarnings, readRegister } from './parity-compare.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const NATIVE = resolve(here, '..')
@@ -627,9 +627,13 @@ const visibleText = () => {
  * THE ELEMENT DUMP the compare reads (scripts/parity-compare.mjs), from the page as drawn:
  *  - one text item per element that holds words directly (its inline children folded in, as a line of a paragraph
  *    reads), with the words as shown (text-transform applied), the box of the words themselves, the text colour, the
- *    ground behind them (every background from the first opaque one down, laid over each other) and the alignment;
+ *    ground behind them (every background from the first opaque one down, laid over each other; groundFallback and
+ *    groundLayers when no opaque one was found and the theme ground stood in) and the alignment;
  *  - one keyed item per element of KEYED (Rust key -> its selector) found on the page: elements with no words of their own
- *    (the send button, rings) that the words cannot anchor.
+ *    (the send button, rings) that the words cannot anchor;
+ *  - one labelled item per other element with an aria-label (or a title) and no words (the mic, the face buttons, the
+ *    header's toggles), with its box, fill, ground and, when it draws one, its ring (a border, outline or spread shadow:
+ *    the selected face's focus edge). Form fields are left out: their words are a placeholder or a value.
  * Every colour is #rrggbbaa in sRGB, read back through a canvas, as the Rust tree writes its colours.
  */
 const domElements = (KEYED, themeGround) => {
@@ -648,16 +652,22 @@ const domElements = (KEYED, themeGround) => {
     const a = top[3] / 255
     return [0, 1, 2].map((i) => top[i] * a + under[i] * (1 - a)).concat(255)
   }
-  const ground = (el) => {
-    const layers = []
+  // The ground behind an element, and whether the page drew it: groundFallback is true when no element under it has an
+  // opaque background, so the theme ground stands in for the window's vibrancy the hidden window cannot draw; then
+  // groundLayers holds the translucent backgrounds it does draw over that (a selected row's fill), top first, each with
+  // the lc- classes (or tag) of the element that draws it.
+  const groundOf = (el) => {
+    const layers = [], from = []
     for (let at = el; at; at = at.parentElement) {
       const c = rgba(getComputedStyle(at).backgroundColor)
-      if (c[3] > 0) layers.push(c)
+      if (c[3] > 0) { layers.push(c); from.push(([...at.classList].filter((n) => n.startsWith('lc-')).slice(0, 2).join('.')) || at.tagName.toLowerCase()) }
       if (c[3] === 255) break
     }
-    let g = layers.length && layers[layers.length - 1][3] === 255 ? layers.pop() : rgba(themeGround)
+    const drawn = layers.length > 0 && layers[layers.length - 1][3] === 255
+    const own = drawn ? [] : layers.map((c, i) => ({ color: hex(c), at: from[i] }))
+    let g = drawn ? layers.pop() : rgba(themeGround)
     while (layers.length) g = over(layers.pop(), g)
-    return hex(g)
+    return { ground: hex(g), groundFallback: !drawn, ...(own.length ? { groundLayers: own } : {}) }
   }
   const visibleIn = (el, rects) => {
     if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false
@@ -715,7 +725,7 @@ const domElements = (KEYED, themeGround) => {
     const text = h.parts.join('').replace(/\\s+/g, ' ').trim()
     if (!text || !h.rects.length) continue
     const css = getComputedStyle(holder)
-    items.push({ kind: 'text', text, rect: box(h.rects), color: hex(rgba(h.color)), ground: ground(holder), font: h.font,
+    items.push({ kind: 'text', text, rect: box(h.rects), color: hex(rgba(h.color)), ...groundOf(holder), font: h.font,
       align: ['center', '-webkit-center'].includes(css.textAlign) ? 'center' : ['right', 'end', '-webkit-right'].includes(css.textAlign) ? 'right' : 'left',
       where: where(holder) })
   }
@@ -723,7 +733,28 @@ const domElements = (KEYED, themeGround) => {
     const el = [...document.querySelectorAll(selector)].find((one) => visibleIn(one, [one.getBoundingClientRect()]))
     if (!el) continue
     const r = el.getBoundingClientRect()
-    items.push({ kind: 'keyed', key, rect: box([r]), fill: hex(rgba(getComputedStyle(el).backgroundColor)), ground: ground(el), where: where(el) })
+    items.push({ kind: 'keyed', key, rect: box([r]), fill: hex(rgba(getComputedStyle(el).backgroundColor)), ...groundOf(el), where: where(el) })
+  }
+  const keyedEls = new Set(Object.values(KEYED).flatMap(({ selector }) => [...document.querySelectorAll(selector)]))
+  const ringOf = (css) => {
+    const line = (style, width, color) => {
+      const w = style === 'none' || style === 'hidden' ? 0 : parseFloat(width) || 0
+      const c = rgba(color)
+      return w > 0 && c[3] > 0 ? { color: hex(c), width: w } : undefined
+    }
+    const shadow = /^(rgba?[(][^)]*[)]) 0px 0px 0px ([0-9.]+)px/.exec(css.boxShadow)
+    const spread = shadow && line('solid', shadow[2], shadow[1])
+    return line(css.borderTopStyle, css.borderTopWidth, css.borderTopColor) ?? line(css.outlineStyle, css.outlineWidth, css.outlineColor) ?? spread
+  }
+  for (const el of document.querySelectorAll('[aria-label], [title]')) {
+    if (keyedEls.has(el) || el.closest('script,style,template') || el.matches('input, textarea, select')) continue
+    const label = (el.getAttribute('aria-label') || el.getAttribute('title') || '').replace(/\\s+/g, ' ').trim()
+    if (!label || (el instanceof HTMLElement && el.innerText.trim())) continue
+    const r = el.getBoundingClientRect()
+    if (!visibleIn(el, [r])) continue
+    const css = getComputedStyle(el)
+    const ring = ringOf(css)
+    items.push({ kind: 'labelled', label, rect: box([r]), fill: hex(rgba(css.backgroundColor)), ...groundOf(el), ...(ring ? { ring } : {}), where: where(el) })
   }
   return { viewport: [innerWidth, innerHeight], elements: items }
 }
@@ -894,6 +925,8 @@ if (code === 0 && sheets) {
   for (const [name, { counts }] of Object.entries(compared)) {
     console.log(`compare: ${name} ${counts.open} open, ${counts.approved} approved ${JSON.stringify(counts.byKind)}`)
   }
+  const lists = Object.fromEntries(Object.entries(compared).map(([name, { mismatches }]) => [name, mismatches]))
+  for (const line of deadRowWarnings(readRegister(option('--register') ?? REGISTER_PATH), lists)) console.log(line)
 }
 if (!args.includes('--keep')) await rm(work, { recursive: true, force: true })
 else console.log(`kept ${work}`)
