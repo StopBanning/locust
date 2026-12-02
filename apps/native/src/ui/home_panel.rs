@@ -639,6 +639,8 @@ thread_local! {
 thread_local! {
     /// Each cover bot drawn over a lit body, in order, with whether it wore the plush (a test clears it first).
     pub(super) static COVER_LIT_BODIES: std::cell::RefCell<Vec<(&'static str, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Whether each cover bot drew the face-only shape over its lit body (never the vector bot with its own body).
+    pub(super) static COVER_FACE_SHAPES: std::cell::RefCell<Vec<(&'static str, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 #[cfg(test)]
@@ -1100,6 +1102,8 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
         #[cfg(test)]
         COVER_LIT_BODIES.with(|d| d.borrow_mut().push((mate.key, snap.plush)));
         let shape = crate::look::bots::draw_bot_face_shape(&spec);
+        #[cfg(test)]
+        COVER_FACE_SHAPES.with(|d| d.borrow_mut().push((mate.key, shape == crate::look::bots::draw_bot_face_shape(&spec))));
         let beat_name = if ready { beat.name } else { "still" };
         let floating = ready && mate.floats;
         let mut bot = crate::look::bots::bot_body::lit_bot(&body, rune::canvas(shape).size(size, size), size)
