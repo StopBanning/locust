@@ -678,7 +678,9 @@ pub(super) fn nobodys_conversation_scene(s: &mut State) {
 
 pub(super) fn thread_rich_scene(s: &mut State) {
     ledger_scene(s, true, false);
-    let began = (chrono::Utc::now() - chrono::Duration::seconds(3)).to_rfc3339();
+    // Three seconds before the clock the live row reads (messages::wall_now_ms), so a picture test that pins that
+    // clock always draws "3s", as Electron's thread-rich does.
+    let began = chrono::DateTime::from_timestamp_millis(crate::messages::wall_now_ms() - 3_000).unwrap_or_default().to_rfc3339();
     let mut transcript = ledger::Transcript::default();
     let rows = [
         ("run.started", serde_json::json!({})),
