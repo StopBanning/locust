@@ -29,8 +29,10 @@ const TASK_PAD_X: f32 = 14.0;
 const TASK_PAD_BOTTOM: f32 = 12.0;
 /// `.lc-nextstep__words { gap: 3px }` (shell.css:6995).
 const WORDS_GAP: f32 = 3.0;
-/// `.lc-iconbutton { width: 28px; height: 28px }` (shell.css:17792).
+/// `.lc-iconbutton { width: 28px; height: 28px }` (shell.css:17683-17688 at 3f8b2e0b2).
 const AWAY_SIZE: f32 = 28.0;
+/// `.lc-iconbutton:active:not(:disabled) { transform: scale(0.94) }` (shell.css:267-269 at 3f8b2e0b2).
+const AWAY_PRESSED: f32 = 0.94;
 /// `.lc-nextstep__actions { gap: 6px }` (shell.css:7019).
 const ACTIONS_GAP: f32 = 6.0;
 
@@ -134,8 +136,10 @@ pub(super) fn view(
                     .max_lines(BRIEF_LINES),
             );
 
-        // `.lc-iconbutton` (shell.css:17792): 28 square, no border, muted ×, the strong hover surface;
-        // `.lc-nextstep__away { align-self: start }`.
+        // `.lc-iconbutton` (shell.css:17683-17693 at 3f8b2e0b2): 28 square, no border, muted ×; under the pointer the
+        // strong hover surface and the × in `--lc-text-primary` (:17695-17699), held down it shrinks to 0.94 (`:active`,
+        // :267-269);
+        // `.lc-nextstep__away { align-self: start }`. Its hover words are NextSteps.tsx:49's `title="Put it away"`.
         let away_btn = row()
             .key(format!("next-step-away-{scope}-{idx}"))
             .w(AWAY_SIZE)
@@ -143,9 +147,12 @@ pub(super) fn view(
             .center()
             .radius(l.t.px("radius-button"))
             .hover(l.c("hover-surface-strong"))
+            .hover_group()
+            .press_scale(AWAY_PRESSED)
             .role("button")
             .label(format!("Put away: {}", step.title))
-            .child(text("×").font(WORDS).color(l.c("text-muted")))
+            .help("Put it away")
+            .child(text("×").key(format!("next-step-away-mark-{scope}-{idx}")).font(WORDS).color(l.c("text-muted")).group_color(l.c("text-primary")))
             .on_press(move |s: &mut State| {
                 s.next_steps_gone.insert(away_key.clone());
             });
@@ -256,53 +263,63 @@ mod tests {
         // case: offer no Do it here where the conversation cannot take a turn now
         let idle = thread(false, true);
         assert!(idle.contains("2 suggested tasks") && idle.contains("Do it here"), "{idle}");
-        // Another turn is running: the cards stay, each with its Start, and none offers Do it here.
-        let busy = thread(true, true);
+        // An approval waiting for the person: the cards stay, each with its Start, and none offers Do it here.
+        let busy = thread_with(false, true, |s| s.pending_approval = Some(approval()));
         assert!(busy.contains("2 suggested tasks") && busy.contains("Clean the Linux cache too"), "{busy}");
         assert!(busy.contains("Start") && !busy.contains("Do it here"), "{busy}");
+        // A turn running: Thread.tsx:1853 passes no `nextSteps` and :436 draws nothing, so no card offers it either.
+        let running = thread(true, true);
+        assert!(!running.contains("suggested task") && !running.contains("Do it here"), "{running}");
     }
 
     #[test]
     fn the_window_draws_the_cards_only_once_the_reply_is_whole() {
-        // Electron: `const suggested = message.final || !options.running ? parseNextSteps(message.text) : []`. A reply still
-        // arriving in a running turn shows no cards and never its half-written tags; a whole one, or a turn that is over,
-        // shows them.
+        // Electron: `const suggested = message.final || !options.running ? parseNextSteps(message.text) : []`, and
+        // Thread.tsx:1853 hands the cards nothing to draw while the turn runs (:436). A reply still arriving in a running
+        // turn shows no cards and never its half-written tags; nor does a whole one while its turn goes on; a turn that
+        // is over shows them.
         let arriving = thread(true, false);
         assert!(!arriving.contains("suggested task") && !arriving.contains("locust-next"), "{arriving}");
-        assert!(thread(true, true).contains("2 suggested tasks"));
+        let whole_running = thread(true, true);
+        assert!(!whole_running.contains("suggested task") && !whole_running.contains("locust-next"), "{whole_running}");
+        assert!(thread(false, true).contains("2 suggested tasks"));
         assert!(thread(false, false).contains("2 suggested tasks"), "a turn that is over shows them whatever final says");
     }
 
     #[test]
     fn offer_no_do_it_here_while_a_send_is_in_flight_or_a_card_waits_for_the_person() {
         // NextSteps.tsx: Do it here is this conversation's next turn, so it is not offered where the conversation cannot
-        // take one now: a message already on its way, or an approval waiting for the person's answer.
+        // take one now: a message already on its way, or an approval waiting for the person's answer. A message on its
+        // way is the turn it starts (App.tsx:7176 `running = liveRunIsActive(liveRun)` from the send on), so Thread.tsx:1853
+        // draws no cards at all then.
         let sending = thread_with(false, true, |s| {
             s.flight = Some(Flight { teammate_id: "tm_wren".into(), conversation_id: None, header: None, after_tip: None, message: Some("Go on.".into()) });
         });
-        assert!(sending.contains("2 suggested tasks") && sending.contains("Start") && !sending.contains("Do it here"), "{sending}");
-        let waiting = thread_with(false, true, |s| {
-            s.pending_approval = Some(locust_core::approval::Request {
-                approval_id: "ap_1".into(),
-                mission_id: "m1".into(),
-                runtime: "codex".into(),
-                kind: locust_core::approval::Kind::Command,
-                summary: "Run a command".into(),
-                detail: String::new(),
-                cwd: None,
-                requested_at: String::new(),
-                always_covers: None,
-                always_key: None,
-                data_sent_says: None,
-                reversible_says: None,
-                patch: None,
-                claude_input: None,
-                skippable: false,
-                answer_in: None,
-                questions: Vec::new(),
-            });
-        });
+        assert!(!sending.contains("suggested task") && !sending.contains("Do it here"), "{sending}");
+        let waiting = thread_with(false, true, |s| s.pending_approval = Some(approval()));
         assert!(waiting.contains("2 suggested tasks") && waiting.contains("Start") && !waiting.contains("Do it here"), "{waiting}");
+    }
+
+    fn approval() -> locust_core::approval::Request {
+        locust_core::approval::Request {
+            approval_id: "ap_1".into(),
+            mission_id: "m1".into(),
+            runtime: "codex".into(),
+            kind: locust_core::approval::Kind::Command,
+            summary: "Run a command".into(),
+            detail: String::new(),
+            cwd: None,
+            requested_at: String::new(),
+            always_covers: None,
+            always_key: None,
+            data_sent_says: None,
+            reversible_says: None,
+            patch: None,
+            claude_input: None,
+            skippable: false,
+            answer_in: None,
+            questions: Vec::new(),
+        }
     }
 
     // ---- Row 5 of notes/TYPE-NOTES.md: the card's words, as Electron's stylesheet sets them -----------------------
@@ -393,3 +410,7 @@ mod next_steps_disabled_buttons_tests;
 #[cfg(test)]
 #[path = "next_steps_restore_draft_tests.rs"]
 mod next_steps_restore_draft_tests;
+
+#[cfg(test)]
+#[path = "next_steps_press_tests.rs"]
+mod next_steps_press_tests;

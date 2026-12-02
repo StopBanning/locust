@@ -30,20 +30,23 @@ pub(super) fn aria_label(marker: &ThreadMarker) -> String {
     format!("{prefix}{clock}, {} minutes in", marker.minutes_in)
 }
 
+/// `.lc-timemark` (shell.css:2736-2753 at 3f8b2e0b2): a hairline each side, 12 from the words (`--lc-space-5`), 6 above
+/// and below (`--lc-space-3`); the words muted in the interface's 12, a sentence about the conversation, not machine
+/// output (the later rule at :26075-26080).
 pub(super) fn view(marker: &ThreadMarker, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let line = || el().grow(1.0).h(1.0).fill(l.c("border-hairline"));
     row()
         .w_full()
         .center_y()
-        .gap(16.0)
-        .py(8.0)
+        .gap(l.t.px("space-5"))
+        .py(l.t.px("space-3"))
         .role("separator")
         .label(aria_label(marker))
         .child(line())
         .child(
             text(label_text(marker))
-                .font(l.ty.mono)
+                .font(type_::LABEL)
                 .color(l.c("text-muted")),
         )
         .child(line())
@@ -76,3 +79,7 @@ mod tests {
         assert_eq!(aria_label(&with_day), format!("Sep 23, {clock}, 90 minutes in"));
     }
 }
+
+#[cfg(test)]
+#[path = "time_marker_port_tests.rs"]
+mod time_marker_port_tests;

@@ -601,7 +601,8 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                     && s.flight.is_none()
                     && !s.sending.is_pending()
                     && s.pending_approval.is_none();
-                if let Some(steps_el) = next_steps::view(s, &steps, &scope, can_here, p) {
+                // Thread.tsx:1853 passes no `nextSteps` while a turn is running: the cards come once it is over.
+                if !running && let Some(steps_el) = next_steps::view(s, &steps, &scope, can_here, p) {
                     msg = msg.child(steps_el);
                 }
                 agentline(face, msg)

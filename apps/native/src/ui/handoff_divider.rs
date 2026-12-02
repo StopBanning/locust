@@ -1,8 +1,9 @@
 use super::*;
 
-fn side_name(_runtime: &str, model: Option<&str>, runtime_label: &str) -> String {
+fn side_name(runtime: &str, model: Option<&str>, runtime_label: &str) -> String {
     match model {
-        Some(m) if !m.trim().is_empty() && m != "account-default" => m.to_owned(),
+        // HandoffDivider.tsx `sideName`: the model as a past turn is named (`modelDisplayName`).
+        Some(m) if !m.trim().is_empty() && m != "account-default" => locust_core::teammate_tooltip::model_display_name(runtime, m),
         _ => runtime_label.to_owned(),
     }
 }
@@ -53,41 +54,47 @@ pub(super) fn view(
     );
 
     let said = format!("Handed off from {} to {}", spoken(&from_name, from_label), spoken(&to_name, to_label));
-    let mut header = row()
-        .w_full()
+    // `.lc-handoff__title` (shell.css:15421-15428 at 3f8b2e0b2): the line wraps centred, 4 between lines and 6 between
+    // its parts, muted; the sides, the arrow and the time at the thread's own 13.5 on its 1.55 line.
+    let inherited = type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING);
+    let muted = l.c("text-muted");
+    // `.lc-handoff__side` (:15439-15447): its runtime's mark at 13, then its name at weight 500, 0.4em apart, never
+    // wrapping; titled with the runtime when the name is a model (HandoffDivider.tsx:81,85).
+    let side = |runtime: &str, name: String, label: &str, ink: Color| {
+        let mut words = row().center_y().gap(0.4 * inherited.size);
+        if let Some(mark) = crate::look::controls::agent_mark(&l, runtime, 13.0, ink) {
+            words = words.child(mark);
+        }
+        words = words.child(text(name.clone()).font(rune::TextStyle { weight: 500.0, ..inherited }).color(ink).no_wrap());
+        if name != label { words.help(label.to_owned()) } else { words }
+    };
+    // The receiving side in its brand's colour where it has one (`.lc-handoff__to[data-runtime='claude']`, :15458).
+    let to_ink = if to_rt == "claude" { l.c("mark-claude") } else { l.c("text-primary") };
+    let mut title = row()
+        .key("handoff-title")
+        .flex_wrap()
+        .justify_center()
         .center_y()
-        .gap(6.0)
-        .child(text("Handed off").font(l.ty.label).color(l.c("text-muted")));
-    if let Some(mark) = crate::look::controls::agent_mark(&l, from_rt, 11.0, l.c("text-primary")) {
-        header = header.child(mark);
-    }
-    header = header
-        .child(text(from_name).font(l.ty.label).color(l.c("text-primary")))
-        .child(text("→").font(l.ty.label).color(l.c("text-muted")));
-    if let Some(mark) = crate::look::controls::agent_mark(&l, to_rt, 11.0, l.c("text-primary")) {
-        header = header.child(mark);
-    }
-    header = header.child(text(to_name).font(l.ty.label).color(l.c("text-primary")));
+        .gaps(l.t.px("space-2"), l.t.px("space-3"))
+        // "Handed off" as the thread's other labels are (the group at :25936): the interface's 12 at weight 600, in
+        // secondary, as written.
+        .child(text("Handed off").font(rune::TextStyle { weight: 600.0, ..type_::LABEL }).color(l.c("text-secondary")))
+        .child(side(from_rt, from_name.clone(), from_label, l.c("text-secondary")))
+        .child(text("→").font(inherited).color(muted))
+        .child(side(to_rt, to_name.clone(), to_label, to_ink));
     if !to_meta.created_at.is_empty() {
-        header = header.child(
-            text(format!("· {}", when(&to_meta.created_at, clock_seconds())))
-                .font(l.ty.label)
-                .color(l.c("text-muted")),
-        );
+        title = title.child(text(format!("· {}", when(&to_meta.created_at, clock_seconds()))).font(inherited).color(muted));
     }
-
+    // `.lc-handoff__note` (:15466-15470): muted at `--lc-text-description`, centred with the body.
+    let note = |words: String, ink: Color| text(words).font(type_::BODY).color(ink).wrap().align(rune::Align::Center);
+    // `.lc-handoff__body` (:15411-15419): a column, centred, 4 apart, no wider than 46 of the thread's "0".
     let mut body = col()
-        .w_full()
-        .gap(4.0)
-        .py(8.0)
-        .px(12.0)
-        .radius(8.0)
-        .border(1.0, p.hairline)
-        .fill(l.c("bg-raised"))
-        // HandoffDivider.tsx: a separator, said with every runtime by its name and a model by its runtime.
-        .role("separator")
-        .label(said)
-        .child(header);
+        .key("handoff-body")
+        .center()
+        .gap(l.t.px("space-2"))
+        .max_w(46.0 * rune::text::advance("0", type_::BODY_INHERITED))
+        .shrink()
+        .child(title);
 
     if carried_on {
         let carried_note = match to_meta.carried_on_for.as_deref() {
@@ -99,57 +106,45 @@ pub(super) fn view(
             ),
             _ => format!("{from_label} ran out of its plan, so Locust carried the work on with {to_label}."),
         };
-        body = body.child(
-            text(carried_note)
-                .font(l.ty.body)
-                .color(l.c("text-muted"))
-                .w_full()
-                .wrap(),
-        );
+        body = body.child(note(carried_note, muted));
     }
 
     let unsettled = to_meta.checkpoint_epoch.and_then(|epoch| from_meta?.checkpoint_unsettled.get(&epoch).copied()).unwrap_or(0);
-    let note = if unsettled == 0 {
+    let in_flight = if unsettled == 0 {
         format!("Nothing was in flight, so {to_label} picked up from a clean stop.")
     } else {
         format!("{unsettled} action{} had started and never reported back. {to_label} was told to check {} before building on {}.",
             if unsettled == 1 { "" } else { "s" }, if unsettled == 1 { "it" } else { "them" }, if unsettled == 1 { "it" } else { "them" })
     };
-    body = body.child(
-        text(note)
-            .font(l.ty.body)
-            .color(l.c("text-muted"))
-            .w_full()
-            .wrap(),
-    );
+    body = body.child(note(in_flight, muted));
 
     if !to_meta.omitted_briefing.is_empty() {
-        body = body.child(
-            text(format!(
-                "Left out of the summary to fit: {}.",
-                locust_core::carry_on::left_out_in_words(&to_meta.omitted_briefing)
-            ))
-            .font(l.ty.body)
-            .color(p.amber)
-            .w_full()
-            .wrap(),
-        );
+        // `lc-tone-amber` (HandoffDivider.tsx:113, shell.css:19019): the amber meant for words.
+        body = body.child(note(
+            format!("Left out of the summary to fit: {}.", locust_core::carry_on::left_out_in_words(&to_meta.omitted_briefing)),
+            l.c("amber-text"),
+        ));
     }
 
     if !to_meta.left_out_by_you.is_empty() {
-        body = body.child(
-            text(format!(
-                "You left out {}.",
-                locust_core::carry_on::left_out_in_words(&to_meta.left_out_by_you)
-            ))
-            .font(l.ty.body)
-            .color(l.c("text-muted"))
-            .w_full()
-            .wrap(),
-        );
+        body = body.child(note(format!("You left out {}.", locust_core::carry_on::left_out_in_words(&to_meta.left_out_by_you)), muted));
     }
 
-    Some(body)
+    // `.lc-handoff` (:15389-15396): a hairline either side of the words, 12 from them, 6 above and below; a seam
+    // between two agents' work, not a card (HandoffDivider.tsx, a separator said whole).
+    let rule = || el().grow(1.0).h(1.0).fill(l.c("border-hairline"));
+    Some(
+        row()
+            .w_full()
+            .gap(l.t.px("space-5"))
+            .my(l.t.px("space-3"))
+            .center_y()
+            .role("separator")
+            .label(said)
+            .child(rule())
+            .child(body)
+            .child(rule()),
+    )
 }
 
 /// What the next reply would go to and carry: the key the cached preview was composed for.
@@ -470,3 +465,7 @@ mod tests {
 #[cfg(test)]
 #[path = "handoff_carry_reason_tests.rs"]
 mod handoff_carry_reason_tests;
+
+#[cfg(test)]
+#[path = "handoff_divider_port_tests.rs"]
+mod handoff_divider_port_tests;
