@@ -201,8 +201,12 @@ pub(super) const CLIPBOARD_REFUSED: &str = "The clipboard did not take it, so no
 /// shell.css:23117 at 3f8b2e0b2, inside `.lc-agentline__copy`'s `gap: var(--lc-space-1)`, :23086), and the hover words
 /// "Copy", "Copied" or why nothing was copied (CopyButton.tsx:45).
 pub(super) fn copy_button(feedback: Option<&CopyFeedback>, body: String, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
     let label = copy_label(feedback, &body, Instant::now());
+    copy_button_after_reading_label(label, body, p)
+}
+
+fn copy_button_after_reading_label(label: &'static str, body: String, p: &Palette) -> El {
+    let l = crate::look::controls::Look::new(p.dark);
     let (glyph, said, help) = match label {
         "Copied" => (&crate::look::icons::CHECK, Some(label), "Copied"),
         "Not copied" => (&crate::look::icons::COPY, Some(label), CLIPBOARD_REFUSED),

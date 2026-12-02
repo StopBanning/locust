@@ -56,17 +56,25 @@ fn tsx_quoted(before: &str) -> String {
 
 /// The reply's Copy alone, as a reply's foot draws it, with what the clipboard last said.
 fn drawn(feedback: Option<bool>) -> rune::Runtime<State> {
-    let mut s = State::default();
-    s.copy_feedback = feedback.map(|ok| settle_copy_feedback(BODY, ok, Instant::now()));
+    // The layout cases pin the label, not whether real time on this machine has elapsed.
+    let draw: fn(&State, &mut rune::Cx<State>) -> El = match feedback {
+        Some(true) => |_, _| copy_fixture(copy_button_after_reading_label("Copied", BODY.into(), &Palette::new(true))),
+        Some(false) => |_, _| copy_fixture(copy_button_after_reading_label("Not copied", BODY.into(), &Palette::new(true))),
+        None => |s, _| copy_fixture(copy_button(s.copy_feedback.as_ref(), BODY.into(), &Palette::new(true))),
+    };
     let mut rt = rune::Runtime::with_text(
-        s,
-        |s, _| col().child(row().child(copy_button(s.copy_feedback.as_ref(), BODY.into(), &Palette::new(true)).key("copy"))),
+        State::default(),
+        draw,
         (400.0, 100.0),
         rune::Env::new(true, 1.0),
         rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono")),
     );
     rt.frame(0.0);
     rt
+}
+
+fn copy_fixture(button: El) -> El {
+    col().child(row().child(button.key("copy")))
 }
 
 fn info(rt: &rune::Runtime<State>, key: &str) -> rune::ElementInfo {
