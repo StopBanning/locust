@@ -166,6 +166,25 @@ fn connector_undo_dispatches_only_the_added_commands() {
 }
 
 #[test]
+fn connector_undo_removes_once_when_pressed_twice_or_while_it_is_busy() {
+    // Two presses before the next frame: the second finds the form busy and starts nothing.
+    let (fake, mut rt, landed) = mounted(false, Some(result("rea")));
+    press(&mut rt, "add-connector-undo");
+    press(&mut rt, "add-connector-undo");
+    rt.frame(0.0);
+    landed.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    assert!(poll(&mut rt.state));
+    assert_eq!(*fake.0.lock().unwrap(), [["mcp", "remove", "rea"].to_vec()]);
+    // A form already busy adding: Undo starts nothing and leaves the add's busy mark.
+    let (fake, mut rt, _) = mounted(false, Some(result("rea")));
+    rt.state.connectors.add.busy = Some(Busy::Adding);
+    press(&mut rt, "add-connector-undo");
+    rt.frame(0.0);
+    assert_eq!(rt.state.connectors.add.busy, Some(Busy::Adding));
+    assert!(fake.0.lock().unwrap().is_empty());
+}
+
+#[test]
 fn connector_undo_does_not_remove_the_new_receipt_from_an_old_frame() {
     let (fake, mut rt, _) = mounted(false, Some(result("rea")));
     rt.state.connectors.add.results = Some(result("replacement"));
