@@ -9,6 +9,7 @@ use super::{BotDrawSpec, ViewTransform, draw_size_for, still_snapshot};
 use locust_core::bot_spec::{
     BOT_SHAPES, BotFace, body_color_of, hue_hex, outline_of, parse_svg_subpaths, part_pieces,
 };
+use crate::look::bot_stage::BotSnapshot;
 use std::sync::Arc;
 
 /// `ViewTransform::unmap` with its turn worked out once for a frame: the pose is the same for every pixel, so the
@@ -437,6 +438,79 @@ pub fn body_pose_key(spec: &BotDrawSpec<'_>) -> [u64; 9] {
         f64::from(u8::from(spec.snap.hop)),
     ]
     .map(f64::to_bits)
+}
+
+/// Where a placed body's picture goes this frame (`turned_body`): it is painted for the head's turn alone, and its
+/// place, squash and tilt are the GPU's (`lit_bot_placed`), exactly as `ViewTransform::map` lays a body out.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BodyPlace {
+    /// The shift of the body's centre, in points.
+    pub dx: f32,
+    pub dy: f32,
+    /// The pose's own stretch (the turn's foreshortening is in the picture).
+    pub sx: f32,
+    pub sy: f32,
+    /// The tilt, in radians, about the body's centre.
+    pub roll: f32,
+}
+
+/// How far the head may turn (yaw or pitch, radians) before its body is painted again: the picture's foreshortening
+/// and the sides it shows are off by at most half this, under a tenth of a point at the buddy's size.
+pub const TURN_STEP: f64 = 0.03;
+
+/// The turn a placed body's picture is painted for, in `TURN_STEP`s, and its finish.
+pub fn turn_key(spec: &BotDrawSpec<'_>) -> (i64, i64, bool) {
+    let p = spec.snap.pose;
+    ((p.yaw / TURN_STEP).round() as i64, (p.pitch / TURN_STEP).round() as i64, spec.snap.plush)
+}
+
+/// `spec`'s pose with nothing but the head's turn: what a placed body's picture is painted at.
+pub fn turn_only(spec: &BotDrawSpec<'_>) -> BotSnapshot {
+    let p = spec.snap.pose;
+    let mut snap = spec.snap.clone();
+    snap.pose = locust_core::bot_rig::BotAvatarPose {
+        yaw: p.yaw,
+        pitch: p.pitch,
+        ..locust_core::bot_rig::rest_pose(locust_core::bot_rig::BotAvatarState::Default)
+    };
+    snap.pose.w = p.w;
+    snap.hop = false;
+    snap
+}
+
+/// Where `spec`'s body lands this frame, for a picture painted at `turn_only` (`ViewTransform::map`: stretch, turn,
+/// tilt, then shift; a view unit is a hundredth of the face's size).
+pub fn body_place(spec: &BotDrawSpec<'_>) -> BodyPlace {
+    let vt = view_of(spec);
+    let p = vt.pose;
+    let unit = spec.size / 100.0;
+    BodyPlace {
+        dx: (p.x * 1.1) as f32 * unit,
+        dy: (p.y * 1.1 + vt.y_shift_100) as f32 * unit,
+        sx: p.sx as f32,
+        sy: p.sy as f32,
+        roll: p.roll as f32,
+    }
+}
+
+/// `lit_bot` with the body's picture placed by the GPU (`body_place`): shifted, stretched about its centre and tilted,
+/// at once each frame, so a moving body costs no repaint.
+pub fn lit_bot_placed(body: &rune::Pixels, place: BodyPlace, face: rune::El, size: f32) -> rune::El {
+    let wide = size * BODY_OVERSCAN;
+    let (w, h) = (wide * place.sx, wide * place.sy);
+    rune::el()
+        .size(size, size)
+        .child(
+            rune::el()
+                .key("lit-body")
+                .absolute((size - w) * 0.5 + place.dx, (size - h) * 0.5 + place.dy)
+                .size(w, h)
+                .pixels(body)
+                .rotate(place.roll)
+                .instant_changes()
+                .a11y_hidden(),
+        )
+        .child(face.absolute(0.0, 0.0))
 }
 
 /// A face drawn over its lit body: the body's picture behind, `BODY_OVERSCAN` times the face's `size`, centred; the

@@ -45,20 +45,32 @@ fn runtime(s: State) -> rune::Runtime<State> {
     rt
 }
 
-/// Over 12 s of the stage's clock the ghost's eyes look about (its gaze moves from the first seconds, a live face's,
-/// not only at a moment), and its body moves with it (Electron's tilts and leans), its lit picture following.
+/// Where the ghost's lit body is drawn now: its rect and its tilt.
+fn body_drawn(rt: &rune::Runtime<State>) -> ([f32; 4], f32) {
+    let body = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("lit-body")).expect("the ghost's lit body");
+    (body.rect, rt.presented_pose("lit-body").expect("its pose").rotation())
+}
+
+/// Over 12 s of the stage's clock the ghost's eyes look about and its body moves with the face (Electron's tilts and
+/// bobs), placed by the GPU: its picture is painted again only as the head turns, a few times, not every step.
 fn assert_eyes_live_and_body_holds(rt: &mut rune::Runtime<State>) {
     let mut gazes = Vec::new();
+    let mut places = Vec::new();
     let mut t = 0.0;
-    for _ in 0..12 {
-        t = step(rt, t, 1.0);
+    for _ in 0..24 {
+        t = step(rt, t, 0.5);
         let pose = rt.state.bot_stage.drawn_pose(GHOST_SLOT).expect("a ghost");
         gazes.push(((pose.look_x * 100.0).round(), (pose.look_y * 100.0).round(), (pose.blink_l * 10.0).round()));
+        let (rect, roll) = body_drawn(rt);
+        places.push(((rect[1] * 4.0).round() as i32, (roll * 200.0).round() as i32));
     }
     gazes.dedup();
-    assert!(gazes.len() >= 4, "its eyes moved in at most {} of 12 seconds: {gazes:?}", gazes.len());
+    places.dedup();
+    assert!(gazes.len() >= 4, "its eyes moved in at most {} of 24 looks: {gazes:?}", gazes.len());
+    assert!(places.len() >= 6, "its body moved in at most {} of 24 looks: {places:?}", places.len());
     let warps = rt.state.bot_stage.body_warps(GHOST_SLOT);
-    assert!(warps > 10, "{warps} body warps over 12 s: the body moved with the face");
+    // Every step would be 360; the picture is painted again only as the head turns a step.
+    assert!(warps < 120, "{warps} body paints over 12 s: the GPU moves it, not a repaint each step");
 }
 
 /// Steps the window's clock and the ghost's stage from `from_s` for `span_s`, as the running helper's poll does.
@@ -67,7 +79,10 @@ fn step(rt: &mut rune::Runtime<State>, from_s: f64, span_s: f64) -> f64 {
     let mut t = from_s;
     while t < from_s + span_s {
         rt.frame(1.0 / 30.0);
-        step_ghost(&mut rt.state, t, &mut tx);
+        // As the overlay's poll: a step that drew anything has the view built again.
+        if step_ghost(&mut rt.state, t, &mut tx) {
+            rt.update(|_, _| {});
+        }
         t += 1.0 / 30.0;
     }
     t
@@ -255,9 +270,17 @@ fn the_ghost_wears_a_body_lit_like_electrons_and_relights_it_only_when_it_moves(
     // A still ghost keeps the picture it has.
     step(&mut rt, 0.0, 1.0);
     assert_eq!(rt.state.bot_stage.body_warps(GHOST_SLOT), warps, "a still body is not re-lit");
-    // Control: a ghost that needs the person jumps, and its body is warped as it moves.
+    // Control: a ghost that needs the person jumps, and its body goes up with it.
     let mut rt = runtime(in_state(BuddyState::NeedsYou));
-    let before = rt.state.bot_stage.body_warps(GHOST_SLOT);
-    step(&mut rt, 0.0, 2.0);
-    assert!(rt.state.bot_stage.body_warps(GHOST_SLOT) > before, "a jumping body follows its pose");
+    let rest = body_drawn(&rt).0[1];
+    let mut highest = rest;
+    let mut t = 0.0;
+    let mut lifted = 0.0_f64;
+    for _ in 0..200 {
+        t = step(&mut rt, t, 0.1);
+        highest = highest.min(body_drawn(&rt).0[1]);
+        lifted = lifted.min(rt.state.bot_stage.drawn_pose(GHOST_SLOT).expect("a ghost").y);
+    }
+    assert!(lifted < -10.0, "the rig jumped ({lifted})");
+    assert!(highest < rest - 5.0, "a jumping body follows its pose: {rest} -> {highest}");
 }

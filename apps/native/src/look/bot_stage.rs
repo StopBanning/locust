@@ -94,12 +94,19 @@ struct Drawn {
     body_at: Option<([u64; 9], bool)>,
     /// How many times the body was warped: a face at rest warps none.
     warps: u64,
+    /// The body is placed by the GPU (`live_body_placed`): its picture is painted for the head's turn alone, and
+    /// only when that turn moves a step.
+    placed: bool,
+    turn_at: Option<(i64, i64, bool)>,
+    /// Where the view last placed it: a step that moves it has the view built again.
+    place_at: Option<super::bots::bot_body::BodyPlace>,
 }
 
 impl Drawn {
     fn hand_over(&mut self, with: FaceDrawing, shape: rune::Shape) -> rune::LiveShape {
         if self.with.as_ref() != Some(&with) {
             self.body_at = None;
+            self.turn_at = None;
         }
         self.with = Some(with);
         self.this_build = true;
@@ -124,6 +131,25 @@ impl Drawn {
         pixels
     }
 
+    /// The body's picture for `spec`'s head turn (`bot_body::turn_only`), painted again only when the turn moved a
+    /// `TURN_STEP`, and where the GPU puts it this frame.
+    fn turned_body(&mut self, spec: &super::bots::BotDrawSpec<'_>) -> (rune::Pixels, super::bots::bot_body::BodyPlace) {
+        use super::bots::bot_body;
+        self.placed = true;
+        let pixels = self.body.get_or_insert_with(rune::Pixels::new).clone();
+        let key = bot_body::turn_key(spec);
+        if self.turn_at != Some(key) {
+            let snap = bot_body::turn_only(spec);
+            let turned = super::bots::BotDrawSpec { snap: &snap, ..*spec };
+            bot_body::paint_bot_body(&pixels, &turned, bot_body::BODY_SCALE);
+            self.turn_at = Some(key);
+            self.warps += 1;
+        }
+        let place = bot_body::body_place(spec);
+        self.place_at = Some(place);
+        (pixels, place)
+    }
+
     /// Draws `snap` into the window's drawing; false when the view must draw it (nothing handed over this build).
     fn publish_bot(&mut self, _slot_key: &str, snap: &BotSnapshot) -> bool {
         let (true, Some(FaceDrawing::Bot { shape, face, hue, size, light_theme, presence, ring }), Some(live)) =
@@ -136,6 +162,12 @@ impl Drawn {
         #[cfg(test)]
         super::faces::note_drawn(_slot_key, &drawn);
         live.set(drawn);
+        // A placed body is painted and placed when the view builds (`turned_body`): a step that moves or turns it
+        // has the view built again; one that moves only the face's marks draws through the live shape alone.
+        if self.placed {
+            use super::bots::bot_body;
+            return self.place_at == Some(bot_body::body_place(&spec)) && self.turn_at == Some(bot_body::turn_key(&spec));
+        }
         self.body_for(&spec);
         true
     }
@@ -685,6 +717,14 @@ impl BotStage {
     #[cfg(test)]
     pub fn drawn_pose(&self, slot_key: &str) -> Option<BotAvatarPose> {
         self.inner.borrow().bots.get(slot_key).map(|slot| slot.cached.pose)
+    }
+
+    /// `live_body`, placed by the GPU: the picture is painted for the head's turn alone (`bot_body::turn_only`) and
+    /// only when it turns a step, and the returned place shifts, stretches and tilts it (`bot_body::lit_bot_placed`).
+    pub fn live_body_placed(&self, slot_key: &str, spec: &super::bots::BotDrawSpec<'_>) -> Option<(rune::Pixels, super::bots::bot_body::BodyPlace)> {
+        let mut inner = self.inner.borrow_mut();
+        let drawn = &mut inner.bots.get_mut(slot_key)?.drawn;
+        Some(drawn.turned_body(spec))
     }
 
     /// How many times the body behind `slot_key`'s face has been warped.

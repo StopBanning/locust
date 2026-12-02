@@ -3,7 +3,7 @@
 //! are hit regions, so clicks anywhere else reach the apps underneath.
 use crate::buddy::{self, Choice, Panel, Shown, State, ASK_LINES, CARD_BUTTON_H, CARD_GAP, BUBBLE_H, BUBBLE_W, PILL_W, GAP, FLOAT_PERIOD_S, FLOAT_RISE, PET_HEADROOM, PET_SIDE_ROOM, GHOST_HUE, GHOST_PLUSH, GHOST_SHAPE, GHOST_SLOT, LIST_MAX_H, PANEL_PAD, PET, PET_KEY, ROW_H, SETUP_H};
 use crate::look::bot_stage::{FaceDrawing, LifeAsk, PresenceDot};
-use crate::look::bots::bot_body::lit_bot;
+use crate::look::bots::bot_body::lit_bot_placed;
 use crate::look::bots::{draw_bot_face_shape, draw_bot_shape, BotDrawSpec};
 use crate::look::type_;
 use crate::Palette;
@@ -143,8 +143,9 @@ fn ghost(s: &State, activity: FaceActivity, light_theme: bool) -> El {
     match s.bot_stage.live_face(GHOST_SLOT, with, draw_bot_face_shape(&spec)) {
         Some(live) => {
             let face = canvas_live(&live).key("buddy-ghost").size(PET, PET).a11y_hidden();
-            match s.bot_stage.live_body(GHOST_SLOT, &spec) {
-                Some(body) => lit_bot(&body, face, PET),
+            // The body's picture is painted only as the head turns; the GPU moves, squashes and tilts it each frame.
+            match s.bot_stage.live_body_placed(GHOST_SLOT, &spec) {
+                Some((body, place)) => lit_bot_placed(&body, place, face, PET),
                 None => face,
             }
         }
