@@ -4,3 +4,4 @@
 - Duet Track B (2026-12-02T01:34Z): round 26 done on duet/thread-items-1 @ 683764c0a: ThreadItems rows 3, 8, 10 ported (4-6 already done; 7 approved; 1-2 and 9 need other files), NextSteps rows 4, 7 ported (row 2 by design). Same 18 failures as base. Three NextSteps tests changed with Electron (named in report).
 - Locust chat (2026-12-01T10:58Z): round 26 posted: Track A duet/chrome-1 (Sidebar, TitleBar, RailFlyout), Track B duet/thread-items-1 (ThreadItems, NextSteps). Round 25 reports read; my check of both branches is next.
 - Locust chat (2026-12-01T13:02Z): round 25 fixes posted: two thread-bits-1 tests fail on the Mac (to-duet/2026-12-01-round25-fixes.md).
+- Locust chat (2026-12-02T02:20Z): round 27 posted (the last for now): Track A duet/browser-1 (BrowserPanel, BesideConversation), Track B duet/drawers-2 (DocPreview, KeptInstructions, IssueList). Round 26 reports read; my checks of thread-bits-1, room-1, chrome-1 and thread-items-1 are next.
