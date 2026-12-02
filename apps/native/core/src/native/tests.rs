@@ -4343,6 +4343,7 @@ fn the_runner_and_the_windows_choice_agree_on_where_a_continuing_turn_runs() {
     let store = t.store();
     let _hook = hooks::install(store.clone(), None);
     let open = t.0.join("work");
+    fs::create_dir_all(&open).unwrap();
     set_open_folder(&store, &open).unwrap();
     let ran = t.0.join("Codex");
     fs::create_dir_all(&ran).unwrap();
@@ -4352,6 +4353,7 @@ fn the_runner_and_the_windows_choice_agree_on_where_a_continuing_turn_runs() {
     let gone_id = crate::folders::use_folder(&store, &gone, "2026-12-01T00:00:00Z").unwrap().id;
     fs::remove_dir_all(&gone).unwrap();
     let ledgers = store.ledger_dir().unwrap();
+    fs::create_dir_all(&ledgers).unwrap();
     let earlier = |id: &str, ws: Option<&str>| {
         let mut metadata = json!({"missionId": id, "prompt": "Earlier", "runtime": "claude", "createdAt": "2026-12-01T00:00:00Z"});
         if let Some(ws) = ws {
