@@ -52,9 +52,46 @@ function rowOf(value: unknown): AppQueuedMessage | undefined {
   return { id, conversationId, text: message, messageId, queuedAt, ...(from === undefined ? {} : { from }), ...(held === undefined ? {} : { held }) }
 }
 
-/** Atomic replacement, serialized; a damaged file is never overwritten. */
-export function createAppMessageQueue(root: string, now: () => Date = () => new Date()) {
+/**
+ * Where the queue's text lives. The file by default; a test passes one in memory, so what it checks is the queue's
+ * rules and not how long the disk takes to sync (a loaded Mac took over five seconds for one test's eight writes).
+ */
+export interface AppQueueStorage {
+  /** The saved text, or undefined when nothing was saved yet. */
+  read(): Promise<string | undefined>
+  /** Replace the saved text whole. */
+  write(text: string): Promise<void>
+}
+
+function fileStorage(root: string): AppQueueStorage {
   const path = join(root, 'app-queued-messages.json')
+  return {
+    read: async () => {
+      let file
+      try { file = await open(path, 'r') } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+        throw error
+      }
+      try {
+        if ((await file.stat()).size > MAX_BYTES) throw new Error('App queue too large')
+        return await file.readFile('utf8')
+      } finally { await file.close() }
+    },
+    write: async (text) => {
+      await mkdir(root, { recursive: true })
+      const temporary = `${path}.${randomUUID()}.tmp`
+      try {
+        const file = await open(temporary, 'wx', 0o600)
+        try { await file.writeFile(text, 'utf8'); await file.sync() } finally { await file.close() }
+        await replaceFile(temporary, path)
+        await stat(path)
+      } finally { await unlink(temporary).catch(() => undefined) }
+    }
+  }
+}
+
+/** Atomic replacement, serialized; a damaged file is never overwritten. */
+export function createAppMessageQueue(root: string, now: () => Date = () => new Date(), storage: AppQueueStorage = fileStorage(root)) {
   let tail: Promise<unknown> = Promise.resolve()
   const serial = <T>(work: () => Promise<T>): Promise<T> => {
     const next = tail.then(work)
@@ -62,31 +99,18 @@ export function createAppMessageQueue(root: string, now: () => Date = () => new 
     return next
   }
   const read = async (): Promise<AppQueuedMessage[]> => {
-    let file
-    try { file = await open(path, 'r') } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
-      throw error
-    }
-    try {
-      if ((await file.stat()).size > MAX_BYTES) throw new Error('App queue too large')
-      const value: unknown = JSON.parse(await file.readFile('utf8'))
-      if (typeof value !== 'object' || value === null || (value as Record<string, unknown>).schemaVersion !== 1) throw new Error('Invalid app queue file')
-      const rows = (value as Record<string, unknown>).rows
-      if (!Array.isArray(rows)) throw new Error('Invalid app queue file')
-      return rows.flatMap((one) => { const row = rowOf(one); return row === undefined ? [] : [row] })
-    } finally { await file.close() }
+    const saved = await storage.read()
+    if (saved === undefined) return []
+    const value: unknown = JSON.parse(saved)
+    if (typeof value !== 'object' || value === null || (value as Record<string, unknown>).schemaVersion !== 1) throw new Error('Invalid app queue file')
+    const rows = (value as Record<string, unknown>).rows
+    if (!Array.isArray(rows)) throw new Error('Invalid app queue file')
+    return rows.flatMap((one) => { const row = rowOf(one); return row === undefined ? [] : [row] })
   }
   const write = async (rows: readonly AppQueuedMessage[]): Promise<void> => {
     const text = JSON.stringify({ schemaVersion: 1, rows })
     if (Buffer.byteLength(text) > MAX_BYTES) throw new Error('App queue too large')
-    await mkdir(root, { recursive: true })
-    const temporary = `${path}.${randomUUID()}.tmp`
-    try {
-      const file = await open(temporary, 'wx', 0o600)
-      try { await file.writeFile(text, 'utf8'); await file.sync() } finally { await file.close() }
-      await replaceFile(temporary, path)
-      await stat(path)
-    } finally { await unlink(temporary).catch(() => undefined) }
+    await storage.write(text)
   }
   const change = <T>(edit: (rows: AppQueuedMessage[]) => { readonly rows: AppQueuedMessage[]; readonly answer: T }): Promise<T> => serial(async () => {
     const before = await read() // An unreadable file throws here, and is kept.

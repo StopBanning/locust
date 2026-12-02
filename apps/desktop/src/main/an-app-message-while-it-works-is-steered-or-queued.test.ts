@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -22,10 +22,14 @@ type Result = { content: readonly { text: string }[]; isError?: boolean; structu
 const folders: string[] = []
 afterEach(async () => { for (const folder of folders.splice(0)) await rm(folder, { recursive: true, force: true }) })
 
+/** The queue's rules, in memory: these tests are about what goes when, not about the disk (the store's own is below). */
+function inMemory() {
+  let saved: string | undefined
+  return { read: async () => saved, write: async (text: string) => { saved = text } }
+}
+
 async function door(input: { steer: 'steered' | 'already' | 'refused' | undefined }) {
-  const folder = await mkdtemp(join(tmpdir(), 'locust-app-queue-'))
-  folders.push(folder)
-  const queue = createAppMessageQueue(folder)
+  const queue = createAppMessageQueue('/unused', () => new Date('2026-12-01T00:00:00.000Z'), inMemory())
   const missions = new Map<string, PublicRecoveredMission>([['mission_a', turn('mission_a', 'running')]])
   let newest = 'mission_a'
   const live = new Set<string>(['mission_a'])
@@ -160,10 +164,30 @@ describe("an app's message while a turn works", () => {
       newest: async () => 'mission_a', owner: async () => undefined,
       live: (id) => f.live.has(id), background: async () => [], steer: f.steer, appQueue: f.queue
     })
+    // The drain after the claim goes is not awaited by the call: wait for the start itself, not a poll on the clock.
+    const started = new Promise<void>((resolve) => {
+      const real = f.start.getMockImplementation()!
+      f.start.mockImplementation(async (request) => { const answer = await real(request); resolve(); return answer })
+    })
     const reply = await call('send_message', { conversation_id: 'mission_a', message: 'Late.' }) as Result
     expect(reply.structuredContent).toMatchObject({ status: 'queued' })
-    await vi.waitFor(() => expect(f.start).toHaveBeenCalledTimes(1))
+    await started
+    expect(f.start).toHaveBeenCalledTimes(1)
     expect(f.start.mock.calls[0]?.[0]).toMatchObject({ prompt: 'Late.' })
+  })
+
+  it('keeps its rows on disk in the file Electron and the Rust app share, and never overwrites a damaged one', async () => {
+    const folder = await mkdtemp(join(tmpdir(), 'locust-app-queue-'))
+    folders.push(folder)
+    const queue = createAppMessageQueue(folder)
+    expect(await queue.add({ conversationId: 'c1', text: 'One.', messageId: 'm1' })).toMatchObject({ position: 1, added: true })
+    expect(await queue.add({ conversationId: 'c1', text: 'One.', messageId: 'm1' })).toMatchObject({ position: 1, added: false })
+    const saved = JSON.parse(await readFile(join(folder, 'app-queued-messages.json'), 'utf8')) as { schemaVersion: number; rows: unknown[] }
+    expect(saved.schemaVersion).toBe(1)
+    expect(saved.rows).toEqual([expect.objectContaining({ conversationId: 'c1', text: 'One.', messageId: 'm1' })])
+    await writeFile(join(folder, 'app-queued-messages.json'), '{not json')
+    await expect(queue.add({ conversationId: 'c1', text: 'Two.', messageId: 'm2' })).rejects.toThrow()
+    expect(await readFile(join(folder, 'app-queued-messages.json'), 'utf8')).toBe('{not json')
   })
 
   it('sends at once when nothing is working', async () => {
