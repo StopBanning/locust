@@ -1592,6 +1592,63 @@ pub(super) fn thread_steps_scene(s: &mut State) {
     s.flight = None;
 }
 
+/// Finished Claude Code turn shared with the electron-refs thread-end fixture. Seven paths include new, deleted,
+/// and unreported counts, with a turn-owned memory and an adapter diagnostic.
+pub(super) fn thread_end_scene(s: &mut State) {
+    ledger_scene(s, false, false);
+    let prompt = "Update the receipt fixtures and summarize what changed.";
+    let events: Vec<serde_json::Value> = serde_json::from_str(r#"[
+        {"event":{"id":"evt_thread_end_1","missionId":"synthetic-ledger","runId":"run_thread_end","sequence":1,"occurredAt":"2026-11-29T12:00:00Z","sourceAdapter":"claude","type":"run.started","payload":{"evidence":{"redacted":false}}}},
+        {"event":{"id":"evt_thread_end_2","missionId":"synthetic-ledger","runId":"run_thread_end","sequence":2,"occurredAt":"2026-11-29T12:00:00Z","sourceAdapter":"claude","type":"adapter.diagnostic","payload":{"evidence":{"redacted":false},"level":"info","code":"claude.unknown_event","message":"Claude Code kept its setup note with this turn."}}},
+        {"event":{"id":"evt_thread_end_3","missionId":"synthetic-ledger","runId":"run_thread_end","sequence":3,"occurredAt":"2026-11-29T12:00:00Z","sourceAdapter":"claude","type":"tool.started","payload":{"evidence":{"redacted":false},"itemId":"edit_0","name":"Edit","command":"src/receipt.ts","toolKind":"file_change","phase":"started"}}},
+        {"event":{"id":"evt_thread_end_4","missionId":"synthetic-ledger","runId":"run_thread_end","sequence":4,"occurredAt":"2026-11-29T12:00:00Z","sourceAdapter":"claude","type":"tool.completed","payload":{"evidence":{"redacted":false},"itemId":"edit_0","name":"Edit","command":"src/receipt.ts","toolKind":"file_change","phase":"completed","patch":{"text":"diff --git a/src/receipt.ts b/src/receipt.ts\n--- a/src/receipt.ts\n+++ b/src/receipt.ts\n@@ -1 +1 @@\n-before\n+after\n","truncated":false,"added":1,"removed":1}}}},
+        {"event":{"id":"evt_thread_end_5","missionId":"synthetic-ledger","runId":"run_thread_end","sequence":5,"occurredAt":"2026-11-29T12:00:00Z","sourceAdapter":"claude","type":"tool.started","payload":{"evidence":{"redacted":false},"itemId":"edit_1","name":"Edit","command":"src/trace.ts","toolKind":"file_change","phase":"started"}}},
+        {"event":{"id":"evt_thread_end_6","missionId":"synthetic-ledger","runId":"run_thread_end","sequence":6,"occurredAt":"2026-11-29T12:00:00Z","sourceAdapter":"claude","type":"tool.completed","payload":{"evidence":{"redacted":false},"itemId":"edit_1","name":"Edit","command":"src/trace.ts","toolKind":"file_change","phase":"completed","patch":{"text":"diff --git a/src/trace.ts b/src/trace.ts\n--- a/src/trace.ts\n+++ b/src/trace.ts\n@@ -1 +1 @@\n-before\n+after\n","truncated":false,"added":1,"removed":1}}}},
+        {"event":{"id":"evt_thread_end_7","missionId":"synthetic-ledger","runId":"run_thread_end","sequence":7,"occurredAt":"2026-11-29T12:00:00Z","sourceAdapter":"claude","type":"tool.started","payload":{"evidence":{"redacted":false},"itemId":"edit_2","name":"Edit","command":"src/rows.ts","toolKind":"file_change","phase":"started"}}},
+        {"event":{"id":"evt_thread_end_8","missionId":"synthetic-ledger","runId":"run_thread_end","sequence":8,"occurredAt":"2026-11-29T12:00:00Z","sourceAdapter":"claude","type":"tool.completed","payload":{"evidence":{"redacted":false},"itemId":"edit_2","name":"Edit","command":"src/rows.ts","toolKind":"file_change","phase":"completed","patch":{"text":"diff --git a/src/rows.ts b/src/rows.ts\n--- a/src/rows.ts\n+++ b/src/rows.ts\n@@ -1 +1 @@\n-before\n+after\n","truncated":false,"added":1,"removed":1}}}},
+        {"event":{"id":"evt_thread_end_9","missionId":"synthetic-ledger","runId":"run_thread_end","sequence":9,"occurredAt":"2026-11-29T12:00:00Z","sourceAdapter":"claude","type":"tool.started","payload":{"evidence":{"redacted":false},"itemId":"edit_3","name":"Edit","command":"tests/receipt.test.ts","toolKind":"file_change","phase":"started"}}},
+        {"event":{"id":"evt_thread_end_10","missionId":"synthetic-ledger","runId":"run_thread_end","sequence":10,"occurredAt":"2026-11-29T12:00:00Z","sourceAdapter":"claude","type":"tool.completed","payload":{"evidence":{"redacted":false},"itemId":"edit_3","name":"Edit","command":"tests/receipt.test.ts","toolKind":"file_change","phase":"completed","patch":{"text":"diff --git a/tests/receipt.test.ts b/tests/receipt.test.ts\n--- a/tests/receipt.test.ts\n+++ b/tests/receipt.test.ts\n@@ -1 +1 @@\n-before\n+after\n","truncated":false,"added":1,"removed":1}}}},
+        {"event":{"id":"evt_thread_end_11","missionId":"synthetic-ledger","runId":"run_thread_end","sequence":11,"occurredAt":"2026-11-29T12:00:00Z","sourceAdapter":"claude","type":"tool.started","payload":{"evidence":{"redacted":false},"itemId":"edit_4","name":"Edit","command":"fixtures/added.txt","toolKind":"file_change","phase":"started"}}},
+        {"event":{"id":"evt_thread_end_12","missionId":"synthetic-ledger","runId":"run_thread_end","sequence":12,"occurredAt":"2026-11-29T12:00:00Z","sourceAdapter":"claude","type":"tool.completed","payload":{"evidence":{"redacted":false},"itemId":"edit_4","name":"Edit","command":"fixtures/added.txt","toolKind":"file_change","phase":"completed","patch":{"text":"diff --git a/fixtures/added.txt b/fixtures/added.txt\nnew file mode 100644\n--- /dev/null\n+++ b/fixtures/added.txt\n@@ -0,0 +1 @@\n+fixture added\n","truncated":false,"added":1,"removed":0}}}},
+        {"event":{"id":"evt_thread_end_13","missionId":"synthetic-ledger","runId":"run_thread_end","sequence":13,"occurredAt":"2026-11-29T12:00:00Z","sourceAdapter":"claude","type":"tool.started","payload":{"evidence":{"redacted":false},"itemId":"edit_5","name":"Edit","command":"fixtures/deleted.txt","toolKind":"file_change","phase":"started"}}},
+        {"event":{"id":"evt_thread_end_14","missionId":"synthetic-ledger","runId":"run_thread_end","sequence":14,"occurredAt":"2026-11-29T12:00:00Z","sourceAdapter":"claude","type":"tool.completed","payload":{"evidence":{"redacted":false},"itemId":"edit_5","name":"Edit","command":"fixtures/deleted.txt","toolKind":"file_change","phase":"completed","patch":{"text":"diff --git a/fixtures/deleted.txt b/fixtures/deleted.txt\ndeleted file mode 100644\n--- a/fixtures/deleted.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-fixture retired\n","truncated":false,"added":0,"removed":1}}}},
+        {"event":{"id":"evt_thread_end_15","missionId":"synthetic-ledger","runId":"run_thread_end","sequence":15,"occurredAt":"2026-11-29T12:00:00Z","sourceAdapter":"claude","type":"tool.started","payload":{"evidence":{"redacted":false},"itemId":"edit_6","name":"Edit","command":"fixtures/counts-unknown.txt","toolKind":"file_change","phase":"started"}}},
+        {"event":{"id":"evt_thread_end_16","missionId":"synthetic-ledger","runId":"run_thread_end","sequence":16,"occurredAt":"2026-11-29T12:00:00Z","sourceAdapter":"claude","type":"tool.completed","payload":{"evidence":{"redacted":false},"itemId":"edit_6","name":"Edit","command":"fixtures/counts-unknown.txt","toolKind":"file_change","phase":"completed"}}},
+        {"event":{"id":"evt_thread_end_17","missionId":"synthetic-ledger","runId":"run_thread_end","sequence":17,"occurredAt":"2026-11-29T12:07:41Z","sourceAdapter":"claude","type":"message.delta","payload":{"evidence":{"redacted":false},"itemId":"reply-thread-end","operation":"replace","text":"The receipt fixtures are updated. One runtime edit did not report its line counts.","final":true}}},
+        {"event":{"id":"evt_thread_end_18","missionId":"synthetic-ledger","runId":"run_thread_end","sequence":18,"occurredAt":"2026-11-29T12:07:41Z","sourceAdapter":"claude","type":"run.completed","payload":{"evidence":{"redacted":false},"process":{"exitCode":0}}}}
+    ]"#).expect("thread-end tape");
+    let mut transcript = ledger::Transcript::default();
+    transcript.apply(events);
+    if let Some(pane) = s.ledger.as_mut() {
+        pane.header.runtime = Some("claude".into());
+        pane.header.folder = Some("/tmp/locust-thread-end-fixture".into());
+        pane.header.model = Some("sonnet".into());
+        pane.items = vec![ledger::Item::User(prompt.into())];
+        pane.items.extend(transcript.items);
+        pane.snapshot.items = pane.items.clone();
+        pane.snapshot.timings = vec![locust_core::time_marker::TurnTiming {
+            before_item: 0,
+            first_at: Some("2026-11-29T12:00:00Z".into()),
+            last_at: Some("2026-11-29T12:07:41Z".into()),
+        }];
+        pane.snapshot.turn_metas = vec![ledger::Metadata {
+            mission_id: "synthetic-ledger".into(), prompt: prompt.into(), runtime: "claude".into(),
+            model: "sonnet".into(), created_at: "2026-11-29T12:00:00Z".into(), ..Default::default()
+        }];
+    }
+    s.people_panel.memories = serde_json::json!({"schemaVersion":1,"memories":[{"memoryId":"mem_thread_end_fixture","missionId":"synthetic-ledger","text":"Keep synthetic receipt fixtures separate from production.","scope":"global","status":"kept","by":{"kind":"teammate","id":"codec","name":"Codec"},"createdAt":"2026-11-29T12:07:41Z","updatedAt":"2026-11-29T12:07:41Z","tags":[]}]});
+    s.recent.insert(0, ConversationRow {
+        id: "synthetic-ledger".into(), title: prompt.into(), teammate: "Codec".into(),
+        started_by: "the person".into(), state: "completed".into(), updated: "2026-11-29T12:07:41Z".into(),
+    });
+    s.flight = None;
+}
+
+pub(super) fn thread_end_light_scene(s: &mut State) {
+    thread_end_scene(s);
+    s.appearance = Some(false);
+}
+
 /// The words of the `thread-failed` scene's turn: a step of two commands, one of them failing, then a lone command that
 /// fails with a description. scripts/electron-refs.mjs's `failed` turn carries the same events.
 pub(super) const THREAD_FAILED_PROMPT: &str = "Run the tests and the build.";

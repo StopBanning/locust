@@ -68,7 +68,9 @@ fn draws_the_files_card_above_the_totals_with_electrons_heading() {
     assert!(keys.iter().any(|k| k.ends_with("/turn-foot")), "{keys:?}");
     // Open by default: its rows are drawn.
     assert!(said.contains("report.md"), "{said}");
-    assert!(said.contains("backups/.claude.json.backup.1"), "{said}");
+    // ActivityCard.tsx:572: the row shows the file's name; its whole path is the tooltip, not visible text.
+    assert!(said.lines().any(|l| l == ".claude.json.backup.1"), "{said}");
+    assert!(!said.contains("backups/.claude.json.backup.1"), "{said}");
     // The totals under it do not say how many files again (TurnFoot drops the trace's files segment).
     assert!(!said.lines().any(|l| l == "3 files" || l == "1 file"), "{said}");
 }

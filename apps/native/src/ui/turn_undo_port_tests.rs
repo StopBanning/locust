@@ -185,7 +185,12 @@ fn painted(rt: &Runtime<State>, rect: [f32; 4]) -> Option<([f32; 4], [f32; 4])> 
     let at: Vec<&rune::render::Instance> = rt
         .instances
         .iter()
-        .filter(|i| (0..4).all(|k| (i.rect[k] - rect[k]).abs() < 0.75) && i.params[1] == rune::render::KIND_RECT)
+        // A ground is painted on whole pixels: the element's rectangle, or that rectangle snapped out to the pixel grid.
+        .filter(|i| {
+            let snapped = [rect[0].floor(), rect[1].floor(), (rect[0] + rect[2]).ceil() - rect[0].floor(), (rect[1] + rect[3]).ceil() - rect[1].floor()];
+            ((0..4).all(|k| (i.rect[k] - rect[k]).abs() < 0.75) || (0..4).all(|k| (i.rect[k] - snapped[k]).abs() < 0.01))
+                && i.params[1] == rune::render::KIND_RECT
+        })
         .collect();
     let ground = at.iter().find(|i| i.fill[3] > 0.0).map(|i| i.fill);
     let edge = at.iter().find(|i| i.params[0] > 0.0 && i.border[3] > 0.0 && i.fill[3] > 0.0).or(at.iter().find(|i| i.params[0] > 0.0 && i.border[3] > 0.0)).map(|i| i.border);
