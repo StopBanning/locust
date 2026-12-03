@@ -12,7 +12,7 @@
 // The Electron dumps come from `node scripts/electron-refs.mjs` (Mac, offscreen); BIN is a release build of each side
 // (`python3 scripts/gentle-cargo.py build --release`, one in a scratch checkout of the base).
 //
-// A mismatch counts as the base's when the base has one of the same scene, kind, words (and place among repeats), and
+// A mismatch counts as the base's when the base has one of the same scene, region, kind, words (and place among repeats), and
 // HEAD's is no worse (noWorse, signed): a move or size within the region's tolerance of the base's own or of zero, a
 // region's shift or step no farther from zero and on the same side, a colour within the tolerance of the base's colour, the
 // same other words. Anything else is new.
@@ -64,6 +64,19 @@ export function noWorse (head, base) {
   return true
 }
 
+// A subject can appear in two places: the sidebar title and the same prompt in the thread.
+// The dump's global ordinal can change when one clears. Count within a region instead;
+// neither a move between regions nor a worse measurement may inherit the other baseline.
+function byRegionOccurrence (list) {
+  const seen = new Map()
+  return new Map(list.map((m) => {
+    const group = JSON.stringify([m.region, m.kind, m.subject])
+    const ordinal = (seen.get(group) ?? 0) + 1
+    seen.set(group, ordinal)
+    return [group + ':' + ordinal, m]
+  }))
+}
+
 /**
  * base, head: { scene: [mismatch] }. rows: the register to apply. Returns the new mismatches (failures), the base's
  * that are gone, and the scenes the base had and HEAD lost (a scene dropped is never a way out).
@@ -72,15 +85,15 @@ export function ratchet (base, head, rows) {
   const failures = [], gone = [], lostScenes = [], applied = {}
   for (const scene of Object.keys(base)) if (!(scene in head)) lostScenes.push(scene)
   for (const [scene, list] of Object.entries(head)) {
-    const before = new Map((base[scene] ?? []).map((m) => [m.id, m]))
+    const before = byRegionOccurrence(base[scene] ?? [])
     applied[scene] = withRegister(list, rows)
-    for (const m of applied[scene]) {
+    const now = byRegionOccurrence(applied[scene])
+    for (const [key, m] of now) {
       if (m.approved) continue
-      const was = before.get(m.id)
+      const was = before.get(key)
       if (!was || !noWorse(m, was)) failures.push(was ? { ...m, was: was.detail } : m)
     }
-    const now = new Set(list.map((m) => m.id))
-    for (const m of base[scene] ?? []) if (!now.has(m.id)) gone.push(m)
+    for (const [key, m] of before) if (!now.has(key)) gone.push(m)
   }
   // Rows that approve nothing on HEAD: a warning, never a failure (fix 6).
   return { failures, gone, lostScenes, warnings: deadRowWarnings(rows, applied) }
