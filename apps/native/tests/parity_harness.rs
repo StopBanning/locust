@@ -1146,3 +1146,13 @@ fn a_control_row_is_not_a_step_down_the_reading_flow() {
 fn fixed_word_holders_keep_their_geometry_when_the_fixture_words_change() {
     step_case("fixed_word_holders_keep_their_geometry_when_the_fixture_words_change");
 }
+
+#[test]
+fn anchored_popups_keep_their_own_region_in_the_element_compare() {
+    let out = Command::new("node")
+        .args(["--test", "tests/parity_popups.mjs"])
+        .current_dir(NATIVE)
+        .output()
+        .expect("node");
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+}

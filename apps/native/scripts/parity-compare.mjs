@@ -83,7 +83,8 @@ export const REGION_RULES = {
   header: { box: 2, colour: 8, ground: true },
   'settings-nav': { box: 2, colour: 8, ground: true },
   content: { box: 2, colour: 8, ground: true },
-  composer: { box: 2, colour: 8, ground: true }
+  composer: { box: 2, colour: 8, ground: true },
+  'context-popup': { box: 2, colour: 8, ground: true }
 }
 // A declared border width is not a layout box. Compare it within a quarter point for fractional/rounded strokes.
 export const RING_WIDTH_TOLERANCE = 0.25
@@ -120,6 +121,9 @@ export function colourGap (a, b, alpha = true) {
 export function electronRegion (where) {
   const w = ' ' + String(where ?? '') + ' '
   const has = (cls) => new RegExp('[ .]' + cls.replace(/[-_]/g, (c) => '\\' + c) + '(?=[ .])').test(w)
+  // ContextRing.tsx:114, nested in Composer.tsx:2721–2751. The dump carries both
+  // classes in its ancestor chain. The popup moves independently of its host.
+  if (has('lc-composer__context') && has('lc-menu')) return 'context-popup'
   if (has('lc-titlebar')) return 'title'
   if (has('lc-sidebar__footer')) return 'foot'
   if (has('lc-sidebar')) return 'sidebar'
@@ -180,6 +184,9 @@ function threadHeaderRoot (elements) {
 export function rustRegion (path, headerRoot) {
   const parts = segments(path)
   const any = (...names) => parts.some((p) => names.includes(p))
+  // runtime_commands_ui.rs gives the menu its own key, both before and after
+  // thread_view.rs anchors it. Use the key, not screen position or the host.
+  if (any('context-ring-menu')) return 'context-popup'
   if (any('titlebar')) return 'title'
   if (any('sidebar-footer')) return 'foot'
   if (any('sidebar')) return 'sidebar'
