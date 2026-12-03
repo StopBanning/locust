@@ -1343,9 +1343,6 @@ pub(super) fn window_keys(keys: &str) -> String {
 fn place_button(l: &crate::look::controls::Look, icon: &'static rune::Icon, words: &str) -> El {
     row()
         .gap(PLACE_GAP)
-        // shell.css:24–37,9589–9603,25957–25959 and tokens.css:570: the inherited
-        // 1.55 line height at 12px is taller than the icon; Rune's measured ink is not that line box.
-        .h(PLACE_WORDS * 1.55 + 2.0 * PLACE_PAD_Y)
         .py(PLACE_PAD_Y)
         .px(PLACE_PAD_X)
         .center_y()
@@ -1363,6 +1360,9 @@ fn place_button(l: &crate::look::controls::Look, icon: &'static rune::Icon, word
 fn places_tabs(l: &crate::look::controls::Look) -> El {
     let tab = |icon: &'static rune::Icon, words: &'static str, help: String, press: fn(&mut State), first: bool| {
         place_button(l, icon, words)
+            // shell.css:24–37,9589–9603,25957–25959 and tokens.css:570: the inherited
+            // line box is taller than the icon. Apply it to the three tabs, not the separate pinned rows.
+            .h(PLACE_WORDS * 1.55 + 2.0 * PLACE_PAD_Y)
             .shrink()
             .center()
             .border_sides([0.0, 0.0, 0.0, if first { 0.0 } else { 1.0 }], l.c("border-hairline"))
@@ -1486,7 +1486,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
         // `.lc-faces__clear` (shell.css:20190 at 3f8b2e0b2): the sentence on the left, the way out on the right; margin
         // 0 6 4, padding 4 6, gap 6, radius 7, the hover surface, 11.5 (`--lc-text-mono-caption`) in the UI face.
         // `.lc-faces__clearlink:hover` raises Clear from muted to text-name.
-        row().key("sidebar-faces-clear").mx(CLEAR_SIDE).mb(CLEAR_BOTTOM).px(CLEAR_PAD_X).py(CLEAR_PAD_Y).gap(CLEAR_GAP)
+        row().key("sidebar-faces-clear").ml(CLEAR_SIDE).mr(CLEAR_SIDE + 1.0).mb(CLEAR_BOTTOM).px(CLEAR_PAD_X).py(CLEAR_PAD_Y).gap(CLEAR_GAP)
             .center_y().radius(CLEAR_RADIUS)
             .fill(l.c("hover-surface"))
             .child(text(line).font(type_::SIDEBAR_CAPTION).color(l.c("text-secondary")).grow(1.0).shrink()
