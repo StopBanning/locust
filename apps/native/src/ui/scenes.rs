@@ -116,6 +116,7 @@ pub(super) fn team_scene(s: &mut State) {
 pub(super) fn empty_scene(s: &mut State) {
     team_scene(s);
     seed_picture_agents(s);
+    s.voice = crate::voice_panel::Panel::picture();
     for conversation in s.conversations.values_mut() {
         *conversation = Conversation::default();
     }
@@ -697,6 +698,10 @@ pub(super) fn seed_picture_agents(s: &mut State) {
 pub(super) fn thread_rich_scene(s: &mut State) {
     ledger_scene(s, true, false);
     seed_picture_agents(s);
+    s.voice = crate::voice_panel::Panel::picture();
+    // Electron's capture shows the live ledger without clicking a teammate or a sidebar row.
+    s.selected = usize::MAX;
+    s.ledger_restored = false;
     // Match the initial Edit choice in Electron's App.tsx.
     s.composer_mode = Some("accept-edits".into());
     // Three seconds before the clock the live row reads (messages::wall_now_ms), so a picture test that pins that
@@ -1513,6 +1518,7 @@ which folders were touched, how much space each one gave back, and that the one 
 pub(super) fn thread_next_scene(s: &mut State) {
     ledger_scene(s, false, false);
     seed_picture_agents(s);
+    s.voice = crate::voice_panel::Panel::picture();
     let items = vec![
         ledger::Item::User(THREAD_NEXT_PROMPT.into()),
         ledger::Item::Assistant { item_id: "reply-next".into(), r#final: true, text: THREAD_NEXT_REPLY.into() },
@@ -1536,6 +1542,21 @@ pub(super) fn thread_next_scene(s: &mut State) {
     }
     s.flight = None;
     s.ledger_restored = true;
+    list_restored_picture_turn(s);
+}
+
+// electron-refs.mjs:394–409 gives history the synthetic turn before it is opened.
+fn list_restored_picture_turn(s: &mut State) {
+    let Some(pane) = &s.ledger else { return };
+    let Some(turn) = pane.snapshot.turn_metas.first() else { return };
+    s.recent.insert(0, ConversationRow {
+        id: turn.mission_id.clone(),
+        title: turn.prompt.clone(),
+        teammate: pane.header.name.clone(),
+        started_by: "the person".into(),
+        state: "completed".into(),
+        updated: turn.created_at.clone(),
+    });
 }
 
 // The context-menu twins in electron-refs.mjs use this completed Claude turn and its /context estimate.
@@ -1552,6 +1573,7 @@ fn context_menu_picture(s: &mut State, light: bool, dropdown: bool) {
     s.teammates[0].runtime = Some("claude".into());
     s.teammates[0].model = Some("sonnet".into());
     seed_picture_agents(s);
+    s.voice = crate::voice_panel::Panel::picture();
     let pane = s.ledger.as_mut().expect("ledger_scene makes a conversation");
     pane.header = s.teammates[0].clone();
     pane.items = vec![
@@ -1641,6 +1663,10 @@ pub(super) fn menu_plus_scene(s: &mut State) {
 pub(super) fn thread_quiet_scene(s: &mut State) {
     ledger_scene(s, true, false);
     seed_picture_agents(s);
+    s.voice = crate::voice_panel::Panel::picture();
+    // Electron's capture shows the live ledger without clicking a teammate or a sidebar row.
+    s.selected = usize::MAX;
+    s.ledger_restored = false;
     // electron-refs.mjs freezes Date for its scenes. Set both the event ages and the rendered clock from one fixture time.
     let now = 1_795_910_400_000;
     s.scene_live_now_ms = Some(now);
@@ -1670,6 +1696,8 @@ pub(super) fn thread_quiet_scene(s: &mut State) {
 pub(super) fn thread_stop_scene(s: &mut State) {
     thread_quiet_scene(s);
     // A demo never stops a turn (can_stop's first test); this scene is the window's own run, as stop_beam_ui_tests'.
+    // Unlike thread-quiet, electron-refs.mjs opens the quiet turn by pressing its sidebar row.
+    s.selected = 0;
     s.demo = false;
     s.own_turn = Some(OwnTurn { conversation: "synthetic-ledger".into(), tip: Some("synthetic-ledger".into()), before: None });
 }
@@ -1679,6 +1707,7 @@ pub(super) fn thread_stop_scene(s: &mut State) {
 pub(super) fn thread_steps_scene(s: &mut State) {
     ledger_scene(s, false, false);
     seed_picture_agents(s);
+    s.voice = crate::voice_panel::Panel::picture();
     let say = |id: &str, words: &str| serde_json::json!({"itemId": id, "operation": "replace", "text": words, "final": true});
     let run = |id: &str, command: &str| serde_json::json!({"itemId": id, "name": "Bash", "command": command});
     let ran = |id: &str, output: &str, ms: u64| serde_json::json!({"itemId": id, "name": "Bash", "output": output, "exitCode": 0, "durationMs": ms});
@@ -1726,6 +1755,7 @@ pub(super) fn thread_steps_scene(s: &mut State) {
     }
     s.flight = None;
     s.ledger_restored = true;
+    list_restored_picture_turn(s);
 }
 
 /// Finished Claude Code turn shared with the electron-refs thread-end fixture. Seven paths include new, deleted,
@@ -1794,6 +1824,7 @@ pub(super) const THREAD_FAILED_PROMPT: &str = "Run the tests and the build.";
 pub(super) fn thread_failed_scene(s: &mut State) {
     ledger_scene(s, false, false);
     seed_picture_agents(s);
+    s.voice = crate::voice_panel::Panel::picture();
     let say = |id: &str, words: &str| serde_json::json!({"itemId": id, "operation": "replace", "text": words, "final": true});
     let rows = [
         ("run.started", serde_json::json!({})),
@@ -1835,6 +1866,7 @@ pub(super) fn thread_failed_scene(s: &mut State) {
     }
     s.flight = None;
     s.ledger_restored = true;
+    list_restored_picture_turn(s);
 }
 
 /// The rich turn with its live line up, dark: a planned step running ("Check the result · step 2 of 3", missionView.ts
@@ -1873,6 +1905,7 @@ pub(super) const THREAD_COMMAND_LINE: &str = "export CARGO_TARGET_DIR=/tmp/locus
 pub(super) fn thread_command_scene(s: &mut State) {
     ledger_scene(s, true, false);
     seed_picture_agents(s);
+    s.voice = crate::voice_panel::Panel::picture();
     let ago = |seconds: i64| (chrono::Utc::now() - chrono::Duration::seconds(seconds)).to_rfc3339();
     let began = ago(480);
     let rows = [

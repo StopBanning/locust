@@ -238,13 +238,13 @@ const SCENES = {
   'people-light': { theme: 'light', open: 'codec', go: ['team'] },
   settings: { theme: 'dark', open: 'codec', go: ['settings-appearance'] },
   'settings-light': { theme: 'light', appearance: 'light', open: 'codec', go: ['settings-appearance'] },
-  'thread-next': { theme: 'dark', turn: 'next', go: ['open-next'] },
+  'thread-next': { theme: 'dark', turn: 'next', go: ['open-next'], focusRecent: true },
   'thread-quiet': { theme: 'dark', turn: 'quiet', go: [] },
-  'thread-steps': { theme: 'dark', turn: 'steps', go: ['open-steps'] },
+  'thread-steps': { theme: 'dark', turn: 'steps', go: ['open-steps'], focusRecent: true },
   // The quiet turn with Stop offered (scenes.rs thread_stop_scene): Electron's run is live, so the same turn, opened by
   // its row so the composer addresses its owner (status.ts ownerToSelect), as Rust's open conversation does.
   'thread-stop': { theme: 'dark', turn: 'quiet', go: ['open-quiet'] },
-  'thread-failed': { theme: 'dark', turn: 'failed', go: ['open-failed'] },
+  'thread-failed': { theme: 'dark', turn: 'failed', go: ['open-failed'], focusRecent: true },
   // A live turn with a command running (scenes.rs thread_command_scene), opened by its row.
   'thread-command': { theme: 'dark', turn: 'command', go: ['open-command'] },
   // thread-rich's live turn, its planned step running (scenes.rs thread_plan_scene).
@@ -781,6 +781,9 @@ const domElements = (KEYED, themeGround) => {
   }
   for (const el of document.querySelectorAll('[aria-label], [title]')) {
     if (keyedEls.has(el) || el.closest('script,style,template') || el.matches('input, textarea, select')) continue
+    // PlusMenu.tsx:186–195: closed satellites share the trigger's box but are hidden and cannot be reached.
+    // Their labels count only once the person opens the menu; the trigger is independently named.
+    if (el.matches('.lc-plusmenu__satellite[aria-hidden="true"]')) continue
     const label = (el.getAttribute('aria-label') || el.getAttribute('title') || '').replace(/\\s+/g, ' ').trim()
     if (!label || (el instanceof HTMLElement && el.innerText.trim())) continue
     const r = el.getBoundingClientRect()
@@ -878,7 +881,17 @@ async function main() {
         for (const label of STEPS[step]) { steps.push(await win.webContents.executeJavaScript(click(label))); await sleep(700) }
       }
     }
+    // These three paired history fixtures list their open record. Native shows its actions on the selected
+    // row; the pinned Electron exposes the same actions on focus-within (shell.css:20081–20088).
+    // Exercise the actual focus state without changing either application's at-rest row behavior.
+    if (scene.focusRecent) {
+      const focused = await win.webContents.executeJavaScript('(() => { const row = document.querySelector("button.lc-conv.is-active"); if (!row) return false; row.focus({ preventScroll: true }); return document.activeElement === row; })()')
+      if (!focused) throw new Error(name + ': the opened record did not get focus')
+    }
     await sleep(1200)
+    if (scene.focusRecent && !await win.webContents.executeJavaScript('(() => { const menu = document.activeElement.closest(".lc-convrow")?.querySelector(".lc-teammate__missionmenu"); return menu && Number(getComputedStyle(menu).opacity) > 0.95; })()')) {
+      throw new Error(name + ': the focused record did not expose its actions')
+    }
     if (scene.turn === 'context' && !await win.webContents.executeJavaScript(
       \`Boolean(document.querySelector('.lc-menu--context .lc-contextbreakdown'))\`
     )) throw new Error(name + ': the context menu did not draw its /context breakdown')
