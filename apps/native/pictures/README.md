@@ -27,8 +27,6 @@ into `--sheets` (default `~/work/scratch/evidence/electron-refs/`).
 
 Known differences between the two made-up states (not drawing differences):
 
-- The three teammates' agents are installed and ready on the Electron side, so it shows the teammate page as Rust
-  does; Rust's foot still reads "0 agents ready" where Electron's reads "3 agents ready".
 - Electron's title bar reads "Locust 0.883.0"; Rust's reads "Locust".
 - macOS glass: Electron's sidebar is a tint over native vibrancy, which a hidden window cannot draw; the capture puts
   the tint over the app's own window ground (`windowGround`, main/appearance.ts) instead.

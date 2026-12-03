@@ -34,26 +34,19 @@ pub(super) fn control(s: &State, p: &Palette) -> Option<El> {
         }
     }
     let sentence = locust_core::context_usage::ring_sentence(reading, s.ledger.as_ref().and_then(|ledger| ledger.snapshot.cost.as_ref()));
-    // ContextRing.tsx: the ring alone in the box's foot, 14 square; what it reads is its name and its hover title
-    // (`aria-label`, `title`), never words beside it (Colin's look of 28 Nov, docs/LIVE-ROWS-2026-11-28.md row 49).
-    let ring = row()
-        .key("context-ring")
-        .center()
-        .child(
-            row().size(DISC_SIZE, DISC_SIZE).a11y_hidden()
-                .child(crate::look::controls::glyph(&l, &CONTEXT_TRACK, DISC_SIZE, Some(l.c("contextring-track"))).key("context-ring-track"))
-                .child(rune::canvas(shape).absolute(0.0, 0.0).size(DISC_SIZE, DISC_SIZE).a11y_hidden()),
-        )
-        .label(sentence.clone())
-        .help(sentence);
-    // Without a compact offer Electron renders the bare picture. Keep its
-    // actual 14px footprint; no button padding or hover background.
+    // ContextRing.tsx:73–89 names the 14px picture itself. Composer.tsx:2742–2750
+    // wraps it in a button only when a menu is available; the button takes the picture's name.
+    let disc = row().size(DISC_SIZE, DISC_SIZE)
+        .child(crate::look::controls::glyph(&l, &CONTEXT_TRACK, DISC_SIZE, Some(l.c("contextring-track"))).key("context-ring-track"))
+        .child(rune::canvas(shape).absolute(0.0, 0.0).size(DISC_SIZE, DISC_SIZE).a11y_hidden());
+    let ring = row().key("context-ring").center();
+    // The passive ring has no press target or padded seat.
     if crate::runtime_commands_ui::offer(s).is_none() && !crate::runtime_commands_ui::compact_settings_possible(s) {
-        return Some(ring.role("img"));
+        return Some(ring.role("img").label(sentence.clone()).help(sentence).child(disc.a11y_hidden()));
     }
-    // Composer.tsx:2742–2750 uses both .lc-control and .lc-contextring__button.
-    // The shared hover wash therefore still applies (shell.css:9110), with the ring's own 3px inset.
-    Some(ring.role("button").padding(3.0).radius(999.0).hover(l.c("hover-surface"))
+    // shell.css:25141–25161: an interactive ring wears the same quiet seat as the under-box chips.
+    Some(ring.role("button").min_h(26.0).px(6.0).py(2.0).radius(6.0).hover(l.c("chip-bg-hover"))
+        .child(disc.key("context-ring-disc").role("img").label(sentence.clone()).help(sentence))
         .focusable(true).focus_ring(2.0, 1.0, l.c("border-strong"))
         .expanded(s.runtime_commands.ring_open)
         .on_press(|s: &mut State| s.runtime_commands.ring_open = !s.runtime_commands.ring_open))
@@ -142,7 +135,11 @@ mod renderer_tests {
             (600.0, 100.0), rune::Env::new(true, 1.0));
         rt.frame(0.0);
         let words = |rt: &rune::Runtime<State>| rt.elements().into_iter().filter_map(|e| e.text).collect::<Vec<_>>().join(" ");
-        let said = |rt: &rune::Runtime<State>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some("context-ring")).and_then(|e| e.label).unwrap_or_default();
+        fn spoken(node: &serde_json::Value) -> Option<&str> {
+            if node["key"].as_str() == Some("context-ring") { return node["name"].as_str(); }
+            node["children"].as_array()?.iter().find_map(spoken)
+        }
+        let said = |rt: &rune::Runtime<State>| spoken(&rt.accessibility_json()).unwrap_or_default().to_owned();
         assert_eq!(said(&rt), "Context: 237k of 1.0M used, 24%");
         assert_eq!(words(&rt), "", "the ring says it as its name and its hover, never words beside it");
         rt.update(|s, _| s.ledger.as_mut().unwrap().snapshot.cost.as_mut().unwrap().usd = Some(0.4));
