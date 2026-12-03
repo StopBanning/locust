@@ -205,9 +205,16 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
         ledger::Item::Handoff { to, .. } => Some(to.mission_id.as_str()),
         _ => None,
     }).collect();
-    if let Some(label) = s.ledger.as_ref().and_then(|pane| pane.snapshot.started_label.as_ref()) {
+    // App.tsx:10720–10724 supplies startedAt only for a restored mission; Thread.tsx:1700–1702
+    // puts it above the first message. A live turn can have a known timestamp without this marker.
+    if s.ledger_restored && let Some(label) = s.ledger.as_ref().and_then(|pane| pane.snapshot.started_label.as_ref()) {
         column_opened = true;
-        messages = messages.child(thread_marker(&format!("Started {label}"), "mission-started", p));
+        let l = crate::look::controls::Look::new(p.dark);
+        let words = format!("Started {label}");
+        // The later shell.css:25913–25953 rule wins over the uppercase mono rule at :940–947.
+        messages = messages.child(row().w_full().justify_center().key("mission-started").label(words.clone())
+            .child(text(words).key("mission-started-words").font(type_::FACT_LABEL.lh(12.0 * type_::LEADING))
+                .color(l.c("text-secondary"))));
     }
     if let Some(pane) = &s.ledger {
         let mut ids: Vec<_> = pane.snapshot.turn_metas.iter().map(|meta| meta.mission_id.clone()).collect();
@@ -303,6 +310,8 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
     // One face per run of speech, Copy once under the turn's last reply (Thread.tsx continuesSpeech, lastSpeech).
     let said = |i: usize| matches!(&items[i], ledger::Item::Assistant { text, .. } if !locust_core::protocol_tags::shown_text(text).is_empty());
     let last_speech = locust_core::speech_runs::last_speech(items, turn_running(s), said);
+    let ends_turn = |item: &ledger::Item| matches!(item, ledger::Item::User(_) | ledger::Item::CheckFix { .. });
+    let last_turn_start = items.iter().rposition(ends_turn).unwrap_or(0);
     // Each older turn's last reply keeps a Copy under the pointer (REVIEW-ui-changes-2026-11-26.md change 8; Thread.tsx
     // :324-345 gives every turn's last reply one): the last said reply before each of the person's later words.
     let turn_ends: std::collections::HashSet<usize> = (0..items.len())
@@ -419,11 +428,14 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                     }
                     _ => None,
                 }) {
-                    line = line.child(reply_actions::copy_button(s.copy_feedback.as_ref(), reply, p)
-                        .key(format!("{conversation}/trace-copy/{index}")).group_opacity(0.0, 1.0));
+                    line = line.child(reply_actions::thread_copy_button(s, reply, p)
+                        .key(format!("{conversation}/trace-copy/{index}")));
                 }
                 let show_undo = foot.is_some();
-                let mut body = col().w_full().gap(8.0).children(foot).child(line.hover_group());
+                // shell.css:23099–23103: a reply's hover also reveals its following footer's Copy.
+                let mut body = col().w_full().gap(8.0)
+                    .hover_group_shared(format!("{conversation}/copy-turn/{index}")).hover_group_focus()
+                    .children(foot).child(line);
                 if show_undo && let Some(undo) = mission.and_then(|m| crate::turn_undo::view(s, m, &format!("{conversation}/foot/{index}"), p)) {
                     body = body.child(undo);
                 }
@@ -624,12 +636,23 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                 // One face per run of speech, beside the words and with no name (Thread.tsx `face(index)`).
                 let face = (!locust_core::speech_runs::continues_speech(items, index, said)).then(|| thread_face(s, &key, 24.0, p));
                 let mut msg = col().w_full().gap(8.0);
+                let after = &items[index + 1..];
+                let active_reply = running && index >= last_turn_start;
+                let foot_index = if active_reply { None } else {
+                    after.iter().take_while(|item| !ends_turn(item))
+                        .position(|item| matches!(item, ledger::Item::Trace(_))).map(|at| index + 1 + at)
+                };
                 if !shown.is_empty() {
-                    // Thread.tsx:327: when the trace takes Copy, the reply does not draw a second one.
-                    let foot_takes_copy = !running && items[index + 1..].iter()
-                        .take_while(|item| !matches!(item, ledger::Item::User(_) | ledger::Item::CheckFix { .. }))
-                        .find(|item| matches!(item, ledger::Item::Assistant { .. } | ledger::Item::Trace(_)))
-                        .is_some_and(|item| matches!(item, ledger::Item::Trace(_)));
+                    // Thread.tsx:327–343: the trace owns Copy for the turn, with no second one under its reply.
+                    let foot_takes_copy = foot_index.is_some();
+                    let newest = last_speech == Some(index);
+                    let live = locust_core::thread_view::streaming(*r#final, running);
+                    let reply = reply_actions::reply_in_thread(s, &shown, live, false, p);
+                    let reply = if !active_reply && !foot_takes_copy && (newest || turn_ends.contains(&index)) {
+                        reply_actions::with_thread_copy(reply, s, &shown, &scope, newest, p)
+                    } else {
+                        reply
+                    };
                     let ask_scope = scope.clone();
                     let reply_box = col()
                         .w_full()
@@ -648,10 +671,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                                 }
                             }
                         })
-                        .child(reply_actions::with_hover_copy(
-                            reply_actions::reply_in_thread(s, &shown, locust_core::thread_view::streaming(*r#final, running), last_speech == Some(index) && !foot_takes_copy, p),
-                            s, &shown, turn_ends.contains(&index) && last_speech != Some(index) && !foot_takes_copy, p,
-                        ));
+                        .child(reply);
                     msg = msg.child(reply_box);
                     if let Some(chips) = pull_request_chip::link_chips_for_text(s, &shown, p) {
                         msg = msg.child(chips);
@@ -668,7 +688,11 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                 if !running && let Some(steps_el) = next_steps::view(s, &steps, &scope, can_here, p) {
                     msg = msg.child(steps_el);
                 }
-                agentline(face, msg)
+                let line = agentline(face, msg);
+                match foot_index {
+                    Some(foot) => line.hover_group_shared(format!("{conversation}/copy-turn/{foot}")),
+                    None => line,
+                }
             }
             // A turn that only planned (`touchedNothing`): its plan is the answer, a numbered list; with any step in the
             // turn the plan is a record of work and keeps its outcomes card (a-plan-shows-what-happened-to-it). Either
@@ -840,8 +864,9 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
     }
     let mut shown_plan = None;
     if let Some(live) = running_live {
+        let now = s.scene_live_now_ms.unwrap_or_else(wall_now_ms);
         let elapsed = chrono::DateTime::parse_from_rfc3339(&live.started_at).ok()
-            .map(|at| (wall_now_ms() - at.timestamp_millis()).max(0) as u64);
+            .map(|at| (now - at.timestamp_millis()).max(0) as u64);
         // PRESSING STOP SAYS SO AT ONCE (REVIEW-ui-changes-2026-11-26.md change 7, Colin's yes 26 Nov). Electron only dims
         // the Stop button (Composer.tsx:2315-2333) and its live line goes on saying what it was doing, orb turning, until
         // the agent answers, which can take seconds; here the line says "Stopping…" and stands still until it does.
@@ -878,7 +903,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
         // GONE QUIET (ThreadItems.tsx 0.758, quiet.ts): five whole minutes since the runtime last said anything, right
         // after the clock in amber (`.lc-livestep__quiet`, shell.css:10176), with Stop beside it (`.lc-livestep__stop`,
         // 10186: an underlined link, `--lc-space-2` to its left).
-        if !stopping && let Some(mins) = quiet_minutes(s, &live, wall_now_ms()) {
+        if !stopping && let Some(mins) = quiet_minutes(s, &live, now) {
             let amber = crate::look::controls::Look::new(p.dark).c("amber-text");
             line = line.child(
                 row().key("live-step-quiet").center_y().gap(STOP_GAP)
@@ -1888,10 +1913,10 @@ mod tests {
         let items = [ledger::Item::User("read status.ts".into())];
         let mut s = composition_state(None, false);
         s.ledger.as_mut().unwrap().snapshot.started_label = Some("Sep 2, 11:25 PM".into());
-        // A boundary marker, drawn in mono capitals (shell.css `.lc-thread__marker`).
-        assert!(thread_text(&items, &mut s).contains("STARTED SEP 2, 11:25 PM"));
+        // At the referee, shell.css:25913–25953 overrides the marker's old capitals with sentence case.
+        assert!(thread_text(&items, &mut s).contains("Started Sep 2, 11:25 PM"));
         s.ledger.as_mut().unwrap().snapshot.started_label = None;
-        assert!(!thread_text(&items, &mut s).contains("STARTED "));
+        assert!(!thread_text(&items, &mut s).contains("Started "));
     }
 
     /// the-live-line-says-which-plan-step.test.ts, drawn: the open call in words and the plan's step, on the line a

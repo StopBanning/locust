@@ -62,3 +62,24 @@ fn the_same_quiet_turn_in_a_demo_offers_no_stop() {
     assert!(!crate::can_stop(&s), "a demo never stops a turn");
     assert!(keyed(&all, "stop-square").is_none(), "so the seat holds no stop square");
 }
+
+#[test]
+fn two_renders_of_thread_stop_say_the_same_duration() {
+    struct AmbientTime(Option<i64>);
+    impl Drop for AmbientTime {
+        fn drop(&mut self) {
+            crate::messages::TEST_NOW_MS.set(self.0);
+        }
+    }
+
+    // The Electron harness freezes Date. Its quiet fixture began ten minutes before that fixed
+    // clock, and last spoke seven minutes before it. These two unrelated ambient times cannot
+    // change either label. The clock hook is thread-local and restored even if an assertion fails.
+    let _restore = AmbientTime(crate::messages::TEST_NOW_MS.get());
+    for now in [1_796_000_000_000, 1_796_000_004_000] {
+        crate::messages::TEST_NOW_MS.set(Some(now));
+        let (_, all) = drawn(crate::scenes::thread_stop_scene);
+        assert_eq!(keyed(&all, "live-step-time").and_then(|e| e.text.as_deref()), Some("· 10m 0s"));
+        assert!(all.iter().any(|e| e.text.as_deref() == Some("· no word for 7 min")));
+    }
+}

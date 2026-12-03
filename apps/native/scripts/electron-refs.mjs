@@ -344,6 +344,9 @@ const replay = ${JSON.stringify(replay)}
 if (replay) {
   (${freezeDate.toString()})(${replay ? replayNow : 0})
   Object.defineProperty(performance, 'now', { value: () => 0 })
+} else if (scene.turn === 'quiet') {
+  // Match scenes.rs: both the quiet events and the renderer's elapsed label use a fixture clock.
+  (${freezeDate.toString()})(1795910400000)
 }
 const HUES = ['lime', 'blue', 'violet', 'clay', 'teal', 'butter', 'rose', 'slate', 'pearl', 'indigo', 'coral']
 const hueFor = (id) => { const s = seedAvatar(id + '#hue'); return HUES[(s.headwear * 12 + s.accessory * 4 + s.mouth) % HUES.length] }

@@ -417,3 +417,7 @@ fn auto_compact_section(s: &State, l: &crate::look::controls::Look) -> Option<El
 #[cfg(test)]
 #[path = "auto_compact_menu_tests.rs"]
 mod auto_compact_tests;
+
+#[cfg(test)]
+#[path = "context_menu_geometry_tests.rs"]
+mod context_menu_geometry_tests;

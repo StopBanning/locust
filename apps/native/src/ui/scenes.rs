@@ -1548,6 +1548,10 @@ fn context_menu_picture(s: &mut State, light: bool, dropdown: bool) {
         model: "sonnet".into(), created_at: at.into(), ..Default::default()
     }];
     pane.snapshot.context = Some(reading.clone());
+    // The Electron fixture reopens a saved mission (App.tsx:10720–10724). Real snapshots get this
+    // local label during ledger polling; use the same fixed wall time as the Electron DOM dump here.
+    pane.snapshot.started_label = Some("Nov 8, 4:24 PM".into());
+    s.ledger_restored = true;
     s.recent.insert(0, ConversationRow {
         id: tip.into(), title: prompt.into(), teammate: "Codec".into(),
         started_by: "the person".into(), state: "completed".into(), updated: at.into(),
@@ -1617,7 +1621,11 @@ pub(super) fn menu_plus_scene(s: &mut State) {
 /// scripts/electron-refs.mjs's `quiet` turn carries the same events at the same ages.
 pub(super) fn thread_quiet_scene(s: &mut State) {
     ledger_scene(s, true, false);
-    let ago = |minutes: i64| (chrono::Utc::now() - chrono::Duration::minutes(minutes)).to_rfc3339();
+    // electron-refs.mjs freezes Date for its scenes. Set both the event ages and the rendered clock from one fixture time.
+    let now = 1_795_910_400_000;
+    s.scene_live_now_ms = Some(now);
+    let ago = |minutes: i64| chrono::DateTime::from_timestamp_millis(now - minutes * 60_000)
+        .expect("valid quiet-turn fixture time").to_rfc3339();
     let began = ago(10);
     let events = [
         serde_json::json!({"type": "run.started", "occurredAt": began, "payload": {}}),
