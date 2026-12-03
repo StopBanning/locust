@@ -214,3 +214,24 @@ fn claude_uses_the_runtime_compact_boundary_as_its_own_event_row() {
     assert_eq!(events[0]["payload"]["code"], "claude.context_compacted");
     assert_eq!(saved(&store, "second"), Some(Level::Tokens(300_000)));
 }
+
+#[test]
+fn a_stored_level_that_is_not_one_of_the_choices_is_never_passed_on() {
+    // Claude refuses an --autocompact under 100k ("auto, or at least 100k tokens"), so a hand-edited or damaged row
+    // must read as no choice rather than reach the CLI and stop the conversation from launching.
+    let temp = Temp::new();
+    let store = temp.store();
+    finished(&store, "one", "claude", None);
+    for tokens in [json!(50_000), json!(250_000), json!("300000")] {
+        let path = store.write_path("one").unwrap();
+        crate::ledger_write::append_events(&path, |run, mission, adapter, sequence, at| {
+            vec![json!({
+                "id": format!("{run}:auto-compact:{sequence}"), "runId": run, "missionId": mission,
+                "sequence": sequence, "occurredAt": at, "sourceAdapter": adapter, "type": CHANGED,
+                "payload": {"tokens": tokens.clone()}
+            })]
+        })
+        .unwrap();
+        assert_eq!(saved(&temp.store(), "one"), None, "{tokens}");
+    }
+}

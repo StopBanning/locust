@@ -226,3 +226,59 @@ fi
         ]
     );
 }
+
+#[test]
+fn a_reply_sent_by_the_conversations_first_id_takes_the_level_chosen_on_its_newest_turn() {
+    // The window may name a conversation by any of its turns; the launch reads the choice along the chain from the
+    // turn it actually continues (real_tip), not from the id it was handed.
+    let fixture = Fixture::new("claude");
+    crate::auto_compact::choose(&fixture.store, "compact_prior", "claude", Some(400_000), Level::Tokens(300_000)).unwrap();
+    let link = crate::ledger_write::Continuation { mission_id: "compact_prior".into(), thread: Some("session_123".into()) };
+    let mut later = LedgerWriter::create_runtime_with(
+        &fixture.store, "compact_later", "Next", "test-model", "claude", "claude", &[], Some(&link),
+        &json!({"mode":"auto", "sandbox":"full-access", "cwd":fixture.root.join("work")}),
+    )
+    .unwrap();
+    later.append("run.started", json!({"runtimeThreadId":"session_123"}), Some("session_123")).unwrap();
+    later
+        .append(
+            "run.completed",
+            json!({"runtimeThreadId":"session_123","usage":{"contextTokens":118000,"contextWindow":400000}}),
+            Some("session_123"),
+        )
+        .unwrap();
+    drop(later);
+    crate::auto_compact::choose(&fixture.store, "compact_later", "claude", Some(400_000), Level::Tokens(100_000)).unwrap();
+
+    let command = fixture.root.join("stand-in");
+    std::fs::write(&command, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '2.1.334 (Claude Code)'; fi\n").unwrap();
+    std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let _engine = hooks::install(fixture.store.clone(), Some((command, vec![])));
+    let started = send_from(
+        Send {
+            teammate: Teammate {
+                id: "loose".into(),
+                name: "Synthetic".into(),
+                role: String::new(),
+                runtime: Some("claude".into()),
+                model: Some("test-model".into()),
+                account: None,
+                busy: false,
+                runs_in: "auto".into(),
+                folder: Some(fixture.root.join("work").to_string_lossy().into_owned()),
+            },
+            prompt: "Follow up".into(),
+            conversation: Some("compact_prior".into()),
+            model: Some("test-model".into()),
+            effort: None,
+        },
+        Origin { mode: Some(Mode::Auto), ..Default::default() },
+    )
+    .unwrap();
+    let tip = real_tip(&started.conversation_id).unwrap();
+    let meta = turn_header(&tip).unwrap();
+    assert_eq!(meta["continuesFrom"]["missionId"], "compact_later", "it continues the newest turn");
+    let argv: Vec<String> = meta["command"]["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_owned()).collect();
+    assert!(argv.windows(2).any(|args| args == ["--autocompact", "100000"]), "{argv:?}");
+    assert!(!argv.iter().any(|a| a == "300000"), "{argv:?}");
+}
