@@ -20,13 +20,12 @@
 // and no words (subject `label:LABEL`; buttons with words are already anchored by them). Their box is compared as a
 // keyed element's is. Where Electron draws a ring on one (a border, outline or spread shadow: the selected face's
 // focus edge), that ring is its own element, `ring:LABEL`, and Rust's twin is a border on the labelled element. The Rust
-// tree carries no border today (Rune's tree_json leaves ElementInfo.border out), so every Electron ring reads `missing`
-// until it does; the detail says so.
+// tree carries the border colour and width; a legacy dump without these fields still reports that limitation.
 //
 // SHIFTS FIRST. Each region's matched elements (words, keyed and labelled) give a median offset; where an axis of it is
 // beyond the region's `box` (and the region has at least SHIFT_MIN matched elements), the region gets one `shifted` item
-// and every pair in it is measured after that offset is taken out. One offset high on a screen is then one item, not
-// every line under it.
+// and every pair in it is measured after that offset is taken out. A sustained change partway through the region is
+// one `stepped` item. One offset is then one item, not every line under it.
 //
 // WHAT IS MEASURED per matched pair (after its region's shift), against REGION_RULES:
 //  - position: the words' anchor (left edge, centre or right edge, as the Electron text is aligned) and vertical centre,
@@ -82,11 +81,14 @@ export const REGION_RULES = {
   sidebar: { box: 2, colour: 8, ground: 'fallback' },
   foot: { box: 2, colour: 8, ground: 'fallback' },
   header: { box: 2, colour: 8, ground: true },
+  'settings-nav': { box: 2, colour: 8, ground: true },
   content: { box: 2, colour: 8, ground: true },
   composer: { box: 2, colour: 8, ground: true }
 }
+// A declared border width is not a layout box. Compare it within a quarter point for fractional/rounded strokes.
+export const RING_WIDTH_TOLERANCE = 0.25
 export const REGIONS = Object.keys(REGION_RULES)
-export const KINDS = ['shifted', 'missing', 'extra', 'words', 'ambiguous', 'moved', 'resized', 'text-colour', 'ground', 'fill']
+export const KINDS = ['shifted', 'stepped', 'missing', 'extra', 'words', 'ambiguous', 'moved', 'resized', 'text-colour', 'ground', 'fill']
 /** A register row may also approve a difference the pictures cannot show (a hover, a state over time): `behaviour`. */
 export const REGISTER_KINDS = [...KINDS, 'behaviour']
 
@@ -121,9 +123,23 @@ export function electronRegion (where) {
   if (has('lc-titlebar')) return 'title'
   if (has('lc-sidebar__footer')) return 'foot'
   if (has('lc-sidebar')) return 'sidebar'
+  if (has('lc-settings__nav')) return 'settings-nav'
   if (has('lc-workroom__header') || has('lc-screen__header')) return 'header'
   if (has('lc-composer')) return 'composer'
   return 'content'
+}
+
+// These labels can change with their fixture, but their holders are the same controls. Match their words and
+// geometry independently (Sidebar.tsx:2037–2041 and Composer.tsx:2605–2623 at the referee).
+function electronWordAnchor (item) {
+  const holder = item.where?.split(' > ').at(-1) ?? ''
+  if (item.region === 'foot' && /^lc-connected(?:\.|$)/.test(holder)) return 'ready-count'
+  if (item.region === 'composer' && holder === 'lc-control.lc-control--boxed' &&
+      /^(Ask|Edit|Plan|Approve|Auto)$/.test(item.text)) return 'permission-mode'
+}
+function rustWordAnchor (e) {
+  if (e.key === 'sidebar-ready-words') return 'ready-count'
+  if (segments(e.path).includes('mode-chip')) return 'permission-mode'
 }
 
 export function electronItems (dom) {
@@ -135,7 +151,12 @@ export function electronItems (dom) {
     else if (e.kind === 'keyed') Object.assign(item, { key: e.key, fill: e.fill, ground: e.ground })
     else if (e.kind === 'labelled') Object.assign(item, { label: fold(e.label), fill: e.fill, ground: e.ground })
     else continue
-    if (item.kind === 'text' && !item.text) continue
+    if (item.kind === 'text') {
+      if (!item.text) continue
+      item.wordAnchor = electronWordAnchor(item)
+      // The control's label leads a chevron; its starting edge is stable as different mode words change width.
+      if (item.wordAnchor === 'permission-mode') item.align = 'left'
+    }
     if (item.kind === 'labelled' && !item.label) continue
     out.push(item)
     if (item.kind === 'labelled' && e.ring) out.push({ ...item, kind: 'ring', ring: e.ring })
@@ -162,6 +183,7 @@ export function rustRegion (path, headerRoot) {
   if (any('titlebar')) return 'title'
   if (any('sidebar-footer')) return 'foot'
   if (any('sidebar')) return 'sidebar'
+  if (any('settings-nav')) return 'settings-nav'
   if (any('composer-column', 'composer')) return 'composer'
   if (any('team-header', 'settings-header') || (headerRoot && (path === headerRoot || String(path).startsWith(headerRoot + '/')))) return 'header'
   return 'content'
@@ -233,7 +255,7 @@ export function rustItems (tree, keyed = KEYED) {
     const region = rustRegion(e.path, headerRoot)
     const under = regionGround(e, region)
     if (fold(e.text)) {
-      out.push({ side: 'rust', kind: 'text', text: fold(e.text), rect: e.rect, color: e.color, ground: ground(e), ...(under ? { regionGround: under } : {}), surface: surface(e), region, path: e.path })
+      out.push({ side: 'rust', kind: 'text', text: fold(e.text), wordAnchor: rustWordAnchor(e), rect: e.rect, color: e.color, ground: ground(e), ...(under ? { regionGround: under } : {}), surface: surface(e), region, path: e.path })
     }
     if (keyedHere(e)) {
       out.push({ side: 'rust', kind: 'keyed', key: e.key, rect: e.rect, fill: e.fill, ground: ground(e), ...(under ? { regionGround: under } : {}), surface: surface(e), region, path: e.path })
@@ -254,13 +276,22 @@ const readingOrder = (a, b) => Math.round(centreY(a.rect) / 4) - Math.round(cent
 const anchorX = (r, align) => align === 'center' ? r[0] + r[2] / 2 : align === 'right' ? r[0] + r[2] : r[0]
 const subjectOf = (item) => item.kind === 'keyed' ? 'key:' + item.key : item.kind === 'labelled' ? 'label:' + item.label
   : item.kind === 'ring' ? 'ring:' + item.label : item.text
-const brief = (item) => item && { rect: item.rect.map(round), region: item.region, ...(item.color ? { color: item.color } : {}), ...(item.fill ? { fill: item.fill } : {}), ground: item.ground }
+const brief = (item) => item && { rect: item.rect.map(round), region: item.region, ...(item.color ? { color: item.color } : {}), ...(item.fill ? { fill: item.fill } : {}), ...(item.ring ? { ring: item.ring } : {}), ground: item.ground }
 
 function pairUp (rust, electron) {
   const pairs = [], leftR = [], leftE = [], ambiguous = []
   const groups = new Map()
-  for (const item of [...rust, ...electron]) {
-    const id = subjectOf(item)
+  const items = [...rust, ...electron]
+  const anchorCounts = new Map()
+  for (const item of items) {
+    if (!item.wordAnchor) continue
+    const counts = anchorCounts.get(item.wordAnchor) ?? { rust: 0, electron: 0 }
+    counts[item.side]++
+    anchorCounts.set(item.wordAnchor, counts)
+  }
+  for (const item of items) {
+    const count = anchorCounts.get(item.wordAnchor)
+    const id = count?.rust === 1 && count.electron === 1 ? 'word-anchor:' + item.wordAnchor : subjectOf(item)
     if (!groups.has(id)) groups.set(id, { rust: [], electron: [] })
     groups.get(id)[item.side].push(item)
   }
@@ -301,23 +332,30 @@ const median = (list) => {
   return s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2
 }
 
+const pairOffset = ([r, e]) => e.kind === 'text'
+  ? [anchorX(r.rect, e.align) - anchorX(e.rect, e.align), centreY(r.rect) - centreY(e.rect)]
+  : [r.rect[0] - e.rect[0], r.rect[1] - e.rect[1]]
+const inRegion = (pairs, region) => pairs.filter(([r, e]) => e.region === region && r.region === region && e.kind !== 'ring')
+
 /**
- * How far each region's matched elements sit from Electron's, as the median of their offsets: one offset high on a screen
- * moves every line under it, so the report names the region's shift once (find its source first) and the same-spot
- * pairing below looks for leftovers where the shift puts them. Words count by their anchor and vertical centre, keyed
- * and labelled elements by their top left, as each is measured; rings are their element's, so they are not counted twice.
+ * How far each region's matched elements sit from Electron's, as the median of their offsets after any step.
+ * Words count by their anchor and vertical centre, keyed and labelled elements by top left. Rings are their
+ * element's, so they are not counted twice.
  */
-export function regionShifts (pairs) {
+export function regionShifts (pairs, steps = {}) {
   const shifts = {}
   for (const region of REGIONS) {
-    const here = pairs.filter(([r, e]) => e.region === region && r.region === region && e.kind !== 'ring')
+    const here = inRegion(pairs, region)
     if (!here.length) continue
-    const offset = ([r, e]) => e.kind === 'text'
-      ? [anchorX(r.rect, e.align) - anchorX(e.rect, e.align), centreY(r.rect) - centreY(e.rect)]
-      : [r.rect[0] - e.rect[0], r.rect[1] - e.rect[1]]
+    const step = steps[region]
+    const base = (axis) => {
+      const values = here.map((p) => pairOffset(p)[axis] -
+        (step?.suffix.has(p[1]) ? step.delta[axis] : 0))
+      return round(median(values))
+    }
     shifts[region] = {
-      dx: round(median(here.map((p) => offset(p)[0]))),
-      dy: round(median(here.map((p) => offset(p)[1]))),
+      dx: base(0),
+      dy: base(1),
       matched: here.length
     }
   }
@@ -326,6 +364,55 @@ export function regionShifts (pairs) {
 
 /** The least matched elements a region needs before its median is a shift: with two, one moved element drags the other. */
 export const SHIFT_MIN = 3
+
+/** One sustained offset per region, in Electron reading order. For an axis to step, the whole suffix must fit its
+ * median within the same tolerance as a shift, and at least SHIFT_MIN elements must actually move on that axis.
+ * Score the two medians against one by how much absolute error they take out, using the best boundary. Each measured
+ * axis must earn its own step: a vertical step must not wipe unrelated horizontal moves. A one-element prefix
+ * must be within tolerance of zero; an outlier in the first position alone is not evidence of a second level.
+ */
+function regionSteps (pairs) {
+  const steps = {}
+  for (const region of REGIONS) {
+    const box = REGION_RULES[region].box
+    const here = inRegion(pairs, region).sort((a, b) => readingOrder(a[1], b[1]))
+    const offsets = here.map(pairOffset)
+    const axes = [0, 1].map((axis) => offsets.map((p) => p[axis]))
+    const error = (values, centre) => values.reduce((sum, n) => sum + Math.abs(n - centre), 0)
+    const full = axes.map((values) => error(values, median(values)))
+    let best = 0
+    for (let i = 1; i <= here.length - SHIFT_MIN; i++) {
+      // A cluster of labels on a single control row is not a step down the region's reading flow.
+      // Keep those as individual residuals; changing one chip's words can shift its neighbours.
+      if (Math.abs(centreY(here.at(-1)[1].rect) - centreY(here[i][1].rect)) <= box) continue
+      let score = 0
+      const delta = axes.map((values, axis) => {
+        const before = values.slice(0, i), after = values.slice(i)
+        const pre = median(before), post = median(after)
+        // Prefix drift inside the tolerance is not taken out as a region shift. Use the same zero here,
+        // so a run of 2.5 px offsets can step after a prefix that already fits (e.g. 0.6 px).
+        const origin = Math.abs(pre) > box ? pre : 0
+        const amount = round(post - origin)
+        if ((i === 1 && origin !== 0) || Math.abs(amount) <= box || after.some((v) => Math.abs(v - post) > box) ||
+            after.filter((v) => Math.sign(amount) * (v - origin) > box).length < SHIFT_MIN) return 0
+        if (Math.abs(after[0] - origin) <= box) return 0
+        // A row independently displaced on the other axis is not good evidence for where the shared step begins.
+        const other = axes[1 - axis].slice(i)
+        if (Math.abs(other[0] - median(other)) > box) return 0
+        const saved = full[axis] - error(before, pre) - error(after, post)
+        if (saved <= 0) return 0
+        score += saved
+        return amount
+      })
+      if (score > best) {
+        best = score
+        const suffix = here.slice(i).map(([, e]) => e)
+        steps[region] = { first: suffix[0], suffix: new Set(suffix), delta }
+      }
+    }
+  }
+  return steps
+}
 
 /**
  * The part of each region's shift the compare takes out (Big Brother's harness review, fix 1): an axis whose median is
@@ -372,11 +459,22 @@ export const fixtureOnly = (a, b) => a !== b && a.replace(/\d+/g, '#') === b.rep
 /** Mismatches for one scene: compare(rustItems(tree), electronItems(dom), scene); `.shifts` holds regionShifts. */
 export function compare (rust, electron, scene) {
   const { pairs, leftR, leftE, ambiguous } = pairUp(rust, electron)
-  const shifts = regionShifts(pairs)
+  const steps = regionSteps(pairs)
+  const shifts = regionShifts(pairs, steps)
   const taken = takenShifts(shifts)
+  const stepAt = (e) => {
+    const step = steps[e.region]
+    return step && readingOrder(e, step.first) >= 0 ? step.delta : [0, 0]
+  }
   const out = []
   const add = (kind, region, subject, r, e, detail, measure) =>
     out.push({ scene, kind, region, subject, detail, measure, ...(r?.surface ? { surface: r.surface } : {}), rust: brief(r), electron: brief(e) })
+
+  const addWords = (r, e) => {
+    const fixture = fixtureOnly(r.text, e.text)
+    add('words', e.region, e.text, r, e, 'Rust: ' + r.text + (fixture ? ' (fixture: only the numbers differ)' : ''), [r.text])
+    if (fixture) out[out.length - 1].fixture = true
+  }
 
   // Different words in one spot: a leftover on each side, same region, on the same line once the region's shift is
   // taken out (within 12 px), overlapping or beside each other; the nearest wins.
@@ -384,15 +482,15 @@ export function compare (rust, electron, scene) {
   for (const e of leftE.filter((i) => i.kind === 'text').sort(readingOrder)) {
     const tol = REGION_RULES[e.region].box
     const shift = shifts[e.region] ?? { dx: 0, dy: 0 }
-    const at = (r) => [r.rect[0] - shift.dx, r.rect[1] - shift.dy, r.rect[2], r.rect[3]]
+    const [dx, dy] = stepAt(e)
+    const at = (r) => [r.rect[0] - shift.dx - dx, r.rect[1] - shift.dy - dy, r.rect[2], r.rect[3]]
     const near = leftR.filter((r) => r.kind === 'text' && !usedR.has(r) && r.region === e.region &&
       Math.abs(centreY(at(r)) - centreY(e.rect)) <= 12 &&
       at(r)[0] < e.rect[0] + e.rect[2] + 6 * tol && e.rect[0] < at(r)[0] + r.rect[2] + 6 * tol)
       .sort((a, b) => Math.hypot(at(a)[0] - e.rect[0], centreY(at(a)) - centreY(e.rect)) - Math.hypot(at(b)[0] - e.rect[0], centreY(at(b)) - centreY(e.rect)))
     if (near.length) {
       usedR.add(near[0]); e.used = true
-      add('words', e.region, e.text, near[0], e, 'Rust: ' + near[0].text + (fixtureOnly(near[0].text, e.text) ? ' (fixture: only the numbers differ)' : ''), [near[0].text])
-      if (fixtureOnly(near[0].text, e.text)) out[out.length - 1].fixture = true
+      addWords(near[0], e)
     }
   }
   const unseenRing = rust.bordersKnown === false ? ' (the Rust tree carries no border, so a ring there cannot be seen)' : ''
@@ -410,35 +508,46 @@ export function compare (rust, electron, scene) {
       `Rust's elements sit dx ${s.dx}, dy ${s.dy} from Electron's (median of ${s.matched}): one offset, find its source; every pair here is measured after it`,
       [t.dx, t.dy])
   }
+  for (const [region, step] of Object.entries(steps)) {
+    const [dx, dy] = step.delta
+    const label = subjectOf(step.first)
+    add('stepped', region, `region:${region} from ${label}`, undefined, step.first,
+      `Rust's elements step dx ${dx}, dy ${dy} from ${label}: every later pair is measured after it`, step.delta)
+  }
 
-  // Every pair is measured after its region's shift is taken out (takenShifts): what is left is the pair's own move.
+  // Every pair is measured after its region's shift and any step there: what is left is the pair's own move.
   const after = (region) => taken[region] ?? { dx: 0, dy: 0 }
-  const shiftNote = (region) => after(region).dx || after(region).dy ? ` after the region's shift` : ''
   for (const [r, e] of pairs) {
     const region = e.region
     const rule = REGION_RULES[region]
     const subject = subjectOf(e)
-    const off = after(region)
+    const shift = after(region)
+    const [dxStep, dyStep] = steps[region]?.suffix.has(e) ? steps[region].delta : [0, 0]
+    const off = { dx: shift.dx + dxStep, dy: shift.dy + dyStep }
+    const shiftNote = dxStep || dyStep ? ' after the step' : shift.dx || shift.dy ? " after the region's shift" : ''
     if (e.kind === 'text') {
+      if (r.text !== e.text) addWords(r, e)
       const dx = anchorX(r.rect, e.align) - anchorX(e.rect, e.align) - off.dx
       const dy = centreY(r.rect) - centreY(e.rect) - off.dy
       if (Math.abs(dx) > rule.box || Math.abs(dy) > rule.box || r.region !== e.region) {
-        add('moved', region, subject, r, e, `dx ${round(dx)}, dy ${round(dy)}${shiftNote(region)}` + (r.region !== e.region ? `, Rust in ${r.region}` : ''), [round(dx), round(dy)])
+        add('moved', region, subject, r, e, `dx ${round(dx)}, dy ${round(dy)}${shiftNote}` + (r.region !== e.region ? `, Rust in ${r.region}` : ''), [round(dx), round(dy)])
       }
       const dw = r.rect[2] - e.rect[2]
-      if (dw < -rule.box) add('resized', region, subject, r, e, `Rust's words ${round(-dw)} px narrower`, [round(dw), 0])
+      if (r.text === e.text && dw < -rule.box) add('resized', region, subject, r, e, `Rust's words ${round(-dw)} px narrower`, [round(dw), 0])
       const textAlpha = channels(e.color)?.[3] ?? 0
       if (textAlpha > 0 && colourGap(r.color, e.color) > rule.colour) {
         add('text-colour', region, subject, r, e, `Rust ${r.color}, Electron ${e.color}`, [r.color])
       }
     } else if (e.kind === 'ring') {
-      // The ring's box is its element's (the labelled pair measures it); its colour is what is compared.
+      // The labelled pair already compares the box. Measure the stroke itself, not its box again.
+      const dw = round(r.ring.width - e.ring.width)
+      if (Math.abs(dw) > RING_WIDTH_TOLERANCE) add('resized', region, subject, r, e, `ring width Rust ${r.ring.width}, Electron ${e.ring.width}`, [dw])
       if (colourGap(r.ring.color, e.ring.color) > rule.colour) add('fill', region, subject, r, e, `ring Rust ${r.ring.color}, Electron ${e.ring.color}`, [r.ring.color])
       continue
     } else {
       const d = [0, 1, 2, 3].map((i) => r.rect[i] - e.rect[i])
       d[0] -= off.dx; d[1] -= off.dy
-      if (Math.abs(d[0]) > rule.box || Math.abs(d[1]) > rule.box) add('moved', region, subject, r, e, `dx ${round(d[0])}, dy ${round(d[1])}${shiftNote(region)}`, [round(d[0]), round(d[1])])
+      if (Math.abs(d[0]) > rule.box || Math.abs(d[1]) > rule.box) add('moved', region, subject, r, e, `dx ${round(d[0])}, dy ${round(d[1])}${shiftNote}`, [round(d[0]), round(d[1])])
       if (Math.abs(d[2]) > rule.box || Math.abs(d[3]) > rule.box) add('resized', region, subject, r, e, `dw ${round(d[2])}, dh ${round(d[3])}`, [round(d[2]), round(d[3])])
       if (e.kind === 'keyed' && colourGap(r.fill, e.fill) > rule.colour) add('fill', region, subject, r, e, `Rust ${r.fill}, Electron ${e.fill}`, [r.fill])
     }

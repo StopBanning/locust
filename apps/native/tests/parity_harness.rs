@@ -444,10 +444,21 @@ fn labelled_after(edit: &str) -> Vec<Value> {
 }
 
 #[test]
+fn rings_measure_the_stroke_width_not_the_elements_box() {
+    let list = labelled_after("face.border = '#5a5f60ff'; face.borderWidth = 2");
+    let ring = list.iter().find(|m| m["subject"] == "ring:Codec — open their conversation").unwrap();
+    assert_eq!(ring["kind"], "resized");
+    assert_eq!(ring["measure"], json!([1]));
+    assert_eq!(ring["rust"]["ring"], json!({"color": "#5a5f60ff", "width": 2}));
+    let list = labelled_after("face.border = '#5a5f60ff'; face.borderWidth = 1.01");
+    assert!(list.iter().all(|m| m["subject"] != "ring:Codec — open their conversation"));
+}
+
+#[test]
 fn elements_with_no_words_are_matched_by_their_label() {
     // Fix 4 (Big Brother's harness review): apart from the keyed send button, elements with no words went unchecked,
     // so the empty scene listed nothing for Electron's mic (VoiceButton, Composer.tsx:2298 at the referee, aria-label
-    // "Voice typing") or the selected face's ring. Today's Rust tree has no border field, so the ring is missing and
+    // "Voice typing") or the selected face's ring. A legacy Rust tree has no border field, so the ring is missing and
     // says why.
     let list = labelled_after("");
     assert_eq!(
@@ -464,7 +475,7 @@ fn elements_with_no_words_are_matched_by_their_label() {
         "{list:#?}"
     );
     assert_eq!(list[1]["region"], "composer");
-    // A Rust mic and a ring on the face (once the tree carries borders) pair with Electron's.
+    // A Rust mic and the serialized ring on the face pair with Electron's.
     let both = "tree.elements.push({path: 'app-window/app-body/app-panes/#0/#0/#5/composer-column/composer-box/mic', role: 'button', rect: [1062, 711, 28, 28], opacity: 1, fill: '#00000000', label: 'Voice typing'});\
                 face.border = '#5a5f60ff'; face.borderWidth = 1";
     assert_eq!(labelled_after(both), Vec::<Value>::new());
@@ -498,14 +509,15 @@ fn every_region_is_named_on_both_sides() {
           c.electronRegion('lc-screen > lc-screen__header'), c.electronRegion('lc-workroom > lc-composer > lc-send'), c.electronRegion('lc-workroom > lc-thread'),\
           c.rustRegion('app-window/titlebar/#1'), c.rustRegion('app-window/app-body/sidebar/sidebar-footer/x'), c.rustRegion('app-window/app-body/sidebar/#1'),\
           c.rustRegion('app-window/app-body/app-panes/#0/people-screen/team-header/team-heading'), c.rustRegion('a/app-panes/#0/#0/#0/#1', 'a/app-panes/#0/#0/#0'),\
-          c.rustRegion('a/composer-column/composer-box/send'), c.rustRegion('a/app-panes/#0/#0/#1/messages/#0', 'a/app-panes/#0/#0/#0')]",
+          c.rustRegion('a/composer-column/composer-box/send'), c.rustRegion('a/app-panes/#0/#0/#1/messages/#0', 'a/app-panes/#0/#0/#0'),\
+          c.electronRegion('lc-settings > lc-settings__nav > lc-settings__navitem'), c.rustRegion('a/settings-nav/#0')]",
         json!({}),
     );
     assert_eq!(
         out,
         json!([
             "title", "foot", "sidebar", "header", "header", "composer", "content", "title", "foot",
-            "sidebar", "header", "header", "composer", "content"
+            "sidebar", "header", "header", "composer", "content", "settings-nav", "settings-nav"
         ])
     );
 }
@@ -1098,4 +1110,39 @@ fn the_commit_that_pinned_boot_screen_into_settings_would_have_been_stopped() {
     // A range with no picture in it has nothing to judge.
     let out = run("parity-pictures.mjs", &["--range", "HEAD..HEAD"], &[]);
     assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+}
+
+fn step_case(name: &str) {
+    let out = Command::new("node")
+        .arg(Path::new(NATIVE).join("tests/parity_steps.mjs"))
+        .arg(name)
+        .current_dir(NATIVE)
+        .output()
+        .expect("node");
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+}
+
+#[test]
+fn a_sustained_step_is_one_item_and_only_its_suffix_is_corrected() {
+    step_case("a_sustained_step_is_one_item_and_only_its_suffix_is_corrected");
+}
+
+#[test]
+fn a_single_moved_element_is_not_a_step() {
+    step_case("a_single_moved_element_is_not_a_step");
+}
+
+#[test]
+fn a_step_that_grows_or_flips_is_worse_in_the_ratchet() {
+    step_case("a_step_that_grows_or_flips_is_worse_in_the_ratchet");
+}
+
+#[test]
+fn a_control_row_is_not_a_step_down_the_reading_flow() {
+    step_case("a_control_row_is_not_a_step_down_the_reading_flow");
+}
+
+#[test]
+fn fixed_word_holders_keep_their_geometry_when_the_fixture_words_change() {
+    step_case("fixed_word_holders_keep_their_geometry_when_the_fixture_words_change");
 }
