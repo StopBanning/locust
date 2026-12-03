@@ -1712,11 +1712,16 @@ pub(super) fn thread_steps_scene(s: &mut State) {
             prompt: "What does this project do? Check its tests.".into(),
             runtime: "codex".into(),
             model: "gpt-6.1-sol".into(),
+            created_at: "2026-11-08T21:24:00.000Z".into(),
             ..Default::default()
         }];
+        // electron-refs.mjs reopens this saved turn at the fixed time thread-next uses (TURNS.steps/failed `at`),
+        // so both apps draw the same Started marker (App.tsx:10720–10724, Thread.tsx:1700–1702).
+        pane.snapshot.started_label = Some("Nov 8, 4:24 PM".into());
         pane.after_tip = None;
     }
     s.flight = None;
+    s.ledger_restored = true;
 }
 
 /// Finished Claude Code turn shared with the electron-refs thread-end fixture. Seven paths include new, deleted,
@@ -1815,11 +1820,16 @@ pub(super) fn thread_failed_scene(s: &mut State) {
             prompt: THREAD_FAILED_PROMPT.into(),
             runtime: "codex".into(),
             model: "gpt-6.1-sol".into(),
+            created_at: "2026-11-08T21:24:00.000Z".into(),
             ..Default::default()
         }];
+        // electron-refs.mjs reopens this saved turn at the fixed time thread-next uses (TURNS.steps/failed `at`),
+        // so both apps draw the same Started marker (App.tsx:10720–10724, Thread.tsx:1700–1702).
+        pane.snapshot.started_label = Some("Nov 8, 4:24 PM".into());
         pane.after_tip = None;
     }
     s.flight = None;
+    s.ledger_restored = true;
 }
 
 /// The rich turn with its live line up, dark: a planned step running ("Check the result · step 2 of 3", missionView.ts

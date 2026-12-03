@@ -1047,7 +1047,8 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     }
     sync_draft_key(s);
     // Home shows the folder Locust has open: --workspace, launch folder (unless unsafe), else remembered/default.
-    if !s.demo && s.home.folder_path.is_none() {
+    // A `--scene` render draws only the scene's own made-up state: it never takes the shell's folder.
+    if takes_startup_folder(s.demo, s.home.folder_path.is_some(), SCENE_RUN.load(std::sync::atomic::Ordering::Relaxed)) {
         open_startup_folder(s, |remembered| {
             if !startup || cfg!(test) {
                 remembered.map(str::to_owned)
@@ -1067,6 +1068,13 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
 /// The folder the window opens at startup becomes the one Locust has open (LIVE2 #10): the engine and the door read
 /// that from `workspace.json` (`native::open_folder`), so a launch folder or `--workspace` only the window knew left a
 /// door turn running elsewhere while the folder chip named this one. Electron has one folder, held in one process.
+/// Whether the window fills in the folder Locust has open at startup. Not for a demo, not when one is already set, and
+/// never for a `--scene` render: a scene that turns the demo off (thread-stop, for its Stop) otherwise drew a Folder
+/// button for whatever directory the render was started from, which Electron's made-up state does not have.
+fn takes_startup_folder(demo: bool, has_folder: bool, scene_run: bool) -> bool {
+    !demo && !has_folder && !scene_run
+}
+
 fn open_startup_folder(s: &mut State, resolve: impl FnOnce(Option<&str>) -> Option<String>) {
     let remembered = native::open_folder().map(|p| p.to_string_lossy().into_owned());
     let chosen = resolve(remembered.as_deref());
@@ -3675,6 +3683,8 @@ fn run_bench_headless(args: &[String], process_start: std::time::Instant) {
 static DOOR: std::sync::OnceLock<locust_core::door::Door> = std::sync::OnceLock::new();
 /// A snapshot, video or script: it never opens the door.
 static HEADLESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set when the window was started with `--scene`: it draws a made-up scene, never the computer it runs on.
+static SCENE_RUN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The door for other apps, wherever it is served: by the shared engine, which runs the door's turns (E4), else by
 /// this window. None when there is no door at all.
@@ -4134,6 +4144,7 @@ fn main() {
         locust_core::own_models::keep_away_from_the_keychain();
     }
     HEADLESS.store(headless, std::sync::atomic::Ordering::Relaxed);
+    SCENE_RUN.store(args.iter().any(|a| a == "--scene"), std::sync::atomic::Ordering::Relaxed);
 
     if !headless && let Some(store) = locust_core::native::store() {
         // Only while no engine has the stores; an engine still exiting from the last Restore and restart gets a moment.

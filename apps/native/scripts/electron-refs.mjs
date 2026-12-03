@@ -162,6 +162,7 @@ const TURNS = {
   },
   // scenes.rs thread_steps_scene (THREAD_STEPS_EVENTS): a finished turn of words, steps and words, then its receipt.
   steps: {
+    at: '2026-11-08T21:24:00.000Z', // Fixed, as scenes.rs stamps its saved turn: the Started marker must not read the wall clock.
     prompt: 'What does this project do? Check its tests.',
     events: [
       ['run.started', {}],
@@ -194,6 +195,7 @@ const TURNS = {
   },
   // scenes.rs thread_failed_scene (THREAD_FAILED_PROMPT): a step of two commands, one failing, then a lone failure.
   failed: {
+    at: '2026-11-08T21:24:00.000Z', // Fixed, as scenes.rs stamps its saved turn: the Started marker must not read the wall clock.
     prompt: 'Run the tests and the build.',
     events: [
       ['run.started', {}],
