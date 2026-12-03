@@ -1,6 +1,5 @@
 //! Suggested tasks under a reply (`NextSteps.tsx`).
-//! Drawn only once the message is finished, with Put away (×), Do it here and Start. Electron's Start all is left out
-//! until this window can start several turns at once.
+//! Drawn only once the message is finished, with Put away (×), Do it here, Start and Start all.
 
 use super::*;
 use locust_core::protocol_tags::{self, NextStep};
@@ -44,6 +43,7 @@ fn gone_key(scope: &str, step: &NextStep) -> String {
 fn may_start(s: &State) -> bool {
     !turn_running(s)
         && !s.sending.is_pending()
+        && !s.next_steps_starting
         && s.pending_approval.is_none()
         && s.own_commands.ask.is_none()
         && !s.terminal.catchup.is_pending()
@@ -56,6 +56,118 @@ fn may_start(s: &State) -> bool {
         && composer_wiring::selected_ready_now(s)
         && s.compare.composer_mode == compare_view::CompareComposerMode::Direct
         && selected_conversation(s).is_some()
+}
+
+/// Use the same scope the thread assigned the card, and re-read its current suggestions at the press.
+fn current_card(s: &State, scope: &str) -> Option<Vec<NextStep>> {
+    let pane = s.ledger.as_ref()?;
+    let conversation = pane.conversation.conversation_id.as_deref().unwrap_or("preview");
+    pane.items.iter().enumerate().find_map(|(index, item)| match item {
+        ledger::Item::Assistant { item_id, text, .. } if scope == format!("{conversation}-{index}-{item_id}") => {
+            Some(protocol_tags::parse_next_steps(text).into_iter()
+                .filter(|step| !s.next_steps_gone.contains(&gone_key(scope, step))).collect())
+        }
+        _ => None,
+    })
+}
+
+fn can_start_all(s: &State) -> bool {
+    s.engine == Some(Kind::Native)
+        && page_shown(s) == pages::Page::Conversation
+        && may_start(s)
+        && s.opening_teammate.is_none()
+        && s.folder_question.is_none()
+}
+
+pub(super) struct StartAllAnswer {
+    scope: String,
+    owner: Teammate,
+    accepted: Vec<(String, String, engine::Started)>,
+    refused: Vec<String>,
+}
+
+type StartOne = Box<dyn FnMut(native::Send, native::Origin) -> Result<engine::Started, String> + Send>;
+
+#[cfg(test)]
+thread_local! {
+    static START_ONE: std::cell::RefCell<Option<StartOne>> = const { std::cell::RefCell::new(None) };
+}
+
+fn start_one() -> StartOne {
+    #[cfg(test)]
+    if let Some(start) = START_ONE.with(|slot| slot.borrow_mut().take()) {
+        return start;
+    }
+    Box::new(|job, origin| locust_core::engine_api::api().send(job, origin))
+}
+
+fn start_all(s: &mut State, scope: &str, drawn: &[NextStep]) {
+    if !can_start_all(s) || current_card(s, scope).as_deref() != Some(drawn) || drawn.len() < 2 {
+        return;
+    }
+    let Some((header, _)) = selected_conversation(s) else { return; };
+    let Some(owner) = s.teammates.iter().find(|teammate| teammate.id == header.id).cloned() else {
+        // App.tsx:10649–10653: a turn without a teammate becomes a fresh draft, not an automatic send.
+        if let Some(last) = drawn.last() {
+            s.next_steps_gone.extend(drawn.iter().map(|step| gone_key(scope, step)));
+            fresh_conversation(s);
+            s.draft.replace_text(protocol_tags::next_step_prompt(last));
+        }
+        return;
+    };
+    if folder_confirmation::needs_fresh_answer(s, owner.folder.as_deref()) {
+        // Do not start this batch around the first-send folder question. An individual Start can ask it.
+        return;
+    }
+    let scope = scope.to_owned();
+    let steps = drawn.to_vec();
+    let mut start = start_one();
+    s.next_steps_starting = true;
+    s.next_steps_job.request((scope, steps, owner), move |(scope, steps, owner)| {
+        let mut answer = StartAllAnswer { scope, owner, accepted: Vec::new(), refused: Vec::new() };
+        for step in steps {
+            let prompt = protocol_tags::next_step_prompt(&step);
+            let job = native::Send {
+                teammate: answer.owner.clone(),
+                conversation: None,
+                prompt: prompt.clone(),
+                // A new conversation uses the owner's route, never the source conversation's one-turn pick.
+                model: None,
+                effort: None,
+            };
+            match start(job, native::Origin::default()) {
+                Ok(started) => answer.accepted.push((gone_key(&answer.scope, &step), prompt, started)),
+                Err(why) => answer.refused.push(why),
+            }
+        }
+        answer
+    });
+}
+
+pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
+    let Some(answer) = s.next_steps_job.take() else { return false; };
+    s.next_steps_starting = false;
+    let still_here = can_start_all(s)
+        && current_card(s, &answer.scope).is_some()
+        && selected_conversation(s).is_some_and(|(t, _)| t.id == answer.owner.id);
+    for (key, _, _) in &answer.accepted {
+        s.next_steps_gone.insert(key.clone());
+    }
+    if !answer.accepted.is_empty() {
+        refresh_recent(s);
+    }
+    if still_here {
+        if let Some((_, prompt, started)) = answer.accepted.into_iter().last() {
+            select_teammate(s, &answer.owner.id, tx);
+            begin_ledger(s, started.conversation_id, prompt, answer.owner, None, tx);
+            sync_draft_key(s);
+            tx.scroll_to_bottom("messages");
+        }
+        if let Some(why) = answer.refused.first() {
+            s.composer_note = Some(why.clone());
+        }
+    }
+    true
 }
 
 pub(super) fn view(
@@ -82,7 +194,7 @@ pub(super) fn view(
     };
 
     // `.lc-nextsteps__head` (shell.css:6972): the count, a 9/14 padding and a card line under it.
-    let head = row()
+    let mut head = row()
         .w_full()
         .center_y()
         .justify_between()
@@ -94,9 +206,19 @@ pub(super) fn view(
             // Electron: `.lc-nextsteps__count { color: var(--lc-text-secondary) }`, plain sans at the body's size.
             text(count_label).font(WORDS).color(l.c("text-secondary")),
         );
-    // No "Start all" yet: Electron starts each task in a conversation of its own at once, and this window runs one
-    // turn of its own at a time. Starting only the first while putting the rest away would lose them unstarted, so
-    // each task keeps its own Start until the window can start several.
+    // NextSteps.tsx:30–40: show the link only when more than one visible suggestion can be started.
+    // shell.css:4029–4037: inherited type, lime underline, no padding, border or fill.
+    if shown.len() > 1 && (s.demo || can_start_all(s)) {
+        let scope = scope.to_owned();
+        let drawn = shown.iter().map(|step| (**step).clone()).collect::<Vec<_>>();
+        let ink = l.c("lime");
+        head = head.child(
+            text("Start all").key("next-steps-start-all").font(WORDS).color(ink)
+                .spans(vec![rune::Span::new(0, "Start all".len()).underline(ink)])
+                .role("button").label("Start all").focusable(true)
+                .on_press(move |s: &mut State| start_all(s, &scope, &drawn)),
+        );
+    }
     // `.lc-nextsteps` (shell.css:6961): ONE box, at most 560 wide, the head and every task inside it, gap 0.
     let mut box_col = col()
         .key(format!("next-steps-{scope}"))
@@ -414,3 +536,7 @@ mod next_steps_restore_draft_tests;
 #[cfg(test)]
 #[path = "next_steps_press_tests.rs"]
 mod next_steps_press_tests;
+
+#[cfg(test)]
+#[path = "next_steps_start_all_tests.rs"]
+mod next_steps_start_all_tests;

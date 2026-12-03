@@ -211,17 +211,21 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         // Terminal, Changes, Browser, the folder, then More (App.tsx 0.797, "CLAUDE CODE'S ROW OF ICONS"). No clock:
         // Electron reads the terminal back on its own when the conversation is shown or focused (terminal_panel::poll);
         // Ask on the side is in More (header_menu::items).
+        // Electron shell.css:15847–15862; tokens.css:575. The actions are 30px boxes
+        // with 6px between present controls, not gaps on either side of an absent one.
+        let head_icon_box = |icon: El| icon.w(30.0).h(30.0);
         let actions = row()
-            .gap(4.0)
+            .key("thread-header-actions")
+            .gap(6.0)
             .center_y()
             .child(pull_request_chip::control(s, p))
             .child(commit_panel::control(s, p))
-            .children(inspector_panel::control(s, p))
+            .children(inspector_panel::control(s, p).map(head_icon_box))
             .child(terminal_panel::toggle(s, p))
-            .children(review_changes::control(s, p))
-            .child(changes_panel::controls(s, p))
-            .child(browser_panel::toggle(s, p))
-            .children(crate::header_menu::folder_control(s, p))
+            .children(review_changes::control(s, p).map(head_icon_box))
+            .children(teammate.folder.is_some().then(|| changes_panel::controls(s, p)))
+            .child(head_icon_box(browser_panel::toggle(s, p)))
+            .children(crate::header_menu::folder_control(s, p).map(head_icon_box))
             .children(crate::header_menu::control(s, p));
         // Electron has no row above the box at rest; a real status or the activity dot may still use it.
         let status = composer_status(s, p);
@@ -1082,14 +1086,14 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .shrink()
             .h_full()
             .child(
-                // The thread's head: the teammate's initial (faces come in C4), name and role, the agent's mark and
-                // model under them, and the conversation's actions at the right.
+                // Workroom header box: Electron shell.css:569–579; --lc-space-5 is 12px (tokens.css:577).
                 row()
+                    .key("thread-header")
                     .w_full()
-                    .h(88.0)
-                    .px(24.0)
-                    .pt(28.0)
+                    .h(60.0)
+                    .px(20.0)
                     .gap(12.0)
+                    .fill(l.c("bg-chrome"))
                     .center_y()
                     .window_drag()
                     .border_sides([0.0, 0.0, 1.0, 0.0], p.hairline)
@@ -1100,24 +1104,29 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                         crate::look::faces::face(s.image_cache.as_deref(), LEDGER_TARGET, "", Some(&plain), 32.0, s.settings_panel.settings.terminal_faces, &l)
                             .key("thread-header-plain-face")
                     } else {
-                        crate::look::faces::face(s.image_cache.as_deref(), &teammate.id, &teammate.name, s.looks.get(&teammate.id), 36.0, s.settings_panel.settings.terminal_faces, &l)
+                        // App.tsx:10166–10169 uses botSizes.ts's workroomHeader (40px).
+                        crate::look::faces::face(s.image_cache.as_deref(), &teammate.id, &teammate.name, s.looks.get(&teammate.id), 40.0, s.settings_panel.settings.terminal_faces, &l)
+                            .key("thread-header-face")
                     })
                     .child(
+                        // The two lines are adjacent (shell.css:610–629, 644–647, 658–663).
                         col()
-                            .gap(3.0)
+                            .key("thread-header-who")
                             .grow(1.0)
                             .shrink()
                             .child(
                                 row()
+                                    .key("thread-header-titleline")
                                     .gap(8.0)
-                                    .center_y()
-                                    .child(text(header_name(s, teammate)).font(rune::TextStyle::new(15.0, 600.0)).color(l.c("text-name")).key("thread-header-name"))
+                                    // Same single-line baseline to within a fraction of a point.
+                                    .items_end()
+                                    .child(text(header_name(s, teammate)).font(rune::TextStyle { weight: 500.0, ..type_::TEAMMATE_NAME }).color(l.c("text-name")).key("thread-header-name"))
                                     // A conversation no teammate owns has no role to say (App.tsx
                                     // `missionOwner === undefined ? '' : roleLabelOf(missionOwner)`).
-                                    .children((teammate.id != LEDGER_TARGET).then(|| text(teammate.role.clone()).font(rune::TextStyle::new(12.5, 400.0)).color(l.c("text-muted")).truncate().shrink())),
+                                    .children((teammate.id != LEDGER_TARGET).then(|| text(teammate.role.clone()).key("thread-header-role").font(type_::BODY).color(l.c("text-muted")).truncate().shrink())),
                             )
                             .child({
-                                let mut line = row().gap(5.0).center_y();
+                                let mut line = row().key("thread-header-mission").gap(5.0).center_y();
                                 if let Some(mark) = crate::look::controls::agent_mark(&l, teammate.runtime.as_deref().unwrap_or("codex"), 11.0, l.c("text-muted")) {
                                     line = line.child(mark);
                                 }
@@ -1160,7 +1169,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                                 line.child(
                                     text(route_words)
                                         .key("thread-header-route")
-                                        .font(rune::TextStyle::new(12.0, 400.0))
+                                        .font(type_::BODY)
                                         .color(l.c("text-muted"))
                                         .truncate()
                                         .shrink(),
@@ -2305,3 +2314,7 @@ mod composer_send_controls_tests;
 #[cfg(test)]
 #[path = "running_thread_stop_tests.rs"]
 mod running_thread_stop_tests;
+
+#[cfg(test)]
+#[path = "thread_header_geometry_tests.rs"]
+mod thread_header_geometry_tests;

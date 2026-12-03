@@ -1494,6 +1494,10 @@ mod thread_stop_scene_tests;
 #[path = "thread_rich_running_tests.rs"]
 mod thread_rich_running_tests;
 
+#[cfg(test)]
+#[path = "thread_next_details_tests.rs"]
+mod thread_next_details_tests;
+
 /// The words of the `thread-next` scene's reply: a finished answer that ends in two suggested tasks, the second with a
 /// brief long enough to be cut at two lines. scripts/electron-refs.mjs's `thread-next` turn carries the same words.
 pub(super) const THREAD_NEXT_PROMPT: &str = "Clean up the update images.";
@@ -1506,6 +1510,7 @@ which folders were touched, how much space each one gave back, and that the one 
 /// A finished turn whose reply suggests two tasks (NextSteps.tsx's cards), dark: the suggested-task card's scene.
 pub(super) fn thread_next_scene(s: &mut State) {
     ledger_scene(s, false, false);
+    seed_picture_agents(s);
     let items = vec![
         ledger::Item::User(THREAD_NEXT_PROMPT.into()),
         ledger::Item::Assistant { item_id: "reply-next".into(), r#final: true, text: THREAD_NEXT_REPLY.into() },
@@ -1514,9 +1519,21 @@ pub(super) fn thread_next_scene(s: &mut State) {
         pane.items = items.clone();
         pane.snapshot.items = items;
         pane.snapshot.running = false;
+        // electron-refs.mjs opens this completed mission from history. App.tsx:691–692,10679 passes
+        // the restored record, which Thread.tsx:2186–2192 closes with its receipt.
+        pane.snapshot.turn_metas = vec![ledger::Metadata {
+            mission_id: pane.snapshot.tip.clone(),
+            prompt: THREAD_NEXT_PROMPT.into(),
+            runtime: pane.header.runtime.clone().unwrap_or_default(),
+            model: pane.header.model.clone().unwrap_or_default(),
+            created_at: "2026-11-08T21:24:00.000Z".into(),
+            ..Default::default()
+        }];
+        pane.snapshot.started_label = Some("Nov 8, 4:24 PM".into());
         pane.after_tip = None;
     }
     s.flight = None;
+    s.ledger_restored = true;
 }
 
 // The context-menu twins in electron-refs.mjs use this completed Claude turn and its /context estimate.
@@ -1864,3 +1881,7 @@ pub(super) fn thread_command_scene(s: &mut State) {
             vec![locust_core::time_marker::TurnTiming { before_item: 0, first_at: Some(began.clone()), last_at: Some(ago(474)) }];
     }
 }
+
+#[cfg(test)]
+#[path = "thread_next_ready_tests.rs"]
+mod thread_next_ready_tests;

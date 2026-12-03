@@ -212,6 +212,8 @@ pub(super) struct State {
     pub(super) turn_undo_job: Latest<crate::turn_undo::Answer>,
     /// The tagged teammates' runs, started off the window's thread (`tag_send`).
     pub(super) tag_job: Latest<locust_core::tagging::Tagged>,
+    pub(super) next_steps_starting: bool,
+    pub(super) next_steps_job: Latest<crate::next_steps::StartAllAnswer>,
     pub(super) commit: crate::commit_panel::Panel,
     pub(super) commit_read_job: Latest<crate::commit_panel::ReadAnswer>,
     pub(super) commit_job: Latest<crate::commit_panel::CommitAnswer>,
@@ -640,6 +642,8 @@ impl Default for State {
             turn_undo: crate::turn_undo::Panel::default(),
             turn_undo_job: Latest::default(),
             tag_job: Latest::default(),
+            next_steps_starting: false,
+            next_steps_job: Latest::default(),
             commit: crate::commit_panel::Panel::default(),
             commit_read_job: Latest::default(),
             commit_job: Latest::default(),

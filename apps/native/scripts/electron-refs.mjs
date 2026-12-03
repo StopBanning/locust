@@ -211,6 +211,7 @@ const TURNS = {
   },
   // scenes.rs thread_next_scene (THREAD_NEXT_PROMPT, THREAD_NEXT_REPLY).
   next: {
+    at: '2026-11-08T21:24:00.000Z', // The saved turn's fixed timestamp, as thread_next_scene uses.
     prompt: 'Clean up the update images.',
     events: [
       ['run.started', {}],

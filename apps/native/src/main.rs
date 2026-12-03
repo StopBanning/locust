@@ -967,6 +967,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     );
     s.changes_job.set_waker(waker.clone());
     s.tag_job.set_waker(waker.clone());
+    s.next_steps_job.set_waker(waker.clone());
     s.review_job.set_waker(waker.clone());
     s.github_job.set_waker(waker.clone());
     s.connectors_job.set_waker(waker.clone());
@@ -2515,6 +2516,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= background_runs::poll(s, now);
     changed |= claude_cloud_panel::poll(s, now);
     changed |= tag_send::poll(s);
+    changed |= next_steps::poll(s, tx);
     changed |= rail::poll(s);
     changed |= open_pressed_notification(s, tx, notify::take_clicked());
     bench_opened(s);

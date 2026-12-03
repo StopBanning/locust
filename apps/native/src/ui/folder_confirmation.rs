@@ -50,33 +50,31 @@ fn same_folder_on(a: &str, b: &str, windows: bool) -> bool {
     normalize(a) == normalize(b)
 }
 
+/// A batch of new turns must not silently bypass the same folder caution as an individual start.
+pub(super) fn needs_fresh_answer(s: &State, teammate_folder: Option<&str>) -> bool {
+    teammate_folder.filter(|path| std::path::Path::new(path).is_dir()).or(s.home.folder_path.as_deref())
+        .is_some_and(|folder| caution(s, folder).is_some())
+}
+
+fn caution(s: &State, folder: &str) -> Option<String> {
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .ok();
+    let system = std::env::var("SystemRoot").ok();
+    let why = locust_core::thread_view::folder_caution(folder, home.as_deref(), cfg!(windows), system.as_deref())?;
+    let kept = s.data.as_ref().and_then(|store| confirmed(store).ok()).unwrap_or_default();
+    (!kept.iter().any(|p| same_folder(p, folder))).then_some(why)
+}
+
 pub(super) fn hold_send(s: &mut State) -> bool {
     let Some((teammate, folder)) = target(s) else {
         s.folder_question = None;
         return false;
     };
-    let home = std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .ok();
-    let system = std::env::var("SystemRoot").ok();
-    let Some(why) = locust_core::thread_view::folder_caution(
-        &folder,
-        home.as_deref(),
-        cfg!(windows),
-        system.as_deref(),
-    ) else {
+    let Some(why) = caution(s, &folder) else {
         s.folder_question = None;
         return false;
     };
-    let kept = s
-        .data
-        .as_ref()
-        .and_then(|store| confirmed(store).ok())
-        .unwrap_or_default();
-    if kept.iter().any(|p| same_folder(p, &folder)) {
-        s.folder_question = None;
-        return false;
-    }
     s.folder_question = Some(Question {
         folder,
         teammate,
