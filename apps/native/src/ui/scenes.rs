@@ -1548,6 +1548,10 @@ fn context_menu_picture(s: &mut State, light: bool, dropdown: bool) {
         model: "sonnet".into(), created_at: at.into(), ..Default::default()
     }];
     pane.snapshot.context = Some(reading.clone());
+    // The Electron fixture reopens a saved mission (App.tsx:10720–10724). Real snapshots get this
+    // local label during ledger polling; use the same fixed wall time as the Electron DOM dump here.
+    pane.snapshot.started_label = Some("Nov 8, 4:24 PM".into());
+    s.ledger_restored = true;
     s.recent.insert(0, ConversationRow {
         id: tip.into(), title: prompt.into(), teammate: "Codec".into(),
         started_by: "the person".into(), state: "completed".into(), updated: at.into(),

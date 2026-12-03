@@ -1,0 +1,156 @@
+{
+  "context-menu": {
+    "menu": {
+      "rect": {
+        "x": 751.84375,
+        "y": 375.90625,
+        "width": 268,
+        "height": 374.09375,
+        "top": 375.90625,
+        "right": 1019.84375,
+        "bottom": 750,
+        "left": 751.84375
+      },
+      "opacity": "1",
+      "name": "Context",
+      "text": null
+    },
+    "ring": {
+      "rect": {
+        "x": 993.84375,
+        "y": 758,
+        "width": 26,
+        "height": 26,
+        "top": 758,
+        "right": 1019.84375,
+        "bottom": 784,
+        "left": 993.84375
+      },
+      "opacity": "1",
+      "name": null,
+      "text": null
+    },
+    "composer": {
+      "rect": {
+        "x": 328.40625,
+        "y": 698,
+        "width": 826.1875,
+        "height": 56,
+        "top": 698,
+        "right": 1154.59375,
+        "bottom": 754,
+        "left": 328.40625
+      },
+      "opacity": "1",
+      "name": null,
+      "text": null
+    },
+    "started": {
+      "rect": {
+        "x": 328.40625,
+        "y": 122,
+        "width": 826.1875,
+        "height": 18.59375,
+        "top": 122,
+        "right": 1154.59375,
+        "bottom": 140.59375,
+        "left": 328.40625
+      },
+      "opacity": "1",
+      "name": null,
+      "text": "Started Nov 8, 4:24 PM"
+    },
+    "copy": {
+      "rect": {
+        "x": 338.40625,
+        "y": 248.5625,
+        "width": 24,
+        "height": 18,
+        "top": 248.5625,
+        "right": 362.40625,
+        "bottom": 266.5625,
+        "left": 338.40625
+      },
+      "opacity": "0",
+      "name": "Copy this reply",
+      "text": null
+    }
+  },
+  "context-menu-light": {
+    "menu": {
+      "rect": {
+        "x": 751.84375,
+        "y": 375.90625,
+        "width": 268,
+        "height": 374.09375,
+        "top": 375.90625,
+        "right": 1019.84375,
+        "bottom": 750,
+        "left": 751.84375
+      },
+      "opacity": "1",
+      "name": "Context",
+      "text": null
+    },
+    "ring": {
+      "rect": {
+        "x": 993.84375,
+        "y": 758,
+        "width": 26,
+        "height": 26,
+        "top": 758,
+        "right": 1019.84375,
+        "bottom": 784,
+        "left": 993.84375
+      },
+      "opacity": "1",
+      "name": null,
+      "text": null
+    },
+    "composer": {
+      "rect": {
+        "x": 328.40625,
+        "y": 698,
+        "width": 826.1875,
+        "height": 56,
+        "top": 698,
+        "right": 1154.59375,
+        "bottom": 754,
+        "left": 328.40625
+      },
+      "opacity": "1",
+      "name": null,
+      "text": null
+    },
+    "started": {
+      "rect": {
+        "x": 328.40625,
+        "y": 122,
+        "width": 826.1875,
+        "height": 18.59375,
+        "top": 122,
+        "right": 1154.59375,
+        "bottom": 140.59375,
+        "left": 328.40625
+      },
+      "opacity": "1",
+      "name": null,
+      "text": "Started Nov 8, 4:24 PM"
+    },
+    "copy": {
+      "rect": {
+        "x": 338.40625,
+        "y": 248.5625,
+        "width": 24,
+        "height": 18,
+        "top": 248.5625,
+        "right": 362.40625,
+        "bottom": 266.5625,
+        "left": 338.40625
+      },
+      "opacity": "0",
+      "name": "Copy this reply",
+      "text": null
+    }
+  }
+}

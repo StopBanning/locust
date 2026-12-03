@@ -1047,15 +1047,16 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     ),
             )
             .child(footer);
-        // The footer's menus open above the box, where the model picker does, taking their room from the thread: the
-        // box never moves (Electron's menus open upward from their chip).
         overlays.extend(crate::reference_chips::folder_menu(s, &l));
         if s.mode_menu {
             overlays.push(mode_menu(s, &l, teammate, &mode_now));
         }
         if let Some(menu) = context_ring::menu(s, p) {
-            // Over the ring, at the foot's right (ContextRingMenu opens upward from its ring).
-            picker = picker.child(row().w_full().px(6.0).justify_end().child(menu));
+            // Composer.tsx:2721–2751 nests this under the ring's anchor. shell.css:13369–13373,
+            // 13389–13400,18270–18275: right edges meet, with space-4 above the ring, out of flow.
+            composer_stack = composer_stack.child(
+                menu.anchored_fit("context-ring", rune::Side::Top, rune::Align::End, l.t.px("space-4")),
+            );
         }
         if let Some(cmenu) = crate::compare_view::composer_mode_menu(s, &l) {
             picker = picker.child(row().w_full().px(6.0).child(cmenu));

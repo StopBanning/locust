@@ -71,7 +71,7 @@ fn info(rt: &rune::Runtime<State>, key: &str) -> Option<rune::ElementInfo> {
 }
 
 // Measured against Thread.tsx:1700-1710: the start time's line, then the other app's, one under the other, each in
-// the thread marker's capitals; the time as Electron writes it ("2:31 AM", twelve-hour, no date for today).
+// sentence case (shell.css:25913–25953); the time as Electron writes it ("2:31 AM", twelve-hour, no date for today).
 #[test]
 fn an_app_started_conversation_says_when_it_started_above_where_it_came_from() {
     let folder = Folder::new("today");
@@ -79,7 +79,7 @@ fn an_app_started_conversation_says_when_it_started_above_where_it_came_from() {
     let time = info(&rt, "mission-started").expect("the start time's line");
     let from = info(&rt, "started-from-another-app").expect("the other app's line");
     assert_eq!(time.label.as_deref(), Some("Started 2:31 AM"));
-    assert_eq!(info(&rt, "mission-started-words").unwrap().text.as_deref(), Some("STARTED 2:31 AM"));
+    assert_eq!(info(&rt, "mission-started-words").unwrap().text.as_deref(), Some("Started 2:31 AM"));
     assert_eq!(from.label.as_deref(), Some("Started from another app · Ask mode (read only)"));
     assert!(time.rect[1] + time.rect[3] <= from.rect[1], "the time first, then where it came from: {:?} {:?}", time.rect, from.rect);
 }
