@@ -169,3 +169,69 @@ fn start_all_is_not_offered_or_dispatched_on_the_legacy_door() {
         assert!(rt.state.next_steps_gone.is_empty(), "no suggestion was used");
     });
 }
+
+/// Press Start all with every start refused, then run the window's own poll (main.rs `poll`, which calls
+/// next_steps::poll) until the batch has answered.
+fn press_refused_and_poll(rt: &mut Runtime<State>, before_poll: impl FnOnce(&mut State)) {
+    rt.state.demo = false;
+    rt.state.engine = Some(Kind::Native);
+    let start_all = drawn(rt, "Start all");
+    START_ONE.with(|slot| *slot.borrow_mut() = Some(Box::new(|_, _| Err("Not accepted by the engine".into()))));
+    press(rt, start_all.rect);
+    assert!(START_ONE.with(|slot| slot.borrow_mut().take().is_none()), "the press dispatched the batch");
+    rt.update(|s, _| before_poll(s));
+    for _ in 0..500 {
+        rt.update(|s, tx| { crate::poll(s, 0.0, tx); });
+        if !rt.state.next_steps_starting {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the window's poll never took the batch's answer");
+}
+
+// App.tsx:10647–10657 surfaces a refused start where the person is. The live window must take the batch's answer
+// through its own poll (main.rs), and say the refusal under the box.
+#[test]
+fn the_window_takes_a_refused_batch_and_says_why_under_the_box() {
+    let mut rt = window(true, FontSmoothing::On, (1215.0, 800.0));
+    press_refused_and_poll(&mut rt, |_| {});
+    assert!(!rt.state.next_steps_starting, "the batch is over");
+    assert_eq!(rt.state.composer_note.as_deref(), Some("Not accepted by the engine"));
+    assert!(rt.state.next_steps_gone.is_empty(), "a refused brief stays on its card");
+}
+
+// The answer belongs to the conversation that asked: once the person has moved to another teammate, it says
+// nothing there and opens nothing.
+#[test]
+fn a_batch_answer_says_nothing_once_another_teammate_is_open() {
+    let mut rt = window(false, FontSmoothing::Off, (1900.0, 1000.0));
+    let other = rt.state.teammates.iter().find(|t| t.id != "codec").expect("the scene has more than one teammate").clone();
+    press_refused_and_poll(&mut rt, move |s| {
+        s.ledger.as_mut().unwrap().header = other;
+    });
+    assert_eq!(rt.state.composer_note, None, "the refusal is not said in another teammate's conversation");
+    assert_ne!(rt.state.ledger.as_ref().unwrap().header.id, "codec");
+}
+
+// A folder that still needs its first-send answer (folder_confirmation.rs) is never started around in a batch:
+// the individual Start asks the question.
+#[test]
+fn start_all_starts_nothing_while_the_folder_needs_its_first_answer() {
+    variants(|_, mut rt| {
+        rt.state.demo = false;
+        rt.state.engine = Some(Kind::Native);
+        rt.state.home.folder_path = Some(format!("{}/.claude", std::env::var("HOME").unwrap()));
+        rt.state.teammates.iter_mut().for_each(|t| t.folder = None);
+        if let Some(pane) = rt.state.ledger.as_mut() {
+            pane.header.folder = None;
+        }
+        assert!(crate::folder_confirmation::needs_fresh_answer(&rt.state, None), "the fixture folder needs an answer");
+        let start_all = drawn(&rt, "Start all");
+        START_ONE.with(|slot| *slot.borrow_mut() = Some(Box::new(|_, _| panic!("no batch around the folder question"))));
+        press(&mut rt, start_all.rect);
+        assert!(START_ONE.with(|slot| slot.borrow_mut().take().is_some()), "nothing was started");
+        assert!(!rt.state.next_steps_starting);
+        assert!(rt.state.next_steps_gone.is_empty());
+    });
+}
