@@ -59,7 +59,10 @@ fn mic_talk_and_send_share_the_composer_group_with_electron_spacing() {
     let send = item(&rt, "send");
     assert_eq!(items[mic.parent.unwrap()].key.as_deref(), Some("composer-voice-send"));
     assert_eq!(talk.parent, mic.parent);
-    assert_eq!(send.parent, mic.parent);
+    // MetalSend.tsx:274–299 mounts the same control in a circle of its own inside the group.
+    let metal = &items[send.parent.expect("idle Send lives over the metal ground")];
+    assert_eq!(metal.rect, send.rect, "the metal layer adds no space around Send");
+    assert_eq!(metal.parent, mic.parent, "the metal seat remains in the mic and Talk group");
     for (left, right) in [(mic, talk.clone()), (talk, send)] {
         assert!((right.rect[0] - left.rect[0] - left.rect[2] - 12.0).abs() < 0.2,
             "12 points of air: {:?} then {:?}", left.rect, right.rect);

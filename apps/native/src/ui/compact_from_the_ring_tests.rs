@@ -120,7 +120,11 @@ fn is_a_button_that_opens_a_menu_when_compact_now_can_be_offered() {
     let button = element(&rt, "context-ring");
     assert_eq!(button.role, "button");
     assert_eq!(button.expanded, Some(false));
-    assert_eq!(element(&rt, "context-ring").label.as_deref(), Some("Context: 164k of 200k used, 82%"));
+    // Composer.tsx:2742–2750 gets the button's accessible name from the named 14px image.
+    let tree = rt.accessibility_json();
+    assert_eq!(node(&tree, "context-ring").unwrap()["name"], "Context: 164k of 200k used, 82%");
+    assert_eq!(element(&rt, "context-ring-disc").rect[2..], [14.0, 14.0]);
+    assert_eq!(element(&rt, "context-ring-disc").label.as_deref(), Some("Context: 164k of 200k used, 82%"));
     assert!(rt.find("context-ring-menu").is_none(), "shut until pressed");
     press_ring(&mut rt);
     assert!(rt.find("context-ring-menu").is_some(), "pressed, it opens its menu");
@@ -197,7 +201,8 @@ fn ring_after(dir: &Dir, tip: &str) -> Option<String> {
     pane.snapshot = snapshot;
     let rt = ring(s);
     rt.find("context-ring")?;
-    rt.elements().into_iter().find(|e| e.key.as_deref() == Some("context-ring")).and_then(|e| e.label).map(|t| t.split(" — ").next().unwrap_or_default().to_owned())
+    let tree = rt.accessibility_json();
+    node(&tree, "context-ring")?["name"].as_str().map(|t| t.split(" — ").next().unwrap_or_default().to_owned())
 }
 
 fn dir() -> Dir {

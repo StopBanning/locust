@@ -309,6 +309,9 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         if stopping {
             let mode = crate::look::stop_beam::mode(s.stopping.is_pending(), s.reduced_motion.get());
             button = crate::look::stop_beam::wrap(button, mode, p.dark);
+        } else if send_state == SendState::Idle && !turn_running(s) && s.settings_panel.settings.metal != "off" {
+            // A running turn without a local Stop action keeps the plain disabled disc.
+            button = crate::look::controls::idle_send_metal_ground(&l, button);
         }
 
         let id = teammate.id.clone();
@@ -399,9 +402,11 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         };
         let mut chip = crate::look::controls::composer_route_chip(
             &l, mark, &label, runtime_word, model_word, chip_is_free && !no_agent,
-            effort_text.as_deref().filter(|_| !no_agent), narrow,
+            effort_text.as_deref().filter(|_| !no_agent), narrow, s.chip_hover,
+            no_agent || (model == locust_core::models::ACCOUNT_DEFAULT && runtime_word.is_none()),
         )
             .key("model-chip")
+            .expanded(s.model_menu.as_deref() == Some(id.as_str()))
             .on_hover_change(|s: &mut State, over, _| {
                 s.chip_hover = over;
                 if over {
@@ -457,7 +462,9 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             );
         }
 
-        let mut composer_stack = col().key("composer-column").w_full().gap(8.0).px(24.0).pb(24.0);
+        // shell.css:8624–8625 and tokens.css:577–578: keep the clear 12px above the
+        // composer as well as the 16px under the chip row.
+        let mut composer_stack = col().key("composer-column").w_full().gap(8.0).px(24.0).pt(12.0).pb(16.0);
 
         composer_stack = composer_stack.children(crate::voice_panel::notices(s, p));
         if let Some(question) = crate::folder_confirmation::view(s, p) {
@@ -990,30 +997,32 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         let new_folder = chip_folder(&for_new).0.filter(|new| Some(new.as_str()) != folder);
         let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).ok();
         let system = std::env::var("SystemRoot").ok();
-        let mode_btn = crate::look::controls::composer_chip(&l, None, mode_word, true)
+        let mode_btn = crate::look::controls::composer_footer_chip(&l, None, mode_word, true, 6.0, s.mode_chip_hover)
             .key("mode-chip")
+            .expanded(s.mode_menu)
+            .on_hover_change(|s: &mut State, over, _| s.mode_chip_hover = over)
             .role("button")
             .label(format!("Mode: {}", locust_core::mode_facts::fact(&mode_now).name))
             .on_press(|s: &mut State| {
                 s.mode_menu = !s.mode_menu;
                 s.reference_menu = false;
             });
-        let footer = row()
-            .w_full()
-            .center_y()
-            .gap(10.0)
-            .px(6.0)
-            // Composer.tsx `lc-composer__under`: the chat mode first, then the permission mode, then the folder.
-            .child(crate::compare_view::composer_mode_chip(s, &l))
-            .child(crate::hover::tip(s, &l, "mode-chip-tip", &mode_tip, el().child(mode_btn)))
-            .child(
-                folder_chip(&l, folder, home.as_deref(), cfg!(windows), system.as_deref(), refusal.as_deref(), new_folder.as_deref())
-                    .on_press(|s: &mut State| s.reference_menu = !s.reference_menu),
-            )
-            .child(rune::spacer())
-            // ContextRing.tsx: how full the model's context is, a ring just before the model chip.
-            .children(context_ring::control(s, p))
-            .child(chip);
+        // shell.css:25125–25140: the under-box row has 8px side insets and two groups with 2px between controls.
+        let footer = row().key("composer-footer").w_full().center_y().justify_between().gap(8.0).px(8.0)
+            .child(row().center_y().min_w(0.0).shrink().gap(2.0)
+                .child(crate::compare_view::composer_mode_chip(s, &l))
+                .child(crate::hover::tip(s, &l, "mode-chip-tip", &mode_tip, el().child(mode_btn)))
+                .child(
+                    folder_chip(&l, folder, home.as_deref(), cfg!(windows), system.as_deref(), refusal.as_deref(),
+                        new_folder.as_deref(), s.folder_chip_hover)
+                        .expanded(s.reference_menu)
+                        .on_hover_change(|s: &mut State, over, _| s.folder_chip_hover = over)
+                        .on_press(|s: &mut State| s.reference_menu = !s.reference_menu),
+                ))
+            .child(row().center_y().min_w(0.0).gap(2.0)
+                // ContextRing.tsx: how full the model's context is, a ring just before the model chip.
+                .children(context_ring::control(s, p).map(|ring| row().pr(l.t.px("space-2")).child(ring)))
+                .child(chip));
         if let Some(chips) = crate::reference_chips::view(s, &l, teammate) {
             composer_stack = composer_stack.child(chips);
         }
@@ -1040,7 +1049,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .children(crate::handoff_divider::composer_omissions(s, teammate, p))
             .children(crate::edit_message::line(s, p))
             .child(
-                crate::look::controls::composer_box(&l).key("composer-box")
+                // shell.css:25131: four pixels from the box to the row of quiet controls.
+                col().w_full().gap(4.0).child(crate::look::controls::composer_box(&l).key("composer-box")
                     // The + in a slot as tall as the send, so on the last line both share the line's centre.
                     .child(row().h(crate::look::controls::SEND_SIZE).center_y().child(plus_seat(s, &l)))
                     .child(composer)
@@ -1048,9 +1058,9 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                         row().key("composer-voice-send").gap(12.0).center_y()
                             .children(crate::voice_panel::controls(s, p))
                             .child(button),
-                    ),
-            )
-            .child(footer);
+                    ))
+                    .child(footer),
+            );
         overlays.extend(crate::reference_chips::folder_menu(s, &l));
         if s.mode_menu {
             overlays.push(mode_menu(s, &l, teammate, &mode_now));
@@ -2076,7 +2086,7 @@ pub(crate) fn chip_folder(choice: &native::RunFolder) -> (Option<String>, Option
     (folder, choice.refusal())
 }
 
-/// Settings folders retain the ordinary chip treatment; the hover explains why.
+/// The composer folder stays quiet; the hover description explains where the turn runs.
 fn folder_chip(
     l: &crate::look::controls::Look,
     folder: Option<&str>,
@@ -2085,6 +2095,7 @@ fn folder_chip(
     system: Option<&str>,
     refusal: Option<&str>,
     new_folder: Option<&str>,
+    hovered: bool,
 ) -> El {
     let word = folder
         .map(locust_core::folders::folder_name)
@@ -2096,22 +2107,28 @@ fn folder_chip(
         (None, Some(new_folder)) => locust_core::thread_view::conversation_folder_help(folder.unwrap_or_default(), new_folder),
         (None, None) => locust_core::thread_view::folder_help(folder, home, windows, system),
     };
-    crate::look::controls::composer_chip(
+    crate::look::controls::composer_footer_chip(
         l,
         Some(crate::look::controls::glyph(
             l,
             &crate::look::icons::FOLDER,
             13.0,
-            Some(l.c("text-muted")),
+            Some(crate::look::controls::composer_footer_ink(l, hovered)),
         )),
         &word,
         false,
+        6.0, // The later .lc-control (shell.css:9106) overrides the folder rule at :3470.
+        hovered,
     )
     .key("folder-chip")
     .max_w(260.0)
     .role("button")
     .help(help)
 }
+
+#[cfg(test)]
+#[path = "composer_footer_chip_tests.rs"]
+mod composer_footer_chip_tests;
 
 #[cfg(test)]
 mod renderer_folder_chip_tests {
@@ -2129,6 +2146,7 @@ mod renderer_folder_chip_tests {
                     None,
                     None,
                     None,
+                    false,
                 ))
             },
             (1000., 500.),

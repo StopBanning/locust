@@ -2208,6 +2208,7 @@ pub(super) fn scene(s: &mut State) {
         settings: workspace_settings::WorkspaceSettings::default(),
         ..Panel::default()
     };
+    crate::scenes::seed_picture_agents(s);
 }
 
 /// General with the door on: its switches and the lines to add it to another app.

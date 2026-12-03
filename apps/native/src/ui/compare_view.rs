@@ -2307,9 +2307,12 @@ pub(super) fn composer_mode_chip(s: &State, l: &crate::look::controls::Look) -> 
         }
     };
     let words = if !cloud_on && s.compare.composer_mode == CompareComposerMode::Direct { "" } else { label };
-    let lead = crate::look::controls::glyph(l, glyph, 14.0, Some(l.c("text-secondary")));
-    crate::look::controls::composer_chip(l, Some(lead), words, true)
+    let ink = crate::look::controls::composer_footer_ink(l, s.chat_mode_chip_hover);
+    let lead = crate::look::controls::glyph(l, glyph, 14.0, Some(ink));
+    crate::look::controls::composer_footer_chip(l, Some(lead), words, true, 6.0, s.chat_mode_chip_hover)
         .key("compare-mode-chip")
+        .expanded(s.compare.mode_menu)
+        .on_hover_change(|s: &mut State, over, _| s.chat_mode_chip_hover = over)
         .role("button")
         .label(format!("Chat mode: {label}"))
         .on_press(|s: &mut State| {

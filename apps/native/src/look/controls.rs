@@ -349,8 +349,7 @@ pub fn brand_row(l: &Look) -> El {
         .label("Locust")
 }
 
-/// `.lc-control`: a chip under the message box (the mode, the folder, the model): no box, secondary words at the
-/// control size, an optional lead (an icon or an agent's mark) and a chevron when it opens a menu.
+/// A lightweight chip for the Home shortcuts and comparison slots (not the composer footer).
 pub fn composer_chip(l: &Look, lead: Option<El>, words: &str, chevron: bool) -> El {
     let mut e = composer_chip_row(l, lead);
     if !words.is_empty() {
@@ -367,20 +366,51 @@ fn composer_chip_row(l: &Look, lead: Option<El>) -> El {
         .children(lead)
 }
 
+// shell.css:25141–25161: the footer overrides the boxed controls; opening a menu does not override
+// this paint. Only hover changes the background and inherited ink.
+pub(crate) fn composer_footer_ink(l: &Look, hovered: bool) -> Color {
+    l.c(if hovered { "text-secondary" } else { "text-muted" })
+}
+
+fn composer_footer_row(l: &Look, lead: Option<El>, gap: f32, hovered: bool) -> El {
+    row().min_h(26.0).py(2.0).px(6.0).gap(gap).center_y().radius(6.0)
+        .fill(if hovered { l.c("chip-bg-hover") } else { Color::TRANSPARENT })
+        .children(lead)
+}
+
+fn composer_footer_chevron(l: &Look) -> El {
+    // ChatGlyphs.tsx:33–37 and shell.css:21938–21944.
+    glyph(l, &super::icons::CHEVRON_DOWN, 16.0, Some(l.c("chip-chevron")))
+}
+
+pub(crate) fn composer_footer_chip(l: &Look, lead: Option<El>, words: &str, chevron: bool, gap: f32, hovered: bool) -> El {
+    let mut e = composer_footer_row(l, lead, gap, hovered);
+    if !words.is_empty() {
+        e = e.child(text(words.to_owned()).font(super::type_::COMPOSER_CHIP)
+            .color(composer_footer_ink(l, hovered)).truncate().shrink());
+    }
+    if chevron {
+        e = e.child(composer_footer_chevron(l));
+    }
+    e.role("button").label(words)
+}
+
 /// The under-box model chip. Only the model can give way to the other items in this control.
 pub(crate) fn composer_route_chip(
     l: &Look, lead: Option<El>, accessible: &str, runtime: Option<&str>, model: &str,
-    free: bool, effort: Option<&str>, narrow: bool,
+    free: bool, effort: Option<&str>, narrow: bool, hovered: bool, model_inherits_ink: bool,
 ) -> El {
-    let mut e = composer_chip_row(l, lead);
+    let mut e = composer_footer_row(l, lead, 6.0, hovered);
     let writing = super::type_::COMPOSER_CHIP;
     if let Some(runtime) = runtime.filter(|_| !narrow) {
-        e = e.child(text(runtime.to_owned()).font(writing).color(l.c("text-secondary")))
-            .child(text("/").font(writing).color(l.c("text-muted")));
+        e = e.child(text(runtime.to_owned()).font(writing).color(composer_footer_ink(l, hovered)))
+            .child(text("/").font(writing).color(l.c("text-faint")));
     }
     // In the footer, .lc-control__mono inherits the UI face. A CSS ch is the advance of 0 in that face.
     let cap = rune::text::advance("0", writing) * if narrow { 9.0 } else { 24.0 };
-    e = e.child(text(model.to_owned()).key("model-chip-name").font(writing).color(l.c("text-secondary"))
+    // shell.css:9158–9161 and :25210 restore the UI face on the named model but not inherited ink.
+    let model_ink = composer_footer_ink(l, hovered && model_inherits_ink);
+    e = e.child(text(model.to_owned()).key("model-chip-name").font(writing).color(model_ink)
         .truncate().shrink().max_w(cap));
     if free && !narrow {
         e = e.child(
@@ -399,7 +429,7 @@ pub(crate) fn composer_route_chip(
     if let Some(words) = effort {
         e = e.child(text(format!("· {words}")).key("model-chip-effort").font(writing).color(l.c("text-muted")));
     }
-    e.child(glyph(l, &super::icons::CHEVRON_DOWN, 13.0, Some(l.c("text-muted"))))
+    e.child(composer_footer_chevron(l))
         .role("button")
         .label(if free { format!("{accessible} Free") } else { accessible.to_owned() })
 }
@@ -433,7 +463,7 @@ pub fn send_circle(l: &Look, state: SendState, label: &str) -> El {
         SendState::Ready => (l.c("text-primary"), l.c("bg-app")),
         SendState::Queue => (l.c("circle-bg"), l.c("circle-fg")),
         SendState::Stop => (l.c("circle-bg"), l.c("text-secondary")),
-        SendState::Idle => (l.c("circle-bg"), l.c("circle-fg").alpha(0.35)),
+        SendState::Idle => (l.c("circle-bg"), l.c("circle-fg")),
     };
     let inner = match state {
         SendState::Stop => row().key("stop-square").w(STOP_SQUARE_SIZE).h(STOP_SQUARE_SIZE).radius(STOP_SQUARE_RADIUS).fill(ink),
@@ -461,10 +491,32 @@ pub fn send_circle(l: &Look, state: SendState, label: &str) -> El {
         }
         _ => e.radius(SEND_SIZE / 2.0).border(SEND_BORDER, l.c("circle-border")),
     };
-    if state != SendState::Idle {
+    if state == SendState::Idle {
+        // shell.css:8862-8865 dims the button as a whole, not MetalFx's opaque parent.
+        e = e.opacity(0.40);
+    } else {
         e = e.press_scale(0.96);
     }
     focusable(l, e.child(inner), label, state == SendState::Idle)
+}
+
+/// MetalSend.tsx:272,291–299 uses the plain button for Off and MetalFx's circle otherwise. At idle the
+/// button itself is transparent (shell.css:26182–26189), over metal-fx 2.0.10's dark/light circle ground
+/// (dist/index.es.js:2392–2405). Draw that resting surface without mounting a shader.
+pub(crate) fn idle_send_metal_ground(l: &Look, button: El) -> El {
+    let (ground, rim_ink) = if l.k.dark {
+        (rune::color::hex("#272727").expect("metal-fx dark ground"), Color::WHITE.alpha(0.10))
+    } else {
+        (Color::WHITE, Color::BLACK.alpha(0.06))
+    };
+    row()
+        .w(SEND_SIZE)
+        .h(SEND_SIZE)
+        .radius(SEND_SIZE / 2.0)
+        .fill(ground)
+        // metal-fx circle rim (dist/index.es.js:2432–2438).
+        .box_shadow(ring(2.0, rim_ink))
+        .child(button.fill(Color::TRANSPARENT).border(0.0, Color::TRANSPARENT))
 }
 
 /// `.lc-composer__box`: the rounded box a message is written in, radius 20 on the chat fill. One row, as Claude Code's:

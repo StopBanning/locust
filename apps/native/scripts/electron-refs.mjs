@@ -418,7 +418,7 @@ Object.assign(window.__refAnswers, {
   'mission-history:list': ok({ missions, liveMissionIds: live, currentWorkspaceId: WS, issueCount: 0, unreadableCount: 0, limitedRuntimes: {}, usageWindows: {} }),
   'mission-history:read': (id) => { const m = missions.find((one) => one.missionId === id); return m ? ok({ mission: m }) : { ok: false, error: { code: 'MISSION_UNAVAILABLE', message: 'made-up' } } },
   // The three teammates' agents are installed and ready, as Rust draws them (idle, working, "Message Codec…"); with
-  // none ready Electron opens its install screen instead. Rust's foot still says "0 agents ready" (a known difference).
+  // none ready Electron opens its install screen instead. Rust seeds the same ready agents in the paired scenes.
   'runtime-discovery:get': ok({ checkedAt: '2026-11-08T21:00:00Z', runtimes: RUNTIMES.map((id) => (READY.includes(id) ? { id, displayName: id, installed: true, version: '1.0.0', auth: 'authenticated', ready: true, status: 'ready' } : { id, displayName: id, installed: false, version: null, auth: 'unknown', ready: false, status: 'not-installed' })), npmPresent: true }),
   'workspace-settings:read': SETTINGS,
   'models:list': ok({ models: [] }),

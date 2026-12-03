@@ -137,3 +137,29 @@ fn only_a_reopened_conversation_with_a_readable_start_has_a_marker() {
         }
     }
 }
+
+// Composer.tsx:2742–2750, ContextRing.tsx:73–89 and shell.css:25141–25153:
+// the 26px button's name comes from the separate, centred 14px image.
+#[test]
+fn the_context_button_keeps_its_name_and_the_pie_inside_its_footer_seat() {
+    fn named<'a>(tree: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+        if tree["key"].as_str() == Some(key) { return tree["name"].as_str(); }
+        tree["children"].as_array()?.iter().find_map(|node| named(node, key))
+    }
+    for (dark, scene) in scenes() {
+        for smoothing in SMOOTHING {
+            for size in [(1215.0, 800.0), (1900.0, 1000.0)] {
+                let rt = window_sized(scene, dark, smoothing, size);
+                let seat = item(&rt, "context-ring").unwrap().rect;
+                let pie = item(&rt, "context-ring-disc").unwrap();
+                assert_eq!(seat[2..], [26.0, 26.0]);
+                assert_eq!(pie.rect[2..], [14.0, 14.0]);
+                assert_eq!(pie.rect[0] - seat[0], 6.0);
+                assert_eq!(pie.rect[1] - seat[1], 6.0);
+                let words = "Context: 118k of 400k used, 30%";
+                assert_eq!(pie.label.as_deref(), Some(words));
+                assert_eq!(named(&rt.accessibility_json(), "context-ring"), Some(words));
+            }
+        }
+    }
+}

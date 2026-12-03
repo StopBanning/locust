@@ -258,6 +258,9 @@ pub(super) struct State {
     pub(super) picker_reset_wake: Option<(i64, std::time::Instant)>,
     /// The pointer is on the model chip.
     pub(super) chip_hover: bool,
+    pub(super) mode_chip_hover: bool,
+    pub(super) folder_chip_hover: bool,
+    pub(super) chat_mode_chip_hover: bool,
     pub(super) hover: crate::hover::HoverState,
     /// The conversation whose run the person stopped from this window.
     pub(super) stopped_by_you: Option<String>,
@@ -675,6 +678,9 @@ impl Default for State {
             picker_usage_job: Latest::default(),
             picker_reset_wake: None,
             chip_hover: false,
+            mode_chip_hover: false,
+            folder_chip_hover: false,
+            chat_mode_chip_hover: false,
             hover: Default::default(),
             stopped_by_you: None,
             ledger_restored: true,

@@ -115,6 +115,7 @@ pub(super) fn team_scene(s: &mut State) {
 
 pub(super) fn empty_scene(s: &mut State) {
     team_scene(s);
+    seed_picture_agents(s);
     for conversation in s.conversations.values_mut() {
         *conversation = Conversation::default();
     }
@@ -677,7 +678,7 @@ pub(super) fn nobodys_conversation_scene(s: &mut State) {
 }
 
 // The picture fixtures start with all the team's agents installed and signed in, like electron-refs.mjs.
-fn seed_picture_agents(s: &mut State) {
+pub(super) fn seed_picture_agents(s: &mut State) {
     use locust_core::agents::{Auth, Found, Probe};
     s.settings_panel.agents = Some(s.teammates.iter().filter_map(|t| t.runtime.as_ref()).map(|id| Found {
         id: id.clone(),
@@ -1130,6 +1131,7 @@ pub(super) fn carry_on_light_scene(s: &mut State) {
 
 pub(super) fn people_scene(s: &mut State) {
     team_scene(s);
+    seed_picture_agents(s);
     s.people_panel.open = true;
     s.people_panel.entry = serde_json::json!({"teammateId":"codec"});
     s.people_panel.team = serde_json::json!({"schemaVersion":1,"teammates":[
@@ -1638,6 +1640,7 @@ pub(super) fn menu_plus_scene(s: &mut State) {
 /// scripts/electron-refs.mjs's `quiet` turn carries the same events at the same ages.
 pub(super) fn thread_quiet_scene(s: &mut State) {
     ledger_scene(s, true, false);
+    seed_picture_agents(s);
     // electron-refs.mjs freezes Date for its scenes. Set both the event ages and the rendered clock from one fixture time.
     let now = 1_795_910_400_000;
     s.scene_live_now_ms = Some(now);
@@ -1675,6 +1678,7 @@ pub(super) fn thread_stop_scene(s: &mut State) {
 /// `steps` turn carries the same events). The items come from the events by the reader's own Transcript.
 pub(super) fn thread_steps_scene(s: &mut State) {
     ledger_scene(s, false, false);
+    seed_picture_agents(s);
     let say = |id: &str, words: &str| serde_json::json!({"itemId": id, "operation": "replace", "text": words, "final": true});
     let run = |id: &str, command: &str| serde_json::json!({"itemId": id, "name": "Bash", "command": command});
     let ran = |id: &str, output: &str, ms: u64| serde_json::json!({"itemId": id, "name": "Bash", "output": output, "exitCode": 0, "durationMs": ms});
@@ -1789,6 +1793,7 @@ pub(super) const THREAD_FAILED_PROMPT: &str = "Run the tests and the build.";
 /// (ActivityCard.tsx `.lc-steps__extra`, `.lc-steps__text.is-amber`), beside electron-refs.mjs's `failed` turn.
 pub(super) fn thread_failed_scene(s: &mut State) {
     ledger_scene(s, false, false);
+    seed_picture_agents(s);
     let say = |id: &str, words: &str| serde_json::json!({"itemId": id, "operation": "replace", "text": words, "final": true});
     let rows = [
         ("run.started", serde_json::json!({})),
@@ -1867,6 +1872,7 @@ pub(super) const THREAD_COMMAND_LINE: &str = "export CARGO_TARGET_DIR=/tmp/locus
 /// `.lc-livestep` with a tool open, missionView.ts `liveActionLine`), beside electron-refs.mjs's `command` turn.
 pub(super) fn thread_command_scene(s: &mut State) {
     ledger_scene(s, true, false);
+    seed_picture_agents(s);
     let ago = |seconds: i64| (chrono::Utc::now() - chrono::Duration::seconds(seconds)).to_rfc3339();
     let began = ago(480);
     let rows = [
@@ -1895,3 +1901,7 @@ pub(super) fn thread_command_scene(s: &mut State) {
 #[cfg(test)]
 #[path = "thread_next_ready_tests.rs"]
 mod thread_next_ready_tests;
+
+#[cfg(test)]
+#[path = "picture_agents_ready_tests.rs"]
+mod picture_agents_ready_tests;
