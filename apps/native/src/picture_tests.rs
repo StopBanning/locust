@@ -22,10 +22,17 @@ pub(crate) const LOCKED: &[(&str, fn(&mut State))] = &[
     ("thread-rich-light", thread_rich_light_scene),
     ("empty", empty_scene),
     ("empty-light", empty_light_scene),
+    ("context-menu", context_menu_scene),
+    ("context-menu-light", context_menu_light_scene),
+];
+
+/// Whole scenes deliberately not in LOCKED, as distinct from UNLOCKED element masks below.
+const UNLOCKED_SCENES: &[(&str, &str)] = &[
+    ("context-menu-compact", "Rust-only: the Electron context menu has no Auto-compact dropdown"),
 ];
 
 /// The render: one second in (past the opening fades; frame 0 is still loading and differs run to run), at 1x so the
-/// eight references stay under a megabyte in all. scripts/picture-lock.sh passes the same two (a test holds it to them).
+/// references stay compact. scripts/picture-lock.sh passes the same two (a test holds it to them).
 pub(crate) const AT: &str = "1";
 pub(crate) const SCALE: &str = "1";
 
@@ -290,11 +297,37 @@ fn a_rich_thread_keeps_its_approved_look() {
 }
 
 #[test]
+fn the_headless_tree_reports_the_labelled_faces_drawn_border() {
+    // Drive the same tree export the parity compare uses, not an invented JSON ring.
+    let rendered = render("empty");
+    let elements = rendered.tree["elements"].as_array().unwrap();
+    let face = |key: &str| elements.iter().find(|e| e["key"] == key).unwrap();
+    let chosen = face("teammate-codec");
+    assert_eq!(chosen["label"], "Codec — open their conversation");
+    assert_eq!(chosen["borderWidth"], 1.0);
+    assert_eq!(chosen["border"], crate::look::controls::Look::new(true).c("focus-edge").hex());
+    assert_eq!(face("teammate-scout")["border"], "#00000000");
+}
+
+#[test]
 fn a_light_rich_thread_keeps_its_approved_look() {
     // The live row's "3s" reads the window's clock: pinned, so a slow render never draws "4s".
     crate::messages::TEST_NOW_MS.with(|now| now.set(Some(1_796_000_000_000)));
     holds("thread-rich-light");
 }
+
+#[test]
+fn the_context_menu_keeps_its_approved_look() {
+    holds("context-menu");
+}
+
+#[test]
+fn the_light_context_menu_keeps_its_approved_look() {
+    holds("context-menu-light");
+}
+
+#[path = "ui/context_menu_picture_tests.rs"]
+mod context_menu_picture_tests;
 
 #[test]
 fn the_empty_window_keeps_its_approved_look() {
@@ -678,7 +711,7 @@ fn the_lock_script_renders_locked_scenes_at_the_tests_time_and_scale_through_the
 fn the_lock_script_refuses_a_scene_the_tests_do_not_lock_and_writes_nothing() {
     let root = lock_tree("refuse");
     // An UNLOCKED key, a prefix of a locked name, an unknown name; and a good one beside a bad one.
-    for scenes in [&["settings-meta"][..], &["sett"], &["nope"], &["empty", "nope"]] {
+    for scenes in [&["settings-meta"][..], &["context-menu-compact"], &["sett"], &["nope"], &["empty", "nope"]] {
         let out = lock(&root, scenes);
         assert_eq!(out.status.code(), Some(2), "{scenes:?}");
         assert!(String::from_utf8_lossy(&out.stderr).contains("is not a locked scene"), "{scenes:?}");

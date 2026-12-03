@@ -676,8 +676,28 @@ pub(super) fn nobodys_conversation_scene(s: &mut State) {
     s.status_tone = StatusTone::Muted;
 }
 
+// The picture fixtures start with all the team's agents installed and signed in, like electron-refs.mjs.
+fn seed_picture_agents(s: &mut State) {
+    use locust_core::agents::{Auth, Found, Probe};
+    s.settings_panel.agents = Some(s.teammates.iter().filter_map(|t| t.runtime.as_ref()).map(|id| Found {
+        id: id.clone(),
+        display_name: id.clone(),
+        installed: true,
+        ready: true,
+        status: Probe::Ready,
+        version: Some("1.0.0".into()),
+        auth: Auth::Authenticated,
+        unsupported_note: None,
+        through_cli: false,
+        checking: false,
+    }).collect());
+}
+
 pub(super) fn thread_rich_scene(s: &mut State) {
     ledger_scene(s, true, false);
+    seed_picture_agents(s);
+    // Match the initial Edit choice in Electron's App.tsx.
+    s.composer_mode = Some("accept-edits".into());
     // Three seconds before the clock the live row reads (messages::wall_now_ms), so a picture test that pins that
     // clock always draws "3s", as Electron's thread-rich does.
     let began = chrono::DateTime::from_timestamp_millis(crate::messages::wall_now_ms() - 3_000).unwrap_or_default().to_rfc3339();
@@ -1497,6 +1517,68 @@ pub(super) fn thread_next_scene(s: &mut State) {
         pane.after_tip = None;
     }
     s.flight = None;
+}
+
+// The context-menu twins in electron-refs.mjs use this completed Claude turn and its /context estimate.
+fn context_menu_picture(s: &mut State, light: bool, dropdown: bool) {
+    use locust_core::claude_context::{ClaudeContextBreakdown, ContextCategory};
+    use locust_core::context_usage::Reading;
+
+    ledger_scene(s, false, light);
+    let prompt = "Summarize this context fixture.";
+    let reply = "The synthetic context fixture is ready.";
+    let reading = Reading { used: 118_000, window: 400_000, percent: 30 };
+    let tip = "synthetic-ledger";
+    let at = "2026-11-08T21:24:00.000Z";
+    s.teammates[0].runtime = Some("claude".into());
+    s.teammates[0].model = Some("sonnet".into());
+    seed_picture_agents(s);
+    let pane = s.ledger.as_mut().expect("ledger_scene makes a conversation");
+    pane.header = s.teammates[0].clone();
+    pane.items = vec![
+        ledger::Item::User(prompt.into()),
+        ledger::Item::Assistant { item_id: "context-answer".into(), r#final: true, text: reply.into() },
+    ];
+    pane.snapshot.items = pane.items.clone();
+    pane.snapshot.timings = vec![locust_core::time_marker::TurnTiming {
+        before_item: 0, first_at: Some(at.into()), last_at: Some(at.into()),
+    }];
+    pane.snapshot.turn_metas = vec![ledger::Metadata {
+        mission_id: tip.into(), prompt: prompt.into(), runtime: "claude".into(),
+        model: "sonnet".into(), created_at: at.into(), ..Default::default()
+    }];
+    pane.snapshot.context = Some(reading.clone());
+    s.recent.insert(0, ConversationRow {
+        id: tip.into(), title: prompt.into(), teammate: "Codec".into(),
+        started_by: "the person".into(), state: "completed".into(), updated: at.into(),
+    });
+    s.runtime_commands.by_runtime.insert("claude".into(), vec![locust_core::runtime_commands::CommandInfo {
+        name: "compact".into(), description: "Clear conversation history but keep a summary".into(), argument_hint: String::new(),
+    }]);
+    s.runtime_commands.ring_open = true;
+    s.runtime_commands.breakdown = Some(ClaudeContextBreakdown {
+        used: reading.used,
+        window: reading.window,
+        categories: [
+            ("Messages", 75_000), ("Skills", 20_000), ("System prompt", 15_000),
+            ("MCP tools", 8_000), ("Free space", 282_000),
+        ].into_iter().map(|(name, n)| ContextCategory::new(name, n)).collect(),
+    });
+    if dropdown {
+        crate::runtime_commands_ui::context_dropdown_picture(s, reading);
+    }
+}
+
+pub(super) fn context_menu_scene(s: &mut State) {
+    context_menu_picture(s, false, false);
+}
+
+pub(super) fn context_menu_light_scene(s: &mut State) {
+    context_menu_picture(s, true, false);
+}
+
+pub(super) fn context_menu_compact_scene(s: &mut State) {
+    context_menu_picture(s, false, true);
 }
 
 /// The composer's footer menus, each open over thread-next's finished turn: scripts/electron-refs.mjs `menu-*` opens

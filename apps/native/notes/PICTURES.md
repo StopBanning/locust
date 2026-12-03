@@ -22,8 +22,10 @@ seen by the picture tests (they never run `main`): put it in `main_window_look`.
 The hook (`src/main.rs`, after `main`): `main_window_look` (5 lines) and `picture_render` (18 lines), plus
 `main_window_look(` around `main`'s own `App::new(AppSpec {` and the `.maximized(..)` line that now closes it.
 
-Locked (8): `settings`, `settings-light`, `people`, `people-light`, `thread-rich`, `thread-rich-light`, `empty`,
-`empty-light`. Rendered at `--at 1 --scale 1`: one second in, at 1x. 1x keeps the eight references at 756 KB in all.
+Locked (10): `settings`, `settings-light`, `people`, `people-light`, `thread-rich`, `thread-rich-light`, `empty`,
+`empty-light`, `context-menu`, and `context-menu-light`. Rendered at `--at 1 --scale 1`: one second in, at 1x.
+The two Context menu scenes hold a finished Claude turn and its synthetic `/context` reading.
+`context-menu-compact` is available for review but is not pinned: Electron has no Auto-compact dropdown twin.
 2x would be ~4x that, and 1x still shows a few pixels' move or a recoloured label.
 
 **The time is checked, not left to the pixels.** Each render reads its own snap time back from its `--tree` dump (`t`),
@@ -149,10 +151,10 @@ electron-refs.mjs and parity-compare.mjs), from a `git archive` of that commit, 
 A dump or result from another commit is refused. Bumping the referee is its own change: rerun everything with it.
 
 **Matching.** Words that appear once on each side pair wherever they are; repeated words pair within a region (title,
-sidebar, foot, header, content, composer), and when they are split across regions differently on the two sides the
+sidebar, foot, header, Settings navigation, content, composer), and when they are split across regions differently on the two sides the
 result is `ambiguous`, never a guess. A leftover on each side at the same spot (once the region's shift is taken out) is
 one `words` mismatch. Kinds: `missing` (Electron only), `extra` (Rust only), `words`, `ambiguous`, `moved`, `resized`,
-`text-colour`, `ground`, `fill`, `shifted`. Words that differ only in their numbers are marked `fixture`: the made-up
+`text-colour`, `ground`, `fill`, `shifted`, `stepped`. Words that differ only in their numbers are marked `fixture`: the made-up
 states differ. Elements with no words are matched by `KEYED` (Rust key -> CSS selector) or by their label (round 2,
 below).
 
@@ -160,7 +162,15 @@ below).
 - **Shifts, not cascades.** Each region's matched elements (words, keyed, labelled) give a median offset. An axis of it
   beyond 2 px, in a region with at least 3 matched elements, is one `shifted` item (`region:NAME`), and every pair in the
   region is measured after it. Under 3, a median is no shift: one moved element would drag the other.
-- **Signed ratchet.** A residual (`moved`, `resized`) passes within 2 px of the base's or of zero; a `shifted` passes when
+- **Steps, not cascades.** A persistent offset starting partway through a region is one `stepped` item
+  (`region:NAME from LABEL`). The suffix must agree within the region's position tolerance, and at least three
+  matched elements must move beyond that tolerance on the stepped axis. Only the suffix is measured after the step.
+  Settings navigation is a separate region from the scrolling page, so navigation labels cannot split a page's step.
+  Several labels on just one control row are not a step down the region.
+- **Stable holders for fixture words.** The footer's agent count and the permission chip are identifiable even
+  when their words differ. The compare measures the holder's words, position and ink separately, so fixing the
+  fixture cannot make an already visible offset or colour suddenly count as a new mismatch.
+- **Signed ratchet.** A residual (`moved`, `resized`) passes within 2 px of the base's or of zero; a `shifted` or `stepped` passes when
   each axis is no farther from zero than the base's and has not flipped sign. Fixing a 30 px source is one item gone.
 - **The base register is required.** `--base-register TSV`, `--base-ref REF`, or with neither the register at
   `git merge-base HEAD stopbanning/exec/native-engine`. No base found is exit 2; never HEAD's own rows.
@@ -168,10 +178,10 @@ below).
   every mismatch of its kinds in the region: wide, so prefer the scoped form.
 - **No-words elements by label.** A Rust element with a `label`, no words of its own and none under it, against an
   Electron element with that aria-label (or title) and no words: `label:LABEL`, compared by box and ground. A ring
-  Electron draws on one (border, outline, spread shadow) is `ring:LABEL`. **Rune's tree has no border field**
-  (vendor/rune trace.rs `tree_json` leaves `ElementInfo.border` out), so every Electron ring reads `missing` until it
-  does, and the detail says so. The selected face's ring is one: sidebar.rs draws a focus-edge border when the face is
-  on, but the tree cannot show it.
+  Electron draws on one (border, outline, spread shadow) is `ring:LABEL`. Rune's `tree_json` includes
+  `ElementInfo.border` and its width, so the compare checks each ring's colour (the region's colour tolerance)
+  and stroke width (within 0.25 px). A legacy dump without those fields still explains why a ring cannot be seen.
+  A ring drawn on a different node, or by a mechanism other than a Rune border, can still be unmatched.
 - **Grounds masked only where Electron fell back.** The dump says per element whether the page drew its ground
   (`groundFallback`) and which translucent layers it drew over the fallback (`groundLayers`, with the element). In the
   title bar, sidebar and foot the ground is compared where the page drew one (an opaque row fill as it is, a translucent
@@ -250,5 +260,5 @@ region shift cannot take it out. A step finder (an offset that starts at one ele
 region) would. Applying a region's dx to its keyed elements can turn a raw 0 into a move (composer, content: the
 chips and plan rows sit 3-4.6 px right, the send button does not).
 
-**What it does not catch.** Elements with no words, no `KEYED` entry and no label; rings while the Rust tree has no
-border; fonts, motion, hover, and anything the fixtures do not draw. Pixel sheets stay the backstop there.
+**What it does not catch.** Elements with no words, no `KEYED` entry and no label; rings not represented by a border
+on a labelled element; fonts, motion, hover, and anything the fixtures do not draw. Pixel sheets stay the backstop there.

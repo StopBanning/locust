@@ -140,6 +140,16 @@ const THREAD_RICH = {
  */
 const reply = (itemId, text) => ['message.delta', { itemId, operation: 'replace', text, final: true }]
 const TURNS = {
+  // scenes.rs context_menu_picture: a settled Claude turn, whose last context reading is in the completion.
+  context: {
+    prompt: 'Summarize this context fixture.',
+    at: '2026-11-08T21:24:00.000Z',
+    events: [
+      ['run.started', {}],
+      reply('context-answer', 'The synthetic context fixture is ready.'),
+      ['run.completed', { usage: { contextTokens: 118000, contextWindow: 400000 }, process: {} }]
+    ]
+  },
   // scenes.rs thread_quiet_scene: running, begun 10 minutes ago, its last word 7 minutes ago (an event's third entry
   // is how many minutes ago it happened).
   quiet: {
@@ -217,12 +227,14 @@ const TURNS = {
 const SCENES = {
   empty: { theme: 'dark', open: 'codec', go: [] },
   'empty-light': { theme: 'light', open: 'codec', go: [] },
+  'context-menu': { theme: 'dark', turn: 'context', go: ['open-context', 'context-menu'] },
+  'context-menu-light': { theme: 'light', turn: 'context', go: ['open-context', 'context-menu'] },
   'thread-rich': { theme: 'dark', open: 'codec', thread: true, go: [] },
   'thread-rich-light': { theme: 'light', open: 'codec', thread: true, go: [] },
   people: { theme: 'dark', open: 'codec', go: ['team'] },
   'people-light': { theme: 'light', open: 'codec', go: ['team'] },
   settings: { theme: 'dark', open: 'codec', go: ['settings-appearance'] },
-  'settings-light': { theme: 'light', open: 'codec', go: ['settings-appearance'] },
+  'settings-light': { theme: 'light', appearance: 'light', open: 'codec', go: ['settings-appearance'] },
   'thread-next': { theme: 'dark', turn: 'next', go: ['open-next'] },
   'thread-quiet': { theme: 'dark', turn: 'quiet', go: [] },
   'thread-steps': { theme: 'dark', turn: 'steps', go: ['open-steps'] },
@@ -336,7 +348,10 @@ if (replay) {
 const HUES = ['lime', 'blue', 'violet', 'clay', 'teal', 'butter', 'rose', 'slate', 'pearl', 'indigo', 'coral']
 const hueFor = (id) => { const s = seedAvatar(id + '#hue'); return HUES[(s.headwear * 12 + s.accessory * 4 + s.mouth) % HUES.length] }
 const CREATED = '2026-11-01T09:00:00.000Z'
-const teammates = TEAM.map((t) => ({ ...t, hue: hueFor(t.teammateId), avatar: seedAvatar(t.teammateId), createdAt: CREATED }))
+const teammates = TEAM.map((t) => ({
+  ...t, hue: hueFor(t.teammateId), avatar: seedAvatar(t.teammateId), createdAt: CREATED,
+  ...(scene.turn === 'context' && t.teammateId === 'codec' ? { route: { runtime: 'claude', model: 'sonnet', mode: 'ask' } } : {})
+}))
 
 /* Errors the page logs, with their stacks, for REF_DEBUG='window.__refErrors.join("\\n")'. */
 window.__refErrors = []
@@ -381,14 +396,14 @@ if (scene.thread) {
 if (scene.turn) {
   // A finished turn, the newest of Codec's conversations: opened by the scene's "open their conversation" click.
   const turn = TURNS[scene.turn]
-  const began = turn.events[0][2] === undefined ? new Date() : new Date(Date.now() - turn.events[0][2] * 60000)
+  const began = turn.at ? new Date(turn.at) : turn.events[0][2] === undefined ? new Date() : new Date(Date.now() - turn.events[0][2] * 60000)
   missions.unshift(mission('synthetic-ledger', 'codec', turn.prompt, turn.live ? 'interrupted' : 'completed', began.toISOString(), turn.events))
   if (turn.live) live.push('synthetic-ledger')
 }
 const owners = Object.fromEntries(missions.map((m) => [m.missionId, RECENT.find((r) => r[0] === m.missionId)?.[1] ?? 'codec']))
 const titles = Object.fromEntries(RECENT.map(([id, , title]) => [id, title]))
 const SETTINGS = { swarm: false, relay: true, relayHopCap: 2, memoryMode: 'auto', autoMode: false, askConnectors: false, keepATodoList: false, layout: 'auto', tube: 'full', replySize: 'standard' }
-const READY = [...TEAM.map((t) => t.route.runtime), ...(${settingsSections} ? ['claude'] : [])]
+const READY = [...teammates.map((t) => t.route.runtime), ...(${settingsSections} ? ['claude'] : [])]
 const RUNTIMES = ['codex', 'claude', 'opencode', 'antigravity', 'cursor', 'copilot']
 const ok = (data) => ({ ok: true, data })
 Object.assign(window.__refAnswers, {
@@ -412,7 +427,16 @@ Object.assign(window.__refAnswers, {
   'remote-mcp:get': { enabled: false, apps: [], asking: [] },
   'usage:read': { ok: false, message: 'made-up' },
   'agent-accounts:call': { ok: true, accounts: [] },
-  'runtime:commands': {},
+  'runtime:commands': scene.turn === 'context'
+    ? { claude: [{ name: 'compact', description: 'Clear conversation history but keep a summary', argumentHint: '' }] }
+    : {},
+  'mission:claude-context': (id) => scene.turn === 'context' && id === 'synthetic-ledger' ? {
+    used: 118000, window: 400000,
+    categories: [
+      { name: 'Messages', tokens: 75000 }, { name: 'Skills', tokens: 20000 }, { name: 'System prompt', tokens: 15000 },
+      { name: 'MCP tools', tokens: 8000 }, { name: 'Free space', tokens: 282000 }
+    ]
+  } : undefined,
   'queued-messages:read': { ok: true, rows: [] },
   'compare:reruns': [],
   'compare:list': ok({ compares: [] }),
@@ -436,6 +460,8 @@ Object.assign(window.__refAnswers, {
   'runtime-artifacts:list': [],
   'conversation:references': { ok: true, references: [] }
 })
+// The preload theme paints the window; ThemeSetting.tsx reads the saved choice separately.
+if (scene.appearance) window.__refAnswers['appearance:get'] = { theme: scene.appearance, resolved: scene.theme, liquid: false }
 if (${settingsSections}) Object.assign(window.__refAnswers, {
   'appearance:get': { theme: 'dark', resolved: 'dark', liquid: false },
   'voice:settings-read': { mode: 'openai', hasKey: true, openaiConsent: false },
@@ -571,6 +597,7 @@ const STEPS = {
   'settings-teammates': ['Settings', 'Teammates'],
   'settings-models': ['Settings', 'Your own models'],
   // A finished turn's sidebar row, by its title (TURNS above).
+  'open-context': ['Summarize this context fixture.'],
   'open-next': ['Clean up the update images.'],
   'open-steps': ['What does this project do? Check its tests.'],
   'open-failed': ['Run the tests and the build.'],
@@ -831,10 +858,40 @@ async function main() {
       }
     }
     if (!scene.thread && scene.open) steps.push(await win.webContents.executeJavaScript(click(NAMES[scene.open] + ' — open their conversation')))
-    for (const step of scene.go) for (const label of STEPS[step]) { steps.push(await win.webContents.executeJavaScript(click(label))); await sleep(700) }
+    for (const step of scene.go) {
+      if (step === 'context-menu') {
+        const clicked = await win.webContents.executeJavaScript(\`(() => {
+          const ring = document.querySelector('button.lc-contextring__button')
+          if (!ring) return false
+          ring.click()
+          return true
+        })()\`)
+        if (!clicked) throw new Error(name + ': no context ring button for the completed Claude turn')
+        steps.push('clicked: context ring')
+      } else {
+        for (const label of STEPS[step]) { steps.push(await win.webContents.executeJavaScript(click(label))); await sleep(700) }
+      }
+    }
     await sleep(1200)
+    if (scene.turn === 'context' && !await win.webContents.executeJavaScript(
+      \`Boolean(document.querySelector('.lc-menu--context .lc-contextbreakdown'))\`
+    )) throw new Error(name + ': the context menu did not draw its /context breakdown')
     writeFileSync(join(${JSON.stringify(work)}, name + '.asked.json'), await win.webContents.executeJavaScript('JSON.stringify([...window.__refAsked])'))
     writeFileSync(join(${JSON.stringify(work)}, name + '.txt'), await win.webContents.executeJavaScript('document.body.innerText'))
+    if (name === 'settings-light') {
+      // ThemeSetting.tsx's Light case must have finished reading the fake saved choice before this is a reference.
+      const theme = await win.webContents.executeJavaScript(\`(() => {
+        const control = document.querySelector('[aria-label="Which theme Locust is drawn in"]')
+        return {
+          drawn: document.documentElement.dataset.theme,
+          selected: control?.querySelector('[aria-checked=true]')?.textContent,
+          lede: control?.closest('.lc-settingline')?.querySelector('.lc-settings__lede')?.textContent
+        }
+      })()\`)
+      if (theme.drawn !== 'light' || theme.selected !== 'Light' || theme.lede !== 'Light. For a bright room, or a desktop that is light.') {
+        throw new Error('settings-light did not draw its saved Light choice: ' + JSON.stringify(theme))
+      }
+    }
     if (process.env.REF_DEBUG) process.stdout.write(String(await win.webContents.executeJavaScript(process.env.REF_DEBUG)) + '\\n')
     if (REPLAY_ID) {
       const asked = await win.webContents.executeJavaScript('[...window.__refAsked.keys()]')

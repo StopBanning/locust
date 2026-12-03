@@ -307,6 +307,8 @@ pub(crate) fn tree_json<S>(rt: &Runtime<S>, real_t: f64) -> Value {
                 "focusVisible": e.focus_visible, "inert": e.inert,
                 "loopPhase": e.loop_phase,
                 "fill": e.fill.hex(),
+                "border": e.border.hex(),
+                "borderWidth": r2(e.border_width),
             });
             if let Some(k) = &e.key {
                 v["key"] = k.clone().into();

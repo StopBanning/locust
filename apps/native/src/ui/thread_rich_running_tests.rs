@@ -184,3 +184,35 @@ fn the_live_row_began_three_seconds_before_the_windows_clock() {
     let words: Vec<String> = rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| e.text).collect();
     assert!(words.iter().any(|w| w.trim().trim_start_matches('·').trim() == "3s"), "no \"3s\" in the live row: {words:?}");
 }
+
+#[test]
+fn the_rich_pictures_show_the_three_agents_ready_in_the_electron_fixture() {
+    // electron-refs.mjs READY is the three teammate runtimes, all installed and authenticated.
+    for light in [false, true] {
+        for smoothing in [FontSmoothing::Off, FontSmoothing::On] {
+            let (_pin, _, els) = render_rich(light, smoothing);
+            assert_eq!(
+                keyed(&els, "sidebar-ready-words").text.as_deref(),
+                Some("3 agents ready"),
+                "same discovery state as Electron for light={light}, smoothing={smoothing:?}",
+            );
+        }
+    }
+}
+
+#[test]
+fn the_rich_pictures_show_the_same_edit_choice_as_the_electron_composer() {
+    // App.tsx:2387 at 3f8b2e0b2 starts the fixture's open composer in accept-edits; Composer.tsx:2622 calls it Edit.
+    for light in [false, true] {
+        for smoothing in [FontSmoothing::Off, FontSmoothing::On] {
+            let (_pin, _, els) = render_rich(light, smoothing);
+            let chip = keyed(&els, "mode-chip");
+            assert_eq!(chip.label.as_deref(), Some("Mode: Edit"));
+            assert!(els.iter().any(|e| {
+                e.text.as_deref() == Some("Edit")
+                    && e.rect[0] >= chip.rect[0] && e.rect[0] < chip.rect[0] + chip.rect[2]
+                    && e.rect[1] >= chip.rect[1] && e.rect[1] < chip.rect[1] + chip.rect[3]
+            }), "Edit is drawn inside the permission chip");
+        }
+    }
+}

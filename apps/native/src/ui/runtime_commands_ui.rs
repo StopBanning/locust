@@ -61,6 +61,22 @@ pub(super) fn compact_settings_possible(s: &State) -> bool {
     setting_scope(s).is_some()
 }
 
+/// The Rust-only context-menu-compact headless scene: seed the answer that a completed preference read would deliver.
+/// The demo skips polling; these paths are never read/written and must not point at a person's profile.
+pub(super) fn context_dropdown_picture(s: &mut State, reading: locust_core::context_usage::Reading) {
+    let fixture = std::env::temp_dir().join("locust-context-picture").join(std::process::id().to_string());
+    s.data = Some(store::Store::new(fixture.join("native"), fixture.join("electron")).expect("distinct picture roots"));
+    let scope = compact_scope(s).expect("a selected finished Claude conversation with the ring menu open");
+    s.runtime_commands.breakdown_for = Some(scope.0.clone());
+    s.runtime_commands.breakdown_tip = Some(scope.1.clone());
+    s.runtime_commands.compact_for = Some(scope);
+    s.runtime_commands.compact_choice = Some(CompactChoice {
+        level: Level::Auto, reported_auto: Some(reading.window), reading: Some(reading),
+    });
+    s.runtime_commands.compact_choices_open = true;
+    s.runtime_commands.compact_active = Some(Level::Auto);
+}
+
 fn compact_scope(s: &State) -> Option<CompactScope> {
     if !s.runtime_commands.ring_open {
         return None;
