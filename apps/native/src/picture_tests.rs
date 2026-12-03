@@ -779,3 +779,13 @@ fn every_electron_render_is_drawn_from_the_one_referee() {
         assert!(referee(&script).starts_with(commit), "electron-refs.mjs names another commit: {commit}");
     }
 }
+
+#[test]
+fn every_locked_name_draws_the_same_scene_through_the_headless_table() {
+    // picture-lock.sh pins pictures/NAME.png through `--scene NAME` (crate::SCENES); the tests render LOCKED's function.
+    // If the two disagree, a re-pin approves one scene while its test holds another.
+    for (name, locked) in LOCKED {
+        let headless = crate::SCENES.iter().find(|(n, _)| n == name).unwrap_or_else(|| panic!("{name} has no --scene"));
+        assert!(std::ptr::fn_addr_eq(headless.1, *locked), "--scene {name} draws a different scene than its picture test locks");
+    }
+}
