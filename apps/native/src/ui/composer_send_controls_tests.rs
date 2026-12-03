@@ -96,6 +96,9 @@ fn drawn_send(
     smoothing: rune::FontSmoothing,
 ) -> rune::Runtime<State> {
     s.appearance = Some(dark);
+    // Constructing a TextSystem also notes fonts for layout helpers. Keep that
+    // registry on this test thread so another window cannot borrow its fonts.
+    let _families = rune::text::with_families("Figtree", "Geist Mono");
     let mut fonts = rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono"));
     fonts.set_font_smoothing(smoothing);
     let mut rt = rune::Runtime::with_text(s, crate::view, size, rune::Env::new(dark, 1.0), fonts);
