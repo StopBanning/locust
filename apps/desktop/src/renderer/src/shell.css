@@ -23404,6 +23404,20 @@ button.lc-switch:hover:not(:disabled):not(.is-on) {
 .lc-threadimage__picture { display: block; width: auto; height: auto; max-width: 100%; max-height: 320px; object-fit: contain; border-radius: 4px; }
 .lc-threadimage__caption { display: block; margin-top: 4px; color: var(--lc-text-muted); font-size: 12px; }
 
+/*
+ * The pictures a finished reply links to (1 Dec 2026, replyPictures.ts): a strip under the reply, each a
+ * thumbnail kept in proportion, on one common height so a row of renders lines up, with the link's words beneath it. Same corner and caption as a local picture
+ * above; a thumbnail rather than full width, because a report links several renders and they read side by side.
+ */
+.lc-replypictures { display: flex; flex-wrap: wrap; gap: var(--lc-space-3); margin: var(--lc-space-3) 0 var(--lc-space-2); }
+.lc-replypicture { display: flex; flex-direction: column; gap: 4px; margin: 0; max-width: 220px; min-width: 0; }
+.lc-replypicture[hidden] { display: none; }
+.lc-replypicture__frame { display: flex; align-items: center; justify-content: center; height: 140px; padding: 0; border: 1px solid var(--lc-border-card); border-radius: 6px; overflow: hidden; background: var(--lc-bg-raised); line-height: 0; }
+button.lc-replypicture__frame { cursor: pointer; transition: border-color var(--lc-motion-hover) var(--lc-ease); }
+button.lc-replypicture__frame:hover { border-color: var(--lc-border-strong); }
+.lc-replypicture__img { display: block; width: auto; height: auto; max-width: 220px; max-height: 100%; object-fit: contain; }
+.lc-replypicture__caption { color: var(--lc-text-muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 /* Under a row it sits under the file's name, not at the card's edge (0.626): the row's padding, its
    14px icon and the gap after it. The first frame put a red square flush against the card's border. */
 :is(.lc-filerow, .lc-filerow__line) + .lc-threadimage {

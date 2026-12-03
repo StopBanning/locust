@@ -335,7 +335,7 @@ export function ThreadItems({
             <div className="lc-agentline" key={item.key}>
               {face(index)}
               <div className="lc-agentline__body">
-                <AgentText text={item.text} streaming={item.streaming === true} />
+                <AgentText text={item.text} streaming={item.streaming === true} pictures />
                 {/* What it published elsewhere, as cards, once the reply is whole (0.727). */}
                 {item.streaming !== true && <PublishedCards text={item.text} />}
                 {index === lastSpeech && replyText !== undefined && !footTakesCopy && (
