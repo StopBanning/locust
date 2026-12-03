@@ -864,8 +864,9 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
     }
     let mut shown_plan = None;
     if let Some(live) = running_live {
+        let now = s.scene_live_now_ms.unwrap_or_else(wall_now_ms);
         let elapsed = chrono::DateTime::parse_from_rfc3339(&live.started_at).ok()
-            .map(|at| (wall_now_ms() - at.timestamp_millis()).max(0) as u64);
+            .map(|at| (now - at.timestamp_millis()).max(0) as u64);
         // PRESSING STOP SAYS SO AT ONCE (REVIEW-ui-changes-2026-11-26.md change 7, Colin's yes 26 Nov). Electron only dims
         // the Stop button (Composer.tsx:2315-2333) and its live line goes on saying what it was doing, orb turning, until
         // the agent answers, which can take seconds; here the line says "Stopping…" and stands still until it does.
@@ -902,7 +903,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
         // GONE QUIET (ThreadItems.tsx 0.758, quiet.ts): five whole minutes since the runtime last said anything, right
         // after the clock in amber (`.lc-livestep__quiet`, shell.css:10176), with Stop beside it (`.lc-livestep__stop`,
         // 10186: an underlined link, `--lc-space-2` to its left).
-        if !stopping && let Some(mins) = quiet_minutes(s, &live, wall_now_ms()) {
+        if !stopping && let Some(mins) = quiet_minutes(s, &live, now) {
             let amber = crate::look::controls::Look::new(p.dark).c("amber-text");
             line = line.child(
                 row().key("live-step-quiet").center_y().gap(STOP_GAP)

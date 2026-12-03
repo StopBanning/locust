@@ -1621,7 +1621,11 @@ pub(super) fn menu_plus_scene(s: &mut State) {
 /// scripts/electron-refs.mjs's `quiet` turn carries the same events at the same ages.
 pub(super) fn thread_quiet_scene(s: &mut State) {
     ledger_scene(s, true, false);
-    let ago = |minutes: i64| (chrono::Utc::now() - chrono::Duration::minutes(minutes)).to_rfc3339();
+    // electron-refs.mjs freezes Date for its scenes. Set both the event ages and the rendered clock from one fixture time.
+    let now = 1_795_910_400_000;
+    s.scene_live_now_ms = Some(now);
+    let ago = |minutes: i64| chrono::DateTime::from_timestamp_millis(now - minutes * 60_000)
+        .expect("valid quiet-turn fixture time").to_rfc3339();
     let began = ago(10);
     let events = [
         serde_json::json!({"type": "run.started", "occurredAt": began, "payload": {}}),

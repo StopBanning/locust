@@ -375,6 +375,8 @@ pub(super) struct State {
     /// The window's clock at its last poll, in seconds (the `now` Rune hands poll), taken to the start of its step
     /// (`working_shimmer::on_step`): where a working row's band and the live word's sweep stand.
     pub(crate) frame_clock: f64,
+    /// Frozen wall time for made-up live scenes; real turns always use the window's live clock.
+    pub(super) scene_live_now_ms: Option<i64>,
     /// The band's and the sweep's next step this window has a wake for (`working_shimmer::next_step_wake`).
     pub(crate) band_wake: Option<i64>,
     /// The minute an open conversation's started label has a wake for (`ledger_tick`, `working_shimmer::next_grid_wake`).
@@ -730,6 +732,7 @@ impl Default for State {
             finishes_due: None,
             seen_live: Vec::new(),
             frame_clock: 0.0,
+            scene_live_now_ms: None,
             band_wake: None,
             minute_wake: None,
             composer_mode: None,
