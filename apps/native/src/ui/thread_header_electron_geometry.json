@@ -1,0 +1,46 @@
+{
+  "thread-rich": {
+    "1215": {
+      "header": {"rect": [268, 38, 947, 60], "backgroundColor": "#16191aff", "paddingLeft": "20px", "paddingRight": "20px"},
+      "titleline": {"rect": [340, 46.1875, 705, 22.46875]},
+      "name": {"rect": [340, 46.1875, 43.21875, 22.46875], "fontSize": "14.5px", "fontWeight": "500", "lineHeight": "22.475px", "color": "#f4f1ebff"},
+      "role": {"rect": [391.21875, 48.1875, 195.671875, 20.140625], "fontSize": "13px", "fontWeight": "400", "lineHeight": "20.15px", "color": "#8b9190ff"},
+      "mission": {"rect": [340, 68.65625, 705, 20.140625], "fontSize": "13px", "fontWeight": "400", "lineHeight": "20.15px", "color": "#8b9190ff"},
+      "actions": {"rect": [1057, 52.5, 138, 30], "columnGap": "6px"},
+      "face": {"rect": [288, 47.484375, 40, 40]},
+      "who": {"rect": [340, 46.1875, 705, 42.609375]}
+    },
+    "1900": {
+      "header": {"rect": [268, 38, 1632, 60], "backgroundColor": "#16191aff", "paddingLeft": "20px", "paddingRight": "20px"},
+      "titleline": {"rect": [340, 46.1875, 1390, 22.46875]},
+      "name": {"rect": [340, 46.1875, 43.21875, 22.46875], "fontSize": "14.5px", "fontWeight": "500", "lineHeight": "22.475px", "color": "#f4f1ebff"},
+      "role": {"rect": [391.21875, 48.1875, 195.671875, 20.140625], "fontSize": "13px", "fontWeight": "400", "lineHeight": "20.15px", "color": "#8b9190ff"},
+      "mission": {"rect": [340, 68.65625, 1390, 20.140625], "fontSize": "13px", "fontWeight": "400", "lineHeight": "20.15px", "color": "#8b9190ff"},
+      "actions": {"rect": [1742, 52.5, 138, 30], "columnGap": "6px"},
+      "face": {"rect": [288, 47.484375, 40, 40]},
+      "who": {"rect": [340, 46.1875, 1390, 42.609375]}
+    }
+  },
+  "thread-rich-light": {
+    "1215": {
+      "header": {"rect": [268, 38, 947, 60], "backgroundColor": "#efeeeaff", "paddingLeft": "20px", "paddingRight": "20px"},
+      "titleline": {"rect": [340, 46.1875, 705, 22.46875]},
+      "name": {"rect": [340, 46.1875, 43.21875, 22.46875], "fontSize": "14.5px", "fontWeight": "500", "lineHeight": "22.475px", "color": "#161817ff"},
+      "role": {"rect": [391.21875, 48.1875, 195.671875, 20.140625], "fontSize": "13px", "fontWeight": "400", "lineHeight": "20.15px", "color": "#5f6563ff"},
+      "mission": {"rect": [340, 68.65625, 705, 20.140625], "fontSize": "13px", "fontWeight": "400", "lineHeight": "20.15px", "color": "#5f6563ff"},
+      "actions": {"rect": [1057, 52.5, 138, 30], "columnGap": "6px"},
+      "face": {"rect": [288, 47.484375, 40, 40]},
+      "who": {"rect": [340, 46.1875, 705, 42.609375]}
+    },
+    "1900": {
+      "header": {"rect": [268, 38, 1632, 60], "backgroundColor": "#efeeeaff", "paddingLeft": "20px", "paddingRight": "20px"},
+      "titleline": {"rect": [340, 46.1875, 1390, 22.46875]},
+      "name": {"rect": [340, 46.1875, 43.21875, 22.46875], "fontSize": "14.5px", "fontWeight": "500", "lineHeight": "22.475px", "color": "#161817ff"},
+      "role": {"rect": [391.21875, 48.1875, 195.671875, 20.140625], "fontSize": "13px", "fontWeight": "400", "lineHeight": "20.15px", "color": "#5f6563ff"},
+      "mission": {"rect": [340, 68.65625, 1390, 20.140625], "fontSize": "13px", "fontWeight": "400", "lineHeight": "20.15px", "color": "#5f6563ff"},
+      "actions": {"rect": [1742, 52.5, 138, 30], "columnGap": "6px"},
+      "face": {"rect": [288, 47.484375, 40, 40]},
+      "who": {"rect": [340, 46.1875, 1390, 42.609375]}
+    }
+  }
+}

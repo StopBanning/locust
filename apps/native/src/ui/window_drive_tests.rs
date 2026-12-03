@@ -1114,8 +1114,9 @@ fn a_reply_suggests_tasks_as_cards_and_acts_on_do_it_here() {
     let msg_texts = text_in(&rt, "messages").join("\n");
     assert!(!msg_texts.contains("locust-next"), "{msg_texts}");
     assert!(msg_texts.contains("2 suggested tasks"), "{msg_texts}");
-    // No Start all: it would put tasks away that this window cannot start together (next_steps.rs).
-    assert!(!msg_texts.contains("Start all"), "{msg_texts}");
+    // The native engine starts each suggestion as its own conversation, so Start all is offered
+    // (NextSteps.tsx:30–40; next_steps.rs can_start_all). Its own tests are next_steps_start_all_tests.rs.
+    assert!(msg_texts.contains("Start all"), "{msg_texts}");
     assert!(msg_texts.contains("Clean the Linux cache too"), "{msg_texts}");
     assert!(msg_texts.contains("Tell people in What's new"), "{msg_texts}");
     assert!(msg_texts.contains("Do it here"), "{msg_texts}");

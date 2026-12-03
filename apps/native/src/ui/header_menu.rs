@@ -144,7 +144,7 @@ pub(super) fn control(s: &State, p: &Palette) -> Option<El> {
             open_sub: None,
         });
     });
-    let button = button.build(crate::look::controls::Look::new(p.dark).k);
+    let button = button.build(crate::look::controls::Look::new(p.dark).k).w(30.0).h(30.0);
     Some(el().key("thread-header-more").child(button).on_layout(|s: &mut State, r| {
         if s.header_menu_at != r {
             s.header_menu_at = r;
