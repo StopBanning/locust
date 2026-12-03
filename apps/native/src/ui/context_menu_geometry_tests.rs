@@ -5,6 +5,10 @@ const REF: &str = include_str!("context_menu_electron_geometry.json");
 const SMOOTHING: [rune::FontSmoothing; 2] = [rune::FontSmoothing::On, rune::FontSmoothing::Off];
 
 fn window(scene: fn(&mut State), dark: bool, smoothing: rune::FontSmoothing) -> rune::Runtime<State> {
+    window_sized(scene, dark, smoothing, (1215.0, 800.0))
+}
+
+fn window_sized(scene: fn(&mut State), dark: bool, smoothing: rune::FontSmoothing, size: (f32, f32)) -> rune::Runtime<State> {
     let mut state = State::default();
     scene(&mut state);
     state.appearance = Some(dark);
@@ -12,7 +16,7 @@ fn window(scene: fn(&mut State), dark: bool, smoothing: rune::FontSmoothing) -> 
     let _families = rune::text::with_families("Figtree", "Geist Mono");
     let mut fonts = rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono"));
     fonts.set_font_smoothing(smoothing);
-    let mut rt = rune::Runtime::with_text(state, crate::view, (1215.0, 800.0), rune::Env::new(dark, 1.0), fonts);
+    let mut rt = rune::Runtime::with_text(state, crate::view, size, rune::Env::new(dark, 1.0), fonts);
     settle(&mut rt);
     rt
 }
@@ -57,6 +61,22 @@ fn the_context_menu_matches_the_measured_ring_anchor_and_overlaps_the_box() {
                 dimension("ring", "top") - dimension("menu", "bottom"), "gap from the ring");
             assert!(menu[1] < box_[1] && menu[1] + menu[3] > box_[1] + box_[3] / 2.0);
             assert!(menu[0] >= box_[0] && menu[0] + menu[2] < box_[0] + box_[2]);
+        }
+    }
+}
+
+// shell.css:18270–18275 pins the menu's right edge to the ring's at every width. At 1215 px a menu
+// aligned to the ring's left edge would not fit and Rune would flip it back, hiding the mistake;
+// in a wide window it fits, so this is where the alignment itself is held.
+#[test]
+fn in_a_wide_window_the_context_menu_still_meets_the_ring_at_its_right_edge() {
+    for (dark, scene) in scenes() {
+        for smoothing in SMOOTHING {
+            let rt = window_sized(scene, dark, smoothing, (1900.0, 1000.0));
+            let menu = item(&rt, "context-ring-menu").unwrap().rect;
+            let ring = item(&rt, "context-ring").unwrap().rect;
+            near(menu[0] + menu[2] - ring[0] - ring[2], 0.0, "menu and ring meet at the right");
+            assert!(menu[1] + menu[3] < ring[1], "the menu opens above the ring");
         }
     }
 }
