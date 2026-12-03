@@ -161,16 +161,9 @@ fn key_input(
     outcome.prevent
 }
 
-/// The Select.tsx trigger keeps focus, while the list is mounted over the pane.
-pub(crate) fn select(l: &Look, s: &State, spec: Select<'_>) -> El {
-    let Select { key, label, current, options, disabled, width, choose } = spec;
-    let open = !disabled && s.settings_panel.select.open == Some(key);
-    let words = current.and_then(|i| options.get(i)).map(|option| option.words.as_str()).unwrap_or("");
+/// The shared select face. The caller owns which scope may open and commit a choice.
+pub(crate) fn select_face(l: &Look, key: &'static str, label: &str, words: &str, open: bool, disabled: bool, width: f32) -> El {
     let colour = l.c(if disabled { "text-muted" } else { "text-secondary" });
-    let enabled: Vec<_> = options.iter().enumerate().filter(|(_, o)| !o.disabled).map(|(i, _)| i as i64).collect();
-    let selected = current.filter(|&i| enabled.contains(&(i as i64))).map(|i| i as i64);
-    let first = selected.or_else(|| enabled.first().copied()).unwrap_or(-1);
-    let all_words: Vec<_> = options.iter().map(|o| o.words.clone()).collect();
     // Select.tsx:352's ChevronGlyph is a 16px right chevron, turned down by shell.css:21938.
     static CHEVRON: rune::Icon = rune::Icon {
         name: "settings-select-chevron", view: 16.0,
@@ -183,6 +176,19 @@ pub(crate) fn select(l: &Look, s: &State, spec: Select<'_>) -> El {
         .child(text(words.to_owned()).font(control_font).color(colour).grow(1.0).shrink().min_w(0.0).truncate())
         .child(rune::icon(&CHEVRON, 16.0).color(l.c("chip-chevron")).a11y_hidden());
     if width > 0.0 { button = button.w(width); }
+    button
+}
+
+/// The Select.tsx trigger keeps focus, while the list is mounted over the pane.
+pub(crate) fn select(l: &Look, s: &State, spec: Select<'_>) -> El {
+    let Select { key, label, current, options, disabled, width, choose } = spec;
+    let open = !disabled && s.settings_panel.select.open == Some(key);
+    let words = current.and_then(|i| options.get(i)).map(|option| option.words.as_str()).unwrap_or("");
+    let enabled: Vec<_> = options.iter().enumerate().filter(|(_, o)| !o.disabled).map(|(i, _)| i as i64).collect();
+    let selected = current.filter(|&i| enabled.contains(&(i as i64))).map(|i| i as i64);
+    let first = selected.or_else(|| enabled.first().copied()).unwrap_or(-1);
+    let all_words: Vec<_> = options.iter().map(|o| o.words.clone()).collect();
+    let mut button = select_face(l, key, label, words, open, disabled, width);
     if !disabled {
         button = button.hover(l.c("hover-surface"))
             .on_press(move |s: &mut State| {

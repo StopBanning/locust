@@ -409,6 +409,12 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
                 .collect();
             engine.answer(&needed(request, "approvalId")?, answers).map(|()| Value::Null)
         }
+        "choose-auto-compact" => {
+            let level = crate::auto_compact::Level::from_payload(&request["setting"])
+                .ok_or("Invalid auto-compact level.")?;
+            engine.choose_auto_compact(&needed(request, "conversation")?, &needed(request, "tip")?,
+                &needed(request, "runtime")?, request["window"].as_u64(), level).map(|()| Value::Null)
+        }
         "save-rule-and-decide" => engine
             .save_rule_and_decide(&card_from(&request["card"])?, effect_from(&needed(request, "effect")?)?)
             .map(|()| Value::Null),
@@ -963,6 +969,13 @@ impl EngineApi for Client {
         let answers: Vec<Value> = answers.into_iter().map(|(id, given)| json!([id, given])).collect();
         self.changing(self.call(json!({"op": "answer", "approvalId": approval_id, "answers": answers}))).map(|_| ())
     }
+    fn choose_auto_compact(&self, conversation: &str, tip: &str, runtime: &str,
+        window: Option<u64>, level: crate::auto_compact::Level) -> Result<(), String>
+    {
+        self.changing(self.call(json!({ "op":"choose-auto-compact", "conversation":conversation,
+            "tip":tip, "runtime":runtime, "window":window, "setting":crate::auto_compact::snapshot(Some(level)) })))
+            .map(|_| ())
+    }
     fn save_rule_and_decide(&self, card: &Request, effect: RuleEffect) -> Result<(), String> {
         self.changing(self.call(json!({"op": "save-rule-and-decide", "card": card_json(card), "effect": effect_word(&effect)})))
             .map(|_| ())
@@ -1078,3 +1091,7 @@ mod tests;
 #[cfg(test)]
 #[path = "engine_process_kept_tests.rs"]
 mod kept_tests;
+
+#[cfg(test)]
+#[path = "auto_compact_engine_tests.rs"]
+mod auto_compact_tests;

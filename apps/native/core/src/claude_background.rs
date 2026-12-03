@@ -541,6 +541,7 @@ pub enum BringInOutcome {
 pub trait BackgroundHost {
     fn run_claude(&self, args: &[String], cwd: &Path, account: Option<&str>) -> ClaudeCliOutput;
     fn session_of(&self, conversation: &str, account: Option<&str>) -> Option<String>;
+    fn auto_compact_flags(&self, _conversation: &str) -> Option<[String; 2]> { None }
     fn bring_in(&self, run: &BackgroundRun) -> BringInOutcome;
     fn on_change(&self, _runs: &[BackgroundRun]) {}
     fn now_iso(&self) -> String {
@@ -744,7 +745,7 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
             .conversation
             .as_deref()
             .and_then(|conv| self.host.session_of(conv, request.account.as_deref()));
-        let args = match background_args(&BackgroundArgsOptions {
+        let mut args = match background_args(&BackgroundArgsOptions {
             prompt: &request.prompt,
             sandbox: request.sandbox,
             ask_each: request.ask_each,
@@ -760,6 +761,10 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
                 };
             }
         };
+        if let Some(flags) = request.conversation.as_deref().and_then(|id| self.host.auto_compact_flags(id)) {
+            // Preserve the separator: a prompt beginning with a dash is still never a flag.
+            args.splice(args.len() - 2..args.len() - 2, flags);
+        }
         let ran = self
             .host
             .run_claude(&args, Path::new(&request.folder), request.account.as_deref());

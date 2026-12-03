@@ -9,7 +9,7 @@ use regex::Regex;
 use std::io;
 use std::path::Path;
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::{OnceLock, mpsc::{Receiver, RecvTimeoutError}, atomic::Ordering};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,6 +94,32 @@ pub fn at_least(version: &str, floor: &str) -> bool {
     }
 }
 
+fn add_version_line(output: &mut String, line: &str, name: &str) -> io::Result<()> {
+    if output.len() + line.len() > 4096 {
+        return Err(io::Error::other(format!("{name}'s version output exceeded its bound")));
+    }
+    output.push_str(line);
+    Ok(())
+}
+
+fn version_timeout(name: &str) -> io::Error {
+    io::Error::other(format!("{name} did not report its version within five seconds"))
+}
+
+/// Reaping a fast CLI is not evidence that its reader has drained stdout. Use the same deadline, even if some
+/// descendant holds the pipe open. A successful return includes every line the reader delivered.
+fn finish_version_stdout(
+    lines: &Receiver<String>, output: &mut String, name: &str, mut remaining: impl FnMut() -> Duration,
+) -> io::Result<()> {
+    loop {
+        match lines.recv_timeout(remaining()) {
+            Ok(line) => add_version_line(output, &line, name)?,
+            Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            Err(RecvTimeoutError::Timeout) => return Err(version_timeout(name)),
+        }
+    }
+}
+
 /// Runs `<path> --version` for at most five seconds and 4 KiB of output; `name` is for the error messages.
 pub fn probe(path: &Path, name: &str) -> io::Result<String> {
     let mut command = Command::new(path);
@@ -101,32 +127,31 @@ pub fn probe(path: &Path, name: &str) -> io::Result<String> {
     let mut process = Process::spawn(&mut command)?;
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut output = String::new();
-    let take = |process: &mut Process, output: &mut String| -> io::Result<()> {
-        while let Ok(s) = process.lines.try_recv() {
-            if output.len() + s.len() > 4096 {
-                let _ = process.stop();
-                return Err(io::Error::other(format!("{name}'s version output exceeded its bound")));
-            }
-            output.push_str(&s);
-        }
-        Ok(())
-    };
     loop {
-        take(&mut process, &mut output)?;
+        while let Ok(line) = process.lines.try_recv() {
+            add_version_line(&mut output, &line, name)?;
+        }
         if let Some(code) = process.exited()? {
-            take(&mut process, &mut output)?;
             if code != 0 {
                 return Err(io::Error::other(format!("{name}'s version command failed")));
+            }
+            finish_version_stdout(&process.lines, &mut output, name, || deadline.saturating_duration_since(Instant::now()))?;
+            if process.overflow.load(Ordering::Relaxed) {
+                return Err(io::Error::other(format!("{name}'s version output exceeded its bound")));
             }
             return Ok(output.trim().to_owned());
         }
         if Instant::now() >= deadline {
             let _ = process.stop();
-            return Err(io::Error::other(format!("{name} did not report its version within five seconds")));
+            return Err(version_timeout(name));
         }
         std::thread::sleep(Duration::from_millis(10));
     }
 }
+
+#[cfg(test)]
+#[path = "version_stdout_tests.rs"]
+mod stdout_tests;
 
 #[cfg(test)]
 mod tests {
