@@ -281,7 +281,7 @@ fn an_idle_buddy_schedules_nothing() {
 #[test]
 fn a_settled_pet_schedules_nothing_and_a_moving_one_does() {
     let mut s = new_state();
-    s.sheet = PetSheet::Ready { cells: HashMap::new(), rows: 9 };
+    s.sheet = PetSheet::Ready { cells: HashMap::new(), rows: 9, tweens: 1 };
     on_event(&mut s, fixture(PROMPT), Some(4242), &at(T0, NOON));
     on_event(&mut s, fixture(STOP), Some(4242), &at(T0 + 5_000, NOON));
     assert_eq!(s.board.top(), BuddyState::Ready);
@@ -295,6 +295,28 @@ fn a_settled_pet_schedules_nothing_and_a_moving_one_does() {
     s.reduced_motion.set(false);
     s.settings.look = Look::DotOnly;
     assert_eq!(next_wake_ms(&s, T0 + 5_000), None);
+}
+
+// A pet sheet with in-betweens (Rocky's, 2 Dec) is drawn through them: a working pet passes the format's eighth column,
+// and wakes for each smaller step.
+#[test]
+fn a_pet_sheet_with_in_betweens_plays_them_and_wakes_for_each() {
+    let mut s = new_state();
+    s.sheet = PetSheet::Ready { cells: HashMap::new(), rows: 11, tweens: 3 };
+    on_event(&mut s, fixture(PROMPT), Some(4242), &at(T0, NOON));
+    assert_eq!(s.board.top(), BuddyState::Working);
+    s.pet_since = (BuddyState::Working, T0);
+    let spec = locust_core::pets::pet_row(locust_core::pets::PetState::Running);
+    let step = spec.ms / f64::from(spec.frames * 3);
+    let columns: std::collections::BTreeSet<u32> = (0..60)
+        .map(|i| {
+            s.now_ms = T0 + (f64::from(i) * step / 2.0) as u64;
+            s.drawn_cell().expect("a pet is drawn").column
+        })
+        .collect();
+    assert_eq!(columns.len() as u32, spec.frames * 3, "{columns:?}");
+    s.now_ms = T0;
+    assert_eq!(next_wake_ms(&s, T0), Some(T0 + (step.ceil() as u64)));
 }
 
 #[test]

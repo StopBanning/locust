@@ -105,7 +105,7 @@ fn with_no_pet_chosen_the_buddy_is_the_white_plush_ghost_with_a_screen_face() {
 fn a_chosen_pet_still_wins_over_the_ghost() {
     let mut s = State::new(BuddySettings { pet: Some(("bundled".into(), "some-pet".into())), ..BuddySettings::default() });
     let images = rune::ImageCache::new(Arc::new(|| {}));
-    s.sheet = PetSheet::Ready { cells: HashMap::from([((0, 0), images.rgba(1, 1, vec![255u8, 0, 0, 255]))]), rows: 9 };
+    s.sheet = PetSheet::Ready { cells: HashMap::from([((0, 0), images.rgba(1, 1, vec![255u8, 0, 0, 255]))]), rows: 9, tweens: 1 };
     let rt = runtime(s);
     assert_eq!(drawn_ghost(), None, "the pet is drawn, not the ghost");
     assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("buddy-ghost")));

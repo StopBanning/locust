@@ -15,7 +15,7 @@ use locust_core::buddy::{
     Board, Bubble, BuddySettings, BuddyState, Change, Key, StartError, SWEEP_EVERY_MS,
 };
 use locust_core::login_item::{HostLoginItemSettings, LoginItem, LoginItemHost, LoginItemQuery};
-use locust_core::pet_motion::{pet_cell_at, pet_next_change_in, pet_state_for, PetCell};
+use locust_core::pet_motion::{pet_cell_at, pet_cell_on, pet_next_change_on, pet_state_for, PetCell};
 use crate::buddy_open;
 use crate::look::bot_stage::BotStage;
 use crate::buddy_dot::{dot_colour, dot_menu_named, dot_picked, dot_tooltip, DotEffect, DotHost, DotItem};
@@ -157,8 +157,8 @@ pub enum Choice {
     Option(String),
 }
 
-/// A pet sheet cut into cells: (row, column) to its pixels' size and bytes, and how many rows it has.
-type Cells = (Vec<((u32, u32), u32, u32, Vec<u8>)>, u8);
+/// A pet sheet cut into cells: (row, column) to its pixels' size and bytes, how many rows it has, and its in-betweens.
+type Cells = (Vec<((u32, u32), u32, u32, Vec<u8>)>, u8, u8);
 
 /// The chosen pet's cells, ready to draw; `None` draws the plain round face.
 /// A pet the menu's avatar item can switch to: how the settings name it, and its name in the menu.
@@ -171,7 +171,7 @@ pub struct PetChoice {
 
 pub enum PetSheet {
     None,
-    Ready { cells: HashMap<(u32, u32), rune::Image>, rows: u8 },
+    Ready { cells: HashMap<(u32, u32), rune::Image>, rows: u8, tweens: u8 },
 }
 
 /// What the sweep needs to know from outside, gathered off the UI thread: which pids are still running, and when each
@@ -294,10 +294,10 @@ impl State {
 
     /// The cell the pet shows now, when a pet sheet is ready.
     fn drawn_cell(&self) -> Option<PetCell> {
-        let PetSheet::Ready { rows, .. } = &self.sheet else { return None };
+        let PetSheet::Ready { rows, tweens, .. } = &self.sheet else { return None };
         let top = self.board.top();
         let elapsed = if self.pet_since.0 == top { self.now_ms.saturating_sub(self.pet_since.1) } else { 0 };
-        Some(pet_cell(top, elapsed as f64, *rows, self.still()))
+        Some(pet_cell_on(pet_state_for(face_for(top)), elapsed as f64, *rows, *tweens, self.still()))
     }
 
     /// What the ghost plays, or `None` when a pet is drawn in its place (or no pet look at all). The ghost stands in for
@@ -829,10 +829,11 @@ pub fn overlay_size(s: &State) -> (f32, f32) {
 /// timer at all.
 pub fn next_wake_ms(s: &State, now_ms: u64) -> Option<u64> {
     let sweep = s.board.live().then(|| s.sweep_due_ms.unwrap_or(now_ms + SWEEP_EVERY_MS));
+    let tweens = if let PetSheet::Ready { tweens, .. } = &s.sheet { *tweens } else { 1 };
     let pet = s.drawn_cell().filter(|_| s.settings.look == Look::Pet).and_then(|_| {
         let top = s.board.top();
         let elapsed = now_ms.saturating_sub(s.pet_since.1);
-        pet_next_change_in(pet_state_for(face_for(top)), elapsed as f64, s.still()).map(|ms| now_ms + (ms.ceil() as u64).max(1))
+        pet_next_change_on(pet_state_for(face_for(top)), elapsed as f64, tweens, s.still()).map(|ms| now_ms + (ms.ceil() as u64).max(1))
     });
     // A ghost that jumps (waiting) moves all the time, so it asks for its next step; so does one the view floats (the
     // bubble or a panel showing), as an idle ghost's stage would otherwise wake only for its moments. Floating alone,
@@ -998,7 +999,7 @@ fn pet_source(name: &str) -> Option<PetSource> {
 fn read_sheet(library: &locust_core::pet_library::PetLibrary, source: PetSource, id: &str) -> Option<Cells> {
     let (bytes, rows) = library.sheet(source, id).ok()?;
     let (width, height, rgba) = crate::pet_picks::decode_webp(&bytes)?;
-    Some((crate::pet_faces::cut_sheet(width, height, &rgba, rows), rows))
+    Some((crate::pet_faces::cut_sheet(width, height, &rgba, rows), rows, crate::pet_faces::sheet_tweens(width, height, rows)))
 }
 
 fn modified_ms(path: &Path) -> Option<u64> {
@@ -1196,9 +1197,9 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let now = epoch_ms();
     let mut changed = false;
     if let Some(cut) = s.sheet_job.take() {
-        if let (Some((cells, rows)), Some(images)) = (cut, s.images.as_ref()) {
+        if let (Some((cells, rows, tweens)), Some(images)) = (cut, s.images.as_ref()) {
             let cells = cells.into_iter().map(|(at, width, height, rgba)| (at, images.rgba(width, height, rgba))).collect();
-            s.sheet = PetSheet::Ready { cells, rows };
+            s.sheet = PetSheet::Ready { cells, rows, tweens };
         }
         changed = true;
     }

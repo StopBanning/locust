@@ -39,7 +39,7 @@ fn pressing_the_avatar_swaps_the_pet_and_back_to_the_ghost_drops_the_sheet() {
     s.pets = vec![pet("gallery", "rocky", "Rocky")];
     assert_eq!(dot_picked(&mut s, "avatar", None), DotEffect::Nothing);
     assert_eq!(s.settings.pet, chosen("gallery", "rocky"));
-    s.sheet = PetSheet::Ready { cells: HashMap::new(), rows: 9 };
+    s.sheet = PetSheet::Ready { cells: HashMap::new(), rows: 9, tweens: 1 };
     dot_picked(&mut s, "avatar", None);
     assert_eq!(s.settings.pet, None);
     assert!(matches!(s.sheet, PetSheet::None), "the ghost is drawn again, not Rocky's last sheet");
