@@ -166,6 +166,36 @@ pub(super) fn turn_gap_above(first_in_column: bool, after_note: bool) -> f32 {
     if first_in_column || after_note { 0.0 } else { TURN_GAP - COLUMN_GAP }
 }
 
+fn plan_is_the_answer(items: &[ledger::Item], at: usize) -> bool {
+    let from = items[..at].iter().rposition(|item| matches!(item, ledger::Item::User(_))).map_or(0, |i| i + 1);
+    let to = items[at..].iter().position(|item| matches!(item, ledger::Item::User(_))).map_or(items.len(), |i| at + i);
+    locust_core::steps_fold::touched_nothing(&items[from..to])
+}
+
+// ThreadItems.tsx:933–949: use the whole plan’s 60% visibility threshold inside the thread viewport.
+fn full_plan_visible(s: &State, key: &str) -> bool {
+    let [x, y, w, h] = s.prompt_rail.viewport_rect;
+    if w <= 0.0 || h <= 0.0 {
+        // A mounted plan starts plain until the first viewport report, like Electron before the observer fires.
+        // A visible full card then needs no extra frame to switch from a pill.
+        return true; // Until the thread has a viewport.
+    }
+    let Some((_, [px, py, pw, ph])) = s.prompt_rail.live_plan_rect.as_ref().filter(|(id, _)| id == key) else {
+        return true; // A newly mounted card has not reported its position yet.
+    };
+    if *pw <= 0.0 || *ph <= 0.0 || *px >= x + w || *px + *pw <= x {
+        return false;
+    }
+    let visible = ((*py + *ph).min(y + h) - py.max(y)).max(0.0);
+    visible >= *ph * 0.6
+}
+
+fn live_plan_key(s: &State, live: &locust_core::thread_view::LiveLine) -> String {
+    let tip = s.ledger.as_ref().map_or("", |pane| pane.snapshot.tip.as_str());
+    let id = s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.as_deref()).unwrap_or("");
+    format!("live-plan/{id}/{tip}/{}", live.started_at)
+}
+
 pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s: &State) -> El {
     let mut messages = col().w_full().max_w(super::thread_view::THREAD_MAX).gap(COLUMN_GAP).padding(24.0);
     // Whether anything is in the column above the first bubble, which then opens its turn the turn gap down.
@@ -291,6 +321,19 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
     // A turn stopped before it said anything and then sent again with the same words gives way to the one sent again:
     // one message, not two (Thread.tsx `sentAgainBy`, 0.496).
     let given_way = locust_core::sent_again::given_way(items);
+    let running_live = live_sweeping(s).then(|| live_for_thread(s)).flatten();
+    let full_plan = running_live.as_ref().filter(|live| live.plan.as_ref().is_some_and(|steps| !steps.is_empty()))
+        .and_then(|live| items.iter().enumerate().skip(first_item).rev().find_map(|(index, item)| match item {
+            ledger::Item::Plan { id, steps, .. } if !steps.is_empty()
+                && drawn_alone.contains(&index) && !steps_at.contains_key(&index)
+                && !given_way.iter().any(|&(start, end)| (start..end).contains(&index))
+                && !crate::failed_turn_cards::said_by_the_limit_card(items, index)
+                && !plan_is_the_answer(items, index) =>
+            {
+                Some((index, format!("{}/full/{index}/{id}", live_plan_key(s, live))))
+            }
+            _ => None,
+        }));
     // Thread.tsx:1755,1911: memory is a receipt for this turn, not for the
     // next bubble or the conversation's foot. A fix sent by Locust has its
     // own turn even though it does not increment the person's bubble index.
@@ -630,18 +673,25 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
             // A turn that only planned (`touchedNothing`): its plan is the answer, a numbered list; with any step in the
             // turn the plan is a record of work and keeps its outcomes card (a-plan-shows-what-happened-to-it). Either
             // way it is said beside the face, as a reply is (Thread.tsx `item.type === 'plan'`, `face(index)`).
-            ledger::Item::Plan { steps, .. } if {
-                let from = items[..index].iter().rposition(|i| matches!(i, ledger::Item::User(_))).map_or(0, |at| at + 1);
-                let to = items[index..].iter().position(|i| matches!(i, ledger::Item::User(_))).map_or(items.len(), |n| index + n);
-                locust_core::steps_fold::touched_nothing(&items[from..to])
-            } => match plan_answer(steps, &key, p) {
+            ledger::Item::Plan { steps, .. } if plan_is_the_answer(items, index) => match plan_answer(steps, &key, p) {
                 Some(list) => agentline((!locust_core::speech_runs::continues_speech(items, index, said)).then(|| thread_face(s, &key, 24.0, p)), list),
                 None => col(),
             },
-            ledger::Item::Plan { .. } => agentline(
-                (!locust_core::speech_runs::continues_speech(items, index, said)).then(|| thread_face(s, &key, 24.0, p)),
-                activity_item(item, p, s, conversation),
-            ),
+            ledger::Item::Plan { .. } => {
+                let mut card = activity_item(item, p, s, conversation);
+                if let Some((_, watch)) = full_plan.as_ref().filter(|(at, _)| *at == index) {
+                    let watch = watch.clone();
+                    card = card.key("live-whole-plan").on_layout_tx(move |s: &mut State, rect, tx| {
+                        let was_visible = full_plan_visible(s, &watch);
+                        s.prompt_rail.live_plan_rect = Some((watch.clone(), rect));
+                        if full_plan_visible(s, &watch) == was_visible { tx.live_only(); }
+                    });
+                }
+                agentline(
+                    (!locust_core::speech_runs::continues_speech(items, index, said)).then(|| thread_face(s, &key, 24.0, p)),
+                    card,
+                )
+            }
             // Steps sit under the words, at their indent: they are part of the reply (Thread.tsx `item.type === 'steps'`).
             ledger::Item::Tool { .. }
             | ledger::Item::Thought { .. } => agentline(None, activity_item(item, p, s, conversation)),
@@ -789,9 +839,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
         messages = messages.child(card);
     }
     let mut shown_plan = None;
-    if live_sweeping(s)
-        && let Some(live) = live_for_thread(s)
-    {
+    if let Some(live) = running_live {
         let elapsed = chrono::DateTime::parse_from_rfc3339(&live.started_at).ok()
             .map(|at| (wall_now_ms() - at.timestamp_millis()).max(0) as u64);
         // PRESSING STOP SAYS SO AT ONCE (REVIEW-ui-changes-2026-11-26.md change 7, Colin's yes 26 Nov). Electron only dims
@@ -846,25 +894,35 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
             // ThreadItems.tsx:1139: "step N of M" with the turn's plan is the plan's control (`peek`, PlanPeek); any other
             // aside is the line's note (`rest`, `.lc-livestep__note .lc-livestep__meta`).
             if !stopping && let Some(steps) = live.plan.as_deref().filter(|steps| !steps.is_empty()) {
-                let tip = s.ledger.as_ref().map_or("", |pane| pane.snapshot.tip.as_str());
-                let conversation = s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.as_deref()).unwrap_or("");
-                let state_key = format!("live-plan/{conversation}/{tip}/{}", live.started_at);
-                let open = s.activity_open.get(&state_key).copied().unwrap_or(false);
-                let toggle_key = state_key.clone();
-                line = line.child(plan_peek(step, open, &look, p).on_press(move |s: &mut State| {
-                    if s.activity_open.remove(&toggle_key).is_none() {
-                        s.activity_open.insert(toggle_key.clone(), true);
-                    }
-                }));
-                shown_plan = Some(state_key.clone());
-                if open {
-                    // Rune owns Escape and click-away while this disclosure is mounted. Its
-                    // focus and dismissal handlers go away with it, including on a turn change.
-                    messages = messages.child(col().w_full().gap(4.0).child(line)
-                        .child(live_plan_card(steps, &look))
-                        .modal(true, move |s: &mut State| { s.activity_open.remove(&state_key); }));
+                let state_key = live_plan_key(s, &live);
+                let tracked = full_plan.as_ref().map(|(_, key)| key.clone());
+                if tracked.as_deref().is_some_and(|key| full_plan_visible(s, key)) {
+                    messages = messages.child(line.child(plain_plan_step(step, p)));
                 } else {
-                    messages = messages.child(line);
+                    let open = s.activity_open.get(&state_key).copied().unwrap_or(false);
+                    let toggle_key = state_key.clone();
+                    line = line.child(plan_peek(step, open, &look, p).on_press(move |s: &mut State| {
+                        if s.stopping.is_pending()
+                            || !live_for_thread(s).is_some_and(|live| live_plan_key(s, &live) == toggle_key
+                                && live.plan.as_ref().is_some_and(|steps| !steps.is_empty()))
+                            || tracked.as_deref().is_some_and(|key| full_plan_visible(s, key))
+                        {
+                            return;
+                        }
+                        if s.activity_open.remove(&toggle_key).is_none() {
+                            s.activity_open.insert(toggle_key.clone(), true);
+                        }
+                    }));
+                    shown_plan = Some(state_key.clone());
+                    if open {
+                        // Rune owns Escape and click-away while this disclosure is mounted. Its
+                        // focus and dismissal handlers go away with it, including on a turn change.
+                        messages = messages.child(col().w_full().gap(4.0).child(line)
+                            .child(live_plan_card(steps, &look))
+                            .modal(true, move |s: &mut State| { s.activity_open.remove(&state_key); }));
+                    } else {
+                        messages = messages.child(line);
+                    }
                 }
             } else {
                 // `.lc-livestep__note` takes the row's gap back (`margin-left: calc(-1 * var(--lc-space-4))`) and its
@@ -920,6 +978,12 @@ pub(super) const PEEK_LEADING: f32 = 1.4;
 /// PlanPeek's `<Icon name="chevron-down" size={10} />`.
 pub(super) const PEEK_CHEVRON: f32 = 10.0;
 
+fn plain_plan_step(step: &str, p: &Palette) -> El {
+    // ThreadItems.tsx:979, shell.css:9461–9466,10354–10357: bare rail-caption ink, no separator or button.
+    // Keep its own width just like CSS flex:none, and let the headline yield first.
+    text(step.to_owned()).key("live-step-peek").font(RAIL_META).color(p.muted).h(RAIL_META.line_px())
+}
+
 /// PlanPeek's control (ThreadItems.tsx:997-1009, `.lc-livestep__step.is-control`): "step N of M" and a chevron in a
 /// pill, `1px solid var(--lc-border-button)` at `border-radius: 999px`, the rail's muted mono caption; under the
 /// pointer or open, the words go `--lc-text-primary` and the edge `--lc-border-hover`.
@@ -964,6 +1028,9 @@ mod live_plan_peek_ui_tests;
 #[cfg(test)]
 #[path = "live_step_peek_look_tests.rs"]
 mod live_step_peek_look_tests;
+#[cfg(test)]
+#[path = "live_step_visibility_tests.rs"]
+mod live_step_visibility_tests;
 #[cfg(test)]
 #[path = "live_command_row_tests.rs"]
 mod live_command_row_tests;

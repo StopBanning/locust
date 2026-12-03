@@ -53,7 +53,8 @@ fn three_orbs_on_a_streaming_plan(build: fn(&mut State)) {
     assert_eq!(orb, "shaping");
     assert_eq!(words, "Summarize the result");
     assert!(time, "the turn's clock");
-    assert_eq!(keyed(&rt, "live-step-peek-words").and_then(|e| e.text).as_deref(), Some("step 2 of 2"));
+    // ThreadItems.tsx:977–979: with the full plan on screen, the count is on the plain caption itself.
+    assert_eq!(keyed(&rt, "live-step-peek").and_then(|e| e.text).as_deref(), Some("step 2 of 2"));
     let mut plan = plan_orbs(&rt, "preview-plan");
     plan.sort_by(|a, b| a.0.cmp(&b.0));
     assert_eq!(

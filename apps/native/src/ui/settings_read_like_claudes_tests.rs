@@ -180,7 +180,8 @@ fn puts_no_card_around_a_setting_rows_sit_on_the_pane_with_a_hairline_between() 
             .collect();
         // Round 3 (Electron shell.css:25614–25624) draws these real boxes. Nothing else may add one.
         let expected: &[&str] = match page.id {
-            SettingsPageId::Appearance => &["settings-theme"],
+            // Screens.tsx:3301–3424: Send button is a section box, not a card around an individual row.
+            SettingsPageId::Appearance => &["settings-theme", "settings-send-button"],
             SettingsPageId::App => &["your-account-settings-box", "phone-settings-box", "settings-line-voice-typing", "scout-setting"],
             SettingsPageId::Teammates => &["saved-approvals"],
             // OwnModels.tsx:122 and shell.css:12665–12680: this exact form is a card.

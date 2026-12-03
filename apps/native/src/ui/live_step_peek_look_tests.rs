@@ -32,6 +32,7 @@ fn token_px(name: &str) -> f32 {
 }
 
 fn drawn(build: fn(&mut State)) -> Vec<rune::ElementInfo> {
+    let _clock = super::live_step_visibility_tests::Clock::fixed();
     let mut s = State::default();
     build(&mut s);
     let mut rt = Runtime::new(s, crate::view, (1215.0, 800.0), Env::new(true, 1.0));
@@ -58,7 +59,7 @@ fn a_planned_steps_place_is_electrons_pill_after_the_clock_with_no_separator() {
     assert_eq!(decl(control, "border-radius"), "999px");
     assert_eq!(super::PEEK_LEADING, decl(control, "line-height").parse::<f32>().unwrap());
 
-    let els = drawn(crate::scenes::thread_plan_scene);
+    let els = drawn(with_the_full_card_out_of_view);
     let pill = keyed(&els, "live-step-peek");
     let words = keyed(&els, "live-step-peek-words");
     let chevron = keyed(&els, "live-step-peek-chevron");
@@ -86,9 +87,17 @@ fn a_planned_steps_place_is_electrons_pill_after_the_clock_with_no_separator() {
     assert!((words.rect[3] - caption * 1.4).abs() < 0.6, "the caption at line-height 1.4: {}", words.rect[3]);
 }
 
+// ThreadItems.tsx:933–949: keep measuring the original pill in the state that still draws it.
+fn with_the_full_card_out_of_view(s: &mut State) {
+    super::live_step_visibility_tests::seed(s);
+    if let Some(pane) = s.ledger.as_mut() {
+        pane.items.retain(|item| !matches!(item, ledger::Item::Plan { .. }));
+    }
+}
+
 /// The same running step when the live line carries no plan list: its "step 2 of 3" is only an aside.
 fn without_its_plan(s: &mut State) {
-    crate::scenes::thread_plan_scene(s);
+    super::live_step_visibility_tests::seed(s);
     if let Some(live) = s.ledger.as_mut().and_then(|pane| pane.snapshot.live.as_mut()) {
         live.plan = None;
     }
