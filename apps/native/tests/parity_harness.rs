@@ -602,29 +602,15 @@ fn the_register_in_the_tree_reads_cleanly_and_holds_only_approved_rows() {
             ],
             [
                 "*",
-                "region:title",
+                "region:title/Locust 0.883.0",
                 "words",
-                "Big Brother, for Colin",
+                "Big Brother",
                 "2026-12-02"
             ],
             [
                 "*",
-                "region:header",
+                "region:header/* · *",
                 "words",
-                "Big Brother, for Colin",
-                "2026-12-02"
-            ],
-            [
-                "*,!*-light",
-                "surface:composer-box",
-                "ground|fill",
-                "Big Brother, for Colin",
-                "2026-12-02"
-            ],
-            [
-                "*,!*-light",
-                "surface:app-window",
-                "ground",
                 "Big Brother, for Colin",
                 "2026-12-02"
             ],
