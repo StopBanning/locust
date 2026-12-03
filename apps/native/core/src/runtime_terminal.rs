@@ -15,6 +15,24 @@ pub fn resume_args(runtime: &str, id: &str) -> Option<Vec<String>> {
         _ => return None,
     })
 }
+/// The same saved setting when the window reopens the conversation in the runtime's own terminal.
+pub fn conversation_resume_args(
+    runtime: &str, session: &str, program: &Path, store: &crate::store::Store, tip: &str,
+) -> Option<Vec<String>> {
+    use crate::auto_compact::{self, Level};
+    let mut args = resume_args(runtime, session)?;
+    if auto_compact::supported(runtime) && let Some(level) = auto_compact::saved(store, tip) {
+        match (runtime, level) {
+            ("claude", level) if auto_compact::claude_supports(program) => args.extend(auto_compact::claude_flags(level)),
+            ("codex", Level::Tokens(n)) => {
+                args.splice(..0, ["-c".to_owned(), format!("model_auto_compact_token_limit={n}")]);
+            }
+            _ => {}
+        }
+    }
+    Some(args)
+}
+
 /// A session id as the runtimes write them: UUIDs, `ses_...`, names. Never an option, never a shell word (Electron
 /// `isResumableSessionId`).
 pub fn is_resumable_session_id(id: &str) -> bool {
@@ -793,6 +811,11 @@ fn persist(
                 s.to_owned()
             }
         };
+        // This is a new ledger pointing at the latest turn. Inherit its choice event, not the header
+        // snapshot from before that choice, which may no longer be what the conversation wants.
+        m.as_object_mut()
+            .ok_or("Invalid mission metadata")?
+            .remove(crate::auto_compact::SETTING);
         m["missionId"] = mission.clone().into();
         m["runId"] = run.clone().into();
         m["prompt"] = bound(&e.prompt, 8000).into();

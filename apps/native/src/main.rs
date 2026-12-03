@@ -991,6 +991,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.own_commands_job.set_waker(waker.clone());
     s.own_commands_expand_job.set_waker(waker.clone());
     s.runtime_commands.breakdown_job.set_waker(waker.clone());
+    s.runtime_commands.compact_choice_job.set_waker(waker.clone());
     s.settings_panel.agents_recheck.set_waker(waker.clone());
     s.files_job.set_waker(waker.clone());
     s.stopping.set_waker(waker.clone());

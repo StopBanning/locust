@@ -65,6 +65,12 @@ pub trait EngineApi: std::marker::Send + Sync {
         let _ = also;
         self.carry(mission, runtime, model)
     }
+    /// Keep a Context choice in the engine that owns the conversation's ledger writer.
+    fn choose_auto_compact(&self, _conversation: &str, _tip: &str, _runtime: &str,
+        _window: Option<u64>, _level: crate::auto_compact::Level) -> Result<(), String>
+    {
+        Err("This engine cannot keep auto-compact levels.".into())
+    }
     /// Ask every running turn to stop and record its ending, without waiting.
     fn shut_down(&self);
     /// Wait until the endings asked for by [`EngineApi::shut_down`] are written.
@@ -149,6 +155,12 @@ impl EngineApi for InProcess {
         also: &crate::carry_on::CarryOnAlso,
     ) -> Result<(String, Option<String>, String), String> {
         native::carry_with(mission, runtime, model, also)
+    }
+    fn choose_auto_compact(&self, conversation: &str, tip: &str, runtime: &str,
+        window: Option<u64>, level: crate::auto_compact::Level) -> Result<(), String>
+    {
+        let store = native::store().ok_or("Native data folder is unavailable.")?;
+        native::choose_auto_compact(&store, conversation, tip, runtime, window, level)
     }
     fn shut_down(&self) {
         native::shutdown_in_background();

@@ -5,9 +5,13 @@
 //! in a job at start and again whenever a turn ends, never while drawing.
 
 use super::*;
+use locust_core::auto_compact::{self, Level};
 use locust_core::compact_now::{self, CompactOffer, OfferInput};
 use locust_core::runtime_commands::CommandInfo;
 use std::collections::BTreeMap;
+
+type CompactScope = (String, String, String);
+type CompactChoice = auto_compact::Preference;
 
 #[derive(Default)]
 pub(super) struct Commands {
@@ -21,9 +25,15 @@ pub(super) struct Commands {
     pub breakdown: Option<locust_core::claude_context::ClaudeContextBreakdown>,
     /// The conversation the breakdown is read for, while the menu is open on a finished Claude turn.
     pub breakdown_for: Option<String>,
-    /// The read for `breakdown_for`. The one guard against a stale answer: every change of `breakdown_for` asks again
-    /// or cancels, and `Latest` drops whatever an older ask answers, landed or not.
+    breakdown_tip: Option<String>,
+    /// A new conversation or tip asks again or cancels. Latest discards even an already-landed older answer.
     pub breakdown_job: Latest<Option<locust_core::claude_context::ClaudeContextBreakdown>>,
+    compact_for: Option<CompactScope>,
+    compact_choice: Option<CompactChoice>,
+    pub(super) compact_choice_job: Latest<Option<CompactChoice>>,
+    compact_choices_open: bool,
+    compact_active: Option<Level>,
+    compact_error: Option<String>,
 }
 
 /// Read the lists at start and after every turn ends.
@@ -43,6 +53,54 @@ pub(super) fn poll(s: &mut State) -> bool {
         s.runtime_commands_job.request(store, |store| locust_core::runtime_commands::for_store(&store).list());
     }
     changed |= read_breakdown(s, running);
+    changed |= read_compact_choice(s);
+    changed
+}
+
+pub(super) fn compact_settings_possible(s: &State) -> bool {
+    setting_scope(s).is_some()
+}
+
+fn compact_scope(s: &State) -> Option<CompactScope> {
+    if !s.runtime_commands.ring_open {
+        return None;
+    }
+    setting_scope(s)
+}
+
+fn setting_scope(s: &State) -> Option<CompactScope> {
+    if s.home.home_open || turn_running(s) || s.data.is_none() {
+        return None;
+    }
+    let snapshot = &s.ledger.as_ref()?.snapshot;
+    let runtime = snapshot.turn_metas.last().map(|meta| meta.runtime.clone())
+        .or_else(|| conversation_runtime(s)).filter(|r| auto_compact::supported(r))?;
+    let conversation = selected_conversation(s)?.1.conversation_id.clone()?;
+    (!snapshot.tip.is_empty()).then(|| (conversation, snapshot.tip.clone(), runtime))
+}
+
+fn read_compact_choice(s: &mut State) -> bool {
+    let wanted = compact_scope(s);
+    let commands = &mut s.runtime_commands;
+    let changed = wanted != commands.compact_for;
+    if changed {
+        commands.compact_for = wanted.clone();
+        commands.compact_choice = None;
+        commands.compact_choices_open = false;
+        commands.compact_active = None;
+        commands.compact_error = None;
+        if let (Some(store), Some((_, tip, runtime))) = (s.data.clone(), wanted) {
+            commands.compact_choice_job.request((store, tip, runtime), |(store, tip, runtime)| {
+                locust_core::native::auto_compact_for_menu(&store, &tip, &runtime)
+            });
+        } else {
+            commands.compact_choice_job.cancel();
+        }
+    }
+    if let Some(choice) = commands.compact_choice_job.take() {
+        commands.compact_choice = choice;
+        return true;
+    }
     changed
 }
 
@@ -54,10 +112,12 @@ fn read_breakdown(s: &mut State, running: bool) -> bool {
     } else {
         None
     };
+    let tip = wanted.as_ref().and_then(|_| s.ledger.as_ref().map(|pane| pane.snapshot.tip.clone()));
     let mut changed = false;
-    if wanted != s.runtime_commands.breakdown_for {
+    if wanted != s.runtime_commands.breakdown_for || tip != s.runtime_commands.breakdown_tip {
         changed = s.runtime_commands.breakdown.take().is_some();
         s.runtime_commands.breakdown_for = wanted.clone();
+        s.runtime_commands.breakdown_tip = tip;
         match wanted {
             Some(id) => s.runtime_commands.breakdown_job.request(id, |id| locust_core::native::read_claude_context(&id)),
             None => s.runtime_commands.breakdown_job.cancel(),
@@ -143,25 +203,14 @@ pub(super) fn menu(s: &State, p: &Palette) -> Option<El> {
     if !s.runtime_commands.ring_open {
         return None;
     }
-    let (offer, name) = offer(s)?;
+    let compact = offer(s);
     let l = crate::look::controls::Look::new(p.dark);
     let reading = s.ledger.as_ref()?.snapshot.context.as_ref()?;
-    let refused = matches!(offer, CompactOffer::Refused(_));
-    // ContextRing.tsx:114–143 and shell.css:13402–13453. The icon sits 2px down,
-    // alongside the action name; the muted consequence stays legible when disabled.
-    let item_name = compact_now::item_name(&offer);
-    let mut item = row().key("compact-now").w_full().px(12.0).py(10.0).gap(l.t.px("space-4"))
-        .role("menuitem").label(item_name).disabled(refused).focusable(!refused)
-        .child(crate::look::controls::glyph(&l, &crate::look::icons::COLLAPSE, 14.0, Some(l.c("text-secondary")))
-            .key("compact-icon").mt(2.0).a11y_hidden())
-        .child(col().grow(1.0).shrink().min_w(0.0).gap(2.0)
-            .child(text(item_name).key("compact-name").font(l.ty.control.lh(l.t.px("text-control") * type_::LEADING))
-                .color(if refused { l.c("text-muted") } else { l.c("text-primary") }).wrap())
-            .child(text(compact_now::item_detail(&offer, name)).key("compact-detail")
-                .font(type_::BODY.lh(l.t.px("text-description") * 1.4)).color(l.c("text-muted")).wrap()));
-    if !refused {
-        item = item.hover(l.c("hover-surface-strong")).on_press_tx(compact);
+    let setting = auto_compact_section(s, &l);
+    if compact.is_none() && setting.is_none() && !compact_settings_possible(s) {
+        return None;
     }
+    let item = compact.map(|(offer, name)| compact_action(&l, offer, name));
     let mut head = col().key("context-menu-head").w_full().px(l.t.px("space-5")).py(l.t.px("space-4")).gap(2.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout()
         .child(text(reading.sentence()).key("context-menu-reading")
@@ -180,9 +229,175 @@ pub(super) fn menu(s: &State, p: &Palette) -> Option<El> {
         .child(col().w_full().shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false })
             .child(head)
             .children(crate::context_ring::breakdown(s, &l))
-            .child(item));
+            .children(setting)
+            .children(item));
     for shadow in l.t.shadows("shadow-menu") {
         menu = menu.box_shadow(shadow);
     }
     Some(menu)
 }
+
+fn compact_action(l: &crate::look::controls::Look, offer: CompactOffer, name: &str) -> El {
+    let refused = matches!(offer, CompactOffer::Refused(_));
+    // ContextRing.tsx:114–143 and shell.css:13402–13453. The icon sits 2px down,
+    // alongside the action name; the muted consequence stays legible when disabled.
+    let item_name = compact_now::item_name(&offer);
+    let mut item = row().key("compact-now").w_full().px(12.0).py(10.0).gap(l.t.px("space-4"))
+        .role("menuitem").label(item_name).disabled(refused).focusable(!refused)
+        .child(crate::look::controls::glyph(l, &crate::look::icons::COLLAPSE, 14.0, Some(l.c("text-secondary")))
+            .key("compact-icon").mt(2.0).a11y_hidden())
+        .child(col().grow(1.0).shrink().min_w(0.0).gap(2.0)
+            .child(text(item_name).key("compact-name").font(l.ty.control.lh(l.t.px("text-control") * type_::LEADING))
+                .color(if refused { l.c("text-muted") } else { l.c("text-primary") }).wrap())
+            .child(text(compact_now::item_detail(&offer, name)).key("compact-detail")
+                .font(type_::BODY.lh(l.t.px("text-description") * 1.4)).color(l.c("text-muted")).wrap()));
+    if !refused {
+        item = item.hover(l.c("hover-surface-strong")).on_press_tx(compact);
+    }
+    item
+}
+
+fn token_words(n: u64) -> String {
+    locust_core::claude_context::context_tokens(n).to_ascii_uppercase()
+}
+
+fn choice_words(level: Level, reported_auto: Option<u64>) -> String {
+    match level {
+        Level::Auto => reported_auto.map_or_else(|| "Auto".to_owned(), |n| format!("Auto ({})", token_words(n))),
+        Level::Tokens(n) => token_words(n),
+    }
+}
+
+fn context_counts(s: &State, scope: &CompactScope) -> (Option<u64>, Option<u64>) {
+    if scope.2 == "claude" && s.runtime_commands.breakdown_for.as_ref() == Some(&scope.0)
+        && s.runtime_commands.breakdown_tip.as_ref() == Some(&scope.1)
+        && let Some(reading) = &s.runtime_commands.breakdown
+    {
+        return (Some(reading.used), Some(reading.window));
+    }
+    let reading = s.runtime_commands.compact_choice.as_ref().and_then(|choice| choice.reading.as_ref());
+    (reading.map(|r| r.used), reading.map(|r| r.window))
+}
+
+fn save_compact_choice(s: &mut State, scope: &CompactScope, level: Level) {
+    if compact_scope(s).as_ref() != Some(scope) || s.runtime_commands.compact_for.as_ref() != Some(scope)
+        || !s.runtime_commands.compact_choices_open
+    {
+        return;
+    }
+    let window = context_counts(s, scope).1;
+    let (conversation, tip, runtime) = scope;
+    s.runtime_commands.compact_choices_open = false;
+    match locust_core::engine_api::api().choose_auto_compact(conversation, tip, runtime, window, level) {
+        Ok(()) => {
+            if let Some(choice) = &mut s.runtime_commands.compact_choice { choice.level = level; }
+            s.runtime_commands.compact_error = None;
+        }
+        Err(error) => s.runtime_commands.compact_error = Some(error),
+    }
+}
+
+fn choice_key(s: &mut State, scope: &CompactScope, event: &KeyEvent) -> bool {
+    use crate::look::select_keys::{SelectKeyInput, apply_select_key, dom_key};
+    if compact_scope(s).as_ref() != Some(scope) || s.runtime_commands.compact_for.as_ref() != Some(scope) {
+        return false;
+    }
+    let Some(key) = dom_key(&event.key) else { return false };
+    let Some(choice) = s.runtime_commands.compact_choice.as_ref() else { return false };
+    let levels: Vec<_> = auto_compact::levels(context_counts(s, scope).1).collect();
+    let labels: Vec<_> = levels.iter().map(|&level| choice_words(level, choice.reported_auto)).collect();
+    let labels: Vec<_> = labels.iter().map(String::as_str).collect();
+    let enabled: Vec<_> = (0..levels.len() as i64).collect();
+    let index = |level| levels.iter().position(|&item| Some(item) == level).map_or(-1, |i| i as i64);
+    let outcome = apply_select_key(&SelectKeyInput {
+        open: s.runtime_commands.compact_choices_open, active: index(s.runtime_commands.compact_active),
+        selected: index(Some(choice.level)), enabled: &enabled, labels: &labels, key: &key,
+        alt: event.mods.alt, ctrl: event.mods.ctrl, meta: event.mods.cmd, query: "", query_live: false,
+    });
+    let active = usize::try_from(outcome.active).ok().and_then(|i| levels.get(i).copied());
+    if outcome.choose && let Some(level) = active {
+        save_compact_choice(s, scope, level);
+    } else {
+        s.runtime_commands.compact_choices_open = outcome.open;
+        s.runtime_commands.compact_active = active;
+    }
+    outcome.prevent
+}
+
+/// The new section uses the context breakdown's inset and divider, not a separate surface.
+fn auto_compact_section(s: &State, l: &crate::look::controls::Look) -> Option<El> {
+    let scope = compact_scope(s)?;
+    if s.runtime_commands.compact_for.as_ref() != Some(&scope) {
+        return None;
+    }
+    let choice = s.runtime_commands.compact_choice.as_ref()?;
+    let (picked, reported_auto) = (choice.level, choice.reported_auto);
+    let (used, window) = context_counts(s, &scope);
+    let open = s.runtime_commands.compact_choices_open;
+    let label = "Auto-compact at";
+    let select_scope = scope.clone();
+    let key_scope = scope.clone();
+    let mut section = col().key("auto-compact-section").w_full().gap(l.t.px("space-3"))
+        .px(l.t.px("space-5")).py(l.t.px("space-3"))
+        .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-control")).border_layout()
+        .child(row().w_full().justify_between().center_y().gap(l.t.px("space-3"))
+            .child(text(label).font(type_::BODY).color(l.c("text-muted")))
+            .child(crate::settings_panel::components::select_face(
+                l, "auto-compact-select", label, &choice_words(picked, reported_auto), open, false, 120.0,
+            ).hover(l.c("hover-surface"))
+                .on_press(move |s: &mut State| {
+                    if compact_scope(s).as_ref() == Some(&select_scope)
+                        && s.runtime_commands.compact_for.as_ref() == Some(&select_scope)
+                    {
+                        s.runtime_commands.compact_choices_open = !s.runtime_commands.compact_choices_open;
+                        s.runtime_commands.compact_active = Some(picked);
+                    }
+                })
+                .on_key(move |s: &mut State, key, _| choice_key(s, &key_scope, key)))
+        );
+    if open {
+        let mut list = col().role("listbox").label(label).w_full();
+        for (i, level) in auto_compact::levels(window).enumerate() {
+            let checked = level == picked;
+            let words = choice_words(level, reported_auto);
+            let scope = scope.clone();
+            let mut option = row().key(format!("auto-compact-option-{i}")).role("option")
+                .label(words.clone()).checked(checked).focusable(true).w_full()
+                .center_y().gap(l.t.px("space-3")).px(l.t.px("space-3")).py(l.t.px("space-2"))
+                .hover(l.c("hover-surface-strong"))
+                .child(text(words).font(l.ty.control).color(l.c("text-secondary")).grow(1.0).a11y_hidden());
+            if s.runtime_commands.compact_active == Some(level) {
+                option = option.fill(l.c("hover-surface-strong"));
+            }
+            if level == Level::Auto {
+                option = option.child(text("Recommended").font(type_::BODY).color(l.c("text-muted"))
+                    .px(l.t.px("space-2")).radius(999.0).fill(l.c("hover-surface")));
+            }
+            if checked {
+                option = option.child(crate::look::controls::glyph(l, &crate::look::icons::CHECK, 13.0,
+                    Some(l.c("text-secondary"))).a11y_hidden());
+            }
+            list = list.child(option.on_press(move |s: &mut State| save_compact_choice(s, &scope, level)));
+        }
+        section = section.child(list);
+    }
+    section = section.child(text(match scope.2.as_str() {
+        "claude" => "Lower uses less of your limit. Claude summarizes older messages sooner.",
+        _ => "Lower uses less of your limit. Codex summarizes older messages sooner.",
+    }).font(type_::BODY).color(l.c("text-muted")).wrap());
+    if let Some((threshold, used)) = picked.threshold(reported_auto)
+        .filter(|limit| window.is_none_or(|window| *limit <= window)).zip(used)
+    {
+        section = section.child(row().w_full().justify_end()
+            .child(text(format!("{} until auto-compact", token_words(threshold.saturating_sub(used))))
+                .key("auto-compact-until").font(type_::BODY.mono()).color(l.c("text-secondary"))));
+    }
+    if let Some(error) = &s.runtime_commands.compact_error {
+        section = section.child(text(error.clone()).role("alert").font(type_::BODY).color(l.c("red")).wrap());
+    }
+    Some(section)
+}
+
+#[cfg(test)]
+#[path = "auto_compact_menu_tests.rs"]
+mod auto_compact_tests;

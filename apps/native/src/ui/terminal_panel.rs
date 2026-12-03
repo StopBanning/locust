@@ -1078,15 +1078,16 @@ pub(super) fn open_in_terminal(s: &mut State) {
             },
         )?;
         runtime_terminal::folder_to_open(place.clone())?;
-        let args = runtime_terminal::resume_args(&request.runtime, &request.session_id)
-            .ok_or("This conversation has no session its runtime can resume in a terminal.")?;
         let store = native::store().ok_or("Native data folder is unavailable.")?;
+        let file = std::path::Path::new(&request.launch.executable_path);
+        let tip = ledger().and_then(|(m, _)| m["missionId"].as_str()).unwrap_or(&open_id);
+        let args = runtime_terminal::conversation_resume_args(&request.runtime, &request.session_id, file, &store, tip)
+            .ok_or("This conversation has no session its runtime can resume in a terminal.")?;
         let account = ledger().and_then(|(m, _)| m["resolvedRouteId"].as_str()).and_then(locust_core::agent_accounts::account_from_route);
         let env = native::account_launch_env(&store, &request.runtime, account)?;
         let env_pairs: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
         let dir = store.attachments_dir().map_err(|e| e.to_string())?;
         let script = dir.join(format!("terminal-{}.command", native::uuid_v4().map_err(|e| e.to_string())?));
-        let file = std::path::Path::new(&request.launch.executable_path);
         runtime_terminal::open_with_env(file, &args, std::path::Path::new(&request.cwd), &script, &store, &env_pairs)
     })();
     s.composer_note = Some(match result {

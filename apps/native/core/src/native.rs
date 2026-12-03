@@ -1102,6 +1102,38 @@ pub fn real_tip(conversation: &str) -> Result<String, String> {
         .map_err(|_| "The conversation's ledger could not be found.".to_string())
 }
 
+/// Read the setting off the drawing thread, and only for a writable native turn on a supporting agent.
+pub fn auto_compact_for_menu(
+    store: &Store, tip: &str, runtime: &str,
+) -> Option<crate::auto_compact::Preference> {
+    use crate::auto_compact::{self, Level, Preference};
+    if !auto_compact::editable(store, tip, runtime) || auto_compact::cloud(store, tip) {
+        return None;
+    }
+    if runtime == "claude" {
+        let program = crate::runtime::discovery::find_named("claude").ok()?;
+        if !auto_compact::claude_supports(&program) {
+            return None;
+        }
+    }
+    let (reported_auto, reading) = auto_compact::measurements(store, tip);
+    Some(Preference { level: auto_compact::saved(store, tip).unwrap_or(Level::Auto), reported_auto, reading })
+}
+
+/// The menu may have been drawn before a turn began, or a different turn became the tip.
+pub(crate) fn choose_auto_compact(
+    store: &Store, conversation: &str, tip: &str, runtime: &str, window: Option<u64>,
+    level: crate::auto_compact::Level,
+) -> Result<(), String> {
+    if crate::auto_compact::tip(store, conversation).as_deref() != Some(tip)
+        || crate::auto_compact::cloud(store, tip)
+        || turn_header(tip).is_none_or(|header| context_busy(tip, &header))
+    {
+        return Err("The conversation has changed. Open Context again.".into());
+    }
+    crate::auto_compact::choose(store, tip, runtime, window, level)
+}
+
 pub struct Prior {
     pub runtime: String,
     pub account: Option<String>,
@@ -3653,6 +3685,21 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
             ask_every_connector,
         )?);
     }
+    // This command is built again even when it reopens a runtime session. Read the conversation's choice here,
+    // not from a previous child process or from the teammate's defaults.
+    let auto_compact = if !sealed && !is_side && !is_slot {
+        previous.as_deref().or(job.conversation.as_deref())
+            .and_then(|tip| crate::auto_compact::saved(&store, tip))
+    } else {
+        None
+    };
+    if runtime_name == "claude" && let Some(level) = auto_compact {
+        if crate::auto_compact::claude_supports(Path::new(command.get_program())) {
+            command.args(crate::auto_compact::claude_flags(level));
+        }
+    } else if runtime_name == "codex" {
+        crate::auto_compact::codex_flag(&mut command, auto_compact);
+    }
     let args: Vec<String> = command
         .get_args()
         .map(|a| a.to_string_lossy().into_owned())
@@ -3684,6 +3731,9 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
         "workspaceId": turn_workspace_id,
         "resolvedRouteId": resolved_route_id,
     });
+    if !sealed && !is_side && !is_slot {
+        extra[crate::auto_compact::SETTING] = crate::auto_compact::snapshot(auto_compact);
+    }
     if runtime_name == "opencode" {
         let cli_version = command
             .get_envs()
@@ -4848,6 +4898,17 @@ impl crate::claude_background::BackgroundHost for NativeBackgroundHost {
         crate::runtime::claude::run_background_cli(cmd, cwd, args)
     }
 
+    fn auto_compact_flags(&self, conversation: &str) -> Option<[String; 2]> {
+        use crate::auto_compact;
+        let tip = auto_compact::tip(&self.store, conversation)?;
+        let level = auto_compact::saved(&self.store, &tip)?;
+        let program = match &self.program {
+            Some(path) => PathBuf::from(path),
+            None => crate::runtime::discovery::find_named("claude").ok()?,
+        };
+        auto_compact::claude_supports(&program).then(|| auto_compact::claude_flags(level))
+    }
+
     fn session_of(&self, conversation: &str, _account: Option<&str>) -> Option<String> {
         let newest = real_tip(conversation).unwrap_or_else(|_| conversation.to_string());
         let (meta, rows) = crate::runtime_terminal::mission(&newest).ok()?;
@@ -4944,3 +5005,6 @@ mod cold_start_tests;
 #[cfg(test)]
 #[path = "approval_order_tests.rs"]
 mod approval_order_tests;
+
+#[cfg(all(test, unix))]
+mod auto_compact_launch_tests;

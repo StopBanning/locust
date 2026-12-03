@@ -203,6 +203,9 @@ pub struct Normalizer {
     limits: HashSet<String>,
     usage: HashMap<String, (Value, Value)>,
     own_started: bool,
+    // The current call's context, never the session's cumulative token total.
+    context: Option<(u64, u64)>,
+    pub(super) reported_auto_compact: Option<u64>,
     window: Option<String>,
     compaction_items: usize,
     compaction_notices: usize,
@@ -355,6 +358,13 @@ impl Normalizer {
         }
         let from = thread_id(p);
         if method == "thread/tokenUsage/updated" {
+            if self.own_started && self.thread.is_some() && from == self.thread
+                && self.turn.is_some() && p["turnId"].as_str() == self.turn.as_deref()
+            {
+                let usage = &p["tokenUsage"];
+                self.context = usage["last"]["totalTokens"].as_u64()
+                    .zip(usage["modelContextWindow"].as_u64().filter(|&n| n > 0));
+            }
             let key = from.unwrap_or_default();
             let total = p["tokenUsage"]["total"].clone();
             let row = self.usage.entry(key).or_insert((Value::Null, Value::Null));
@@ -438,6 +448,7 @@ impl Normalizer {
                         return vec![];
                     }
                     self.compactions = self.compaction_items;
+                    self.context = None;
                     let said = if self.asked { APP_SERVER_COMPACTED } else { APP_SERVER_COMPACTED_ON_REQUEST };
                     return vec![self.event("adapter.diagnostic",json!({"level":"info","code":"codex.context_compacted","terminal":false,"message":said,"evidence":evidence}))];
                 }
@@ -582,6 +593,13 @@ impl Normalizer {
                         usage[to] = json!(n);
                     }
                 }
+                if let Some((used, window)) = self.context {
+                    usage["contextTokens"] = json!(used);
+                    usage["contextWindow"] = json!(window);
+                }
+                if let Some(limit) = self.reported_auto_compact {
+                    usage["autoCompactThreshold"] = json!(limit);
+                }
                 if usage.as_object().is_some_and(|v| !v.is_empty()) {
                     payload["usage"] = usage;
                 }
@@ -725,6 +743,7 @@ impl Normalizer {
                     return vec![];
                 }
                 self.compactions = self.compaction_notices;
+                self.context = None;
                 let said = if self.asked { APP_SERVER_COMPACTED } else { APP_SERVER_COMPACTED_ON_REQUEST };
                 self.event("adapter.diagnostic",json!({"level":"info","code":"codex.context_compacted","terminal":false,"message":said,"evidence":evidence}))
             }

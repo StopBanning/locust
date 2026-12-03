@@ -9,7 +9,7 @@ impl Reading {
     pub fn from_usage(v: &Value) -> Option<Self> {
         let used = v.get("contextTokens")?.as_u64()?;
         let window = v.get("contextWindow")?.as_u64()?;
-        if used == 0 || window == 0 {
+        if window == 0 {
             return None;
         }
         Some(Self {

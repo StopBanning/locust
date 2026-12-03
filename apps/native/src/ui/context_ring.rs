@@ -48,7 +48,7 @@ pub(super) fn control(s: &State, p: &Palette) -> Option<El> {
         .help(sentence);
     // Without a compact offer Electron renders the bare picture. Keep its
     // actual 14px footprint; no button padding or hover background.
-    if crate::runtime_commands_ui::offer(s).is_none() {
+    if crate::runtime_commands_ui::offer(s).is_none() && !crate::runtime_commands_ui::compact_settings_possible(s) {
         return Some(ring.role("img"));
     }
     // Composer.tsx:2742–2750 uses both .lc-control and .lc-contextring__button.
