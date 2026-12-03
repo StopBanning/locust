@@ -254,3 +254,20 @@ fn send_button_search_finds_the_card_and_its_how_it_works_uses_electrons_words()
         assert!(normalized.contains(words.trim_start_matches("Every option here ")), "{words}");
     }
 }
+
+#[test]
+fn a_metal_can_be_chosen_again_after_it_was_turned_off() {
+    // App.tsx:1714–1740 and Screens.tsx:3328–3335: Off is one of the four metals, not a lock on the others.
+    let fixture = Fixture::new();
+    workspace_settings::write_settings(&fixture.store(), &serde_json::json!({
+        "metal": "off", "metalStrength": "subtle", "metalMotion": "hover", "metalBend": false
+    })).unwrap();
+    let mut rt = window(&fixture, rune::FontSmoothing::Off);
+    press(&mut rt, "settings-send-metal-gold");
+    let saved = fixture.saved();
+    assert_eq!(saved.metal, "gold");
+    assert_eq!(saved.metal_strength, "subtle");
+    assert_eq!(saved.metal_motion, "hover");
+    assert!(!saved.metal_bend);
+    assert_eq!(elem(&rt, "settings-send-button-lede").text.as_deref(), Some("On hover. Gold, still until you point at it."));
+}

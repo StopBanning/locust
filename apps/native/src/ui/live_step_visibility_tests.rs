@@ -169,3 +169,20 @@ fn actual_scrolling_switches_at_sixty_percent_in_both_smoothings() {
         }
     }
 }
+
+#[test]
+fn a_plan_mounting_into_a_thread_that_already_has_its_size_is_plain_on_its_first_frame() {
+    // ThreadItems.tsx:933–949: before the observer first reports, the count is the plain span (:977–979), so a whole
+    // plan arriving in a thread that is already laid out never flashes the pill for a frame.
+    let _clock = Clock::fixed();
+    let mut s = State::default();
+    seed(&mut s);
+    s.prompt_rail.viewport_rect = [0.0, 0.0, 1215.0, 800.0];
+    assert!(s.prompt_rail.live_plan_rect.is_none(), "the new card has not reported where it is");
+    let mut rt = Runtime::new(s, crate::view, (1215.0, 800.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let control = keyed(&rt, "live-step-peek");
+    assert_ne!(control.role, "button", "no pill on the first frame");
+    assert_eq!(control.text.as_deref(), Some("step 2 of 3"));
+    assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("live-step-peek-chevron")));
+}
