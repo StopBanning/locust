@@ -26283,3 +26283,16 @@ textarea.lc-tune__skillwhen { height: auto; min-height: 34px; max-height: calc(4
 /* Each Code font choice is set in its own face (0.877), so the choice shows what it picks. */
 .lc-codefont-option--geist { font-family: 'Geist Mono', ui-monospace, monospace; }
 .lc-codefont-option--paper { font-family: 'Paper Mono', 'Geist Mono', ui-monospace, monospace; }
+
+/* A MESSAGE GIVEN MID-TURN (main/mid-turn.ts): the person's own bubble, where it was given, with one quiet line under
+   it saying it reached the running turn without stopping it. */
+.lc-thread__column > .lc-midturn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--lc-space-2);
+}
+.lc-midturn__mark {
+  font-size: var(--lc-text-description);
+  color: var(--lc-text-muted);
+}

@@ -120,7 +120,7 @@ import { boundedApproval, createFileMissionLedger, createFileWorkroom } from '@t
 import { retireSetAsideMessages } from './set-aside-messages.js'
 import { MAC_RELEASES_API, newerMacRelease } from './mac-release.js'
 import { createMacUpdater, macSelfUpdateTarget } from './mac-self-update.js'
-import type { PublicRecoveredMission, AppChangelog, AppChangelogEntry, CodexMissionStartResponse, TeammateRoute, TurnUndoState, WorkspaceSettings } from '../shared/ipc.js'
+import type { AppQueuedRow, PublicRecoveredMission, AppChangelog, AppChangelogEntry, CodexMissionStartResponse, TeammateRoute, TurnUndoState, WorkspaceSettings } from '../shared/ipc.js'
 import type { MissionApproval, MissionLedger, MissionStarter, Workroom } from '@teammate/mission-store'
 import type { ClaudeListedModel, RuntimeDiscovery } from '@teammate/runtime-adapters'
 import { spawn } from 'node:child_process'
@@ -187,7 +187,7 @@ import { describeGone, diagnosticLine, shouldRoll, startupDetail } from './diagn
 import { createGroupStore } from './group-store.js'
 import { createAppMessageQueue } from './app-message-queue.js'
 import { createQueuedMessageStore } from './queued-message-store.js'
-import { QUEUED_MESSAGES_READ_CHANNEL, QUEUED_MESSAGES_WRITE_CHANNEL } from '../shared/queued-messages.js'
+import { APP_QUEUE_READ_CHANNEL, APP_QUEUE_REMOVE_CHANNEL, MISSION_STEER_CHANNEL, MISSION_STEER_KIND_CHANNEL, QUEUED_MESSAGES_READ_CHANNEL, QUEUED_MESSAGES_WRITE_CHANNEL } from '../shared/queued-messages.js'
 import { createBriefSessions } from './brief-sessions.js'
 import { createRunEnd } from './run-end.js'
 import { createCarryOn, type CarryOn } from './carry-on.js'
@@ -2728,6 +2728,8 @@ if (!ownsSingleInstanceLock) {
     let scoutFixes: ScoutFixes | undefined
     // What apps queued behind a working turn (app-message-queue.ts) goes as runs end; set once the MCP tools exist.
     let drainAppQueue: ((missionId: string) => Promise<void>) | undefined
+    let appQueueForWindow: () => Promise<readonly AppQueuedRow[]> = async () => []
+    let appQueueRemove: (id: string) => Promise<boolean> = async () => false
     const runEnd = createRunEnd({
       memory: () => memoryReader,
       relay: () => relay,
@@ -7621,6 +7623,24 @@ if (!ownsSingleInstanceLock) {
       catch { return { ok: false, message: 'This queue change was not saved. Your queued messages are still here; try again.' } }
     })
 
+    // A2.10 for people (mid-turn.ts): the chat box's message, given to the running turn without stopping it.
+    ipcMain.handle(MISSION_STEER_CHANNEL, async (event, input: unknown) => {
+      if (!fromOwnWindow(event) || typeof input !== 'object' || input === null) return 'refused'
+      const { missionId, text, messageId } = input as Record<string, unknown>
+      if (typeof missionId !== 'string' || typeof text !== 'string' || typeof messageId !== 'string'
+        || text.trim().length === 0 || text.length > 8_000 || messageId.length === 0 || messageId.length > 200) return 'refused'
+      return codexMissions.steerMessage(missionId, { text, from: { kind: 'person' }, messageId }).catch(() => 'refused' as const)
+    })
+    ipcMain.handle(MISSION_STEER_KIND_CHANNEL, (event, missionId: unknown) =>
+      fromOwnWindow(event) && typeof missionId === 'string' ? codexMissions.steerKindOf(missionId) ?? null : null)
+    ipcMain.handle(APP_QUEUE_READ_CHANNEL, async (event) => (fromOwnWindow(event) ? await appQueueForWindow().catch(() => []) : []))
+    ipcMain.handle(APP_QUEUE_REMOVE_CHANNEL, async (event, id: unknown) => {
+      if (!fromOwnWindow(event) || typeof id !== 'string') return false
+      const removed = await appQueueRemove(id).catch(() => false)
+      if (removed) sendToWindow({ kind: 'app-queue', rows: await appQueueForWindow().catch(() => []) })
+      return removed
+    })
+
     ipcMain.handle(GROUP_CREATE_CHANNEL, async (event, name: unknown) => {
       if (!fromOwnWindow(event)) return groupRejected('The group could not be created.')
       try {
@@ -10412,12 +10432,14 @@ if (!ownsSingleInstanceLock) {
       return newest
     }
     const appQueue = createAppMessageQueue(app.getPath('userData'))
+    // Each row with the conversation's newest turn, which is what the window has on screen.
+    appQueueForWindow = async () => Promise.all((await appQueue.list()).map(async (row) => ({ ...row, turnId: await newestTurnOf(missionLedger, row.conversationId).catch(() => row.conversationId) })))
     const mcpTools = createLocustMcpTools({
       // A2.10 for apps (mid-turn.ts): a message while it works is given to the running turn, or waits for its end.
       steer: (missionId, message) => codexMissions.steerMessage(missionId, message),
       noteQueued: (missionId, message) => codexMissions.noteQueued(missionId, message),
       appQueue,
-      queueChanged: () => void appQueue.list().then((rows) => sendToWindow({ kind: 'app-queue', rows })).catch(() => undefined),
+      queueChanged: () => void appQueueForWindow().then((rows) => sendToWindow({ kind: 'app-queue', rows })).catch(() => undefined),
       teammates: listTeammates,
       busy: id => codexMissions.runIdOwnedBy(id) !== undefined || antigravityMissions.runIdOwnedBy(id) !== undefined,
       start: async (request, origin) => {
@@ -10480,6 +10502,7 @@ if (!ownsSingleInstanceLock) {
       }
     })
     drainAppQueue = (missionId) => mcpTools.drain(missionId)
+    appQueueRemove = (id) => appQueue.remove(id)
     const cliSessions = createLocustCliSessions({
       teammates: async () => {
         const list = await listTeammates()

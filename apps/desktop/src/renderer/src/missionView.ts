@@ -1157,6 +1157,8 @@ export interface PlanStep {
 
 export type ThreadItem =
   | { readonly key: string; readonly type: 'agent-message'; readonly text: string; readonly streaming: boolean }
+  /** Words given to the running turn without stopping it (main/mid-turn.ts), by the person or an app. */
+  | { readonly key: string; readonly type: 'said-mid-turn'; readonly text: string; readonly from: 'person' | 'app'; readonly app?: string }
   | {
       /**
        * THE STEPS TAKEN BETWEEN TWO THINGS SAID, as one line (0.491).
@@ -3836,6 +3838,17 @@ export function buildThread(
         break
       }
       case 'adapter.diagnostic': {
+        /*
+         * A MESSAGE GIVEN MID-TURN (main/mid-turn.ts): the person's or an app's words, handed to the running turn
+         * without stopping it. Shown where it was given, as what they said, not as a notice about the run.
+         */
+        if (event.payload.code === 'host.steered') {
+          const given = event.payload as unknown as { readonly said?: unknown; readonly from?: unknown; readonly app?: unknown }
+          if (typeof given.said === 'string' && given.said.trim().length > 0) {
+            items.push({ key: event.id, type: 'said-mid-turn', text: given.said, from: given.from === 'app' ? 'app' : 'person', ...(typeof given.app === 'string' ? { app: given.app } : {}) })
+            break
+          }
+        }
         // About the CLI's own setup: its row in Settings, not the conversation.
         if (isSetupNote(event.payload.message)) break
         // Before any tool runs, only trouble with the RUN ITSELF gets through.

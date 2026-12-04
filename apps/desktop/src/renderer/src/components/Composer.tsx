@@ -12,7 +12,7 @@ import type {
   PublicModel,
   PublicRuntimeStatus
 } from '../../../shared/ipc.js'
-import type { PublicTeammate, RuntimeCommandsResponse } from '../../../shared/ipc.js'
+import type { AppQueuedRow, PublicTeammate, RuntimeCommandsResponse } from '../../../shared/ipc.js'
 import { hostCanRunMission, isMissionRuntime, runtimeDisplayName } from '../../../shared/runtimes.js'
 import type { ModeFacts } from '../status.js'
 import {
@@ -443,6 +443,14 @@ export interface ComposerProps {
   readonly onQueue: (text: string, attachments: readonly string[], now?: boolean) => void | Promise<boolean>
   /** Stop the run on screen and send the queued message now; absent where that is not the run on screen. */
   readonly onSendQueuedNow?: () => void
+  /**
+   * Give the queued message to the run on screen at its next step, without stopping it (main/mid-turn.ts); absent
+   * where that run cannot take one. The card's main action when present.
+   */
+  readonly onSteerQueuedNow?: () => void
+  /** What apps queued in this conversation (main/app-message-queue.ts), shown as from the app. */
+  readonly appQueued?: readonly AppQueuedRow[]
+  readonly onDiscardAppQueued?: (id: string) => void
   readonly onUnqueue: () => void | Promise<boolean>
   readonly onSendQueued: () => void
   /** The queued message belongs to a conversation that is NOT the one on screen. */
@@ -608,6 +616,9 @@ export function Composer({
   onUnqueue,
   onSendQueued,
   onSendQueuedNow,
+  onSteerQueuedNow,
+  appQueued = [],
+  onDiscardAppQueued,
   queuedElsewhere,
   draftKey,
   ownCommands,
@@ -1935,6 +1946,12 @@ export function Composer({
                   ? `Sends when ${workingName} finishes`
                   : `${queuedNote.charAt(0).toUpperCase()}${queuedNote.slice(1)}`}
               </span>
+              {workingNow && onSteerQueuedNow !== undefined && (
+                /* Claude Code's and Codex's own way: the run reads it at its next step and carries on (mid-turn.ts). */
+                <button type="button" className="lc-queued__action" title={`Gives this to ${workingName} now; it reads it at its next step without stopping`} onClick={onSteerQueuedNow}>
+                  Send now
+                </button>
+              )}
               {workingNow && onSendQueuedNow !== undefined && (
                 /* Claude Code's ctrl+enter, as a button: the run stops and
                    this goes now, rather than when it finishes (0.485). */
@@ -1977,6 +1994,26 @@ export function Composer({
             </div>
           </div>
         )}
+        {appQueued.map((row) => (
+          /* An app's message (main/app-message-queue.ts): it goes on its own when the turn finishes; the person may drop it. */
+          <div key={row.id} className="lc-queued" role="status" aria-live="polite">
+            <div className="lc-queued__bubble">
+              <span className="lc-queued__text">{row.text}</span>
+            </div>
+            <div className="lc-queued__meta">
+              <Icon name="clock" size={12} />
+              <span className={`lc-queued__note${row.held === undefined ? '' : ' is-held'}`}>
+                {`From ${row.from ?? 'an app'} · `}
+                {row.held === undefined ? `Sends when ${workingName} finishes` : `${row.held.charAt(0).toUpperCase()}${row.held.slice(1)}`}
+              </span>
+              {onDiscardAppQueued !== undefined && (
+                <button type="button" className="lc-queued__action" onClick={() => onDiscardAppQueued(row.id)} aria-label="Discard the app's queued message">
+                  Discard
+                </button>
+              )}
+            </div>
+          </div>
+        ))}
         {continuationNote !== undefined && (
           <div className="lc-continuation lc-mono" role="status">
             <Icon name="route" size={12} />
