@@ -1493,8 +1493,8 @@ apps/desktop/src/main/an-app-uses-the-team-from-anywhere.test.ts	answers MCP wit
 apps/desktop/src/main/an-app-uses-the-team-from-anywhere.test.ts	keeps only hashes of the keys, and Remove or Off takes them away at once	yes
 apps/desktop/src/main/an-app-uses-the-team-from-anywhere.test.ts	asks nothing of a computer that is off, and refuses a sign-in that is not one	yes
 apps/desktop/src/main/an-app-uses-the-team-from-anywhere.test.ts	are word for word the ones an app on this computer is offered	yes
-apps/desktop/src/main/an-app-uses-the-team-from-anywhere.test.ts	says which computer it is, in its name, its instructions and every tool, so two computers can be told apart	no
-apps/desktop/src/main/an-app-uses-the-team-from-anywhere.test.ts	names a computer the way its owner knows it	no
+apps/desktop/src/main/an-app-uses-the-team-from-anywhere.test.ts	says which computer it is, in its name, its instructions and every tool, so two computers can be told apart	yes
+apps/desktop/src/main/an-app-uses-the-team-from-anywhere.test.ts	names a computer the way its owner knows it	yes
 apps/desktop/src/main/an-app-uses-the-team-from-anywhere.test.ts	keeps an app signed in when a renewal’s answer was lost on the way, until the app uses what it got	yes
 apps/desktop/src/main/an-app-uses-the-team-from-anywhere.test.ts	gives the replaced refresh key ten minutes, and a retry with it never stretches them	yes
 apps/desktop/src/main/an-app-uses-the-team-from-anywhere.test.ts	tells the relay its live keys, so the relay answers a hello only for those, and Remove ends it at once	yes
