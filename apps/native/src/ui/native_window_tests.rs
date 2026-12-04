@@ -569,12 +569,15 @@ fn a_message_typed_on_home_starts_a_new_conversation_not_a_follow_up() {
     let first = s.ledger.as_ref().and_then(|p| p.conversation.conversation_id.clone()).expect("a conversation");
     crate::home_panel::open_home(&mut s);
     assert!(s.ledger.is_none(), "Home closes the conversation it was opened from");
-    s.draft.replace_text("Synthetic prompt from Home");
+    s.draft.replace_text("Synthetic prompt") /* the fake app-server answers only this prompt */;
     send(&mut s, &mut Tx::default());
     let flight = s.flight.as_ref().expect("the message went");
     assert_ne!(flight.conversation_id.as_deref(), Some(first.as_str()), "not a follow-up to the conversation left behind");
     assert!(flight.conversation_id.is_none(), "a new conversation");
     assert!(!s.home.home_open, "the new conversation is on screen, not hidden behind Home");
+    // Let the run end here: engine_api's running list is process-wide, and a run left going holds up the next test's wait.
+    pump(&mut s, "the Home message's answer", |s| idle(s) && answers(s) >= 1 && locust_core::engine_api::api().running().is_empty());
+    assert_ne!(s.ledger.as_ref().and_then(|p| p.conversation.conversation_id.clone()).as_deref(), Some(first.as_str()));
 }
 
 /// However Home was reached, a message sent there is a new conversation: with no conversation open, the teammate's last
@@ -589,8 +592,10 @@ fn a_send_on_home_is_new_even_with_the_teammates_last_conversation_on_file() {
     let teammate = s.teammates.get(s.selected).expect("a teammate").id.clone();
     s.conversations.insert(teammate, Conversation { conversation_id: Some("old".into()), turns: Vec::new() });
     s.home.home_open = true;
-    s.draft.replace_text("Synthetic prompt from Home");
+    s.draft.replace_text("Synthetic prompt") /* the fake app-server answers only this prompt */;
     send(&mut s, &mut Tx::default());
     let flight = s.flight.as_ref().expect("the message went");
     assert!(flight.conversation_id.is_none(), "{:?}", flight.conversation_id);
+    // Let the run end here (engine_api's running list is process-wide).
+    pump(&mut s, "the Home message's answer", |s| idle(s) && answers(s) >= 1 && locust_core::engine_api::api().running().is_empty());
 }
