@@ -277,3 +277,21 @@ fn window_settings_hide_connection_secrets() {
     door.dispose();
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn the_local_door_names_the_native_preview_machine_and_build_in_its_hello() {
+    let dir = temp("stdio-native-identity");
+    let reply = rpc(&dir.join(CONNECTION_FILE), "initialize", json!({"protocolVersion": "2025-06-18"}));
+    let info = &reply["result"]["serverInfo"];
+    assert_eq!(info["name"], "locust-native");
+    assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
+    #[cfg(unix)]
+    {
+        let host = std::process::Command::new("hostname").output().unwrap();
+        assert!(host.status.success());
+        assert_eq!(info["title"], format!("Locust Native (preview) on {}", String::from_utf8_lossy(&host.stdout).trim()));
+    }
+    #[cfg(not(unix))]
+    assert_eq!(info["title"], format!("Locust Native (preview) on {}", std::env::var("COMPUTERNAME").unwrap_or("this computer".into())));
+    let _ = std::fs::remove_dir_all(dir);
+}

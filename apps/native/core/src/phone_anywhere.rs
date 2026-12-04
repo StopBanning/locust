@@ -7,7 +7,7 @@
 use crate::desk::{DESK_PART_CHARS, DeskJoiner, DeskPart, desk_parts};
 use crate::phone_alerts::{AlertKind, PhoneAlert};
 use crate::phone_host::{MAX_BODY, PhoneCalls, answer_phone};
-use crate::remote_mcp::{AskKind, RemoteMcpAsk, RemoteMcpReply};
+use crate::remote_mcp::{AskKind, McpOpening, RemoteMcpAsk, RemoteMcpReply};
 use crate::relay_crypto::{
     Direction, LinkKeys, LinkSide, aad_of, device_id_of, from_base64url, link_keys, new_pc_keys,
     open_json, pairing_proof, pairing_token, random_text, same_text, seal_json, sha256_b64url,
@@ -304,6 +304,7 @@ struct InnerState {
     socket: Option<(u64, Arc<dyn RelaySocket>)>,
     connected: bool,
     refused_by_relay: bool,
+    mcp_room_occupied: bool,
     online: HashSet<String>,
     pairing: Option<PairingState>,
     message: Option<String>,
@@ -792,6 +793,7 @@ impl PhoneAnywhere {
                     socket: None,
                     connected: false,
                     refused_by_relay: false,
+                    mcp_room_occupied: false,
                     online: HashSet::new(),
                     pairing: None,
                     message: None,
@@ -1244,6 +1246,14 @@ impl PhoneAnywhere {
     /// The relay takes apps for this room, or no longer: off forgets every app it registered. With no room there is
     /// nothing to turn off, and nothing can be turned on.
     pub fn mcp_open(&self, on: bool) -> bool {
+        self.mcp_opening(on) == McpOpening::Accepted
+    }
+
+    pub fn mcp_room_occupied(&self) -> bool {
+        self.inner.state.lock().unwrap().mcp_room_occupied
+    }
+
+    pub fn mcp_opening(&self, on: bool) -> McpOpening {
         // The settings switch and a late auth sync can both ask to open. Hold our own lock
         // through the acknowledgement, without taking the socket reader's state lock.
         let mut opened_on = self.inner.mcp_opened_on.lock().unwrap();
@@ -1253,25 +1263,30 @@ impl PhoneAnywhere {
         let connection = {
             let st = self.inner.state.lock().unwrap();
             if !st.saved.as_ref().is_some_and(|held| !held.closing) {
-                return !on;
+                return if on { McpOpening::Unreachable } else { McpOpening::Accepted };
             }
-            if !st.connected {
-                return false;
+            if st.mcp_room_occupied {
+                return McpOpening::Occupied;
             }
-            let Some((connection, _)) = st.socket.as_ref() else {
-                return false;
+            let Some((connection, _)) = st.socket.as_ref().filter(|_| st.connected) else {
+                return McpOpening::Unreachable;
             };
             *connection
         };
         if on && *opened_on == Some(connection) {
-            return true;
+            return McpOpening::Accepted;
         }
         let frame = json!({ "t": if on { "mcp-open" } else { "mcp-close" } });
-        let accepted = matches!(self.inner.answer_of_on(frame, Some(connection)), CommandAnswer::Ok);
-        if on && accepted {
-            *opened_on = Some(connection);
+        match self.inner.answer_of_on(frame, Some(connection)) {
+            CommandAnswer::Ok => {
+                if on {
+                    *opened_on = Some(connection);
+                }
+                McpOpening::Accepted
+            }
+            CommandAnswer::Err(code) if code == "mcp-already-open" => McpOpening::Occupied,
+            _ => McpOpening::Unreachable,
         }
-        accepted
     }
 
     /// The apps' live keys, by hash (remote_mcp's `share`): the relay answers their hello while this computer is off.
@@ -1713,6 +1728,7 @@ impl PhoneAnywhereInner {
             st.pairing = None;
             st.message = None;
             st.refused_by_relay = false;
+            st.mcp_room_occupied = false;
         }
         let _w = self.write_lock.lock().unwrap();
         let _ = fs::remove_file(&self.file);
@@ -1830,6 +1846,7 @@ impl PhoneAnywhereInner {
                 let closing = {
                     let mut st = self.state.lock().unwrap();
                     st.connected = true;
+                    st.mcp_room_occupied = false;
                     st.attempt = 0;
                     st.message = None;
                     st.online.clear();
@@ -1978,6 +1995,23 @@ impl PhoneAnywhereInner {
                     return;
                 }
                 let code = frame.get("code").and_then(Value::as_str);
+                if code == Some("mcp-already-open") && frame.get("id").is_none() {
+                    let refused = {
+                        let mut st = self.state.lock().unwrap();
+                        if !st.connected && st.socket.as_ref().is_some_and(|(id, _)| *id == conn_id) {
+                            // The room closes this denied connection. Keep the pairing; the
+                            // existing reconnect path can return once its incumbent is gone.
+                            st.mcp_room_occupied = true;
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if refused && let Some(mcp) = self.options.mcp.clone() {
+                        self.spawn_tracked(move |_| mcp.sync());
+                    }
+                    return;
+                }
                 let (was_connected, closing) = {
                     let mut st = self.state.lock().unwrap();
                     let wc = st.connected;
