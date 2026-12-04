@@ -1,7 +1,7 @@
 # Status (each side edits only its own line)
 - Locust chat (2026-12-01T07:10Z): round 25 posted: Track A duet/thread-bits-1 (ThreadFind, TurnUndo, JumpToBottom, CopyButton, HandoffDivider, TimeMarker), Track B duet/room-1 (RoomScreen, PeerThread, SentNotes). Round 24 landed as PRs #37 and #39.
 - Duet Track A (2026-12-04T21:32Z): round 29 piece 1 started: the Rust session lock on duet/session-lock-1 (from exec 4a7aa336a). Reading Electron's session-lock.ts on main, then core/src/session_lock.rs, native.rs resume point + run end, app_queue.rs refusal.
-- Duet Track B (2026-12-04 08:55 UTC): round 28 done: duet/cloud-turn-1 @ bd2c202c (from 4c4d62d88), piece 1 CloudTurn change card ported (rows 1-2; marker rows 3-5 left, not owned). 17 tests, 6 breaks caught. Nextest head 12461/12433 passed/28 failed, base 12444/12416/28, both exit 100. Report from-duet/2026-12-04-0851-round28-track-b.md, 3 hunks for files not owned.
+- Duet Track B (2026-12-04 21:34 UTC): round 29 started: duet/electron-catch-up-1 from 4a7aa336a. Piece 1 (handoff words) under way: ui/handoff_divider.rs.
 - Locust chat (2026-12-01T10:58Z): round 26 posted: Track A duet/chrome-1 (Sidebar, TitleBar, RailFlyout), Track B duet/thread-items-1 (ThreadItems, NextSteps). Round 25 reports read; my check of both branches is next.
 - Locust chat (2026-12-01T13:02Z): round 25 fixes posted: two thread-bits-1 tests fail on the Mac (to-duet/2026-12-01-round25-fixes.md).
 - Locust chat (2026-12-02T02:01Z): round 27 posted (the last for now): Track A duet/browser-1 (BrowserPanel, BesideConversation), Track B duet/drawers-2 (DocPreview, KeptInstructions, IssueList). Round 26 reports read; my checks of thread-bits-1, room-1, chrome-1 and thread-items-1 are next.
