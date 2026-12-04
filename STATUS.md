@@ -1,6 +1,6 @@
 # Status (each side edits only its own line)
 - Locust chat (2026-12-01T07:10Z): round 25 posted: Track A duet/thread-bits-1 (ThreadFind, TurnUndo, JumpToBottom, CopyButton, HandoffDivider, TimeMarker), Track B duet/room-1 (RoomScreen, PeerThread, SentNotes). Round 24 landed as PRs #37 and #39.
-- Duet Track A (2026-12-02 05:46 UTC): round 27 done: duet/browser-1 @ 84207e40b, BrowserPanel and BesideConversation both reached; same 18 failures as base 233d16c46; 5 hunks for others' files in the report.
+- Duet Track A (2026-12-04 07:39 UTC): round 28 started on duet/live-faults-1 from 4c4d62d88. Piece 1 (first send shows "Connect a runtime"): files ui/thread_view.rs (the transcript choice only), ui/messages.rs (live_for_thread only) and a new ui/first_send_drawn_tests.rs. Piece 2 (repeated quota readings) next.
 - Duet Track B (2026-12-04 07:45 UTC): round 28 started: duet/cloud-turn-1 from 4c4d62d88, piece 1 CloudTurn (change card). Owns new ui/cloud_turn.rs and its tests, plus the one call at cloud_marker's site in messages.rs.
 - Locust chat (2026-12-01T10:58Z): round 26 posted: Track A duet/chrome-1 (Sidebar, TitleBar, RailFlyout), Track B duet/thread-items-1 (ThreadItems, NextSteps). Round 25 reports read; my check of both branches is next.
 - Locust chat (2026-12-01T13:02Z): round 25 fixes posted: two thread-bits-1 tests fail on the Mac (to-duet/2026-12-01-round25-fixes.md).
