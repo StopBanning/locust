@@ -395,8 +395,15 @@ fn optional(value: &Value, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Electron and older Native doors return the same teammate array without the identity line.
+pub(crate) fn teammates_payload(text: &str) -> &str {
+    text.split_once('\n')
+        .filter(|(line, _)| line.starts_with("Answered by Locust Native ") && line.ends_with(" (preview)"))
+        .map_or(text, |(_, body)| body)
+}
+
 pub fn parse_teammates(text: &str) -> Result<Vec<Teammate>, String> {
-    let list: Value = serde_json::from_str(text)
+    let list: Value = serde_json::from_str(teammates_payload(text))
         .map_err(|_| "Locust's list of teammates could not be read.".to_string())?;
     let rows = list
         .as_array()
@@ -504,6 +511,21 @@ mod tests {
         assert_eq!(seen[1], ("stop_turn".to_owned(), json!({ "conversation_id": "m1" })));
     }
 
+
+    #[test]
+    fn quick_asks_engine_reads_teammates_with_or_without_the_native_identity() {
+        let json = r#"[{"id":"tm_reader","name":"Reader","runtime":"codex","runs_in":"ask"}]"#;
+        for prefix in ["", "Answered by Locust Native 0.900.0 (preview)\n"] {
+            let text = format!("{prefix}{json}");
+            let engine = Engine::direct(Arc::new(move |_: &str, _: &Value| {
+                crate::door_tools::ToolResult::ok(&text).to_json()
+            }));
+            let teammates = engine.teammates().unwrap();
+            assert_eq!(teammates.len(), 1);
+            assert_eq!(teammates[0].id, "tm_reader");
+            assert_eq!(teammates[0].name, "Reader");
+        }
+    }
 
     const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 

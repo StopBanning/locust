@@ -1419,7 +1419,7 @@ fn bridge_with_tools<W: Write + Send + 'static>(connection: &Path, input: impl B
             "initialize" => {
                 let asked = rpc["params"]["protocolVersion"].as_str().unwrap_or("");
                 let version = if ["2024-11-05", "2025-03-26", "2025-06-18"].contains(&asked) { asked } else { "2025-06-18" };
-                send(&out, json!({"jsonrpc": "2.0", "id": id, "result": {"protocolVersion": version, "capabilities": {"tools": {}}, "serverInfo": {"name": SERVER_NAME, "version": "1"}}}));
+                send(&out, json!({"jsonrpc": "2.0", "id": id, "result": {"protocolVersion": version, "capabilities": {"tools": {}}, "serverInfo": crate::build_info::mcp_server_info(SERVER_NAME, crate::build_info::version())}}));
             }
             "ping" => send(&out, json!({"jsonrpc": "2.0", "id": id, "result": {}})),
             "tools/list" => send(&out, json!({"jsonrpc": "2.0", "id": id, "result": {"tools": tools}})),

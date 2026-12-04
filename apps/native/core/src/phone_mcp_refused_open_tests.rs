@@ -20,6 +20,7 @@ impl PhoneCalls for NoCalls {
 struct RefusesFirst {
     owner: std::sync::Weak<PhoneAnywhereInner>,
     sent: Mutex<Vec<String>>,
+    first_error: &'static str,
 }
 impl RelaySocket for RefusesFirst {
     fn send(&self, text: String) -> Result<(), String> {
@@ -30,7 +31,7 @@ impl RelaySocket for RefusesFirst {
             sent.len() == 1
         };
         let reply = if first {
-            json!({ "t": "err", "id": frame["id"], "code": "refused" })
+            json!({ "t": "err", "id": frame["id"], "code": self.first_error })
         } else {
             json!({ "t": "done", "id": frame["id"] })
         };
@@ -41,7 +42,7 @@ impl RelaySocket for RefusesFirst {
     fn set_callbacks(&self, _: Arc<dyn RelaySocketCallbacks>) {}
 }
 
-fn connected() -> (PhoneAnywhere, Arc<RefusesFirst>) {
+fn connected(first_error: &'static str) -> (PhoneAnywhere, Arc<RefusesFirst>) {
     let phone = PhoneAnywhere::new(PhoneAnywhereOptions {
         directory: PathBuf::new(),
         calls: Arc::new(NoCalls),
@@ -51,7 +52,7 @@ fn connected() -> (PhoneAnywhere, Arc<RefusesFirst>) {
         now: None, protect_file: None, retry_ms: None, away: None, hooks: None,
         desk: None, notes: None, github_user: None, computer_name: None, mcp: None,
     });
-    let wire = Arc::new(RefusesFirst { owner: Arc::downgrade(&phone.inner), sent: Mutex::new(Vec::new()) });
+    let wire = Arc::new(RefusesFirst { owner: Arc::downgrade(&phone.inner), sent: Mutex::new(Vec::new()), first_error });
     {
         let mut st = phone.inner.state.lock().unwrap();
         st.socket = Some((CURRENT, wire.clone()));
@@ -67,9 +68,34 @@ fn connected() -> (PhoneAnywhere, Arc<RefusesFirst>) {
 
 #[test]
 fn an_open_the_relay_refused_is_asked_again_on_the_same_connection() {
-    let (phone, wire) = connected();
+    let (phone, wire) = connected("refused");
     assert!(!phone.mcp_open(true), "the relay refused the first open");
     // Remembered as open, the second press would say yes without asking: apps "on" while the relay turns them away.
     assert!(phone.mcp_open(true), "the second open is the relay's own answer");
     assert_eq!(wire.sent.lock().unwrap().as_slice(), ["mcp-open", "mcp-open"]);
+}
+
+#[test]
+fn the_relay_can_refuse_a_second_mcp_opener_without_breaking_the_phone_connection() {
+    let (phone, wire) = connected("mcp-already-open");
+    assert_eq!(phone.mcp_opening(true), McpOpening::Occupied);
+    assert!(phone.connected());
+    assert_eq!(phone.mcp_opening(true), McpOpening::Accepted);
+    assert_eq!(*wire.sent.lock().unwrap(), ["mcp-open", "mcp-open"]);
+}
+
+#[test]
+fn a_second_pc_refused_at_auth_knows_the_room_is_occupied_until_accepted() {
+    let (phone, wire) = connected("refused");
+    phone.inner.state.lock().unwrap().connected = false;
+    let refused = json!({"t": "err", "code": "mcp-already-open"}).to_string();
+    phone.inner.heard_frame(CURRENT - 1, &refused);
+    assert!(!phone.mcp_room_occupied(), "an old socket cannot change the current room status");
+    phone.inner.heard_frame(CURRENT, &refused);
+    assert!(phone.mcp_room_occupied());
+    assert_eq!(phone.mcp_opening(true), McpOpening::Occupied);
+    assert!(wire.sent.lock().unwrap().is_empty(), "no command was sent over the refused socket");
+    assert!(phone.mcp_address().is_some(), "the existing pairing was not erased");
+    phone.inner.heard_frame(CURRENT, r#"{"t":"ok","as":"pc","devices":[]}"#);
+    assert!(phone.connected() && !phone.mcp_room_occupied());
 }

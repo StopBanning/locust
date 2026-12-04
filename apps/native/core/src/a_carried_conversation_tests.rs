@@ -146,7 +146,7 @@ fn holding() -> std::sync::MutexGuard<'static, ()> {
 
 fn reply(result: &ToolResult) -> Value {
     assert!(!result.is_error, "{}", result.text);
-    serde_json::from_str(&result.text).unwrap()
+    serde_json::from_str(result.text.strip_prefix(concat!("Answered by Locust Native ", env!("CARGO_PKG_VERSION"), " (preview)\n")).unwrap_or(&result.text)).unwrap()
 }
 
 // case: continues on the carried runtime and model with its account and effort, and reports the actual folder

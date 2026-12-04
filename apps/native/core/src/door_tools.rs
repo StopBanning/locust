@@ -880,7 +880,7 @@ impl<L: Locust> Tools<L> {
                         row
                     })
                     .collect();
-                ToolResult::ok(Value::Array(rows).to_string())
+                ToolResult::ok(format!("Answered by Locust Native {} (preview)\n{}", crate::build_info::version(), Value::Array(rows)))
             }
             "list_background_runs" => ToolResult::ok("[]"),
             "start_conversation" => {

@@ -19,6 +19,26 @@ pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
+/// The machine named in the MCP hello (Electron uses os.hostname()).
+pub(crate) fn mcp_server_info(name: &str, version: &str) -> serde_json::Value {
+    #[cfg(unix)]
+    let computer = {
+        let mut bytes = [0u8; 256];
+        // gethostname writes at most the supplied length; accept only a complete name.
+        let ok = unsafe { libc::gethostname(bytes.as_mut_ptr().cast(), bytes.len()) } == 0;
+        ok.then(|| std::ffi::CStr::from_bytes_until_nul(&bytes).ok()).flatten()
+            .map(|name| name.to_string_lossy().into_owned())
+    };
+    #[cfg(not(unix))]
+    let computer = std::env::var("COMPUTERNAME").ok();
+    let computer = computer.as_deref().map(str::trim).filter(|name| !name.is_empty()).unwrap_or("this computer");
+    serde_json::json!({
+        "name": name,
+        "title": format!("Locust Native (preview) on {computer}"),
+        "version": version,
+    })
+}
+
 /// The commit this build was made from, or `dev`.
 pub fn commit() -> &'static str {
     commit_of(GIVEN_COMMIT)

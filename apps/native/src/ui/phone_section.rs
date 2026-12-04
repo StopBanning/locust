@@ -24,7 +24,7 @@ use locust_core::phone_host::{PhoneCalls, PhoneHost, PhoneSent, PhoneSettings, P
 use locust_core::phone_anywhere::{AwayCallbacks, AwayForPhone, DeskCallbacks, HooksCallbacks, LettersPage, McpCallbacks, RelayLetter};
 use locust_core::scout_away::{ScoutAway, ScoutAwayDeps, ScoutAwayGh, ScoutAwayRelay, ScoutAwaySet, ScoutAwayStatus, SCOUT_AWAY_FILE};
 use std::sync::atomic::{AtomicBool, Ordering};
-use locust_core::remote_mcp::{McpRelay, RemoteMcp, RemoteMcpAsk, RemoteMcpReply};
+use locust_core::remote_mcp::{McpOpening, McpRelay, RemoteMcp, RemoteMcpAsk, RemoteMcpReply};
 use locust_core::routine_hooks::{HookLettersPage, HookRelay, HookRoom, RoutineHooks};
 use locust_core::routine_host::LiveHost;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -162,6 +162,12 @@ impl McpRelay for SharedLink {
     }
     fn open(&self, on: bool) -> bool {
         self.live().map_or(!on, |link| link.mcp_open(on))
+    }
+    fn opening(&self, on: bool) -> McpOpening {
+        self.live().map_or(if on { McpOpening::Unreachable } else { McpOpening::Accepted }, |link| link.mcp_opening(on))
+    }
+    fn occupied(&self) -> bool {
+        self.live().is_some_and(|link| link.mcp_room_occupied())
     }
     /// Sent off the caller's thread (Remove is pressed on the window's), one at a time, the newest list last.
     fn share(&self, keys: serde_json::Value) {
@@ -3293,7 +3299,10 @@ mod tests {
         let reply = answered(&relay, "Ask_three-16char");
         assert_eq!(reply["status"], 200);
         let reply: serde_json::Value = serde_json::from_str(reply["body"].as_str().unwrap()).unwrap();
-        let listed: serde_json::Value = serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+        let body = text.strip_prefix(concat!("Answered by Locust Native ", env!("CARGO_PKG_VERSION"), " (preview)\n"))
+            .expect("the MCP reply identifies this Native build before its list");
+        let listed: serde_json::Value = serde_json::from_str(body).unwrap();
         assert_eq!((listed[0]["name"].as_str(), listed[0]["runs_in"].as_str()), (Some("Reader"), Some("ask")));
 
         // From anywhere off turns this off too (index.ts `changed`).
