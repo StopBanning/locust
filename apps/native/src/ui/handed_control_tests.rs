@@ -15,6 +15,8 @@ fn drawn(files: Vec<HandedFile>, hovered: bool) -> Vec<rune::ElementInfo> {
     }
     let mut rt = rune::Runtime::new((s, files), |(s, files), _| col().w(900.0).child(view(s, files, &[], "r1", &Palette::new(true)).unwrap()), (1000.0, 400.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
+    rt.frame(0.016); // The inline note follows its container measurement, not the window width.
+    rt.frame(0.032);
     rt.elements()
 }
 
