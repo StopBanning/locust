@@ -442,8 +442,6 @@ mod engine {
             let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
             let path = self.0.join("electron/mission-ledger").join(format!("{id}.jsonl"));
             std::fs::write(&path, text).unwrap();
-            let old = std::time::SystemTime::now() - Duration::from_secs(3600);
-            std::fs::File::options().write(true).open(&path).unwrap().set_modified(old).unwrap();
         }
         fn ledgers(&self) -> Vec<PathBuf> {
             let mut v: Vec<PathBuf> = std::fs::read_dir(self.store().ledger_dir().unwrap())
