@@ -8,6 +8,13 @@ pub struct Notice { pub level: String, pub message: String, pub source: String }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Trace { pub segments: Vec<Segment>, pub notices: Vec<Notice>, pub changed_paths: Vec<String> }
 impl Trace { pub fn text(&self) -> String { self.segments.iter().map(|s|s.text.as_str()).collect::<Vec<_>>().join(" · ") } }
+/// missionView.ts:1457 `keptForTheRecord` (3f8b2e0b2): a usage window is state the host keeps, and how long a start took
+/// is a measurement; both stay in the saved record and neither is drawn, so never a notice at a turn's foot
+/// (missionView.ts:1942, :3857). Claude Code restates its window as often as it reads it: one reply in a long thread
+/// wore 13 lines of "7-day window 43% used", one a minute (live drive, 3 Dec 2026).
+pub fn kept_for_the_record(code: &str) -> bool {
+    code.ends_with(".usage_window") || code == "host.start-timing"
+}
 pub fn outcome(events: &[Value], running: bool) -> &'static str {
     if events.iter().any(|e|e["type"]=="run.failed") {"failed"} else if events.iter().any(|e|e["type"]=="run.cancelled") {"cancelled"} else if running {"running"} else {"completed"}
 }
@@ -59,7 +66,7 @@ pub fn activity_trace_of(items:&[Item],events:&[Value],outcome:&str,may_edit:Opt
         push("files","no files changed".into(),false);
     }
     for state in ["refused","declined"] {let count=items.iter().filter(|i|matches!(i,Item::Tool{detail,..} if detail.runtime_status==state)).count();if count>0 {push(state,format!("{count} {state}"),true);}}
-    out.notices=events.iter().filter(|e|e["type"]=="adapter.diagnostic" && !e["payload"]["code"].as_str().unwrap_or("").starts_with("host.") && !e["payload"]["code"].as_str().unwrap_or("").ends_with(".context_compacted")).filter_map(|e| {let p=&e["payload"];let message=p["message"].as_str()?;(!message.is_empty() && !crate::setup_notes::is_setup_note(message)).then(||Notice{level:p["level"].as_str().unwrap_or("info").into(),message:crate::ledger::scrub(message),source:e["sourceAdapter"].as_str().unwrap_or("").into()})}).collect();
+    out.notices=events.iter().filter(|e|e["type"]=="adapter.diagnostic" && !e["payload"]["code"].as_str().unwrap_or("").starts_with("host.") && !e["payload"]["code"].as_str().unwrap_or("").ends_with(".context_compacted") && !kept_for_the_record(e["payload"]["code"].as_str().unwrap_or(""))).filter_map(|e| {let p=&e["payload"];let message=p["message"].as_str()?;(!message.is_empty() && !crate::setup_notes::is_setup_note(message)).then(||Notice{level:p["level"].as_str().unwrap_or("info").into(),message:crate::ledger::scrub(message),source:e["sourceAdapter"].as_str().unwrap_or("").into()})}).collect();
     out
 }
 #[cfg(test)] #[path="activity_trace_tests.rs"] mod tests;
@@ -70,3 +77,7 @@ pub fn activity_trace_of(items:&[Item],events:&[Value],outcome:&str,may_edit:Opt
 #[cfg(test)]
 #[path = "a_refused_command_never_ran_tests.rs"]
 mod a_refused_command_never_ran_tests;
+
+#[cfg(test)]
+#[path = "quota_readings_tests.rs"]
+mod quota_readings_tests;
