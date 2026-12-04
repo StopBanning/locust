@@ -98,6 +98,9 @@ Run Rune's tests in the copy with `cargo test -p rune --lib system_material` fro
   UTF-16 insertion and selection behavior. `TextEdit::max_utf16` keeps its existing budget.
   Tested through Locust Native's `rune_html_input_max_length` integration target.
 
+- Job 74: `El::shrink_weight` passes a numeric CSS shrink factor to Taffy without changing
+  the existing `shrink()` weight. Tested in Locust Native's `rune_flex_shrink_weight`.
+
 The two notes below were written for the first
 two; the later ones are additive in the same way.
 
