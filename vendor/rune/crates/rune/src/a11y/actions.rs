@@ -42,7 +42,9 @@ impl<S: 'static> Runtime<S> {
         let handlers = n.handlers.get();
         let pressable = handlers.is_some_and(|h| h.on_press.is_some());
         let secondary = handlers.is_some_and(|h| h.on_secondary_press.is_some());
-        let (input, editable) = (n.input.is_some(), n.input.as_ref().is_some_and(|i| i.access.is_some()));
+        let input = n.input.is_some();
+        // The OS may still have an older tree when a field is disabled.
+        let editable = !n.a11y.disabled && n.input.as_ref().is_some_and(|i| i.access.is_some());
         let (expanded, steps, scrolls) = (n.a11y.expanded, n.focus.step.is_some(), n.scroll.is_some());
         let focusable = self.can_focus(i);
         let action = match (request.action, link) {
