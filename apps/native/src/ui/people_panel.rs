@@ -23,7 +23,7 @@ pub(super) struct Panel {
     pub memories: Value,
     pub rules: Vec<crate::approval_rules::ApprovalRule>,
     rules_problem: Option<String>,
-    tried_rule: TextEdit,
+    tried_rule: RuleTrial,
     pub confirming_remove_all: bool,
     /// Forget everything, pressed once: `Some("workspace")` for this folder, `Some("all")` for every memory (MemoryScreen
     /// confirmClear), asking before it forgets.
@@ -69,6 +69,15 @@ pub(super) struct Panel {
     /// What a Custom teammate does, in its own words (NewTeammateDialog.tsx `roleTitle`).
     pub role_title: TextEdit,
 }
+// Electron SavedApprovalRules.tsx:164–172 limits user edits on this field, not submitted commands elsewhere.
+struct RuleTrial(TextEdit);
+
+impl Default for RuleTrial {
+    fn default() -> Self {
+        Self(TextEdit::default().html_input_max_length(500))
+    }
+}
+
 fn field(value: &str) -> TextEdit {
     let mut edit = TextEdit::default();
     edit.replace_text(value);
@@ -76,7 +85,7 @@ fn field(value: &str) -> TextEdit {
 }
 pub(super) fn open(s: &mut State) {
     crate::room_screen::close(s);
-    s.people_panel.tried_rule = TextEdit::default();
+    s.people_panel.tried_rule = RuleTrial::default();
     s.people_panel.open = true;
     s.people_panel.tidy_menu_open = false;
     reload(s);
@@ -700,25 +709,18 @@ fn tried_rule_sentence(
 
 fn try_saved_rule(panel: &Panel, p: &Palette) -> El {
     const LABEL: &str = "What would happen if a teammate asked to run:";
-    let command = &panel.tried_rule.text;
+    let command = &panel.tried_rule.0.text;
     let l = crate::look::controls::Look::new(p.dark);
     // .lc-ruletry inherits the pane's transparent settingcard and the input's own border (shell.css:10821,25775).
     let mut body = col().key("try-saved-rule").w_full().mt(4.0).gap(l.t.px("space-3"))
         .child(saved_rule_note(&l, LABEL))
-        .child(text_input(&panel.tried_rule, l.ty.control.mono())
+        .child(text_input(&panel.tried_rule.0, l.ty.control.mono())
             .key("try-saved-rule-command").label(LABEL).w_full().h(34.0).px(11.0)
             .radius(l.t.px("radius-button")).border(1.0, l.c("border-card")).border_layout()
             .fill(l.c("bg-raised")).color(l.c("text-primary"))
             .single_line().placeholder("npm run test -- --watch", p.muted)
-            .on_edit(|s: &mut State| &mut s.people_panel.tried_rule));
-    // Rune has no input maxLength. Do not give a verdict for a truncated command.
-    let too_long = command.encode_utf16().take(501).count() > 500;
-    let lines = if too_long {
-        body = body.child(text("Use 500 characters or fewer to try a saved rule.").color(p.muted).w_full().wrap());
-        Vec::new()
-    } else {
-        tried_rule_lines(command, &panel.rules)
-    };
+            .on_edit(|s: &mut State| &mut s.people_panel.tried_rule.0));
+    let lines = tried_rule_lines(command, &panel.rules);
     if !lines.is_empty() {
         let mut answers = col().key("try-saved-rule-answers").w_full().gap(4.0);
         for (place, verdict) in lines {
@@ -4038,3 +4040,7 @@ mod saved_approval_settings_tests;
 #[cfg(test)]
 #[path = "team_screen_port_tests.rs"]
 mod team_screen_port_tests;
+
+#[cfg(test)]
+#[path = "saved_rule_length_tests.rs"]
+mod saved_rule_length_tests;
