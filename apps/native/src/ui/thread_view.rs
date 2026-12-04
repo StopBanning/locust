@@ -2336,3 +2336,7 @@ mod running_thread_stop_tests;
 #[cfg(test)]
 #[path = "thread_header_geometry_tests.rs"]
 mod thread_header_geometry_tests;
+
+#[cfg(test)]
+#[path = "composer_accessibility_tests.rs"]
+mod composer_accessibility_tests;
