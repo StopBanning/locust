@@ -1182,7 +1182,11 @@ fn send(s: &mut State, _: &mut Tx) {
         return;
     };
     let teammate_id = teammate.id.clone();
-    let conversation_id = conversation.conversation_id.clone();
+    // A message sent from Home starts a new conversation, however Home was reached (Electron: Home is drawn only with no
+    // run shown, App.tsx onHome / FirstLaunch). Done here, not by resetting the conversation, so the route picked and the
+    // files attached on Home go with it.
+    let on_home = s.home.home_open;
+    let conversation_id = if on_home { None } else { conversation.conversation_id.clone() };
     let header = teammate.clone();
     let comment_card = s.scout.pending_send_card_id.take().or_else(|| {
         s.scout
@@ -1196,6 +1200,7 @@ fn send(s: &mut State, _: &mut Tx) {
     let after_tip = s
         .ledger
         .as_ref()
+        .filter(|_| !on_home)
         .map(|p| p.snapshot.tip.clone())
         .filter(|v| !v.is_empty());
     let message = terminal_panel::carry(s, s.draft.text.clone());
@@ -1216,6 +1221,9 @@ fn send(s: &mut State, _: &mut Tx) {
         s.ledger_job.cancel();
     }
     s.draft.clear();
+    // A message sent from Home opens its conversation (Electron: a started mission is the live run, which replaces
+    // FirstLaunch), so what happens to it is on screen, not behind Home.
+    s.home.home_open = false;
     set_status(s, &teammate_id, "Sending…", StatusTone::Muted);
 
     let crosses_runtimes = handoff_divider::crosses_runtimes(s);
@@ -1225,7 +1233,7 @@ fn send(s: &mut State, _: &mut Tx) {
     let native_job = (s.engine == Some(Kind::Native)).then(|| flight_teammate(s, &teammate_id));
     // The mode the mode chip shows, read with thread_view.rs's inputs (composer_mode.rs `mode_shown`): chosen here, else
     // the open conversation's newest turn's, else the teammate's own, else App.tsx's first. Electron's send carries it.
-    let recorded = s.ledger.as_ref().filter(|p| p.header.id == teammate_id).and_then(|p| p.snapshot.turn_metas.last()).and_then(|t| t.mode.as_deref());
+    let recorded = s.ledger.as_ref().filter(|p| !on_home && p.header.id == teammate_id).and_then(|p| p.snapshot.turn_metas.last()).and_then(|t| t.mode.as_deref());
     let header = s.flight.as_ref().and_then(|f| f.header.as_ref());
     let runtime = pick.as_ref().and_then(|p| p.runtime.as_deref()).or(header.and_then(|h| h.runtime.as_deref())).unwrap_or("codex");
     let shown = locust_core::composer_mode::mode_shown(s.composer_mode.as_deref(), recorded, header.map_or("", |h| h.runs_in.as_str()), runtime);
@@ -1235,7 +1243,8 @@ fn send(s: &mut State, _: &mut Tx) {
     let left_out_by_you = if crosses_runtimes { left_out_by_you } else { Vec::new() };
     // An earlier message being edited: the turn starts again from the one before it, after the files the person asked to
     // have put back are (off the window's thread, in this same job).
-    let edit = edit_message::for_send(s);
+    // An edit belongs to the conversation it was begun in, never to a new one from Home.
+    let edit = if on_home { None } else { edit_message::for_send(s) };
     let (rewind, put_back) = match edit {
         Some(edit_message::ForSend { rewind, put_back }) => (Some(rewind), put_back),
         None => (None, None),

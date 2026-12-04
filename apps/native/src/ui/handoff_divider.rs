@@ -155,6 +155,10 @@ pub(super) fn view(
 
 /// What the next reply would go to and carry: the key the cached preview was composed for.
 fn preview_key(s: &State) -> Option<(String, String, String)> {
+    // Home is not the conversation left open behind it (Electron shows Home only with no run open).
+    if s.home.home_open {
+        return None;
+    }
     let pane = s.ledger.as_ref()?;
     let conversation = pane.conversation.conversation_id.clone()?;
     let teammate = &pane.header;
@@ -188,6 +192,9 @@ fn preview_line(s: &State) -> Option<String> {
 }
 
 pub(super) fn composer_omissions(s: &State, teammate: &Teammate, p: &Palette) -> Option<El> {
+    if s.home.home_open {
+        return None;
+    }
     let tip_meta = s.ledger.as_ref()?.snapshot.turn_metas.last()?;
     let pick = s.picks.get(&teammate.id);
     let next_runtime = pick
