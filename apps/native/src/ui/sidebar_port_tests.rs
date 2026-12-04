@@ -308,9 +308,10 @@ fn on_a_call_is_a_waveform_and_mono_caption_words() {
 // Sidebar.tsx:1048 `title="Actions — including Save as routine"`.
 #[test]
 fn the_rows_menu_names_save_as_routine_on_hover() {
-    let mut s = one("quick", "A quick check");
-    s.recent_hover = Some("quick".into());
-    let rt = draw(s);
+    let mut rt = draw(one("quick", "A quick check"));
+    let (x, y) = rt.find("recent-quick").unwrap();
+    rt.pointer_move(x, y);
+    rt.frame(0.05);
     assert_eq!(info(&rt, "org-menu-open-quick").help.as_deref(), Some("Actions — including Save as routine"));
 }
 

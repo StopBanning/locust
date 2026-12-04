@@ -469,6 +469,14 @@ impl El {
         self.vis.cold_mut().hover_focus = true;
         self
     }
+    /// Like [`Self::hover_group_focus`], but pointer focus also keeps the group open.
+    /// This is CSS `:hover, :focus-within`, independent of whether a focus ring is visible.
+    pub fn hover_group_focus_within(mut self) -> Self {
+        self.vis.hover_group = true;
+        self.vis.cold_mut().hover_focus = true;
+        self.vis.cold_mut().hover_pointer_focus = true;
+        self
+    }
     /// Curves for this element's hover track: `enter` when the pointer arrives, `exit` when it
     /// leaves (e.g. a delayed reveal).
     pub fn hover_motion(mut self, enter: impl Into<Anim>, exit: impl Into<Anim>) -> Self {
