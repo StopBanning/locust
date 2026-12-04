@@ -148,6 +148,12 @@ fn primary(label: impl Into<String>, p: &Palette) -> El {
 
 pub(super) fn open_home(s: &mut State) {
     crate::pages::close_all(s);
+    // Electron's Home press deselects the teammate and the shown conversation (App.tsx onHome: setSelectedTeammateId and
+    // setShownKey to undefined), so Home's message box starts a new conversation. Leaving the conversation open behind
+    // Home sent a message typed there into it as a follow-up (Colin, 4 Dec: it went to an old lane's conversation).
+    if s.flight.is_none() {
+        fresh_conversation(s);
+    }
     s.home.home_open = true;
     s.home.board_open = false;
     s.home.boot_open = false;
