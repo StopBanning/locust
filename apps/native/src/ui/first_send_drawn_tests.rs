@@ -197,3 +197,44 @@ fn another_teammates_send_leaves_this_welcome_as_it_was() {
     assert!(has_key(&rt, "idle-starters"), "Codec's welcome stays");
     assert!(!texts(&rt).iter().any(|t| t == WORDS));
 }
+
+// My breaks on round 28 (4 Dec): the first-send words are this teammate's own, and never blank.
+#[test]
+fn a_loading_pane_of_another_teammate_is_not_drawn_as_this_teammates_first_send() {
+    let (_dirs, _hook, mut rt) = fresh_window();
+    rt.update(|s, _| {
+        let mut other = s.teammates[0].clone();
+        other.id = "tm_other".into();
+        s.ledger = Some(LedgerPane {
+            header: other,
+            conversation: Conversation { conversation_id: Some("m_first".into()), turns: vec![("You".into(), WORDS.into())] },
+            items: Vec::new(),
+            dir: std::env::temp_dir(),
+            worker: None,
+            snapshot: ledger::Snapshot::default(),
+            cold_tip: None,
+            due: f64::MAX,
+            loading: true,
+            after_tip: None,
+            after_tip_deadline: None,
+            backoff: 0.0,
+        });
+        s.flight = Some(Flight { teammate_id: "tm_codec".into(), conversation_id: Some("m_first".into()), header: None, after_tip: None, message: None });
+    });
+    let s = &rt.state;
+    let fresh = Conversation { conversation_id: None, turns: Vec::new() };
+    let conversation = s.conversations.get("tm_codec").unwrap_or(&fresh);
+    assert_eq!(first_send_on_screen(s, &s.teammates[0], conversation), None);
+}
+
+#[test]
+fn a_blank_first_send_draws_no_turn() {
+    let (_dirs, _hook, mut rt) = fresh_window();
+    rt.update(|s, _| {
+        s.flight = Some(Flight { teammate_id: "tm_codec".into(), conversation_id: None, header: None, after_tip: None, message: Some("  \n ".into()) });
+    });
+    let s = &rt.state;
+    let fresh = Conversation { conversation_id: None, turns: Vec::new() };
+    let conversation = s.conversations.get("tm_codec").unwrap_or(&fresh);
+    assert_eq!(first_send_on_screen(s, &s.teammates[0], conversation), None);
+}
