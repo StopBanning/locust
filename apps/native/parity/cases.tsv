@@ -4149,7 +4149,7 @@ apps/desktop/src/renderer/src/a-long-turn-keeps-what-it-said.test.ts	counts "at 
 apps/desktop/src/renderer/src/a-long-turn-keeps-what-it-said.test.ts	keeps its opening messages and newest live step after repeated evictions	yes
 apps/desktop/src/renderer/src/a-long-turn-keeps-what-it-said.test.ts	joins continued opening prose and preserves its omission flag across batches	yes
 apps/desktop/src/renderer/src/a-long-turn-keeps-what-it-said.test.ts	does not call a full or fragment-joined window trimmed until an event is dropped	yes
-apps/desktop/src/renderer/src/a-long-word-stays-inside-its-bubble.test.ts	breaks a word longer than its bubble inside the bubble	no
+apps/desktop/src/renderer/src/a-long-word-stays-inside-its-bubble.test.ts	breaks a word longer than its bubble inside the bubble	yes
 apps/desktop/src/renderer/src/a-mac-says-cmd.test.tsx	says Cmd for the chords that take it, and Option for Alt	yes
 apps/desktop/src/renderer/src/a-mac-says-cmd.test.tsx	keeps Control where the handler listens for Control alone	yes
 apps/desktop/src/renderer/src/a-mac-says-cmd.test.tsx	draws the shortcuts sheet in a Mac's marks, and a PC's in its own words, a key to a cap	yes
