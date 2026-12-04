@@ -1217,8 +1217,10 @@ pub(super) fn quiet_minutes(s: &State, live: &locust_core::thread_view::LiveLine
 /// "Starting…" line beside the breathing orb.
 fn live_for_thread(s: &State) -> Option<locust_core::thread_view::LiveLine> {
     match &s.ledger {
-        Some(pane) => pane.snapshot.live.clone(),
-        None => s.flight.as_ref().and_then(|_| {
+        // A first send accepted but not read back yet keeps Electron's `starting` line: its run has no events
+        // (App.tsx:5871 `phase: 'starting', events: []`), and a pane opened for it has no snapshot yet.
+        Some(pane) if !(pane.loading && pane.items.is_empty() && s.flight.is_some()) => pane.snapshot.live.clone(),
+        _ => s.flight.as_ref().and_then(|_| {
             locust_core::thread_view::live_line(&[], true, &chrono::Utc::now().to_rfc3339(), false)
         }),
     }
