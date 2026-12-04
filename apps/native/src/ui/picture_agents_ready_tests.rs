@@ -46,3 +46,26 @@ fn settings_picture_feet_keep_the_discovery_reading_after_opening_settings() {
 fn live_and_finished_thread_picture_feet_show_the_three_fixture_agents() {
     assert_ready_in_scenes(&["thread-quiet", "thread-stop", "thread-steps", "thread-failed", "thread-command"]);
 }
+
+// electron-refs.mjs captures Electron on a Mac, where VoiceButton.tsx:145–150 keeps the mic. The paired
+// scenes must say so themselves: falling back to the host would drop the mic on Linux, where CI pins them.
+#[test]
+fn the_paired_composer_scenes_describe_a_mac_whatever_the_host() {
+    let _families = rune::text::with_families("Figtree", "Geist Mono");
+    for name in ["empty", "empty-light", "context-menu", "context-menu-light", "thread-rich", "thread-rich-light",
+        "thread-quiet", "thread-stop", "thread-steps", "thread-failed", "thread-command", "thread-next", "thread-plan"]
+    {
+        let (_, scene) = crate::SCENES.iter().find(|(candidate, _)| *candidate == name)
+            .unwrap_or_else(|| panic!("missing paired scene {name}"));
+        let mut state = State::default();
+        scene(&mut state);
+        assert_eq!(state.voice.stated_platform(), Some("darwin"), "{name} must not fall back to the host platform");
+        state.browser.initialized = true;
+        let fonts = rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono"));
+        let mut rt = rune::Runtime::with_text(state, crate::view, (1215.0, 800.0), rune::Env::new(true, 1.0), fonts);
+        rt.frame(0.0);
+        rt.frame(0.6);
+        assert!(rt.elements().iter().any(|e| !e.exiting && e.label.as_deref() == Some("Voice typing")),
+            "{name} draws Electron's mic");
+    }
+}

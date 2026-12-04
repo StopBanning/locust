@@ -95,6 +95,12 @@ pub(super) struct Panel {
 
 impl Panel {
     /// The paired Electron scenes describe a Mac. Draw that host's mic without offering real audio.
+    /// The platform this panel was told it runs on; `None` means the host's.
+    #[cfg(test)]
+    pub(crate) fn stated_platform(&self) -> Option<&'static str> {
+        self.platform
+    }
+
     pub(super) fn picture() -> Self {
         let mut panel = Self::default();
         panel.platform = Some("darwin");
