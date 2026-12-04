@@ -134,3 +134,39 @@ fn read_only_and_disabled_text_refuse_accessibility_writes() {
     rt.frame(0.);
     assert_eq!(rt.state.text, "Kept");
 }
+
+// The empty composer's caret is a line tall, so a reader or a dictation app can find where it is: the zero-length run
+// job 70 publishes sits at the field's first line with the line's height (Chromium reports the empty textarea's caret
+// bounds a line tall too).
+#[test]
+fn the_empty_composers_caret_run_is_a_line_tall() {
+    let rt = window("");
+    let tree = rt.accessibility_tree();
+    let runs = field(&tree).children();
+    assert_eq!(runs.len(), 1, "one zero-length run carries the empty field's caret");
+    let run = &tree.nodes.iter().find(|(key, _)| *key == runs[0]).unwrap().1;
+    let bounds = run.bounds().expect("the caret run has bounds");
+    assert!(bounds.height() >= 12.0, "a line tall, not a point: {bounds:?}");
+}
+
+// Electron disables the textarea while a turn works and a message waits (Composer.tsx:2242,
+// `disabled={workingNow && queued !== undefined}`): an accessibility write then changes nothing.
+#[test]
+fn a_waiting_message_during_a_turn_disables_the_composer_for_accessibility_too() {
+    let mut rt = window("kept words");
+    rt.update(|s, _| {
+        let key = queue_key_now(s).unwrap();
+        s.opening_teammate = Some("tm_a11y_box".into());
+        s.queue_rows.push(composer::QueuedRow {
+            id: "queued_a11y".into(), key, text: "Send after this".into(),
+            origin: composer::Origin::Person, attachments: vec![], issue: None,
+            restored: false, held: None, retry_at: None, tries: None,
+        });
+    });
+    settle(&mut rt);
+    let tree = rt.accessibility_tree();
+    assert!(!field(&tree).supports_action(Action::SetValue), "the waiting composer offers no write");
+    assert!(!rt.accessibility_action("composer", Action::SetValue, Some(ActionData::Value("Refused".into()))));
+    settle(&mut rt);
+    assert_eq!(rt.state.draft.text, "kept words");
+}
