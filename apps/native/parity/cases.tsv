@@ -4365,16 +4365,16 @@ apps/desktop/src/renderer/src/a-remote-control-switch-shows-claudes-own-words.te
 apps/desktop/src/renderer/src/a-removed-teammate-is-not-replaced.test.ts	is the teammate picked	yes
 apps/desktop/src/renderer/src/a-removed-teammate-is-not-replaced.test.ts	is nobody once that teammate is removed, never whoever is first	yes
 apps/desktop/src/renderer/src/a-removed-teammate-is-not-replaced.test.ts	is nobody when nobody was picked	yes
-apps/desktop/src/renderer/src/a-reply-shows-the-pictures-it-links.test.tsx	turns a link into the path of a local picture, and nothing else	no
-apps/desktop/src/renderer/src/a-reply-shows-the-pictures-it-links.test.tsx	finds each linked local picture once, in order, and never one in code or an image span	no
-apps/desktop/src/renderer/src/a-reply-shows-the-pictures-it-links.test.tsx	draws a file-URL picture inside the folder as a thumbnail, keeping the link and using its words as the caption	no
-apps/desktop/src/renderer/src/a-reply-shows-the-pictures-it-links.test.tsx	keeps only the link for a picture outside the folders, and says why on hover	no
-apps/desktop/src/renderer/src/a-reply-shows-the-pictures-it-links.test.tsx	keeps the link with the reason for a missing file	no
-apps/desktop/src/renderer/src/a-reply-shows-the-pictures-it-links.test.tsx	leaves a link that is not a local picture exactly as it was	no
-apps/desktop/src/renderer/src/a-reply-shows-the-pictures-it-links.test.tsx	asks for nothing while the reply is still arriving, and draws the strip once it is final	no
-apps/desktop/src/renderer/src/a-reply-shows-the-pictures-it-links.test.tsx	only a teammate reply has a strip: the same words elsewhere ask for nothing	no
-apps/desktop/src/renderer/src/a-reply-shows-the-pictures-it-links.test.tsx	reads through the host reader only, never the network, and drops a late answer	no
-apps/desktop/src/renderer/src/a-reply-shows-the-pictures-it-links.test.tsx	draws a file-URL image span by its path, so the host is never handed a URL	no
+apps/desktop/src/renderer/src/a-reply-shows-the-pictures-it-links.test.tsx	turns a link into the path of a local picture, and nothing else	yes
+apps/desktop/src/renderer/src/a-reply-shows-the-pictures-it-links.test.tsx	finds each linked local picture once, in order, and never one in code or an image span	yes
+apps/desktop/src/renderer/src/a-reply-shows-the-pictures-it-links.test.tsx	draws a file-URL picture inside the folder as a thumbnail, keeping the link and using its words as the caption	yes
+apps/desktop/src/renderer/src/a-reply-shows-the-pictures-it-links.test.tsx	keeps only the link for a picture outside the folders, and says why on hover	yes
+apps/desktop/src/renderer/src/a-reply-shows-the-pictures-it-links.test.tsx	keeps the link with the reason for a missing file	yes
+apps/desktop/src/renderer/src/a-reply-shows-the-pictures-it-links.test.tsx	leaves a link that is not a local picture exactly as it was	yes
+apps/desktop/src/renderer/src/a-reply-shows-the-pictures-it-links.test.tsx	asks for nothing while the reply is still arriving, and draws the strip once it is final	yes
+apps/desktop/src/renderer/src/a-reply-shows-the-pictures-it-links.test.tsx	only a teammate reply has a strip: the same words elsewhere ask for nothing	yes
+apps/desktop/src/renderer/src/a-reply-shows-the-pictures-it-links.test.tsx	reads through the host reader only, never the network, and drops a late answer	yes
+apps/desktop/src/renderer/src/a-reply-shows-the-pictures-it-links.test.tsx	draws a file-URL image span by its path, so the host is never handed a URL	yes
 apps/desktop/src/renderer/src/a-reply-suggests-tasks-as-cards.test.tsx	gives each task a title and a brief, in order, without the example, a repeat, or more than three	yes
 apps/desktop/src/renderer/src/a-reply-suggests-tasks-as-cards.test.tsx	leaves the reply without its tags, and never reads a block quoted in code	yes
 apps/desktop/src/renderer/src/a-reply-suggests-tasks-as-cards.test.tsx	is defanged when another teammate is shown the reply, so a quote cannot plant cards	yes
