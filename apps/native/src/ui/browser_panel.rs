@@ -12,6 +12,11 @@ pub(super) struct Panel {
     pub workspace_for: Option<(String, Option<String>)>,
     /// How soon the last poll asked to look again ([`BUSY`] or [`RESTING`]).
     pub look_again: Duration,
+    /// The panel's own refusal (BrowserPanel.tsx `localError`): an address that did not open. A press on a tab or on +
+    /// clears it; the browser's own error stays.
+    pub local_error: Option<String>,
+    /// Each teammate with its own sign-ins and its hue, read with the sign-ins list (App.tsx:11149 `hue: mate.hue`).
+    pub hues: Vec<(String, String)>,
     /// A single outstanding wake on the window's logical clock (only a Mac has a browser view to wake for).
     #[cfg(any(target_os = "macos", test))]
     look_at: Option<f64>,
@@ -26,6 +31,8 @@ impl Default for Panel {
             profile_refresh: None,
             workspace_for: None,
             look_again: Duration::ZERO,
+            local_error: None,
+            hues: Vec::new(),
             #[cfg(any(target_os = "macos", test))]
             look_at: None,
         }
@@ -62,13 +69,43 @@ pub(super) fn toggle(s: &State, p: &Palette) -> El {
         .key("browser-toggle")
         .checked(open)
 }
+/// Go, or Enter in the address (BrowserPanel.tsx:169-187): the address as typed, trimmed, in the tab shown; nothing
+/// when it is empty. Only this press sends an address to a site.
 fn submit(s: &mut State) {
+    if !shown(s) {
+        return;
+    }
+    s.browser.menu = false;
+    let trimmed = s.browser.address.text.trim().to_owned();
+    if trimmed.is_empty() {
+        return;
+    }
+    s.browser.local_error = None;
     let id = crate::invariants::lock(&s.browser.host).active;
     if let Some(id) = id {
-        let result =
-            crate::invariants::lock(&s.browser.host).navigate(id, &s.browser.address.text, true);
-        let mut h = crate::invariants::lock(&s.browser.host);
-        h.error = result.err();
+        let result = crate::invariants::lock(&s.browser.host).navigate(id, &trimmed, true);
+        match result {
+            Ok(()) => crate::invariants::lock(&s.browser.host).error = None,
+            Err(e) => s.browser.local_error = Some(e),
+        }
+    }
+}
+/// Back or Forward on the tab shown, only while it can go that way: a press drawn before it could not does nothing.
+fn go(s: &mut State, cmd: Command) {
+    if !shown(s) {
+        return;
+    }
+    s.browser.menu = false;
+    let can = {
+        let h = crate::invariants::lock(&s.browser.host);
+        h.tabs.iter().find(|t| Some(t.id) == h.active).is_some_and(|t| match &cmd {
+            Command::Back => t.back,
+            Command::Forward => t.forward,
+            _ => false,
+        })
+    };
+    if can {
+        command(s, cmd);
     }
 }
 fn command(s: &mut State, cmd: Command) {
@@ -224,6 +261,13 @@ fn keep_up(s: &mut State) -> Duration {
                 .transpose();
             match result {
                 Ok(Some(record)) => {
+                    s.browser.hues = record["teammates"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|t| t["ownBrowser"] == true)
+                        .filter_map(|t| Some((t["teammateId"].as_str()?.to_owned(), t["hue"].as_str()?.to_owned())))
+                        .collect();
                     h.profiles = record["teammates"]
                         .as_array()
                         .into_iter()
@@ -289,245 +333,518 @@ fn keep_up(s: &mut State) -> Duration {
     }
     if h.open || !h.tabs.is_empty() { BUSY } else { RESTING }
 }
+/// `.lc-viewer__action` / `.lc-viewer__close` (shell.css:21173-21190 at 3f8b2e0b2): a `size` glyph in 3 of padding with
+/// the control radius, transparent in muted ink; under the pointer, primary ink on the control fill. The rule has no
+/// `:not(:disabled)`, so a disabled one (Back with nothing behind it) looks the same and only refuses the press.
+pub(super) fn viewer_action(l: &crate::look::controls::Look, icon: &'static rune::Icon, key: &str, name: &str, help: &str, disabled: bool) -> El {
+    row()
+        .key(key.to_owned())
+        .padding(3.)
+        .radius(l.t.px("radius-control"))
+        .hover(l.c("bg-control"))
+        .hover_group()
+        .cursor(rune::Cursor::Pointer)
+        .child(crate::look::controls::glyph(l, icon, 13., Some(l.c("text-muted"))).group_color(l.c("text-primary")))
+        .role("button")
+        .label(name.to_owned())
+        .help(help.to_owned())
+        .focusable(!disabled)
+        .disabled(disabled)
+}
+
+/// `.lc-viewer` (shell.css:20883-20903 at 3f8b2e0b2): `--lc-viewer-width`, clamp(420px, 44vw, 520px) (tokens.css:655),
+/// held, a column on the chrome ground with a hairline on its left. The window does not float the panel in its compact
+/// layout as Electron's does (shell.css:9835-9842), so there it gives way before the conversation loses its message box.
+pub(super) fn viewer_pane(l: &crate::look::controls::Look, compact: bool) -> El {
+    let pane = col().w_frac(0.44).max_w(520.);
+    let pane = if compact { pane.min_w(240.).shrink() } else { pane.min_w(420.) };
+    pane.h_full().fill(l.c("bg-chrome")).border_sides([0., 0., 0., 1.], l.c("border-hairline")).border_layout()
+}
+
+/// `.lc-viewer__head` (shell.css:21152-21159 at 3f8b2e0b2): 6 between, 8 by 12 of padding, a hairline under it.
+pub(super) fn viewer_head(l: &crate::look::controls::Look, key: &str) -> El {
+    row()
+        .key(key.to_owned())
+        .w_full()
+        .center_y()
+        .gap(l.t.px("space-3"))
+        .py(l.t.px("space-4"))
+        .px(l.t.px("space-5"))
+        .border_sides([0., 0., 1., 0.], l.c("border-hairline")).border_layout()
+}
+
+/// `.lc-viewer__name` (shell.css:21161-21167): primary at the body size, on the body's line, one line.
+pub(super) fn viewer_name(l: &crate::look::controls::Look, words: String) -> El {
+    text(words).font(type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING)).color(l.c("text-primary")).truncate()
+}
+
+/// 13 (`--lc-text-description`) on the body's line height, which a `font: inherit` button or input keeps.
+fn description(l: &crate::look::controls::Look) -> rune::TextStyle {
+    let size = l.t.px("text-description");
+    rune::TextStyle { size, ..type_::BODY }.lh(size * type_::LEADING)
+}
+
+/// A teammate's hue as `--lc-tab-hue` (BrowserPanel.tsx:208, 266, 294): one of the eleven, else the panel's own value
+/// before one is set, `--lc-text-muted` (shell.css:24681 at 3f8b2e0b2).
+fn tab_hue(l: &crate::look::controls::Look, hues: &[(String, String)], id: &str) -> Color {
+    hues.iter()
+        .find(|(who, _)| who == id)
+        .map(|(_, hue)| hue.as_str())
+        .filter(|hue| locust_core::bot_spec::HUES.contains(hue))
+        .map_or_else(|| l.c("text-muted"), |hue| l.c(&format!("hue-{hue}")))
+}
+
+/// `.lc-browser__hue` (shell.css:24689) and `.lc-browser__partition.is-own::before` (24684): a 6 dot in the hue.
+fn hue_dot(hue: Color, key: String) -> El {
+    el().key(key).w(6.).h(6.).radius(3.).fill(hue).a11y_hidden()
+}
+
+/// `browserRuntimeUnsupportedNote` (shared/browser.ts:155-159 at 3f8b2e0b2), which the panel shows for the conversation's
+/// runtime (App.tsx:11148): the runtimes Locust hands its browser tools to (`BROWSER_MCP_RUNTIMES`, :135) say nothing.
+pub(super) fn runtime_note(runtime: &str) -> Option<String> {
+    if ["claude", "codex", "opencode", "copilot", "acp"].contains(&runtime) {
+        return None;
+    }
+    let label = match runtime {
+        "cursor" => "Cursor Agent",
+        "antigravity" => "Antigravity",
+        "muse" => "Muse",
+        "gemini" => "Gemini CLI",
+        "omniroute" => "OmniRoute",
+        other => other,
+    };
+    Some(format!("{label} does not accept per-run MCP tools, and Locust never edits your global agent settings. You can still browse here yourself, or switch this conversation to Claude Code, Codex, OpenCode, Copilot CLI, or an ACP agent when a teammate needs the browser."))
+}
+
+/// The conversation's runtime (App.tsx:11148 `liveRun?.data?.runtime ?? composerRoute.runtime`): the one picked for
+/// this turn, else the teammate's.
+fn conversation_runtime(s: &State) -> Option<String> {
+    selected_conversation(s).and_then(|(t, _)| s.picks.get(&t.id).and_then(|p| p.runtime.clone()).or_else(|| t.runtime.clone()))
+}
+
+/// Whether the panel is still open: a press queued on it before it closed does nothing (the panel is `hidden`).
+fn shown(s: &State) -> bool {
+    crate::invariants::lock(&s.browser.host).open
+}
+
+/// `.lc-browser__point` (shell.css:24903-24907 at 3f8b2e0b2) as BrowserPanel.tsx's BrowserPointButton (:440-468): a 13
+/// target, or the sentence when the control has one to say; its name and title as Electron writes them.
+fn point_button(l: &crate::look::controls::Look, c: locust_core::browser_point::PointControl) -> El {
+    use locust_core::browser_point::{BROWSER_POINT_KEYS, BROWSER_POINT_SHORTCUT};
+    let name = if c.sentence {
+        c.label.clone()
+    } else if c.pressed {
+        "Stop pointing".to_owned()
+    } else if c.label == "Open a page to point at it." {
+        c.label.clone()
+    } else {
+        "Point at a part of the page".to_owned()
+    };
+    let title = if c.disabled { name.clone() } else { format!("{name} ({BROWSER_POINT_SHORTCUT})") };
+    let on = if c.pressed { l.c("text-primary") } else { l.c("text-muted") };
+    let mut button = row()
+        .key("browser-point")
+        .center()
+        .radius(l.t.px("radius-control"))
+        .cursor(if c.disabled { rune::Cursor::Default } else { rune::Cursor::Pointer })
+        .role("button")
+        .label(name.clone())
+        .help(title)
+        .shortcut_hint(BROWSER_POINT_KEYS)
+        .focusable(!c.disabled)
+        .disabled(c.disabled);
+    if c.sentence {
+        // `.is-sentence`: the words at 11.5 in the window's own face, 4 by 8, no wider than 280, one line, cut short.
+        let size = l.t.px("text-mono-caption");
+        button = button.px(8.).py(4.).max_w(280.).min_w(0.).child(
+            text(c.label.clone()).key("browser-point-words").font(rune::TextStyle { size, ..type_::BODY }.lh(size * 1.3)).color(on).truncate(),
+        );
+    } else {
+        let icon = crate::look::controls::glyph(l, &crate::look::icons::TARGET, 13., Some(on));
+        button = button.padding(3.).child(if c.disabled { icon } else { icon.group_color(l.c("text-primary")) });
+    }
+    if c.pressed {
+        // `.is-active`: primary on the control fill.
+        button = button.fill(l.c("bg-control")).checked(true);
+    }
+    if c.disabled {
+        button = button.opacity(0.72);
+    } else {
+        button = button.hover(l.c("bg-control")).hover_group().on_press(|s: &mut State| {
+            if !shown(s) {
+                return;
+            }
+            s.browser.menu = false;
+            crate::page_points_ui::toggle(s);
+        });
+    }
+    button
+}
+
+/// BrowserPanel.tsx in `.lc-viewer.lc-browser`: the head (Browser, whose sign-ins, New tab, Hide), the whose-tab row
+/// when there are teammates with their own sign-ins and it was asked for, the tab strip, the address bar, the notes,
+/// the error, the pointing hint, and the page's place.
 pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     let h = crate::invariants::lock(&s.browser.host);
     if !h.open {
         return None;
     }
-    let active = h.tabs.iter().find(|t| Some(t.id) == h.active);
-    let profile = active
-        .and_then(|t| t.profile.0.as_ref())
-        .and_then(|id| h.profiles.iter().find(|(p, _)| p == id))
-        .map(|(_, name)| format!("{name}'s sign-ins"))
-        .unwrap_or_else(|| "Isolated session".into());
-    let mut out = col()
-        .w(440.)
-        .shrink()
-        .min_w(240.)
-        .h_full()
-        .fill(p.field)
-        .padding(10.)
-        .gap(8.)
-        .child(
-            row()
-                .gap(8.)
-                .child(text("Browser").color(p.text))
-                .child(text(profile).font(type_::LABEL).color(p.muted))
-                .child(
-                    text("+")
-                        .color(p.secondary)
-                        .on_press(|s: &mut State| s.browser.menu = !s.browser.menu),
-                )
-                .child(
-                    text("Hide browser")
-                        .font(type_::LABEL)
-                        .color(p.secondary)
-                        .on_press(|s: &mut State| {
-                            crate::invariants::lock(&s.browser.host).open = false
-                        }),
-                ),
-        );
-    if h.temporary {
-        out = out.child(
-            text(crate::browser::TEMPORARY_SIGN_INS)
-                .font(type_::LABEL)
-                .color(p.amber)
-                .w_full()
-                .wrap(),
-        );
-    }
-    if s.browser.menu {
-        let mut menu = col().gap(6.).child(
-            text("New tab")
-                .color(p.secondary)
-                .on_press(|s: &mut State| add(s, Profile(None))),
-        );
-        for (id, name) in &h.profiles {
-            let id = id.clone();
-            menu = menu.child(
-                text(format!("New tab as {name}"))
-                    .font(type_::LABEL)
-                    .color(p.secondary)
-                    .on_press(move |s: &mut State| add(s, Profile(Some(id.clone())))),
-            );
+    let l = crate::look::controls::Look::new(p.dark);
+    let active = h.tabs.iter().find(|t| Some(t.id) == h.active).or(h.tabs.first());
+    let own = active.and_then(|t| t.profile.0.as_ref()).and_then(|id| h.profiles.iter().find(|(p, _)| p == id));
+
+    // `.lc-viewer__head` with `.lc-viewer__name`, `.lc-browser__partition`, the spacer, + and × (BrowserPanel.tsx:203-255).
+    let mono_caption = rune::TextStyle { size: l.t.px("text-mono-caption"), ..type_::BODY }.mono();
+    let mono_caption = mono_caption.lh(mono_caption.size * type_::LEADING);
+    let partition = match own {
+        None => row()
+            .key("browser-partition")
+            .ml(8.)
+            .help("Isolated Chromium session (persist:locust-browser). Separate from your Chrome profile and cookies.")
+            .child(text("Isolated session").font(mono_caption).color(l.c("text-muted")).truncate()),
+        Some((id, name)) => row()
+            .key("browser-partition")
+            .ml(8.)
+            .center_y()
+            .gap(6.)
+            .help(format!("{name}'s own sign-ins, apart from yours and every other teammate's."))
+            .child(hue_dot(tab_hue(&l, &s.browser.hues, id), "browser-partition-hue".into()))
+            .child(text(format!("{name}'s sign-ins")).font(mono_caption).color(l.c("text-secondary")).truncate()),
+    };
+    let profiles = !h.profiles.is_empty();
+    let mut plus = viewer_action(&l, &crate::look::icons::PLUS, "browser-new-tab", "New browser tab", "New tab", false).on_press(|s: &mut State| {
+        if !shown(s) {
+            return;
         }
-        for teammate in &s.teammates {
-            let id = teammate.id.clone();
-            let on = h.profiles.iter().any(|(p, _)| p == &id);
+        s.browser.local_error = None;
+        // With a teammate that signs in on its own, + asks whose tab it is.
+        let profiles = !crate::invariants::lock(&s.browser.host).profiles.is_empty();
+        if profiles {
+            s.browser.menu = !s.browser.menu;
+            return;
+        }
+        s.browser.menu = false;
+        add(s, Profile(None));
+    });
+    if profiles {
+        plus = plus.expanded(s.browser.menu);
+    }
+    let head = viewer_head(&l, "browser-head")
+        .child(viewer_name(&l, "Browser".into()))
+        .child(partition)
+        .child(rune::spacer())
+        .child(plus)
+        .child(
+            viewer_action(&l, &crate::look::icons::CLOSE, "browser-hide", "Hide browser", "Hide browser (tabs stay open)", false)
+                .on_press(|s: &mut State| {
+                    s.browser.menu = false;
+                    crate::invariants::lock(&s.browser.host).open = false;
+                }),
+        );
+
+    let mut out = viewer_pane(&l, s.layout_compact.get())
+        .key("browser-panel")
+        .role("complementary")
+        .label("Browser panel")
+        .child(head);
+
+    // Whose tab, a row of its own (BrowserPanel.tsx:257-287; `.lc-browser__newtabmenu`, shell.css:24686-24688).
+    if s.browser.menu && profiles {
+        let item = |key: String, words: String, dot: Option<Color>| {
+            let mut button = row()
+                .key(key)
+                .center_y()
+                .gap(6.)
+                .py(4.)
+                .px(8.)
+                .radius(l.t.px("radius-control"))
+                .border(1., l.c("border-control")).border_layout()
+                .hover(l.c("bg-selected"))
+                .cursor(rune::Cursor::Pointer)
+                .role("menuitem")
+                .label(words.clone())
+                .focusable(true);
+            if let Some(hue) = dot {
+                button = button.child(hue_dot(hue, String::new()));
+            }
+            button.child(text(words).font(description(&l)).color(l.c("text-primary")))
+        };
+        let mut menu = row()
+            .key("browser-new-tab-menu")
+            .w_full()
+            .flex_wrap()
+            .gap(4.)
+            .py(6.)
+            .px(10.)
+            .fill(l.c("bg-raised"))
+            .border_sides([0., 0., 1., 0.], l.c("border-hairline")).border_layout()
+            .role("menu")
+            .label("New tab")
+            .child(item("browser-new-tab-shared".into(), "New tab".into(), None).on_press(|s: &mut State| {
+                if !shown(s) || !s.browser.menu {
+                    return;
+                }
+                s.browser.menu = false;
+                add(s, Profile(None));
+            }));
+        for (id, name) in &h.profiles {
+            let who = id.clone();
             menu = menu.child(
-                text(format!(
-                    "{} · Own browser sign-ins: {}",
-                    teammate.name,
-                    if on { "on" } else { "off" }
-                ))
-                .font(type_::LABEL)
-                .color(p.secondary)
-                .on_press(move |s: &mut State| {
-                    let result = (|| -> Result<(), String> {
-                        let store = s.data.as_ref().ok_or("Native data is not ready.")?;
-                        let mut record = store.seeded_json(
-                            "teammates.json",
-                            serde_json::json!({"schemaVersion":1,"teammates":[]}),
-                        )?;
-                        let entry = record["teammates"]
-                            .as_array_mut()
-                            .and_then(|a| a.iter_mut().find(|t| t["teammateId"] == id))
-                            .ok_or("That teammate is no longer there.")?;
-                        if on {
-                            if let Some(obj) = entry.as_object_mut() {
-                                obj.remove("ownBrowser");
-                            }
-                        } else {
-                            entry["ownBrowser"] = serde_json::json!(true);
-                        }
-                        store.save_json("teammates.json", &record)
-                    })();
-                    crate::invariants::lock(&s.browser.host).error = result.err();
-                    s.browser.profile_refresh = None;
+                item(format!("browser-new-tab-as-{id}"), format!("As {name}"), Some(tab_hue(&l, &s.browser.hues, id))).on_press(move |s: &mut State| {
+                    if !shown(s) || !s.browser.menu {
+                        return;
+                    }
+                    s.browser.menu = false;
+                    add(s, Profile(Some(who.clone())));
                 }),
             );
         }
         out = out.child(menu);
     }
-    let mut tabs = row().gap(8.);
+
+    // `.lc-browser__tabs` (shell.css:24674-24682; BrowserPanel.tsx:289-327): a strip that scrolls sideways, a hairline
+    // under it; each tab 6 by 8 at 13, the chosen one on `--lc-bg-selected` in primary, a teammate's underlined 2 in its
+    // hue; the title cut at 200 with an ellipsis, "New Tab" for an untitled one; a 12 × to close it.
+    let mut tabs = row()
+        .key("browser-tabs")
+        .w_full()
+        .scroll_x()
+        .border_sides([0., 0., 1., 0.], l.c("border-hairline")).border_layout()
+        .role("tablist")
+        .label("Browser tabs")
+        .focus_group();
     for tab in &h.tabs {
         let id = tab.id;
+        let on = active.is_some_and(|a| a.id == id);
+        let title = if tab.title.is_empty() { "New Tab".to_owned() } else { tab.title.clone() };
+        let shown_as = if !tab.url.is_empty() { tab.url.clone() } else { title.clone() };
+        let owner = tab.profile.0.as_ref().map(|who| (who.clone(), h.profiles.iter().find(|(p, _)| p == who).map(|(_, n)| n.clone()).unwrap_or_default()));
+        let help = match &owner {
+            None => shown_as,
+            Some((_, name)) => format!("{name}'s sign-ins · {shown_as}"),
+        };
         let address = tab.url.clone();
-        tabs = tabs.child(
-            row()
-                .gap(4.)
-                .child(
-                    text(if tab.loading {
-                        "Loading…".into()
-                    } else {
-                        tab.title.chars().take(25).collect::<String>()
-                    })
-                    .font(type_::LABEL)
-                    .color(if Some(id) == h.active {
-                        p.text
-                    } else {
-                        p.muted
-                    })
-                    .on_press(move |s: &mut State| {
-                        crate::invariants::lock(&s.browser.host).active = Some(id);
-                        s.browser.address.text = address.clone();
-                    }),
-                )
-                .child(text("×").color(p.muted).on_press(move |s: &mut State| {
-                    crate::invariants::lock(&s.browser.host).close(id)
-                })),
-        );
+        let mut pick = row()
+            .key(format!("browser-tab-{id}"))
+            .py(6.)
+            .px(8.)
+            .max_w(200.)
+            .min_w(0.)
+            .child(text(title.clone()).font(description(&l)).color(l.c(if on { "text-primary" } else { "text-muted" })).truncate())
+            .role("tab")
+            .label(title.clone())
+            .help(help)
+            .focus_selected(on)
+            .focusable(true)
+            .cursor(rune::Cursor::Pointer)
+            .on_press(move |s: &mut State| {
+                if !shown(s) {
+                    return;
+                }
+                s.browser.local_error = None;
+                s.browser.menu = false;
+                // A tab closed since it was drawn is not chosen: the panel never points at a tab that is gone.
+                let mut h = crate::invariants::lock(&s.browser.host);
+                if h.tabs.iter().any(|t| t.id == id) {
+                    h.active = Some(id);
+                    drop(h);
+                    s.browser.address.text = address.clone();
+                }
+            });
+        if on {
+            pick = pick.fill(l.c("bg-selected"));
+        }
+        let close = row()
+            .key(format!("browser-tab-close-{id}"))
+            .py(6.)
+            .px(8.)
+            .cursor(rune::Cursor::Pointer)
+            .child(crate::look::controls::glyph(&l, &crate::look::icons::CLOSE, 12., Some(l.c("text-muted"))))
+            .role("button")
+            .label(format!("Close {title} tab"))
+            .help("Close tab")
+            .focusable(true)
+            .on_press(move |s: &mut State| {
+                if !shown(s) {
+                    return;
+                }
+                s.browser.local_error = None;
+                s.browser.menu = false;
+                crate::invariants::lock(&s.browser.host).close(id)
+            });
+        let mut strip = row().key(format!("browser-tab-row-{id}")).center_y().child(pick).child(close);
+        if let Some((who, _)) = &owner {
+            // `.lc-browser__tab.is-own { box-shadow: inset 0 -2px 0 var(--lc-tab-hue) }`: inside the tab, under it.
+            strip = strip.border_sides([0., 0., 2., 0.], tab_hue(&l, &s.browser.hues, who));
+        }
+        tabs = tabs.child(strip);
     }
-    if let Some(profile) = active.and_then(|t| t.profile.0.clone()) {
-        out = out.child(
-            text("Forget sign-ins")
-                .font(type_::LABEL)
-                .color(p.secondary)
-                .on_press(move |s: &mut State| {
-                    crate::invariants::lock(&s.browser.host).forget(Profile(Some(profile.clone())))
-                }),
-        );
+    out = out.child(tabs);
+
+    // `.lc-browser__bar` (shell.css:24690-24692; BrowserPanel.tsx:329-390): Back, Forward, Reload or Stop, the point
+    // button, then the address and Go, in one band 6 by 10 with a hairline under it.
+    let loading = active.is_some_and(|t| t.loading);
+    let mut back = viewer_action(&l, &crate::look::icons::ARROW_LEFT, "browser-back", "Back", "Back", !active.is_some_and(|t| t.back));
+    if active.is_some_and(|t| t.back) {
+        back = back.on_press(|s: &mut State| go(s, Command::Back));
     }
-    out = out
-        .child(tabs)
+    let mut forward = viewer_action(&l, &crate::look::icons::ARROW_RIGHT, "browser-forward", "Forward", "Forward", !active.is_some_and(|t| t.forward));
+    if active.is_some_and(|t| t.forward) {
+        forward = forward.on_press(|s: &mut State| go(s, Command::Forward));
+    }
+    let (reload_icon, reload_name) = if loading { (&crate::look::icons::CLOSE, "Stop loading") } else { (&crate::look::icons::REFRESH, "Reload") };
+    let reload = viewer_action(&l, reload_icon, "browser-reload", reload_name, reload_name, false).on_press(|s: &mut State| {
+        if !shown(s) {
+            return;
+        }
+        s.browser.menu = false;
+        let loading = {
+            let h = crate::invariants::lock(&s.browser.host);
+            h.tabs.iter().any(|t| Some(t.id) == h.active && t.loading)
+        };
+        command(s, if loading { Command::Stop } else { Command::Reload });
+    });
+    let address = text_input(&s.browser.address, rune::TextStyle { size: l.t.px("text-description"), ..type_::BODY }.mono().lh(l.t.px("text-description") * type_::LEADING))
+        .key("browser-address")
+        .label("Browser address")
+        .grow(1.)
+        .min_w(0.)
+        .color(l.c("text-primary"))
+        .placeholder("https://example.com, localhost:3000, or ./index.html", l.c("text-muted"))
+        .py(5.)
+        .px(8.)
+        .radius(l.t.px("radius-control"))
+        .fill(l.c("bg-field"))
+        .border(1., l.c("border-control")).border_layout()
+        .on_edit(|s: &mut State| &mut s.browser.address)
+        .on_input_key(|s: &mut State, key: &KeyEvent, _: &mut Tx| {
+            if key.key == Key::Enter {
+                submit(s);
+                true
+            } else {
+                false
+            }
+        });
+    let bar = row()
+        .key("browser-bar")
+        .w_full()
+        .center_y()
+        .gap(6.)
+        .py(6.)
+        .px(10.)
+        .border_sides([0., 0., 1., 0.], l.c("border-hairline")).border_layout()
+        .child(back)
+        .child(forward)
+        .child(reload)
+        .child(point_button(&l, crate::page_points_ui::control_of(&h, s)))
         .child(
             row()
-                .gap(8.)
-                .child(
-                    text("Back")
-                        .font(type_::LABEL)
-                        .color(p.secondary)
-                        .on_press(|s: &mut State| command(s, Command::Back)),
-                )
-                .child(
-                    text("Forward")
-                        .font(type_::LABEL)
-                        .color(p.secondary)
-                        .on_press(|s: &mut State| command(s, Command::Forward)),
-                )
-                .child(
-                    text(if active.is_some_and(|t| t.loading) {
-                        "Stop"
-                    } else {
-                        "Reload"
-                    })
-                    .font(type_::LABEL)
-                    .color(p.secondary)
-                    .on_press(|s: &mut State| {
-                        let loading = {
-                            let h = crate::invariants::lock(&s.browser.host);
-                            h.tabs.iter().any(|t| Some(t.id) == h.active && t.loading)
-                        };
-                        command(
-                            s,
-                            if loading {
-                                Command::Stop
-                            } else {
-                                Command::Reload
-                            },
-                        );
-                    }),
-                ),
-        )
-        .child(
-            row()
+                .key("browser-form")
+                .grow(1.)
+                .min_w(0.)
                 .gap(6.)
-                .child(
-                    text_input(&s.browser.address, type_::BODY)
-                        .key("browser-address")
-                        .grow(1.)
-                        .color(p.text)
-                        .placeholder("Enter a web address or localhost URL", p.muted)
-                        .padding(8.)
-                        .fill(p.raised)
-                        .on_edit(|s: &mut State| &mut s.browser.address)
-                        .on_input_key(|s: &mut State, key: &KeyEvent, _: &mut Tx| {
-                            if key.key == Key::Enter {
-                                submit(s);
-                                true
-                            } else {
-                                false
-                            }
-                        }),
-                )
-                .child(
-                    text("Go")
-                        .font(type_::LABEL)
-                        .color(p.secondary)
-                        .on_press(submit),
-                )
-                .child(crate::page_points_ui::point_button(crate::page_points_ui::control_of(&h, s), p)),
+                .center_y()
+                .child(address)
+                .child(crate::look::controls::button(&l, "Go", crate::look::controls::Tone::Neutral, false).key("browser-go").on_press(submit)),
         );
-    if let Some(error) = h.error.as_ref().or(h.refusal.as_ref()) {
+    out = out.child(bar);
+
+    // `.lc-browser__note` (shell.css:24694): the conversation's runtime that takes no browser tools (BrowserPanel.tsx:404).
+    let note = |key: &str, words: String| {
+        let size = l.t.px("text-description");
+        text(words)
+            .key(key.to_owned())
+            .font(rune::TextStyle { size, ..type_::BODY }.lh(size * 1.45))
+            .color(l.c("text-muted"))
+            .w_full()
+            .wrap()
+            .py(8.)
+            .px(12.)
+            .border_sides([0., 0., 1., 0.], l.c("border-hairline")).border_layout()
+    };
+    if let Some(words) = conversation_runtime(s).as_deref().and_then(runtime_note) {
+        out = out.child(note("browser-runtime-note", words));
+    }
+    // Not in BrowserPanel.tsx: on a macOS with no lasting web stores a teammate's sign-ins end with Locust, where
+    // Electron's partitions keep theirs, so the panel says so in the note's own band.
+    if h.temporary {
+        out = out.child(note("browser-temporary-note", crate::browser::TEMPORARY_SIGN_INS.to_owned()));
+    }
+
+    // `.lc-browser__error` (shell.css:24695; BrowserPanel.tsx:406-410): the panel's own refusal, else the browser's.
+    if let Some(error) = s.browser.local_error.as_ref().or(h.error.as_ref()).or(h.refusal.as_ref()) {
         out = out.child(
             text(error.clone())
-                .color(p.red)
-                .font(type_::LABEL)
+                .key("browser-error")
+                .role("alert")
+                .font(description(&l))
+                .color(l.c("red-text"))
+                .fill(l.c("red-tint"))
                 .w_full()
-                .wrap(),
+                .wrap()
+                .py(8.)
+                .px(12.)
+                .border_sides([0., 0., 1., 0.], l.c("border-hairline")).border_layout(),
         );
     }
-    if active.is_some_and(|t| t.url.starts_with("locust-page:")) {
+
+    // `.lc-browser__hint` (shell.css:24908; BrowserPanel.tsx:411-413) while a part of the page is being chosen.
+    if s.page_points.waiting.is_some() {
         out = out.child(
-            text("Local preview · web requests are blocked")
-                .font(type_::LABEL)
-                .color(p.muted),
+            text("Click a part of the page to ask about it. Esc stops.")
+                .key("browser-hint")
+                .role("status")
+                .font(description(&l))
+                .color(l.c("text-primary"))
+                .fill(l.c("bg-raised"))
+                .w_full()
+                .wrap()
+                .py(6.)
+                .px(12.)
+                .border_sides([0., 0., 1., 0.], l.c("border-hairline")).border_layout(),
         );
     }
+
+    // `.lc-browser__viewport` (shell.css:24696): the page's place, at least 240 high, on the chrome ground, what it holds
+    // centred; with no page, `.lc-browser__empty` (24698-24699; BrowserPanel.tsx:421-433).
     let mut viewport = col()
         .key("browser-viewport")
         .grow(1.)
+        .min_h(240.)
         .w_full()
-        .fill(p.bg)
+        .center()
+        .fill(l.c("bg-chrome"))
         .on_layout(|s: &mut State, r| crate::invariants::lock(&s.browser.host).rect = r);
     if s.demo {
         viewport=viewport.padding(20.).gap(12.).child(text("Example Domain").color(p.text)).child(text("This region is reserved for the native web page. Headless scenes show panel chrome only.").font(type_::LABEL).color(p.muted).w_full().wrap());
     } else if active.is_none_or(|t| t.url.is_empty()) {
-        viewport = viewport.padding(20.).child(
-            text("Open a page to browse here.")
-                .color(p.muted)
-                .w_full()
-                .wrap(),
+        let size = l.t.px("text-description");
+        let words = rune::TextStyle { size, ..type_::BODY }.lh(size * 1.5);
+        let said = |key: &str, parts: &[(&str, bool)]| {
+            let mut line = String::new();
+            let mut code = Vec::new();
+            for (part, mono) in parts {
+                if *mono {
+                    code.push(rune::Span::new(line.len(), line.len() + part.len()).mono());
+                }
+                line.push_str(part);
+            }
+            rune::rich(line, code).key(key.to_owned()).font(words).color(l.c("text-muted")).w_full().wrap()
+        };
+        viewport = viewport.child(
+            col()
+                .key("browser-empty")
+                .max_w(360.)
+                .padding(20.)
+                .gap(8.)
+                .child(said("browser-empty-open", &[
+                    ("Open any ", false), ("https:", true), (", ", false), ("http:", true), (", ", false), ("localhost", true),
+                    (", or workspace ", false), ("file:", true), (" page above, or ask a teammate to use the browser.", false),
+                ]))
+                .child(said("browser-empty-apart", &[
+                    ("This browser runs in Locust\u{2019}s own Chromium partition (", false), ("persist:locust-browser", true),
+                    ("), separate from your Chrome profile and cookies. Before signing in, paying, sending, submitting a form, downloading, or leaving for a new site, teammates ask on an approval card in the conversation.", false),
+                ])),
         );
     }
     Some(out.child(viewport))
@@ -558,3 +875,7 @@ mod browser_rest_tests;
 #[cfg(test)]
 #[path = "browser_panel_parity_tests.rs"]
 mod browser_panel_parity_tests;
+
+#[cfg(test)]
+#[path = "browser_panel_port_tests.rs"]
+mod browser_panel_port_tests;
