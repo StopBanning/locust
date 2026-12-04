@@ -1989,7 +1989,7 @@ apps/desktop/src/main/codex-mission.test.ts	reads no folder for a read-only star
 apps/desktop/src/main/codex-mission.test.ts	replays the same paced answer with fewer durable appends and sends while keeping every fragment	yes
 apps/desktop/src/main/codex-mission.test.ts	reads and normalizes while an append is on the disk, and writes what arrived in one append when it lands	no
 apps/desktop/src/main/codex-mission.test.ts	stops reading at the bound and lets a flood back up into the runner, as it always did	no
-apps/desktop/src/main/codex-mission.test.ts	says a runtime whose check did not answer in time was not confirmed, not to install or sign in (12 Nov 2026)	no
+apps/desktop/src/main/codex-mission.test.ts	says a runtime whose check did not answer in time was not confirmed, not to install or sign in (12 Nov 2026)	yes
 apps/desktop/src/main/codex-mission.test.ts	gives a running Claude turn a message, records it mid-stream, and gives one id once	no
 apps/desktop/src/main/codex-mission.test.ts	does not give a message mid-turn to a run that cannot take one	no
 apps/desktop/src/main/codex-usage-is-read-with-the-models.test.ts	comes back as a reading beside the models, in the words a turn’s reading uses	yes
