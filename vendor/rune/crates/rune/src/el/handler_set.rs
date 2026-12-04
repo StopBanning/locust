@@ -21,6 +21,8 @@ pub(crate) struct Handlers {
     pub on_secondary_press: Option<PointerFn>,
     pub on_hover: Option<PressFn>,
     pub on_hover_change: Option<WindowFocusFn>,
+    /// `El::on_focus_change`: keyboard or pointer focus entered (`true`) or left this element or a descendant.
+    pub on_focus_change: Option<WindowFocusFn>,
     /// Seconds the pointer must stay inside, then outside, before `on_hover_change` hears it.
     pub hover_delay: [f32; 2],
     pub on_pointer_move: Option<PointerFn>,
@@ -105,6 +107,7 @@ impl Empty for Handlers {
         on_secondary_press: None,
         on_hover: None,
         on_hover_change: None,
+        on_focus_change: None,
         hover_delay: [0.0; 2],
         on_pointer_move: None,
         gestures: None,
