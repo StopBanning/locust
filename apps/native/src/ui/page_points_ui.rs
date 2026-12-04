@@ -6,7 +6,7 @@
 
 use super::*;
 use locust_core::browser_point::{
-    BROWSER_POINT_KEYS, PagePointChip, PointAnswer, PointControl, add_page_point, begin_browser_point, browser_point_control, is_browser_point_shortcut,
+    PagePointChip, PointAnswer, PointControl, add_page_point, begin_browser_point, browser_point_control, is_browser_point_shortcut,
     message_of_page_points, note_on_page_point, style_summary, without_page_point,
 };
 use std::collections::HashMap;

@@ -996,6 +996,33 @@ fn a_tab_closed_since_it_was_drawn_is_never_chosen() {
     assert_eq!(rt.state.browser.address.text, "https://example.org/");
 }
 
+// Choosing a tab shows its address: Electron's address follows the active tab while it is not being edited
+// (BrowserPanel.tsx:51-55, set by selectTab at :301-304). The other tab is drawn, then pressed.
+#[test]
+fn choosing_a_tab_puts_its_address_in_the_bar() {
+    let mut rt = panel(|s| {
+        tab(s, "Example", "https://example.com/");
+        tab(s, "Other", "https://example.org/");
+        s.browser.address.text = "https://example.org/".into();
+    });
+    let ids: Vec<u64> = host(&rt).tabs.iter().map(|t| t.id).collect();
+    queue(&mut rt, &format!("browser-tab-{}", ids[0]));
+    assert_eq!(host(&rt).active, Some(ids[0]), "the pressed tab is chosen");
+    assert_eq!(rt.state.browser.address.text, "https://example.com/", "the bar shows the chosen tab's address");
+}
+
+// A tab's × closes that tab (BrowserPanel.tsx:315-318, closeTab(tab.id)) and leaves the other one open.
+#[test]
+fn a_tabs_close_button_closes_that_tab_only() {
+    let mut rt = panel(|s| {
+        tab(s, "Example", "https://example.com/");
+        tab(s, "Other", "https://example.org/");
+    });
+    let ids: Vec<u64> = host(&rt).tabs.iter().map(|t| t.id).collect();
+    queue(&mut rt, &format!("browser-tab-close-{}", ids[0]));
+    assert_eq!(host(&rt).tabs.iter().map(|t| t.id).collect::<Vec<_>>(), vec![ids[1]], "only the pressed tab closes");
+}
+
 // Back and Forward are disabled while the tab cannot go that way (BrowserPanel.tsx:336, 349): a press drawn while it
 // could, made after it no longer can, sends nothing; one made while it can goes to the tab shown.
 #[test]
