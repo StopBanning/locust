@@ -837,6 +837,21 @@ fn a_mismatch_that_moves_to_another_region_is_new_even_at_the_same_size() {
 }
 
 #[test]
+fn clearing_a_sidebar_title_does_not_make_the_same_prompt_mismatch_in_the_thread_new() {
+    let place = |region: &str, ordinal: u8, dx: f64| {
+        let mut m = mm("x", "moved", "Check the build.", json!([dx, 0.0]));
+        m["id"] = json!(format!("x|moved|Check the build.|{ordinal}"));
+        m["region"] = json!(region);
+        m
+    };
+    let base = json!({"x": [place("sidebar", 1, 4.0), place("content", 2, 16.0)]});
+    let (code, out) = ratchet(base.clone(), json!({"x": [place("content", 1, 16.0)]}));
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("0 new, 1 gone"), "{out}");
+    assert_eq!(ratchet(base, json!({"x": [place("content", 1, 24.0)]})).0, 1, "a worse prompt still fails");
+}
+
+#[test]
 fn a_scene_the_base_compared_cannot_be_dropped() {
     let (code, out) = ratchet(json!({"a": [], "b": []}), json!({"a": []}));
     assert_eq!(code, 1, "{out}");

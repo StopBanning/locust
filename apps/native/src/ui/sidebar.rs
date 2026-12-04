@@ -1360,6 +1360,9 @@ fn place_button(l: &crate::look::controls::Look, icon: &'static rune::Icon, word
 fn places_tabs(l: &crate::look::controls::Look) -> El {
     let tab = |icon: &'static rune::Icon, words: &'static str, help: String, press: fn(&mut State), first: bool| {
         place_button(l, icon, words)
+            // shell.css:24–37,9589–9603,25957–25959 and tokens.css:570: the inherited
+            // line box is taller than the icon. Apply it to the three tabs, not the separate pinned rows.
+            .h(PLACE_WORDS * 1.55 + 2.0 * PLACE_PAD_Y)
             .shrink()
             .center()
             .border_sides([0.0, 0.0, 0.0, if first { 0.0 } else { 1.0 }], l.c("border-hairline"))
@@ -1424,7 +1427,8 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     // The three regular destinations share one bar; Cloud tasks, In the background and Benchmarks each take a row
     // under it, only while they hold something (App.tsx:9399-9403).
-    let mut places = col().w_full().child(places_tabs(&l));
+    // The places, like the search above them, stand inside the sidebar's right hairline.
+    let mut places = col().w_full().pr(1.0).child(places_tabs(&l));
     let cloud_count = crate::cloud_tasks::sidebar_count(s);
     if cloud_count > 0 {
         places = places.child(
@@ -1461,8 +1465,9 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
 
     // An ungrouped list has no extra heading or refresh control (Sidebar.tsx).
     // `.lc-sidebar__scroll { padding: 0 var(--lc-space-4) }` and `.lc-convlist { padding: … var(--lc-space-3) }`: the
-    // list, its rows and its notes stand 14 in from the column's sides.
-    let mut recent = col().w_full().px(LIST_INSET).pb(16.0).gap(2.0);
+    // list, its rows and its notes stand 14 in from the column's sides; .lc-convlist starts with 4px top
+    // padding (shell.css:19900–19904), distinct from the roster padding above it.
+    let mut recent = col().w_full().px(LIST_INSET).pt(4.0).pb(16.0).gap(2.0);
 
     // A source narrowing says which, before the rest of the line or the count (Sidebar.tsx `narrowing`): one sentence
     // for the face and the search together, with the count, and one Clear for both.
@@ -1481,7 +1486,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
         // `.lc-faces__clear` (shell.css:20190 at 3f8b2e0b2): the sentence on the left, the way out on the right; margin
         // 0 6 4, padding 4 6, gap 6, radius 7, the hover surface, 11.5 (`--lc-text-mono-caption`) in the UI face.
         // `.lc-faces__clearlink:hover` raises Clear from muted to text-name.
-        row().key("sidebar-faces-clear").mx(CLEAR_SIDE).mb(CLEAR_BOTTOM).px(CLEAR_PAD_X).py(CLEAR_PAD_Y).gap(CLEAR_GAP)
+        row().key("sidebar-faces-clear").ml(CLEAR_SIDE).mr(CLEAR_SIDE + 1.0).mb(CLEAR_BOTTOM).px(CLEAR_PAD_X).py(CLEAR_PAD_Y).gap(CLEAR_GAP)
             .center_y().radius(CLEAR_RADIUS)
             .fill(l.c("hover-surface"))
             .child(text(line).font(type_::SIDEBAR_CAPTION).color(l.c("text-secondary")).grow(1.0).shrink()
@@ -1855,11 +1860,17 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
         let budget = s.sidebar_list_budget.max(LIST_PAGE);
         let drawn = list_window_count(entries.len(), budget, open_at);
         let not_drawn = entries.len().saturating_sub(drawn);
+        // The flat .lc-convlist has no row gap (shell.css:19900–19925). The
+        // sidebar scroller's 2px gap separates groups, not the rows inside one.
+        let mut rows = col().w_full();
         for entry in &entries[..drawn] {
-            recent = match entry {
-                ListEntry::Conversation(item) => append_rows(recent, std::slice::from_ref(*item)),
-                ListEntry::Room { room, answers } => recent.child(room_row(s, p, room, answers)),
+            rows = match entry {
+                ListEntry::Conversation(item) => append_rows(rows, std::slice::from_ref(*item)),
+                ListEntry::Room { room, answers } => rows.child(room_row(s, p, room, answers)),
             };
+        }
+        if drawn > 0 {
+            recent = recent.child(rows);
         }
         if not_drawn > 0 {
             recent = recent.child(
@@ -1981,7 +1992,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
     if !focused {
         search_box = search_box.hover_border(l.c("border-hover"));
     }
-    let search = row().w_full().px(SEARCH_SIDE).child(
+    let search = row().w_full().pl(SEARCH_SIDE).pr(SEARCH_SIDE + 1.0).child(
         search_box
             .child(crate::look::controls::glyph(&l, &crate::look::icons::SEARCH, SEARCH_ICON, Some(l.c("text-muted"))))
             .child(
@@ -2002,47 +2013,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
         .pl(crate::window_glass::sidebar_inset(s))
         .fill(crate::window_glass::sidebar_ground(s, p))
         .border_sides([0.0, 1.0, 0.0, 0.0], crate::window_glass::edge(s, p.hairline))
-        .child(
-            // `.lc-sidebar__brand`: under the title bar now, which holds the window's lights.
-            col()
-                .w_full()
-                .pt(18.0)
-                .px(16.0)
-                .pb(12.0)
-                // The lockup is the way home and the `+` starts a conversation, side by side (`.lc-sidebar__brand`).
-                .child(
-                    row()
-                        .w_full()
-                        .center_y()
-                        .gap(12.0)
-                        .child(
-                            row()
-                                .key("sidebar-home-button")
-                                .grow(1.0)
-                                .child(crate::look::controls::brand_row(&l))
-                                .role("button")
-                                .label("Home")
-                                .help("Home")
-                                .on_press(crate::rail::go_home),
-                        )
-                        .child(
-                            el().key("sidebar-add-button")
-                                .on_layout(|s: &mut State, r| {
-                                    if s.add_menu_at != r {
-                                        s.add_menu_at = r;
-                                    }
-                                })
-                                .child(
-                                    crate::look::controls::head_icon(&crate::look::icons::PLUS, "Add", "Add")
-                                        .on_press(|s: &mut State| {
-                                            crate::context_menu::toggle_add_menu(s, "sidebar-add-button", s.add_menu_at);
-                                        })
-                                        .build(l.k)
-                                        .expanded(crate::context_menu::is_anchored_to(s, "sidebar-add-button")),
-                                ),
-                        ),
-                ),
-        )
+        .child(sidebar_head(s, &l))
         .child(search)
         .children(source_menu(s, &l).map(|row| row.pt(SOURCE_TOP)))
         .child(places)
@@ -2061,6 +2032,48 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                 .scroll_bar_styled(list_scroll_bar(&l)),
         )
         .child(footer(&l, s.settings_panel.agents.as_deref().unwrap_or_default()))
+}
+
+/// Sidebar.tsx:1062–1094 and shell.css:204–241,248–269,17683–17699.
+fn sidebar_head(s: &State, l: &crate::look::controls::Look) -> El {
+    let open = crate::context_menu::is_anchored_to(s, "sidebar-add-button");
+    row().key("sidebar-head").w_full().center_y().justify_between().gap(12.0)
+        // The CSS padding sits inside the nav's right hairline (shell.css:198–209).
+        .pt(18.0).pl(16.0).pr(16.0 + 1.0).pb(12.0)
+        .child(
+            crate::look::controls::brand_row(l)
+                .key("sidebar-home-button")
+                .role("button")
+                .label("Home")
+                .help("Home")
+                .focusable(true)
+                .radius(6.0)
+                .focus_ring(2.0, 2.0, l.c("focus-ring"))
+                .on_press(crate::rail::go_home),
+        )
+        .child(
+            row().key("sidebar-add-button").size(28.0, 28.0).center()
+                .on_layout(|s: &mut State, r| {
+                    if s.add_menu_at != r {
+                        s.add_menu_at = r;
+                    }
+                })
+                .radius(l.t.px("radius-button"))
+                .child(crate::look::controls::glyph(l, &crate::look::icons::PLUS, 14.0, Some(l.c("text-muted")))
+                    .group_color(l.c("text-primary")).key("sidebar-add-mark"))
+                .hover(l.c("hover-surface-strong"))
+                .hover_group()
+                .press_scale(0.94)
+                .role("button")
+                .label("Add")
+                .help("Add")
+                .focusable(true)
+                .focus_ring(2.0, 2.0, l.c("focus-ring"))
+                .expanded(open)
+                .on_press(|s: &mut State| {
+                    crate::context_menu::toggle_add_menu(s, "sidebar-add-button", s.add_menu_at);
+                }),
+        )
 }
 
 /// The list's scroller (shell.css:18185-18211 at 3f8b2e0b2, "The scroller, everywhere"): no trough
@@ -2095,8 +2108,13 @@ fn faces_strip(s: &State, p: &Palette, l: &crate::look::controls::Look, owned: &
         .map(|h| locust_core::bot_rig::Handoff { key: &h.key, from: &h.from, to: &h.to })
         .collect();
     let glances = locust_core::bot_rig::glances_among(&line, &handoffs, locust_core::bot_rig::GlanceAxis::Row);
-    // Highlight the addressed teammate, not the first index before a conversation is picked.
-    let on_id = selected_conversation(s).map(|(mate, _)| mate.id.as_str());
+    // App.tsx:4214–4227,9416 passes the addressed teammate, not the owner of a live turn
+    // we are merely showing. Opening a saved conversation explicitly addresses its owner.
+    let on_id = if s.ledger_restored || s.selected != usize::MAX {
+        selected_conversation(s).map(|(mate, _)| mate.id.as_str())
+    } else {
+        None
+    };
     // `.lc-faces` (shell.css:20093 at 3f8b2e0b2): `padding: var(--lc-space-2) var(--lc-space-3) var(--lc-space-3)` (4 6
     // 6), `gap: var(--lc-space-2)` (4).
     let mut strip = row().key("sidebar-faces").w_full().px(FACES_SIDE).pt(FACES_TOP).pb(FACES_BOTTOM).gap(FACES_GAP).center_y();
@@ -2121,7 +2139,7 @@ fn faces_strip(s: &State, p: &Palette, l: &crate::look::controls::Look, owned: &
             face = face.child(el().absolute(pip, pip).size(6.0, 6.0).radius(3.0)
                 .fill(crate::teammate_faces::tone_color(l, view.tone)).a11y_hidden());
         }
-        let mut face = face.role("button").label(format!("{} — open their conversation", teammate.name));
+        let mut face = face.role("button").checked(on).label(format!("{} — open their conversation", teammate.name));
         if let Some(view) = view {
             face = face.description(locust_core::face_status::state_in_words(view));
         }
@@ -2853,3 +2871,7 @@ mod sidebar_port_tests;
 #[cfg(test)]
 #[path = "sidebar_open_conversation_tests.rs"]
 mod sidebar_open_conversation_tests;
+
+#[cfg(test)]
+#[path = "sidebar_head_agent_tests.rs"]
+mod sidebar_head_agent_tests;

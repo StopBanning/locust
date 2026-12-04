@@ -781,6 +781,9 @@ const domElements = (KEYED, themeGround) => {
   }
   for (const el of document.querySelectorAll('[aria-label], [title]')) {
     if (keyedEls.has(el) || el.closest('script,style,template') || el.matches('input, textarea, select')) continue
+    // PlusMenu.tsx:186–195: closed satellites share the trigger's box but are hidden and cannot be reached.
+    // Their labels count only once the person opens the menu; the trigger is independently named.
+    if (el.matches('.lc-plusmenu__satellite[aria-hidden="true"]')) continue
     const label = (el.getAttribute('aria-label') || el.getAttribute('title') || '').replace(/\\s+/g, ' ').trim()
     if (!label || (el instanceof HTMLElement && el.innerText.trim())) continue
     const r = el.getBoundingClientRect()

@@ -333,20 +333,27 @@ pub fn head_toggle(i: &'static Icon, name: &str, help: &str, open: bool, refusal
 /// `.lc-brand__lockup`: the mark (24 high) beside the wordmark (13 high), 9 apart, as the sidebar's head draws them.
 pub fn brand_row(l: &Look) -> El {
     let (mark_h, word_h) = (24.0_f32, 13.0_f32);
-    let mark_w = mark_h * 306.89 / 176.39;
-    let word_w = word_h * 283.65 / 39.36;
+    // Chromium uses the SVGs' intrinsic width/height, not their viewBox, for auto width.
+    let mark_w = mark_h * 307.0 / 176.0;
+    let word_w = word_h * 284.0 / 39.0;
+    // Both SVGs are white. The light token inverts white by 89% (tokens.css:392,908).
+    let ink = if l.k.dark { Color::WHITE } else { rune::color::hex("#1c1c1c").unwrap() };
     row()
+        .pl(2.0)
         .gap(9.0)
         .center_y()
         .child(
             rune::icon(&super::icons::LOCUST_MARK, mark_w)
-                .color(l.c("text-primary").alpha(0.95))
+                .color(ink.alpha(0.95))
                 .my(-(mark_w - mark_h) / 2.0)
                 .a11y_hidden(),
         )
-        .child(rune::icon(&super::icons::LOCUST_WORDMARK, word_w).color(l.c("text-primary").alpha(0.9)).my(-(word_w - word_h) / 2.0))
-        .role("img")
-        .label("Locust")
+        .child(
+            rune::icon(&super::icons::LOCUST_WORDMARK, word_w)
+                .color(ink.alpha(0.9))
+                .my(-(word_w - word_h) / 2.0)
+                .a11y_hidden(),
+        )
 }
 
 /// A lightweight chip for the Home shortcuts and comparison slots (not the composer footer).
