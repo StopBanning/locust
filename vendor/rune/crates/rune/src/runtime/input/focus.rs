@@ -195,6 +195,18 @@ impl<S: 'static> Runtime<S> {
         for (p, input) in &mut self.virtual_inputs {
             changed |= sync_input_focus(input, states!(self), path.as_deref() == Some(p.as_str()));
         }
+        // `El::on_focus_change`: elements focus entered or left, the focused element itself or one inside it.
+        if self.focused != path {
+            let within = |f: Option<&str>, p: &str| f.and_then(|f| f.strip_prefix(p)).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+            let flips: Vec<(String, bool)> = self.nodes.iter()
+                .filter(|n| n.handlers.on_focus_change.is_some())
+                .filter_map(|n| {
+                    let (was, now) = (within(self.focused.as_deref(), &n.path), within(path.as_deref(), &n.path));
+                    (was != now).then(|| (n.path.clone(), now))
+                })
+                .collect();
+            for (p, now) in flips { self.queue.push(Action::FocusChange(p, now)); }
+        }
         self.focused = path;
         if self.focused.is_some() {
             self.last_focused = self.focused.clone();

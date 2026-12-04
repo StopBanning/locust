@@ -13,6 +13,8 @@ pub(super) enum Action {
     PointerMove(String, PointerEvent),
     Hover(String),
     HoverChange(String, bool),
+    /// `El::on_focus_change`.
+    FocusChange(String, bool),
     /// `El::on_selection_change`.
     SelectionChange(String, crate::SelectionChange),
     AtBottom(String, bool),
@@ -376,6 +378,11 @@ impl<S: 'static> Runtime<S> {
             Action::Hover(path) => {
                 let Some(f) = self.node(&path).and_then(|n| n.handlers.on_hover.clone()) else { return false };
                 f(states!(self), &mut one);
+                true
+            }
+            Action::FocusChange(path, within) => {
+                let Some(f) = self.node(&path).and_then(|n| n.handlers.on_focus_change.clone()) else { return false };
+                f(states!(self), within, &mut one);
                 true
             }
             Action::HoverChange(path, inside) => {

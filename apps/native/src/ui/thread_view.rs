@@ -311,7 +311,12 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             button = crate::look::stop_beam::wrap(button, mode, p.dark);
         } else if send_state == SendState::Idle && !turn_running(s) && s.settings_panel.settings.metal != "off" {
             // A running turn without a local Stop action keeps the plain disabled disc.
-            button = crate::look::controls::idle_send_metal_ground(&l, button);
+            button = with_send_metal(s, button, false, p.dark);
+        } else if send_state == SendState::Ready {
+            // Composer.tsx wraps Send in MetalSend whether or not there is something to send; Stop and Queue stay plain.
+            button = with_send_metal(s, button, true, p.dark);
+        } else {
+            crate::look::send_metal::forget();
         }
 
         let id = teammate.id.clone();
@@ -1050,7 +1055,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .children(crate::edit_message::line(s, p))
             .child(
                 // shell.css:25131: four pixels from the box to the row of quiet controls.
-                col().w_full().gap(4.0).child(crate::look::controls::composer_box(&l).key("composer-box")
+                col().w_full().gap(4.0).child(crate::window_glass::liquid_composer(s, p.dark, crate::look::controls::composer_box(&l)).key("composer-box")
                     // The + in a slot as tall as the send, so on the last line both share the line's centre.
                     .child(row().h(crate::look::controls::SEND_SIZE).center_y().child(plus_seat(s, &l)))
                     .child(composer)
@@ -2340,3 +2345,26 @@ mod thread_header_geometry_tests;
 #[cfg(test)]
 #[path = "composer_accessibility_tests.rs"]
 mod composer_accessibility_tests;
+
+/// The send button on its metal (`MetalSend`): metal-fx's own frames behind it (look/send_metal.rs), still at rest and
+/// moving while the pointer or keyboard focus is on a Send that can be pressed, or always when Settings > Send button >
+/// When it moves is "Always on"; "Off" leaves the button as it is. Empty, the frame's disc is the button's ground and the
+/// button gives up its own fill. `ready`: the button keeps its solid fill over the whole disc, as Electron's
+/// `.lc-send:not(:disabled)` rule wins over metal-fx's (Big Brother's render, 4 Dec): the ring is hidden, the halo shows.
+fn with_send_metal(s: &State, button: El, ready: bool, dark: bool) -> El {
+    let settings = &s.settings_panel.settings;
+    let Some(metal) = crate::look::send_metal::ring(&settings.metal, &settings.metal_strength, dark, ready) else {
+        crate::look::send_metal::forget();
+        return button;
+    };
+    let size = crate::look::controls::SEND_SIZE;
+    let button = if ready { button } else { button.fill(rune::Color::TRANSPARENT).border(0.0, rune::Color::TRANSPARENT) };
+    // metal-fx 2.0.10's circle ground under the transparent button (dist/index.es.js:2392-2405; shell.css:26182-26189):
+    // the baked frame covers it pixel for pixel, but it is the layer Electron's tree has there.
+    let ground = if dark { rune::color::hex("#272727").expect("metal-fx dark ground") } else { rune::Color::WHITE };
+    row().key("send-metal-host").w(size).h(size).radius(size / 2.0).fill(ground)
+        .on_hover_change(|s: &mut State, inside: bool, _tx: &mut Tx| s.send_metal_awake = inside)
+        .on_focus_change(|s: &mut State, within: bool, _tx: &mut Tx| s.send_metal_focused = within)
+        .child(metal)
+        .child(button)
+}

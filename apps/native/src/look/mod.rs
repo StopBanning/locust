@@ -18,6 +18,7 @@ pub(crate) mod orb;
 pub mod puppets;
 pub mod lockup;
 pub mod select_keys;
+pub mod send_metal;
 pub mod stop_beam;
 pub mod type_;
 

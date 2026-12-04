@@ -791,6 +791,14 @@ pub fn auto_grow(field: El, min_lines: usize, max_lines: usize) -> El {
 }
 
 impl El {
+    /// Called with `true` when focus (keyboard or pointer) moves onto this element or one inside it, and `false`
+    /// when it moves out: React's `onFocus` / `onBlur`, which bubble.
+    /// An element removed while focus is inside it is not told `false`: like React, the blur goes with the node, so
+    /// state the handler set must be reset where the element stops being drawn.
+    pub fn on_focus_change<S: 'static>(mut self, f: impl Fn(&mut S, bool, &mut Tx) + 'static) -> Self {
+        self.handlers.on_focus_change = Some(Rc::new(move |s, within, tx| f(downcast::<S>(s), within, tx)));
+        self
+    }
     /// On the root, receive native window activation/deactivation (not text-field focus).
     /// Also works on interactive overlays. Headless hosts may call Runtime::window_focus.
     pub fn on_window_focus<S: 'static>(mut self, f: impl Fn(&mut S, bool, &mut Tx) + 'static) -> Self {
