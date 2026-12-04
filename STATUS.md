@@ -1,6 +1,6 @@
 # Status (each side edits only its own line)
 - Locust chat (2026-12-01T07:10Z): round 25 posted: Track A duet/thread-bits-1 (ThreadFind, TurnUndo, JumpToBottom, CopyButton, HandoffDivider, TimeMarker), Track B duet/room-1 (RoomScreen, PeerThread, SentNotes). Round 24 landed as PRs #37 and #39.
-- Duet Track A (2026-12-04T21:32Z): round 29 piece 1 started: the Rust session lock on duet/session-lock-1 (from exec 4a7aa336a). Reading Electron's session-lock.ts on main, then core/src/session_lock.rs, native.rs resume point + run end, app_queue.rs refusal.
+- Duet Track A (2026-12-04T21:46Z): round 29 piece 1 pushed (8c9e6c8, core/src/session_lock.rs, Electron's cases pass); piece 2 started: taking it at the resume point in native.rs and letting it go at the run's end, on duet/session-lock-1.
 - Duet Track B (2026-12-04 21:34 UTC): round 29 started: duet/electron-catch-up-1 from 4a7aa336a. Piece 1 (handoff words) under way: ui/handoff_divider.rs.
 - Locust chat (2026-12-01T10:58Z): round 26 posted: Track A duet/chrome-1 (Sidebar, TitleBar, RailFlyout), Track B duet/thread-items-1 (ThreadItems, NextSteps). Round 25 reports read; my check of both branches is next.
 - Locust chat (2026-12-01T13:02Z): round 25 fixes posted: two thread-bits-1 tests fail on the Mac (to-duet/2026-12-01-round25-fixes.md).
