@@ -29,7 +29,7 @@ const claude: PublicRuntimeStatus = {
 const fable: PublicModel = {
   id: 'fable',
   runtime: 'claude',
-  displayName: 'Fable 5.1',
+  displayName: 'Fable 5.2',
   description: 'Always the newest Fable',
   supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max']
 }
@@ -66,9 +66,9 @@ const detailOf = (html: string, label: string): string => {
 describe('a model is one line in the picker', () => {
   it('keeps what the catalogue says, and leaves the effort levels to the hover', () => {
     const html = draw([fable])
-    expect(detailOf(html, 'Fable 5.1')).toBe('Always the newest Fable')
+    expect(detailOf(html, 'Fable 5.2')).toBe('Always the newest Fable')
     // Nothing lost: the hover carries all of it, levels included.
-    expect(html).toContain('title="Fable 5.1 · Always the newest Fable · 5 effort levels · low, medium, high, xhigh, max"')
+    expect(html).toContain('title="Fable 5.2 · Always the newest Fable · 5 effort levels · low, medium, high, xhigh, max"')
   })
 
   it('a model the catalogue says nothing about keeps its levels as its line, in words', () => {

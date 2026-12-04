@@ -83,6 +83,8 @@ describe('what the fold holds', () => {
       'claude-opus-4-7',
       'claude-opus-4-6',
       'claude-opus-4-5',
+      // Fable 5.1 joined the fold when `fable` moved on to 5.2 (Claude Code 2.1.334).
+      'claude-fable-5-1',
       'claude-fable-5',
       // Sonnet 5 joined the fold when `sonnet` moved on to 5.5 (Claude Code 2.1.284).
       'claude-sonnet-5',
