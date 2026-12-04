@@ -118,7 +118,7 @@ const LONG: &str = "Go through every file under apps/native/src/ui and tell me w
 fn lets_only_the_title_give_so_nothing_is_pushed_off_the_edge() {
     // case: lets only the title give, so nothing is pushed off the edge
     let mut s = state(vec![mate("tm_wren", "Wren")], vec![conv("m_long", LONG, "Wren", 0)]);
-    // Picked, so the row carries its actions at the end, where a long title would push them.
+    // See where the actions will sit without asking the title to reserve a strip.
     let mut open = Conversation::default();
     open.conversation_id = Some("m_long".into());
     s.conversations.insert("tm_wren".into(), open);

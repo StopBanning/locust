@@ -79,6 +79,7 @@ pub struct VisualCold {
     pub(crate) hover_share: Option<Rc<str>>,
     /// `El::hover_group_focus`: keyboard focus on it or inside it hovers it too.
     pub(crate) hover_focus: bool,
+    pub(crate) hover_pointer_focus: bool,
     /// `El::icon_rotation`: the icon's turn in radians, clockwise.
     pub(crate) icon_turn: f32,
     /// Optional app-supplied key mixed into the cached subtree's signature (`El::cache_key`).
@@ -142,6 +143,7 @@ impl Empty for VisualCold {
         hover_border: None,
         hover_alone: false,
         hover_focus: false,
+        hover_pointer_focus: false,
         hover_share: None,
         icon_turn: 0.0,
         cache_key: None,

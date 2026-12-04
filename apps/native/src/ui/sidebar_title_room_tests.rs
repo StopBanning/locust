@@ -55,7 +55,7 @@ fn a_title_runs_to_six_from_the_rows_end_with_no_strip_held_for_the_menu() {
     let row = info(&rt, "recent-quick").rect;
     let title = info(&rt, "conversation-title-quick").rect;
     assert!((right(title) - (right(row) - 6.0)).abs() < 0.5, "title {title:?} in row {row:?}");
-    assert!(rt.find("org-menu-open-quick").is_none(), "no `⋯` at rest");
+    assert_eq!(info(&rt, "org-menu-open-quick").opacity, 0.0, "no visible `⋯` at rest (shell.css:11392)");
 }
 
 // Measured against `.lc-teammate__missionmenu { position: absolute; right: 4px; width: 22px; height: 22px }`: the `⋯`
@@ -64,7 +64,8 @@ fn a_title_runs_to_six_from_the_rows_end_with_no_strip_held_for_the_menu() {
 fn the_menu_floats_over_the_rows_end_and_the_title_keeps_its_width() {
     let mut rt = draw(colins("native", false));
     let at_rest = info(&rt, "conversation-title-quick").rect;
-    rt.update(|s, _| s.recent_hover = Some("quick".into()));
+    let (x, y) = rt.find("recent-quick").unwrap();
+    rt.pointer_move(x, y);
     rt.frame(0.032);
     let row = info(&rt, "recent-quick").rect;
     let menu = info(&rt, "org-menu-open-quick").rect;
@@ -82,12 +83,13 @@ fn the_age_steps_out_of_sight_while_the_menu_is_over_it() {
     let words = info(&rt, "conversation-needs-you-quick");
     assert_eq!(words.text.as_deref(), Some("needs you"));
     assert!(words.opacity > 0.99, "seen at rest");
-    rt.update(|s, _| s.recent_hover = Some("quick".into()));
+    let (x, y) = rt.find("recent-quick").unwrap();
+    rt.pointer_move(x, y);
     settle(&mut rt, 0.032);
     let hidden = info(&rt, "conversation-needs-you-quick");
     assert!(hidden.opacity < 0.01, "out of sight under the `⋯`: {}", hidden.opacity);
     assert_eq!(hidden.rect, words.rect, "it keeps its place, as `visibility: hidden` does");
-    rt.update(|s, _| s.recent_hover = None);
+    rt.pointer_leave();
     settle(&mut rt, 1.0);
     assert!(info(&rt, "conversation-needs-you-quick").opacity > 0.99);
 }

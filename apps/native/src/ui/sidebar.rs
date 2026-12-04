@@ -649,46 +649,47 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
         .chain(from_routine.clone())
         .collect::<Vec<_>>()
         .join(" · ");
-    // THE ROW'S `⋯` SHOWS, AND TAKES THE AGE'S PLACE (shell.css `.lc-teammate__missionmenu`, `.lc-convrow:hover`): 22
-    // square, 4 from the row's right end, over the age's slot rather than in a strip held for it, and the age steps out
-    // of sight while it shows, so the two never blend and the title keeps the width.
-    let menu_shown = picked || s.recent_hover.as_deref() == Some(&item.mission_id);
+    // Sidebar.tsx:911–922,1044–1055: the row and its Actions button are two tab stops,
+    // not a button inside a button. Shell.css:20081–20089 swaps Actions for the age
+    // on hover or focus within, never just because the conversation is open.
     for part in tail {
-        title = title.child(if menu_shown { part.opacity(0.0).a11y_hidden() } else { part });
+        title = title.child(part.group_opacity(1.0, 0.0));
     }
-    if menu_shown {
-        let menu_id = item.mission_id.clone();
-        let menu_key = format!("org-menu-open-{menu_id}");
-        title = title.child(
-            crate::look::controls::head_icon(&crate::look::icons::DOTS, &format!("Actions for {}", item.title), ROW_MENU_HOVER)
-                .control_size(rune_kit::ControlSize::Small)
-                .on_press(move |s: &mut State| s.org_menu_id = Some(menu_id.clone()))
-                .build(l.k)
-                .key(menu_key)
-                .size(ROW_MENU, ROW_MENU)
-                .pin(None, Some((CONVERSATION_ROW_HEIGHT - ROW_MENU) / 2.0), Some(ROW_MENU_RIGHT), None),
-        );
-    }
-    let hover_id = id.clone();
     let mission = item.clone();
+    let open = move |s: &mut State, tx: &mut Tx| open_sidebar_mission(s, &mission, tx);
+    let menu_id = id.clone();
+    let show_actions = move |s: &mut State, _: &mut Tx| s.org_menu_id = Some(menu_id.clone());
     let row_key = compare.map_or_else(|| format!("recent-{id}"), |compare| format!("sidebar-compare-{}", compare.compare_id));
+    let title = title
+        .key(format!("conversation-open-{id}"))
+        .role("button")
+        .label(item.title.clone())
+        .focusable(true)
+        .radius(ROW_RADIUS)
+        .focus_ring(2.0, 2.0, l.c("focus-ring")) // tokens.css:1007–1023, keyboard only
+        .on_key(enter_on_conversation_button(open.clone()))
+        .on_press_tx(open);
+    let actions =
+        crate::look::controls::head_icon(&crate::look::icons::DOTS, &format!("Actions for {}", item.title), ROW_MENU_HOVER)
+            .control_size(rune_kit::ControlSize::Small)
+            .on_press_tx(show_actions.clone())
+            .build(l.k)
+            .on_key(enter_on_conversation_button(show_actions))
+            .key(format!("org-menu-open-{id}"))
+            .size(ROW_MENU, ROW_MENU)
+            .pin(None, Some((CONVERSATION_ROW_HEIGHT - ROW_MENU) / 2.0), Some(ROW_MENU_RIGHT), None)
+            .group_opacity(0.0, 1.0);
     let mut row_el = col()
-        .on_hover_change(move |s: &mut State, over, _| {
-            if over {
-                s.recent_hover = Some(hover_id.clone());
-            } else if s.recent_hover.as_deref() == Some(&hover_id) {
-                s.recent_hover = None;
-            }
-        })
         .key(row_key)
         .w_full()
         .radius(ROW_RADIUS)
         .fill(if picked { l.c("bg-selected") } else { crate::window_glass::sidebar_row_ground(s, p) })
         .hover(l.c("hover-surface"))
-        .hover_group()
+        .hover_group_focus_within()
+        .hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
         .help(hover)
         .child(title)
-        .on_press_tx(move |s: &mut State, tx| open_sidebar_mission(s, &mission, tx))
+        .child(actions)
         // Right-click: the conversation's menu at the pointer (Sidebar.tsx onContextMenu -> App.tsx openMissionMenu).
         .on_secondary_press({
             let (menu_id, menu_title) = (item.mission_id.clone(), item.title.clone());
@@ -701,6 +702,18 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
         row_el = row_el.child(org_menu(s, p, &item.mission_id));
     }
     row_el
+}
+
+// HTML buttons take Enter as well as Space. The local key handlers also keep these two
+// browser-style Tab stops reachable without enabling full keyboard access for the entire app.
+fn enter_on_conversation_button(
+    action: impl Fn(&mut State, &mut Tx) + 'static,
+) -> impl Fn(&mut State, &rune::KeyEvent, &mut Tx) -> bool {
+    move |s, key, tx| {
+        if key.key != rune::Key::Enter || key.mods != rune::Mods::default() { return false; }
+        if !tx.key_repeat() { action(s, tx); }
+        true
+    }
 }
 
 /// What a conversation row's left dot says (Sidebar.tsx:976-985 over status.ts `missionPhaseView`).
@@ -2875,3 +2888,7 @@ mod sidebar_open_conversation_tests;
 #[cfg(test)]
 #[path = "sidebar_head_agent_tests.rs"]
 mod sidebar_head_agent_tests;
+
+#[cfg(test)]
+#[path = "sidebar_row_actions_tests.rs"]
+mod sidebar_row_actions_tests;

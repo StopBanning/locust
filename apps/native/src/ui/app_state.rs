@@ -306,7 +306,6 @@ pub(super) struct State {
     pub(super) claude_app_job: Latest<crate::claude_app_card::Answer>,
     pub(super) review_job: Latest<crate::review_changes::Answer>,
     pub(super) selection_ask: Option<crate::side_chat::SelectionAskState>,
-    pub(super) recent_hover: Option<String>,
     pub(super) people_panel: crate::people_panel::Panel,
     /// The Conversations screen (Ctrl 1).
     pub(super) missions: crate::missions_screen::Screen,
@@ -616,7 +615,6 @@ impl Default for State {
         Self {
             window_fallback: Default::default(),
             engine: None,
-            recent_hover: None,
             routines: crate::routines_panel::Panel::default(),
             people_panel: crate::people_panel::Panel::default(),
             missions: crate::missions_screen::Screen::default(),
