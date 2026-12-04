@@ -1,145 +1,258 @@
-//! The send button's liquid-metal ring, as Electron's `MetalSend` draws it with metal-fx (MetalSend.tsx,
-//! `<MetalFx variant="circle">`): a polished ring around the 40-point disc, still at rest and flowing while the
-//! pointer is on it, in the metal chosen in Settings > Send button. "Off" draws no ring and mounts nothing.
+//! The send button's metal, as Electron's `MetalSend` shows it (MetalSend.tsx, `<MetalFx variant="circle">`): a polished
+//! ring around the 40-point disc, still at rest and alive while the pointer is on it, in the metal and strength chosen
+//! in Settings > Send button. "Off" draws the plain button.
 //!
-//! The ring is an effect slot (`El::effect`) the window's compositor paints with rune-fx's liquid metal as a border.
-//! Everything the compositor needs travels in the slot's data, so nothing here reads app state while drawing:
-//! `[metal, ring width, awake, strength]`, the metal plus `LIGHT` in a light theme.
-use rune::compose::{Compositor, Frame};
-use rune::render::{EffectSite, KIND_EFFECT};
-use rune::El;
-use rune_fx::{Fx, FxFrame, FxLayer, FxOptions, FxRenderer, FxSlot, LiquidMetalParams, Shape, rgb};
+//! Not redrawn: these are metal-fx's own frames. metal-fx 2.0.10 (MIT), the library Electron mounts, was rendered in
+//! headless Chromium at 2x around an empty 40px button for every theme, metal and strength (Big Brother, 4 Dec 2026;
+//! tools in ~/work/scratch/metal-bake). Each set is the still frame Electron shows with no pointer and a seamless
+//! 90-frame hover loop at the library's own 15 fps, played here on the window's clock the way the orbs turn
+//! (`look::orb::tick`): one image, redrawn in place, so the view is never rebuilt to move it.
+//!
+//! Every frame is 96 points with the 40-point button centred: the halo reaches past the disc. The ring is the disc's
+//! outer 2 points and the disc inside it is part of the frame, so the button draws over it without a fill of its own.
+//! Not baked (KNOWN-DIFFERENCES): metal-fx's cursor bend and proximity light, which follow the pointer.
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::Duration;
 
-/// The send ring's effect mark: one ring on screen at a time.
-pub const SEND_METAL_MARK: u32 = 0x4d45_5441;
+use rune::{El, Pixels, el};
 
-/// metal-fx 2.0.10 draws the circle variant's ring 2 CSS px wide (`ringCssPx`, index.es.js:869) over a 2-px rim;
-/// the rolled tube reads a little wider than its edge, as the 4 Dec side-by-side showed.
-pub const RING_WIDTH: f32 = 2.5;
+use super::controls::SEND_SIZE;
 
-/// Added to the metal's number in a light theme, where metal-fx draws a paler ring (`data-theme='light'`).
-pub const LIGHT: f32 = 8.0;
+/// metal-fx composites at 15 frames a second.
+pub const FPS: f64 = 15.0;
+/// Frames in each hover loop (6 s at 15 fps, the join crossfaded).
+pub const LOOP_FRAMES: usize = 90;
+/// A frame's side in points; 192 pixels at 2x.
+pub const FRAME_PT: f32 = 96.0;
+/// How far the frame reaches past the 40-point button on each side.
+pub const REACH_PT: f32 = (FRAME_PT - SEND_SIZE) / 2.0;
+/// Frames the halo takes to fade back to the still frame when the metal falls asleep: Electron eases the glow out over
+/// ~240 ms, then freezes (MetalSend.tsx, `glowGain` to 0).
+pub const FADE_FRAMES: i64 = 4;
+const CELL: usize = 192;
+const COLUMNS: usize = 10;
 
-/// Settings > Send button's metals, in the order the slot carries them. Unknown names draw silver, as
-/// `MetalSend`'s default `preset = 'silver'` does.
-pub fn metal_index(metal: &str) -> Option<f32> {
+macro_rules! set {
+    ($theme:literal, $name:literal) => {
+        (
+            concat!($theme, "/", $name),
+            include_bytes!(concat!("../../assets/metal/", $theme, "/", $name, "/rest.webp")).as_slice(),
+            include_bytes!(concat!("../../assets/metal/", $theme, "/", $name, "/sheet.webp")).as_slice(),
+        )
+    };
+}
+
+/// Every baked set: its key, the still frame and the hover loop's sheet (10 x 9 cells of 192 pixels, row by row).
+const SETS: [(&str, &[u8], &[u8]); 18] = [
+    set!("dark", "silver-subtle"),
+    set!("dark", "silver-standard"),
+    set!("dark", "silver-strong"),
+    set!("dark", "gold-subtle"),
+    set!("dark", "gold-standard"),
+    set!("dark", "gold-strong"),
+    set!("dark", "chromatic-subtle"),
+    set!("dark", "chromatic-standard"),
+    set!("dark", "chromatic-strong"),
+    set!("light", "silver-subtle"),
+    set!("light", "silver-standard"),
+    set!("light", "silver-strong"),
+    set!("light", "gold-subtle"),
+    set!("light", "gold-standard"),
+    set!("light", "gold-strong"),
+    set!("light", "chromatic-subtle"),
+    set!("light", "chromatic-standard"),
+    set!("light", "chromatic-strong"),
+];
+
+/// Settings > Send button's metal as a set name: nothing for "off"; anything unknown is silver, as `MetalSend`'s
+/// default `preset = 'silver'`.
+pub fn preset(metal: &str) -> Option<&'static str> {
     match metal {
         "off" => None,
-        "gold" => Some(1.0),
-        "chromatic" => Some(2.0),
-        _ => Some(0.0),
+        "gold" => Some("gold"),
+        "chromatic" => Some("chromatic"),
+        _ => Some("silver"),
     }
 }
 
-/// metal.ts `METAL_STRENGTHS`: subtle 0.35, standard 0.55, strong 0.8.
-pub fn strength_value(strength: &str) -> f32 {
+/// metal.ts `METAL_STRENGTHS` names (subtle 0.35, standard 0.55, strong 0.8); anything unknown is standard.
+pub fn strength(strength: &str) -> &'static str {
     match strength {
-        "subtle" => 0.35,
-        "strong" => 0.8,
-        _ => 0.55,
+        "subtle" => "subtle",
+        "strong" => "strong",
+        _ => "standard",
     }
 }
 
-/// The ring over a 40-point send disc, or nothing when the metal is off. `awake` is the pointer on the button (or
-/// `motion` "always"): the metal flows; otherwise it holds still, as MetalSend freezes it at rest.
-pub fn ring(metal: &str, strength: &str, awake: bool, dark: bool) -> Option<El> {
-    let index = metal_index(metal)? + if dark { 0.0 } else { LIGHT };
-    let size = super::controls::SEND_SIZE;
+/// The baked set the settings pick, as `theme/metal-strength`, or nothing when the metal is off.
+pub fn set_key(metal: &str, strength_name: &str, dark: bool) -> Option<String> {
+    let theme = if dark { "dark" } else { "light" };
+    Some(format!("{theme}/{}-{}", preset(metal)?, strength(strength_name)))
+}
+
+/// Whether the metal is moving: motion is "always", or Send can be pressed and the pointer or keyboard focus is on it
+/// (MetalSend's `awake = hover || focused`; a disabled button hears neither); never under reduced motion.
+pub fn awake(s: &crate::State) -> bool {
+    let settings = &s.settings_panel.settings;
+    let can_wake = METAL.with(|m| m.borrow().shown.as_ref().is_some_and(|shown| shown.can_wake));
+    preset(&settings.metal).is_some()
+        && !s.reduced_motion.get()
+        && (settings.metal_motion == "always" || (can_wake && (s.send_metal_awake || s.send_metal_focused)))
+}
+
+fn decode(bytes: &[u8]) -> image::RgbaImage {
+    image::load_from_memory_with_format(bytes, image::ImageFormat::WebP).expect("baked metal frame").to_rgba8()
+}
+
+/// One set, decoded when first shown; its loop only when it first moves.
+struct Decoded {
+    rest: Rc<Vec<u8>>,
+    sheet: &'static [u8],
+    frames: Option<Rc<Vec<Vec<u8>>>>,
+}
+
+impl Decoded {
+    fn frames(&mut self) -> Rc<Vec<Vec<u8>>> {
+        if let Some(frames) = &self.frames {
+            return frames.clone();
+        }
+        let sheet = decode(self.sheet);
+        let frames: Vec<Vec<u8>> = (0..LOOP_FRAMES)
+            .map(|i| {
+                let (cx, cy) = ((i % COLUMNS) * CELL, (i / COLUMNS) * CELL);
+                let mut rgba = Vec::with_capacity(CELL * CELL * 4);
+                for y in 0..CELL {
+                    let start = ((cy + y) * sheet.width() as usize + cx) * 4;
+                    rgba.extend_from_slice(&sheet.as_raw()[start..start + CELL * 4]);
+                }
+                rgba
+            })
+            .collect();
+        let frames = Rc::new(frames);
+        self.frames = Some(frames.clone());
+        frames
+    }
+}
+
+/// The set on screen, the frame it holds (`None` = the still frame), whether Send can wake it, and a fade under way: the
+/// loop frame it fades from and the clock step it started on.
+struct Shown {
+    key: String,
+    pixels: Pixels,
+    frame: Option<usize>,
+    can_wake: bool,
+    fade: Option<(Vec<u8>, i64)>,
+}
+
+#[derive(Default)]
+struct Metal {
+    decoded: HashMap<&'static str, Decoded>,
+    shown: Option<Shown>,
+}
+
+thread_local! {
+    static METAL: RefCell<Metal> = RefCell::new(Metal::default());
+}
+
+impl Metal {
+    fn decoded(&mut self, key: &str) -> Option<&mut Decoded> {
+        let (name, rest, sheet) = SETS.iter().find(|(name, ..)| *name == key)?;
+        Some(self.decoded.entry(name).or_insert_with(|| {
+            Decoded { rest: Rc::new(decode(rest).into_raw()), sheet, frames: None }
+        }))
+    }
+}
+
+/// The metal frame behind a 40-point Send, pinned so the button sits in its centre, or nothing when the metal is off.
+/// The image is the one `tick` redraws: a new set starts on its still frame.
+/// `can_wake`: Send can be pressed, so pointing at it or focusing it wakes the metal.
+pub fn ring(metal: &str, strength_name: &str, dark: bool, can_wake: bool) -> Option<El> {
+    let key = set_key(metal, strength_name, dark)?;
+    let (name, ..) = SETS.iter().find(|(name, ..)| *name == key)?;
+    let pixels = METAL.with(|m| {
+        let mut m = m.borrow_mut();
+        if let Some(shown) = m.shown.as_mut().filter(|shown| shown.key == key) {
+            shown.can_wake = can_wake;
+            return Some(shown.pixels.clone());
+        }
+        let rest = m.decoded(&key)?.rest.clone();
+        let pixels = Pixels::new();
+        pixels.set(CELL as u32, CELL as u32, rest.as_ref().clone());
+        m.shown = Some(Shown { key: key.clone(), pixels: pixels.clone(), frame: None, can_wake, fade: None });
+        Some(pixels)
+    })?;
     Some(
-        rune::effect(SEND_METAL_MARK)
-            .key("send-metal")
-            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .w(size)
-            .h(size)
-            .radius(size / 2.0)
-            .effect_data([index, RING_WIDTH, if awake { 1.0 } else { 0.0 }, strength_value(strength)])
+        el().key("send-metal")
+            .trace_name("send-metal")
+            .trace_namespace("send-metal", name)
+            .pin(Some(-REACH_PT), Some(-REACH_PT), None, None)
+            .w(FRAME_PT)
+            .h(FRAME_PT)
+            .pixels(&pixels)
             .a11y_hidden(),
     )
 }
 
-/// What a slot's data paints: the metal's look, and whether it flows.
-pub fn params(data: [f32; 4]) -> (LiquidMetalParams, bool) {
-    let [metal, _, awake, strength] = data;
-    let light = metal >= LIGHT;
-    let metal = if light { metal - LIGHT } else { metal };
-    let base = match metal as u32 {
-        1 => LiquidMetalParams::gold(),
-        // metal-fx's chromatic: the same chrome, its thin-film colour turned up.
-        2 => LiquidMetalParams { iridescence: 0.6, ..LiquidMetalParams::chrome() },
-        // metal-fx's silver: cool chrome with the faint warm and blue glints its ring shows.
-        _ => LiquidMetalParams { light: rgb(0xf4f7ff), iridescence: 0.14, ..LiquidMetalParams::chrome() },
-    };
-    // A stronger metal is a harder-lit one; standard (0.55) is the studio as lit.
-    let mut contrast = 1.0 + (strength - 0.55) * 0.6;
-    if light {
-        // On white, metal-fx's ring is a pale silver: a softer studio, lifted floor.
-        contrast *= 0.7;
-    }
-    // Broad reflections on a narrow tube: metal-fx's ring at rest is a smooth band with a glint or two, not ripples
-    // (Big Brother's baked rest frames, metal-frames/dark/silver-standard/rest.png).
-    (LiquidMetalParams { contrast, bevel: 1.25, scale: 180.0, dome: 0.35, ..base }, awake > 0.5)
+/// Send is not wearing the metal (Stop, Queue, a running turn, "off"): nothing left to turn.
+pub fn forget() {
+    METAL.with(|m| m.borrow_mut().shown = None);
 }
 
-/// The window's compositor: Rune's frame, with each send-metal slot painted where it sits in the painter order.
-/// With no slot it draws exactly Rune's default frame. It asks for frames only while a ring flows.
-#[derive(Default)]
-pub struct SendMetal {
-    fx: Option<(rune::compose::DeviceKey, FxRenderer)>,
-    /// The metal's own clock: it runs only while awake, so a ring that stops holds the frame it stopped on and starts
-    /// again from there (no jump).
-    phase: f32,
-    flowing: bool,
+/// Steps the metal on the window's clock: while it is awake, the loop frame for `now`, and when the next one is due;
+/// once it sleeps, a `FADE_FRAMES` fade from the last loop frame to the still frame, then no wake (nothing moves at rest).
+pub fn tick(s: &crate::State, now: f64) -> Option<Duration> {
+    let moving = awake(s);
+    let step = crate::working_shimmer::grid_step(now.max(0.0), FPS);
+    let next = Some(Duration::from_secs_f64(1.0 / FPS));
+    METAL.with(|m| {
+        let mut m = m.borrow_mut();
+        let Metal { decoded, shown } = &mut *m;
+        let shown = shown.as_mut()?;
+        let set = decoded.get_mut(shown.key.as_str())?;
+        if moving {
+            shown.fade = None;
+            let i = step.rem_euclid(LOOP_FRAMES as i64) as usize;
+            if shown.frame != Some(i) {
+                shown.pixels.set(CELL as u32, CELL as u32, set.frames()[i].clone());
+                shown.frame = Some(i);
+            }
+            return next;
+        }
+        if let Some(i) = shown.frame.take() {
+            shown.fade = Some((set.frames()[i].clone(), step));
+        }
+        // Reduced motion: straight to the still frame, no fade.
+        if s.reduced_motion.get() && shown.fade.take().is_some() {
+            shown.pixels.set(CELL as u32, CELL as u32, set.rest.as_ref().clone());
+            return None;
+        }
+        let (from, start) = shown.fade.as_ref()?;
+        let done = step - start + 1;
+        if done >= FADE_FRAMES {
+            shown.pixels.set(CELL as u32, CELL as u32, set.rest.as_ref().clone());
+            shown.fade = None;
+            return None;
+        }
+        let k = done as f32 / FADE_FRAMES as f32;
+        let rgba = from.iter().zip(set.rest.iter()).map(|(a, b)| (*a as f32 + (*b as f32 - *a as f32) * k).round() as u8).collect();
+        shown.pixels.set(CELL as u32, CELL as u32, rgba);
+        next
+    })
 }
 
-impl<S: 'static> Compositor<S> for SendMetal {
-    fn animating(&self) -> bool {
-        self.flowing
-    }
+/// How far a fade to the still frame has gone, in frames, for the window's own tests.
+#[cfg(test)]
+pub(crate) fn fading(now: f64) -> Option<i64> {
+    let step = crate::working_shimmer::grid_step(now.max(0.0), FPS);
+    METAL.with(|m| m.borrow().shown.as_ref().and_then(|s| s.fade.as_ref().map(|(_, start)| step - start + 1)))
+}
 
-    fn render(&mut self, f: &mut Frame<'_, S>) {
-        let mut at: Vec<u32> = Vec::new();
-        let mut layers: Vec<FxLayer> = Vec::new();
-        let mut slots: Vec<FxSlot> = Vec::new();
-        let mut flowing = false;
-        for (n, i) in f.rt.instances.iter().enumerate() {
-            if i.params[1] != KIND_EFFECT || f.rt.marks.get(n).copied() != Some(SEND_METAL_MARK) {
-                continue;
-            }
-            let (metal, awake) = params(i.uv);
-            flowing |= awake && !f.rt.reduced_motion;
-            let k = i.params[3];
-            let [x, y, w, h] = i.rect.map(|v| v / k);
-            let width = if i.uv[1] > 0.0 { i.uv[1] } else { RING_WIDTH };
-            layers.push(Fx::fill(metal.border(width)).on(Shape::rounded(x, y, w, h, w.min(h) / 2.0)).at(self.phase));
-            slots.push(FxSlot::default().scale(k).clip(i.clip, i.fade));
-            at.push(n as u32);
-        }
-        if flowing {
-            self.phase += f.dt as f32;
-        }
-        self.flowing = flowing;
-        if layers.is_empty() {
-            f.draw_ui();
-            return;
-        }
-        let (device, queue, size) = (f.device, f.queue, f.size);
-        let key = f.device_key();
-        if self.fx.as_ref().is_none_or(|(k, _)| *k != key) {
-            let mut fx = FxRenderer::new(device, f.format, FxOptions { dither: true });
-            fx.add_format(device, wgpu::TextureFormat::Rgba16Float);
-            self.fx = Some((key, fx));
-        }
-        let Some((_, fx)) = self.fx.as_mut() else { return };
-        fx.set_srgb_blend(f.srgb_blend());
-        fx.prepare_with_slots(device, queue, &FxFrame { viewport: [size.0, size.1], scale: 1.0, layers: &layers, backdrop: None, sources: &[] }, &slots);
-        let clear = f.rt.clear_color();
-        f.ui.prepare(device, queue, &mut f.rt.text.atlas, &f.rt.instances, size);
-        f.ui.draw_with(f.encoder, f.target, clear, &mut |pass, site: &EffectSite<'_>| {
-            if let Some(k) = at.iter().position(|n| *n == site.index) {
-                fx.draw_layer_in(pass, site.format, site.origin, k);
-            }
-        });
-    }
+/// The set on screen and its frame (`None` = still), for the window's own tests.
+#[cfg(test)]
+pub(crate) fn shown() -> Option<(String, Option<usize>)> {
+    METAL.with(|m| m.borrow().shown.as_ref().map(|s| (s.key.clone(), s.frame)))
 }
 
 #[cfg(test)]

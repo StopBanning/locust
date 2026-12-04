@@ -507,25 +507,6 @@ pub fn send_circle(l: &Look, state: SendState, label: &str) -> El {
     focusable(l, e.child(inner), label, state == SendState::Idle)
 }
 
-/// MetalSend.tsx:272,291–299 uses the plain button for Off and MetalFx's circle otherwise. At idle the
-/// button itself is transparent (shell.css:26182–26189), over metal-fx 2.0.10's dark/light circle ground
-/// (dist/index.es.js:2392–2405). Draw that resting surface without mounting a shader.
-pub(crate) fn idle_send_metal_ground(l: &Look, button: El) -> El {
-    let (ground, rim_ink) = if l.k.dark {
-        (rune::color::hex("#272727").expect("metal-fx dark ground"), Color::WHITE.alpha(0.10))
-    } else {
-        (Color::WHITE, Color::BLACK.alpha(0.06))
-    };
-    row()
-        .w(SEND_SIZE)
-        .h(SEND_SIZE)
-        .radius(SEND_SIZE / 2.0)
-        .fill(ground)
-        // metal-fx circle rim (dist/index.es.js:2432–2438).
-        .box_shadow(ring(2.0, rim_ink))
-        .child(button.fill(Color::TRANSPARENT).border(0.0, Color::TRANSPARENT))
-}
-
 /// `.lc-composer__box`: the rounded box a message is written in, radius 20 on the chat fill. One row, as Claude Code's:
 /// the + and the buttons sit on the field's last line as it grows (`align-items: end`), and while the box has focus its
 /// edge is `--lc-focus-edge-box`, 1 point outside with a separate 3-point glow. Hover shows only the hairline.

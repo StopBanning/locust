@@ -2264,7 +2264,6 @@ dependencies = [
  "regex",
  "rubato",
  "rune",
- "rune-fx",
  "rune-kit",
  "serde_json",
  "sha2 0.10.9",
@@ -2272,7 +2271,6 @@ dependencies = [
  "url",
  "vt100",
  "webm-iterable",
- "wgpu",
 ]
 
 [[package]]
@@ -4029,17 +4027,6 @@ dependencies = [
  "xkbcommon",
  "zbus 6.2.1",
  "zeroize",
-]
-
-[[package]]
-name = "rune-fx"
-version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=39301f6793266450a057f270da06b048a689be96#39301f6793266450a057f270da06b048a689be96"
-dependencies = [
- "bytemuck",
- "rune-motion",
- "rune-staging",
- "wgpu",
 ]
 
 [[package]]

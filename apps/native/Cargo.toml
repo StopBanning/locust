@@ -25,10 +25,6 @@ locust-core = { path = "core" }
 rune = { git = "https://github.com/anomalyco/rune", rev = "39301f6793266450a057f270da06b048a689be96", features = ["native-file-dialog"] }
 # `mermaid` pulls rune-mermaid so ```mermaid fences draw natively (no WebView).
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "39301f6793266450a057f270da06b048a689be96", features = ["markdown", "mermaid"] }
-# The send button's liquid-metal ring (MetalSend.tsx drew it with the metal-fx shader): Rune's own effect layers, same commit.
-rune-fx = { git = "https://github.com/anomalyco/rune", rev = "39301f6793266450a057f270da06b048a689be96" }
-# Only for the texture format a compositor names; the same wgpu Rune builds with.
-wgpu = { version = "~30.0.1", default-features = false }
 serde_json = { version = "1", features = ["preserve_order"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # Match the runtime adapter’s secret redaction rules at the display boundary.

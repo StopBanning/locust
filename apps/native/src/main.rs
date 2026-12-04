@@ -2493,6 +2493,8 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let seen = home_panel::mark_seen_if_looking(s) | home_panel::poll_cover(s, tx);
     // The orb turns behind other windows too, by redrawing its own image (look/orb.rs `tick`); nothing moves at rest.
     if let Some(wake) = look::orb::tick(s, now) { tx.wake_after(wake); }
+    // The send button's metal steps its own image the same way, only while it is awake (look/send_metal.rs `tick`).
+    if let Some(wake) = look::send_metal::tick(s, now) { tx.wake_after(wake); }
     if s.demo {
         return seen;
     }
@@ -4224,8 +4226,6 @@ fn main_window_look<S: 'static>(app: App<S>) -> App<S> {
     app.window_options(window_glass::window_options(std::env::consts::OS))
         .font_smoothing(crate::look::type_::SMOOTHING)
         .chrome(WINDOW_CHROME)
-        // The send button's metal ring is painted by this compositor; with no ring on screen it draws Rune's frame.
-        .compositor(crate::look::send_metal::SendMetal::default())
 }
 
 /// What `--scene NAME --snap` draws (main, above), rendered in-process for the picture tests (picture_tests.rs), with
