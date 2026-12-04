@@ -199,3 +199,29 @@ fn the_keyboard_opens_the_row_and_the_pointer_opens_only_its_actions_menu() {
         assert_eq!(rt.state.row_menu.as_ref().unwrap().target, "row-actions");
     });
 }
+
+// Native rule (sidebar.rs enter_on_conversation_button): a held Enter's auto-repeats and a modified Enter
+// (Cmd/Ctrl/Shift+Enter belong to app shortcuts) do not open the row; one plain Enter does.
+#[test]
+fn only_a_plain_first_enter_opens_the_row_not_a_held_or_modified_one() {
+    every_window(false, false, |rt, _| {
+        tab_to_row(rt);
+        rt.repeat_key(KeyEvent { key: Key::Enter, mods: Default::default() });
+        settle(rt);
+        assert!(rt.state.conversations.get("tm_row").is_none(), "a held Enter's repeat opened the row");
+        rt.key(KeyEvent { key: Key::Enter, mods: rune::Mods { shift: true, ..Default::default() } });
+        settle(rt);
+        assert!(rt.state.conversations.get("tm_row").is_none(), "Shift+Enter opened the row");
+        press_key(rt, Key::Enter);
+        assert_eq!(rt.state.conversations["tm_row"].conversation_id.as_deref(), Some("row-actions"));
+    });
+}
+
+// Sidebar.tsx:911–923: the row is a <button> whose accessible name is the conversation's title.
+#[test]
+fn the_row_button_reads_as_its_conversation_title() {
+    every_window(false, false, |rt, _| {
+        let row = part(rt, ROW);
+        assert_eq!(row.label.as_deref(), Some(TITLE));
+    });
+}
