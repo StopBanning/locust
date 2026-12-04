@@ -4970,8 +4970,8 @@ apps/desktop/src/renderer/src/antigravity-rows-read-like-claude.test.ts	a refuse
 apps/desktop/src/renderer/src/antigravity-shows-remaining-not-used.test.tsx	uses consumption for bar width and warning tone, but names the remaining percentage	yes
 apps/desktop/src/renderer/src/antigravity-shows-remaining-not-used.test.tsx	does not carry an expired reading into the current warning	yes
 apps/desktop/src/renderer/src/antigravity-shows-remaining-not-used.test.tsx	leaves existing used readings unchanged	yes
-apps/desktop/src/renderer/src/apple-intelligence-runs-in-ask-only.test.ts	runs in Ask and Plan only, because it has no tools	no
-apps/desktop/src/renderer/src/apple-intelligence-runs-in-ask-only.test.ts	wears Apple’s logo, as every other agent wears its maker’s mark	no
+apps/desktop/src/renderer/src/apple-intelligence-runs-in-ask-only.test.ts	runs in Ask and Plan only, because it has no tools	yes
+apps/desktop/src/renderer/src/apple-intelligence-runs-in-ask-only.test.ts	wears Apple’s logo, as every other agent wears its maker’s mark	yes
 apps/desktop/src/renderer/src/approval-patch.test.ts	the live add (content, not a hunk; absolute path) becomes one ADDED file with one hunk	yes
 apps/desktop/src/renderer/src/approval-patch.test.ts	update, add, delete and move each keep their status and path	yes
 apps/desktop/src/renderer/src/ask-for-a-review-is-one-row.test.ts	folds several reviewers and the pair into one row that opens beside it	yes
@@ -6830,8 +6830,8 @@ apps/desktop/src/shared/a-run-started-for-a-teammate-is-theirs.test.ts	a route p
 apps/desktop/src/shared/a-run-started-for-a-teammate-is-theirs.test.ts	a pick made in some conversation of theirs does not (0.552)	yes
 apps/desktop/src/shared/a-run-started-for-a-teammate-is-theirs.test.ts	a teammate who has never run takes the composer's route, mode and effort, under their own id	yes
 apps/desktop/src/shared/a-run-started-for-a-teammate-is-theirs.test.ts	a saved route with no effort sends none, rather than the composer's	yes
-apps/desktop/src/shared/a-runnable-agent-is-never-planned.test.ts	gives every runtime the host runs a row of its own, never the planned default	no
-apps/desktop/src/shared/a-runnable-agent-is-never-planned.test.ts	lists Apple Intelligence as live	no
+apps/desktop/src/shared/a-runnable-agent-is-never-planned.test.ts	gives every runtime the host runs a row of its own, never the planned default	yes
+apps/desktop/src/shared/a-runnable-agent-is-never-planned.test.ts	lists Apple Intelligence as live	yes
 apps/desktop/src/shared/a-tag-quoted-in-code-swallows-nothing.test.ts	keeps every word of the reply, and takes off only the real block	yes
 apps/desktop/src/shared/a-tag-quoted-in-code-swallows-nothing.test.ts	finds the real block after a quoted one	yes
 apps/desktop/src/shared/a-tag-quoted-in-code-swallows-nothing.test.ts	draws Ghost's file, outside its folder, and leaves the folder rule to the host (0.516)	yes
