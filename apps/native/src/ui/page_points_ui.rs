@@ -53,24 +53,6 @@ pub(super) fn control_of(host: &crate::browser::Host, s: &State) -> PointControl
     browser_point_control(host.refusal.as_deref(), blocked, s.page_points.waiting.is_some(), page.is_some())
 }
 
-/// The browser panel's point button: its name is what it would do, or why it cannot.
-pub(super) fn point_button(c: PointControl, p: &Palette) -> El {
-    let mut button = el()
-        .key("browser-point")
-        .role("button")
-        .label(c.label.clone())
-        .shortcut_hint(BROWSER_POINT_KEYS)
-        .disabled(c.disabled)
-        .child(text(if c.sentence { c.label.clone() } else if c.pressed { "Stop pointing".into() } else { "Point".into() }).font(type_::LABEL).color(if c.disabled { p.muted } else if c.pressed { p.green } else { p.secondary }));
-    if c.pressed {
-        button = button.checked(true);
-    }
-    if !c.disabled {
-        button = button.on_press(toggle);
-    }
-    button
-}
-
 /// Starts a pick in the open tab, or lets the running one go.
 pub(super) fn toggle(s: &mut State) {
     if let Some((_, _, tab)) = &s.page_points.waiting {
