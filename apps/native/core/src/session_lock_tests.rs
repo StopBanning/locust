@@ -383,3 +383,403 @@ fn at_start_answers_as_electrons_start_does() {
     assert!(notes[0].1.ends_with("), so this turn ran without it."));
 }
 
+
+/// The engine's own turns (native.rs `send_from`), against Electron's a-session-is-resumed-by-one-locust-at-a-time.test.ts
+/// on main: a follow-up resumes its runtime session only when no other Locust is running it. The fake app-server
+/// (scripts/fixtures/m1-app-server.py) stands in for Codex; the conversation is Electron's, resuming `thread_fake`.
+mod engine {
+    use super::*;
+    use crate::engine::Teammate;
+    use crate::native::{self, hooks as engine_hooks};
+    use crate::store::Store;
+    use std::time::Duration;
+
+    /// The Rust app's own turns, as this test's seams see them: pid 100, the clock at T0.
+    const OWN: i64 = 100;
+    /// The other app's process, holding the conversation's session.
+    const OTHER: i64 = 60050;
+    const THREAD: &str = "thread_fake";
+
+    struct Temp(PathBuf);
+    impl Temp {
+        fn new() -> Self {
+            let p = root();
+            let path = p.0.clone();
+            std::mem::forget(p);
+            std::fs::create_dir_all(path.join("electron/mission-ledger")).unwrap();
+            std::fs::create_dir_all(path.join("work")).unwrap();
+            Self(path)
+        }
+        fn store(&self) -> Store {
+            Store::new(self.0.join("native"), self.0.join("electron")).unwrap()
+        }
+        /// session-locks beside the store's own folder, as the app's default puts it.
+        fn locks(&self) -> PathBuf {
+            default_lock_root(&self.0.join("native"))
+        }
+        fn lock(&self) -> PathBuf {
+            self.locks().join(lock_name("codex", THREAD))
+        }
+        fn listed(&self) -> Vec<String> {
+            let mut v: Vec<String> = std::fs::read_dir(self.locks())
+                .map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+                .unwrap_or_default();
+            v.sort();
+            v
+        }
+        /// The Electron conversation a follow-up continues: one finished Codex turn on `thread_fake`, ending on `said`.
+        fn electron_turn(&self, id: &str, said: &str) {
+            let ev = |seq: u32, kind: &str, payload: Value| {
+                json!({"schemaVersion":27,"recordType":"mission.event","ledgerSequence":seq + 1,"occurredAt":"2026-11-01T00:00:01.000Z",
+                    "event":{"id":format!("e{seq}"),"runId":"run_prior","missionId":id,"sequence":seq,"occurredAt":"2026-11-01T00:00:01.000Z","sourceAdapter":"codex","type":kind,"payload":payload}})
+            };
+            let lines = [
+                json!({"schemaVersion":27,"recordType":"mission.created","ledgerSequence":1,"occurredAt":"2026-11-01T00:00:00.000Z","metadata":{"missionId":id,"prompt":"Earlier question","runtime":"codex","model":"synthetic-model","createdAt":"2026-11-01T00:00:00.000Z"}}),
+                ev(1, "run.started", json!({"runtimeThreadId": THREAD})),
+                ev(2, "message.delta", json!({"itemId": "m", "operation": "replace", "text": said, "final": true})),
+                ev(3, "run.completed", json!({"runtimeThreadId": THREAD})),
+            ];
+            let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+            let path = self.0.join("electron/mission-ledger").join(format!("{id}.jsonl"));
+            std::fs::write(&path, text).unwrap();
+            let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+            std::fs::File::options().write(true).open(&path).unwrap().set_modified(old).unwrap();
+        }
+        fn ledgers(&self) -> Vec<PathBuf> {
+            let mut v: Vec<PathBuf> = std::fs::read_dir(self.store().ledger_dir().unwrap())
+                .map(|d| d.flatten().map(|e| e.path()).collect())
+                .unwrap_or_default();
+            v.sort();
+            v
+        }
+    }
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The engine over the temp store with the fake, and this test's lock seams over the store's lock folder.
+    struct Using {
+        _locks: hooks::Using,
+        _engine: engine_hooks::Guard,
+    }
+    fn using(t: &Temp, scenario: &str, alive: impl Fn(i64) -> bool + Send + Sync + 'static, root: Option<PathBuf>) -> Using {
+        let engine = engine_hooks::install(t.store(), fake(scenario));
+        let s = Seams {
+            root: root.unwrap_or_else(|| t.locks()),
+            pid: OWN,
+            app: App::Native,
+            alive: Arc::new(alive),
+            ..seams(&t.0)
+        };
+        Using { _locks: hooks::using(s), _engine: engine }
+    }
+    fn fake(scenario: &str) -> Option<(PathBuf, Vec<String>)> {
+        Some((
+            PathBuf::from("python3"),
+            vec![concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/fixtures/m1-app-server.py").into(), scenario.into()],
+        ))
+    }
+    fn codex(t: &Temp) -> Teammate {
+        Teammate {
+            id: "tm_codec".into(),
+            name: "Codec".into(),
+            role: "Code & Migrations".into(),
+            runtime: Some("codex".into()),
+            model: Some("synthetic-model".into()),
+            account: None,
+            busy: false,
+            runs_in: "ask".into(),
+            folder: Some(t.0.join("work").to_string_lossy().into()),
+        }
+    }
+    /// What the fake answers a resumed turn for (m1-app-server.py `PROMPT`): any other prompt fails its turn.
+    fn job(t: &Temp, conversation: &str, prompt: &str) -> native::Send {
+        native::Send {
+            teammate: codex(t),
+            conversation: Some(conversation.into()),
+            prompt: prompt.into(),
+            model: Some("synthetic-model".into()),
+            effort: None,
+        }
+    }
+    fn wait(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + crate::load_waits::UNDER_LOAD;
+        while !done() {
+            assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    fn finished(id: &str) {
+        wait("the turn to end", || !native::owns(id));
+    }
+    fn records(path: &Path) -> Vec<Value> {
+        std::fs::read_to_string(path).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+    /// The run's own event types: the host's notes after its end (observed edits, start timing) left out, as
+    /// native/tests.rs `kinds` does.
+    fn kinds(path: &Path) -> Vec<String> {
+        records(path)
+            .iter()
+            .filter(|r| r["event"]["payload"]["toolKind"] != "observed_edit")
+            .filter(|r| r["event"]["payload"]["code"] != "host.start-timing")
+            .filter_map(|r| r["event"]["type"].as_str().map(str::to_owned))
+            .collect()
+    }
+    fn lock_notes(path: &Path) -> Vec<(String, String)> {
+        records(path)
+            .iter()
+            .map(|r| &r["event"])
+            .filter(|e| e["type"] == "adapter.diagnostic" && e["payload"]["code"].as_str().is_some_and(|c| c.starts_with("host.session_lock")))
+            .map(|e| (e["payload"]["code"].as_str().unwrap().to_owned(), e["payload"]["message"].as_str().unwrap().to_owned()))
+            .collect()
+    }
+    /// A lock held by `app` at `pid`, as that app writes it.
+    fn held_by_other(t: &Temp, pid: i64, app: App, mission: &str) -> String {
+        let text = Body {
+            runtime: "codex".into(),
+            session_id: THREAD.into(),
+            pid,
+            app,
+            mission_id: mission.into(),
+            taken_at: iso(T0),
+            beat_at: Some(iso(T0)),
+        }
+        .to_text();
+        std::fs::create_dir_all(t.locks()).unwrap();
+        std::fs::write(t.lock(), &text).unwrap();
+        text
+    }
+    fn on_disk_lock(t: &Temp) -> Option<Body> {
+        std::fs::read_to_string(t.lock()).ok().as_deref().and_then(parse)
+    }
+
+    // case: refuses a follow-up while the other app runs its session: nothing recorded, spawned or queued
+    #[test]
+    fn refuses_a_follow_up_while_the_other_app_runs_its_session() {
+        let t = Temp::new();
+        t.electron_turn("root_held", "Done.");
+        let theirs = held_by_other(&t, OTHER, App::Electron, "mission_electron");
+        let _u = using(&t, "resume", |_| true, None);
+        let refused = native::send(job(&t, "root_held", "Restart it now (I restart from the Mac). Continue with that.")).unwrap_err();
+        // The other app's words, never this app's busy words: the window's queue and the relay keep a message that is
+        // refused as "already running", and a kept answer would go to the agent again after the other app acted on it.
+        assert_eq!(refused, held_by(App::Electron));
+        assert!(!refused.contains("already running") && !refused.contains("already active"));
+        assert!(t.ledgers().is_empty(), "nothing recorded, so nothing spawned");
+        assert!(!native::owns("root_held"));
+        // Nothing waits to go later: neither the window's queue nor the apps' queue has a file.
+        let store = t.store();
+        assert!(!store.queued_messages_path().unwrap().exists());
+        assert!(!store.root().join("app-queued-messages.json").exists());
+        // The other app's lock is untouched.
+        assert_eq!(t.listed(), [lock_name("codex", THREAD)]);
+        assert_eq!(std::fs::read_to_string(t.lock()).unwrap(), theirs);
+    }
+
+    /// The same, held by this app's own other process: the busy words its queues keep a message on, nothing recorded.
+    #[test]
+    fn a_follow_up_its_own_app_holds_gets_the_busy_words_its_queue_waits_on() {
+        let t = Temp::new();
+        t.electron_turn("root_own", "Done.");
+        let ours = held_by_other(&t, OWN, App::Native, "mission_native_other_window");
+        let _u = using(&t, "resume", |_| true, None);
+        let refused = native::send(job(&t, "root_own", "Synthetic follow-up")).unwrap_err();
+        assert_eq!(refused, OWN_BUSY);
+        assert!(refused.contains("already running"), "the window's composer and the relay keep it waiting");
+        assert!(t.ledgers().is_empty());
+        assert_eq!(std::fs::read_to_string(t.lock()).unwrap(), ours);
+    }
+
+    // case: takes the lock for its own run, and lets it go when the run ends
+    #[test]
+    fn takes_the_lock_for_its_own_run_and_lets_it_go_when_the_run_ends() {
+        let t = Temp::new();
+        t.electron_turn("root_mine", "Done.");
+        let _u = using(&t, "resume", |_| true, None);
+        engine_hooks::HOLD_WIND_DOWN.store(true, Ordering::SeqCst);
+        crate::invariants::lock(&engine_hooks::AT_WIND_DOWN).clear();
+        let let_go = Defer(|| engine_hooks::HOLD_WIND_DOWN.store(false, Ordering::SeqCst));
+        native::send(job(&t, "root_mine", "Synthetic follow-up")).unwrap();
+        wait("the run's end", || !crate::invariants::lock(&engine_hooks::AT_WIND_DOWN).is_empty());
+        let mission = crate::invariants::lock(&engine_hooks::AT_WIND_DOWN)[0].clone();
+        // Its whole run held it: the record is written, the turn still this window's.
+        let held = on_disk_lock(&t).expect("held while the turn is this window's");
+        assert_eq!((held.pid, held.app, held.mission_id.as_str()), (OWN, App::Native, mission.as_str()));
+        assert_eq!(kinds(&t.ledgers()[0]).last().map(String::as_str), Some("run.completed"));
+        // The other app, asking now, would be refused.
+        let other = Seams { pid: OTHER, app: App::Electron, root: t.locks(), ..seams(&t.0) };
+        let (holder, own) = refused(take(&other, "codex", THREAD, "mission_electron"));
+        assert!(!own && holder.mission_id == mission);
+        drop(let_go);
+        finished("root_mine");
+        wait("the lock to go", || t.listed().is_empty());
+        assert!(lock_notes(&t.ledgers()[0]).is_empty(), "a lock taken free leaves no note");
+    }
+
+    // case: takes over a lock the other app left when it quit, and starts
+    #[test]
+    fn takes_over_a_lock_the_other_app_left_when_it_quit_and_starts() {
+        let t = Temp::new();
+        t.electron_turn("root_left", "Done.");
+        held_by_other(&t, OTHER, App::Electron, "mission_electron_quit");
+        let _u = using(&t, "resume", |pid| pid != OTHER, None);
+        native::send(job(&t, "root_left", "Synthetic follow-up")).unwrap();
+        finished("root_left");
+        let child = &t.ledgers()[0];
+        assert_eq!(kinds(child).last().map(String::as_str), Some("run.completed"));
+        // The switch is in the turn's record (AGENTS.md), under a host code Runtime notices never show.
+        assert_eq!(
+            lock_notes(child),
+            [("host.session_lock.taken_over".to_owned(), "Took over the session lock left by Locust (mission_electron_quit), whose run had ended.".to_owned())]
+        );
+        let note = records(child).into_iter().find(|r| r["event"]["payload"]["code"] == "host.session_lock.taken_over").unwrap();
+        assert_eq!(note["event"]["payload"], note_payload("host.session_lock.taken_over", "Took over the session lock left by Locust (mission_electron_quit), whose run had ended."));
+        let first_event = records(child).into_iter().find(|r| r["recordType"] == "mission.event").unwrap();
+        assert_eq!(first_event["event"]["payload"]["code"], "host.session_lock.taken_over", "first in the turn's record");
+        wait("the lock to go", || t.listed().is_empty());
+    }
+
+    /// The same for a pid the other app held that is now another program's (session-lock.ts `processIsLocust`).
+    #[test]
+    fn a_lock_whose_pid_is_now_another_program_is_taken_over() {
+        let t = Temp::new();
+        t.electron_turn("root_reused", "Done.");
+        held_by_other(&t, OTHER, App::Electron, "mission_electron_reused");
+        let engine = engine_hooks::install(t.store(), fake("resume"));
+        let s = Seams { root: t.locks(), pid: OWN, app: App::Native, is_locust: Arc::new(|pid| pid != OTHER), ..seams(&t.0) };
+        let locks = hooks::using(s);
+        native::send(job(&t, "root_reused", "Synthetic follow-up")).unwrap();
+        finished("root_reused");
+        assert_eq!(lock_notes(&t.ledgers()[0]).iter().map(|n| n.0.as_str()).collect::<Vec<_>>(), ["host.session_lock.taken_over"]);
+        drop(locks);
+        drop(engine);
+    }
+
+    // case: runs unlocked when the lock folder cannot be written, and records why
+    #[test]
+    fn runs_unlocked_when_the_lock_folder_cannot_be_written_and_records_why() {
+        let t = Temp::new();
+        t.electron_turn("root_unlocked", "Done.");
+        let blocker = t.0.join("not-a-folder");
+        std::fs::write(&blocker, "x").unwrap();
+        let _u = using(&t, "resume", |_| true, Some(blocker.join("session-locks")));
+        native::send(job(&t, "root_unlocked", "Synthetic follow-up")).unwrap();
+        finished("root_unlocked");
+        let child = &t.ledgers()[0];
+        assert_eq!(kinds(child).last().map(String::as_str), Some("run.completed"));
+        let notes = lock_notes(child);
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].0, "host.session_lock.unavailable");
+        assert!(notes[0].1.starts_with("The session lock could not be used (") && notes[0].1.ends_with("), so this turn ran without it."));
+    }
+
+    // case: lets the lock go when the start fails after taking it, so the next send is not refused
+    #[test]
+    fn lets_the_lock_go_when_the_start_fails_after_taking_it() {
+        let t = Temp::new();
+        t.electron_turn("root_unrecorded", "Done.");
+        let _u = using(&t, "resume", |_| true, None);
+        // The turn's record cannot be made: its folder is a file.
+        let ledger_dir = t.store().ledger_dir().unwrap();
+        std::fs::create_dir_all(ledger_dir.parent().unwrap()).unwrap();
+        std::fs::write(&ledger_dir, "x").unwrap();
+        let failed = native::send(job(&t, "root_unrecorded", "Synthetic follow-up")).unwrap_err();
+        assert!(failed.contains("Locust"), "the record could not be made: {failed}");
+        assert!(!native::owns("root_unrecorded"));
+        assert!(t.listed().is_empty(), "let go: {:?}", t.listed());
+        std::fs::remove_file(&ledger_dir).unwrap();
+        native::send(job(&t, "root_unrecorded", "Synthetic follow-up")).unwrap();
+        finished("root_unrecorded");
+        assert_eq!(kinds(&t.ledgers()[0]).last().map(String::as_str), Some("run.completed"));
+    }
+
+    /// A run that fails lets its lock go, and the next send takes it (codex-mission.ts clearActive on every end).
+    #[test]
+    fn a_run_that_fails_lets_the_lock_go_and_the_next_send_takes_it() {
+        let t = Temp::new();
+        t.electron_turn("root_fails", "Done.");
+        let _u = using(&t, "resume-refused", |_| true, None);
+        native::send(job(&t, "root_fails", "Synthetic follow-up")).unwrap();
+        finished("root_fails");
+        assert_eq!(kinds(&t.ledgers()[0]).last().map(String::as_str), Some("run.failed"));
+        wait("the lock to go", || t.listed().is_empty());
+        *crate::invariants::lock(&engine_hooks::STATE) = (Some(t.store()), fake("resume"));
+        native::send(job(&t, "root_fails", "Synthetic follow-up")).unwrap();
+        finished("root_fails");
+        assert!(t.ledgers().iter().any(|p| kinds(p).last().map(String::as_str) == Some("run.completed")));
+    }
+
+    /// A run the person stops lets its lock go, and the next send takes it.
+    #[test]
+    fn a_run_that_is_stopped_lets_the_lock_go_and_the_next_send_takes_it() {
+        let t = Temp::new();
+        t.electron_turn("root_stopped", "Done.");
+        let _u = using(&t, "resume-interrupt", |_| true, None);
+        native::send(job(&t, "root_stopped", "Synthetic follow-up")).unwrap();
+        wait("the turn to start", || t.ledgers().first().is_some_and(|p| kinds(p).iter().any(|k| k == "run.started")));
+        assert!(on_disk_lock(&t).is_some_and(|b| b.app == App::Native), "held while it runs");
+        // A second send in this process is refused as busy, and waits in the queue as any busy reply does.
+        assert!(native::send(job(&t, "root_stopped", "Synthetic follow-up")).unwrap_err().contains("already running"));
+        native::stop("root_stopped").unwrap();
+        finished("root_stopped");
+        assert_eq!(kinds(&t.ledgers()[0]).last().map(String::as_str), Some("run.cancelled"));
+        wait("the lock to go", || t.listed().is_empty());
+        *crate::invariants::lock(&engine_hooks::STATE) = (Some(t.store()), fake("resume"));
+        native::send(job(&t, "root_stopped", "Synthetic follow-up")).unwrap();
+        finished("root_stopped");
+        assert!(t.ledgers().iter().any(|p| kinds(p).last().map(String::as_str) == Some("run.completed")));
+    }
+
+    const QUESTION: &str = "Batch 8 is done.\n\n<locust-ask>\nShould I restart it now?\n- Restart it now :: I restart from the Mac\n- Wait for the review :: restart once it is in\n</locust-ask>";
+
+    /// A press on a question card counts as a send (door_tools.rs answer_question sends exactly what the card's press
+    /// sends): held by the other app, it is refused with its words, nothing starts and nothing is queued for later.
+    #[test]
+    fn a_decision_press_is_a_send_refused_while_the_other_app_runs_the_session() {
+        let t = Temp::new();
+        t.electron_turn("root_asked", QUESTION);
+        held_by_other(&t, OTHER, App::Electron, "mission_electron_answering");
+        let _u = using(&t, "resume", |_| true, None);
+        native::set_open_folder(&t.store(), &t.0.join("work")).unwrap();
+        let tools = crate::door::tools_over_seeing(t.store());
+        let pressed = tools.call("answer_question", &json!({"conversation_id": "root_asked", "choice": 1}));
+        assert!(pressed.is_error, "{}", pressed.text);
+        assert!(pressed.text.contains(held_by(App::Electron)), "{}", pressed.text);
+        assert!(t.ledgers().is_empty());
+        // An app's send_message is refused the same way, and nothing waits in the apps' queue.
+        let sent = tools.call("send_message", &json!({"conversation_id": "root_asked", "message": "Restart it now."}));
+        assert!(sent.is_error && sent.text.contains(held_by(App::Electron)), "{}", sent.text);
+        assert!(crate::app_queue::AppQueue::at(t.store().root()).list().unwrap().is_empty());
+        assert!(t.ledgers().is_empty());
+    }
+
+    /// The same press with the session free starts the turn and takes the lock.
+    #[test]
+    fn a_decision_press_with_the_session_free_takes_the_lock() {
+        let t = Temp::new();
+        t.electron_turn("root_free", QUESTION);
+        let _u = using(&t, "resume", |_| true, None);
+        engine_hooks::HOLD_WIND_DOWN.store(true, Ordering::SeqCst);
+        crate::invariants::lock(&engine_hooks::AT_WIND_DOWN).clear();
+        let let_go = Defer(|| engine_hooks::HOLD_WIND_DOWN.store(false, Ordering::SeqCst));
+        native::set_open_folder(&t.store(), &t.0.join("work")).unwrap();
+        let tools = crate::door::tools_over_seeing(t.store());
+        let pressed = tools.call("answer_question", &json!({"conversation_id": "root_free", "choice": 1}));
+        assert!(!pressed.is_error, "{}", pressed.text);
+        wait("the run's end", || !crate::invariants::lock(&engine_hooks::AT_WIND_DOWN).is_empty());
+        assert!(on_disk_lock(&t).is_some_and(|b| b.app == App::Native && b.pid == OWN));
+        drop(let_go);
+        finished("root_free");
+        wait("the lock to go", || t.listed().is_empty());
+    }
+
+    /// Runs its closure when dropped, so a failed assertion still lets a held wind-down go.
+    struct Defer<F: FnMut()>(F);
+    impl<F: FnMut()> Drop for Defer<F> {
+        fn drop(&mut self) {
+            (self.0)();
+        }
+    }
+}
