@@ -194,3 +194,128 @@ fn watching_a_running_turn_does_not_draw_an_idle_metal_disc() {
         assert!(!send.focusable, "watching never invents a Stop action");
     });
 }
+
+
+/// The send ring the compositor will paint, as it reads it: the `send-metal` effect slot's data.
+fn send_metal_slot(rt: &rune::Runtime<State>) -> Option<[f32; 4]> {
+    rt.instances.iter().enumerate()
+        .find(|(n, i)| i.params[1] == rune::render::KIND_EFFECT
+            && rt.marks.get(*n).copied() == Some(crate::look::send_metal::SEND_METAL_MARK))
+        .map(|(_, i)| i.uv)
+}
+
+fn marked(mut s: State) -> rune::Runtime<State> {
+    s.demo = false;
+    let mut rt = window(s);
+    rt.track_marks = true;
+    settle(&mut rt);
+    rt
+}
+
+fn ready() -> State {
+    let mut s = state("Send now");
+    s.selected_ready = true;
+    s.route_can_run = true;
+    s.nothing_installed = false;
+    s
+}
+
+// Composer.tsx:2383 wraps Send in `<MetalSend>` empty or typed; MetalSend.tsx draws `<MetalFx variant="circle">`
+// around the button. The 4 Dec side-by-side: Electron's chrome ring, the Rust window's flat grey circle.
+fn wears_the_ring(name: &str, mut s: State) {
+    s.settings_panel.settings.metal = "silver".into();
+    let rt = marked(s);
+    let slot = send_metal_slot(&rt).unwrap_or_else(|| panic!("{name}: no metal ring"));
+    assert_eq!(slot[0], crate::look::send_metal::metal_index("silver").unwrap(), "{name}");
+    assert_eq!(element(&rt, "send-metal").rect, element(&rt, "send").rect, "{name}: the ring sits on the disc");
+}
+
+#[test]
+fn empty_send_wears_the_metal_ring() {
+    wears_the_ring("empty", state(""));
+}
+
+#[test]
+fn typed_send_wears_the_metal_ring() {
+    wears_the_ring("typed", ready());
+}
+
+#[test]
+fn the_ring_carries_the_chosen_metal_and_strength() {
+    let mut s = state("");
+    s.settings_panel.settings.metal = "gold".into();
+    s.settings_panel.settings.metal_strength = "strong".into();
+    let slot = send_metal_slot(&marked(s)).expect("ring");
+    assert_eq!(slot[0], crate::look::send_metal::metal_index("gold").unwrap());
+    assert_eq!(slot[3], crate::look::send_metal::strength_value("strong"));
+}
+
+// MetalSend.tsx:272 (off: the plain button) and Composer.tsx's comment: "The stop and queue variants above stay plain".
+#[test]
+fn off_and_stop_wear_no_ring() {
+    let mut off = ready();
+    off.settings_panel.settings.metal = "off".into();
+    assert!(send_metal_slot(&marked(off)).is_none(), "off");
+    let mut stop = running("");
+    stop.settings_panel.settings.metal = "silver".into();
+    let mut rt = window(stop);
+    rt.track_marks = true;
+    settle(&mut rt);
+    assert!(send_metal_slot(&rt).is_none(), "stop");
+}
+
+// MetalSend.tsx: hover wakes the metal (`onPointerEnter`), leaving puts it back to sleep; "Always on" never sleeps.
+#[test]
+fn pointing_at_send_wakes_the_metal_and_leaving_stills_it() {
+    let mut s = ready();
+    s.settings_panel.settings.metal = "silver".into();
+    s.settings_panel.settings.metal_motion = "hover".into();
+    let mut rt = marked(s);
+    assert_eq!(send_metal_slot(&rt).unwrap()[2], 0.0, "still at rest");
+    let [x, y, w, h] = element(&rt, "send").rect;
+    rt.pointer_move(x + w / 2.0, y + h / 2.0);
+    settle(&mut rt);
+    assert!(rt.state.send_metal_awake);
+    assert_eq!(send_metal_slot(&rt).unwrap()[2], 1.0, "flowing under the pointer");
+    rt.pointer_move(x - 200.0, y - 200.0);
+    settle(&mut rt);
+    assert_eq!(send_metal_slot(&rt).unwrap()[2], 0.0, "still again");
+
+    let mut always = ready();
+    always.settings_panel.settings.metal = "silver".into();
+    always.settings_panel.settings.metal_motion = "always".into();
+    assert_eq!(send_metal_slot(&marked(always)).unwrap()[2], 1.0, "Always on");
+}
+
+/// Shadows drawn on the message box, by kind: `(inset, outer)`.
+fn composer_shadows(liquid: bool, dark: bool) -> (usize, usize) {
+    let mut s = state("");
+    s.demo = false;
+    s.mac_glass = true;
+    s.appearance = Some(dark);
+    s.settings_panel.look = locust_core::workspace_settings::LookChoice::Liquid;
+    s.settings_panel.liquid_offered = liquid;
+    let rt = window(s);
+    let [x, y, w, h] = element(&rt, "composer-box").rect;
+    let k = 1.0;
+    let near = |i: &&rune::render::Instance| {
+        let [ix, iy, iw, _] = i.rect.map(|v| v / k);
+        ix < x + w && ix + iw > x && iy < y + h + 40.0 && iy > y - 40.0 && iw >= w * 0.9 && iw <= w + 80.0
+    };
+    let kind = |want: f32| rt.instances.iter().filter(|i| i.params[1] == want).filter(near).count();
+    (kind(rune::render::KIND_INSET), kind(rune::render::KIND_SHADOW))
+}
+
+// shell.css `:root[data-look='liquid'] .lc-composer__box`: `inset 0 0 0 0.5px var(--lc-liquid-rim), inset 0 1px 0
+// var(--lc-liquid-rim-top), 0 10px 30px rgba(0, 0, 0, 0.22)`. The 4 Dec side-by-side: Electron's box had its rim, the
+// Rust window's had none.
+#[test]
+fn the_message_box_wears_its_liquid_rim_and_shadow_only_in_liquid() {
+    let (liquid_inset, liquid_outer) = composer_shadows(true, true);
+    let (plain_inset, plain_outer) = composer_shadows(false, true);
+    assert_eq!(liquid_inset, plain_inset + 2, "the rim and the top shine");
+    assert_eq!(liquid_outer, plain_outer + 1, "the shadow under the box");
+    let rule = css(":root[data-look='liquid'] .lc-composer__box");
+    assert!(rule.contains("inset 0 0 0 0.5px var(--lc-liquid-rim)") && rule.contains("0 10px 30px rgba(0, 0, 0, 0.22)"), "{rule}");
+    assert_eq!(crate::window_glass::LIQUID_COMPOSER_RIM, 0.5);
+}

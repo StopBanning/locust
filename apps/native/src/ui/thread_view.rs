@@ -311,7 +311,10 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             button = crate::look::stop_beam::wrap(button, mode, p.dark);
         } else if send_state == SendState::Idle && !turn_running(s) && s.settings_panel.settings.metal != "off" {
             // A running turn without a local Stop action keeps the plain disabled disc.
-            button = crate::look::controls::idle_send_metal_ground(&l, button);
+            button = with_send_metal(s, crate::look::controls::idle_send_metal_ground(&l, button), true, p.dark);
+        } else if send_state == SendState::Ready {
+            // Composer.tsx wraps Send in MetalSend whether or not there is something to send; Stop and Queue stay plain.
+            button = with_send_metal(s, button, false, p.dark);
         }
 
         let id = teammate.id.clone();
@@ -1050,7 +1053,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .children(crate::edit_message::line(s, p))
             .child(
                 // shell.css:25131: four pixels from the box to the row of quiet controls.
-                col().w_full().gap(4.0).child(crate::look::controls::composer_box(&l).key("composer-box")
+                col().w_full().gap(4.0).child(crate::window_glass::liquid_composer(s, p.dark, crate::look::controls::composer_box(&l)).key("composer-box")
                     // The + in a slot as tall as the send, so on the last line both share the line's centre.
                     .child(row().h(crate::look::controls::SEND_SIZE).center_y().child(plus_seat(s, &l)))
                     .child(composer)
@@ -2340,3 +2343,15 @@ mod thread_header_geometry_tests;
 #[cfg(test)]
 #[path = "composer_accessibility_tests.rs"]
 mod composer_accessibility_tests;
+
+/// The send button inside its metal ring (`MetalSend`): the ring flows while the pointer is on it, or always when
+/// Settings > Send button > When it moves is "Always on"; "Off" leaves the button as it is. `seated`: `button` is already
+/// the idle metal seat (`idle_send_metal_ground`), so the ring joins it rather than adding a box around it.
+fn with_send_metal(s: &State, button: El, seated: bool, dark: bool) -> El {
+    let settings = &s.settings_panel.settings;
+    let awake = s.send_metal_awake || settings.metal_motion == "always";
+    let Some(ring) = crate::look::send_metal::ring(&settings.metal, &settings.metal_strength, awake, dark) else { return button };
+    let size = crate::look::controls::SEND_SIZE;
+    let seat = if seated { button } else { row().key("send-metal-host").w(size).h(size).child(button) };
+    seat.on_hover_change(|s: &mut State, inside: bool, _tx: &mut Tx| s.send_metal_awake = inside).child(ring)
+}

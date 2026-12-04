@@ -4224,6 +4224,8 @@ fn main_window_look<S: 'static>(app: App<S>) -> App<S> {
     app.window_options(window_glass::window_options(std::env::consts::OS))
         .font_smoothing(crate::look::type_::SMOOTHING)
         .chrome(WINDOW_CHROME)
+        // The send button's metal ring is painted by this compositor; with no ring on screen it draws Rune's frame.
+        .compositor(crate::look::send_metal::SendMetal::default())
 }
 
 /// What `--scene NAME --snap` draws (main, above), rendered in-process for the picture tests (picture_tests.rs), with
