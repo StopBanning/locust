@@ -37,6 +37,8 @@ pub mod compose;
 pub mod dirs;
 pub mod drag_out;
 pub mod edit;
+mod textarea_resize;
+pub use textarea_resize::{VerticalTextarea, resize_textarea_vertical};
 pub mod el;
 pub mod file_dialog;
 pub mod growth;

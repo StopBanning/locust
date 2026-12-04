@@ -72,6 +72,7 @@ pub struct TextEdit {
     /// Mirrors the field's `El::single_line()`; the runtime sets it before each edit.
     line_mode: LineMode,
     length_limit: Option<LengthLimit>,
+    pub(crate) textarea_resize: Option<Box<crate::textarea_resize::TextareaResize>>,
     /// Formatting keys and rich paste are on (see [`TextEdit::rich`]).
     rich: bool,
     /// The mark kinds this field keeps, one bit per [`Mark::kind_order`]; `None` keeps all.
@@ -120,6 +121,7 @@ impl std::hash::Hash for TextEdit {
         self.secure.hash(h);
         self.revealed.hash(h);
         self.is_single_line().hash(h);
+        self.textarea_resize.as_ref().and_then(|r| r.height).map(f32::to_bits).hash(h);
     }
 }
 
@@ -171,6 +173,7 @@ impl TextEdit {
             revealed: false,
             line_mode: LineMode::Default,
             length_limit: None,
+            textarea_resize: None,
             rich: false,
             allowed_marks: None,
             allowed_blocks: None,

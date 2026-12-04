@@ -101,6 +101,10 @@ Run Rune's tests in the copy with `cargo test -p rune --lib system_material` fro
 - Job 74: `El::shrink_weight` passes a numeric CSS shrink factor to Taffy without changing
   the existing `shrink()` weight. Tested in Locust Native's `rune_flex_shrink_weight`.
 
+- Job 74: vertical textarea grip, measured against Chromium 152's native used-size behavior.
+  A mounted editor keeps the height independently of its text or focus. Verified through
+  Locust Native's rune_vertical_textarea integration target.
+
 The two notes below were written for the first
 two; the later ones are additive in the same way.
 
