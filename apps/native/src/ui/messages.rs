@@ -140,6 +140,9 @@ fn cloud_places(s: &State) -> CloudPlaces {
     })
 }
 
+#[path = "cloud_turn.rs"]
+mod cloud_turn;
+
 fn cloud_marker(place: &locust_core::cloud_turns::CloudPlace, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let which = place.branch.as_ref().map_or_else(
@@ -284,8 +287,8 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
     let cloud_readout = |ui: usize| {
         let metas = &s.ledger.as_ref()?.snapshot.turn_metas;
         let mission = &metas.get(person_turn_at(metas, ui)?)?.mission_id;
-        let words = cloud_places.get(mission)?.ended_note.as_deref()?;
-        Some(thread_note(words, p).key(format!("cloud-readout-{mission}")))
+        cloud_places.get(mission)?;
+        cloud_turn::in_thread(s, mission, p)
     };
     let self_teammate_id = selected_conversation(s).map(|(t, _)| t.id.as_str()).unwrap_or("");
     let peer_turns = s.ledger.as_ref().map(|pane| pane.snapshot.turn_metas.iter()
