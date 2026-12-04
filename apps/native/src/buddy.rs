@@ -15,7 +15,7 @@ use locust_core::buddy::{
     Board, Bubble, BuddySettings, BuddyState, Change, Key, StartError, SWEEP_EVERY_MS,
 };
 use locust_core::login_item::{HostLoginItemSettings, LoginItem, LoginItemHost, LoginItemQuery};
-use locust_core::pet_motion::{pet_cell_at, pet_cell_on, pet_next_change_on, pet_state_for, PetCell};
+use locust_core::pet_motion::{pet_cell_on, pet_next_change_on, pet_state_for, PetCell};
 use crate::buddy_open;
 use crate::look::bot_stage::BotStage;
 use crate::buddy_dot::{dot_colour, dot_menu_named, dot_picked, dot_tooltip, DotEffect, DotHost, DotItem};
@@ -451,9 +451,10 @@ pub fn face_for(state: BuddyState) -> FaceActivity {
     }
 }
 
-/// The pet's cell `elapsed_ms` after the board's top state became `state`, on a sheet of `rows` rows.
+/// The pet's cell `elapsed_ms` after the board's top state became `state`, on an 8-wide sheet of `rows` rows.
+#[cfg(test)]
 pub fn pet_cell(state: BuddyState, elapsed_ms: f64, rows: u8, still: bool) -> PetCell {
-    pet_cell_at(pet_state_for(face_for(state)), elapsed_ms, rows, still)
+    locust_core::pet_motion::pet_cell_at(pet_state_for(face_for(state)), elapsed_ms, rows, still)
 }
 
 /// Applies one hook post. A change worth a bubble pops one, unless it is quiet; it is said aloud only when that is
