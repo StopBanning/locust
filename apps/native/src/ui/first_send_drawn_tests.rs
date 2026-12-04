@@ -88,7 +88,7 @@ fn shows_the_sent_turn(rt: &Runtime<State>, words: &str) {
     assert_eq!(label.and_then(|e| e.text.or(e.label)).as_deref(), Some("Starting\u{2026}"), "App.tsx:5871 `phase: 'starting'`");
 }
 
-// case: the first send in a fresh conversation draws the person's message at once, not the welcome's "Connect a runtime" line
+// No Electron test names this; it is the live drive's fault (round 28), held to App.tsx:5871-5885 and App.tsx:9952.
 #[test]
 fn the_first_send_from_the_box_draws_the_message_at_once_and_never_says_connect_a_runtime() {
     assert!(APP_TSX.contains("setRuns((current) => withNewRun(current, key, starting))\n    setShownKey(key)"));

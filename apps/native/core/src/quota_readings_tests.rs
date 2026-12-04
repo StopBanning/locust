@@ -120,7 +120,7 @@ fn a_limit_reached_among_the_readings_is_said() {
     assert_eq!(notices(&t), Vec::<String>::new());
 }
 
-// case: takes nothing else with it: another host note is still said
+// The case "takes nothing else with it" is thread_view_tests.rs:515's; this holds it for a reading in a turn with work.
 #[test]
 fn leaving_the_readings_out_takes_no_other_remark_with_them() {
     // missionView.ts:3857 breaks for a reading only: the runtime's other remarks still reach the fold's foot.
