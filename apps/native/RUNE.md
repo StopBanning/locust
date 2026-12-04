@@ -94,6 +94,10 @@ Run Rune's tests in the copy with `cargo test -p rune --lib system_material` fro
 - Composer outlines use opt-in hover and focus-within paint. The hover ring takes no layout
   space, and a separate glow sits behind the focused edge. Existing outlines keep their behavior.
 
+- Job 74: opt-in `TextEdit::html_input_max_length` for the Electron 44.7 plain input's
+  UTF-16 insertion and selection behavior. `TextEdit::max_utf16` keeps its existing budget.
+  Tested through Locust Native's `rune_html_input_max_length` integration target.
+
 The two notes below were written for the first
 two; the later ones are additive in the same way.
 
