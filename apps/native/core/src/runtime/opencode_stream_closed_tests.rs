@@ -120,8 +120,10 @@ class H(BaseHTTPRequestHandler):
             return self.answer({'id': SESSION})
         if path.endswith('/prompt_async') or path.endswith('/command'):
             prompted.set()
-            if S.get('prompt_gate') == 'status':
-                status_asked.wait(600)
+            # The receipt is held until the run asks the session's status. A run that waits for the receipt before it
+            # asks anything never asks, so after a while the message is refused, and that run fails.
+            if S.get('prompt_gate') == 'status' and not status_asked.wait(20):
+                return self.answer({'http': 500})
             return self.answer({'http': 200})
         if path.endswith('/abort'):
             return self.answer(S.get('abort', {'http': 200}))
