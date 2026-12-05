@@ -238,6 +238,7 @@ impl Renderer {
         }
         let has_layers = self.uploads.has_layers;
         self.prepare_layers(device, queue, if has_layers { instances } else { &[] }, viewport);
+        self.prepare_glyph_bands(device, instances);
         self.sync_resident_caches(&mut atlas.resident_caches);
         if self.effects.iter().any(|(_, i)| i.params[0] != 0.0 || i.params[1] == KIND_BACKDROP_BLUR) {
             self.ensure_backdrop(device, self.format, viewport);

@@ -1,10 +1,9 @@
 //! A WORKING ROW SHIMMERS, AS CLAUDE CODE'S DOES (Electron 0.839, shell.css `.lc-conv__title.is-working`). Colin,
 //! 2026-10-28: a turning mark on every running row was "too distracting" with many chats going; a light band passes
-//! slowly through the title instead. Electron clips a 250%-wide gradient to the glyphs and slides it with CSS; Rune
-//! has no text clip, so each character takes the gradient's value at its place, which is the same band at a
-//! character's grain.
+//! slowly through the title instead. Electron clips a 250%-wide gradient to the glyphs; Rune applies
+//! the same moving band at the glyph mask, not at a character index.
 
-use rune::{Color, Span};
+use rune::Color;
 
 /// One pass of the band (`animation: lc-shimmer 2s linear infinite`).
 pub(crate) const PASS_SECONDS: f64 = 2.0;
@@ -93,6 +92,7 @@ pub(crate) fn next_step_wake(now: f64, asked: &mut Option<i64>) -> Option<std::t
 }
 
 /// The gradient at `u` across its image (`dim 0%, dim 32%, primary 50%, dim 68%, dim 100%`).
+#[cfg(test)]
 fn gradient(u: f64) -> f32 {
     let off = (u - 0.5).abs();
     if off >= 0.18 {
@@ -105,50 +105,35 @@ fn gradient(u: f64) -> f32 {
 /// How bright the title is at `x` (0 its left edge, 1 its right) `seconds` into the shimmer. The image is 250% of
 /// the title (`background-size: 250% 100%`) and its position runs from 100% to 0% (`lc-shimmer`), so the band enters
 /// on the left and leaves on the right.
+#[cfg(test)]
 pub(crate) fn brightness_at(x: f64, seconds: f64) -> f32 {
     let position = 1.0 - (seconds / PASS_SECONDS).rem_euclid(1.0);
     gradient((x + 1.5 * position) / 2.5)
 }
 
-/// The title's characters, each in the theme's text at the band's brightness where it stands.
-pub(crate) fn spans(title: &str, seconds: f64, ink: Color) -> Vec<Span> {
-    let count = title.chars().count().max(1) as f64;
-    title
-        .char_indices()
-        .enumerate()
-        .map(|(i, (at, ch))| {
-            let x = (i as f64 + 0.5) / count;
-            Span::new(at, at + ch.len_utf8()).color(ink.alpha(ink.a * brightness_at(x, seconds)))
-        })
-        .collect()
+/// Where CSS puts the gradient peak in element coordinates. While the background-position
+/// percentage drops from 100% to zero, its offset is multiplied by the excess image width.
+fn peak(image: f64, pass: f64, seconds: f64) -> f32 {
+    let position = 1.0 - (seconds / pass).rem_euclid(1.0);
+    (image * 0.5 - (image - 1.0) * position) as f32
 }
 
-/// A working title: the band at `seconds` on the window's own clock (its poll's `now`, the same for every working row
-/// in that window), or for a person who asked for less motion the theme's text standing still
-/// (`@media (prefers-reduced-motion: reduce)`: `animation: none; color: var(--lc-text-primary)`). The window's clock,
-/// not the wall clock: a snap at one second shows the band where one second puts it, however fast the frames before it
-/// were drawn (the picture tests once had to leave the shimmering title out, harden-1).
+/// The running title uses one clipped fill (shell.css:20020–20028). Reduced motion restores
+/// solid text. The caller supplies the window's stepped clock, never wall time.
 pub(crate) fn title(words: &str, ink: Color, reduced: bool, seconds: f64) -> rune::El {
-    rune::text(words.to_owned()).color(element_ink(ink, reduced)).spans(title_spans(words, ink, reduced, seconds))
+    let text = rune::text(words.to_owned()).color(element_ink(ink, reduced));
+    if reduced { text } else { text.text_gradient_band(peak(2.5, PASS_SECONDS, seconds), 2.5 * 0.18, ink, false) }
 }
 
-/// The element's own colour, which paints what the spans do not cover: the "…" a long title is cut with is the grey
-/// the band passes over, as Electron's clip paints it, and the theme's text when it stands still.
-pub(crate) fn element_ink(ink: Color, reduced: bool) -> Color {
+fn element_ink(ink: Color, reduced: bool) -> Color {
     if reduced { ink } else { ink.alpha(ink.a * DIM) }
-}
-
-/// The spans a working title wears: none (the plain text) under less motion, else the band at `seconds`.
-pub(crate) fn title_spans(words: &str, ink: Color, reduced: bool, seconds: f64) -> Vec<Span> {
-    if reduced { Vec::new() } else { spans(words, seconds, ink) }
 }
 
 // ---- THE LIVE WORD'S SWEEP (Electron shell.css `.lc-sweep`, ported from libraries.dev's `.t-shimmer`) -------------
 //
 // A solid word with a highlight passing over it: the word is painted in the muted grey and stays painted, and only an
-// overlay drawn from its own text is clipped to a moving gradient (`content: attr(data-text)`). Anything that stops the
-// overlay leaves the word, never a blank. Rune has no text clip, so each character takes the overlay's value at its
-// place, mixed over the word's grey.
+// overlay drawn from its own text is clipped to a moving gradient (`content: attr(data-text)`). The overlay is
+// a second paint of the same glyph mask; stopping it leaves the already painted word intact.
 
 /// The overlay image is four widths of the word (`background-size: 400% 100%`).
 pub(crate) const SWEEP_IMAGE: f64 = 4.0;
@@ -157,6 +142,7 @@ pub(crate) const SWEEP_SECONDS: f64 = 2.0;
 
 /// The overlay's gradient at `u` across its image (`transparent 0%, transparent 40%, name 50%, transparent 60%,
 /// transparent 100%`): 0 is none of the highlight, 1 all of it.
+#[cfg(test)]
 fn sweep_gradient(u: f64) -> f32 {
     let off = (u - 0.5).abs();
     if off >= 0.1 { 0.0 } else { (1.0 - off / 0.1) as f32 }
@@ -164,36 +150,24 @@ fn sweep_gradient(u: f64) -> f32 {
 
 /// How much highlight is over the word at `x` (0 its left edge, 1 its right) `seconds` in. The position runs from 100%
 /// to 0% (`@keyframes lc-sweep`), so the band enters on the left and leaves on the right.
+#[cfg(test)]
 pub(crate) fn sweep_at(x: f64, seconds: f64) -> f32 {
     let position = 1.0 - (seconds / SWEEP_SECONDS).rem_euclid(1.0);
     sweep_gradient((x + (SWEEP_IMAGE - 1.0) * position) / SWEEP_IMAGE)
 }
 
-/// The live word's characters: the muted word with the highlight (`--lc-text-name`) over it where the band stands.
-/// Under less motion only the highlight goes (`.lc-sweep::before { display: none }`): no spans, the plain word.
-pub(crate) fn sweep_spans(words: &str, seconds: f64, word: Color, highlight: Color, reduced: bool) -> Vec<Span> {
-    if reduced {
-        return Vec::new();
-    }
-    let count = words.chars().count().max(1) as f64;
-    words
-        .char_indices()
-        .enumerate()
-        .map(|(i, (at, ch))| {
-            let x = (i as f64 + 0.5) / count;
-            Span::new(at, at + ch.len_utf8()).color(word.mix(highlight, sweep_at(x, seconds)))
-        })
-        .collect()
-}
-
 /// The live word as a label rather than a machine string (`.lc-livestep__register`): 14px in the UI face at 500.
 pub(crate) const LIVE_WORD: rune::TextStyle = rune::TextStyle::new(14.0, 500.0);
 
-/// The live word, drawn at `seconds` on the window's own clock, as [`title`]: the word's own colour is the muted grey
-/// whatever the band does, so the "…" a long word is cut with, and every character once the band has passed, are the
-/// word itself.
+/// Solid word plus the 400% ::before highlight (shell.css:10273–10316), or just the base
+/// text with reduced motion. The highlight is clipped per fragment to the actual glyphs.
 pub(crate) fn live_word(words: &str, seconds: f64, word: Color, highlight: Color, reduced: bool) -> rune::El {
-    rune::text(words.to_owned()).font(LIVE_WORD).color(word).spans(sweep_spans(words, seconds, word, highlight, reduced))
+    let text = rune::text(words.to_owned()).font(LIVE_WORD).color(word);
+    if reduced {
+        text
+    } else {
+        text.text_gradient_band(peak(SWEEP_IMAGE, SWEEP_SECONDS, seconds), (SWEEP_IMAGE * 0.1) as f32, highlight, true)
+    }
 }
 
 #[cfg(test)]

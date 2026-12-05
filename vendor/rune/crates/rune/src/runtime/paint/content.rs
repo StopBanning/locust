@@ -81,6 +81,30 @@ impl<S: 'static> Runtime<S> {
                 push_shape(&mut self.instances, shape, origin, k, k_px, o, srgb, clip, fade);
             }
         }
+        if let Some(&tuning) = n.vis.liquid.as_deref() {
+            // The spring is relative to the track. Moving the whole picker is not
+            // a pointer motion and does not pull or squash only its thumb.
+            let origin = n.parent.map_or(0.0, |p| self.drawn[p][0] * s);
+            let centre = (r_exact[0] + r_exact[2]) / 2.0 - origin;
+            let scale = k_px.max(0.001);
+            let fill = self.color(node_id, P_FILL, n.vis.fill);
+            let surface = self.liquid_surfaces.entry(node_id).or_insert_with(|| crate::liquid::Surface::new(centre, now));
+            let (x, [sx, sy], moving) = surface.step(centre, scale, tuning, now, self.last_dt, self.reduced_motion || self.settled);
+            self.loops_active |= moving && self.surface_visible;
+            surface.raster(crate::liquid::Raster {
+                rect: [x + origin, (r_exact[1] + r_exact[3]) / 2.0, w_exact * sx, h_exact * sy],
+                radius: [radii[0] * sx, radii[0] * sy], scale, fill, shadows: n.vis.shadows.clone(), tuning,
+            });
+            let rect = surface.region;
+            if let Some(image) = self.images.place(&surface.pixels, [rect[2], rect[3]]) {
+                self.instances.push(Instance {
+                    rect, fill: [0.0, 0.0, 0.0, o], clip,
+                    params: [image.page as f32, KIND_IMAGE, image.premultiplied as u8 as f32, 1.0],
+                    uv: image.rect.map(|v| v as f32), fade: crate::render::pack_fade(fade, clip, clip),
+                    radii: [0.0; 4], border: [0.0; 4],
+                });
+            }
+        }
         if let Some(pixels) = &n.vis.pixels {
             let snap_u = if cover.is_none() { (1.0 - (sc - 1.0).abs() * 32.0).clamp(0.0, 1.0) } else { 0.0 };
             let (rect, crop) = crate::pixels::fit_in(n.vis.pixels_fit, n.vis.surface_place, [r[0], r[1], w, h], pixels.size(), snap_u);
@@ -168,6 +192,7 @@ impl<S: 'static> Runtime<S> {
             }
             let ins = n.inset.map(|v| v * zk * s);
             let (x0, x1) = (zr[0] + ins[0], zr[2] - ins[2]);
+            let (x0_for_band, x1_for_band) = (x0, x1);
             let mut origin = [text_x(spec, x0, x1, (layout.full_width() * tk).ceil()), zr[1] + ins[1]];
             // A gliding box's glyphs and decorations lay out from its nearest whole pixel and move the rest.
             // Within a 64th of a pixel they don't move, but still lay out from that pixel, as at rest.
@@ -457,8 +482,29 @@ impl<S: 'static> Runtime<S> {
                     }
                     f = f.map(|v| v * a);
                 }
-                self.instances.extend(glyph_or_image(q, &self.text, &mut self.images, f, clip, fade)
-                    .map(|g| zoom_glyph(g, origin, r_origin, zoom)));
+                if let Some(mut g) = glyph_or_image(q, &self.text, &mut self.images, f, clip, fade)
+                    .map(|g| zoom_glyph(g, origin, r_origin, zoom))
+                {
+                    if let Some(band) = spec.glyph_band
+                        && g.params[1] == KIND_GLYPH && g.rect[2] > 0.0 && x1_for_band > x0_for_band
+                    {
+                        let width = x1_for_band - x0_for_band;
+                        let peak = (x0_for_band + band.peak * width - g.rect[0]) / g.rect[2];
+                        let slope = g.rect[2] / (band.half * width);
+                        // A glyph outside the band needs only its resting ink.
+                        let reach = slope.recip();
+                        if peak + reach > 0.0 && peak - reach < 1.0 {
+                            if band.overlay {
+                                self.instances.push(g);
+                                g.fill = [0.0; 4];
+                            }
+                            g.radii[0] = peak;
+                            g.radii[1] = slope;
+                            g.border = premul(text_tint(band.ink), o, srgb);
+                        }
+                    }
+                    self.instances.push(g);
+                }
                 *glyph_count += 1;
             }
             if let (Some(c), Some(inp)) = (caret, &n.input) {

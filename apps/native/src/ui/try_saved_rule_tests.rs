@@ -93,7 +93,7 @@ fn typing_below_saved_approvals_shows_each_answer_without_running_anything() {
     rt.pointer_up(x, y);
     rt.paste("rm -rf build");
     rt.frame(0.0);
-    assert_eq!(rt.state.people_panel.tried_rule.text, "rm -rf build");
+    assert_eq!(rt.state.people_panel.tried_rule.0.text, "rm -rf build");
     assert_eq!(rt.state.people_panel.rules, rules());
     assert!(rt.state.flight.is_none());
     let elements = rt.elements();

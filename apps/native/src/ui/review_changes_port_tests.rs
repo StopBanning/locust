@@ -235,3 +235,134 @@ fn the_header_never_replaces_another_review_that_is_still_writing() {
     assert!(r.working);
     assert!(!job_present(&rt.state));
 }
+
+// No Electron renderer case runs a drag. These measurements use ReviewChanges.tsx:373–379
+// and the live Chromium CSS resize behavior under shell.css:21000–21012.
+fn textarea_rect(rt: &Runtime<State>) -> [f32; 4] {
+    rt.elements().iter().find(|e| !e.exiting && e.key.as_deref() == Some("review-land-message")).unwrap().rect
+}
+
+fn focus_review_editor(rt: &mut Runtime<State>) {
+    // Advance the drawer’s layout on Rune’s test clock before pressing a freshly mounted editor.
+    rt.frame(0.125);
+    let (x, y) = rt.find("review-land-message").unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.frame(0.016);
+    rt.pointer_up(x, y);
+    rt.frame(0.016);
+    assert!(rt.state.review.as_ref().unwrap().message.focused, "the click focused the live input");
+}
+
+fn move_review_grip(rt: &mut Runtime<State>, dx: f32, dy: f32) {
+    let (x, y) = rt.find("review-resize-message").expect("the live textarea has a resize grip");
+    rt.pointer_move(x, y);
+    rt.frame(0.125);
+    let (x, y) = rt.find("review-resize-message").unwrap();
+    rt.pointer_down(x, y);
+    rt.frame(0.016);
+    rt.pointer_move(x + dx, y + dy);
+    rt.frame(0.0);
+    rt.pointer_up(x + dx, y + dy);
+    rt.frame(0.0);
+}
+
+#[test]
+fn the_review_commit_editor_resizes_from_87_to_142_then_down_to_its_18_point_floor() {
+    let (_dir, s) = fixture(false, None);
+    let mut rt = rendered(s);
+    press(&mut rt, "review-land-start");
+    focus_review_editor(&mut rt);
+    let [_, _, w, h] = textarea_rect(&rt);
+    assert_eq!(h, 87.0);
+    move_review_grip(&mut rt, 96.0, 55.0);
+    assert_eq!(textarea_rect(&rt)[2..], [w, 142.0]);
+    assert!(rt.state.review.as_ref().unwrap().message.focused);
+    move_review_grip(&mut rt, -80.0, -190.0);
+    assert_eq!(textarea_rect(&rt)[2..], [w, 18.0]);
+    assert!(rt.state.review.as_ref().unwrap().message.focused);
+    assert!(!job_present(&rt.state), "dragging does not land anything");
+}
+
+#[test]
+fn typing_keeps_the_manual_height_but_a_new_review_editor_starts_at_its_rows() {
+    let (_dir, s) = fixture(false, None);
+    let mut rt = rendered(s);
+    press(&mut rt, "review-land-start");
+    focus_review_editor(&mut rt);
+    move_review_grip(&mut rt, 0.0, 55.0);
+    rt.paste("\nmore\nrows\nkept\nright\nhere");
+    rt.frame(0.0);
+    assert_eq!(textarea_rect(&rt)[3], 142.0);
+    assert_eq!(rt.state.review.as_ref().unwrap().message.text.lines().count(), 6);
+    press(&mut rt, "review-land-cancel");
+    assert!(!rt.state.review.as_ref().unwrap().editing, "Cancel unmounts the editor");
+    rt.frame(0.125);
+    press(&mut rt, "review-land-start");
+    assert!(rt.state.review.as_ref().unwrap().editing, "the next Land on press mounts a new editor");
+    rt.settle_all();
+    rt.frame(0.0);
+    assert_eq!(textarea_rect(&rt)[3], 138.75);
+}
+
+#[test]
+fn resizing_the_drawn_textarea_does_not_depend_on_the_landing_buttons_being_enabled() {
+    let (_dir, s) = fixture(false, None);
+    let mut rt = rendered(s);
+    press(&mut rt, "review-land-start");
+    focus_review_editor(&mut rt);
+    // A landing is pending, but Electron's textarea, unlike Land it and Cancel, is not disabled.
+    rt.update(|s, _| s.review.as_mut().unwrap().working = true);
+    rt.frame(0.125);
+    move_review_grip(&mut rt, 0.0, 55.0);
+    assert_eq!(textarea_rect(&rt)[3], 142.0);
+    assert!(rt.state.review.as_ref().unwrap().working);
+    assert!(!job_present(&rt.state));
+}
+
+#[test]
+fn an_old_grip_press_cannot_resize_a_replacement_review_before_the_next_frame() {
+    let (_dir, s) = fixture(false, None);
+    let mut rt = rendered(s);
+    press(&mut rt, "review-land-start");
+    focus_review_editor(&mut rt);
+    let (x, y) = rt.find("review-resize-message").unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.frame(0.016);
+    rt.update(|s, _| {
+        let r = s.review.as_mut().unwrap();
+        r.preview.as_mut().unwrap().onto = Some("the-new-branch".into());
+    });
+    rt.pointer_move(x, y + 55.0);
+    rt.frame(0.0);
+    rt.pointer_up(x, y + 55.0);
+    rt.frame(0.0);
+    assert_eq!(textarea_rect(&rt)[3], 87.0);
+    assert!(!job_present(&rt.state));
+}
+
+#[test]
+#[ignore = "optional Job 74 review capture; run alone with LOCUST_REVIEW_RESIZE_SNAP"]
+fn draw_the_review_resize_for_the_side_by_side() {
+    let Ok(path) = std::env::var("LOCUST_REVIEW_RESIZE_SNAP") else { return };
+    let (dir, mut s) = fixture(true, None);
+    let draft = &mut s.review.as_mut().unwrap().message;
+    draft.replace_text("Tidy the folder.");
+    draft.begin_textarea_resize();
+    let spec = rune::tooling::AppSpec { fonts: crate::look::FONTS, families: crate::look::FAMILIES,
+        ..rune::tooling::AppSpec::new("Review resize", (780.0, 400.0), State::default, |s, cx| {
+            let l = Look::new(cx.system_dark());
+            col().w_full().h_full().padding(20.0).fill(l.c("bg-app")).child(col().w(600.0)
+                .children(s.review.as_ref().and_then(|r| land_card(s, r, &l))))
+        })
+    };
+    let script = std::env::var("LOCUST_REVIEW_RESIZE_SCRIPT").unwrap();
+    let at = std::env::var("LOCUST_REVIEW_RESIZE_AT").unwrap();
+    let tree = std::path::Path::new(&path).with_extension("json");
+    let app = rune::App::new(spec).init(move || s).srgb_blend(true).font_smoothing(crate::look::type_::SMOOTHING);
+    let theme = std::env::var("LOCUST_REVIEW_RESIZE_THEME").unwrap_or_else(|_| "dark".into());
+    let args = ["--snap", &path, "--tree", &tree.to_string_lossy(), "--script", &script, "--at", &at, "--scale", "1", "--theme", &theme];
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
+    drop(dir);
+}

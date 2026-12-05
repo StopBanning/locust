@@ -1,5 +1,5 @@
 //! Electron's `a-working-row-shimmers-like-claude-codes.test.ts` (3 cases). Electron reads its stylesheet; Rust draws
-//! the band itself, so these read what each character is painted and the rows the sidebar draws.
+//! the band itself, so these read the real glyph paint and the rows the sidebar draws.
 use super::*;
 use crate::*;
 
@@ -7,8 +7,36 @@ fn ink() -> Color {
     Color { r: 0.9, g: 0.88, b: 0.86, a: 1.0 }
 }
 
-fn alphas(spans: &[Span]) -> Vec<f32> {
-    spans.iter().map(|span| span.color.expect("each character is painted").a).collect()
+fn rendered_band(words: &str, seconds: f64, live: bool, reduced: bool) -> rune::Runtime<(String, f64, bool, bool)> {
+    let s = (words.to_owned(), seconds, live, reduced);
+    let mut runtime = rune::Runtime::with_text(s, |s, _| {
+        let el = if s.2 { live_word(&s.0, s.1, muted(), name_ink(), s.3) } else { title(&s.0, ink(), s.3, s.1) };
+        rune::col().child(el.key("sample").w(280.0))
+    }, (300.0, 100.0), rune::Env::new(true, 1.0), rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
+    runtime.frame(0.0);
+    runtime
+}
+
+/// Recover the actual shared gradient, in its box's coordinates, from each clipped quad.
+/// Quads may have different footprints. One gradient must cross all of them nonetheless.
+fn band_profile(rt: &rune::Runtime<(String, f64, bool, bool)>, samples: usize) -> Vec<[f32; 4]> {
+    let [x, _, width, _] = rt.presented("sample").unwrap().0;
+    let banded: Vec<_> = rt.instances.iter().filter(|g| g.params[1] == rune::render::KIND_GLYPH && g.radii[1] > 0.0).collect();
+    let Some(g) = banded.first() else { return vec![[0.0; 4]; samples] };
+    let params = |g: &rune::render::Instance| {
+        ([g.rect[0] + g.rect[2] * g.radii[0], g.rect[2] / g.radii[1]], g.fill, g.border)
+    };
+    let (edges, from, to) = params(g);
+    for other in banded {
+        let (measured, base, peak) = params(other);
+        assert!(edges.into_iter().zip(measured).all(|(a,b)| (a-b).abs() < 0.001));
+        assert_eq!((base, peak), (from, to));
+    }
+    (0..samples).map(|i| {
+        let at = x + (i as f32 + 0.5) * width / samples as f32;
+        let t = (1.0 - (at - edges[0]).abs() / edges[1]).clamp(0.0, 1.0);
+        std::array::from_fn(|k| from[k] + (to[k] - from[k]) * t)
+    }).collect()
 }
 
 // case: is the grey title with one white band passing through it, from the theme’s own tokens
@@ -16,9 +44,10 @@ fn alphas(spans: &[Span]) -> Vec<f32> {
 fn is_the_grey_title_with_one_white_band_passing_through_it_from_the_themes_own_tokens() {
     let words = "Fix the login page and tidy the tests";
     // Half way through a pass the band stands in the middle of the title.
-    let spans = spans(words, PASS_SECONDS * 0.5, ink());
-    assert_eq!(spans.len(), words.chars().count());
-    let a = alphas(&spans);
+    let drawn = rendered_band(words, PASS_SECONDS * 0.5, false, false);
+    let samples = band_profile(&drawn, words.chars().count());
+    assert_eq!(samples.len(), words.chars().count());
+    let a: Vec<_> = samples.iter().map(|v| v[3]).collect();
     // The grey is the theme's text at 34% (`color-mix(... 34%, transparent)`), at both ends.
     assert!((a[0] - 0.34).abs() < 1e-6 && (a[a.len() - 1] - 0.34).abs() < 1e-6, "{a:?}");
     // One band: brightening to a single peak near full white, then fading back, never a second rise.
@@ -27,9 +56,10 @@ fn is_the_grey_title_with_one_white_band_passing_through_it_from_the_themes_own_
     let top = a.iter().position(|&v| v == peak).unwrap();
     assert!(a[..=top].windows(2).all(|w| w[0] <= w[1]) && a[top..].windows(2).all(|w| w[0] >= w[1]), "{a:?}");
     // No colour of its own: every character is the theme's text, only its strength changes.
-    for span in &spans {
-        let c = span.color.unwrap();
-        assert_eq!((c.r, c.g, c.b), (ink().r, ink().g, ink().b));
+    for c in samples {
+        assert!((c[0] / c[3] - ink().r).abs() < 1e-6);
+        assert!((c[1] / c[3] - ink().g).abs() < 1e-6);
+        assert!((c[2] / c[3] - ink().b).abs() < 1e-6);
     }
     // The gradient's own stops: grey to 32%, the theme's text at 50%, grey again from 68%.
     assert_eq!(gradient(0.0), DIM);
@@ -56,11 +86,13 @@ fn passes_slowly_left_to_right_and_stands_still_for_a_person_who_asked_for_less_
     assert!(brightness_at(0.05, 0.0) > DIM && brightness_at(0.9, 0.0) == DIM);
     assert!(brightness_at(0.95, 1.99) > DIM && brightness_at(0.1, 1.99) == DIM);
     // Less motion: no band, the title in the theme's text.
-    assert!(title_spans("Fix the login page", ink(), true, 1.0).is_empty());
+    let plain = rendered_band("Fix the login page", 1.0, false, true);
+    assert!(plain.instances.iter().filter(|g| g.params[1] == rune::render::KIND_GLYPH).all(|g| g.radii[1] == 0.0));
     assert_eq!(element_ink(ink(), true), ink());
     // While it moves, what the spans leave (a long title's "…") is the grey, never full white.
     assert!((element_ink(ink(), false).a - 0.34).abs() < 1e-6);
-    assert!(!title_spans("Fix the login page", ink(), false, 1.0).is_empty());
+    let moving = rendered_band("Fix the login page", 1.0, false, false);
+    assert!(moving.instances.iter().any(|g| g.params[1] == rune::render::KIND_GLYPH && g.radii[1] > 0.0));
 }
 
 fn sidebar_with(rows: &[(&str, &str)]) -> rune::Runtime<State> {
@@ -128,9 +160,9 @@ fn muted() -> Color {
 fn name_ink() -> Color {
     Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
 }
-fn highlight_of(spans: &[Span]) -> Vec<f32> {
-    // How far each character is from the word's grey toward the highlight.
-    spans.iter().map(|span| (span.color.expect("each character is painted").r - 0.5) / 0.5).collect()
+fn highlight_of(words: &str, seconds: f64) -> Vec<f32> {
+    let drawn = rendered_band(words, seconds, true, false);
+    band_profile(&drawn, words.chars().count()).iter().map(|sample| sample[3]).collect()
 }
 
 // case: sweeps with the library own shape: a solid word, a highlight over it
@@ -139,7 +171,7 @@ fn sweeps_with_the_library_own_shape_a_solid_word_a_highlight_over_it() {
     let words = "Running the whole test suite now";
     let n = words.chars().count();
     // The overlay is four widths of the word (400%): for a third of the pass the band is over it, a narrow peak.
-    let mid = highlight_of(&sweep_spans(words, SWEEP_SECONDS * 0.5, muted(), name_ink(), false));
+    let mid = highlight_of(words, SWEEP_SECONDS * 0.5);
     assert_eq!(mid.len(), n);
     let peak = mid.iter().cloned().fold(0.0_f32, f32::max);
     assert!(peak > 0.9, "the highlight reaches the name's ink at its centre: {mid:?}");
@@ -150,13 +182,13 @@ fn sweeps_with_the_library_own_shape_a_solid_word_a_highlight_over_it() {
     assert_eq!(mid[n - 1], 0.0);
     // It enters on the left and leaves on the right (100% -> 0%).
     let at = |t: f64| {
-        let v = highlight_of(&sweep_spans(words, SWEEP_SECONDS * t, muted(), name_ink(), false));
+        let v = highlight_of(words, SWEEP_SECONDS * t);
         v.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map(|(i, _)| i).unwrap()
     };
     assert!(at(0.40) < at(0.5) && at(0.5) < at(0.60), "{} {} {}", at(0.40), at(0.5), at(0.60));
     // Before a third of the pass and after two thirds, nothing is over the word.
     for t in [0.0, 0.2, 0.8, 0.99] {
-        assert!(highlight_of(&sweep_spans(words, SWEEP_SECONDS * t, muted(), name_ink(), false)).iter().all(|v| *v == 0.0), "t={t}");
+        assert!(highlight_of(words, SWEEP_SECONDS * t).iter().all(|v| *v == 0.0), "t={t}");
     }
     assert_eq!(SWEEP_IMAGE, 4.0);
     assert_eq!(SWEEP_SECONDS, 2.0);
@@ -167,10 +199,12 @@ fn sweeps_with_the_library_own_shape_a_solid_word_a_highlight_over_it() {
 fn leaves_the_word_itself_painted() {
     // The base is the word in the muted grey; only the overlay comes and goes. No character is ever transparent.
     for t in [0.0, 0.3, 0.5, 0.7] {
-        for span in sweep_spans("Thinking", SWEEP_SECONDS * t, muted(), name_ink(), false) {
-            let c = span.color.unwrap();
-            assert!(c.a >= 1.0 - 1e-6, "t={t}: {c:?}");
-            assert!(c.r >= 0.5 - 1e-6, "never darker than the word's own grey: {c:?}");
+        let rt = rendered_band("Thinking", SWEEP_SECONDS * t, true, false);
+        let base: Vec<_> = rt.instances.iter().filter(|g| g.params[1] == rune::render::KIND_GLYPH && g.radii[1] == 0.0).collect();
+        assert!(!base.is_empty());
+        for g in base {
+            assert!(g.fill[3] >= 1.0 - 1e-6, "t={t}: {:?}", g.fill);
+            assert!(g.fill[0] >= 0.5 - 1e-6, "never darker than the word's own grey: {:?}", g.fill);
         }
     }
     // And the element's own colour, which paints the "…" and anything the spans miss, is the muted word.
@@ -182,7 +216,8 @@ fn leaves_the_word_itself_painted() {
 // case: drops only the highlight when motion is off
 #[test]
 fn drops_only_the_highlight_when_motion_is_off() {
-    assert!(sweep_spans("Thinking", SWEEP_SECONDS * 0.5, muted(), name_ink(), true).is_empty());
+    let plain = rendered_band("Thinking", SWEEP_SECONDS * 0.5, true, true);
+    assert!(plain.instances.iter().filter(|g| g.params[1] == rune::render::KIND_GLYPH).all(|g| g.radii[1] == 0.0));
     // The word stays, in its grey.
     let mut s = crate::messages::tests_live_state();
     s.reduced_motion.set(true);
@@ -238,4 +273,63 @@ fn the_band_stands_where_the_windows_own_clock_puts_it() {
         });
         assert_eq!(rt.state.frame_clock, 1.5, "demo {demo}: the band stands at this poll's time");
     }
+}
+
+#[test]
+fn the_running_sidebar_row_calls_the_glyph_mask_not_character_tints() {
+    let rt = sidebar_with(&[("mission_run", "running")]);
+    assert!(rt.instances.iter().any(|g| g.params[1] == rune::render::KIND_GLYPH && g.radii[1] > 0.0));
+    let rt = sidebar_with(&[("mission_done", "completed")]);
+    assert!(!rt.instances.iter().any(|g| g.params[1] == rune::render::KIND_GLYPH && g.radii[1] > 0.0));
+}
+
+#[test]
+fn the_window_live_word_calls_the_overlay_while_keeping_its_resting_ink() {
+    for reduced in [false, true] {
+        let mut s = crate::messages::tests_live_state();
+        s.frame_clock = 1.0;
+        s.browser.initialized = true;
+        s.reduced_motion.set(reduced);
+        let items = vec![crate::ledger::Item::User("run the tests".into())];
+        let mut rt = rune::Runtime::with_text((s, items), |(s, items), _| {
+            crate::messages::message_column(items, "Codec", &Palette::new(true), s)
+        }, (1215.0, 800.0), rune::Env::new(true, 1.0),
+            rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
+        rt.frame(0.0);
+        let e = rt.elements().into_iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("live-step-label")))
+            .expect("the actual thread paints its live word");
+        let [x, y, w, h] = e.rect;
+        let glyphs: Vec<_> = rt.instances.iter().filter(|g| {
+            if g.params[1] != rune::render::KIND_GLYPH { return false; }
+            let [gx, gy, gw, gh] = g.rect;
+            gx + gw / 2.0 >= x && gx + gw / 2.0 < x + w && gy + gh / 2.0 >= y && gy + gh / 2.0 < y + h
+        }).collect();
+        assert!(glyphs.iter().any(|g| g.radii[1] == 0.0 && g.fill[3] > 0.0));
+        assert_eq!(glyphs.iter().any(|g| g.radii[1] > 0.0 && g.fill[3] == 0.0), !reduced);
+    }
+}
+
+#[test]
+#[ignore = "optional Job 74 visual proof; run alone with LOCUST_GLYPH_SWEEP_SNAP"]
+fn draw_shimmer_pair_for_the_review() {
+    let Ok(path) = std::env::var("LOCUST_GLYPH_SWEEP_SNAP") else { return };
+    let theme = std::env::var("LOCUST_GLYPH_SWEEP_THEME").unwrap();
+    let seconds: f64 = std::env::var("LOCUST_GLYPH_SWEEP_SECOND").unwrap().parse().unwrap();
+    let spec = rune::tooling::AppSpec { fonts: crate::look::FONTS, families: crate::look::FAMILIES,
+        ..rune::tooling::AppSpec::new("Working shimmer", (460.0, 140.0), || 0.0, |time, cx| {
+            let l = crate::look::controls::Look::new(cx.system_dark());
+            rune::col().w_full().h_full().fill(l.c("bg-app"))
+                .child(rune::col().absolute(20.0, 18.0)
+                    .child(title("Working through a wide line of text", l.c("text-primary"), false, *time)
+                        .font(type_::COMPOSER_CHIP.lh(14.0 * type_::LEADING)).w(280.0)))
+                .child(rune::col().absolute(20.0, 62.0)
+                    .child(live_word("Working…", *time, l.c("text-muted"), l.c("text-name"), false)
+                        .font(LIVE_WORD.lh(14.0 * type_::LEADING))))
+        })
+    };
+    let tree = std::path::Path::new(&path).with_extension("json");
+    let args = ["--snap", &path, "--tree", tree.to_str().unwrap(), "--scale", "1", "--theme", &theme];
+    let app = rune::App::new(spec).init(move || seconds).srgb_blend(true)
+        .font_smoothing(crate::look::type_::SMOOTHING);
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
 }

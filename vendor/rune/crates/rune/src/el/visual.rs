@@ -56,6 +56,7 @@ pub struct VisualCold {
     pub(crate) live_shape: Option<crate::shape::LiveShape>,
     /// An RGBA image scaled into the element's rect, over the fill and shape.
     pub pixels: Option<crate::pixels::Pixels>,
+    pub(crate) liquid: Option<Box<crate::LiquidMove>>,
     /// How `pixels` keeps its aspect ratio; `None` stretches it to the rect.
     pub pixels_fit: Option<crate::SurfaceFit>,
     /// An effect slot (`El::effect`).
@@ -85,6 +86,7 @@ pub struct VisualCold {
     /// Optional app-supplied key mixed into the cached subtree's signature (`El::cache_key`).
     pub(crate) cache_key: Option<u64>,
     pub(crate) offset_motion: Option<Box<Anim>>,
+    pub(crate) layout_motion: Option<Box<Anim>>,
     /// The curve `El::scale` changes on.
     pub(crate) scale_motion: Option<Box<Anim>>,
     /// `El::origin`: the unit point scale and rotation pivot about; `None` is the centre.
@@ -133,6 +135,7 @@ impl Empty for VisualCold {
         shape: None,
         live_shape: None,
         pixels: None,
+        liquid: None,
         pixels_fit: None,
         effect: None,
         backdrop_blur: 0.0,
@@ -148,6 +151,7 @@ impl Empty for VisualCold {
         icon_turn: 0.0,
         cache_key: None,
         offset_motion: None,
+        layout_motion: None,
         scale_motion: None,
         origin: None,
         rotate_motion: None,

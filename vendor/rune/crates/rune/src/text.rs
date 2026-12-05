@@ -105,6 +105,7 @@ use atlas::{MAX_OVERFLOW_PAGES, MAX_STEADY_PAGES};
 #[cfg(test)]
 pub(crate) use glyph_emit::GLIDE_PHASES;
 use line_break::break_lines_with_blocks;
+mod pretty;
 use span::PILL_BOX;
 use system_fonts::{
     LoadedFiles, SYMBOL_FAMILIES, SYMBOL_FONT_FILES, family_list, load_families, load_installed, load_system_mono, named_list, names_system_mono,
@@ -492,6 +493,7 @@ impl TextSystem {
         max_width: Option<f32>,
         align: Alignment,
         wrap_anywhere: bool,
+        use_pretty: bool,
         cache: bool,
     ) -> Rc<Layout<Ink>> {
         self.follow_language();
@@ -501,7 +503,8 @@ impl TextSystem {
         // breaking adds the width, alignment and block indents. A layout cached at one width
         // is re-broken at another rather than shaped again.
         let shape_key = shape.unwrap_or_else(|| shape_key(text, spans, style, scale, wrap_anywhere, pills));
-        let key = hash::break_key(shape_key, max_width, align, has_indented_blocks.then_some(blocks));
+        let use_pretty = use_pretty && !wrap_anywhere && align != Alignment::Justify && !has_indented_blocks && pills.is_empty();
+        let key = hash::break_key(shape_key, max_width, align, has_indented_blocks.then_some(blocks), use_pretty);
         let g = self.generation;
         if cache && let Some(Entry { value: l, used, .. }) = self.layouts.get_mut(&key) {
             *used = g;
@@ -532,6 +535,9 @@ impl TextSystem {
                 break_lines_with_blocks(layout, blocks, style.size, scale, max_width);
             } else {
                 layout.break_all_lines(max_width);
+                if let Some(width) = max_width.filter(|_| use_pretty) {
+                    pretty::apply(layout, text, width, scale, style.size);
+                }
             }
         };
         if cache

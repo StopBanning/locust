@@ -24,6 +24,10 @@ impl<S: 'static> Runtime<S> {
         self.clear_help_hits();
         self.clear_drop_hits();
         self.loops_active = false;
+        if !self.liquid_surfaces.is_empty() {
+            let keep: std::collections::HashSet<_> = self.nodes.iter().filter(|n| n.vis.liquid.is_some()).map(|n| n.id).collect();
+            self.liquid_surfaces.retain(|id, _| keep.contains(id));
+        }
         self.static_scale_settling = false;
         self.videos_active = false;
         let now = crate::time::Instant::now();
@@ -867,7 +871,7 @@ impl<S: 'static> Runtime<S> {
                 for (k, sh) in n.vis.shadows.iter().chain(stuck_shadows.1).enumerate() {
                     let c = if k >= n.vis.shadows.len() { sh.color.alpha(sh.color.a * stuck_shadows.0) }
                         else if k < P_SHADOWS.len() { self.color(n.id, P_SHADOWS[k], sh.color) } else { sh.color };
-                    if c.a <= 0.0 || sh.inset || (focus_flat && k < n.vis.shadows.len()) {
+                    if c.a <= 0.0 || sh.inset || (focus_flat && k < n.vis.shadows.len()) || n.vis.liquid.is_some() {
                         continue;
                     }
                     let sh = &if k < n.vis.shadows.len() { self.shadow_at(n.id, k, sh) } else { *sh };
@@ -893,6 +897,7 @@ impl<S: 'static> Runtime<S> {
                     }
                 }
                 let base = match n.material {
+                    _ if n.vis.liquid.is_some() => [0.0; 4],
                     _ if native_material.is_some() => [0.0; 4],
                     Some(_) => premul(self.color(n.id, P_FILL, crate::system_material::fallback_fill(n.vis.fill, self.env.system_dark)), 1.0, srgb),
                     None => premul(self.color(n.id, P_FILL, n.vis.fill), 1.0, srgb),
