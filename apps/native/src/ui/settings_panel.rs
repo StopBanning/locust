@@ -7,6 +7,9 @@ pub(crate) mod components;
 
 #[path = "settings_accounts_lifecycle.rs"]
 mod accounts_lifecycle;
+
+#[path = "settings_chat_apps_lifecycle.rs"]
+mod chat_apps_lifecycle;
 use crate::settings_pages::{
     self, RUNS_IN_LOCUST, SEARCH_EMPTY, SEARCH_PLACEHOLDER, SETTINGS_PAGES,
     SETTINGS_TITLE, SettingsGroup, SettingsPageId,
@@ -139,6 +142,7 @@ pub(super) fn open(s: &mut State) {
     s.settings_panel.select = Default::default();
     accounts_lifecycle::forget_form(s);
     own_agents_section::leave(s);
+    chat_apps_lifecycle::forget_forms(s);
     // SettingsScreen mounts fresh each time it opens (App.tsx renders it only on the settings screen), so its
     // `useState('')` search starts empty (Screens.tsx:1946).
     s.settings_panel.search = TextEdit::default();
@@ -1236,6 +1240,14 @@ pub(super) fn land(s: &mut State, tx: &mut Tx) {
         accounts_lifecycle::forget_form(s);
         own_agents_section::leave(s);
     }
+    if before != now.0 {
+        if before == Some(SettingsPageId::App) {
+            chat_apps_lifecycle::forget_forms(s);
+        }
+        if now.0 == Some(SettingsPageId::App) {
+            crate::chat_apps_section::reload(s);
+        }
+    }
     s.settings_panel.landed = now;
     if let Some(heading) = now.1 {
         tx.scroll_key_to(section_key(heading), 0.0);
@@ -1696,7 +1708,12 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
                     };
                     section = section.child(local);
                 } else if heading == "Chat apps" {
-                    section = section.child(crate::chat_apps_section::section(s, p)).child(more(s, p, "chat-apps"));
+                    // Screens.tsx:3521–3542: the grouping box encloses the list
+                    // and its More, not one box around each app or its controls.
+                    let l = crate::look::controls::Look::new(p.dark);
+                    let apps = col().w_full().child(crate::chat_apps_section::section(s, p))
+                        .child(more(s, p, "chat-apps").mt(l.t.px("space-3")));
+                    section = section.child(components::settings_box(&l, "chat-apps-box", apps));
                 } else if heading == crate::your_account_section::HEADING {
                     section = section.child(crate::your_account_section::section(s, p));
                 } else if heading == crate::phone_section::HEADING {
@@ -2295,6 +2312,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             .child(button("Close", p).on_press(|s: &mut State| {
                 accounts_lifecycle::forget_form(s);
                 own_agents_section::leave(s);
+                chat_apps_lifecycle::forget_forms(s);
                 s.settings_panel.open = false;
             }))
     };
@@ -3013,13 +3031,13 @@ mod settings_send_metal_tests;
 mod settings_search_lands_tests;
 
 #[cfg(test)]
+#[path = "locust_mcp_settings_window_tests.rs"]
+mod locust_mcp_settings_window_tests;
+
+#[cfg(test)]
 #[path = "settings_personal_forms_tests.rs"]
 mod settings_personal_forms_tests;
 
 #[cfg(test)]
 #[path = "settings_own_agents_heading_tests.rs"]
 mod settings_own_agents_heading_tests;
-
-#[cfg(test)]
-#[path = "locust_mcp_settings_window_tests.rs"]
-mod locust_mcp_settings_window_tests;

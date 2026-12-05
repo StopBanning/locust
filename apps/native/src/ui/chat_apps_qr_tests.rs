@@ -29,15 +29,18 @@ fn drawn(set: impl FnOnce(&mut ChatAppsState)) -> Drawn {
     let code = all.iter().position(|e| e.role == "img");
     let mut squares = Vec::new();
     if let Some(at) = code {
-        // The code's runs: each row drawn as a line 4 points high holding its runs, a run filled black dark and one
-        // left white light. The line itself is the code's whole width; the runs are narrower.
+        // The fixed 176px QR includes the four-module quiet zone; recover the exact module matrix.
+        // Electron: shell.css .lc-phone__qr, PhoneSettings.tsx:16–24.
         let [fx, fy, fw, fh] = all[at].rect;
-        let width = fw - 2.0 * 16.0;
+        assert_eq!([fw, fh], [176.0, 176.0]);
+        let code = locust_core::qr::qr_code(URL).expect("matrix dimensions");
+        let square = fw / (code.size as f32 + 8.0);
+        let width = fw - 8.0 * square;
         let mut rows: Vec<(f32, Vec<(f32, f32, bool)>)> = Vec::new();
         for e in &all[at + 1..] {
             let [x, y, w, h] = e.rect;
             let inside = x >= fx && y >= fy && x + w <= fx + fw + 0.5 && y + h <= fy + fh + 0.5;
-            if !inside || (h - 4.0).abs() > 0.01 || w >= width - 0.5 {
+            if !inside || (h - square).abs() > 0.01 || w >= width - 0.5 {
                 continue;
             }
             let dark = e.fill == rune::Color::BLACK;
@@ -49,7 +52,7 @@ fn drawn(set: impl FnOnce(&mut ChatAppsState)) -> Drawn {
         rows.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (_, mut runs) in rows {
             runs.sort_by(|a, b| a.0.total_cmp(&b.0));
-            squares.push(runs.into_iter().flat_map(|(_, w, dark)| std::iter::repeat_n(dark, (w / 4.0).round() as usize)).collect());
+            squares.push(runs.into_iter().flat_map(|(_, w, dark)| std::iter::repeat_n(dark, (w / square).round() as usize)).collect());
         }
     }
     Drawn {

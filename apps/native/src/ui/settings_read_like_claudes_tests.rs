@@ -188,7 +188,7 @@ fn puts_no_card_around_a_setting_rows_sit_on_the_pane_with_a_hairline_between() 
             SettingsPageId::Appearance => &["settings-theme", "settings-send-button"],
             // Screens.tsx:3480–3489,3521–3542 with shell.css:25620–25637 enclose these
             // entire groups, never their individual settings.
-            SettingsPageId::App => &["door-local-box", "your-account-settings-box", "phone-settings-box", "settings-line-voice-typing", "scout-setting"],
+            SettingsPageId::App => &["door-local-box", "your-account-settings-box", "phone-settings-box", "chat-apps-box", "settings-line-voice-typing", "scout-setting"],
             SettingsPageId::Teammates => &["saved-approvals"],
             // OwnModels.tsx:122 and shell.css:12665–12680: this exact form is a card.
             SettingsPageId::Models => &["own-model-form"],
