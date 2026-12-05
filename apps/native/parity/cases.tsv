@@ -4107,7 +4107,7 @@ apps/desktop/src/renderer/src/a-memory-nobody-is-given-says-so-on-screen.test.ts
 apps/desktop/src/renderer/src/a-memory-nobody-is-given-says-so-on-screen.test.tsx	says nothing for one given lately, or before a month of counting	yes
 apps/desktop/src/renderer/src/a-memory-says-when-it-may-be-out-of-date.test.tsx	says which file, under the memory	yes
 apps/desktop/src/renderer/src/a-memory-says-when-it-may-be-out-of-date.test.tsx	says nothing when nothing it names changed	yes
-apps/desktop/src/renderer/src/a-memory-shows-what-it-said-before.test.tsx	shows what it said before, with Put it back, and when it changed	no
+apps/desktop/src/renderer/src/a-memory-shows-what-it-said-before.test.tsx	shows what it said before, with Put it back, and when it changed	yes
 apps/desktop/src/renderer/src/a-memory-shows-what-it-said-before.test.tsx	shows nothing extra for a memory never changed	yes
 apps/desktop/src/renderer/src/a-missed-routine-says-missed-and-run-now.test.tsx	says Missed, 08:00 today, and the row offers Run now	yes
 apps/desktop/src/renderer/src/a-model-has-one-name.test.ts	spells the id when no catalog has been read	yes
@@ -4663,10 +4663,10 @@ apps/desktop/src/renderer/src/a-tidy-answered-leaves-no-banner.test.tsx	points a
 apps/desktop/src/renderer/src/a-tidy-answered-leaves-no-banner.test.tsx	is shown while something is still waiting	yes
 apps/desktop/src/renderer/src/a-tidy-answered-leaves-no-banner.test.tsx	is gone once nothing is -- but a notice about what already happened stays until dismissed	yes
 apps/desktop/src/renderer/src/a-tidy-answered-leaves-no-banner.test.tsx	puts what is waiting for an answer above how memory works	yes
-apps/desktop/src/renderer/src/a-tidy-pass-is-answered-in-one-press.test.tsx	is offered once two or more are waiting, beside why it is safe	no
-apps/desktop/src/renderer/src/a-tidy-pass-is-answered-in-one-press.test.tsx	keeps each in turn, in order, and says every refusal once	no
-apps/desktop/src/renderer/src/a-tidy-pass-is-answered-in-one-press.test.tsx	waits for each before the next: a later one is judged against what the earlier one did	no
-apps/desktop/src/renderer/src/a-tidy-pass-is-answered-in-one-press.test.tsx	has the suggestion mark, not a switch; a kept memory keeps its switch	no
+apps/desktop/src/renderer/src/a-tidy-pass-is-answered-in-one-press.test.tsx	is offered once two or more are waiting, beside why it is safe	yes
+apps/desktop/src/renderer/src/a-tidy-pass-is-answered-in-one-press.test.tsx	keeps each in turn, in order, and says every refusal once	yes
+apps/desktop/src/renderer/src/a-tidy-pass-is-answered-in-one-press.test.tsx	waits for each before the next: a later one is judged against what the earlier one did	yes
+apps/desktop/src/renderer/src/a-tidy-pass-is-answered-in-one-press.test.tsx	has the suggestion mark, not a switch; a kept memory keeps its switch	yes
 apps/desktop/src/renderer/src/a-tidy-suggestion-says-what-it-does.test.tsx	a merge: the one sentence, every memory it replaces, Merge them / Keep them apart	yes
 apps/desktop/src/renderer/src/a-tidy-suggestion-says-what-it-does.test.tsx	a retirement says why -- in words, not the ids the model cited	yes
 apps/desktop/src/renderer/src/a-tidy-suggestion-says-what-it-does.test.tsx	once there is something to tidy, memory is on, and a teammate can be asked	yes

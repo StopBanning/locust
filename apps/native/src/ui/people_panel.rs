@@ -870,11 +870,19 @@ pub(super) fn saved_approvals(s: &State, p: &Palette) -> El {
 pub(super) fn view(s: &State, p: &Palette) -> El {
     let panel = &s.people_panel;
     let l = crate::look::controls::Look::new(p.dark);
-    if panel.tab == 2 || panel.memory_tab {
-        let page = if panel.tab == 2 { saved_approvals(s, p) } else { memory_screen(s, p) };
+    if panel.memory_tab && panel.tab != 2 {
+        // `.lc-screen` (shell.css:11521-11527) holds `.lc-screen__header` (`flex: none`, 11529-11538) above
+        // `.lc-screen__scroll` (`flex: 1; overflow-y: auto`, 11666-11671): the band stays put, the sections scroll under it.
+        let (header, sections) = memory_screen_parts(s, p);
+        return col().key("people-screen").grow(1.0).h_full().min_w(0.0)
+            .child(header)
+            .child(col().key("people-scroll").grow(1.0).min_h(0.0)
+                .scroll(ScrollSpec { stick_bottom: false }).child(sections));
+    }
+    if panel.tab == 2 {
         return col().key("people-screen").grow(1.0).h_full().min_w(0.0)
             .child(col().key("people-scroll").grow(1.0).min_h(0.0)
-                .scroll(ScrollSpec { stick_bottom: false }).child(page));
+                .scroll(ScrollSpec { stick_bottom: false }).child(saved_approvals(s, p)));
     }
 
     // Screens.tsx:155–163,910–929; shell.css:11538–11547,22355–22362,26062–26067,26225–26230.
@@ -2015,6 +2023,13 @@ fn ask_to_tidy(s: &mut State, teammate_id: &str, tx: &mut Tx) {
 /// About you, How memory is kept, This folder, Everywhere, Other folders, Recently forgotten, Remember something,
 /// Forget -- each a box of its own (shell.css:26086-26120), each memory a card of its own (`.lc-memory`).
 fn memory_screen(s: &State, p: &Palette) -> El {
+    let (header, sections) = memory_screen_parts(s, p);
+    col().key("memory-screen").w_full().child(header).child(sections)
+}
+
+/// The Memory screen's header band and its scrolling column of sections, apart, so `view` can scroll the one under the
+/// other.
+fn memory_screen_parts(s: &State, p: &Palette) -> (El, El) {
     let panel = &s.people_panel;
     let l = crate::look::controls::Look::new(p.dark);
     let ink = l.c("text-primary");
@@ -2035,8 +2050,12 @@ fn memory_screen(s: &State, p: &Palette) -> El {
     // The heading 13/600, 4 above what follows (shell.css:26096-26100); lede and notes 12.5/1.45 secondary (26102-26107).
     let heading = |words: String| text(words).font(rune::TextStyle { size: 13.0, weight: 600.0, line_height: 0.0, ..l.ty.body }).color(l.c("text-primary")).mb(4.0);
     let small = rune::TextStyle { size: 12.5, weight: 400.0, line_height: 0.0, ..l.ty.body }.lh(12.5 * 1.45);
-    let lede = |words: &str| text(words.to_owned()).font(small).color(l.c("text-secondary")).w_full().wrap().mb(l.t.px("space-4"));
+    // `.lc-settings__lede` (shell.css:12325-12331) keeps its 62ch measure inside the section.
+    let lede = |words: &str| text(words.to_owned()).font(small).color(l.c("text-secondary")).w_full().max_w(LEDE_MEASURE_CH * rune::text::advance("0", small)).wrap().mb(l.t.px("space-4"));
     let note = |words: &str| text(words.to_owned()).font(small).color(l.c("text-secondary")).w_full().wrap();
+    // A `span.lc-settings__note` in `.lc-memoryform__row` (shell.css:3889-3894): as wide as its words, wrapping only when
+    // the row has no room, so the button after it follows it rather than the row's far end.
+    let inline_note = |words: &str| text(words.to_owned()).font(small).color(l.c("text-secondary")).shrink().min_w(0.0).wrap();
     let memories: Vec<&Value> = panel.memories["memories"].as_array().into_iter().flatten().collect();
     let id_texts: Vec<(&str, &str)> = memories
         .iter()
@@ -2087,15 +2106,18 @@ fn memory_screen(s: &State, p: &Palette) -> El {
     if let Some(notice) = panel.memory_notice.as_deref().filter(|n| !n.is_empty())
         && !(panel.memory_notice_waits && waiting_count == 0)
     {
+        // `p.lc-settings__note.lc-memory__notice` (MemoryScreen.tsx:373-380): the scroll column's width, not a section's;
+        // the description size (the Look's body) in secondary ink (shell.css:12872-12876), space-3 under it (3879-3881); Dismiss follows the
+        // words after a space -- inside a paragraph the ghost button's `margin-left: auto` (11272-11273) pushes nothing.
+        let notice_font = l.ty.body;
         out = out.child(
             row()
                 .w_full()
-                .max_w(MEMORY_SECTION.0)
                 .mb(l.t.px("space-3"))
-                .gap(8.0)
+                .gap(rune::text::advance(" ", notice_font))
                 .center_y()
                 .key("memory-notice")
-                .child(text(notice.to_owned()).font(l.ty.body).color(l.c("text-secondary")).grow(1.0).shrink().wrap())
+                .child(text(notice.to_owned()).key("memory-notice-words").font(notice_font).color(l.c("text-secondary")).shrink().min_w(0.0).wrap())
                 .child(crate::look::controls::ghost_button(&l, "Dismiss").key("memory-notice-dismiss").on_press(|s: &mut State| {
                     s.people_panel.memory_notice = None;
                     s.people_panel.memory_notice_waits = false;
@@ -2140,7 +2162,7 @@ fn memory_screen(s: &State, p: &Palette) -> El {
     let saved = panel.team["settings"]["aboutYou"].as_str().unwrap_or("").to_owned();
     let draft = panel.note.text.clone();
     let changed = draft.trim() != saved.trim();
-    let left = ABOUT_YOU_MAX as i64 - draft.chars().count() as i64;
+    let left = ABOUT_YOU_MAX as i64 - utf16_len(&draft) as i64;
     let status = match &panel.about_said {
         Some((said, _)) => said.clone(),
         None if left < 200 => format!("{left} characters left"),
@@ -2165,7 +2187,7 @@ fn memory_screen(s: &State, p: &Palette) -> El {
                             .placeholder("For example: I read diffs, not long explanations. Keep answers short. Ask before deleting anything.", l.c("text-muted"))
                             .on_edit(|s: &mut State| {
                                 s.people_panel.about_said = None;
-                                &mut s.people_panel.note
+                                bounded(&mut s.people_panel.note, ABOUT_YOU_MAX)
                             }),
                     )
                     .child(
@@ -2277,14 +2299,14 @@ fn memory_screen(s: &State, p: &Palette) -> El {
     }
 
     // Remember something (MemoryScreen.tsx:507-538): two rows, the count from 240, where it applies, and Remember.
-    let draft_len = panel.memory.text.chars().count();
+    let draft_len = utf16_len(&panel.memory.text);
     let mut form = col().key("memory-form").w_full().gap(l.t.px("space-2")).child(
         memory_textarea(&l, &panel.memory)
             .label("What to remember")
             .key("memory-text")
             .min_h(textarea_rows(2))
             .placeholder("One sentence, specific enough to act on", l.c("text-muted"))
-            .on_edit(|s: &mut State| &mut s.people_panel.memory),
+            .on_edit(|s: &mut State| bounded(&mut s.people_panel.memory, MEMORY_MAX)),
     );
     if let Some(count) = length_left(draft_len, &l) {
         form = form.child(count);
@@ -2295,7 +2317,8 @@ fn memory_screen(s: &State, p: &Palette) -> El {
             .child(segmented(&l, "Where it applies", "memory-scope", "memory-scope", &[("workspace", "This folder"), ("global", "Everywhere")], scope, |s: &mut State, value: &'static str| {
                 s.people_panel.memory_everywhere = value == "global";
             }))
-            .child(el().grow(1.0))
+            // `.lc-primarybutton` has no `margin-left: auto` (shell.css:11317-11328; only About you's row gives it one,
+            // 3903-3905): Remember follows the choice of where it applies.
             .child(crate::look::controls::primary_button(&l, "Remember", panel.memory.text.trim().is_empty()).key("memory-remember").on_press(move |s: &mut State| {
                 let words = s.people_panel.memory.text.trim().to_owned();
                 if words.is_empty() {
@@ -2335,7 +2358,9 @@ fn memory_screen(s: &State, p: &Palette) -> El {
                 let what = if scope == "all" { "Every memory, every folder, forgotten. ".to_owned() } else { format!("Everything remembered for {folder_name}, forgotten. ") };
                 forget_card = forget_card.child(
                     memory_form_row(&l)
-                        .child(note(&format!("{what}You can restore them from Recently forgotten for 7 days.")).key("memory-forget-confirm").grow(1.0).shrink())
+                        // MemoryScreen.tsx:555-575: the words, Yes, forget after them, and Cancel's `margin-left: auto`
+                        // (shell.css:11272-11273; this row is not `--start`) taking it to the row's end.
+                        .child(inline_note(&format!("{what}You can restore them from Recently forgotten for 7 days.")).key("memory-forget-confirm"))
                         .child(crate::look::controls::button(&l, "Yes, forget", crate::look::controls::Tone::Active, false).key("memory-forget-yes").on_press(move |s: &mut State| {
                             s.people_panel.confirming_clear = None;
                             let folder = if scope == "all" { None } else { current_workspace_id(s) };
@@ -2345,13 +2370,14 @@ fn memory_screen(s: &State, p: &Palette) -> El {
                             let result = s.data.as_ref().ok_or("No native data folder".into()).and_then(|store| people::clear_memories(store, folder.as_deref()).map(|_| ()));
                             done(s, result);
                         }))
+                        .child(el().grow(1.0))
                         .child(crate::look::controls::ghost_button(&l, "Cancel").key("memory-forget-cancel").on_press(|s: &mut State| s.people_panel.confirming_clear = None)),
                 );
             }
         }
         out = out.child(forget_card);
     }
-    col().key("memory-screen").w_full().child(header).child(out)
+    (header, out)
 }
 
 
@@ -2361,6 +2387,22 @@ const MEMORY_SECTION: (f32, f32, f32, f32, f32) = (680.0, 20.0, 14.0, 16.0, 12.0
 const MEMORY_META: rune::TextStyle = rune::TextStyle { size: 12.0, weight: 400.0, line_height: 0.0, ..type_::BODY };
 /// `MAX_ABOUT_YOU` (shared/about-you.ts).
 const ABOUT_YOU_MAX: usize = 2000;
+/// A memory box's `maxLength={300}` (MemoryScreen.tsx:199, 515).
+const MEMORY_MAX: usize = 300;
+/// `.lc-settings__lede`'s `max-width: 62ch` (shell.css:12327).
+const LEDE_MEASURE_CH: f32 = 62.0;
+
+/// A string's `.length` as the renderer counts it: UTF-16 units.
+fn utf16_len(words: &str) -> usize {
+    words.encode_utf16().count()
+}
+
+/// A textarea's `maxLength`: Chromium bounds each insert by the room left (`TextEdit::html_input_max_length`). The limit
+/// rides on the box being edited, so a box filled or reset elsewhere takes it at its next keystroke.
+fn bounded(edit: &mut TextEdit, limit: usize) -> &mut TextEdit {
+    *edit = std::mem::take(edit).html_input_max_length(limit);
+    edit
+}
 /// `BOT_SIZE.memoryAuthor` (botSizes.ts:47).
 const MEMORY_AUTHOR: f32 = 18.0;
 
@@ -2560,7 +2602,7 @@ fn memory_row(s: &State, memory: &Value, id_texts: &[(&str, &str)], l: &crate::l
                 .key(format!("memory-edit-{id}"))
                 .label("Memory text")
                 .min_h(textarea_rows(2))
-                .on_edit(|s: &mut State| &mut s.people_panel.memory_edit)
+                .on_edit(|s: &mut State| bounded(&mut s.people_panel.memory_edit, MEMORY_MAX))
                 .on_input_key(|s: &mut State, event: &KeyEvent, _: &mut Tx| match event.key {
                     Key::Escape => {
                         s.people_panel.memory_editing = None;
@@ -2573,7 +2615,7 @@ fn memory_row(s: &State, memory: &Value, id_texts: &[(&str, &str)], l: &crate::l
                     _ => false,
                 }),
         );
-        if let Some(count) = length_left(panel.memory_edit.text.chars().count(), l) {
+        if let Some(count) = length_left(utf16_len(&panel.memory_edit.text), l) {
             body = body.child(count);
         }
     } else if let Some(merges) = memory["merges"].as_array() {
@@ -3996,6 +4038,9 @@ mod memory_screen_round_tests;
 #[cfg(test)]
 #[path = "memory_screen_ported_tests.rs"]
 mod memory_screen_ported_tests;
+#[cfg(test)]
+#[path = "memory_screen_team2_tests.rs"]
+mod memory_screen_team2_tests;
 
 #[cfg(test)]
 #[path = "mode_registers_tests.rs"]
