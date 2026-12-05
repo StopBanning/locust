@@ -267,6 +267,18 @@ impl El {
         }
         self
     }
+    /// Paint a horizontal linear band through the actual text glyphs. Peak and half-width
+    /// are fractions of the text content box, and the peak can be outside it. The band
+    /// interpolates from the element's ink to `ink` and back; with `overlay` the base stays
+    /// painted and a separate glyph-masked transparent-to-ink-to-transparent band is drawn
+    /// above it. Colour emoji keep their own bitmap paint.
+    pub fn text_gradient_band(mut self, peak: f32, half_width: f32, ink: Color, overlay: bool) -> Self {
+        if let Some(t) = &mut self.text {
+            t.glyph_band = (peak.is_finite() && half_width.is_finite() && half_width > 0.0)
+                .then_some(super::text_spec::GlyphBand { peak, half: half_width, ink, overlay });
+        }
+        self
+    }
     /// Whether this is text that wraps (`.wrap()`), for containers that let such text shrink
     /// to their width.
     pub fn wraps(&self) -> bool {

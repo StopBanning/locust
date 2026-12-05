@@ -61,6 +61,7 @@ pub fn text(content: impl Into<String>) -> El {
         wrap: false,
         balance: false,
         pretty: false,
+        glyph_band: None,
         reveal: -1.0,
         truncate: false,
         elide: Elide::End,

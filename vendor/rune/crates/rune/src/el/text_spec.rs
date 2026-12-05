@@ -69,12 +69,21 @@ pub struct TextSpec {
     pub(crate) wrap_anywhere: bool,
     pub(crate) balance: bool,
     pub(crate) pretty: bool,
+    pub(crate) glyph_band: Option<GlyphBand>,
     /// See [`El::exact_lines`](crate::El::exact_lines): the height is its lines' own, unrounded,
     /// unless [`El::rounded_lines`](crate::El::rounded_lines) rounds it to device pixels.
     pub(crate) exact_lines: bool,
     /// The scale's bits and [`crate::text::shape_key`] at it, once the content is final (see
     /// [`TextSpec::key_shape`]).
     pub(crate) shape: Option<(u32, u64)>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct GlyphBand {
+    pub peak: f32,
+    pub half: f32,
+    pub ink: Color,
+    pub overlay: bool,
 }
 
 impl std::fmt::Debug for TextSpec {

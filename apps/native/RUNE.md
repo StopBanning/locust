@@ -114,6 +114,11 @@ Run Rune's tests in the copy with `cargo test -p rune --lib system_material` fro
   and padding) to Taffy. Nested rows keep that baseline, decoration stays out of it,
   and ordinary centering is unchanged. Gates through Locust Native's `rune_text_baseline`.
 
+- Job 74: horizontal linear paint clipped at the actual glyph mask, as a replacement
+  fill or as a second paint over the label. It shapes the text once and preserves the
+  ordinary precompiled shader for other frames. Per-fragment CPU/GPU layout and pixel
+  behaviour are checked through Locust Native's glyph gradient tests.
+
 The two notes below were written for the first
 two; the later ones are additive in the same way.
 

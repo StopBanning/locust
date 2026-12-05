@@ -168,6 +168,7 @@ impl<S: 'static> Runtime<S> {
             }
             let ins = n.inset.map(|v| v * zk * s);
             let (x0, x1) = (zr[0] + ins[0], zr[2] - ins[2]);
+            let (x0_for_band, x1_for_band) = (x0, x1);
             let mut origin = [text_x(spec, x0, x1, (layout.full_width() * tk).ceil()), zr[1] + ins[1]];
             // A gliding box's glyphs and decorations lay out from its nearest whole pixel and move the rest.
             // Within a 64th of a pixel they don't move, but still lay out from that pixel, as at rest.
@@ -457,8 +458,29 @@ impl<S: 'static> Runtime<S> {
                     }
                     f = f.map(|v| v * a);
                 }
-                self.instances.extend(glyph_or_image(q, &self.text, &mut self.images, f, clip, fade)
-                    .map(|g| zoom_glyph(g, origin, r_origin, zoom)));
+                if let Some(mut g) = glyph_or_image(q, &self.text, &mut self.images, f, clip, fade)
+                    .map(|g| zoom_glyph(g, origin, r_origin, zoom))
+                {
+                    if let Some(band) = spec.glyph_band
+                        && g.params[1] == KIND_GLYPH && g.rect[2] > 0.0 && x1_for_band > x0_for_band
+                    {
+                        let width = x1_for_band - x0_for_band;
+                        let peak = (x0_for_band + band.peak * width - g.rect[0]) / g.rect[2];
+                        let slope = g.rect[2] / (band.half * width);
+                        // A glyph outside the band needs only its resting ink.
+                        let reach = slope.recip();
+                        if peak + reach > 0.0 && peak - reach < 1.0 {
+                            if band.overlay {
+                                self.instances.push(g);
+                                g.fill = [0.0; 4];
+                            }
+                            g.radii[0] = peak;
+                            g.radii[1] = slope;
+                            g.border = premul(text_tint(band.ink), o, srgb);
+                        }
+                    }
+                    self.instances.push(g);
+                }
                 *glyph_count += 1;
             }
             if let (Some(c), Some(inp)) = (caret, &n.input) {
