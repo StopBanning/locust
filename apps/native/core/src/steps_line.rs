@@ -229,8 +229,22 @@ fn git_tool_command(tool: &str) -> Option<String> {
     Some(format!("git {}", if command == "branches" { "branch" } else { &command }))
 }
 
+/// A runtime's own tool names said as words while the call is open (`TOOL_WORDS`' `doing`): the live line's
+/// "Generating an image" where it read "Using imageGeneration" (0.610).
+pub fn tool_doing(tool: &str) -> Option<String> {
+    static IMAGE: OnceLock<Regex> = OnceLock::new();
+    let tool = tool.trim();
+    if re(&IMAGE, r"(?i)^(image_?generation|image_?gen|generate_?image)$").is_match(tool) {
+        return Some("Generating an image".into());
+    }
+    if tool.eq_ignore_ascii_case("invalid") {
+        return Some("Making a tool call".into());
+    }
+    git_tool_command(tool).map(|git| format!("Running {git}"))
+}
+
 /// A runtime's own tool names said as words (`TOOL_WORDS`' `did`).
-fn tool_did(tool: &str, count: usize) -> Option<String> {
+pub fn tool_did(tool: &str, count: usize) -> Option<String> {
     static IMAGE: OnceLock<Regex> = OnceLock::new();
     let tool = tool.trim();
     if re(&IMAGE, r"(?i)^(image_?generation|image_?gen|generate_?image)$").is_match(tool) {

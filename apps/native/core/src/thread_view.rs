@@ -241,7 +241,11 @@ pub fn live_action(title: Option<&str>, kind: &str, name: &str, command: Option<
             .flatten();
         return Some(file.map_or_else(|| "Reading a file".into(), |f| format!("Reading {}", clip(f, 40))));
     }
-    None
+    // A tool the app has words for (`toolWords(..).doing`), else the tool by its name (liveActionLine's default).
+    if let Some(doing) = crate::steps_line::tool_doing(name) {
+        return Some(doing);
+    }
+    (!name.trim().is_empty()).then(|| format!("Using {}", clip(name.trim(), 40)))
 }
 
 /// The start's phase once the host has launched the runtime (start-phase.ts `startPhaseLabel('starting-runtime', ..)`):

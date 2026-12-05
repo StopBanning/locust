@@ -97,3 +97,74 @@ fn reads_cursors_own_status_spelling() {
     let states: Vec<_> = cursor_plan(&["TODO_STATUS_COMPLETED", "TODO_STATUS_IN_PROGRESS", "TODO_STATUS_PENDING"]).into_iter().map(|s| s.state).collect();
     assert_eq!(states, vec!["done", "running", "pending"]);
 }
+
+// missionView.test.ts "a plan does not claim nothing changed when something did": from the turn's own events.
+fn planned_turn(between: Vec<serde_json::Value>) -> Vec<Item> {
+    let at = "2026-09-14T12:00:00.000Z";
+    let mut events = vec![serde_json::json!({"type": "plan.updated", "payload": {"plan": [{"step": "Read it", "status": "pending"}]}})];
+    events.extend(between);
+    events.push(serde_json::json!({"type": "run.completed", "payload": {}}));
+    let records = events.into_iter().enumerate().map(|(i, mut e)| {
+        e["sequence"] = serde_json::json!(i + 1);
+        e["occurredAt"] = serde_json::json!(at);
+        serde_json::json!({"recordType": "mission.event", "event": e})
+    }).collect();
+    let mut t = crate::ledger::Transcript::default();
+    t.apply(records);
+    t.items
+}
+
+// case: says so when the turn really did only plan
+#[test]
+fn a_plan_says_it_touched_nothing_when_the_turn_really_did_only_plan() {
+    let items = planned_turn(vec![]);
+    assert!(items.iter().any(|i| matches!(i, Item::Plan { .. })), "{items:?}");
+    assert!(crate::steps_fold::touched_nothing(&items));
+}
+
+// case: does not say so when the turn ran tools
+#[test]
+fn a_plan_does_not_say_it_touched_nothing_when_the_turn_ran_tools() {
+    let items = planned_turn(vec![
+        serde_json::json!({"type": "tool.started", "payload": {"itemId": "i1", "name": "edit", "command": "src/a.ts"}}),
+        serde_json::json!({"type": "tool.completed", "payload": {"itemId": "i1", "name": "edit", "command": "src/a.ts", "status": "ok"}}),
+    ]);
+    assert!(items.iter().any(|i| matches!(i, Item::Plan { .. })), "the plan is still shown: {items:?}");
+    assert!(!crate::steps_fold::touched_nothing(&items));
+}
+
+// missionView.test.ts "where a turn's steps are drawn (0.491)": a read, as a group with the turn's foot after it.
+fn read_turn(running: bool) -> Vec<String> {
+    let at = "2026-09-08T12:00:00.000Z";
+    let mut events = vec![
+        serde_json::json!({"type": "run.started", "payload": {}}),
+        serde_json::json!({"type": "tool.started", "payload": {"itemId": "t1", "toolKind": "read", "name": "read", "command": "notes.md", "phase": "started"}}),
+        serde_json::json!({"type": "tool.completed", "payload": {"itemId": "t1", "toolKind": "read", "name": "read", "command": "notes.md", "phase": "completed"}}),
+    ];
+    if !running {
+        events.push(serde_json::json!({"type": "run.completed", "payload": {}}));
+    }
+    let mut records = vec![serde_json::json!({"schemaVersion": 27, "recordType": "mission.created", "metadata": {"missionId": "m", "prompt": "Read the notes", "createdAt": at}})];
+    records.extend(events.into_iter().enumerate().map(|(i, mut e)| {
+        e["sequence"] = serde_json::json!(i + 1);
+        e["occurredAt"] = serde_json::json!(at);
+        serde_json::json!({"recordType": "mission.event", "event": e})
+    }));
+    let mut t = crate::ledger::Transcript::default();
+    t.apply(records);
+    // Electron's `kinds`: a group's `finished` is its tools' (the turn's end, `qualify`), and the foot's is the turn's;
+    // the window draws the foot only once it is (messages.rs `if !finished { continue }`).
+    crate::steps_fold::thread_pieces(&t.items, running).into_iter().filter_map(|piece| match piece {
+        crate::steps_fold::Piece::Steps { group, .. } => Some(format!("steps:{}", group.items.iter().all(|&i| matches!(&t.items[i], Item::Tool { detail, .. } if detail.finished)))),
+        crate::steps_fold::Piece::Item(i) if matches!(t.items[i], Item::Trace(_)) => Some(format!("foot:{}", !running)),
+        _ => None,
+    }).collect()
+}
+
+// case: draws the step as a group, finished or not, earlier turn or latest
+#[test]
+fn draws_the_step_as_a_group_finished_or_not_earlier_turn_or_latest() {
+    // An earlier turn is folded from its own record the same way as the latest: there is no flag to tell them apart.
+    assert_eq!(read_turn(false), ["steps:true", "foot:true"]);
+    assert_eq!(read_turn(true), ["steps:false", "foot:false"]);
+}

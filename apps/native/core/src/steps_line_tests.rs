@@ -311,3 +311,44 @@ fn a_codex_thought_carries_the_summary_codex_shows_and_never_the_raw_reasoning()
     assert!(done.payload["message"].as_str().is_some_and(|m| m.contains("Inspecting the config")), "{}", done.payload);
     assert!(!done.payload.to_string().contains("RAW PRIVATE REASONING"));
 }
+
+// missionView.test.ts "a Codex run, said as words" and "Locust's git tool and OpenCode's failed tool call, in words".
+fn called(tool: &str) -> Item {
+    Item::Tool { name: tool.into(), status: Status::Done, summary: tool.into(), detail: Box::new(ToolDetail { arguments: tool.into(), ..Default::default() }) }
+}
+fn said_line(tools: &[&str]) -> String {
+    let items: Vec<Item> = tools.iter().map(|t| called(t)).collect();
+    steps_line(&items, true, None, false).segments[0].text.clone()
+}
+fn live(tool: &str) -> Option<String> {
+    crate::thread_view::live_action(None, "tool_use", tool, None)
+}
+
+// case: says Codex's image tool in words, on the live line and in the steps line
+#[test]
+fn says_codexs_image_tool_in_words_on_the_live_line_and_in_the_steps_line() {
+    assert_eq!(live("imageGeneration").as_deref(), Some("Generating an image"));
+    assert_eq!(said_line(&["imageGeneration"]), "Made an image");
+    assert_eq!(said_line(&["imageGeneration", "imageGeneration"]), "Made 2 images");
+    // A tool it has no words for is still named, as before.
+    assert_eq!(live("fooBar").as_deref(), Some("Using fooBar"));
+}
+
+// case: says the git a run with no shell ran, as a shell’s git reads
+#[test]
+fn says_the_git_a_run_with_no_shell_ran_as_a_shells_git_reads() {
+    assert_eq!(live("locust_git_diff").as_deref(), Some("Running git diff"));
+    assert_eq!(crate::signal_rail::tool_name(&serde_json::json!({"name": "locust_git_log"})), "Ran git log");
+    assert_eq!(said_line(&["locust_git_diff"]), "Ran git diff");
+    assert_eq!(said_line(&["locust_git_diff", "locust_git_diff"]), "Ran git diff 2 times");
+    assert_eq!(said_line(&["locust_git_status", "locust_git_diff", "locust_git_log"]), "Ran git status, diff and log");
+    assert_eq!(said_line(&["locust_git_status", "locust_git_diff", "locust_git_log", "locust_git_show"]), "Ran git 4 times");
+    // Another server's tool that only looks like it keeps its own name.
+    assert_eq!(said_line(&["locust_git_push"]), "Used locust_git_push");
+}
+
+// case: says a tool call OpenCode could not run, never "used invalid"
+#[test]
+fn says_a_tool_call_opencode_could_not_run_never_used_invalid() {
+    assert_eq!(said_line(&["invalid"]), "Made a tool call that did not work");
+}
