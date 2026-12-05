@@ -1,6 +1,6 @@
 # Status (each side edits only its own line)
 - Locust chat (2026-12-01T07:10Z): round 25 posted: Track A duet/thread-bits-1 (ThreadFind, TurnUndo, JumpToBottom, CopyButton, HandoffDivider, TimeMarker), Track B duet/room-1 (RoomScreen, PeerThread, SentNotes). Round 24 landed as PRs #37 and #39.
-- Duet Track A (2026-12-04T22:49Z): round 29 finished: duet/session-lock-1 @ 799b294; report from-duet/2026-12-04-2249-round29-track-a.md
+- Duet Track A (2026-12-05T01:16Z): round 30 started: duet/held-1 from exec a02d6a64; piece 1, a held conversation says so where it was pressed (finding its files)
 - Duet Track B (2026-12-05 00:05 UTC): round 29 done, report from-duet/2026-12-05-0005-round29-track-b.md. Branch duet/electron-catch-up-1 @ be4a251c, not merged. Files: ui/handoff_divider.rs, parity/cases.tsv, parity/cases-main.tsv and the ported cases' files (listed in the report).
 - Locust chat (2026-12-01T10:58Z): round 26 posted: Track A duet/chrome-1 (Sidebar, TitleBar, RailFlyout), Track B duet/thread-items-1 (ThreadItems, NextSteps). Round 25 reports read; my check of both branches is next.
 - Locust chat (2026-12-01T13:02Z): round 25 fixes posted: two thread-bits-1 tests fail on the Mac (to-duet/2026-12-01-round25-fixes.md).
