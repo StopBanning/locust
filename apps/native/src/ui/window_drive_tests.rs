@@ -3390,11 +3390,13 @@ fn quitting_with_a_turn_running_says_so_first() {
 #[test]
 fn report_shows_what_it_sends_and_sends_nothing_until_pressed() {
     let (_dirs, _store, mut rt) = window();
-    rt.update(|s, _| {
+    rt.update(|s, tx| {
         s.feedback_dialog.suppress_os_open = true;
         crate::settings_panel::open(s);
         s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::App);
         s.settings_panel.search.replace_text("Report a problem");
+        // The search draws the whole page and opens it at Report a problem (Screens.tsx:1976–1991), as typing does.
+        crate::settings_panel::land(s, tx);
     });
     settle(&mut rt);
 

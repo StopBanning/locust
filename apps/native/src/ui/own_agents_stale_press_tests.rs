@@ -134,8 +134,10 @@ fn the_agent_controls_work_from_search_and_a_hidden_section_cannot_act() {
     assert!(text_in(&rt, "acp-agent-acp_goose").contains("Remove Goose?"));
     press_before_next_frame(&mut rt, key, |s| {
         s.own_agents.armed.as_mut().unwrap().1 -= Duration::from_secs(1);
+        // A search draws the whole page (Screens.tsx:2831, `shownPage === 'runtimes'` alone), so the section goes only
+        // when the search moves the pane to another page: "trash" is Privacy's (settingsPages.ts:150).
         s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Runtimes);
-        s.settings_panel.search.replace_text("When an agent cannot go on".to_owned());
+        s.settings_panel.search.replace_text("trash".to_owned());
     });
     assert!(rt.state.own_agents.armed.is_none());
     assert!(!data.root().join(locust_core::acp_agents::ACP_AGENTS_FILE).exists());

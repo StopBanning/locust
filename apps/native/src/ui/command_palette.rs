@@ -105,12 +105,17 @@ pub(super) fn default_palette_actions_on(
         actions.push(action("save-record", "Conversation", "Save the record…", None, words("this conversation, as one file")));
     }
     let now_ms = chrono::Utc::now().timestamp_millis();
-    for (i, row) in conversations.iter().enumerate() {
+    // App.tsx:11522-11524: newest first, whatever order the sidebar keeps (pins, groups); the five newest show before
+    // anything is typed. A conversation with no time sorts after every dated one.
+    let mut newest_first: Vec<&SidebarMission> = conversations.iter().collect();
+    newest_first.sort_by_key(|row| std::cmp::Reverse(row.last_at.as_deref().and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())));
+    for (i, row) in newest_first.into_iter().enumerate() {
         actions.push(PaletteAction {
             id: format!("conv:{}", row.mission_id),
             group: "Conversations".into(),
             label: row.title.clone(),
-            keywords: Some(format!("{} {}", row.mission_id, row.said)),
+            // `keywords: ${mission.said ?? ''} ${owner ?? ''}` (App.tsx:11534): the words said and the teammate, not the id.
+            keywords: Some(row.said.clone()),
             when_typed: i >= 5,
             hint: crate::rail::short_ago(row.last_at.as_deref(), now_ms),
         });
@@ -313,7 +318,8 @@ pub(super) fn palette_scrim(p: &Palette) -> El {
 pub(super) fn run_palette_action(s: &mut State, id: &str, tx: &mut Tx) {
     s.palette_open = false;
     match id {
-        "back" => {}
+        // App.tsx:11445 `setScreen('workroom')`: whatever screen is open closes and the conversation is in front.
+        "back" => crate::pages::close_all(s),
         "save-record" => {
             if let Some(mission_id) = crate::active_record_mission_id(s) {
                 crate::save_record::open(s, mission_id);

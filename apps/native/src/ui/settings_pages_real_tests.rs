@@ -30,6 +30,7 @@ fn drawn(id: SettingsPageId) -> (Vec<String>, Vec<String>) {
         .iter()
         .filter(|e| e.role == "heading" && e.level == Some(2) && !e.exiting)
         .filter_map(|e| e.text.clone())
+        .filter(|heading| !OUTSIDE_SCREENS.contains(&heading.as_str()))
         .collect();
     (all.into_iter().filter_map(|e| e.text).collect(), headings)
 }
@@ -47,6 +48,11 @@ fn every_page() -> Vec<(SettingsPageId, Vec<String>, Vec<String>)> {
         })
         .collect()
 }
+
+/// The headings Appearance draws from components of their own, ThemeSetting.tsx:40 ("Theme") and LookSetting.tsx:56
+/// ("Look"). Electron's guard reads Screens.tsx alone (settings-pages-are-real.test.ts:25, 31), so neither is held to
+/// the index, and settingsPages.ts:128 indexes neither.
+const OUTSIDE_SCREENS: [&str; 2] = ["Theme", "Look"];
 
 fn indexed() -> Vec<String> {
     SETTINGS_PAGES.iter().flat_map(|p| p.headings.iter().map(|h| (*h).to_owned())).collect()
