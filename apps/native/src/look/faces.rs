@@ -356,7 +356,7 @@ pub fn bot_face_with_look(
             screen,
             plush,
             reduced,
-            super::bot_stage::LifeAsk { size, hears: opts.hears, live: false },
+            super::bot_stage::LifeAsk { size, hears: opts.hears, live: false, moments_every: None },
         );
         let ring = opts.activity == FaceActivity::Waiting;
         let drawn = draw_bot_face_shape(&BotDrawSpec {

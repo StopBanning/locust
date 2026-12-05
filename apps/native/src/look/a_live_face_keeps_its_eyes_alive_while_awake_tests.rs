@@ -10,7 +10,7 @@ use super::*;
 const KEY: &str = "buddy-ghost-live";
 
 fn face(stage: &BotStage, live: bool, reduced: bool) -> BotSnapshot {
-    stage.snapshot_bot_living(KEY, "buddy-ghost", FaceActivity::Idle, None, BotMotionLevel::Full, true, true, reduced, LifeAsk { size: 96.0, hears: false, live })
+    stage.snapshot_bot_living(KEY, "buddy-ghost", FaceActivity::Idle, None, BotMotionLevel::Full, true, true, reduced, LifeAsk { size: 96.0, hears: false, live, moments_every: None })
 }
 
 /// Steps the stage at 30 a second from `from` for `span`, drawing the face each frame as a window does; true if it

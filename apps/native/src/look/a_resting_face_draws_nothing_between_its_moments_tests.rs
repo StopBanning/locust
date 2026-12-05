@@ -20,7 +20,7 @@ fn face(stage: &BotStage, activity: FaceActivity, size: f32, hears: bool, screen
         screen,
         false,
         false,
-        LifeAsk { size, hears, live: false },
+        LifeAsk { size, hears, live: false, moments_every: None },
     );
 }
 
@@ -233,6 +233,7 @@ fn the_face_you_type_to_listens_and_stops_four_seconds_after_the_last_key() {
             size: 56.0,
             hears: false,
             live: false,
+            moments_every: None,
         },
     );
     other.note_typing();
@@ -264,6 +265,7 @@ fn at_work(motion: BotMotionLevel, seconds: f64) -> AtWork {
             size: 56.0,
             hears: false,
             live: false,
+            moments_every: None,
         },
     );
     let (mut keys, mut boots, mut steps) = (Vec::new(), Vec::new(), Vec::new());
@@ -333,4 +335,34 @@ fn a_beat_at_work_eases_the_body_off_the_hop() {
         steps.iter().any(|&(beat, hop)| !beat && hop),
         "the lead never hopped"
     );
+}
+
+#[test]
+fn a_face_asked_for_rarer_moments_rests_until_its_own_spacing_comes_due() {
+    // case: the buddy's ghost sits on screen all day, so it spaces its moments out (`LifeAsk::moments_every`).
+    let stage = BotStage::default();
+    stage.set_awake(NEVER_RESTS);
+    let every = (30.0, 60.0);
+    stage.snapshot_bot_living(
+        KEY,
+        "tm_wren",
+        FaceActivity::Idle,
+        None,
+        BotMotionLevel::Subtle,
+        true,
+        false,
+        false,
+        LifeAsk { size: 56.0, hears: false, live: false, moments_every: Some(every) },
+    );
+    let rested = settle(&stage, 0.0);
+    let due = every.0 + (every.1 - every.0) * seeded(stage.seed(KEY).unwrap(), 0, 0);
+    assert!(due > gap(&stage, 0), "the spacing asked for is no rarer than the level's own");
+    let mut now = rested;
+    while now < due {
+        assert!(!poll(&stage, now), "a face with rarer moments drew at {now}");
+        now += 0.75;
+    }
+    assert_eq!(stage.rest_asks()[0], due);
+    poll(&stage, due);
+    assert!(stage.face_key(KEY).unwrap().starts_with("idle:"), "{:?}", stage.face_key(KEY));
 }

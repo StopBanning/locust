@@ -228,16 +228,24 @@ fn a_ghost_with_nothing_to_do_has_a_moment_now_and_then_and_rests_between() {
     heights.dedup();
     assert!(heights.len() >= 4, "while its body floats: {heights:?}");
     let rest = faces[0];
+    // Its moments are spaced out (`GHOST_MOMENTS_EVERY_S`, Colin 4 Dec): none before the least gap, one by the most.
+    let (least, most) = crate::buddy_view::GHOST_MOMENTS_EVERY_S;
     let mut moments = 0;
+    let mut first = None;
     let mut was_rest = true;
-    while t < 30.0 {
+    while t < most + 5.0 {
         t = step(&mut rt, t, 1.0 / 30.0);
         let is_rest = face(&rt) == rest;
-        moments += usize::from(was_rest && !is_rest);
+        if was_rest && !is_rest {
+            moments += 1;
+            first.get_or_insert(t);
+        }
         was_rest = is_rest;
     }
     assert!(moments > 0, "a moment came and was drawn");
-    assert!(moments < 20, "{moments} moments in 24 s: it rests between them");
+    let first = first.unwrap();
+    assert!(first >= least, "the first moment came at {first:.1} s, before the {least} s gap");
+    assert!(moments < 20, "{moments} moments in {most} s: it rests between them");
     // Control: asked for less motion, an idle ghost has no moments at all.
     let s = in_state(BuddyState::Idle);
     s.reduced_motion.set(true);

@@ -21,6 +21,9 @@ thread_local! {
     static DRAWN_GHOST: std::cell::RefCell<Option<(FaceDrawing, bool)>> = const { std::cell::RefCell::new(None) };
 }
 
+/// How far apart the resting ghost's moments come, in seconds (least, most).
+pub(crate) const GHOST_MOMENTS_EVERY_S: (f64, f64) = (30.0, 60.0);
+
 /// What the ghost was last drawn with on this thread, and whether its face was a screen; `None` when it was not drawn.
 #[cfg(test)]
 pub(crate) fn drawn_ghost() -> Option<(FaceDrawing, bool)> {
@@ -124,7 +127,9 @@ fn ghost(s: &State, activity: FaceActivity, light_theme: bool) -> El {
     let ring = activity == FaceActivity::Waiting;
     // At rest, as Electron's teammate face: still between its moments (faceState.ts MOTIONLESS), no breathing drift.
     // Colin, 2 Dec, on the always-live face: "he also has this like breathing motion where he's like throbbing".
-    let life = LifeAsk { size: PET, hears: false, live: false };
+    // Its moments come every 30-60 s instead of Electron's 7-14: each runs the whole rig for about 3 s, and at rest,
+    // where the buddy spends most of the day, they were most of its cost (~1.5% CPU). Colin, 4 Dec: rarer moments.
+    let life = LifeAsk { size: PET, hears: false, live: false, moments_every: Some(GHOST_MOMENTS_EVERY_S) };
     let snap = s.bot_stage.snapshot_bot_living(GHOST_SLOT, GHOST_SHAPE, activity, None, BotMotionLevel::Full, true, GHOST_PLUSH, s.ghost_still(), life);
     let face = BotFace::Eyes;
     let spec = BotDrawSpec { shape: GHOST_SHAPE, face, hue: GHOST_HUE, size: PET, light_theme, presence, ring, snap: &snap };

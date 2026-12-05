@@ -211,6 +211,10 @@ pub struct LifeAsk {
     /// Keeps the face stepping while the app is awake and motion is not reduced, idle or not, as a `<Bot>` that is not
     /// `paused` does (Bot.tsx 2005-2045): it blinks, drifts and looks about between its moments. False rests as before.
     pub live: bool,
+    /// How far apart its moments at rest come, in seconds (least, most), in place of the motion level's own
+    /// (`moment_every`). The buddy spaces them out: each moment runs the whole rig for a few seconds, and a pet that
+    /// sits on screen all day paid about 1.5% CPU for one every 7-14 s (Colin, 4 Dec: rarer moments).
+    pub moments_every: Option<(f64, f64)>,
 }
 
 /// A face's everyday life (faceLife.ts): its moments at rest, its beats at work, whether it listens, and the face they
@@ -221,6 +225,8 @@ struct FaceLife {
     hears: bool,
     /// `LifeAsk::live`: steps on while awake (`live_now`).
     live: bool,
+    /// `LifeAsk::moments_every`.
+    moments_every: Option<(f64, f64)>,
     pick: MomentPick,
     moments: MomentClock,
     beats: MomentClock,
@@ -236,6 +242,7 @@ impl FaceLife {
             presence: ask.size >= PRESENCE_MIN,
             hears: ask.hears,
             live: ask.live,
+            moments_every: ask.moments_every,
             pick: idle_pick,
             moments: MomentClock::default(),
             beats: MomentClock::default(),
@@ -403,7 +410,7 @@ fn refresh_face(slot: &mut BotSlot, now_s: f64) -> bool {
         now_s,
         at_rest && life.presence && !noticed && !listening && awake,
         slot.seed,
-        moment_every(motion),
+        life.moments_every.unwrap_or_else(|| moment_every(motion)),
         life.pick,
     );
     let beat = life.beats.at(
@@ -925,6 +932,7 @@ impl BotStage {
             entry.life.live = life.live;
             entry.settled = false;
         }
+        entry.life.moments_every = life.moments_every;
         // A new glance wakes a face at rest (Bot.tsx 2476-2481: `wake.current?.()`).
         let glanced = entry.glance.give(glance, now_s);
         if glanced {
