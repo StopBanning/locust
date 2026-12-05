@@ -3073,6 +3073,11 @@ fn on_quit(s: &mut State, _: &mut Tx) {
     } else {
         locust_core::engine_api::api().shut_down();
         locust_core::engine_api::api().wait_for_shutdown();
+        // index.ts:11606-11609 on main: a quit that could not write its checkpoint exits 1.
+        if let Some(why) = locust_core::native::shutdown_failed() {
+            eprintln!("{why}");
+            std::process::exit(1);
+        }
     }
 }
 
@@ -4227,6 +4232,10 @@ fn main() {
     }
     // The window is gone: let cancelled records land (bounded; an unresponsive server is killed by its watchdog).
     locust_core::engine_api::api().wait_for_shutdown();
+    if let Some(why) = locust_core::native::shutdown_failed() {
+        eprintln!("{why}");
+        std::process::exit(1);
+    }
 }
 
 /// The main window's glass options, glyph smoothing and frame: main() and the picture tests' render both take them here.

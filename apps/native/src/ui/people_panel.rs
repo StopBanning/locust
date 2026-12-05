@@ -1858,7 +1858,9 @@ fn team_card(s: &State, p: &Palette, l: &crate::look::controls::Look, t: &Value,
     if let Some(error) = &panel.month_error {
         // Keep honest when the read fails, rather than telling the person there was no spend.
         card = card.child(text(format!("This month's spending could not be read: {error}")).font(type_::LABEL).color(p.red).w_full().wrap());
-    } else if let Some(line) = locust_core::teammate_month::month_spend_line(spent.as_ref(), t["monthlyLimitUsd"].as_f64()) {
+    } else if let Some(line) = locust_core::teammate_month::month_spend_line(spent.as_ref(),
+        // The managed limit, not the raw team file's: a policy cap lowers it (a-person-cannot-lift-the-organizations-spend-limit).
+        locust_core::people::managed_teammate(t, Some(&locust_core::org_policy::current()))["monthlyLimitUsd"].as_f64()) {
         card = card.child(col().key(format!("team-month-{id}")).gap(2.0)
             .child(text(if line.reached { "Limit reached" } else { "This month" }).font(type_::LABEL).color(if line.reached { p.amber } else { p.muted }))
             .child(text(line.text).font(type_::SIDEBAR_MONO_CAPTION).color(p.text)));
