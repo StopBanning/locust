@@ -1535,9 +1535,9 @@ apps/desktop/src/main/an-opencode-2-mode-has-native-permission-rules.test.ts	kee
 apps/desktop/src/main/an-opencode-2-mode-has-native-permission-rules.test.ts	grants references and worktree git metadata after the default denial, without granting the shared root	yes
 apps/desktop/src/main/an-opencode-2-mode-has-native-permission-rules.test.ts	does not enable a chat-only own model to call tools and keeps its provider declaration per-run	yes
 apps/desktop/src/main/an-opencode-2-teammate-keeps-the-command-guard.test.ts	writes a separate V2 entrypoint while leaving the V1 plugin unchanged	yes
-apps/desktop/src/main/an-opencode-2-teammate-keeps-the-command-guard.test.ts	denies a browser termination before either a bash tool or a shell starts and permits harmless commands	no
+apps/desktop/src/main/an-opencode-2-teammate-keeps-the-command-guard.test.ts	denies a browser termination before either a bash tool or a shell starts and permits harmless commands	yes
 apps/desktop/src/main/an-opencode-2-teammate-keeps-the-command-guard.test.ts	passes the hook envelope and Locust parent to the same guard without running the requested command	no
-apps/desktop/src/main/an-opencode-2-teammate-keeps-the-command-guard.test.ts	fails open promptly when the guard cannot start or returns malformed output	no
+apps/desktop/src/main/an-opencode-2-teammate-keeps-the-command-guard.test.ts	fails open promptly when the guard cannot start or returns malformed output	yes
 apps/desktop/src/main/an-opencode-2-teammate-keeps-the-command-guard.test.ts	bounds guard output and kills an overflowing child instead of accumulating it	no
 apps/desktop/src/main/an-opencode-2-teammate-keeps-the-command-guard.test.ts	bounds a stalled guard to fifteen seconds and releases the child once	no
 apps/desktop/src/main/an-opencode-permission-is-a-card.test.ts	is a command card naming the command, from OpenCode, and the answer comes back as its reply	yes

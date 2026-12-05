@@ -102,3 +102,75 @@ fn the_v2_plugin_registers_both_hooks_and_refuses_on_each() {
     assert!(said[1].starts_with("refused: "), "{said:?}");
     assert_eq!(&said[2..], ["ok", "ok"]);
 }
+
+/// Load the written V2 plugin in node and call `hook` with each event, saying what each did.
+fn v2_says(plugin: &std::path::Path, events: &[(&str, Value)]) -> Vec<String> {
+    let script = r#"const m = await import(process.argv[1]); const hooks = new Map();
+await m.default.setup({directory: process.cwd(), tool: {hook: async (n, f) => hooks.set('tool.' + n, f)}, shell: {hook: async (n, f) => hooks.set('shell.' + n, f)}});
+const out = [];
+for (const [hook, event] of JSON.parse(process.argv[2])) {
+  try { const r = await hooks.get(hook)(event); out.push(r === undefined ? 'ok' : 'returned ' + JSON.stringify(r)); } catch (e) { out.push('refused: ' + e.message); }
+}
+console.log(JSON.stringify(out));"#;
+    let url = format!("file://{}", plugin.join("index.js").display());
+    let events = serde_json::to_string(events).unwrap();
+    let out = std::process::Command::new("node").args(["--input-type=module", "-e", script, "--", &url, &events]).output().expect("node");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+// case: denies a browser termination before either a bash tool or a shell starts and permits harmless commands
+#[test]
+fn the_v2_plugin_refuses_a_browser_ending_by_a_bash_tool_a_shell_tool_or_a_shell_and_lets_the_rest_through() {
+    let (_t, store) = store();
+    let v2 = write_guard(&store, true).unwrap();
+    let kill = "taskkill /F /IM msedge.exe";
+    let ctx = crate::command_guard::GuardContext { fix_copy: false, started_pids: Vec::new() };
+    let reason = crate::command_guard::stopped_because(kill, &ctx).expect("the guard's own reason");
+    let said = v2_says(
+        &v2,
+        &[
+            ("tool.execute.before", json!({"tool": "bash", "input": {"command": kill}})),
+            ("tool.execute.before", json!({"tool": "shell", "input": {"command": kill}})),
+            ("shell.create.before", json!({"command": kill})),
+            ("tool.execute.before", json!({"tool": "bash", "input": {"command": "echo hello"}})),
+            ("tool.execute.before", json!({"tool": "shell", "input": {"command": "echo hello"}})),
+            ("shell.create.before", json!({"command": "echo hello"})),
+            ("tool.execute.before", json!({"tool": "edit", "input": {"command": kill}})),
+            ("tool.execute.before", json!({"tool": "bash", "input": {"command": 17}})),
+            ("tool.execute.before", json!({"tool": "bash"})),
+            ("tool.execute.before", json!({"tool": "shell"})),
+        ],
+    );
+    for (n, refused) in said[..3].iter().enumerate() {
+        assert!(refused.starts_with("refused: ") && refused.contains(reason.split('.').next().unwrap()), "{n}: {refused} / {reason}");
+    }
+    assert_eq!(&said[3..], ["ok"; 7], "harmless commands, other tools and no command all go through");
+}
+
+// case: fails open promptly when the guard cannot start or returns malformed output
+#[test]
+fn the_v2_plugin_lets_a_command_through_when_its_guard_cannot_load_fails_or_gives_no_reason() {
+    let kill = "taskkill /F /IM msedge.exe";
+    let events = [("shell.create.before", json!({"command": kill})), ("tool.execute.before", json!({"tool": "bash", "input": {"command": kill}}))];
+    for (what, guard) in [
+        ("a guard that cannot be loaded", Some("this is not javascript (")),
+        ("a guard that is not there", None),
+        ("a guard that fails", Some("export const stoppedBecause = () => { throw new Error('the process table could not be read') }; export const lookAtProcesses = () => undefined;")),
+        ("an answer with no reason", Some("export const stoppedBecause = () => ''; export const lookAtProcesses = () => undefined;")),
+        ("an answer that is not words", Some("export const stoppedBecause = () => ({ deny: true }); export const lookAtProcesses = () => undefined;")),
+    ] {
+        let (_t, store) = store();
+        let v2 = write_guard(&store, true).unwrap();
+        match guard {
+            Some(source) => std::fs::write(v2.join("guard.mjs"), source).unwrap(),
+            None => std::fs::remove_file(v2.join("guard.mjs")).unwrap(),
+        }
+        assert_eq!(v2_says(&v2, &events), ["ok", "ok"], "{what}");
+    }
+    // And a guard that answers with a reason still refuses, in its own words.
+    let (_t, store) = store();
+    let v2 = write_guard(&store, true).unwrap();
+    std::fs::write(v2.join("guard.mjs"), "export const stoppedBecause = () => 'Not this one.'; export const lookAtProcesses = () => undefined;").unwrap();
+    assert_eq!(v2_says(&v2, &events), ["refused: Not this one.", "refused: Not this one."]);
+}
