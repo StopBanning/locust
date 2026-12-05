@@ -118,7 +118,7 @@ fn separator(l: &Look) -> El {
 
 fn connector_row(c: &Connector, l: &Look, now: i64) -> El {
     // shell.css:7790–7835, 13254–13259, 26142–26175: unboxed 112px / flexible / auto grid with its detail
-    // spanning the last two columns. Rune rows approximate the browser's baseline alignment at these sizes.
+    // spanning the last two columns. Line up the first text baseline, not the centers of their line boxes.
     let (state, _, tone) = connector_reader::state_words(c);
     let ink = l.c(match tone {
         "good" => "green-text",
@@ -127,17 +127,19 @@ fn connector_row(c: &Connector, l: &Look, now: i64) -> El {
     });
     let gap = l.t.px("space-4");
     let state_word = rune::TextStyle { weight: 500.0, ..type_::LABEL };
-    let tone_dot = col().size(6.0, 6.0).radius(3.0).fill(ink).key(format!("connector-{}-dot", c.name));
-    let status = row()
-        .w(112.0)
-        .gap(6.0)
-        .center_y()
+    // The status slot's text provides its baseline. The dot is the background decoration
+    // (shell.css:26143–26175), not another baseline in the first grid track.
+    let tone_dot = col().size(6.0, 6.0).radius(3.0).fill(ink)
+        .absolute(0.0, state_word.line_height * 0.55 - 3.0)
+        .key(format!("connector-{}-dot", c.name));
+    let status = row().w(112.0)
         .key(format!("connector-{}-state", c.name))
-        .child(tone_dot)
-        .child(text(state.to_uppercase()).label(state).font(state_word).color(ink));
+        .child(text(state).label(state).font(state_word).color(ink).pl(12.0).exact_lines()
+            .key(format!("connector-{}-state-word", c.name)))
+        .child(tone_dot);
     let body_size = l.t.px("text-body");
     let name = text(c.name.clone())
-        .font(rune::TextStyle { size: body_size, ..type_::BODY }.lh(body_size * type_::LEADING))
+        .font(rune::TextStyle { size: body_size, ..type_::BODY }.lh(body_size * type_::LEADING)).exact_lines()
         .color(l.c("text-primary"))
         .min_w(0.0)
         .grow(1.0)
@@ -145,14 +147,14 @@ fn connector_row(c: &Connector, l: &Look, now: i64) -> El {
         .truncate()
         .key(format!("connector-{}-name", c.name));
     let place = text(connector_reader::where_it_lives(&c.location))
-        .font(type_::BODY.mono())
+        .font(type_::BODY.mono()).exact_lines()
         .color(l.c("text-muted"))
         .key(format!("connector-{}-where", c.name));
     let mut words = col().w_full().gap(2.0).py(10.0)
-        .child(row().w_full().gap(gap).center_y().child(status).child(name).child(place));
+        .child(row().w_full().gap(gap).items_baseline().child(status).child(name).child(place));
     if let Some(detail) = connector_reader::detail(c, now) {
         words = words.child(
-            text(detail).font(type_::BODY).color(l.c("text-muted")).ml(112.0 + gap).wrap()
+            text(detail).font(type_::BODY).exact_lines().color(l.c("text-muted")).ml(112.0 + gap).wrap()
                 .key(format!("connector-{}-detail", c.name)),
         );
     }

@@ -3472,8 +3472,9 @@ fn connectors_list_their_states_in_words_and_copy_a_report() {
     pump(&mut rt, "the connectors read", |s| s.connectors.connectors.is_some());
     settle(&mut rt);
     let list = text_in(&rt, "connectors-health").join(" | ");
-    assert!(list.contains("CONNECTED") && list.contains("claude.ai Robinhood") && list.contains("agent.robinhood.com"), "{list}");
-    assert!(list.contains("NEEDS SIGN-IN") && list.contains("Run /mcp in Claude Code and sign in to claude.ai Notion."), "{list}");
+    // ConnectorHealth.tsx:53–57 displays connectorStateWords' sentence-case status verbatim.
+    assert!(list.contains("Connected") && list.contains("claude.ai Robinhood") && list.contains("agent.robinhood.com"), "{list}");
+    assert!(list.contains("Needs sign-in") && list.contains("Run /mcp in Claude Code and sign in to claude.ai Notion."), "{list}");
     assert!(!list.contains("/mcp/trading"), "a path leaked into the list: {list}");
     click(&mut rt, "connectors-copy-report");
     assert_eq!(rt.state.connectors.notice.as_deref(), Some("Report copied: names, states, timings and hosts only."));
