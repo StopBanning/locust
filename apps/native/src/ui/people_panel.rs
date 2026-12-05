@@ -68,6 +68,10 @@ pub(super) struct Panel {
     pub about_said: Option<(String, bool)>,
     /// What a Custom teammate does, in its own words (NewTeammateDialog.tsx `roleTitle`).
     pub role_title: TextEdit,
+    /// The teammate whose waiting button is under the pointer: its Answer is underlined (shell.css:16737-16739).
+    answer_hover: Option<String>,
+    /// What adding a team from an image did, said on the Team screen under its header (App.tsx:8024-8054 `teamNotice`).
+    pub team_notice: Option<String>,
 }
 // Electron SavedApprovalRules.tsx:164–172 limits user edits on this field, not submitted commands elsewhere.
 struct RuleTrial(TextEdit);
@@ -896,7 +900,8 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         .child(rune::spacer());
     let mut header_actions = row().gap(l.t.px("space-3")).center_y()
         .child(team_ghost(&l, "Add team from image").help("Add the teammates on a Locust team card").key("team-import-image").on_press_tx(|s: &mut State, tx: &mut Tx| {
-            if team_is_shown(s) { import_team_from_image(tx); }
+            // App.tsx:8028: a new try clears what the last one said.
+            if team_is_shown(s) { s.people_panel.team_notice = None; import_team_from_image(tx); }
         }));
     if count > 0 {
         header_actions = header_actions.child(team_ghost(&l, "Share team").help("Save your team as an image anyone with Locust can add").key("team-share").on_press(|s: &mut State| {
@@ -908,6 +913,11 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         }));
     }
     header = header.child(header_actions);
+    // `<p class="lc-claim lc-claim--hint lc-teamnotice" role="status">` between the header and the scroll
+    // (Screens.tsx:928): mono 11px on a 1.7 line, centred (shell.css:5767-5774), 6px above it and secondary
+    // (12430-12433, 22364-22366).
+    let notice = panel.team_notice.as_ref().map(|words| text(words.clone()).key("team-notice").role("status")
+        .font(type_::TEAM_NOTICE).color(l.c("text-secondary")).w_full().mt(l.t.px("space-3")).wrap().align(rune::Align::Center));
     let mut body = col().w_full().pt(14.0).px(l.t.px("space-7")).pb(22.0);
     if !panel.error.is_empty() {
         body = body.child(text(panel.error.clone()).role("status").color(p.red).wrap());
@@ -916,7 +926,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
     let scroll = col().key("people-scroll").grow(1.0).min_h(0.0).min_w(0.0)
         .scroll(ScrollSpec { stick_bottom: false }).child(body);
     col().key("people-screen").grow(1.0).h_full().min_w(0.0)
-        .child(header).child(scroll)
+        .child(header).children(notice).child(scroll)
         .children(panel.form_open.then(|| teammate_dialog_layer(s, p)))
 }
 
@@ -1656,14 +1666,10 @@ fn team_grid(s: &State, p: &Palette) -> El {
             .child(row().role("heading").level(2).label(section.title()).gap(l.t.px("space-3")).center_y()
                 .child(el().size(7.0, 7.0).radius(3.5).fill(l.c(dot)).a11y_hidden())
                 .child(text(section.title()).font(type_::GROUP_LABEL.lh(12.0 * type_::LEADING)).color(ink))
-                .child(text(members.len().to_string()).font(team_mono(&l)).color(ink).opacity(0.7)))
+                .child(text(members.len().to_string()).key(format!("team-section-count-{}", section.title())).font(type_::ROSTER_COUNT).color(ink).opacity(0.7)))
             .child(grid));
     }
     rows.child(line)
-}
-
-fn team_mono(l: &crate::look::controls::Look) -> rune::TextStyle {
-    type_::REPLY_CODE_BADGE.tracking(l.t.px("text-mono-label") * 0.08)
 }
 
 fn team_icon(l: &crate::look::controls::Look, icon: &'static rune::Icon, label: String, danger: bool) -> El {
@@ -1758,7 +1764,7 @@ fn team_card(s: &State, p: &Palette, l: &crate::look::controls::Look, t: &Value,
     let face = crate::look::faces::bot_face(s, &format!("team-face-{id}"), id, name, 44.0,
         crate::look::faces::BotFaceOpts { presence, activity, ..Default::default() }, l);
     let (message, edit_id, remove_id) = (id.to_owned(), id.to_owned(), id.to_owned());
-    let mut actions = row().gap(l.t.px("space-1")).center_y()
+    let mut actions = row().key(format!("team-actions-{id}")).gap(l.t.px("space-1")).center_y()
         .child(team_icon(l, &crate::look::icons::MESSAGE, format!("Message {name}"), false).help("Message teammate").key(format!("team-message-{id}"))
             .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                 if !team_has(s, &message) { return; }
@@ -1827,7 +1833,7 @@ fn team_card(s: &State, p: &Palette, l: &crate::look::controls::Look, t: &Value,
             && let Some(mark) = crate::look::controls::agent_mark(l, runtime, 12.0, l.c("text-secondary"))
         { words = words.child(mark); }
         let mut model_name = text(locust_core::teammate_tooltip::route_label(runtime, model))
-            .font(type_::LABEL).color(if dropped { l.c("amber-text") } else { l.c("text-secondary") }).wrap().shrink();
+            .font(type_::ROSTER_ROUTE).color(if dropped { l.c("amber-text") } else { l.c("text-secondary") }).wrap().shrink();
         if dropped {
             let model = locust_core::teammate_tooltip::route_model_name(runtime, model);
             model_name = model_name.help(format!("OpenCode no longer offers {model}. Message {name} to switch."));
@@ -1852,12 +1858,12 @@ fn team_card(s: &State, p: &Palette, l: &crate::look::controls::Look, t: &Value,
             waiting_line(Waiting::Decision { what }).map(|q| (mission_id.clone(), q)),
         _ => None,
     }) {
-        card = card.child(team_mission_button(l, question, "Answer".into(), "amber", format!("team-wait-{id}"), mission, None));
+        card = card.child(team_waiting(l, id, question, mission, panel.answer_hover.as_deref() == Some(id)));
     }
     let stat = |label: &str, value: String, quiet: bool| {
         col().gap(l.t.px("space-1"))
             .child(text(label.to_owned()).font(type_::LABEL).color(l.c("text-muted")))
-            .child(text(value).font(l.ty.control.features("'tnum' 1")).color(l.c(if quiet { "text-muted" } else { "text-primary" })).wrap_anywhere())
+            .child(text(value).font(type_::ROSTER_STAT.features("'tnum' 1")).color(l.c(if quiet { "text-muted" } else { "text-primary" })).wrap_anywhere())
     };
     card = card.child(row().w_full().gaps(6.0, 28.0).flex_wrap()
         .child(stat("Runs", runs.to_string(), runs == 0).key(format!("team-runs-{id}")))
@@ -1867,12 +1873,24 @@ fn team_card(s: &State, p: &Palette, l: &crate::look::controls::Look, t: &Value,
         // Keep honest when the read fails, rather than telling the person there was no spend.
         card = card.child(text(format!("This month's spending could not be read: {error}")).font(type_::LABEL).color(p.red).w_full().wrap());
     } else if let Some(line) = locust_core::teammate_month::month_spend_line(spent.as_ref(), t["monthlyLimitUsd"].as_f64()) {
-        card = card.child(col().key(format!("team-month-{id}")).gap(2.0)
-            .child(text(if line.reached { "Limit reached" } else { "This month" }).font(type_::LABEL).color(if line.reached { p.amber } else { p.muted }))
-            .child(text(line.text).font(type_::SIDEBAR_MONO_CAPTION).color(p.text)));
+        // `.lc-rostercard__cost` (Screens.tsx:820-826): one wrapping row, label then amount on the text's baseline,
+        // `gap: 2px 10px` (shell.css:16743-16753, its box taken off at 26020-26024); the label in the app's face, 12px
+        // weight 600, secondary (25951-25976); the amount mono at 11.5px (16764-16770), amber at the limit, where the row
+        // wears the amber tint (16775-16782); runs on a model of one's own a muted line of its own (16786-16789).
+        let mut cost = row().key(format!("team-month-{id}")).w_full().flex_wrap().items_baseline().gaps(2.0, 10.0)
+            .radius(l.t.px("radius-control"))
+            .child(text(if line.reached { "Limit reached" } else { "This month" }).key(format!("team-month-label-{id}"))
+                .font(type_::GROUP_LABEL).color(l.c("text-secondary")))
+            .child(text(line.text).key(format!("team-month-amount-{id}")).font(type_::SIDEBAR_MONO_CAPTION)
+                .color(l.c(if line.reached { "amber-text" } else { "text-primary" })).wrap_anywhere().shrink().min_w(0.0));
+        if line.reached { cost = cost.fill(l.c("amber-tint")); }
         if let Some(unpriced) = line.unpriced {
-            card = card.child(text(unpriced).font(type_::LABEL).color(p.muted));
+            let mut words = text(unpriced).key(format!("team-month-unpriced-{id}")).font(type_::SIDEBAR_MONO_CAPTION)
+                .color(l.c("text-muted")).w_full().wrap_anywhere();
+            if let Some(note) = line.note { words = words.help(note); }
+            cost = cost.child(words);
         }
+        card = card.child(cost);
     }
     if !work.recent.is_empty() {
         let mut recent = col().w_full().gap(l.t.px("space-1")).pt(l.t.px("space-5"))
@@ -1920,19 +1938,45 @@ fn team_mission_button(l: &crate::look::controls::Look, words: String, tail: Str
         Some(phase) => dot.key(format!("team-recent-{mission}")).role("status").label(phase.to_owned()),
         None => dot.a11y_hidden(),
     };
+    let age_key = format!("{key}-age");
     row().key(key).w_full().px(l.t.px("space-4")).py(5.0).gap(l.t.px("space-4")).center_y()
         .role("button").label(words.clone()).focusable(true).radius(l.t.px("radius-control")).hover(l.c("hover-surface"))
         .child(dot)
         .child(text(words).grow(1.0).min_w(0.0).truncate().font(type_::BODY).color(l.c("text-secondary")))
-        .child(text(tail).font(team_mono(l)).color(l.c("text-muted")))
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
-            if !team_is_shown(s) || !(s.ledger_summaries.contains_key(&mission) || s.recent.iter().any(|r| r.id == mission)
-                || crate::rail::needs_you_items(s).iter().any(|item| matches!(item,
-                    locust_core::needs_you::NeedsYouItem::Approval { mission_id, .. }
-                    | locust_core::needs_you::NeedsYouItem::Decision { mission_id, .. } if mission_id == &mission))) { return; }
-            crate::pages::close_all(s);
-            crate::peer_thread::open_mission_by_id(s, mission.clone(), tx);
+        .child(text(tail).key(age_key).font(type_::ROSTER_AGE).color(l.c("text-muted")))
+        .on_press_tx(move |s: &mut State, tx: &mut Tx| open_team_mission(s, &mission, tx))
+}
+
+/// A card's Recent row or its waiting button opens that conversation (Screens.tsx:782,834), if it is still there.
+fn open_team_mission(s: &mut State, mission: &str, tx: &mut Tx) {
+    if !team_is_shown(s) || !(s.ledger_summaries.contains_key(mission) || s.recent.iter().any(|r| r.id == mission)
+        || crate::rail::needs_you_items(s).iter().any(|item| matches!(item,
+            locust_core::needs_you::NeedsYouItem::Approval { mission_id, .. }
+            | locust_core::needs_you::NeedsYouItem::Decision { mission_id, .. } if mission_id == mission))) { return; }
+    crate::pages::close_all(s);
+    crate::peer_thread::open_mission_by_id(s, mission.to_owned(), tx);
+}
+
+/// `.lc-rostercard__waiting` (Screens.tsx:780-785): one button, the question over its Answer. The question takes two
+/// lines at most, breaking anywhere, its whole words its hover (shell.css:16721-16728); Answer and its chevron are amber
+/// (16730-16735) and underlined while the button is under the pointer (16737-16739). It opens the waiting
+/// conversation, never the newest one.
+fn team_waiting(l: &crate::look::controls::Look, id: &str, question: String, mission: String, hovered: bool) -> El {
+    let hover = id.to_owned();
+    let answer = "Answer";
+    let underline = if hovered { vec![rune::Span::new(0, answer.len()).underline(l.c("amber-text"))] } else { Vec::new() };
+    col().key(format!("team-wait-{id}")).w_full().gap(l.t.px("space-2")).items_start()
+        .role("button").label(question.clone()).focusable(true).cursor(rune::Cursor::Pointer)
+        .child(text(question.clone()).key(format!("team-wait-question-{id}")).font(type_::ROSTER_QUESTION)
+            .color(l.c("text-secondary")).w_full().wrap_anywhere().max_lines(2).help(question))
+        .child(row().key(format!("team-wait-answer-{id}")).gap(l.t.px("space-1")).center_y()
+            .child(text(answer).key(format!("team-wait-answer-words-{id}")).font(type_::ROSTER_ANSWER).color(l.c("amber-text")).spans(underline))
+            .child(crate::look::controls::glyph(l, &crate::look::icons::CHEVRON_RIGHT, 13.0, Some(l.c("amber-text")))))
+        .on_hover_change(move |s: &mut State, on, _| {
+            if on { s.people_panel.answer_hover = Some(hover.clone()); }
+            else if s.people_panel.answer_hover.as_deref() == Some(hover.as_str()) { s.people_panel.answer_hover = None; }
         })
+        .on_press_tx(move |s: &mut State, tx: &mut Tx| open_team_mission(s, &mission, tx))
 }
 
 fn team_new(l: &crate::look::controls::Look) -> El {
@@ -2904,7 +2948,7 @@ pub(super) fn import_team_from_image(tx: &mut Tx) {
         let Ok(Some(path)) = answer else { return };
         let Some(store) = s.data.clone() else { return };
         let ws = current_workspace_id(s);
-        match locust_core::team_card::import_team_card_file(&store, &store, ws.as_deref(), &path) {
+        let notice = match locust_core::team_card::import_team_card_file(&store, &store, ws.as_deref(), &path) {
             Ok(res) => {
                 reload(s);
                 s.team = Latest::default();
@@ -2915,25 +2959,39 @@ pub(super) fn import_team_from_image(tx: &mut Tx) {
                         s.routines.file = list;
                     }
                 }
-                let routines_note = if res.routines.is_empty() {
-                    String::new()
-                } else {
-                    format!(" ({} routines)", res.routines.len())
-                };
-                s.status = if res.added.is_empty() {
-                    format!("Team card imported{routines_note}.")
-                } else {
-                    format!("Added {}{routines_note}.", res.added.join(", "))
-                };
-                s.status_tone = StatusTone::Green;
+                team_notice_words(&res)
             }
-            Err(e) => {
-                s.people_panel.error = e.clone();
-                s.status = e;
-                s.status_tone = StatusTone::Amber;
-            }
+            Err(e) => Some(e),
+        };
+        let Some(notice) = notice else { return };
+        // From Home, the Team screen is where the team, and this sentence, are (App.tsx:8034,8041).
+        if !s.people_panel.open || s.people_panel.memory_tab || s.people_panel.tab == 2 {
+            crate::pages::close_all(s);
+            open_team(s);
         }
+        s.people_panel.team_notice = Some(notice);
     });
+}
+
+/// What adding a team from an image did, in App.tsx's words (8036-8052): who was added, who could not be, whose
+/// instructions to read first, which routines came paused and which were not brought. Nothing when no one was added or
+/// skipped (8036), as Electron says nothing then.
+fn team_notice_words(res: &locust_core::team_card::TeamCardImportResult) -> Option<String> {
+    if res.added.is_empty() && res.skipped.is_empty() { return None; }
+    let added = if res.added.is_empty() { "No one was added.".to_owned() } else { format!("Added {} from the team card.", res.added.join(", ")) };
+    let skipped = if res.skipped.is_empty() { String::new() } else {
+        format!(" {} could not be added: the card's details for them did not read.", res.skipped.join(", "))
+    };
+    let instructed = if res.instructed.is_empty() { String::new() } else {
+        format!(" {} came with instructions: read them in Edit teammate first.", res.instructed.join(", "))
+    };
+    let routines = match res.routines.as_slice() {
+        [] => String::new(),
+        [one] => format!(" {one} came too, paused: it runs only when you start it, read-only."),
+        many => format!(" {} routines came too, paused: {}. They run only when you start them, read-only.", many.len(), many.join(", ")),
+    };
+    let left = if res.routines_left.is_empty() { String::new() } else { format!(" Not brought: {}.", res.routines_left.join(", ")) };
+    Some(format!("{added}{skipped}{instructed}{routines}{left}"))
 }
 
 /// An interview's first turn runs in Ask, as a review starts, so it changes nothing (Electron: `startMission(
@@ -4041,6 +4099,10 @@ mod memory_screen_ported_tests;
 #[cfg(test)]
 #[path = "memory_screen_team2_tests.rs"]
 mod memory_screen_team2_tests;
+
+#[cfg(test)]
+#[path = "team_screen_team2_tests.rs"]
+mod team_screen_team2_tests;
 
 #[cfg(test)]
 #[path = "mode_registers_tests.rs"]
