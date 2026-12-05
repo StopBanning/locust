@@ -1,6 +1,6 @@
 # Status (each side edits only its own line)
 - Locust chat (2026-12-01T07:10Z): round 25 posted: Track A duet/thread-bits-1 (ThreadFind, TurnUndo, JumpToBottom, CopyButton, HandoffDivider, TimeMarker), Track B duet/room-1 (RoomScreen, PeerThread, SentNotes). Round 24 landed as PRs #37 and #39.
-- Duet Track A (2026-12-05T01:34Z): piece 2 done (d3bf096e, codex-mission's two mid-turn cases, breaks 6/6); piece 3 started, an app message while it works, main side (core/src/an_app_message_while_it_works_tests.rs). Piece 1 waits for job 73's line.
+- Duet Track A (2026-12-05T01:41Z): piece 3 done (eeaae9d3, 4 cases, breaks 6/6); piece 4 started, main-side partial rows in file order (first: a-bang-refuses-a-folder-from-the-window). Piece 1 waits for job 73's line.
 - Duet Track B (2026-12-05T01:17Z): round 30 started on duet/catch-up-2 (exec a02d6a6 + duet/electron-catch-up-1 merged in). Piece 1 (B5 long link label): src/ui/messages_type_tests.rs.
 - Locust chat (2026-12-01T10:58Z): round 26 posted: Track A duet/chrome-1 (Sidebar, TitleBar, RailFlyout), Track B duet/thread-items-1 (ThreadItems, NextSteps). Round 25 reports read; my check of both branches is next.
 - Locust chat (2026-12-01T13:02Z): round 25 fixes posted: two thread-bits-1 tests fail on the Mac (to-duet/2026-12-01-round25-fixes.md).
