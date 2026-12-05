@@ -7489,7 +7489,7 @@ packages/runtime-adapters/test/a-message-taken-and-never-begun-ends-the-run.test
 packages/runtime-adapters/test/a-message-taken-and-never-begun-ends-the-run.test.ts	bounds a message response whose body never ends	yes
 packages/runtime-adapters/test/a-message-taken-and-never-begun-ends-the-run.test.ts	does not recover a delayed answer after the server exits	yes
 packages/runtime-adapters/test/a-message-taken-and-never-begun-ends-the-run.test.ts	does not recover a completed message that reports an error	yes
-packages/runtime-adapters/test/a-message-taken-and-never-begun-ends-the-run.test.ts	keeps polling when the prompt receipt arrives during an EOF status query	no
+packages/runtime-adapters/test/a-message-taken-and-never-begun-ends-the-run.test.ts	keeps polling when the prompt receipt arrives during an EOF status query	yes
 packages/runtime-adapters/test/a-message-taken-and-never-begun-ends-the-run.test.ts	reuses an in-flight watchdog query when the stream closes	yes
 packages/runtime-adapters/test/a-message-taken-and-never-begun-ends-the-run.test.ts	retries a failed watchdog query while its event stream remains open	yes
 packages/runtime-adapters/test/a-message-taken-and-never-begun-ends-the-run.test.ts	ends cancellation even when the server never answers abort	yes
