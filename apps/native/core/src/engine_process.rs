@@ -93,6 +93,9 @@ fn send_from(v: &Value) -> Result<Send, String> {
 pub(crate) fn origin_json(o: &Origin) -> Value {
     let mut obj = json!({"mode": o.mode.map(Mode::as_str), "folder": o.folder.as_ref().map(|f| f.to_string_lossy()),
         "startedBy": o.started_by, "runtime": o.runtime, "referenceIds": o.reference_ids});
+    if let Some(id) = &o.window_send_id {
+        obj["windowSendId"] = json!(id);
+    }
     if let Some(acc) = &o.account {
         obj["accountOverride"] = json!(acc);
     }
@@ -198,6 +201,7 @@ pub(crate) fn origin_from(v: &Value) -> Result<Origin, String> {
         mode,
         folder: text(v, "folder").map(PathBuf::from),
         started_by: Some(v["startedBy"].clone()).filter(|b| !b.is_null()),
+        window_send_id: text(v, "windowSendId").filter(|id| crate::ledger::safe_id(id)),
         runtime: text(v, "runtime"),
         account,
         reference_ids: v["referenceIds"]

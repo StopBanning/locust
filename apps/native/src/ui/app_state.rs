@@ -405,6 +405,8 @@ pub(super) struct State {
     pub(super) status_tone: StatusTone,
     pub(super) load_error: Option<String>,
     pub(super) flight: Option<Flight>,
+    /// Per-press correlator, until the send receipt gives this window the mission id.
+    pub(super) window_send_id: Option<String>,
     pub(super) demo: bool,
     // None follows the system; snapshot scenes explicitly choose an appearance.
     pub(super) appearance: Option<bool>,
@@ -764,6 +766,7 @@ impl Default for State {
             status_tone: StatusTone::Muted,
             load_error: None,
             flight: None,
+            window_send_id: None,
             demo: false,
             appearance: None,
             mac_glass: false,

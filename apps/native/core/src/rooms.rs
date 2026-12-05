@@ -282,6 +282,7 @@ pub fn start_room_member(
             "postId": post.post_id,
         })),
         runtime: None,
+        window_send_id: None,
         account: account.map(Some),
         reference_ids: None,
         slot: None,

@@ -122,6 +122,8 @@ pub mod hooks {
     pub static AT_WIND_DOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
     /// Fired once when `record_disk_observation` is about to take the after-snapshot (`qa-0365-concurrency.test.ts`).
     pub static ON_AFTER_DISK: Mutex<Option<Box<dyn FnOnce() + std::marker::Send>>> = Mutex::new(None);
+    #[cfg(test)]
+    pub(super) static ON_BEFORE_CHECKPOINT: Mutex<Option<Box<dyn FnOnce() + std::marker::Send>>> = Mutex::new(None);
     /// What a start's readiness is asked through while a test holds the engine. None: the fake stands in for the
     /// runtime, and nothing is asked.
     pub static READINESS: Mutex<Option<Arc<crate::agents::StartReadiness>>> = Mutex::new(None);
@@ -687,7 +689,7 @@ fn record_disk_observation(
     mission_id: &str,
     folder: &Path,
     disk_before: Option<crate::disk_observation::WorkspaceSnapshot>,
-    checkpoint: &crate::checkpoints::Turn,
+    checkpoint: Option<&crate::checkpoints::Turn>,
 ) -> Vec<String> {
     let Some(before) = disk_before else { return Vec::new() };
     #[cfg(any(test, feature = "test-hooks"))]
@@ -697,7 +699,7 @@ fn record_disk_observation(
             hook();
         }
     }
-    let before_lookup = |rel: &str| checkpoint.before_text(store, rel);
+    let before_lookup = |rel: &str| checkpoint.and_then(|c| c.before_text(store, rel));
     let host = crate::disk_observation::DefaultDiskHost::with_before_text(&before_lookup);
     let Some(after) = crate::disk_observation::snapshot_workspace(folder, &host) else {
         return Vec::new();
@@ -710,7 +712,7 @@ fn record_disk_observation(
         return Vec::new();
     };
     let existing_events: Vec<Value> = turn_records(mission_id).map(|t| t.events).unwrap_or_default();
-    let shared = checkpoint.is_shared();
+    let shared = checkpoint.is_some_and(crate::checkpoints::Turn::is_shared);
     let _ = crate::ledger_write::append_events(&path, |run, mission, adapter, next_seq, at| {
         if shared {
             vec![crate::disk_observation::shared_tree_notice(
@@ -2288,6 +2290,8 @@ pub struct Origin {
     pub mode: Option<Mode>,
     pub folder: Option<PathBuf>,
     pub started_by: Option<Value>,
+    /// The window's own first-send marker, so an early list refresh can match it before the receipt.
+    pub window_send_id: Option<String>,
     /// A follow-up's runtime and model, kept from the conversation rather than the teammate's saved route.
     pub runtime: Option<String>,
     /// An explicit account pick (`Some(None)` = machine sign-in, `Some(Some(id))` = named account, `None` = follow teammate/default).
@@ -3777,6 +3781,9 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
                 .map_err(|_| "That conversation could not be reconciled, so it cannot be continued on another runtime.".to_string())?;
         }
     }
+    if job.conversation.is_none() && let Some(marker) = origin.window_send_id.as_deref().filter(|id| crate::ledger::safe_id(id)) {
+        extra["windowSendId"] = json!(marker);
+    }
     let mut writer = LedgerWriter::create_runtime_with(
         &store,
         &id,
@@ -3900,6 +3907,9 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
         .and_then(crate::relay::MissionStarter::from_json);
     let relay_teammate = crate::people::peer_roster_entry(&store, &job.teammate.id);
     let unreadable_workroom_of = workroom_unreadable.then(|| id.clone());
+    // Publish the phase before handing the turn back to the window, and keep it through both folder reads.
+    let reads_folder = check_mode.sandbox() != "read-only";
+    let reading_folder = reads_folder.then(|| crate::start_timing::ReadingFolder::begin(&memory_store, &memory_id)).flatten();
     // Counted before the spawn, so a test's guard can never look between the spawn and the count.
     #[cfg(any(test, feature = "test-hooks"))]
     let counted = TurnThread::begin();
@@ -3913,17 +3923,33 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
             let memory_completion = registered;
             let _reference_lease = reference_lease;
             let _browser_registration = browser_registration;
-            let checkpoint = crate::checkpoints::Turn::begin(&memory_store, &memory_folder);
+            #[cfg(test)]
+            {
+                let hook = crate::invariants::lock(&hooks::ON_BEFORE_CHECKPOINT).take();
+                if let Some(hook) = hook {
+                    hook();
+                }
+            }
+            if reads_folder {
+                clock.mark(crate::start_timing::Phase::ReadingFolder);
+            }
+            let checkpoint = reads_folder.then(|| crate::checkpoints::Turn::begin(&memory_store, &memory_folder));
+            if let Some(why) = checkpoint.as_ref().and_then(crate::checkpoints::Turn::refusal) {
+                let _ = writer.append("adapter.diagnostic", json!({
+                    "level": "info", "code": crate::checkpoints::PRE_FLIGHT_NOTE, "message": why,
+                    "terminal": false, "evidence": {"redacted": true}
+                }), None);
+            }
             let cursor_guard = crate::cursor_config::CursorRunGuard::begin(memory_store.root(), &runtime_owned, &memory_folder, check_mode, check_model.as_deref());
             let disk_before = if check_mode.sandbox() == "read-only" {
                 None
             } else {
-                clock.mark(crate::start_timing::Phase::ReadingFolder);
                 crate::disk_observation::snapshot_workspace(
                     &memory_folder,
                     &crate::disk_observation::DefaultDiskHost::new(),
                 )
             };
+            drop(reading_folder);
             clock.mark(crate::start_timing::Phase::StartingRuntime);
             let timing_runtime = crate::engine::runtime_name(&runtime_owned).to_owned();
             run_turn(
@@ -3944,10 +3970,12 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
             cursor_guard.end();
             // The run's process has exited: leave ACTIVE before taking the after-snapshot or firing the relay,
             // so a relayed reply or a run started while the disk is still being read is not marked as sharing the folder.
-            checkpoint.leave_active();
+            if let Some(checkpoint) = &checkpoint {
+                checkpoint.leave_active();
+            }
             // The run's skill copies go with it.
             drop(skill_copies);
-            let changed = record_disk_observation(&memory_store, &memory_id, &memory_folder, disk_before, &checkpoint);
+            let changed = record_disk_observation(&memory_store, &memory_id, &memory_folder, disk_before, checkpoint.as_ref());
             // Where the seconds before "started" went: one host note after the run's own events.
             if let Ok(path) = memory_store.write_path(&memory_id) {
                 let timing = clock.timing();
@@ -3959,12 +3987,13 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
             if !memory_who.is_empty() {
                 crate::recent_edits::record(&memory_folder.to_string_lossy(), &memory_who, &memory_name, &changed);
             }
-            let (edited, seen_changes) = match checkpoint.finish_reporting_changes(&memory_store, &memory_id) {
-                Ok((edited, seen)) => (Some(edited), seen),
-                Err(error) => {
+            let (edited, seen_changes) = match checkpoint.map(|c| c.finish_reporting_changes(&memory_store, &memory_id)) {
+                Some(Ok((edited, seen))) => (Some(edited), seen),
+                Some(Err(error)) => {
                     eprintln!("Undo checkpoint was not kept: {error}");
                     (None, None)
                 }
+                None => (None, None),
             };
             // What a share carries as seen by the host: nothing for a read-only run, which cannot have changed files.
             let observed = if check_mode.sandbox() == "read-only" { None } else { seen_changes };
