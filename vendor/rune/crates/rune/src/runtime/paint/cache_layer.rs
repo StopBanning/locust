@@ -104,7 +104,7 @@ impl<S: 'static> Runtime<S> {
                     || n.vis.effect.is_some()
                     // A publication can replace texels without moving the atlas slot, so
                     // identical image primitives do not imply identical raster contents.
-                    || n.vis.pixels.is_some()
+                    || n.vis.pixels.is_some() || n.vis.liquid.is_some()
                     // Nor a live drawing: it changes with no commit.
                     || n.vis.live_shape.is_some()
                     || n.vis.surface.is_some()

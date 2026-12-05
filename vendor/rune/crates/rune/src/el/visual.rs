@@ -56,6 +56,7 @@ pub struct VisualCold {
     pub(crate) live_shape: Option<crate::shape::LiveShape>,
     /// An RGBA image scaled into the element's rect, over the fill and shape.
     pub pixels: Option<crate::pixels::Pixels>,
+    pub(crate) liquid: Option<Box<crate::LiquidMove>>,
     /// How `pixels` keeps its aspect ratio; `None` stretches it to the rect.
     pub pixels_fit: Option<crate::SurfaceFit>,
     /// An effect slot (`El::effect`).
@@ -133,6 +134,7 @@ impl Empty for VisualCold {
         shape: None,
         live_shape: None,
         pixels: None,
+        liquid: None,
         pixels_fit: None,
         effect: None,
         backdrop_blur: 0.0,

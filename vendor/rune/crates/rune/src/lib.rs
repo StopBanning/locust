@@ -16,6 +16,8 @@ mod frame;
 mod gpu;
 mod input;
 mod latest;
+mod liquid;
+pub use liquid::LiquidMove;
 mod native_menu;
 mod open_url;
 mod overlay;

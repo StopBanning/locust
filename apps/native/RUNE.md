@@ -119,6 +119,12 @@ Run Rune's tests in the copy with `cargo test -p rune --lib system_material` fro
   ordinary precompiled shader for other frames. Per-fragment CPU/GPU layout and pixel
   behaviour are checked through Locust Native's glyph gradient tests.
 
+- Job 74, effort slider: `El::liquid_move` paints an opt-in rounded control surface. The selected position stays in
+  layout while the surface follows a substepped spring, deforms along its horizontal velocity, filters its source mask
+  through Gaussian blur and alpha contrast, then casts shadows from that filtered boundary. The paint uses Rune's
+  streaming raster atlas, not a second thumb or a shader change for other controls. Exercised in
+  `apps/native/tests/rune_liquid_surface.rs` without building Rune's own unit suite.
+
 The two notes below were written for the first
 two; the later ones are additive in the same way.
 
