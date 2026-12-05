@@ -1170,7 +1170,13 @@ fn a_reply_hands_over_files_and_half_written_tags_never_show_while_streaming() {
         "{msg_texts}"
     );
     // Copy and Save a copy sit beside each file (Thread.tsx's handed files). A file not written is said, nothing copied.
-    assert!(msg_texts.contains("Copy") && msg_texts.contains("Save a copy\u{2026}"), "{msg_texts}");
+    // Thread.tsx:177-194: both are icon buttons named for the screen reader (CopyButton's label is the
+    // path; Save's aria-label "Save a copy of <path>", its title "Save a copy…"), not words on the pill.
+    let named = |prefix: &str| rt.elements().into_iter()
+        .find(|e| e.key.as_deref().is_some_and(|k| k.starts_with(prefix) && k.ends_with("-0")))
+        .and_then(|e| e.label);
+    assert_eq!(named("handed-file-copy-").as_deref(), Some("Copy docs/report.md"));
+    assert_eq!(named("handed-file-save-").as_deref(), Some("Save a copy of docs/report.md"));
     let copy_key = rt.elements().into_iter().filter_map(|e| e.key).find(|k| k.contains("handed-file-copy-")).expect("a Copy beside the file");
     click(&mut rt, &copy_key);
     assert!(rt.state.handed_file_refusal.as_ref().is_some_and(|(_, why)| why == "That file is not there. The teammate named it but did not write it."), "{:?}", rt.state.handed_file_refusal);

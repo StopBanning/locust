@@ -502,9 +502,9 @@ fn the_mounted_thumb_stretches_after_a_press_without_a_second_cap_or_tail() {
             let at = ((y.floor() as i32 + j) as u32 * img.width + (x as i32 + i) as u32) as usize * 3;
             [img.rgb[at], img.rgb[at + 1], img.rgb[at + 2]]
         };
-        let far = px(&rest, 150, -8);
-        for (i, j) in [(36, -8), (12, 30)] {
-            let near = px(&rest, i, j);
+        // Points past the light theme's lift shadow too (it still darkens 10px under the thumb).
+        for (i, j) in [(36, -8), (36, 30)] {
+            let (near, far) = (px(&rest, i, j), px(&rest, 150, j));
             assert!(near.iter().zip(far).all(|(n, f)| n.abs_diff(f) <= 2),
                 "{theme}: the liquid leaves the panel untouched at ({i},{j}): {near:?} vs {far:?}");
         }

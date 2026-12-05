@@ -3088,7 +3088,7 @@ apps/desktop/src/main/the-cover-glass-reads-in-both-themes.test.ts	writes the wo
 apps/desktop/src/main/the-cover-glass-reads-in-both-themes.test.ts	keeps that ink the same in both themes, as the glass is	yes
 apps/desktop/src/main/the-effort-thumb-is-claude-codes-shape.test.ts	is Claude Code's: a white rounded rectangle, 16 x 20, 4px corners -- painted by the liquid	yes
 apps/desktop/src/main/the-effort-thumb-is-claude-codes-shape.test.ts	fills the track's height, as Claude Code's does	yes
-apps/desktop/src/main/the-effort-thumb-is-claude-codes-shape.test.ts	is ONE thing (Colin, 2026-09-26: "a rectangle with no gooey with a gooey circle behind it, we gotta pick one")	no
+apps/desktop/src/main/the-effort-thumb-is-claude-codes-shape.test.ts	is ONE thing (Colin, 2026-09-26: "a rectangle with no gooey with a gooey circle behind it, we gotta pick one")	yes
 apps/desktop/src/main/the-effort-thumb-is-claude-codes-shape.test.ts	sits on a fill that shows, as Claude Code's does	yes
 apps/desktop/src/main/the-effort-track-takes-the-pointer.test.ts	lets the pointer through the input to the track	yes
 apps/desktop/src/main/the-effort-track-takes-the-pointer.test.ts	does not start a scroll or a selection with a drag	yes
@@ -6276,8 +6276,8 @@ apps/desktop/src/renderer/src/the-effort-control-is-claude-codes.test.tsx	this b
 apps/desktop/src/renderer/src/the-effort-control-is-claude-codes.test.tsx	reads "Effort Max", with a ? that says what the level costs	yes
 apps/desktop/src/renderer/src/the-effort-control-is-claude-codes.test.tsx	names the ends, Faster to Smarter, and draws a stop for every level the model has	yes
 apps/desktop/src/renderer/src/the-effort-control-is-claude-codes.test.tsx	puts the stops end to end along the track, and the thumb on its level	yes
-apps/desktop/src/renderer/src/the-effort-control-is-claude-codes.test.tsx	has ONE thumb, and it is the liquid (Colin, 2026-09-26: "we gotta pick one")	no
-apps/desktop/src/renderer/src/the-effort-control-is-claude-codes.test.tsx	leaves no tail (Colin, 2026-09-26: "if you cant make the main asset gooey thats fine but no tail")	no
+apps/desktop/src/renderer/src/the-effort-control-is-claude-codes.test.tsx	has ONE thumb, and it is the liquid (Colin, 2026-09-26: "we gotta pick one")	yes
+apps/desktop/src/renderer/src/the-effort-control-is-claude-codes.test.tsx	leaves no tail (Colin, 2026-09-26: "if you cant make the main asset gooey thats fine but no tail")	yes
 apps/desktop/src/renderer/src/the-effort-control-is-claude-codes.test.tsx	is a real range input over the track: the browser keeps its keys, its snapping and its name	yes
 apps/desktop/src/renderer/src/the-effort-control-is-claude-codes.test.tsx	offers the fast variant as a switch where the model has one, and says it in the name	yes
 apps/desktop/src/renderer/src/the-effort-thumb-follows-the-pointer.test.ts	is where the pointer is along the track	yes
