@@ -290,6 +290,7 @@ pub mod scout;
 pub mod machine_words;
 pub mod secrets;
 pub mod session_import;
+pub mod session_lock;
 pub mod shell_path;
 pub mod shell_words;
 #[cfg(test)]

@@ -150,9 +150,19 @@ impl LiveHost {
     }
 }
 
-/// Electron's spend refusal is SPEND_LIMIT_REACHED; native says it in `spend::limit_refusal`'s words.
+/// Electron's spend refusal is SPEND_LIMIT_REACHED; native says it in `spend::limit_refusal`'s words. A session the
+/// other app holds is SESSION_HELD (codex-mission.ts:3072), said in `session_lock::held_by`'s words.
 fn refusal_code(message: &str) -> &'static str {
-    if message.contains("has reached this month's limit") { "SPEND_LIMIT_REACHED" } else { "POLICY_REFUSED" }
+    if message.contains("has reached this month's limit") {
+        "SPEND_LIMIT_REACHED"
+    } else if [crate::session_lock::App::Native, crate::session_lock::App::Electron]
+        .iter()
+        .any(|app| message == crate::session_lock::held_by(*app))
+    {
+        "SESSION_HELD"
+    } else {
+        "POLICY_REFUSED"
+    }
 }
 
 impl Host for LiveHost {
@@ -312,6 +322,17 @@ impl Host for LiveHost {
 mod tests {
     use super::*;
     use crate::routine_runner::{RoutineRunner, Routines};
+
+    // routine-runner.ts:535,541: the engine's refusal for a session the other app holds reaches the runner as
+    // SESSION_HELD, and nothing else does.
+    #[test]
+    fn a_session_the_other_app_holds_is_refused_as_session_held() {
+        use crate::session_lock::{App, held_by};
+        assert_eq!(refusal_code(held_by(App::Native)), "SESSION_HELD");
+        assert_eq!(refusal_code(held_by(App::Electron)), "SESSION_HELD");
+        assert_eq!(refusal_code(crate::session_lock::OWN_BUSY), "POLICY_REFUSED");
+        assert_eq!(refusal_code("That teammate no longer exists."), "POLICY_REFUSED");
+    }
     use crate::routines::progress::StoreRoutines;
     use std::sync::Arc;
 

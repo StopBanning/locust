@@ -3566,6 +3566,15 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
         }
         _ => (resume, runtime_prompt),
     };
+    // One runtime process per runtime session (session_lock.rs; codex-mission.ts:3062): a resumed session is locked
+    // before anything is recorded or spawned. Held by the other app, the send is refused and never queued; held by this
+    // app, it gets the busy words its queues wait on. Let go when the turn is no longer this window's, or dropped with
+    // a start that fails before then.
+    let (session_lock, lock_notes) =
+        match crate::session_lock::at_start(&crate::session_lock::app_seams(store.root()), runtime_name, resume.as_deref(), is_side, &id) {
+            crate::session_lock::Start::Go { held, notes } => (held, notes),
+            crate::session_lock::Start::Refused(words) => return Err(words),
+        };
     // No teammate ends the person's browser, Copilot too (0.721): the guard as a plugin, before the browser's config.
     if runtime_name == "copilot" {
         let plugin = crate::runtime::permission_bridge::bridge_executable()
@@ -3784,6 +3793,10 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
     .map_err(|e| crate::ledger_failure::sentence(Some(&format!("{e}."))))?;
     // Whatever the run says or does that holds a key's value has it taken out before it is written.
     writer.take_out(run_keys);
+    // The session lock's notes, first in the turn's record (codex-mission.ts:1243): a takeover, or a turn run unlocked.
+    for (code, message) in &lock_notes {
+        let _ = writer.append("adapter.diagnostic", crate::session_lock::note_payload(code, message), None);
+    }
     // An edit partway through sets turns aside: what they posted to a teammate and nobody read is never delivered
     // (0.512). Editing the first message keeps the old conversation as it was, so nothing of it is retired.
     if let Some(rewind) = origin.rewind.as_ref().filter(|r| r.before.is_some())
@@ -4079,6 +4092,9 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
                     std::thread::sleep(Duration::from_millis(5));
                 }
             }
+            // Released as the turn stops being this window's (codex-mission.ts clearActive), before anything its ending
+            // starts: a queued message, a carry-on or a check-fix resumes the same session.
+            drop(session_lock);
             drop(memory_completion);
             if !posted_relayed.is_empty()
                 && let Some(peer) = relay_teammate.clone()
