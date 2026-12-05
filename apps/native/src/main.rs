@@ -2500,6 +2500,8 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let seen = home_panel::mark_seen_if_looking(s) | home_panel::poll_cover(s, tx);
     // The orb turns behind other windows too, by redrawing its own image (look/orb.rs `tick`); nothing moves at rest.
     if let Some(wake) = look::orb::tick(s, now) { tx.wake_after(wake); }
+    // The send button's metal steps its own image the same way, only while it is awake (look/send_metal.rs `tick`).
+    if let Some(wake) = look::send_metal::tick(s, now) { tx.wake_after(wake); }
     if s.demo {
         return seen;
     }

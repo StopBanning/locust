@@ -94,6 +94,11 @@ Run Rune's tests in the copy with `cargo test -p rune --lib system_material` fro
 - Composer outlines use opt-in hover and focus-within paint. The hover ring takes no layout
   space, and a separate glow sits behind the focused edge. Existing outlines keep their behavior.
 
+- Send metal (4 Dec): `El::on_focus_change`, told `true` when focus moves onto the element or into its subtree and
+  `false` when it leaves, as React's `onFocus`/`onBlur` bubble. Queued from `set_focus` as `Action::FocusChange`, only
+  for nodes that carry the handler; nothing else changes. Locust uses it so Tab onto Send wakes the baked metal as
+  MetalSend's `awake = hover || focused` does (`keyboard_focus_on_send_wakes_the_metal`).
+
 The two notes below were written for the first
 two; the later ones are additive in the same way.
 

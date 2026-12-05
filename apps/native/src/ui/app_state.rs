@@ -420,6 +420,10 @@ pub(super) struct State {
     pub(super) bot_stage: crate::look::bot_stage::BotStage,
     /// Last observed system reduced-motion setting from `Cx::is_reduced_motion()`.
     pub(super) reduced_motion: std::cell::Cell<bool>,
+    /// The pointer is on the send button: its metal flows (MetalSend.tsx `awake`; still at rest).
+    pub(super) send_metal_awake: bool,
+    /// Keyboard or pointer focus is on Send (MetalSend's `focused`).
+    pub(super) send_metal_focused: bool,
     /// The icon gallery scene (look::gallery::icons_view).
     pub(super) icon_gallery: bool,
     pub(super) activity_open: HashMap<String, bool>,
@@ -770,6 +774,8 @@ impl Default for State {
             looks: std::collections::HashMap::new(),
             bot_stage: crate::look::bot_stage::BotStage::default(),
             reduced_motion: std::cell::Cell::new(false),
+            send_metal_awake: false,
+            send_metal_focused: false,
             icon_gallery: false,
             activity_open: HashMap::new(),
             recent: Vec::new(),
