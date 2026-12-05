@@ -4712,10 +4712,10 @@ apps/desktop/src/renderer/src/a-thinking-face-looks-with-its-head.test.ts	is at 
 apps/desktop/src/renderer/src/a-thinking-face-looks-with-its-head.test.ts	replaces the rig's heading as its mix rises, rather than adding a second turn to it	yes
 apps/desktop/src/renderer/src/a-thinking-face-looks-with-its-head.test.ts	holds the rig's own turning back meanwhile, so no turn of the head is faster than its glances (the real rig)	yes
 apps/desktop/src/renderer/src/a-thinking-face-looks-with-its-head.test.ts	fades its look in and out from wherever it is, gliding on when changed midway	yes
-apps/desktop/src/renderer/src/a-thinking-face-looks-with-its-head.test.ts	keep their place on the glass while the rig looks about: its look turns the head, not the dots	no
+apps/desktop/src/renderer/src/a-thinking-face-looks-with-its-head.test.ts	keep their place on the glass while the rig looks about: its look turns the head, not the dots	yes
 apps/desktop/src/renderer/src/a-thinking-face-looks-with-its-head.test.ts	share one gaze: at any moment the two are the same distance apart, and level	yes
 apps/desktop/src/renderer/src/a-thinking-face-looks-with-its-head.test.ts	never thin in a blink: every stroke keeps its weight, open, blinking or shut	yes
-apps/desktop/src/renderer/src/a-thinking-face-looks-with-its-head.test.ts	blink, dots too: a dot, with no length to squash, closes into the screen's dash and never thinner (2026-10-05)	no
+apps/desktop/src/renderer/src/a-thinking-face-looks-with-its-head.test.ts	blink, dots too: a dot, with no length to squash, closes into the screen's dash and never thinner (2026-10-05)	yes
 apps/desktop/src/renderer/src/a-thinking-face-looks-with-its-head.test.ts	never thin as the head turns: a round dot is drawn round, the same size, however far it is turned	yes
 apps/desktop/src/renderer/src/a-thought-line-opens-onto-its-words.test.tsx	opens straight onto its words, without saying the headline again	yes
 apps/desktop/src/renderer/src/a-thought-line-opens-onto-its-words.test.tsx	and a thought beside other steps reads the same way (0.515)	yes
