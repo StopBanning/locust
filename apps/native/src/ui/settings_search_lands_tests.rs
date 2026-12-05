@@ -197,3 +197,15 @@ fn the_index_is_electrons_word_for_word() {
     }
 }
 
+
+#[test]
+fn a_search_two_headings_answer_lands_on_the_first_of_them() {
+    // Screens.tsx `landOn`: `matchedHeadings(page, query)[0]`, the first heading in the page's order that answers.
+    let page = crate::settings_pages::page_by_id(SettingsPageId::Appearance);
+    let answers = crate::settings_pages::matched_headings(page, "face");
+    assert!(answers.len() >= 2, "the fixture needs two answers on one page: {answers:?}");
+    let mut rt = window(SettingsPageId::Appearance);
+    type_search(&mut rt, "face");
+    assert!(below_pane_top(&rt, answers[0]).abs() < 1.0, "{} at the top", answers[0]);
+    assert!(below_pane_top(&rt, answers[1]).abs() > 1.0, "not {}", answers[1]);
+}
