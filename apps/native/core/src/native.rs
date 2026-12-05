@@ -120,6 +120,9 @@ pub mod hooks {
     /// The turns that have reached that hold: every record their end writes before the wind-down is on disk, so a
     /// test reading their ledger now reads what the window will keep reading.
     pub static AT_WIND_DOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    /// Fired once, after a turn has left `running_ids` and before its ending says whether it carries the turn on
+    /// (a-plan-that-runs-out-is-carried-on.test.ts: carry on runs before the limit toast).
+    pub static BEFORE_CARRY_ON: Mutex<Option<Box<dyn FnOnce(&str) + std::marker::Send>>> = Mutex::new(None);
     /// Fired once when `record_disk_observation` is about to take the after-snapshot (`qa-0365-concurrency.test.ts`).
     pub static ON_AFTER_DISK: Mutex<Option<Box<dyn FnOnce() + std::marker::Send>>> = Mutex::new(None);
     /// What a start's readiness is asked through while a test holds the engine. None: the fake stands in for the
@@ -143,6 +146,7 @@ pub mod hooks {
         *crate::invariants::lock(&STATE) = (Some(store), command);
         *crate::invariants::lock(&READINESS) = None;
         *crate::invariants::lock(&ON_AFTER_DISK) = None;
+        *crate::invariants::lock(&BEFORE_CARRY_ON) = None;
         *crate::invariants::lock(&CLAUDE_CONTEXT_RUN) = None;
         guard
     }
@@ -165,6 +169,7 @@ pub mod hooks {
             *crate::invariants::lock(&STATE) = (None, None);
             *crate::invariants::lock(&READINESS) = None;
             *crate::invariants::lock(&ON_AFTER_DISK) = None;
+            *crate::invariants::lock(&BEFORE_CARRY_ON) = None;
         }
     }
     /// An empty saved-rules store for a test that asks for approval and expects a card. It holds LOCK as `install` does,
@@ -1975,6 +1980,35 @@ pub fn handoff_preview(conversation: &str, runtime: &str, reply: &str, left_out_
 
 /// Turns already carried on, so a second press while the first is starting is refused rather than run twice.
 static CARRIED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Turns that have left `RUNNING` and whose ending has not yet said whether it carries them on (main/index.ts run-end:
+/// 'carry on' before 'attention', 0.774), so the window tells of none of them too early.
+static UNSAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// One turn in `UNSAID`, from before it leaves `RUNNING` until its ending has said whether it carries on.
+struct Unsaid(String);
+impl Unsaid {
+    fn begin(mission: &str) -> Self {
+        crate::invariants::lock(&UNSAID).push(mission.to_owned());
+        Unsaid(mission.to_owned())
+    }
+}
+impl Drop for Unsaid {
+    fn drop(&mut self) {
+        crate::invariants::lock(&UNSAID).retain(|m| m != &self.0);
+    }
+}
+
+/// main/index.ts's 'attention' step, after 'carry on': whether the window may tell of a turn that has left
+/// `running_ids` (its limit, its question, its finish). `None` while its ending has not yet said whether it carries on;
+/// `Some(false)` once it was carried on, so nothing says it stopped and is waiting (`carryOn.carried`); `Some(true)`
+/// otherwise.
+pub fn may_tell_of_end(mission: &str) -> Option<bool> {
+    if crate::invariants::lock(&UNSAID).iter().any(|m| m == mission) {
+        return None;
+    }
+    Some(!crate::invariants::lock(&CARRIED).iter().any(|m| m == mission))
+}
 
 /// main/carry-on.ts `carry`: carry a turn that stopped on its plan, its provider or its process on to another agent.
 /// The new turn continues the conversation in the stopped turn's mode (and an app's folder), told what was done.
@@ -4095,6 +4129,8 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
             // Released as the turn stops being this window's (codex-mission.ts clearActive), before anything its ending
             // starts: a queued message, a carry-on or a check-fix resumes the same session.
             drop(session_lock);
+            // Said before the turn leaves `RUNNING`, so the window never sees it ended and not yet carried on.
+            let unsaid = Unsaid::begin(&memory_id);
             drop(memory_completion);
             if !posted_relayed.is_empty()
                 && let Some(peer) = relay_teammate.clone()
@@ -4138,9 +4174,18 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
             crate::chat_host::on_run_ended(&memory_id);
             // Last of the hosts' steps: a message an app queued behind this turn starts the next one (app_queue.rs).
             crate::app_queue::on_run_ended(&memory_id);
+            #[cfg(any(test, feature = "test-hooks"))]
+            {
+                let hold = crate::invariants::lock(&hooks::BEFORE_CARRY_ON).take();
+                if let Some(hold) = hold {
+                    hold(&memory_id);
+                }
+            }
             if person_sent {
                 carry_on_without_asking(&memory_store, &memory_id);
             }
+            // The window may tell of this turn now (main/index.ts: 'attention' runs after 'carry on').
+            drop(unsaid);
             if let Some(result) = check_result {
                 run_check_fix(
                     &memory_store,

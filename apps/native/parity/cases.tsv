@@ -802,7 +802,7 @@ apps/desktop/src/main/a-plan-that-runs-out-is-carried-on.test.ts	and says why wh
 apps/desktop/src/main/a-plan-that-runs-out-is-carried-on.test.ts	the card offers the agent picked, else the first ready that is not the one that ran out	yes
 apps/desktop/src/main/a-plan-that-runs-out-is-carried-on.test.ts	the setting holds only an agent a turn can run on	yes
 apps/desktop/src/main/a-plan-that-runs-out-is-carried-on.test.ts	is recorded as Locust's turn (v24), comes back so after a restart, and an older reader refuses it	yes
-apps/desktop/src/main/a-plan-that-runs-out-is-carried-on.test.ts	runs before the limit toast, which says nothing for a turn that was carried on	no
+apps/desktop/src/main/a-plan-that-runs-out-is-carried-on.test.ts	runs before the limit toast, which says nothing for a turn that was carried on	yes
 apps/desktop/src/main/a-plugged-in-computer-stays-awake-for-what-is-scheduled.test.ts	holds with nothing running while plugged in and asked to, and lets go on battery	no
 apps/desktop/src/main/a-plugged-in-computer-stays-awake-for-what-is-scheduled.test.ts	a live run still holds on battery, and one hold covers both reasons	no
 apps/desktop/src/main/a-plugged-in-computer-stays-awake-for-what-is-scheduled.test.ts	is off until it is turned on, and remembers what was chosen	no
