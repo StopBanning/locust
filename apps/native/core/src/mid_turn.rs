@@ -121,6 +121,12 @@ pub fn takes_mid_turn(mission: &str) -> bool {
     with(|runs| runs.mid_turn.contains(mission))
 }
 
+/// For tests: whether this run's drive loop is going.
+#[cfg(test)]
+pub(crate) fn running(mission: &str) -> bool {
+    with(|runs| runs.running.contains(mission))
+}
+
 /// For the drive loop: what waits to be handed to this run, and its notes for the record.
 pub(crate) fn take_for(mission: &str) -> (Vec<Offered>, Vec<Value>) {
     with(|runs| {

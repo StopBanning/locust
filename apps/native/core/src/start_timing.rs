@@ -32,6 +32,44 @@ pub(crate) fn reading_folder(ledger: &std::path::Path) -> bool {
     std::fs::symlink_metadata(reading_marker(ledger)).is_ok_and(|m| m.is_file())
 }
 
+// The same kind of marker for a start the runtime has to set itself up for first (codex-mission.ts:1762): what the
+// person waits on is that, not "Starting", while the timing still records the real phase.
+fn first_setup_marker(ledger: &std::path::Path) -> std::path::PathBuf {
+    ledger.with_extension("first-setup")
+}
+
+pub(crate) struct FirstSetup(std::path::PathBuf);
+
+impl FirstSetup {
+    pub(crate) fn begin(store: &crate::store::Store, mission: &str) -> Option<Self> {
+        let marker = first_setup_marker(&store.write_path(mission).ok()?);
+        store.create_new_file_in(marker.parent()?, marker.file_name()?.to_str()?).ok()?;
+        Some(Self(marker))
+    }
+}
+
+impl Drop for FirstSetup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+pub(crate) fn first_setup(ledger: &std::path::Path) -> bool {
+    std::fs::symlink_metadata(first_setup_marker(ledger)).is_ok_and(|m| m.is_file())
+}
+
+/// index.ts:2960 `setsItselfUp`: OpenCode 1 whose first-start install has not run on this machine yet.
+pub fn sets_itself_up(runtime: &str, cli_version: Option<&str>, will_set_up: impl FnOnce() -> bool) -> bool {
+    runtime == "opencode" && cli_version.is_some_and(|v| v.split('.').next() == Some("1")) && will_set_up()
+}
+
+/// The live line for such a start once the runtime is being started, for a runtime Locust names (as
+/// `thread_view::launched_phase_label` names "Starting Codex").
+pub fn setting_up_label(runtime: &str) -> Option<String> {
+    let name = crate::inspector::runtime_display_name(runtime);
+    (name != runtime).then(|| start_phase_label(Some(Phase::RuntimeFirstSetup), name))
+}
+
 /// The start path's phases, in the order they run (Electron's `StartPhase`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {

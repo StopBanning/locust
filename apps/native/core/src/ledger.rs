@@ -2667,6 +2667,8 @@ impl Session {
             if is_tip && snapshot.running {
                 let label = if crate::start_timing::reading_folder(&reader.tail.path) {
                     Some(crate::start_timing::start_phase_label(Some(crate::start_timing::Phase::ReadingFolder), ""))
+                } else if crate::start_timing::first_setup(&reader.tail.path) {
+                    reader.transcript.metadata.as_ref().and_then(|m| crate::start_timing::setting_up_label(&m.runtime))
                 } else {
                     reader.transcript.metadata.as_ref().and_then(|m| crate::thread_view::launched_phase_label(&m.runtime))
                 };

@@ -4132,6 +4132,49 @@ fn a_shutdown_past_its_deadline_is_not_waited_for_again_when_the_turn_lands_late
     assert!(second < Duration::from_millis(300), "the second wait ended at once, not after another deadline: {second:?}");
 }
 
+/// bounded-shutdown.test.ts: a flush that fails is said as a failure, not as a clean exit. The quit here writes a
+/// checkpoint for each turn it cut short; one that cannot be written is what the app's exit code then says.
+// case: reports a failed flush as a failure rather than as a clean exit
+#[test]
+fn a_checkpoint_the_quit_could_not_write_is_said_as_a_failure_and_a_clean_quit_says_none() {
+    let t = Temp::new();
+    let _g = hooks::install(t.store(), None);
+    let cut_short = |ends_whole: bool| {
+        let id = format!("mission_native_{}_{}", std::process::id(), crate::invariants::unique_nanos());
+        let mut w = LedgerWriter::create_runtime_with(&t.store(), &id, "Fix it", "m", "codex", "codex", &[], None, &json!({"mode": "ask", "sandbox": "read-only"})).unwrap();
+        w.append("run.started", json!({}), None).unwrap();
+        drop(w);
+        if !ends_whole {
+            // The file stops short of its last line's end, so its reader stops there and nothing may be written past it.
+            let path = path_of(&t, &id);
+            let text = fs::read_to_string(&path).unwrap();
+            fs::write(&path, text.trim_end_matches('\n')).unwrap();
+        }
+        let flag = Arc::new(AtomicBool::new(false));
+        with_running(|m| m.insert(id.clone(), flag));
+        id
+    };
+    let quit = |ids: &[&String]| {
+        shutdown_in_background_for(Duration::from_millis(50));
+        for id in ids {
+            with_running(|m| m.remove(id.as_str()));
+        }
+        crate::engine_api::api().wait_for_shutdown();
+    };
+
+    let torn = cut_short(false);
+    quit(&[&torn]);
+    let said = shutdown_failed().expect("a checkpoint that was not written is a failed quit");
+    assert!(said.contains(&torn) && said.contains("nothing is written past it"), "{said}");
+    assert!(!fs::read_to_string(path_of(&t, &torn)).unwrap().contains("mission.checkpoint"));
+
+    // The next quit begins clean, and one whose checkpoints are written says nothing.
+    let whole = cut_short(true);
+    quit(&[&whole]);
+    assert_eq!(shutdown_failed(), None);
+    assert!(fs::read_to_string(path_of(&t, &whole)).unwrap().contains("mission.checkpoint"), "the clean quit wrote its checkpoint");
+}
+
 /// an-app-server-that-cannot-start-says-so.test.ts: a CLI moved or deleted since discovery. Electron's child had no
 /// error listener, so the failure threw in the main process and the turn waited out its 60 s. Rust's spawn answers the
 /// failure at once (Codex::spawn returns it; stderr is never piped, so nothing can fill), and the turn says so promptly.

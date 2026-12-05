@@ -7,9 +7,9 @@ apps/desktop/src/main/a-bang-refuses-a-folder-from-the-window.test.ts	refuses a 
 apps/desktop/src/main/a-bang-refuses-a-folder-from-the-window.test.ts	is not a way for a routine, a link, or another app to run a command	yes
 apps/desktop/src/main/a-bang-refuses-a-folder-from-the-window.test.ts	opens a commands folder the host names, never one the window names	yes
 apps/desktop/src/main/a-bang-runs-in-the-conversations-folder.test.ts	runs in the conversation folder, in the terminal panel's default shell, not a path the window sent	yes
-apps/desktop/src/main/a-bang-runs-in-the-conversations-folder.test.ts	does not run when the organization turns the terminal off	no
+apps/desktop/src/main/a-bang-runs-in-the-conversations-folder.test.ts	does not run when the organization turns the terminal off	yes
 apps/desktop/src/main/a-bang-runs-in-the-conversations-folder.test.ts	stops a command that is still running	yes
-apps/desktop/src/main/a-bang-runs-in-the-conversations-folder.test.ts	stops everything the command started, and the shell itself only when that fails	no
+apps/desktop/src/main/a-bang-runs-in-the-conversations-folder.test.ts	stops everything the command started, and the shell itself only when that fails	yes
 apps/desktop/src/main/a-bang-runs-in-the-conversations-folder.test.ts	lists a nested command and runs a global bang at once	yes
 apps/desktop/src/main/a-bang-runs-in-the-conversations-folder.test.ts	waits for a yes before a project command runs a bang, then remembers the folder	yes
 apps/desktop/src/main/a-beta-can-report-itself.test.ts	does not roll a file that does not exist yet	yes
@@ -734,9 +734,9 @@ apps/desktop/src/main/a-person-can-leave-out-part-of-a-brief.test.ts	never leave
 apps/desktop/src/main/a-person-can-leave-out-part-of-a-brief.test.ts	names only what was there to leave out	yes
 apps/desktop/src/main/a-person-can-leave-out-part-of-a-brief.test.ts	still fits the bound when sections are left out by choice and others must go to fit	yes
 apps/desktop/src/main/a-person-can-leave-out-part-of-a-brief.test.ts	keeps what the window sent to the sections that may be left out	yes
-apps/desktop/src/main/a-person-cannot-lift-the-organizations-spend-limit.test.ts	overlays existing unlimited and higher limits, keeps lower ones, and leaves personal preferences alone	no
-apps/desktop/src/main/a-person-cannot-lift-the-organizations-spend-limit.test.ts	refuses a higher limit or no limit and permits a lower personal amount	no
-apps/desktop/src/main/a-person-cannot-lift-the-organizations-spend-limit.test.ts	keeps Auto off for old preferences and forged writes without changing other switches	no
+apps/desktop/src/main/a-person-cannot-lift-the-organizations-spend-limit.test.ts	overlays existing unlimited and higher limits, keeps lower ones, and leaves personal preferences alone	yes
+apps/desktop/src/main/a-person-cannot-lift-the-organizations-spend-limit.test.ts	refuses a higher limit or no limit and permits a lower personal amount	yes
+apps/desktop/src/main/a-person-cannot-lift-the-organizations-spend-limit.test.ts	keeps Auto off for old preferences and forged writes without changing other switches	yes
 apps/desktop/src/main/a-person-cannot-lift-the-organizations-spend-limit.test.ts	refuses a saved route that exceeds the organizations ceiling	yes
 apps/desktop/src/main/a-person-cannot-lift-the-organizations-spend-limit.test.ts	uses receipts for the current month and refuses at the effective cap	yes
 apps/desktop/src/main/a-person-cannot-lift-the-organizations-spend-limit.test.ts	also caps unowned turns and cannot escape by naming a missing teammate	yes
@@ -806,7 +806,7 @@ apps/desktop/src/main/a-plan-that-runs-out-is-carried-on.test.ts	and says why wh
 apps/desktop/src/main/a-plan-that-runs-out-is-carried-on.test.ts	the card offers the agent picked, else the first ready that is not the one that ran out	yes
 apps/desktop/src/main/a-plan-that-runs-out-is-carried-on.test.ts	the setting holds only an agent a turn can run on	yes
 apps/desktop/src/main/a-plan-that-runs-out-is-carried-on.test.ts	is recorded as Locust's turn (v24), comes back so after a restart, and an older reader refuses it	yes
-apps/desktop/src/main/a-plan-that-runs-out-is-carried-on.test.ts	runs before the limit toast, which says nothing for a turn that was carried on	no
+apps/desktop/src/main/a-plan-that-runs-out-is-carried-on.test.ts	runs before the limit toast, which says nothing for a turn that was carried on	yes
 apps/desktop/src/main/a-plugged-in-computer-stays-awake-for-what-is-scheduled.test.ts	holds with nothing running while plugged in and asked to, and lets go on battery	no
 apps/desktop/src/main/a-plugged-in-computer-stays-awake-for-what-is-scheduled.test.ts	a live run still holds on battery, and one hold covers both reasons	no
 apps/desktop/src/main/a-plugged-in-computer-stays-awake-for-what-is-scheduled.test.ts	is off until it is turned on, and remembers what was chosen	no
@@ -1579,9 +1579,9 @@ apps/desktop/src/main/an-opencode-2-mode-has-native-permission-rules.test.ts	kee
 apps/desktop/src/main/an-opencode-2-mode-has-native-permission-rules.test.ts	grants references and worktree git metadata after the default denial, without granting the shared root	yes
 apps/desktop/src/main/an-opencode-2-mode-has-native-permission-rules.test.ts	does not enable a chat-only own model to call tools and keeps its provider declaration per-run	yes
 apps/desktop/src/main/an-opencode-2-teammate-keeps-the-command-guard.test.ts	writes a separate V2 entrypoint while leaving the V1 plugin unchanged	yes
-apps/desktop/src/main/an-opencode-2-teammate-keeps-the-command-guard.test.ts	denies a browser termination before either a bash tool or a shell starts and permits harmless commands	no
+apps/desktop/src/main/an-opencode-2-teammate-keeps-the-command-guard.test.ts	denies a browser termination before either a bash tool or a shell starts and permits harmless commands	yes
 apps/desktop/src/main/an-opencode-2-teammate-keeps-the-command-guard.test.ts	passes the hook envelope and Locust parent to the same guard without running the requested command	no
-apps/desktop/src/main/an-opencode-2-teammate-keeps-the-command-guard.test.ts	fails open promptly when the guard cannot start or returns malformed output	no
+apps/desktop/src/main/an-opencode-2-teammate-keeps-the-command-guard.test.ts	fails open promptly when the guard cannot start or returns malformed output	yes
 apps/desktop/src/main/an-opencode-2-teammate-keeps-the-command-guard.test.ts	bounds guard output and kills an overflowing child instead of accumulating it	no
 apps/desktop/src/main/an-opencode-2-teammate-keeps-the-command-guard.test.ts	bounds a stalled guard to fifteen seconds and releases the child once	no
 apps/desktop/src/main/an-opencode-permission-is-a-card.test.ts	is a command card naming the command, from OpenCode, and the answer comes back as its reply	yes
@@ -1801,7 +1801,7 @@ apps/desktop/src/main/block-placement.test.ts	says instead that several blocks m
 apps/desktop/src/main/block-placement.test.ts	is used by every briefing that asks for a block	yes
 apps/desktop/src/main/bounded-shutdown.test.ts	leaves on its own when the work never settles	yes
 apps/desktop/src/main/bounded-shutdown.test.ts	leaves as soon as the work is done, and not again at the deadline	yes
-apps/desktop/src/main/bounded-shutdown.test.ts	reports a failed flush as a failure rather than as a clean exit	no
+apps/desktop/src/main/bounded-shutdown.test.ts	reports a failed flush as a failure rather than as a clean exit	yes
 apps/desktop/src/main/bounded-shutdown.test.ts	does not leave twice when the work lands right after the deadline	yes
 apps/desktop/src/main/changelog.test.ts	finds every entry, newest first, in the order the file writes them	yes
 apps/desktop/src/main/changelog.test.ts	gives an entry its body and not its heading	yes
@@ -1895,7 +1895,7 @@ apps/desktop/src/main/codex-mission.test.ts	records an MCP-origin Ask run with t
 apps/desktop/src/main/codex-mission.test.ts	runs workspace-write only when edits were explicitly accepted	yes
 apps/desktop/src/main/codex-mission.test.ts	records the sandbox it actually used in the durable header	yes
 apps/desktop/src/main/codex-mission.test.ts	never widens the sandbox for an unrecognized mode	yes
-apps/desktop/src/main/codex-mission.test.ts	hands a running Claude turn a message through its open input (A2.10)	no
+apps/desktop/src/main/codex-mission.test.ts	hands a running Claude turn a message through its open input (A2.10)	yes
 apps/desktop/src/main/codex-mission.test.ts	launches Claude with its own restricted argv when Claude is chosen	yes
 apps/desktop/src/main/codex-mission.test.ts	records a Claude run that may edit as one that may edit	yes
 apps/desktop/src/main/codex-mission.test.ts	sends Claude the mode it was started in, not a default	yes
@@ -1964,10 +1964,10 @@ apps/desktop/src/main/codex-mission.test.ts	attaches nothing from a read-only ru
 apps/desktop/src/main/codex-mission.test.ts	a relayed run carries its hop through to what it shares	no
 apps/desktop/src/main/codex-mission.test.ts	adds an observed edit row, after the terminal event, for a file no tool named	yes
 apps/desktop/src/main/codex-mission.test.ts	claims nothing from the tree when another writing run shared the folder	yes
-apps/desktop/src/main/codex-mission.test.ts	does not repeat a file the runtime already named, and never looks on a read-only run	no
+apps/desktop/src/main/codex-mission.test.ts	does not repeat a file the runtime already named, and never looks on a read-only run	yes
 apps/desktop/src/main/codex-mission.test.ts	switches Codex's plan tool on from 0.153, so its plan reaches the panel rather than the reply	yes
 apps/desktop/src/main/codex-mission.test.ts	launches a server rather than an exec, and turns its deltas into message events	yes
-apps/desktop/src/main/codex-mission.test.ts	holds a read-only mode read-only, and never asks for full access on its behalf	no
+apps/desktop/src/main/codex-mission.test.ts	holds a read-only mode read-only, and never asks for full access on its behalf	yes
 apps/desktop/src/main/codex-mission.test.ts	starts none of the MCP servers or plugins the person’s Codex runs as programs, in Ask and Plan only (0.824)	yes
 apps/desktop/src/main/codex-mission.test.ts	starts a sealed look with no shell, no web search, no apps and none of the person’s servers, connectors too (0.824)	yes
 apps/desktop/src/main/codex-mission.test.ts	starts every Codex thread with Locust’s command guard, for its own folder, and without it when the guard says so (0.720)	yes
@@ -1982,9 +1982,9 @@ apps/desktop/src/main/codex-mission.test.ts	answers nothing when no channel is w
 apps/desktop/src/main/codex-mission.test.ts	is declared to OpenCode for the run, key and all, in the child environment only	yes
 apps/desktop/src/main/codex-mission.test.ts	is refused in words, before anything is written, once it has been removed	yes
 apps/desktop/src/main/codex-mission.test.ts	changes nothing for any other OpenCode model	yes
-apps/desktop/src/main/codex-mission.test.ts	is still said to have changed on disk, on the runtime's own row, with no patch	no
+apps/desktop/src/main/codex-mission.test.ts	is still said to have changed on disk, on the runtime's own row, with no patch	yes
 apps/desktop/src/main/codex-mission.test.ts	says looking, briefing, reading the folder and starting, in that order, and the end writes the note	yes
-apps/desktop/src/main/codex-mission.test.ts	says the runtime is setting itself up when its start will, and times it as the start	no
+apps/desktop/src/main/codex-mission.test.ts	says the runtime is setting itself up when its start will, and times it as the start	yes
 apps/desktop/src/main/codex-mission.test.ts	reads no folder for a read-only start, and says so by leaving the phase out	yes
 apps/desktop/src/main/codex-mission.test.ts	replays the same paced answer with fewer durable appends and sends while keeping every fragment	yes
 apps/desktop/src/main/codex-mission.test.ts	reads and normalizes while an append is on the disk, and writes what arrived in one append when it lands	no

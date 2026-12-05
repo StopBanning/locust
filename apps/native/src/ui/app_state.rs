@@ -462,6 +462,10 @@ pub(super) struct State {
     /// The queued row the queue just sent, until its send lands: refused as busy, it goes back in line (retried_after_busy).
     pub(super) queue_in_flight: Option<composer::QueuedRow>,
     pub(super) composer_note: Option<String>,
+    /// A choice sent from a decision card, until its send lands (App.tsx:10700-10705).
+    pub(super) decision_press: Option<crate::decision_card::DecisionPress>,
+    /// Why a choice on that card was not sent, for that card only (App.tsx `answerRefusal`).
+    pub(super) decision_refusal: Option<(crate::decision_card::DecisionSource, String)>,
     pub(super) slash_at: usize,
     pub(super) at_at: usize,
     pub(super) at_dismissed: Option<String>,
@@ -809,6 +813,8 @@ impl Default for State {
             queue_send_now: None,
             queue_in_flight: None,
             composer_note: None,
+            decision_press: None,
+            decision_refusal: None,
             slash_at: 0,
             at_at: 0,
             at_dismissed: None,

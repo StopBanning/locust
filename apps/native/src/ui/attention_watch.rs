@@ -37,6 +37,16 @@ pub(super) fn poll_ended(
     let ended: Vec<String> = s.live_turns.difference(&now).cloned().collect();
     s.live_turns = now;
     for id in ended {
+        // main/index.ts runs 'carry on' before 'attention', and attention says nothing for a turn carried on: a turn
+        // whose ending has not yet said so is looked at again next time, and one carried on is not told of.
+        match native::may_tell_of_end(&id) {
+            None => {
+                s.live_turns.insert(id);
+                continue;
+            }
+            Some(false) => continue,
+            Some(true) => {}
+        }
         let Some(turn) = records(&id) else { continue };
         if turn.metadata["missionId"].as_str() != Some(id.as_str()) {
             continue;

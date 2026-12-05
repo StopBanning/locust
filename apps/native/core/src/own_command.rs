@@ -60,6 +60,8 @@ pub struct Running {
     reaped: bool,
     pub stopped: bool,
     began: Instant,
+    /// How a stop releases everything the command started (own-command-host.ts:75 `release`).
+    release: fn(u32) -> bool,
 }
 pub struct ResultRow {
     pub output: String,
@@ -70,8 +72,18 @@ pub struct ResultRow {
 }
 impl Running {
     pub fn start(command: &str, folder: &Path) -> Result<Self, String> {
+        Self::start_in(command, folder, &crate::terminal::check_policy, process::release_terminal_tree)
+    }
+    /// [`Running::start`] with its two seams (own-command-host.ts:70 `refusal`, :75 `release`): the organization's word
+    /// on the terminal, asked before anything runs (:209), and how a stop releases the command's process tree.
+    pub(crate) fn start_in(
+        command: &str,
+        folder: &Path,
+        refusal: &dyn Fn() -> Result<(), String>,
+        release: fn(u32) -> bool,
+    ) -> Result<Self, String> {
         validate(command, Some(folder))?;
-        crate::terminal::check_policy()?;
+        refusal()?;
         let mut cmd = Command::new(crate::terminal::shell());
         cmd.args(["-l", "-c", command]).current_dir(folder);
         let mut child =
@@ -121,14 +133,17 @@ impl Running {
             reaped: false,
             stopped: false,
             began: Instant::now(),
+            release,
         })
     }
     pub fn stop(&mut self) {
         if !self.reaped {
             self.stopped = true;
-            process::end_terminal_tree(self.child.id());
-            // Match Electron: if the tree release misses the shell, kill it directly.
-            let _ = self.child.kill();
+            // Everything the command started, then the shell itself only when that fails (own-command-host.ts:86-87):
+            // `!npm run dev` kept its server after Stop when only the shell was killed (0.797).
+            if !(self.release)(self.child.id()) {
+                let _ = self.child.kill();
+            }
         }
     }
     pub fn poll(&mut self) -> Result<Option<ResultRow>, String> {
@@ -322,3 +337,7 @@ mod tests {
 #[cfg(test)]
 #[path = "bang_folder_sweep_tests.rs"]
 mod bang_folder_sweep_tests;
+
+#[cfg(test)]
+#[path = "a_bang_runs_in_the_conversations_folder_tests.rs"]
+mod a_bang_runs_in_the_conversations_folder_tests;

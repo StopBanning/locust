@@ -19,6 +19,14 @@ struct Fake {
     start_fails: Option<&'static str>,
     /// The turn ends while the steer is offered (the race between a send and a run's end).
     ends_while_steering: bool,
+    /// Every call of start, whether it started anything (Electron's `start` mock counts its calls).
+    attempts: Mutex<usize>,
+    /// The next start never answers: it throws in Electron, it panics here (its outcome is unknown).
+    start_lost_once: Mutex<bool>,
+    /// The next start is refused as busy (the window's own queue started a turn first).
+    start_busy_once: Mutex<bool>,
+    /// What the run end found waiting when it looked, as the turn ended during the steer.
+    looked: Mutex<Option<usize>>,
 }
 
 fn turn(id: &str, events: Vec<Value>) -> Turn {
@@ -66,6 +74,10 @@ impl Fake {
             queue: AppQueue::at(&root),
             start_fails: None,
             ends_while_steering: false,
+            attempts: Mutex::new(0),
+            start_lost_once: Mutex::new(false),
+            start_busy_once: Mutex::new(false),
+            looked: Mutex::new(None),
         }
     }
 }
@@ -78,6 +90,13 @@ impl Locust for Fake {
         false
     }
     fn start(&self, request: StartRequest) -> Result<Begun, String> {
+        *self.attempts.lock().unwrap() += 1;
+        if std::mem::take(&mut *self.start_lost_once.lock().unwrap()) {
+            panic!("lost");
+        }
+        if std::mem::take(&mut *self.start_busy_once.lock().unwrap()) {
+            return Err("Codex is already active in another run.".into());
+        }
         if let Some(why) = self.start_fails {
             return Err(why.into());
         }
@@ -149,6 +168,8 @@ impl Locust for Fake {
             .unwrap()
             .push((mission.into(), text.into(), message_id.into()));
         if self.ends_while_steering {
+            // The run end looks first (Electron's mock drains here), and finds nothing yet.
+            *self.looked.lock().unwrap() = Some(self.queue.list().unwrap().len());
             self.live.lock().unwrap().remove(mission);
             self.turns
                 .lock()
@@ -430,4 +451,108 @@ fn sends_at_once_when_nothing_is_working() {
     );
     assert!(tools.locust.steered.lock().unwrap().is_empty());
     assert_eq!(tools.locust.started.lock().unwrap().len(), 1);
+}
+
+// The four cases Electron main's file (an-app-message-while-it-works-is-steered-or-queued.test.ts at 3dd0bca) names
+// in its own words, one test each, beside the older tests above.
+
+// case: holds a message whose start was not confirmed, and never sends it again on its own
+#[test]
+fn holds_a_message_whose_start_was_not_confirmed_and_never_sends_it_again_on_its_own() {
+    // :129-137
+    let tools = Tools::new(Fake::new("start-lost", vec![Given::Refused]));
+    tools.call(
+        "send_message",
+        &json!({"conversation_id": "mission_a", "message": "Next."}),
+    );
+    *tools.locust.start_lost_once.lock().unwrap() = true;
+    end(&tools, "mission_a", completed("mission_a"));
+    let rows = tools.locust.queue.list().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(
+        rows[0]
+            .held
+            .as_deref()
+            .is_some_and(|h| h.contains("could not tell whether it was sent")),
+        "{:?}",
+        rows[0].held
+    );
+    tools.drain("mission_a");
+    assert_eq!(*tools.locust.attempts.lock().unwrap(), 1);
+    assert!(tools.locust.started.lock().unwrap().is_empty());
+    assert_eq!(tools.locust.queue.list().unwrap().len(), 1);
+}
+
+// case: keeps a message waiting when its start is refused as busy, and sends it after the next turn ends
+#[test]
+fn keeps_a_message_waiting_when_its_start_is_refused_as_busy_and_sends_it_after_the_next_turn_ends() {
+    // :139-150
+    let tools = Tools::new(Fake::new("start-busy-once", vec![Given::Refused]));
+    tools.call(
+        "send_message",
+        &json!({"conversation_id": "mission_a", "message": "Next."}),
+    );
+    // The window's own queue started a turn first.
+    *tools.locust.start_busy_once.lock().unwrap() = true;
+    end(&tools, "mission_a", completed("mission_a"));
+    let rows = tools.locust.queue.list().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].held, None);
+    end(&tools, "mission_a", completed("mission_a"));
+    assert_eq!(*tools.locust.attempts.lock().unwrap(), 2);
+    let started = tools.locust.started.lock().unwrap();
+    assert_eq!(started.len(), 1);
+    assert_eq!(started[0].prompt, "Next.");
+    assert!(tools.locust.queue.list().unwrap().is_empty());
+}
+
+// case: still sends a message queued just as the turn ended, after the run end had looked
+#[test]
+fn still_sends_a_message_queued_just_as_the_turn_ended_after_the_run_end_had_looked() {
+    // :152-177
+    let mut fake = Fake::new("late", vec![Given::Refused]);
+    fake.ends_while_steering = true;
+    let tools = Tools::new(fake);
+    let reply = tools.call(
+        "send_message",
+        &json!({"conversation_id": "mission_a", "message": "Late."}),
+    );
+    assert_eq!(status(&reply)["status"], "queued");
+    assert_eq!(
+        *tools.locust.looked.lock().unwrap(),
+        Some(0),
+        "the run end looked before the message was queued, and found nothing"
+    );
+    assert_eq!(*tools.locust.attempts.lock().unwrap(), 1);
+    let started = tools.locust.started.lock().unwrap();
+    assert_eq!(started.len(), 1);
+    assert_eq!(started[0].prompt, "Late.");
+    assert!(tools.locust.queue.list().unwrap().is_empty());
+}
+
+// case: keeps its rows on disk in the file Electron and the Rust app share, and never overwrites a damaged one
+#[test]
+fn keeps_its_rows_on_disk_in_the_file_electron_and_the_rust_app_share_and_never_overwrites_a_damaged_one() {
+    // :179-191. The same file name and shape as Electron's; the Rust app keeps its own copy in its own store folder.
+    let folder = std::env::temp_dir().join(format!(
+        "locust-app-queue-disk-{}-{}",
+        std::process::id(),
+        crate::invariants::unique_nanos()
+    ));
+    let queue = AppQueue::at(&folder);
+    let now = "2026-12-01T00:00:00.000Z";
+    assert_eq!(queue.add("c1", "One.", "m1", now).unwrap(), (1, true));
+    assert_eq!(queue.add("c1", "One.", "m1", now).unwrap(), (1, false));
+    let file = folder.join("app-queued-messages.json");
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(saved["schemaVersion"], 1);
+    let rows = saved["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["conversationId"], "c1");
+    assert_eq!(rows[0]["text"], "One.");
+    assert_eq!(rows[0]["messageId"], "m1");
+    std::fs::write(&file, "{not json").unwrap();
+    assert!(queue.add("c1", "Two.", "m2", now).is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{not json");
+    let _ = std::fs::remove_dir_all(folder);
 }
