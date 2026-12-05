@@ -20,14 +20,26 @@ fn run(rt: &mut Runtime<State>, clock: &mut f64, secs: f64, mut each: impl FnMut
     (frames, rt.stats.commits - commits)
 }
 
-/// The running row's title as the window painted it: each glyph's colour, in order.
+/// The running row's actual glyph paint, sampled across every quad (not a per-letter tint).
 fn title_colouring(rt: &Runtime<State>) -> Vec<[u8; 4]> {
     let ([x0, y0, w, h], _) = rt.presented("conversation-title-m_other").expect("the running row's title is drawn");
-    rt.instances
+    let paint: Vec<_> = rt.instances
         .iter()
-        .filter(|i| i.rect[0] >= x0 - 1.0 && i.rect[0] <= x0 + w + 1.0 && i.rect[1] >= y0 - 2.0 && i.rect[1] <= y0 + h + 2.0)
-        .map(|i| i.fill.map(|c| (c * 255.0).round() as u8))
-        .collect()
+        .filter(|i| i.params[1] == rune::render::KIND_GLYPH
+            && i.rect[0] >= x0 - 1.0 && i.rect[0] <= x0 + w + 1.0 && i.rect[1] >= y0 - 2.0 && i.rect[1] <= y0 + h + 2.0)
+        .flat_map(|i| [0.125_f32, 0.3125, 0.5, 0.6875, 0.875].map(|x| {
+            // glyph_band_paint.wgsl places a linear band in the quad's local x.
+            // Quantize the resulting tint as before; sampling the constant base alone
+            // would see no movement at all even when the actual highlight moves.
+            let strength = (1.0 - (x - i.radii[0]).abs() * i.radii[1]).clamp(0.0, 1.0);
+            std::array::from_fn(|c| {
+                let ink = if i.radii[1] > 0.0 { i.fill[c] + (i.border[c] - i.fill[c]) * strength } else { i.fill[c] };
+                (ink * 255.0).round() as u8
+            })
+        }))
+        .collect();
+    assert!(!paint.is_empty(), "the running title must contain painted glyphs");
+    paint
 }
 
 /// The window not focused: a teammate's face moves only in a focused window, on a beat of its own (30 a second) that
