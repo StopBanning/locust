@@ -191,6 +191,12 @@ pub struct Serve {
     slash: Option<String>,
     /// Why the server refused that command, when it did.
     refused: Arc<Mutex<Option<String>>>,
+    /// The message's receipt, once `prompt_async` answers: sent on its own thread, so the run reads its stream (and a
+    /// closed stream's session) while the receipt is still out (opencode-serve-run.ts `begin`, which awaits the send
+    /// while `readEvents` runs). `Err` holds why the send failed.
+    receipt: Arc<Mutex<Option<Result<(), String>>>>,
+    /// The receipt came: only then is the never-begun check scheduled (`scheduleBeginCheck()` after `sent.ok`).
+    received: bool,
     prompted: bool,
     begun: bool,
     errored: bool,
@@ -234,6 +240,8 @@ impl Serve {
             fork: false,
             slash: None,
             refused: Arc::new(Mutex::new(None)),
+            receipt: Arc::new(Mutex::new(None)),
+            received: false,
             prompted: false,
             begun: false,
             errored: false,
@@ -496,6 +504,7 @@ impl Serve {
                 body["variant"] = json!(validate_effort(e)?);
             }
             self.prompted = true;
+            self.received = true;
             let (api, refused, path) = (api.patient(), self.refused.clone(), format!("/session/{}/command", encoded(&self.session)));
             std::thread::spawn(move || {
                 if let Err(e) = api.request(&path, Some(&body)) {
@@ -516,10 +525,11 @@ impl Serve {
             body["variant"] = json!(validate_effort(e)?);
         }
         self.prompted = true;
-        api.request(
-            &format!("/session/{}/prompt_async", encoded(&self.session)),
-            Some(&body),
-        )?;
+        let (api, receipt, path) = (api.clone(), self.receipt.clone(), format!("/session/{}/prompt_async", encoded(&self.session)));
+        std::thread::spawn(move || {
+            let sent = api.request(&path, Some(&body)).map(|_| ()).map_err(|e| e.to_string());
+            *crate::invariants::lock(&receipt) = Some(sent);
+        });
         self.started = Instant::now();
         self.last_check = Instant::now();
         Ok(())
@@ -1044,6 +1054,19 @@ impl Runtime for Serve {
             self.finish(Some(&why));
             return Ok(self.queued.pop_front());
         }
+        let receipt = crate::invariants::lock(&self.receipt).take();
+        match receipt {
+            // A refused send ends the run (`begin` throws, and `lose` ends it unless it already ended).
+            Some(Err(why)) => {
+                self.finish(Some(&why));
+                return Ok(self.queued.pop_front());
+            }
+            // `scheduleBeginCheck()`: the never-begun check waits for the receipt. It still counts from the send, as
+            // it did when the send was waited for (the server answers at once). Once the stream has closed, its own
+            // polls go on as they were: a receipt that lands during one adds no check.
+            Some(Ok(())) => self.received = true,
+            None => {}
+        }
         let result = self
             .rx
             .as_ref()
@@ -1073,7 +1096,7 @@ impl Runtime for Serve {
             )));
         } else if (self.recovery.is_some()
             && self.last_check.elapsed() >= Duration::from_millis(250)
-            || !self.begun && self.last_check.elapsed() >= self.begin_check)
+            || self.received && !self.begun && self.last_check.elapsed() >= self.begin_check)
             && let Err(e) = self.recover()
             // While the stream is open a failed check is asked again later (opencode-serve-run.ts checkBegun's
             // `catch`: `else scheduleBeginCheck()`); once it has closed, a check that fails ends the run.
