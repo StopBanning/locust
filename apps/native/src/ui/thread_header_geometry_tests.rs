@@ -132,8 +132,14 @@ fn the_conversation_header_keeps_the_two_measured_type_lines() {
                 near(role.rect[0] - right(name.rect), er[0] - right(en), "name-to-role gap");
                 near(role.rect[1] - name.rect[1], er[1] - en[1], "role sits on the title baseline");
                 assert_eq!(name.text.as_deref(), Some("Codec"));
-                assert_eq!(role.text.as_deref(), Some("Code & Migrations"));
-                assert!(route.text.as_deref().is_some_and(|t| t.starts_with("Codex · GPT-6.1 Sol")));
+                // App.tsx:10255–10358 puts the role and the runtime on the first
+                // line and keeps the model (and news) on the second.
+                assert_eq!(role.text.as_deref(), Some("Code & Migrations · "));
+                let runtime = item(&rt, "thread-header-runtime");
+                assert_eq!(runtime.text.as_deref(), Some("Codex CLI"));
+                assert_eq!(runtime.rect[1], role.rect[1]);
+                assert!(route.text.as_deref().is_some_and(|t| t.starts_with("GPT-6.1")));
+                assert!(!route.text.as_deref().unwrap().contains("Codex"));
                 for (actual, css) in [(&name, &e["name"]), (&role, &e["role"]), (&route, &e["mission"])] {
                     let style = rune::TextStyle {
                         size: computed(css, "fontSize"),

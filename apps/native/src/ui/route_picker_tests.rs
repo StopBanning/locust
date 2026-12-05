@@ -530,15 +530,17 @@ fn the_conversations_header_names_the_model_and_says_the_phase_only_when_it_is_n
     }
     let mut rt = Runtime::new(s, view_hdr, (1000.0, 800.0), Env::new(true, 1.0));
     rt.frame(0.0);
-    assert_eq!(text_in(&rt, "thread-header-route").join(" "), "Claude Code · Sonnet 5.5 · running");
+    // Electron App.tsx:10260–10270,10339–10358 says the runtime upstairs and the model below.
+    assert_eq!(text_in(&rt, "thread-header-runtime").join(" "), "Claude Code");
+    assert_eq!(text_in(&rt, "thread-header-route").join(" "), "Sonnet 5.5 · running");
 
     rt.update(|s, _| s.ledger.as_mut().unwrap().snapshot.running = false);
     rt.frame(0.016);
-    assert_eq!(text_in(&rt, "thread-header-route").join(" "), "Claude Code · Sonnet 5.5", "a finished run says nothing about it");
+    assert_eq!(text_in(&rt, "thread-header-route").join(" "), "Sonnet 5.5", "a finished run says nothing about it");
 
     rt.update(|s, _| s.ledger.as_mut().unwrap().snapshot.failed = true);
     rt.frame(0.016);
-    assert_eq!(text_in(&rt, "thread-header-route").join(" "), "Claude Code · Sonnet 5.5 · failed");
+    assert_eq!(text_in(&rt, "thread-header-route").join(" "), "Sonnet 5.5 · failed");
 }
 
 // Electron's `a-picker-row-is-named-not-an-id.test.tsx`: OpenCode's catalogue names a model by its id without the
