@@ -1,7 +1,7 @@
 //! a-pet-plays-what-its-teammate-is-doing.test.ts (0.563, 0.564): every case with its own numbers.
 
 use super::*;
-use crate::pets::{PET_NEUTRAL, PetState, pet_row};
+use crate::pets::{PET_NEUTRAL, PET_TWEENS_MAX, PetState, pet_row};
 
 fn cell(state: PetState, elapsed: f64, rows: u8, still: bool) -> PetCell {
     pet_cell_at(state, elapsed, rows, still)
@@ -136,4 +136,36 @@ fn how_dark_a_pet_is_comes_from_its_opaque_pixels_only() {
     assert!(cloud > DARK_PET, "{cloud}");
     assert_eq!(painted_brightness(&pixels(&[[0, 0, 0, 0]])), None);
     assert_eq!(DARK_PET, 0.25);
+}
+
+// A sheet with in-betweens (`PET_TWEENS_MAX`) plays the same rows at the same pace in smaller steps: the format's frame
+// `c` is column `c * tweens`, and the rest, the held failure and the timers keep their drawings.
+#[test]
+fn a_sheet_with_in_betweens_plays_the_same_rows_at_the_same_pace_in_smaller_steps() {
+    let spec = pet_row(PetState::Running);
+    let step = spec.ms / f64::from(spec.frames);
+    for k in 0..(spec.frames * 3) {
+        let at = (f64::from(k) + 0.5) * step / 3.0;
+        let fuller = pet_cell_on(PetState::Running, at, 11, 3, false);
+        assert_eq!((fuller.row, fuller.column), (spec.row, k), "drawing {k}");
+        // The format's own drawings land where the 8-wide sheet's do, at the same moment.
+        if k % 3 == 0 {
+            assert_eq!(pet_cell_at(PetState::Running, at, 11, false).column * 3, fuller.column, "drawing {k}");
+        }
+    }
+    let next = pet_next_change_on(PetState::Running, 0.0, 3, false).unwrap();
+    assert!((next - step / 3.0).abs() < 1e-9, "{next}");
+    assert_eq!(pet_fade_ms_on(PetState::Running, 3, false), ((step / 3.0) / 2.0).round() as u32);
+    // Rest and the held failure are the same drawings, three times as far along.
+    assert_eq!(pet_cell_on(PetState::Idle, 9_000.0, 11, 3, false).column, PET_NEUTRAL.1 * 3);
+    let held = pet_cell_on(PetState::Failed, 99_999.0, 11, 3, false);
+    assert_eq!((held.column, held.settled), (held_failure_cell().column * 3, true));
+    // One drawing each is today's sheet, exactly, and a count past the most is read as the most.
+    for at in [0.0, 130.0, 777.0, 5_000.0] {
+        for state in [PetState::Running, PetState::Jumping, PetState::Failed, PetState::Waiting] {
+            assert_eq!(pet_cell_on(state, at, 11, 1, false), pet_cell_at(state, at, 11, false), "{state:?} {at}");
+            assert_eq!(pet_next_change_on(state, at, 1, false), pet_next_change_in(state, at, false), "{state:?} {at}");
+        }
+    }
+    assert_eq!(pet_cell_on(PetState::Idle, 0.0, 11, 9, false).column, PET_NEUTRAL.1 * PET_TWEENS_MAX);
 }

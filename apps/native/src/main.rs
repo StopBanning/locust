@@ -382,6 +382,11 @@ mod composer;
 mod conversation_board;
 mod team_board;
 mod quick;
+mod buddy;
+mod buddy_dot;
+mod buddy_float;
+mod buddy_open;
+mod buddy_view;
 mod starters;
 
 use engine::{ConversationRow, Engine, Reply, Started, Teammate};
@@ -4155,8 +4160,21 @@ fn main() {
         rune::run(quick::scenes());
         return;
     }
+    // Locust Buddy: the corner helper that says when a Claude Code session needs the person.
+    let exe_name = args.first().and_then(|arg0| std::path::Path::new(arg0).file_stem()).and_then(|stem| stem.to_str());
+    if buddy::wanted(&args, exe_name) {
+        buddy::run();
+        return;
+    }
+    if args.windows(2).any(
+        |pair| matches!(pair, [flag, scene] if flag == "--scene" && scene.starts_with("buddy-")),
+    ) {
+        rune::run(buddy::scenes());
+        return;
+    }
     if args.iter().any(|arg| arg == "--list-scenes") {
-        for (name, _) in quick::scenes().scenes {
+        let names = quick::scenes().scenes.iter().map(|(name, _)| *name).chain(buddy::scenes().scenes.iter().map(|(name, _)| *name));
+        for name in names {
             println!("{name}");
         }
     }

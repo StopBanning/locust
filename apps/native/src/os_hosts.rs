@@ -66,8 +66,18 @@ pub struct LaunchAgent {
 
 impl LaunchAgent {
     pub fn for_user() -> Option<Self> {
+        Self::named(LAUNCH_AGENT)
+    }
+
+    /// The agent called `label` in the person's folder: its file is `<label>.plist`. `None` with no home folder.
+    pub fn named(label: &str) -> Option<Self> {
         let home = std::env::var_os("HOME").map(PathBuf::from)?;
-        Some(Self { file: home.join("Library").join("LaunchAgents").join(format!("{LAUNCH_AGENT}.plist")) })
+        Some(Self { file: home.join("Library").join("LaunchAgents").join(format!("{label}.plist")) })
+    }
+
+    /// The agent's label: its file's name without `.plist`.
+    fn label(&self) -> String {
+        self.file.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_else(|| LAUNCH_AGENT.to_owned())
     }
 }
 
@@ -84,9 +94,10 @@ impl LoginItemHost for LaunchAgent {
         let Ok(exe) = std::env::current_exe() else { return };
         let mut args = vec![exe.display().to_string()];
         args.extend(query.map(|q| q.args.clone()).unwrap_or_else(|| vec![locust_core::login_item::BACKGROUND_ARG.to_owned()]));
+        let label = escape(&self.label());
         let program: String = args.iter().map(|a| format!("<string>{}</string>", escape(a))).collect();
         let plist = format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>{LAUNCH_AGENT}</string><key>ProgramArguments</key><array>{program}</array><key>RunAtLoad</key><true/></dict></plist>\n"
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>{label}</string><key>ProgramArguments</key><array>{program}</array><key>RunAtLoad</key><true/></dict></plist>\n"
         );
         if let Some(dir) = self.file.parent() {
             let _ = std::fs::create_dir_all(dir);

@@ -2,6 +2,7 @@
 //! `cargo tree -p locust-core` shows no Rune.
 
 pub mod agents;
+pub mod buddy;
 pub mod discovery_service;
 pub mod runtime_facts;
 pub mod path_title;

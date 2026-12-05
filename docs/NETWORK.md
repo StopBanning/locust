@@ -235,6 +235,10 @@ reads of your folder stays on this machine.
 - **Locust's permission host listens on `127.0.0.1` only.** Claude Code asks it
   before a connector call or a command, and each run gets its own token. Locust
   also reads Antigravity's own local server, at `127.0.0.1`.
+- **Locust Buddy listens on `127.0.0.1` only** (port 47615 by default). It
+  receives Claude Code's own hook posts, which carry a token from an owner-only
+  file the person's setup wrote, and a request without that token, or from a
+  web page, is refused. It sends nothing anywhere.
 - **Locust's browser bridge listens on `127.0.0.1` only.** The in-window Browser
   panel runs in its own isolated Chromium session (`persist:locust-browser`),
   separate from your Chrome profile and cookies. When a teammate runs on an

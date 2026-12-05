@@ -148,21 +148,21 @@ fn write_private_with(
 }
 
 /// One HTTP request, as far as the door needs it.
-struct Request {
-    method: String,
-    path: String,
-    headers: Vec<(String, String)>,
+pub(crate) struct Request {
+    pub(crate) method: String,
+    pub(crate) path: String,
+    pub(crate) headers: Vec<(String, String)>,
     /// Bytes of the body already read with the headers.
-    rest: Vec<u8>,
+    pub(crate) rest: Vec<u8>,
 }
 
 impl Request {
-    fn header(&self, name: &str) -> Option<&str> {
+    pub(crate) fn header(&self, name: &str) -> Option<&str> {
         self.headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
     }
 }
 
-fn read_head(stream: &mut TcpStream) -> Option<Request> {
+pub(crate) fn read_head(stream: &mut TcpStream) -> Option<Request> {
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 4096];
     let end = loop {
@@ -190,7 +190,7 @@ fn read_head(stream: &mut TcpStream) -> Option<Request> {
     Some(Request { method, path, headers, rest: buffer[end + 4..].to_vec() })
 }
 
-fn respond(stream: &mut TcpStream, status: &str, body: Option<&Value>) {
+pub(crate) fn respond(stream: &mut TcpStream, status: &str, body: Option<&Value>) {
     let text = body.map(|b| b.to_string()).unwrap_or_default();
     let kind = if body.is_some() { "content-type: application/json\r\n" } else { "" };
     let _ = write!(stream, "HTTP/1.1 {status}\r\n{kind}content-length: {}\r\nconnection: close\r\n\r\n{text}", text.len());
@@ -200,7 +200,7 @@ fn respond(stream: &mut TcpStream, status: &str, body: Option<&Value>) {
 /// A refusal that leaves the rest of the request unread would make the close a reset, and a reset can throw away the
 /// refusal the client was about to read ("the connection ended" instead of "refused"). Like Node's server under
 /// Electron, read out what is still arriving, a bounded amount for a bounded time, then close.
-fn refuse(stream: &mut TcpStream, status: &str) {
+pub(crate) fn refuse(stream: &mut TcpStream, status: &str) {
     respond(stream, status, None);
     let _ = stream.shutdown(std::net::Shutdown::Write);
     let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
@@ -214,6 +214,39 @@ fn refuse(stream: &mut TcpStream, status: &str) {
     }
 }
 
+/// The bearer token a request supplies: only a 64-hex token counts, anything else is "" (which matches no token).
+pub(crate) fn bearer(request: &Request) -> &str {
+    request
+        .header("authorization")
+        .and_then(|a| a.strip_prefix("Bearer "))
+        .filter(|t| t.len() == 64 && t.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+        .unwrap_or("")
+}
+
+/// The body's length from `Content-Length`, when it is there, within `limit` and not chunked.
+pub(crate) fn body_length(request: &Request, limit: usize) -> Option<usize> {
+    let length = request.header("content-length").and_then(|l| l.parse::<usize>().ok());
+    length.filter(|l| *l <= limit && request.header("transfer-encoding").is_none())
+}
+
+/// Reads the rest of a body of `length` bytes (`rest` is what came with the headers). None when the stream ends or
+/// errors first, or `started` is over 30 s old.
+pub(crate) fn read_body(stream: &mut TcpStream, rest: Vec<u8>, length: usize, started: Instant) -> Option<Vec<u8>> {
+    let mut body = rest;
+    let mut chunk = [0u8; 8192];
+    while body.len() < length {
+        if started.elapsed() > Duration::from_secs(30) {
+            return None;
+        }
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => return None,
+            Ok(n) => body.extend_from_slice(&chunk[..n]),
+        }
+    }
+    body.truncate(length);
+    Some(body)
+}
+
 /// mcpRequestHandler: authenticate the headers before reading any body, refuse a browser or another path, then run the
 /// tool. Revoking the token also refuses a request whose body was still arriving.
 fn handle(mut stream: TcpStream, token: &Mutex<Option<String>>, call: &(dyn Fn(&str, &Value) -> Value + Send + Sync)) {
@@ -224,11 +257,7 @@ fn handle(mut stream: TcpStream, token: &Mutex<Option<String>>, call: &(dyn Fn(&
         return;
     };
     let expected = token.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let supplied = request
-        .header("authorization")
-        .and_then(|a| a.strip_prefix("Bearer "))
-        .filter(|t| t.len() == 64 && t.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
-        .unwrap_or("");
+    let supplied = bearer(&request);
     let Some(expected) = expected.filter(|e| same(supplied, e)) else {
         refuse(&mut stream, "401 Unauthorized");
         return;
@@ -237,27 +266,14 @@ fn handle(mut stream: TcpStream, token: &Mutex<Option<String>>, call: &(dyn Fn(&
         refuse(&mut stream, "403 Forbidden");
         return;
     }
-    let length = request.header("content-length").and_then(|l| l.parse::<usize>().ok());
-    let Some(length) = length.filter(|l| *l <= BODY_LIMIT && request.header("transfer-encoding").is_none()) else {
+    let Some(length) = body_length(&request, BODY_LIMIT) else {
         respond(&mut stream, "400 Bad Request", None);
         return;
     };
-    let mut body = request.rest;
-    let mut chunk = [0u8; 8192];
-    while body.len() < length {
-        if started.elapsed() > Duration::from_secs(30) {
-            respond(&mut stream, "400 Bad Request", None);
-            return;
-        }
-        match stream.read(&mut chunk) {
-            Ok(0) | Err(_) => {
-                respond(&mut stream, "400 Bad Request", None);
-                return;
-            }
-            Ok(n) => body.extend_from_slice(&chunk[..n]),
-        }
-    }
-    body.truncate(length);
+    let Some(body) = read_body(&mut stream, request.rest, length, started) else {
+        respond(&mut stream, "400 Bad Request", None);
+        return;
+    };
     if token.lock().unwrap_or_else(|e| e.into_inner()).as_deref() != Some(expected.as_str()) {
         respond(&mut stream, "401 Unauthorized", None);
         return;

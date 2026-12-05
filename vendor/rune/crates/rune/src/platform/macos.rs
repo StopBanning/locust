@@ -363,6 +363,21 @@ impl PointerState {
     }
 }
 
+/// How far from a click-through overlay the pointer must be, in points, before its regions poll slows down.
+const POLL_NEAR: f64 = 96.0;
+
+/// How soon a click-through overlay looks at the pointer again: 120 times a second while the pointer is within
+/// `POLL_NEAR` of the panel, a button is down or a drag is captured, so a hit region flips in time for the click; four
+/// times a second otherwise. The mouse monitors wake the loop on every move, and each turn samples the pointer anyway,
+/// so the slow poll is only the fallback for a move no monitor saw. At 120 a second at rest, the poll was a resting
+/// overlay's whole cost (Locust Buddy, 4 Dec: 240 frame checks a second, nothing drawn).
+fn poll_interval(frame: NSRect, pointer: NSPoint, buttons: usize, captured: bool) -> Duration {
+    let dx = (frame.origin.x - pointer.x).max(pointer.x - (frame.origin.x + frame.size.width)).max(0.0);
+    let dy = (frame.origin.y - pointer.y).max(pointer.y - (frame.origin.y + frame.size.height)).max(0.0);
+    let near = dx.hypot(dy) <= POLL_NEAR;
+    Duration::from_secs_f64(if near || buttons != 0 || captured { 1.0 / 120.0 } else { 0.25 })
+}
+
 struct MouseMonitors { tokens: Vec<Retained<NSObject>> }
 
 impl Drop for MouseMonitors {
@@ -723,9 +738,12 @@ impl Panel {
     /// Samples the pointer if its poll is due; true if it did.
     fn poll_pointer(&self, now: Instant) -> bool {
         if self.pointer_poll.get().is_some_and(|at| at <= now) {
-            self.pointer_poll.set(Some(now + Duration::from_secs_f64(1.0 / 120.0)));
             self.pointer.trace(&self.panel, "poll", None);
             self.pointer.observe(&self.panel, None);
+            // SAFETY: the poll runs on AppKit's main thread, as `observe` does.
+            let (pointer, buttons) = unsafe { (NSEvent::mouseLocation(), msg_send![NSEvent::class(), pressedMouseButtons]) };
+            let every = poll_interval(self.panel.frame(), pointer, buttons, self.pointer.captured.get());
+            self.pointer_poll.set(Some(now + every));
             return true;
         }
         false

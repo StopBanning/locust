@@ -1,0 +1,18 @@
+{
+  "session_id": "76ce2cf0-9b2b-40cb-9fb1-0f03f3f75242",
+  "transcript_path": "/Users/someone/.claude/projects/-Users-someone-now-coding/76ce2cf0-9b2b-40cb-9fb1-0f03f3f75242.jsonl",
+  "cwd": "/Users/someone/now-coding",
+  "scratchpad_dir": "/private/tmp/claude-501/-Users-someone-now-coding/76ce2cf0-9b2b-40cb-9fb1-0f03f3f75242/scratchpad",
+  "prompt_id": "8141714a-8991-47f3-af3b-6293bf0d173f",
+  "permission_mode": "default",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PreToolUse",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "touch made-allow.txt",
+    "description": "Create empty file made-allow.txt in working directory"
+  },
+  "tool_use_id": "toolu_01NaizTv9AtZ9mMncJQmAJuT"
+}
