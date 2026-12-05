@@ -68,6 +68,8 @@ too (`cargo tree -i rune` shows one `rune`). The copy is in two commits, so the 
 Run Rune's tests in the copy with `cargo test -p rune --lib system_material` from `vendor/rune` (its own workspace).
 
 **Later changes to the copy** (each in its own commit, with its tests; `git log -- vendor/rune` lists them):
+
+- `El::max_w_frac` caps a child by the parent’s content width without turning the child’s natural width into a fixed percentage. The conversation header uses it for Electron’s 60% title cap; `apps/native/tests/rune_fractional_max_width.rs` covers two widths.
 - `9e0ada3bf` (26 Nov): a window behind another app's asks for no frames for its loops.
 - `c3451d29a` (26 Nov): a running turn still moves in a window that shows behind another app's.
 - `b714ce6d3` (27 Nov, Hover 1 row 1): the pointing hand on everything pressable.
