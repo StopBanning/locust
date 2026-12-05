@@ -1498,6 +1498,10 @@ fn a_branch_pull_request_shows_its_chip_watches_and_shows_the_news_banner() {
         s.pr.commits = Arc::new(FolderCommits::new(Box::new(FakeGh(AtomicUsize::new(0)))));
         s.pr.link_reader = Arc::new(PullLinkReader::new(fake_gh.clone()));
         s.pr.folder = None;
+        // The PR chip is in the workroom header, which the start screen has none of (App.tsx:10088-10144): the
+        // conversation has said something, as one whose branch has a pull request has.
+        let id = s.teammates[s.selected].id.clone();
+        s.conversations.entry(id).or_default().turns.push(("You".into(), "Fix the totals".into()));
         s.pr.record_opened_urls = true;
     });
 
@@ -1614,6 +1618,10 @@ mod watched_pull_request {
         rt.update(move |s, _| {
             s.pr.commits = Arc::new(FolderCommits::new(Box::new(Counting(reads, counted))));
             s.pr.folder = None;
+            // The PR chip is in the workroom header, which the start screen has none of (App.tsx:10088-10144): the
+            // conversation has said something, as one whose branch has a pull request has.
+            let id = s.teammates[s.selected].id.clone();
+            s.conversations.entry(id).or_default().turns.push(("You".into(), "Fix the totals".into()));
         });
         pump(&mut rt, "the pull request chip", |s| s.pr.current.as_ref().is_some_and(|(_, pr)| pr.is_some()));
         settle(&mut rt);
