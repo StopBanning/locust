@@ -306,3 +306,75 @@ fn escape_closes_it_from_the_box() {
     }
     assert!(!rt.state.palette_open, "Escape closed it");
 }
+
+fn mission(id: &str, title: &str, hours_ago: Option<i64>, said: &str) -> crate::conversation_list::SidebarMission {
+    crate::conversation_list::SidebarMission {
+        mission_id: id.into(),
+        title: title.into(),
+        phase: "completed".into(),
+        last_at: hours_ago.map(|h| (chrono::Utc::now() - chrono::Duration::hours(h)).to_rfc3339()),
+        root_id: None,
+        member_ids: vec![],
+        owner_id: None,
+        said: said.into(),
+        nested_under: None,
+        integrity_issue_count: 0,
+        needs_you: false,
+        app_started: false,
+    }
+}
+
+#[test]
+fn back_to_the_conversation_closes_the_screen_that_is_open() {
+    // App.tsx:11445 `run: () => setScreen('workroom')`: from Team, Settings or Memory, the conversation comes to the front.
+    for open in [
+        (|s: &mut State| s.people_panel.open = true) as fn(&mut State),
+        |s: &mut State| s.settings_panel.open = true,
+        |s: &mut State| s.routines.open = true,
+    ] {
+        let mut s = palette_state(actions());
+        open(&mut s);
+        let mut rt = draw(s);
+        let (x, y) = rt.find("palette-back").expect("Back to the conversation is listed");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.05);
+        assert!(!rt.state.palette_open, "the palette closes");
+        assert!(!rt.state.people_panel.open && !rt.state.settings_panel.open && !rt.state.routines.open, "the screen closes");
+    }
+}
+
+#[test]
+fn conversations_are_listed_newest_first_whatever_order_the_sidebar_keeps() {
+    // App.tsx:11522-11524: sorted by lastAt, newest first; the five newest show before anything is typed.
+    let sidebar = vec![
+        mission("m_old", "Oldest", Some(90), ""),
+        mission("m_none", "Undated", None, ""),
+        mission("m_new", "Newest", Some(1), ""),
+        mission("m_mid", "Middle", Some(30), ""),
+    ];
+    let order: Vec<String> = default_palette_actions(&sidebar, false, false)
+        .into_iter()
+        .filter_map(|a| a.id.strip_prefix("conv:").map(str::to_owned))
+        .collect();
+    assert_eq!(order, ["m_new", "m_mid", "m_old", "m_none"]);
+    let many: Vec<_> = (0..7).map(|i| mission(&format!("m{i}"), &format!("Task {i}"), Some(10 - i), "")).collect();
+    let shown: Vec<String> = palette_matches(&default_palette_actions(&many, false, false), "")
+        .into_iter()
+        .filter_map(|a| a.id.strip_prefix("conv:").map(str::to_owned))
+        .collect();
+    assert_eq!(shown, ["m6", "m5", "m4", "m3", "m2"], "the five newest before anything is typed");
+}
+
+#[test]
+fn a_conversation_is_found_by_its_words_and_teammate_not_by_its_id() {
+    // App.tsx:11534 `keywords: ${mission.said ?? ''} ${owner ?? ''}`.
+    let mut s = palette_state(vec![]);
+    s.palette_actions = default_palette_actions(&[mission("mission_zq7", "Fix the signup form", Some(2), "the invoice total is off")], false, false);
+    s.recent = vec![ConversationRow { id: "mission_zq7".into(), title: "Fix the signup form".into(), teammate: "Wren".into(), started_by: String::new(), state: "completed".into(), updated: String::new() }];
+    with_owner_names(&mut s);
+    let found = |q: &str| palette_matches(&s.palette_actions, q).iter().any(|a| a.id == "conv:mission_zq7");
+    assert!(found("invoice"), "by a word said in it");
+    assert!(found("wren"), "by its teammate");
+    assert!(!found("zq7"), "not by its id, which Electron never searches");
+}
