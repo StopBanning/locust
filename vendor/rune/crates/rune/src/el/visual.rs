@@ -86,6 +86,7 @@ pub struct VisualCold {
     /// Optional app-supplied key mixed into the cached subtree's signature (`El::cache_key`).
     pub(crate) cache_key: Option<u64>,
     pub(crate) offset_motion: Option<Box<Anim>>,
+    pub(crate) layout_motion: Option<Box<Anim>>,
     /// The curve `El::scale` changes on.
     pub(crate) scale_motion: Option<Box<Anim>>,
     /// `El::origin`: the unit point scale and rotation pivot about; `None` is the centre.
@@ -150,6 +151,7 @@ impl Empty for VisualCold {
         icon_turn: 0.0,
         cache_key: None,
         offset_motion: None,
+        layout_motion: None,
         scale_motion: None,
         origin: None,
         rotate_motion: None,

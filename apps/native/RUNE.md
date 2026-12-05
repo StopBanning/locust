@@ -125,6 +125,10 @@ Run Rune's tests in the copy with `cargo test -p rune --lib system_material` fro
   streaming raster atlas, not a second thumb or a shader change for other controls. Exercised in
   `apps/native/tests/rune_liquid_surface.rs` without building Rune's own unit suite.
 
+- Job 74, effort slider: `El::layout_motion` lets a box take a fixed CSS tween without
+  changing its descendants' motion, its paints, or how explicit transaction curves work.
+  Tested against a real window's reported box in `tests/rune_layout_curve.rs`.
+
 The two notes below were written for the first
 two; the later ones are additive in the same way.
 

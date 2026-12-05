@@ -341,7 +341,10 @@ impl<S: 'static> Runtime<S> {
             let is_virtual = has_virtuals && self.virtuals.contains_key(&nodes[i].path);
             let parent_id = nodes[i].parent.map(|p| nodes[p].id);
             let spring_l = tx.motion.unwrap_or(nodes[i].motion);
-            let anim_l: Anim = tx.motion_curve.unwrap_or_else(|| spring_l.into());
+            let anim_l: Anim = tx.motion_curve.unwrap_or_else(|| {
+                if tx.motion.is_some() { spring_l.into() }
+                else { nodes[i].vis.layout_motion.as_deref().copied().unwrap_or_else(|| spring_l.into()) }
+            });
             let spring_c = tx.color_motion.unwrap_or(nodes[i].motion);
             // Text leads its background so theme crossfades never dip through zero contrast; a
             // colour change asked to land at once lands at once on text too.
