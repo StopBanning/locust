@@ -106,6 +106,12 @@ pub fn held_by(app: App) -> &'static str {
     }
 }
 
+/// Whether a refused start is the other app holding the conversation (Electron's SESSION_HELD, codex-mission.ts:3072):
+/// the refusal is `held_by`'s words exactly, as `native::send_from` returns them.
+pub fn is_held_refusal(message: &str) -> bool {
+    [App::Native, App::Electron].iter().any(|app| message == held_by(*app))
+}
+
 /// The lock file's name: a hash of the pair, so no raw id becomes a path (session-lock.ts:92 `lockName`).
 pub fn lock_name(runtime: &str, session_id: &str) -> String {
     let digest = Sha256::digest(format!("{runtime}\0{session_id}").as_bytes());

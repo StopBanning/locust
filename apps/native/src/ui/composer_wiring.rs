@@ -30,6 +30,22 @@ pub(super) fn restore_failed_draft(s: &mut State, message: String) {
 /// it was typed in and not tried again before its retry time (App.tsx `startMission`'s `requeue`, `retriedAfterBusy`).
 /// An explicit Send instead goes back held on any refusal. True means its words should not also enter the draft.
 pub(super) fn requeued_after_busy(s: &mut State, error: &str) -> bool {
+    let pressed = s.decision_press.take();
+    // The other Locust app is running this conversation (App.tsx:6010-6019, SESSION_HELD): nothing started and nothing
+    // is queued. Said where it was pressed: a decision card's choice, whose words were never in the box, on that card;
+    // anything else back in the box with the line.
+    if locust_core::session_lock::is_held_refusal(error) {
+        let sent = crate::decision_card::flight_identity(s);
+        if let Some(press) = pressed.filter(|press| s.queue_in_flight.is_none() && sent.as_ref() == Some(&press.sent_as)) {
+            crate::decision_card::refused_on(s, press, error);
+            return true;
+        }
+        // A queued row whose acknowledgement was lost stays held in the queue (below), so only words that do go back
+        // in the box are told so.
+        if !s.queue_in_flight.as_ref().is_some_and(|row| row.held.as_deref() == Some(QUEUED_SEND_NOT_ACKNOWLEDGED)) {
+            s.composer_note = Some(format!("Not sent: {error} Your message is back in the box."));
+        }
+    }
     let Some(row) = s.queue_in_flight.take() else {
         return false;
     };
@@ -716,6 +732,8 @@ pub(super) fn cycle_mode(s: &mut State) {
 }
 
 pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
+    // A send from the box is the box's: the card's press, if any, is set again by the card after this returns.
+    s.decision_press = None;
     // Nothing goes while the allow card waits (Composer.tsx `submit`'s `commandAsk !== undefined`).
     if s.demo || s.own_commands.ask.is_some() {
         return;
