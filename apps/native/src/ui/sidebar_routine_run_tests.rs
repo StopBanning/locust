@@ -146,7 +146,7 @@ fn the_header_names_the_routine_step_where_it_said_running() {
         let mut snap = ledger::Snapshot::default();
         snap.running = true;
         snap.turn_metas.push(ledger::metadata(&serde_json::json!({"recordType": "mission.created",
-            "metadata": {"missionId": "mission_replay", "prompt": WORDS, "startedBy": started_by}})).unwrap());
+            "metadata": {"missionId": "mission_replay", "prompt": WORDS, "runtime": "claude", "model": "sonnet", "startedBy": started_by}})).unwrap());
         s.ledger = Some(LedgerPane { cold_tip: None, header: s.teammates[0].clone(), conversation: Conversation::default(), items: vec![],
             dir: std::path::PathBuf::new(), worker: None, snapshot: snap, due: f64::INFINITY, loading: false, after_tip: None,
             after_tip_deadline: None, backoff: 0.0 });

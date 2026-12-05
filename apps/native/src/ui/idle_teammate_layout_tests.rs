@@ -120,3 +120,38 @@ fn the_hint_is_centred_in_geist_even_with_paper_mono_for_code() {
         TextStyle { size: 13.0, weight: 400.0, line_height: 20.15, tracking: 0.26, ..type_::BODY }.mono(),
     );
 }
+
+fn window_with_turns(turns: Vec<(String, String)>) -> Vec<ElementInfo> {
+    let mut s = State::default();
+    s.demo = true;
+    s.selected = 0;
+    s.teammates = vec![Teammate {
+        id: "tm_codec".into(), name: "Codec".into(), role: "Code & Migrations".into(), runtime: Some("codex".into()),
+        model: None, account: None, busy: false, runs_in: "accept-edits".into(), folder: None,
+    }];
+    s.conversations.insert("tm_codec".into(), Conversation { conversation_id: None, turns });
+    let mut rt = Runtime::new(s, crate::view, (1215.0, 800.0), Env::new(true, 1.0));
+    for _ in 0..8 { rt.frame(0.05); }
+    rt.elements()
+}
+
+// App.tsx:10088-10144: the start screen takes the whole workroom, with no header; TitleBar.tsx:36-38 then carries the
+// browser and terminal buttons, each a 30 square `.lc-headicon` (shell.css:15965-15975).
+#[test]
+fn the_start_screen_has_no_workroom_header_and_its_browser_and_terminal_sit_in_the_title_bar() {
+    let start = window_with_turns(vec![]);
+    let shown = |all: &[ElementInfo], pick: &dyn Fn(&ElementInfo) -> bool| all.iter().find(|e| !e.exiting && pick(e)).cloned();
+    assert!(shown(&start, &|e| e.key.as_deref() == Some("thread-header")).is_none(), "a header over the start screen");
+    let terminal = shown(&start, &|e| e.key.as_deref() == Some("terminal-toggle")).expect("the terminal button");
+    let browser = shown(&start, &|e| e.label.as_deref() == Some("Browser")).expect("the browser button");
+    for button in [&terminal, &browser] {
+        assert!(button.rect[1] + button.rect[3] <= 38.0, "in the 38px title bar: {:?}", button.rect);
+        assert_eq!((button.rect[2], button.rect[3]), (30.0, 30.0), "{:?}", button.rect);
+    }
+    assert!(browser.rect[0] < terminal.rect[0], "Browser, then Terminal (TitleBar.tsx:37-38)");
+    // Once the conversation has a turn, the workroom header is back and holds them.
+    let talked = window_with_turns(vec![("You".into(), "hello".into())]);
+    assert!(shown(&talked, &|e| e.key.as_deref() == Some("thread-header")).is_some());
+    let terminal = shown(&talked, &|e| e.key.as_deref() == Some("terminal-toggle")).expect("the terminal button");
+    assert!(terminal.rect[1] >= 38.0, "back in the workroom header: {:?}", terminal.rect);
+}

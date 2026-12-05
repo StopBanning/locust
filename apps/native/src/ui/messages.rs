@@ -351,6 +351,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
         .skip(items[..first_item].iter().filter(|item| starts_turn(item)).count());
     let mut memory_mission = None;
     let memory_receipt = |mission| crate::memory_card::view(s, mission, p);
+    let mut stopped_receipt = None;
     for (index, item) in items.iter().enumerate().skip(first_item) {
         if starts_turn(item) {
             let next = memory_turns.next().map(|meta| meta.mission_id.as_str());
@@ -746,22 +747,30 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                 let summary = locust_core::cancellation::summary(&items[from..index], runtime, folder);
                 let last_stop = !items[index + 1..].iter().any(|i| matches!(i, ledger::Item::Note { text, .. } if text == "Stopped"));
                 let by_person = last_stop && s.stopped_by_you.as_deref().is_some_and(|c| Some(c) == s.ledger.as_ref().and_then(|p| p.conversation.conversation_id.as_deref()));
-                let newest = !items[index + 1..].iter().any(|i| matches!(i, ledger::Item::User(_)));
-                if !newest && locust_core::sent_again::stopped_before_saying(&items[from..=index]) {
-                    // A kept turn stopped before it said anything had nothing under it, as if still waiting (Claude
-                    // Code: "Interrupted"); the receipt is the newest turn's.
+                // A continued route can hide the intervening User item. Use
+                // the record boundary too (Thread.tsx:1738–1771,1963).
+                let is_recorded_tip = timing.is_none_or(|(at, _)| snapshot.is_some_and(|snap| at + 1 == snap.timings.len()));
+                let newest = is_recorded_tip && !items[index + 1..].iter().any(starts_turn);
+                if !newest {
+                    // Thread.tsx:1738–1771 draws no receipt for an earlier turn; only the short
+                    // note if it stopped before speaking.
+                    if !locust_core::sent_again::stopped_before_saying(&items[from..=index]) {
+                        continue;
+                    }
                     text(locust_core::sent_again::STOPPED_BEFORE_IT_REPLIED).key(format!("{key}-stopped-before-it-replied")).font(type_::LABEL).color(p.muted).w_full()
                 } else {
                     // The time of the turn's last event, as Electron's stoppedAt reads it from the record.
                     let stopped_at = timing.and_then(|(_, time)| time.last_at.as_deref()).map(locust_core::time_marker::clock_time).filter(|at| at != "--:--");
                     let card = crate::cancellation_card::card(&summary, by_person, stopped_at.as_deref(), p);
-                    match (newest && !turn_running(s) && locust_core::cancellation::stopped_before_any_tool(&summary))
+                    let receipt = match (!turn_running(s) && locust_core::cancellation::stopped_before_any_tool(&summary))
                         .then(|| items[..from].iter().rev().find_map(|i| if let ledger::Item::User(words) = i { Some(words.clone()) } else { None }))
                         .flatten()
                     {
-                        Some(words) => col().w_full().gap(12.0).child(card).child(send_again_row(words, summary.tools_reported_when_done, p)),
+                        Some(words) => col().w_full().gap(12.0).child(card).child(send_again_row(s, words, summary.tools_reported_when_done, p)),
                         None => card,
-                    }
+                    };
+                    stopped_receipt = Some(receipt.key(key));
+                    continue;
                 }
             }
             // A limit the run ended on is Electron's red card; a notice with a level is its line in its colour, never
@@ -970,9 +979,20 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                 s.activity_open.retain(|key, _| !key.starts_with("live-plan/") || Some(key) == shown_plan.as_ref());
             }));
     }
-    messages = failed_turn_rows(messages, items, s, p);
+    let has_stopped_receipt = stopped_receipt.is_some();
+    messages = failed_turn_rows(messages, items, s, p, has_stopped_receipt);
+    // An absent approval is not an extra flex child before a stopped receipt
+    // (Thread.tsx:1938–1963, shell.css:741–747).
+    let approval = (stopped_receipt.is_none() || crate::approval_card::active_approval(s).is_some())
+        .then(|| approval_card(s, p));
     messages
-        .child(approval_card(s, p))
+        .children(approval)
+        // Thread.tsx:1926–1975 places the receipt after the current turn's
+        // memories, calls, notices and approvals, not at its cancel log row.
+        .children(stopped_receipt)
+        // Thread.tsx:2193–2207 closes a restored stopped turn with its
+        // saved-record note and Details, after the standing stopped receipt.
+        .children(has_stopped_receipt.then(|| recorded_turn_details(items, s, p)).into_iter().flatten())
         .on_layout_tx(|s: &mut State, r, tx| {
             let resized = (s.prompt_rail.column_rect[2] - r[2]).abs() > 0.5
                 || (s.prompt_rail.column_rect[3] - r[3]).abs() > 0.5
@@ -1063,7 +1083,13 @@ mod live_command_row_tests;
 
 /// Under a run stopped before any tool ran: Send again, the same words sent again (Thread.tsx `onSendAgain`). On OpenCode
 /// the card above already says to check the folder, so the line beside the press says nothing (0.696).
-fn send_again_row(words: String, tools_reported_when_done: bool, p: &Palette) -> El {
+fn send_again_source(s: &State) -> Option<(String, Option<String>, Option<String>)> {
+    let (teammate, conversation) = selected_conversation(s)?;
+    Some((teammate.id.clone(), conversation.conversation_id.clone(), s.ledger.as_ref().map(|p| p.snapshot.tip.clone())))
+}
+
+fn send_again_row(s: &State, words: String, tools_reported_when_done: bool, p: &Palette) -> El {
+    let source = send_again_source(s);
     let l = crate::look::controls::Look::new(p.dark);
     let mut line = row().key("send-again").w_full().gap(10.0).center_y();
     if !tools_reported_when_done {
@@ -1073,6 +1099,13 @@ fn send_again_row(words: String, tools_reported_when_done: bool, p: &Palette) ->
         crate::look::controls::button(&l, "Send again", crate::look::controls::Tone::Neutral, false)
             .key("send-again-button")
             .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                // A control left over from a replaced or running turn cannot start
+                // the old prompt in its place. App.tsx's onSendAgain belongs to its liveRun.
+                if source.is_none() || send_again_source(s) != source || turn_running(s)
+                    || s.flight.is_some() || s.sending.is_pending()
+                {
+                    return;
+                }
                 // The same words again; what is in the box stays.
                 let kept = s.draft.text.clone();
                 s.draft.replace_text(words.clone());
@@ -1234,7 +1267,7 @@ pub(super) fn live_sweeping(s: &State) -> bool {
 /// Thread.tsx under the current turn: a never-started run of the person's own words offers Run it again
 /// (`runAgainOffer(liveRun, running, ...)`), a host-started one says why it does not, and a damaged record says so
 /// where it is read.
-fn failed_turn_rows(mut messages: El, items: &[ledger::Item], s: &State, p: &Palette) -> El {
+fn failed_turn_rows(mut messages: El, items: &[ledger::Item], s: &State, p: &Palette, defer_record_details: bool) -> El {
     use locust_core::thread_view::{self as tv, RunAgainOffer};
     let Some(pane) = s.ledger.as_ref() else { return messages };
     let snap = &pane.snapshot;
@@ -1284,20 +1317,27 @@ fn failed_turn_rows(mut messages: El, items: &[ledger::Item], s: &State, p: &Pal
             None => {}
         }
     }
+    if defer_record_details { messages } else { messages.children(recorded_turn_details(items, s, p)) }
+}
+
+fn recorded_turn_details(items: &[ledger::Item], s: &State, p: &Palette) -> Vec<El> {
+    let Some(pane) = s.ledger.as_ref() else { return Vec::new() };
+    let snap = &pane.snapshot;
+    let mut details = Vec::new();
     // The durable receipt reader can recover a prefix even when the live Session
     // refused a bad line before publishing a new snapshot. Use only this turn's receipt.
     let tip = if snap.tip.is_empty() { pane.conversation.conversation_id.as_deref() } else { Some(snap.tip.as_str()) };
     let saved_damage = tip.and_then(|id| s.ledger_summaries.get(id)).is_some_and(|summary| summary.integrity_issues);
     if snap.damaged || saved_damage {
-        messages = messages.child(text(tv::DAMAGED_RECORD_NOTE).key("damaged-record-note").font(type_::LABEL).color(p.muted).w_full().wrap());
+        details.push(text(locust_core::thread_view::DAMAGED_RECORD_NOTE).key("damaged-record-note").font(type_::LABEL).color(p.muted).w_full().wrap());
     }
     // The durable receipt closes the thread, under the notes and the offers (Thread.tsx `ReceiptCard`, fault 17).
     // Only on a conversation opened from its record, as Electron's `restoredMission`: a turn that has just finished in
     // front of the person closes with nothing more until the conversation is opened again (Big Brother's review).
     if !turn_running(s) && s.ledger_restored && let Some(card) = crate::failed_turn_cards::receipt(s, items, p) {
-        messages = messages.child(card);
+        details.push(card);
     }
-    messages
+    details
 }
 
 fn thread_group_lines(
@@ -2419,6 +2459,10 @@ mod live_line_quiet_tests;
 #[cfg(test)]
 #[path = "thread_left_edges_tests.rs"]
 mod thread_left_edges_tests;
+
+#[cfg(test)]
+#[path = "cancellation_placement_tests.rs"]
+mod cancellation_placement_tests;
 
 /// The words a person or an app gave the running turn, as their own bubble where they were given (Thread.tsx@3dd0bca:
 /// 567-576): `.lc-midturn` stacks the bubble over its mark at the column's end, `--lc-space-2` apart (shell.css@3dd0bca:

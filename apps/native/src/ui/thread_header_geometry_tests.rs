@@ -132,8 +132,13 @@ fn the_conversation_header_keeps_the_two_measured_type_lines() {
                 near(role.rect[0] - right(name.rect), er[0] - right(en), "name-to-role gap");
                 near(role.rect[1] - name.rect[1], er[1] - en[1], "role sits on the title baseline");
                 assert_eq!(name.text.as_deref(), Some("Codec"));
-                assert_eq!(role.text.as_deref(), Some("Code & Migrations"));
-                assert!(route.text.as_deref().is_some_and(|t| t.starts_with("Codex · GPT-6.1 Sol")));
+                // App.tsx:10255–10358 puts the role and the runtime on the first
+                // line and keeps the model (and news) on the second.
+                // One span (App.tsx:10179-10192): the role, the separator, the mark inline, the runtime.
+                assert_eq!(role.text.as_deref(), Some("Code & Migrations · Codex CLI"));
+                near(role.rect[2], er[2], "the role span's width, its mark inline");
+                assert!(route.text.as_deref().is_some_and(|t| t.starts_with("GPT-6.1 Sol")));
+                assert!(!route.text.as_deref().unwrap().contains("Codex"));
                 for (actual, css) in [(&name, &e["name"]), (&role, &e["role"]), (&route, &e["mission"])] {
                     let style = rune::TextStyle {
                         size: computed(css, "fontSize"),
@@ -148,7 +153,10 @@ fn the_conversation_header_keeps_the_two_measured_type_lines() {
                     );
                     reference.frame(0.0);
                     let wanted = reference.elements().into_iter().find(|e| e.key.as_deref() == Some("reference")).unwrap();
-                    near(actual.rect[2], wanted.rect[2], "glyph measure at Electron's size and weight");
+                    // The role span holds the runtime's 12px mark and its 0.42em gap inline (App.tsx:10179-10192,
+                    // shell.css:409-421): its width is Electron's measured span, not the words' alone.
+                    let inline_mark = if std::ptr::eq(actual, &role) { 12.0 + 0.42 * style.size } else { 0.0 };
+                    near(actual.rect[2], wanted.rect[2] + inline_mark, "glyph measure at Electron's size and weight");
                     near(actual.rect[3], wanted.rect[3], "computed line height");
                     assert_eq!(actual.text_color.unwrap().hex(), css["color"].as_str().unwrap());
                 }
