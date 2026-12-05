@@ -5522,9 +5522,9 @@ apps/desktop/src/renderer/src/missionView.test.ts	says how far the plan had got,
 apps/desktop/src/renderer/src/missionView.test.ts	says nothing about events it does not understand	yes
 apps/desktop/src/renderer/src/missionView.test.ts	says each call as a sentence, one row a call, with how it ended	yes
 apps/desktop/src/renderer/src/missionView.test.ts	names a call it does not recognise by its own name, never a guess	yes
-apps/desktop/src/renderer/src/missionView.test.ts	collapses whitespace and bounds a long command	no
-apps/desktop/src/renderer/src/missionView.test.ts	leaves a short label exactly as it is	no
-apps/desktop/src/renderer/src/missionView.test.ts	does not let a multi-line command become multiple rail lines	no
+apps/desktop/src/renderer/src/missionView.test.ts	collapses whitespace and bounds a long command	yes
+apps/desktop/src/renderer/src/missionView.test.ts	leaves a short label exactly as it is	yes
+apps/desktop/src/renderer/src/missionView.test.ts	does not let a multi-line command become multiple rail lines	yes
 apps/desktop/src/renderer/src/missionView.test.ts	hides a share block from the agent bubble, keeping the prose	yes
 apps/desktop/src/renderer/src/missionView.test.ts	groups an exchange by the other party and marks whether anything was received	yes
 apps/desktop/src/renderer/src/missionView.test.ts	shows the words the person typed, not the briefing the host wrote	yes
@@ -5598,7 +5598,7 @@ apps/desktop/src/renderer/src/missionView.test.ts	leaves a mission a person star
 apps/desktop/src/renderer/src/missionView.test.ts	shows the briefing rather than inventing a title when the message is gone	yes
 apps/desktop/src/renderer/src/missionView.test.ts	ignores what the run SENT and names it by what it was asked	yes
 apps/desktop/src/renderer/src/missionView.test.ts	keeps the title to one line	yes
-apps/desktop/src/renderer/src/missionView.test.ts	does not let typedPrompt hand back the briefing either	no
+apps/desktop/src/renderer/src/missionView.test.ts	does not let typedPrompt hand back the briefing either	yes
 apps/desktop/src/renderer/src/missionView.test.ts	becomes a card on the turn a person can answer	yes
 apps/desktop/src/renderer/src/missionView.test.ts	is not offered on an earlier turn, where the answer already exists	yes
 apps/desktop/src/renderer/src/missionView.test.ts	is not offered while the run is still going	yes
@@ -5638,8 +5638,8 @@ apps/desktop/src/renderer/src/missionView.test.ts	states it when the run was all
 apps/desktop/src/renderer/src/missionView.test.ts	says nothing of the sort on a read-only run, where it is the point	yes
 apps/desktop/src/renderer/src/missionView.test.ts	says nothing when the caller does not know what the run was allowed	yes
 apps/desktop/src/renderer/src/missionView.test.ts	is plain, not amber: asking a question changes nothing either	yes
-apps/desktop/src/renderer/src/missionView.test.ts	says it on a finished turn that was allowed to edit	no
-apps/desktop/src/renderer/src/missionView.test.ts	still says nothing when that turn was read-only	no
+apps/desktop/src/renderer/src/missionView.test.ts	says it on a finished turn that was allowed to edit	yes
+apps/desktop/src/renderer/src/missionView.test.ts	still says nothing when that turn was read-only	yes
 apps/desktop/src/renderer/src/missionView.test.ts	counts a relative and an absolute spelling as one	yes
 apps/desktop/src/renderer/src/missionView.test.ts	counts one edit reported twice as one	yes
 apps/desktop/src/renderer/src/missionView.test.ts	counts one edit reported relatively and absolutely as one	yes
@@ -5647,11 +5647,11 @@ apps/desktop/src/renderer/src/missionView.test.ts	still counts two real edits to
 apps/desktop/src/renderer/src/missionView.test.ts	still counts two genuinely different files as two	yes
 apps/desktop/src/renderer/src/missionView.test.ts	is withheld when the host has said it cannot tell what changed	yes
 apps/desktop/src/renderer/src/missionView.test.ts	is still said for a lone run that genuinely changed nothing	yes
-apps/desktop/src/renderer/src/missionView.test.ts	draws the step as a group, finished or not, earlier turn or latest	no
+apps/desktop/src/renderer/src/missionView.test.ts	draws the step as a group, finished or not, earlier turn or latest	yes
 apps/desktop/src/renderer/src/missionView.test.ts	shows what was typed, not what was sent	no
-apps/desktop/src/renderer/src/missionView.test.ts	still reports the files, so nothing is hidden by the fix	no
-apps/desktop/src/renderer/src/missionView.test.ts	leaves an ordinary turn exactly as it was	no
-apps/desktop/src/renderer/src/missionView.test.ts	claims no attachments on a turn the person did not type	no
+apps/desktop/src/renderer/src/missionView.test.ts	still reports the files, so nothing is hidden by the fix	yes
+apps/desktop/src/renderer/src/missionView.test.ts	leaves an ordinary turn exactly as it was	yes
+apps/desktop/src/renderer/src/missionView.test.ts	claims no attachments on a turn the person did not type	yes
 apps/desktop/src/renderer/src/missionView.test.ts	keeps a short output whole, and asks for no elision control	yes
 apps/desktop/src/renderer/src/missionView.test.ts	keeps BOTH ends of a long one, as two halves the caller can put a control between	yes
 apps/desktop/src/renderer/src/missionView.test.ts	bounds by LINES rather than pixels, so nothing needs an inner scroller	yes
@@ -5672,12 +5672,12 @@ apps/desktop/src/renderer/src/missionView.test.ts	counts a command that failed o
 apps/desktop/src/renderer/src/missionView.test.ts	does not call a command that never reported a pass	yes
 apps/desktop/src/renderer/src/missionView.test.ts	does not count an unfinished turnu2019s open command as unreported	yes
 apps/desktop/src/renderer/src/missionView.test.ts	a non-zero exit outranks an unreported one: the failure is the news	yes
-apps/desktop/src/renderer/src/missionView.test.ts	keeps what was said before the last message, not just the last	no
-apps/desktop/src/renderer/src/missionView.test.ts	keeps them in the order they were said	no
-apps/desktop/src/renderer/src/missionView.test.ts	does not change while a turn is still going, then finishing	no
-apps/desktop/src/renderer/src/missionView.test.ts	is empty when nothing was said, rather than a blank paragraph	no
-apps/desktop/src/renderer/src/missionView.test.ts	says so when the turn really did only plan	no
-apps/desktop/src/renderer/src/missionView.test.ts	does not say so when the turn ran tools	no
+apps/desktop/src/renderer/src/missionView.test.ts	keeps what was said before the last message, not just the last	yes
+apps/desktop/src/renderer/src/missionView.test.ts	keeps them in the order they were said	yes
+apps/desktop/src/renderer/src/missionView.test.ts	does not change while a turn is still going, then finishing	yes
+apps/desktop/src/renderer/src/missionView.test.ts	is empty when nothing was said, rather than a blank paragraph	yes
+apps/desktop/src/renderer/src/missionView.test.ts	says so when the turn really did only plan	yes
+apps/desktop/src/renderer/src/missionView.test.ts	does not say so when the turn ran tools	yes
 apps/desktop/src/renderer/src/missionView.test.ts	is live	yes
 apps/desktop/src/renderer/src/missionView.test.ts	is not live once the model is talking after it, nor when the turn is over (controls)	no
 apps/desktop/src/renderer/src/missionView.test.ts	is superseded once a later group is live, and the live one is not	no
@@ -5685,22 +5685,22 @@ apps/desktop/src/renderer/src/missionView.test.ts	is not superseded by the model
 apps/desktop/src/renderer/src/missionView.test.ts	previews its words closed, and not open, where the words are underneath	yes
 apps/desktop/src/renderer/src/missionView.test.ts	are named for what they are, not by their UUID	yes
 apps/desktop/src/renderer/src/missionView.test.ts	draws a notice that came before any work when there is no fold to put it under	yes
-apps/desktop/src/renderer/src/missionView.test.ts	keeps it under the fold when there was work (control)	no
+apps/desktop/src/renderer/src/missionView.test.ts	keeps it under the fold when there was work (control)	yes
 apps/desktop/src/renderer/src/missionView.test.ts	names why a run failed before it said anything	yes
 apps/desktop/src/renderer/src/missionView.test.ts	does not say a failure twice when a diagnostic already carries it (control)	yes
 apps/desktop/src/renderer/src/missionView.test.ts	is relative inside the folder, as before	yes
 apps/desktop/src/renderer/src/missionView.test.ts	is the last two segments of a path elsewhere, behind an ellipsis	yes
 apps/desktop/src/renderer/src/missionView.test.ts	keeps a short absolute path whole, and names a scratch file for what it is	yes
-apps/desktop/src/renderer/src/missionView.test.ts	reads as changed on the runtime's own row, with its word, not as "did not report"	no
-apps/desktop/src/renderer/src/missionView.test.ts	says the start's phase when given one, else Starting	no
-apps/desktop/src/renderer/src/missionView.test.ts	says the model is being tried again once its provider has answered busy, not the start it is past	no
+apps/desktop/src/renderer/src/missionView.test.ts	reads as changed on the runtime's own row, with its word, not as "did not report"	yes
+apps/desktop/src/renderer/src/missionView.test.ts	says the start's phase when given one, else Starting	yes
+apps/desktop/src/renderer/src/missionView.test.ts	says the model is being tried again once its provider has answered busy, not the start it is past	yes
 apps/desktop/src/renderer/src/missionView.test.ts	shows the command as the shell got it, when Codex escaped every backslash	yes
 apps/desktop/src/renderer/src/missionView.test.ts	leaves a command alone when one backslash is not half of a pair	yes
 apps/desktop/src/renderer/src/missionView.test.ts	still undoes an escaped quote inside an escaped payload	yes
-apps/desktop/src/renderer/src/missionView.test.ts	says Codex's image tool in words, on the live line and in the steps line	no
-apps/desktop/src/renderer/src/missionView.test.ts	reads as what it did, not the program name	no
-apps/desktop/src/renderer/src/missionView.test.ts	says the git a run with no shell ran, as a shell’s git reads	no
-apps/desktop/src/renderer/src/missionView.test.ts	says a tool call OpenCode could not run, never "used invalid"	no
+apps/desktop/src/renderer/src/missionView.test.ts	says Codex's image tool in words, on the live line and in the steps line	yes
+apps/desktop/src/renderer/src/missionView.test.ts	reads as what it did, not the program name	yes
+apps/desktop/src/renderer/src/missionView.test.ts	says the git a run with no shell ran, as a shell’s git reads	yes
+apps/desktop/src/renderer/src/missionView.test.ts	says a tool call OpenCode could not run, never "used invalid"	yes
 apps/desktop/src/renderer/src/missions-lists-conversations.test.tsx	is one row per conversation, where its newest turn stood	yes
 apps/desktop/src/renderer/src/missions-lists-conversations.test.tsx	names it by its first turn, stands it on its newest, and holds every turn oldest first	yes
 apps/desktop/src/renderer/src/missions-lists-conversations.test.tsx	ends a hand-edited cycle instead of spinning	yes
