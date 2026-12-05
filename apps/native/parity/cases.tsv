@@ -5742,8 +5742,8 @@ apps/desktop/src/renderer/src/one-clock-for-a-run.test.ts	is unknown with fewer 
 apps/desktop/src/renderer/src/one-clock-for-a-run.test.ts	is what the fold line says	yes
 apps/desktop/src/renderer/src/one-fact-one-surface.test.ts	a 41-second run is 41s, not 0m	yes
 apps/desktop/src/renderer/src/one-fact-one-surface.test.ts	and a long one still reads in minutes	yes
-apps/desktop/src/renderer/src/one-fact-one-surface.test.ts	a completed run whose record is incomplete is amber, wherever it is drawn	no
-apps/desktop/src/renderer/src/one-fact-one-surface.test.ts	and a clean completed run is not	no
+apps/desktop/src/renderer/src/one-fact-one-surface.test.ts	a completed run whose record is incomplete is amber, wherever it is drawn	yes
+apps/desktop/src/renderer/src/one-fact-one-surface.test.ts	and a clean completed run is not	yes
 apps/desktop/src/renderer/src/one-fact-one-surface.test.ts	says the same thing wherever a cost was not reported	yes
 apps/desktop/src/renderer/src/one-fact-one-surface.test.ts	keeps the one distinction that is real	yes
 apps/desktop/src/renderer/src/one-fact-one-surface.test.ts	still prefers the runtime own unit when there is one	no
@@ -5968,7 +5968,7 @@ apps/desktop/src/renderer/src/routine-recovery.test.tsx	says the reason once, an
 apps/desktop/src/renderer/src/routine-recovery.test.tsx	names when Keep runs it next -- six hours from the decision, not the attempt (0.402 beta retest)	yes
 apps/desktop/src/renderer/src/routine-recovery.test.tsx	says why Continue is off, and offers to keep the schedule (0.390 beta pass)	yes
 apps/desktop/src/renderer/src/routine-recovery.test.tsx	says a refused start would be refused again, not that the step before it never finished (0.818)	yes
-apps/desktop/src/renderer/src/routine-recovery.test.tsx	an unresolved dispatch has the same visible protection; no optimistic next-run promise	no
+apps/desktop/src/renderer/src/routine-recovery.test.tsx	an unresolved dispatch has the same visible protection; no optimistic next-run promise	yes
 apps/desktop/src/renderer/src/routines-shelf.test.tsx	is called Routines, in its heading and to a screen reader	yes
 apps/desktop/src/renderer/src/routines-shelf.test.tsx	no longer holds the things a person cannot run	yes
 apps/desktop/src/renderer/src/routines-shelf.test.tsx	offers finished conversations instead of describing a right-click	yes
@@ -8265,9 +8265,9 @@ packages/runtime-adapters/test/provider-error.test.ts	unwraps an encoded provide
 packages/runtime-adapters/test/provider-error.test.ts	keeps the evidence for %s	yes
 packages/runtime-adapters/test/provider-error.test.ts	reads the provider's direct JSON event and keeps its original object	no
 packages/runtime-adapters/test/provider-error.test.ts	gives a direct provider rate-limit warning the same sentence as its final failure	yes
-packages/runtime-adapters/test/provider-error.test.ts	reads a direct provider object without an HTTP status and accepts statusCode	no
+packages/runtime-adapters/test/provider-error.test.ts	reads a direct provider object without an HTTP status and accepts statusCode	yes
 packages/runtime-adapters/test/provider-error.test.ts	formats item errors without ending a turn that can still recover	yes
-packages/runtime-adapters/test/provider-error.test.ts	formats a failed turn's own message	no
+packages/runtime-adapters/test/provider-error.test.ts	formats a failed turn's own message	yes
 packages/runtime-adapters/test/provider-error.test.ts	formats the app-server error without losing the original notification	yes
 packages/runtime-adapters/test/provider-error.test.ts	formats Claude and Cursor result errors	yes
 packages/runtime-adapters/test/provider-error.test.ts	formats Antigravity CLI's result error before adding a runtime prefix	yes
