@@ -1051,8 +1051,6 @@ apps/desktop/src/main/a-routine-keeps-going-until-its-check-passes.test.ts	a run
 apps/desktop/src/main/a-routine-keeps-going-until-its-check-passes.test.ts	a last failure reads back from the file, and one that does not read is dropped (0.536)	no
 apps/desktop/src/main/a-routine-keeps-going-until-its-check-passes.test.ts	finishes at once when the check passes the first time, and says so	yes
 apps/desktop/src/main/a-routine-keeps-going-until-its-check-passes.test.ts	keeps 1 to 5 fixes, and drops a goal that does not read rather than the routine	no
-apps/desktop/src/main/a-routine-step-on-a-held-session-never-started.test.ts	step 1: its progress clears, nothing is held, the refusal is the answer	no
-apps/desktop/src/main/a-routine-step-on-a-held-session-never-started.test.ts	a follow-up step: held as NOT STARTED in its own words, never uncertain, and able to go on	no
 apps/desktop/src/main/a-routine-step-too-long-is-refused-before-it-starts.test.ts	refuses a step longer than a run can send, naming the step and the room	yes
 apps/desktop/src/main/a-routine-step-too-long-is-refused-before-it-starts.test.ts	still reads a routine saved before, with a step up to 20,000	yes
 apps/desktop/src/main/a-routine-step-too-long-is-refused-before-it-starts.test.ts	step 1: refused with the reason, nothing started, nothing recorded	yes
@@ -8421,4 +8419,6 @@ apps/desktop/src/main/a-codex-deny-is-in-codexs-schema.test.ts	declines an autho
 apps/desktop/src/main/a-codex-deny-is-in-codexs-schema.test.ts	answers an overflowed question without an authorization decision	yes
 apps/desktop/src/main/a-codex-deny-is-in-codexs-schema.test.ts	declines elicitation that the approval channel does not put on a card	no
 apps/desktop/src/main/a-codex-deny-is-in-codexs-schema.test.ts	reports an unknown request as method not found	yes
-packages/runtime-adapters/src/codex-app-server-refusals.test.ts	answers %s	no
+packages/runtime-adapters/src/codex-app-server-refusals.test.ts	answers %s	yes
+apps/desktop/src/main/a-routine-step-on-a-held-session-never-started.test.ts	step 1: its progress clears, nothing is held, the refusal is the answer	yes
+apps/desktop/src/main/a-routine-step-on-a-held-session-never-started.test.ts	a follow-up step: held as NOT STARTED in its own words, never uncertain, and able to go on	yes
