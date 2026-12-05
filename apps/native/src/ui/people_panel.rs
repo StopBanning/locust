@@ -1066,6 +1066,77 @@ fn teammate_dialog_layer(s: &State, p: &Palette) -> El {
         .padding(l.t.px("space-8") / 2.0)
         .center()
         .child(edit_form(s, p).modal(false, close_form))
+        // The Voice select's list (Select.tsx's portal), over the dialog.
+        .children(crate::settings_panel::components::select_menu(&l, s, voice_select(s)))
+}
+
+/// ChatGPT's nine voices (voice-call.ts:44-54 CHATGPT_VOICES), each said as `voiceName — about` (voice-call.ts:57).
+const VOICES: [(&str, &str); 9] = [
+    ("juniper", "Open and upbeat"),
+    ("maple", "Cheerful and candid"),
+    ("spruce", "Calm and affirming"),
+    ("ember", "Confident and optimistic"),
+    ("vale", "Bright and inquisitive"),
+    ("breeze", "Animated and earnest"),
+    ("arbor", "Easygoing and versatile"),
+    ("sol", "Savvy and relaxed"),
+    ("cove", "Composed and direct"),
+];
+
+fn voice_options() -> &'static [crate::settings_panel::components::SelectOption] {
+    static OPTIONS: std::sync::OnceLock<Vec<crate::settings_panel::components::SelectOption>> = std::sync::OnceLock::new();
+    OPTIONS.get_or_init(|| {
+        // NewTeammateDialog.tsx:1074-1077: Talk's own first, then each voice.
+        std::iter::once(("".to_owned(), "Talk\u{2019}s own voice, from Settings".to_owned()))
+            .chain(VOICES.iter().map(|(id, about)| {
+                let mut name = id.to_string();
+                name[..1].make_ascii_uppercase();
+                (id.to_string(), format!("{name} \u{2014} {about}"))
+            }))
+            .map(|(id, words)| crate::settings_panel::components::SelectOption { key: format!("team-voice-{}", if id.is_empty() { "talk" } else { &id }), words, disabled: false })
+            .collect()
+    })
+}
+
+/// NewTeammateDialog.tsx:398: a voice is kept; going back to Talk's own drops it, so the saved record holds none.
+fn choose_voice(s: &mut State, i: usize) {
+    match VOICES.get(i.wrapping_sub(1)).filter(|_| i > 0) {
+        Some((id, _)) => s.people_panel.entry["voice"] = json!(id),
+        None => { if let Some(obj) = s.people_panel.entry.as_object_mut() { obj.remove("voice"); } }
+    }
+}
+
+fn voice_select(s: &State) -> crate::settings_panel::components::Select<'static> {
+    let chosen = s.people_panel.entry["voice"].as_str().and_then(|v| VOICES.iter().position(|(id, _)| *id == v)).map_or(0, |i| i + 1);
+    crate::settings_panel::components::Select {
+        key: "team-voice", label: "Voice for this teammate", current: Some(chosen), options: voice_options(),
+        disabled: false, width: 0.0, choose: choose_voice,
+    }
+}
+
+/// Voice (NewTeammateDialog.tsx:1071-1084): `.lc-voicepick`'s select wears `.lc-input` (shell.css:10829-10838, 13542),
+/// full width, and the hint says how it sounds. VoicePlay, the button that plays a voice before it is chosen, is
+/// Talk's, which is paused (KNOWN-DIFFERENCES); the select and what it saves are here.
+fn voice_field(s: &State, l: &crate::look::controls::Look, name: &str) -> El {
+    let spec = voice_select(s);
+    let open = s.settings_panel.select.is_open(spec.key);
+    let words = spec.current.and_then(|i| spec.options.get(i)).map(|o| o.words.clone()).unwrap_or_default();
+    static CHEVRON: rune::Icon = rune::Icon {
+        name: "team-voice-chevron", view: 16.0,
+        body: r#"<path d="M5 7L8 10L11 7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+    };
+    let face = row().key(spec.key).role("combobox").label(spec.label).a11y_value(words.clone()).expanded(open)
+        .focusable(true).focus_ring(3.0, 0.0, l.c("focus-glow"))
+        .w_full().h(34.0).px(11.0).gap(8.0).center_y().justify_between()
+        .radius(l.t.px("radius-button")).border(1.0, l.c("border-card")).fill(l.c("bg-raised"))
+        .child(text(words).font(rune::TextStyle { size: l.t.px("text-control"), weight: 400.0, line_height: 0.0, ..l.ty.body })
+            .color(l.c("text-primary")).grow(1.0).shrink().min_w(0.0).truncate())
+        .child(rune::icon(&CHEVRON, 16.0).color(l.c("chip-chevron")).a11y_hidden());
+    let (who, whose) = if name.is_empty() { ("this teammate".to_owned(), "its".to_owned()) } else { (name.to_owned(), format!("{name}\u{2019}s")) };
+    col().key("team-voice-field").w_full().gap(l.t.px("space-3"))
+        .child(field_label(l, "Voice"))
+        .child(crate::settings_panel::components::select_with_face(s, spec, face))
+        .child(field_hint(l, format!("How {who} sounds when you press Talk in {whose} conversation. ChatGPT\u{2019}s voices, on your ChatGPT plan; the work stays on its own AI agent.")))
 }
 
 pub(super) fn edit_form(s: &State, p: &Palette) -> El {
@@ -1246,6 +1317,7 @@ pub(super) fn edit_form(s: &State, p: &Palette) -> El {
         if let Some(lessons) = lessons_field(store, tm_id, &l) { body = body.child(lessons); }
         if let Some(skills) = skills_field(s, store, tm_id, &l) { body = body.child(skills); }
     }
+    body = body.child(voice_field(s, &l, &name_now));
     // `.lc-dialog__summary` / `.lc-summarycard` (1086-1099; shell.css:11218-11246): the mode the next run takes, and APPROVALS.
     let summary = locust_core::mode_facts::mode_summary(shown_route(s).as_ref().map(|r| r.mode.as_str()).unwrap_or("ask"));
     body = body.child(
@@ -2065,7 +2137,9 @@ fn ask_to_tidy(s: &mut State, teammate_id: &str, tx: &mut Tx) {
 /// MemoryScreen.tsx (main 3f8b2e0b2), drawn as Electron draws it: the screen header band, then in its scrolling column
 /// (`.lc-screen__scroll`, padding 14 24 22) the sections in Electron's order -- the notice, the error, Waiting for you,
 /// About you, How memory is kept, This folder, Everywhere, Other folders, Recently forgotten, Remember something,
-/// Forget -- each a box of its own (shell.css:26086-26120), each memory a card of its own (`.lc-memory`).
+/// Forget -- each a box of its own (shell.css:26086-26120), each memory a card of its own (`.lc-memory`). The window
+/// draws the two parts apart (the band stays as the sections scroll); this whole is the tests'.
+#[cfg(test)]
 fn memory_screen(s: &State, p: &Palette) -> El {
     let (header, sections) = memory_screen_parts(s, p);
     col().key("memory-screen").w_full().child(header).child(sections)
