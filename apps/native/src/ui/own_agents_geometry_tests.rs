@@ -6,7 +6,7 @@ fn drawn(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
 }
 
 #[test]
-fn saved_agents_are_clear_rows_and_the_add_form_stays_unboxed() {
+fn saved_agents_are_clear_rows_and_the_add_form_has_its_own_border() {
     // AcpAgentsSettings.tsx:40–44,71–99. shell.css:12665–12673,12945–12970,25775–25794.
     let (_dirs, _data, rt) = window(Some(goose()));
     let l = crate::look::controls::Look::new(true);
@@ -19,10 +19,11 @@ fn saved_agents_are_clear_rows_and_the_add_form_stays_unboxed() {
     let meta = drawn(&rt, "acp-agent-meta-acp_goose");
     assert_eq!(meta.text_color, Some(l.c("text-muted")));
     let form = drawn(&rt, "acp-agent-form");
-    // The outer form paint is blocked by settings_read_like_claudes_tests.rs:160–170.
-    assert_eq!(form.fill, rune::Color::TRANSPARENT);
-    assert_eq!(form.border_width, 0.0);
-    assert_eq!(form.radius, 0.0);
+    // Electron shell.css:12665–12672 paints the form itself; the saved rows above stay clear.
+    assert_eq!(form.fill, l.c("bg-raised"));
+    assert_eq!(form.border, l.c("border-card"));
+    assert_eq!(form.border_width, 1.0);
+    assert_eq!(form.radius, l.t.px("radius-card"));
 }
 
 #[test]
@@ -141,3 +142,7 @@ fn moving_focus_away_disarms_remove() {
     assert!(text_in(&rt, "acp-agent-acp_goose").contains("Remove Goose?"), "the next press asks again");
     assert!(!data.root().join(locust_core::acp_agents::ACP_AGENTS_FILE).exists());
 }
+
+
+#[path = "own_agents_job76_tests.rs"]
+mod job76;

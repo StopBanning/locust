@@ -138,6 +138,7 @@ pub(super) fn open(s: &mut State) {
     s.settings_panel.open = true;
     s.settings_panel.select = Default::default();
     accounts_lifecycle::forget_form(s);
+    own_agents_section::leave(s);
     // SettingsScreen mounts fresh each time it opens (App.tsx renders it only on the settings screen), so its
     // `useState('')` search starts empty (Screens.tsx:1946).
     s.settings_panel.search = TextEdit::default();
@@ -1150,7 +1151,17 @@ fn deferred(heading: &str, p: &Palette) -> El {
 /// A section's heading on a Settings page (Screens.tsx `<h2 className="lc-settings__heading">`): the words the search
 /// index lists for the page, marked as a heading so the index can be held to what is drawn.
 fn section_heading(words: &str, p: &Palette) -> El {
+    if words == own_agents_section::HEADING {
+        // Screens.tsx:2831–2837 is a section after the page's first section.
+        // shell.css:25727–25733: 13/600, no tracking, 4px below the heading.
+        return text(words.to_owned()).role("heading").level(2).font(own_agents_heading_style())
+            .color(p.text).key("acp-agents-heading").px(10.0).mb(4.0);
+    }
     text(words.to_owned()).role("heading").level(2).font(type_::TITLE).color(p.text).px(10.0).pt(10.0)
+}
+
+fn own_agents_heading_style() -> rune::TextStyle {
+    rune::TextStyle { weight: 600.0, tracking: 0.0, ..type_::BODY.lh(type_::BODY.size * 1.55) }
 }
 
 /// The element a Settings search lands the pane on for one of its headings: that heading's section (Screens.tsx:1985,
@@ -1181,6 +1192,7 @@ pub(super) fn land(s: &mut State, tx: &mut Tx) {
     let before = s.settings_panel.landed.0;
     if before == Some(SettingsPageId::Runtimes) && now.0 != before {
         accounts_lifecycle::forget_form(s);
+        own_agents_section::leave(s);
     }
     s.settings_panel.landed = now;
     if let Some(heading) = now.1 {
@@ -2231,6 +2243,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             .child(title.font(type_::TITLE)).child(meta.font(type_::LABEL).grow(1.0))
             .child(button("Close", p).on_press(|s: &mut State| {
                 accounts_lifecycle::forget_form(s);
+                own_agents_section::leave(s);
                 s.settings_panel.open = false;
             }))
     };
@@ -2951,3 +2964,7 @@ mod settings_search_lands_tests;
 #[cfg(test)]
 #[path = "settings_personal_forms_tests.rs"]
 mod settings_personal_forms_tests;
+
+#[cfg(test)]
+#[path = "settings_own_agents_heading_tests.rs"]
+mod settings_own_agents_heading_tests;
