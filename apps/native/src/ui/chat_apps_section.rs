@@ -45,6 +45,10 @@ pub(super) struct ChatAppsState {
     pub telegram_token: TextEdit,
     copied: HashMap<ChatAppId, std::time::Instant>,
     press_generation: u64,
+    /// The chat host's change count this section last read at.
+    seen_changes: u64,
+    /// Apps this mount already asked a first pairing link for (ChatAppRow.tsx:33-37 `asked`).
+    asked_link: std::collections::HashSet<ChatAppId>,
     #[cfg(test)]
     opened_for_test: Vec<String>,
     pub busy: bool,
@@ -86,6 +90,7 @@ impl ChatAppsState {
     pub(super) fn clear_copied(&mut self) {
         self.press_generation = self.press_generation.wrapping_add(1);
         self.copied.clear();
+        self.asked_link.clear();
     }
 
     pub fn is_open(&self, app: ChatAppId) -> bool {
@@ -313,6 +318,71 @@ fn pairing_code(s: &State, l: &crate::look::controls::Look, app: ChatAppId, code
 }
 
 const COPIED_FOR: std::time::Duration = std::time::Duration::from_millis(2_500);
+
+/// While the App section is mounted, each row follows its app (ChatAppRow.tsx:11-45): it reads again when the host
+/// reports a change, asks once per mount for a pairing link when a bot with no chat has none, and asks for a fresh
+/// one when it runs out, no sooner than a second from now.
+pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
+    if !crate::settings_panel::app_section_mounted(s) {
+        return false;
+    }
+    let (changed, wait) = follow(s, chat_host::changes(), chrono::Utc::now().timestamp_millis());
+    // The host has no waker into the window: look again within a second while the section is up.
+    tx.wake_after(wait.unwrap_or(FOLLOW_EVERY).min(FOLLOW_EVERY));
+    changed
+}
+
+const FOLLOW_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// `poll` at a given change count and time: whether anything was read or asked, and how long until the next
+/// pairing runs out.
+fn follow(s: &mut State, changes: u64, now_ms: i64) -> (bool, Option<std::time::Duration>) {
+    let mut changed = false;
+    if changes != s.chat_apps.seen_changes {
+        s.chat_apps.seen_changes = changes;
+        reload(s);
+        changed = true;
+    }
+    let mut next: Option<std::time::Duration> = None;
+    for app in APPS {
+        let state = s.chat_apps.settings_for(app);
+        if state.bot.is_none() || state.chat.is_some() || !editable(s) {
+            continue;
+        }
+        let until = state.code.as_ref().map(|c| c.until.clone()).or_else(|| state.link.as_ref().map(|l| l.until.clone()));
+        match until {
+            None => {
+                if s.chat_apps.asked_link.insert(app) {
+                    change_settings(s, app, Change::Pair);
+                    changed = true;
+                }
+            }
+            Some(until) => {
+                let ends = chrono::DateTime::parse_from_rfc3339(&until).map(|t| t.timestamp_millis()).unwrap_or(now_ms);
+                let left = std::time::Duration::from_millis((ends - now_ms).max(1_000) as u64);
+                if ends <= now_ms {
+                    change_settings(s, app, Change::Pair);
+                    changed = true;
+                } else {
+                    next = Some(next.map_or(left, |n| n.min(left)));
+                }
+            }
+        }
+    }
+    (changed, next)
+}
+
+/// The 2,500 ms "Copied" label ends on its own (ChatAppRow.tsx:107-115): drop each expired deadline, say whether a
+/// label changed so the window draws again, and wake for the next one still running.
+pub(crate) fn poll_copy(s: &mut State, tx: &mut Tx) -> bool {
+    let now = std::time::Instant::now();
+    let before = s.chat_apps.copied.len();
+    s.chat_apps.copied.retain(|_, until| *until > now);
+    if let Some(next) = s.chat_apps.copied.values().min() {
+        tx.wake_after(next.saturating_duration_since(now));
+    }
+    s.chat_apps.copied.len() != before
+}
 
 #[derive(Clone, PartialEq, Eq)]
 enum PublicTarget {
@@ -899,3 +969,7 @@ mod checked_tests;
 #[cfg(test)]
 #[path = "chat_apps_exact_actions_tests.rs"]
 mod exact_actions_tests;
+
+#[cfg(test)]
+#[path = "chat_apps_follow_tests.rs"]
+mod follow_tests;

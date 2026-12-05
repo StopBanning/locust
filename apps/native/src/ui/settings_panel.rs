@@ -19,6 +19,12 @@ use crate::workspace_settings::{
     MEMORY_OFF, MEMORY_WHEN, PROJECT_FOLDER_LEDE, THEME_HEADING, ThemeChoice,
 };
 
+/// Whether the App section (Chat apps) is the page on screen: its rows follow the app's state only while mounted
+/// (ChatAppRow.tsx:11-45 lives inside it).
+pub(super) fn app_section_mounted(s: &State) -> bool {
+    s.settings_panel.open && s.settings_panel.landed.0 == Some(SettingsPageId::App)
+}
+
 #[derive(Default)]
 pub(super) struct Panel {
     pub open: bool,

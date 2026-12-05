@@ -1345,8 +1345,10 @@ fn the_ai_agents_page_lists_each_agent_usable_first_with_what_to_do() {
     let words = text_in(&rt, "agents-section").join("\n");
     assert!(words.contains("AI agents & accounts") && words.contains(&format!("Each AI agent starts with this {}'s sign-in.", locust_core::machine_words::this_machine().computer)), "{words}");
     // Usable first, then signed out, then not installed, then planned (Electron's RUNTIME_BAND).
-    let at = |needle: &str| words.find(needle).unwrap_or_else(|| panic!("{needle} missing:\n{words}"));
-    assert!(at("Codex CLI") < at("Claude Code") && at("Claude Code") < at("OpenCode") && at("OpenCode") < at("Gemini CLI"), "{words}");
+    // Screens.tsx:2344–2345 names Claude in the lede; measure the actual agent rows.
+    let at = |id: &str| rt.presented(&format!("agents-row-{id}"))
+        .unwrap_or_else(|| panic!("missing runtime row {id}:\n{words}")).0[1];
+    assert!(at("codex") < at("claude") && at("claude") < at("opencode") && at("opencode") < at("gemini"), "{words}");
     // A ready row says nothing more; the others say what to do, with the line to copy.
     assert!(!words.contains("Signed in on this machine"), "said once, in the lede");
     assert!(words.contains("Installed, but Claude Code is not signed in."), "{words}");
@@ -3824,10 +3826,17 @@ fn another_account_is_added_signed_in_renamed_and_removed_from_settings() {
     rt.update(|s, _| {
         crate::settings_panel::open(s);
         s.settings_panel.page = crate::settings_pages::SettingsPageId::from_str("runtimes");
+        // Screens.tsx:2444–2445: the Settings account controls live inside an installed agent's row.
+        let mut found = State::default();
+        crate::agents_section::scene(&mut found);
+        s.settings_panel.agents = found.settings_panel.agents.take().map(|mut rows| {
+            rows.retain(|f| f.id == "codex");
+            rows
+        });
     });
     settle(&mut rt);
     let codex = text_in(&rt, "accounts-codex").join(" | ");
-    assert!(codex.contains("Codex accounts") && codex.contains(&crate::agent_accounts_card::this_sign_in(locust_core::machine_words::this_machine())) && codex.contains("New conversations use this, and a teammate with no account picked.") && codex.contains("Add another account"), "{codex}");
+    assert!(!codex.contains("Codex accounts") && codex.contains(&crate::agent_accounts_card::this_sign_in(locust_core::machine_words::this_machine())) && codex.contains("New conversations use this, and a teammate with no account picked.") && codex.contains("Add another account"), "{codex}");
 
     click(&mut rt, "account-add-another-codex");
     rt.paste("Work");
@@ -4335,6 +4344,13 @@ fn removing_account_while_teammate_turn_runs_is_refused() {
     rt.update(|s, _| {
         crate::settings_panel::open(s);
         s.settings_panel.page = crate::settings_pages::SettingsPageId::from_str("runtimes");
+        // Screens.tsx:2444–2445: the Settings account controls live inside an installed agent's row.
+        let mut found = State::default();
+        crate::agents_section::scene(&mut found);
+        s.settings_panel.agents = found.settings_panel.agents.take().map(|mut rows| {
+            rows.retain(|f| f.id == "codex");
+            rows
+        });
     });
     settle(&mut rt);
 

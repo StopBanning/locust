@@ -2562,6 +2562,8 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= tune_teammate::poll(s);
     changed |= room_screen::poll(s, tx);
     changed |= update_banner::poll(s);
+    changed |= chat_apps_section::poll_copy(s, tx);
+    changed |= chat_apps_section::poll(s, tx);
     if let Some(feedback) = &s.copy_feedback {
         let remain = feedback
             .until
