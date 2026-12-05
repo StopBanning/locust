@@ -131,6 +131,30 @@ fn still_says_starting_when_no_phase_has_been_sent() {
     }
 }
 
+// case: says the start's phase when given one, else Starting
+#[test]
+fn says_the_starts_phase_when_given_one_else_starting() {
+    // missionView.test.ts:3359 reads the label itself, before sweepText adds its dots.
+    let label = |phase: Option<&str>| crate::thread_view::live_line_starting(&[], true, "2026-10-04T20:00:00.000Z", false, phase).unwrap().label;
+    assert_eq!(label(Some("Reading the folder")), "Reading the folder");
+    assert_eq!(label(None), "Starting");
+}
+
+// case: says the model is being tried again once its provider has answered busy, not the start it is past
+#[test]
+fn says_the_model_is_tried_again_once_its_provider_answered_busy_not_the_start_it_is_past() {
+    let phase = "Setting up OpenCode for its first start, about a minute and a half";
+    let label = |events: &[Value]| crate::thread_view::live_line_starting(events, true, "2026-11-01T05:00:00.000Z", false, Some(phase)).unwrap().label;
+    let busy = event(2, "adapter.diagnostic", json!({"level": "warning", "code": "opencode.provider_busy.runtime_error",
+        "message": "The model\u{2019}s provider answered \"Free usage exceeded\"", "terminal": false}));
+    assert_eq!(label(&[started(), busy.clone()]), "Trying the model again");
+    assert_eq!(label(&[started()]), phase);
+    let info = event(2, "adapter.diagnostic", json!({"level": "info", "code": "opencode.starting", "message": "Starting", "terminal": false}));
+    assert_eq!(label(&[started(), info]), phase);
+    // Its first words: the line reads as the model writing, as for any run.
+    assert_eq!(label(&[started(), busy, delta(3, "Hello", "append", false)]), "Writing");
+}
+
 // case: buildThread attaches the plan to live-step only when step N of M is present
 #[test]
 fn attaches_the_plan_to_the_live_line_only_when_step_n_of_m_is_present() {
