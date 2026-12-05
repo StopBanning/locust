@@ -233,7 +233,6 @@ pub const SETTINGS_PAGES: &[SettingsPage] = &[
         group: SettingsGroup::Locust,
         icon: &crate::look::icons::PALETTE,
         headings: &[
-            "Theme",
             "Reply text size",
             "Code font",
             "Terminal faces",
@@ -244,10 +243,9 @@ pub const SETTINGS_PAGES: &[SettingsPage] = &[
             "Boot screen",
         ],
         also_known_as: &[
-            ("Theme", &["dark", "light", "match computer"]),
             (
                 "Sidebar",
-                &["colour", "color", "width"],
+                &["theme", "dark", "light", "colour", "color", "width"],
             ),
             (
                 "Reply text size",
@@ -260,6 +258,18 @@ pub const SETTINGS_PAGES: &[SettingsPage] = &[
                     "smaller",
                     "type",
                     "reading",
+                ],
+            ),
+            (
+                "Code font",
+                &[
+                    "code font",
+                    "mono",
+                    "monospace",
+                    "paper mono",
+                    "geist mono",
+                    "code",
+                    "terminal font",
                 ],
             ),
             (

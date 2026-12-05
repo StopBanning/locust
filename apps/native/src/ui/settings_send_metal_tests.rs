@@ -243,7 +243,8 @@ fn send_button_search_finds_the_card_and_its_how_it_works_uses_electrons_words()
     rt.update(|s, _| s.settings_panel.search.replace_text("shimmer"));
     rt.frame(0.0);
     elem(&rt, "settings-send-button");
-    assert!(!rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some("settings-line-boot-screen")));
+    // The search hides no section (Screens.tsx:3069–3475 render on `shownPage` alone): Boot screen is still drawn.
+    elem(&rt, "settings-line-boot-screen");
     press(&mut rt, "how-it-works-send-button");
     assert_eq!(elem(&rt, "how-it-works-send-button").expanded, Some(true));
     let block = SCREENS.split_once("Every option here").unwrap().1.split_once("</More>").unwrap().0;

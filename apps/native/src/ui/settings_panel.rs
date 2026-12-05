@@ -22,6 +22,9 @@ pub(super) struct Panel {
     pub face_legend: locust_core::face_legend::LegendClock,
     pub page: Option<SettingsPageId>,
     pub search: TextEdit,
+    /// The page shown and the heading the search answered with, as the pane last landed on them (Screens.tsx:1979–1991,
+    /// the effect on `[landOn, shownPage]`): the pane moves only when one of the two changes.
+    landed: (Option<SettingsPageId>, Option<&'static str>),
     pub settings: workspace_settings::WorkspaceSettings,
     code_font_refresh: bool,
     pub theme: ThemeChoice,
@@ -131,6 +134,10 @@ pub(super) fn open(s: &mut State) {
     crate::room_screen::close(s);
     s.settings_panel.open = true;
     s.settings_panel.select = Default::default();
+    // SettingsScreen mounts fresh each time it opens (App.tsx renders it only on the settings screen), so its
+    // `useState('')` search starts empty (Screens.tsx:1946).
+    s.settings_panel.search = TextEdit::default();
+    s.settings_panel.landed = (None, None);
     // Electron Screens.tsx 1943: Settings opens on General (`app`) unless a caller names another page.
     s.settings_panel.page = SettingsPageId::from_str("app");
     reload(s);
@@ -1140,6 +1147,37 @@ fn section_heading(words: &str, p: &Palette) -> El {
     text(words.to_owned()).role("heading").level(2).font(type_::TITLE).color(p.text).px(10.0).pt(10.0)
 }
 
+/// The element a Settings search lands the pane on for one of its headings: that heading's section (Screens.tsx:1985,
+/// `heading.closest('.lc-settings__section')`), keyed by the heading's words.
+pub(super) fn section_key(heading: &str) -> String {
+    let slug: String = heading.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    format!("settings-section-{slug}")
+}
+
+/// Screens.tsx:1976–1978 `landOn`: the first heading on the page shown that answers the search, none without a search.
+fn land_on(s: &State) -> Option<&'static str> {
+    let query = s.settings_panel.search.text.trim();
+    let page = shown_page(s)?;
+    if query.is_empty() {
+        return None;
+    }
+    settings_pages::matched_headings(settings_pages::page_by_id(page), query).first().copied()
+}
+
+/// Screens.tsx:1979–1991: "the pane opens at what was searched for, not at the top of the page". When the page shown or
+/// the heading the search lands on changes, that heading's section goes to the top of the pane (`scrollIntoView({
+/// block: 'start' })`); a page-name match, with no heading to land on, leaves the pane where it is.
+pub(super) fn land(s: &mut State, tx: &mut Tx) {
+    let now = (shown_page(s), land_on(s));
+    if s.settings_panel.landed == now {
+        return;
+    }
+    s.settings_panel.landed = now;
+    if let Some(heading) = now.1 {
+        tx.scroll_key_to(section_key(heading), 0.0);
+    }
+}
+
 /// The page Settings shows: the one picked, while the search still finds it, else the first the search finds.
 fn shown_page(s: &State) -> Option<SettingsPageId> {
     let query = s.settings_panel.search.text.trim().to_owned();
@@ -1234,11 +1272,9 @@ fn appearance_active(s: &State) -> bool {
     s.settings_panel.open && shown_page(s) == Some(SettingsPageId::Appearance)
 }
 
-fn appearance_row_active(s: &State, heading: &'static str) -> bool {
-    appearance_active(s) && {
-        let query = s.settings_panel.search.text.trim();
-        query.is_empty() || settings_pages::matched_headings(settings_pages::page_by_id(SettingsPageId::Appearance), query).contains(&heading)
-    }
+/// Every row is drawn whatever was searched for (Screens.tsx:3067–3475), so a press stands while Appearance is shown.
+fn appearance_row_active(s: &State, _heading: &'static str) -> bool {
+    appearance_active(s)
 }
 
 /// The rows themselves are bare; the enclosing group supplies the single 680px panel.
@@ -1495,25 +1531,25 @@ fn send_metal_card(s: &State, l: &crate::look::controls::Look) -> El {
         .child(rows))
 }
 
-fn appearance_body(s: &State, p: &Palette, headings: Vec<&str>, query: &str) -> El {
+fn appearance_body(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     // shell.css:25696–25701 wants 22/650. Existing shared face is the nearest in both size and weight.
     let title = text("Appearance").key("settings-appearance-title").role("heading").level(1)
         .font(type_::IDLE_GREETING.lh(22.0 * type_::LEADING).tracking(-0.015 * type_::IDLE_GREETING.size))
         .color(l.c("text-primary")).mt(2.0).mb(18.0);
-    let theme = headings.contains(&THEME_HEADING);
-    let offered = s.settings_panel.liquid_offered
-        && (query.is_empty() || settings_pages::matches("look", query) || settings_pages::matches("glass", query));
-    let mut group = col().w_full();
-    if theme { group = group.child(theme_row(s, &l)); }
-    if offered { group = group.child(look_line(s, &l, !theme)); }
-    let mut first = !theme && !offered;
+    // The theme heads Appearance and Look sits under it (Screens.tsx:3067–3075): both drawn whatever was searched for,
+    // as every section is; neither is a heading of the index (settingsPages.ts:128).
+    let mut group = col().w_full().child(theme_row(s, &l));
+    if s.settings_panel.liquid_offered { group = group.child(look_line(s, &l, false)); }
     let mut boot = false;
     let mut send_metal = false;
-    for heading in headings.into_iter().filter(|h| *h != THEME_HEADING) {
+    for &heading in settings_pages::page_by_id(SettingsPageId::Appearance).headings {
+        // Each row is its own section (Screens.tsx's `<section className="lc-settings__section">`), the place a search
+        // for it lands.
+        let section = |row: El| col().key(section_key(heading)).w_full().child(row);
         match heading {
             "Reply text size" => {
-                group = group.child(reply_size_line(s, &l, p, first).pb(0.0).child(appearance_more(s, &l, "reply-size", "Reply text size")));
+                group = group.child(section(reply_size_line(s, &l, p, false).pb(0.0).child(appearance_more(s, &l, "reply-size", "Reply text size"))));
             }
             "Code font" => {
                 let paper = s.settings_panel.settings.code_font == "paper";
@@ -1524,103 +1560,103 @@ fn appearance_body(s: &State, p: &Palette, headings: Vec<&str>, query: &str) -> 
                             if appearance_row_active(s, "Code font") { set_code_font(s, value, tx); }
                         })
                     });
-                group = group.child(appearance_line(&l, "settings-line-code-font", first,
+                group = group.child(section(appearance_line(&l, "settings-line-code-font", false,
                     components::line_words(&l, "Code font", "The face for code, paths and commands. Replies and the rest of the app keep theirs."),
-                    components::segmented(&l, "settings-code-font", "The face for code, paths and commands", options)));
+                    components::segmented(&l, "settings-code-font", "The face for code, paths and commands", options))));
             }
-            "Terminal faces" => group = group.child(face_preference(s, &l, first, true)),
-            "What a face says" => group = group.child(face_legend(s, &l, first)),
-            "Plush" => group = group.child(face_preference(s, &l, first, false)),
-            "Sidebar" => group = group.child(sidebar_line(s, p, first)),
+            "Terminal faces" => group = group.child(section(face_preference(s, &l, false, true))),
+            "What a face says" => group = group.child(section(face_legend(s, &l, false))),
+            "Plush" => group = group.child(section(face_preference(s, &l, false, false))),
+            "Sidebar" => group = group.child(section(sidebar_line(s, p, false))),
             "Send button" => { send_metal = true; continue; }
             "Boot screen" => { boot = true; continue; }
             _ => continue,
         }
-        first = false;
     }
-    let mut page = col().key("settings-appearance-page").w_full().child(title);
-    if !first {
+    let mut page = col().key("settings-appearance-page").w_full().child(title)
         // shell.css:25614–25645: the run of rows shares one rounded box, no boxes around individual settings.
-        page = page.child(components::settings_box(&l, "settings-theme", group).pt(l.t.px("space-2")).pb(0.0));
-    }
+        .child(components::settings_box(&l, "settings-theme", group).pt(l.t.px("space-2")).pb(0.0));
     if send_metal {
-        page = page.child(send_metal_card(s, &l).mt(if first { 0.0 } else { 20.0 }));
+        page = page.child(col().key(section_key("Send button")).w_full().mt(20.0).child(send_metal_card(s, &l)));
     }
     if boot {
-        // Keep the first-row hairline absent when the filter shows only Boot screen. The existing setting line
-        // remains bare and retains its rule when under an unfiltered Appearance group.
-        page = page.child(col().w_full().max_w(680.0).mt(if first && !send_metal { 0.0 } else { 20.0 })
-            .child(boot_screen_line(s, p, first).pb(0.0).child(appearance_more(s, &l, "boot-screen", "Boot screen"))));
+        page = page.child(col().key(section_key("Boot screen")).w_full().max_w(680.0).mt(20.0)
+            .child(boot_screen_line(s, p, false).pb(0.0).child(appearance_more(s, &l, "boot-screen", "Boot screen"))));
     }
     page
 }
 
 fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
-    let query = s.settings_panel.search.text.trim().to_owned();
     let meta = settings_pages::page_by_id(page);
-    let headings: Vec<&str> = if query.is_empty() {
-        meta.headings.to_vec()
-    } else {
-        settings_pages::matched_headings(meta, &query)
-    };
-    let mut body = col().w_full().gap(8.0);
+    // A search does not hide a page's sections: the whole page is drawn, and the pane lands on the first that answers
+    // (Screens.tsx:1964–1991; every section renders on `shownPage` alone, 2063–3475).
+    let headings: Vec<&str> = meta.headings.to_vec();
+    let mut page_col = col().w_full().gap(8.0);
     // A page whose name is also one of its section headings draws that heading itself (Electron's h2), so the name
     // is not said twice.
     if !meta.headings.contains(&meta.label) {
-        body = body.child(text(meta.label.to_owned()).font(type_::TITLE).color(p.text));
+        page_col = page_col.child(text(meta.label.to_owned()).font(type_::TITLE).color(p.text));
     }
+    let mut body = col().w_full().gap(8.0);
+    // Whether the page's sections were drawn one heading at a time, each keyed as its own section.
+    let mut looped = false;
 
     match page {
-        SettingsPageId::Appearance => return appearance_body(s, p, headings, &query),
+        SettingsPageId::Appearance => return appearance_body(s, p),
         SettingsPageId::App => {
             let check_command = active_project_folder(s).and_then(|folder| {
                 let ws = workspace_settings::workspace_id_for(std::path::Path::new(&folder));
                 s.settings_panel.settings.check_commands.get(&ws).cloned()
             });
             let mut first_section = true;
+            looped = true;
             for heading in headings {
                 if heading == "Managed by your organization" {
-                    if let Some(section) = org_policy_section(p) {
-                        body = body.child(section);
+                    if let Some(policy) = org_policy_section(p) {
+                        body = body.child(col().w_full().gap(8.0).key(section_key(heading)).child(policy));
                         first_section = false;
                     }
                     continue;
                 }
+                let mut section = col().w_full().gap(8.0);
                 let first = std::mem::replace(&mut first_section, false);
                 if heading == DOOR_HEADING {
-                    body = body.child(crate::remote_mcp_card::in_door_box(s, p, door_section_at(s, p, first)));
+                    section = section.child(crate::remote_mcp_card::in_door_box(s, p, door_section_at(s, p, first)));
                 } else if heading == "Chat apps" {
-                    body = body.child(crate::chat_apps_section::section(s, p)).child(more(s, p, "chat-apps"));
+                    section = section.child(crate::chat_apps_section::section(s, p)).child(more(s, p, "chat-apps"));
                 } else if heading == crate::your_account_section::HEADING {
-                    body = body.child(crate::your_account_section::section(s, p));
+                    section = section.child(crate::your_account_section::section(s, p));
                 } else if heading == crate::phone_section::HEADING {
-                    body = body.child(crate::phone_section::section(s, p));
+                    section = section.child(crate::phone_section::section(s, p));
                 } else if heading == crate::voice_settings::HEADING {
-                    body = body.child(crate::voice_settings::section(s, p, first));
+                    section = section.child(crate::voice_settings::section(s, p, first));
                 } else if heading == "Startup" {
-                    body = body.child(crate::quit_guard_dialog::startup_section(s, p));
+                    section = section.child(crate::quit_guard_dialog::startup_section(s, p));
                 } else if heading == "Updates" {
-                    body = body.child(updates_section(s, p));
+                    section = section.child(updates_section(s, p));
                 } else if heading == "Report a problem" {
-                    body = body.child(crate::feedback_dialog::settings_section(s, p)).child(more(s, p, "report-a-problem"));
+                    section = section.child(crate::feedback_dialog::settings_section(s, p)).child(more(s, p, "report-a-problem"));
                 } else if heading == locust_core::scout::view::SCOUT_SETTING_HEADING {
-                    body = body.child(crate::scout_setting::section(
+                    section = section.child(crate::scout_setting::section(
                         s,
                         p,
                         check_command.as_deref(),
                     ));
                 } else if heading == help_section::HEADING {
-                    body = body.child(help_section::section(s, p));
+                    section = section.child(help_section::section(s, p));
                 } else {
-                    body = body.child(deferred(heading, p));
+                    section = section.child(deferred(heading, p));
                 }
+                body = body.child(section.key(section_key(heading)));
             }
         }
         SettingsPageId::Privacy => {
+            looped = true;
             for heading in headings {
+                let mut section = col().w_full().gap(8.0);
                 match heading {
                     "Privacy & local data" => {
-                        body = body
+                        section = section
                             .child(crate::backup_section::storage_and_retention_section(s, p))
                             .child(
                                 text("A voice call you start with Talk, beside the microphone, connects this window to OpenAI's voice service. Codex places the call. Your microphone sends audio while the call is on.")
@@ -1633,68 +1669,80 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
                             .child(more(s, p, "privacy"));
                     }
                     "Trash" => {
-                        body = body.child(crate::trash_section::section(s, p));
+                        section = section.child(crate::trash_section::section(s, p));
                     }
                     "Back up and restore" => {
-                        body = body.child(crate::backup_section::backup_section(s, p));
+                        section = section.child(crate::backup_section::backup_section(s, p));
                     }
                     _ => {
-                        body = body.child(deferred(heading, p));
+                        section = section.child(deferred(heading, p));
                     }
                 }
+                body = body.child(section.key(section_key(heading)));
             }
         }
         SettingsPageId::Connectors => {
+            looped = true;
             for heading in headings {
+                let mut section = col().w_full().gap(8.0);
                 if heading == "GitHub" {
-                    body = body.child(section_heading(heading, p)).child(crate::github_section::section(s, p)).child(more(s, p, "github"));
+                    section = section.child(section_heading(heading, p)).child(crate::github_section::section(s, p)).child(more(s, p, "github"));
                 } else if heading == "Connectors" {
-                    body = body.child(section_heading(heading, p)).child(crate::connectors_section::section(s, p)).child(more(s, p, "connectors"));
+                    section = section.child(section_heading(heading, p)).child(crate::connectors_section::section(s, p)).child(more(s, p, "connectors"));
                 } else if heading == "Add a connector" {
-                    body = body.child(section_heading(heading, p)).child(crate::add_connector::section(s, p)).child(more(s, p, "add-connector"));
+                    section = section.child(section_heading(heading, p)).child(crate::add_connector::section(s, p)).child(more(s, p, "add-connector"));
                 } else {
-                    body = body.child(deferred(heading, p));
+                    section = section.child(deferred(heading, p));
                 }
+                body = body.child(section.key(section_key(heading)));
             }
         }
         SettingsPageId::Runtimes => {
+            looped = true;
             for heading in headings {
+                let mut section = col().w_full().gap(8.0);
                 if heading == "When an agent cannot go on" {
-                    body = body.child(plan_runs_out_section(s, p)).child(more(s, p, "plan-runs-out"));
+                    section = section.child(plan_runs_out_section(s, p)).child(more(s, p, "plan-runs-out"));
                 } else if heading == crate::what_locust_can_stop_ui::HEADING {
-                    body = body.child(crate::what_locust_can_stop_ui::section(s, p));
+                    section = section.child(crate::what_locust_can_stop_ui::section(s, p));
                 } else if heading == crate::agents_section::HEADING {
-                    body = body.child(crate::agents_section::section(s, p));
+                    section = section.child(crate::agents_section::section(s, p));
                     if let Some(accounts) = crate::agent_accounts_card::section(s, p) {
-                        body = body.child(accounts);
+                        section = section.child(accounts);
                     }
-                    body = body.child(more(s, p, "agents"));
+                    section = section.child(more(s, p, "agents"));
                 } else if heading == own_agents_section::HEADING {
-                    body = body.child(own_agents_section::section(s, p));
+                    section = section.child(own_agents_section::section(s, p));
                 } else {
-                    body = body.child(deferred(heading, p));
+                    section = section.child(deferred(heading, p));
                 }
+                body = body.child(section.key(section_key(heading)));
             }
         }
         SettingsPageId::Teammates => {
             let mut first_section = true;
+            looped = true;
             for heading in headings {
+                let mut section = col().w_full().gap(8.0);
                 let first = std::mem::replace(&mut first_section, false);
                 match heading {
-                    "Saved approvals" => body = body.child(crate::people_panel::saved_approvals(s, p)),
-                    "Auto mode" => body = body.child(auto_mode_section(s, p, first)),
-                    "Plans" => body = body.child(plans_line(s, p, first)).child(more(s, p, "plans")),
-                    "Your skills" => body = body.child(own_skills_line(s, p, first)).child(more(s, p, "own-skills")),
-                    crate::skills_from_github::HEADING => body = body.child(crate::skills_from_github::section(s, p)).child(more(s, p, "skills-from-github")),
-                    _ => body = body.child(deferred(heading, p)),
+                    "Saved approvals" => section = section.child(crate::people_panel::saved_approvals(s, p)),
+                    "Auto mode" => section = section.child(auto_mode_section(s, p, first)),
+                    "Plans" => section = section.child(plans_line(s, p, first)).child(more(s, p, "plans")),
+                    "Your skills" => section = section.child(own_skills_line(s, p, first)).child(more(s, p, "own-skills")),
+                    crate::skills_from_github::HEADING => section = section.child(crate::skills_from_github::section(s, p)).child(more(s, p, "skills-from-github")),
+                    _ => section = section.child(deferred(heading, p)),
                 }
+                body = body.child(section.key(section_key(heading)));
             }
         }
         SettingsPageId::Memory => {
+            looped = true;
             for heading in headings {
+                let mut section = col().w_full().gap(8.0);
                 if heading == "What your team remembers" {
                     let mode = s.settings_panel.settings.memory_mode.as_str();
-                    body = body.child(
+                    section = section.child(
                         col()
                             .w_full()
                             .gap(6.0)
@@ -1729,13 +1777,14 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
                             ),
                     );
                     // Screens.tsx:3094–3103: the Memory page opens the one shared Memory screen.
-                    body = body.child(row().w_full().justify_end()
+                    section = section.child(row().w_full().justify_end()
                         .child(crate::look::controls::ghost_button(&crate::look::controls::Look::new(p.dark), "Open memory")
                             .key("open-memory-from-settings").on_press(crate::people_panel::open_memory)));
-                    body = body.child(more(s, p, "memory"));
+                    section = section.child(more(s, p, "memory"));
                 } else {
-                    body = body.child(deferred(heading, p));
+                    section = section.child(deferred(heading, p));
                 }
+                body = body.child(section.key(section_key(heading)));
             }
         }
         SettingsPageId::Workspace => {
@@ -2059,13 +2108,22 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
             body = body.child(section_heading("Your own models", p)).child(crate::own_models_card::section(s, p)).child(more(s, p, "own-models"));
         }
         _ => {
+            looped = true;
             for heading in headings {
-                body = body.child(deferred(heading, p));
+                let mut section = col().w_full().gap(8.0);
+                section = section.child(deferred(heading, p));
+                body = body.child(section.key(section_key(heading)));
             }
         }
     }
 
-    body
+    // A page of one section draws it without a loop over its headings: the whole of it is that section.
+    if let [only] = meta.headings
+        && !looped
+    {
+        body = body.key(section_key(only));
+    }
+    page_col.child(body)
 }
 
 /// The version this window runs: the one Home was told, else the one it was built as.
@@ -2091,7 +2149,8 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         .radius(css.px("radius-control")).fill(l.c("bg-control")).color(l.c("text-primary"))
         .focus_ring(2.0, 1.0, l.c("border-hover")).mb(css.px("space-4"))
         .placeholder(SEARCH_PLACEHOLDER, l.c("text-muted"))
-        .on_edit(|s: &mut State| &mut s.settings_panel.search);
+        .on_edit(|s: &mut State| &mut s.settings_panel.search)
+        .on_input_change(|s: &mut State, tx| land(s, tx));
     let mut nav = col().key("settings-nav").role("navigation").label("Settings sections")
         .w(208.0).gap(css.px("space-2")).pb(22.0).child(search);
     let mut last_group: Option<SettingsGroup> = None;
@@ -2118,11 +2177,12 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         let mut item = col().key(format!("settings-nav-{}", id.as_str())).w_full().gap(2.0)
             .px(11.0).py(7.0).radius(9.0).role("button").label(entry.label).focusable(true)
             .hover_group().hover(l.c("bg-raised-2")).child(label_row)
-            .on_press(move |s: &mut State| {
+            .on_press_tx(move |s: &mut State, tx| {
                 let query = s.settings_panel.search.text.trim();
                 if s.settings_panel.open && (query.is_empty() || settings_pages::page_matches(settings_pages::page_by_id(id), query)) {
                     s.settings_panel.select = Default::default();
                     s.settings_panel.page = Some(id);
+                    land(s, tx);
                 }
             });
         if selected { item = item.fill(l.c("bg-selected")); }
@@ -2138,7 +2198,8 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         nav = nav.child(text(SEARCH_EMPTY).font(type_::LABEL).color(l.c("text-muted")).wrap());
     }
 
-    let mut content = col().grow(1.0).min_h(0.0).min_w(0.0).scroll(ScrollSpec {
+    // Screens.tsx's `pane` (`.lc-settings__pane`): the column a search lands on its heading.
+    let mut content = col().key("settings-pane").grow(1.0).min_h(0.0).min_w(0.0).scroll(ScrollSpec {
         stick_bottom: false,
     });
     if let Some(page) = page {
@@ -2872,3 +2933,7 @@ mod settings_appearance_port_tests;
 #[cfg(test)]
 #[path = "settings_send_metal_tests.rs"]
 mod settings_send_metal_tests;
+
+#[cfg(test)]
+#[path = "settings_search_lands_tests.rs"]
+mod settings_search_lands_tests;
