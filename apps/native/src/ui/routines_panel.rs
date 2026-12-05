@@ -1590,7 +1590,9 @@ fn recovery_card(s: &State, r: &Value, mut card: El, p: &Palette) -> El {
     let Some(e) = r.get("execution").filter(|e| e.is_object()) else { return card };
     let id = r["routineId"].as_str().unwrap_or("").to_owned();
     let (step, of) = (e["step"].as_u64().unwrap_or(1), e["of"].as_u64().unwrap_or(1));
-    if e["status"] == "running" || e["status"] == "dispatching" {
+    // RoutineRecovery.tsx:22 (3dd0bca): only a running attempt has no review. A dispatch whose outcome is not known
+    // yet has the same visible protection as a held one (routine-recovery.test.tsx:113-117).
+    if e["status"] == "running" {
         return card.child(text(format!("Running · step {step} of {of}")).font(type_::LABEL).color(p.secondary));
     }
     let attempt = e["attemptId"].as_str().unwrap_or("").to_owned();

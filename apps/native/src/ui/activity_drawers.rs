@@ -321,6 +321,13 @@ pub(super) fn tool_row_label(
         title
     };
     let title = if d.helper { locust_core::activity_entries::helper_description(name, title) } else { title };
+    // A tool the app has words for reads as what it did (activityEntries' `toolWords(..).did`, 0.610): Codex's image
+    // tool was the row "imageGeneration done".
+    let known = (!d.helper).then(|| locust_core::steps_line::tool_did(name, 1)).flatten().map(|did| {
+        let mut chars = did.chars();
+        chars.next().map(|first| first.to_uppercase().chain(chars).collect::<String>()).unwrap_or_default()
+    });
+    let title = known.as_deref().unwrap_or(title);
     let mut label = if d.helper {
         let mut row = format!(
             "{title} · {}subagent",
@@ -1533,6 +1540,9 @@ mod claude_thinking_row_tests;
 #[cfg(test)]
 #[path = "background_helper_tests.rs"]
 mod background_helper_tests;
+#[cfg(test)]
+#[path = "tool_words_rows_tests.rs"]
+mod tool_words_rows_tests;
 
 #[cfg(test)]
 #[path = "plan_unticked_tests.rs"]

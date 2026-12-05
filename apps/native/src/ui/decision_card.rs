@@ -13,8 +13,8 @@ pub(super) fn active_decision(
 }
 
 /// The identity captured by a drawn button. The same words may appear in another thread or on a later turn.
-#[derive(PartialEq, Eq)]
-struct DecisionSource {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct DecisionSource {
     teammate_id: String,
     conversation_id: Option<String>,
     tip: Option<String>,
@@ -91,14 +91,42 @@ pub(super) fn decision_standing(s: &State) -> &'static str {
     locust_core::decision_standing::decision_standing(sandbox, events)
 }
 
+/// A choice sent from a decision card, until its send lands: which card was pressed (App.tsx:10700, the `missionId`
+/// the press captures before it starts), and the send it became, by its flight's teammate, conversation and tip.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct DecisionPress {
+    pub(super) card: DecisionSource,
+    pub(super) sent_as: (String, Option<String>, Option<String>),
+}
+
+/// The flight a send is known by while it is in the air: whose, which conversation, from which tip.
+pub(super) fn flight_identity(s: &State) -> Option<(String, Option<String>, Option<String>)> {
+    s.flight.as_ref().map(|f| (f.teammate_id.clone(), f.conversation_id.clone(), f.after_tip.clone()))
+}
+
 fn answer_decision(s: &mut State, option: &DecisionOption, tx: &mut Tx) {
     if turn_running(s) || s.flight.is_some() || s.sending.is_pending() || s.pending_approval.is_some()
     {
         return;
     }
+    // A press clears the last refusal before it starts (App.tsx:10701-10702 `setAnswerRefusal(undefined)`,
+    // `cardRefusal.current = undefined`).
+    s.decision_refusal = None;
+    let card = current_decision(s).map(|d| d.source);
     let reply = protocol_tags::decision_reply(option);
     s.draft.replace_text(reply);
     submit_composer(s, tx, false);
+    // Only a send that went is the card's to answer for (its flight stays up until the window polls its result); one
+    // the composer held never left.
+    if let (Some(card), Some(sent_as)) = (card, flight_identity(s)) {
+        s.decision_press = Some(DecisionPress { card, sent_as });
+    }
+}
+
+/// The card's refusal, said on the card that was pressed and no other (App.tsx:10704 `setAnswerRefusal({ missionId,
+/// message })`, shown where `answerRefusal.missionId === liveRun.restoredMission?.missionId`).
+pub(super) fn refused_on(s: &mut State, press: DecisionPress, error: &str) {
+    s.decision_refusal = Some((press.card, format!("Not sent: {error} Choose again once it finishes there.")));
 }
 
 /// Number keys `1`..`9` choose an option when no text field or modal holds the keyboard.
@@ -172,6 +200,7 @@ fn answer_drawn_choice(s: &mut State, drawn: &CurrentDecision, index: usize, tx:
 
 pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
     let decision = std::sync::Arc::new(current_decision(s)?);
+    let refusal = s.decision_refusal.as_ref().filter(|(card, _)| *card == decision.source).map(|(_, line)| line.clone());
     let standing = decision_standing(s);
     let l = crate::look::controls::Look::new(p.dark);
     // The card grows with the reply (shell.css `.lc-decision__*`): the question and notes at `--lc-text-ask`, the labels
@@ -272,8 +301,7 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
     for shadow in l.t.shadows("shadow-pending") {
         card = card.box_shadow(shadow);
     }
-    Some(
-        card
+    let card = card
             .child(head)
             .child(
                 text(decision.request.question.clone())
@@ -290,8 +318,21 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
                     .font(decision_text(sizes.ask_foot).mono().tracking(sizes.ask_foot * 0.04))
                     .wrap()
                     .color(l.c("text-muted")),
-            ),
-    )
+            );
+    // DecisionCard.tsx:143-147: after the foot, `.lc-resume__refusal` (shell.css:1665: no margin, `--lc-red-text`,
+    // `--lc-text-description`), role alert. The options stay pressable: only a running turn disables them.
+    Some(match refusal {
+        Some(line) => card.child(
+            text(line)
+                .key("decision-refusal")
+                .font(decision_text(l.t.px("text-description")))
+                .color(l.c("red-text"))
+                .w_full()
+                .wrap()
+                .role("alert"),
+        ),
+        None => card,
+    })
 }
 
 fn decision_text(size: f32) -> rune::TextStyle {
@@ -319,6 +360,10 @@ mod decision_number_tests;
 #[cfg(test)]
 #[path = "decision_card_reply_size_tests.rs"]
 mod decision_card_reply_size_tests;
+
+#[cfg(test)]
+#[path = "held_conversation_tests.rs"]
+mod held_conversation_tests;
 
 #[cfg(test)]
 mod renderer_tests {

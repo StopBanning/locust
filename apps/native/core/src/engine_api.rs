@@ -30,6 +30,15 @@ pub trait EngineApi: std::marker::Send + Sync {
         let _ = (mission, text, from, message_id);
         crate::mid_turn::Given::Refused
     }
+    /// The running turns that take a message at their next step now (mid_turn.rs); the rest are refused.
+    fn taking_mid_turn(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Whether this turn takes a message at its next step now: the queued card's Send now gives it there
+    /// (App.tsx@3dd0bca:7396-7405, `steerKindOf(...) === 'next-step'`).
+    fn takes_mid_turn(&self, mission: &str) -> bool {
+        !mission.is_empty() && self.taking_mid_turn().iter().any(|m| m == mission)
+    }
     /// The first of `tip` and `conversation` this engine runs a turn in.
     fn owned_key(&self, tip: Option<&str>, conversation: Option<&str>) -> Option<String> {
         [tip, conversation].into_iter().flatten().find(|k| !k.is_empty() && self.owns(k)).map(str::to_owned)
@@ -125,6 +134,9 @@ impl EngineApi for InProcess {
     }
     fn steer_message(&self, mission: &str, text: &str, from: &str, message_id: &str) -> crate::mid_turn::Given {
         crate::mid_turn::steer_message(mission, text, from, message_id)
+    }
+    fn taking_mid_turn(&self) -> Vec<String> {
+        crate::mid_turn::taking()
     }
     fn running(&self) -> Vec<String> {
         native::running_ids()

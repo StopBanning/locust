@@ -517,7 +517,9 @@ fn paint_glyph_at(
         s.stroke_with(pts.to_vec(), closed, w, LineCap::Round, lit)
     };
     if glyph == "•" {
-        let (line, weight) = locust_core::bot_spec::blinking_dot(1.0 - open_y);
+        // Bot.tsx traceGlyph: a dot's closing is (1 - squash) / 0.92, so the shut squash (0.08) closes it all the way
+        // into the screen's dash. Read as 1 - squash, a shut dot stopped short of the dash, a little narrower and tilted.
+        let (line, weight) = locust_core::bot_spec::blinking_dot(((1.0 - open_y) / 0.92).clamp(0.0, 1.0));
         let points = vec![map_pt([cx + line[0] * eye_scale, cy + line[1] * eye_scale]),
             map_pt([cx + line[2] * eye_scale, cy + line[3] * eye_scale])];
         let w = (weight as f32 * eye_scale as f32 * stroke_scale * ink.weight).max(0.6);

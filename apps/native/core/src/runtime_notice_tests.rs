@@ -32,3 +32,12 @@ fn shows_a_rate_limited_opencode_run_retrying_before_anything_has_run() {
 fn shows_a_notice_raised_while_the_work_was_under_way() {
     assert!(said(&fold(vec![step(),event("tool.started",json!({"itemId":"t1","toolKind":"shell","name":"shell","command":"pnpm test"})),notice()],false),"Skill descriptions were shortened."));
 }
+// case: keeps it under the fold when there was work (control)
+#[test]
+fn keeps_a_notice_raised_before_the_work_under_the_fold_when_there_was_work() {
+    let policy="Third-party MCP servers are disabled by your organization's Copilot policy.";
+    let warning=event("adapter.diagnostic",json!({"level":"warning","code":"copilot.session_warning","message":policy,"terminal":false}));
+    let t=fold(vec![warning,event("tool.started",json!({"itemId":"t1","toolKind":"read","name":"Read","command":"a.txt"})),event("tool.completed",json!({"itemId":"t1","toolKind":"read","name":"Read","command":"a.txt"}))],false);
+    assert!(!said(&t,policy),"{:?}",t.items);
+    assert!(t.items.iter().any(|i|matches!(i,Item::Trace(trace) if trace.notices.iter().any(|n|n.message==policy))),"{:?}",t.items);
+}

@@ -255,6 +255,9 @@ pub struct Options {
     pub version: String,
     /// How long a sign-in card waits for the person (ASKING_MS; shorter in tests).
     pub asking_wait: Duration,
+    /// Which computer this is, as an app is told it (`computer_label`): with Locust on two computers, each is a
+    /// connector of its own (remote-mcp.ts:146 on Electron main, 3dd0bca). None says nothing of it.
+    pub computer: Arc<dyn Fn() -> Option<String> + Send + Sync>,
 }
 
 impl Options {
@@ -269,8 +272,47 @@ impl Options {
             now: Arc::new(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)),
             version: crate::build_info::version().into(),
             asking_wait: Duration::from_millis(ASKING_MS as u64),
+            // index.ts:10744 on Electron main: computerLabel(hostname(), process.platform).
+            computer: Arc::new(|| Some(computer_label(&crate::build_info::host_name().unwrap_or_default(), this_platform()))),
         }
     }
+}
+
+/// This computer's kind in Node's words (process.platform), for `computer_label`.
+fn this_platform() -> &'static str {
+    match std::env::consts::OS {
+        "macos" => "darwin",
+        "windows" => "win32",
+        other => other,
+    }
+}
+
+/// The computer's name as its owner knows it: the host name without its network domain, and Mac, Windows or Linux
+/// (remote-mcp.ts:119-124 `computerLabel` on Electron main, 3dd0bca).
+pub fn computer_label(host: &str, platform: &str) -> String {
+    let bare = crate::invariants::regex(r"(?i)\.(local|lan|home|localdomain)$").replace(host, "");
+    let name: String = bare.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '_' | '\'' | '-')).collect();
+    let name: String = name.trim().chars().take(60).collect();
+    let kind = match platform {
+        "darwin" => Some("Mac"),
+        "win32" => Some("Windows"),
+        "linux" => Some("Linux"),
+        _ => None,
+    };
+    match (name.is_empty(), kind) {
+        (true, None) => "this computer".into(),
+        (true, Some(kind)) => format!("this {kind}"),
+        (false, None) => name,
+        (false, Some(kind)) => format!("{name} ({kind})"),
+    }
+}
+
+/// What an app is told of the computer it reached (remote-mcp.ts:114-116 `onComputer`).
+fn on_computer(computer: &str) -> String {
+    format!(
+        "This is Locust on {computer}. Its teammates work in folders on that computer only. When the person has Locust on more \
+         than one computer, each is a connector of its own: use the one on the computer they name, and say which one you used."
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -704,10 +746,27 @@ impl RemoteMcp {
         match method {
             "initialize" => {
                 let asked = PROTOCOLS.iter().find(|one| params.get("protocolVersion").and_then(Value::as_str) == Some(**one)).unwrap_or(&PROTOCOLS[0]);
-                self.rpc(id, json!({"protocolVersion": asked, "capabilities": {"tools": {}}, "serverInfo": crate::build_info::mcp_server_info("locust", &self.options.version)}))
+                // Which computer it reached, in its title and its instructions (remote-mcp.ts:299-300). The title keeps this
+                // app's own "Locust Native (preview)" name (the_remote_hello_names_the_native_preview_machine_and_build).
+                match (self.options.computer)() {
+                    Some(computer) => self.rpc(id, json!({"protocolVersion": asked, "capabilities": {"tools": {}}, "serverInfo": crate::build_info::mcp_server_info_on("locust", &self.options.version, &computer), "instructions": on_computer(&computer)})),
+                    None => self.rpc(id, json!({"protocolVersion": asked, "capabilities": {"tools": {}}, "serverInfo": crate::build_info::mcp_server_info("locust", &self.options.version)})),
+                }
             }
             "ping" => self.rpc(id, json!({})),
-            "tools/list" => self.rpc(id, json!({"tools": remote_mcp_tools()})),
+            // Every tool says which computer it reaches (remote-mcp.ts:308), so two computers' tools can be told apart.
+            "tools/list" => {
+                let mut tools = remote_mcp_tools();
+                if let Some(computer) = (self.options.computer)()
+                    && let Some(all) = tools.as_array_mut()
+                {
+                    for tool in all {
+                        let said = tool["description"].as_str().unwrap_or_default().to_owned();
+                        tool["description"] = json!(format!("{said} (Locust on {computer}.)"));
+                    }
+                }
+                self.rpc(id, json!({"tools": tools}))
+            }
             "tools/call" => {
                 let tools = remote_mcp_tools();
                 let wanted = params.get("name").and_then(Value::as_str);

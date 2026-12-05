@@ -241,9 +241,10 @@ fn abandoned(e: &Option<Value>) -> bool {
     e.as_ref().is_some_and(|e| e["status"] == "abandoned")
 }
 
-/// Runtimes the runner can start: the ones whose events the host reads (`hostReadsEventsOf`).
+/// Runtimes the runner can start: the ones whose events the host reads (`hostReadsEventsOf`, runtimes.ts:92-106 on
+/// Electron main, 3dd0bca, which reads Apple Intelligence's helper too).
 pub fn can_start_routine(runtime: &str) -> bool {
-    matches!(runtime, "kilo" | "acp" | "antigravity" | "codex" | "claude" | "cursor" | "opencode" | "copilot" | "muse")
+    matches!(runtime, "apple" | "kilo" | "acp" | "antigravity" | "codex" | "claude" | "cursor" | "opencode" | "copilot" | "muse")
 }
 
 fn phase_words(phase: Option<Phase>) -> &'static str {

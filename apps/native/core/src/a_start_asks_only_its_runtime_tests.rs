@@ -291,6 +291,22 @@ fn a_real_start_on_a_signed_out_runtime_sweeps_and_is_refused_in_electrons_words
     assert_eq!(t.missions(), 0, "a refused start leaves no record");
 }
 
+// case: says a runtime whose check did not answer in time was not confirmed, not to install or sign in (12 Nov 2026)
+// codex-mission.test.ts:704-719 on Electron main (3dd0bca): a turn sent while Locust was still starting, whose check
+// missed its cap, was sent to install or sign in to a CLI that was both.
+#[test]
+fn a_real_start_on_a_runtime_whose_check_did_not_answer_is_said_unconfirmed_never_install_or_sign_in() {
+    let t = Temp::new("unconfirmed");
+    let _g = hooks::install(t.store(), fake_codex());
+    let h = install(harness(60_000));
+    h.set_held(vec![runtime("codex", Probe::Unknown), runtime("claude", Probe::Ready)]);
+    let refused = send_to_codex(&t).unwrap_err();
+    assert_eq!(refused, "Codex CLI did not answer in time when Locust checked whether it was ready, so nothing was sent. Try again in a moment.");
+    let lower = refused.to_lowercase();
+    assert!(!lower.contains("install") && !lower.contains("sign in"), "{refused}");
+    assert_eq!(t.missions(), 0, "nothing was started or recorded");
+}
+
 #[test]
 fn a_real_start_on_a_runtime_discovery_does_not_find_is_refused_as_not_installed() {
     let t = Temp::new("missing");

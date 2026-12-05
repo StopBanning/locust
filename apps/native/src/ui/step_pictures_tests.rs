@@ -176,6 +176,7 @@ fn link_strip_drawn(body: &str, s: State, live: bool) -> (Vec<String>, Vec<(Stri
 
 #[test]
 fn a_file_url_picture_link_inside_the_folder_shows_under_the_reply_with_its_words_as_caption() {
+    // case: draws a file-URL picture inside the folder as a thumbnail, keeping the link and using its words as the caption
     let (s, dir) = state_in_folder();
     let href = format!("file://{}", dir.0.join("chart.png").to_string_lossy());
     let (pictures, links, words) = link_strip_drawn(&format!("Lineup: [lineup-2.png]({href})"), s, false);
@@ -183,11 +184,20 @@ fn a_file_url_picture_link_inside_the_folder_shows_under_the_reply_with_its_word
     // The link stays in the words, and the caption repeats them under the picture.
     assert!(words.contains("Lineup: lineup-2.png"), "{words}");
     assert!(words.lines().any(|line| line == "lineup-2.png"), "{words}");
-    assert_eq!(links, [(href, None)]);
+    assert_eq!(links, [(href.clone(), None)]);
+    // And in the thread itself, where a teammate's reply is drawn (messages.rs, Thread.tsx:338).
+    let (mut s, _other) = state_in_folder();
+    s.teammates[0].folder = Some(dir.0.to_string_lossy().into_owned());
+    let items = vec![ledger::Item::Assistant { item_id: "a1".into(), text: format!("Lineup: [lineup-2.png]({href})"), r#final: true }];
+    let mut rt = rune::Runtime::new((s, items), |(s, items), _| message_column(items, "Codec", &Palette::new(true), s), (800.0, 1200.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    let shown: Vec<String> = rt.elements().iter().filter(|e| e.key.as_deref().is_some_and(|k| k.contains("/link-picture:"))).map(|e| e.label.clone().unwrap_or_default()).collect();
+    assert_eq!(shown, ["Open lineup-2.png"]);
 }
 
 #[test]
 fn a_picture_link_outside_the_folder_keeps_the_link_and_says_why() {
+    // case: keeps only the link for a picture outside the folders, and says why on hover
     let (s, _dir) = state_in_folder();
     let (pictures, links, _) = link_strip_drawn("See [secret](../private-1-dec.png).", s, false);
     assert!(pictures.is_empty(), "{pictures:?}");
@@ -196,6 +206,7 @@ fn a_picture_link_outside_the_folder_keeps_the_link_and_says_why() {
 
 #[test]
 fn a_missing_picture_link_keeps_the_link_with_the_reason() {
+    // case: keeps the link with the reason for a missing file
     let (s, _dir) = state_in_folder();
     let (pictures, links, _) = link_strip_drawn("[gone.png](rounds/gone.png)", s, false);
     assert!(pictures.is_empty(), "{pictures:?}");
@@ -204,17 +215,23 @@ fn a_missing_picture_link_keeps_the_link_with_the_reason() {
 
 #[test]
 fn a_link_that_is_not_a_local_picture_is_unchanged() {
+    // case: leaves a link that is not a local picture exactly as it was
     let (s, _dir) = state_in_folder();
+    let asked = s.link_pictures.clone();
     let (pictures, links, _) = link_strip_drawn("Read [the notes](notes.md) and [the chart](https://example.com/chart.png).", s, false);
     assert!(pictures.is_empty(), "{pictures:?}");
+    assert!(asked.lock().unwrap().is_empty(), "nothing is asked for a link that is not a local picture");
     assert_eq!(links, [("notes.md".to_owned(), None), ("https://example.com/chart.png".to_owned(), Some("example.com".to_owned()))]);
 }
 
 #[test]
 fn a_reply_still_arriving_reads_and_draws_no_linked_picture() {
+    // case: asks for nothing while the reply is still arriving, and draws the strip once it is final
     let (s, _dir) = state_in_folder();
+    let asked = s.link_pictures.clone();
     let (pictures, _, _) = link_strip_drawn("Lineup: [chart](chart.png)\n\nMore words coming", s, true);
     assert!(pictures.is_empty(), "{pictures:?}");
+    assert!(asked.lock().unwrap().is_empty(), "nothing is asked while the words are arriving");
     let (s, _dir) = state_in_folder();
     let (pictures, _, _) = link_strip_drawn("Lineup: [chart](chart.png)\n\nMore words coming", s, false);
     assert_eq!(pictures, ["Open chart"]);
@@ -222,7 +239,66 @@ fn a_reply_still_arriving_reads_and_draws_no_linked_picture() {
 
 #[test]
 fn a_file_url_image_span_draws_by_its_path() {
+    // case: draws a file-URL image span by its path, so the host is never handed a URL
     let (s, dir) = state_in_folder();
     let (pictures, _) = reply_drawn(&format!("![Revenue chart](file://{})", dir.0.join("chart.png").to_string_lossy()), s);
     assert_eq!(pictures, ["Revenue chart"]);
+}
+
+/// The same reply drawn where Electron gives `AgentText` no `pictures` (a document, a file, a cloud answer): through
+/// `reply_with_copy`, as activity_drawers.rs and claude_cloud_panel.rs draw it.
+fn drawn_elsewhere(body: &str, s: State) -> (Vec<String>, Vec<(String, Option<String>)>) {
+    let body = body.to_owned();
+    let mut rt = rune::Runtime::new((s, body), |(s, body), _| crate::reply_actions::reply_with_copy(s, body, false, false, &Palette::new(true)), (700.0, 700.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    let elements = rt.elements();
+    let pictures = elements.iter().filter(|e| e.key.as_deref().is_some_and(|k| k.contains("/link-picture:"))).map(|e| e.label.clone().unwrap_or_default()).collect();
+    let links = elements.iter().filter(|e| e.role == "link").map(|e| (e.key.clone().unwrap_or_default(), e.help.clone())).collect();
+    (pictures, links)
+}
+
+// a-reply-shows-the-pictures-it-links.test.tsx:105-110 on Electron main (3dd0bca): only Thread.tsx:338 passes
+// `pictures`; ActivityCard, CloudTasks, DocPreview and FileViewer draw the same words with no strip and ask nothing.
+#[test]
+fn only_a_teammate_reply_has_a_strip_the_same_words_elsewhere_ask_for_nothing() {
+    // case: only a teammate reply has a strip: the same words elsewhere ask for nothing
+    let (s, dir) = state_in_folder();
+    let href = format!("file://{}", dir.0.join("chart.png").to_string_lossy());
+    let asked = s.link_pictures.clone();
+    let (pictures, links) = drawn_elsewhere(&format!("[lineup-2.png]({href}) and [gone](rounds/gone.png)"), s);
+    assert!(pictures.is_empty(), "{pictures:?}");
+    assert_eq!(links, [(href.clone(), None), ("rounds/gone.png".to_owned(), None)], "no hover says why: nothing was asked");
+    assert!(asked.lock().unwrap().is_empty(), "nothing is asked outside a teammate's reply");
+    // The same words in the thread do.
+    let (s, dir) = state_in_folder();
+    let href = format!("file://{}", dir.0.join("chart.png").to_string_lossy());
+    let (pictures, _, _) = link_strip_drawn(&format!("[lineup-2.png]({href})"), s, false);
+    assert_eq!(pictures, ["Open lineup-2.png"]);
+}
+
+// a-reply-shows-the-pictures-it-links.test.tsx:112-133 on Electron main (3dd0bca). Native asks the workspace reader
+// (workspace_image.rs) for each local picture link and nothing else: a web link, or a web picture span, is never asked
+// for. An answer is kept by the folder it was asked in, so one that comes back for the conversation the reply was
+// drawn in before is never drawn for another.
+#[test]
+fn reads_through_the_host_reader_only_never_the_network_and_drops_a_late_answer() {
+    // case: reads through the host reader only, never the network, and drops a late answer
+    let (s, dir) = state_in_folder();
+    std::fs::create_dir_all(dir.0.join("rounds")).unwrap();
+    std::fs::copy(dir.0.join("chart.png"), dir.0.join("rounds/a.png")).unwrap();
+    let asked = s.link_pictures.clone();
+    let body = "[a](rounds/a.png) [gone](rounds/gone.png) [web](https://example.com/w.png) ![x](https://example.com/x.png)";
+    let (pictures, links, _) = link_strip_drawn(body, s, false);
+    assert_eq!(pictures, ["Open a"]);
+    let mut paths: Vec<(std::path::PathBuf, String)> = asked.lock().unwrap().keys().cloned().collect();
+    paths.sort();
+    assert_eq!(paths, [(dir.0.clone(), "rounds/a.png".to_owned()), (dir.0.clone(), "rounds/gone.png".to_owned())]);
+    assert!(links.iter().any(|(key, help)| key == "rounds/gone.png" && help.as_deref() == Some("rounds/gone.png\n\nPicture not shown: No such file.")), "{links:?}");
+    // The conversation now works in another folder that has no rounds/a.png: the answer kept for the first is not drawn.
+    let (mut s, other) = state_in_folder();
+    s.link_pictures = asked.clone();
+    let (pictures, links, _) = link_strip_drawn("[a](rounds/a.png)", s, false);
+    assert!(pictures.is_empty(), "{pictures:?}");
+    assert_eq!(links, [("rounds/a.png".to_owned(), Some("rounds/a.png\n\nPicture not shown: No such file.".to_owned()))]);
+    assert!(asked.lock().unwrap().contains_key(&(other.0.clone(), "rounds/a.png".to_owned())));
 }

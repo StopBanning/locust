@@ -168,3 +168,32 @@ fn go_into_the_terminal_before_its_first_turn_and_back_in_locust_before_the_next
     assert_eq!(terminal_seam_before(None, None), None);
     assert_eq!(terminal_seam_before(Some("claude"), Some("codex")), Some(TerminalSeam::Into("codex".into())));
 }
+
+// missionView.test.ts "a turn sent with files attached": Electron's turnPromptLine and turnAttachments.
+fn sent_with_files(kind: Option<&str>) -> Metadata {
+    let prompt = crate::attachments::with_attachments("What is the passphrase?", &["NOTES.md".into(), "src/keys.ts".into()]);
+    Metadata { prompt, started_by_kind: kind.map(str::to_owned), ..Default::default() }
+}
+
+// case: still reports the files, so nothing is hidden by the fix
+#[test]
+fn a_turn_sent_with_files_still_reports_the_files() {
+    assert_eq!(turn_attachments(&sent_with_files(None)), ["NOTES.md", "src/keys.ts"]);
+}
+
+// case: leaves an ordinary turn exactly as it was
+#[test]
+fn a_turn_sent_with_no_files_is_left_exactly_as_it_was() {
+    let m = Metadata { prompt: "Fix the parser.".into(), ..Default::default() };
+    assert_eq!(turn_line(&m).as_deref(), Some("Fix the parser."));
+    assert!(turn_attachments(&m).is_empty());
+}
+
+// case: claims no attachments on a turn the person did not type
+#[test]
+fn claims_no_attachments_on_a_turn_the_person_did_not_type() {
+    // A relayed or handed-off turn's prompt is machine-written; nothing attached files to it.
+    assert!(turn_attachments(&sent_with_files(Some("relay"))).is_empty());
+    // A routine step and a room post are the person's own words.
+    assert_eq!(turn_attachments(&sent_with_files(Some("routine"))), ["NOTES.md", "src/keys.ts"]);
+}
