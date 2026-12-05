@@ -565,6 +565,21 @@ pub fn error_already_shown(items: &[Item], error: &str) -> bool {
     })
 }
 
+/// Electron's `turnText` (missionView.ts:3138): everything a teammate said in one turn, each message whole and in the
+/// order it was said, a blank line between two, and nothing at all for a turn that said nothing. One string had stood
+/// for a whole turn and kept only its last message (App.tsx's room reply, 0.89.0); a report's reply reads this.
+pub fn turn_text<'a>(said: impl IntoIterator<Item = &'a str>) -> String {
+    said.into_iter().filter(|text| !text.trim().is_empty()).collect::<Vec<_>>().join("\n\n")
+}
+
+/// `turn_text` of a turn's items: its messages, final or still being written.
+pub fn turn_text_of(items: &[Item]) -> String {
+    turn_text(items.iter().filter_map(|item| match item {
+        Item::Assistant { text, .. } => Some(text.as_str()),
+        _ => None,
+    }))
+}
+
 #[cfg(test)]
 #[path = "thread_view_tests.rs"]
 mod tests;
