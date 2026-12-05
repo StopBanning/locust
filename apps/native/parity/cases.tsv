@@ -1620,7 +1620,7 @@ apps/desktop/src/main/antigravity-mission.test.ts	polls four times a second by d
 apps/desktop/src/main/antigravity-mission.test.ts	reads the transcript only when its size or time has moved	yes
 apps/desktop/src/main/antigravity-mission.test.ts	reads every time when the file cannot be stated, as before	yes
 apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	is a runtime whose events the host reads	no
-apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	carries an app tier, or an id with its effort on the end, to a model and an effort; the effort chosen in the box wins	no
+apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	carries an app tier, or an id with its effort on the end, to a model and an effort; the effort chosen in the box wins	yes
 apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	starts the CLI fresh after a turn the app ran	no
 apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	starts fresh after the 0.540 failure, which named the app id but not the ended session	no
 apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	still resumes a conversation the CLI itself holds, and a turn stopped before it named one	no
@@ -3242,7 +3242,7 @@ apps/desktop/src/main/the-thread-beside-the-browser-keeps-its-parts-whole.test.t
 apps/desktop/src/main/the-thread-beside-the-browser-keeps-its-parts-whole.test.ts	wraps a turn's closing line by whole parts instead of cutting it at the Copy button	yes
 apps/desktop/src/main/the-thread-beside-the-browser-keeps-its-parts-whole.test.ts	fits a handed file's pill to the reply, the note giving way before the path	yes
 apps/desktop/src/main/the-thread-beside-the-browser-keeps-its-parts-whole.test.ts	lets a file row give way to its open and copy buttons, never push them past the card	yes
-apps/desktop/src/main/the-thread-beside-the-browser-keeps-its-parts-whole.test.ts	gives the header's name the room beside the face, and in a narrow header the name before the role	no
+apps/desktop/src/main/the-thread-beside-the-browser-keeps-its-parts-whole.test.ts	gives the header's name the room beside the face, and in a narrow header the name before the role	yes
 apps/desktop/src/main/the-thread-beside-the-browser-keeps-its-parts-whole.test.ts	keeps Home's account marks in a row, the row wrapping before the marks stack	yes
 apps/desktop/src/main/the-whole-window-can-be-liquid-glass.test.ts	the look is kept beside the theme, Standard when it is missing or unreadable, and saving one keeps the other	yes
 apps/desktop/src/main/the-whole-window-can-be-liquid-glass.test.ts	what the glass shows is kept with the look: the desktop unless Rainbow was chosen, and kept by every save	yes

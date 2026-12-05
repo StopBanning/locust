@@ -138,7 +138,7 @@ fn the_conversation_header_keeps_the_two_measured_type_lines() {
                 let runtime = item(&rt, "thread-header-runtime");
                 assert_eq!(runtime.text.as_deref(), Some("Codex CLI"));
                 assert_eq!(runtime.rect[1], role.rect[1]);
-                assert!(route.text.as_deref().is_some_and(|t| t.starts_with("GPT-6.1")));
+                assert!(route.text.as_deref().is_some_and(|t| t.starts_with("GPT-6.1 Sol")));
                 assert!(!route.text.as_deref().unwrap().contains("Codex"));
                 for (actual, css) in [(&name, &e["name"]), (&role, &e["role"]), (&route, &e["mission"])] {
                     let style = rune::TextStyle {

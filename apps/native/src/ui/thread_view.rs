@@ -1434,10 +1434,13 @@ pub(super) fn model_picker(
     // The levels the chosen model takes, at the foot.
     let levels: Vec<String> = agents
         .iter()
+        .filter(|a| a.runtime == active_runtime)
         .flat_map(|a| a.models.iter())
         .find(|m| m.id == model)
         .map(|m| m.efforts.clone())
-        .or_else(|| current.and_then(|a| a.models.iter().find(|m| Some(m.id.as_str()) == a.model.as_deref())).map(|m| m.efforts.clone()))
+        .or_else(|| current.filter(|a| a.runtime == active_runtime)
+            .and_then(|a| a.models.iter().find(|m| Some(m.id.as_str()) == a.model.as_deref()))
+            .map(|m| m.efforts.clone()))
         .unwrap_or_default();
     // Claude Code's effort control (EffortSlider in the RoutePicker's effort slot), on the level shown or its default.
     let mut foot = row().w_full().gap(6.0).center_y();
@@ -2365,3 +2368,7 @@ fn with_send_metal(s: &State, button: El, ready: bool, dark: bool) -> El {
 #[cfg(test)]
 #[path = "recorded_header_tests.rs"]
 mod recorded_header_tests;
+
+#[cfg(test)]
+#[path = "agy_picker_effort_tests.rs"]
+mod agy_picker_effort_tests;
