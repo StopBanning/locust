@@ -165,7 +165,9 @@ fn stale_old_frame_press_does_not_write_a_hidden_appearance_option() {
     let mut rt = window(rune::FontSmoothing::Off);
     let (x,y) = rt.find("settings-terminal-faces-off").unwrap();
     rt.pointer_down(x,y);
-    rt.update(|s, _| s.settings_panel.search.replace_text("Boot screen"));
+    // A search draws every Appearance row (Screens.tsx:3069–3475 render on `shownPage` alone), so the row goes only
+    // when the search moves the pane to another page: "trash" is Privacy's (settingsPages.ts:150).
+    rt.update(|s, _| s.settings_panel.search.replace_text("trash"));
     rt.pointer_up(x,y);
     for _ in 0..24 { rt.frame(0.016); }
     assert!(rt.state.settings_panel.settings.terminal_faces);

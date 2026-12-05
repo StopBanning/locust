@@ -199,3 +199,18 @@ fn the_card_shows_the_organizations_lower_monthly_limit_not_the_team_files() {
     assert!(said.iter().any(|v| v == "$0.00 of $10.00"), "the cap lowers it: {said:?}");
     assert!(!said.iter().any(|v| v == "$0.00 of $50.00"), "a person's limit lifted the cap: {said:?}");
 }
+
+#[test]
+fn the_cards_ages_read_the_scenes_clock_not_the_wall_clock() {
+    let mut s = fixture();
+    s.people_panel.roster_now = None;
+    s.scene_live_now_ms = Some(chrono::DateTime::parse_from_rfc3339("2026-11-04T12:00:00Z").unwrap().timestamp_millis());
+    s.people_panel.team["missionOwners"] = json!({"m_dated": "tm_codec"});
+    s.ledger_summaries.insert("m_dated".into(), ledger::Summary {
+        mission_id: "m_dated".into(), title: "Investigate cache".into(),
+        updated: "2026-11-03T12:00:00Z".into(), ..Default::default()
+    });
+    let said = words(&mount(s, FontSmoothing::Off));
+    // Last run and the Recent row both: a day before the scene's clock, whatever today is.
+    assert_eq!(said.iter().filter(|v| *v == "1 day ago").count(), 2, "{said:?}");
+}

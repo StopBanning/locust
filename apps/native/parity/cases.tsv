@@ -3948,7 +3948,7 @@ apps/desktop/src/renderer/src/a-draft-naming-an-off-connector-says-so.test.ts	do
 apps/desktop/src/renderer/src/a-draft-naming-an-off-connector-says-so.test.ts	says whose, which, and where to turn it on	no
 apps/desktop/src/renderer/src/a-dropped-free-model-is-said-before-the-send.test.tsx	is known once the catalogue is read, and only for one of OpenCode’s free models	no
 apps/desktop/src/renderer/src/a-dropped-free-model-is-said-before-the-send.test.tsx	reads amber on the teammate’s card, and its hover says what to do	no
-apps/desktop/src/renderer/src/a-dropped-free-model-is-said-before-the-send.test.tsx	reads amber on the Team screen’s card too	no
+apps/desktop/src/renderer/src/a-dropped-free-model-is-said-before-the-send.test.tsx	reads amber on the Team screen’s card too	yes
 apps/desktop/src/renderer/src/a-dropped-free-model-is-said-before-the-send.test.tsx	is said over the chat box, with the one press off it	no
 apps/desktop/src/renderer/src/a-face-at-rest-answers-you.test.ts	says what it is doing, whatever else is going on: busy, stuck, waiting or done, a pointer only turns its head	no
 apps/desktop/src/renderer/src/a-face-at-rest-answers-you.test.ts	answers you first: pointed at, it is glad; typed to, it listens; otherwise a moment of its own, or its bars	no
@@ -4161,7 +4161,7 @@ apps/desktop/src/renderer/src/a-memory-nobody-is-given-says-so-on-screen.test.ts
 apps/desktop/src/renderer/src/a-memory-nobody-is-given-says-so-on-screen.test.tsx	says nothing for one given lately, or before a month of counting	yes
 apps/desktop/src/renderer/src/a-memory-says-when-it-may-be-out-of-date.test.tsx	says which file, under the memory	yes
 apps/desktop/src/renderer/src/a-memory-says-when-it-may-be-out-of-date.test.tsx	says nothing when nothing it names changed	yes
-apps/desktop/src/renderer/src/a-memory-shows-what-it-said-before.test.tsx	shows what it said before, with Put it back, and when it changed	no
+apps/desktop/src/renderer/src/a-memory-shows-what-it-said-before.test.tsx	shows what it said before, with Put it back, and when it changed	yes
 apps/desktop/src/renderer/src/a-memory-shows-what-it-said-before.test.tsx	shows nothing extra for a memory never changed	yes
 apps/desktop/src/renderer/src/a-message-sent-while-it-works-reaches-the-turn.test.tsx	offers Send now, without stopping, where the run takes it, and keeps Stop and send now	yes
 apps/desktop/src/renderer/src/a-message-sent-while-it-works-reaches-the-turn.test.tsx	keeps the card as it was where the run cannot take one	yes
@@ -4601,12 +4601,12 @@ apps/desktop/src/renderer/src/a-tables-status-is-a-chip.test.tsx	draws as chips 
 apps/desktop/src/renderer/src/a-tables-status-is-a-chip.test.tsx	is a chip you can change where the thread has a box, naming its row (0.733)	yes
 apps/desktop/src/renderer/src/a-tagged-conversation-shows-the-message.test.ts	is titled by the message	yes
 apps/desktop/src/renderer/src/a-tagged-conversation-shows-the-message.test.ts	draws the message as the bubble, without the context after it	yes
-apps/desktop/src/renderer/src/a-team-card-says-what-it-waits-on.test.tsx	uses the same waiting words as Home, for a question, a command and another approval	no
-apps/desktop/src/renderer/src/a-team-card-says-what-it-waits-on.test.tsx	keeps Home’s priority, ignores memory and other teammates, and offers one Answer button	no
-apps/desktop/src/renderer/src/a-team-card-says-what-it-waits-on.test.tsx	opens the waiting conversation, not whichever conversation was most recent	no
-apps/desktop/src/renderer/src/a-team-card-says-what-it-waits-on.test.tsx	shows up to two lines of the question and leaves the full words available	no
-apps/desktop/src/renderer/src/a-team-card-says-what-it-waits-on.test.tsx	never cuts off Last run and gives it more space than Runs	no
-apps/desktop/src/renderer/src/a-team-card-says-what-it-waits-on.test.tsx	leaves the actions visible at rest, and full on hover or keyboard focus	no
+apps/desktop/src/renderer/src/a-team-card-says-what-it-waits-on.test.tsx	uses the same waiting words as Home, for a question, a command and another approval	yes
+apps/desktop/src/renderer/src/a-team-card-says-what-it-waits-on.test.tsx	keeps Home’s priority, ignores memory and other teammates, and offers one Answer button	yes
+apps/desktop/src/renderer/src/a-team-card-says-what-it-waits-on.test.tsx	opens the waiting conversation, not whichever conversation was most recent	yes
+apps/desktop/src/renderer/src/a-team-card-says-what-it-waits-on.test.tsx	shows up to two lines of the question and leaves the full words available	yes
+apps/desktop/src/renderer/src/a-team-card-says-what-it-waits-on.test.tsx	never cuts off Last run and gives it more space than Runs	yes
+apps/desktop/src/renderer/src/a-team-card-says-what-it-waits-on.test.tsx	leaves the actions visible at rest, and full on hover or keyboard focus	yes
 apps/desktop/src/renderer/src/a-team-card-says-what-it-waits-on.test.tsx	is current only on the Team screen, with the existing selected surface	no
 apps/desktop/src/renderer/src/a-team-without-a-coder-gets-its-own-starters.test.tsx	stay the coder’s four with nobody on the team yet, and for a team with a coder	no
 apps/desktop/src/renderer/src/a-team-without-a-coder-gets-its-own-starters.test.tsx	give Research & money a row for each teammate’s work, then Plan before making	no
@@ -4694,7 +4694,7 @@ apps/desktop/src/renderer/src/a-teammates-eyes-say-what-it-is-doing.test.ts	is a
 apps/desktop/src/renderer/src/a-teammates-eyes-say-what-it-is-doing.test.ts	is drawn on a screen only (0.562): a face with no screen keeps its own eyes	no
 apps/desktop/src/renderer/src/a-teammates-month-and-limit.test.tsx	is money, or no row -- and "This month", not a total of whatever the window held	yes
 apps/desktop/src/renderer/src/a-teammates-month-and-limit.test.tsx	says it against the limit, whenever there is one -- even at nothing spent	yes
-apps/desktop/src/renderer/src/a-teammates-month-and-limit.test.tsx	says runs on a model of your own beside the dollars, with why: unpriced, not $0.00 (0.689)	no
+apps/desktop/src/renderer/src/a-teammates-month-and-limit.test.tsx	says runs on a model of your own beside the dollars, with why: unpriced, not $0.00 (0.689)	yes
 apps/desktop/src/renderer/src/a-teammates-month-and-limit.test.tsx	says premium requests beside the dollars, never toward them	yes
 apps/desktop/src/renderer/src/a-teammates-month-and-limit.test.tsx	reads amounts as a person types them, and nothing as no limit	yes
 apps/desktop/src/renderer/src/a-teammates-month-and-limit.test.tsx	says a limit on an edit only when it changed, so an edit that leaves it can be saved from a browser (0.834)	yes
@@ -4731,10 +4731,10 @@ apps/desktop/src/renderer/src/a-tidy-answered-leaves-no-banner.test.tsx	points a
 apps/desktop/src/renderer/src/a-tidy-answered-leaves-no-banner.test.tsx	is shown while something is still waiting	yes
 apps/desktop/src/renderer/src/a-tidy-answered-leaves-no-banner.test.tsx	is gone once nothing is -- but a notice about what already happened stays until dismissed	yes
 apps/desktop/src/renderer/src/a-tidy-answered-leaves-no-banner.test.tsx	puts what is waiting for an answer above how memory works	yes
-apps/desktop/src/renderer/src/a-tidy-pass-is-answered-in-one-press.test.tsx	is offered once two or more are waiting, beside why it is safe	no
-apps/desktop/src/renderer/src/a-tidy-pass-is-answered-in-one-press.test.tsx	keeps each in turn, in order, and says every refusal once	no
-apps/desktop/src/renderer/src/a-tidy-pass-is-answered-in-one-press.test.tsx	waits for each before the next: a later one is judged against what the earlier one did	no
-apps/desktop/src/renderer/src/a-tidy-pass-is-answered-in-one-press.test.tsx	has the suggestion mark, not a switch; a kept memory keeps its switch	no
+apps/desktop/src/renderer/src/a-tidy-pass-is-answered-in-one-press.test.tsx	is offered once two or more are waiting, beside why it is safe	yes
+apps/desktop/src/renderer/src/a-tidy-pass-is-answered-in-one-press.test.tsx	keeps each in turn, in order, and says every refusal once	yes
+apps/desktop/src/renderer/src/a-tidy-pass-is-answered-in-one-press.test.tsx	waits for each before the next: a later one is judged against what the earlier one did	yes
+apps/desktop/src/renderer/src/a-tidy-pass-is-answered-in-one-press.test.tsx	has the suggestion mark, not a switch; a kept memory keeps its switch	yes
 apps/desktop/src/renderer/src/a-tidy-suggestion-says-what-it-does.test.tsx	a merge: the one sentence, every memory it replaces, Merge them / Keep them apart	yes
 apps/desktop/src/renderer/src/a-tidy-suggestion-says-what-it-does.test.tsx	a retirement says why -- in words, not the ids the model cited	yes
 apps/desktop/src/renderer/src/a-tidy-suggestion-says-what-it-does.test.tsx	once there is something to tidy, memory is on, and a teammate can be asked	yes

@@ -150,7 +150,8 @@ fn puts_no_card_around_a_setting_rows_sit_on_the_pane_with_a_hairline_between() 
             assert!(rule.rect[1] <= row.rect[1], "{name}: the hairline is above its row");
         }
     }
-    // Filtering so a line becomes the first section on its page drops its hairline too.
+    // A search hides no section (Screens.tsx:1964–1991 land on it; every section renders on `shownPage` alone), so a
+    // line under a search is drawn as it is with nothing typed, its hairline (or the box that stands for one) with it.
     for (page, query, key) in [
         (SettingsPageId::Appearance, "Boot screen", "settings-line-boot-screen"),
         (SettingsPageId::App, "Voice typing", "settings-line-voice-typing"),
@@ -163,9 +164,12 @@ fn puts_no_card_around_a_setting_rows_sit_on_the_pane_with_a_hairline_between() 
         rt.frame(0.0);
         let all = shown(&rt);
         assert!(all.iter().any(|e| e.key.as_deref() == Some(key)), "{query}: line shown");
-        assert!(
-            all.iter().all(|e| e.key.as_deref() != Some(&format!("{key}-hairline"))),
-            "{query}: first line on filtered page drops its hairline"
+        let rule = format!("{key}-hairline");
+        let unsearched = shown(&window(page)).iter().any(|e| e.key.as_deref() == Some(&rule));
+        assert_eq!(
+            all.iter().any(|e| e.key.as_deref() == Some(&rule)),
+            unsearched,
+            "{query}: the line keeps the hairline it has with nothing typed"
         );
     }
     // And no page boxes a setting in: nothing in the pane wider than a field is a filled, rounded card (Startup,

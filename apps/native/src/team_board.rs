@@ -386,16 +386,18 @@ mod team_is_a_board_tests {
         s.live_turns.insert("live".into());
         let mut rt = runtime(s);
         let dot = card(&rt, "team-recent-live");
-        assert_eq!(dot.label.as_deref(), Some("Running"));
+        // Screens.tsx:837 draws the dot as a bare span: it says nothing of its own; its tone carries the state.
+        assert_eq!(dot.label, None);
         // Screens.tsx:837, status.ts:494 and shell.css:19011–19013 use primary ink for the live dot.
         assert_eq!(dot.fill, crate::look::controls::Look::new(true).c("text-primary"));
         rt.update(|s, _| {
             s.live_turns.clear();
         });
         settle(&mut rt);
-        assert_eq!(
-            card(&rt, "team-recent-live").label.as_deref(),
-            Some("Interrupted")
+        assert_ne!(
+            card(&rt, "team-recent-live").fill,
+            crate::look::controls::Look::new(true).c("text-primary"),
+            "once the turn ends the record's interrupted tone comes back"
         );
     }
 }
