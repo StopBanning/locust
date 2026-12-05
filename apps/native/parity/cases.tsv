@@ -730,9 +730,9 @@ apps/desktop/src/main/a-person-can-leave-out-part-of-a-brief.test.ts	never leave
 apps/desktop/src/main/a-person-can-leave-out-part-of-a-brief.test.ts	names only what was there to leave out	yes
 apps/desktop/src/main/a-person-can-leave-out-part-of-a-brief.test.ts	still fits the bound when sections are left out by choice and others must go to fit	yes
 apps/desktop/src/main/a-person-can-leave-out-part-of-a-brief.test.ts	keeps what the window sent to the sections that may be left out	yes
-apps/desktop/src/main/a-person-cannot-lift-the-organizations-spend-limit.test.ts	overlays existing unlimited and higher limits, keeps lower ones, and leaves personal preferences alone	no
-apps/desktop/src/main/a-person-cannot-lift-the-organizations-spend-limit.test.ts	refuses a higher limit or no limit and permits a lower personal amount	no
-apps/desktop/src/main/a-person-cannot-lift-the-organizations-spend-limit.test.ts	keeps Auto off for old preferences and forged writes without changing other switches	no
+apps/desktop/src/main/a-person-cannot-lift-the-organizations-spend-limit.test.ts	overlays existing unlimited and higher limits, keeps lower ones, and leaves personal preferences alone	yes
+apps/desktop/src/main/a-person-cannot-lift-the-organizations-spend-limit.test.ts	refuses a higher limit or no limit and permits a lower personal amount	yes
+apps/desktop/src/main/a-person-cannot-lift-the-organizations-spend-limit.test.ts	keeps Auto off for old preferences and forged writes without changing other switches	yes
 apps/desktop/src/main/a-person-cannot-lift-the-organizations-spend-limit.test.ts	refuses a saved route that exceeds the organizations ceiling	yes
 apps/desktop/src/main/a-person-cannot-lift-the-organizations-spend-limit.test.ts	uses receipts for the current month and refuses at the effective cap	yes
 apps/desktop/src/main/a-person-cannot-lift-the-organizations-spend-limit.test.ts	also caps unowned turns and cannot escape by naming a missing teammate	yes
