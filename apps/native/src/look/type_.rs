@@ -170,16 +170,21 @@ pub fn cover_zzz(px: f32) -> TextStyle {
 #[path = "type_tests.rs"]
 mod type_tests;
 
-/// A Team card's route line, `.lc-rostercard__route` (shell.css:25994-25998 on main): the interface's face at 12.5px.
-pub const ROSTER_ROUTE: TextStyle = TextStyle::new(12.5, 400.0);
+/// A Team card's route line, `.lc-rostercard__route` (shell.css:25994-25998 on main): the interface's face at 12.5px,
+/// on the body's inherited line-height (shell.css:29, tokens.css:556 `--lc-leading-prose: 1.55`).
+pub const ROSTER_ROUTE: TextStyle = TextStyle::new(12.5, 400.0).lh(12.5 * LEADING);
 /// A board section's count, `.lc-boardsection__count.lc-mono` (Screens.tsx:942): the title's 12px weight 600
 /// (shell.css:25944-25976 on main) in the mono face (`.lc-mono`, shell.css:54-56).
 pub const ROSTER_COUNT: TextStyle = TextStyle::new(12.0, 600.0).mono();
+/// A card's Recent heading, `.lc-rostercard__recentlabel` (shell.css:26033-26048 on main): the interface's face at 12px
+/// weight 600, on the body's inherited line-height (shell.css:29, tokens.css:556: 1.55).
+pub const ROSTER_RECENT_LABEL: TextStyle = TextStyle::new(12.0, 600.0).lh(12.0 * LEADING);
 /// How long ago a Recent row changed, `.lc-rostercard__missionage` (shell.css:16822-16827 on main): mono at
 /// `--lc-text-mono-label` (tokens.css: 10.5px), no letter-spacing.
 pub const ROSTER_AGE: TextStyle = TextStyle::new(10.5, 400.0).mono();
-/// A card's stat value, `.lc-rostercard__stat dd` (shell.css:16697-16703 and 26015-26018 on main): 14px, weight 500.
-pub const ROSTER_STAT: TextStyle = TextStyle::new(14.0, 500.0).lh(20.0);
+/// A card's stat value, `.lc-rostercard__stat dd` (shell.css:16697-16703 and 26015-26018 on main): 14px, weight 500,
+/// with no line-height of its own: the body's 1.55 (shell.css:29, tokens.css:556).
+pub const ROSTER_STAT: TextStyle = TextStyle::new(14.0, 500.0).lh(14.0 * LEADING);
 /// What a teammate waits on, `.lc-rostercard__question` in `.lc-rostercard__waiting` (shell.css:16707-16728 on main):
 /// `--lc-text-control` (tokens.css: 14px) at line-height 1.5.
 pub const ROSTER_QUESTION: TextStyle = TextStyle::new(14.0, 400.0).lh(21.0);

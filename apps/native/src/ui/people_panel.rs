@@ -1804,7 +1804,8 @@ fn confirm_team_removal(s: &mut State, id: &str, tx: &Tx) {
 fn team_age(s: &State, iso: &str) -> Option<String> {
     #[cfg(test)]
     if let Some(now) = s.people_panel.roster_now { return ago_label_at(iso, now); }
-    let _ = s;
+    // A scene pins its own clock (electron-refs.mjs freezes Date), so a locked picture never reads the wall clock.
+    if let Some(now) = s.scene_live_now_ms.and_then(chrono::DateTime::from_timestamp_millis) { return ago_label_at(iso, now); }
     ago_label(iso)
 }
 
@@ -1969,7 +1970,10 @@ fn team_card(s: &State, p: &Palette, l: &crate::look::controls::Look, t: &Value,
     if !work.recent.is_empty() {
         let mut recent = col().w_full().gap(l.t.px("space-1")).pt(l.t.px("space-5"))
             .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline"))
-            .child(text("Recent").font(type_::GROUP_LABEL).color(l.c("text-secondary")).px(l.t.px("space-4")).pb(l.t.px("space-2")));
+            // `.lc-rostercard__recentlabel` (shell.css:16918-16925, 26033-26048): its padding around the word, which keeps
+            // the body's line-height.
+            .child(row().px(l.t.px("space-4")).pb(l.t.px("space-2"))
+                .child(text("Recent").key("team-recent-label").font(type_::ROSTER_RECENT_LABEL).color(l.c("text-secondary"))));
         for r in &work.recent {
             let m = r.mission;
             let phase = if s.live_turns.contains(&m.mission_id) || m.running { "running" }
@@ -2009,7 +2013,8 @@ fn team_mission_button(l: &crate::look::controls::Look, words: String, tail: Str
     // Screens.tsx:827–841; shell.css:15908–15934,16927–16936.
     let dot = el().size(6.0, 6.0).radius(3.0).fill(l.c(tone));
     let dot = match phase {
-        Some(phase) => dot.key(format!("team-recent-{mission}")).role("status").label(phase.to_owned()),
+        // Screens.tsx:837: a bare `.lc-dot` span, saying nothing of its own; the row's title and age are what is read.
+        Some(_) => dot.key(format!("team-recent-{mission}")).a11y_hidden(),
         None => dot.a11y_hidden(),
     };
     let age_key = format!("{key}-age");

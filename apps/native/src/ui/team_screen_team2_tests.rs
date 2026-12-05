@@ -365,3 +365,38 @@ fn the_team_notice_sits_between_the_header_and_the_cards_and_a_new_try_clears_it
     press(&mut rt, "team-import-image");
     assert!(rt.state.people_panel.team_notice.is_none());
 }
+
+#[test]
+fn the_route_and_the_stat_value_keep_the_bodys_line_height() {
+    // Neither `.lc-rostercard__route` (shell.css:26075-26079) nor `.lc-rostercard__stat dd` (16806-16812, 26096-26099)
+    // sets a line-height, so both inherit the body's `--lc-leading-prose` (shell.css:29, tokens.css:556: 1.55).
+    assert!(CSS.contains("line-height: var(--lc-leading-prose);"));
+    for smoothing in [rune::FontSmoothing::Off, rune::FontSmoothing::On] {
+        let mut s = state();
+        conversation(&mut s, "m_old", "tm_wren", "2026-11-04T12:00:00Z");
+        let mut rt = draw(s, 1200.0);
+        rt.set_font_smoothing(smoothing);
+        rt.frame(0.0);
+        let line = |words: &str| rt.elements().into_iter().find(|e| e.text.as_deref() == Some(words))
+            .unwrap_or_else(|| panic!("{words} drawn")).rect[3];
+        assert!((line("3 weeks ago") - 14.0 * 1.55).abs() < 0.5, "Last run's line: {}", line("3 weeks ago"));
+        let route = rt.elements().into_iter().find(|e| e.text.as_deref().is_some_and(|t| t.contains(" / ")))
+            .expect("the route line").rect[3];
+        assert!((route - 12.5 * 1.55).abs() < 0.5, "the route's line: {route}");
+        // `.lc-rostercard__recentlabel` keeps it too; its padding sits around the word, not inside its line.
+        let label = info(&rt, "team-recent-label").rect;
+        assert!((label[3] - 12.0 * 1.55).abs() < 0.5, "Recent's line: {label:?}");
+        let runs = info(&rt, "team-runs-tm_wren").rect;
+        assert!((label[0] - runs[0] - 8.0).abs() < 0.5, "Recent sits 8px in from the card's content edge: {label:?} vs {runs:?}");
+    }
+}
+
+// Screens.tsx:837: the Recent row's dot is a bare `.lc-dot`, with no words of its own.
+#[test]
+fn a_recent_rows_dot_says_nothing_of_its_own() {
+    let mut s = state();
+    conversation(&mut s, "m_old", "tm_wren", "2026-11-04T12:00:00Z");
+    let rt = draw(s, 1200.0);
+    let dot = info(&rt, "team-recent-m_old");
+    assert!(dot.label.is_none() && dot.role != "status", "{:?} {:?}", dot.role, dot.label);
+}
