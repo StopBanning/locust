@@ -641,3 +641,7 @@ mod design_pass_holds_tests;
 #[cfg(test)]
 #[path = "missions_screen_integrity_tests.rs"]
 mod integrity_tests;
+
+#[cfg(test)]
+#[path = "one_fact_one_surface_tests.rs"]
+mod one_fact_one_surface_tests;
