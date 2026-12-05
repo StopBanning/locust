@@ -105,6 +105,11 @@ Run Rune's tests in the copy with `cargo test -p rune --lib system_material` fro
   A mounted editor keeps the height independently of its text or focus. Verified through
   Locust Native's rune_vertical_textarea integration target.
 
+- Job 74: opt-in CSS pretty breaking for plain paragraphs, separate from balanced headings.
+  The fitting candidates are Parley's own Unicode breaks; the non-justified score and final
+  four-line window are Chromium 152's. The same shaping is shared, not the line-break cache key.
+  Tested through Locust Native's `rune_pretty_wrap` integration and the actual setup card.
+
 The two notes below were written for the first
 two; the later ones are additive in the same way.
 

@@ -8,6 +8,7 @@ use super::*;
 pub struct RichLayoutOptions {
     align: Alignment,
     wrap_anywhere: bool,
+    pretty: bool,
 }
 
 impl RichLayoutOptions {
@@ -26,6 +27,12 @@ impl RichLayoutOptions {
     /// [`El::wrap_anywhere`](crate::El::wrap_anywhere) does. Words that fit still break at spaces.
     pub fn wrap_anywhere(mut self) -> Self {
         self.wrap_anywhere = true;
+        self
+    }
+
+    /// Use CSS pretty wrapping instead of greedy breaks for an orphan on the last line.
+    pub fn pretty_lines(mut self) -> Self {
+        self.pretty = true;
         self
     }
 }
@@ -68,7 +75,7 @@ impl TextSystem {
         max_width: Option<f32>,
         options: RichLayoutOptions,
     ) -> Rc<Layout<Ink>> {
-        self.layout_blocks_inner(text, spans, &[], &[], style, scale, max_width, options.align, options.wrap_anywhere, true)
+        self.layout_keyed(None, text, spans, &[], &[], style, scale, max_width, options.align, options.wrap_anywhere, options.pretty, true)
     }
 
     /// [`layout_aligned`](Self::layout_aligned) with per-paragraph [`Block`](crate::Block)
@@ -105,7 +112,7 @@ impl TextSystem {
         wrap_anywhere: bool,
         cache: bool,
     ) -> Rc<Layout<Ink>> {
-        self.layout_keyed(None, text, spans, blocks, pills, style, scale, max_width, align, wrap_anywhere, cache)
+        self.layout_keyed(None, text, spans, blocks, pills, style, scale, max_width, align, wrap_anywhere, false, cache)
     }
 
     /// Secure display runs must not enter the shared layout cache or leave character
@@ -120,7 +127,7 @@ impl TextSystem {
     ) -> Rc<Layout<Ink>> {
         let shape = spec.shape_key(scale);
         let mut layout_at = |width| self.layout_keyed(shape, &spec.content, &spec.spans,
-            &spec.blocks, &spec.pills, spec.style, scale, width, align, spec.wrap_anywhere, !spec.redacted);
+            &spec.blocks, &spec.pills, spec.style, scale, width, align, spec.wrap_anywhere, spec.pretty, !spec.redacted);
         let mut layout = layout_at(max_width);
         // As in Chromium's text-wrap: balance, don't add lines. Search the narrowest measure
         // that fits the existing number, only for short wrapped text. Audit/selection still

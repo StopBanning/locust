@@ -228,6 +228,7 @@ fn prepare_text(
         ^ (u64::from(input.is_some_and(|i| i.edit.is_revealed()) || t.secure_revealed) << 3)
         ^ (u64::from(t.wrap_anywhere) << 4)
         ^ (u64::from(t.balance) << 5)
+        ^ u64::from(t.pretty).wrapping_mul(0x8ebc_6af0_9c88_c6e3)
         ^ t.advance_in.as_ref().map_or(0, |(run, at)| run.hash.rotate_left(3) ^ (*at as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)));
     // Secure leaves remeasure without retaining a content-derived dictionary oracle.
     let secure_measure = text.as_ref().is_some_and(|t| t.redacted);

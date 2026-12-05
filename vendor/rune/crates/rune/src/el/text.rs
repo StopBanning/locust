@@ -253,6 +253,17 @@ impl El {
         if let Some(t) = &mut self.text {
             t.wrap = true;
             t.balance = true;
+            t.pretty = false;
+        }
+        self
+    }
+    /// Wrap paragraphs using Chromium's CSS `text-wrap: pretty` score for a short orphan
+    /// on the last line. Balanced headings and ordinary word wrapping remain separate.
+    pub fn pretty_lines(mut self) -> Self {
+        if let Some(t) = &mut self.text {
+            t.wrap = true;
+            t.pretty = true;
+            t.balance = false;
         }
         self
     }

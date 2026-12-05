@@ -65,12 +65,15 @@ pub(crate) fn shape_key(text: &str, spans: &[Span], style: TextStyle, scale: f32
 
 /// A shaping broken at `max_width`, aligned and block-indented: the shape key itself when the
 /// layout is unwrapped, start-aligned and unindented.
-pub(crate) fn break_key(shape: u64, max_width: Option<f32>, align: parley::Alignment, blocks: Option<&[crate::edit::Block]>) -> u64 {
+pub(crate) fn break_key(
+    shape: u64, max_width: Option<f32>, align: parley::Alignment, blocks: Option<&[crate::edit::Block]>, pretty: bool,
+) -> u64 {
     if max_width.is_none() && align == parley::Alignment::Start && blocks.is_none() {
         return shape;
     }
     let mut h = KeyHasher::default();
     (shape, max_width.map(f32::to_bits), align as u8, blocks).hash(&mut h);
+    if pretty { true.hash(&mut h); }
     h.finish()
 }
 
