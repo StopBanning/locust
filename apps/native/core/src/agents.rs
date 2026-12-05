@@ -1755,3 +1755,7 @@ mod probe_sweep_tests;
 #[cfg(test)]
 #[path = "opencode_2_discovery_case_tests.rs"]
 mod opencode_2_discovery_case_tests;
+
+#[cfg(test)]
+#[path = "a_runnable_agent_is_never_planned_tests.rs"]
+mod a_runnable_agent_is_never_planned_tests;

@@ -44,7 +44,13 @@ pub fn local_image_path(href: &str) -> Option<String> {
         if url.host_str().is_some_and(|host| !host.eq_ignore_ascii_case("localhost")) {
             return None;
         }
-        let mut path = url.to_file_path().ok()?.to_string_lossy().into_owned();
+        // A path that does not decode is no path (local-image-link.ts:37-41 on Electron main, 3dd0bca: decodeURIComponent
+        // throws on a `%` without two hex digits after it, or on bytes that are not UTF-8).
+        let raw = url.path().as_bytes();
+        if raw.iter().enumerate().any(|(at, b)| *b == b'%' && !(raw.get(at + 1).is_some_and(u8::is_ascii_hexdigit) && raw.get(at + 2).is_some_and(u8::is_ascii_hexdigit))) {
+            return None;
+        }
+        let mut path = url.to_file_path().ok()?.to_str()?.to_owned();
         // `file:///C:/x.png` names `C:/x.png`, wherever this runs.
         if crate::invariants::regex(r"(?i)^/[a-z]:[\\/]").is_match(&path) {
             path.remove(0);

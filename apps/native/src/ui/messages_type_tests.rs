@@ -391,3 +391,66 @@ mod reply_heading_list_tests;
 
 #[path = "reply_width_curve_tests.rs"]
 mod reply_width_curve_tests;
+
+// a-long-word-stays-inside-its-bubble.test.ts on Electron main (3dd0bca): `.lc-bubble { max-width: 78%;
+// overflow-wrap: anywhere; }` (shell.css:949-965 at 3dd0bca, d0d8bd6). Colin, 22 Nov: a message carrying test names
+// ran past the bubble's right edge and was cut off. Native draws the person's words through `linked_words`, which wraps
+// anywhere, as the CSS does: a word wider than the bubble breaks inside it, and the bubble stays within 78% of the
+// column. Measured in both font smoothings with the app's own fonts.
+#[test]
+fn breaks_a_word_longer_than_its_bubble_inside_the_bubble() {
+    // case: breaks a word longer than its bubble inside the bubble
+    // Electron's own example, run on so that it is wider than the bubble beside a link at the widest column too.
+    const NAME: &str = "asks_a_side_question_in_a_freshly_briefed_acp_session_without_appending_to_the_parent_and_keeps_its_own_route_through_every_carry_on_the_conversation_takes";
+    let _fonts = rune::text::with_families("Figtree", "Geist Mono");
+    // Plain words, and words beside a link (drawn as pieces, each of which must wrap the same way).
+    let plain = format!("Bug. {NAME}");
+    let linked = format!("Bug in https://github.com/acme/shop/pull/12 again. {NAME}");
+    for smoothing in [rune::FontSmoothing::On, rune::FontSmoothing::Off] {
+        for (width, message) in [(1280.0, &plain), (760.0, &plain), (1280.0, &linked), (760.0, &linked)] {
+            let mut s = State::default();
+            crate::scenes::ledger_scene(&mut s, false, false);
+            if let Some(pane) = s.ledger.as_mut() {
+                pane.items = vec![ledger::Item::User(message.clone())];
+                pane.snapshot.items = pane.items.clone();
+                pane.snapshot.running = false;
+                pane.snapshot.live = None;
+            }
+            s.flight = None;
+            let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+            let mut rt = rune::Runtime::with_text(s, |s, cx| crate::view(s, cx), (width, 1400.0), rune::Env::new(true, 1.0), fonts);
+            rt.set_font_smoothing(smoothing);
+            rt.frame(0.0);
+            rt.frame(0.016);
+            let column = item(&rt, 0).rect;
+            // The innermost drawn text holding the long word: the bubble itself for plain words, its piece beside a link.
+            let drawn = rt
+                .elements()
+                .into_iter()
+                .filter(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.contains(NAME)))
+                .min_by(|a, b| (a.rect[2] * a.rect[3]).total_cmp(&(b.rect[2] * b.rect[3])))
+                .unwrap_or_else(|| panic!("no {message:?} drawn"));
+            let bubble = drawn.rect;
+            // The bubble's own words carry its padding (16 a side, 12 above and below); a piece beside a link has none.
+            let (pad_x, pad_y) = if drawn.text.as_deref() == Some(message.as_str()) { (32.0, 24.0) } else { (0.0, 0.0) };
+            let said = locust_core::workspace_settings::ask_sizes("standard").said;
+            let style = type_::said(said);
+            let word = rune::text::advance(NAME, style);
+            let ceiling = column[2] * BUBBLE_MAX;
+            let at = format!("{smoothing:?} at {width}, {message:?}");
+            // The case is real: the word alone is wider than the whole bubble may be.
+            assert!(word > ceiling, "{at}: the word ({word}) must be wider than the bubble's ceiling ({ceiling})");
+            assert!(bubble[2] <= ceiling + 0.5, "{at}: the bubble is {} wide, past 78% of a {} column ({ceiling})", bubble[2], column[2]);
+            assert!(bubble[0] + bubble[2] <= column[0] + column[2] + 0.5, "{at}: the bubble runs past the column's right edge");
+            assert!(bubble[0] >= column[0] - 0.5, "{at}: the bubble runs past the column's left edge");
+            // The word broke inside it: no line holds more than the words' width, so the words take at least as many
+            // lines as their whole advance needs at that width. A word that ran off the edge would take fewer.
+            let line = style.size * type_::LEADING;
+            let all = rune::text::advance(drawn.text.as_deref().unwrap_or_default(), style);
+            let lines = (all / (bubble[2] - pad_x)).ceil();
+            assert!(lines >= 2.0, "{at}: the words must need two lines or more");
+            assert!(bubble[3] - pad_y >= lines * line - 1.0,
+                "{at}: the words are {} tall, under the {lines} lines the word needs, so it did not break inside", bubble[3] - pad_y);
+        }
+    }
+}

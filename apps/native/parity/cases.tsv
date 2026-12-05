@@ -100,6 +100,10 @@ apps/desktop/src/main/a-card-answer-is-recorded-past-64-open-cards.test.ts	still
 apps/desktop/src/main/a-card-answer-is-recorded-past-64-open-cards.test.ts	keeps at most 64 cards still waiting, the newest; the oldest waiting one goes	no
 apps/desktop/src/main/a-card-answer-is-recorded-past-64-open-cards.test.ts	forgets an answered card, keeps who it was raised for until then, and an unknown id is nothing	yes
 apps/desktop/src/main/a-card-answer-is-recorded-past-64-open-cards.test.ts	the answer funnel forgets the card right after recording it (source guard)	yes
+apps/desktop/src/main/a-carried-conversation-keeps-its-route-and-reports-its-status.test.ts	continues on the carried runtime and model with its account and effort, and reports the actual folder	yes
+apps/desktop/src/main/a-carried-conversation-keeps-its-route-and-reports-its-status.test.ts	lists a teammate’s own full folder and the open full folder for one without its own	yes
+apps/desktop/src/main/a-carried-conversation-keeps-its-route-and-reports-its-status.test.ts	keeps readable text beside machine status for working, approval, done, failed and stopped turns	yes
+apps/desktop/src/main/a-carried-conversation-keeps-its-route-and-reports-its-status.test.ts	offers a process crash after tools ran through the same card and door reason, without replaying uncertain actions	yes
 apps/desktop/src/main/a-change-is-walked-through.test.ts	is the files, the change, what was asked and what it said, with the shape to answer in	yes
 apps/desktop/src/main/a-change-is-walked-through.test.ts	is the summary and a note on each file the change has, in the order given	yes
 apps/desktop/src/main/a-change-is-walked-through.test.ts	finds a file by its end or its name, and leaves out one the change does not have	yes
@@ -1047,6 +1051,8 @@ apps/desktop/src/main/a-routine-keeps-going-until-its-check-passes.test.ts	a run
 apps/desktop/src/main/a-routine-keeps-going-until-its-check-passes.test.ts	a last failure reads back from the file, and one that does not read is dropped (0.536)	no
 apps/desktop/src/main/a-routine-keeps-going-until-its-check-passes.test.ts	finishes at once when the check passes the first time, and says so	yes
 apps/desktop/src/main/a-routine-keeps-going-until-its-check-passes.test.ts	keeps 1 to 5 fixes, and drops a goal that does not read rather than the routine	no
+apps/desktop/src/main/a-routine-step-on-a-held-session-never-started.test.ts	step 1: its progress clears, nothing is held, the refusal is the answer	no
+apps/desktop/src/main/a-routine-step-on-a-held-session-never-started.test.ts	a follow-up step: held as NOT STARTED in its own words, never uncertain, and able to go on	no
 apps/desktop/src/main/a-routine-step-too-long-is-refused-before-it-starts.test.ts	refuses a step longer than a run can send, naming the step and the room	yes
 apps/desktop/src/main/a-routine-step-too-long-is-refused-before-it-starts.test.ts	still reads a routine saved before, with a step up to 20,000	yes
 apps/desktop/src/main/a-routine-step-too-long-is-refused-before-it-starts.test.ts	step 1: refused with the reason, nothing started, nothing recorded	yes
@@ -1429,6 +1435,18 @@ apps/desktop/src/main/an-app-carries-on-a-conversation-that-ran-out.test.ts	carr
 apps/desktop/src/main/an-app-carries-on-a-conversation-that-ran-out.test.ts	never carries a turn above Ask unless each teammate’s own mode is on	yes
 apps/desktop/src/main/an-app-carries-on-a-conversation-that-ran-out.test.ts	starts nothing for an agent or model this Locust cannot run, or an own model	yes
 apps/desktop/src/main/an-app-carries-on-a-conversation-that-ran-out.test.ts	is wired to the person’s switch and Locust’s own carry-on	yes
+apps/desktop/src/main/an-app-carries-on-a-conversation-that-ran-out.test.ts	reports the carried turn’s full working path even when no folder was named by the app	yes
+apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts	is given to a running turn that takes one: steered, nothing queued, nothing started	yes
+apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts	does not steer twice for one id: a retry is answered from the turn's record	yes
+apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts	queues once on a runtime that cannot take one, and sends it once after the turn completes	yes
+apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts	sends queued messages one turn at a time, the second behind the turn the first started	yes
+apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts	falls back to the queue when a steer is refused	yes
+apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts	holds what waits behind a turn that failed or was stopped, and sends nothing	yes
+apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts	holds a message whose start was not confirmed, and never sends it again on its own	no
+apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts	keeps a message waiting when its start is refused as busy, and sends it after the next turn ends	no
+apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts	still sends a message queued just as the turn ended, after the run end had looked	no
+apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts	keeps its rows on disk in the file Electron and the Rust app share, and never overwrites a damaged one	no
+apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts	sends at once when nothing is working	yes
 apps/desktop/src/main/an-app-names-a-folder-locust-knows.test.ts	is taken when it is the open folder, or inside it	yes
 apps/desktop/src/main/an-app-names-a-folder-locust-knows.test.ts	is taken when it is a worktree of the open folder's repository, wherever it was made	yes
 apps/desktop/src/main/an-app-names-a-folder-locust-knows.test.ts	is refused when Locust never knew it, even a repository of its own	yes
@@ -1443,13 +1461,31 @@ apps/desktop/src/main/an-app-picks-a-model-for-one-turn.test.ts	is refused by a 
 apps/desktop/src/main/an-app-picks-a-model-for-one-turn.test.ts	steps a turn down to Ask when the app asks for read only, and never up	yes
 apps/desktop/src/main/an-app-picks-a-model-for-one-turn.test.ts	says which folder its turns work in, by name only	yes
 apps/desktop/src/main/an-app-picks-a-model-for-one-turn.test.ts	takes the same choice when a conversation goes on	yes
+apps/desktop/src/main/an-app-picks-up-a-turn-locust-closed-under.test.ts	reads a turn that started and never ended as cut off, and never a finished, failed or unstarted one	yes
+apps/desktop/src/main/an-app-picks-up-a-turn-locust-closed-under.test.ts	lists it as stopped when Locust closed, offers carry_on, and says so in read_reply	yes
+apps/desktop/src/main/an-app-picks-up-a-turn-locust-closed-under.test.ts	carries it on through Locust’s carry-on, saying it was cut off	yes
+apps/desktop/src/main/an-app-picks-up-a-turn-locust-closed-under.test.ts	picks it up on its own agent too, told to reconcile what it cannot confirm	yes
+apps/desktop/src/main/an-app-picks-up-a-turn-locust-closed-under.test.ts	leaves the window’s card as it was: without the app’s word a cut-off turn is not carried on	yes
+apps/desktop/src/main/an-app-picks-up-a-turn-locust-closed-under.test.ts	sends the message as the next turn on the other agent, with what was done before it	yes
+apps/desktop/src/main/an-app-picks-up-a-turn-locust-closed-under.test.ts	needs the message, and sends one on its own agent the plain way	yes
+apps/desktop/src/main/an-app-picks-up-a-turn-locust-closed-under.test.ts	passes the message through the door, and puts it after the carry-on words of a turn that ran out	yes
 apps/desktop/src/main/an-app-reads-a-long-answer-whole.test.ts	gets a 60,000 character report back whole, every section in order	yes
 apps/desktop/src/main/an-app-reads-a-long-answer-whole.test.ts	still keeps both ends of an answer past the limit, and says where it was shortened	yes
+apps/desktop/src/main/an-app-reads-the-answer-in-both-parts-of-the-reply.test.ts	gives a finished answer in the structured part too, beside its status	yes
+apps/desktop/src/main/an-app-reads-the-answer-in-both-parts-of-the-reply.test.ts	gives the failure, the activity and the wait for the person in both parts too	yes
+apps/desktop/src/main/an-app-reads-usage-and-sets-a-teammates-model.test.ts	gives the window’s own readings, dated by their run, and the agents at their limit	yes
+apps/desktop/src/main/an-app-reads-usage-and-sets-a-teammates-model.test.ts	saves a model its agent offers, keeping its agent, account, mode and an effort the new model takes	yes
+apps/desktop/src/main/an-app-reads-usage-and-sets-a-teammates-model.test.ts	changes nothing without both of the person’s switches, a known teammate and an offered model	yes
+apps/desktop/src/main/an-app-reads-usage-and-sets-a-teammates-model.test.ts	says the host’s refusal, from the organization’s policy, as it is	yes
+apps/desktop/src/main/an-app-reads-usage-and-sets-a-teammates-model.test.ts	reads one by eight or more of its characters, with or without mission_	yes
+apps/desktop/src/main/an-app-reads-usage-and-sets-a-teammates-model.test.ts	reads none when the start matches two, is shorter than eight, or is not an id	yes
 apps/desktop/src/main/an-app-server-that-cannot-start-says-so.test.ts	reports the failure as its exit, and throws nothing	yes
 apps/desktop/src/main/an-app-stops-a-turn-it-started.test.ts	stops the running turn by its own run id, and says what is kept	yes
 apps/desktop/src/main/an-app-stops-a-turn-it-started.test.ts	never stops a turn the person started, even in a conversation the app began	yes
 apps/desktop/src/main/an-app-stops-a-turn-it-started.test.ts	says so when nothing is running, or when Locust could not stop it	yes
 apps/desktop/src/main/an-app-stops-a-turn-it-started.test.ts	is not offered by a server without the window’s Stop, and the window’s Stop is what Locust passes	yes
+apps/desktop/src/main/an-app-turn-after-a-carry-on-stays-in-its-folder.test.ts	reads the folder a carried turn recorded, as the window reads the turn	yes
+apps/desktop/src/main/an-app-turn-after-a-carry-on-stays-in-its-folder.test.ts	sends the next message to the same folder, not the one Locust has open	yes
 apps/desktop/src/main/an-app-uses-the-team-from-anywhere.test.ts	signs in only when the person allows its card, which shows the six digits its page does	yes
 apps/desktop/src/main/an-app-uses-the-team-from-anywhere.test.ts	sends the app its own word for no when the person denies it, and makes no code	yes
 apps/desktop/src/main/an-app-uses-the-team-from-anywhere.test.ts	trades the code for keys once, and only with the proof the app started with	yes
@@ -1457,6 +1493,13 @@ apps/desktop/src/main/an-app-uses-the-team-from-anywhere.test.ts	answers MCP wit
 apps/desktop/src/main/an-app-uses-the-team-from-anywhere.test.ts	keeps only hashes of the keys, and Remove or Off takes them away at once	yes
 apps/desktop/src/main/an-app-uses-the-team-from-anywhere.test.ts	asks nothing of a computer that is off, and refuses a sign-in that is not one	yes
 apps/desktop/src/main/an-app-uses-the-team-from-anywhere.test.ts	are word for word the ones an app on this computer is offered	yes
+apps/desktop/src/main/an-app-uses-the-team-from-anywhere.test.ts	says which computer it is, in its name, its instructions and every tool, so two computers can be told apart	yes
+apps/desktop/src/main/an-app-uses-the-team-from-anywhere.test.ts	names a computer the way its owner knows it	yes
+apps/desktop/src/main/an-app-uses-the-team-from-anywhere.test.ts	keeps an app signed in when a renewal’s answer was lost on the way, until the app uses what it got	yes
+apps/desktop/src/main/an-app-uses-the-team-from-anywhere.test.ts	gives the replaced refresh key ten minutes, and a retry with it never stretches them	yes
+apps/desktop/src/main/an-app-uses-the-team-from-anywhere.test.ts	tells the relay its live keys, so the relay answers a hello only for those, and Remove ends it at once	yes
+apps/desktop/src/main/an-app-uses-the-team-from-anywhere.test.ts	never has more apps than the relay takes keys for: a longer list would be refused whole, and a Remove lost	yes
+apps/desktop/src/main/an-app-uses-the-team-from-anywhere.test.ts	lists no key that ran out when it next tells the relay its keys	yes
 apps/desktop/src/main/an-app-waits-for-the-answer.test.ts	waits for the turn to finish and gives its answer in the same call	yes
 apps/desktop/src/main/an-app-waits-for-the-answer.test.ts	says it is still working once the wait runs out, never longer than the limit	yes
 apps/desktop/src/main/an-app-waits-for-the-answer.test.ts	does not wait at all unless asked, or while a card waits for the person	yes
@@ -1492,6 +1535,7 @@ apps/desktop/src/main/an-image-preview-stays-in-its-folder.test.ts	refuses a pat
 apps/desktop/src/main/an-image-preview-stays-in-its-folder.test.ts	reads a comparison column from its own copy and never substitutes the workspace	yes
 apps/desktop/src/main/an-image-preview-stays-in-its-folder.test.ts	refuses a link that leads outside the conversation	yes
 apps/desktop/src/main/an-image-preview-stays-in-its-folder.test.ts	draws no SVG, network URL, missing file, folder, or oversized image	yes
+apps/desktop/src/main/an-image-preview-stays-in-its-folder.test.ts	says a missing picture is missing, and an outside one outside, without reading it (1 Dec 2026: a reply links its renders)	yes
 apps/desktop/src/main/an-issue-image-comes-only-from-github.test.ts	fetches a picture only from GitHub's own hosts, and stops at a redirect that leaves them	yes
 apps/desktop/src/main/an-issue-image-comes-only-from-github.test.ts	follows a redirect that stays on GitHub's hosts	yes
 apps/desktop/src/main/an-issue-link-wears-its-state.test.ts	is an issue, beside the pull request with the same address shape	yes
@@ -1626,6 +1670,7 @@ apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	starts fresh afte
 apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	still resumes a conversation the CLI itself holds, and a turn stopped before it named one	no
 apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	a failure that ended any session is not revived through what it continued	no
 apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	runs commands only in Auto	no
+apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	sends an Orchestrator model with no effort at all, even one left over from another model	yes
 apps/desktop/src/main/antigravity-tiers-are-named-once.test.ts	are exactly the three its own --help offers (flash_lite, flash, pro)	no
 apps/desktop/src/main/antigravity-tiers-are-named-once.test.ts	are listed in the catalog by the same names the window uses	no
 apps/desktop/src/main/antigravity-usage-does-not-hold-the-models.test.ts	answers with OpenCode's free model without waiting for a slow usage reading, and shows the reading when it comes	yes
@@ -1944,6 +1989,9 @@ apps/desktop/src/main/codex-mission.test.ts	reads no folder for a read-only star
 apps/desktop/src/main/codex-mission.test.ts	replays the same paced answer with fewer durable appends and sends while keeping every fragment	yes
 apps/desktop/src/main/codex-mission.test.ts	reads and normalizes while an append is on the disk, and writes what arrived in one append when it lands	no
 apps/desktop/src/main/codex-mission.test.ts	stops reading at the bound and lets a flood back up into the runner, as it always did	no
+apps/desktop/src/main/codex-mission.test.ts	says a runtime whose check did not answer in time was not confirmed, not to install or sign in (12 Nov 2026)	yes
+apps/desktop/src/main/codex-mission.test.ts	gives a running Claude turn a message, records it mid-stream, and gives one id once	no
+apps/desktop/src/main/codex-mission.test.ts	does not give a message mid-turn to a run that cannot take one	no
 apps/desktop/src/main/codex-usage-is-read-with-the-models.test.ts	comes back as a reading beside the models, in the words a turn’s reading uses	yes
 apps/desktop/src/main/codex-usage-is-read-with-the-models.test.ts	leaves the reading out -- and keeps the models -- when Codex cannot say	yes
 apps/desktop/src/main/cold-start-is-not-an-alert.test.ts	sits above the work it describes, not below it	yes
@@ -2407,6 +2455,7 @@ apps/desktop/src/main/other-apps-reach-locust-through-stdio.test.ts	forwards an 
 apps/desktop/src/main/other-apps-reach-locust-through-stdio.test.ts	never sends a token to a non-loopback address from a modified profile file	yes
 apps/desktop/src/main/other-apps-reach-locust-through-stdio.test.ts	refuses unknown tools and methods without forwarding them	yes
 apps/desktop/src/main/other-apps-reach-locust-through-stdio.test.ts	does not return a bearer token or connection metadata in the window settings	yes
+apps/desktop/src/main/other-apps-reach-locust-through-stdio.test.ts	advertises exactly its tools, with Ask mode and spend made explicit	yes
 apps/desktop/src/main/palette-has-no-inner-ring.test.ts	turns the global focus ring off at a specificity that beats it	yes
 apps/desktop/src/main/palette-has-no-inner-ring.test.ts	keeps the head’s lit edge as the focus it shows	yes
 apps/desktop/src/main/pasted-attachment.test.ts	lands inside the one folder Locust owns	yes
@@ -2998,6 +3047,8 @@ apps/desktop/src/main/teammate-store.test.ts	is kept when set, and an edit that 
 apps/desktop/src/main/teammate-store.test.ts	is changed by an amount and lifted by null	yes
 apps/desktop/src/main/teammate-store.test.ts	refuses an amount that is not one, rather than saving a limit nobody meant	yes
 apps/desktop/src/main/teammate-store.test.ts	reads a limit that does not parse as NO limit -- never as zero, which would refuse every run	yes
+apps/desktop/src/main/teammate-store.test.ts	reads the defaults, and keeps no swarm: a write naming it, or an old file holding it, sets nothing (0.880)	yes
+apps/desktop/src/main/teammate-store.test.ts	only a literal true turns Auto on	yes
 apps/desktop/src/main/teammates-answer-their-person-in-discord.test.ts	checks a token with Discord, keeps it encrypted, and reads only direct messages	yes
 apps/desktop/src/main/teammates-answer-their-person-in-discord.test.ts	pairs the one account that sends the code, once, and ignores everyone else	yes
 apps/desktop/src/main/teammates-answer-their-person-in-discord.test.ts	takes /ada from Discord’s list to Ada, answers as a reply, and carries the conversation on	yes
@@ -3668,6 +3719,7 @@ apps/desktop/src/renderer/src/a-carried-on-turn-is-said-as-locusts.test.tsx	draw
 apps/desktop/src/renderer/src/a-carried-on-turn-is-said-as-locusts.test.tsx	the divider says the plan ran out and where the work went	yes
 apps/desktop/src/renderer/src/a-carried-on-turn-is-said-as-locusts.test.tsx	the stopped run says its provider failed first, and that another agent can start it clean (0.839)	yes
 apps/desktop/src/renderer/src/a-carried-on-turn-is-said-as-locusts.test.tsx	the stopped run offers one press that names the agent, and says why a press was refused	yes
+apps/desktop/src/renderer/src/a-carried-on-turn-is-said-as-locusts.test.tsx	names a process crash on the card and seam, and asks the next agent to reconcile unfinished actions	yes
 apps/desktop/src/renderer/src/a-chain-template-opens-in-the-editor.test.tsx	shows who takes each step, the checker marked on the last, and the run set to change files in a copy	yes
 apps/desktop/src/renderer/src/a-chain-template-opens-in-the-editor.test.tsx	says beside each step the role it was proposed for, and nothing when the routine has no roles	yes
 apps/desktop/src/renderer/src/a-chain-template-opens-in-the-editor.test.tsx	keeps the checker for a teammate on their own: every step is theirs and the last still has to approve	yes
@@ -3996,6 +4048,9 @@ apps/desktop/src/renderer/src/a-handoff-says-what-it-carries.test.ts	says what w
 apps/desktop/src/renderer/src/a-handoff-says-what-it-carries.test.ts	counts the steps that never reported back, and leaves them out of the words when there are none	yes
 apps/desktop/src/renderer/src/a-handoff-says-what-it-carries.test.ts	says when the task goes as a file, or only its start fits	yes
 apps/desktop/src/renderer/src/a-handoff-says-what-it-carries.test.ts	says a refusal before the send, and nothing for a reply on the same runtime	yes
+apps/desktop/src/renderer/src/a-held-conversation-says-so-where-it-was-pressed.test.tsx	says on the decision card why the choice was not sent, and keeps every option pressable	no
+apps/desktop/src/renderer/src/a-held-conversation-says-so-where-it-was-pressed.test.tsx	gives the composer its words back and queues nothing	no
+apps/desktop/src/renderer/src/a-held-conversation-says-so-where-it-was-pressed.test.tsx	a decision press clears the last refusal before it starts, and shows a new one on its own card only	no
 apps/desktop/src/renderer/src/a-helpers-calls-fold-under-its-row.test.tsx	are kept under the helper's row, as the rows the teammate's calls use	yes
 apps/desktop/src/renderer/src/a-helpers-calls-fold-under-its-row.test.tsx	leave the teammate's own rows as they read without the helper's calls	yes
 apps/desktop/src/renderer/src/a-helpers-calls-fold-under-its-row.test.tsx	count on the helper row and stay folded until it is pressed	no
@@ -4094,6 +4149,7 @@ apps/desktop/src/renderer/src/a-long-turn-keeps-what-it-said.test.ts	counts "at 
 apps/desktop/src/renderer/src/a-long-turn-keeps-what-it-said.test.ts	keeps its opening messages and newest live step after repeated evictions	yes
 apps/desktop/src/renderer/src/a-long-turn-keeps-what-it-said.test.ts	joins continued opening prose and preserves its omission flag across batches	yes
 apps/desktop/src/renderer/src/a-long-turn-keeps-what-it-said.test.ts	does not call a full or fragment-joined window trimmed until an event is dropped	yes
+apps/desktop/src/renderer/src/a-long-word-stays-inside-its-bubble.test.ts	breaks a word longer than its bubble inside the bubble	yes
 apps/desktop/src/renderer/src/a-mac-says-cmd.test.tsx	says Cmd for the chords that take it, and Option for Alt	yes
 apps/desktop/src/renderer/src/a-mac-says-cmd.test.tsx	keeps Control where the handler listens for Control alone	yes
 apps/desktop/src/renderer/src/a-mac-says-cmd.test.tsx	draws the shortcuts sheet in a Mac's marks, and a PC's in its own words, a key to a cap	yes
@@ -4109,6 +4165,10 @@ apps/desktop/src/renderer/src/a-memory-says-when-it-may-be-out-of-date.test.tsx	
 apps/desktop/src/renderer/src/a-memory-says-when-it-may-be-out-of-date.test.tsx	says nothing when nothing it names changed	yes
 apps/desktop/src/renderer/src/a-memory-shows-what-it-said-before.test.tsx	shows what it said before, with Put it back, and when it changed	no
 apps/desktop/src/renderer/src/a-memory-shows-what-it-said-before.test.tsx	shows nothing extra for a memory never changed	yes
+apps/desktop/src/renderer/src/a-message-sent-while-it-works-reaches-the-turn.test.tsx	offers Send now, without stopping, where the run takes it, and keeps Stop and send now	no
+apps/desktop/src/renderer/src/a-message-sent-while-it-works-reaches-the-turn.test.tsx	keeps the card as it was where the run cannot take one	no
+apps/desktop/src/renderer/src/a-message-sent-while-it-works-reaches-the-turn.test.tsx	shows an app’s queued message as from the app, with its hold reason	no
+apps/desktop/src/renderer/src/a-message-sent-while-it-works-reaches-the-turn.test.tsx	shows the words given mid-turn in the thread as the person’s, where they were given	no
 apps/desktop/src/renderer/src/a-missed-routine-says-missed-and-run-now.test.tsx	says Missed, 08:00 today, and the row offers Run now	yes
 apps/desktop/src/renderer/src/a-model-has-one-name.test.ts	spells the id when no catalog has been read	yes
 apps/desktop/src/renderer/src/a-model-has-one-name.test.ts	takes the runtime's spelling of the same name	yes
@@ -4305,6 +4365,16 @@ apps/desktop/src/renderer/src/a-remote-control-switch-shows-claudes-own-words.te
 apps/desktop/src/renderer/src/a-removed-teammate-is-not-replaced.test.ts	is the teammate picked	yes
 apps/desktop/src/renderer/src/a-removed-teammate-is-not-replaced.test.ts	is nobody once that teammate is removed, never whoever is first	yes
 apps/desktop/src/renderer/src/a-removed-teammate-is-not-replaced.test.ts	is nobody when nobody was picked	yes
+apps/desktop/src/renderer/src/a-reply-shows-the-pictures-it-links.test.tsx	turns a link into the path of a local picture, and nothing else	yes
+apps/desktop/src/renderer/src/a-reply-shows-the-pictures-it-links.test.tsx	finds each linked local picture once, in order, and never one in code or an image span	yes
+apps/desktop/src/renderer/src/a-reply-shows-the-pictures-it-links.test.tsx	draws a file-URL picture inside the folder as a thumbnail, keeping the link and using its words as the caption	yes
+apps/desktop/src/renderer/src/a-reply-shows-the-pictures-it-links.test.tsx	keeps only the link for a picture outside the folders, and says why on hover	yes
+apps/desktop/src/renderer/src/a-reply-shows-the-pictures-it-links.test.tsx	keeps the link with the reason for a missing file	yes
+apps/desktop/src/renderer/src/a-reply-shows-the-pictures-it-links.test.tsx	leaves a link that is not a local picture exactly as it was	yes
+apps/desktop/src/renderer/src/a-reply-shows-the-pictures-it-links.test.tsx	asks for nothing while the reply is still arriving, and draws the strip once it is final	yes
+apps/desktop/src/renderer/src/a-reply-shows-the-pictures-it-links.test.tsx	only a teammate reply has a strip: the same words elsewhere ask for nothing	yes
+apps/desktop/src/renderer/src/a-reply-shows-the-pictures-it-links.test.tsx	reads through the host reader only, never the network, and drops a late answer	yes
+apps/desktop/src/renderer/src/a-reply-shows-the-pictures-it-links.test.tsx	draws a file-URL image span by its path, so the host is never handed a URL	yes
 apps/desktop/src/renderer/src/a-reply-suggests-tasks-as-cards.test.tsx	gives each task a title and a brief, in order, without the example, a repeat, or more than three	yes
 apps/desktop/src/renderer/src/a-reply-suggests-tasks-as-cards.test.tsx	leaves the reply without its tags, and never reads a block quoted in code	yes
 apps/desktop/src/renderer/src/a-reply-suggests-tasks-as-cards.test.tsx	is defanged when another teammate is shown the reply, so a quote cannot plant cards	yes
@@ -4900,6 +4970,8 @@ apps/desktop/src/renderer/src/antigravity-rows-read-like-claude.test.ts	a refuse
 apps/desktop/src/renderer/src/antigravity-shows-remaining-not-used.test.tsx	uses consumption for bar width and warning tone, but names the remaining percentage	yes
 apps/desktop/src/renderer/src/antigravity-shows-remaining-not-used.test.tsx	does not carry an expired reading into the current warning	yes
 apps/desktop/src/renderer/src/antigravity-shows-remaining-not-used.test.tsx	leaves existing used readings unchanged	yes
+apps/desktop/src/renderer/src/apple-intelligence-runs-in-ask-only.test.ts	runs in Ask and Plan only, because it has no tools	yes
+apps/desktop/src/renderer/src/apple-intelligence-runs-in-ask-only.test.ts	wears Apple’s logo, as every other agent wears its maker’s mark	yes
 apps/desktop/src/renderer/src/approval-patch.test.ts	the live add (content, not a hunk; absolute path) becomes one ADDED file with one hunk	yes
 apps/desktop/src/renderer/src/approval-patch.test.ts	update, add, delete and move each keep their status and path	yes
 apps/desktop/src/renderer/src/ask-for-a-review-is-one-row.test.ts	folds several reviewers and the pair into one row that opens beside it	yes
@@ -6239,6 +6311,12 @@ apps/desktop/src/renderer/src/the-changes-panel-lists-every-file.test.tsx	counts
 apps/desktop/src/renderer/src/the-changes-panel-lists-every-file.test.tsx	groups them by folder, each folder’s own files under it	yes
 apps/desktop/src/renderer/src/the-chip-keeps-free.test.ts	splits a trailing Free off the name	yes
 apps/desktop/src/renderer/src/the-chip-keeps-free.test.ts	leaves every other name whole	yes
+apps/desktop/src/renderer/src/the-chip-names-only-an-added-account.test.tsx	names nothing extra while the computer's own sign-in is the only account	yes
+apps/desktop/src/renderer/src/the-chip-names-only-an-added-account.test.tsx	names nothing for the computer's own sign-in, even beside an added account	yes
+apps/desktop/src/renderer/src/the-chip-names-only-an-added-account.test.tsx	names no account on the chip unless the person turned it on, even on an added account	yes
+apps/desktop/src/renderer/src/the-chip-names-only-an-added-account.test.tsx	offers the switch in the agent's accounts list once it has an added account, and not before	yes
+apps/desktop/src/renderer/src/the-chip-names-only-an-added-account.test.tsx	names the added account when the conversation is on it, or when it is set for new conversations, once turned on	yes
+apps/desktop/src/renderer/src/the-chip-names-only-an-added-account.test.tsx	says Removed account for an id that is no longer on the list	yes
 apps/desktop/src/renderer/src/the-composer-counts-what-it-is-about.test.tsx	says one in the singular	yes
 apps/desktop/src/renderer/src/the-composer-counts-what-it-is-about.test.tsx	counts five as five, not as one	yes
 apps/desktop/src/renderer/src/the-composer-counts-what-it-is-about.test.tsx	counts only what is installed, not every runtime it knows about	yes
@@ -6246,6 +6324,8 @@ apps/desktop/src/renderer/src/the-composer-counts-what-it-is-about.test.tsx	does
 apps/desktop/src/renderer/src/the-composer-counts-what-it-is-about.test.tsx	says nothing of the kind while discovery is still asking	yes
 apps/desktop/src/renderer/src/the-context-menu-shows-what-fills-it.test.tsx	lists Claude Code's estimate by category, said to be its estimate, above Compact now	yes
 apps/desktop/src/renderer/src/the-context-menu-shows-what-fills-it.test.tsx	is unchanged without one	yes
+apps/desktop/src/renderer/src/the-conversation-source-picker-lines-up-under-the-search.test.tsx	sits in its own row, not in the faces narrowing slab	yes
+apps/desktop/src/renderer/src/the-conversation-source-picker-lines-up-under-the-search.test.tsx	has no slab of its own and lines its words up with the search box	yes
 apps/desktop/src/renderer/src/the-cover-counts-only-work.test.ts	is the same for a rebuilt map that holds the same runs	yes
 apps/desktop/src/renderer/src/the-cover-counts-only-work.test.ts	changes when a running run gets an event, starts or ends	yes
 apps/desktop/src/renderer/src/the-cover-counts-only-work.test.ts	is what the app hands the cover, never the map itself	yes
@@ -6467,6 +6547,7 @@ apps/desktop/src/renderer/src/the-plus-menu-says-what-each-droplet-does.test.tsx
 apps/desktop/src/renderer/src/the-plus-menu-says-what-each-droplet-does.test.tsx	draws the words on the liquid’s own surface, in both themes	yes
 apps/desktop/src/renderer/src/the-rail-clock-is-made-once.test.ts	says exactly what toLocaleTimeString said	no
 apps/desktop/src/renderer/src/the-rail-clock-is-made-once.test.ts	says nothing for a time that is not one	yes
+apps/desktop/src/renderer/src/the-rail-clock-is-made-once.test.ts	says the time 12-hour, with its seconds, whatever the computer's own clock setting	yes
 apps/desktop/src/renderer/src/the-ring-reads-what-the-conversation-holds.test.ts	reads what the conversation held after the last call, not the run added up	yes
 apps/desktop/src/renderer/src/the-ring-reads-what-the-conversation-holds.test.ts	draws nothing for a receipt that cannot say what the conversation held	yes
 apps/desktop/src/renderer/src/the-ring-reads-what-the-conversation-holds.test.ts	carries no dollar figure: nobody paid it	yes
@@ -6749,6 +6830,8 @@ apps/desktop/src/shared/a-run-started-for-a-teammate-is-theirs.test.ts	a route p
 apps/desktop/src/shared/a-run-started-for-a-teammate-is-theirs.test.ts	a pick made in some conversation of theirs does not (0.552)	yes
 apps/desktop/src/shared/a-run-started-for-a-teammate-is-theirs.test.ts	a teammate who has never run takes the composer's route, mode and effort, under their own id	yes
 apps/desktop/src/shared/a-run-started-for-a-teammate-is-theirs.test.ts	a saved route with no effort sends none, rather than the composer's	yes
+apps/desktop/src/shared/a-runnable-agent-is-never-planned.test.ts	gives every runtime the host runs a row of its own, never the planned default	yes
+apps/desktop/src/shared/a-runnable-agent-is-never-planned.test.ts	lists Apple Intelligence as live	yes
 apps/desktop/src/shared/a-tag-quoted-in-code-swallows-nothing.test.ts	keeps every word of the reply, and takes off only the real block	yes
 apps/desktop/src/shared/a-tag-quoted-in-code-swallows-nothing.test.ts	finds the real block after a quoted one	yes
 apps/desktop/src/shared/a-tag-quoted-in-code-swallows-nothing.test.ts	draws Ghost's file, outside its folder, and leaves the folder rule to the host (0.516)	yes
@@ -8323,6 +8406,7 @@ packages/runtime-adapters/test/your-own-model-is-a-provider.test.ts	turns every 
 packages/runtime-adapters/test/your-own-model-is-a-provider.test.ts	declares a model's listed price, which OpenCode prices each step with, and none where none is given (0.810)	yes
 packages/runtime-adapters/test/your-own-model-is-a-provider.test.ts	changes nothing when there is no model of your own	yes
 packages/runtime-adapters/test/your-own-model-is-a-provider.test.ts	refuses an id OpenCode could not take, and an address that is not http(s)	yes
+apps/desktop/src/shared/a-time-of-day-is-twelve-hour.test.ts	is 12-hour, with no leading zero, and midnight and noon are 12	yes
 apps/desktop/src/main/a-codex-deny-is-in-codexs-schema.test.ts	passes what Codex 0.172 takes and fails what Locust used to send	yes
 apps/desktop/src/main/a-codex-deny-is-in-codexs-schema.test.ts	is in both v2 schemas, for every answer	yes
 apps/desktop/src/main/a-codex-deny-is-in-codexs-schema.test.ts	is decline for Deny, so the turn carries on and a reason can still be steered into it	yes

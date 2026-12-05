@@ -10,7 +10,9 @@ use serde_json::{Map, Value, json};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-pub const POLICY_RUNTIME_IDS: [&str; 11] = ["codex", "claude", "cursor", "gemini", "opencode", "copilot", "antigravity", "muse", "kilo", "omniroute", "acp"];
+// organization-policy.ts:7 on Electron main (3dd0bca): Apple Intelligence (0.878) is one, so a policy that names it is
+// the policy both apps read, never a broken file here.
+pub const POLICY_RUNTIME_IDS: [&str; 12] = ["codex", "claude", "cursor", "gemini", "opencode", "copilot", "antigravity", "muse", "kilo", "apple", "omniroute", "acp"];
 /// Increasing authority: read, plan, ask before actions, edit without asking, unrestricted.
 pub const POLICY_MODE_ORDER: [&str; 5] = ["ask", "plan", "approve-each", "accept-edits", "auto"];
 const KEYS: [&str; 12] = ["version", "allowedAgents", "allowedModels", "highestMode", "monthlyLimitUsd", "otherApps", "phone", "chatApps", "cloud", "terminal", "browser", "accounts"];
