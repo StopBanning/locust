@@ -61,6 +61,12 @@ impl El {
         self.style.set_grow(g);
         self
     }
+    /// Set the initial main-axis size used for flex line breaking and growth (CSS `flex-basis`).
+    /// Call after [`Self::grow`], which defaults the basis to zero.
+    pub fn flex_basis(mut self, points: f32) -> Self {
+        self.style.set_flex_basis(length(points));
+        self
+    }
     pub fn padding(mut self, p: f32) -> Self {
         self.style.set_padding_all(p);
         self
