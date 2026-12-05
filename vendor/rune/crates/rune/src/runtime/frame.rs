@@ -189,10 +189,13 @@ impl<S: 'static> Runtime<S> {
             self.copy_request = Some(copy);
         }
         if std::mem::take(&mut tx.paste) { self.paste_request = Some(self.paste_target()); }
-        for read in tx.clipboard_reads.drain(..).filter_map(|read| read.take()) {
+        for (read, outcome) in tx.clipboard_reads.drain(..).filter_map(|read| read.take()) {
             self.next_clipboard_read += 1;
             self.clipboard_reads.push((self.next_clipboard_read, read));
-            self.read_requests.push(self.next_clipboard_read);
+            self.read_requests.push(match outcome {
+                Some(outcome) => crate::clipboard::Purpose::Confirm(self.next_clipboard_read, outcome),
+                None => crate::clipboard::Purpose::Read(self.next_clipboard_read),
+            });
         }
         self.popups.extend(tx.popups.drain(..).filter_map(|call| call.take()));
         for request in tx.file_dialogs.drain(..).filter_map(|call| call.take()) {
