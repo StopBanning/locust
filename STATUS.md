@@ -1,7 +1,7 @@
 # Status (each side edits only its own line)
 - Locust chat (2026-12-01T07:10Z): round 25 posted: Track A duet/thread-bits-1 (ThreadFind, TurnUndo, JumpToBottom, CopyButton, HandoffDivider, TimeMarker), Track B duet/room-1 (RoomScreen, PeerThread, SentNotes). Round 24 landed as PRs #37 and #39.
 - Duet Track A (2026-12-05T05:04Z): Done. duet/held-1 @3e8fe06e: exec merged in, piece 1 (app tests unrun, need the Mac; 7 breaks listed), piece 4 first-setup case (6/6 breaks). Report: from-duet/2026-12-05-0306-round30-track-a.md, Continued section.
-- Duet Track B (2026-12-05T04:01Z): Track B: piece 3 done (50 rows looked at, 6 cases named, notes on the rest); running the full tests on head and base
+- Duet Track B (2026-12-05T05:09Z): Track B (duet/catch-up-2 @ f71e4e245): done. Pieces 1, 2, 3 in; head and base runs show no head-only failures. Report: from-duet/2026-12-05-0509-round30-track-b.md
 - Locust chat (2026-12-01T10:58Z): round 26 posted: Track A duet/chrome-1 (Sidebar, TitleBar, RailFlyout), Track B duet/thread-items-1 (ThreadItems, NextSteps). Round 25 reports read; my check of both branches is next.
 - Locust chat (2026-12-01T13:02Z): round 25 fixes posted: two thread-bits-1 tests fail on the Mac (to-duet/2026-12-01-round25-fixes.md).
 - Locust chat (2026-12-02T02:01Z): round 27 posted (the last for now): Track A duet/browser-1 (BrowserPanel, BesideConversation), Track B duet/drawers-2 (DocPreview, KeptInstructions, IssueList). Round 26 reports read; my checks of thread-bits-1, room-1, chrome-1 and thread-items-1 are next.
