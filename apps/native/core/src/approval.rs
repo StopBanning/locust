@@ -645,6 +645,28 @@ pub fn codex_legacy_refusal() -> Value {
     json!({"decision": {"denied": {"rejection": CODEX_LEGACY_REFUSAL_SAYS}}})
 }
 
+/// The refusal of a Codex server request Locust does not handle, in that request's own shape (codex-app-server-run.ts
+/// `codexRefusalFor`, the exec tree's packages/runtime-adapters, tested by codex-app-server-refusals.test.ts): an
+/// elicitation is declined, a permissions request grants nothing for the turn, a dynamic tool call fails with no
+/// content. Anything else, such as minting an attestation or refreshing Codex's tokens, is not answered at all: the
+/// `Err` is the JSON-RPC -32601 error's message, which the caller sends and says.
+pub fn codex_refusal_for(method: &str) -> Result<Value, String> {
+    match method {
+        "execCommandApproval" | "applyPatchApproval" => Ok(codex_legacy_refusal()),
+        "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => Ok(codex_refusal()),
+        "item/tool/requestUserInput" => Ok(json!({"answers": {}})),
+        "mcpServer/elicitation/request" => Ok(json!({"action": protocol_decision_for(&Decision::Deny)})),
+        "item/permissions/requestApproval" => Ok(json!({"permissions": {}, "scope": "turn"})),
+        "item/tool/call" => Ok(json!({"success": false, "contentItems": []})),
+        _ => Err(format!("Locust does not handle Codex's {method} request.")),
+    }
+}
+
+/// What the approval channel says of a request it could not put on a card (approval-channel.ts `refuse`).
+pub fn unrecognised_request(method: &str) -> String {
+    format!("Locust denied a request it does not recognise ({method}) because it could not say what would happen. This build is older than the runtime's protocol.")
+}
+
 /// A ToolRequestUserInputResponse with no answers supplied by the person.
 pub(super) fn codex_unanswered_questions(questions: &[Question]) -> Value {
     let answers: serde_json::Map<_, _> = questions.iter()
@@ -1005,7 +1027,7 @@ impl Channel {
         // Refused, and said out loud by the caller: an unattributed denial must not be quiet in a mode whose whole point
         // is that a person decides (approval-channel.ts).
         let Some((kind, summary, detail, cwd)) = describe_codex(method, params) else {
-            return Err(format!("Locust denied a request it does not recognise ({method}) because it could not say what would happen. This build is older than the runtime's protocol."));
+            return Err(unrecognised_request(method));
         };
         let questions = if kind == Kind::Question {
             questions_of(params)
