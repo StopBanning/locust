@@ -602,6 +602,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                 };
                 bubble_row.mt(turn_gap_above(first_in_column, after_note))
             }
+            ledger::Item::SaidMidTurn { text: said, from, app } => said_mid_turn(said, from, app.as_deref(), s, p),
             ledger::Item::Assistant {
                 item_id,
                 text: body,
@@ -2418,3 +2419,28 @@ mod live_line_quiet_tests;
 #[cfg(test)]
 #[path = "thread_left_edges_tests.rs"]
 mod thread_left_edges_tests;
+
+/// The words a person or an app gave the running turn, as their own bubble where they were given (Thread.tsx@3dd0bca:
+/// 567-576): `.lc-midturn` stacks the bubble over its mark at the column's end, `--lc-space-2` apart (shell.css@3dd0bca:
+/// 26289-26298), and the mark is `--lc-text-description`, muted.
+pub(crate) fn said_mid_turn(said: &str, from: &str, app: Option<&str>, s: &State, p: &Palette) -> El {
+    let l = crate::look::controls::Look::new(p.dark);
+    let size = locust_core::workspace_settings::ask_sizes(&s.settings_panel.settings.reply_size).said;
+    let bubble = pull_request_chip::linked_words(said, type_::said(size), p)
+        .py(12.0)
+        .px(16.0)
+        .radius(10.0)
+        .fill(p.your_bubble);
+    col()
+        .w_full()
+        .items_end()
+        .gap(l.t.px("space-2"))
+        .child(row().w_frac(BUBBLE_MAX).justify_end().child(bubble))
+        .child(text(said_mid_turn_mark(from, app)).font(type_::BODY).color(p.muted))
+}
+
+/// `.lc-midturn__mark` (Thread.tsx@3dd0bca:573): an app's words say whose they are first.
+pub(crate) fn said_mid_turn_mark(from: &str, app: Option<&str>) -> String {
+    let whose = if from == "app" { format!("From {} · ", app.unwrap_or("an app")) } else { String::new() };
+    format!("{whose}Sent while it was working · it read this at its next step")
+}

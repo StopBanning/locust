@@ -64,7 +64,7 @@ impl Given {
 }
 
 /// One message waiting for the drive loop.
-pub(crate) struct Offered {
+pub struct Offered {
     pub text: String,
     /// "person" or "app".
     pub from: String,
@@ -92,8 +92,8 @@ fn with<T>(work: impl FnOnce(&mut Runs) -> T) -> T {
     work(crate::invariants::lock(&RUNS).get_or_insert_with(Runs::default))
 }
 
-/// A run began: whether it takes a message at its next step.
-pub(crate) fn run_began(mission: &str, mid_turn: bool) {
+/// A run began: whether it takes a message at its next step. Public for the window's tests, which stand a run up.
+pub fn run_began(mission: &str, mid_turn: bool) {
     with(|runs| {
         runs.running.insert(mission.to_owned());
         if mid_turn {
@@ -103,7 +103,7 @@ pub(crate) fn run_began(mission: &str, mid_turn: bool) {
 }
 
 /// A run ended: nothing more is taken, and whatever its loop never reached is answered no -- certainly not given.
-pub(crate) fn run_ended(mission: &str) {
+pub fn run_ended(mission: &str) {
     let left = with(|runs| {
         runs.running.remove(mission);
         runs.mid_turn.remove(mission);
@@ -116,13 +116,21 @@ pub(crate) fn run_ended(mission: &str) {
     }
 }
 
+/// The runs whose turn takes a message at its next step now: what the window asks before it offers Send now
+/// (codex-mission.ts@3dd0bca:439 `steerKindOf` is 'next-step').
+pub fn taking() -> Vec<String> {
+    let mut missions: Vec<String> = with(|runs| runs.mid_turn.iter().cloned().collect());
+    missions.sort();
+    missions
+}
+
 /// Whether this run's turn takes a message at its next step now.
 pub fn takes_mid_turn(mission: &str) -> bool {
     with(|runs| runs.mid_turn.contains(mission))
 }
 
 /// For the drive loop: what waits to be handed to this run, and its notes for the record.
-pub(crate) fn take_for(mission: &str) -> (Vec<Offered>, Vec<Value>) {
+pub fn take_for(mission: &str) -> (Vec<Offered>, Vec<Value>) {
     with(|runs| {
         (
             runs.offered.remove(mission).unwrap_or_default(),
@@ -133,7 +141,7 @@ pub(crate) fn take_for(mission: &str) -> (Vec<Offered>, Vec<Value>) {
 
 impl Offered {
     /// The loop's answer: true when the runtime took it.
-    pub(crate) fn answer(self, taken: bool) {
+    pub fn answer(self, taken: bool) {
         let _ = self.reply.send(taken);
     }
 }
@@ -292,3 +300,6 @@ pub(crate) fn reset() {
 #[cfg(test)]
 #[path = "mid_turn_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "a_message_sent_while_it_works_tests.rs"]
+mod a_message_sent_while_it_works_tests;

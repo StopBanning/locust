@@ -148,6 +148,14 @@ pub enum Item {
     Trace(crate::activity_trace::Trace),
     Handoff { from: Box<Metadata>, to: Box<Metadata> },
     User(String),
+    /// Words given to the running turn without stopping it (missionView.ts@3dd0bca:1161 'said-mid-turn', from
+    /// `host.steered`): the person's or an app's, drawn as their own bubble where they were given, not as a notice.
+    SaidMidTurn {
+        text: String,
+        /// "person" or "app" (missionView.ts@3dd0bca:3848).
+        from: String,
+        app: Option<String>,
+    },
     CarryOn {
         conversation_id: String,
         /// The agent that stopped, and why in carry-on.ts's word (plan, provider or process), for the card's sentence.
@@ -1552,6 +1560,18 @@ impl Transcript {
                     let code = string(p, "code");
                     // About the CLI's own setup: its row in Settings says it (`setup_notes`), not the conversation.
                     if crate::setup_notes::is_setup_note(&string(p, "message")) {
+                        continue;
+                    }
+                    // A MESSAGE GIVEN MID-TURN (missionView.ts@3dd0bca:3841-3851): what was said, where it was given;
+                    // with no words it falls through as any other diagnostic.
+                    if code == crate::mid_turn::STEERED_CODE
+                        && let Some(said) = p["said"].as_str().filter(|said| !said.trim().is_empty())
+                    {
+                        items.push(Item::SaidMidTurn {
+                            text: said.to_owned(),
+                            from: if p["from"] == "app" { "app" } else { "person" }.into(),
+                            app: p["app"].as_str().map(str::to_owned),
+                        });
                         continue;
                     }
                     if let Some(shown) = retrying_note(&self.events, *sequence, &code, &string(p, "message")) {
@@ -4019,7 +4039,7 @@ mod tests {
                     Item::Plan { .. } => plans += 1,
                     Item::Thought { .. } => notes += 1,
                     Item::Note { .. } | Item::Limit { .. } => notes += 1,
-                    Item::Handoff { .. } | Item::Trace(_) | Item::CarryOn { .. } | Item::CheckFix { .. } | Item::EditCheck { .. } => {}
+                    Item::Handoff { .. } | Item::SaidMidTurn { .. } | Item::Trace(_) | Item::CarryOn { .. } | Item::CheckFix { .. } | Item::EditCheck { .. } => {}
                 }
             }
         }

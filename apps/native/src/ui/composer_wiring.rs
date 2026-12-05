@@ -773,6 +773,10 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
             s.queue_send_now = queue_key_now(s);
             stop(s);
             // Queued send after stop is drained in poll when the turn ends.
+        } else {
+            // SENT WHILE IT WORKS (App.tsx@3dd0bca:11169-11174): Enter gives words to the running turn on screen where
+            // it takes them at its next step; a file, a command, or a run that cannot take one stays queued.
+            steer_queued_now(s);
         }
         return;
     }
@@ -843,6 +847,13 @@ pub(super) fn queue_phase(s: &State) -> &'static str {
 }
 
 pub(super) fn drain_queue_after_turn(s: &mut State, tx: &mut Tx) {
+    read_app_queue(s);
+    // A Send now still out: its rows are off the queue until the run answers, and nothing behind them goes first.
+    settle_steer(s);
+    if s.steering.is_pending() {
+        tx.wake_after(STEER_LOOK);
+        return;
+    }
     let Some(key) = queue_key_now(s) else {
         return;
     };
@@ -943,3 +954,116 @@ mod blockers1_pdf_attach_tests;
 #[cfg(test)]
 #[path = "restored_queue_window_persistence_tests.rs"]
 mod restored_queue_window_persistence_tests;
+
+/// How often the window looks again for a Send now's answer, or at what apps queued while a turn works.
+const STEER_LOOK: std::time::Duration = std::time::Duration::from_millis(100);
+const APP_QUEUE_LOOK: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The turn on screen, when it takes a message at its next step now: the mission to give it to (App.tsx@3dd0bca:
+/// 7396-7405 `steerableKey`, and :11199, `queueKey === steerableKey && queueKey === liveOnScreen`).
+pub(super) fn steerable_now(s: &State) -> Option<String> {
+    let pane = s.ledger.as_ref().filter(|pane| pane.snapshot.running)?;
+    if pane.conversation.conversation_id.is_none() || pane.conversation.conversation_id != queue_key_now(s) {
+        return None;
+    }
+    let tip = pane.snapshot.tip.as_str();
+    locust_core::engine_api::api().takes_mid_turn(tip).then(|| tip.to_owned())
+}
+
+/// Send now on the queued card (App.tsx@3dd0bca:11202-11216): off the queue FIRST, so the run ending meanwhile cannot
+/// also send it as the next turn, then given to the running turn. Only words go (`steerInto`, :7383-7394): a file or
+/// a slash command stays queued. True when it went to the run.
+pub(super) fn steer_queued_now(s: &mut State) -> bool {
+    if s.steering.is_pending() {
+        return false;
+    }
+    let (Some(mission), Some(key)) = (steerable_now(s), queue_key_now(s)) else {
+        return false;
+    };
+    let own: Vec<composer::QueuedRow> = composer::queued_in(&s.queue_rows, Some(&key)).into_iter().cloned().collect();
+    let folded = composer::queue::combine_queued(&own);
+    let Some(going) = folded.first().cloned() else {
+        return false;
+    };
+    if !going.attachments.is_empty() || going.text.trim().is_empty() || going.text.trim_start().starts_with('/') {
+        return false;
+    }
+    let went: Vec<composer::QueuedRow> = own[..own.len() - (folded.len() - 1)].to_vec();
+    let before = s.queue_rows.clone();
+    s.queue_rows.retain(|row| !went.iter().any(|w| w.id == row.id));
+    if !persist_queue(s) {
+        s.queue_rows = before;
+        return false;
+    }
+    let message_id = format!("steer_{}", composer::new_queue_id());
+    s.steering.request((mission, going.text, message_id, went), |(mission, text, message_id, went): (String, String, String, Vec<composer::QueuedRow>)| {
+        let given = locust_core::engine_api::api().steer_message(&mission, &text, "person", &message_id);
+        (went, given)
+    });
+    true
+}
+
+/// A Send now's answer. Refused, its rows go back at the front, still waiting, as they were (App.tsx@3dd0bca:11214);
+/// anything else (given, or its answer lost) is not queued again (`steerInto`: `!== 'refused'`).
+pub(super) fn settle_steer(s: &mut State) -> bool {
+    let Some((went, given)) = s.steering.take() else {
+        return false;
+    };
+    if given == locust_core::mid_turn::Given::Refused {
+        let mut rows = went;
+        rows.append(&mut s.queue_rows);
+        s.queue_rows = rows;
+        persist_queue(s);
+    }
+    true
+}
+
+/// What apps queued while a turn works, read again at most once a second while there is a turn or a row to show
+/// (the host's app-queue update, App.tsx@3dd0bca:3431 and :7407-7413).
+fn read_app_queue(s: &mut State) {
+    if let Some(read) = s.app_queue_job.take() {
+        if let Ok(rows) = read {
+            s.app_queued = rows;
+        }
+    }
+    let Some(store) = s.data.as_ref() else {
+        return;
+    };
+    if !(turn_running(s) || !s.app_queued.is_empty()) || s.app_queue_job.is_pending() {
+        return;
+    }
+    if s.app_queue_read.is_some_and(|at| at.elapsed() < APP_QUEUE_LOOK) {
+        return;
+    }
+    s.app_queue_read = Some(std::time::Instant::now());
+    s.app_queue_job.request(store.root().to_path_buf(), |root| locust_core::app_queue::AppQueue::at(&root).list());
+}
+
+/// The app rows for the conversation the box shows the queue of: queued under its id or one of its turns'
+/// (App.tsx@3dd0bca:7467, `(row.turnId ?? row.conversationId) === queueMissionId`).
+pub(super) fn app_queued_here(s: &State) -> Vec<locust_core::app_queue::Row> {
+    let Some(key) = queue_key_now(s) else {
+        return Vec::new();
+    };
+    let turns: Vec<&str> = s.ledger.as_ref().filter(|pane| pane.conversation.conversation_id.as_deref() == Some(key.as_str()))
+        .map(|pane| pane.snapshot.turn_metas.iter().map(|m| m.mission_id.as_str()).chain([pane.snapshot.tip.as_str()]).collect())
+        .unwrap_or_default();
+    s.app_queued.iter().filter(|row| row.conversation_id == key || turns.contains(&row.conversation_id.as_str())).cloned().collect()
+}
+
+/// Discard on an app's queued row (Composer.tsx@3dd0bca:2009-2013, `removeAppQueued`): out of the file, then the card.
+pub(super) fn discard_app_queued(s: &mut State, id: &str) -> bool {
+    let Some(store) = s.data.as_ref() else {
+        return false;
+    };
+    // Electron says nothing when it fails (`void ...removeAppQueued`): the row stays, as the file does.
+    let removed = locust_core::app_queue::AppQueue::at(store.root()).remove(id).is_ok();
+    if removed {
+        s.app_queued.retain(|row| row.id != id);
+    }
+    removed
+}
+
+#[cfg(test)]
+#[path = "a_message_sent_while_it_works_tests.rs"]
+mod a_message_sent_while_it_works_tests;
