@@ -1581,6 +1581,17 @@ pub fn stop(conversation: &str) -> Result<String, String> {
 
 static SHUTDOWN: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
 
+/// What the last quit could not write (bounded-shutdown.ts `failed`): Electron leaves with exit code 1 when its flush
+/// throws, rather than as a clean exit. Cleared as each quit begins.
+static SHUTDOWN_FAILURES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// After `wait_for_shutdown`: what the quit could not write to disk, if anything, said as one line each. The app leaves
+/// with a failure, not a clean exit, when there is any (index.ts: `failed` calls `app.exit(1)`).
+pub fn shutdown_failed() -> Option<String> {
+    let failures = crate::invariants::lock(&SHUTDOWN_FAILURES);
+    (!failures.is_empty()).then(|| failures.join("\n"))
+}
+
 /// On window close: ask every turn to stop, at once and without waiting. A background thread watches for each turn to
 /// write its terminal record (the runtime's own watchdog kills an unresponsive server after five seconds). The UI
 /// thread never waits here; `wait_for_shutdown` runs after the window is gone.
@@ -1591,6 +1602,7 @@ pub fn shutdown_in_background() {
 pub fn shutdown_in_background_for(limit: Duration) {
     // codex-mission.ts `dispose`: the turns the quit cuts short are named before they are told to stop, since each
     // leaves the running list as it settles.
+    crate::invariants::lock(&SHUTDOWN_FAILURES).clear();
     let cut_short = with_running(|m| {
         m.values().for_each(|f| f.store(true, Ordering::Relaxed));
         running_turn_ids(m)
@@ -1660,7 +1672,12 @@ fn checkpoint_on_quit(id: &str) -> Result<(), String> {
     }
     let epoch = turn.checkpoints as u64 + 1;
     let checkpoint = crate::carry_on::reconcile(&turn.metadata, &turn.events, turn.incomplete, "shutdown", epoch, &crate::ledger_write::now());
-    crate::ledger_write::append_checkpoint(&turn.path, &checkpoint).map_err(|e| e.to_string())
+    // A turn whose records could not be found or are not native's is not one native writes; a write that failed is.
+    crate::ledger_write::append_checkpoint(&turn.path, &checkpoint).map_err(|e| {
+        let why = e.to_string();
+        crate::invariants::lock(&SHUTDOWN_FAILURES).push(format!("The checkpoint for {id} was not written as Locust closed: {why}"));
+        why
+    })
 }
 
 /// The registry key of the turn the window may stop right now: the newest turn of what it shows, or the
