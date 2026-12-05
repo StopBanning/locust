@@ -77,17 +77,19 @@ fn the_first_list_refresh_does_not_draw_a_second_copy_of_a_home_send() {
     assert!(!rt.state.home.home_open, "the press leaves Home");
     assert!(rt.state.flight.as_ref().is_some_and(|f| f.conversation_id.is_none()));
     assert_eq!(drawn_rows(&rt), ["conversation-open-pending:codec"], "one starting row, immediately");
-    // In the wired window main.rs keeps the per-press marker and passes it to the send worker.
-    // main.rs is protected for this patch; give the fake worker and window that same marker.
-    rt.state.window_send_id = Some(SEND_ID.into());
+    // main.rs `send` gave the Home press its own marker (main.rs:1219) and passes it to the send worker;
+    // the fake history below is the engine's, carrying that same marker.
+    let marker = rt.state.window_send_id.clone().expect("the Home press marks itself");
+    assert!(marker.starts_with("window_"), "{marker}");
     // The first refresh can already read the new ledger while the send's answer is still pending.
     let (done, received) = std::sync::mpsc::sync_channel(1);
     rt.state.recents.set_waker(std::sync::Arc::new(move || { let _ = done.try_send(()); }));
     let mut rows = rt.state.recent.clone();
     rows.push(listed(NEW));
-    rt.state.recents.request(rows, |rows| Ok(RecentBatch {
+    let job_marker = marker.clone();
+    rt.state.recents.request(rows, move |rows| Ok(RecentBatch {
         rows,
-        summaries: HashMap::from([(NEW.into(), summary(NEW, SEND_ID))]),
+        summaries: HashMap::from([(NEW.into(), summary(NEW, &job_marker))]),
         workroom_messages: HashMap::new(),
         mission_owners: HashMap::new(),
         relay_hop_cap: locust_core::workspace_settings::DEFAULT_RELAY_HOP_CAP,
