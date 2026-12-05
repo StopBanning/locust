@@ -17,7 +17,6 @@ use locust_core::discovery_service;
 use locust_core::runtime_order::{RuntimeEntry, keep_what_was_known, runtime_list_order};
 
 pub(super) const HEADING: &str = "AI agents & accounts";
-/// Electron's lede, minus "Claude Code and Codex can also use accounts you add here": named accounts are not built.
 /// The lede (Screens.tsx), naming this computer as the machine names itself.
 fn lede() -> String {
     format!("Each AI agent starts with this {}'s sign-in.", locust_core::machine_words::this_machine().computer)
@@ -959,7 +958,12 @@ fn section_inner(s: &State, p: &Palette, for_home: bool) -> El {
     {
         body = body.children(crate::remote_control_card::section(s, p));
     }
-    body = body.child(text(lede()).font(l.ty.body).color(l.c("text-secondary")).wrap().key("agents-lede"));
+    // Screens.tsx:2344–2346, on Settings only. Home uses its own short lede.
+    let mut intro = lede();
+    if !for_home {
+        intro.push_str(" Claude Code and Codex can also use accounts you add here.");
+    }
+    body = body.child(text(intro).font(l.ty.body).color(l.c("text-secondary")).wrap().key("agents-lede"));
     let Some(found) = &s.settings_panel.agents else {
         return body.child(text(checking()).font(l.ty.body).color(l.c("text-muted")));
     };
@@ -983,12 +987,17 @@ fn section_inner(s: &State, p: &Palette, for_home: bool) -> El {
     } else {
         (rows, Vec::new())
     };
-    let mut list = col()
-        .gap(0.0)
-        .radius(l.t.px("radius-card"))
-        .fill(l.c("bg-raised"))
-        .border(1.0, l.c("border-card"));
-    for (f, status) in drawn {
+    let mut list = if for_home {
+        col().gap(0.0).radius(l.t.px("radius-card")).fill(l.c("bg-raised")).border(1.0, l.c("border-card"))
+    } else {
+        // Screens.tsx:2371; shell.css:25890–25906. The Settings list has an inset shell,
+        // not the raised card used on Home.
+        col().key("agents-settings-list").w_full().px(16.0).py(2.0).radius(12.0)
+            .fill(l.c("text-primary").alpha(0.035)).box_shadow(rune::Shadow {
+                inset: true, spread: 0.5, color: l.c("text-primary").alpha(0.07), ..Default::default()
+            })
+    };
+    for (i, (f, status)) in drawn.into_iter().enumerate() {
         let stuck = gave_up && waiting(&f, &status);
         let mut name = row()
             .gap(8.0)
@@ -997,7 +1006,7 @@ fn section_inner(s: &State, p: &Palette, for_home: bool) -> El {
         if let Some(v) = &f.version {
             name = name.child(text(v.clone()).font(l.ty.mono).color(l.c("text-muted")));
         }
-        let mut words = col().gap(4.0).grow(1.0).shrink().child(name);
+        let mut words = col().gap(4.0).grow(1.0).shrink().min_w(0.0).child(name);
         if for_home
             && let Some(need) = home_need_detail(&f)
         {
@@ -1074,10 +1083,14 @@ fn section_inner(s: &State, p: &Palette, for_home: bool) -> El {
         if let Some(setup) = setup_part(s, &l, &f) {
             words = words.child(setup);
         }
-        // What the person set up inside this CLI, folded under it, last on the row (Screens.tsx's CliArtifacts).
-        if let Some(own) = artifacts_part(s, &l, &f) {
-            words = words.child(own);
+        // Screens.tsx:2444–2452: each installed runtime's accounts sit after
+        // its setup line, before its artifacts. Home does not have Settings accounts.
+        let account_rows = (!for_home && f.installed)
+            .then(|| crate::agent_accounts_card::for_runtime(s, p, &f.id)).flatten();
+        if !for_home {
+            words = words.key(format!("agents-text-{}", f.id));
         }
+        words = words.children(account_rows).children(artifacts_part(s, &l, &f));
         let tag_words = if for_home && status.tag == "NOT INSTALLED" { crate::boot_view::READY_TO_INSTALL } else { status.tag };
         let tag = text(tag_words.to_owned())
             .font(l.ty.label)
@@ -1088,15 +1101,17 @@ fn section_inner(s: &State, p: &Palette, for_home: bool) -> El {
             .border(1.0, l.c("border-card"))
             // A row with a sentence under its name is taller than the tag: the tag keeps its own height at the top.
             .self_start();
-        list = list.child(
-            row()
-                .key(format!("agents-row-{}", f.id))
-                .gap(12.0)
-                .padding(12.0)
-                .w_full()
-                .child(words)
-                .child(tag),
-        );
+        let runtime_row = row().gap(12.0).w_full().child(words).child(tag).key(format!("agents-row-{}", f.id));
+        if for_home {
+            list = list.child(runtime_row.padding(12.0));
+        } else {
+            // shell.css:7693–7717 and 25795–25806. The status is a sibling of the
+            // text column, never at the right of the account controls.
+            if i > 0 {
+                list = list.child(el().w_full().h(1.0).fill(l.c("text-primary").alpha(0.08)).a11y_hidden());
+            }
+            list = list.child(runtime_row.py(11.0));
+        }
     }
     if let Some(said) = &s.agents_sign_in_said {
         body = body.child(text(said.clone()).font(l.ty.body).color(l.c("amber-text")).wrap());

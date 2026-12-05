@@ -4,6 +4,9 @@ use super::*;
 
 #[path = "settings_components.rs"]
 pub(crate) mod components;
+
+#[path = "settings_accounts_lifecycle.rs"]
+mod accounts_lifecycle;
 use crate::settings_pages::{
     self, RUNS_IN_LOCUST, SEARCH_EMPTY, SEARCH_PLACEHOLDER, SETTINGS_PAGES,
     SETTINGS_TITLE, SettingsGroup, SettingsPageId,
@@ -134,12 +137,15 @@ pub(super) fn open(s: &mut State) {
     crate::room_screen::close(s);
     s.settings_panel.open = true;
     s.settings_panel.select = Default::default();
+    accounts_lifecycle::forget_form(s);
     // SettingsScreen mounts fresh each time it opens (App.tsx renders it only on the settings screen), so its
     // `useState('')` search starts empty (Screens.tsx:1946).
     s.settings_panel.search = TextEdit::default();
     s.settings_panel.landed = (None, None);
     // Electron Screens.tsx 1943: Settings opens on General (`app`) unless a caller names another page.
     s.settings_panel.page = SettingsPageId::from_str("app");
+    // Its App children are mounted by reload; the first navigation should see App as the prior page.
+    s.settings_panel.landed = (Some(SettingsPageId::App), None);
     reload(s);
     build_update_service(s);
     if s.home.changelog.is_empty() && !s.home.changelog_read {
@@ -1172,6 +1178,10 @@ pub(super) fn land(s: &mut State, tx: &mut Tx) {
     if s.settings_panel.landed == now {
         return;
     }
+    let before = s.settings_panel.landed.0;
+    if before == Some(SettingsPageId::Runtimes) && now.0 != before {
+        accounts_lifecycle::forget_form(s);
+    }
     s.settings_panel.landed = now;
     if let Some(heading) = now.1 {
         tx.scroll_key_to(section_key(heading), 0.0);
@@ -1179,7 +1189,7 @@ pub(super) fn land(s: &mut State, tx: &mut Tx) {
 }
 
 /// The page Settings shows: the one picked, while the search still finds it, else the first the search finds.
-fn shown_page(s: &State) -> Option<SettingsPageId> {
+pub(super) fn shown_page(s: &State) -> Option<SettingsPageId> {
     let query = s.settings_panel.search.text.trim().to_owned();
     s.settings_panel
         .page
@@ -1707,9 +1717,6 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
                     section = section.child(crate::what_locust_can_stop_ui::section(s, p));
                 } else if heading == crate::agents_section::HEADING {
                     section = section.child(crate::agents_section::section(s, p));
-                    if let Some(accounts) = crate::agent_accounts_card::section(s, p) {
-                        section = section.child(accounts);
-                    }
                     section = section.child(more(s, p, "agents"));
                 } else if heading == own_agents_section::HEADING {
                     section = section.child(own_agents_section::section(s, p));
@@ -2222,7 +2229,10 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
     } else {
         row().w_full().padding(12.0).gap(8.0).center_y()
             .child(title.font(type_::TITLE)).child(meta.font(type_::LABEL).grow(1.0))
-            .child(button("Close", p).on_press(|s: &mut State| s.settings_panel.open = false))
+            .child(button("Close", p).on_press(|s: &mut State| {
+                accounts_lifecycle::forget_form(s);
+                s.settings_panel.open = false;
+            }))
     };
     let mut shell = col().w_full().h_full().fill(p.bg).child(header);
     if !s.settings_panel.error.is_empty() {
@@ -2937,3 +2947,7 @@ mod settings_send_metal_tests;
 #[cfg(test)]
 #[path = "settings_search_lands_tests.rs"]
 mod settings_search_lands_tests;
+
+#[cfg(test)]
+#[path = "settings_personal_forms_tests.rs"]
+mod settings_personal_forms_tests;

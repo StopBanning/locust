@@ -58,12 +58,23 @@ fn a_ready_account_can_be_picked_for_new_conversations_and_back_to_this_computer
     std::fs::create_dir_all(data.join("electron")).unwrap();
     let store = crate::store::Store::new(data.join("native"), data.join("electron")).unwrap();
     let mut s = State::default();
+    s.settings_panel.open = true;
+    s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Runtimes);
+    let mut mounted = State::default();
+    crate::agents_section::scene(&mut mounted);
+    s.settings_panel.agents = mounted.settings_panel.agents.take();
     s.data = Some(store);
     let mut rt = Runtime::new(s, crate::view, (1100.0, 780.0), Env::new(true, 1.0));
     rt.frame(0.0);
     rt.update(|s, _| {
         crate::settings_panel::open(s);
         s.settings_panel.page = crate::settings_pages::SettingsPageId::from_str("runtimes");
+        let mut discovery = State::default();
+        crate::agents_section::scene(&mut discovery);
+        s.settings_panel.agents = discovery.settings_panel.agents.take().map(|mut found| {
+            found.retain(|a| a.id == "codex" || a.id == "claude");
+            found
+        });
     });
     settle(&mut rt);
     let (w, h) = (work[8..16].to_owned(), home[8..16].to_owned());
@@ -107,8 +118,13 @@ fn an_added_account_offers_the_chip_switch_and_the_press_is_kept() {
     let root = std::env::temp_dir().join(format!("locust-chip-account-{}-{}", std::process::id(), locust_core::invariants::unique_nanos()));
     let store = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
     let mut s = State::default();
+    s.settings_panel.open = true;
+    s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Runtimes);
+    let mut mounted = State::default();
+    crate::agents_section::scene(&mut mounted);
+    s.settings_panel.agents = mounted.settings_panel.agents.take();
     s.data = Some(store.clone());
-    let mut rt = Runtime::new(s, |s, _| agent_block(s, &crate::look::controls::Look::new(true), Agent::Claude, "Claude Code accounts"),
+    let mut rt = Runtime::new(s, |s, _| agent_block(s, &crate::look::controls::Look::new(true), Agent::Claude),
         (950.0, 700.0), Env::new(true, 1.0));
     rt.frame(0.0);
     assert!(rt.find("account-on-chip-claude").is_none());
@@ -131,11 +147,16 @@ fn the_delete_confirmation_stays_below_the_account_you_picked() {
     let max = "account_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     let work = "account_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     let mut s = State::default();
+    s.settings_panel.open = true;
+    s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Runtimes);
+    let mut mounted = State::default();
+    crate::agents_section::scene(&mut mounted);
+    s.settings_panel.agents = mounted.settings_panel.agents.take();
     s.agent_accounts.accounts = vec![
         Account { id: max.into(), agent: Agent::Claude, name: "Max".into(), state: AccountState::Ready },
         Account { id: work.into(), agent: Agent::Claude, name: "Work".into(), state: AccountState::Ready },
     ];
-    let mut rt = Runtime::new(s, |s, _| agent_block(s, &crate::look::controls::Look::new(true), Agent::Claude, "Claude Code accounts"),
+    let mut rt = Runtime::new(s, |s, _| agent_block(s, &crate::look::controls::Look::new(true), Agent::Claude),
         (1000.0, 850.0), Env::new(true, 1.0));
     rt.frame(0.0);
     assert!(rt.find("account-remove-confirm").is_none());
@@ -168,12 +189,23 @@ fn agents_page(root: &Path, accounts: Accounts) -> Runtime<State> {
     let data = root.join("data");
     std::fs::create_dir_all(data.join("electron")).unwrap();
     let mut s = State::default();
+    s.settings_panel.open = true;
+    s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Runtimes);
+    let mut mounted = State::default();
+    crate::agents_section::scene(&mut mounted);
+    s.settings_panel.agents = mounted.settings_panel.agents.take();
     s.data = Some(crate::store::Store::new(data.join("native"), data.join("electron")).unwrap());
     let mut rt = Runtime::new(s, crate::view, (1100.0, 900.0), Env::new(true, 1.0));
     rt.frame(0.0);
     rt.update(|s, _| {
         crate::settings_panel::open(s);
         s.settings_panel.page = crate::settings_pages::SettingsPageId::from_str("runtimes");
+        let mut discovery = State::default();
+        crate::agents_section::scene(&mut discovery);
+        s.settings_panel.agents = discovery.settings_panel.agents.take().map(|mut found| {
+            found.retain(|a| a.id == "codex" || a.id == "claude");
+            found
+        });
     });
     settle(&mut rt);
     rt
@@ -265,8 +297,13 @@ fn this_machine_s_row_names_the_machine_and_says_what_uses_it() {
     assert_eq!(this_sign_in(machine_words(Some("win32"))), "This PC's sign-in");
     let max = "account_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     let mut s = State::default();
+    s.settings_panel.open = true;
+    s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Runtimes);
+    let mut mounted = State::default();
+    crate::agents_section::scene(&mut mounted);
+    s.settings_panel.agents = mounted.settings_panel.agents.take();
     s.agent_accounts.accounts = vec![Account { id: max.into(), agent: Agent::Claude, name: "Max".into(), state: AccountState::Ready }];
-    let mut rt = Runtime::new(s, |s, _| agent_block(s, &crate::look::controls::Look::new(true), Agent::Claude, "Claude Code accounts"),
+    let mut rt = Runtime::new(s, |s, _| agent_block(s, &crate::look::controls::Look::new(true), Agent::Claude),
         (1000.0, 850.0), Env::new(true, 1.0));
     rt.frame(0.0);
     let own = text_in(&rt, "account-this-computer-claude");
@@ -289,7 +326,10 @@ fn an_agent_that_is_not_installed_has_no_accounts_card() {
     let root = scratch("accounts-installed");
     let added = Accounts::new(&root, Arc::new(|_, _, _, _| Ok(Box::new(|| {}) as Cancel)), Box::new(|| None), Box::new(|_, _| false));
     let mut rt = agents_page(&root, added);
-    assert!(rt.find("accounts-claude").is_some() && rt.find("accounts-codex").is_some(), "before the agents are known, both");
+    // Screens.tsx:2444–2445 only mounts accounts under an installed runtime row.
+    rt.update(|s, _| s.settings_panel.agents = None);
+    settle(&mut rt);
+    assert!(rt.find("accounts-claude").is_none() && rt.find("accounts-codex").is_none(), "before installed agents are known, no account row");
     let found = |id: &str, installed: bool| locust_core::agents::Found {
         id: id.into(),
         display_name: id.into(),
@@ -391,6 +431,11 @@ fn the_accounts_scenes_draw_every_state_on_screen_in_both_themes() {
     }
     for (light, scene_fn) in [(false, scene as fn(&mut State)), (true, light_scene)] {
         let mut s = State::default();
+    s.settings_panel.open = true;
+    s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Runtimes);
+    let mut mounted = State::default();
+    crate::agents_section::scene(&mut mounted);
+    s.settings_panel.agents = mounted.settings_panel.agents.take();
         scene_fn(&mut s);
         assert!(!light || s.appearance == Some(false), "the light scene is light");
         // The headless window's size (main.rs, `placement` when headless).
