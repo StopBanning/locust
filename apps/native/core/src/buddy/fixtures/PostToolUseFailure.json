@@ -1,0 +1,20 @@
+{
+  "session_id": "73e2db6a-dafc-481f-a47c-678ece34612d",
+  "transcript_path": "/Users/someone/.claude/projects/-Users-someone-now-coding/73e2db6a-dafc-481f-a47c-678ece34612d.jsonl",
+  "cwd": "/Users/someone/now-coding",
+  "prompt_id": "070d8a8e-d696-4545-af67-988558899ae2",
+  "permission_mode": "auto",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PostToolUseFailure",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "ls /definitely-not-here-buddy",
+    "description": "List the requested path to check it exists"
+  },
+  "tool_use_id": "toolu_019RMhRdGHqpXpX1EHvCaTaS",
+  "error": "Exit code 1\nls: /definitely-not-here-buddy: No such file or directory",
+  "is_interrupt": false,
+  "duration_ms": 54
+}

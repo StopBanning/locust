@@ -236,7 +236,10 @@ impl ViewTransform {
         let dy = (p[1] - cy) * self.pose.sy;
         let yaw_scale = self.pose.yaw.cos().clamp(0.45, 1.0);
         let pitch_scale = self.pose.pitch.cos().clamp(0.55, 1.0);
-        let (sin_r, cos_r) = (self.pose.roll + self.pose.whirl_angle).sin_cos();
+        // The roll alone turns the body. bot-avatars spends `whirlAngle` on the whirl's streaks drawn round the face
+        // (`Qa`, only while `whirl` shows), never on the body: adding it here spun the whole ghost 360° on every
+        // working flip and waiting jump (Colin, 2 Dec: "I don't ever see him do 360 no scopes in the Locust app").
+        let (sin_r, cos_r) = self.pose.roll.sin_cos();
         let x0 = dx * yaw_scale;
         let y0 = dy * pitch_scale;
         let rx = x0 * cos_r - y0 * sin_r;

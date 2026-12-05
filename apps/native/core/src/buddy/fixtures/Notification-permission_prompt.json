@@ -1,0 +1,10 @@
+{
+  "session_id": "0e305b21-001a-408f-b36b-034a4046e66a",
+  "transcript_path": "/Users/someone/.claude/projects/-Users-someone-now-coding/0e305b21-001a-408f-b36b-034a4046e66a.jsonl",
+  "cwd": "/Users/someone/now-coding",
+  "scratchpad_dir": "/private/tmp/claude-501/-Users-someone-now-coding/0e305b21-001a-408f-b36b-034a4046e66a/scratchpad",
+  "prompt_id": "91fe2959-7d34-415e-9993-7297bdc628a8",
+  "hook_event_name": "Notification",
+  "message": "Claude needs your permission",
+  "notification_type": "permission_prompt"
+}

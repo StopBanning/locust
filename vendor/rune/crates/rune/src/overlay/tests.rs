@@ -672,3 +672,34 @@ fn a_timer_frame_that_changes_nothing_on_screen_draws_nothing() {
 
 
 include!("more_tests.rs");
+
+/// An overlay holding a looping node, with the given key policy.
+fn looping_overlay(name: &'static str, keys: KeyPolicy) -> Overlay<u32> {
+    fn view(_: &u32, _: &mut Cx<u32>) -> El {
+        crate::el().child(crate::el().key("bob").size(20.0, 20.0).looping(crate::LoopSpec::slide(3.8, [0.0, 0.0], [0.0, -0.06])))
+    }
+    let app = AppSpec::new(name, (100.0, 50.0), || 0, view);
+    let (mut overlay, _) = Overlay::new(OverlaySpec::new(name, app.size, view).options(OverlayOptions { keys, ..Default::default() }), 0, &app);
+    overlay.rt.wall_start = None;
+    overlay
+}
+
+#[test]
+fn an_overlay_that_never_takes_focus_keeps_its_loops_running_when_told_it_lost_focus() {
+    // Locust Buddy's overlay is never key, so macOS reports it unfocused; that once froze its float for good.
+    let mut overlay = looping_overlay("never-key-loop", KeyPolicy::None);
+    let t0 = Instant::now();
+    present(&mut overlay, t0);
+    overlay.focus_changed(false);
+    present(&mut overlay, t0 + FRAME);
+    present(&mut overlay, t0 + FRAME * 2);
+    assert!(overlay.rt.animating, "a never-key overlay's loop still asks for frames");
+    // Control: an overlay that can take keys, once blurred, is behind another app's window and its loop stands still.
+    let mut overlay = looping_overlay("on-demand-loop", KeyPolicy::OnDemand);
+    present(&mut overlay, t0);
+    assert!(overlay.rt.animating, "control: focused, it loops");
+    overlay.focus_changed(false);
+    present(&mut overlay, t0 + FRAME);
+    present(&mut overlay, t0 + FRAME * 2);
+    assert!(!overlay.rt.animating, "blurred, an on-demand overlay's loop stops");
+}

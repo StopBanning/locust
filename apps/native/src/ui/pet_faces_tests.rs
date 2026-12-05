@@ -25,7 +25,7 @@ fn with_sheet(sheet: Option<()>) -> State {
             let cache = rune::ImageCache::new(Arc::new(|| {}));
             let rgba = vec![200u8; 16 * 22 * 4];
             let cells = cut_sheet(16, 22, &rgba, 11).into_iter().map(|(at, w, h, px)| (at, cache.rgba(w, h, px))).collect();
-            Sheet::Ready { cells, rows: 11, puppet: None }
+            Sheet::Ready { cells, rows: 11, tweens: 1, puppet: None }
         }
         None => Sheet::Missing,
     };
@@ -116,4 +116,30 @@ fn a_sheet_is_cut_eight_across_and_its_rows_down() {
     let (at, w, h, px) = &cells[8 + 3];
     assert_eq!((*at, *w, *h), ((1, 3), 2, 2));
     assert_eq!(px, &vec![6, 2, 0, 255, 7, 2, 0, 255, 6, 3, 0, 255, 7, 3, 0, 255]);
+}
+
+// A version 2 sheet three times as wide is cut 24 across where something plays, and only the format's 8 drawings on the
+// rows nothing plays through (its walks and head turns), so the fuller sheet costs no more than it is used for.
+#[test]
+fn a_sheet_with_in_betweens_is_cut_24_across_where_it_plays() {
+    let (width, height) = (4608u32, 2288u32);
+    let mut rgba = vec![0u8; (width * height * 4) as usize];
+    // Mark each cell's top-left pixel with its column.
+    for row in 0..11u32 {
+        for col in 0..24u32 {
+            let at = (((row * 208) * width + col * 192) * 4) as usize;
+            rgba[at] = col as u8;
+            rgba[at + 1] = row as u8;
+        }
+    }
+    assert_eq!(sheet_tweens(width, height, 11), 3);
+    let cells = cut_sheet(width, height, &rgba, 11);
+    assert_eq!(cells.len(), 7 * 24 + 4 * 8);
+    let find = |row: u32, col: u32| cells.iter().find(|(at, ..)| *at == (row, col));
+    let (_, w, h, px) = find(7, 17).expect("running's 18th drawing");
+    assert_eq!((*w, *h, px[0], px[1]), (192, 208, 17, 7));
+    assert!(find(9, 4).is_none() && find(9, 6).is_some(), "a head turn keeps only the format's own drawings");
+    // Today's sheet is cut as it always was.
+    assert_eq!(sheet_tweens(1536, 2288, 11), 1);
+    assert_eq!(cut_sheet(16, 22, &vec![0u8; 16 * 22 * 4], 11).len(), 88);
 }

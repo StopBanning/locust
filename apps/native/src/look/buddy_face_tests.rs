@@ -164,6 +164,7 @@ fn another_pet_does_not_use_the_buddy_screen_table() {
         Sheet::Ready {
             cells,
             rows: 9,
+            tweens: 1,
             puppet: None,
         },
     );
