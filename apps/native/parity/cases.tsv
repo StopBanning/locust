@@ -7,9 +7,9 @@ apps/desktop/src/main/a-bang-refuses-a-folder-from-the-window.test.ts	refuses a 
 apps/desktop/src/main/a-bang-refuses-a-folder-from-the-window.test.ts	is not a way for a routine, a link, or another app to run a command	yes
 apps/desktop/src/main/a-bang-refuses-a-folder-from-the-window.test.ts	opens a commands folder the host names, never one the window names	yes
 apps/desktop/src/main/a-bang-runs-in-the-conversations-folder.test.ts	runs in the conversation folder, in the terminal panel's default shell, not a path the window sent	yes
-apps/desktop/src/main/a-bang-runs-in-the-conversations-folder.test.ts	does not run when the organization turns the terminal off	no
+apps/desktop/src/main/a-bang-runs-in-the-conversations-folder.test.ts	does not run when the organization turns the terminal off	yes
 apps/desktop/src/main/a-bang-runs-in-the-conversations-folder.test.ts	stops a command that is still running	yes
-apps/desktop/src/main/a-bang-runs-in-the-conversations-folder.test.ts	stops everything the command started, and the shell itself only when that fails	no
+apps/desktop/src/main/a-bang-runs-in-the-conversations-folder.test.ts	stops everything the command started, and the shell itself only when that fails	yes
 apps/desktop/src/main/a-bang-runs-in-the-conversations-folder.test.ts	lists a nested command and runs a global bang at once	yes
 apps/desktop/src/main/a-bang-runs-in-the-conversations-folder.test.ts	waits for a yes before a project command runs a bang, then remembers the folder	yes
 apps/desktop/src/main/a-beta-can-report-itself.test.ts	does not roll a file that does not exist yet	yes
