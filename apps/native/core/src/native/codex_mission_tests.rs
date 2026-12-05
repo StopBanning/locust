@@ -1533,6 +1533,72 @@ fn a_read_only_runs_note_reads_no_folder() {
     assert!(!said.contains("read the folder"), "{said}");
 }
 
+// case: says the runtime is setting itself up when its start will, and times it as the start
+#[test]
+fn a_start_the_runtime_sets_itself_up_for_says_so_and_is_timed_as_starting_it() {
+    // codex-mission.test.ts:4169-4180 on main: Electron's `setsItselfUp` is injected for codex, and the phases said are
+    // first-setup, briefing, reading-folder, first-setup. Native says the phase through the ledger's live line, which
+    // the window reads from disk: the folder is read first ("Reading the folder"), then the runtime is being started.
+    let t = Temp::new();
+    fs::write(t.0.join("work/commands-reply.json"), json!({"text": "Done.", "status": "completed"}).to_string()).unwrap();
+    let _hook = hooks::install(t.store(), codex_commands_hook(&t));
+    // Live line once the folder is read and the runtime is being started, before it has said anything.
+    let line_while_starting = |t: &Temp| -> (String, String, String) {
+        let (at_folder, folder_read) = std::sync::mpsc::channel();
+        let (go_on, release_folder) = std::sync::mpsc::channel::<()>();
+        *crate::invariants::lock(&hooks::ON_BEFORE_CHECKPOINT) = Some(Box::new(move || {
+            if at_folder.send(()).is_ok() {
+                let _ = release_folder.recv();
+            }
+        }));
+        let (at_start, starting) = std::sync::mpsc::channel();
+        let (let_start, release_start) = std::sync::mpsc::channel::<()>();
+        *crate::invariants::lock(&hooks::ON_BEFORE_RUNTIME) = Some(Box::new(move || {
+            if at_start.send(()).is_ok() {
+                let _ = release_start.recv();
+            }
+        }));
+        let mut writing = job(t, None, "Say done.");
+        writing.teammate.runs_in = "approve-each".into();
+        let started = send(writing).unwrap();
+        let mut reader = session(t.electron().join("mission-ledger"), started.conversation_id.clone());
+        folder_read.recv_timeout(crate::load_waits::UNDER_LOAD).unwrap();
+        let reading = reader.poll().unwrap().live.unwrap().label;
+        go_on.send(()).unwrap();
+        starting.recv_timeout(crate::load_waits::UNDER_LOAD).unwrap();
+        let path = path_of(t, &started.conversation_id);
+        assert!(kinds(&path).iter().all(|k| k != "run.started"), "the runtime has not said anything yet");
+        let booting = reader.poll().unwrap().live.unwrap().label;
+        let_start.send(()).unwrap();
+        finished(&started.conversation_id);
+        let (_, note) = start_timing_note(&records(&path));
+        assert!(!path.with_extension("first-setup").exists(), "said only while it starts");
+        (reading, booting, note["payload"]["message"].as_str().unwrap().to_owned())
+    };
+
+    *crate::invariants::lock(&hooks::SETS_ITSELF_UP) = Some(|runtime| runtime == "codex");
+    let (reading, booting, said) = line_while_starting(&t);
+    assert_eq!(reading, "Reading the folder");
+    assert_eq!(booting, "Setting up Codex for its first start, about a minute and a half");
+    // Timed as the start it is: the note still names the runtime's own boot.
+    assert!(said.contains("; Codex took ") && said.ends_with(" to say it had started."), "{said}");
+
+    // A runtime that does not set itself up on this start is only being started.
+    *crate::invariants::lock(&hooks::SETS_ITSELF_UP) = Some(|runtime| runtime == "opencode");
+    let (_, booting, _) = line_while_starting(&t);
+    assert_eq!(booting, "Starting Codex");
+}
+
+#[test]
+fn opencode_1_sets_itself_up_only_before_its_first_start_has_run_here() {
+    // index.ts:2960: OpenCode, major version 1, and the first-start install still to run.
+    assert!(crate::start_timing::sets_itself_up("opencode", Some("1.2.3"), || true));
+    assert!(!crate::start_timing::sets_itself_up("opencode", Some("1.2.3"), || false));
+    assert!(!crate::start_timing::sets_itself_up("opencode", Some("2.0.0"), || true));
+    assert!(!crate::start_timing::sets_itself_up("opencode", None, || true));
+    assert!(!crate::start_timing::sets_itself_up("codex", Some("1.0.0"), || true));
+}
+
 // ---- a-resumed-session-is-told-only-what-changed.test.ts: through the mission service (A2.5) ----
 #[test]
 fn briefs_a_resumed_turn_with_what_changed_and_in_full_again_after_the_session_compacted() {

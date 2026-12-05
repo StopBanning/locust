@@ -1939,7 +1939,7 @@ apps/desktop/src/main/codex-mission.test.ts	is refused in words, before anything
 apps/desktop/src/main/codex-mission.test.ts	changes nothing for any other OpenCode model	yes
 apps/desktop/src/main/codex-mission.test.ts	is still said to have changed on disk, on the runtime's own row, with no patch	yes
 apps/desktop/src/main/codex-mission.test.ts	says looking, briefing, reading the folder and starting, in that order, and the end writes the note	yes
-apps/desktop/src/main/codex-mission.test.ts	says the runtime is setting itself up when its start will, and times it as the start	no
+apps/desktop/src/main/codex-mission.test.ts	says the runtime is setting itself up when its start will, and times it as the start	yes
 apps/desktop/src/main/codex-mission.test.ts	reads no folder for a read-only start, and says so by leaving the phase out	yes
 apps/desktop/src/main/codex-mission.test.ts	replays the same paced answer with fewer durable appends and sends while keeping every fragment	yes
 apps/desktop/src/main/codex-mission.test.ts	reads and normalizes while an append is on the disk, and writes what arrived in one append when it lands	no

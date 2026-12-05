@@ -107,6 +107,31 @@ pub fn supported(t: &Teammate) -> bool {
     ) && t.runs_in != IN_LOCUST
 }
 
+/// The OpenCode CLI a run's command starts: the version discovery named, else 2 for the ACP protocol.
+fn opencode_cli_version(command: &std::process::Command) -> Option<String> {
+    command
+        .get_envs()
+        .find(|(k, _)| *k == "LOCUST_NATIVE_OPENCODE_VERSION")
+        .and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
+        .or_else(|| crate::runtime::opencode::uses_acp(command).then(|| "2.0.0".to_owned()))
+}
+
+/// Electron's `setsItselfUp` for this start (codex-mission.ts:1762, index.ts:2960): OpenCode 1 before its first-start
+/// install has run here. In tests, only what the test says (`hooks::SETS_ITSELF_UP`).
+fn turn_sets_itself_up(runtime: &str, command: &std::process::Command) -> bool {
+    #[cfg(any(test, feature = "test-hooks"))]
+    {
+        let _ = command;
+        crate::invariants::lock(&hooks::SETS_ITSELF_UP).is_some_and(|says| says(runtime))
+    }
+    #[cfg(not(any(test, feature = "test-hooks")))]
+    {
+        crate::start_timing::sets_itself_up(runtime, opencode_cli_version(command).as_deref(), || {
+            crate::opencode_first_start::shared().will_set_up()
+        })
+    }
+}
+
 // ---- test hooks: one place, compiled only into tests (and the window's tests, through the test-hooks feature) -------------------------------------------------------------
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod hooks {
@@ -127,6 +152,12 @@ pub mod hooks {
     pub static ON_AFTER_DISK: Mutex<Option<Box<dyn FnOnce() + std::marker::Send>>> = Mutex::new(None);
     #[cfg(test)]
     pub(super) static ON_BEFORE_CHECKPOINT: Mutex<Option<Box<dyn FnOnce() + std::marker::Send>>> = Mutex::new(None);
+    /// Fired once on the turn's thread after the start is timed as starting the runtime, before the runtime is run.
+    #[cfg(test)]
+    pub(super) static ON_BEFORE_RUNTIME: Mutex<Option<Box<dyn FnOnce() + std::marker::Send>>> = Mutex::new(None);
+    /// Which runtimes set themselves up on their first start, while set (Electron's injected `setsItselfUp`). Unset,
+    /// none does: a test never reads this machine's OpenCode folder.
+    pub static SETS_ITSELF_UP: Mutex<Option<fn(&str) -> bool>> = Mutex::new(None);
     /// What a start's readiness is asked through while a test holds the engine. None: the fake stands in for the
     /// runtime, and nothing is asked.
     pub static READINESS: Mutex<Option<Arc<crate::agents::StartReadiness>>> = Mutex::new(None);
@@ -146,6 +177,7 @@ pub mod hooks {
         super::reset_relay_state();
         crate::runtime::opencode_config::FAIL_V2_GUARD.with(|f| f.set(false));
         *crate::invariants::lock(&STATE) = (Some(store), command);
+        *crate::invariants::lock(&SETS_ITSELF_UP) = None;
         *crate::invariants::lock(&READINESS) = None;
         *crate::invariants::lock(&ON_AFTER_DISK) = None;
         *crate::invariants::lock(&BEFORE_CARRY_ON) = None;
@@ -169,6 +201,7 @@ pub mod hooks {
             super::reset_relay_state();
             crate::runtime::opencode_config::FAIL_V2_GUARD.with(|f| f.set(false));
             *crate::invariants::lock(&STATE) = (None, None);
+            *crate::invariants::lock(&SETS_ITSELF_UP) = None;
             *crate::invariants::lock(&READINESS) = None;
             *crate::invariants::lock(&ON_AFTER_DISK) = None;
             *crate::invariants::lock(&BEFORE_CARRY_ON) = None;
@@ -3799,12 +3832,7 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
         extra[crate::auto_compact::SETTING] = crate::auto_compact::snapshot(auto_compact);
     }
     if runtime_name == "opencode" {
-        let cli_version = command
-            .get_envs()
-            .find(|(k, _)| *k == "LOCUST_NATIVE_OPENCODE_VERSION")
-            .and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
-            .or_else(|| crate::runtime::opencode::uses_acp(&command).then(|| "2.0.0".to_owned()));
-        if let Some(version) = cli_version {
+        if let Some(version) = opencode_cli_version(&command) {
             extra["cliVersion"] = json!(version);
         }
     }
@@ -3961,6 +3989,10 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
     // Publish the phase before handing the turn back to the window, and keep it through both folder reads.
     let reads_folder = check_mode.sandbox() != "read-only";
     let reading_folder = reads_folder.then(|| crate::start_timing::ReadingFolder::begin(&memory_store, &memory_id)).flatten();
+    // A runtime that sets itself up on this start says so once it is being started, for as long as it says nothing.
+    let first_setup = turn_sets_itself_up(runtime_name, &command)
+        .then(|| crate::start_timing::FirstSetup::begin(&memory_store, &memory_id))
+        .flatten();
     // Counted before the spawn, so a test's guard can never look between the spawn and the count.
     #[cfg(any(test, feature = "test-hooks"))]
     let counted = TurnThread::begin();
@@ -4003,6 +4035,13 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
             drop(reading_folder);
             clock.mark(crate::start_timing::Phase::StartingRuntime);
             let timing_runtime = crate::engine::runtime_name(&runtime_owned).to_owned();
+            #[cfg(test)]
+            {
+                let hook = crate::invariants::lock(&hooks::ON_BEFORE_RUNTIME).take();
+                if let Some(hook) = hook {
+                    hook();
+                }
+            }
             run_turn(
                 writer,
                 command,
@@ -4018,6 +4057,7 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
                 codex_home,
                 slash_command,
             );
+            drop(first_setup);
             cursor_guard.end();
             // The run's process has exited: leave ACTIVE before taking the after-snapshot or firing the relay,
             // so a relayed reply or a run started while the disk is still being read is not marked as sharing the folder.
