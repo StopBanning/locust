@@ -120,6 +120,7 @@ fn the_control_puts_the_thumb_on_its_level() {
     assert!((thumb[0] - track[0] - want).abs() < 0.01, "thumb at {} of the track, want {want}", thumb[0] - track[0]);
 }
 
+// case: has ONE thumb, and it is the liquid (Colin, 2026-09-26: "we gotta pick one")
 #[test]
 fn the_control_has_one_thumb_and_no_drop() {
     let rt = draw(&FIVE, "max");
@@ -173,6 +174,7 @@ fn the_control_offers_the_fast_variant_as_a_switch_where_the_model_has_one_and_s
 
 // --- the-effort-thumb-is-claude-codes-shape.test.ts
 
+// case: is Claude Code's: a white rounded rectangle, 16 x 20, 4px corners -- painted by the liquid
 #[test]
 fn the_thumb_is_claude_codes_a_white_rounded_rectangle_16_by_20_with_4px_corners() {
     for dark in [true, false] {
@@ -192,6 +194,7 @@ fn the_thumb_fills_the_tracks_height_as_claude_codes_does() {
     assert_eq!(rect(&rt, "effort-thumb")[3], rect(&rt, "effort-scale")[3]);
 }
 
+// case: is ONE thing (Colin, 2026-09-26: "a rectangle with no gooey with a gooey circle behind it, we gotta pick one")
 #[test]
 fn the_thumb_is_one_thing_nothing_else_paints_it() {
     let rt = draw(&FIVE, "medium");
@@ -207,6 +210,7 @@ fn the_thumb_is_one_thing_nothing_else_paints_it() {
     assert!(others.is_empty(), "{others:?}");
 }
 
+// case: sits on a fill that shows, as Claude Code's does
 #[test]
 fn the_thumb_sits_on_a_fill_that_shows_as_claude_codes_does() {
     for dark in [true, false] {
@@ -246,6 +250,7 @@ fn the_track_takes_the_pointer_and_picks_as_the_held_thumb_crosses_each_stop() {
     assert!((thumb[0] - track[0] - (stop_position(3, 5) - THUMB_WIDTH / 2.0)).abs() < 0.01);
 }
 
+// case: does not start a scroll or a selection with a drag
 #[test]
 fn the_track_does_not_start_a_selection_with_a_drag() {
     let mut rt = draw(&FIVE, "low");
@@ -403,4 +408,99 @@ fn cursor_note_has_a_hairline_before_its_eight_points_of_padding() {
     assert_eq!(text.rect[1] - foot.rect[1], 9.0);
     assert_eq!(foot.rect[1] + foot.rect[3] - text.rect[1] - text.rect[3], 8.0);
     assert_eq!(text.text.as_deref(), Some("Cursor puts the effort in the model name."));
+}
+
+// Chromium 152, actual EffortSlider.tsx and liquid-gooey 0.2.1: measured in the
+// picker track at rest and 16 ms after pressing at track x=97. SVG has one
+// body: [5,0,16,20] at rest; [20.89,1.63,20.8,16.74] at the first moving frame.
+// Compare the rendered white silhouette, not the unchanged input's target box.
+// case: leaves no tail (Colin, 2026-09-26: "if you cant make the main asset gooey thats fine but no tail")
+#[test]
+fn the_mounted_thumb_stretches_after_a_press_without_a_second_cap_or_tail() {
+    use rune::text::pixel_compare::Image;
+    use std::path::Path;
+    const NAME: &str = "effort_slider::tests::the_mounted_thumb_stretches_after_a_press_without_a_second_cap_or_tail";
+    if let (Ok(dir), Ok(theme), Ok(phase)) = (
+        std::env::var("LOCUST_LIQUID_SLIDER_DIR"),
+        std::env::var("LOCUST_LIQUID_SLIDER_THEME"),
+        std::env::var("LOCUST_LIQUID_SLIDER_PHASE"),
+    ) {
+        let dir = Path::new(&dir);
+        let out = dir.join(format!("{theme}-{phase}.png"));
+        let tree = out.with_extension("json");
+        let script = dir.join(format!("{theme}-pointer.json"));
+        let spec = rune::tooling::AppSpec { fonts: crate::look::FONTS, families: crate::look::FAMILIES,
+            ..rune::tooling::AppSpec::new("Liquid effort", (460.0, 240.0), State::default, |s, cx| {
+                let look = crate::look::controls::Look::new(cx.system_dark());
+                let select: PickLevel = Rc::new(|s, level| {
+                    s.picks.insert(T.into(), TurnPick { model: "haiku".into(), effort: Some(level), runtime: None, account: None });
+                });
+                col().w_full().h_full().pt(70.0).px(44.0).fill(look.c("bg-app"))
+                    .child(effort_panel(s, &look, &levels(&FIVE), picked(s).as_deref(), "claude", select))
+            })
+        };
+        let app = rune::App::new(spec).srgb_blend(true).font_smoothing(crate::look::type_::SMOOTHING);
+        let time = match phase.as_str() { "rest" => "0", "down" => "0.192", "held" => "0.24", "release" => "0.352", _ => "1" };
+        let mut args = vec!["--snap", out.to_str().unwrap(), "--tree", tree.to_str().unwrap(), "--theme", &theme, "--at", time, "--scale", "1"];
+        if phase != "rest" { args.extend(["--script", script.to_str().unwrap(), "--fps", "62.5"]); }
+        rune::tooling::headless(app, rune::tooling::Args::parse_from(args.into_iter().map(str::to_owned).collect()));
+        return;
+    }
+    let review = std::env::var_os("LOCUST_KEEP_LIQUID_REVIEW").map(std::path::PathBuf::from);
+    let dir = review.clone().unwrap_or_else(|| std::env::temp_dir().join(format!("locust-liquid-thumb-{}", std::process::id())));
+    std::fs::create_dir_all(&dir).unwrap();
+    for theme in ["dark", "light"] {
+        let run = |phase: &str| {
+            let result = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", NAME])
+                .env("LOCUST_LIQUID_SLIDER_DIR", &dir).env("LOCUST_LIQUID_SLIDER_THEME", theme)
+                .env("LOCUST_LIQUID_SLIDER_PHASE", phase).output().unwrap();
+            assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+            let img = Image::read_png(&dir.join(format!("{theme}-{phase}.png"))).unwrap();
+            let tree: Value = serde_json::from_slice(&std::fs::read(dir.join(format!("{theme}-{phase}.json"))).unwrap()).unwrap();
+            (img, tree)
+        };
+        let (rest, tree) = run("rest");
+        let scale = tree["elements"].as_array().unwrap().iter()
+            .find(|n| n["key"] == "effort-scale").expect("actual range in the tree");
+        let bounds = scale["rect"].as_array().expect("track box");
+        let x = bounds[0].as_f64().unwrap();
+        let y = bounds[1].as_f64().unwrap();
+        let press = x + 97.0;
+        std::fs::write(dir.join(format!("{theme}-pointer.json")), serde_json::json!([
+            {"t": 0.191, "type": "down", "x": press, "y": y + 10.0},
+            {"t": 0.303, "type": "up", "x": press, "y": y + 10.0},
+        ]).to_string()).unwrap();
+        let white = |img: &Image| {
+            let mut points = vec![];
+            for i in 0..216 {
+                for j in -2..23 {
+                    let px = ((y.floor() as i32 + j) as u32 * img.width + x as u32 + i as u32) as usize * 3;
+                    if img.rgb[px..px+3].iter().all(|c| *c >= 250) { points.push((i, j)); }
+                }
+            }
+            assert!(points.len() > 250, "the visible white thumb must not be lost");
+            [points.iter().map(|p| p.0).min().unwrap(), points.iter().map(|p| p.1).min().unwrap(),
+                points.iter().map(|p| p.0).max().unwrap(), points.iter().map(|p| p.1).max().unwrap()]
+        };
+        let (down, _) = run("down");
+        let (held, _) = run("held");
+        let (_, release) = run("release");
+        let find = |key: &str| release["elements"].as_array().unwrap().iter()
+            .find(|n| n["key"] == key).unwrap()["rect"].clone();
+        let release_fill = find("effort-fill")[2].as_f64().unwrap();
+        let release_x = find("effort-thumb")[0].as_f64().unwrap() - x + 8.0;
+        assert!((100.0..107.5).contains(&release_fill), "{theme}: release eases the fill, found {release_fill}");
+        assert!((release_x - release_fill).abs() < 1.0, "{theme}: the thumb target and fill ease together");
+        let (up, _) = run("up");
+        let [a, _, b, _] = white(&rest);
+        assert_eq!((a, b), (5, 20), "one thumb at the low stop");
+        let [a, u, b, d] = white(&down);
+        assert!((20..=22).contains(&a) && (40..=43).contains(&b), "{theme}: first liquid frame {a}..{b}");
+        assert!((16..=18).contains(&(d - u + 1)), "{theme}: first liquid frame squash {u}..{d}");
+        let [a, _, b, _] = white(&held);
+        assert!((64..=69).contains(&a) && (85..=90).contains(&b), "{theme}: spring eases toward the pointer, found {a}..{b}");
+        let [a, _, b, _] = white(&up);
+        assert_eq!((a, b), (100, 115), "release settles to the high stop without a second source");
+    }
+    if review.is_none() { std::fs::remove_dir_all(&dir).unwrap(); }
 }

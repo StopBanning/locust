@@ -7,12 +7,11 @@
 //! stop changes; letting go settles it on that stop. The track is also the keyboard's control (a slider: arrows step a
 //! level, Home and End go to the ends). A model with fast variants gets the Fast variant switch under it.
 //!
-//! Not drawn: the library's gooey squash and stretch (Rune has no goo filter); the thumb is the plain rounded
-//! rectangle Claude Code draws at rest.
+//! The thumb is a single liquid surface, following liquid-gooey 0.2.1 as in Electron: no separate drop or crisp cap.
 
 use super::*;
 use locust_core::effort_levels::{
-    EFFORT_TRACK_WIDTH, THUMB_RADIUS, THUMB_WIDTH, TRACK_HEIGHT, effort_description, effort_footer, effort_name,
+    EFFORT_TRACK_WIDTH, MOVE, THUMB_RADIUS, THUMB_WIDTH, TRACK_HEIGHT, effort_description, effort_footer, effort_name,
     effort_scale, held_at, join_effort, nearest_stop, split_effort, stop_position,
 };
 use std::rc::Rc;
@@ -88,13 +87,20 @@ pub(crate) fn effort_panel(
         .child(text("Faster").font(l.ty.body.lh(l.ty.body.size * type_::LEADING)).color(l.c("text-muted")))
         .child(text("Smarter").font(l.ty.body.lh(l.ty.body.size * type_::LEADING)).color(l.c("text-muted")));
 
+    // shell.css:18389–18398,18446–18459. While held the target and fill follow the
+    // pointer; only the liquid follows on its own spring. Release and keys ease
+    // the target and the fill before the spring sees those poses.
+    let track_curve = if held.is_some() { rune::Curve::Instant }
+        else { rune::Curve::tween(0.32, rune::Easing::cubic(0.22, 1.0, 0.36, 1.0)) };
+    let track_motion = rune::Anim::new(track_curve);
+    let track_motion = rune::Anim { blend: rune::Blend::Merge, ..track_motion };
     // The track, the fill up to the thumb, a dot at every stop, the thumb.
     let mut scale_el = el()
         .key("effort-scale")
         .w(EFFORT_TRACK_WIDTH)
         .h(TRACK_HEIGHT)
         .child(el().key("effort-track").absolute(0.0, 0.0).w(EFFORT_TRACK_WIDTH).h(TRACK_HEIGHT).radius(TRACK_HEIGHT / 2.0).fill(l.c("effort-track")))
-        .child(el().key("effort-fill").absolute(0.0, 0.0).w(x).h(TRACK_HEIGHT).radius(TRACK_HEIGHT / 2.0).fill(l.c("effort-fill")));
+        .child(el().key("effort-fill").absolute(0.0, 0.0).w(x).h(TRACK_HEIGHT).layout_motion(track_motion).radius(TRACK_HEIGHT / 2.0).fill(l.c("effort-fill")));
     for stop in 0..count {
         let passed = stop <= shown;
         scale_el = scale_el.child(
@@ -109,9 +115,14 @@ pub(crate) fn effort_panel(
     let mut thumb = el()
         .key("effort-thumb")
         .absolute(x - THUMB_WIDTH / 2.0, 0.0)
+        .layout_motion(track_motion)
         .size(THUMB_WIDTH, TRACK_HEIGHT)
         .radius(THUMB_RADIUS)
         .fill(l.c("effort-thumb"))
+        // EffortSlider.tsx:89,94,230–246. Still one source: trail and waviness are both zero.
+        .liquid_move(rune::LiquidMove {
+            springiness: MOVE.springiness, wobble: MOVE.wobble, stretch: MOVE.stretch, blur: 3.0, contrast: 20.0,
+        })
         .a11y_hidden();
     for shadow in l.t.shadows("effort-thumb-shadow").into_iter().chain(l.t.shadows("effort-thumb-lift")) {
         thumb = thumb.box_shadow(shadow);
