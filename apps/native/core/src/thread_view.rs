@@ -241,6 +241,28 @@ pub fn live_action(title: Option<&str>, kind: &str, name: &str, command: Option<
             .flatten();
         return Some(file.map_or_else(|| "Reading a file".into(), |f| format!("Reading {}", clip(f, 40))));
     }
+    // The kinds of tool liveActionLine says in words before its default (missionView.ts:2282-2297 on 3dd0bca), by the
+    // tool's own name (`toolLooksAt`); the target is the call's own words, as for a read above.
+    let target = command.unwrap_or("").trim();
+    match crate::steps_line::tool_looks_at(name) {
+        Some("list") => {
+            let file = (target.contains(['.', '/', '\\']) && !(target.chars().any(char::is_whitespace) && !target.contains(['/', '\\'])))
+                .then(|| target.trim_matches(['"', '\'']).split(['/', '\\']).rfind(|p| !p.is_empty()))
+                .flatten();
+            return Some(file.map_or_else(|| "Listing a folder".into(), |f| format!("Listing {}", clip(f, 40))));
+        }
+        Some("glob") => return Some("Finding files".into()),
+        Some("search") => {
+            let generic = target.is_empty() || target.contains("  ") || starts_with_ing(target);
+            return Some(if generic { "Searching the files".into() } else { format!("Searching for {}", clip(target, 32)) });
+        }
+        Some("web") => return Some("Searching the web".into()),
+        Some("fetch") => return Some("Fetching a page".into()),
+        Some("plan") => return Some("Updating the plan".into()),
+        Some("wait") => return Some("Waiting for a command".into()),
+        Some("code") => return Some("Running code".into()),
+        _ => {}
+    }
     // A tool the app has words for (`toolWords(..).doing`), else the tool by its name (liveActionLine's default).
     if let Some(doing) = crate::steps_line::tool_doing(name) {
         return Some(doing);
@@ -786,3 +808,13 @@ mod thinking_is_not_a_tool_tests;
 #[cfg(test)]
 #[path = "plan_step_bare_list_tests.rs"]
 mod plan_step_bare_list_tests;
+
+/// `/^[A-Z][a-z]+ing\b/` (missionView.ts): a runtime that names its call by the model's phrase ("Searching for it").
+fn starts_with_ing(text: &str) -> bool {
+    let word: String = text.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+    let mut chars = word.chars();
+    chars.next().is_some_and(|c| c.is_ascii_uppercase())
+        && word.len() >= 5
+        && word[1..].chars().all(|c| c.is_ascii_lowercase())
+        && word.ends_with("ing")
+}

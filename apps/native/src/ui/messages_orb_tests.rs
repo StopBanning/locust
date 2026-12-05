@@ -242,13 +242,15 @@ mod mapping {
 
     // case: reading a file is searching
     #[test]
+    // The words are liveActionLine's (missionView.ts:2282-2297 on 3dd0bca): a search, a listing and the plan are said
+    // in words, not as "Using a tool"; the orb is this file's point and is unchanged.
     fn reading_a_file_is_searching() {
         for (name, words) in [
             ("read_file", "Reading a file"),
             ("view_file", "Reading a file"),
-            ("Grep", "Using a tool · Grep"),
-            ("listDirectory", "Using a tool · listDirectory"),
-            ("search", "Using a tool · search"),
+            ("Grep", "Searching the files"),
+            ("listDirectory", "Listing a folder"),
+            ("search", "Searching the files"),
         ] {
             let events = [started("t1", name, "tool_use", None)];
             assert_line(&drawn(&events, false), words, "searching");
@@ -345,7 +347,7 @@ mod mapping {
         let events = [started("t1", "todowrite", "tool_use", None)];
         assert_line(
             &drawn(&events, false),
-            "Using a tool · todowrite",
+            "Updating the plan",
             "connecting",
         );
     }

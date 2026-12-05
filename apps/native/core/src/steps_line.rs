@@ -102,7 +102,7 @@ pub fn command_looks_at(command: &str) -> Option<&'static str> {
 }
 
 /// What a tool other than a command did, by the runtime's own name for it (`toolLooksAt`).
-fn tool_looks_at(tool: &str) -> Option<&'static str> {
+pub(crate) fn tool_looks_at(tool: &str) -> Option<&'static str> {
     static WEB: OnceLock<Regex> = OnceLock::new();
     static FETCH: OnceLock<Regex> = OnceLock::new();
     static PLAN: OnceLock<Regex> = OnceLock::new();
