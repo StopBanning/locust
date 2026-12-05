@@ -1143,7 +1143,11 @@ pub(super) fn people_scene(s: &mut State) {
         {"teammateId":"codec","name":"Codec","role":"Code & Migrations","route":{"runtime":"codex","model":"gpt-6.1-sol","mode":"accept-edits","effort":"high"}},
         {"teammateId":"argon","name":"Argon","role":"Code & Migrations","route":{"runtime":"antigravity","model":"gemini-3.8-flash","mode":"auto"}},
         {"teammateId":"scout","name":"Scout","role":"Custom","route":{"runtime":"opencode","model":"opencode/deepseek-v4.1-flash-free","mode":"ask"}}
-    ],"settings":{}});
+    ],
+    // Whose each of team_scene's four conversations is, as Electron's reference gives them (scripts/electron-refs.mjs
+    // RECENT and `owners`): without them every card said Runs 0, never, and no Recent.
+    "missionOwners":{"sample-1":"scout","sample-2":"argon","sample-3":"codec","sample-4":"scout"},
+    "settings":{}});
     s.people_panel.fields = [
         "Codec",
         "Code & Migrations",
