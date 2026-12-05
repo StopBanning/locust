@@ -19,8 +19,8 @@ pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-/// The machine named in the MCP hello (Electron uses os.hostname()).
-pub(crate) fn mcp_server_info(name: &str, version: &str) -> serde_json::Value {
+/// This computer's host name (Electron's os.hostname()), when it has one.
+pub(crate) fn host_name() -> Option<String> {
     #[cfg(unix)]
     let computer = {
         let mut bytes = [0u8; 256];
@@ -31,7 +31,18 @@ pub(crate) fn mcp_server_info(name: &str, version: &str) -> serde_json::Value {
     };
     #[cfg(not(unix))]
     let computer = std::env::var("COMPUTERNAME").ok();
-    let computer = computer.as_deref().map(str::trim).filter(|name| !name.is_empty()).unwrap_or("this computer");
+    computer.map(|name| name.trim().to_owned()).filter(|name| !name.is_empty())
+}
+
+/// The machine named in the MCP hello (Electron uses os.hostname()).
+pub(crate) fn mcp_server_info(name: &str, version: &str) -> serde_json::Value {
+    let computer = host_name();
+    let computer = computer.as_deref().unwrap_or("this computer");
+    mcp_server_info_on(name, version, computer)
+}
+
+/// The MCP hello for a computer already named.
+pub(crate) fn mcp_server_info_on(name: &str, version: &str, computer: &str) -> serde_json::Value {
     serde_json::json!({
         "name": name,
         "title": format!("Locust Native (preview) on {computer}"),

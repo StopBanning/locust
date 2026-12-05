@@ -328,12 +328,15 @@ pub fn write_guard(store: &Store, v2: bool) -> io::Result<PathBuf> {
     store
         .create_new_file_in(&dir, "guard.mjs")?
         .write_all(include_bytes!("resources/locust-command-guard.mjs"))?;
-    let shared = r#"import { stoppedBecause, lookAtProcesses } from './guard.mjs';
+    // command-guard.ts fails open (an-opencode-2-teammate-keeps-the-command-guard.test.ts:105-114): a guard that
+    // cannot be loaded or that fails, or an answer with no reason, lets the command through; only a reason refuses.
+    let shared = r#"const guard = await import('./guard.mjs').catch(() => undefined);
 const check = (command,cwd,workdir) => {
- if (typeof command !== 'string') return;
- const look = () => {const seen=lookAtProcesses(); return seen === undefined ? undefined : {...seen, agent:process.pid, above:[process.pid,...seen.above]};};
- const reason=stoppedBecause(command,look,[cwd,workdir,process.cwd()]);
- if (reason !== undefined) throw new Error(reason);
+ if (typeof command !== 'string' || typeof guard?.stoppedBecause !== 'function') return;
+ const look = () => {const seen=guard.lookAtProcesses?.(); return seen === undefined ? undefined : {...seen, agent:process.pid, above:[process.pid,...seen.above]};};
+ let reason;
+ try { reason=guard.stoppedBecause(command,look,[cwd,workdir,process.cwd()]); } catch { return; }
+ if (typeof reason === 'string' && reason !== '') throw new Error(reason);
 };
 "#;
     let plugin = if v2 {

@@ -201,3 +201,45 @@ fn a_carry_on_leaves_the_teammates_own_route_as_it_was() {
     assert_eq!(carried_from(&t, "mission_plan_route")[0]["runtime"], "opencode", "the turn ran on the agent handed to");
     assert_eq!(crate::people::team(&t.store()).unwrap()["teammates"][0]["route"], before, "and the teammate's own route is unchanged");
 }
+
+// case: runs before the limit toast, which says nothing for a turn that was carried on
+#[test]
+fn says_whether_a_turn_was_carried_on_before_the_window_may_tell_of_its_limit_and_nothing_once_it_was() {
+    // main/index.ts runs 'carry on' before 'attention', and attention says nothing for a turn carried on. Here the
+    // window looks from outside: a turn that has left `running_ids` is told of only once `may_tell_of_end` says so.
+    let t = Temp::new();
+    let _g = hooks::install(t.store(), fake("failure"));
+    let roster = |plan: Value| {
+        json!({"schemaVersion": 1, "teammates": [{"teammateId": "tm_codec", "name": "Codec", "role": "Custom", "hue": "lime",
+            "createdAt": "2026-11-12T00:00:00.000Z", "folder": t.0.join("work").to_string_lossy(),
+            "route": {"runtime": "codex", "model": "synthetic-model", "mode": "ask"}}],
+            "missionOwners": {}, "settings": {"planRunsOut": plan}})
+    };
+    fs::create_dir_all(t.0.join("work")).unwrap();
+    t.store().save_json("teammates.json", &roster(json!({"runtime": "claude", "model": "sonnet", "automatic": true}))).unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let saw = Arc::clone(&seen);
+    *crate::invariants::lock(&hooks::BEFORE_CARRY_ON) = Some(Box::new(move |id: &str| {
+        let looked = (running_ids().iter().any(|r| r == id), may_tell_of_end(id));
+        crate::invariants::lock(&saw).push(looked);
+    }));
+    let ran_out = send(job(&t, None, "Synthetic prompt")).unwrap().conversation_id;
+    wait("the turn that ran out to be carried on", || !carried_from(&t, &ran_out).is_empty() && may_tell_of_end(&ran_out).is_some());
+    // Out of the running turns and not yet told: the window waits for carry on, as attention waits in Electron.
+    assert_eq!(*crate::invariants::lock(&seen), [(false, None)]);
+    assert_eq!(carried_from(&t, &ran_out)[0]["startedBy"]["for"], "plan", "it was carried on because its plan ran out");
+    assert_eq!(may_tell_of_end(&ran_out), Some(false), "a turn carried on raises no limit toast");
+    for m in carried_from(&t, &ran_out) {
+        finished(m["missionId"].as_str().unwrap());
+    }
+
+    // With no agent picked, the turn that ran out is told of once its ending has said it was not carried on.
+    t.store().save_json("teammates.json", &roster(Value::Null)).unwrap();
+    let stayed = send(job(&t, None, "Synthetic prompt")).unwrap().conversation_id;
+    finished(&stayed);
+    wait("the ending to say it was not carried on", || may_tell_of_end(&stayed).is_some());
+    assert!(carried_from(&t, &stayed).is_empty());
+    assert_eq!(may_tell_of_end(&stayed), Some(true));
+    let text = fs::read_to_string(path_of(&t, &stayed)).unwrap();
+    assert!(text.contains("quota-exhausted"), "the turn did run out of its plan: {text}");
+}

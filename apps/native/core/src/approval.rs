@@ -645,6 +645,28 @@ pub fn codex_legacy_refusal() -> Value {
     json!({"decision": {"denied": {"rejection": CODEX_LEGACY_REFUSAL_SAYS}}})
 }
 
+/// The refusal of a Codex server request Locust does not handle, in that request's own shape (codex-app-server-run.ts
+/// `codexRefusalFor`, the exec tree's packages/runtime-adapters, tested by codex-app-server-refusals.test.ts): an
+/// elicitation is declined, a permissions request grants nothing for the turn, a dynamic tool call fails with no
+/// content. Anything else, such as minting an attestation or refreshing Codex's tokens, is not answered at all: the
+/// `Err` is the JSON-RPC -32601 error's message, which the caller sends and says.
+pub fn codex_refusal_for(method: &str) -> Result<Value, String> {
+    match method {
+        "execCommandApproval" | "applyPatchApproval" => Ok(codex_legacy_refusal()),
+        "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => Ok(codex_refusal()),
+        "item/tool/requestUserInput" => Ok(json!({"answers": {}})),
+        "mcpServer/elicitation/request" => Ok(json!({"action": protocol_decision_for(&Decision::Deny)})),
+        "item/permissions/requestApproval" => Ok(json!({"permissions": {}, "scope": "turn"})),
+        "item/tool/call" => Ok(json!({"success": false, "contentItems": []})),
+        _ => Err(format!("Locust does not handle Codex's {method} request.")),
+    }
+}
+
+/// What the approval channel says of a request it could not put on a card (approval-channel.ts `refuse`).
+pub fn unrecognised_request(method: &str) -> String {
+    format!("Locust denied a request it does not recognise ({method}) because it could not say what would happen. This build is older than the runtime's protocol.")
+}
+
 /// A ToolRequestUserInputResponse with no answers supplied by the person.
 pub(super) fn codex_unanswered_questions(questions: &[Question]) -> Value {
     let answers: serde_json::Map<_, _> = questions.iter()
@@ -1005,7 +1027,7 @@ impl Channel {
         // Refused, and said out loud by the caller: an unattributed denial must not be quiet in a mode whose whole point
         // is that a person decides (approval-channel.ts).
         let Some((kind, summary, detail, cwd)) = describe_codex(method, params) else {
-            return Err(format!("Locust denied a request it does not recognise ({method}) because it could not say what would happen. This build is older than the runtime's protocol."));
+            return Err(unrecognised_request(method));
         };
         let questions = if kind == Kind::Question {
             questions_of(params)
@@ -2874,3 +2896,26 @@ mod one_path_tests;
 #[cfg(test)]
 #[path = "approval_record_bounds_tests.rs"]
 mod approval_record_bounds_tests;
+
+#[cfg(test)]
+mod codex_refusal_table_tests {
+    use super::*;
+
+    #[test]
+    fn each_unhandled_codex_request_is_refused_in_codex_refusal_fors_own_shape() {
+        // codex-app-server-run.ts `codexRefusalFor`, row by row (codex-app-server-refusals.test.ts:12-26). The window
+        // answers requestUserInput through answer_question first; this table is the fallback both share.
+        let shapes = [
+            ("item/tool/requestUserInput", json!({"answers": {}})),
+            ("mcpServer/elicitation/request", json!({"action": "decline"})),
+            ("item/permissions/requestApproval", json!({"permissions": {}, "scope": "turn"})),
+            ("item/tool/call", json!({"success": false, "contentItems": []})),
+        ];
+        for (method, shape) in shapes {
+            assert_eq!(codex_refusal_for(method), Ok(shape), "{method}");
+        }
+        for method in ["attestation/generate", "account/chatgptAuthTokens/refresh", "unknown/request"] {
+            assert_eq!(codex_refusal_for(method), Err(format!("Locust does not handle Codex's {method} request.")));
+        }
+    }
+}

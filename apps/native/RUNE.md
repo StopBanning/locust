@@ -96,6 +96,41 @@ Run Rune's tests in the copy with `cargo test -p rune --lib system_material` fro
 - Composer outlines use opt-in hover and focus-within paint. The hover ring takes no layout
   space, and a separate glow sits behind the focused edge. Existing outlines keep their behavior.
 
+- Job 74: opt-in `TextEdit::html_input_max_length` for the Electron 44.7 plain input's
+  UTF-16 insertion and selection behavior. `TextEdit::max_utf16` keeps its existing budget.
+  Tested through Locust Native's `rune_html_input_max_length` integration target.
+
+- Job 74: `El::shrink_weight` passes a numeric CSS shrink factor to Taffy without changing
+  the existing `shrink()` weight. Tested in Locust Native's `rune_flex_shrink_weight`.
+
+- Job 74: vertical textarea grip, measured against Chromium 152's native used-size behavior.
+  A mounted editor keeps the height independently of its text or focus. Verified through
+  Locust Native's rune_vertical_textarea integration target.
+
+- Job 74: opt-in CSS pretty breaking for plain paragraphs, separate from balanced headings.
+  The fitting candidates are Parley's own Unicode breaks; the non-justified score and final
+  four-line window are Chromium 152's. The same shaping is shared, not the line-break cache key.
+  Tested through Locust Native's `rune_pretty_wrap` integration and the actual setup card.
+
+- Job 74: `El::items_baseline` passes the laid-out first text baseline (with its border
+  and padding) to Taffy. Nested rows keep that baseline, decoration stays out of it,
+  and ordinary centering is unchanged. Gates through Locust Native's `rune_text_baseline`.
+
+- Job 74: horizontal linear paint clipped at the actual glyph mask, as a replacement
+  fill or as a second paint over the label. It shapes the text once and preserves the
+  ordinary precompiled shader for other frames. Per-fragment CPU/GPU layout and pixel
+  behaviour are checked through Locust Native's glyph gradient tests.
+
+- Job 74, effort slider: `El::liquid_move` paints an opt-in rounded control surface. The selected position stays in
+  layout while the surface follows a substepped spring, deforms along its horizontal velocity, filters its source mask
+  through Gaussian blur and alpha contrast, then casts shadows from that filtered boundary. The paint uses Rune's
+  streaming raster atlas, not a second thumb or a shader change for other controls. Exercised in
+  `apps/native/tests/rune_liquid_surface.rs` without building Rune's own unit suite.
+
+- Job 74, effort slider: `El::layout_motion` lets a box take a fixed CSS tween without
+  changing its descendants' motion, its paints, or how explicit transaction curves work.
+  Tested against a real window's reported box in `tests/rune_layout_curve.rs`.
+
 - Send metal (4 Dec): `El::on_focus_change`, told `true` when focus moves onto the element or into its subtree and
   `false` when it leaves, as React's `onFocus`/`onBlur` bubble. Queued from `set_focus` as `Action::FocusChange`, only
   for nodes that carry the handler; nothing else changes. Locust uses it so Tab onto Send wakes the baked metal as

@@ -227,6 +227,14 @@ impl El {
         self.vis.opacity = o;
         self
     }
+    /// Give this filled rounded rectangle a horizontal, spring-driven liquid silhouette.
+    /// The filter replaces its solid fill and outer shadows, leaving layout and input alone.
+    /// For small controls, not arbitrary subtrees; its bloom extends outside the target box.
+    pub fn liquid_move(mut self, tuning: crate::LiquidMove) -> Self {
+        self.vis.cold_mut().liquid = Some(Box::new(tuning));
+        self
+    }
+
     /// Gaussian blur of the completed subtree, in points (standard deviation). Zero has no
     /// filter cost. The renderer caps sigma at 64 device pixels; bounds grow by three sigma.
     pub fn blur(mut self, sigma: f32) -> Self {

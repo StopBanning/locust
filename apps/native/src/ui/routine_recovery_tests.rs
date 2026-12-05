@@ -123,11 +123,15 @@ fn says_a_refused_start_would_be_refused_again_not_that_the_step_before_it_never
     assert!(!said.contains("to be confirmed finished"));
 }
 
-/// In half: this checks the native shelf's schedule and Run protection. Electron also draws the
-/// recovery review itself for an unresolved dispatch; native still shows its Running heading.
+/// The card itself (RoutineRecovery.tsx:22, 93: only a running attempt draws no review), then the native shelf's
+/// schedule and Run protection.
+// case: an unresolved dispatch has the same visible protection; no optimistic next-run promise
 #[test]
 fn an_unresolved_dispatch_promises_no_next_run() {
     let dispatching = with_execution(json!({"status": "dispatching"}));
+    let (said, _) = draw(dispatching.clone(), false);
+    assert!(said.contains("Waiting for your review"), "{said}");
+    assert!(!said.contains("Running · step"), "{said}");
     let now = chrono::DateTime::parse_from_rfc3339("2026-09-08T00:00:00Z").unwrap().with_timezone(&chrono::Local);
     assert!(locust_core::routines::schedule::summary(&dispatching, now).unwrap().contains("held for review; no automatic retry"));
     let rt = recovery_shelf(dispatching);

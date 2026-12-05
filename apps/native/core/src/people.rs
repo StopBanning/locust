@@ -364,6 +364,31 @@ pub fn parsed_teammate(value: &Value) -> Option<Value> {
     Some(out)
 }
 
+/// teammate-store.ts:673-676 (managedTeammate): under the organization's monthly cap, the limit a teammate shows is the
+/// cap or its own lower amount, never none and never more. Only what is shown: the file keeps what the person wrote.
+pub fn managed_teammate(entry: &Value, policy: Option<&crate::org_policy::PolicyState>) -> Value {
+    let mut shown = entry.clone();
+    let personal = entry["monthlyLimitUsd"].as_f64().filter(|l| is_monthly_limit(&json!(l)));
+    if let Some(limit) = crate::org_policy::monthly_limit(policy, personal) {
+        shown["monthlyLimitUsd"] = json!(limit);
+    }
+    shown
+}
+
+/// The roster as the window lists it (teammate-store.ts:732-734 `list`): each record that parses, under the
+/// organization's cap.
+pub fn managed_teammates(store: &Store) -> Result<Vec<Value>, String> {
+    let file = team(store)?;
+    let policy = crate::org_policy::current();
+    Ok(file["teammates"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(parsed_teammate)
+        .map(|entry| managed_teammate(&entry, Some(&policy)))
+        .collect())
+}
+
 pub fn save_teammate(store: &Store, entry: Value) -> Result<(), String> {
     save_teammate_id(store, entry).map(|_| ())
 }
@@ -426,6 +451,24 @@ pub fn save_teammate_id(store: &Store, mut entry: Value) -> Result<String, Strin
             }
         } else if crate::native::teammate_folder(&folder_val).is_none() {
             return Err("That is not a folder Locust can use".into());
+        }
+    }
+    // teammate-store.ts:678-682 (checkLimit): under the organization's monthly cap a teammate's own limit is the cap or
+    // less, and cannot be removed. An edit that carries the stored amount unchanged sets no new limit.
+    if let Some(limit) = entry.get("monthlyLimitUsd") {
+        let state = crate::org_policy::current();
+        if let Some(cap) = state.policy.get("monthlyLimitUsd").and_then(Value::as_f64) {
+            let stored = rows
+                .iter()
+                .find(|r| !creating && r["teammateId"] == entry["teammateId"])
+                .and_then(|r| r.get("monthlyLimitUsd"));
+            if stored != Some(limit) && limit.as_f64().is_none_or(|n| n > cap) {
+                return Err(crate::org_policy::policy_refusal(
+                    &state,
+                    "monthlyLimitUsd",
+                    &format!("A teammate's monthly limit must be {cap} USD or less. It cannot be removed."),
+                ));
+            }
         }
     }
     if let Some(limit) = entry.get("monthlyLimitUsd").cloned() {
@@ -3821,3 +3864,7 @@ mod a_teammate_name_is_its_own_tests;
 #[cfg(test)]
 #[path = "people_about_you_persistence_tests.rs"]
 mod people_about_you_persistence_tests;
+
+#[cfg(test)]
+#[path = "a_person_cannot_lift_the_organizations_spend_limit_tests.rs"]
+mod a_person_cannot_lift_the_organizations_spend_limit_tests;

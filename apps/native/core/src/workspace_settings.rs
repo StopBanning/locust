@@ -247,7 +247,18 @@ pub fn settings_to_json(settings: &WorkspaceSettings) -> Value {
 
 pub fn load(store: &Store) -> Result<WorkspaceSettings, String> {
     let file = crate::people::team(store)?;
-    Ok(parse_settings(&file["settings"]))
+    let mut settings = parse_settings(&file["settings"]);
+    // teammate-store.ts:677 (managedSettings): an older preference for Auto reads as off where the organization does not
+    // allow it.
+    if !auto_allowed() {
+        settings.auto_mode = false;
+    }
+    Ok(settings)
+}
+
+/// Whether the organization's policy allows Auto (organization-policy.ts `policyModeAllowed(state, 'auto')`).
+fn auto_allowed() -> bool {
+    crate::org_policy::mode_allowed(Some(&crate::org_policy::current()), "auto")
 }
 
 /// The sizes a person's own message and a teammate's question card are set in, at one reply size (tokens.css
@@ -332,7 +343,11 @@ pub fn write_settings(store: &Store, patch: &Value) -> Result<WorkspaceSettings,
     // Swarm is a retired setting, not an unknown key to copy through.
     combined.retain(|key, _| keep_settings_key(key));
     let combined_val = Value::Object(combined);
-    let next = parse_settings(&combined_val);
+    let mut next = parse_settings(&combined_val);
+    // teammate-store.ts:1095: where the organization does not allow Auto, it is written off, whatever was asked.
+    if !auto_allowed() {
+        next.auto_mode = false;
+    }
     let mut merged = settings_to_json(&next);
     if let (Some(prev), Some(obj)) = (combined_val.as_object(), merged.as_object_mut()) {
         for (key, value) in prev {

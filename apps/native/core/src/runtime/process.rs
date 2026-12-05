@@ -690,19 +690,33 @@ pub fn end_terminal_tree(pid: u32) {
     if pid <= 1 {
         return;
     }
-    if let Ok(snapshot) = Command::new("/bin/ps")
+    if !release_terminal_tree(pid) {
+        // Root: process group, then the process itself if the group is already gone (Electron fallback).
+        kill_process(pid);
+    }
+}
+
+/// [`end_terminal_tree`] that says whether the tree was released (runtime-adapters `releaseProcessTree`): false when
+/// its parentage could not be read, so nothing was signaled and the caller ends the root itself.
+pub fn release_terminal_tree(pid: u32) -> bool {
+    if pid <= 1 {
+        return false;
+    }
+    let Ok(snapshot) = Command::new("/bin/ps")
         .args(["-axo", "pid=,ppid="])
         .output()
-    {
-        for child in descendants_of(&String::from_utf8_lossy(&snapshot.stdout), pid) {
-            #[cfg(unix)]
-            unsafe {
-                libc::kill(child as i32, libc::SIGKILL);
-            }
+    else {
+        return false;
+    };
+    for child in descendants_of(&String::from_utf8_lossy(&snapshot.stdout), pid) {
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(child as i32, libc::SIGKILL);
         }
     }
     // Root: process group, then the process itself if the group is already gone (Electron fallback).
     kill_process(pid);
+    true
 }
 
 #[cfg(test)]

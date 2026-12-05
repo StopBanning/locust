@@ -322,8 +322,10 @@ pub(super) fn edited(was: &str, now: &str) -> bool {
 /// Lays out the flattened tree in `room`, measuring text leaves. Not generic over the app state,
 /// so Taffy's layout code is instantiated once, not once per `Runtime<S>`.
 pub(super) fn compute_layout(taffy: &mut LayoutEngine, root: SlotId, room: Size<AvailableSpace>, nodes: &[Node], text: &mut TextSystem, scale: f32) {
+    use taffy::util::ResolveOrZero;
     taffy.compute_layout(root, room, |inputs, ctx, style| {
-        taffy::compute_leaf_layout(inputs, style, |_, _| 0.0, |known, avail| {
+        let mut first = None;
+        let mut out = taffy::compute_leaf_layout(inputs, style, |_, _| 0.0, |known, avail| {
             let Some(i) = ctx else { return Size::ZERO };
             let spec = nodes[i].text.as_ref().unwrap();
             // `known` is the border box; `avail` is already the content box (known or styled
@@ -340,6 +342,7 @@ pub(super) fn compute_layout(taffy: &mut LayoutEngine, root: SlotId, room: Size<
             if let Some((run, at)) = &spec.advance_in {
                 let r = text.run_layout(run, spec.style, scale);
                 if let Some(w) = r.advance(*at, scale) {
+                    first = r.layout.get(0).map(|l| l.metrics().baseline / scale);
                     return Size {
                         width: known.width.unwrap_or(w),
                         height: known.height.unwrap_or(crate::text::spec_height(&r.layout, spec.style, scale, spec.exact_lines) / scale),
@@ -347,6 +350,9 @@ pub(super) fn compute_layout(taffy: &mut LayoutEngine, root: SlotId, room: Size<
                 }
             }
             let l = text.layout_for_spec(spec, scale, w.map(|w| w * scale), parley::Alignment::Start);
+            if !spec.content.is_empty() {
+                first = l.get(0).map(|l| l.metrics().baseline / scale);
+            }
             // Spaces hanging past a wrapped line's end take no room, as in CSS.
             let mut lw = ((if w.is_some() { l.width() } else { l.full_width() }) / scale).ceil_to(scale);
             if (spec.truncate || spec.truncate_fade || spec.max_lines > 0)
@@ -358,7 +364,17 @@ pub(super) fn compute_layout(taffy: &mut LayoutEngine, root: SlotId, room: Size<
                 width: known.width.unwrap_or(lw),
                 height: known.height.unwrap_or(clamped_height(&l, spec, scale) / scale),
             }
-        })
+        });
+        if let Some(first) = first
+            && inputs.run_mode == taffy::tree::RunMode::PerformLayout
+        {
+            // Line metrics are measured from the content box; Taffy wants the first
+            // baseline from the border box. Vertical percentages resolve against width.
+            let padding = style.padding().top.resolve_or_zero(inputs.parent_size.width, |_, _| 0.0);
+            let border = taffy::CoreStyle::border(style).top.resolve_or_zero(inputs.parent_size.width, |_, _| 0.0);
+            out.baselines.first = Some(first + padding + border);
+        }
+        out
     });
 }
 

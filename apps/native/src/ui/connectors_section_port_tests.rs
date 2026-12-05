@@ -279,3 +279,70 @@ fn an_empty_list_is_not_a_failure_and_an_unread_list_cannot_be_copied() {
     assert_eq!(element(&rt, "connector-empty-note").text.as_deref(), Some("Your Claude Code has no connectors."));
     assert!(element(&rt, "connectors-copy-report").focusable);
 }
+
+// ConnectorHealth.tsx:56–60 and shell.css:13254–59: Chromium puts all three first lines on
+// the 25px baseline in this fixture, although their line boxes are 18.59, 20.92 and 20.14 px.
+#[test]
+fn the_status_name_and_location_line_up_by_their_text_baseline() {
+    for dark in [true, false] {
+        for smoothing in [rune::FontSmoothing::On, rune::FontSmoothing::Off] {
+            let mut s = State::default();
+            s.connectors.connectors = Some(examples());
+            s.connectors.clock_ms = Some(NOW);
+            let mut fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+            fonts.set_font_smoothing(smoothing);
+            let mut rt = Runtime::with_text(s, |s, cx| col().child(section(s, &Palette::new(cx.system_dark()))),
+                (544.0, 640.0), Env::new(dark, 1.0), fonts);
+            rt.frame(0.0);
+            let row = element(&rt, "connector-alpha");
+            let word = element(&rt, "connector-alpha-state-word");
+            let name = element(&rt, "connector-alpha-name");
+            let place = element(&rt, "connector-alpha-where");
+            assert!(word.rect[1] > place.rect[1] && place.rect[1] > name.rect[1]);
+            let l = Look::new(dark);
+            let body = l.t.px("text-body");
+            let baseline = |e: &ElementInfo, face| {
+                rt_baseline(e, &row, face)
+            };
+            let state_line = baseline(&word, rune::TextStyle { weight: 500.0, ..type_::LABEL });
+            let name_line = baseline(&name, rune::TextStyle { size: body, ..type_::BODY }.lh(body * type_::LEADING));
+            let place_line = baseline(&place, type_::BODY.mono());
+            assert!((state_line - name_line).abs() < 0.02 && (place_line - name_line).abs() < 0.02,
+                "{state_line}/{name_line}/{place_line}, {dark:?}/{smoothing:?}");
+            assert!((name_line - 25.0).abs() < 0.6, "{name_line}, Electron reports 25.0");
+            let dot = element(&rt, "connector-alpha-dot");
+            assert!((dot.rect[1] + 3.0 - (word.rect[1] + word.rect[3] * 0.55)).abs() < 0.02);
+            assert_eq!(word.rect[0] - row.rect[0], 0.0);
+            assert_eq!(word.text.as_deref(), Some("Connected"));
+            assert_eq!(element(&rt, "connector-beta-state-word").text.as_deref(), Some("Needs sign-in"));
+        }
+    }
+}
+
+fn rt_baseline(e: &ElementInfo, row: &ElementInfo, face: rune::TextStyle) -> f32 {
+    let mut fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let layout = fonts.layout_rich(e.text.as_deref().unwrap(), &[], face, 1.0, None);
+    e.rect[1] - row.rect[1] + layout.get(0).unwrap().metrics().baseline
+}
+
+#[test]
+#[ignore = "optional Job 74 visual proof; run alone with LOCUST_CONNECTOR_BASELINE_SNAP"]
+fn draw_the_real_connector_baselines_for_the_side_by_side() {
+    let Ok(path) = std::env::var("LOCUST_CONNECTOR_BASELINE_SNAP") else { return };
+    let theme = std::env::var("LOCUST_CONNECTOR_BASELINE_THEME").unwrap_or_else(|_| "dark".into());
+    let mut s = State::default();
+    s.connectors.connectors = Some(examples().into_iter().take(3).collect());
+    s.connectors.clock_ms = Some(NOW);
+    let spec = rune::tooling::AppSpec { fonts: crate::look::FONTS, families: crate::look::FAMILIES,
+        ..rune::tooling::AppSpec::new("Connector baselines", (780.0, 440.0), State::default, |s, cx| {
+            let p = Palette::new(cx.system_dark());
+            col().w_full().h_full().padding(20.0).fill(p.bg)
+                .child(col().w(544.0).child(section(s, &p)))
+        })
+    };
+    let tree = std::path::Path::new(&path).with_extension("json");
+    let args = ["--snap", &path, "--tree", tree.to_str().unwrap(), "--scale", "1", "--theme", &theme];
+    let app = rune::App::new(spec).init(move || s).srgb_blend(true)
+        .font_smoothing(crate::look::type_::SMOOTHING);
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
+}

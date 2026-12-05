@@ -107,6 +107,31 @@ pub fn supported(t: &Teammate) -> bool {
     ) && t.runs_in != IN_LOCUST
 }
 
+/// The OpenCode CLI a run's command starts: the version discovery named, else 2 for the ACP protocol.
+fn opencode_cli_version(command: &std::process::Command) -> Option<String> {
+    command
+        .get_envs()
+        .find(|(k, _)| *k == "LOCUST_NATIVE_OPENCODE_VERSION")
+        .and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
+        .or_else(|| crate::runtime::opencode::uses_acp(command).then(|| "2.0.0".to_owned()))
+}
+
+/// Electron's `setsItselfUp` for this start (codex-mission.ts:1762, index.ts:2960): OpenCode 1 before its first-start
+/// install has run here. In tests, only what the test says (`hooks::SETS_ITSELF_UP`).
+fn turn_sets_itself_up(runtime: &str, command: &std::process::Command) -> bool {
+    #[cfg(any(test, feature = "test-hooks"))]
+    {
+        let _ = command;
+        crate::invariants::lock(&hooks::SETS_ITSELF_UP).is_some_and(|says| says(runtime))
+    }
+    #[cfg(not(any(test, feature = "test-hooks")))]
+    {
+        crate::start_timing::sets_itself_up(runtime, opencode_cli_version(command).as_deref(), || {
+            crate::opencode_first_start::shared().will_set_up()
+        })
+    }
+}
+
 // ---- test hooks: one place, compiled only into tests (and the window's tests, through the test-hooks feature) -------------------------------------------------------------
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod hooks {
@@ -120,10 +145,19 @@ pub mod hooks {
     /// The turns that have reached that hold: every record their end writes before the wind-down is on disk, so a
     /// test reading their ledger now reads what the window will keep reading.
     pub static AT_WIND_DOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    /// Fired once, after a turn has left `running_ids` and before its ending says whether it carries the turn on
+    /// (a-plan-that-runs-out-is-carried-on.test.ts: carry on runs before the limit toast).
+    pub static BEFORE_CARRY_ON: Mutex<Option<Box<dyn FnOnce(&str) + std::marker::Send>>> = Mutex::new(None);
     /// Fired once when `record_disk_observation` is about to take the after-snapshot (`qa-0365-concurrency.test.ts`).
     pub static ON_AFTER_DISK: Mutex<Option<Box<dyn FnOnce() + std::marker::Send>>> = Mutex::new(None);
     #[cfg(test)]
     pub(super) static ON_BEFORE_CHECKPOINT: Mutex<Option<Box<dyn FnOnce() + std::marker::Send>>> = Mutex::new(None);
+    /// Fired once on the turn's thread after the start is timed as starting the runtime, before the runtime is run.
+    #[cfg(test)]
+    pub(super) static ON_BEFORE_RUNTIME: Mutex<Option<Box<dyn FnOnce() + std::marker::Send>>> = Mutex::new(None);
+    /// Which runtimes set themselves up on their first start, while set (Electron's injected `setsItselfUp`). Unset,
+    /// none does: a test never reads this machine's OpenCode folder.
+    pub static SETS_ITSELF_UP: Mutex<Option<fn(&str) -> bool>> = Mutex::new(None);
     /// What a start's readiness is asked through while a test holds the engine. None: the fake stands in for the
     /// runtime, and nothing is asked.
     pub static READINESS: Mutex<Option<Arc<crate::agents::StartReadiness>>> = Mutex::new(None);
@@ -143,8 +177,10 @@ pub mod hooks {
         super::reset_relay_state();
         crate::runtime::opencode_config::FAIL_V2_GUARD.with(|f| f.set(false));
         *crate::invariants::lock(&STATE) = (Some(store), command);
+        *crate::invariants::lock(&SETS_ITSELF_UP) = None;
         *crate::invariants::lock(&READINESS) = None;
         *crate::invariants::lock(&ON_AFTER_DISK) = None;
+        *crate::invariants::lock(&BEFORE_CARRY_ON) = None;
         *crate::invariants::lock(&CLAUDE_CONTEXT_RUN) = None;
         guard
     }
@@ -165,8 +201,10 @@ pub mod hooks {
             super::reset_relay_state();
             crate::runtime::opencode_config::FAIL_V2_GUARD.with(|f| f.set(false));
             *crate::invariants::lock(&STATE) = (None, None);
+            *crate::invariants::lock(&SETS_ITSELF_UP) = None;
             *crate::invariants::lock(&READINESS) = None;
             *crate::invariants::lock(&ON_AFTER_DISK) = None;
+            *crate::invariants::lock(&BEFORE_CARRY_ON) = None;
         }
     }
     /// An empty saved-rules store for a test that asks for approval and expects a card. It holds LOCK as `install` does,
@@ -1578,6 +1616,17 @@ pub fn stop(conversation: &str) -> Result<String, String> {
 
 static SHUTDOWN: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
 
+/// What the last quit could not write (bounded-shutdown.ts `failed`): Electron leaves with exit code 1 when its flush
+/// throws, rather than as a clean exit. Cleared as each quit begins.
+static SHUTDOWN_FAILURES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// After `wait_for_shutdown`: what the quit could not write to disk, if anything, said as one line each. The app leaves
+/// with a failure, not a clean exit, when there is any (index.ts: `failed` calls `app.exit(1)`).
+pub fn shutdown_failed() -> Option<String> {
+    let failures = crate::invariants::lock(&SHUTDOWN_FAILURES);
+    (!failures.is_empty()).then(|| failures.join("\n"))
+}
+
 /// On window close: ask every turn to stop, at once and without waiting. A background thread watches for each turn to
 /// write its terminal record (the runtime's own watchdog kills an unresponsive server after five seconds). The UI
 /// thread never waits here; `wait_for_shutdown` runs after the window is gone.
@@ -1588,6 +1637,7 @@ pub fn shutdown_in_background() {
 pub fn shutdown_in_background_for(limit: Duration) {
     // codex-mission.ts `dispose`: the turns the quit cuts short are named before they are told to stop, since each
     // leaves the running list as it settles.
+    crate::invariants::lock(&SHUTDOWN_FAILURES).clear();
     let cut_short = with_running(|m| {
         m.values().for_each(|f| f.store(true, Ordering::Relaxed));
         running_turn_ids(m)
@@ -1657,7 +1707,12 @@ fn checkpoint_on_quit(id: &str) -> Result<(), String> {
     }
     let epoch = turn.checkpoints as u64 + 1;
     let checkpoint = crate::carry_on::reconcile(&turn.metadata, &turn.events, turn.incomplete, "shutdown", epoch, &crate::ledger_write::now());
-    crate::ledger_write::append_checkpoint(&turn.path, &checkpoint).map_err(|e| e.to_string())
+    // A turn whose records could not be found or are not native's is not one native writes; a write that failed is.
+    crate::ledger_write::append_checkpoint(&turn.path, &checkpoint).map_err(|e| {
+        let why = e.to_string();
+        crate::invariants::lock(&SHUTDOWN_FAILURES).push(format!("The checkpoint for {id} was not written as Locust closed: {why}"));
+        why
+    })
 }
 
 /// The registry key of the turn the window may stop right now: the newest turn of what it shows, or the
@@ -1977,6 +2032,35 @@ pub fn handoff_preview(conversation: &str, runtime: &str, reply: &str, left_out_
 
 /// Turns already carried on, so a second press while the first is starting is refused rather than run twice.
 static CARRIED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Turns that have left `RUNNING` and whose ending has not yet said whether it carries them on (main/index.ts run-end:
+/// 'carry on' before 'attention', 0.774), so the window tells of none of them too early.
+static UNSAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// One turn in `UNSAID`, from before it leaves `RUNNING` until its ending has said whether it carries on.
+struct Unsaid(String);
+impl Unsaid {
+    fn begin(mission: &str) -> Self {
+        crate::invariants::lock(&UNSAID).push(mission.to_owned());
+        Unsaid(mission.to_owned())
+    }
+}
+impl Drop for Unsaid {
+    fn drop(&mut self) {
+        crate::invariants::lock(&UNSAID).retain(|m| m != &self.0);
+    }
+}
+
+/// main/index.ts's 'attention' step, after 'carry on': whether the window may tell of a turn that has left
+/// `running_ids` (its limit, its question, its finish). `None` while its ending has not yet said whether it carries on;
+/// `Some(false)` once it was carried on, so nothing says it stopped and is waiting (`carryOn.carried`); `Some(true)`
+/// otherwise.
+pub fn may_tell_of_end(mission: &str) -> Option<bool> {
+    if crate::invariants::lock(&UNSAID).iter().any(|m| m == mission) {
+        return None;
+    }
+    Some(!crate::invariants::lock(&CARRIED).iter().any(|m| m == mission))
+}
 
 /// main/carry-on.ts `carry`: carry a turn that stopped on its plan, its provider or its process on to another agent.
 /// The new turn continues the conversation in the stopped turn's mode (and an app's folder), told what was done.
@@ -3748,12 +3832,7 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
         extra[crate::auto_compact::SETTING] = crate::auto_compact::snapshot(auto_compact);
     }
     if runtime_name == "opencode" {
-        let cli_version = command
-            .get_envs()
-            .find(|(k, _)| *k == "LOCUST_NATIVE_OPENCODE_VERSION")
-            .and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
-            .or_else(|| crate::runtime::opencode::uses_acp(&command).then(|| "2.0.0".to_owned()));
-        if let Some(version) = cli_version {
+        if let Some(version) = opencode_cli_version(&command) {
             extra["cliVersion"] = json!(version);
         }
     }
@@ -3910,6 +3989,10 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
     // Publish the phase before handing the turn back to the window, and keep it through both folder reads.
     let reads_folder = check_mode.sandbox() != "read-only";
     let reading_folder = reads_folder.then(|| crate::start_timing::ReadingFolder::begin(&memory_store, &memory_id)).flatten();
+    // A runtime that sets itself up on this start says so once it is being started, for as long as it says nothing.
+    let first_setup = turn_sets_itself_up(runtime_name, &command)
+        .then(|| crate::start_timing::FirstSetup::begin(&memory_store, &memory_id))
+        .flatten();
     // Counted before the spawn, so a test's guard can never look between the spawn and the count.
     #[cfg(any(test, feature = "test-hooks"))]
     let counted = TurnThread::begin();
@@ -3952,6 +4035,13 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
             drop(reading_folder);
             clock.mark(crate::start_timing::Phase::StartingRuntime);
             let timing_runtime = crate::engine::runtime_name(&runtime_owned).to_owned();
+            #[cfg(test)]
+            {
+                let hook = crate::invariants::lock(&hooks::ON_BEFORE_RUNTIME).take();
+                if let Some(hook) = hook {
+                    hook();
+                }
+            }
             run_turn(
                 writer,
                 command,
@@ -3967,6 +4057,7 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
                 codex_home,
                 slash_command,
             );
+            drop(first_setup);
             cursor_guard.end();
             // The run's process has exited: leave ACTIVE before taking the after-snapshot or firing the relay,
             // so a relayed reply or a run started while the disk is still being read is not marked as sharing the folder.
@@ -4124,6 +4215,8 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
             // Released as the turn stops being this window's (codex-mission.ts clearActive), before anything its ending
             // starts: a queued message, a carry-on or a check-fix resumes the same session.
             drop(session_lock);
+            // Said before the turn leaves `RUNNING`, so the window never sees it ended and not yet carried on.
+            let unsaid = Unsaid::begin(&memory_id);
             drop(memory_completion);
             if !posted_relayed.is_empty()
                 && let Some(peer) = relay_teammate.clone()
@@ -4167,9 +4260,18 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
             crate::chat_host::on_run_ended(&memory_id);
             // Last of the hosts' steps: a message an app queued behind this turn starts the next one (app_queue.rs).
             crate::app_queue::on_run_ended(&memory_id);
+            #[cfg(any(test, feature = "test-hooks"))]
+            {
+                let hold = crate::invariants::lock(&hooks::BEFORE_CARRY_ON).take();
+                if let Some(hold) = hold {
+                    hold(&memory_id);
+                }
+            }
             if person_sent {
                 carry_on_without_asking(&memory_store, &memory_id);
             }
+            // The window may tell of this turn now (main/index.ts: 'attention' runs after 'carry on').
+            drop(unsaid);
             if let Some(result) = check_result {
                 run_check_fix(
                     &memory_store,

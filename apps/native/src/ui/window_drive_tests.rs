@@ -1172,7 +1172,13 @@ fn a_reply_hands_over_files_and_half_written_tags_never_show_while_streaming() {
         "{msg_texts}"
     );
     // Copy and Save a copy sit beside each file (Thread.tsx's handed files). A file not written is said, nothing copied.
-    assert!(msg_texts.contains("Copy") && msg_texts.contains("Save a copy\u{2026}"), "{msg_texts}");
+    // Thread.tsx:177-194: both are icon buttons named for the screen reader (CopyButton's label is the
+    // path; Save's aria-label "Save a copy of <path>", its title "Save a copy…"), not words on the pill.
+    let named = |prefix: &str| rt.elements().into_iter()
+        .find(|e| e.key.as_deref().is_some_and(|k| k.starts_with(prefix) && k.ends_with("-0")))
+        .and_then(|e| e.label);
+    assert_eq!(named("handed-file-copy-").as_deref(), Some("Copy docs/report.md"));
+    assert_eq!(named("handed-file-save-").as_deref(), Some("Save a copy of docs/report.md"));
     let copy_key = rt.elements().into_iter().filter_map(|e| e.key).find(|k| k.contains("handed-file-copy-")).expect("a Copy beside the file");
     click(&mut rt, &copy_key);
     assert!(rt.state.handed_file_refusal.as_ref().is_some_and(|(_, why)| why == "That file is not there. The teammate named it but did not write it."), "{:?}", rt.state.handed_file_refusal);
@@ -3474,8 +3480,9 @@ fn connectors_list_their_states_in_words_and_copy_a_report() {
     pump(&mut rt, "the connectors read", |s| s.connectors.connectors.is_some());
     settle(&mut rt);
     let list = text_in(&rt, "connectors-health").join(" | ");
-    assert!(list.contains("CONNECTED") && list.contains("claude.ai Robinhood") && list.contains("agent.robinhood.com"), "{list}");
-    assert!(list.contains("NEEDS SIGN-IN") && list.contains("Run /mcp in Claude Code and sign in to claude.ai Notion."), "{list}");
+    // ConnectorHealth.tsx:53–57 displays connectorStateWords' sentence-case status verbatim.
+    assert!(list.contains("Connected") && list.contains("claude.ai Robinhood") && list.contains("agent.robinhood.com"), "{list}");
+    assert!(list.contains("Needs sign-in") && list.contains("Run /mcp in Claude Code and sign in to claude.ai Notion."), "{list}");
     assert!(!list.contains("/mcp/trading"), "a path leaked into the list: {list}");
     click(&mut rt, "connectors-copy-report");
     assert_eq!(rt.state.connectors.notice.as_deref(), Some("Report copied: names, states, timings and hosts only."));

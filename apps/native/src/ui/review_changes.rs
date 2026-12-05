@@ -425,6 +425,7 @@ fn land_card(s: &State, r: &Review, l: &Look) -> Option<El> {
             let target = target.clone();
             land = land.on_press(move |s: &mut State| confirm_land(s, &target));
         }
+        let resize_target = target.clone();
         let mut cancel = controls::button(l, "Cancel", Tone::Neutral, r.working).key("review-land-cancel");
         if !r.working {
             cancel = cancel.on_press(move |s: &mut State| {
@@ -433,20 +434,34 @@ fn land_card(s: &State, r: &Review, l: &Look) -> Option<El> {
                 }
             });
         }
-        // ReviewChanges.tsx:373–379 and shell.css:21000–21012. Rune has no native textarea resize handle.
-        let style = l.ty.mono.lh(l.ty.mono.size * 1.5);
+        // ReviewChanges.tsx:373–379 and shell.css:21000–21012. The native grip takes its height
+        // from the used box, including the 8px pads and 1px borders on both sides.
+        let mono = crate::look::type_::SIDEBAR_MONO_CAPTION;
+        let style = mono.lh(mono.size * 1.5);
         let lines = (r.message.text.split('\n').count() + 1).clamp(4, 10) as f32;
         card = card
             .child(text(format!("The commit on {onto}")).font(caption(l)).color(l.c("text-muted")))
-            .child(
+            .child(rune::resize_textarea_vertical(
                 text_input(&r.message, style)
                     .key("review-land-message")
                     .label(format!("The commit on {onto}"))
-                    .w_full().h(lines * style.line_height + 18.0).px(10.0).py(8.0)
+                    .w_full().px(10.0).py(8.0)
                     .fill(l.c("bg-chrome")).border(1.0, l.c("border-card")).border_layout()
                     .radius(l.t.px("radius-button")).color(l.c("text-primary"))
                     .on_edit(|s: &mut State| &mut s.review.as_mut().expect("review").message),
-            )
+                &r.message,
+                rune::VerticalTextarea {
+                    initial_height: lines * style.line_height + 18.0,
+                    min_height: 18.0,
+                    handle_key: "review-resize-message".into(),
+                },
+                move |s: &mut State| {
+                    // Landing disables the buttons, not Electron's textarea (ReviewChanges.tsx:373–387).
+                    let r = s.review.as_mut()?;
+                    (r.editing && r.teammate_id == resize_target.teammate && r.folder == resize_target.folder
+                        && r.preview.as_ref() == Some(&resize_target.preview)).then_some(&mut r.message)
+                },
+            ))
             .child(note(
                 format!("{}, one commit made as you. Your commit hooks run; if one refuses, your checkout is left as it was.", file_count(files)),
                 NoteTone::Muted, l,
@@ -457,6 +472,7 @@ fn land_card(s: &State, r: &Review, l: &Look) -> Option<El> {
             .child(controls::primary_button(l, &format!("Land on {onto}"), r.working).key("review-land-start")
                 .on_press(move |s: &mut State| {
                     if target.current(s) && let Some(r) = &mut s.review {
+                        r.message.begin_textarea_resize();
                         r.editing = true;
                     }
                 }))

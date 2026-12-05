@@ -781,3 +781,14 @@ mod engine {
         }
     }
 }
+
+/// The window tells a held refusal from any other by its words (App.tsx:6010 matches `SESSION_HELD`): both apps'
+/// `held_by` lines, and nothing else, not even this app's own busy words.
+#[test]
+fn a_held_refusal_is_either_apps_held_by_words_and_nothing_else() {
+    assert!(is_held_refusal(held_by(App::Native)));
+    assert!(is_held_refusal(held_by(App::Electron)));
+    assert!(!is_held_refusal(OWN_BUSY));
+    assert!(!is_held_refusal("Not sent: the Rust app is running this conversation right now."));
+    assert!(!is_held_refusal(""));
+}
