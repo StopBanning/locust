@@ -882,3 +882,6 @@ fn list_teammates_names_the_native_build_then_returns_the_same_json_array() {
     // Electron locust-mcp-tools.ts:334–342: exact order and optional fields of the old response.
     assert_eq!(body, r#"[{"id":"tm_scout","name":"Scout","role":"Builder","folder":"/known/open","runtime":"codex","model":"gpt-5.5","effort":"high","busy":false,"runs_in":"ask"},{"id":"tm_pip","name":"Pip","role":"Builder","folder":"/known/open","runtime":"codex","model":"gpt-5.5","effort":null,"busy":false,"runs_in":"ask"}]"#);
 }
+
+#[path = "agy_picker_catalogue_tests.rs"]
+mod agy_picker_catalogue_tests;

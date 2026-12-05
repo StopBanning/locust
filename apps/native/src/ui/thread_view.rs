@@ -52,6 +52,15 @@ pub(super) fn thread_view(s: &State, p: &Palette) -> El {
     thread_view_with_layout(s, p, None)
 }
 
+/// The idle teammate's start screen is showing: a conversation picked with nothing in it yet and no ledger open
+/// (the same test `thread_view_with_layout` draws `idle_teammate::view` by).
+pub(crate) fn start_screen_shown(s: &State) -> bool {
+    s.load_error.is_none()
+        && s.ledger.is_none()
+        && !s.home.home_open
+        && selected_conversation(s).is_some_and(|(_, c)| c.turns.is_empty())
+}
+
 pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<State>>) -> El {
     // Local history remains readable even when the MCP engine is unavailable.
     let error = s.load_error.as_ref().filter(|_| s.ledger.is_none());
@@ -1149,7 +1158,9 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .grow(1.0)
             .shrink()
             .h_full()
-            .child(
+            // App.tsx:10088-10144: the start screen takes the whole workroom, with no header; its browser and
+            // terminal buttons move to the title bar (main.rs, TitleBar.tsx:36-38).
+            .children((!start_screen_shown(s)).then(||
                 // Workroom header box: Electron shell.css:569–579; --lc-space-5 is 12px (tokens.css:577).
                 row()
                     .key("thread-header")
@@ -1172,76 +1183,9 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                         crate::look::faces::face(s.image_cache.as_deref(), &teammate.id, &teammate.name, s.looks.get(&teammate.id), 40.0, s.settings_panel.settings.terminal_faces, &l)
                             .key("thread-header-face")
                     })
-                    .child(
-                        // The two lines are adjacent (shell.css:610–629, 644–647, 658–663).
-                        col()
-                            .key("thread-header-who")
-                            .grow(1.0)
-                            .shrink()
-                            .child(
-                                row()
-                                    .key("thread-header-titleline")
-                                    .gap(8.0)
-                                    // Same single-line baseline to within a fraction of a point.
-                                    .items_end()
-                                    .child(text(header_name(s, teammate)).font(rune::TextStyle { weight: 500.0, ..type_::TEAMMATE_NAME }).color(l.c("text-name")).key("thread-header-name"))
-                                    // A conversation no teammate owns has no role to say (App.tsx
-                                    // `missionOwner === undefined ? '' : roleLabelOf(missionOwner)`).
-                                    .children((teammate.id != LEDGER_TARGET).then(|| text(teammate.role.clone()).key("thread-header-role").font(type_::BODY).color(l.c("text-muted")).truncate().shrink())),
-                            )
-                            .child({
-                                let mut line = row().key("thread-header-mission").gap(5.0).center_y();
-                                if let Some(mark) = crate::look::controls::agent_mark(&l, teammate.runtime.as_deref().unwrap_or("codex"), 11.0, l.c("text-muted")) {
-                                    line = line.child(mark);
-                                }
-                                let header_cost = locust_core::benchmark::header_cost_tail(
-                                    s.ledger.as_ref().and_then(|ledger| ledger.snapshot.cost.as_ref()),
-                                    turn_running(s),
-                                );
-                                // The runtime, then the mission strip: the model by the chip's name and the phase only when it
-                                // is news; no id, no `Mission ·`, no permission prose (mission_strip.rs, THREE-PLACEMENTS).
-                                // A routine's step says which one it is on, in place of "running" (App.tsx
-                                // `routineStepPhrase(liveRun.startedBy, routines) ?? 'running'`).
-                                let step_phrase = s.ledger.as_ref().and_then(|ledger| ledger.snapshot.turn_metas.last()).and_then(|run| {
-                                    crate::conversation_list::routine_step_phrase(
-                                        run.started_by_kind.as_deref(),
-                                        run.started_by_routine.as_deref(),
-                                        run.started_by_step,
-                                        &s.org.routines,
-                                    )
-                                });
-                                let phase = if turn_running(s) {
-                                    step_phrase.as_deref().unwrap_or("running")
-                                } else if s.ledger.as_ref().is_some_and(|ledger| ledger.snapshot.failed) {
-                                    "failed"
-                                } else {
-                                    "completed"
-                                };
-                                let strip = locust_core::mission_strip::mission_strip(
-                                    teammate.runtime.as_deref().unwrap_or(""),
-                                    teammate.model.as_deref(),
-                                    phase,
-                                    &header_cost,
-                                );
-                                let runtime_word = teammate.runtime.as_deref().map(engine::runtime_name).unwrap_or("Agent");
-                                let in_locust = (s.engine == Some(Kind::Native) && !native::supported(teammate)).then_some("runs in Locust for now");
-                                let route_words = [Some(runtime_word), (!strip.is_empty()).then_some(strip.as_str()), in_locust]
-                                    .into_iter()
-                                    .flatten()
-                                    .collect::<Vec<_>>()
-                                    .join(" · ");
-                                line.child(
-                                    text(route_words)
-                                        .key("thread-header-route")
-                                        .font(type_::BODY)
-                                        .color(l.c("text-muted"))
-                                        .truncate()
-                                        .shrink(),
-                                )
-                            }),
-                    )
-                    .child(actions),
-            )
+                    .child(conversation_header_identity(s, teammate, &l, cx))
+                    .child(actions)
+            ))
             .children(crate::exchange_strip::view(s, p))
             .child(transcript_box)
             .child(terminal_panel::commands(s, p))
@@ -1552,10 +1496,13 @@ pub(super) fn model_picker(
     // The levels the chosen model takes, at the foot.
     let levels: Vec<String> = agents
         .iter()
+        .filter(|a| a.runtime == active_runtime)
         .flat_map(|a| a.models.iter())
         .find(|m| m.id == model)
         .map(|m| m.efforts.clone())
-        .or_else(|| current.and_then(|a| a.models.iter().find(|m| Some(m.id.as_str()) == a.model.as_deref())).map(|m| m.efforts.clone()))
+        .or_else(|| current.filter(|a| a.runtime == active_runtime)
+            .and_then(|a| a.models.iter().find(|m| Some(m.id.as_str()) == a.model.as_deref()))
+            .map(|m| m.efforts.clone()))
         .unwrap_or_default();
     // Claude Code's effort control (EffortSlider in the RoutePicker's effort slot), on the level shown or its default.
     let mut foot = row().w_full().gap(6.0).center_y();
@@ -1915,6 +1862,69 @@ pub(super) const THREAD_MAX: f32 = 840.0 + 48.0;
 
 fn column(inner: El, width: f32) -> El {
     row().w_full().justify_center().child(inner.max_w(width + 48.0))
+}
+
+/// The workroom's recorded runtime sits beside the name, its model below
+/// (Electron App.tsx:10255–10358; shell.css:610–679).
+fn conversation_header_identity(s: &State, teammate: &Teammate, l: &crate::look::controls::Look, cx: Option<&Cx<State>>) -> El {
+    let snapshot = s.ledger.as_ref().map(|pane| &pane.snapshot);
+    let tip = snapshot.and_then(|snap| snap.turn_metas.last());
+    let recorded = tip.filter(|meta| !meta.runtime.is_empty());
+    let runtime = recorded.map(|meta| meta.runtime.as_str()).or(teammate.runtime.as_deref()).unwrap_or("codex");
+    let model = match recorded {
+        Some(meta) => Some(meta.model.as_str()),
+        None => teammate.model.as_deref(),
+    };
+    let own = model.is_some_and(locust_core::teammate_tooltip::is_own_route);
+    let phase = if turn_running(s) {
+        tip.and_then(|run| crate::conversation_list::routine_step_phrase(
+            run.started_by_kind.as_deref(), run.started_by_routine.as_deref(), run.started_by_step, &s.org.routines,
+        )).unwrap_or_else(|| "running".into())
+    } else if snapshot.is_some_and(|snap| snap.failed) {
+        "failed".into()
+    } else if snapshot.is_some_and(|snap| snap.interrupted) {
+        "interrupted".into()
+    } else if snapshot.is_some_and(|snap| matches!(snap.run_end, Some(ledger::RunEnd::Cancelled))) {
+        "cancelled".into()
+    } else {
+        "completed".into()
+    };
+    let cost = locust_core::benchmark::header_cost_tail(snapshot.and_then(|s| s.cost.as_ref()), turn_running(s));
+    let earned = model.and_then(|id| s.resolved_model_names.get(&format!("{runtime}:{id}"))).map(String::as_str);
+    let model_line = match earned {
+        Some(earned) => locust_core::mission_strip::mission_strip_earned(runtime, model, &phase, &cost, Some(earned)),
+        None => locust_core::mission_strip::mission_strip(runtime, model, &phase, &cost),
+    };
+    // The CSS container is the workroom's content box (its 20px left and right padding is outside).
+    let narrow = cx.and_then(|cx| cx.layout_with("thread-header", |r| r[2] - 40.0 <= 560.0)).unwrap_or(false);
+    let muted = l.c("text-muted");
+    let name = text(header_name(s, teammate))
+        .font(rune::TextStyle { weight: 500.0, ..type_::TEAMMATE_NAME }).color(l.c("text-name"))
+        .min_w(0.0).max_w_frac(if narrow { 1.0 } else { 0.6 }).truncate().key("thread-header-name");
+    let mut title = row().key("thread-header-titleline").w_full().items_end().gap(l.t.px("space-4")).child(name);
+    if !narrow {
+        // App.tsx:10179-10192: one `.lc-workroom__role` span, the role and separator, the runtime's mark inline
+        // (RuntimeMark.tsx and shell.css:409-421: 12px and 0.42em on its right), then the runtime's name.
+        let prefix = if teammate.id != LEDGER_TARGET { format!("{} · ", teammate.role) } else { String::new() };
+        let words = if own { "Your model" } else if runtime == "acp" { "Your own agent" }
+            else if runtime == "gemini" { "Gemini CLI" } else { locust_core::failure_words::runtime_display_name(runtime) };
+        let mut line = text(format!("{prefix}{words}")).key("thread-header-role").font(type_::BODY).color(muted)
+            .truncate().shrink().min_w(0.0);
+        if !own && let Some(mark) = crate::look::controls::mark_drawn(runtime, false) {
+            // Claude's mark keeps its own orange; every other mark takes the words' colour (controls::runtime_mark).
+            let colour = if runtime == "claude" { l.c("mark-claude") } else { muted };
+            line = line.inline_icon(prefix.len(),
+                rune::InlineIcon::glyph(mark).size(12.0).gap(0.42 * type_::BODY.size).color(colour));
+        }
+        title = title.child(line);
+    }
+    col().key("thread-header-who").grow(1.0).min_w(0.0).shrink().child(title).child(
+        row().key("thread-header-mission").w_full().children((!model_line.is_empty()).then(|| {
+            // An empty div has no CSS line box (App.tsx:10339–10358);
+            // an empty Rune text element would still take a line.
+            text(model_line).key("thread-header-route").font(type_::BODY).color(muted).truncate().shrink()
+        }))
+    )
 }
 
 /// What the conversation's header is called (App.tsx `missionOwner?.name ?? shownConversationTitle ?? missionTitle(...)`):
@@ -2417,3 +2427,11 @@ fn with_send_metal(s: &State, button: El, ready: bool, dark: bool) -> El {
         .child(metal)
         .child(button)
 }
+
+#[cfg(test)]
+#[path = "recorded_header_tests.rs"]
+mod recorded_header_tests;
+
+#[cfg(test)]
+#[path = "agy_picker_effort_tests.rs"]
+mod agy_picker_effort_tests;

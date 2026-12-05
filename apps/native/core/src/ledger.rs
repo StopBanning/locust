@@ -2256,6 +2256,9 @@ pub struct Snapshot {
     pub turn_edits: BTreeMap<String, Option<Vec<crate::changes::File>>>,
     pub cost: Option<crate::benchmark::RunCost>,
     pub tip: String,
+    /// The latest turn's own question, before folding or combining the thread. Outer None
+    /// means there is no projected ledger tip (for example a synthetic or legacy transcript).
+    pub tip_decision: Option<Option<crate::protocol_tags::DecisionRequest>>,
     pub running: bool,
     pub failed: bool,
     pub run_end: Option<RunEnd>,
@@ -2273,6 +2276,22 @@ pub struct Snapshot {
     pub sign_in: bool,
     /// Part of the tip's record could not be read: the same fact the inspector counts as an integrity issue.
     pub damaged: bool,
+}
+
+/// Electron missionView.ts:3110–3122,4434–4443 uses the last message *the provider*
+/// marked final in the current mission. The transcript marks additional messages
+/// final for drawing (for example when a tool begins); those are not provider finals.
+fn decision_from_record(turn: &Transcript) -> Option<crate::protocol_tags::DecisionRequest> {
+    // Transcript::hold has already joined each item's deltas, carrying the
+    // last fragment's provider flag and keeping its first place in the turn.
+    let events = turn.events.values();
+    let end = events.rev().find(|event| event["type"] == "message.delta" && event["payload"]["final"] == true)?;
+    let id = end["payload"]["itemId"].as_str()?;
+    let last = turn.items.iter().find_map(|item| match item {
+        Item::Assistant { item_id, text, .. } if item_id == id => Some(text.as_str()),
+        _ => None,
+    })?;
+    crate::protocol_tags::parse_decision(last)
 }
 
 /// A follow-up is a NEW mission file although MCP returns the original conversation ID.
@@ -2700,6 +2719,10 @@ impl Session {
             snapshot.failed = reader.transcript.failed;
             if is_tip {
                 snapshot.run_end = RunEnd::latest(reader.transcript.events.values());
+                snapshot.tip_decision = Some((!snapshot.running
+                    && reader.transcript.metadata.as_ref().is_some_and(|m| !m.prompt.trim().is_empty()))
+                    .then(|| decision_from_record(&reader.transcript))
+                    .flatten());
             }
             snapshot.never_started = crate::thread_view::runtime_never_started(reader.transcript.events.values());
             snapshot.busy_continue = crate::failure_words::offers_continue(reader.transcript.events.values(), snapshot.running);

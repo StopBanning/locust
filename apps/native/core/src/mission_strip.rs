@@ -6,15 +6,20 @@
 //! changed), and, in the first-impressions pass after 0.349, the eight-hex id and "restored from the local ledger".
 //! What stays: the model, by the name the chip gives it, and the phase only when it is news.
 
-use crate::teammate_tooltip::route_model_name;
+use crate::teammate_tooltip::route_model_name_earned;
 
 /// The strip after the runtime: the model (none for the account's own default, which says nothing the runtime beside
 /// it does not), the phase when it is news (running, failed, cancelled, interrupted; a finished run says nothing),
 /// then this run's own cost tail (`benchmark::header_cost_tail`, which starts with " · " when there is one).
 pub fn mission_strip(runtime: &str, model: Option<&str>, phase: &str, cost_tail: &str) -> String {
+    mission_strip_earned(runtime, model, phase, cost_tail, None)
+}
+
+/// The header uses the name a run actually reported when there is one (App.tsx:10341–10345).
+pub fn mission_strip_earned(runtime: &str, model: Option<&str>, phase: &str, cost_tail: &str, earned: Option<&str>) -> String {
     let model = match model {
         None | Some("") | Some("account-default") => String::new(),
-        Some(model) => route_model_name(runtime, model),
+        Some(model) => route_model_name_earned(runtime, model, earned),
     };
     let phase = match phase {
         "completed" | "" => String::new(),

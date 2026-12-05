@@ -702,7 +702,8 @@ pub(super) fn title_bar_with_needs_you(
         });
     let mut right = row().gap(12.0).center_y();
     if toggles {
-        right = right.child(browser_panel::toggle(s, p)).child(terminal_panel::toggle(s, p));
+        // `.lc-headicon` (shell.css:15965-15975): 30 square, as the workroom header boxes it (thread_view.rs).
+        right = right.child(browser_panel::toggle(s, p).w(30.0).h(30.0)).child(terminal_panel::toggle(s, p));
     }
     if needs_you > 0 && has_list {
         // `.lc-needsyou` (shell.css:107 at 3f8b2e0b2): the running line's mono caption in `--lc-amber-text`, gap 6,

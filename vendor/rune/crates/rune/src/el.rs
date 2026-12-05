@@ -38,6 +38,7 @@ mod growth;
 mod handler_set;
 mod handlers;
 mod layout;
+mod fractional_size;
 pub(crate) mod layout_watch;
 mod live_colors;
 pub mod motion;
