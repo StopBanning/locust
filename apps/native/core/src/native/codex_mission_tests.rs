@@ -1941,3 +1941,100 @@ fn a_cursor_run_on_a_sibling_variant_starts_on_the_variant_its_level_names() {
         }
     }
 }
+
+// ---- a person's or an app's message mid-turn (mid_turn.rs; codex-mission.test.ts on main, 3dd0bca) ----
+
+/// A conversation's first mission: the id its ledger was created under.
+fn first_mission(t: &Temp, conversation: &str) -> String {
+    header(&path_of(t, conversation))["missionId"].as_str().unwrap_or(conversation).to_owned()
+}
+
+/// Every event of the run in its ledger, in order.
+fn events_of(path: &Path) -> Vec<Value> {
+    records(path).into_iter().filter(|r| r["recordType"] == "mission.event").map(|r| r["event"].clone()).collect()
+}
+
+/// The lines a fake runtime logged as given to it on its open input, each a stream-json user line.
+fn given_lines(path: &Path) -> Vec<Value> {
+    fs::read_to_string(path).unwrap_or_default().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+}
+
+// case: gives a running Claude turn a message, records it mid-stream, and gives one id once
+// codex-mission.test.ts:1346-1401 on main: handed to the running turn, recorded in its own stream between the runtime's
+// events with the sequence kept contiguous, and never handed over twice for one id. Claude Code takes it on its open
+// stream-json input (claude.rs `steer`); scripts/fixtures/claude-mid-turn.py logs every line it is given after its
+// prompt and ends its turn on the gate.
+#[test]
+fn gives_a_running_claude_turn_a_message_records_it_mid_stream_and_gives_one_id_once() {
+    use crate::mid_turn::{Given, steer_message, takes_mid_turn};
+    let t = Temp::new();
+    let given = t.0.join("given.jsonl");
+    let gate = t.0.join("finish.gate");
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/fixtures/claude-mid-turn.py");
+    let args = vec![fixture.to_owned(), given.to_string_lossy().into_owned(), gate.to_string_lossy().into_owned()];
+    let _hook = hooks::install(t.store(), Some((PathBuf::from("python3"), args)));
+    let claude = Teammate { id: "tm_claude".into(), name: "Claude".into(), runtime: Some("claude".into()), model: Some("claude-x".into()), runs_in: "accept-edits".into(), ..codex(&t) };
+    let started = send(Send { teammate: claude, model: Some("claude-x".into()), ..job(&t, None, "Count to 200.") }).unwrap();
+    let path = path_of(&t, &started.conversation_id);
+    let mission = first_mission(&t, &started.conversation_id);
+    // steerKindOf: 'next-step', once the run's events are being read (`run.started` is written by its drive loop).
+    wait("the run's events to be read", || kinds(&path).iter().any(|k| k == "run.started"));
+    assert!(takes_mid_turn(&mission), "a running Claude turn takes a message at its next step");
+    // Taken once the run's events are being read; a try before then is refused and sends nothing.
+    let mut answer = Given::Refused;
+    wait("the message to be steered", || {
+        answer = steer_message(&mission, "Stop at 100.", "person", "m-1");
+        answer == Given::Steered
+    });
+    // The same id again is answered from what was given, and nothing is sent twice.
+    assert_eq!(steer_message(&mission, "Stop at 100.", "person", "m-1"), Given::Already);
+    wait("the line to reach Claude Code", || !given_lines(&given).is_empty());
+    fs::write(&gate, "go").unwrap();
+    finished(&started.conversation_id);
+    let lines = given_lines(&given);
+    assert_eq!(lines.len(), 1, "given once: {lines:?}");
+    assert_eq!((lines[0]["type"].as_str(), lines[0]["message"]["content"].as_str()), (Some("user"), Some("Stop at 100.")));
+    let events = events_of(&path);
+    let sequences: Vec<u64> = events.iter().filter_map(|e| e["sequence"].as_u64()).collect();
+    assert_eq!(sequences, (1..=events.len() as u64).collect::<Vec<_>>(), "the sequence stays contiguous");
+    let steered = events
+        .iter()
+        .position(|e| e["type"] == "adapter.diagnostic" && e["payload"]["code"] == crate::mid_turn::STEERED_CODE)
+        .expect("recorded in the run's own events");
+    let completed = events.iter().position(|e| e["type"] == "run.completed").expect("the turn completed");
+    assert!(steered > 0 && steered < completed, "between the runtime's events: {steered} of {completed}");
+    let payload = &events[steered]["payload"];
+    assert_eq!((payload["said"].as_str(), payload["from"].as_str(), payload["messageId"].as_str()), (Some("Stop at 100."), Some("person"), Some("m-1")));
+    // Over: nothing more is handed over, and the caller is told so it can queue.
+    assert!(!takes_mid_turn(&mission));
+    assert_eq!(steer_message(&mission, "Stop at 100.", "person", "m-2"), Given::Refused);
+    assert_eq!(given_lines(&given).len(), 1);
+}
+
+// case: does not give a message mid-turn to a run that cannot take one
+// codex-mission.test.ts:1403-1409 on main. Electron's run there is a Claude run whose transport has no open input
+// (steerKindOf undefined). Every Claude run here has one, so the run that cannot take one is an ACP agent's (OpenCode 2,
+// scripts/fixtures/m4-opencode-acp.py holding its prompt open): ACP keeps a steer for its NEXT prompt (mid-turn.ts:12-15),
+// which is not a message given mid-turn, so the app's message is refused and never handed over.
+#[test]
+fn does_not_give_a_message_mid_turn_to_a_run_that_cannot_take_one() {
+    use crate::mid_turn::{Given, steer_message, takes_mid_turn};
+    let t = Temp::new();
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/fixtures/m4-opencode-acp.py");
+    let _hook = hooks::install(t.store(), Some((PathBuf::from("python3"), vec![fixture.to_owned(), "stop".into(), "acp".into()])));
+    let open = Teammate { id: "oc_v2".into(), name: "Open".into(), role: "Custom".into(), runtime: Some("opencode".into()), model: Some("opencode/zen-free".into()), ..codex(&t) };
+    let started = send(Send { teammate: open, model: Some("opencode/zen-free".into()), ..job(&t, None, "Count to 200.") }).unwrap();
+    let path = path_of(&t, &started.conversation_id);
+    let mission = first_mission(&t, &started.conversation_id);
+    // An ACP run writes run.started only with its first update; its drive loop going is the run having started.
+    wait("the run's drive loop", || crate::mid_turn::running(&mission));
+    assert!(owns(&started.conversation_id), "still running: its prompt is held open");
+    assert!(!takes_mid_turn(&mission), "steerKindOf: nothing for a run that cannot take one");
+    assert_eq!(steer_message(&mission, "Stop.", "app", "x"), Given::Refused);
+    stop(&started.conversation_id).unwrap();
+    finished(&started.conversation_id);
+    assert!(
+        !events_of(&path).iter().any(|e| e["payload"]["code"] == crate::mid_turn::STEERED_CODE),
+        "nothing was handed over, so nothing is recorded as given"
+    );
+}
