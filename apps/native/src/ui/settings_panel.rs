@@ -470,52 +470,97 @@ pub(crate) fn line(l: &crate::look::controls::Look, key: &str, indent: f32, firs
     }
 }
 
-/// One switch with its words (`.lc-settingline`), indented when it belongs to the line above (`--sub`): its name, one
-/// line of what it does, and the rest under its "More" (`switch_more`, under `fold`).
-#[allow(clippy::too_many_arguments)]
-fn setting_line(s: &State, l: &crate::look::controls::Look, heading: &str, lede: &str, fold: &str, more: &[&str], on: bool, sub: bool, first: bool, press: fn(&mut State)) -> El {
-    use crate::look::controls;
-    let words = col()
-        .gap(4.0)
-        .child(text(heading.to_owned()).font(l.ty.control).color(l.c("text-primary")))
-        .child(text(lede.to_owned()).font(l.ty.body).color(l.c("text-secondary")).wrap())
-        .child(switch_more(s, l, fold, more));
-    let key = format!("settings-line-{}", heading.to_lowercase().replace(' ', "-"));
-    line(l, &key, if sub { 34.0 } else { 10.0 }, first, words, controls::switch(l, on, heading, false).on_press(press))
+/// In the pane, Electron's former subrow inset is reset to 0 with an inset
+/// hairline (shell.css:25761–25768,25780–25786). Keep the approved More
+/// collapse inside the 58ch text column.
+fn door_line(l: &crate::look::controls::Look, key: &str, sub: bool, words: El, control: El) -> El {
+    let line = components::setting_row(&format!("{key}-row"), words, control);
+    let outer = col().key(key.to_owned()).w_full();
+    if sub {
+        outer.mt(14.0).pt(14.0)
+            .child(el().key(format!("{key}-hairline")).pin(Some(0.0), Some(0.0), Some(0.0), None).h(1.0)
+                .fill(l.c("text-primary").alpha(0.08)).a11y_hidden())
+            .child(line)
+    } else {
+        outer.child(line)
+    }
 }
 
-/// A setup line to paste, with its Copy.
-/// One line to paste, with a Copy named for what it copies ("Copy the OpenClaw command", Electron's CopyButton).
-fn setup_block(l: &crate::look::controls::Look, said: &str, copies: &str, line: &str) -> El {
-    let body = line.to_owned();
-    col()
-        .w_full()
-        .gap(6.0)
-        .child(text(said.to_owned()).font(l.ty.body).color(l.c("text-secondary")).wrap())
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .padding(10.0)
-                .radius(l.t.px("radius-control"))
-                .fill(l.c("bg-control"))
-                .child(col().grow(1.0).child(text(line.to_owned()).font(l.ty.mono).color(l.c("text-primary")).wrap()))
-                .child(
-                    text("Copy")
-                        .font(l.ty.control)
-                        .color(l.c("text-secondary"))
-                        .py(4.0)
-                        .px(8.0)
-                        .radius(l.t.px("radius-control"))
-                        .hover(l.c("hover-surface"))
-                        .role("button")
-                        .label(format!("Copy {copies}"))
-                        .on_press_tx(move |_s: &mut State, tx| crate::reply_actions::request_copy(tx, body.clone())),
-                ),
-        )
+#[allow(clippy::too_many_arguments)]
+fn setting_line(s: &State, l: &crate::look::controls::Look, heading: &str, lede: &str, fold: &str, more: &[&str], on: bool, sub: bool, press: fn(&mut State)) -> El {
+    let words = components::line_words(l, heading, lede).child(switch_more(s, l, fold, more));
+    let key = format!("settings-line-{}", heading.to_lowercase().replace(' ', "-"));
+    door_line(l, &key, sub, words, crate::look::controls::switch(l, on, heading, false).on_press(press))
+}
+
+#[derive(Clone, Copy)]
+enum SetupLine { Claude, Codex, OpenClaw }
+
+impl SetupLine {
+    fn value(self, door: &locust_core::door::State) -> Option<&str> {
+        match self {
+            Self::Claude => door.claude_command.as_deref(),
+            Self::Codex => door.codex_config.as_deref(),
+            Self::OpenClaw => door.openclaw_command.as_deref(),
+        }
+    }
+
+    fn copy_name(self) -> &'static str {
+        match self {
+            Self::Claude => "the Claude Code command",
+            Self::Codex => "the Codex settings",
+            Self::OpenClaw => "the OpenClaw command",
+        }
+    }
+}
+
+/// LocustMcpSettings.tsx:129–144, shell.css:12890–12928 and CopyButton.tsx:43–50.
+fn setup_block(s: &State, l: &crate::look::controls::Look, said: &str, kind: SetupLine, command: Option<&str>) -> El {
+    let mut code = row().w_full().gap(l.t.px("space-2"))
+        .child(text(command.unwrap_or_default().to_owned()).font(l.ty.mono)
+            .color(l.c("text-secondary")).grow(1.0).min_w(0.0).wrap_anywhere().selectable(true));
+    if let Some(command) = command {
+        let word = crate::reply_actions::copy_label(s.copy_feedback.as_ref(), command, std::time::Instant::now());
+        let copied = word == "Copied";
+        let name = kind.copy_name();
+        let copy = row().min_w(26.0).h(26.0).px(6.0).gap(4.0).center().self_start()
+            .radius(l.t.px("radius-control")).hover_group().hover(l.c("hover-surface"))
+            .focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
+            .role("button").label(if copied { format!("Copied {name}") } else { format!("Copy {name}") })
+            .help(if word == "Not copied" { crate::reply_actions::CLIPBOARD_REFUSED } else { word })
+            .child(crate::look::controls::glyph(l, if copied { &crate::look::icons::CHECK } else { &crate::look::icons::COPY },
+                12.0, Some(l.c("text-muted"))))
+            .children((word != "Copy").then(|| text(word).font(l.ty.body).color(l.c("text-muted"))));
+        let previous = command.to_owned();
+        code = code.child(copy.on_press_tx(move |s: &mut State, tx| {
+            if !s.settings_panel.folds.is_open(BY_HAND_KEY) || door_managed() {
+                return;
+            }
+            let actual = s.settings_panel.door.as_ref().filter(|d| d.settings.enabled).and_then(|d| kind.value(d));
+            if actual == Some(previous.as_str()) {
+                let copied = previous.clone();
+                tx.copy_with_status(previous.clone(), move |s: &mut State, ok, tx| {
+                    s.copy_feedback = Some(crate::reply_actions::settle_copy_feedback(&copied, ok, std::time::Instant::now()));
+                    tx.wake_after(crate::reply_actions::copy_said(ok).1);
+                });
+            }
+        }));
+    }
+    col().w_full()
+        .child(components::note(l, said).my(12.0))
+        .child(code)
+}
+
+fn door_managed() -> bool {
+    locust_core::org_policy::feature_refusal(Some(&locust_core::org_policy::current()), "otherApps").is_some()
+}
+
+fn door_option_available(s: &State) -> bool {
+    s.settings_panel.door.as_ref().is_some_and(|door| door.settings.enabled) && !door_managed()
 }
 
 fn toggle_door(s: &mut State) {
+    if s.settings_panel.door.is_none() || door_managed() { return; }
     let on = s.settings_panel.door.as_ref().is_some_and(|d| d.settings.enabled);
     if let Some(state) = crate::door_now(locust_core::engine_api::DoorChange::Enabled(!on)) {
         s.settings_panel.door = Some(state);
@@ -523,6 +568,7 @@ fn toggle_door(s: &mut State) {
 }
 
 fn toggle_own_mode(s: &mut State) {
+    if !door_option_available(s) { return; }
     let on = s.settings_panel.door.as_ref().is_some_and(|d| d.settings.own_mode);
     if let Some(state) = crate::door_now(locust_core::engine_api::DoorChange::OwnMode(!on)) {
         s.settings_panel.door = Some(state);
@@ -530,6 +576,7 @@ fn toggle_own_mode(s: &mut State) {
 }
 
 fn toggle_editor_answers(s: &mut State) {
+    if !door_option_available(s) { return; }
     let on = s.settings_panel.door.as_ref().is_some_and(|d| d.settings.editor_answers);
     if let Some(state) = crate::door_now(locust_core::engine_api::DoorChange::EditorAnswers(!on)) {
         s.settings_panel.door = Some(state);
@@ -537,6 +584,7 @@ fn toggle_editor_answers(s: &mut State) {
 }
 
 fn toggle_conversations(s: &mut State) {
+    if !door_option_available(s) { return; }
     let on = s.settings_panel.door.as_ref().is_some_and(|d| d.settings.conversations);
     if let Some(state) = crate::door_now(locust_core::engine_api::DoorChange::Conversations(!on)) {
         s.settings_panel.door = Some(state);
@@ -633,7 +681,7 @@ pub(crate) const EDITOR_ANSWERS_LINE: &str = "Lets an editor approve or deny the
 pub(crate) const CONVERSATIONS_LINE: &str = "Lets an app see and continue your conversations, not only the ones it started.";
 pub(crate) const EDITOR_ANSWERS_ON: &str = "An editor that starts a turn can approve or deny that turn’s cards there. Questions are still answered here, and no app can answer a card for a turn it did not start.";
 pub(crate) const EDITOR_ANSWERS_OFF: &str = "Cards for a turn an editor starts wait in this window, and only you answer them.";
-pub(crate) const CONVERSATIONS_ON: &str = "An app can list, read, continue and stop your conversations, and carry one whose plan ran out on to another AI agent, by the same rules as its own: no higher mode, and cards answered only here.";
+pub(crate) const CONVERSATIONS_ON: &str = "An app can list, read, continue and stop your conversations in this folder, with a teammate or without one, answer a question one asks you with choices, and carry one whose plan ran out on to another AI agent, by the same rules as its own: no higher mode, and approvals answered only here.";
 pub(crate) const CONVERSATIONS_OFF: &str = "An app sees only the conversations it started. A turn it started that runs out can still be carried on to another AI agent.";
 
 /// What the door's switch used to say after "On." or "Off.", under its More.
@@ -671,45 +719,32 @@ fn door_section(s: &State, p: &Palette) -> El {
     door_section_at(s, p, true)
 }
 
-fn door_section_at(s: &State, p: &Palette, first: bool) -> El {
+fn door_section_at(s: &State, p: &Palette, _first: bool) -> El {
     let l = crate::look::controls::Look::new(p.dark);
-    let managed = locust_core::org_policy::feature_refusal(Some(&locust_core::org_policy::current()), "otherApps").is_some();
-    let Some(door) = &s.settings_panel.door else {
-        if !managed {
-            return deferred(DOOR_HEADING, p);
+    let managed = door_managed();
+    let current = s.settings_panel.door.as_ref();
+    let mut section = col().w_full();
+    if managed || current.is_none() {
+        // LocustMcpSettings.tsx:51–59,99–120: the off or loading switch is still drawn, and a
+        // managed computer can remove/restart a Claude connection that was already added.
+        let mut words = col().grow(1.0).shrink().min_w(0.0).gap(1.0)
+            .child(text(DOOR_HEADING).role("heading").level(2)
+                .font(rune::TextStyle { weight: 500.0, ..crate::look::type_::BODY }).color(l.c("text-primary")));
+        if managed {
+            words = words.child(components::note(&l, "Set by your organization"));
         }
-        let words = col()
-            .grow(1.0)
-            .gap(4.0)
-            .child(text(DOOR_HEADING.to_owned()).role("heading").level(2).font(l.ty.control).color(l.c("text-primary")))
-            .child(text("Set by your organization.").font(l.ty.body).color(l.c("text-muted")));
-        return row()
-            .w_full()
-            .gap(16.0)
-            .padding(10.0)
-            .center_y()
-            .child(words)
-            .child(crate::look::controls::switch(&l, false, DOOR_HEADING, true).key("door-switch"));
-    };
-    let set = &door.settings;
-    let mut section = col().w_full().gap(2.0);
-    if managed {
-        let words = col()
-            .grow(1.0)
-            .gap(4.0)
-            .child(text(DOOR_HEADING.to_owned()).role("heading").level(2).font(l.ty.control).color(l.c("text-primary")))
-            .child(text("Off.").font(l.ty.body).color(l.c("text-secondary")))
-            .child(text("Set by your organization.").font(l.ty.body).color(l.c("text-muted")));
-        return section.child(
-            row()
-                .w_full()
-                .gap(16.0)
-                .padding(10.0)
-                .center_y()
-                .child(words)
-                .child(crate::look::controls::switch(&l, false, DOOR_HEADING, true).key("door-switch")),
-        );
+        words = words.child(components::note(&l, "No local server is listening."));
+        section = section.child(door_line(&l, "door-setting-readonly", false, words,
+            crate::look::controls::switch(&l, false, DOOR_HEADING, true).key("door-switch")));
+        if let Some(card) = crate::claude_app_card::section(s, p)
+            .filter(|_| !managed || matches!(s.claude_app.connection, Some(locust_core::claude_app::Connection::Added { .. })))
+        {
+            section = section.child(card);
+        }
+        return section.key("door-card");
     }
+    let door = current.expect("the ready door was checked above");
+    let set = &door.settings;
     section = section.child(setting_line(
         s,
         &l,
@@ -719,7 +754,6 @@ fn door_section_at(s: &State, p: &Palette, first: bool) -> El {
         &[&door_more(set)],
         set.enabled,
         false,
-        first,
         toggle_door,
     ));
     if set.enabled {
@@ -733,7 +767,6 @@ fn door_section_at(s: &State, p: &Palette, first: bool) -> El {
                 &[&own_mode_more(set)],
                 set.own_mode,
                 true,
-                false,
                 toggle_own_mode,
             ));
         // EDITORS ANSWER ONLY WHEN YOU SAY SO (0.790): shown once an editor has connected, so nobody who has never
@@ -748,7 +781,6 @@ fn door_section_at(s: &State, p: &Palette, first: bool) -> El {
                 &[if set.editor_answers { EDITOR_ANSWERS_ON } else { EDITOR_ANSWERS_OFF }],
                 set.editor_answers,
                 true,
-                false,
                 toggle_editor_answers,
             ));
         }
@@ -762,7 +794,6 @@ fn door_section_at(s: &State, p: &Palette, first: bool) -> El {
                 &[if set.conversations { CONVERSATIONS_ON } else { CONVERSATIONS_OFF }],
                 set.conversations,
                 true,
-                false,
                 toggle_conversations,
             ));
     }
@@ -773,10 +804,12 @@ fn door_section_at(s: &State, p: &Palette, first: bool) -> El {
         section = section.child(by_hand_fold(s, &l, door));
     }
     if let Some(message) = &door.message {
-        section = section.child(text(message.clone()).font(l.ty.body).color(l.c("amber-text")).wrap().padding(10.0));
+        // LocustMcpSettings.tsx:149–150: one status, not a duplicate policy note.
+        section = section.child(components::setting_lede(&l, "door-status", message.clone())
+            .role("status").live_region(rune::LiveRegion::Polite));
     }
     // One block of lines on the pane with hairlines between, as Electron's CSS draws them (pinned by settings_read_like_claudes_tests).
-    section.key("door-card").mb(12.0)
+    section.key("door-card")
 }
 
 /// The key under which `settings_panel.folds` keeps whether "by hand" is open.
@@ -788,7 +821,8 @@ pub(crate) const BY_HAND: &str = "Add Locust to Claude Code, Codex or OpenClaw b
 /// pushing "Your account" a screen down.
 fn by_hand_fold(s: &State, l: &crate::look::controls::Look, door: &locust_core::door::State) -> El {
     let open = s.settings_panel.folds.is_open(BY_HAND_KEY);
-    let chevron = if open { &crate::look::icons::CHEVRON_DOWN } else { &crate::look::icons::CHEVRON_RIGHT };
+    // Electron shell.css:13182–13217,13228–13232: a plain summary whose › rotates,
+    // then a 12px inset from the hairline. The glyph stays out of its accessible name.
     let summary = row()
         .key(BY_HAND_KEY)
         .role("button")
@@ -796,36 +830,44 @@ fn by_hand_fold(s: &State, l: &crate::look::controls::Look, door: &locust_core::
         .expanded(open)
         .focusable(true)
         .focus_ring(2.0, 2.0, l.c("focus-ring"))
-        .gap(6.0)
-        .center_y()
-        .child(text(BY_HAND).font(l.ty.control).color(l.c("text-secondary")))
-        .child(crate::look::controls::glyph(l, chevron, 10.0, Some(l.c("text-muted"))))
-        .on_press(|s: &mut State| s.settings_panel.folds.toggle(BY_HAND_KEY));
-    let mut by_hand = col().w_full().gap(10.0).padding(10.0).child(summary);
+        .radius(4.0).gap(6.0).center_y().self_start().hover_group()
+        .child(text(BY_HAND).font(l.ty.body).color(l.c("text-secondary")).group_color(l.c("text-primary")))
+        .child(text("›").font(l.ty.body).color(l.c("text-secondary")).group_color(l.c("text-primary"))
+            .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).a11y_hidden())
+        .on_press(|s: &mut State| {
+            if door_option_available(s) { s.settings_panel.folds.toggle(BY_HAND_KEY); }
+        });
+    let by_hand = col().w_full().gap(l.t.px("space-3")).mt(14.0).pt(12.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout()
+        .key("door-by-hand-fold").child(summary);
     if !open {
         return by_hand;
     }
-    if let Some(line) = &door.claude_command {
-        by_hand = by_hand.child(setup_block(l, "Claude Code \u{2014} run this in Terminal:", "the Claude Code command", line));
+    let shell = match s.settings_panel.voice.platform {
+        Some("darwin") => "Terminal",
+        Some("linux") => "a terminal",
+        Some(_) => "PowerShell",
+        None if cfg!(target_os = "macos") => "Terminal",
+        None if cfg!(target_os = "linux") => "a terminal",
+        None => "PowerShell",
+    };
+    // LocustMcpSettings.tsx:128–147 puts both commands and their prose inside one
+    // 58ch .lc-settings__note (shell.css:25743–25750, not full-pane-width Copy).
+    let note = crate::look::type_::LABEL.lh(12.0 * 1.42);
+    let mut instructions = col().w_full().max_w(58.0 * rune::text::advance("0", note))
+        .key("door-setup-instructions")
+        .child(setup_block(s, l, &format!("Claude Code — run this in {shell}:"), SetupLine::Claude, door.claude_command.as_deref()))
+        .child(setup_block(s, l, "Codex — add this to ~/.codex/config.toml:", SetupLine::Codex, door.codex_config.as_deref()));
+    if let Some(command) = &door.openclaw_command {
+        instructions = instructions.child(setup_block(s, l,
+            &format!("OpenClaw — run this in {shell}. It checks the connection first, and its tool policy decides which of its chats can use it:"),
+            SetupLine::OpenClaw, Some(command)));
     }
-    if let Some(config) = &door.codex_config {
-        by_hand = by_hand.child(setup_block(l, "Codex \u{2014} add this to ~/.codex/config.toml:", "the Codex settings", config));
-    }
-    if let Some(line) = &door.openclaw_command {
-        by_hand = by_hand.child(setup_block(
-            l,
-            "OpenClaw \u{2014} run this in Terminal. It checks the connection first, and its tool policy decides which of its chats can use it:",
-            "the OpenClaw command",
-            line,
-        ));
-    }
-    by_hand = by_hand.child(
-        text("Locust changes another app\u{2019}s settings only when you press Add to the Claude app; it keeps a copy of the file first, and Remove takes its entry out again. Turning this off stops new requests, not turns already running.")
-            .font(l.ty.body)
-            .color(l.c("text-muted"))
-            .wrap(),
+    instructions = instructions.child(
+        components::note(l, "Locust changes another app\u{2019}s settings only when you press Add to the Claude app; it keeps a copy of the file first, and Remove takes its entry out again. Turning this off stops new requests, not turns already running.")
+            .my(12.0),
     );
-    by_hand
+    by_hand.child(instructions)
 }
 
 fn set_plan(s: &mut State, plan: Option<locust_core::carry_on::PlanRunsOut>) {
@@ -1643,7 +1685,16 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
                 let mut section = col().w_full().gap(8.0);
                 let first = std::mem::replace(&mut first_section, false);
                 if heading == DOOR_HEADING {
-                    section = section.child(crate::remote_mcp_card::in_door_box(s, p, door_section_at(s, p, first)));
+                    let local = door_section_at(s, p, first);
+                    // Screens.tsx:3480–3489 and shell.css:25620–25637. The local
+                    // section still has its group when the remote feature is absent.
+                    let local = if s.remote_mcp.is_none() {
+                        let l = crate::look::controls::Look::new(p.dark);
+                        components::settings_box(&l, "door-local-box", local)
+                    } else {
+                        crate::remote_mcp_card::in_door_box(s, p, local)
+                    };
+                    section = section.child(local);
                 } else if heading == "Chat apps" {
                     section = section.child(crate::chat_apps_section::section(s, p)).child(more(s, p, "chat-apps"));
                 } else if heading == crate::your_account_section::HEADING {
@@ -2968,3 +3019,7 @@ mod settings_personal_forms_tests;
 #[cfg(test)]
 #[path = "settings_own_agents_heading_tests.rs"]
 mod settings_own_agents_heading_tests;
+
+#[cfg(test)]
+#[path = "locust_mcp_settings_window_tests.rs"]
+mod locust_mcp_settings_window_tests;

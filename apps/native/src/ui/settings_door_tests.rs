@@ -67,6 +67,7 @@ fn shows_the_exact_commands_and_tradeoffs_when_on() {
     assert!(said.contains("Locust changes another app’s settings only when you press Add to the Claude app"), "{said}");
 }
 
+// case: keeps the actual off state and says why if the listener could not be enabled
 #[test]
 fn keeps_the_off_state_and_says_why_if_the_listener_could_not_be_enabled() {
     let mut d = door::State::default();
@@ -76,6 +77,7 @@ fn keeps_the_off_state_and_says_why_if_the_listener_could_not_be_enabled() {
     assert!(said.contains("The server is still off."), "{said}");
 }
 
+// case: offers each teammate's own mode only while the server is on, off by default and said so
 #[test]
 fn offers_each_teammates_own_mode_only_while_on_off_by_default() {
     let (off_said, _) = drawn(door::State::default());
@@ -154,6 +156,7 @@ impl Drop for Pressing {
     }
 }
 
+// case: loads the actual setting, makes no enable request on mount, and shows no setup while off
 #[test]
 fn loads_the_actual_setting_makes_no_enable_request_on_mount_and_shows_no_setup_while_off() {
     let p = Pressing::new(door::State::default(), |_| enabled_door());
@@ -163,6 +166,7 @@ fn loads_the_actual_setting_makes_no_enable_request_on_mount_and_shows_no_setup_
     assert!(p.asked.borrow().is_empty(), "drawing asked the door for {:?}", p.asked.borrow());
 }
 
+// case: enables only after a press, then shows the exact host-owned command/config and tradeoff
 #[test]
 fn enables_only_after_a_press_then_shows_the_exact_host_owned_command_config_and_tradeoff() {
     use locust_core::engine_api::DoorChange;
@@ -190,6 +194,7 @@ fn enables_only_after_a_press_then_shows_the_exact_host_owned_command_config_and
     assert!(copies.iter().any(|c| c == "Copy the OpenClaw command"), "{copies:?}");
 }
 
+// case: turns the server off and removes the setup text when the host confirms it
 #[test]
 fn turns_the_server_off_and_removes_the_setup_text_when_the_host_confirms_it() {
     use locust_core::engine_api::DoorChange;
@@ -201,6 +206,7 @@ fn turns_the_server_off_and_removes_the_setup_text_when_the_host_confirms_it() {
     assert!(!p.on(DOOR_HEADING));
 }
 
+// case: turns own mode on only after a press, and says who answers approvals
 #[test]
 fn turns_own_mode_on_only_after_a_press_and_says_who_answers_approvals() {
     use locust_core::engine_api::DoorChange;
