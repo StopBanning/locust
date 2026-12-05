@@ -110,6 +110,10 @@ Run Rune's tests in the copy with `cargo test -p rune --lib system_material` fro
   four-line window are Chromium 152's. The same shaping is shared, not the line-break cache key.
   Tested through Locust Native's `rune_pretty_wrap` integration and the actual setup card.
 
+- Job 74: `El::items_baseline` passes the laid-out first text baseline (with its border
+  and padding) to Taffy. Nested rows keep that baseline, decoration stays out of it,
+  and ordinary centering is unchanged. Gates through Locust Native's `rune_text_baseline`.
+
 The two notes below were written for the first
 two; the later ones are additive in the same way.
 

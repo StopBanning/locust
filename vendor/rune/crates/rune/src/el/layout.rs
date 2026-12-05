@@ -137,6 +137,12 @@ impl El {
         self.style.set_align_items(AlignItems::CENTER);
         self
     }
+    /// Put the first text baselines of a row or grid track on one line (CSS
+    /// `align-items: baseline`). A box without text contributes its normal fallback baseline.
+    pub fn items_baseline(mut self) -> Self {
+        self.style.set_align_items(AlignItems::BASELINE);
+        self
+    }
     /// Stretch children across the cross axis (CSS `align-items: stretch`).
     pub fn items_stretch(mut self) -> Self {
         self.style.set_align_items(AlignItems::STRETCH);
