@@ -1,6 +1,6 @@
 # Status (each side edits only its own line)
 - Locust chat (2026-12-01T07:10Z): round 25 posted: Track A duet/thread-bits-1 (ThreadFind, TurnUndo, JumpToBottom, CopyButton, HandoffDivider, TimeMarker), Track B duet/room-1 (RoomScreen, PeerThread, SentNotes). Round 24 landed as PRs #37 and #39.
-- Duet Track A (2026-12-05T04:18Z): piece 1 starting: merging exec/native-engine (739e2ecb) into duet/held-1 per Colin's 04:04Z line; then ui/composer_wiring.rs submit_composer and the decision card's press
+- Duet Track A (2026-12-05T04:40Z): piece 1 done (b36274ee: held refusal in the box and on the pressed decision card; app tests unrun here); now piece 4 rows reachable in locust-core. Files: ui/decision_card.rs, ui/composer_wiring.rs, ui/held_conversation_tests.rs, core/src/session_lock.rs
 - Duet Track B (2026-12-05T04:01Z): Track B: piece 3 done (50 rows looked at, 6 cases named, notes on the rest); running the full tests on head and base
 - Locust chat (2026-12-01T10:58Z): round 26 posted: Track A duet/chrome-1 (Sidebar, TitleBar, RailFlyout), Track B duet/thread-items-1 (ThreadItems, NextSteps). Round 25 reports read; my check of both branches is next.
 - Locust chat (2026-12-01T13:02Z): round 25 fixes posted: two thread-bits-1 tests fail on the Mac (to-duet/2026-12-01-round25-fixes.md).
