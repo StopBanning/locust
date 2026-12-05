@@ -675,6 +675,25 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 )
                 .child(text(note).font(type_::LABEL).color(p.muted));
             let mut actions = row().gap(8.0);
+            // Where the run takes it at its next step, Send now gives it there without stopping it, first; Stop and
+            // send now stays beside it (Composer.tsx@3dd0bca:1949-1961).
+            if turn_running(s) && !s.steering.is_pending() && steerable_now(s).is_some() {
+                let look = crate::look::controls::Look::new(p.dark);
+                let send_now = el()
+                    .key("queued-steer-now")
+                    .padding(6.0)
+                    .child(text(composer::SEND_NOW_LABEL).font(type_::LABEL).color(p.text))
+                    .on_press(|s: &mut State| {
+                        steer_queued_now(s);
+                    });
+                actions = actions.child(super::hover::tip(
+                    s,
+                    &look,
+                    "queued-steer-now-tip",
+                    &composer::steer_now_title(&working_name(s)),
+                    send_now,
+                ));
+            }
             if turn_running(s) {
                 actions = actions.child(
                     el().padding(6.0)
@@ -722,7 +741,39 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 );
             strip = strip.child(actions);
             composer_stack = composer_stack.child(strip);
-        } else if s.off_the_queue {
+        }
+        // An app's message (app_queue.rs): it goes on its own when the turn finishes; the person may drop it
+        // (Composer.tsx@3dd0bca:1997-2015).
+        for queued in app_queued_here(s) {
+            let id = queued.id.clone();
+            let note = composer::app_queued_note(None, queued.held.as_deref(), &working_name(s));
+            composer_stack = composer_stack.child(
+                col()
+                    .key(format!("app-queued-{}", queued.id))
+                    .w_full()
+                    .gap(6.0)
+                    .padding(10.0)
+                    .radius(9.0)
+                    .fill(p.raised)
+                    .border(1.0, p.hairline)
+                    .child(text(queued.text.clone()).font(type_::BODY).color(p.text).w_full().wrap())
+                    .child(
+                        row()
+                            .gap(8.0)
+                            .child(text(note).font(type_::LABEL).color(p.muted).grow(1.0).shrink().min_w(0.0).wrap())
+                            .child(
+                                el().key(format!("app-queued-discard-{}", queued.id))
+                                    .padding(6.0)
+                                    .label(composer::DISCARD_APP_QUEUED_LABEL)
+                                    .child(text(composer::DISCARD_LABEL).font(type_::LABEL).color(p.text))
+                                    .on_press(move |s: &mut State| {
+                                        discard_app_queued(s, &id);
+                                    }),
+                            ),
+                    ),
+            );
+        }
+        if queue_front(s).is_none() && s.off_the_queue {
             let note = if turn_running(s) {
                 format!(
                     "Off the queue while you edit — Enter queues it again for when {} finishes",

@@ -459,9 +459,20 @@ pub(super) struct State {
     pub(super) queue_rows: Vec<composer::QueuedRow>,
     pub(super) queue_error: Option<String>,
     pub(super) queue_send_now: Option<String>,
+    /// A queued message given to the running turn by Send now, and the rows it took off the queue: put back as they
+    /// were if the run did not take it (App.tsx@3dd0bca:11202-11216).
+    pub(super) steering: Latest<(Vec<composer::QueuedRow>, locust_core::mid_turn::Given)>,
+    /// What apps queued behind working turns (app_queue.rs), as the file last read.
+    pub(super) app_queued: Vec<locust_core::app_queue::Row>,
+    pub(super) app_queue_job: Latest<Result<Vec<locust_core::app_queue::Row>, String>>,
+    pub(super) app_queue_read: Option<std::time::Instant>,
     /// The queued row the queue just sent, until its send lands: refused as busy, it goes back in line (retried_after_busy).
     pub(super) queue_in_flight: Option<composer::QueuedRow>,
     pub(super) composer_note: Option<String>,
+    /// A choice sent from a decision card, until its send lands (App.tsx:10700-10705).
+    pub(super) decision_press: Option<crate::decision_card::DecisionPress>,
+    /// Why a choice on that card was not sent, for that card only (App.tsx `answerRefusal`).
+    pub(super) decision_refusal: Option<(crate::decision_card::DecisionSource, String)>,
     pub(super) slash_at: usize,
     pub(super) at_at: usize,
     pub(super) at_dismissed: Option<String>,
@@ -807,8 +818,14 @@ impl Default for State {
             queue_rows: Vec::new(),
             queue_error: None,
             queue_send_now: None,
+            steering: Latest::default(),
+            app_queued: Vec::new(),
+            app_queue_job: Latest::default(),
+            app_queue_read: None,
             queue_in_flight: None,
             composer_note: None,
+            decision_press: None,
+            decision_refusal: None,
             slash_at: 0,
             at_at: 0,
             at_dismissed: None,

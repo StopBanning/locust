@@ -28,6 +28,7 @@ fn keeps_the_title_to_one_line() {
     let (m, peers) = relayed();
     assert!(!relayed_title(m.started_by_kind.as_deref(), &peers).unwrap().contains('\n'));
 }
+// case: does not let typedPrompt hand back the briefing either
 #[test]
 fn does_not_let_typed_prompt_hand_back_the_briefing_either() {
     let (m, peers) = relayed();

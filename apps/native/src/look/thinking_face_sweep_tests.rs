@@ -120,3 +120,61 @@ fn sweep_the_painted_dots_stay_round_and_the_same_width_through_head_turns() {
         assert_eq!(widths(&snap), front);
     }
 }
+
+// case: keep their place on the glass while the rig looks about: its look turns the head, not the dots
+#[test]
+fn a_screens_dots_keep_their_place_however_the_rig_looks() {
+    // Electron's frame: a still head (no turn, no tilt) whose rig looks about; the dots' lit strokes are compared with
+    // the same frame looking ahead. bots.rs's screen path places the eyes from screen_eye_layout and never from the
+    // rig's look (Bot.tsx withGlyphEyes, `screenEyes`, on main 3dd0bca:1375-1404).
+    let stage = BotStage::default();
+    let mut snap = stage.snapshot_bot("test-sweep-look", "prompt", FaceActivity::Thinking, None, BotMotionLevel::Full, true, false, true);
+    snap.eyes = Some(["•".to_owned(), "•".to_owned()]);
+    snap.pose = rest_pose(BotAvatarState::Default);
+    snap.pose.eye_open = 1.0;
+    let dots = |snap: &BotSnapshot| {
+        let strokes = ink(draw(snap));
+        strokes[strokes.len() - 4..].iter().map(|s| s.points.clone()).collect::<Vec<_>>()
+    };
+    for seconds in [0.3, 0.9, 1.6] {
+        snap.s_seconds = seconds;
+        snap.pose.look_x = 0.0;
+        snap.pose.look_y = 0.0;
+        let ahead = dots(&snap);
+        for (x, y) in [(4.5, 0.0), (-4.5, 3.0), (3.6, -2.4), (-9.0, 7.0)] {
+            snap.pose.look_x = x;
+            snap.pose.look_y = y;
+            assert_eq!(dots(&snap), ahead, "look {x},{y} at {seconds}");
+        }
+    }
+}
+
+// case: blink, dots too: a dot, with no length to squash, closes into the screen's dash and never thinner (2026-10-05)
+#[test]
+fn a_blinking_dot_closes_into_the_screens_dash_and_never_thinner() {
+    // Bot.tsx traceGlyph (main 3dd0bca:1068-1071): a dot's closing is (1 - squash) / 0.92, so the shut squash (0.08)
+    // closes it all the way, into a dash as wide as the screen's own `-` and as heavy. `lights` draws at a scale of 1
+    // through the older ink, whose strokes are 0.65 of a glyph's weight.
+    let k = 0.65_f32;
+    let (dot, dash) = (8.4 * k, 4.6 * k);
+    let lit = |open: f64| lights(["•", "•"], 1.0, open).into_iter().skip(1).step_by(2).collect::<Vec<_>>();
+    let mut last = f32::INFINITY;
+    for openness in [1.0, 0.8, 0.6, 0.4, 0.2, 0.05] {
+        let strokes = lit(openness);
+        assert_eq!(strokes.len(), 2);
+        for stroke in &strokes {
+            // Round however far it has shut, as heavy as the dash at the least, and lighter only as it shuts.
+            assert!(stroke.round, "at {openness}");
+            assert!(stroke.width >= dash - 1e-5, "at {openness}: {} under the dash's {dash}", stroke.width);
+            assert!(stroke.width <= dot + 1e-5, "at {openness}: {} over the dot's {dot}", stroke.width);
+            assert!(stroke.width <= last + 1e-5, "at {openness}: heavier than before");
+        }
+        last = strokes.iter().map(|s| s.width).fold(f32::INFINITY, f32::min);
+    }
+    // Shut, it is a dash: level, and as wide as the screen's own `-` (9.6 units across).
+    let shut = &lit(0.0)[0];
+    let p = &shut.points;
+    assert!((p[3] - p[1]).abs() < 1e-6, "not level: {p:?}");
+    assert!(((p[2] - p[0]).abs() - 9.6).abs() < 1e-3, "{} across, not the dash's 9.6", (p[2] - p[0]).abs());
+    assert!((shut.width - dash).abs() < 1e-5);
+}

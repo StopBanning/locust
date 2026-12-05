@@ -529,3 +529,44 @@ fn a_usage_window_stays_out_of_the_thread() {
     let t = fold(vec![event("run.completed", json!({})), host_note("codex.usage_window", "5h window: 40% used")]);
     assert!(!drawn(&t).contains("window"), "{}", drawn(&t));
 }
+
+// missionView.test.ts "everything a teammate said in one turn": Electron's `turnText`, here `turn_text_of`.
+fn said(messages: &[(&str, bool)]) -> Vec<crate::ledger::Item> {
+    messages.iter().enumerate().map(|(i, (text, r#final))| crate::ledger::Item::Assistant { item_id: format!("m{i}"), text: (*text).into(), r#final: *r#final }).collect()
+}
+
+// case: keeps what was said before the last message, not just the last
+#[test]
+fn turn_text_keeps_what_was_said_before_the_last_message_not_just_the_last() {
+    let text = crate::thread_view::turn_text_of(&said(&[
+        ("I will check the workspace notes first.", true),
+        ("I have Street prints; next I will pin live spots.", true),
+        ("NVDA stays in the 215-250 band.", true),
+    ]));
+    for kept in ["workspace notes", "Street prints", "215-250"] {
+        assert!(text.contains(kept), "{text}");
+    }
+}
+
+// case: keeps them in the order they were said
+#[test]
+fn turn_text_keeps_them_in_the_order_they_were_said() {
+    let text = crate::thread_view::turn_text_of(&said(&[("first", true), ("second", true)]));
+    assert!(text.find("first").unwrap() < text.find("second").unwrap(), "{text}");
+}
+
+// case: does not change while a turn is still going, then finishing
+#[test]
+fn turn_text_does_not_change_while_a_turn_is_still_going_then_finishing() {
+    let during = crate::thread_view::turn_text_of(&said(&[("working on it", false)]));
+    let after = crate::thread_view::turn_text_of(&said(&[("working on it", false), ("here is the answer", true)]));
+    assert!(during.contains("working on it"), "{during}");
+    assert!(after.contains("working on it") && after.contains("here is the answer"), "{after}");
+}
+
+// case: is empty when nothing was said, rather than a blank paragraph
+#[test]
+fn turn_text_is_empty_when_nothing_was_said_rather_than_a_blank_paragraph() {
+    assert_eq!(crate::thread_view::turn_text_of(&[]), "");
+    assert_eq!(crate::thread_view::turn_text_of(&said(&[("   ", true)])), "");
+}

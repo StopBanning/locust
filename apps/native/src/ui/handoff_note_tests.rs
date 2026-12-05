@@ -1,5 +1,6 @@
 //! Colin's yes, 2026-12-02, docs/PLAN-port-not-trace-2026-11-29.md.
-//! Only the clean/limit copy changes from Electron's HandoffDivider.tsx:95–107.
+//! Only the clean/limit copy changes from Electron's HandoffDivider.tsx:95–107 at 3f8b2e0b2; Electron main has the same
+//! copy since PR #66 (HandoffDivider.tsx:95-108 at 3dd0bca), including the limit with actions in doubt.
 use super::*;
 
 fn notes(reason: Option<&str>, carried: bool, unsettled: usize) -> Vec<String> {
@@ -52,8 +53,9 @@ fn the_thread_names_a_clean_handoff_without_implying_a_limit() {
 #[test]
 fn the_thread_keeps_the_reason_and_the_exact_unfinished_action_note() {
     let pending = "1 action had started and never reported back. Claude Code was told to check it before building on it.";
+    // HandoffDivider.tsx:100 on main (3dd0bca, PR #66): a limit with actions in doubt says who hit it, then the count.
     assert_eq!(notes(Some("plan"), true, 1), [
-        "Codex ran out of its plan, so Locust carried the work on with Claude Code.",
+        "Codex hit its limit.",
         pending,
     ]);
     assert_eq!(notes(Some("process"), true, 1), [

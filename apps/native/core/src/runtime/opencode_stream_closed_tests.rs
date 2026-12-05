@@ -120,6 +120,10 @@ class H(BaseHTTPRequestHandler):
             return self.answer({'id': SESSION})
         if path.endswith('/prompt_async') or path.endswith('/command'):
             prompted.set()
+            # The receipt is held until the run asks the session's status. A run that waits for the receipt before it
+            # asks anything never asks, so after a while the message is refused, and that run fails.
+            if S.get('prompt_gate') == 'status' and not status_asked.wait(20):
+                return self.answer({'http': 500})
             return self.answer({'http': 200})
         if path.endswith('/abort'):
             return self.answer(S.get('abort', {'http': 200}))
@@ -618,6 +622,24 @@ fn does_not_recover_a_completed_message_that_reports_an_error() {
 }
 
 // The shared OpenCode session check.
+
+#[test]
+fn keeps_polling_when_the_prompt_receipt_arrives_during_an_eof_status_query() {
+    // case: keeps polling when the prompt receipt arrives during an EOF status query
+    // The prompt's receipt is held until the first status query, which itself answers `busy` a little later, so the
+    // receipt lands while that read is still out. The check has to go on polling, not take the late receipt as the
+    // end of the turn or post the message again.
+    let script = closed(json!({
+        "prompt_gate": "status",
+        "statuses": [{"delay":0.02,"json":status("busy")}, {}],
+        "messages": [finished_message("msg_answer")],
+    }));
+    let (t, events) = inspect(script, false, |rt| rt);
+    assert_eq!(exit_code(&events), 0, "{}", stderr(&events));
+    assert_eq!(statuses(&t), 2);
+    assert_eq!(prompts(&t), 1);
+    assert_stopped(&t);
+}
 
 #[test]
 fn reuses_an_in_flight_watchdog_query_when_the_stream_closes() {

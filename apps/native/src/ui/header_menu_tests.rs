@@ -79,6 +79,19 @@ fn send_feedback_carries_what_was_said_in_this_conversation() {
     assert!(said.contains("Codec: The migration is fine."), "{said}");
 }
 
+/// The report reads a turn's every message, as Electron's feedback.ts does through `turnText`, not only its last.
+#[test]
+fn send_feedback_carries_everything_said_in_a_turn_not_only_its_last_message() {
+    let mut rt = window(false);
+    let pane = rt.state.ledger.as_mut().unwrap();
+    pane.items.insert(1, ledger::Item::Assistant { item_id: "a0".into(), text: "I will read the migration first.".into(), r#final: true });
+    pane.items.insert(2, ledger::Item::Assistant { item_id: "blank".into(), text: "   ".into(), r#final: true });
+    let said = conversation_for_report(&rt.state).unwrap();
+    let (first, last) = (said.find("I will read the migration first.").expect(&said), said.find("The migration is fine.").expect(&said));
+    assert!(first < last, "{said}");
+    assert!(!said.contains("first.\n\n\n"), "a blank message adds no blank paragraph: {said:?}");
+}
+
 #[test]
 fn delete_conversation_is_offered_only_once_nothing_runs() {
     let mut rt = window(true);

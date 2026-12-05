@@ -110,6 +110,24 @@ fn keeps_every_character_of_a_reply_streamed_across_many_fragments() {
     assert!(read[0].0.starts_with("w0 w1 "));
 }
 
+// case: keeps every character of a reply streamed across more fragments than the window holds
+#[test]
+fn keeps_every_character_of_a_reply_streamed_across_more_fragments_than_the_window_holds() {
+    // Electron's window was 500 events and the reply 1200 fragments; here the thread and the inspector read up to
+    // EVENT_WINDOW, so the reply is longer than that.
+    let n = crate::ledger::EVENT_WINDOW as u64 + 500;
+    let fragments: Vec<Value> = (0..n).map(|i| fragment(i + 1, &format!("w{i} "), i == n - 1, "msg_0")).collect();
+    let whole: String = (0..n).map(|i| format!("w{i} ")).collect();
+    let read = replies(fragments.clone());
+    assert_eq!(read.len(), 1);
+    assert!(read[0].0.starts_with("w0 w1 "), "the front is still there");
+    assert_eq!(read[0].0, whole);
+    // And where the window draws its inspector, the one reply is one event, whole.
+    let (input, _) = inspected(fragments);
+    assert_eq!(input.events.len(), 1);
+    assert_eq!(input.events[0]["payload"]["text"], whole);
+}
+
 #[test]
 fn marks_the_message_final_from_the_last_fragment_not_the_first() {
     let read = replies(vec![fragment(1, "a", false, "msg_0"), fragment(2, "b", false, "msg_0"), fragment(3, "c", true, "msg_0")]);
