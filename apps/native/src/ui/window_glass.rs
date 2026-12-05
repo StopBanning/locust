@@ -181,6 +181,28 @@ pub(crate) fn liquid_washes(dark: bool) -> (Color, Color, Color) {
     }
 }
 
+/// The message box in Liquid glass (shell.css `:root[data-look='liquid'] .lc-composer__box`): a half-point rim in
+/// `--lc-liquid-rim`, a one-point inset shine along its top in `--lc-liquid-rim-top`, and `0 10px 30px` of shadow at
+/// 22% black under it. Any other look leaves the box as it is.
+pub(crate) fn liquid_composer(s: &State, dark: bool, composer: El) -> El {
+    if !liquid(s) {
+        return composer;
+    }
+    let (_, _, rim) = liquid_washes(dark);
+    composer
+        .box_shadow(rune::Shadow { spread: LIQUID_COMPOSER_RIM, color: rim, inset: true, ..Default::default() })
+        .box_shadow(rune::Shadow { y: 1.0, color: liquid_rim_top(dark), inset: true, ..Default::default() })
+        .box_shadow(rune::Shadow { y: 10.0, blur: 30.0, color: Color::BLACK.alpha(0.22), ..Default::default() })
+}
+
+/// The composer's liquid rim, in points (`inset 0 0 0 0.5px`).
+pub(crate) const LIQUID_COMPOSER_RIM: f32 = 0.5;
+
+/// `--lc-liquid-rim-top`: the inset shine above a liquid surface's rim.
+pub(crate) fn liquid_rim_top(dark: bool) -> Color {
+    Color::WHITE.alpha(if dark { 0.20 } else { 0.85 })
+}
+
 /// The sidebar's glass panel, under everything else in the window, for a sidebar (or rail) `sidebar_width` wide; none
 /// unless the window is drawn in Liquid glass.
 pub(crate) fn liquid_panel(s: &State, p: &Palette, sidebar_width: f32) -> Option<El> {
@@ -189,7 +211,7 @@ pub(crate) fn liquid_panel(s: &State, p: &Palette, sidebar_width: f32) -> Option
     }
     let width = panel_width(sidebar_width)?;
     let (ground, wash, rim) = liquid_washes(p.dark);
-    let top_rim = Color::WHITE.alpha(if p.dark { 0.20 } else { 0.85 });
+    let top_rim = liquid_rim_top(p.dark);
     Some(
         el().key("liquid-panel-frame")
             .absolute(0.0, 0.0)

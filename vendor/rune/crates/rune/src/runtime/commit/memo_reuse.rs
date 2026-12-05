@@ -294,6 +294,7 @@ fn same_handlers(
     let crate::el::Handlers {
         on_paste,
         on_window_focus,
+        on_focus_change,
         on_spellcheck,
         on_spellcheck_languages,
         modal,
@@ -335,6 +336,7 @@ fn same_handlers(
             _ => false,
         }
         && opt_rc_eq(&a.on_window_focus, on_window_focus)
+        && opt_rc_eq(&a.on_focus_change, on_focus_change)
         && match (&a.on_spellcheck, on_spellcheck) {
             (None, None) => true,
             (Some((on_a, fa)), Some((on_b, fb))) => on_a == on_b && Rc::ptr_eq(fa, fb),

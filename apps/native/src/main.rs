@@ -1216,6 +1216,11 @@ fn send(s: &mut State, _: &mut Tx) {
         message: Some(message.clone()),
     });
 
+    let window_send_id = (on_home && s.engine == Some(Kind::Native)).then(|| {
+        format!("window_{}_{}", std::process::id(), locust_core::invariants::unique_nanos())
+    });
+    s.window_send_id = window_send_id.clone();
+
     // An idle ledger result must not clear a new send. Reopen after acceptance.
     if s.ledger.is_some() {
         s.ledger_job.cancel();
@@ -1281,6 +1286,7 @@ fn send(s: &mut State, _: &mut Tx) {
                     },
                     native::Origin {
                         reference_ids: Some(references),
+                        window_send_id,
                         runtime,
                         account,
                         mode,
@@ -1691,6 +1697,7 @@ fn detach(s: &mut State) {
     s.find_show_earlier = false;
     s.find_pieces.clear();
     s.sending.cancel();
+    s.window_send_id = None;
     s.waiting.cancel();
     s.opening.cancel();
     s.ledger_job.cancel();
@@ -2493,6 +2500,8 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let seen = home_panel::mark_seen_if_looking(s) | home_panel::poll_cover(s, tx);
     // The orb turns behind other windows too, by redrawing its own image (look/orb.rs `tick`); nothing moves at rest.
     if let Some(wake) = look::orb::tick(s, now) { tx.wake_after(wake); }
+    // The send button's metal steps its own image the same way, only while it is awake (look/send_metal.rs `tick`).
+    if let Some(wake) = look::send_metal::tick(s, now) { tx.wake_after(wake); }
     if s.demo {
         return seen;
     }
@@ -2716,6 +2725,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 
     if let Some(result) = s.sending.take() {
         changed = true;
+        s.window_send_id = None;
         // Drop a landed send result if its flight tag no longer matches the active conversation.
         let matches_active = s
             .flight

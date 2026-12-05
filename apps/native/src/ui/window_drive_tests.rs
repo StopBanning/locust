@@ -7216,3 +7216,6 @@ fn escape_and_a_press_outside_put_the_model_picker_away() {
     rt.frame(0.3);
     assert!(rt.state.model_menu.is_none(), "a press outside puts the picker away");
 }
+
+#[path = "text_attachment_drive_tests.rs"]
+mod text_attachment_drive_tests;

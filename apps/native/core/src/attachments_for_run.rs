@@ -21,13 +21,105 @@
 //! pictures go into the run folder's `.locust/attachments`, and a paragraph between the file list and the person's
 //! words says where (`readable_pdf_note`). A PDF that cannot be read is sent as it was, and the runtime tries it its own
 //! way. Unlike Electron, a PDF named by an absolute path is opened too: the native composer names a dropped or pasted
-//! file where it is rather than copying it into `.locust/attachments` first, and Electron's copy would have been opened.
+//! PDF where it is rather than copying it into `.locust/attachments` first, and Electron's copy would have been opened.
 
 use std::collections::HashSet;
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
-use crate::attachments::{ATTACHMENT_DIR, attachment_destination, basename, exclude_with, extname, split_attachments, with_attachments_note};
+use crate::attachments::{ATTACHMENT_DIR, MAX_PASTED_BYTES, attachment_destination, basename, exclude_with, extname, split_attachments, with_attachments_note};
 use crate::pdf::{ReadablePdf, is_pdf_path, readable_pdf_note};
+
+/// A text file the person picked, dropped, or pasted in the composer. Electron keeps a picked
+/// project file by relative path and copies an outside pick into its own directory (main/index.ts:
+/// 7238–7277). The clipboard uses its byte limit and is copied even when the original is inside.
+pub fn take_text_attachment(workspace: &Path, source: &Path, pasted: bool) -> Result<String, &'static str> {
+    const COPY_REFUSED: &str = "Those files could not be copied into the folder your teammates work in.";
+    const EMPTY_PASTE: &str = "There was nothing on the clipboard to attach.";
+    const LARGE_PASTE: &str = "That is too large to paste. Attach it with the + button instead.";
+    let workspace = workspace.canonicalize().map_err(|_| COPY_REFUSED)?;
+    let source_real = source.canonicalize().map_err(|_| COPY_REFUSED)?;
+    let mut read = std::fs::File::options();
+    read.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // A Finder drop can name something that is not a regular file. A pipe
+        // with a .txt suffix must not park the window while it waits for a writer.
+        read.custom_flags(libc::O_NONBLOCK);
+    }
+    let mut input = read.open(&source_real).map_err(|_| COPY_REFUSED)?;
+    let meta = input.metadata().map_err(|_| COPY_REFUSED)?;
+    if !meta.is_file() {
+        return Err(COPY_REFUSED);
+    }
+    if pasted && meta.len() == 0 {
+        return Err(EMPTY_PASTE);
+    }
+    if pasted && meta.len() > MAX_PASTED_BYTES as u64 {
+        return Err(LARGE_PASTE);
+    }
+    if !pasted && let Ok(relative) = source_real.strip_prefix(&workspace) {
+        return relative.to_str().map(|path| path.replace(std::path::MAIN_SEPARATOR, "/")).ok_or(COPY_REFUSED);
+    }
+    // Do not follow a symlink for either directory: a selected outside file
+    // authorizes one copy into the workspace, not writes elsewhere.
+    let mut dir = workspace.clone();
+    for part in ATTACHMENT_DIR.split('/') {
+        dir.push(part);
+        match std::fs::create_dir(&dir) {
+            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => return Err(COPY_REFUSED),
+            _ => {},
+        }
+        if !std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir()) {
+            return Err(COPY_REFUSED);
+        }
+    }
+    let name = source.file_name().and_then(|name| name.to_str()).ok_or(COPY_REFUSED)?;
+    let mut taken = HashSet::new();
+    loop {
+        let relative = attachment_destination(name, &taken).map_err(|_| COPY_REFUSED)?;
+        let path = workspace.join(&relative);
+        // The directory can change between two concurrent attaches. Reserve the name
+        // without replacing a file instead of trusting a read_dir result.
+        let mut create = std::fs::File::options();
+        create.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            // Like copyFile, do not turn a private source into a public copy.
+            create.mode(meta.permissions().mode() & 0o777);
+        }
+        let mut out = match create.open(&path) {
+            Ok(out) => out,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                taken.insert(relative[ATTACHMENT_DIR.len() + 1..].to_owned());
+                continue;
+            }
+            Err(_) => return Err(COPY_REFUSED),
+        };
+        let copied = if pasted {
+            // The clipboard source may grow after stat. Read just enough to check;
+            // a refused transfer leaves no partial saved copy.
+            std::io::copy(&mut (&mut input).take(MAX_PASTED_BYTES as u64 + 1), &mut out)
+        } else {
+            std::io::copy(&mut input, &mut out)
+        };
+        drop(out);
+        let result = match copied {
+            Ok(n) if pasted && n == 0 => Err(EMPTY_PASTE),
+            Ok(n) if pasted && n > MAX_PASTED_BYTES as u64 => Err(LARGE_PASTE),
+            Ok(_) => Ok(relative),
+            Err(_) => Err(COPY_REFUSED),
+        };
+        if result.is_ok() {
+            keep_out_of_git(&workspace);
+        } else {
+            let _ = std::fs::remove_file(path);
+        }
+        return result;
+    }
+}
 
 /// The prompt to send a run in `run_cwd`, its files placed there from `workspace` and its PDFs opened for the agent
 /// (above). A message without attachments, or one with nothing to move and no PDF opened, comes back exactly as given.

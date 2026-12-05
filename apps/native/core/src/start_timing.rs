@@ -6,6 +6,32 @@
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
+// The engine can be a separate process from the ledger reader. An empty marker alongside the
+// native ledger carries the live phase without adding a pretend runtime event to the record.
+fn reading_marker(ledger: &std::path::Path) -> std::path::PathBuf {
+    ledger.with_extension("reading-folder")
+}
+
+pub(crate) struct ReadingFolder(std::path::PathBuf);
+
+impl ReadingFolder {
+    pub(crate) fn begin(store: &crate::store::Store, mission: &str) -> Option<Self> {
+        let marker = reading_marker(&store.write_path(mission).ok()?);
+        store.create_new_file_in(marker.parent()?, marker.file_name()?.to_str()?).ok()?;
+        Some(Self(marker))
+    }
+}
+
+impl Drop for ReadingFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+pub(crate) fn reading_folder(ledger: &std::path::Path) -> bool {
+    std::fs::symlink_metadata(reading_marker(ledger)).is_ok_and(|m| m.is_file())
+}
+
 /// The start path's phases, in the order they run (Electron's `StartPhase`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
