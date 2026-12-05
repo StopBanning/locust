@@ -97,8 +97,8 @@ fn nobodys_conversation_wears_the_pearl_ghost_at_32_in_its_header() {
     let rt = window(state(wrens(), reply_items()));
     assert!(keyed(&rt, "thread-header-plain-face").is_none());
     // Electron App.tsx:10260–10269 writes the role, separator and runtime in this order.
-    assert_eq!(keyed(&rt, "thread-header-role").and_then(|e| e.text).as_deref(), Some("Engineer · "));
-    assert_eq!(keyed(&rt, "thread-header-runtime").and_then(|e| e.text).as_deref(), Some("Claude Code"));
+    // One span (App.tsx:10179-10192), the runtime's mark inline in it.
+    assert_eq!(keyed(&rt, "thread-header-role").and_then(|e| e.text).as_deref(), Some("Engineer · Claude Code"));
 }
 
 #[test]
@@ -111,7 +111,7 @@ fn a_reply_carries_no_name_in_nobodys_conversation_or_a_teammates() {
         .filter(|e| !e.exiting && e.text.as_deref() == Some("Claude Code"))
         .collect();
     assert_eq!(agents.len(), 1, "only the header names the runtime: {:?}", texts(&rt));
-    assert_eq!(agents[0].key.as_deref(), Some("thread-header-runtime"));
+    assert_eq!(agents[0].key.as_deref(), Some("thread-header-role"));
     let rt = window(state(wrens(), reply_items()));
     the_reply_words(&rt);
     // "Wren" may be the header's name; it must not be said again over the reply.

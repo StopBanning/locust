@@ -45,14 +45,15 @@ fn the_anonymous_header_reads_the_recorded_runtime_upstairs_and_model_below() {
         for smoothing in [rune::FontSmoothing::Off, rune::FontSmoothing::On] {
             let w = window(state(), 947.0, dark, smoothing);
             let title = part(&w, "thread-header-name");
-            let word = part(&w, "thread-header-runtime");
-            let mark = part(&w, "thread-header-runtime-mark");
+            // App.tsx:10179-10192: one span, the mark inline before the runtime's name.
+            let word = part(&w, "thread-header-role");
             let model = part(&w, "thread-header-route");
             assert_eq!(title.text.as_deref(), Some("locust.tv"));
             assert_eq!(word.text.as_deref(), Some("Claude Code"));
             assert_eq!(model.text.as_deref(), Some("Sonnet 5.5"));
-            assert_eq!(mark.rect[2], 12.0);
-            assert!((word.rect[0]-mark.rect[0]-mark.rect[2]-0.42*13.0).abs()<0.5);
+            // The 12px mark and its 0.42em gap take room inside the line, before the words.
+            let words = rune::text::advance("Claude Code", type_::BODY);
+            assert!((word.rect[2] - (12.0 + 0.42 * 13.0 + words)).abs() < 1.0, "{:?} for {words}", word.rect);
             assert!(title.rect[0] < word.rect[0]);
             assert!(word.rect[1] + word.rect[3] <= model.rect[1] + 0.5);
             assert_eq!(word.text_color.unwrap(), crate::look::controls::Look::new(dark).c("text-muted"));
@@ -72,7 +73,7 @@ fn the_narrow_workroom_gives_the_name_the_room_before_the_role() {
         pane.items[0] = ledger::Item::User(long.clone());
         pane.snapshot.turn_metas[0].prompt = long.clone();
         let rt = window(s, width, true, rune::FontSmoothing::Off);
-        assert_eq!(rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some("thread-header-runtime")), !narrow);
+        assert_eq!(rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some("thread-header-role")), !narrow);
         let name = part(&rt, "thread-header-name");
         let line = part(&rt, "thread-header-titleline");
         assert!(name.text.as_deref().unwrap_or("").starts_with("An unusually"), "{name:?}");
@@ -88,7 +89,7 @@ fn the_header_leaves_an_account_default_unspoken_and_names_a_model_of_your_own()
         let mut s = state();
         s.ledger.as_mut().unwrap().snapshot.turn_metas[0].model = model.into();
         let rt = window(s, 947.0, true, rune::FontSmoothing::Off);
-        assert_eq!(part(&rt,"thread-header-runtime").text.as_deref(), Some(top));
+        assert_eq!(part(&rt,"thread-header-role").text.as_deref(), Some(top));
         let lower = rt.elements().into_iter().filter(|e| !e.exiting)
             .find(|e| e.key.as_deref() == Some("thread-header-route")).and_then(|e| e.text).unwrap_or_default();
         assert_eq!(lower.to_lowercase(), bottom);

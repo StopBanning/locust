@@ -531,7 +531,7 @@ fn the_conversations_header_names_the_model_and_says_the_phase_only_when_it_is_n
     let mut rt = Runtime::new(s, view_hdr, (1000.0, 800.0), Env::new(true, 1.0));
     rt.frame(0.0);
     // Electron App.tsx:10260–10270,10339–10358 says the runtime upstairs and the model below.
-    assert_eq!(text_in(&rt, "thread-header-runtime").join(" "), "Claude Code");
+    assert_eq!(text_in(&rt, "thread-header-role").join(" "), "Code · Claude Code");
     assert_eq!(text_in(&rt, "thread-header-route").join(" "), "Sonnet 5.5 · running");
 
     rt.update(|s, _| s.ledger.as_mut().unwrap().snapshot.running = false);

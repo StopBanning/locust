@@ -52,6 +52,15 @@ pub(super) fn thread_view(s: &State, p: &Palette) -> El {
     thread_view_with_layout(s, p, None)
 }
 
+/// The idle teammate's start screen is showing: a conversation picked with nothing in it yet and no ledger open
+/// (the same test `thread_view_with_layout` draws `idle_teammate::view` by).
+pub(crate) fn start_screen_shown(s: &State) -> bool {
+    s.load_error.is_none()
+        && s.ledger.is_none()
+        && !s.home.home_open
+        && selected_conversation(s).is_some_and(|(_, c)| c.turns.is_empty())
+}
+
 pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<State>>) -> El {
     // Local history remains readable even when the MCP engine is unavailable.
     let error = s.load_error.as_ref().filter(|_| s.ledger.is_none());
@@ -1149,7 +1158,9 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .grow(1.0)
             .shrink()
             .h_full()
-            .child(
+            // App.tsx:10088-10144: the start screen takes the whole workroom, with no header; its browser and
+            // terminal buttons move to the title bar (main.rs, TitleBar.tsx:36-38).
+            .children((!start_screen_shown(s)).then(||
                 // Workroom header box: Electron shell.css:569–579; --lc-space-5 is 12px (tokens.css:577).
                 row()
                     .key("thread-header")
@@ -1173,8 +1184,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                             .key("thread-header-face")
                     })
                     .child(conversation_header_identity(s, teammate, &l, cx))
-                    .child(actions),
-            )
+                    .child(actions)
+            ))
             .children(crate::exchange_strip::view(s, p))
             .child(transcript_box)
             .child(terminal_panel::commands(s, p))
@@ -1892,19 +1903,20 @@ fn conversation_header_identity(s: &State, teammate: &Teammate, l: &crate::look:
         .min_w(0.0).max_w_frac(if narrow { 1.0 } else { 0.6 }).truncate().key("thread-header-name");
     let mut title = row().key("thread-header-titleline").w_full().items_end().gap(l.t.px("space-4")).child(name);
     if !narrow {
-        let mut role = row().key("thread-header-role-group").center_y().min_w(0.0).shrink().clip_rounded(0.0);
-        if teammate.id != LEDGER_TARGET {
-            role = role.child(text(format!("{} · ", teammate.role)).key("thread-header-role").font(type_::BODY).color(muted));
-        }
-        if !own {
-            // RuntimeMark.tsx and shell.css:409–421: 12px and 0.42em on its right.
-            if let Some(mark) = crate::look::controls::agent_mark(l, runtime, 12.0, muted) {
-                role = role.child(mark.key("thread-header-runtime-mark").mr(0.42 * type_::BODY.size));
-            }
-        }
+        // App.tsx:10179-10192: one `.lc-workroom__role` span, the role and separator, the runtime's mark inline
+        // (RuntimeMark.tsx and shell.css:409-421: 12px and 0.42em on its right), then the runtime's name.
+        let prefix = if teammate.id != LEDGER_TARGET { format!("{} · ", teammate.role) } else { String::new() };
         let words = if own { "Your model" } else if runtime == "acp" { "Your own agent" }
             else if runtime == "gemini" { "Gemini CLI" } else { locust_core::failure_words::runtime_display_name(runtime) };
-        title = title.child(role.child(text(words).key("thread-header-runtime").font(type_::BODY).color(muted).truncate().shrink()));
+        let mut line = text(format!("{prefix}{words}")).key("thread-header-role").font(type_::BODY).color(muted)
+            .truncate().shrink().min_w(0.0);
+        if !own && let Some(mark) = crate::look::controls::mark_drawn(runtime, false) {
+            // Claude's mark keeps its own orange; every other mark takes the words' colour (controls::runtime_mark).
+            let colour = if runtime == "claude" { l.c("mark-claude") } else { muted };
+            line = line.inline_icon(prefix.len(),
+                rune::InlineIcon::glyph(mark).size(12.0).gap(0.42 * type_::BODY.size).color(colour));
+        }
+        title = title.child(line);
     }
     col().key("thread-header-who").grow(1.0).min_w(0.0).shrink().child(title).child(
         row().key("thread-header-mission").w_full().children((!model_line.is_empty()).then(|| {
