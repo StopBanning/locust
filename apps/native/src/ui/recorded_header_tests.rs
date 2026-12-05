@@ -52,7 +52,10 @@ fn the_anonymous_header_reads_the_recorded_runtime_upstairs_and_model_below() {
             assert_eq!(word.text.as_deref(), Some("Claude Code"));
             assert_eq!(model.text.as_deref(), Some("Sonnet 5.5"));
             // The 12px mark and its 0.42em gap take room inside the line, before the words.
-            let words = rune::text::advance("Claude Code", type_::BODY);
+            // Measured with the window's own fonts: rune::text::advance reads whatever fonts this process noted last,
+            // which under `cargo test` is another thread's (Linux CI read 79.7 for 75.5 here).
+            let words = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES)
+                .layout_rich("Claude Code", &[], type_::BODY, 1.0, None).full_width();
             assert!((word.rect[2] - (12.0 + 0.42 * 13.0 + words)).abs() < 1.0, "{:?} for {words}", word.rect);
             assert!(title.rect[0] < word.rect[0]);
             assert!(word.rect[1] + word.rect[3] <= model.rect[1] + 0.5);
