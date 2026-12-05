@@ -102,7 +102,7 @@ pub fn command_looks_at(command: &str) -> Option<&'static str> {
 }
 
 /// What a tool other than a command did, by the runtime's own name for it (`toolLooksAt`).
-fn tool_looks_at(tool: &str) -> Option<&'static str> {
+pub(crate) fn tool_looks_at(tool: &str) -> Option<&'static str> {
     static WEB: OnceLock<Regex> = OnceLock::new();
     static FETCH: OnceLock<Regex> = OnceLock::new();
     static PLAN: OnceLock<Regex> = OnceLock::new();
@@ -229,8 +229,22 @@ fn git_tool_command(tool: &str) -> Option<String> {
     Some(format!("git {}", if command == "branches" { "branch" } else { &command }))
 }
 
+/// A runtime's own tool names said as words while the call is open (`TOOL_WORDS`' `doing`): the live line's
+/// "Generating an image" where it read "Using imageGeneration" (0.610).
+pub fn tool_doing(tool: &str) -> Option<String> {
+    static IMAGE: OnceLock<Regex> = OnceLock::new();
+    let tool = tool.trim();
+    if re(&IMAGE, r"(?i)^(image_?generation|image_?gen|generate_?image)$").is_match(tool) {
+        return Some("Generating an image".into());
+    }
+    if tool.eq_ignore_ascii_case("invalid") {
+        return Some("Making a tool call".into());
+    }
+    git_tool_command(tool).map(|git| format!("Running {git}"))
+}
+
 /// A runtime's own tool names said as words (`TOOL_WORDS`' `did`).
-fn tool_did(tool: &str, count: usize) -> Option<String> {
+pub fn tool_did(tool: &str, count: usize) -> Option<String> {
     static IMAGE: OnceLock<Regex> = OnceLock::new();
     let tool = tool.trim();
     if re(&IMAGE, r"(?i)^(image_?generation|image_?gen|generate_?image)$").is_match(tool) {

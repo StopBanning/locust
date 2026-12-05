@@ -457,6 +457,7 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
         "reads" => Ok(json!({
             "running": engine.running(),
             "running_checks": engine.running_checks(),
+            "mid_turn": engine.taking_mid_turn(),
             "waiting": engine.waiting().iter().map(card_json).collect::<Vec<_>>(),
             "room_notices": notices_json(&engine.room_notices()),
         })),
@@ -654,6 +655,8 @@ fn only_reads(request: &Value) -> bool {
 #[derive(Clone)]
 struct Reads {
     running: Vec<String>,
+    /// The running turns that take a message at their next step (mid_turn.rs).
+    mid_turn: Vec<String>,
     checks: Vec<(String, String)>,
     waiting: Vec<Request>,
     said: Value,
@@ -702,6 +705,7 @@ fn reads_from(v: &Value) -> (Reads, Vec<crate::room_tasks::RoomNotice>) {
     let said = json!({"running": sorted(&v["running"]), "running_checks": sorted(&v["running_checks"]), "waiting": sorted(&v["waiting"])});
     let reads = Reads {
         running: strings(&v["running"]),
+        mid_turn: strings(&v["mid_turn"]),
         checks: checks_from(&v["running_checks"]),
         waiting: v["waiting"].as_array().into_iter().flatten().filter_map(|c| card_from(c).ok()).collect(),
         said,
@@ -955,6 +959,9 @@ impl EngineApi for Client {
             Ok(v) => crate::mid_turn::Given::from_word(v.as_str().unwrap_or("refused")),
             Err(_) => crate::mid_turn::Given::Unknown,
         }
+    }
+    fn taking_mid_turn(&self) -> Vec<String> {
+        self.reads().map(|r| r.mid_turn).unwrap_or_default()
     }
     fn running(&self) -> Vec<String> {
         self.reads().map(|r| r.running).unwrap_or_default()

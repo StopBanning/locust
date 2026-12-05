@@ -406,8 +406,20 @@ fn breaks_a_word_longer_than_its_bubble_inside_the_bubble() {
     // Plain words, and words beside a link (drawn as pieces, each of which must wrap the same way).
     let plain = format!("Bug. {NAME}");
     let linked = format!("Bug in https://github.com/acme/shop/pull/12 again. {NAME}");
+    // A link whose own label is the long word. Electron's case has no long link, but its CSS breaks one too:
+    // `.lc-bubble` sets `overflow-wrap: anywhere` ("A word longer than the bubble -- a test name, a path, a link --
+    // breaks inside it", shell.css:960-962 on main 3dd0bca), and `.lc-link` (:16375-16386) sets no overflow-wrap of
+    // its own, so the link inherits it. Here the link piece's own wrap_anywhere is what breaks it (round 29's B5).
+    let long_link = format!("Bug in [{NAME}](https://ci.example.com/runs/4412) again.");
     for smoothing in [rune::FontSmoothing::On, rune::FontSmoothing::Off] {
-        for (width, message) in [(1280.0, &plain), (760.0, &plain), (1280.0, &linked), (760.0, &linked)] {
+        for (width, message) in [
+            (1280.0, &plain),
+            (760.0, &plain),
+            (1280.0, &linked),
+            (760.0, &linked),
+            (1280.0, &long_link),
+            (760.0, &long_link),
+        ] {
             let mut s = State::default();
             crate::scenes::ledger_scene(&mut s, false, false);
             if let Some(pane) = s.ledger.as_mut() {
@@ -430,6 +442,11 @@ fn breaks_a_word_longer_than_its_bubble_inside_the_bubble() {
                 .filter(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.contains(NAME)))
                 .min_by(|a, b| (a.rect[2] * a.rect[3]).total_cmp(&(b.rect[2] * b.rect[3])))
                 .unwrap_or_else(|| panic!("no {message:?} drawn"));
+            if message == &long_link {
+                // The long word is the link's own label, so the piece measured is the link the person can press.
+                assert!(drawn.key.as_deref().is_some_and(|k| k.ends_with("user-link")), "{smoothing:?} at {width}: the long word is not drawn as the link ({:?})", drawn.key);
+                assert_eq!(drawn.text.as_deref(), Some(NAME), "{smoothing:?} at {width}: the link's label is not the long word");
+            }
             let bubble = drawn.rect;
             // The bubble's own words carry its padding (16 a side, 12 above and below); a piece beside a link has none.
             let (pad_x, pad_y) = if drawn.text.as_deref() == Some(message.as_str()) { (32.0, 24.0) } else { (0.0, 0.0) };

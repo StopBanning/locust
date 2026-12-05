@@ -81,12 +81,7 @@ pub(super) fn conversation_for_report(s: &State) -> Option<String> {
             ledger::Item::Assistant { text, .. } => {
                 if let Some(turn) = turns.last_mut() {
                     let said = locust_core::protocol_tags::shown_text(text);
-                    if !said.trim().is_empty() {
-                        if !turn.reply.is_empty() {
-                            turn.reply.push_str("\n\n");
-                        }
-                        turn.reply.push_str(said.trim());
-                    }
+                    turn.reply = locust_core::thread_view::turn_text([turn.reply.as_str(), said.trim()]);
                 }
             }
             ledger::Item::Note { level, text } if level == "error" => {
