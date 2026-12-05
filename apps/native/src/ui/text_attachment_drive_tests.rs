@@ -1,0 +1,133 @@
+use super::*;
+
+const TEXT: &str = "Herons gather by the lock.\n";
+const READ_NOTES: &str = "Read this file in the workspace before you answer:\n- .locust/attachments/notes.txt\n\nSummarize it.";
+const CLIPBOARD_LIMIT: u64 = 24 * 1024 * 1024; // Electron shared/attachments.ts:36 (bytes crossing IPC, not a disk pick).
+
+fn drop_into_composer(rt: &mut Runtime<State>, path: PathBuf) {
+    click(rt, "composer");
+    rt.drop_files(vec![path], rt.find("composer"));
+    settle(rt);
+}
+
+fn pick_in_composer(rt: &mut Runtime<State>, path: PathBuf) {
+    click(rt, "plus");
+    click(rt, "plus-attach");
+    assert_eq!(rt.file_dialog().unwrap().0, rune::FileDialogKind::Open);
+    rt.resolve_file_dialog(Some(path)).unwrap();
+    settle(rt);
+}
+
+// case: NEVER inlines a file, however tempting
+#[test]
+fn text_attachment_drop_reaches_the_runtime_as_a_readable_workspace_reference() {
+    // A different window test can have installed the browser MCP bridge. The
+    // attachment drive does not need it or a Unix socket, so use a fresh process.
+    const CHILD: &str = "LOCUST_TEST_TEXT_ATTACHMENT_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let name = concat!(module_path!(), "::text_attachment_drop_reaches_the_runtime_as_a_readable_workspace_reference");
+        let name = name.split_once("::").map_or(name, |(_, rest)| rest);
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"]).env(CHILD, "1").output().unwrap();
+        assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    let (dirs, store, mut rt) = window_without_browser_bridge("ask");
+    let root = dirs.0.canonicalize().unwrap();
+    let outside = root.join("notes.txt");
+    std::fs::write(&outside, TEXT).unwrap();
+    let project = root.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    native::set_open_folder(&store, &project).unwrap();
+    rt.state.home.folder_path = Some(project.to_string_lossy().into_owned());
+    let work = root.join("work");
+    drop_into_composer(&mut rt, outside.clone());
+    assert_eq!(rt.state.attached, [".locust/attachments/notes.txt"], "naming an outside path does not give the run a file it can read");
+    assert_eq!(std::fs::read_to_string(project.join(".locust/attachments/notes.txt")).unwrap(), TEXT);
+    assert!(!work.join(".locust/attachments/notes.txt").exists());
+    assert_eq!(std::fs::read_to_string(outside).unwrap(), TEXT);
+
+    let _g = native::hooks::install(store.clone(), fake("m1-app-server.py", "cards-text-attachment"));
+    type_and_send(&mut rt, "Summarize it.");
+    pump(&mut rt, "the fake runtime's reply", |s| {
+        s.ledger.as_ref().is_some_and(|p| p.items.iter().any(|i| matches!(i, ledger::Item::Assistant { text, .. } if text == TEXT.trim())))
+    });
+    assert_eq!(std::fs::read_to_string(work.join(".locust/attachments/notes.txt")).unwrap(), TEXT);
+    let sent = std::fs::read_to_string(work.join("sent.txt")).unwrap();
+    assert!(sent.contains(READ_NOTES), "{sent}");
+    assert!(!sent.contains(TEXT), "the prompt never inlines the file");
+}
+
+// No Electron it() for this size boundary on a disk pick: main/index.ts:7238–7262 copies from disk without a byte cap.
+#[test]
+fn text_attachment_picker_accepts_a_file_larger_than_the_paste_limit() {
+    let (dirs, _store, mut rt) = window();
+    let outside = dirs.0.join("large.txt");
+    std::fs::File::create(&outside).unwrap().set_len(CLIPBOARD_LIMIT + 1).unwrap();
+    pick_in_composer(&mut rt, outside);
+    assert_eq!(rt.state.attached, [".locust/attachments/large.txt"]);
+    let copy = dirs.0.join("work/.locust/attachments/large.txt");
+    assert_eq!(std::fs::metadata(copy).unwrap().len(), CLIPBOARD_LIMIT + 1);
+}
+
+// No Electron it() for this size boundary for clipboard files: main/index.ts:7150–7157 refuses the byte transfer.
+#[test]
+fn text_attachment_from_clipboard_over_the_limit_is_refused_without_changing_the_draft() {
+    let (dirs, _store, mut rt) = window();
+    let outside = dirs.0.join("large.txt");
+    std::fs::File::create(&outside).unwrap().set_len(CLIPBOARD_LIMIT + 1).unwrap();
+    click(&mut rt, "composer");
+    rt.paste("Keep this draft.");
+    settle(&mut rt);
+    rt.paste_content(rune::ClipboardContent::new("The clipboard path is not a typed message").with_files([outside]));
+    settle(&mut rt);
+    assert_eq!(rt.state.draft.text, "Keep this draft.");
+    assert!(rt.state.attached.is_empty());
+    assert_eq!(rt.state.composer_note.as_deref(), Some("That is too large to paste. Attach it with the + button instead."));
+    assert!(!dirs.0.join("work/.locust/attachments/large.txt").exists());
+}
+
+// case: never overwrites a file already there
+#[test]
+fn text_attachment_picker_keeps_the_old_same_named_file_and_names_the_new_copy() {
+    let (dirs, _store, mut rt) = window();
+    let outside = dirs.0.join("notes.txt");
+    std::fs::write(&outside, TEXT).unwrap();
+    let work = dirs.0.join("work");
+    std::fs::create_dir_all(work.join(".locust/attachments")).unwrap();
+    std::fs::create_dir_all(work.join(".git/info")).unwrap();
+    std::fs::write(work.join(".git/info/exclude"), "# Mine").unwrap();
+    std::fs::write(work.join(".locust/attachments/notes.txt"), "Existing notes").unwrap();
+    pick_in_composer(&mut rt, outside);
+    assert_eq!(rt.state.attached, [".locust/attachments/notes-2.txt"]);
+    assert_eq!(std::fs::read_to_string(work.join(".locust/attachments/notes.txt")).unwrap(), "Existing notes");
+    assert_eq!(std::fs::read_to_string(work.join(".locust/attachments/notes-2.txt")).unwrap(), TEXT);
+    assert_eq!(std::fs::read_to_string(work.join(".git/info/exclude")).unwrap(), "# Mine\n.locust/\n");
+}
+
+// case: names one file, and asks for it to be read
+#[test]
+fn text_attachment_picker_names_a_file_already_in_the_project_without_copying() {
+    let (dirs, _store, mut rt) = window();
+    let work = dirs.0.join("work");
+    let inside = work.join("notes.txt");
+    std::fs::write(&inside, TEXT).unwrap();
+    pick_in_composer(&mut rt, inside);
+    assert_eq!(rt.state.attached, ["notes.txt"]);
+    assert!(!work.join(".locust/attachments").exists());
+}
+
+// No Electron it() for this clipboard boundary: main/index.ts:7147–7168 accepts non-empty bytes up to the limit.
+#[test]
+fn text_attachment_from_clipboard_at_the_limit_is_copied_as_bytes() {
+    let (dirs, _store, mut rt) = window();
+    let outside = dirs.0.join("limit.txt");
+    std::fs::File::create(&outside).unwrap().set_len(CLIPBOARD_LIMIT).unwrap();
+    click(&mut rt, "composer");
+    rt.paste_content(rune::ClipboardContent::new("Not typed").with_files([outside]));
+    settle(&mut rt);
+    assert!(rt.state.draft.text.is_empty());
+    assert_eq!(rt.state.attached, [".locust/attachments/limit.txt"]);
+    assert_eq!(std::fs::metadata(dirs.0.join("work/.locust/attachments/limit.txt")).unwrap().len(), CLIPBOARD_LIMIT);
+}
