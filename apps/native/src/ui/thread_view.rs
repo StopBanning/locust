@@ -248,20 +248,18 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .on_submit(|s: &mut State, tx: &mut Tx| submit_composer(s, tx, false))
             .on_input_key(composer_input_key)
             .on_input_paste(|s: &mut State, content, _| {
-                let mut added = Vec::new();
-                for path in content.files() {
-                    added.push(path.to_string_lossy().replace('\\', "/"));
+                let files = content.files();
+                if !files.is_empty() {
+                    crate::composer_wiring::attach_pasted_paths(s, files);
                 }
                 if let Some(image) = content.image()
                     && let Some(path) = save_pasted_image(s, image.png())
                 {
-                    added.push(path);
+                    attach_files(s, &[path]);
+                    return true;
                 }
-                if added.is_empty() {
-                    return false;
-                }
-                attach_files(s, &added);
-                true
+                // An oversized clipboard file was handled even when not attached.
+                !files.is_empty()
             });
         let l = crate::look::controls::Look::new(p.dark);
         let composer = rune::auto_grow(

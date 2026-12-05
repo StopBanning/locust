@@ -357,3 +357,35 @@ fn the_door_s_editor_switches_cross_the_socket() {
         assert_eq!(door_change_from(&door_change_json(change)), Ok(change));
     }
 }
+
+#[test]
+fn a_window_send_is_correlated_in_history_before_the_window_takes_its_receipt() {
+    let temp = Temp::new();
+    let store = temp.store();
+    let _hook = native::hooks::install(store.clone(), fake("success"));
+    let job = Send {
+        teammate: codec(&temp, "ask"),
+        conversation: None,
+        prompt: "Synthetic prompt".into(),
+        model: None,
+        effort: None,
+    };
+    let id = "window_42_19";
+    let origin = Origin { window_send_id: Some(id.into()), ..Default::default() };
+    let request = json!({"op": "send", "job": send_json(&job), "origin": origin_json(&origin)});
+    let receipt = answer(&crate::engine_api::InProcess, &request);
+    let mission = receipt["ok"]["conversationId"].as_str().unwrap_or_else(|| panic!("{receipt:?}"));
+    assert_ne!(mission, id, "the marker must never set the real mission id");
+
+    let dir = store.ledger_dir().unwrap();
+    let path = dir.join(format!("{mission}.jsonl"));
+    let recorded = crate::ledger::read_ledger(&path).expect("the first ledger record is already readable");
+    assert_eq!(recorded.records[0]["metadata"]["windowSendId"], id);
+    let uncached = crate::ledger::list_recent(&dir, 10);
+    assert_eq!(uncached[0].window_send_id.as_deref(), Some(id));
+    let cache = crate::history_cache::HistoryCache::new();
+    for _ in 0..2 {
+        let listed = cache.list_recent_summaries(&dir, 10).unwrap();
+        assert_eq!(listed[0].window_send_id.as_deref(), Some(id), "first and cached list");
+    }
+}

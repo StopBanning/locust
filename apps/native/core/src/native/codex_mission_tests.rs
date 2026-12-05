@@ -1941,3 +1941,6 @@ fn a_cursor_run_on_a_sibling_variant_starts_on_the_variant_its_level_names() {
         }
     }
 }
+
+#[path = "first_send_checkpoint_tests.rs"]
+mod first_send_checkpoint_tests;

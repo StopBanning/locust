@@ -202,6 +202,16 @@ for line in sys.stdin:
                 with open('sent.txt', 'w') as f:
                     f.write(words)
                 reply = 'Read them.'
+            elif scenario == 'cards-text-attachment':
+                # Resolve the reference exactly where this app-server ran. Do not
+                # accept an absolute path or open the original picked file.
+                with open('sent.txt', 'w') as f:
+                    f.write(words)
+                prefix = 'Read this file in the workspace before you answer:\n- '
+                path = words.split(prefix, 1)[1].split('\n', 1)[0]
+                assert path == '.locust/attachments/notes.txt', path
+                with open(path, encoding='utf-8') as attached:
+                    reply = attached.read().strip()
             elif scenario == 'cards-edit-check':
                 if is_resumed_turn:
                     assert 'fix 1 of 2' in words, words
