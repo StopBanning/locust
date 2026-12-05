@@ -1850,7 +1850,7 @@ apps/desktop/src/main/codex-mission.test.ts	records an MCP-origin Ask run with t
 apps/desktop/src/main/codex-mission.test.ts	runs workspace-write only when edits were explicitly accepted	yes
 apps/desktop/src/main/codex-mission.test.ts	records the sandbox it actually used in the durable header	yes
 apps/desktop/src/main/codex-mission.test.ts	never widens the sandbox for an unrecognized mode	yes
-apps/desktop/src/main/codex-mission.test.ts	hands a running Claude turn a message through its open input (A2.10)	no
+apps/desktop/src/main/codex-mission.test.ts	hands a running Claude turn a message through its open input (A2.10)	yes
 apps/desktop/src/main/codex-mission.test.ts	launches Claude with its own restricted argv when Claude is chosen	yes
 apps/desktop/src/main/codex-mission.test.ts	records a Claude run that may edit as one that may edit	yes
 apps/desktop/src/main/codex-mission.test.ts	sends Claude the mode it was started in, not a default	yes
@@ -1919,10 +1919,10 @@ apps/desktop/src/main/codex-mission.test.ts	attaches nothing from a read-only ru
 apps/desktop/src/main/codex-mission.test.ts	a relayed run carries its hop through to what it shares	no
 apps/desktop/src/main/codex-mission.test.ts	adds an observed edit row, after the terminal event, for a file no tool named	yes
 apps/desktop/src/main/codex-mission.test.ts	claims nothing from the tree when another writing run shared the folder	yes
-apps/desktop/src/main/codex-mission.test.ts	does not repeat a file the runtime already named, and never looks on a read-only run	no
+apps/desktop/src/main/codex-mission.test.ts	does not repeat a file the runtime already named, and never looks on a read-only run	yes
 apps/desktop/src/main/codex-mission.test.ts	switches Codex's plan tool on from 0.153, so its plan reaches the panel rather than the reply	yes
 apps/desktop/src/main/codex-mission.test.ts	launches a server rather than an exec, and turns its deltas into message events	yes
-apps/desktop/src/main/codex-mission.test.ts	holds a read-only mode read-only, and never asks for full access on its behalf	no
+apps/desktop/src/main/codex-mission.test.ts	holds a read-only mode read-only, and never asks for full access on its behalf	yes
 apps/desktop/src/main/codex-mission.test.ts	starts none of the MCP servers or plugins the person’s Codex runs as programs, in Ask and Plan only (0.824)	yes
 apps/desktop/src/main/codex-mission.test.ts	starts a sealed look with no shell, no web search, no apps and none of the person’s servers, connectors too (0.824)	yes
 apps/desktop/src/main/codex-mission.test.ts	starts every Codex thread with Locust’s command guard, for its own folder, and without it when the guard says so (0.720)	yes
@@ -1937,7 +1937,7 @@ apps/desktop/src/main/codex-mission.test.ts	answers nothing when no channel is w
 apps/desktop/src/main/codex-mission.test.ts	is declared to OpenCode for the run, key and all, in the child environment only	yes
 apps/desktop/src/main/codex-mission.test.ts	is refused in words, before anything is written, once it has been removed	yes
 apps/desktop/src/main/codex-mission.test.ts	changes nothing for any other OpenCode model	yes
-apps/desktop/src/main/codex-mission.test.ts	is still said to have changed on disk, on the runtime's own row, with no patch	no
+apps/desktop/src/main/codex-mission.test.ts	is still said to have changed on disk, on the runtime's own row, with no patch	yes
 apps/desktop/src/main/codex-mission.test.ts	says looking, briefing, reading the folder and starting, in that order, and the end writes the note	yes
 apps/desktop/src/main/codex-mission.test.ts	says the runtime is setting itself up when its start will, and times it as the start	no
 apps/desktop/src/main/codex-mission.test.ts	reads no folder for a read-only start, and says so by leaving the phase out	yes

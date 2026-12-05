@@ -1960,6 +1960,9 @@ fn given_lines(path: &Path) -> Vec<Value> {
 }
 
 // case: gives a running Claude turn a message, records it mid-stream, and gives one id once
+// case: hands a running Claude turn a message through its open input (A2.10)
+// (A2.10 is codex-mission.test.ts:1311-1340 on main: the message goes in on the run's stream-json input, as the lines
+// below read it; its second half, a run that cannot take one says so, is the test after this one.)
 // codex-mission.test.ts:1346-1401 on main: handed to the running turn, recorded in its own stream between the runtime's
 // events with the sequence kept contiguous, and never handed over twice for one id. Claude Code takes it on its open
 // stream-json input (claude.rs `steer`); scripts/fixtures/claude-mid-turn.py logs every line it is given after its
@@ -2037,4 +2040,117 @@ fn does_not_give_a_message_mid_turn_to_a_run_that_cannot_take_one() {
         !events_of(&path).iter().any(|e| e["payload"]["code"] == crate::mid_turn::STEERED_CODE),
         "nothing was handed over, so nothing is recorded as given"
     );
+}
+
+// case: holds a read-only mode read-only, and never asks for full access on its behalf
+// codex-mission.test.ts:3625-3636 on main: an Ask turn starts its Codex thread read-only, and nothing the host sends
+// the app-server names the sandbox that means full access.
+#[test]
+fn holds_a_read_only_mode_read_only_and_never_asks_for_full_access() {
+    let t = Temp::new();
+    let _hook = hooks::install(t.store(), codex_commands_hook(&t));
+    let started = send(job(&t, None, "Just look.")).unwrap();
+    finished(&started.conversation_id);
+    let told = codex_requests(&t);
+    let thread = told.iter().find(|r| r["method"] == "thread/start").expect("a thread was started");
+    assert_eq!(thread["params"]["sandbox"], "read-only");
+    for request in &told {
+        assert!(!request.to_string().contains("danger-full-access"), "{request}");
+    }
+}
+
+// case: does not repeat a file the runtime already named, and never looks on a read-only run
+// codex-mission.test.ts:3457-3483 on main. A write-capable turn whose own command named the file (`apply_patch
+// src/notes.ts`) gets no "observed on disk" row for it (its row says the runtime reported it); a read-only turn never
+// takes the after-look at all.
+#[test]
+fn does_not_repeat_a_file_the_runtime_named_and_never_looks_on_a_read_only_run() {
+    let t = Temp::new();
+    let _hook = hooks::install(t.store(), codex_commands_hook(&t));
+    fs::create_dir_all(t.0.join("work/src")).unwrap();
+    fs::write(t.0.join("work/src/notes.ts"), "one\n").unwrap();
+    let patch = json!({"id": "i1", "type": "commandExecution", "command": "apply_patch src/notes.ts", "status": "completed", "exitCode": 0});
+    fs::write(
+        t.0.join("work/commands-reply.json"),
+        json!({
+            "ask": {"method": "item/commandExecution/requestApproval", "params": {"command": "apply_patch src/notes.ts", "cwd": "C:\\work"}},
+            "goal_notices": [
+                {"method": "item/started", "params": {"item": {"id": "i1", "type": "commandExecution", "command": "apply_patch src/notes.ts", "status": "inProgress"}}},
+                {"method": "item/completed", "params": {"item": patch}},
+            ],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let looked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = |looked: &Arc<std::sync::atomic::AtomicUsize>| {
+        let looked = looked.clone();
+        *crate::invariants::lock(&hooks::ON_AFTER_DISK) = Some(Box::new(move || {
+            looked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }));
+    };
+    count(&looked);
+    let started = approve_each(&t, "polish the notes");
+    let card = card_for(&started.conversation_id);
+    fs::write(t.0.join("work/src/notes.ts"), "two\n").unwrap();
+    decide_approval(&card.approval_id, Decision::ApproveOnce, None).unwrap();
+    finished(&started.conversation_id);
+    // It did look, and what changed was the file the runtime's own command had named: no row repeats it.
+    assert_eq!(looked.load(std::sync::atomic::Ordering::SeqCst), 1, "a write-capable turn looks");
+    let events: Vec<Value> = records(&path_of(&t, &started.conversation_id)).iter().filter_map(|r| r.get("event").cloned()).collect();
+    assert!(events.iter().any(|e| e["type"] == "tool.started" && e["payload"]["command"] == "apply_patch src/notes.ts"), "{events:?}");
+    assert!(!events.iter().any(|e| e["payload"]["status"] == "observed on disk"), "{events:?}");
+
+    // The same change on a read-only turn: the after-look is never taken.
+    fs::remove_file(t.0.join("work/commands-reply.json")).unwrap();
+    count(&looked);
+    let read_only = send(job(&t, None, "just read")).unwrap();
+    finished(&read_only.conversation_id);
+    assert_eq!(looked.load(std::sync::atomic::Ordering::SeqCst), 1, "a read-only turn never looks");
+    *crate::invariants::lock(&hooks::ON_AFTER_DISK) = None;
+}
+
+// case: is still said to have changed on disk, on the runtime's own row, with no patch
+// codex-mission.test.ts:4065-4106 on main: a file the runtime's own change named, but whose text the host cannot read
+// (here a binary, as Electron's comment lists), is still said to have changed, on both rows, and carries no patch.
+#[test]
+fn a_file_the_runtime_named_but_the_host_could_not_read_is_still_said_to_have_changed_with_no_patch() {
+    let t = Temp::new();
+    let _hook = hooks::install(t.store(), codex_commands_hook(&t));
+    fs::create_dir_all(t.0.join("work/src")).unwrap();
+    fs::write(t.0.join("work/src/app.ts"), b"one\n").unwrap();
+    let change = json!({"id": "fc", "type": "fileChange", "status": "completed", "changes": [{"path": "src/app.ts", "kind": {"type": "update"}, "diff": ""}]});
+    fs::write(
+        t.0.join("work/commands-reply.json"),
+        json!({
+            "ask": {"method": "item/commandExecution/requestApproval", "params": {"command": "python3 fix.py", "cwd": "C:\\work"}},
+            "goal_notices": [{"method": "item/completed", "params": {"item": change}}],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let started = approve_each(&t, "Fix app.ts.");
+    let card = card_for(&started.conversation_id);
+    // Nothing readable behind it: bytes that are not text.
+    fs::write(t.0.join("work/src/app.ts"), b"\x00\x01\x02binary\x00").unwrap();
+    decide_approval(&card.approval_id, Decision::ApproveOnce, None).unwrap();
+    finished(&started.conversation_id);
+    let observed: Vec<Value> = records(&path_of(&t, &started.conversation_id))
+        .iter()
+        .filter_map(|r| r.get("event").cloned())
+        .filter(|e| e["payload"]["toolKind"] == "observed_edit")
+        .collect();
+    let rows: Vec<(&str, &str, &str)> = observed
+        .iter()
+        .map(|e| (e["type"].as_str().unwrap(), e["payload"]["command"].as_str().unwrap(), e["payload"]["status"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("tool.started", "src/app.ts", "reported by the runtime, changed on disk"),
+            ("tool.completed", "src/app.ts", "reported by the runtime, changed on disk"),
+        ],
+        "{observed:?}"
+    );
+    assert!(observed[1]["payload"].get("patch").is_none(), "{:?}", observed[1]);
 }
