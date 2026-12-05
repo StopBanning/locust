@@ -239,11 +239,12 @@ fn a_decision_press_clears_the_last_refusal_before_it_starts_and_shows_a_new_one
     assert_eq!(refusal(&rt).and_then(|e| e.text).as_deref(), Some(ON_THE_CARD));
 
     // Its own card only: Sol's card asks the same and says nothing of Wren's refusal.
-    rt.state.selected = 1;
+    // Switching as a person does (main.rs select_teammate): it leaves Wren's open conversation pane.
+    rt.update(|s, tx| select_teammate(s, "other", tx));
     rt.frame(0.04);
     assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Sol needs a decision to continue")));
     assert!(refusal(&rt).is_none(), "Wren's refusal is not Sol's");
-    rt.state.selected = 0;
+    rt.update(|s, tx| select_teammate(s, "tm", tx));
     rt.frame(0.06);
     assert_eq!(refusal(&rt).and_then(|e| e.text).as_deref(), Some(ON_THE_CARD), "still on Wren's card");
 
@@ -263,7 +264,7 @@ fn a_decision_press_clears_the_last_refusal_before_it_starts_and_shows_a_new_one
     lands(&mut rt);
     assert_eq!(engine.prompts.lock().unwrap().last().map(String::as_str), Some("Keep NOTES.txt. Continue with that."));
     assert_eq!(refusal(&rt).and_then(|e| e.text).as_deref(), Some(ON_THE_CARD));
-    rt.state.selected = 1;
+    rt.update(|s, tx| select_teammate(s, "other", tx));
     rt.frame(0.08);
     assert!(refusal(&rt).is_none());
 }

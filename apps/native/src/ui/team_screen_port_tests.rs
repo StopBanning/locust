@@ -172,3 +172,30 @@ fn removal_is_a_distinct_decision_and_an_old_card_cannot_confirm() {
     assert_eq!(rt.state.people_panel.removing.as_deref(), Some("tm_wren"), "the old action was not dispatched");
     assert!(rt.state.people_panel.error.is_empty());
 }
+
+#[test]
+fn the_card_shows_the_organizations_lower_monthly_limit_not_the_team_files() {
+    // people_panel.rs's month line reads the managed limit (people.rs managed_teammate), the call site of
+    // a-person-cannot-lift-the-organizations-spend-limit: a policy cap of $10 lowers Newt's own $50.
+    struct Clear;
+    impl Drop for Clear {
+        fn drop(&mut self) { locust_core::org_policy::use_policy_on_this_thread(None); }
+    }
+    let _clear = Clear;
+    let with_limit = || {
+        let mut s = fixture();
+        s.people_panel.team["teammates"][2]["monthlyLimitUsd"] = json!(50);
+        s
+    };
+    locust_core::org_policy::use_policy_on_this_thread(None);
+    let said = words(&mount(with_limit(), FontSmoothing::Off));
+    assert!(said.iter().any(|v| v == "$0.00 of $50.00"), "no policy: Newt's own limit: {said:?}");
+    let mut policy = serde_json::Map::new();
+    policy.insert("monthlyLimitUsd".into(), json!(10));
+    locust_core::org_policy::use_policy_on_this_thread(Some(locust_core::org_policy::PolicyState {
+        path: "/admin/Locust/policy.json".into(), present: true, policy, error: None,
+    }));
+    let said = words(&mount(with_limit(), FontSmoothing::Off));
+    assert!(said.iter().any(|v| v == "$0.00 of $10.00"), "the cap lowers it: {said:?}");
+    assert!(!said.iter().any(|v| v == "$0.00 of $50.00"), "a person's limit lifted the cap: {said:?}");
+}

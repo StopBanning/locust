@@ -2896,3 +2896,26 @@ mod one_path_tests;
 #[cfg(test)]
 #[path = "approval_record_bounds_tests.rs"]
 mod approval_record_bounds_tests;
+
+#[cfg(test)]
+mod codex_refusal_table_tests {
+    use super::*;
+
+    #[test]
+    fn each_unhandled_codex_request_is_refused_in_codex_refusal_fors_own_shape() {
+        // codex-app-server-run.ts `codexRefusalFor`, row by row (codex-app-server-refusals.test.ts:12-26). The window
+        // answers requestUserInput through answer_question first; this table is the fallback both share.
+        let shapes = [
+            ("item/tool/requestUserInput", json!({"answers": {}})),
+            ("mcpServer/elicitation/request", json!({"action": "decline"})),
+            ("item/permissions/requestApproval", json!({"permissions": {}, "scope": "turn"})),
+            ("item/tool/call", json!({"success": false, "contentItems": []})),
+        ];
+        for (method, shape) in shapes {
+            assert_eq!(codex_refusal_for(method), Ok(shape), "{method}");
+        }
+        for method in ["attestation/generate", "account/chatgptAuthTokens/refresh", "unknown/request"] {
+            assert_eq!(codex_refusal_for(method), Err(format!("Locust does not handle Codex's {method} request.")));
+        }
+    }
+}
