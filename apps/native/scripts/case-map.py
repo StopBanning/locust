@@ -83,10 +83,28 @@ def row_tests(rust_cell, fns_by_file):
     return found
 
 
+MAIN_CASES = HERE / "parity" / "cases-main.tsv"
+
+
+def main_cases():
+    """parity/cases-main.tsv: cases of Electron test files on main that this tree's copy of apps/desktop lacks (round 29).
+    Each is listed beside the tree's own cases, so a file only on main, or a case added there, still gets its row."""
+    out = {}
+    if MAIN_CASES.exists():
+        for line in MAIN_CASES.read_text(encoding="utf-8").splitlines():
+            if line.startswith("#") or line == "file\tcase" or "\t" not in line:
+                continue
+            f, c = line.split("\t", 1)
+            out.setdefault(f, []).append(c)
+    return out
+
+
 def file_map(rel, names, noted, own=frozenset()):
     found = cases(ROOT / rel)
-    if found is None:
+    extra = [c for c in main_cases().get(rel, []) if c not in {shown(t) for t in found or []}]
+    if found is None and not extra:
         return None
+    found = (found or []) + extra
     out, used = [], set()
     for title in found:
         if carried(title, names, noted):

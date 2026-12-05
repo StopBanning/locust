@@ -457,12 +457,14 @@ pub(super) fn reply(s: &State, body: &str, live: bool, p: &Palette) -> El {
 /// A reply, with Copy under it only when `copy` (the turn's last reply, `speech_runs::last_speech`). Its status chips
 /// are only drawn: this is a reply with no box to write into (a file preview).
 pub(super) fn reply_with_copy(s: &State, body: &str, live: bool, copy: bool, p: &Palette) -> El {
-    reply_with(s, body, live, copy, false, p)
+    reply_with(s, body, live, copy, false, false, p)
 }
 
 /// A reply in a conversation's thread, which has the box: a status chip in it can be changed (StatusChip.tsx, 0.733).
+/// It is the one reply with a strip of the pictures its links name (Thread.tsx:338 on Electron main, 3dd0bca, is the
+/// only `AgentText` given `pictures`): a document, a file or a cloud answer drawn the same way reads none.
 pub(super) fn reply_in_thread(s: &State, body: &str, live: bool, copy: bool, p: &Palette) -> El {
-    reply_with(s, body, live, copy, true, p)
+    reply_with(s, body, live, copy, true, true, p)
 }
 
 /// A status in a teammate's tracker, being changed: the reply it is in, its tone now, and the row it names.
@@ -548,7 +550,7 @@ fn status_strip(change: &StatusChange, p: &Palette) -> El {
     strip
 }
 
-fn reply_with(s: &State, body: &str, live: bool, copy: bool, can_draft: bool, p: &Palette) -> El {
+fn reply_with(s: &State, body: &str, live: bool, copy: bool, can_draft: bool, pictures: bool, p: &Palette) -> El {
     let mut out = col().w_full().gap(8.0);
     let mut start = 0;
     let mut offset = 0;
@@ -570,7 +572,7 @@ fn reply_with(s: &State, body: &str, live: bool, copy: bool, can_draft: bool, p:
             .strip_prefix("<truncated ").and_then(|t| t.strip_suffix(" bytes>"))
             .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) {
             if start < offset {
-                out = out.child(reply_markdown(s, &body[start..offset], live, false, can_draft, p));
+                out = out.child(reply_markdown(s, &body[start..offset], live, false, can_draft, pictures, p));
             }
             out = out.child(text(format!("{bytes} bytes the runtime did not keep"))
                 .key(format!("runtime-gap-{offset}"))
@@ -580,10 +582,10 @@ fn reply_with(s: &State, body: &str, live: bool, copy: bool, can_draft: bool, p:
         offset += line.len();
     }
     if start == 0 {
-        return reply_markdown(s, body, live, copy, can_draft, p);
+        return reply_markdown(s, body, live, copy, can_draft, pictures, p);
     }
     if start < body.len() {
-        out = out.child(reply_markdown(s, &body[start..], live, false, can_draft, p));
+        out = out.child(reply_markdown(s, &body[start..], live, false, can_draft, pictures, p));
     }
     // A reply with a gap in it still copies whole, once.
     if copy {
@@ -594,13 +596,13 @@ fn reply_with(s: &State, body: &str, live: bool, copy: bool, can_draft: bool, p:
 
 #[cfg(test)]
 pub(super) fn reply_markdown_for_tests(s: &State, body: &str, p: &Palette) -> El {
-    reply_markdown(s, body, false, true, true, p)
+    reply_markdown(s, body, false, true, true, true, p)
 }
 
 /// The reply as it is drawn while it is still arriving.
 #[cfg(test)]
 pub(super) fn live_reply_markdown_for_tests(s: &State, body: &str, p: &Palette) -> El {
-    reply_markdown(s, body, true, true, true, p)
+    reply_markdown(s, body, true, true, true, true, p)
 }
 
 /// Sizes a rasterised math PNG (drawn at 2x in `math_tex::render_png`) to its point dimensions so
@@ -1194,7 +1196,7 @@ pub(super) const REPLY_FLOW: rune_kit::markdown::BlockFlow = rune_kit::markdown:
     media: [0.0, 0.0],
 };
 
-fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool, p: &Palette) -> El {
+fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool, pictures_linked: bool, p: &Palette) -> El {
     let chip_reply = body_key(body);
     let feedback = s.copy_feedback.clone();
     let crate::markdown_prep::Prepared {
@@ -1207,7 +1209,8 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
     let image_cache = s.image_cache.clone();
     let pictures = crate::step_pictures::reply_pictures(s, &prepared);
     // The pictures its links name, once the reply is final: nothing is read while the words are arriving (1 Dec 2026).
-    let link_pictures = if live { Vec::new() } else { crate::step_pictures::link_pictures(s, body) };
+    // Only a teammate's reply in its thread has the strip; anywhere else the same words ask for nothing.
+    let link_pictures = if live || !pictures_linked { Vec::new() } else { crate::step_pictures::link_pictures(s, body) };
     let link_refusals: std::collections::HashMap<String, String> = link_pictures
         .iter()
         .filter_map(|(link, said)| crate::step_pictures::picture_link_help(&link.href, said).map(|help| (link.href.clone(), help)))
@@ -1648,7 +1651,7 @@ pub(super) fn viewer_on(s: &State, p: &Palette, platform: &'static str, editor_i
                     .min_h(0.0)
                     .w_full()
                     .scroll(ScrollSpec { stick_bottom: false })
-                    .child(reply_markdown(s, body, false, false, false, p)),
+                    .child(reply_markdown(s, body, false, false, false, false, p)),
             );
         }
         // Anything else verbatim, in its own scroll box.

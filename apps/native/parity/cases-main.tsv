@@ -1,0 +1,88 @@
+# Cases of Electron test files on main (3dd0bca, 4 Dec 2026) that this tree's copy of apps/desktop lacks: files
+# added under apps/desktop since 20 Nov and cases added to existing ones (round 29, Track B). case-map.py reads
+# them beside the tree's own cases. Rows only grow; drop a file's rows once its test file in this tree carries them.
+file	case
+apps/desktop/src/main/a-carried-conversation-keeps-its-route-and-reports-its-status.test.ts	continues on the carried runtime and model with its account and effort, and reports the actual folder
+apps/desktop/src/main/a-carried-conversation-keeps-its-route-and-reports-its-status.test.ts	lists a teammate’s own full folder and the open full folder for one without its own
+apps/desktop/src/main/a-carried-conversation-keeps-its-route-and-reports-its-status.test.ts	keeps readable text beside machine status for working, approval, done, failed and stopped turns
+apps/desktop/src/main/a-carried-conversation-keeps-its-route-and-reports-its-status.test.ts	offers a process crash after tools ran through the same card and door reason, without replaying uncertain actions
+apps/desktop/src/main/a-routine-step-on-a-held-session-never-started.test.ts	step 1: its progress clears, nothing is held, the refusal is the answer
+apps/desktop/src/main/a-routine-step-on-a-held-session-never-started.test.ts	a follow-up step: held as NOT STARTED in its own words, never uncertain, and able to go on
+apps/desktop/src/main/an-app-carries-on-a-conversation-that-ran-out.test.ts	reports the carried turn’s full working path even when no folder was named by the app
+apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts	is given to a running turn that takes one: steered, nothing queued, nothing started
+apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts	does not steer twice for one id: a retry is answered from the turn's record
+apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts	queues once on a runtime that cannot take one, and sends it once after the turn completes
+apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts	sends queued messages one turn at a time, the second behind the turn the first started
+apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts	falls back to the queue when a steer is refused
+apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts	holds what waits behind a turn that failed or was stopped, and sends nothing
+apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts	holds a message whose start was not confirmed, and never sends it again on its own
+apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts	keeps a message waiting when its start is refused as busy, and sends it after the next turn ends
+apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts	still sends a message queued just as the turn ended, after the run end had looked
+apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts	keeps its rows on disk in the file Electron and the Rust app share, and never overwrites a damaged one
+apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts	sends at once when nothing is working
+apps/desktop/src/main/an-app-picks-up-a-turn-locust-closed-under.test.ts	reads a turn that started and never ended as cut off, and never a finished, failed or unstarted one
+apps/desktop/src/main/an-app-picks-up-a-turn-locust-closed-under.test.ts	lists it as stopped when Locust closed, offers carry_on, and says so in read_reply
+apps/desktop/src/main/an-app-picks-up-a-turn-locust-closed-under.test.ts	carries it on through Locust’s carry-on, saying it was cut off
+apps/desktop/src/main/an-app-picks-up-a-turn-locust-closed-under.test.ts	picks it up on its own agent too, told to reconcile what it cannot confirm
+apps/desktop/src/main/an-app-picks-up-a-turn-locust-closed-under.test.ts	leaves the window’s card as it was: without the app’s word a cut-off turn is not carried on
+apps/desktop/src/main/an-app-picks-up-a-turn-locust-closed-under.test.ts	sends the message as the next turn on the other agent, with what was done before it
+apps/desktop/src/main/an-app-picks-up-a-turn-locust-closed-under.test.ts	needs the message, and sends one on its own agent the plain way
+apps/desktop/src/main/an-app-picks-up-a-turn-locust-closed-under.test.ts	passes the message through the door, and puts it after the carry-on words of a turn that ran out
+apps/desktop/src/main/an-app-reads-the-answer-in-both-parts-of-the-reply.test.ts	gives a finished answer in the structured part too, beside its status
+apps/desktop/src/main/an-app-reads-the-answer-in-both-parts-of-the-reply.test.ts	gives the failure, the activity and the wait for the person in both parts too
+apps/desktop/src/main/an-app-reads-usage-and-sets-a-teammates-model.test.ts	gives the window’s own readings, dated by their run, and the agents at their limit
+apps/desktop/src/main/an-app-reads-usage-and-sets-a-teammates-model.test.ts	saves a model its agent offers, keeping its agent, account, mode and an effort the new model takes
+apps/desktop/src/main/an-app-reads-usage-and-sets-a-teammates-model.test.ts	changes nothing without both of the person’s switches, a known teammate and an offered model
+apps/desktop/src/main/an-app-reads-usage-and-sets-a-teammates-model.test.ts	says the host’s refusal, from the organization’s policy, as it is
+apps/desktop/src/main/an-app-reads-usage-and-sets-a-teammates-model.test.ts	reads one by eight or more of its characters, with or without mission_
+apps/desktop/src/main/an-app-reads-usage-and-sets-a-teammates-model.test.ts	reads none when the start matches two, is shorter than eight, or is not an id
+apps/desktop/src/main/an-app-turn-after-a-carry-on-stays-in-its-folder.test.ts	reads the folder a carried turn recorded, as the window reads the turn
+apps/desktop/src/main/an-app-turn-after-a-carry-on-stays-in-its-folder.test.ts	sends the next message to the same folder, not the one Locust has open
+apps/desktop/src/main/an-app-uses-the-team-from-anywhere.test.ts	says which computer it is, in its name, its instructions and every tool, so two computers can be told apart
+apps/desktop/src/main/an-app-uses-the-team-from-anywhere.test.ts	names a computer the way its owner knows it
+apps/desktop/src/main/an-app-uses-the-team-from-anywhere.test.ts	keeps an app signed in when a renewal’s answer was lost on the way, until the app uses what it got
+apps/desktop/src/main/an-app-uses-the-team-from-anywhere.test.ts	gives the replaced refresh key ten minutes, and a retry with it never stretches them
+apps/desktop/src/main/an-app-uses-the-team-from-anywhere.test.ts	tells the relay its live keys, so the relay answers a hello only for those, and Remove ends it at once
+apps/desktop/src/main/an-app-uses-the-team-from-anywhere.test.ts	never has more apps than the relay takes keys for: a longer list would be refused whole, and a Remove lost
+apps/desktop/src/main/an-app-uses-the-team-from-anywhere.test.ts	lists no key that ran out when it next tells the relay its keys
+apps/desktop/src/main/an-image-preview-stays-in-its-folder.test.ts	says a missing picture is missing, and an outside one outside, without reading it (1 Dec 2026: a reply links its renders)
+apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	sends an Orchestrator model with no effort at all, even one left over from another model
+apps/desktop/src/main/codex-mission.test.ts	says a runtime whose check did not answer in time was not confirmed, not to install or sign in (12 Nov 2026)
+apps/desktop/src/main/codex-mission.test.ts	gives a running Claude turn a message, records it mid-stream, and gives one id once
+apps/desktop/src/main/codex-mission.test.ts	does not give a message mid-turn to a run that cannot take one
+apps/desktop/src/main/other-apps-reach-locust-through-stdio.test.ts	advertises exactly its tools, with Ask mode and spend made explicit
+apps/desktop/src/main/teammate-store.test.ts	reads the defaults, and keeps no swarm: a write naming it, or an old file holding it, sets nothing (0.880)
+apps/desktop/src/main/teammate-store.test.ts	only a literal true turns Auto on
+apps/desktop/src/renderer/src/a-carried-on-turn-is-said-as-locusts.test.tsx	names a process crash on the card and seam, and asks the next agent to reconcile unfinished actions
+apps/desktop/src/renderer/src/a-held-conversation-says-so-where-it-was-pressed.test.tsx	says on the decision card why the choice was not sent, and keeps every option pressable
+apps/desktop/src/renderer/src/a-held-conversation-says-so-where-it-was-pressed.test.tsx	gives the composer its words back and queues nothing
+apps/desktop/src/renderer/src/a-held-conversation-says-so-where-it-was-pressed.test.tsx	a decision press clears the last refusal before it starts, and shows a new one on its own card only
+apps/desktop/src/renderer/src/a-long-word-stays-inside-its-bubble.test.ts	breaks a word longer than its bubble inside the bubble
+apps/desktop/src/renderer/src/a-message-sent-while-it-works-reaches-the-turn.test.tsx	offers Send now, without stopping, where the run takes it, and keeps Stop and send now
+apps/desktop/src/renderer/src/a-message-sent-while-it-works-reaches-the-turn.test.tsx	keeps the card as it was where the run cannot take one
+apps/desktop/src/renderer/src/a-message-sent-while-it-works-reaches-the-turn.test.tsx	shows an app’s queued message as from the app, with its hold reason
+apps/desktop/src/renderer/src/a-message-sent-while-it-works-reaches-the-turn.test.tsx	shows the words given mid-turn in the thread as the person’s, where they were given
+apps/desktop/src/renderer/src/a-reply-shows-the-pictures-it-links.test.tsx	turns a link into the path of a local picture, and nothing else
+apps/desktop/src/renderer/src/a-reply-shows-the-pictures-it-links.test.tsx	finds each linked local picture once, in order, and never one in code or an image span
+apps/desktop/src/renderer/src/a-reply-shows-the-pictures-it-links.test.tsx	draws a file-URL picture inside the folder as a thumbnail, keeping the link and using its words as the caption
+apps/desktop/src/renderer/src/a-reply-shows-the-pictures-it-links.test.tsx	keeps only the link for a picture outside the folders, and says why on hover
+apps/desktop/src/renderer/src/a-reply-shows-the-pictures-it-links.test.tsx	keeps the link with the reason for a missing file
+apps/desktop/src/renderer/src/a-reply-shows-the-pictures-it-links.test.tsx	leaves a link that is not a local picture exactly as it was
+apps/desktop/src/renderer/src/a-reply-shows-the-pictures-it-links.test.tsx	asks for nothing while the reply is still arriving, and draws the strip once it is final
+apps/desktop/src/renderer/src/a-reply-shows-the-pictures-it-links.test.tsx	only a teammate reply has a strip: the same words elsewhere ask for nothing
+apps/desktop/src/renderer/src/a-reply-shows-the-pictures-it-links.test.tsx	reads through the host reader only, never the network, and drops a late answer
+apps/desktop/src/renderer/src/a-reply-shows-the-pictures-it-links.test.tsx	draws a file-URL image span by its path, so the host is never handed a URL
+apps/desktop/src/renderer/src/apple-intelligence-runs-in-ask-only.test.ts	runs in Ask and Plan only, because it has no tools
+apps/desktop/src/renderer/src/apple-intelligence-runs-in-ask-only.test.ts	wears Apple’s logo, as every other agent wears its maker’s mark
+apps/desktop/src/renderer/src/the-chip-names-only-an-added-account.test.tsx	names nothing extra while the computer's own sign-in is the only account
+apps/desktop/src/renderer/src/the-chip-names-only-an-added-account.test.tsx	names nothing for the computer's own sign-in, even beside an added account
+apps/desktop/src/renderer/src/the-chip-names-only-an-added-account.test.tsx	names no account on the chip unless the person turned it on, even on an added account
+apps/desktop/src/renderer/src/the-chip-names-only-an-added-account.test.tsx	offers the switch in the agent's accounts list once it has an added account, and not before
+apps/desktop/src/renderer/src/the-chip-names-only-an-added-account.test.tsx	names the added account when the conversation is on it, or when it is set for new conversations, once turned on
+apps/desktop/src/renderer/src/the-chip-names-only-an-added-account.test.tsx	says Removed account for an id that is no longer on the list
+apps/desktop/src/renderer/src/the-conversation-source-picker-lines-up-under-the-search.test.tsx	sits in its own row, not in the faces narrowing slab
+apps/desktop/src/renderer/src/the-conversation-source-picker-lines-up-under-the-search.test.tsx	has no slab of its own and lines its words up with the search box
+apps/desktop/src/renderer/src/the-rail-clock-is-made-once.test.ts	says the time 12-hour, with its seconds, whatever the computer's own clock setting
+apps/desktop/src/shared/a-runnable-agent-is-never-planned.test.ts	gives every runtime the host runs a row of its own, never the planned default
+apps/desktop/src/shared/a-runnable-agent-is-never-planned.test.ts	lists Apple Intelligence as live
+apps/desktop/src/shared/a-time-of-day-is-twelve-hour.test.ts	is 12-hour, with no leading zero, and midnight and noon are 12
