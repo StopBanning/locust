@@ -64,8 +64,12 @@ fn current_decision(s: &State) -> Option<CurrentDecision> {
         .rposition(|item| matches!(item, ledger::Item::User(_)))
         .map(|i| i + 1)
         .unwrap_or(0);
-    let latest_items = &items[turn_start..];
-    let request = locust_core::thread_view::ended_question(latest_items, false, true)?;
+    // Real ledgers project this from the latest mission before the thread folds its
+    // messages. The fallback only serves conversations without a ledger projection.
+    let request = match s.ledger.as_ref().and_then(|pane| pane.snapshot.tip_decision.as_ref()) {
+        Some(question) => question.clone()?,
+        None => locust_core::thread_view::ended_question(&items[turn_start..], false, true)?,
+    };
     let teammate_name = if teammate.id == LEDGER_TARGET || teammate.name.trim().is_empty() {
         None
     } else {
@@ -340,3 +344,7 @@ mod renderer_tests {
 #[cfg(test)]
 #[path = "decision_card_port_tests.rs"]
 mod decision_card_port_tests;
+
+#[cfg(test)]
+#[path = "decision_from_record_tests.rs"]
+mod decision_from_record_tests;

@@ -1087,6 +1087,8 @@ fn a_decision_is_answered_by_number_and_without_a_teammate_names_nobody() {
         if let Some(pane) = &mut s.ledger {
             pane.header.id = LEDGER_TARGET.into();
             pane.header.name = "Codex CLI".into();
+            // This is an injected display transcript, not a newly read ledger tip.
+            pane.snapshot.tip_decision = None;
             pane.items.push(ledger::Item::Assistant {
                 item_id: "ask-anon".into(),
                 text: "<locust-ask>\nWhat next?\n- Option A\n- Option B\n</locust-ask>".into(),
