@@ -494,6 +494,20 @@ fn the_mounted_thumb_stretches_after_a_press_without_a_second_cap_or_tail() {
         let (up, _) = run("up");
         let [a, _, b, _] = white(&rest);
         assert_eq!((a, b), (5, 20), "one thumb at the low stop");
+        // EffortSlider.tsx:94 GOO = { blur: 3, contrast: 20 }: the filter's alpha contrast takes
+        // the blurred mask's faint skirt to nothing, so beside, above and below the thumb (past
+        // its shadows) the panel shows through untouched, exactly as far along the track.
+        // Without the filter (blur 0, contrast 1) the whole raster carries a faint lift.
+        let px = |img: &Image, i: i32, j: i32| {
+            let at = ((y.floor() as i32 + j) as u32 * img.width + (x as i32 + i) as u32) as usize * 3;
+            [img.rgb[at], img.rgb[at + 1], img.rgb[at + 2]]
+        };
+        let far = px(&rest, 150, -8);
+        for (i, j) in [(36, -8), (12, 30)] {
+            let near = px(&rest, i, j);
+            assert!(near.iter().zip(far).all(|(n, f)| n.abs_diff(f) <= 2),
+                "{theme}: the liquid leaves the panel untouched at ({i},{j}): {near:?} vs {far:?}");
+        }
         let [a, u, b, d] = white(&down);
         assert!((20..=22).contains(&a) && (40..=43).contains(&b), "{theme}: first liquid frame {a}..{b}");
         assert!((16..=18).contains(&(d - u + 1)), "{theme}: first liquid frame squash {u}..{d}");
