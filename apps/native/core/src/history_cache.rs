@@ -251,9 +251,10 @@ fn parse_file(path: &Path, modified: SystemTime, stamp: (u64, u128)) -> CachedFi
     }
     let issues = read.issues;
     let records = read.records;
-    let Some(m) = records.first().and_then(ledger::metadata) else {
+    let Some((header, m)) = records.first().and_then(|r| ledger::metadata(r).map(|m| (r, m))) else {
         return nothing(issues, true);
     };
+    let window_send_id = ledger::window_send_id(header);
     if m.side || m.started_by_kind.as_deref() == Some("scout") {
         return nothing(Vec::new(), false);
     }
@@ -332,6 +333,7 @@ fn parse_file(path: &Path, modified: SystemTime, stamp: (u64, u128)) -> CachedFi
         parent: m.parent,
         words: m.prompt,
         mission_id: m.mission_id,
+        window_send_id,
         title: if title.is_empty() {
             "Untitled".into()
         } else {

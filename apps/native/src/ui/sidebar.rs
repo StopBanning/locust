@@ -204,13 +204,31 @@ fn append_open_conversations(
     }
 }
 
+/// The identical Native send may reach the list before its worker's reply gives the flight a mission ID.
+fn awaiting_send_id(s: &State) -> Option<&str> {
+    let flight = s.flight.as_ref()?;
+    if flight.conversation_id.is_none() && flight.message.is_some() {
+        s.window_send_id.as_deref()
+    } else {
+        None
+    }
+}
+
 pub(super) fn recent_as_missions(s: &State) -> Vec<SidebarMission> {
     let judges = locust_core::compare::judge_mission_ids(&s.compare.compares);
     let reruns = locust_core::compare::rerun_mission_ids(&s.compare.compares);
     let mut rows = Vec::new();
     let by_id: HashMap<_, _> = s.recent.iter().map(|m| (m.id.as_str(), m)).collect();
     let mut groups: Vec<(String, Vec<&ConversationRow>)> = Vec::new();
+    let awaiting_send = awaiting_send_id(s);
     for item in &s.recent {
+        // Electron's live row outranks the same history row (App.tsx:8360-8364). Until the
+        // receipt gives this flight a mission id, only its exact Native send marker can match.
+        if awaiting_send.is_some_and(|id| {
+            s.ledger_summaries.get(&item.id).and_then(|m| m.window_send_id.as_deref()) == Some(id)
+        }) {
+            continue;
+        }
         if judges.contains(&item.id) || reruns.contains(&item.id) || is_background_run(s, &item.id) {
             continue;
         }
@@ -2892,3 +2910,7 @@ mod sidebar_head_agent_tests;
 #[cfg(test)]
 #[path = "sidebar_row_actions_tests.rs"]
 mod sidebar_row_actions_tests;
+
+#[cfg(test)]
+#[path = "sidebar_first_send_refresh_tests.rs"]
+mod sidebar_first_send_refresh_tests;

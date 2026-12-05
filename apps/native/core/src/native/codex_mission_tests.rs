@@ -2154,3 +2154,6 @@ fn a_file_the_runtime_named_but_the_host_could_not_read_is_still_said_to_have_ch
     );
     assert!(observed[1]["payload"].get("patch").is_none(), "{:?}", observed[1]);
 }
+
+#[path = "first_send_checkpoint_tests.rs"]
+mod first_send_checkpoint_tests;

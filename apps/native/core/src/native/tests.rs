@@ -104,8 +104,10 @@ fn kinds(path: &Path) -> Vec<String> {
         .collect()
 }
 fn ledgers(t: &Temp) -> Vec<PathBuf> {
+    // Mission ledgers only, as ledger.rs and Electron's mission store list them (*.jsonl): a turn reading its folder
+    // keeps a `.reading-folder` marker beside its ledger (start_timing.rs).
     let mut v: Vec<PathBuf> = fs::read_dir(t.store().ledger_dir().unwrap())
-        .map(|d| d.flatten().map(|e| e.path()).collect())
+        .map(|d| d.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "jsonl")).collect())
         .unwrap_or_default();
     v.sort();
     v

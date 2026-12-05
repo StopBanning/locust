@@ -108,6 +108,7 @@ pub struct Summary {
     pub parent: Option<String>,
     pub words: String,
     pub mission_id: String,
+    pub window_send_id: Option<String>,
     pub title: String,
     pub runtime: String,
     pub model: String,
@@ -453,6 +454,11 @@ pub fn safe_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// Local first-send correlation belongs to the history row, not the shared turn metadata type.
+pub(crate) fn window_send_id(record: &Record) -> Option<String> {
+    record["metadata"]["windowSendId"].as_str().filter(|id| safe_id(id)).map(str::to_owned)
 }
 
 pub fn metadata(record: &Record) -> Option<Metadata> {
@@ -1570,7 +1576,7 @@ impl Transcript {
                             level: if level == "info" { String::new() } else { level },
                             text: scrub(&string(p, "message")),
                         });
-                    } else if code == "host.check_fix" || code == "host.relay_ended" {
+                    } else if code == "host.check_fix" || code == "host.relay_ended" || code == crate::checkpoints::PRE_FLIGHT_NOTE {
                         items.push(Item::Note {
                             level: if level == "info" { String::new() } else { level },
                             text: scrub(&string(p, "message")),
@@ -2102,9 +2108,10 @@ pub fn try_list_recent(dir: &Path, limit: usize) -> io::Result<Vec<Summary>> {
         let Ok((mut records, read_bytes, lines)) = head_with_offset(&path) else {
             continue;
         };
-        let Some(m) = records.iter().find_map(metadata) else {
+        let Some((header, m)) = records.iter().find_map(|record| metadata(record).map(|m| (record, m))) else {
             continue;
         };
+        let window_send_id = window_send_id(header);
         if m.side || m.started_by_kind.as_deref() == Some("scout") {
             continue;
         }
@@ -2172,6 +2179,7 @@ pub fn try_list_recent(dir: &Path, limit: usize) -> io::Result<Vec<Summary>> {
             parent: m.parent,
             words: m.prompt,
             mission_id: m.mission_id,
+            window_send_id,
             title: if title.is_empty() {
                 "Untitled".into()
             } else {
@@ -2655,13 +2663,16 @@ impl Session {
                 reader.edits.clone()
             };
             snapshot.turn_edits.insert(reader.id.clone(), turn_edits);
-            // The start's phase (startPhase.ts `carriedStartPhase`): `native::send` returns once the ledger exists and the
-            // runtime is being launched on its own thread, so the phase the host is in from then until the runtime's first
-            // word is Electron's `starting-runtime`, "Starting Codex". The live line drops it the moment anything arrives.
-            if is_tip && snapshot.running && reader.transcript.starting_label.is_none()
-                && let Some(label) = reader.transcript.metadata.as_ref().and_then(|m| crate::thread_view::launched_phase_label(&m.runtime))
-            {
-                reader.transcript.set_starting_label(Some(label));
+            // Electron's start-phase update is live, and its label stops when the runtime starts doing work.
+            if is_tip && snapshot.running {
+                let label = if crate::start_timing::reading_folder(&reader.tail.path) {
+                    Some(crate::start_timing::start_phase_label(Some(crate::start_timing::Phase::ReadingFolder), ""))
+                } else {
+                    reader.transcript.metadata.as_ref().and_then(|m| crate::thread_view::launched_phase_label(&m.runtime))
+                };
+                if reader.transcript.starting_label != label {
+                    reader.transcript.set_starting_label(label);
+                }
             }
             snapshot.live = if snapshot.running { reader.transcript.live.clone() } else { None };
             snapshot.failed = reader.transcript.failed;
