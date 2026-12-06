@@ -1128,3 +1128,7 @@ mod codex_app_server_refusals_tests;
 #[cfg(test)]
 #[path = "codex_deny_parity_tests.rs"]
 mod codex_deny_parity_tests;
+
+#[cfg(test)]
+#[path = "codex_context_compaction_tests.rs"]
+mod context_compaction_tests;

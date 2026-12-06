@@ -19,11 +19,18 @@ fn slice_ink(l: &crate::look::controls::Look, percent: u64) -> Color {
 }
 
 pub(super) fn control(s: &State, p: &Palette) -> Option<El> {
-    let reading = s.ledger.as_ref()?.snapshot.context.as_ref()?;
+    let pane = s.ledger.as_ref()?;
+    let reading = pane.snapshot.context.as_ref();
+    let settings_possible = crate::runtime_commands_ui::compact_settings_possible(s);
+    if reading.is_none() && !settings_possible {
+        return None;
+    }
     let l = crate::look::controls::Look::new(p.dark);
-    let tone = slice_ink(&l, reading.percent);
     let mut shape = rune::Shape::new();
-    if let Some(path) = locust_core::context_usage::pie_slice_path(reading.percent as f64, 7.0, 4.5) {
+    if let Some(reading) = reading
+        && let Some(path) = locust_core::context_usage::pie_slice_path(reading.percent as f64, 7.0, 4.5)
+    {
+        let tone = slice_ink(&l, reading.percent);
         for points in locust_core::bot_spec::parse_svg_subpaths(&path) {
             let mut path = rune::Path::new();
             for (index, point) in points.iter().enumerate() {
@@ -33,7 +40,10 @@ pub(super) fn control(s: &State, p: &Palette) -> Option<El> {
             shape = shape.fill_path(&path.close(), tone);
         }
     }
-    let sentence = locust_core::context_usage::ring_sentence(reading, s.ledger.as_ref().and_then(|ledger| ledger.snapshot.cost.as_ref()));
+    let sentence = reading.map_or_else(
+        || "Context usage unavailable".to_owned(),
+        |reading| locust_core::context_usage::ring_sentence(reading, pane.snapshot.cost.as_ref()),
+    );
     // ContextRing.tsx:73–89 names the 14px picture itself. Composer.tsx:2742–2750
     // wraps it in a button only when a menu is available; the button takes the picture's name.
     let disc = row().size(DISC_SIZE, DISC_SIZE)
@@ -41,7 +51,7 @@ pub(super) fn control(s: &State, p: &Palette) -> Option<El> {
         .child(rune::canvas(shape).absolute(0.0, 0.0).size(DISC_SIZE, DISC_SIZE).a11y_hidden());
     let ring = row().key("context-ring").center();
     // The passive ring has no press target or padded seat.
-    if crate::runtime_commands_ui::offer(s).is_none() && !crate::runtime_commands_ui::compact_settings_possible(s) {
+    if crate::runtime_commands_ui::offer(s).is_none() && !settings_possible {
         return Some(ring.role("img").label(sentence.clone()).help(sentence).child(disc.a11y_hidden()));
     }
     // shell.css:25141–25161: an interactive ring wears the same quiet seat as the under-box chips.

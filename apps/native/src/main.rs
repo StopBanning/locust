@@ -3886,6 +3886,8 @@ pub(crate) const SCENES: &[(&str, fn(&mut State))] = &[
     ("context-menu", context_menu_scene),
     ("context-menu-light", context_menu_light_scene),
     ("context-menu-compact", context_menu_compact_scene),
+    ("context-menu-auto", context_menu_auto_scene),
+    ("context-menu-auto-light", context_menu_auto_light_scene),
     ("menu-model", menu_model_scene),
     ("menu-mode", menu_mode_scene),
     ("menu-folder", menu_folder_scene),
