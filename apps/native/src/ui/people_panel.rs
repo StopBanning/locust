@@ -22,6 +22,7 @@ pub(super) struct Panel {
     pub memories: Value,
     pub rules: Vec<crate::approval_rules::ApprovalRule>,
     rules_problem: Option<String>,
+    rule_removals: RuleRemovals,
     tried_rule: RuleTrial,
     pub confirming_remove_all: bool,
     /// Forget everything, pressed once: `Some("workspace")` for this folder, `Some("all")` for every memory (MemoryScreen
@@ -129,7 +130,7 @@ pub(super) fn open_edit(s: &mut State, id: &str) {
     s.people_panel.removing = None;
 }
 pub(super) fn poll(s: &mut State) -> bool {
-    let mut changed = false;
+    let mut changed = poll_rule_removals(s);
     // What a finished reply did to memory (memory-reader.ts `memory-changed`): the newest says the Memory screen's notice.
     for update in locust_core::native::take_memory_changes() {
         heard_memory_changed(s, &update);
@@ -732,8 +733,98 @@ fn try_saved_rule(panel: &Panel, p: &Palette) -> El {
         .my(12.0))
 }
 
+type RuleList = Vec<crate::approval_rules::ApprovalRule>;
+type RuleMutation = Result<RuleList, String>;
+type RuleScope = (std::path::PathBuf, std::path::PathBuf);
+type RuleStore = crate::store::Store;
+#[cfg(test)]
+type FakeRuleRemove = std::sync::Arc<dyn Fn(&RuleStore, &str) -> RuleMutation + Send + Sync>;
+
+#[derive(Default)]
+struct RuleRemovals {
+    queue: std::collections::VecDeque<RuleRemoval>,
+    running: Option<(RuleRemoval, Latest<RuleMutation>)>,
+    // Reloading (including Remove all) invalidates a previously read snapshot.
+    revision: u64,
+    #[cfg(test)]
+    fake: Option<FakeRuleRemove>,
+}
+
+struct RuleRemoval {
+    store: RuleStore,
+    id: String,
+    revision: u64,
+}
+
+fn rule_scope(store: &RuleStore) -> (&std::path::Path, &std::path::Path) {
+    (store.root(), store.electron())
+}
+
+impl RuleRemovals {
+    fn pending(&self, (root, profile): (&std::path::Path, &std::path::Path), id: &str) -> bool {
+        self.running.iter().map(|(request, _)| request).chain(&self.queue)
+            .any(|request| request.id == id && rule_scope(&request.store) == (root, profile))
+    }
+}
+
+const REMOVE_RULE_FAILED: &str = "That rule could not be removed. It still answers cards; try again.";
+
+fn begin_rule_removal(s: &mut State, rendered: Option<&RuleScope>, id: &str) {
+    let settings = crate::pages::is(s, crate::pages::Page::Settings)
+        && crate::settings_panel::shown_page(s) == Some(crate::settings_pages::SettingsPageId::Teammates);
+    let people = crate::pages::is(s, crate::pages::Page::Team) && s.people_panel.tab == 2;
+    if !(settings || people) || !s.people_panel.rules.iter().any(|rule| rule.rule_id == id) {
+        return;
+    }
+    let (Some(store), Some((root, profile))) = (s.data.as_ref(), rendered) else { return };
+    let scope = rule_scope(store);
+    let panel = &mut s.people_panel;
+    if scope != (root.as_path(), profile.as_path()) || panel.rule_removals.pending(scope, id) {
+        return;
+    }
+    panel.rule_removals.queue.push_back(RuleRemoval {
+        store: store.clone(), id: id.to_owned(), revision: panel.rule_removals.revision,
+    });
+    start_rule_removal(panel);
+}
+
+fn start_rule_removal(panel: &mut Panel) {
+    let removals = &mut panel.rule_removals;
+    if removals.running.is_some() { return; }
+    let Some(request) = removals.queue.pop_front() else { return };
+    let work = panel.month_job.sibling();
+    #[cfg(test)]
+    let fake = removals.fake.clone();
+    work.request((request.store.clone(), request.id.clone()), move |(store, id)| {
+        #[cfg(test)]
+        if let Some(fake) = fake { return fake(&store, &id); }
+        crate::approval_rule_store::remove(&store, &id)?;
+        crate::approval_rule_store::list(&store)
+    });
+    removals.running = Some((request, work));
+}
+
+fn poll_rule_removals(s: &mut State) -> bool {
+    let panel = &mut s.people_panel;
+    if !panel.rule_removals.running.as_ref().is_some_and(|(_, work)| !work.is_pending()) { return false; }
+    let (finished, work) = panel.rule_removals.running.take().unwrap();
+    if s.data.as_ref().map(rule_scope) == Some(rule_scope(&finished.store)) {
+        match work.take() {
+            Some(Ok(rules)) if finished.revision == panel.rule_removals.revision => panel.rules = rules,
+            // An authoritative synchronous reload overtook this snapshot. A successful deletion
+            // can still remove its own row, but cannot bring back other deleted rules.
+            Some(Ok(_)) => panel.rules.retain(|rule| rule.rule_id != finished.id),
+            Some(Err(problem)) => panel.rules_problem = Some(problem),
+            None => panel.rules_problem = Some(REMOVE_RULE_FAILED.into()),
+        }
+    }
+    start_rule_removal(panel);
+    true
+}
+
 // SavedApprovalRules.tsx mounts in Settings > Teammates, not behind a second Open button.
 pub(super) fn reload_rules(s: &mut State) {
+    s.people_panel.rule_removals.revision = s.people_panel.rule_removals.revision.wrapping_add(1);
     let result = s.data.as_ref().ok_or(()).and_then(|store| {
         crate::approval_rule_store::list(store).map_err(|_| ())
     });
@@ -749,26 +840,12 @@ pub(super) fn reload_rules(s: &mut State) {
     }
 }
 
-fn remove_rule(s: &mut State, id: Option<&str>) {
-    let result = s.data.as_ref().ok_or(()).and_then(|store| {
-        match id {
-            Some(id) => crate::approval_rule_store::remove(store, id),
-            None => crate::approval_rule_store::remove_all(store).map(|_| ()),
-        }
-        .map_err(|_| ())
-    });
-    if id.is_none() {
-        s.people_panel.confirming_remove_all = false;
-    }
+fn remove_all_rules(s: &mut State) {
+    let result = s.data.as_ref().ok_or(()).and_then(|store| crate::approval_rule_store::remove_all(store).map_err(|_| ()));
+    s.people_panel.confirming_remove_all = false;
     match result {
-        Ok(()) => reload_rules(s),
-        Err(()) => {
-            s.people_panel.rules_problem = Some(if id.is_some() {
-                "That rule could not be removed. It still answers cards; try again."
-            } else {
-                "The rules could not be removed. They still answer cards; try again."
-            }.into());
-        }
+        Ok(_) => reload_rules(s),
+        Err(()) => s.people_panel.rules_problem = Some("The rules could not be removed. They still answer cards; try again.".into()),
     }
 }
 
@@ -814,6 +891,9 @@ pub(super) fn saved_approvals(s: &State, p: &Palette) -> El {
         let class_ink = l.c(if allow { "lime-text" } else { "red-text" });
         let class_words = if allow { "Allow" } else { "Never" };
         let id = rule.rule_id.clone();
+        let scope = s.data.as_ref().map(rule_scope);
+        let removing = scope.is_some_and(|scope| panel.rule_removals.pending(scope, &id));
+        let target = scope.map(|(root, profile)| (root.to_owned(), profile.to_owned()));
         let name = rule.teammate_id.as_deref().and_then(|id| {
             panel.team["teammates"].as_array()?.iter()
                 .find(|teammate| teammate["teammateId"].as_str() == Some(id))?["name"].as_str()
@@ -834,9 +914,14 @@ pub(super) fn saved_approvals(s: &State, p: &Palette) -> El {
                 saved_rule_note(&l, format!("{sentence}{uses}"))
                     .spans(vec![rune::Span::new(sentence.len(), sentence.len() + uses.len()).color(l.c("text-muted"))]),
             ))
-            .child(ghost_button(&l, rules::SAVED_APPROVALS_REMOVE).key(format!("rule-remove-{id}"))
-                .hover(l.c("hover-surface-strong")).hover_border(l.c("hover-border"))
-                .on_press(move |s: &mut State| remove_rule(s, Some(&id)))));
+            .child(if removing {
+                ghost_button(&l, "Removing…").key(format!("rule-remove-{id}"))
+                    .focusable(false).disabled(true)
+            } else {
+                ghost_button(&l, rules::SAVED_APPROVALS_REMOVE).key(format!("rule-remove-{id}"))
+                    .hover(l.c("hover-surface-strong")).hover_border(l.c("hover-border"))
+                    .on_press(move |s: &mut State| begin_rule_removal(s, target.as_ref(), &id))
+            }));
     }
     let controls = saved_rule_row(&l, false).key("saved-approval-remove-all").mt(l.t.px("space-4"));
     let controls = if panel.confirming_remove_all {
@@ -849,7 +934,7 @@ pub(super) fn saved_approvals(s: &State, p: &Palette) -> El {
         controls
             .child(col().grow(1.0).shrink().min_w(0.0).child(saved_rule_note(&l, confirm)))
             .child(deny_button(&l, rules::SAVED_APPROVALS_REMOVE_ALL).key("confirm-remove-all-rules")
-                .on_press(|s: &mut State| remove_rule(s, None)))
+                .on_press(remove_all_rules))
             .child(ghost_button(&l, rules::SAVED_APPROVALS_KEEP_THEM).key("keep-saved-rules")
                 .on_press(|s: &mut State| s.people_panel.confirming_remove_all = false))
     } else {

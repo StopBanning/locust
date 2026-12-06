@@ -4062,6 +4062,7 @@ pub(crate) const SCENES: &[(&str, fn(&mut State))] = &[
     ("settings-reference-approvals", settings_reference_scenes::approvals),
     ("settings-reference-models", settings_reference_scenes::models),
     ("settings-reference-command", settings_reference_scenes::command),
+    ("settings-reference-workspace", settings_reference_scenes::workspace),
     ("chat-apps", chat_apps_section::scene),
     ("settings-door", settings_panel::door_scene),
     ("settings-connectors", add_connector::scene),

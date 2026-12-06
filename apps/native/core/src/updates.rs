@@ -302,6 +302,13 @@ impl EventPayload {
 
 pub type EventListener = Arc<dyn Fn(Option<EventPayload>) + Send + Sync>;
 
+/// The check's answer and, separately, the auto-download it found. The service publishes the
+/// answer before it starts the download, like the version and downloadPromise in Electron.
+pub struct UpdateCheck {
+    pub result: Option<CheckForUpdatesResult>,
+    pub download: Option<Box<dyn FnOnce() -> Result<(), String> + Send>>,
+}
+
 /// What an updater must provide (`UpdaterLike` in `main/updates.ts`). Injected so the service is testable and never
 /// touches a real release feed unless given a fake in tests.
 pub trait UpdaterLike: Send + Sync {
@@ -325,6 +332,9 @@ pub trait UpdaterLike: Send + Sync {
     fn set_auto_install_on_app_quit(&mut self, value: bool);
 
     fn check_for_updates(&mut self) -> Result<Option<CheckForUpdatesResult>, String>;
+    fn check_for_updates_deferred(&mut self) -> Result<UpdateCheck, String> {
+        self.check_for_updates().map(|result| UpdateCheck { result, download: None })
+    }
     fn download_update(&mut self) -> Result<(), String>;
     fn quit_and_install(&mut self, is_silent: Option<bool>, is_force_run_after: Option<bool>);
     fn on(&mut self, event: &str, listener: EventListener);
@@ -363,6 +373,9 @@ impl<U: UpdaterLike + ?Sized> UpdaterLike for Box<U> {
     }
     fn check_for_updates(&mut self) -> Result<Option<CheckForUpdatesResult>, String> {
         (**self).check_for_updates()
+    }
+    fn check_for_updates_deferred(&mut self) -> Result<UpdateCheck, String> {
+        (**self).check_for_updates_deferred()
     }
     fn download_update(&mut self) -> Result<(), String> {
         (**self).download_update()
@@ -408,6 +421,9 @@ impl<U: UpdaterLike + ?Sized> UpdaterLike for Arc<Mutex<U>> {
     }
     fn check_for_updates(&mut self) -> Result<Option<CheckForUpdatesResult>, String> {
         self.lock().unwrap_or_else(|e| e.into_inner()).check_for_updates()
+    }
+    fn check_for_updates_deferred(&mut self) -> Result<UpdateCheck, String> {
+        self.lock().unwrap_or_else(|e| e.into_inner()).check_for_updates_deferred()
     }
     fn download_update(&mut self) -> Result<(), String> {
         self.lock().unwrap_or_else(|e| e.into_inner()).download_update()
@@ -801,6 +817,7 @@ struct ServiceInner {
     state: AppUpdateState,
     every_build: bool,
     downloaded_version: Option<String>,
+    downloading: bool,
 }
 
 pub struct UpdateService<U: UpdaterLike> {
@@ -813,6 +830,7 @@ pub struct UpdateService<U: UpdaterLike> {
     request_quit: RequestQuitFn,
     on_state_change: Option<OnStateChangeFn>,
     inner: Arc<Mutex<ServiceInner>>,
+    look_gate: Arc<Mutex<()>>,
     clock: UpdateClock,
 }
 
@@ -828,6 +846,7 @@ impl<U: UpdaterLike> Clone for UpdateService<U> {
             request_quit: Arc::clone(&self.request_quit),
             on_state_change: self.on_state_change.clone(),
             inner: Arc::clone(&self.inner),
+            look_gate: Arc::clone(&self.look_gate),
             clock: self.clock.clone(),
         }
     }
@@ -862,6 +881,7 @@ pub fn create_update_service<U: UpdaterLike + 'static>(
         state: initial_state,
         every_build,
         downloaded_version: None,
+        downloading: false,
     }));
 
     let may_install = options.supported && !options.check_only && options.package_url.is_none();
@@ -967,7 +987,8 @@ pub fn create_update_service<U: UpdaterLike + 'static>(
                             next
                         } else {
                             let downloading = guard.state.phase == AppUpdatePhase::Available
-                                || guard.state.phase == AppUpdatePhase::Downloading;
+                                || guard.state.phase == AppUpdatePhase::Downloading
+                                || guard.state.message.as_deref() == Some(DOWNLOAD_FAILED_MESSAGE);
                             let next = AppUpdateState {
                                 phase: AppUpdatePhase::Failed,
                                 current_version: current_version.clone(),
@@ -1007,6 +1028,7 @@ pub fn create_update_service<U: UpdaterLike + 'static>(
         request_quit: options.request_quit,
         on_state_change: options.on_state_change,
         inner,
+        look_gate: Arc::new(Mutex::new(())),
         clock: UpdateClock::new(),
     }
 }
@@ -1044,6 +1066,15 @@ impl<U: UpdaterLike + 'static> UpdateService<U> {
     }
 
     pub(crate) fn look(&self, quiet: bool) -> AppUpdateResponse {
+        // One check can hand over one download. An overlapping check must not reset the
+        // progress receipt or start a second writer to the same pending app.
+        let Ok(_look) = self.look_gate.try_lock() else { return AppUpdateResponse::Ok(self.state()); };
+        {
+            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.downloading {
+                return AppUpdateResponse::Ok(guard.state.clone());
+            }
+        }
         if !self.supported {
             return AppUpdateResponse::Ok(self.publish(AppUpdateState {
                 phase: AppUpdatePhase::Unsupported,
@@ -1072,12 +1103,9 @@ impl<U: UpdaterLike + 'static> UpdateService<U> {
             .updater
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .check_for_updates();
+            .check_for_updates_deferred();
         match checked {
-            Ok(result) => {
-                if let Some(res) = &result {
-                    let _ = &res.download_result;
-                }
+            Ok(UpdateCheck { result, download }) => {
                 let version = result.as_ref().map(|r| r.update_info.version.as_str());
                 let is_available = result.as_ref().and_then(|r| r.is_update_available);
                 let Some(version) = version else {
@@ -1104,6 +1132,24 @@ impl<U: UpdaterLike + 'static> UpdateService<U> {
                         held_back: None,
                     }));
                 }
+                // A synchronous updater may already have reported a download failure. Its
+                // check still found a version, but that must not bring back the Available line.
+                if result.as_ref().and_then(|r| r.download_result.as_ref()).is_some_and(Result::is_err) {
+                    let previous = self.state();
+                    if previous.phase == AppUpdatePhase::Ready || previous.message.as_deref() == Some(DOWNLOAD_FAILED_MESSAGE) {
+                        return AppUpdateResponse::Ok(previous);
+                    }
+                    return AppUpdateResponse::Ok(self.publish(AppUpdateState {
+                        phase: AppUpdatePhase::Failed,
+                        current_version: self.current_version.clone(),
+                        message: Some(DOWNLOAD_FAILED_MESSAGE.to_owned()),
+                        every_build: false,
+                        available_version: None,
+                        download_url: None,
+                        percent: None,
+                        held_back: None,
+                    }));
+                }
                 let on_disk = {
                     let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                     let matches = guard.downloaded_version.as_deref() == Some(version);
@@ -1114,7 +1160,7 @@ impl<U: UpdaterLike + 'static> UpdateService<U> {
                 };
                 let files = result.as_ref().and_then(|r| r.update_info.files.as_deref());
                 let download_url = self.package_url.as_ref().and_then(|f| f(files));
-                AppUpdateResponse::Ok(self.publish(AppUpdateState {
+                let next = self.publish(AppUpdateState {
                     phase: if on_disk {
                         AppUpdatePhase::Ready
                     } else {
@@ -1127,7 +1173,18 @@ impl<U: UpdaterLike + 'static> UpdateService<U> {
                     percent: None,
                     message: None,
                     held_back: None,
-                }))
+                });
+                if let Some(download) = download {
+                    self.inner.lock().unwrap_or_else(|e| e.into_inner()).downloading = true;
+                    let inner = self.inner.clone();
+                    std::thread::spawn(move || {
+                        // The downloader already named its error through its receipt. There is
+                        // no rejected task left to surface to the person, just as in updates.ts.
+                        let _ = download();
+                        inner.lock().unwrap_or_else(|e| e.into_inner()).downloading = false;
+                    });
+                }
+                AppUpdateResponse::Ok(next)
             }
             Err(_) => {
                 let downloaded = self
@@ -1731,11 +1788,15 @@ mod tests {
             }))
         });
         let service = create_update_service(default_options(updater.clone(), "0.5.0", true));
-        service.check();
+        let checked = service.check();
+        let receipt = checked.data().expect("the check answered").clone();
+        assert_eq!(receipt.phase, AppUpdatePhase::Failed);
+        assert_eq!(receipt.message.as_deref(), Some(DOWNLOAD_FAILED_MESSAGE));
         updater.emit(
             "error",
             Some(EventPayload::error("Cannot download ... status 404")),
         );
+        assert_eq!(service.state(), receipt, "repeating the failure cannot change its reason");
         assert_eq!(service.state().phase, AppUpdatePhase::Failed);
         assert_eq!(
             service.state().message.as_deref(),

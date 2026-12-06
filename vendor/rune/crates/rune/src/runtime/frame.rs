@@ -509,6 +509,17 @@ impl<S: 'static> Runtime<S> {
                 ran |= r;
                 if r { why |= CommitWhy::INPUT; }
             }
+            // Some controls withdraw consent on blur. They must hear that focus change
+            // before the next already-queued press, not on the next frame.
+            for queued in self.queue.take_ordered_focus() {
+                let _input = crate::input::time::scope(queued.at);
+                if self.run_action(queued.action, &mut tx) {
+                    ran = true;
+                    why |= CommitWhy::INPUT;
+                    #[cfg(debug_assertions)]
+                    { ran_other = true; }
+                }
+            }
             self.run_pick_reads(&mut tx);
         }
         // Once a frame, however often a drag moved the selection, and in time for this commit.

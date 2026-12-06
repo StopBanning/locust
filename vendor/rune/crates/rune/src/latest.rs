@@ -165,6 +165,20 @@ impl<T: Send + 'static> Latest<T> {
         drop(old);
     }
 
+    /// An independent request slot of another answer type for the same window. It inherits this
+    /// slot's current waker, but never its pending work, key, or debounce.
+    pub fn sibling<U: Send + 'static>(&self) -> Latest<U> {
+        let waker = self.inner.slot.lock().unwrap().waker.clone();
+        let sibling = Latest::with(waker);
+        #[cfg(not(target_arch = "wasm32"))]
+        let sibling = {
+            let mut sibling = sibling;
+            sibling.pool = self.pool.clone();
+            sibling
+        };
+        sibling
+    }
+
     /// Asks for `work(input)` off the main thread, superseding every earlier request: their
     /// answers, landed or not, are dropped unless taken already. Forgets the key of
     /// [`request_if_changed`](Latest::request_if_changed).

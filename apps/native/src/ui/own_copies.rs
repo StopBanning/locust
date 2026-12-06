@@ -155,6 +155,18 @@ fn ghost(l: &crate::look::controls::Look, key: String, words: &str, danger: bool
         .disabled(disabled)
 }
 
+// shell.css:2853–2864 and :26156–26189: a muted, unboxed dot tag, in sentence case.
+fn own_copies_tag(l: &crate::look::controls::Look) -> El {
+    let ink = l.c("text-muted");
+    let ty = type_::SETTINGS_POLICY_TAG;
+    let dot = 6.0;
+    row().key("own-copies-tag").gap(6.0).center_y()
+        .child(el().key("own-copies-tag-dot").w(dot).h(dot).radius(dot / 2.0).fill(ink)
+            .offset(0.0, 0.05 * ty.line_px()).a11y_hidden())
+        .child(text("OWN COPIES").key("own-copies-tag-words").label("OWN COPIES")
+            .text_case(rune::TextCase::Sentence).font(ty).color(ink))
+}
+
 pub(super) fn section(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let Some(copies) = &s.settings_panel.own_copies else { return el() };
@@ -165,15 +177,21 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
             "Removing one keeps its branch, with what was committed on it; uncommitted changes are named before anything is deleted.".to_owned()
         }
     };
-    let mut column = col()
+    // Screens.tsx:2192–2199 `.lc-policyrow.lc-policyrow--stack`: a row that wraps (shell.css:3977–3979), its tag,
+    // note and list 12 apart either way (`.lc-policyrow` gap `--lc-space-5`, shell.css:12333–12336) and from the top
+    // (`align-items: flex-start`); 11 above and below in Settings (shell.css:25783–25787), whose card paints the hairline.
+    let mut column = row()
         .key("own-copies")
         .w_full()
-        .gap(8.0)
-        .padding(10.0)
-        .child(text("OWN COPIES").font(type_::TITLE).color(p.text))
-        .child(text(note).font(type_::LABEL).color(p.secondary).wrap());
+        .flex_wrap()
+        .items_start()
+        .gap(l.t.px("space-5"))
+        .py(11.0)
+        .child(own_copies_tag(&l))
+        .child(crate::settings_panel::components::note(&l, note).key("own-copies-receipt"));
     // `.lc-worktreelist` (shell.css:3981-3987): the cards 2 apart (`--lc-space-1`), 4 under what is above
     // (`--lc-space-2`).
+    // `flex-basis: 100%`: the list always takes a line of its own.
     let mut list = col().key("own-copy-list").w_full().gap(l.t.px("space-1")).mt(l.t.px("space-2"));
     for tree in &copies.list {
         let id = tree.teammate_id.clone();

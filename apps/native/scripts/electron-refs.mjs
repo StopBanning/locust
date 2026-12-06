@@ -315,6 +315,7 @@ if (settingsSections) {
       theme: 'dark', open: 'codec', go: [], rustScene: 'settings-reference-command', crop: '.lc-commandlog',
       rustKey: 'command-log', command: 'printf hello'
     },
+    'settings-own-copies': { ...settings('settings-workspace', 'settings-reference-workspace', undefined, '.lc-policyrow--stack:not(:has(input, button))', 'own-copies'), workspace: '/projects/shop' },
     'settings-own-models': settings('settings-models', 'settings-reference-models', undefined, '.lc-ownmodels', 'own-models', 'Test')
   })
 }
@@ -517,6 +518,8 @@ Object.assign(window.__refAnswers, {
   'conversation:references': { ok: true, references: [] }
 })
 // The preload theme paints the window; ThemeSetting.tsx reads the saved choice separately.
+// A scene on a project folder (settings-own-copies): the Project folder page draws its rows only with one open.
+if (scene.workspace) Object.assign(window.__refAnswers['app:info'], { workspacePath: scene.workspace, workspaceName: 'shop', workspaceMade: true })
 if (scene.appearance) window.__refAnswers['appearance:get'] = { theme: scene.appearance, resolved: scene.theme, liquid: false }
 if (${settingsSections}) Object.assign(window.__refAnswers, {
   'appearance:get': { theme: 'dark', resolved: 'dark', liquid: false },
@@ -652,6 +655,7 @@ const STEPS = {
   'settings-agents': ['Settings', 'AI agents'],
   'settings-teammates': ['Settings', 'Teammates'],
   'settings-models': ['Settings', 'Your own models'],
+  'settings-workspace': ['Settings', 'Project folder'],
   // A finished turn's sidebar row, by its title (TURNS above).
   'open-context': ['Summarize this context fixture.'],
   'open-next': ['Clean up the update images.'],
