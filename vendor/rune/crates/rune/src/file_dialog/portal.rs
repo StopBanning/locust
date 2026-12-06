@@ -52,6 +52,9 @@ fn request_options<'a>(kind: FileDialogKind, options: &'a FileDialogOptions, tok
         map.insert("current_folder", Variant::from(bytes));
     }
     if kind == FileDialogKind::Folder { map.insert("directory", Variant::from(true)); }
+    if let Some(label) = options.folder_accept_label(kind) {
+        map.insert("accept_label", Variant::from(label));
+    }
     if kind == FileDialogKind::Save && let Some(name) = options.file_name.as_deref().filter(|s| !s.is_empty()) {
         map.insert("current_name", Variant::from(name));
     }
@@ -141,7 +144,7 @@ mod tests {
     #[test]
     fn options_carry_token_filters_folder_and_save_name() {
         let options = FileDialogOptions { title: "Import".into(), directory: Some("/home/a/Downloads".into()),
-            file_name: Some("export.csv".into()), filters: vec![] }.filter("Exports", &["csv"]);
+            file_name: Some("export.csv".into()), ..Default::default() }.filter("Exports", &["csv"]).accept_label("Work here");
         let open = request_options(FileDialogKind::Open, &options, "t1");
         assert_eq!(open.get("handle_token"), Some(&Variant::from("t1")));
         assert_eq!(open.get("filters"), Some(&Variant::from(vec![("Exports".to_string(), vec![(0u32, "*.csv".to_string())])])));
@@ -149,6 +152,8 @@ mod tests {
         assert!(!open.contains_key("current_name"));
         assert!(!open.contains_key("directory"));
         let folder = request_options(FileDialogKind::Folder, &options, "t4");
+        assert_eq!(folder.get("accept_label"), Some(&Variant::from("Work here")));
+        assert!(!open.contains_key("accept_label"));
         assert_eq!(folder.get("directory"), Some(&Variant::from(true)));
         assert!(!folder.contains_key("filters"));
         assert_eq!(folder.get("current_folder"), Some(&Variant::from(b"/home/a/Downloads\0".to_vec())));

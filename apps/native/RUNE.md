@@ -140,6 +140,12 @@ Run Rune's tests in the copy with `cargo test -p rune --lib system_material` fro
   for nodes that carry the handler; nothing else changes. Locust uses it so Tab onto Send wakes the baked metal as
   MetalSend's `awake = hover || focused` does (`keyboard_focus_on_send_wakes_the_metal`).
 
+- An optional affirmative label on a folder chooser (`FileDialogOptions::accept_label`), rather than replacing the OS
+  dialog when the app needs a different verb. Other chooser kinds keep their existing defaults. The same window-owned
+  chooser reads it on Linux (XDG FileChooser `accept_label`), macOS (the parent sheet's `NSOpenPanel.setPrompt`), and
+  Windows (`IFileOpenDialog.SetOkButtonLabel` and the owning HWND). Headless requests record `acceptLabel`. Settings
+  uses Electron’s "Work here" (`tests/rune_folder_dialog_accept_label.rs` and `project_folder_settings_tests.rs`).
+
 The two notes below were written for the first
 two; the later ones are additive in the same way.
 
