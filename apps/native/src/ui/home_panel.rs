@@ -481,12 +481,9 @@ fn compare_starter(s: &mut State, prompt: &str, changes: bool) {
     }
 }
 
-fn apply_starter(s: &mut State, starter_id: &str, prompt: &str, mode: Option<&str>) {
+fn apply_starter(s: &mut State, starter_id: &str, prompt: &str, mode: Option<&str>, tx: &mut Tx) {
     // A starter is one teammate's work, not a comparison (App.tsx `setCompareOn(false)`).
     s.compare.composer_mode = crate::compare_view::CompareComposerMode::Direct;
-    if let Some(mode) = mode {
-        s.composer_mode = Some(mode.into());
-    }
     let team: Vec<(String, String)> = s
         .teammates
         .iter()
@@ -511,7 +508,10 @@ fn apply_starter(s: &mut State, starter_id: &str, prompt: &str, mode: Option<&st
     } else {
         prompt
     };
-    maybe_switch_named_folder(s, prompt);
+    maybe_switch_named_folder(s, prompt, tx);
+    if let Some(mode) = mode {
+        s.composer_mode = Some(mode.into());
+    }
     s.draft = TextEdit::new(prompt);
     if crate::pages::is(s, crate::pages::Page::Home) {
         crate::pages::show(s, crate::pages::Page::Conversation);
@@ -519,7 +519,7 @@ fn apply_starter(s: &mut State, starter_id: &str, prompt: &str, mode: Option<&st
 }
 
 /// When the composer sends from Home, switch to a project the message names.
-pub(super) fn maybe_switch_named_folder(s: &mut State, text: &str) {
+pub(super) fn maybe_switch_named_folder(s: &mut State, text: &str, tx: &mut Tx) {
     let Some(store) = s.data.clone() else {
         return;
     };
@@ -547,11 +547,7 @@ pub(super) fn maybe_switch_named_folder(s: &mut State, text: &str) {
     };
     if let Some(project) = named_folder::project_named_in(text, &ctx) {
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        if let Ok(entry) = folders::use_folder(&store, &project, &now) {
-            let _ = native::set_open_folder(&store, std::path::Path::new(&entry.path));
-            s.home.folder_path = Some(entry.path);
-            s.home.folder_invented = false;
-        }
+        let _ = crate::pages::open_project_folder(s, &project, &now, tx);
     }
     let _ = folders::list(&store);
     let _ = folders::path_of(&store, "ws_missing");
@@ -2018,8 +2014,8 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
                             .child(text(starter.label.to_owned()).font(rune::TextStyle::new(13.5, 400.0)).color(l.c("text-primary")).grow(1.0))
                             .role("button")
                             .label(starter.label.to_owned())
-                            .on_press(move |s: &mut State| {
-                                apply_starter(s, &starter_id, &prompt, mode.as_deref());
+                            .on_press_tx(move |s: &mut State, tx| {
+                                apply_starter(s, &starter_id, &prompt, mode.as_deref(), tx);
                             }),
                     )
                     .child(
@@ -2942,19 +2938,13 @@ mod finish_review_tests {
 /// message box's + menu).
 pub(super) fn choose_folder(tx: &mut Tx) {
     let options = rune::FileDialogOptions { title: "Choose a project folder".into(), ..Default::default() };
-    tx.open_folder(options, |s: &mut State, answer, _tx| {
+    tx.open_folder(options, |s: &mut State, answer, tx| {
         let Ok(Some(path)) = answer else { return };
-        let Some(store) = s.data.clone() else { return };
+        if s.data.is_none() { return; }
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        match folders::use_folder(&store, &path, &now).and_then(|entry| native::set_open_folder(&store, std::path::Path::new(&entry.path)).map(|_| entry)) {
-            Ok(entry) => {
-                s.home.folder_path = Some(entry.path);
-                s.home.folder_invented = false;
-            }
-            Err(e) => {
-                s.status = e;
-                s.status_tone = StatusTone::Amber;
-            }
+        if let Err(e) = crate::pages::open_project_folder(s, &path, &now, tx) {
+            s.status = e;
+            s.status_tone = StatusTone::Amber;
         }
     });
 }

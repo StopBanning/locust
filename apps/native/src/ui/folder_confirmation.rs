@@ -131,7 +131,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
         .child(text(format!("{title} This is {}, and a teammate here reads it as its project, sign-in files included.", question.why)).font(type_::BODY).color(p.text).w_full().wrap())
         .child(row().gap(12.0)
             .child(text("Choose another folder").key("folder-question-choose").font(type_::LABEL).color(p.text).role("button").on_press_tx(|s: &mut State, tx| {
-                s.folder_question = None;
+                // App.tsx:7275–7281: a cancelled picker leaves the old folder's question alone.
                 crate::restored_folders_card::choose_workspace(s, tx);
             }))
             .child(text("Start here").key("folder-question-start").font(type_::LABEL).color(p.text).role("button").on_press_tx(|s: &mut State, tx| {
@@ -321,7 +321,8 @@ mod tests {
         assert!(hold_send(&mut s));
         let mut rt = rt(s);
         click(&mut rt, "folder-question-choose");
-        assert!(rt.state.folder_question.is_none());
+        // App.tsx:7252–7256: the question goes only when the chooser answers with a folder.
+        assert!(rt.state.folder_question.is_some(), "a cancelled chooser leaves the question open");
         assert!(
             confirmed(rt.state.data.as_ref().unwrap())
                 .unwrap()
