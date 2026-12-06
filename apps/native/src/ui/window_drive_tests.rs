@@ -142,7 +142,14 @@ fn pump(rt: &mut Runtime<State>, what: &str, mut done: impl FnMut(&State) -> boo
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
     let mut now = 0.0;
     while !done(&rt.state) {
-        assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}: status {:?}", rt.state.status);
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {what}: status {:?}; engine running {:?}; flight {}; ledger running {:?}",
+            rt.state.status,
+            locust_core::engine_api::api().running(),
+            rt.state.flight.is_some(),
+            rt.state.ledger.as_ref().map(|p| p.snapshot.running),
+        );
         rt.update(move |s, tx| {
             poll(s, now, tx);
         });
