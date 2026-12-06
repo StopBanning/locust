@@ -379,3 +379,23 @@ fn a_conversation_already_open_or_kept_is_never_read_by_the_warmer() {
     assert_eq!(read_ids, ["m_cold"], "a shown or kept conversation was read again");
     assert!(already_has_pane(&f.state, "m_cold"));
 }
+
+#[test]
+fn a_newer_list_with_nothing_to_warm_drops_the_earlier_lists_warming() {
+    if !in_test_process("a_newer_list_with_nothing_to_warm_drops_the_earlier_lists_warming") { return; }
+    let mut f = Fixture::new();
+    f.write("m_older");
+    let (resume, paused) = mpsc::channel::<()>();
+    let _ = stage_with(&mut f.state, batch(["m_older"]), move |candidate, dir| {
+        paused.recv_timeout(Duration::from_secs(60)).expect("the test did not release the worker");
+        read(candidate, dir)
+    });
+    assert!(warming(&f.state));
+    // The next list no longer has it: nothing is left to warm, and the earlier read is not this list's.
+    let _ = stage(&mut f.state, batch([]));
+    assert!(!warming(&f.state), "the earlier list's warming is still waiting to land");
+    // A cancelled job may already have let its worker go; either way nothing of it lands.
+    let _ = resume.send(());
+    assert!(!take(&mut f.state));
+    assert!(f.state.parked_ledgers.is_empty());
+}
