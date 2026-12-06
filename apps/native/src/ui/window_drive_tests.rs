@@ -136,6 +136,23 @@ fn pump_saying(rt: &mut Runtime<State>, what: &str, mut done: impl FnMut(&State)
     }
 }
 
+/// What a relay test waits on, said when it times out: which part never came true on CI (6 Dec: engine, flight and
+/// the thread's run were all idle, yet the wait went on).
+fn relay_said(s: &State, store: &Store) -> String {
+    let tail: Vec<String> = s.ledger.as_ref().map_or_else(Vec::new, |p| {
+        p.items.iter().rev().take(4).map(|i| format!("{i:?}").chars().take(120).collect()).collect()
+    });
+    format!(
+        "pip_hub={:?} seen_live={:?} recents_pending={} summaries_running={} workroom={} peer_links={} last_items={tail:?}",
+        locust_core::people::hub_of(store, "tm_pip"),
+        s.seen_live,
+        s.recents.is_pending(),
+        s.ledger_summaries.values().filter(|m| m.running).count(),
+        s.workroom_messages.len(),
+        s.ledger.as_ref().map_or(0, |p| p.snapshot.peer_links.len()),
+    )
+}
+
 /// The window's own poll and a frame, until `done`, or fail.
 fn pump(rt: &mut Runtime<State>, what: &str, mut done: impl FnMut(&State) -> bool) {
     // Generous: on a loaded machine (two other agents building) a window test waited past 20 s.
@@ -4586,7 +4603,8 @@ fn relay_share_starts_recipient_and_returns_reply_to_origin_thread() {
     let _g = native::hooks::install(store.clone(), fake("m1-app-server.py", "relay-roundtrip"));
 
     type_and_send(&mut rt, "Check Vite config");
-    pump(&mut rt, "relay roundtrip finishes and returns to Codec's thread", |s| {
+    let said_store = store.clone();
+    pump_saying(&mut rt, "relay roundtrip finishes and returns to Codec's thread", |s| {
         s.flight.is_none()
             && locust_core::engine_api::api().running().is_empty()
             && locust_core::people::hub_of(&store, "tm_pip").is_some()
@@ -4596,7 +4614,7 @@ fn relay_share_starts_recipient_and_returns_reply_to_origin_thread() {
                     && !p.snapshot.peer_links.is_empty()
             })
             && !s.workroom_messages.is_empty()
-    });
+    }, move |s| relay_said(s, &said_store));
     settle(&mut rt);
 
     assert!(rt.presented("exchange-strip").is_some(), "ExchangeStrip must appear on Codec's thread");
@@ -4657,7 +4675,8 @@ fn relay_stops_at_hop_cap_and_exchange_strip_stop_ends_live_run() {
         // The strip draws from what this window knows, not from the engine: its live list at the last poll and the
         // history read it last took. So the wait is for those too, or a hop that ended after the last poll (or a read
         // still out) leaves Stop drawn after the engine has let go of every run (gate 27 Nov 12:01, harden-1).
-        pump(&mut rt, "cap=2 stops exchange", |s| {
+        let said_store = store.clone();
+        pump_saying(&mut rt, "cap=2 stops exchange", |s| {
             s.flight.is_none()
                 && locust_core::engine_api::api().running().is_empty()
                 && s.seen_live.is_empty()
@@ -4668,7 +4687,7 @@ fn relay_stops_at_hop_cap_and_exchange_strip_stop_ends_live_run() {
                     !p.snapshot.running
                         && p.items.iter().any(|i| matches!(i, ledger::Item::Note { text, .. } if text.contains("Stopped after 2 automatic replies.")))
                 })
-        });
+        }, move |s| relay_said(s, &said_store));
         settle(&mut rt);
         assert!(rt.presented("exchange-strip").is_some(), "ExchangeStrip shown after cap stop");
         assert!(rt.presented("exchange-stop").is_none(), "Stop button disappears once no run is live");

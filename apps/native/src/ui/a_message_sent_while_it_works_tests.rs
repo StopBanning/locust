@@ -19,6 +19,10 @@ fn mission() -> String {
 struct Scene {
     root: std::path::PathBuf,
     tip: String,
+    // Held while the run stands: every engine test resets the runs that take a message mid-turn when it takes the
+    // engine and when it lets go, so a test running beside this one could wipe this run and hide Send now (seen on
+    // CI, 6 Dec: "queued-steer-now is drawn" failed in a whole-package run). Dropped after `drop` ends the run.
+    _engine: native::hooks::Guard,
 }
 impl Drop for Scene {
     fn drop(&mut self) {
@@ -31,12 +35,14 @@ const CONVERSATION: &str = "c_ash";
 
 fn scene(takes_mid_turn: bool, queued: Option<&str>) -> (Scene, State) {
     let tip = mission();
-    locust_core::mid_turn::run_began(&tip, takes_mid_turn);
     let root = std::env::temp_dir().join(format!("locust-{tip}"));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("electron")).unwrap();
+    let store = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+    let engine = native::hooks::install(store.clone(), None);
+    locust_core::mid_turn::run_began(&tip, takes_mid_turn);
     let mut s = State::default();
-    s.data = Some(crate::store::Store::new(root.join("native"), root.join("electron")).unwrap());
+    s.data = Some(store);
     s.ledger = Some(LedgerPane {
         cold_tip: None,
         header: Teammate { id: "tm_ash".into(), name: "Ash".into(), role: String::new(), runtime: Some("claude".into()),
@@ -49,7 +55,7 @@ fn scene(takes_mid_turn: bool, queued: Option<&str>) -> (Scene, State) {
     if let Some(text) = queued {
         s.queue_rows.push(queued_row("q1", text, vec![]));
     }
-    (Scene { root, tip }, s)
+    (Scene { root, tip, _engine: engine }, s)
 }
 
 fn queued_row(id: &str, text: &str, attachments: Vec<String>) -> composer::QueuedRow {

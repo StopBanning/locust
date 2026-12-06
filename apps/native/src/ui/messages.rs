@@ -140,6 +140,9 @@ fn cloud_places(s: &State) -> CloudPlaces {
     })
 }
 
+#[path = "cloud_turn.rs"]
+mod cloud_turn;
+
 fn cloud_marker(place: &locust_core::cloud_turns::CloudPlace, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let which = place.branch.as_ref().map_or_else(
@@ -340,8 +343,8 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
     let cloud_readout = |ui: usize| {
         let metas = &s.ledger.as_ref()?.snapshot.turn_metas;
         let mission = &metas.get(person_turn_at(metas, ui)?)?.mission_id;
-        let words = cloud_places.get(mission)?.ended_note.as_deref()?;
-        Some(thread_note(words, p).key(format!("cloud-readout-{mission}")))
+        cloud_places.get(mission)?;
+        cloud_turn::in_thread(s, mission, p)
     };
     let self_teammate_id = selected_conversation(s).map(|(t, _)| t.id.as_str()).unwrap_or("");
     let peer_turns = s.ledger.as_ref().map(|pane| pane.snapshot.turn_metas.iter()
@@ -1157,6 +1160,9 @@ mod live_step_visibility_tests;
 #[cfg(test)]
 #[path = "live_command_row_tests.rs"]
 mod live_command_row_tests;
+#[cfg(test)]
+#[path = "live_line_first_send_tests.rs"]
+mod live_line_first_send_tests;
 
 /// Under a run stopped before any tool ran: Send again, the same words sent again (Thread.tsx `onSendAgain`). On OpenCode
 /// the card above already says to check the folder, so the line beside the press says nothing (0.696).
@@ -1328,8 +1334,10 @@ pub(super) fn quiet_minutes(s: &State, live: &locust_core::thread_view::LiveLine
 /// "Starting…" line beside the breathing orb.
 fn live_for_thread(s: &State) -> Option<locust_core::thread_view::LiveLine> {
     match &s.ledger {
-        Some(pane) => pane.snapshot.live.clone(),
-        None => s.flight.as_ref().and_then(|_| {
+        // A first send accepted but not read back yet keeps Electron's `starting` line: its run has no events
+        // (App.tsx:5871 `phase: 'starting', events: []`), and a pane opened for it has no snapshot yet.
+        Some(pane) if !(pane.loading && pane.items.is_empty() && s.flight.is_some()) => pane.snapshot.live.clone(),
+        _ => s.flight.as_ref().and_then(|_| {
             locust_core::thread_view::live_line(&[], true, &chrono::Utc::now().to_rfc3339(), false)
         }),
     }

@@ -1160,3 +1160,7 @@ mod connector_allow_rules_tests;
 #[cfg(all(test, unix))]
 #[path = "claude_run_skill_lifetime_tests.rs"]
 mod run_skill_lifetime_tests;
+
+#[cfg(test)]
+#[path = "claude_context_compaction_tests.rs"]
+mod context_compaction_tests;

@@ -74,6 +74,8 @@ pub struct Tx {
     pub(crate) window_frame: Option<crate::window::frame::FrameRequest>,
     /// The mouse button driving this press or drag (`Tx::button`).
     pub(crate) button: crate::PointerButton,
+    /// Consecutive pointer clicks on this control, or zero for a non-pointer activation.
+    pub(crate) press_clicks: u32,
     /// Modifier keys held as the handler runs.
     pub(crate) mods: crate::Mods,
     /// The window was off screen as this ran (hidden, minimised, wholly covered): `Tx::shown`.

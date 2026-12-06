@@ -64,6 +64,17 @@ pub(super) fn compact_settings_possible(s: &State) -> bool {
 /// The Rust-only context-menu-compact headless scene: seed the answer that a completed preference read would deliver.
 /// The demo skips polling; these paths are never read/written and must not point at a person's profile.
 pub(super) fn context_dropdown_picture(s: &mut State, reading: locust_core::context_usage::Reading) {
+    seed_context_choice_picture(s, reading, true);
+}
+
+/// Seed the Auto section in its closed state for the dark and light Context scenes.
+pub(super) fn context_auto_picture(s: &mut State) {
+    let reading = s.ledger.as_ref().and_then(|pane| pane.snapshot.context.clone())
+        .expect("the Context scene reports usage");
+    seed_context_choice_picture(s, reading, false);
+}
+
+fn seed_context_choice_picture(s: &mut State, reading: locust_core::context_usage::Reading, open: bool) {
     let fixture = std::env::temp_dir().join("locust-context-picture").join(std::process::id().to_string());
     s.data = Some(store::Store::new(fixture.join("native"), fixture.join("electron")).expect("distinct picture roots"));
     let scope = compact_scope(s).expect("a selected finished Claude conversation with the ring menu open");
@@ -73,8 +84,8 @@ pub(super) fn context_dropdown_picture(s: &mut State, reading: locust_core::cont
     s.runtime_commands.compact_choice = Some(CompactChoice {
         level: Level::Auto, reported_auto: Some(reading.window), reading: Some(reading),
     });
-    s.runtime_commands.compact_choices_open = true;
-    s.runtime_commands.compact_active = Some(Level::Auto);
+    s.runtime_commands.compact_choices_open = open;
+    s.runtime_commands.compact_active = open.then_some(Level::Auto);
 }
 
 fn compact_scope(s: &State) -> Option<CompactScope> {
@@ -221,15 +232,21 @@ pub(super) fn menu(s: &State, p: &Palette) -> Option<El> {
     }
     let compact = offer(s);
     let l = crate::look::controls::Look::new(p.dark);
-    let reading = s.ledger.as_ref()?.snapshot.context.as_ref()?;
+    let reading = s.ledger.as_ref()?.snapshot.context.as_ref();
     let setting = auto_compact_section(s, &l);
     if compact.is_none() && setting.is_none() && !compact_settings_possible(s) {
         return None;
     }
-    let item = compact.map(|(offer, name)| compact_action(&l, offer, name));
+    let item = compact.map(|(offer, name)| {
+        if setting.is_some() && offer == CompactOffer::Ready {
+            compact_session_action(&l)
+        } else {
+            compact_action(&l, offer, name)
+        }
+    });
     let mut head = col().key("context-menu-head").w_full().px(l.t.px("space-5")).py(l.t.px("space-4")).gap(2.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout()
-        .child(text(reading.sentence()).key("context-menu-reading")
+        .child(text(reading.map_or_else(|| "Context usage unavailable".to_owned(), |reading| reading.sentence())).key("context-menu-reading")
             .font(l.ty.control.lh(l.t.px("text-control") * type_::LEADING).features("'tnum' 1"))
             .color(l.c("text-primary")).wrap());
     // ContextRing.tsx:117: cost and reading share a heading, when there is a reported cost.
@@ -271,6 +288,17 @@ fn compact_action(l: &crate::look::controls::Look, offer: CompactOffer, name: &s
         item = item.hover(l.c("hover-surface-strong")).on_press_tx(compact);
     }
     item
+}
+
+fn compact_session_action(l: &crate::look::controls::Look) -> El {
+    // Match the breakdown inset and hairline (shell.css:25117); use the control radius
+    // and the quiet text and hover colors from tokens.css:220, 245, 559–563, 569, 684.
+    row().w_full().justify_end().px(l.t.px("space-5")).py(l.t.px("space-3"))
+        .child(row().key("compact-now").role("menuitem").label("Compact session").focusable(true)
+            .px(l.t.px("space-3")).py(l.t.px("space-2")).radius(l.t.px("radius-control"))
+            .border(1.0, l.c("border-control")).border_layout().hover(l.c("hover-surface"))
+            .child(text("Compact session").key("compact-name").font(type_::BODY).color(l.c("text-secondary")))
+            .on_press_tx(compact))
 }
 
 fn token_words(n: u64) -> String {
@@ -386,7 +414,7 @@ fn auto_compact_section(s: &State, l: &crate::look::controls::Look) -> Option<El
                 option = option.fill(l.c("hover-surface-strong"));
             }
             if level == Level::Auto {
-                option = option.child(text("Recommended").font(type_::BODY).color(l.c("text-muted"))
+                option = option.child(text("Recommended").key("auto-compact-recommended").font(type_::BODY).color(l.c("text-muted"))
                     .px(l.t.px("space-2")).radius(999.0).fill(l.c("hover-surface")));
             }
             if checked {
@@ -400,13 +428,13 @@ fn auto_compact_section(s: &State, l: &crate::look::controls::Look) -> Option<El
     section = section.child(text(match scope.2.as_str() {
         "claude" => "Lower uses less of your limit. Claude summarizes older messages sooner.",
         _ => "Lower uses less of your limit. Codex summarizes older messages sooner.",
-    }).font(type_::BODY).color(l.c("text-muted")).wrap());
+    }).key("auto-compact-note").font(type_::BODY).color(l.c("text-muted")).wrap());
     if let Some((threshold, used)) = picked.threshold(reported_auto)
         .filter(|limit| window.is_none_or(|window| *limit <= window)).zip(used)
     {
         section = section.child(row().w_full().justify_end()
             .child(text(format!("{} until auto-compact", token_words(threshold.saturating_sub(used))))
-                .key("auto-compact-until").font(type_::BODY.mono()).color(l.c("text-secondary"))));
+                .key("auto-compact-until").font(type_::BODY.features("'tnum' 1")).color(l.c("text-secondary"))));
     }
     if let Some(error) = &s.runtime_commands.compact_error {
         section = section.child(text(error.clone()).role("alert").font(type_::BODY).color(l.c("red")).wrap());
@@ -421,3 +449,7 @@ mod auto_compact_tests;
 #[cfg(test)]
 #[path = "context_menu_geometry_tests.rs"]
 mod context_menu_geometry_tests;
+
+#[cfg(test)]
+#[path = "runtime_commands_ui_context_tests.rs"]
+mod context_tests;

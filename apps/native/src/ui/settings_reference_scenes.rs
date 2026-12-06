@@ -107,3 +107,7 @@ pub(super) fn command(s: &mut State) {
 #[cfg(test)]
 #[path = "settings_section_render_tests.rs"]
 mod settings_section_render_tests;
+
+#[cfg(test)]
+#[path = "settings_job78_evidence.rs"]
+mod settings_job78_evidence;

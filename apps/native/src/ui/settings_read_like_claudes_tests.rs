@@ -186,15 +186,23 @@ fn puts_no_card_around_a_setting_rows_sit_on_the_pane_with_a_hairline_between() 
         let expected: &[&str] = match page.id {
             // Screens.tsx:3301–3424: Send button is a section box, not a card around an individual row.
             SettingsPageId::Appearance => &["settings-theme", "settings-send-button"],
-            // Screens.tsx:3480–3489,3521–3542 with shell.css:25620–25637 enclose these
+            // Screens.tsx:3480–3489,3521–3542,3562–3632,3782–3788 with shell.css:25620–25637 enclose these
             // entire groups, never their individual settings.
-            SettingsPageId::App => &["door-local-box", "your-account-settings-box", "phone-settings-box", "chat-apps-box", "settings-line-voice-typing", "scout-setting"],
+            SettingsPageId::App => &["door-local-box", "your-account-settings-box", "phone-settings-box", "chat-apps-box", "settings-line-voice-typing", "scout-setting", "settings-startup-box", "settings-problem-report-box"],
             SettingsPageId::Teammates => &["saved-approvals"],
+            // Screens.tsx:3754–3762 and shell.css:25628–25636 enclose the whole Trash section,
+            // not the individual rows in it (shell.css:6116–6153).
+            SettingsPageId::Privacy => &["trash-section"],
+            // Screens.tsx:2246–2332 and shell.css:25892–25906: one shared box, never boxes on the inner rows.
+            SettingsPageId::Relay => &["settings-relay-box"],
             // OwnModels.tsx:122 and shell.css:12665–12680: this exact form is a card.
             SettingsPageId::Models => &["own-model-form"],
             // Screens.tsx:2831–2855 and AcpAgentsSettings.tsx:70–94 draw only this section and its form.
             // shell.css:12665–12672,25628–25637: the kept-agent rows themselves stay unboxed.
-            SettingsPageId::Runtimes => &["acp-agents", "acp-agent-form"],
+            // Screens.tsx:2730–2824 and shell.css:25628–25637: the carry policy is a whole section box.
+            SettingsPageId::Runtimes => &["carry-on-settings", "acp-agents", "acp-agent-form"],
+            // Screens.tsx:2647–2690, shell.css:25628–25637: the pane groups permission and health once.
+            SettingsPageId::Connectors => &["settings-connectors-box"],
             _ => &[],
         };
         let actual: Vec<_> = cards.iter().map(|(key, _)| key.as_deref().unwrap_or("unkeyed")).collect();
@@ -307,7 +315,28 @@ fn each_section_electron_folds_says_how_it_works_under_it_and_opens_on_its_own_w
         let all = shown(&rt);
         let said: Vec<_> = all.iter().filter_map(|e| e.text.clone()).collect();
         for paragraph in *words {
-            assert!(said.iter().any(|t| t == paragraph), "{key}: {paragraph}");
+            // Screens.tsx:2802–2827 is a tag and a separate note, not one string; shell.css:26156–26181 sets
+            // the first-letter spelling. Require both pieces without treating the old separator as renderer copy.
+            if *key == "plan-runs-out" && let Some((tag, note)) = paragraph.split_once(" — ") {
+                let title = match tag {
+                    "HAND OFF" => "Hand off",
+                    "CONTINUE ELSEWHERE" => "Continue elsewhere",
+                    "CARRY ON" => "Carry on",
+                    _ => panic!("unexpected carry policy tag: {tag}"),
+                };
+                assert!(said.iter().any(|t| t == title), "{key}: {title}");
+                assert!(said.iter().any(|t| t == note), "{key}: {note}");
+                continue;
+            }
+            // Screens.tsx:2660–2665 replaces the old no-switch notice with the explanation of the live switch.
+            let expected = if *key == "connectors"
+                && *paragraph == "The switch to stop a run and ask before every connector call is not here yet."
+            {
+                "Switch this on and every connector call stops the run and asks you first, with the exact input it would send. Approve once, allow that connector for the rest of the run, or deny with a reason the teammate reads. It is checked when a run starts, so the next run follows the switch without a restart. Auto never asks either way."
+            } else {
+                *paragraph
+            };
+            assert!(said.iter().any(|t| t == expected), "{key}: {expected}");
         }
         // Only this one opened.
         let open = all.iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("how-it-works-")) && e.expanded == Some(true)).count();

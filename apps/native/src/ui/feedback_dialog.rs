@@ -225,35 +225,92 @@ fn show_log(s: &mut State) {
     }
 }
 
-pub(super) fn settings_section(_s: &State, p: &Palette) -> El {
+/// status.ts:677–687. Contents never have to be read to report the log's size.
+fn log_byte_label(bytes: u64) -> String {
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64 / 1024.0;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < 2 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    let size = if value < 10.0 { format!("{value:.1}") } else { (value.round() as u64).to_string() };
+    format!("{size} {}", ["KB", "MB", "GB"][unit])
+}
+
+pub(super) fn settings_section(s: &State, p: &Palette) -> El {
     let l = Look::new(p.dark);
-    col()
-        .w_full()
-        .gap(6.0)
-        .padding(10.0)
-        .child(text("Report a problem".to_owned()).role("heading").level(2).font(type_::TITLE).color(p.text))
-        .child(
-            text("Every mission is recorded to an append-only ledger on this machine. Nothing is uploaded. The error log records what happened, never what was said.".to_owned())
-                .font(type_::LABEL)
-                .color(p.secondary)
-                .wrap(),
-        )
-        .child(
-            row()
-                .gap(8.0)
-                .child(
-                    ghost_button(&l, "Show the log")
-                        .key("settings-show-log")
-                        .on_press(show_log),
-                )
-                .child(
-                    primary_button(&l, "Send feedback", false)
-                        .key("settings-send-feedback")
-                        .on_press(|s: &mut State| {
-                            open(s, None);
-                        }),
-                ),
-        )
+    // Screens.tsx:1512–1526, main/index.ts:6578–6587. The receipt only needs metadata for this profile's own log.
+    let (path, size) = match &s.data {
+        Some(store) => {
+            let path = locust_core::diagnostic_log::log_path(store.root());
+            let size = path.metadata().map(|m| log_byte_label(m.len())).unwrap_or_else(|_| "nothing yet".to_owned());
+            (path.display().to_string(), size)
+        }
+        None => ("in this profile".to_owned(), "measuring…".to_owned()),
+    };
+    // shell.css:2826–2850,9514–9516. The later receipt label rule (25929–25966) takes precedence over uppercase mono.
+    let term = |word: &str| {
+        text(word.to_owned()).font(type_::FACT_LABEL.lh(type_::LABEL.line_height)).color(l.c("text-secondary")).pt(2.0)
+    };
+    let value = |key: &str, words: String| {
+        text(words).key(key.to_owned()).font(type_::BODY.mono()).color(l.c("text-secondary")).wrap().grow(1.0).shrink().min_w(0.0)
+            .max_w(60.0 * rune::text::advance("0", type_::BODY))
+    };
+    let term_width = rune::text::advance("On disk", type_::FACT_LABEL.lh(type_::LABEL.line_height));
+    let receipt = col().key("settings-problem-report-receipt").w_full().gap(l.t.px("space-3"))
+        .child(row().w_full().gap(l.t.px("space-6")).child(term("Log").w(term_width))
+            .child(value("settings-problem-log-path", path)))
+        .child(row().w_full().gap(l.t.px("space-6")).child(term("On disk").w(term_width))
+            .child(value("settings-problem-log-size", size)));
+    col().w_full()
+        .child(text("Report a problem").role("heading").level(2).font(type_::TITLE.lh(type_::BODY.line_height))
+            .color(p.text).mb(4.0))
+        .child(crate::settings_panel::components::setting_lede(&l, "settings-problem-report-lede",
+            // The dl's block margin (1em at 13px) wins over the 10px lede margin.
+            "If Locust crashes or behaves oddly, send feedback and say what happened. The log below helps.").mb(type_::BODY.size))
+        .child(receipt)
+        .child(problem_report_more(s, &l).mt(type_::BODY.size))
+        // Screens.tsx:1541–1558/.lc-feedbackactions, shell.css:20540–20544. Both actions are ordinary buttons.
+        .child(row().key("settings-problem-report-actions").w_full().flex_wrap().gap(l.t.px("space-2"))
+            .child(button(&l, "Send feedback", Tone::Neutral, false).key("settings-send-feedback")
+                .on_press(open_settings_feedback))
+            .child(button(&l, "Show the log", Tone::Neutral, false).key("settings-show-log")
+                .on_press(show_log)))
+}
+
+fn problem_report_more(s: &State, l: &Look) -> El {
+    const KEY: &str = "report-a-problem";
+    let open = s.settings_panel.folds.is_open(KEY);
+    // shell.css:12435–12469,13126–13133,25770–25777.
+    let angle = if open { std::f32::consts::FRAC_PI_2 } else { 0.0 };
+    let label = crate::settings_pages::HOW_IT_WORKS;
+    let summary = row().key("how-it-works-report-a-problem").role("button").label(label).expanded(open)
+        .focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring")).hover_group()
+        .gap(6.0).min_h(type_::BODY_INHERITED.size * type_::LEADING).center_y()
+        .child(text("›").w(10.0).font(type_::LABEL).color(l.c("text-muted")).group_color(l.c("text-secondary"))
+            .rotate_motion(rune::Curve::tween(0.12, rune::Easing::EASE)).rotate(angle))
+        .child(text(label).font(type_::LABEL).color(l.c("text-muted")).group_color(l.c("text-secondary")))
+        .on_press(|s: &mut State| s.settings_panel.folds.toggle(KEY));
+    let mut fold = col().w_full().child(summary);
+    if open {
+        let mut paragraphs = col().key("how-it-works-report-a-problem-text").w_full()
+            .gap(l.t.px("space-3")).mt(l.t.px("space-3"));
+        for word in crate::how_it_works::words(KEY) {
+            paragraphs = paragraphs.child(text(*word).font(type_::BODY).color(l.c("text-muted")).wrap());
+        }
+        fold = fold.child(paragraphs);
+    }
+    fold
+}
+
+fn open_settings_feedback(s: &mut State) {
+    // This is not a conversation's own Send feedback action. Keep an already-open draft if this press arrives twice.
+    if !s.feedback_dialog.open {
+        open(s, None);
+    }
 }
 
 /// .lc-ghostbutton (shell.css:11272–11287). Feedback's disabled ghost buttons keep their ink and opacity.
@@ -447,3 +504,7 @@ mod a_beta_reports_itself_tests;
 #[cfg(test)]
 #[path = "feedback_dialog_port_tests.rs"]
 mod feedback_dialog_port_tests;
+
+#[cfg(test)]
+#[path = "problem_report_settings_port_tests.rs"]
+mod problem_report_settings_port_tests;

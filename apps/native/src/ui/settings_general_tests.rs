@@ -28,8 +28,14 @@ fn the_header_says_settings_and_what_is_running() {
     assert_eq!(settings_meta("0.882.0", true), "Locust 0.882.0 · development build · local only");
     let said = texts(&drawn(general()));
     assert!(said.iter().any(|t| t == "Settings"), "{said:?}");
-    let meta = settings_meta("0.882.0", cfg!(debug_assertions));
+    // A made-up scene draws an installed build, as Electron's reference capture does.
+    let meta = settings_meta("0.882.0", false);
     assert!(said.iter().any(|t| *t == meta), "{meta:?} in {said:?}");
+    let mut real = general();
+    real.demo = false;
+    let said = texts(&drawn(real));
+    let meta = settings_meta("0.882.0", cfg!(debug_assertions));
+    assert!(said.iter().any(|t| *t == meta), "a real window says what it is: {meta:?} in {said:?}");
 }
 
 #[test]
@@ -37,7 +43,7 @@ fn the_header_names_the_version_this_build_is_when_home_has_not_been_told_one() 
     let mut s = general();
     s.home.current_version.clear();
     let said = texts(&drawn(s));
-    let meta = settings_meta(env!("CARGO_PKG_VERSION"), cfg!(debug_assertions));
+    let meta = settings_meta(env!("CARGO_PKG_VERSION"), false);
     assert!(said.iter().any(|t| *t == meta), "{meta:?} in {said:?}");
 }
 

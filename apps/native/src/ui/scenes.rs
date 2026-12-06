@@ -1632,6 +1632,16 @@ pub(super) fn context_menu_compact_scene(s: &mut State) {
     context_menu_picture(s, false, true);
 }
 
+pub(super) fn context_menu_auto_scene(s: &mut State) {
+    context_menu_picture(s, false, false);
+    crate::runtime_commands_ui::context_auto_picture(s);
+}
+
+pub(super) fn context_menu_auto_light_scene(s: &mut State) {
+    context_menu_picture(s, true, false);
+    crate::runtime_commands_ui::context_auto_picture(s);
+}
+
 /// The composer's footer menus, each open over thread-next's finished turn: scripts/electron-refs.mjs `menu-*` opens
 /// Electron's by a click on its chip in the same state.
 pub(super) fn menu_model_scene(s: &mut State) {
