@@ -103,16 +103,6 @@ pub(super) fn reload(s: &mut State) {
     );
 }
 
-fn chip(label: &str, on: bool, p: &Palette) -> El {
-    text(label.to_owned())
-        .font(type_::LABEL)
-        .color(if on { p.text } else { p.secondary })
-        .px(10.0)
-        .py(6.0)
-        .fill(if on { p.selected } else { p.field })
-        .radius(6.0)
-}
-
 fn action_button(label: &str, p: &Palette) -> El {
     text(label.to_owned())
         .font(type_::LABEL)
@@ -309,38 +299,153 @@ pub(crate) fn confirm_restore(s: &mut State) {
     }
 }
 
+const NETWORK_FOLD: &str = "privacy-network";
+const NETWORK_LEDE: &str = "The window makes no requests of its own; Locust’s own connections are each listed.";
+const LOCAL_RECORD_LEDE: &str = "Every conversation is kept on this machine, in a record that is only ever added to. Nothing is uploaded.";
+
+/// Electron status.ts:676–688 uses one decimal below 10 units and an integer beyond it.
+fn storage_bytes(bytes: u64) -> String {
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64 / 1024.0;
+    let mut unit = 0;
+    let units = ["KB", "MB", "GB"];
+    while value >= 1024.0 && unit < units.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if value < 10.0 {
+        // JS toFixed rounds this exact binary fraction's halfway cases up.
+        let tenths = (value * 10.0).round() as u64;
+        format!("{}.{} {}", tenths / 10, tenths % 10, units[unit])
+    } else {
+        format!("{} {}", value.round() as u64, units[unit])
+    }
+}
+
+fn on_disk(storage: Option<&Result<StorageReport, String>>) -> String {
+    match storage {
+        None => "measuring…".into(),
+        Some(Err(msg)) => msg.clone(),
+        Some(Ok(report)) => {
+            // Screens.tsx:3704–3708: the date uses the local calendar, not the ledger's UTC date.
+            let oldest = report.oldest_updated_at.as_deref()
+                .and_then(|time| chrono::DateTime::parse_from_rfc3339(time).ok())
+                .map(|date| format!(" · oldest {}", date.with_timezone(&Local).format("%-m/%-d/%Y")))
+                .unwrap_or_default();
+            format!("{} turn{} · {}{oldest}", report.mission_count,
+                if report.mission_count == 1 { "" } else { "s" },
+                storage_bytes(report.byte_total))
+        }
+    }
+}
+
+fn network_receipt(s: &State, l: &crate::look::controls::Look) -> El {
+    let open = s.settings_panel.folds.is_open(NETWORK_FOLD);
+    let mut network = col().w_full().gap(6.0)
+        .child(text(NETWORK_LEDE).font(type_::BODY).color(l.c("text-secondary")).wrap())
+        // shell.css:13177–13218: own summary (not a How it works row), 6px between the words
+        // and the right-side chevron, with a separate 2px focus outline.
+        .child(row().key("privacy-network-fold").gap(6.0).center_y().radius(4.0).hover_group()
+            .role("button").label("What reaches the network").expanded(open).focusable(true)
+            .focus_ring(2.0, 2.0, l.c("focus-ring"))
+            .child(text("What reaches the network").font(type_::BODY).color(l.c("text-secondary"))
+                .group_color(l.c("text-primary")))
+            .child(text("›").font(type_::BODY).color(l.c("text-secondary"))
+                .group_color(l.c("text-primary")).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }))
+            .on_press(|s: &mut State| {
+                if s.settings_panel.open && crate::settings_panel::shown_page(s) == Some(crate::settings_pages::SettingsPageId::Privacy) {
+                    s.settings_panel.folds.toggle(NETWORK_FOLD);
+                }
+            }));
+    if open {
+        // Screens.tsx:3730–3737. Keep Native’s existing audio disclosure rather than promising
+        // Electron’s platform-dependent download, sign-in or connector path in the Native window.
+        const COPY: &str = "Locust checks for and downloads its own updates, installs the AI agents you ask it to and keeps Codex CLI and Copilot CLI current, reads the pet gallery when you open it, and asks the address of a model of your own about it when you press Test. If you choose Your OpenAI account and allow it, voice typing sends recordings to api.openai.com using your API key. A voice call you start with Talk, beside the microphone, connects this window to OpenAI's voice service. Codex places the call. Your microphone sends audio while the call is on. Each AI agent talks to its own service. Every connection, listed";
+        const LINK: &str = "Every connection, listed";
+        let colour = l.c("text-primary");
+        let paint = rune::LinkPaint::new().color(colour).underline(colour);
+        // Screens.tsx:1409–1424 and shell.css:25814–25826: the link is inline, no underline until hover.
+        network = network.child(text(COPY).key("settings-voice-call-disclosure")
+            .font(type_::BODY).color(l.c("text-secondary")).wrap()
+            .link(rune::Link::new(COPY.len() - LINK.len()..COPY.len(), LINK).role("button").hover(paint))
+            .on_link(|s: &mut State, id, tx| {
+                if id == LINK && s.settings_panel.open
+                    && crate::settings_panel::shown_page(s) == Some(crate::settings_pages::SettingsPageId::Privacy)
+                    && s.settings_panel.folds.is_open(NETWORK_FOLD)
+                {
+                    let _ = tx.open_url(locust_core::published_links::NETWORK_DOC_LINK);
+                }
+            }));
+    }
+    network
+}
+
+fn privacy_receipt(s: &State, l: &crate::look::controls::Look) -> El {
+    // shell.css:2826–2850,9514–9516,13160–13167: a flush two-column facts grid.
+    // The shared label width is measured from the widest label, just like max-content;
+    // 60ch uses the proportional description face, even in a mono-valued cell.
+    let labels = ["Record", "On disk", "Network"];
+    let label_w = labels.iter().map(|words| rune::text::advance(words, type_::BODY)).fold(0.0, f32::max);
+    let max = 60.0 * rune::text::advance("0", type_::BODY);
+    let fact = |label: &'static str, value: El| {
+        row().w_full().gap(16.0)
+            .child(text(label).font(type_::BODY).color(l.c("text-secondary")).w(label_w))
+            .child(col().min_w(0.0).grow(1.0).shrink().max_w(max).child(value))
+    };
+    let record = s.data.as_ref().and_then(|store| store.ledger_dir().ok())
+        .map(|path| path.display().to_string()).unwrap_or_else(|| "in this profile".into());
+    let mono = |key: &'static str, value: String| {
+        text(value).key(key).font(type_::BODY.mono()).color(l.c("text-secondary")).wrap_anywhere()
+    };
+    col().key("privacy-receipt").w_full().gap(6.0)
+        .child(fact(labels[0], mono("privacy-record-value", record)))
+        .child(fact(labels[1], mono("privacy-disk-value", on_disk(s.settings_panel.privacy.storage.as_ref()))))
+        .child(fact(labels[2], network_receipt(s, l)))
+}
+
+fn retention_more(s: &State, l: &crate::look::controls::Look) -> El {
+    const KEY: &str = "privacy";
+    let open = s.settings_panel.folds.is_open(KEY);
+    // shell.css:12435–12466,13126–13132,25770–25778. A 12px summary on an inherited
+    // 13px line (the inline-flex strut), with a 10px marker followed by a 6px gap.
+    let mut fold = col().gap(6.0).child(row().key("how-it-works-privacy")
+        .gap(6.0).h(type_::BODY.line_height).center_y().hover_group()
+        .role("button").label("How it works").expanded(open).focusable(true)
+        .focus_ring(2.0, 2.0, l.c("focus-ring"))
+        .child(text("›").font(type_::LABEL).color(l.c("text-muted")).w(10.0)
+            .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }))
+        .child(text("How it works").font(type_::LABEL).color(l.c("text-muted"))
+            .group_color(l.c("text-secondary")))
+        .on_press(|s: &mut State| {
+            if s.settings_panel.open && crate::settings_panel::shown_page(s) == Some(crate::settings_pages::SettingsPageId::Privacy) {
+                s.settings_panel.folds.toggle(KEY);
+            }
+        }));
+    if open {
+        fold = fold.child(col().key("how-it-works-privacy-text").w_full().children(
+            crate::how_it_works::words(KEY).iter().map(|words|
+                text((*words).to_owned()).font(type_::BODY).color(l.c("text-muted")).wrap())
+        ));
+    }
+    fold
+}
+
 pub(super) fn storage_and_retention_section(s: &State, p: &Palette) -> El {
     let priv_state = &s.settings_panel.privacy;
-    let mut section = col()
-        .key("privacy-storage-section")
-        .w_full()
-        .gap(8.0)
-        .padding(10.0)
-        .child(text("Privacy & local data").role("heading").level(2).font(type_::TITLE).color(p.text))
-        .child(
-            text("Nothing here is ever deleted on a timer. Turns go when you ask, after you have been shown exactly what would go, and a turn an ongoing conversation continues from is kept even when it is old.")
-                .font(type_::LABEL)
-                .color(p.secondary)
-                .wrap(),
-        );
+    let l = crate::look::controls::Look::new(p.dark);
+    let mut section = col().key("privacy-storage-section").w_full().pb(14.0)
+        .child(crate::settings_panel::first_section_heading("Privacy & local data", p))
+        .child(crate::settings_panel::components::setting_lede(&l, "privacy-record-lede", LOCAL_RECORD_LEDE))
+        // The DL's 1em (13px) margins beat the adjacent 10px and 6px margins in CSS block layout.
+        .child(privacy_receipt(s, &l).my(type_::BODY.size))
+        .child(retention_more(s, &l));
 
-    let storage_line = match &priv_state.storage {
-        None => "Measuring local history…".to_owned(),
-        Some(Err(msg)) => msg.clone(),
-        Some(Ok(r)) if r.mission_count == 0 => "No native conversations on disk yet.".to_owned(),
-        Some(Ok(r)) => format!(
-            "{} native conversation{} · {}",
-            r.mission_count,
-            if r.mission_count == 1 { "" } else { "s" },
-            profile_backup::format_bytes(r.byte_total)
-        ),
-    };
-    section = section.child(text(storage_line).font(type_::LABEL).color(p.muted));
-
-    let mut row_el = row()
-        .gap(6.0)
-        .align(rune::Align::Center)
-        .child(text("Delete finished turns older than").font(type_::LABEL).color(p.secondary));
+    // Screens.tsx:1135–1160; shell.css:15984–16005,16033–16053: retain the
+    // host-confirmation flow, and put the choices and Review button on its own wrapping row.
+    let mut row_el = row().key("privacy-retention").flex_wrap().gap(6.0).center_y().mt(8.0)
+        .child(crate::settings_panel::components::note(&l, "Delete finished turns older than"));
     for choice in RETENTION_CHOICES {
         let label = if choice == 365 {
             "1 year".to_owned()
@@ -349,19 +454,22 @@ pub(super) fn storage_and_retention_section(s: &State, p: &Palette) -> El {
         };
         let selected = priv_state.retention_days == choice;
         row_el = row_el.child(
-            chip(&label, selected, p)
-                .key(format!("retention-days-{choice}"))
+            crate::look::controls::chip(&l, &label, selected)
+                .key(format!("retention-days-{choice}")).px(11.0).h(11.0 * type_::LEADING + 8.0).checked(selected)
                 .on_press(move |s: &mut State| {
                     s.settings_panel.privacy.retention_days = choice;
                     s.settings_panel.privacy.retention = RetentionUiState::Idle;
                 }),
         );
     }
-    row_el = row_el.child(
-        action_button("Review", p)
-            .key("retention-review")
-            .on_press(|s: &mut State| preview_retention(s)),
-    );
+    let review_disabled = priv_state.storage.as_ref()
+        .is_some_and(|report| report.as_ref().is_ok_and(|report| report.mission_count == 0));
+    let mut review = crate::look::controls::button(&l, "Review", crate::look::controls::Tone::Neutral, review_disabled)
+        .key("retention-review").px(13.0);
+    if !review_disabled {
+        review = review.on_press(|s: &mut State| preview_retention(s));
+    }
+    row_el = row_el.child(review);
     section = section.child(row_el);
 
     match &priv_state.retention {

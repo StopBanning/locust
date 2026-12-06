@@ -2000,17 +2000,7 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
                 let mut section = col().w_full().gap(8.0);
                 match heading {
                     "Privacy & local data" => {
-                        section = section
-                            .child(crate::backup_section::storage_and_retention_section(s, p))
-                            .child(
-                                text("A voice call you start with Talk, beside the microphone, connects this window to OpenAI's voice service. Codex places the call. Your microphone sends audio while the call is on.")
-                                    .key("settings-voice-call-disclosure")
-                                    .font(type_::LABEL)
-                                    .color(p.secondary)
-                                    .wrap()
-                                    .padding(10.0),
-                            )
-                            .child(more(s, p, "privacy"));
+                        section = section.child(crate::backup_section::storage_and_retention_section(s, p));
                     }
                     "Trash" => {
                         section = section.child(crate::trash_section::section(s, p));
@@ -3136,8 +3126,11 @@ mod voice_call_disclosure_tests {
         assert!(network.contains("| A voice call (Talk, beside the microphone) |"));
         assert!(network.contains("**A voice call.**"));
 
+        let mut state = State::default();
+        state.settings_panel.open = true;
+        state.settings_panel.page = Some(SettingsPageId::Privacy);
         let mut rt = Runtime::new(
-            State::default(),
+            state,
             |s, _| page_body(s, &Palette::new(true), SettingsPageId::Privacy),
             (960.0, 1600.0),
             Env::new(true, 1.0),
@@ -3145,6 +3138,11 @@ mod voice_call_disclosure_tests {
         for frame in 0..4 {
             rt.frame(f64::from(frame) * 0.05);
         }
+        // Screens.tsx:3727–3739: the disclosure is now read behind the network summary.
+        let (x, y) = rt.find("privacy-network-fold").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
         let words = rt
             .elements()
             .into_iter()
