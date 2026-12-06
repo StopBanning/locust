@@ -880,20 +880,12 @@ fn session_row(s: &State, session: &ClaudeCloudSession, l: &crate::look::control
 }
 
 /// Open one of the person's folders, as Choose folder does with the one chosen.
-fn open_folder(s: &mut State, path: &str) {
-    let Some(store) = s.data.clone() else { return };
+fn open_folder(s: &mut State, path: &str, tx: &mut Tx) {
+    if s.data.is_none() { return; }
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    match locust_core::folders::use_folder(&store, std::path::Path::new(path), &now)
-        .and_then(|entry| native::set_open_folder(&store, std::path::Path::new(&entry.path)).map(|_| entry))
-    {
-        Ok(entry) => {
-            s.home.folder_path = Some(entry.path);
-            s.home.folder_invented = false;
-        }
-        Err(e) => {
-            s.status = e;
-            s.status_tone = StatusTone::Amber;
-        }
+    if let Err(e) = crate::pages::open_project_folder(s, std::path::Path::new(path), &now, tx) {
+        s.status = e;
+        s.status_tone = StatusTone::Amber;
     }
 }
 
@@ -994,7 +986,7 @@ fn elsewhere(panel: &Panel, l: &Look) -> Option<El> {
                     .child(text(panel.repo_line(folder)).font(description(l).mono()).color(l.c("text-muted"))
                         .grow(1.0).min_w(0.0).truncate())
                     .child(button(l, "Open", Tone::Neutral, false).key(format!("cloud-tasks-open-{}", folder.id))
-                        .on_press(move |s: &mut State| open_folder(s, &path))));
+                        .on_press_tx(move |s: &mut State, tx| open_folder(s, &path, tx))));
             }
             elsewhere = elsewhere.child(cloud_note(l, FOLDERS_THAT_ARE)).child(rows);
         }

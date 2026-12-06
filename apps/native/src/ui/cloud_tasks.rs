@@ -615,20 +615,12 @@ fn status_line(task: &CloudTask, now: chrono::DateTime<chrono::Utc>) -> String {
     }
 }
 
-fn open_folder(s: &mut State, path: &str) {
-    let Some(store) = s.data.clone() else { return };
+fn open_folder(s: &mut State, path: &str, tx: &mut Tx) {
+    if s.data.is_none() { return; }
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    match locust_core::folders::use_folder(&store, Path::new(path), &now)
-        .and_then(|entry| native::set_open_folder(&store, Path::new(&entry.path)).map(|_| entry))
-    {
-        Ok(entry) => {
-            s.home.folder_path = Some(entry.path);
-            s.home.folder_invented = false;
-        }
-        Err(e) => {
-            s.status = e;
-            s.status_tone = StatusTone::Amber;
-        }
+    if let Err(e) = crate::pages::open_project_folder(s, Path::new(path), &now, tx) {
+        s.status = e;
+        s.status_tone = StatusTone::Amber;
     }
 }
 
@@ -711,7 +703,7 @@ pub(crate) fn view(s: &State, p: &Palette) -> Option<El> {
                                 .child(
                                     button(&l, "Open", Tone::Neutral, false)
                                         .key(format!("codex-cloud-env-open-{}", other.id))
-                                        .on_press(move |s: &mut State| open_folder(s, &path)),
+                                        .on_press_tx(move |s: &mut State, tx| open_folder(s, &path, tx)),
                                 ),
                         );
                     }
