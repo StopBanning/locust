@@ -1937,6 +1937,58 @@ pub(super) fn thread_command_scene(s: &mut State) {
     }
 }
 
+/// A stopped turn with a plan, one settled command and one cut-off command, beside electron-refs.mjs's `stopped` turn.
+pub(super) fn thread_stopped_scene(s: &mut State) {
+    ledger_scene(s, false, false);
+    seed_picture_agents(s);
+    s.voice = crate::voice_panel::Panel::picture();
+    let prompt = "Check the project and run its tests.";
+    let at = "2026-11-08T21:24:00.000Z";
+    let rows = [
+        ("run.started", serde_json::json!({})),
+        ("plan.updated", serde_json::json!({"itemId": "plan", "plan": [
+            {"step": "List the source files", "status": "completed"},
+            {"step": "Run the test suite", "status": "in_progress"},
+            {"step": "Write the summary", "status": "pending"},
+        ]})),
+        ("tool.started", serde_json::json!({"itemId": "c1", "name": "Bash", "command": "ls src"})),
+        ("tool.completed", serde_json::json!({"itemId": "c1", "name": "Bash", "output": "main.rs\nlib.rs", "exitCode": 0, "durationMs": 200})),
+        ("tool.started", serde_json::json!({"itemId": "c2", "name": "Bash", "command": "npm test"})),
+        ("run.cancelled", serde_json::json!({})),
+    ];
+    let mut transcript = ledger::Transcript::default();
+    transcript.apply(
+        rows.into_iter()
+            .enumerate()
+            .map(|(n, (kind, payload))| serde_json::json!({"event": {"sequence": n, "type": kind, "occurredAt": at, "payload": payload}}))
+            .collect(),
+    );
+    if let Some(pane) = s.ledger.as_mut() {
+        pane.items = vec![ledger::Item::User(prompt.into())];
+        pane.items.extend(transcript.items);
+        pane.snapshot.items = pane.items.clone();
+        pane.snapshot.running = false;
+        pane.snapshot.timings = vec![locust_core::time_marker::TurnTiming {
+            before_item: 0,
+            first_at: Some(at.into()),
+            last_at: Some(at.into()),
+        }];
+        pane.snapshot.turn_metas = vec![ledger::Metadata {
+            mission_id: "synthetic-ledger".into(),
+            prompt: prompt.into(),
+            runtime: "codex".into(),
+            model: "gpt-6.1-sol".into(),
+            created_at: at.into(),
+            ..Default::default()
+        }];
+        pane.snapshot.started_label = Some("Nov 8, 4:24 PM".into());
+        pane.after_tip = None;
+    }
+    s.flight = None;
+    s.ledger_restored = true;
+    list_restored_picture_turn(s);
+}
+
 #[cfg(test)]
 #[path = "thread_next_ready_tests.rs"]
 mod thread_next_ready_tests;

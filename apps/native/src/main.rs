@@ -3883,6 +3883,7 @@ pub(crate) const SCENES: &[(&str, fn(&mut State))] = &[
     ("thread-failed", thread_failed_scene),
     ("thread-plan", thread_plan_scene),
     ("thread-command", thread_command_scene),
+    ("thread-stopped", thread_stopped_scene),
     ("context-menu", context_menu_scene),
     ("context-menu-light", context_menu_light_scene),
     ("context-menu-compact", context_menu_compact_scene),
