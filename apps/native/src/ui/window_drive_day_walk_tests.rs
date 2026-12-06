@@ -218,8 +218,20 @@ fn a_send_still_pending_keeps_its_sidebar_row_and_running_count_under_settings()
     assert!(rt.state.sending.is_pending(), "the send's answer is held");
     assert!(rt.find("conversation-open-pending:codec").is_some(), "before Settings: the starting row is drawn in the sidebar");
     assert!(rt.find("titlebar-running").is_some(), "before Settings: the title bar says it is running. On screen: {:?}", drawn(&rt));
-
-    rt.update(|s, tx| crate::command_palette::run_palette_action(s, "settings", tx));
+    // Big Brother's recipe (~/work/scratch/evidence/day-walk-1206/w1.json, release 5ed759d2a, `--script` on the virtual
+    // clock): the model chip is opened ("Reading the models…") and put away with Escape, then Settings opens from the
+    // sidebar's footer. Its queued follow-up ("Sends when Codec finishes") is not reachable here: `can_queue` needs a
+    // running turn with a conversation, which a send held before the engine answers never has. Not reproduced with
+    // the rest of the recipe; Big Brother's read is that the sighting came from the script's clock racing a real child.
+    click(&mut rt, "model-chip");
+    assert!(rt.find("model-menu").is_some(), "the model chip opens the picker");
+    rt.update(|s, tx| {
+        assert!(on_key(s, &KeyEvent::from(Key::Escape), tx), "Escape is taken");
+    });
+    for _ in 0..4 {
+        rt.frame(0.05);
+    }
+    click(&mut rt, "sidebar-footer-settings");
     for _ in 0..10 {
         rt.frame(0.05);
     }
