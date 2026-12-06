@@ -186,7 +186,9 @@ pub(super) fn view(
     }
 
     let l = crate::look::controls::Look::new(p.dark);
-    let disabled = !may_start(s);
+    // Match `Start all` below (`s.demo || can_start_all(s)`): the demo/picture scene renders enabled buttons at full
+    // opacity as Electron does, while `on_press_tx` still guards clicks with `may_start(s)`.
+    let disabled = !s.demo && !may_start(s);
     let count_label = if shown.len() == 1 {
         "1 suggested task".to_owned()
     } else {
@@ -287,8 +289,10 @@ pub(super) fn view(
         if can_here {
             let st = (*step).clone();
             actions = actions.child(
-                // `.lc-nextstep__here` (shell.css:7026): an `.lc-button` with its border and fill transparent.
+                // `.lc-nextstep__here` (shell.css:7026): an `.lc-button` (shell.css:686-699 at 3f8b2e0b2: `padding: 0
+                // var(--lc-space-5); border: 1px solid`) with border in layout and its border and fill transparent.
                 crate::look::controls::button(&l, "Do it here", crate::look::controls::Tone::Neutral, disabled)
+                    .border_layout()
                     .fill(rune::Color::TRANSPARENT)
                     .border(1.0, rune::Color::TRANSPARENT)
                     .key(format!("next-step-here-{scope}-{idx}"))
@@ -309,7 +313,10 @@ pub(super) fn view(
         }
         let st = (*step).clone();
         actions = actions.child(
+            // `.lc-button` (shell.css:686-699 at 3f8b2e0b2): `border: 1px solid` sits in layout (`box-sizing:
+            // border-box`), adding 2px to an auto-width button while keeping height 30px.
             crate::look::controls::button(&l, "Start", crate::look::controls::Tone::Neutral, disabled)
+                .border_layout()
                 .key(format!("next-step-start-{scope}-{idx}"))
                 .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                     if !may_start(s) {
