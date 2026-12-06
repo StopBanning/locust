@@ -337,7 +337,12 @@ const SCENES = {
   // A finished turn run in another folder than the window's open folder (scenes.rs thread_folder_scene).
   'thread-folder': { theme: 'dark', turn: 'folder', go: ['open-folder'] },
   // Home cover unobstructed with agents ready and no teammate running (scenes.rs home_cover_scene).
-  'home-cover': { theme: 'dark', idle: true, go: ['home'] }
+  'home-cover': { theme: 'dark', idle: true, go: ['home'] },
+  // The four composer footer dropdowns over thread-next's finished turn (scenes.rs menu_*_scene).
+  'menu-model': { theme: 'dark', turn: 'next', go: ['open-next', 'open-menu-model'] },
+  'menu-mode': { theme: 'dark', turn: 'next', go: ['open-next', 'open-menu-mode'] },
+  'menu-folder': { theme: 'dark', turn: 'next', go: ['open-next', 'open-menu-folder'] },
+  'menu-plus': { theme: 'dark', turn: 'next', go: ['open-next', 'open-menu-plus'] }
 }
 if (settingsSections) {
   // Resolve each crop in the real app after navigating to its Settings page.
@@ -735,7 +740,11 @@ const STEPS = {
   'open-attachment': ['Summarize it.'],
   'open-end': ['Update the receipt fixtures and summarize what changed.'],
   'open-folder': ['Check the build in Codex.'],
-  home: ['Home']
+  home: ['Home'],
+  'open-menu-model': ['GPT-6.1 Sol'],
+  'open-menu-mode': ['Permission mode'],
+  'open-menu-folder': ['No folder'],
+  'open-menu-plus': ['Attach files or choose a folder']
 }
 const NAMES = { codec: 'Codec' }
 const KEYED = ${JSON.stringify(KEYED)}

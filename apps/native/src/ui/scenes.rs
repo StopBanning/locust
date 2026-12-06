@@ -2206,3 +2206,7 @@ mod scenes_thread_folder_tests;
 #[cfg(test)]
 #[path = "scenes_home_cover_tests.rs"]
 mod scenes_home_cover_tests;
+
+#[cfg(test)]
+#[path = "scenes_row21_menus_tests.rs"]
+mod scenes_row21_menus_tests;
