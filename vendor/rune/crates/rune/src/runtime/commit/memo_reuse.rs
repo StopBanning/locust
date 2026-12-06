@@ -295,6 +295,7 @@ fn same_handlers(
         on_paste,
         on_window_focus,
         on_focus_change,
+        focus_change_before_next_input,
         on_spellcheck,
         on_spellcheck_languages,
         modal,
@@ -337,6 +338,7 @@ fn same_handlers(
         }
         && opt_rc_eq(&a.on_window_focus, on_window_focus)
         && opt_rc_eq(&a.on_focus_change, on_focus_change)
+        && a.focus_change_before_next_input == *focus_change_before_next_input
         && match (&a.on_spellcheck, on_spellcheck) {
             (None, None) => true,
             (Some((on_a, fa)), Some((on_b, fb))) => on_a == on_b && Rc::ptr_eq(fa, fb),

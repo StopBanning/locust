@@ -68,6 +68,9 @@ too (`cargo tree -i rune` shows one `rune`). The copy is in two commits, so the 
 Run Rune's tests in the copy with `cargo test -p rune --lib system_material` from `vendor/rune` (its own workspace).
 
 **Later changes to the copy** (each in its own commit, with its tests; `git log -- vendor/rune` lists them):
+- Consent that a focus loss withdraws can opt into `El::on_focus_change_before_next_input`. It delivers that
+  focus notification before another queued input is sent, without moving other controls' focus notifications.
+  Your account uses it; `tests/rune_focus_before_next_input.rs` covers two presses in one frame.
 - `El::auto_scrollbar_lane` reserves a non-overlay vertical scrollbar’s width only while its content overflows, and reflows it before the frame is drawn. Settings uses it for Electron’s nav and pane. Tested by `tests/rune_auto_scrollbar_lane.rs`.
 - Pass the pointer click count to press handlers (zero for key and accessibility activation). This lets a destructive confirmation ignore the second click of one double-click, as in Electron.
 - `El::flex_basis(points)` makes a growing, shrinkable child wrap at its CSS flex basis instead of at zero. Chat Apps uses it for the 220pt token and Telegram side columns. Tested by `tests/rune_flex_basis.rs`.
@@ -145,6 +148,7 @@ Run Rune's tests in the copy with `cargo test -p rune --lib system_material` fro
   chooser reads it on Linux (XDG FileChooser `accept_label`), macOS (the parent sheet's `NSOpenPanel.setPrompt`), and
   Windows (`IFileOpenDialog.SetOkButtonLabel` and the owning HWND). Headless requests record `acceptLabel`. Settings
   uses Electron’s "Work here" (`tests/rune_folder_dialog_accept_label.rs` and `project_folder_settings_tests.rs`).
+
 
 The two notes below were written for the first
 two; the later ones are additive in the same way.

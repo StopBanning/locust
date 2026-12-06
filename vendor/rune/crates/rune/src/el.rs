@@ -802,7 +802,16 @@ impl El {
     /// state the handler set must be reset where the element stops being drawn.
     pub fn on_focus_change<S: 'static>(mut self, f: impl Fn(&mut S, bool, &mut Tx) + 'static) -> Self {
         self.handlers.on_focus_change = Some(Rc::new(move |s, within, tx| f(downcast::<S>(s), within, tx)));
+        self.handlers.focus_change_before_next_input = false;
         self
+    }
+    /// Like [`El::on_focus_change`], but if an input moves focus, its notification runs
+    /// before the next input from the same frame. Use for controls whose blur withdraws
+    /// consent: a later press must not see the consent from before that blur.
+    pub fn on_focus_change_before_next_input<S: 'static>(self, f: impl Fn(&mut S, bool, &mut Tx) + 'static) -> Self {
+        let mut el = self.on_focus_change(f);
+        el.handlers.focus_change_before_next_input = true;
+        el
     }
     /// On the root, receive native window activation/deactivation (not text-field focus).
     /// Also works on interactive overlays. Headless hosts may call Runtime::window_focus.
