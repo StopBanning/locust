@@ -792,3 +792,92 @@ fn a_held_refusal_is_either_apps_held_by_words_and_nothing_else() {
     assert!(!is_held_refusal("Not sent: the Rust app is running this conversation right now."));
     assert!(!is_held_refusal(""));
 }
+
+// Regression (CI run 47616862356, 6 Dec): both takers of one stale lock won, [true, true]. Reading the stale lock
+// again and removing it were two steps, so a second taker could remove the first one's new lock. Eight takers at
+// once make that window wide enough to hit every run when the takeover is missing.
+#[test]
+fn eight_takers_of_one_stale_lock_leave_exactly_one_holder_and_no_takeover_file() {
+    for round in 0..100 {
+        let r = root();
+        let base = seams(&r.0);
+        std::mem::forget(held(take(&other(&base, 300, App::Electron), RUNTIME, SESSION, "mission_dead")));
+        let gate = Arc::new(Barrier::new(8));
+        let takers: Vec<_> = (0..8)
+            .map(|i| {
+                let (s, gate) = (dead(&other(&base, 400 + i, App::Native), 300), gate.clone());
+                std::thread::spawn(move || {
+                    gate.wait();
+                    match take(&s, RUNTIME, SESSION, "mission_many") {
+                        Take::Held(h) => {
+                            std::mem::forget(h);
+                            true
+                        }
+                        _ => false,
+                    }
+                })
+            })
+            .collect();
+        let won: Vec<bool> = takers.into_iter().map(|t| t.join().unwrap()).collect();
+        assert_eq!(won.iter().filter(|w| **w).count(), 1, "round {round}: {won:?}");
+        let left: Vec<_> = std::fs::read_dir(&r.0)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".takeover"))
+            .collect();
+        assert!(left.is_empty(), "round {round}: a takeover file was left behind");
+    }
+}
+
+// A taker that died while it replaced a stale lock leaves its takeover file behind. Once that is old, the next taker
+// clears it and takes the lock; a fresh one is waited for, and the lock is not taken past it.
+#[test]
+fn a_takeover_left_by_a_dead_taker_is_cleared_once_old_and_a_fresh_one_is_respected() {
+    let r = root();
+    let base = seams(&r.0);
+    std::mem::forget(held(take(&other(&base, 300, App::Electron), RUNTIME, SESSION, "mission_dead")));
+    let lock = base.root.join(lock_name(RUNTIME, SESSION));
+    let takeover = std::path::PathBuf::from(format!("{}.takeover", lock.display()));
+    let file = std::fs::File::create(&takeover).unwrap();
+    // Fresh: another taker is replacing the lock right now, so this one does not take it.
+    let taker = dead(&other(&base, 400, App::Native), 300);
+    assert!(!matches!(take(&taker, RUNTIME, SESSION, "mission_a"), Take::Held(_)), "a fresh takeover is respected");
+    // Old: its taker is gone.
+    file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60)).unwrap();
+    drop(file);
+    match take(&taker, RUNTIME, SESSION, "mission_a") {
+        Take::Held(h) => std::mem::forget(h),
+        _ => panic!("an abandoned takeover kept the stale lock from being taken"),
+    }
+    assert_eq!(on_disk(&base).pid, 400);
+    assert!(!takeover.exists());
+}
+
+// The same race made certain: each taker pauses between finding the stale lock unchanged and removing it, so without
+// the takeover both get through that check and the second removes the first one's new lock.
+#[test]
+fn two_takers_paused_inside_the_stale_check_still_leave_exactly_one_winner() {
+    let r = root();
+    let base = seams(&r.0);
+    std::mem::forget(held(take(&other(&base, 300, App::Electron), RUNTIME, SESSION, "mission_dead")));
+    let gate = Arc::new(Barrier::new(2));
+    // The first replaces the stale lock after 10 ms; the second, still holding its "unchanged" reading, would remove
+    // that new lock at 60 ms.
+    let taker = |pid: i64, mission: &'static str, pause_ms: u64| {
+        let (s, gate) = (dead(&other(&base, pid, App::Native), 300), gate.clone());
+        std::thread::spawn(move || {
+            crate::session_lock::PAUSE_AFTER_STALE_CHECK.with(|p| p.set(Some(std::time::Duration::from_millis(pause_ms))));
+            gate.wait();
+            match take(&s, RUNTIME, SESSION, mission) {
+                Take::Held(h) => {
+                    std::mem::forget(h);
+                    true
+                }
+                _ => false,
+            }
+        })
+    };
+    let (a, b) = (taker(400, "mission_a", 10), taker(500, "mission_b", 60));
+    let won = [a.join().unwrap(), b.join().unwrap()];
+    assert_eq!(won.iter().filter(|w| **w).count(), 1, "{won:?}");
+}
