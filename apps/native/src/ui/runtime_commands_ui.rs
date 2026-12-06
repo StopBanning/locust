@@ -64,6 +64,17 @@ pub(super) fn compact_settings_possible(s: &State) -> bool {
 /// The Rust-only context-menu-compact headless scene: seed the answer that a completed preference read would deliver.
 /// The demo skips polling; these paths are never read/written and must not point at a person's profile.
 pub(super) fn context_dropdown_picture(s: &mut State, reading: locust_core::context_usage::Reading) {
+    seed_context_choice_picture(s, reading, true);
+}
+
+/// Seed the Auto section in its closed state for the dark and light Context scenes.
+pub(super) fn context_auto_picture(s: &mut State) {
+    let reading = s.ledger.as_ref().and_then(|pane| pane.snapshot.context.clone())
+        .expect("the Context scene reports usage");
+    seed_context_choice_picture(s, reading, false);
+}
+
+fn seed_context_choice_picture(s: &mut State, reading: locust_core::context_usage::Reading, open: bool) {
     let fixture = std::env::temp_dir().join("locust-context-picture").join(std::process::id().to_string());
     s.data = Some(store::Store::new(fixture.join("native"), fixture.join("electron")).expect("distinct picture roots"));
     let scope = compact_scope(s).expect("a selected finished Claude conversation with the ring menu open");
@@ -73,8 +84,8 @@ pub(super) fn context_dropdown_picture(s: &mut State, reading: locust_core::cont
     s.runtime_commands.compact_choice = Some(CompactChoice {
         level: Level::Auto, reported_auto: Some(reading.window), reading: Some(reading),
     });
-    s.runtime_commands.compact_choices_open = true;
-    s.runtime_commands.compact_active = Some(Level::Auto);
+    s.runtime_commands.compact_choices_open = open;
+    s.runtime_commands.compact_active = open.then_some(Level::Auto);
 }
 
 fn compact_scope(s: &State) -> Option<CompactScope> {
@@ -226,7 +237,13 @@ pub(super) fn menu(s: &State, p: &Palette) -> Option<El> {
     if compact.is_none() && setting.is_none() && !compact_settings_possible(s) {
         return None;
     }
-    let item = compact.map(|(offer, name)| compact_action(&l, offer, name));
+    let item = compact.map(|(offer, name)| {
+        if setting.is_some() && offer == CompactOffer::Ready {
+            compact_session_action(&l)
+        } else {
+            compact_action(&l, offer, name)
+        }
+    });
     let mut head = col().key("context-menu-head").w_full().px(l.t.px("space-5")).py(l.t.px("space-4")).gap(2.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout()
         .child(text(reading.map_or_else(|| "Context usage unavailable".to_owned(), |reading| reading.sentence())).key("context-menu-reading")
@@ -271,6 +288,17 @@ fn compact_action(l: &crate::look::controls::Look, offer: CompactOffer, name: &s
         item = item.hover(l.c("hover-surface-strong")).on_press_tx(compact);
     }
     item
+}
+
+fn compact_session_action(l: &crate::look::controls::Look) -> El {
+    // Match the breakdown inset and hairline (shell.css:25117); use the control radius
+    // and the quiet text and hover colors from tokens.css:220, 245, 559–563, 569, 684.
+    row().w_full().justify_end().px(l.t.px("space-5")).py(l.t.px("space-3"))
+        .child(row().key("compact-now").role("menuitem").label("Compact session").focusable(true)
+            .px(l.t.px("space-3")).py(l.t.px("space-2")).radius(l.t.px("radius-control"))
+            .border(1.0, l.c("border-control")).border_layout().hover(l.c("hover-surface"))
+            .child(text("Compact session").key("compact-name").font(type_::BODY).color(l.c("text-secondary")))
+            .on_press_tx(compact))
 }
 
 fn token_words(n: u64) -> String {
