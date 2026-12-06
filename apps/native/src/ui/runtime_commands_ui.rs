@@ -434,7 +434,7 @@ fn auto_compact_section(s: &State, l: &crate::look::controls::Look) -> Option<El
     {
         section = section.child(row().w_full().justify_end()
             .child(text(format!("{} until auto-compact", token_words(threshold.saturating_sub(used))))
-                .key("auto-compact-until").font(type_::BODY.mono()).color(l.c("text-secondary"))));
+                .key("auto-compact-until").font(type_::BODY.features("'tnum' 1")).color(l.c("text-secondary"))));
     }
     if let Some(error) = &s.runtime_commands.compact_error {
         section = section.child(text(error.clone()).role("alert").font(type_::BODY).color(l.c("red")).wrap());
