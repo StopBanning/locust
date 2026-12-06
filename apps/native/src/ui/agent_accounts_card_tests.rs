@@ -559,3 +559,70 @@ fn a_tests_accounts_stay_on_its_own_thread() {
     clear_accounts();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+fn quiet_login() -> Arc<locust_core::agent_accounts::Login> {
+    Arc::new(|_: Agent, _: &Path, _: &[(&'static str, String)], _done: Box<dyn FnOnce(bool) + Send>| Ok(Box::new(|| {}) as Cancel))
+}
+
+// Regression for job 77's move off the frame: AgentAccountsSettings.tsx keeps re-reading a waiting sign-in (its
+// one-second poll, 57-119). The window's own poll must keep asking for that wake; nothing else re-reads the store.
+#[test]
+fn a_waiting_sign_in_keeps_the_window_s_poll_awake_and_nothing_waiting_lets_it_sleep() {
+    let _reset = test_guard();
+    let root = scratch("accounts-wake");
+    let fixture = Accounts::new(&root, quiet_login(), Box::new(|| None), Box::new(|_, _| false));
+    let personal = fixture.add("codex", "Personal").unwrap().id;
+    let mut rt = agents_page(&root, fixture);
+    // Only the call site under test: Settings' own sync, which the window's poll runs (main.rs `poll`).
+    rt.poll = Some(|s, _, tx| crate::settings_panel::sync_code_font(s, tx));
+    settle(&mut rt);
+    let calm = rt.wake_deadline();
+    assert!(calm.is_none(), "a ready-to-sign-in account asks for no wake, found {calm:?}");
+    rt.update(|s, _| {
+        let held = accounts(s).expect("the test's accounts");
+        held.login(&personal).unwrap();
+        s.agent_accounts.accounts.iter_mut().filter(|a| a.id == personal).for_each(|a| a.state = AccountState::Waiting);
+    });
+    settle(&mut rt);
+    assert!(rt.wake_deadline().is_some(), "a sign-in under way keeps the window polling for the agent's answer");
+    clear_accounts();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// Regression for job 77's per-runtime forms (Screens.tsx mounts the form only in an installed runtime's row): a
+// runtime that leaves discovery takes its draft with it, so coming back shows Add another account, not the old name.
+#[test]
+fn a_runtime_that_leaves_discovery_forgets_its_draft_and_the_other_runtime_keeps_its_own() {
+    let _reset = test_guard();
+    let root = scratch("accounts-unmount");
+    let accounts = Accounts::new(&root, quiet_login(), Box::new(|| None), Box::new(|_, _| false));
+    let mut rt = agents_page(&root, accounts);
+    // Only the call site under test: the agents section's poll, as the window's poll runs it (main.rs `poll`).
+    rt.poll = Some(|s, _, _| crate::agents_section::poll(s));
+    for (agent, name) in [(Agent::Claude, "Draft"), (Agent::Codex, "Kept")] {
+        rt.update(|s, _| {
+            let form = s.agent_accounts.form_mut(agent);
+            form.adding = true;
+            form.name.text = name.into();
+        });
+    }
+    settle(&mut rt);
+    assert!(rt.find("account-add-form-claude").is_some() && rt.find("account-add-form-codex").is_some());
+    let set_claude = |rt: &mut Runtime<State>, installed: bool| {
+        rt.update(|s, _| {
+            for found in s.settings_panel.agents.as_mut().unwrap().iter_mut().filter(|f| f.id == "claude") {
+                found.installed = installed;
+            }
+        });
+        settle(rt);
+    };
+    set_claude(&mut rt, false);
+    set_claude(&mut rt, true);
+    assert!(rt.find("account-add-form-claude").is_none(), "Claude's draft went with its row");
+    assert!(rt.find("account-add-another-claude").is_some());
+    assert!(rt.state.agent_accounts.form(Agent::Claude).name.text.is_empty());
+    assert_eq!(rt.state.agent_accounts.form(Agent::Codex).name.text, "Kept", "Codex's row never left");
+    assert!(rt.find("account-add-form-codex").is_some());
+    clear_accounts();
+    let _ = std::fs::remove_dir_all(&root);
+}
