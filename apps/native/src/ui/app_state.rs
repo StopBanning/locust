@@ -441,6 +441,9 @@ pub(super) struct State {
     pub(super) ledger_summaries: HashMap<String, ledger::Summary>,
     pub(super) ledger_available: bool,
     pub(super) ledger: Option<LedgerPane>,
+    /// Conversations shown earlier and left, newest last, so opening one again draws it at once while its reader
+    /// catches up: Electron keeps every run it has drawn in `runs` (App.tsx openMission), never reading it again.
+    pub(super) parked_ledgers: Vec<LedgerPane>,
     pub(super) ledger_job: Latest<LedgerAnswer>,
     pub(super) calls: crate::call_words::ThreadCalls,
     pub(super) voice: crate::voice_panel::Panel,
@@ -805,6 +808,7 @@ impl Default for State {
             recent_route_keys: Vec::new(),
             ledger_available: false,
             ledger: None,
+            parked_ledgers: Vec::new(),
             ledger_job: Latest::default(),
             calls: crate::call_words::ThreadCalls::default(),
             voice: crate::voice_panel::Panel::live(),
