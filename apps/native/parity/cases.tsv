@@ -4871,7 +4871,7 @@ apps/desktop/src/renderer/src/an-account-shows-how-full-it-is.test.tsx	is the ma
 apps/desktop/src/renderer/src/an-account-shows-how-full-it-is.test.tsx	is quiet with room left, and wears its amber dot from 80% -- as before the rings	yes
 apps/desktop/src/renderer/src/an-acp-agent-says-what-it-can-do.test.ts	says each thing as a plain yes or no	yes
 apps/desktop/src/renderer/src/an-acp-agent-says-what-it-can-do.test.ts	says it is the agent’s own word, and when it said it	yes
-apps/desktop/src/renderer/src/an-added-account-is-named-in-the-picker.test.tsx	names both accounts alongside the machine sign-in and separates their limit status	no
+apps/desktop/src/renderer/src/an-added-account-is-named-in-the-picker.test.tsx	names both accounts alongside the machine sign-in and separates their limit status	yes
 apps/desktop/src/renderer/src/an-added-account-is-named-in-the-picker.test.tsx	hides added routes under organization policy while saying why Add is unavailable	yes
 apps/desktop/src/renderer/src/an-added-account-is-named-in-the-picker.test.tsx	shows the agent-owned sign-in card without starting a login on render	yes
 apps/desktop/src/renderer/src/an-antigravity-model-limit-is-its-own-bar.test.ts	reads each group's windows from the reading, the model's own limit last	yes

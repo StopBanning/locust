@@ -679,7 +679,7 @@ pub struct Runtime<S: 'static> {
     // Outer None: no read; inner None: app-level paste rather than a focused editor.
     pub(crate) paste_request: Option<Option<String>>,
     /// `Tx::read_clipboard` reads for the shell to start, by id.
-    pub(crate) read_requests: Vec<u64>,
+    pub(crate) read_requests: Vec<crate::clipboard::Purpose>,
     /// Their callbacks, until the clipboard answers.
     clipboard_reads: Vec<(u64, crate::el::ReadFn)>,
     /// The plain text and pill ranges of this runtime's last copy that held pills, for web

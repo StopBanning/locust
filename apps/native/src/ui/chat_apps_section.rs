@@ -43,7 +43,14 @@ pub(super) struct ChatAppsState {
     pub slack_bot_token: TextEdit,
     pub slack_app_token: TextEdit,
     pub telegram_token: TextEdit,
-    pub copied: Option<ChatAppId>,
+    copied: HashMap<ChatAppId, std::time::Instant>,
+    press_generation: u64,
+    /// The chat host's change count this section last read at.
+    seen_changes: u64,
+    /// Apps this mount already asked a first pairing link for (ChatAppRow.tsx:33-37 `asked`).
+    asked_link: std::collections::HashSet<ChatAppId>,
+    #[cfg(test)]
+    opened_for_test: Vec<String>,
     pub busy: bool,
     pub managed: bool,
     failures: HashMap<ChatAppId, &'static str>,
@@ -68,11 +75,22 @@ impl ChatAppsState {
     }
 
     pub fn set_settings(&mut self, app: ChatAppId, next: ChatAppSettings) {
+        let old = self.settings_for(app);
+        if target_of(old) != target_of(&next) || old.link != next.link || old.code != next.code {
+            self.copied.remove(&app);
+        }
         match app {
             ChatAppId::Discord => self.discord = next,
             ChatAppId::Slack => self.slack = next,
             ChatAppId::Telegram => self.telegram = next,
         }
+    }
+
+    // Unmount also invalidates closures left in the old frame.
+    pub(super) fn clear_copied(&mut self) {
+        self.press_generation = self.press_generation.wrapping_add(1);
+        self.copied.clear();
+        self.asked_link.clear();
     }
 
     pub fn is_open(&self, app: ChatAppId) -> bool {
@@ -230,7 +248,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
     }
 }
 
-// ChatAppsSettings.tsx:185–189 and shell.css:24641.
+// ChatAppsSettings.tsx:185–189 and shell.css:24655.
 fn chat_rows(s: &State, p: &Palette, l: &crate::look::controls::Look) -> El {
     col().key("chat-apps-list").role("list").label("Chat apps").w_full()
         .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).pt(1.0)
@@ -243,7 +261,7 @@ fn btn(l: &crate::look::controls::Look, label: &str, disabled: bool) -> El {
     crate::look::controls::button(l, label, crate::look::controls::Tone::Neutral, disabled)
 }
 
-// shell.css:24642–24647: 6px vertical padding, no side inset, 4px between the head and its body.
+// shell.css:24656–24662: 6px vertical padding, no side inset, 4px between the head and its body.
 fn app_row(s: &State, p: &Palette, l: &crate::look::controls::Look, app: ChatAppId) -> El {
     let state = s.chat_apps.settings_for(app);
     let set = state.bot.is_some();
@@ -256,11 +274,14 @@ fn app_row(s: &State, p: &Palette, l: &crate::look::controls::Look, app: ChatApp
             .child(text(chat_status(state)).key(format!("chat-app-state-{id}"))
                 .font(l.ty.body.lh(l.ty.body.size * 1.55)).color(l.c("text-muted")).wrap()));
     if !set {
+        let generation = s.chat_apps.press_generation;
         head = head.child(
             btn(l, if open { "Hide" } else { "Set up" }, false)
                 .key(format!("chat-app-toggle-{id}")).expanded(open)
                 .on_press(move |s: &mut State| {
-                    if !s.chat_apps.managed && s.chat_apps.settings_for(app).bot.is_none() {
+                    if !s.chat_apps.managed && s.chat_apps.press_generation == generation
+                        && s.chat_apps.settings_for(app).bot.is_none() && s.chat_apps.is_open(app) == open
+                    {
                         s.chat_apps.toggle_open(app);
                     }
                 }),
@@ -286,20 +307,139 @@ fn app_row(s: &State, p: &Palette, l: &crate::look::controls::Look, app: ChatApp
 
 // ChatAppRow.tsx:113–117. Keep the raw code for Copy; the grouped digits are only for reading.
 fn pairing_code(s: &State, l: &crate::look::controls::Look, app: ChatAppId, code: &str) -> El {
-    let raw = code.to_owned();
     let label = if app == ChatAppId::Slack { "The code to send the Locust app" } else { "The code to send the bot" };
-    // shell.css:24657–24658: 22px tabular mono, .12em tracking, 4×10 padding and an 8px radius.
+    // shell.css:24670–24671: 22px tabular mono, .12em tracking, 4×10 padding and an 8px radius.
     let digits = rune::TextStyle { size: 22.0, ..l.ty.mono }.lh(22.0 * 1.55).tracking(22.0 * 0.12).features("tnum");
     row().key(format!("chat-app-code-{}", app.as_str())).center_y().flex_wrap().gap(l.t.px("space-3"))
         .child(col().key(format!("chat-app-digits-{}", app.as_str())).px(11.0).py(5.0).radius(8.0)
             .fill(l.c("bg-field")).border(1.0, l.c("border-hairline")).label(label)
             .child(text(spaced_code(code)).key(format!("chat-app-code-text-{}", app.as_str())).font(digits).color(l.c("text-primary")).selectable(true)))
-        .child(boxed(l, if s.chat_apps.copied == Some(app) { "Copied" } else { "Copy the code" })
-            .key(format!("chat-app-copy-{}", app.as_str()))
-            .on_press_tx(move |s: &mut State, tx| {
-                crate::reply_actions::request_copy(tx, raw.clone());
-                s.chat_apps.copied = Some(app);
-            }))
+        .child(copy_button(s, l, app, false))
+}
+
+const COPIED_FOR: std::time::Duration = std::time::Duration::from_millis(2_500);
+
+/// While the App section is mounted, each row follows its app (ChatAppRow.tsx:11-45): it reads again when the host
+/// reports a change, asks once per mount for a pairing link when a bot with no chat has none, and asks for a fresh
+/// one when it runs out, no sooner than a second from now.
+pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
+    if !crate::settings_panel::app_section_mounted(s) {
+        return false;
+    }
+    let (changed, wait) = follow(s, chat_host::changes(), chrono::Utc::now().timestamp_millis());
+    // The host has no waker into the window: look again within a second while the section is up.
+    tx.wake_after(wait.unwrap_or(FOLLOW_EVERY).min(FOLLOW_EVERY));
+    changed
+}
+
+const FOLLOW_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// `poll` at a given change count and time: whether anything was read or asked, and how long until the next
+/// pairing runs out.
+fn follow(s: &mut State, changes: u64, now_ms: i64) -> (bool, Option<std::time::Duration>) {
+    let mut changed = false;
+    if changes != s.chat_apps.seen_changes {
+        s.chat_apps.seen_changes = changes;
+        reload(s);
+        changed = true;
+    }
+    let mut next: Option<std::time::Duration> = None;
+    for app in APPS {
+        let state = s.chat_apps.settings_for(app);
+        if state.bot.is_none() || state.chat.is_some() || !editable(s) {
+            continue;
+        }
+        let until = state.code.as_ref().map(|c| c.until.clone()).or_else(|| state.link.as_ref().map(|l| l.until.clone()));
+        match until {
+            None => {
+                if s.chat_apps.asked_link.insert(app) {
+                    change_settings(s, app, Change::Pair);
+                    changed = true;
+                }
+            }
+            Some(until) => {
+                let ends = chrono::DateTime::parse_from_rfc3339(&until).map(|t| t.timestamp_millis()).unwrap_or(now_ms);
+                let left = std::time::Duration::from_millis((ends - now_ms).max(1_000) as u64);
+                if ends <= now_ms {
+                    change_settings(s, app, Change::Pair);
+                    changed = true;
+                } else {
+                    next = Some(next.map_or(left, |n| n.min(left)));
+                }
+            }
+        }
+    }
+    (changed, next)
+}
+
+/// The 2,500 ms "Copied" label ends on its own (ChatAppRow.tsx:107-115): drop each expired deadline, say whether a
+/// label changed so the window draws again, and wake for the next one still running.
+pub(crate) fn poll_copy(s: &mut State, tx: &mut Tx) -> bool {
+    let now = std::time::Instant::now();
+    let before = s.chat_apps.copied.len();
+    s.chat_apps.copied.retain(|_, until| *until > now);
+    if let Some(next) = s.chat_apps.copied.values().min() {
+        tx.wake_after(next.saturating_duration_since(now));
+    }
+    s.chat_apps.copied.len() != before
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum PublicTarget {
+    Invite(String),
+    Bot(String),
+    PairLink(locust_core::chat_apps::ChatAppLink),
+    PairCode(locust_core::chat_apps::ChatAppCode),
+}
+
+impl PublicTarget {
+    fn still_current(&self, s: &State, app: ChatAppId, target: &PairTarget) -> bool {
+        let state = s.chat_apps.settings_for(app);
+        !s.chat_apps.managed && target_of(state) == *target && match self {
+            Self::Invite(url) => state.chat.is_none()
+                && state.bot.as_ref().and_then(|b| b.invite.as_ref()) == Some(url),
+            Self::Bot(url) => state.chat.is_none()
+                && state.bot.as_ref().and_then(|b| b.open.as_ref()) == Some(url),
+            Self::PairLink(link) => state.link.as_ref() == Some(link),
+            Self::PairCode(code) => state.code.as_ref() == Some(code),
+        }
+    }
+
+    fn payload(&self) -> &str {
+        match self {
+            Self::Invite(url) | Self::Bot(url) => url,
+            Self::PairLink(link) => &link.url,
+            Self::PairCode(code) => &code.code,
+        }
+    }
+}
+
+fn copy_button(s: &State, l: &crate::look::controls::Look, app: ChatAppId, link: bool) -> El {
+    let current = s.chat_apps.settings_for(app);
+    let target = target_of(current);
+    let generation = s.chat_apps.press_generation;
+    let value = if link {
+        current.link.clone().map(PublicTarget::PairLink)
+    } else {
+        current.code.clone().map(PublicTarget::PairCode)
+    };
+    let copied = s.chat_apps.copied.get(&app).is_some_and(|until| std::time::Instant::now() < *until);
+    boxed(l, if copied { "Copied" } else if link { "Copy the link" } else { "Copy the code" })
+        .key(format!("chat-app-copy-{}", app.as_str()))
+        .on_press_tx(move |s: &mut State, tx| {
+            if s.chat_apps.press_generation != generation { return; }
+            let Some(value) = value.clone().filter(|v| v.still_current(s, app, &target)) else { return };
+            let target = target.clone();
+            let payload = value.payload().to_owned();
+            tx.copy_with_status(payload, move |s: &mut State, written, tx| {
+                if s.chat_apps.press_generation == generation && value.still_current(s, app, &target)
+                    && written
+                {
+                    s.chat_apps.copied.insert(app, std::time::Instant::now() + COPIED_FOR);
+                    tx.wake_after(COPIED_FOR);
+                }
+            });
+        })
 }
 
 // .lc-control and .lc-control--boxed, shell.css:9095–9129. Not a taller .lc-button.
@@ -327,29 +467,39 @@ fn remove_button(s: &State, l: &crate::look::controls::Look, app: ChatAppId, lab
         return button;
     }
     let target = target_of(s.chat_apps.settings_for(app));
+    let generation = s.chat_apps.press_generation;
     button.on_press(move |s: &mut State| {
-        if !editable(s) || target.0.is_none() || target_of(s.chat_apps.settings_for(app)) != target {
+        if !editable(s) || s.chat_apps.press_generation != generation
+            || target.0.is_none() || target_of(s.chat_apps.settings_for(app)) != target
+        {
             return;
         }
         change_settings(s, app, Change::Remove);
     })
 }
 
+fn connect(s: &mut State, app: ChatAppId) {
+    if editable(s) && s.chat_apps.is_open(app) && s.chat_apps.settings_for(app).bot.is_none()
+        && has_input(s, app)
+    {
+        change_settings(s, app, Change::Connect);
+    }
+}
+
 fn connect_button(s: &State, l: &crate::look::controls::Look, app: ChatAppId) -> El {
+    let generation = s.chat_apps.press_generation;
     btn(l, "Connect", !editable(s) || !has_input(s, app))
         .key(format!("chat-app-connect-{}", app.as_str()))
         .on_press(move |s: &mut State| {
-            if !editable(s) || !s.chat_apps.is_open(app) || s.chat_apps.settings_for(app).bot.is_some()
-                || !has_input(s, app)
-            {
-                return;
-            }
-            change_settings(s, app, Change::Connect);
+            if s.chat_apps.press_generation == generation { connect(s, app); }
         })
 }
 
 fn pairing_action(s: &State, l: &crate::look::controls::Look, app: ChatAppId, word: &str, boxed_style: bool) -> El {
-    let target = target_of(s.chat_apps.settings_for(app));
+    let current = s.chat_apps.settings_for(app);
+    let target = target_of(current);
+    let pairing = (current.code.clone(), current.link.clone());
+    let generation = s.chat_apps.press_generation;
     let disabled = !editable(s);
     let control = if boxed_style {
         // ChatAppsSettings.tsx:76,134 and TelegramSettings.tsx make unpaired renewal a boxed control.
@@ -358,7 +508,10 @@ fn pairing_action(s: &State, l: &crate::look::controls::Look, app: ChatAppId, wo
         btn(l, word, disabled)
     };
     control.key(format!("chat-app-pair-{}", app.as_str())).on_press(move |s: &mut State| {
-        if editable(s) && target.0.is_some() && target_of(s.chat_apps.settings_for(app)) == target {
+        let current = s.chat_apps.settings_for(app);
+        if editable(s) && s.chat_apps.press_generation == generation && target.0.is_some() && target_of(current) == target
+            && current.code == pairing.0 && current.link == pairing.1
+        {
             change_settings(s, app, Change::Pair);
         }
     })
@@ -388,26 +541,57 @@ fn open_url(url: &str) {
     let _ = std::process::Command::new("xdg-open").arg(url).spawn();
 }
 
+fn launch(s: &mut State, url: &str) {
+    #[cfg(not(test))]
+    let _ = s;
+    #[cfg(test)]
+    s.chat_apps.opened_for_test.push(url.to_owned());
+    open_url(url);
+}
+
+fn setup_link(s: &State, l: &crate::look::controls::Look, label: &str, app: ChatAppId, url: String) -> El {
+    let generation = s.chat_apps.press_generation;
+    boxed(l, label).on_press(move |s: &mut State| {
+        if !s.chat_apps.managed && s.chat_apps.press_generation == generation
+            && s.chat_apps.is_open(app) && s.chat_apps.settings_for(app).bot.is_none()
+        {
+            launch(s, &url);
+        }
+    })
+}
+
+fn remote_link(s: &State, l: &crate::look::controls::Look, label: &str, app: ChatAppId, url: PublicTarget) -> El {
+    let target = target_of(s.chat_apps.settings_for(app));
+    let generation = s.chat_apps.press_generation;
+    boxed(l, label).on_press(move |s: &mut State| {
+        if s.chat_apps.press_generation == generation && url.still_current(s, app, &target) {
+            launch(s, url.payload());
+        }
+    })
+}
+
+fn token_form(app: ChatAppId) -> El {
+    // shell.css:24668–24669: max-width 460px, wrapping with 8px gaps.
+    row().key(format!("chat-app-token-form-{}", app.as_str())).w_full().max_w(460.0)
+        .flex_wrap().gap(8.0).center_y()
+}
+
 fn chat_note(p: &Palette, words: impl Into<String>) -> El {
     text(words.into()).font(type_::LABEL.lh(12.0 * 1.42)).color(p.secondary).max_w(CHAT_NOTE_CAP).wrap()
 }
 
 fn token_steps(s: &State, p: &Palette, l: &crate::look::controls::Look, app: ChatAppId) -> El {
     let mut body = col().w_full().gap(8.0).items_start();
+    let submit = (app, s.chat_apps.press_generation);
     match app {
         ChatAppId::Discord => {
             body = body
                 .child(text("1. In Discord\u{2019}s Developer Portal, press New Application, name it (Locust will do), and press Create.".to_owned()).font(type_::LABEL.lh(12.0 * 1.42)).color(p.secondary).max_w(CHAT_NOTE_CAP).wrap())
-                .child(boxed(l, "Open the Developer Portal").on_press(|_: &mut State| {
-                    open_url(DISCORD_DEVELOPER_PORTAL);
-                }))
+                .child(setup_link(s, l, "Open the Developer Portal", app, DISCORD_DEVELOPER_PORTAL.to_owned()))
                 .child(text("2. On its Bot page, press Reset Token (Discord may ask for your password) and copy the token. Paste it here. It is kept encrypted on this computer and sent only to Discord.".to_owned()).font(type_::LABEL.lh(12.0 * 1.42)).color(p.secondary).max_w(CHAT_NOTE_CAP).wrap())
                 .child(
-                    row()
-                        .w_full()
-                        .gap(6.0)
-                        .center_y()
-                        .child(token_input(&s.chat_apps.discord_token, p, s.chat_apps.busy, "MTI\u{2026}", "chat-discord-token", "Your bot\u{2019}s token from Discord", |s| &mut s.chat_apps.discord_token))
+                    token_form(app)
+                        .child(token_input(&s.chat_apps.discord_token, l, !editable(s), "MTI\u{2026}", "chat-discord-token", "Your bot\u{2019}s token from Discord", |s| &mut s.chat_apps.discord_token, submit))
                         .child(connect_button(s, l, ChatAppId::Discord)),
                 );
         }
@@ -415,34 +599,25 @@ fn token_steps(s: &State, p: &Palette, l: &crate::look::controls::Look, app: Cha
             let link = slack_manifest_link();
             body = body
                 .child(text("1. Make the app in Slack. This opens Slack with everything filled in: pick your workspace, press Next, then Create.".to_owned()).font(type_::LABEL.lh(12.0 * 1.42)).color(p.secondary).max_w(CHAT_NOTE_CAP).wrap())
-                .child(boxed(l, "Create the app in Slack").on_press(move |_: &mut State| {
-                    open_url(&link);
-                }))
+                .child(setup_link(s, l, "Create the app in Slack", app, link))
                 .child(text("2. In the app\u{2019}s settings, open Install App, install it to your workspace, and press Allow. Copy the Bot User OAuth Token and paste it here.".to_owned()).font(type_::LABEL.lh(12.0 * 1.42)).color(p.secondary).max_w(CHAT_NOTE_CAP).wrap())
-                .child(token_input(&s.chat_apps.slack_bot_token, p, s.chat_apps.busy, "xoxb-\u{2026}", "chat-slack-bot-token", "The bot\u{2019}s token from Slack", |s| &mut s.chat_apps.slack_bot_token))
+                .child(token_form(app).key("chat-app-token-form-slack-bot")
+                    .child(token_input(&s.chat_apps.slack_bot_token, l, !editable(s), "xoxb-\u{2026}", "chat-slack-bot-token", "The bot\u{2019}s token from Slack", |s| &mut s.chat_apps.slack_bot_token, submit)))
                 .child(text("3. Then open Basic Information. Under App-Level Tokens, press Generate Token and Scopes, add the scope connections:write, and press Generate. Paste that token here. Both are kept encrypted on this computer and sent only to Slack.".to_owned()).font(type_::LABEL.lh(12.0 * 1.42)).color(p.secondary).max_w(CHAT_NOTE_CAP).wrap())
                 .child(
-                    row()
-                        .w_full()
-                        .gap(6.0)
-                        .center_y()
-                        .child(token_input(&s.chat_apps.slack_app_token, p, s.chat_apps.busy, "xapp-\u{2026}", "chat-slack-app-token", "The app\u{2019}s own token from Slack", |s| &mut s.chat_apps.slack_app_token))
+                    token_form(app)
+                        .child(token_input(&s.chat_apps.slack_app_token, l, !editable(s), "xapp-\u{2026}", "chat-slack-app-token", "The app\u{2019}s own token from Slack", |s| &mut s.chat_apps.slack_app_token, submit))
                         .child(connect_button(s, l, ChatAppId::Slack)),
                 );
         }
         ChatAppId::Telegram => {
             body = body
                 .child(text("1. In Telegram, open @BotFather and send /newbot. Give your bot any name; BotFather answers with its token.".to_owned()).font(type_::LABEL.lh(12.0 * 1.42)).color(p.secondary).max_w(CHAT_NOTE_CAP).wrap())
-                .child(boxed(l, "Open BotFather").on_press(|_: &mut State| {
-                    open_url("https://t.me/BotFather");
-                }))
+                .child(setup_link(s, l, "Open BotFather", app, "https://t.me/BotFather".into()))
                 .child(text("2. Paste the token here. It is kept encrypted on this computer and sent only to Telegram.".to_owned()).font(type_::LABEL.lh(12.0 * 1.42)).color(p.secondary).max_w(CHAT_NOTE_CAP).wrap())
                 .child(
-                    row()
-                        .w_full()
-                        .gap(6.0)
-                        .center_y()
-                        .child(token_input(&s.chat_apps.telegram_token, p, s.chat_apps.busy, "123456789:AAH\u{2026}", "chat-telegram-token", "Your bot\u{2019}s token from BotFather", |s| &mut s.chat_apps.telegram_token))
+                    token_form(app)
+                        .child(token_input(&s.chat_apps.telegram_token, l, !editable(s), "123456789:AAH\u{2026}", "chat-telegram-token", "Your bot\u{2019}s token from BotFather", |s| &mut s.chat_apps.telegram_token, submit))
                         .child(connect_button(s, l, ChatAppId::Telegram)),
                 );
         }
@@ -452,28 +627,62 @@ fn token_steps(s: &State, p: &Palette, l: &crate::look::controls::Look, app: Cha
 
 fn token_input(
     edit: &TextEdit,
-    p: &Palette,
+    l: &crate::look::controls::Look,
     disabled: bool,
     placeholder: &str,
     key: &str,
     label: &str,
     pick: fn(&mut State) -> &mut TextEdit,
+    submit: (ChatAppId, u64),
 ) -> El {
-    // A token is never shown (Electron's type="password"): the field draws a mask, not what was pasted.
-    text_input(edit, type_::BODY)
+    // ChatAppsSettings.tsx:63,124,133; TelegramSettings.tsx:39; shell.css:10821–10862,24669.
+    text_input(edit, l.ty.control.mono())
         .key(key)
         .single_line()
         .secure()
         .disabled(disabled)
         .label(label)
-        .placeholder(placeholder, p.secondary)
-        .grow(1.0)
-        .h(32.0)
-        .padding(6.0)
-        .radius(6.0)
-        .fill(p.bg)
-        .color(p.text)
+        .placeholder(placeholder, l.c("text-muted"))
+        .grow(1.0).flex_basis(220.0).min_w(0.0)
+        .h(34.0).px(11.0)
+        .radius(l.t.px("radius-button"))
+        .fill(l.c("bg-raised"))
+        .border(1.0, l.c("border-card")).border_layout()
+        .focus_within_ring(1.0, -1.0, l.c("focus-edge"))
+        .focus_within_glow(3.0, l.c("focus-glow"))
+        .color(l.c("text-primary"))
         .on_edit(pick)
+        .on_submit(move |s: &mut State, _| {
+            if s.chat_apps.press_generation == submit.1 { connect(s, submit.0); }
+        })
+}
+
+// TelegramSettings.tsx:47–63,80–85; PhoneSettings.tsx:9–28; shell.css:24637–24640,24663.
+fn telegram_qr(url: &str, label: &str) -> Option<El> {
+    let code = locust_core::qr::qr_code(url)?;
+    let square = 176.0 / (code.size + 8) as f32;
+    let mut rows = col().key("phone-code").role("img").label(label.to_owned())
+        .w(176.0).h(176.0).shrink_weight(0.0).radius(10.0).clip_rounded(10.0)
+        .fill(Color::WHITE).padding(4.0 * square);
+    for r in 0..code.size {
+        let mut line = row().h(square);
+        let mut c = 0;
+        while c < code.size {
+            let dark = code.is_dark(r, c);
+            let start = c;
+            while c < code.size && code.is_dark(r, c) == dark { c += 1; }
+            let run = row().w((c - start) as f32 * square).h(square);
+            line = line.child(if dark { run.fill(Color::BLACK) } else { run });
+        }
+        rows = rows.child(line);
+    }
+    Some(rows)
+}
+
+fn telegram_pair(qr: Option<El>, side: El) -> El {
+    let mut pair = row().key("chat-telegram-pair").w_full().flex_wrap().items_start().gap(16.0);
+    if let Some(qr) = qr { pair = pair.child(qr); }
+    pair.child(side.key("chat-telegram-pair-side").grow(1.0).flex_basis(220.0).min_w(0.0))
 }
 
 fn pairing_steps(
@@ -496,10 +705,7 @@ fn pairing_steps(
                 .child(chat_note(p, status_line).role("status"))
                 .child(text("3. Add the bot to a server of yours. If you have none, make one first: in Discord, the + under your servers, then Create My Own.".to_owned()).font(type_::LABEL.lh(12.0 * 1.42)).color(p.secondary).max_w(CHAT_NOTE_CAP).wrap());
             if let Some(ref invite) = bot.invite {
-                let inv = invite.clone();
-                body = body.child(boxed(l, "Add the bot to a server").on_press(move |_: &mut State| {
-                    open_url(&inv);
-                }));
+                body = body.child(remote_link(s, l, "Add the bot to a server", app, PublicTarget::Invite(invite.clone())));
             }
             body = body.child(text("4. In that server, click the bot in the members list and send it this code in a message. It pairs your account, once, within ten minutes.".to_owned()).font(type_::LABEL.lh(12.0 * 1.42)).color(p.secondary).max_w(CHAT_NOTE_CAP).wrap());
             if let Some(ref code) = state.code {
@@ -509,10 +715,7 @@ fn pairing_steps(
             }
             let mut btns = row().flex_wrap().gap(8.0);
             if let Some(ref open) = bot.open {
-                let u = open.clone();
-                btns = btns.child(boxed(l, "Open the bot in Discord").on_press(move |_: &mut State| {
-                    open_url(&u);
-                }));
+                btns = btns.child(remote_link(s, l, "Open the bot in Discord", app, PublicTarget::Bot(open.clone())));
             }
             btns = btns.child(remove_button(s, l, ChatAppId::Discord, "Remove the bot"));
             body = body.child(btns);
@@ -534,10 +737,7 @@ fn pairing_steps(
             }
             let mut btns = row().flex_wrap().gap(8.0);
             if let Some(ref open) = bot.open {
-                let u = open.clone();
-                btns = btns.child(boxed(l, "Open Locust in Slack").on_press(move |_: &mut State| {
-                    open_url(&u);
-                }));
+                btns = btns.child(remote_link(s, l, "Open Locust in Slack", app, PublicTarget::Bot(open.clone())));
             }
             btns = btns.child(remove_button(s, l, ChatAppId::Slack, "Remove the app"));
             body = body.child(btns);
@@ -548,31 +748,19 @@ fn pairing_steps(
             } else {
                 "Connecting to Telegram\u{2026}".into()
             };
-            body = body.child(chat_note(p, status_line).role("status"));
-            if let Some(ref link) = state.link {
-                let u1 = link.url.clone();
-                let u2 = link.url.clone();
-                let copied = s.chat_apps.copied == Some(ChatAppId::Telegram);
-                if let Some(code) = crate::phone_section::qr_with_label(&link.url, TELEGRAM_QR_PAIR) {
-                    body = body.child(code);
-                }
-                body = body
-                    .child(text("3. Scan the code with your phone, or open the link here, and press Start. It pairs one chat, once, within ten minutes.".to_owned()).font(type_::LABEL.lh(12.0 * 1.42)).color(p.secondary).max_w(CHAT_NOTE_CAP).wrap())
-                    .child(
-                        row()
-                            .gap(8.0)
-                            .child(boxed(l, "Open in Telegram").on_press(move |_: &mut State| {
-                                open_url(&u1);
-                            }))
-                            .child(boxed(l, if copied { "Copied" } else { "Copy the link" }).on_press_tx(move |s: &mut State, tx| {
-                                crate::reply_actions::request_copy(tx, u2.clone());
-                                s.chat_apps.copied = Some(ChatAppId::Telegram);
-                            })),
-                    );
+            let mut side = col().gap(8.0).items_start().child(chat_note(p, status_line).role("status"));
+            let qr = if let Some(link) = &state.link {
+                side = side.child(chat_note(p, "3. Scan the code with your phone, or open the link here, and press Start. It pairs one chat, once, within ten minutes."))
+                    .child(row().flex_wrap().gap(8.0)
+                        .child(remote_link(s, l, "Open in Telegram", app, PublicTarget::PairLink(link.clone())))
+                        .child(copy_button(s, l, app, true)));
+                telegram_qr(&link.url, TELEGRAM_QR_PAIR)
             } else {
-                body = body.child(pairing_action(s, l, ChatAppId::Telegram, "Make a pairing link", true));
-            }
-            body = body.child(remove_button(s, l, ChatAppId::Telegram, "Remove the bot"));
+                side = side.child(pairing_action(s, l, app, "Make a pairing link", true));
+                None
+            };
+            body = body.child(telegram_pair(qr, side.child(remove_button(s, l, app, "Remove the bot"))));
+
         }
     }
     body
@@ -603,7 +791,7 @@ fn paired_steps(
     };
     let another_label = if app == ChatAppId::Telegram { "Pair another chat" } else { "Pair another account" };
 
-    // ChatAppsSettings.tsx:22–34; shell.css:24629–24633,24649. A zero-margin list with its own rules.
+    // ChatAppsSettings.tsx:22–34; shell.css:24643–24647,24663. A zero-margin list with its own rules.
     let devices = col().w_full().role("list").label(if app == ChatAppId::Telegram { "Your Telegram chat" } else { "The paired account" })
         .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).pt(1.0)
         .child(row().key(format!("chat-app-paired-{}", app.as_str())).role("listitem").w_full().center_y().flex_wrap()
@@ -622,20 +810,10 @@ fn paired_steps(
                 .font(type_::LABEL.lh(12.0 * 1.42)).color(p.secondary).max_w(CHAT_NOTE_CAP).wrap())
             .child(pairing_code(s, l, app, &code.code)));
     } else if let Some(ref link) = state.link {
-        let u = link.url.clone();
-        if let Some(code) = crate::phone_section::qr_with_label(&link.url, TELEGRAM_QR_PAIR_AGAIN) {
-            body = body.child(code);
-        }
-        body = body
-            .child(
-                text(format!("The chat that presses Start with this link takes the place of {}\u{2019}s, within ten minutes.", chat.name))
-                    .font(type_::LABEL)
-                    .color(p.secondary)
-                    .wrap(),
-            )
-            .child(boxed(l, "Open in Telegram").on_press(move |_: &mut State| {
-                open_url(&u);
-            }));
+        let side = col().gap(8.0).items_start()
+            .child(chat_note(p, format!("The chat that presses Start with this link takes the place of {}’s, within ten minutes.", chat.name)))
+            .child(remote_link(s, l, "Open in Telegram", app, PublicTarget::PairLink(link.clone())));
+        body = body.child(telegram_pair(telegram_qr(&link.url, TELEGRAM_QR_PAIR_AGAIN), side));
     }
 
     let note = match app {
@@ -647,12 +825,16 @@ fn paired_steps(
 
     let alerts_on = state.alerts == Some(true);
     let label = format!("Tell me in {} when something needs me", app.display_name());
-    let mut switch = crate::look::controls::switch(l, alerts_on, &label, s.chat_apps.busy);
+    let mut switch = crate::look::controls::switch(l, alerts_on, &label, s.chat_apps.busy)
+        .key(format!("chat-app-alerts-{}", app.as_str()));
     if !s.chat_apps.busy {
         let target = target_of(state);
+        let generation = s.chat_apps.press_generation;
         switch = switch.on_press(move |s: &mut State| {
             let current = s.chat_apps.settings_for(app);
-            if !editable(s) || target_of(current) != target || (current.alerts == Some(true)) != alerts_on {
+            if !editable(s) || s.chat_apps.press_generation != generation
+                || target_of(current) != target || (current.alerts == Some(true)) != alerts_on
+            {
                 return;
             }
             change_settings(s, app, Change::Alerts(!alerts_on));
@@ -783,3 +965,11 @@ mod chat_apps_section_port_tests;
 #[cfg(test)]
 #[path = "chat_apps_checked_tests.rs"]
 mod checked_tests;
+
+#[cfg(test)]
+#[path = "chat_apps_exact_actions_tests.rs"]
+mod exact_actions_tests;
+
+#[cfg(test)]
+#[path = "chat_apps_follow_tests.rs"]
+mod follow_tests;

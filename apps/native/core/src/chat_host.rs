@@ -46,6 +46,16 @@ impl ChatHost {
 
 static HOST: OnceLock<Mutex<Option<Arc<ChatHost>>>> = OnceLock::new();
 
+/// Bumped each time a chat app's link reports a change of its own (a pairing, a dropped connection), the way
+/// Electron's `onChanged` pushes it to the Settings row (ChatAppRow.tsx:16-18). The open App section reads again
+/// when this moves.
+static CHANGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many changes the chat app links have reported so far.
+pub fn changes() -> u64 {
+    CHANGES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 fn build_options(dir: std::path::PathBuf) -> ChatLinkOptions {
     ChatLinkOptions {
         directory: dir,
@@ -71,7 +81,7 @@ fn build_options(dir: std::path::PathBuf) -> ChatLinkOptions {
                 native::answer_approval(&approval_id, answers).is_ok()
             }
         }),
-        changed: None,
+        changed: Some(Arc::new(|_| { CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed); })),
         note: None,
         now: None,
         typing_ms: None,

@@ -675,18 +675,19 @@ fn idle_ledger_stops_polling_errors_back_off_without_rebuilding_and_after_tip_ti
     }
 }
 
+// case: names both accounts alongside the machine sign-in and separates their limit status
 #[test]
 fn an_added_account_is_named_in_the_picker_and_respects_policy_and_limits() {
     use locust_core::agent_accounts::{Accounts, AccountState};
     struct Cleanup(PathBuf);
     impl Drop for Cleanup {
         fn drop(&mut self) {
-            locust_core::org_policy::use_policy(None);
+            locust_core::org_policy::use_policy_on_this_thread(None);
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
     let _guard = crate::agent_accounts_card::test_guard();
-    locust_core::org_policy::use_policy(None);
+    locust_core::org_policy::use_policy_on_this_thread(None);
     let root = std::env::temp_dir().join(format!(
         "locust-picker-accounts-{}-{}",
         std::process::id(),
@@ -779,7 +780,7 @@ fn an_added_account_is_named_in_the_picker_and_respects_policy_and_limits() {
         error: None,
     };
     policy.policy.insert("accounts".into(), json!(false));
-    locust_core::org_policy::use_policy(Some(policy));
+    locust_core::org_policy::use_policy_on_this_thread(Some(policy));
     rt.update(|s, _| {
         s.model_menu = Some("codec".into());
     });
@@ -795,6 +796,13 @@ fn an_added_account_is_named_in_the_picker_and_respects_policy_and_limits() {
     rt.update(|s, _| {
         crate::settings_panel::open(s);
         s.settings_panel.page = crate::settings_pages::SettingsPageId::from_str("runtimes");
+        // Screens.tsx:2444–2445 only mounts the list for an installed runtime.
+        let mut discovered = State::default();
+        crate::agents_section::scene(&mut discovered);
+        s.settings_panel.agents = discovered.settings_panel.agents.take().map(|mut rows| {
+            rows.retain(|r| r.id == "codex");
+            rows
+        });
     });
     for _ in 0..40 {
         rt.frame(0.05);

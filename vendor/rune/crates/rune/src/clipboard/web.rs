@@ -47,6 +47,7 @@ impl Client {
     pub fn flush<S: 'static>(&self, rt: &mut Runtime<S>) {
         if rt.clipboard.is_some() { return flush_memory(rt); }
         rt.clear_secret_request = false;
+        let mut reads = std::mem::take(&mut rt.read_requests);
         if let Some(copy) = rt.copy_request.take() {
             if copy.is_secret() {
                 if let Some(slot) = copy.slot() {
@@ -59,15 +60,31 @@ impl Client {
                 let content = copy.content();
                 let png = content.image().map_or(&[][..], ClipboardImage::png);
                 let promise = crate::platform::web::platform::write_clipboard(content.text(), content.html().unwrap_or(""), png);
+                let confirmations: Vec<_> = reads.extract_if(.., |purpose| match purpose {
+                    Purpose::Confirm(_, result) => copy.outcome.as_ref().is_some_and(|o| Arc::ptr_eq(o, result)),
+                    _ => false,
+                }).collect();
+                let (reply, wake) = (self.sender.clone(), self.wake.clone());
                 wasm_bindgen_futures::spawn_local(async move {
-                    if wasm_bindgen_futures::JsFuture::from(promise).await.is_err() {
+                    if wasm_bindgen_futures::JsFuture::from(promise).await.is_ok() {
+                        copy.mark_written();
+                    } else {
                         web_sys::console::warn_1(&"Clipboard write denied by the browser.".into());
+                    }
+                    for purpose in confirmations {
+                        if let Some(result) = purpose.reply(None) && reply.send(result).is_ok() { wake(); }
                     }
                 });
             }
         }
         if let Some(target) = rt.paste_request.take() { self.read_for(Purpose::paste(rt, target)); }
-        for id in std::mem::take(&mut rt.read_requests) { self.read_for(Purpose::Read(id)); }
+        for purpose in reads {
+            if matches!(purpose, Purpose::Confirm(..)) {
+                if let Some(result) = purpose.reply(None) && self.sender.send(result).is_ok() { (self.wake)(); }
+            } else {
+                self.read_for(purpose);
+            }
+        }
     }
 }
 

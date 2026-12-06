@@ -1,14 +1,15 @@
 //! `Tx`'s clipboard requests, carried out by the shell's clipboard worker after the handler.
 use std::rc::Rc;
+use std::sync::{Arc, atomic::AtomicBool};
 use crate::Tx;
 
 pub(crate) type ReadFn = Box<dyn FnOnce(crate::states::States<'_>, &crate::ClipboardContent, &mut Tx)>;
 
 /// A `Tx::read_clipboard` callback. `Tx` is `Clone`; clones share it and the runtime takes it once.
 #[derive(Clone)]
-pub(crate) struct ClipboardRead(Rc<std::cell::Cell<Option<ReadFn>>>);
+pub(crate) struct ClipboardRead(Rc<std::cell::Cell<Option<ReadFn>>>, Option<Arc<AtomicBool>>);
 impl ClipboardRead {
-    pub(crate) fn take(&self) -> Option<ReadFn> { self.0.take() }
+    pub(crate) fn take(&self) -> Option<(ReadFn, Option<Arc<AtomicBool>>)> { self.0.take().map(|f| (f, self.1.clone())) }
 }
 impl std::fmt::Debug for ClipboardRead {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("ClipboardRead") }
@@ -18,6 +19,21 @@ impl Tx {
     /// Request a clipboard write from the shell after this handler finishes.
     pub fn copy(&mut self, text: impl Into<String>) {
         self.copy = Some(crate::ClipboardWrite::new(crate::ClipboardContent::new(text)));
+    }
+
+    /// Write plain text and report whether this particular write succeeded, without reading the OS clipboard.
+    /// A later write replacing this one before dispatch reports false.
+    pub fn copy_with_status<S: 'static>(
+        &mut self,
+        text: impl Into<String>,
+        done: impl FnOnce(&mut S, bool, &mut Tx) + 'static,
+    ) {
+        let outcome = Arc::new(AtomicBool::new(false));
+        self.copy = Some(crate::ClipboardWrite::confirmed(text.into(), outcome.clone()));
+        let f: ReadFn = Box::new(move |s, result, tx| {
+            if let Some(s) = s.cast::<S>() { done(s, result.text() == "written", tx); }
+        });
+        self.clipboard_reads.push(ClipboardRead(Rc::new(std::cell::Cell::new(Some(f))), Some(outcome)));
     }
 
     /// Copy several forms at once: plain text for every app, HTML and RTF for apps that paste
@@ -65,6 +81,6 @@ impl Tx {
         let f: ReadFn = Box::new(move |s, content, tx| {
             if let Some(s) = s.cast::<S>() { f(s, content, tx); }
         });
-        self.clipboard_reads.push(ClipboardRead(Rc::new(std::cell::Cell::new(Some(f)))));
+        self.clipboard_reads.push(ClipboardRead(Rc::new(std::cell::Cell::new(Some(f))), None));
     }
 }

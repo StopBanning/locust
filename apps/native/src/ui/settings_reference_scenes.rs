@@ -103,3 +103,7 @@ pub(super) fn command(s: &mut State) {
     composer_base_scene(s, false);
     terminal_panel::seed_command_scene(s);
 }
+
+#[cfg(test)]
+#[path = "settings_section_render_tests.rs"]
+mod settings_section_render_tests;

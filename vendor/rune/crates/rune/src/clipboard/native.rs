@@ -16,7 +16,7 @@ impl Client {
             let _ = worker.send(Request::Write(copy, Some(Notify { changed: self.changed.clone(), wake: self.wake.clone() })));
         }
         if let Some(target) = rt.paste_request.take() { self.read_for(Purpose::paste(rt, target)); }
-        for id in std::mem::take(&mut rt.read_requests) { self.read_for(Purpose::Read(id)); }
+        for purpose in std::mem::take(&mut rt.read_requests) { self.read_for(purpose); }
     }
 }
 
@@ -105,6 +105,13 @@ fn run_worker<B: Backend>(recv: mpsc::Receiver<Request>, mut open: impl FnMut() 
             Ok(Request::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Ok(request) => request,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
+        };
+        let request = match request {
+            Request::Read { purpose: purpose @ Purpose::Confirm(..), reply, wake } => {
+                if let Some(result) = purpose.reply(None) && reply.send(result).is_ok() { wake(); }
+                continue;
+            }
+            other => other,
         };
         if matches!(request, Request::Clear(_)) && core.held.is_none() { continue; }
         if clipboard.is_none() { clipboard = open(); }

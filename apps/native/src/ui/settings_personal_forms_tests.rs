@@ -1,0 +1,101 @@
+//! Switching the Settings page actually unmounts its local forms in Electron.
+use super::*;
+use rune::{Env, Runtime};
+
+fn window(page: SettingsPageId) -> Runtime<State> {
+    let mut state = State::default();
+    state.settings_panel.open = true;
+    state.settings_panel.page = Some(page);
+    state.settings_panel.landed = (Some(page), None);
+    let mut rt = Runtime::new(state, |s, cx| view(s, &Palette::new(cx.system_dark())),
+        (1215.0, 1500.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt
+}
+
+fn press(rt: &mut Runtime<State>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("not on the screen: {key}"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.02);
+}
+
+#[test]
+fn leaving_ai_agents_cancels_its_unsaved_account_forms_but_not_its_accounts() {
+    // AgentAccountsSettings.tsx:34–38 and Screens.tsx:2445 (the component only lives in the agent row).
+    use locust_core::agent_accounts::{Account, AccountState, Agent};
+    let account = Account { id: "account_cccccccccccccccccccccccccccccccc".into(),
+        name: "Work".into(), agent: Agent::Claude, state: AccountState::Ready };
+    for action in ["add", "rename", "remove"] {
+        let mut rt = window(SettingsPageId::Runtimes);
+        rt.update(|s, _| {
+            s.agent_accounts.accounts = vec![account.clone()];
+            s.agent_accounts.name = TextEdit::new("Not saved");
+            match action {
+                "add" => s.agent_accounts.adding = Some(Agent::Claude),
+                "rename" => s.agent_accounts.editing = Some(account.id.clone()),
+                _ => s.agent_accounts.removing = Some(account.clone()),
+            }
+        });
+        rt.frame(0.02);
+        press(&mut rt, "settings-nav-appearance");
+        assert_eq!(rt.state.settings_panel.page, Some(SettingsPageId::Appearance));
+        let card = &rt.state.agent_accounts;
+        assert!(card.adding.is_none() && card.editing.is_none() && card.removing.is_none(), "the {action} form survived leaving");
+        assert!(card.name.text.is_empty(), "the old draft survived leaving");
+        assert_eq!(card.accounts, [account.clone()], "leaving does not remove accounts");
+    }
+}
+
+#[test]
+fn leaving_general_or_pressing_close_clears_its_unsubmitted_chat_setup() {
+    // ChatAppsSettings.tsx:60–68,120–136, TelegramSettings.tsx:34–42; Screens.tsx:3521–3542.
+    for destination in ["settings-nav-appearance", "close"] {
+        let mut rt = window(SettingsPageId::App);
+        rt.update(|s, _| {
+            let a = &mut s.chat_apps;
+            a.discord_open = true;
+            a.slack_open = true;
+            a.telegram_open = true;
+            a.discord_token = TextEdit::new("synthetic field fixture");
+            a.slack_bot_token = TextEdit::new("synthetic field fixture");
+            a.slack_app_token = TextEdit::new("synthetic field fixture");
+            a.telegram_token = TextEdit::new("synthetic field fixture");
+        });
+        rt.frame(0.02);
+        let point = if destination == "close" {
+            let [x,y,w,h] = rt.elements().into_iter().find(|e| !e.exiting && (e.label.as_deref() == Some("Close") || e.text.as_deref() == Some("Close")))
+                .expect("the Settings Close button").rect;
+            (x + w / 2.0, y + h / 2.0)
+        } else {
+            rt.find(destination).expect("Appearance in the Settings sidebar")
+        };
+        rt.pointer_down(point.0, point.1);
+        rt.pointer_up(point.0, point.1);
+        rt.frame(0.02);
+        let a = &rt.state.chat_apps;
+        assert!(!a.discord_open && !a.slack_open && !a.telegram_open, "a setup disclosure survived {destination}");
+        assert!([&a.discord_token, &a.slack_bot_token, &a.slack_app_token, &a.telegram_token]
+            .into_iter().all(|edit| edit.text.is_empty()), "an unsubmitted field survived {destination}");
+    }
+}
+
+#[test]
+fn coming_back_to_general_reads_the_chat_policy_that_arrived_while_it_was_hidden() {
+    // ChatAppRow.tsx:11–20 and Screens.tsx:3521–3542: every mount reads the current setting.
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) { locust_core::org_policy::use_policy_on_this_thread(None); }
+    }
+    let _reset = Reset;
+    let mut rt = window(SettingsPageId::Appearance);
+    assert!(!rt.state.chat_apps.managed);
+    let mut policy = locust_core::org_policy::PolicyState {
+        path: "/fixture/policy.json".into(), present: true, policy: Default::default(), error: None,
+    };
+    policy.policy.insert("chatApps".into(), false.into());
+    locust_core::org_policy::use_policy_on_this_thread(Some(policy));
+    press(&mut rt, "settings-nav-app");
+    assert!(rt.state.chat_apps.managed);
+    assert!(!rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some("chat-apps-list")));
+}
