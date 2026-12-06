@@ -1800,7 +1800,7 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
                 if heading == "GitHub" {
                     section = section.child(section_heading(heading, p)).child(crate::github_section::section(s, p)).child(more(s, p, "github"));
                 } else if heading == "Connectors" {
-                    section = section.child(section_heading(heading, p)).child(crate::connectors_section::section(s, p)).child(more(s, p, "connectors"));
+                    section = section.child(crate::connectors_section::settings_section(s, p));
                 } else if heading == "Add a connector" {
                     section = section.child(section_heading(heading, p)).child(crate::add_connector::section(s, p)).child(more(s, p, "add-connector"));
                 } else {
