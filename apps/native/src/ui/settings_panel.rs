@@ -1744,6 +1744,183 @@ fn appearance_body(s: &State, p: &Palette) -> El {
     page
 }
 
+// Screens.tsx:153, 2295–2299, 2322–2324: a disabled control says why.
+const RELAY_FIRST: &str = "This applies once teammates reply to each other. Switch that on first.";
+
+enum RelayChange {
+    Replies(bool),
+    Interrupt(bool),
+    Limit(u32),
+}
+
+fn change_relay(s: &mut State, change: RelayChange, drawn_root: Option<&std::path::Path>) {
+    if !s.settings_panel.open || shown_page(s) != Some(SettingsPageId::Relay)
+        || s.data.as_ref().map(|store| store.root()) != drawn_root
+    {
+        return;
+    }
+    // A pointer can still release on the old frame after another action disabled its choices.
+    if !matches!(change, RelayChange::Replies(_)) && !s.settings_panel.settings.relay {
+        return;
+    }
+    let Some(store) = s.data.clone() else {
+        s.settings_panel.error = "Native data folder could not be determined.".into();
+        return;
+    };
+    let result = workspace_settings::load(&store).and_then(|stored| {
+        // A reading from a paired window may be newer than the one the current panel drew.
+        if !stored.relay && !matches!(change, RelayChange::Replies(_)) {
+            return Ok(stored);
+        }
+        // App.tsx:9899–9919: each action patches just its own setting and accepts the persisted reading.
+        let patch = match change {
+            RelayChange::Replies(next) => serde_json::json!({ "relay": next }),
+            RelayChange::Interrupt(next) => serde_json::json!({ "interrupt": next }),
+            RelayChange::Limit(next) => serde_json::json!({ "relayHopCap": next }),
+        };
+        workspace_settings::write_settings(&store, &patch)
+    });
+    match result {
+        Ok(reading) => {
+            s.settings_panel.settings.relay = reading.relay;
+            s.settings_panel.settings.interrupt = reading.interrupt;
+            s.settings_panel.settings.relay_hop_cap = reading.relay_hop_cap;
+            s.settings_panel.error.clear();
+        }
+        Err(error) => s.settings_panel.error = error,
+    }
+}
+
+fn between_teammates(s: &State, p: &Palette) -> El {
+    let l = crate::look::controls::Look::new(p.dark);
+    let relay = s.settings_panel.settings.relay;
+    let cap = s.settings_panel.settings.relay_hop_cap;
+    let interrupt = s.settings_panel.settings.interrupt;
+    let store_root = s.data.as_ref().map(|store| store.root().to_owned());
+    // Screens.tsx:2215–2226: the lede says what is true, including a previously saved non-picker cap.
+    let lede = if relay {
+        format!(
+            "Teammates answer each other on their own, each on its own route, and stop after {cap} automatic {}.",
+            if cap == 1 { "reply" } else { "replies" }
+        )
+    } else {
+        "Teammates do not answer each other on their own. A message waits until its recipient next runs.".to_owned()
+    };
+
+    let replies_root = store_root.clone();
+    let replies = crate::look::controls::switch(&l, relay, "Automatic replies", false)
+        .key("settings-relay-auto")
+        .on_press(move |s: &mut State| change_relay(s, RelayChange::Replies(!relay), replies_root.as_deref()));
+    let mut urgent = crate::look::controls::switch(&l, interrupt, "Urgent messages interrupt", !relay)
+        .key("settings-relay-interrupt");
+    urgent = if relay {
+        let urgent_root = store_root.clone();
+        urgent.on_press(move |s: &mut State| change_relay(s, RelayChange::Interrupt(!interrupt), urgent_root.as_deref()))
+    } else {
+        urgent.help(RELAY_FIRST)
+    };
+
+    let caps = components::segmented(
+        &l, "settings-relay-caps", "Automatic replies per exchange",
+        [2u32, 4, 8, 12, 16, 24].into_iter().map(|opt| {
+            // shell.css:3624–3649, 3679–3683; tokens.css:565. Only this control's numerals are mono.
+            let chosen = cap == opt;
+            let style = rune::TextStyle { weight: 500.0, ..type_::SIDEBAR_MONO_CAPTION.lh(11.5 * 1.55) };
+            let words = opt.to_string();
+            let mut button = row().key(format!("settings-relay-cap-{opt}")).role("radio").label(words.clone())
+                .checked(chosen).focusable(relay).disabled(!relay).focus_ring(1.0, 0.0, l.c("focus-ring"))
+                .min_w(34.0).h(24.0).px(l.t.px("space-5")).radius(7.0).center().hover_group()
+                .child(text(words).font(style).color(l.c(if chosen { "text-primary" } else { "text-muted" }))
+                    .group_color(l.c(if relay && !chosen { "text-secondary" } else if chosen { "text-primary" } else { "text-muted" })));
+            if chosen {
+                button = button.fill(l.c("segment-thumb"));
+                for shadow in l.t.shadows("segment-thumb-shadow") {
+                    button = button.box_shadow(shadow);
+                }
+            } else if relay {
+                button = button.hover(l.c("hover-surface"));
+            }
+            if relay {
+                let cap_root = store_root.clone();
+                button.on_press(move |s: &mut State| change_relay(s, RelayChange::Limit(opt), cap_root.as_deref()))
+            } else {
+                // shell.css:710–713.
+                button.opacity(0.5).help(RELAY_FIRST)
+            }
+        }),
+    );
+
+    let row_with = |key: &str, words: &str, control: El| {
+        // shell.css:12584–12594, 25744–25749, 25795–25812; tokens.css:578.
+        let style = type_::BODY.lh(13.0 * 1.42);
+        row().key(format!("settings-relay-row-{key}")).w_full().min_h(44.0).py(11.0)
+            .center_y().justify_between().gap(l.t.px("space-6"))
+            .child(text(words.to_owned()).key(format!("settings-relay-words-{key}"))
+                .font(style).color(l.c("text-primary")).min_w(0.0).grow(1.0).shrink()
+                .max_w(58.0 * rune::text::advance("0", style)).wrap())
+            .child(control)
+    };
+    let hairline = |key: &str| el().key(format!("settings-relay-rule-{key}")).w_full().h(1.0)
+        .fill(l.c("text-primary").alpha(0.08));
+    // shell.css:25620–25624, 25892–25911: three flat rows inside one page-name box.
+    let rows = col().key("settings-relay-box").w_full().px(16.0).py(2.0).radius(12.0)
+        .fill(l.c("text-primary").alpha(0.035))
+        .box_shadow(rune::Shadow { spread: 0.5, color: l.c("text-primary").alpha(0.07), inset: true, ..Default::default() })
+        .child(row_with("auto", if relay {
+            "Automatic replies: on. Teammates reply to each other until the work is done."
+        } else {
+            "Automatic replies: off. Messages wait for the recipient's next run."
+        }, replies))
+        .child(hairline("interrupt"))
+        .child(row_with("interrupt", if interrupt {
+            "Urgent messages interrupt: on. An urgent message stops the recipient part-way. Their unfinished work stays in their own conversation."
+        } else {
+            "Urgent messages interrupt: off. An urgent message still waits for the recipient to finish."
+        }, urgent))
+        .child(hairline("cap"))
+        .child(row_with("cap", "Automatic replies per exchange before they wait for you", caps));
+
+    // Screens.tsx:1395–1401,2227–2246; shell.css:12435–12469,13125–13131,25771–25778.
+    const FOLD: &str = "between-teammates";
+    let open = s.settings_panel.folds.is_open(FOLD);
+    let ink = l.c("text-muted");
+    let hover = l.c("text-secondary");
+    let mut explanation = col().w_full().child(
+        row().key("how-it-works-between-teammates").role("button").label(crate::settings_pages::HOW_IT_WORKS)
+            .expanded(open).focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring")).hover_group()
+            .gap(6.0).center_y()
+            .child(text("›").font(type_::LABEL).color(ink).group_color(hover).w(10.0)
+                .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).a11y_hidden())
+            .child(text(crate::settings_pages::HOW_IT_WORKS).font(type_::LABEL).color(ink).group_color(hover))
+            .on_press(move |s: &mut State| {
+                if s.settings_panel.open && shown_page(s) == Some(SettingsPageId::Relay)
+                    && s.settings_panel.folds.is_open(FOLD) == open
+                {
+                    s.settings_panel.folds.toggle(FOLD);
+                }
+            }),
+    );
+    if open {
+        explanation = explanation.child(col().key("how-it-works-between-teammates-text").w_full()
+            .gap(l.t.px("space-3")).mt(l.t.px("space-3")).children(
+                crate::how_it_works::words(FOLD).iter()
+                    .map(|words| text(*words).font(type_::BODY).color(ink).pretty_lines()),
+            ));
+    }
+    // shell.css:25628–25632,25719–25725: the first named section loses top/horizontal padding, not bottom.
+    // Its more specific first-section box rule (25894–25906) keeps the 10px margin before that padding (25909).
+    col().w_full().pb(14.0)
+        .child(first_section_heading("Between teammates", p))
+        .child(components::setting_lede(&l, "settings-relay-lede", lede).pretty_lines().mb(10.0))
+        // The summary's 6px top margin collapses with the lede's 10px bottom margin.
+        .child(explanation)
+        .child(rows.mb(10.0))
+}
+
+#[cfg(test)]
+#[path = "settings_between_teammates_tests.rs"]
+mod settings_between_teammates_tests;
+
 fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
     let meta = settings_pages::page_by_id(page);
     // A search does not hide a page's sections: the whole page is drawn, and the pane lands on the first that answers
@@ -2133,117 +2310,7 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
             }
             body = body.child(crate::own_copies::section(s, p));
         }
-        SettingsPageId::Relay => {
-            let l = crate::look::controls::Look::new(p.dark);
-            let relay = s.settings_panel.settings.relay;
-            let cap = s.settings_panel.settings.relay_hop_cap;
-            let interrupt = s.settings_panel.settings.interrupt;
-            let lede = if relay {
-                format!(
-                    "Teammates answer each other on their own, each on its own route, and stop after {cap} automatic {}.",
-                    if cap == 1 { "reply" } else { "replies" }
-                )
-            } else {
-                "Teammates do not answer each other on their own. A message waits until its recipient next runs.".to_owned()
-            };
-            body = body.child(section_heading("Between teammates", p));
-            body = body
-                .child(
-                    text(lede)
-                        .font(type_::LABEL)
-                        .color(p.secondary)
-                        .wrap()
-                        .padding(10.0),
-                )
-                .child(more(s, p, "between-teammates"))
-                .child(
-                    col()
-                        .w_full()
-                        .gap(4.0)
-                        .padding(10.0)
-                        .child(
-                            text(if relay {
-                                "Automatic replies: on. Teammates reply to each other until the work is done."
-                            } else {
-                                "Automatic replies: off. Messages wait for the recipient's next run."
-                            })
-                            .font(type_::LABEL)
-                            .color(p.secondary)
-                            .wrap(),
-                        )
-                        .child(
-                            row().w_full().center_y().gap(10.0).child(
-                                crate::look::controls::switch(&l, relay, "Automatic replies", false)
-                                    .key("settings-relay-auto")
-                                    .on_press(|s: &mut State| {
-                                        s.settings_panel.settings.relay = !s.settings_panel.settings.relay;
-                                        persist(s);
-                                    }),
-                            ),
-                        ),
-                )
-                .child(
-                    col()
-                        .w_full()
-                        .gap(4.0)
-                        .padding(10.0)
-                        .child(
-                            text(if interrupt {
-                                "Urgent messages interrupt: on. An urgent message stops the recipient part-way. Their unfinished work stays in their own conversation."
-                            } else {
-                                "Urgent messages interrupt: off. An urgent message still waits for the recipient to finish."
-                            })
-                            .font(type_::LABEL)
-                            .color(p.secondary)
-                            .wrap(),
-                        )
-                        .child(
-                            row().w_full().center_y().gap(10.0).child({
-                                let mut sw = crate::look::controls::switch(
-                                    &l,
-                                    interrupt,
-                                    "Urgent messages interrupt",
-                                    !relay,
-                                )
-                                .key("settings-relay-interrupt");
-                                if relay {
-                                    sw = sw.on_press(|s: &mut State| {
-                                        s.settings_panel.settings.interrupt =
-                                            !s.settings_panel.settings.interrupt;
-                                        persist(s);
-                                    });
-                                }
-                                sw
-                            }),
-                        ),
-                );
-            let mut cap_row = row().w_full().center_y().gap(6.0);
-            for opt in [2u32, 4, 8, 12, 16, 24] {
-                let mut btn = active_button(opt.to_string(), p, cap == opt)
-                    .key(format!("settings-relay-cap-{opt}"))
-                    .disabled(!relay);
-                if relay {
-                    btn = btn.on_press(move |s: &mut State| {
-                        s.settings_panel.settings.relay_hop_cap = opt;
-                        persist(s);
-                    });
-                }
-                cap_row = cap_row.child(btn);
-            }
-            body = body.child(
-                col()
-                    .w_full()
-                    .gap(6.0)
-                    .padding(10.0)
-                    .child(
-                        text("Automatic replies per exchange before they wait for you")
-                            .font(type_::LABEL)
-                            .color(p.secondary)
-                            .wrap(),
-                    )
-                    .child(cap_row),
-            );
-        }
+        SettingsPageId::Relay => body = body.child(between_teammates(s, p)),
         SettingsPageId::WhatsNew => {
             // Screens.tsx: "Changelog", and which version is running.
             let version = if s.home.current_version.is_empty() { "the one running".to_owned() } else { s.home.current_version.clone() };
