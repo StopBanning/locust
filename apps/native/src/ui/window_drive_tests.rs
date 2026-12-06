@@ -1812,7 +1812,10 @@ fn own_copy_is_turned_on_in_the_card_and_a_copy_is_removed_only_after_its_change
     // A copy with uncommitted work: Remove names the changes; only then can it go, branch kept.
     let tree = locust_core::worktrees::Manager::new(&work).ensure("tm_codec", "Codec", None).unwrap();
     std::fs::write(tree.join("draft.md"), "not committed\n").unwrap();
-    rt.update(|s, _| {
+    // Settings shows the window's open project, not a teammate's own folder (Screens.tsx:2110-2154).
+    let project_path = work.to_string_lossy().into_owned();
+    rt.update(move |s, _| {
+        s.home.folder_path = Some(project_path);
         crate::settings_panel::open(s);
         s.settings_panel.page = crate::settings_pages::SettingsPageId::from_str("workspace");
     });
