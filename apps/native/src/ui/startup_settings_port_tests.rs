@@ -4,7 +4,7 @@ use crate::settings_pages::{SettingsPageId, page_by_id};
 use rune::{ElementInfo, Env, FontSmoothing, Runtime};
 
 fn window(mut state: State, dark: bool, smoothing: FontSmoothing) -> Runtime<State> {
-    state.settings_panel.open = true;
+    crate::pages::show(&mut state, crate::pages::Page::Settings);
     state.settings_panel.page = Some(SettingsPageId::App);
     let _family = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
     let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);

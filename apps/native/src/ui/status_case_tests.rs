@@ -206,7 +206,7 @@ fn missions_status_window(
     filter: &str,
 ) -> rune::Runtime<State> {
     let mut s = State::default();
-    s.missions.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Missions);
     s.missions.filter = filter.into();
     for (id, parent, at) in [
         ("m_earlier", None, "2026-11-03T10:00:00Z"),

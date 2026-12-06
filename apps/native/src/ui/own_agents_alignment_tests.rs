@@ -7,7 +7,7 @@ use rune::{ElementInfo, Env, FontSmoothing, Runtime};
 fn settings(dark: bool, smoothing: FontSmoothing) -> Runtime<State> {
     let mut s = State::default();
     s.appearance = Some(dark);
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Runtimes);
     s.own_agents.agents = Some(vec![AcpAgent {
         id: "acp_goose".into(), name: "Goose".into(), command_line: "goose acp".into(), answer: None, tested_at: None,

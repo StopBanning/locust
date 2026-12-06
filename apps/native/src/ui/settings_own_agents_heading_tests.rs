@@ -10,7 +10,7 @@ fn your_own_agents_is_a_settings_section_heading_not_a_second_page_title() {
     for dark in [true, false] {
         for smoothing in [rune::FontSmoothing::Off, rune::FontSmoothing::On] {
             let mut s = State::default();
-            s.settings_panel.open = true;
+            crate::pages::show(&mut s, crate::pages::Page::Settings);
             s.settings_panel.page = Some(SettingsPageId::Runtimes);
             let mut fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
             fonts.set_font_smoothing(smoothing);

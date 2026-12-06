@@ -19,7 +19,7 @@ fn line_px(selector: &str, property: &str) -> f32 {
 
 fn settings(on: bool) -> Runtime<State> {
     let mut s = State::default();
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(SettingsPageId::App);
     s.remote_mcp = Some(RemoteMcpState {
         enabled: on,

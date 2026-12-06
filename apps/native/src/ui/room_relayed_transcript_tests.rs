@@ -131,6 +131,7 @@ fn room_snapshot_loads_relayed_reply_transcripts_across_peer_links() {
 
     s.rooms.rooms = snap.rooms;
     s.rooms.transcripts = snap.transcripts;
+    crate::pages::show(&mut s, crate::pages::Page::Rooms);
     s.rooms.active = RoomView::Room(room.room_id);
     let mut rt = Runtime::new(
         s,

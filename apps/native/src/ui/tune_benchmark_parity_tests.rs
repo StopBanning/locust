@@ -66,6 +66,7 @@ fn state(setups: bool, again: bool) -> State {
     s.demo = true;
     crate::team_scene(&mut s);
     s.teammates[0].id = "tm_wren".into();
+    crate::pages::show(&mut s, crate::pages::Page::Compare);
     s.compare.active_id = Some("first".into());
     s.compare.compares = vec![sample(
         "first",

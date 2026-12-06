@@ -22,7 +22,7 @@ fn fixture(s: &State, _: &mut Cx<State>) -> El {
 
 pub(super) fn window(seed: impl FnOnce(&mut State)) -> rune::Runtime<State> {
     let mut s = State::default();
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::App);
     s.settings_panel.search.text = "Chat apps".into();
     seed(&mut s);

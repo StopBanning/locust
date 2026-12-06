@@ -42,8 +42,8 @@ fn panel(diffs: &[&str]) -> rune::Runtime<State> {
         after_tip_deadline: None,
         backoff: 0.0,
     });
+    crate::pages::show(&mut s, crate::pages::Page::Changes);
     s.changes = Panel {
-        open: true,
         folder,
         diff: Some(Ok(changes::Folder { base: "main".into(), branch: "feature".into(), showing: "all".into(), files: changes::parse(CHANGED), ..changes::Folder::default() })),
         ..Panel::default()

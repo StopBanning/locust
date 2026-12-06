@@ -230,7 +230,7 @@ fn board() -> Runtime<State> {
     s.teammates = vec![Teammate { id: "tm_wren".into(), name: "Wren".into(), role: "Code".into(), runtime: Some("claude".into()), model: None, account: None, busy: false, runs_in: "ask".into(), folder: None }];
     let ago = (chrono::Utc::now() - chrono::Duration::minutes(30)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     s.recent = vec![ConversationRow { id: "ended".into(), teammate: "Wren".into(), title: "Write the brief".into(), started_by: "the person".into(), state: "completed".into(), updated: ago }];
-    s.home.board_open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Board);
     let mut rt = Runtime::new(s, |s, _| board_view(s, &Palette::new(true)), (1400.0, 1400.0), Env::new(true, 1.0));
     rt.frame(0.0);
     rt

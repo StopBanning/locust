@@ -16,7 +16,7 @@ fn settings(profile: &Profile, platform: &'static str) -> Runtime<State> {
     let mut s = State::default();
     s.data = Some(store);
     s.settings_panel.voice.platform = Some(platform);
-    crate::pages::close_all(&mut s);
+    crate::pages::show(&mut s, crate::pages::Page::Conversation);
     crate::settings_panel::open(&mut s);
     s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::App);
     let mut rt = Runtime::new(s, crate::view, (1200.0, 2800.0), Env::new(true, 1.0));

@@ -12,7 +12,7 @@ fn shown(a: usize, d: usize, dark: bool) -> Vec<ElementInfo> {
     }
     // The panel's header is the real call site. Keep the file folded to read the header on its own.
     let mut state = State::default();
-    state.changes.open = true;
+    crate::pages::show(&mut state, crate::pages::Page::Changes);
     state.changes.diff = Some(Ok(changes::Folder { files: changes::parse(&patch), ..Default::default() }));
     state.changes.folded.insert(0);
     let draw: fn(&State, &mut Cx<State>) -> El = if dark {
@@ -89,7 +89,7 @@ fn line_counts_draws_the_branch_in_13_point_mono_and_the_two_file_counts_in_11()
     assert!(rule(".lc-changes__filecount").contains("font-size: 11px"));
     assert!(rule(".lc-changes__treecount").contains("font-size: 11px"));
     let mut state = State::default();
-    state.changes.open = true;
+    crate::pages::show(&mut state, crate::pages::Page::Changes);
     state.changes.files = true;
     state.changes.diff = Some(Ok(changes::Folder {
         files: changes::parse("--- a/src/x.ts\n+++ b/src/x.ts\n@@ -1 +1 @@\n-before\n+after\n"),

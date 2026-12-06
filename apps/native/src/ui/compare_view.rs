@@ -780,6 +780,7 @@ fn launch_compare(
         }
     }
 
+    crate::pages::show(s, crate::pages::Page::Compare);
     s.compare.active_id = Some(current.compare_id.clone());
     s.compare.loaded = false;
     reload_compares(s);
@@ -2745,6 +2746,9 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             crate::look::controls::button(&l, words, crate::look::controls::Tone::Neutral, false)
                 .key("compare-back")
                 .on_press(move |s: &mut State| {
+                    if origin.is_none() {
+                        crate::pages::show(s, crate::pages::Page::Conversation);
+                    }
                     s.compare.active_id = origin.clone();
                 }),
         );
@@ -4714,6 +4718,7 @@ mod tests {
 
         let mut s = State::default();
         s.data = Some(store.clone());
+        crate::pages::show(&mut s, crate::pages::Page::Compare);
         s.compare.active_id = Some(cmp.compare_id.clone());
         keep_column(&mut s, CompareSlotId::A);
         let saved = cmp_store.get(&cmp.compare_id).unwrap().unwrap();

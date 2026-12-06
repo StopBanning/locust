@@ -167,7 +167,7 @@ const STOP_LABEL: &str = "Stop asking before connector calls";
 const FOLD_KEY: &str = "connectors";
 
 fn pane_open(s: &State) -> bool {
-    s.settings_panel.open
+    crate::pages::is(s, crate::pages::Page::Settings)
         && crate::settings_panel::shown_page(s) == Some(crate::settings_pages::SettingsPageId::Connectors)
 }
 

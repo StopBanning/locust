@@ -154,6 +154,7 @@ fn window(keep_b_already: bool) -> (Dirs, Store, String, Runtime<State>) {
         let said = ledger::Item::Assistant { item_id: "a1".into(), text: "2, 3, 5.".into(), r#final: true };
         s.compare.snapshots.insert(mission.into(), ledger::Snapshot { tip: mission.into(), items: vec![said], ..Default::default() });
     }
+    crate::pages::show(&mut s, crate::pages::Page::Compare);
     s.compare.active_id = Some(cmp.compare_id.clone());
     crate::compare_view::reload_compares(&mut s);
     let mut rt = Runtime::new(s, crate::view, (1400.0, 900.0), Env::new(true, 1.0));

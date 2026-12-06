@@ -28,7 +28,7 @@ fn fix(with_roles: bool) -> RoutineImportPreview {
 fn editor(team: Vec<Teammate>, preview: &RoutineImportPreview) -> Vec<rune::ElementInfo> {
     let mut s = State::default();
     s.teammates = team;
-    s.routines.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Routines);
     open_chain_draft(&mut s, preview);
     let mut rt = rune::Runtime::new(s, |s, _| view(s, &Palette::new(true)), (1100.0, 2400.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
@@ -85,7 +85,7 @@ fn one_teammate_keeps_the_checker() {
 fn one_teammate_on_a_plain_routine_has_no_choice() {
     let mut s = State::default();
     s.teammates = vec![mate("tm_wren", "Wren", "Code & Migrations")];
-    s.routines.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Routines);
     edit(&mut s, json!({"name": "n", "steps": ["a", "b"], "teammateId": "tm_wren", "handOffs": [{}, {}]}));
     let mut rt = rune::Runtime::new(s, |s, _| view(s, &Palette::new(true)), (1100.0, 2400.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
@@ -96,7 +96,7 @@ fn one_teammate_on_a_plain_routine_has_no_choice() {
 fn use_template_opens_a_chain_in_the_editor_and_a_plain_one_in_the_preview() {
     let mut s = State::default();
     s.teammates = three();
-    s.routines.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Routines);
     s.routines.templates_open = true;
     let mut rt = rune::Runtime::new(s, |s, _| view(s, &Palette::new(true)), (1100.0, 4000.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);

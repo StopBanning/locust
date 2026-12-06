@@ -61,7 +61,9 @@ pub(super) fn view(s: &State, p: &Palette, boot: &BootView) -> El {
 }
 
 fn skip(s: &mut State) {
-    s.home.boot_open = false;
+    if crate::pages::is(s, crate::pages::Page::Boot) {
+        crate::pages::show(s, crate::pages::Page::Conversation);
+    }
 }
 
 fn moving_tube(reduced_motion: bool, phase: BootPhase) -> bool {

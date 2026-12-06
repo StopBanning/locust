@@ -13,7 +13,7 @@ fn draw(s: &State, _: &mut Cx<State>) -> El {
 fn window(smoothing: rune::FontSmoothing) -> Runtime<State> {
     let mut s = State::default();
     s.appearance = Some(true);
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(SettingsPageId::Appearance);
     s.settings_panel.theme = ThemeChoice::Dark;
     s.settings_panel.settings.terminal_faces = true;
@@ -186,6 +186,6 @@ fn open_memory_in_settings_opens_the_memory_page_not_team() {
     rt.update(|s, _| s.settings_panel.page = Some(SettingsPageId::Memory));
     rt.frame(0.1);
     press(&mut rt, "open-memory-from-settings");
-    assert!(rt.state.people_panel.open, "the people page opens");
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Team), "the people page opens");
     assert!(rt.state.people_panel.memory_tab && rt.state.people_panel.tab == 1, "on Memory, not Team");
 }

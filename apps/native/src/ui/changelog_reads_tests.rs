@@ -9,7 +9,7 @@ const FILE: &str = "# Changelog\n\nWhat changed in each build, written for someo
 /// Settings > What's new with `file` as the notes, as `settings_panel::open` loads them: every drawn word, in order.
 fn whats_new_words(file: &str) -> Vec<String> {
     let mut s = State::default();
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::WhatsNew);
     s.home.changelog = changelog::entries(file);
     s.home.changelog_shown = changelog::WHATS_NEW_PAGE;
@@ -139,7 +139,7 @@ fn after_refresh(seen: Option<&str>) -> (Panel, Vec<String>) {
         splash_open: s.home.splash_open,
         ..Panel::default()
     };
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::WhatsNew);
     let mut rt = Runtime::new(s, crate::view, (1200.0, 3000.0), Env::new(true, 1.0));
     rt.frame(0.0);

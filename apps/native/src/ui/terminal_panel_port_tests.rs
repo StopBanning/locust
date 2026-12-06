@@ -89,8 +89,8 @@ fn opening_or_hiding_the_terminal_returns_to_the_workroom_and_closes_every_compe
     for opening in [true, false] {
         let mut s = State::default();
         s.terminal.open = !opening;
-        s.settings_panel.open = true;
-        s.changes.open = true;
+        crate::pages::show(&mut s, crate::pages::Page::Settings);
+        crate::pages::show(&mut s, crate::pages::Page::Changes);
         s.inspector_open = true;
         s.cloud.open = true;
         s.background_runs.open = true;
@@ -101,7 +101,7 @@ fn opening_or_hiding_the_terminal_returns_to_the_workroom_and_closes_every_compe
         rt.frame(0.016);
         let s = &rt.state;
         assert_eq!(s.terminal.open, opening);
-        assert!(!s.settings_panel.open && !s.changes.open, "the workroom is back (opening: {opening})");
+        assert!(!crate::pages::is(&s, crate::pages::Page::Settings) && !crate::pages::is(&s, crate::pages::Page::Changes), "the workroom is back (opening: {opening})");
         assert!(!s.inspector_open && !s.cloud.open && !s.background_runs.open, "the panes beside close (opening: {opening})");
         assert!(s.review.is_none() && s.beside.is_none() && s.file_view.is_none() && s.side_chat.is_none());
         assert!(!crate::invariants::lock(&s.browser.host).open, "the browser panel closes (opening: {opening})");

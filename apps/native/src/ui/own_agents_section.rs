@@ -121,7 +121,7 @@ fn meta(agent: &AcpAgent) -> String {
 /// Whether the section is on screen: the AI agents page is shown, and a search draws the whole page (Screens.tsx:2831,
 /// `shownPage === 'runtimes'` alone).
 fn shown(s: &State) -> bool {
-    s.settings_panel.open && shown_page(s) == Some(crate::settings_pages::SettingsPageId::Runtimes)
+    crate::pages::is(s, crate::pages::Page::Settings) && shown_page(s) == Some(crate::settings_pages::SettingsPageId::Runtimes)
 }
 
 /// Reads the list once the page is up, takes a Test's or an Add's answer, and forgets the list when Settings closes so

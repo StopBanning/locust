@@ -103,6 +103,7 @@ fn judged_screen() -> Vec<(f32, String)> {
         settled: false,
         point_drafts: vec![],
     }];
+    crate::pages::show(&mut s, crate::pages::Page::Compare);
     s.compare.active_id = Some("cmp_1".into());
     s.compare.loaded = true;
     let mut rt = Runtime::new(s, |s: &State, _: &mut Cx<State>| super::view(s, &Palette::new(true)), (1400.0, 3000.0), Env::new(true, 1.0));

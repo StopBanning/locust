@@ -157,16 +157,16 @@ pub(super) fn handle_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         || s.rename_id.is_some()
         || s.palette_open
         || s.find_open
-        || s.settings_panel.open
-        || s.people_panel.open
+        || crate::pages::is(s, crate::pages::Page::Settings)
+        || crate::pages::is(s, crate::pages::Page::Team)
         || s.usage_panel.open
         || s.keyboard_sheet.open
         || s.save_record.open
         || s.import_dialog.open
         || s.home.splash_open
-        || s.home.boot_open
-        || s.home.board_open
-        || s.home.home_open
+        || crate::pages::is(s, crate::pages::Page::Boot)
+        || crate::pages::is(s, crate::pages::Page::Board)
+        || crate::pages::is(s, crate::pages::Page::Home)
         || s.pending_approval.is_some()
     {
         return false;

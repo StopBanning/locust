@@ -60,12 +60,12 @@ fn anything_it_cannot_show_whole_opens_the_conversation() {
     // Review opens that conversation.
     let review = rt.elements().into_iter().find(|e| e.text.as_deref() == Some("Review")).unwrap();
     let (x, y) = (review.rect[0] + review.rect[2] / 2.0, review.rect[1] + review.rect[3] / 2.0);
-    rt.state.home.board_open = true;
+    crate::pages::show(&mut rt.state, crate::pages::Page::Board);
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(0.05);
     assert_eq!(rt.state.opening_conversation.as_deref(), Some("m_edit"));
-    assert!(!rt.state.home.board_open);
+    assert!(!crate::pages::is(&rt.state, crate::pages::Page::Board));
 }
 
 #[test]

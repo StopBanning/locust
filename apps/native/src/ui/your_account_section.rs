@@ -560,7 +560,7 @@ mod tests {
 
     fn render(status: YourAccountStatus, code: Option<&str>) -> Vec<ElementInfo> {
         let mut s = State::default();
-        s.settings_panel.open = true;
+        crate::pages::show(&mut s, crate::pages::Page::Settings);
         s.settings_panel.page = Some(SettingsPageId::App);
         s.settings_panel.account.status = status;
         s.settings_panel.account.code = code.map(str::to_owned);

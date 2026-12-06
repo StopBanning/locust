@@ -60,7 +60,7 @@ fn saves_the_route_of_the_teammate_the_person_named_in_the_dialog() {
     let mut s = State::default();
     crate::scenes::team_scene(&mut s);
     s.data = Some(store.clone());
-    s.routines.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Routines);
     s.routines.file = crate::routines::list(&store).unwrap();
     // Its row names a runtime, not a teammate: nobody owns it.
     s.recent = vec![ConversationRow { id: "m1".into(), teammate: "Codex CLI".into(), title: "Tidy the notes".into(), started_by: "ledger".into(),

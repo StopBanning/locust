@@ -7,16 +7,7 @@ use locust_core::compare::RerunStep;
 use locust_core::ledger::duration_text;
 
 pub(super) fn open(s: &mut State) {
-    crate::room_screen::close(s);
-    s.benchmarks_open = true;
-    s.compare.active_id = None;
-    s.home.home_open = false;
-    s.home.board_open = false;
-    s.home.boot_open = false;
-    s.people_panel.open = false;
-    s.settings_panel.open = false;
-    s.routines.open = false;
-    s.changes.open = false;
+    crate::pages::show(s, crate::pages::Page::Benchmarks);
 }
 
 pub(super) fn view(s: &State, p: &Palette) -> El {
@@ -257,7 +248,7 @@ fn render_row(s: &State, entry: &BenchmarkEntry, now_ms: i64, first: bool, l: &c
 
 /// App.tsx openBenchmark: select the kept answer's latest mission, or the first mission, then open the comparison.
 fn open_comparison(s: &mut State, cid: &str, tx: &mut Tx) {
-    if !s.benchmarks_open {
+    if !crate::pages::is(s, crate::pages::Page::Benchmarks) {
         return;
     }
     let Some(origin) = s.compare.compares.iter().find(|c| c.compare_id == cid && c.rerun_of.is_none() && !c.reruns.is_empty())

@@ -45,7 +45,7 @@ fn screen(routines: Vec<Value>, teammate_folder: Option<&std::path::Path>) -> St
     let mut s = State::default();
     crate::scenes::team_scene(&mut s);
     s.teammates[0].folder = teammate_folder.map(|p| p.to_string_lossy().into_owned());
-    s.routines.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Routines);
     s.routines.file = json!({"schemaVersion": 1, "routines": routines});
     s
 }

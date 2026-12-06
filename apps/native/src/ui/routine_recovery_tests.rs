@@ -150,7 +150,7 @@ fn recovery_shelf(held: Value) -> Runtime<State> {
     let mut state = State::default();
     crate::scenes::team_scene(&mut state);
     state.teammates[0].id = "tm_one".to_owned();
-    state.routines.open = true;
+    crate::pages::show(&mut state, crate::pages::Page::Routines);
     state.routines.file = json!({"schemaVersion": 1, "routines": [held]});
     let mut rt = Runtime::new(state, crate::view, (1000.0, 1800.0), Env::new(true, 1.0));
     rt.frame(0.0);

@@ -47,7 +47,7 @@ fn settings_sections_render_fixture() {
                 "answer": { "agentName": "goose", "version": "1.2.3" }
             }] });
             std::fs::write(store.root().join(ACP_AGENTS_FILE), value.to_string()).unwrap();
-            s.settings_panel.open = true;
+            crate::pages::show(&mut s, crate::pages::Page::Settings);
             s.settings_panel.page = Some(SettingsPageId::Runtimes);
             crate::settings_panel::own_agents_section::poll(&mut s);
             (SettingsPageId::Runtimes, "acp-agents".to_owned())
@@ -83,7 +83,7 @@ fn settings_sections_render_fixture() {
     s.demo = true;
     s.browser.initialized = true;
     s.appearance = Some(theme == "dark");
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(page);
     s.settings_panel.voice.platform = Some("linux");
     let spec = rune::tooling::AppSpec {

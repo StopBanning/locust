@@ -11,7 +11,7 @@ fn window(s: State, height: f32) -> Runtime<State> {
 
 fn settings() -> Runtime<State> {
     let mut s = State::default();
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::WhatsNew);
     s.home.changelog = changelog::entries(
         &(0..17).map(|n| format!("## 0.{}.0 - 2026-09-23\n\n### New\n\n- Change {n}.\n", 281 - n))
@@ -24,7 +24,7 @@ fn settings() -> Runtime<State> {
 
 fn splash() -> Runtime<State> {
     let mut s = State::default();
-    s.home.home_open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Home);
     s.home.current_version = "0.281.0".into();
     s.home.splash_open = true;
     s.home.splash_entries = changelog::entries("## 0.281.0 - 2026-09-23\n\n### New\n\n- Every version.\n");
@@ -111,7 +111,7 @@ fn got_it_dismisses_the_splash_without_opening_settings() {
     let mut rt = splash();
     press(&mut rt, "whats-new-got-it");
     assert!(!rt.state.home.splash_open);
-    assert!(!rt.state.settings_panel.open);
+    assert!(!crate::pages::is(&rt.state, crate::pages::Page::Settings));
 }
 
 #[test]
@@ -120,6 +120,6 @@ fn seeing_every_version_closes_the_splash_and_opens_its_settings_page() {
     let mut rt = splash();
     press(&mut rt, "whats-new-all");
     assert!(!rt.state.home.splash_open);
-    assert!(rt.state.settings_panel.open);
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Settings));
     assert_eq!(rt.state.settings_panel.page, Some(crate::settings_pages::SettingsPageId::WhatsNew));
 }

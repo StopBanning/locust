@@ -319,7 +319,7 @@ pub(super) fn run_palette_action(s: &mut State, id: &str, tx: &mut Tx) {
     s.palette_open = false;
     match id {
         // App.tsx:11445 `setScreen('workroom')`: whatever screen is open closes and the conversation is in front.
-        "back" => crate::pages::close_all(s),
+        "back" => crate::pages::show(s, crate::pages::Page::Conversation),
         "save-record" => {
             if let Some(mission_id) = crate::active_record_mission_id(s) {
                 crate::save_record::open(s, mission_id);

@@ -100,7 +100,8 @@ pub(super) fn room_row(s: &State, p: &Palette, room: &PublicRoom, answers: &[&Si
         .iter()
         .filter_map(|id| s.teammates.iter().find(|mate| &mate.id == id).map(|mate| mate.name.as_str()))
         .collect();
-    let here = matches!(&s.rooms.active, crate::room_screen::RoomView::Room(id) if id == &room.room_id);
+    let here = crate::pages::is(s, crate::pages::Page::Rooms)
+        && matches!(&s.rooms.active, crate::room_screen::RoomView::Room(id) if id == &room.room_id);
     let rid = room.room_id.clone();
     let name = if running {
         crate::working_shimmer::title(&room.name, l.c("text-primary"), s.reduced_motion.get(), s.frame_clock)

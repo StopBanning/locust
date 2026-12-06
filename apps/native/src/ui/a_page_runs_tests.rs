@@ -151,6 +151,7 @@ fn stays_folded_in_a_comparisons_cell_whose_page_runs_above_it() {
     let mut s = state(&folder);
     s.data = Some(store);
     s.compare.compares = vec![compare_record("cmp_cell1", Some(ChangesIn::Copy), None)];
+    crate::pages::show(&mut s, crate::pages::Page::Compare);
     s.compare.active_id = Some("cmp_cell1".into());
     s.compare.loaded = true;
     let mut items = turn(&[("index.html", PAGE)]);
@@ -343,6 +344,7 @@ fn comparison_copy_page_loads_and_serves_through_host_read_preview() {
     let mut s = state(&folder);
     s.data = Some(store);
     s.compare.compares = vec![compare_record("cmp_page1", Some(ChangesIn::Copy), None)];
+    crate::pages::show(&mut s, crate::pages::Page::Compare);
     s.compare.active_id = Some("cmp_page1".into());
     s.compare.loaded = true;
 
@@ -375,6 +377,7 @@ fn comparison_worktree_from_home_folder_and_kept_column_serve_while_discarded_co
     s.data = Some(store.clone());
     s.home.folder_path = Some(folder.to_string_lossy().into_owned());
     s.compare.compares = vec![compare_record("cmp_page2", None, None)];
+    crate::pages::show(&mut s, crate::pages::Page::Compare);
     s.compare.active_id = Some("cmp_page2".into());
     s.compare.loaded = true;
 

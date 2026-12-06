@@ -463,8 +463,10 @@ pub(super) fn close(s: &mut State) {
 
 /// Open the Rooms list view cleanly.
 pub(super) fn open_list(s: &mut State) {
-    clear_other_panels(s);
-    s.rooms.active = RoomView::List;
+    crate::pages::show(s, crate::pages::Page::Rooms);
+    if s.rooms.active == RoomView::None {
+        s.rooms.active = RoomView::List;
+    }
     s.rooms.menu_open = false;
     s.rooms.confirming_remove = false;
     s.rooms.renaming = false;
@@ -473,7 +475,7 @@ pub(super) fn open_list(s: &mut State) {
 
 /// Open the Create room screen cleanly.
 pub(super) fn open_new(s: &mut State) {
-    clear_other_panels(s);
+    crate::pages::show(s, crate::pages::Page::Rooms);
     s.rooms.active = RoomView::New;
     s.rooms.create_name.replace_text("");
     s.rooms.create_picks.clear();
@@ -485,7 +487,7 @@ pub(super) fn open_new(s: &mut State) {
 
 /// Open a specific room by ID cleanly.
 pub(super) fn open_room(s: &mut State, room_id: String) {
-    clear_other_panels(s);
+    crate::pages::show(s, crate::pages::Page::Rooms);
     s.rooms.active = RoomView::Room(room_id);
     s.rooms.menu_open = false;
     s.rooms.confirming_remove = false;
@@ -496,21 +498,9 @@ pub(super) fn open_room(s: &mut State, room_id: String) {
     refresh(s);
 }
 
-fn clear_other_panels(s: &mut State) {
-    s.benchmarks_open = false;
-    s.compare.active_id = None;
-    s.home.home_open = false;
-    s.home.board_open = false;
-    s.home.boot_open = false;
-    s.people_panel.open = false;
-    s.settings_panel.open = false;
-    s.routines.open = false;
-    s.changes.open = false;
-}
-
 /// Handle Escape while a Room screen is active. Returns true if it closed a menu or edit state.
 pub(super) fn handle_escape(s: &mut State) -> bool {
-    if s.rooms.active == RoomView::None {
+    if !crate::pages::is(s, crate::pages::Page::Rooms) {
         return false;
     }
     if s.rooms.open_task_menu.is_some() || s.rooms.assigning_task.is_some() {
@@ -699,7 +689,11 @@ fn apply_snapshot(s: &mut State, snap: RoomsSnapshot) {
     if let RoomView::Room(id) = &s.rooms.active
         && !s.rooms.rooms.iter().any(|r| &r.room_id == id)
     {
-        s.rooms.active = RoomView::None;
+        if crate::pages::is(s, crate::pages::Page::Rooms) {
+            crate::pages::show(s, crate::pages::Page::Conversation);
+        } else {
+            s.rooms.active = RoomView::None;
+        }
     }
 }
 
@@ -761,11 +755,12 @@ fn poll_at(s: &mut State, tx: &mut Tx, now_ms: i64) -> bool {
         changed = true;
         match res {
             Ok(RoomActionOutcome::Created { room, snapshot }) => {
+                // The result selects the room without taking the current page away from the user.
+                s.rooms.active = RoomView::Room(room.room_id);
                 apply_snapshot(s, snapshot);
                 s.rooms.create_error = None;
                 s.rooms.create_name.replace_text("");
                 s.rooms.create_picks.clear();
-                s.rooms.active = RoomView::Room(room.room_id);
             }
             Ok(RoomActionOutcome::Renamed { snapshot }) => {
                 apply_snapshot(s, snapshot);
@@ -776,7 +771,11 @@ fn poll_at(s: &mut State, tx: &mut Tx, now_ms: i64) -> bool {
                 apply_snapshot(s, snapshot);
                 s.rooms.menu_open = false;
                 s.rooms.confirming_remove = false;
-                s.rooms.active = RoomView::None;
+                if crate::pages::is(s, crate::pages::Page::Rooms) {
+                    crate::pages::show(s, crate::pages::Page::Conversation);
+                } else {
+                    s.rooms.active = RoomView::None;
+                }
             }
             Ok(RoomActionOutcome::Posted { outcome, snapshot }) => {
                 apply_snapshot(s, snapshot);
@@ -804,7 +803,9 @@ fn poll_at(s: &mut State, tx: &mut Tx, now_ms: i64) -> bool {
         }
     }
 
-    let viewing_live = if let RoomView::Room(id) = &s.rooms.active {
+    let viewing_live = if crate::pages::is(s, crate::pages::Page::Rooms)
+        && let RoomView::Room(id) = &s.rooms.active
+    {
         s.rooms.rooms.iter().find(|r| &r.room_id == id).is_some_and(|room| {
             s.relay_live.starting.is_some()
                 || room.posts.iter().any(|post| {
@@ -2594,6 +2595,60 @@ mod tests {
     use rune::{Env, Runtime};
     use std::collections::BTreeMap;
 
+    fn finish_creating_a_room(rt: &mut Runtime<State>) {
+        let room = PublicRoom {
+            room_id: "room_created".into(),
+            name: "Newly created room".into(),
+            teammate_ids: vec![],
+            created_at: "2026-12-04T09:00:00.000Z".into(),
+            posts: vec![],
+            tasks: vec![],
+        };
+        let (ready, result_ready) = std::sync::mpsc::channel();
+        rt.state.rooms.action_job.set_waker(std::sync::Arc::new(move || {
+            let _ = ready.send(());
+        }));
+        rt.state.rooms.action_job.request(room, |room| {
+            let snapshot = RoomsSnapshot {
+                rooms: vec![room.clone()],
+                readable: true,
+                ..RoomsSnapshot::default()
+            };
+            Ok(RoomActionOutcome::Created { room, snapshot })
+        });
+        result_ready.recv_timeout(Duration::from_secs(5)).expect("room job completed");
+        rt.update(|s, tx| {
+            assert!(poll_at(s, tx, 0));
+        });
+    }
+
+    fn room_creation_window() -> Runtime<State> {
+        let mut s = State::default();
+        open_new(&mut s);
+        Runtime::new(s, |_, _| col(), (800.0, 600.0), Env::new(true, 1.0))
+    }
+
+    // case: App.tsx makeRoom selects the created room while the Rooms screen stays open
+    #[test]
+    fn a_created_room_replaces_the_creation_form_on_rooms() {
+        let mut rt = room_creation_window();
+        finish_creating_a_room(&mut rt);
+        assert_eq!(crate::page_shown(&rt.state), crate::pages::Page::Rooms);
+        assert_eq!(rt.state.rooms.active, RoomView::Room("room_created".into()));
+    }
+
+    // case: App.tsx makeRoom remembers the created room without taking the current screen
+    #[test]
+    fn a_room_created_after_navigation_is_selected_the_next_time_rooms_opens() {
+        let mut rt = room_creation_window();
+        rt.update(|s, _| crate::home_panel::open_board(s));
+        finish_creating_a_room(&mut rt);
+        assert_eq!(crate::page_shown(&rt.state), crate::pages::Page::Board);
+        rt.update(|s, _| open_list(s));
+        assert_eq!(crate::page_shown(&rt.state), crate::pages::Page::Rooms);
+        assert_eq!(rt.state.rooms.active, RoomView::Room("room_created".into()));
+    }
+
     /// answer-state.test.ts: two seconds of silence is normal and forty-five alarming (measured), so twenty is past
     /// normal and short of the bad case.
     // case: comes from measured numbers, not a round one that felt right
@@ -2641,6 +2696,7 @@ mod tests {
     ) -> Runtime<State> {
         let mut s = State::default();
         s.teammates = roster;
+        crate::pages::show(&mut s, crate::pages::Page::Rooms);
         s.rooms.active = RoomView::Room(room.room_id.clone());
         s.rooms.rooms = vec![room];
         s.rooms.transcripts = transcripts;

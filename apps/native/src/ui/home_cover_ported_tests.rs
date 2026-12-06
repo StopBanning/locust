@@ -80,7 +80,7 @@ fn settle(rt: &mut Runtime<State>) {
 fn home(focused: bool, reduced: bool) -> Runtime<State> {
     let mut s = State::default();
     s.demo = true;
-    s.home.home_open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Home);
     s.settings_panel.agents = Some(Vec::new());
     s.settings_panel.settings.tube = "off".into();
     s.reduced_motion.set(reduced);

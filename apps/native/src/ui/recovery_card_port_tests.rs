@@ -250,7 +250,7 @@ fn a_press_cannot_resume_after_switching_conversations_or_opening_home() {
     assert_stale_press_ignored(|s| {
         s.ledger.as_mut().unwrap().conversation.conversation_id = Some("another_conversation".into());
     });
-    assert_stale_press_ignored(|s| s.home.home_open = true);
+    assert_stale_press_ignored(|s| crate::pages::show(s, crate::pages::Page::Home));
 }
 
 #[test]

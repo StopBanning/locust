@@ -52,7 +52,9 @@ pub(super) fn control(s: &State, p: &Palette) -> Option<El> {
         s.inspector_open = !s.inspector_open;
         if s.inspector_open {
             s.review = None;
-            s.changes.open = false;
+            if crate::pages::is(s, crate::pages::Page::Changes) {
+                crate::pages::show(s, crate::pages::Page::Conversation);
+            }
             s.terminal.open = false;
         }
     });

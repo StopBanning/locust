@@ -111,6 +111,7 @@ fn room_state(posts: Vec<RoomPost>, turns: Vec<TurnSpec>, cap: u32, starting: Op
         posts,
         tasks: Vec::new(),
     };
+    crate::pages::show(&mut s, crate::pages::Page::Rooms);
     s.rooms.active = RoomView::Room(room.room_id.clone());
     s.rooms.rooms = vec![room];
     for t in turns {

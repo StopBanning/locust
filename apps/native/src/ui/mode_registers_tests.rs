@@ -29,7 +29,7 @@ fn team() -> State {
         json!({"teammateId": id, "name": id, "role": "Engineer", "route": route})
     };
     let mut s = State::default();
-    s.people_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Team);
     s.people_panel.team = json!({"teammates": [
         mate("tm_ask", Some("ask")),
         mate("tm_plan", Some("plan")),

@@ -270,7 +270,9 @@ fn asking_for_accounts_during_a_write_is_not_lost_when_the_agent_page_closes() {
     wait_for_codex.recv().unwrap();
     finish_claude.recv().unwrap()(true);
     rt.update(|s, _| {
-        s.settings_panel.open = false;
+        if crate::pages::is(s, crate::pages::Page::Settings) {
+            crate::pages::show(s, crate::pages::Page::Conversation);
+        }
         reload(s);
         assert_eq!(s.agent_accounts.accounts.iter().find(|a| a.id == claude.id).unwrap().state, AccountState::Waiting);
     });

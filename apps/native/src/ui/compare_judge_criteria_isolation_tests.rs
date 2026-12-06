@@ -123,6 +123,7 @@ fn compare_ask_judge_does_not_inherit_another_comparisons_criteria() {
         .entry(first)
         .or_default()
         .replace_text("SECRET_FIRST_COMPARISON_POINT");
+    crate::pages::show(&mut s, crate::pages::Page::Compare);
     s.compare.active_id = Some(second.clone());
 
     ask_judge(&mut s);
