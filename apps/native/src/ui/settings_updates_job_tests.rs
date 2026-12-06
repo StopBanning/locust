@@ -241,3 +241,6 @@ fn settings_old_install_press_cannot_restart_once_a_check_is_pending() {
     assert!(!rt.state.settings_panel.update_installing);
     assert!(!element(&rt, "settings-update-install").focusable);
 }
+
+#[path = "settings_mac_download_tests.rs"]
+mod mac_download;
