@@ -2354,6 +2354,12 @@ fn running_version(s: &State) -> String {
 
 /// Beside "Settings" (Screens.tsx `ScreenHeader meta`): "Locust 0.882.0 · local only", with " · development build" in
 /// front of "local only" when it is not an installed build.
+/// Screens.tsx:2000 `build.packaged`: a debug build is a development one. A made-up scene draws an installed build,
+/// as Electron's reference capture does, so its picture compares like with like.
+fn development_build(s: &State) -> bool {
+    cfg!(debug_assertions) && !s.demo
+}
+
 pub(crate) fn settings_meta(version: &str, development: bool) -> String {
     format!("Locust {version}{} · local only", if development { " · development build" } else { "" })
 }
@@ -2383,7 +2389,7 @@ fn screen_header(s: &State, l: &crate::look::controls::Look) -> El {
     row().key("settings-header").w_full().h(60.0).px(l.t.px("space-7")).gap(l.t.px("space-5")).center_y()
         .fill(l.c("bg-chrome")).border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout()
         .child(text(SETTINGS_TITLE).key("settings-title").font(type_::SCREEN_HEADING).color(l.c("text-primary")))
-        .child(text(settings_meta(&running_version(s), cfg!(debug_assertions))).key("settings-meta")
+        .child(text(settings_meta(&running_version(s), development_build(s))).key("settings-meta")
             .font(type_::SCREEN_META).color(l.c("text-muted")))
 }
 
