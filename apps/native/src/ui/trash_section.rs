@@ -26,7 +26,7 @@ pub(super) fn reload(s: &mut State) {
 }
 
 fn privacy_open(s: &State) -> bool {
-    s.settings_panel.open && crate::settings_panel::shown_page(s) == Some(crate::settings_pages::SettingsPageId::Privacy)
+    crate::pages::is(s, crate::pages::Page::Settings) && crate::settings_panel::shown_page(s) == Some(crate::settings_pages::SettingsPageId::Privacy)
 }
 
 #[derive(Clone)]

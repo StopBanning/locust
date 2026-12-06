@@ -46,7 +46,9 @@ fn setup() -> TeammateSetup {
 
 fn state(open: Option<SetupCard>) -> State {
     let mut s = State::default();
-    s.home.home_open = false;
+    if crate::pages::is(&s, crate::pages::Page::Home) {
+        crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    }
     s.teammates.push(ada());
     s.selected = 0;
     s.conversations.insert(ID.into(), Conversation::default());

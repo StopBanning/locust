@@ -465,7 +465,7 @@ fn poll_updates(s: &mut State) -> bool {
     let Some(service) = s.agent_updates.service.clone() else {
         // A visible Settings section needs to repaint; other pages will draw the held note when opened.
         return decided_now
-            && s.settings_panel.open
+            && crate::pages::is(s, crate::pages::Page::Settings)
             && s.settings_panel.page == crate::settings_pages::SettingsPageId::from_str("runtimes")
             && s.settings_panel.agents.is_some();
     };
@@ -1337,7 +1337,7 @@ mod tests {
         let (wake, woke) = std::sync::mpsc::channel();
         s.limits_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
         crate::home_panel::open_home(&mut s);
-        assert!(s.home.home_open, "the Home press selects its page immediately");
+        assert!(crate::pages::is(&s, crate::pages::Page::Home), "the Home press selects its page immediately");
         assert!(s.limited_runtimes.is_empty(), "the Home press completed a quota ledger read on the window thread");
         s.settings_panel.agents = Some(vec![found_agent("antigravity", "Antigravity")]);
 

@@ -504,7 +504,9 @@ pub(super) fn section_at(
                     .label("Change its model")
                     .key("scout-setting-change-model")
                     .on_press(move |s: &mut State| {
-                        s.settings_panel.open = false;
+                        if crate::pages::is(s, crate::pages::Page::Settings) {
+                            crate::pages::show(s, crate::pages::Page::Conversation);
+                        }
                         crate::people_panel::open_edit(s, &tid);
                     }),
             );

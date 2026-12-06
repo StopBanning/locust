@@ -11,7 +11,7 @@ const SUMMARY_TEXT: &str = "how-it-works-chat-apps-text";
 fn fixture(dark: bool) -> State {
     let mut s = State::default();
     s.appearance = Some(dark);
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::App);
     s.settings_panel.search.text = "Chat apps".into();
     s.chat_apps.telegram = ChatAppSettings {
@@ -149,10 +149,12 @@ fn chat_apps_how_it_works_rejects_a_press_from_a_frame_that_was_left() {
         rt.frame(0.0);
     };
     // Navigation updates state before the old disclosure has been redrawn.
-    rt.state.settings_panel.open = false;
+    if crate::pages::is(&rt.state, crate::pages::Page::Settings) {
+        crate::pages::show(&mut rt.state, crate::pages::Page::Conversation);
+    }
     press(&mut rt);
     assert!(!rt.state.settings_panel.folds.is_open("chat-apps"));
-    rt.update(|s, _| s.settings_panel.open = true);
+    rt.update(|s, _| crate::pages::show(s, crate::pages::Page::Settings));
     rt.frame(0.0);
 
     rt.update(|s, _| s.chat_apps.clear_copied());

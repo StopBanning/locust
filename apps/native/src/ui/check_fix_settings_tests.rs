@@ -16,7 +16,7 @@ fn page(saved: &str, fix_tries: Option<u32>) -> Vec<ElementInfo> {
     if let Some(tries) = fix_tries {
         s.settings_panel.settings.check_fixes.insert(ws, tries);
     }
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(SettingsPageId::Workspace);
     let view = |s: &State, _: &mut Cx<State>| super::view(s, &Palette::new(true));
     let mut rt = Runtime::new(s, view, (1200.0, 4000.0), Env::new(true, 1.0));
@@ -55,12 +55,13 @@ fn when_on_says_how_many_fixes_at_most_and_that_each_is_a_turn() {
 fn cannot_be_turned_on_before_there_is_a_check_to_run() {
     let all = page("", None);
     let on = keyed(&all, "settings-check-fix-on");
-    assert!(on.opacity < 0.5, "drawn as off");
+    assert_eq!(on.opacity, 0.5, "shell.css:710–713 draws a disabled button at half opacity");
+    assert!(!on.focusable, "the disabled control is not a keyboard target");
     assert!(keyed(&all, "settings-check-fix-note").text.as_deref().unwrap().starts_with("Save a check first."));
     // And pressing it changes nothing.
     let mut s = State::default();
     s.home.folder_path = Some(FOLDER.into());
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(SettingsPageId::Workspace);
     let view = |s: &State, _: &mut Cx<State>| super::view(s, &Palette::new(true));
     let mut rt = Runtime::new(s, view, (1200.0, 4000.0), Env::new(true, 1.0));

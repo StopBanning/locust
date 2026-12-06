@@ -96,7 +96,7 @@ fn compact_scope(s: &State) -> Option<CompactScope> {
 }
 
 fn setting_scope(s: &State) -> Option<CompactScope> {
-    if s.home.home_open || turn_running(s) || s.data.is_none() {
+    if crate::pages::is(s, crate::pages::Page::Home) || turn_running(s) || s.data.is_none() {
         return None;
     }
     let snapshot = &s.ledger.as_ref()?.snapshot;

@@ -1,10 +1,11 @@
 use super::*;
 
-fn account_on_route<'a>(s: &'a State, teammate: &'a Teammate, conversation: &Conversation, runtime: &str, picked: Option<&'a TurnPick>) -> Option<&'a str> {
+fn account_on_route<'a>(s: &'a State, target: &ComposerTarget<'a>, runtime: &str, picked: Option<&'a TurnPick>) -> Option<&'a str> {
+    let teammate = target.teammate;
     if let Some(explicit) = picked.and_then(|p| p.account.as_ref()) {
         return explicit.as_deref();
     }
-    if let Some(meta) = s.ledger.as_ref().filter(|pane| pane.conversation.conversation_id == conversation.conversation_id)
+    if let Some(meta) = target.ledger
         .and_then(|pane| pane.snapshot.turn_metas.iter().find(|m| m.mission_id == pane.snapshot.tip))
         .filter(|meta| meta.runtime == runtime)
     {
@@ -13,7 +14,7 @@ fn account_on_route<'a>(s: &'a State, teammate: &'a Teammate, conversation: &Con
     if teammate.runtime.as_deref() == Some(runtime) && teammate.account.is_some() {
         return teammate.account.as_deref();
     }
-    if conversation.conversation_id.is_none() {
+    if target.conversation_id().is_none() {
         return s.agent_accounts.accounts.iter()
             .find(|a| a.agent.as_str() == runtime && s.agent_accounts.for_new.contains(&a.id))
             .map(|a| a.id.as_str());
@@ -82,13 +83,14 @@ pub(super) fn thread_view(s: &State, p: &Palette) -> El {
 pub(crate) fn start_screen_shown(s: &State) -> bool {
     s.load_error.is_none()
         && s.ledger.is_none()
-        && !s.home.home_open
+        && !crate::pages::is(s, crate::pages::Page::Home)
         && selected_conversation(s).is_some_and(|(_, c)| c.turns.is_empty())
 }
 
 pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<State>>) -> El {
     // Local history remains readable even when the MCP engine is unavailable.
-    let error = s.load_error.as_ref().filter(|_| s.ledger.is_none());
+    let target = composer_target(s);
+    let error = s.load_error.as_ref().filter(|_| target.as_ref().and_then(|target| target.ledger).is_none());
 
     if let Some(error) = error {
         col()
@@ -118,7 +120,10 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     .child(text("Try again").font(type_::LABEL).color(p.text))
                     .on_press(load_team),
             )
-    } else if let Some((teammate, conversation)) = selected_conversation(s) {
+    } else if let Some(target) = target {
+        let teammate = target.teammate;
+        let fresh = Conversation::default();
+        let conversation = target.conversation.unwrap_or(&fresh);
         let fallback;
         let sent;
         let items = if let Some(words) = first_send_on_screen(s, teammate, conversation) {
@@ -282,7 +287,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         };
         let field = text_input(&s.draft, type_::COMPOSER_INPUT)
             .key("composer")
-            .disabled(turn_running(s) && queue_front(s).is_some())
+            .disabled(composer_running(s) && queue_front(s).is_some())
             .placeholder(placeholder, p.muted)
             .color(p.text)
             .w_full()
@@ -317,7 +322,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         .on_drop_files(|s: &mut State, files, _| attach_dropped_paths(s, files));
 
         let queueing = can_queue(s);
-        let stopping = (stop_press_ui::offered(s) || demo_own_turn_running(s))
+        let stopping = target.conversation.is_some()
+            && (stop_press_ui::offered(s) || demo_own_turn_running(s))
             && !queueing
             && own_command::bang(&s.draft.text).is_none();
         let blocked = send_blocked_now(s);
@@ -351,7 +357,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         if stopping {
             let mode = crate::look::stop_beam::mode(s.stopping.is_pending(), s.reduced_motion.get());
             button = crate::look::stop_beam::wrap(button, mode, p.dark);
-        } else if send_state == SendState::Idle && !turn_running(s) && s.settings_panel.settings.metal != "off" {
+        } else if send_state == SendState::Idle && !composer_running(s) && s.settings_panel.settings.metal != "off" {
             // A running turn without a local Stop action keeps the plain disabled disc.
             button = with_send_metal(s, button, false, p.dark);
         } else if send_state == SendState::Ready {
@@ -362,10 +368,10 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         }
 
         let id = teammate.id.clone();
-        let pane = s.ledger.as_ref().filter(|pane| pane.conversation.conversation_id == conversation.conversation_id);
+        let pane = target.ledger;
         let tip = pane.and_then(|pane| pane.snapshot.turn_metas.iter().find(|m| m.mission_id == pane.snapshot.tip));
         let running = pane.is_some_and(|pane| pane.snapshot.running);
-        let picked = (!running).then(|| s.picks.get(&id)).flatten();
+        let picked = (!running).then(|| target.pick(s)).flatten();
         let agents = s.models.get(&id);
         // Composer.tsx names the running route, the next pick, or the opened conversation’s route.
         let runtime = picked.and_then(|p| p.runtime.as_deref())
@@ -410,7 +416,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         let levels = reading.as_ref().map_or(&[][..], |r| r.levels.as_slice());
         let default = reading.as_ref().and_then(|r| r.default_effort.as_deref());
         let shown_effort = locust_core::run_effort::run_effort(runtime, model, levels, default, effort);
-        let active_account = account_on_route(s, teammate, conversation, runtime, picked);
+        let active_account = account_on_route(s, &target, runtime, picked);
         let (model_name, chip_is_free) = composer_model_name(
             runtime, model, family.as_ref(), model_chip_name(model, current), resolved_id,
             default_model_name.as_deref(), shown_effort.as_deref(), active_account.is_some(),
@@ -695,7 +701,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             let key = front.key.clone();
             let count = composer::queued_in(&s.queue_rows, Some(&key)).len();
             let verdict = composer::queued_verdict(composer::VerdictInput {
-                running: turn_running(s),
+                running: composer_running(s),
                 phase: Some(queue_phase(s)),
                 on_screen: true,
                 restored: front.restored,
@@ -721,7 +727,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             let mut actions = row().gap(8.0);
             // Where the run takes it at its next step, Send now gives it there without stopping it, first; Stop and
             // send now stays beside it (Composer.tsx@3dd0bca:1949-1961).
-            if turn_running(s) && !s.steering.is_pending() && steerable_now(s).is_some() {
+            if composer_running(s) && !s.steering.is_pending() && steerable_now(s).is_some() {
                 let look = crate::look::controls::Look::new(p.dark);
                 let send_now = el()
                     .key("queued-steer-now")
@@ -738,7 +744,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     send_now,
                 ));
             }
-            if turn_running(s) {
+            if composer_running(s) {
                 actions = actions.child(
                     el().padding(6.0)
                         .child(
@@ -818,7 +824,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             );
         }
         if queue_front(s).is_none() && s.off_the_queue {
-            let note = if turn_running(s) {
+            let note = if composer_running(s) {
                 format!(
                     "Off the queue while you edit — Enter queues it again for when {} finishes",
                     working_name(s)
@@ -948,8 +954,9 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                             .on_press(move |s: &mut State| {
                                 s.dropped_problem = None;
                                 if !on_teammate {
-                                    s.picks.insert(
-                                        switch_id.clone(),
+                                    pick_composer_model(
+                                        s,
+                                        &switch_id,
                                         TurnPick {
                                             runtime: Some("opencode".into()),
                                             model: next_model.clone(),
@@ -1065,29 +1072,19 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
 
         // The box, then the chips under it: the mode and the folder on the left, the model on the right (Electron's
         // `.lc-composer__box` and its footer row).
-        let mode_runtime = s
-            .picks
-            .get(&teammate.id)
-            .and_then(|pk| pk.runtime.as_deref())
+        let mode_runtime = target.pick(s)
+            .and_then(|pick| pick.runtime.as_deref())
             .or(teammate.runtime.as_deref())
             .unwrap_or("codex");
-        // The mode these turns run in, as Electron's composer is handed it (composer_mode.rs `mode_shown`): the one
-        // chosen here, else the mode the open conversation's newest turn recorded, else the teammate's own, else
-        // App.tsx's first mode; never one the route's agent cannot run.
-        let recorded_mode = s
-            .ledger
-            .as_ref()
-            .filter(|pane| pane.header.id == teammate.id)
-            .and_then(|pane| pane.snapshot.turn_metas.last())
-            .and_then(|turn| turn.mode.as_deref());
-        let mode_now = locust_core::composer_mode::mode_shown(s.composer_mode.as_deref(), recorded_mode, &teammate.runs_in, mode_runtime);
+        let mode_now = target.mode(s, mode_runtime);
         let mode_word = locust_core::mode_facts::fact(&mode_now).chip;
         let has_connectors = s.connectors.connectors.as_ref().is_some_and(|c| !c.is_empty());
         let mode_tip = locust_core::mode_facts::connectors_note(mode_runtime, &mode_now, has_connectors)
             .unwrap_or_else(|| "Permission mode".to_owned());
         // Where the turn runs: the conversation's own folder once it has one (native::resolve_run_folder), else where
         // native::folder_for starts a new one: the teammate's own folder, else the one Locust has open.
-        let (chosen, for_new) = conversation_folders(s, Some(&teammate));
+        let (recorded_folder, for_new) = conversation_folders(s, Some(teammate));
+        let chosen = if target.conversation.is_some() { recorded_folder } else { for_new.clone() };
         let (run_folder, refusal) = chip_folder(&chosen);
         let folder = run_folder.as_deref();
         // KNOWN-DIFFERENCES (Big Brother, 2 Dec): when the conversation runs elsewhere than a new one would start, the
@@ -1145,7 +1142,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         composer_stack = composer_stack
             .children(crate::update_banner::view(s, p))
             .children(crate::handoff_divider::composer_omissions(s, teammate, p))
-            .children(crate::edit_message::line(s, p))
+            .children(target.ledger.and_then(|_| crate::edit_message::line(s, p)))
             .child(
                 // shell.css:25131: four pixels from the box to the row of quiet controls.
                 col().w_full().gap(4.0).child(crate::window_glass::liquid_composer(s, p.dark, crate::look::controls::composer_box(&l)).key("composer-box")
@@ -1179,7 +1176,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
 
         // Home sits above the message box, which stays at the window's foot (Electron: FirstLaunch in App's thread
         // column, the composer under it). Drawing Home in place of the whole column left no message box (live hour).
-        if s.home.home_open {
+        if crate::pages::is(s, crate::pages::Page::Home) {
             return col()
                 .grow(1.0)
                 .shrink()
@@ -1286,7 +1283,7 @@ pub(super) fn model_picker(
         r.role("button")
     };
     // RoutePicker.tsx lists the routes and nothing before them: the teammate's own model is its row in its group.
-    let picked = if for_team { None } else { s.picks.get(id) };
+    let picked = (!for_team).then(|| composer_pick_for(s, id)).flatten();
     let needle = route_search_text(&s.model_query.text);
     let searching = !needle.is_empty();
     let policy = locust_core::org_policy::current();
@@ -1543,12 +1540,12 @@ pub(super) fn model_picker(
     let mut foot = row().w_full().gap(6.0).center_y();
     if !levels.is_empty() && !for_team {
         let (key, pick_model) = (id.to_owned(), model.to_owned());
-        let pick_runtime = s.picks.get(id).and_then(|p| p.runtime.clone());
-        let pick_account = s.picks.get(id).and_then(|p| p.account.clone());
+        let pick_runtime = picked.and_then(|p| p.runtime.clone());
+        let pick_account = picked.and_then(|p| p.account.clone());
         let pick: crate::effort_slider::PickLevel = std::rc::Rc::new(move |s: &mut State, level: String| {
             apply_model_pick(s, &key, TurnPick { model: pick_model.clone(), effort: Some(level), runtime: pick_runtime.clone(), account: pick_account.clone() }, for_team);
         });
-        let shown_runtime = s.picks.get(id).and_then(|p| p.runtime.as_deref()).or(teammate.runtime.as_deref()).unwrap_or(active_runtime);
+        let shown_runtime = picked.and_then(|p| p.runtime.as_deref()).or(teammate.runtime.as_deref()).unwrap_or(active_runtime);
         let shown_effort = locust_core::run_effort::run_effort(shown_runtime, model, &levels, None, effort);
         foot = foot.child(crate::effort_slider::effort_panel(s, l, &levels, shown_effort.as_deref(), shown_runtime, pick));
     }
@@ -1593,7 +1590,7 @@ fn apply_model_pick(s: &mut State, target: &str, pick: TurnPick, for_team: bool)
     if for_team {
         crate::people_panel::pick_model(s, pick);
     } else {
-        s.picks.insert(target.to_owned(), pick);
+        pick_composer_model(s, target, pick);
     }
 }
 
@@ -1817,8 +1814,7 @@ fn mode_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate, cu
 
 /// The agent the mode menu reads its modes for: the one picked for this turn, else the teammate's.
 fn mode_menu_runtime(s: &State, teammate: &Teammate) -> String {
-    s.picks
-        .get(&teammate.id)
+    composer_pick_for(s, &teammate.id)
         .and_then(|p| p.runtime.clone())
         .or_else(|| teammate.runtime.clone())
         .unwrap_or_else(|| "codex".into())
@@ -1829,7 +1825,7 @@ fn choose_mode(s: &mut State, mode: &str) {
     if mode == "auto" {
         enable_auto_mode(s);
     }
-    s.composer_mode = Some(mode.to_owned());
+    pick_composer_mode(s, mode.to_owned());
     s.mode_menu = false;
 }
 
@@ -1843,8 +1839,8 @@ pub(super) fn mode_menu_digit(s: &mut State, event: &KeyEvent) -> bool {
     let Key::Text(typed) = &event.key else { return false };
     let held = Held { ctrl: event.mods.ctrl, meta: event.mods.cmd, alt: event.mods.alt, shift: event.mods.shift };
     let Some(nth) = menu_row_from_digit(typed, held, false) else { return false };
-    let Some(teammate) = selected_conversation(s).map(|(t, _)| t.clone()) else { return false };
-    let runtime = mode_menu_runtime(s, &teammate);
+    let Some(teammate) = composer_target(s).map(|target| target.teammate) else { return false };
+    let runtime = mode_menu_runtime(s, teammate);
     let policy = locust_core::org_policy::current();
     let Some(mode) = locust_core::mode_facts::MODE_FACTS
         .iter()
@@ -2478,3 +2474,40 @@ mod agy_picker_effort_tests;
 #[cfg(test)]
 #[path = "thread_scroll_thumb_tests.rs"]
 mod thread_scroll_thumb_tests;
+
+#[cfg(test)]
+mod home_composer_tests {
+    use super::*;
+
+    // case: App.tsx composerRouteFor reads a fresh pick on Home independently of followRouteOf
+    #[test]
+    fn the_home_model_chip_reads_its_own_pick_and_the_teammates_saved_route() {
+        let mut s = State::default();
+        scenes::team_scene(&mut s);
+        scenes::seed_picture_agents(&mut s);
+        s.selected = 2;
+        s.picks.insert("scout".into(), TurnPick {
+            model: "gemini-4-neon".into(), effort: Some("medium".into()), runtime: Some("cursor".into()), account: None,
+        });
+        pages::show(&mut s, pages::Page::Home);
+        assert!(composer_placeholder(&s).contains("Scout"));
+        let mut rt = rune::Runtime::new(s, view, (1215.0, 800.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        let chip = |rt: &rune::Runtime<State>| {
+            rt.elements().into_iter().find(|el| el.key.as_deref() == Some("model-chip"))
+                .and_then(|el| el.label).expect("model chip")
+        };
+        let saved = chip(&rt);
+        assert!(saved.contains("DeepSeek") && !saved.contains("Neon"), "{saved}");
+        rt.update(|s, _| pick_composer_model(s, "scout", TurnPick {
+            model: "gpt-6.1-sol".into(), effort: None, runtime: Some("codex".into()), account: None,
+        }));
+        rt.frame(0.0);
+        let picked = chip(&rt);
+        assert!(picked.contains("Sol") && !picked.contains("DeepSeek"), "{picked}");
+        rt.update(|s, _| pages::show(s, pages::Page::Conversation));
+        rt.frame(0.0);
+        assert!(chip(&rt).contains("Neon"));
+    }
+
+}

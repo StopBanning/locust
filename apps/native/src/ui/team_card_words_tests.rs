@@ -22,7 +22,7 @@ fn state() -> State {
         ],
         "missionOwners": owners,
     });
-    s.people_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Team);
     s.people_panel.tab = 0;
     // What the catalogues say, as the window reads them: Codex's own spelling, and the name Colin gave his own model.
     locust_core::teammate_tooltip::remember_own_models([

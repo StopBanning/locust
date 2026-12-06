@@ -20,7 +20,7 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
 
 fn page(id: SettingsPageId, auto: bool) -> Runtime<State> {
     let mut s = State::default();
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(id);
     s.settings_panel.settings.auto_mode = auto;
     // Both between-teammates switches off, so each says its off sentence.

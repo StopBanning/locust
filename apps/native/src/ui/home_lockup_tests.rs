@@ -12,7 +12,7 @@ pub(super) fn home(tube: &str, reduced: bool, size: (f32, f32)) -> Runtime<State
 pub(super) fn home_in(tube: &str, reduced: bool, size: (f32, f32), dark: bool) -> Runtime<State> {
     let mut state = State::default();
     state.demo = true;
-    state.home.home_open = true;
+    crate::pages::show(&mut state, crate::pages::Page::Home);
     state.settings_panel.agents = Some(Vec::new());
     state.settings_panel.settings.tube = tube.into();
     state.reduced_motion.set(reduced);

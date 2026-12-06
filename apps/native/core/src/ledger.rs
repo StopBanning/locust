@@ -2422,6 +2422,17 @@ impl Session {
         Some(now.duration_since(modified).unwrap_or_default())
     }
 
+    /// Whether anything this reader follows changed since its last poll: a file written, cut short or replaced, or a
+    /// folder changed, which is how a follow-up's new file shows. The window draws a conversation it kept in memory at
+    /// once only when nothing did (main.rs `begin_ledger`); otherwise its first poll reads what changed. A reader that
+    /// has read nothing yet has nothing to be behind.
+    pub fn changed_on_disk(&self) -> bool {
+        self.readers.iter().any(|r| match fs::metadata(&r.tail.path) {
+            Ok(meta) => meta.len() != r.tail.offset || meta.modified().ok() != r.tail.modified,
+            Err(_) => true,
+        }) || (self.scan_began.is_some() && !self.folders_unchanged())
+    }
+
     pub fn anchor(&self) -> &str {
         &self.anchor
     }

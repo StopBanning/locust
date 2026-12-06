@@ -45,7 +45,7 @@ impl HttpClient for Pack {
 pub(super) fn page(s: State) -> Runtime<State> {
     let mut s = s;
     s.browser.initialized = true;
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(SettingsPageId::Teammates);
     let mut rt = Runtime::new(s, crate::view, (1400.0, 6000.0), Env::new(true, 1.0));
     rt.frame(0.0);

@@ -5,7 +5,6 @@ use std::{
 };
 #[derive(Default)]
 pub(super) struct Panel {
-    pub open: bool,
     pub was_running: bool,
     pub folder: PathBuf,
     pub diff: Option<Result<changes::Folder, String>>,
@@ -100,8 +99,8 @@ pub(super) fn controls(s: &State, p: &Palette) -> El {
 }
 pub(super) fn open(s: &mut State) {
     if let Some(folder) = root(s) {
+        crate::pages::show(s, crate::pages::Page::Changes);
         s.changes = Panel {
-            open: true,
             folder,
             files: true,
             ..Panel::default()
@@ -189,13 +188,17 @@ pub(super) fn poll(s: &mut State) -> bool {
     if let Some(answer) = s.changes_repo_job.take() {
         s.changes_repo = Some(answer.clone());
         // Electron hides Changes when the bound folder is not a repository.
-        if s.changes.open && answer.0 == s.changes.folder && !answer.1 {
-            s.changes.open = false;
+        if crate::pages::is(s, crate::pages::Page::Changes) && answer.0 == s.changes.folder && !answer.1 {
+            if crate::pages::is(s, crate::pages::Page::Changes) {
+                crate::pages::show(s, crate::pages::Page::Conversation);
+            }
         }
         changed = true;
     }
-    if s.changes.open && folder.as_ref() != Some(&s.changes.folder) {
-        s.changes.open = false;
+    if crate::pages::is(s, crate::pages::Page::Changes) && folder.as_ref() != Some(&s.changes.folder) {
+        if crate::pages::is(s, crate::pages::Page::Changes) {
+            crate::pages::show(s, crate::pages::Page::Conversation);
+        }
         changed = true;
     }
     if let Some((folder, diff, records)) = s.changes_job.take()
@@ -218,7 +221,7 @@ pub(super) fn poll(s: &mut State) -> bool {
         });
         s.changes.asking = None;
         // Read again, so the turn shows its receipt and the diff the folder now has.
-        if s.changes.open && s.changes.folder == folder {
+        if crate::pages::is(s, crate::pages::Page::Changes) && s.changes.folder == folder {
             let said = s.changes.result.clone();
             refresh(s, None);
             s.changes.result = said;
@@ -239,7 +242,7 @@ pub(super) fn poll(s: &mut State) -> bool {
     if running && !s.changes.was_running && !matches!(s.changes.walk, Some(Walk::Asking)) {
         s.changes.walk = None;
     }
-    if s.changes.open && s.changes.was_running && !running {
+    if crate::pages::is(s, crate::pages::Page::Changes) && s.changes.was_running && !running {
         refresh(s, None);
         changed = true;
     }
@@ -361,7 +364,9 @@ fn head(s: &State, p: &Palette) -> El {
         .child(
             viewer_action(p, &crate::look::icons::CLOSE, "Close", false)
                 .on_press(|s: &mut State| {
-                    s.changes.open = false;
+                    if crate::pages::is(s, crate::pages::Page::Changes) {
+                        crate::pages::show(s, crate::pages::Page::Conversation);
+                    }
                     s.changes.menu = false;
                 })
                 .key("changes-close"),
@@ -748,7 +753,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                 .role("button")
                 .disabled(s.undo_job.is_pending())
                 .on_press(move |s: &mut State| {
-                    if s.changes.open && s.changes.asking.as_deref() == Some(run.as_str()) && s.changes.folder == folder {
+                    if crate::pages::is(s, crate::pages::Page::Changes) && s.changes.asking.as_deref() == Some(run.as_str()) && s.changes.folder == folder {
                         undo_turn(s, run.clone());
                     }
                 });
@@ -1076,8 +1081,8 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
 }
 pub(super) fn scene(s: &mut State) {
     team_scene(s);
+    crate::pages::show(s, crate::pages::Page::Changes);
     s.changes = Panel {
-        open: true,
         files: true,
         diff: Some(Ok(changes::Folder {
             base: "main".into(),
@@ -1181,8 +1186,8 @@ new file mode 100644
 
         // And the panel draws the folder tree in the headless window, folders before root files.
         let mut s = super::State::default();
+        crate::pages::show(&mut s, crate::pages::Page::Changes);
         s.changes = super::Panel {
-            open: true,
             files: true,
             diff: Some(Ok(crate::changes::Folder {
                 base: "main".into(),

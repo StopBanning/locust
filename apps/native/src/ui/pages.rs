@@ -1,13 +1,8 @@
-//! The pages the window can show beside a conversation, and the one way into any of them (live hour 1, fault 40).
-//!
-//! Each page is its own flag on the state and the view picks the first one set, in a fixed order (`page_shown`). So an
-//! entry that sets its own flag and leaves another page's set shows nothing until that page is closed: Board pressed
-//! over Routines, Team pressed over Settings. Electron has one current page; here every entry closes every page first.
+//! The current page in the main pane.
 
 use super::*;
 
-/// What the main pane shows, in the order the view tries them (main.rs `page_shown`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Page {
     Changes,
     Routines,
@@ -23,27 +18,24 @@ pub(crate) enum Page {
     Conversation,
 }
 
-/// Close every page, as choosing a teammate does: the main pane falls back to the conversation.
-pub(crate) fn close_all(s: &mut State) {
-    crate::room_screen::close(s);
+/// Change the page and finish the page-specific close work.
+pub(crate) fn show(s: &mut State, page: Page) {
+    if is(s, Page::Rooms) {
+        crate::room_screen::close(s);
+    }
     crate::missions_screen::close(s);
     s.compare.active_id = None;
-    s.home.home_open = false;
-    s.home.board_open = false;
-    s.home.boot_open = false;
-    s.settings_panel.open = false;
-    s.people_panel.open = false;
-    s.routines.open = false;
-    s.benchmarks_open = false;
-    s.changes.open = false;
+    let previous_draft = conversation_draft_key(s);
+    s.page = page;
+    let next_draft = conversation_draft_key(s);
+    if next_draft != previous_draft {
+        let fill = s.drafts.switch_page(previous_draft, next_draft, &s.draft.text);
+        s.draft.replace_text(fill);
+    }
 }
 
-/// A sidebar entry's press: every page closes, then the entry opens its own.
-pub(crate) fn opening(open: fn(&mut State)) -> impl Fn(&mut State) + 'static {
-    move |s: &mut State| {
-        close_all(s);
-        open(s);
-    }
+pub(crate) fn is(s: &State, page: Page) -> bool {
+    s.page == page
 }
 
 #[cfg(test)]

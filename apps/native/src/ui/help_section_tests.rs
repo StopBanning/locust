@@ -8,7 +8,7 @@ use rune::{Env, Runtime};
 
 fn general() -> Runtime<State> {
     let mut s = State::default();
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(SettingsPageId::App);
     let mut rt = Runtime::new(s, |s: &State, _: &mut Cx<State>| crate::settings_panel::view(s, &Palette::new(true)), (1200.0, 9000.0), Env::new(true, 1.0));
     rt.frame(0.0);

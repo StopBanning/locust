@@ -13,7 +13,7 @@ const QUESTION: &str = "How should we handle the two billing paths while we migr
 /// Wren, as the Electron tests have her (a-team-card-says-what-it-waits-on.test.tsx:14), and a second teammate.
 fn state() -> State {
     let mut s = State::default();
-    s.people_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Team);
     s.people_panel.roster_now = Some(NOW.parse().unwrap());
     s.browser.initialized = true;
     s.demo = true;
@@ -151,7 +151,7 @@ fn opens_the_waiting_conversation_not_whichever_conversation_was_most_recent() {
     conversation(&mut s, "m_newer", "tm_wren", "2026-11-25T11:59:00Z");
     let mut rt = draw(s, 1200.0);
     press(&mut rt, "team-wait-tm_wren");
-    assert!(!rt.state.people_panel.open, "the press leaves Team for the conversation");
+    assert!(!crate::pages::is(&rt.state, crate::pages::Page::Team), "the press leaves Team for the conversation");
     let opened = rt.state.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.clone());
     assert_eq!(opened.as_deref(), Some("m_wait"), "the one that waits, not the newest");
 }

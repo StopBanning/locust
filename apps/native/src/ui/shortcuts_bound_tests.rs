@@ -52,12 +52,12 @@ fn ctrl_2_opens_teammates_over_whatever_screen_was_up() {
     // Share team is drawn only for a real teammate (Screens.tsx:922–925).
     rt.state.people_panel.team = serde_json::json!({"teammates":[{"teammateId":"tm","name":"Codec","role":"Custom"}]});
     accel(&mut rt, '3');
-    assert!(rt.state.settings_panel.open);
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Settings));
     rt.state.people_panel.tab = 1;
     rt.state.people_panel.memory_tab = true;
     accel(&mut rt, '2');
-    assert!(rt.state.people_panel.open && !rt.state.people_panel.memory_tab && rt.state.people_panel.tab == 0);
-    assert!(!rt.state.settings_panel.open, "one screen at a time, as setScreen");
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Team) && !rt.state.people_panel.memory_tab && rt.state.people_panel.tab == 0);
+    assert!(!crate::pages::is(&rt.state, crate::pages::Page::Settings), "one screen at a time, as setScreen");
     assert!(drawn(&rt, "team-share"), "the Teammates tab is what the window draws");
     assert!(!drawn(&rt, "memory-about"));
     assert!(rt.state.selected == 0, "Ctrl 2 is a screen, not the second teammate");
@@ -68,7 +68,7 @@ fn ctrl_3_opens_settings_on_general() {
     let mut rt = window();
     accel(&mut rt, '4');
     accel(&mut rt, '3');
-    assert!(rt.state.settings_panel.open);
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Settings));
     assert_eq!(rt.state.settings_panel.page, crate::settings_pages::SettingsPageId::from_str("app"));
     assert_eq!(rt.state.rooms.active, room_screen::RoomView::None);
     assert!(drawn(&rt, "settings-search"), "Settings is what the window draws");
@@ -80,7 +80,7 @@ fn ctrl_4_opens_the_rooms_list() {
     accel(&mut rt, '2');
     accel(&mut rt, '4');
     assert_eq!(rt.state.rooms.active, room_screen::RoomView::List);
-    assert!(!rt.state.people_panel.open);
+    assert!(!crate::pages::is(&rt.state, crate::pages::Page::Team));
     assert!(drawn(&rt, "rooms-screen"));
 }
 
@@ -88,10 +88,10 @@ fn ctrl_4_opens_the_rooms_list() {
 fn ctrl_5_opens_memory() {
     let mut rt = window();
     accel(&mut rt, '1');
-    assert!(rt.state.missions.open);
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Missions));
     accel(&mut rt, '5');
-    assert!(rt.state.people_panel.open && rt.state.people_panel.memory_tab && rt.state.people_panel.tab == 1);
-    assert!(!rt.state.missions.open);
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Team) && rt.state.people_panel.memory_tab && rt.state.people_panel.tab == 1);
+    assert!(!crate::pages::is(&rt.state, crate::pages::Page::Missions));
     assert!(drawn(&rt, "memory-about"), "the Memory screen is what the window draws");
 }
 
@@ -141,7 +141,7 @@ fn a_chord_never_eats_a_plain_key_typed_into_the_message_box() {
         press_with(&mut rt, Key::Text(typed.into()), Mods::default());
     }
     assert_eq!(rt.state.draft.text, "2345i/`");
-    assert!(!rt.state.people_panel.open && !rt.state.settings_panel.open && !rt.state.keyboard_sheet.open);
+    assert!(!crate::pages::is(&rt.state, crate::pages::Page::Team) && !crate::pages::is(&rt.state, crate::pages::Page::Settings) && !rt.state.keyboard_sheet.open);
     assert!(!rt.state.inspector_open && !rt.state.terminal.open);
     assert_eq!(rt.state.rooms.active, room_screen::RoomView::None);
 }

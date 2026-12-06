@@ -55,7 +55,7 @@ fn the_first_list_refresh_does_not_draw_a_second_copy_of_a_home_send() {
     empty_scene(&mut s);
     s.demo = false;
     s.browser.initialized = true;
-    s.home.home_open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Home);
     // The real press starts the flight; keep its normal result from landing so the independent
     // history read can win the race. No provider is started by this fixture.
     s.sending = rune::Latest::default().debounce(std::time::Duration::from_secs(60));
@@ -74,7 +74,7 @@ fn the_first_list_refresh_does_not_draw_a_second_copy_of_a_home_send() {
     rt.frame(0.032);
     rt.frame(0.048);
 
-    assert!(!rt.state.home.home_open, "the press leaves Home");
+    assert!(!crate::pages::is(&rt.state, crate::pages::Page::Home), "the press leaves Home");
     assert!(rt.state.flight.as_ref().is_some_and(|f| f.conversation_id.is_none()));
     assert_eq!(drawn_rows(&rt), ["conversation-open-pending:codec"], "one starting row, immediately");
     // main.rs `send` gave the Home press its own marker (main.rs:1219) and passes it to the send worker;

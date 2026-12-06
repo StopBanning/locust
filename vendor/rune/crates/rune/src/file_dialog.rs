@@ -1,5 +1,5 @@
 //! Inject native dialogs in the shell, scripted responses in headless fixtures.
-//! Native futures use rfd on macOS and Windows, and the XDG desktop portal's FileChooser
+//! Native futures use rfd (or the labelled folder picker) on macOS and Windows, and the XDG portal FileChooser
 //! over zbus on Linux.
 //!
 //! A handler can also ask with [`Tx::open_file`], [`Tx::save_file`] or [`Tx::open_folder`]: the window shows the
@@ -26,15 +26,29 @@ mod portal_format;
 pub(crate) use portal::window_focus;
 #[cfg(all(feature = "native-file-dialog", target_os = "linux"))]
 use portal::show as native;
+#[cfg(all(feature = "native-file-dialog", any(target_os = "macos", target_os = "windows")))]
+mod labelled_folder;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FileDialogOptions {
     pub title: String,
     pub directory: Option<PathBuf>,
+    /// An optional affirmative button for a folder chooser, in place of the host’s default.
+    pub accept_label: Option<String>,
     pub file_name: Option<String>,
     pub filters: Vec<(String, Vec<String>)>,
 }
 impl FileDialogOptions {
+    pub fn accept_label(mut self, label: impl Into<String>) -> Self {
+        self.accept_label = Some(label.into());
+        self
+    }
+
+    fn folder_accept_label(&self, kind: FileDialogKind) -> Option<&str> {
+        (kind == FileDialogKind::Folder).then(|| self.accept_label.as_deref())
+            .flatten().filter(|label| !label.is_empty())
+    }
+
     pub fn filter(mut self, name: impl Into<String>, extensions: &[&str]) -> Self {
         self.filters.push((name.into(), extensions.iter().map(|s| (*s).into()).collect())); self
     }
@@ -110,6 +124,9 @@ impl FileDialogs {
 
 #[cfg(all(feature = "native-file-dialog", any(target_os = "macos", target_os = "windows")))]
 async fn native(kind: FileDialogKind, options: FileDialogOptions) -> Result<Option<PathBuf>, FileDialogError> {
+    if options.folder_accept_label(kind).is_some() {
+        return labelled_folder::open(options, None).await;
+    }
     rfd_show(rfd_dialog(options), kind).await
 }
 #[cfg(all(feature = "native-file-dialog", any(target_os = "macos", target_os = "windows")))]
@@ -178,6 +195,7 @@ impl Pending {
         let mut v = serde_json::json!({ "kind": self.kind.name(), "title": o.title, "filters": filters });
         if let Some(dir) = &o.directory { v["directory"] = dir.display().to_string().into(); }
         if let Some(name) = &o.file_name { v["fileName"] = name.clone().into(); }
+        if let Some(label) = o.folder_accept_label(self.kind) { v["acceptLabel"] = label.into(); }
         v
     }
 }
@@ -308,7 +326,13 @@ impl Drop for Presenter {
 
 fn show_over(kind: FileDialogKind, options: FileDialogOptions, window: &winit::window::Window) -> Pin<Box<dyn Future<Output = FileDialogResult>>> {
     #[cfg(all(feature = "native-file-dialog", any(target_os = "macos", target_os = "windows")))]
-    return Box::pin(rfd_show(rfd_dialog(options).set_parent(window), kind));
+    return {
+        if options.folder_accept_label(kind).is_some() {
+            Box::pin(labelled_folder::open(options, Some(window)))
+        } else {
+            Box::pin(rfd_show(rfd_dialog(options).set_parent(window), kind))
+        }
+    };
     // The portal's parent is the focused window (`window_focus`).
     #[cfg(all(feature = "native-file-dialog", target_os = "linux"))]
     return { let _ = window; Box::pin(native(kind, options)) };

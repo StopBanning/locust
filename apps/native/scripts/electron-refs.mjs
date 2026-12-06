@@ -304,6 +304,7 @@ const TURNS = {
  * it has drawn, as a person's clicks would be; `note` says how close the two made-up states are.
  */
 const SCENES = {
+  home: { theme: 'dark', go: [], rustScene: 'home-reference', newChat: 'codec' },
   empty: { theme: 'dark', open: 'codec', go: [] },
   'empty-light': { theme: 'light', open: 'codec', go: [] },
   'context-menu': { theme: 'dark', turn: 'context', go: ['open-context', 'context-menu'] },
@@ -363,6 +364,7 @@ if (settingsSections) {
       theme: 'dark', open: 'codec', go: [], rustScene: 'settings-reference-command', crop: '.lc-commandlog',
       rustKey: 'command-log', command: 'printf hello'
     },
+    'settings-own-copies': { ...settings('settings-workspace', 'settings-reference-workspace', undefined, '.lc-policyrow--stack:not(:has(input, button))', 'own-copies'), workspace: '/projects/shop' },
     'settings-own-models': settings('settings-models', 'settings-reference-models', undefined, '.lc-ownmodels', 'own-models', 'Test')
   })
 }
@@ -530,7 +532,11 @@ Object.assign(window.__refAnswers, {
   // The three teammates' agents are installed and ready, as Rust draws them (idle, working, "Message Codec…"); with
   // none ready Electron opens its install screen instead. Rust seeds the same ready agents in the paired scenes.
   'runtime-discovery:get': ok({ checkedAt: '2026-11-08T21:00:00Z', runtimes: RUNTIMES.map((id) => (READY.includes(id) ? { id, displayName: id, installed: true, version: '1.0.0', auth: 'authenticated', ready: true, status: 'ready' } : { id, displayName: id, installed: false, version: null, auth: 'unknown', ready: false, status: 'not-installed' })), npmPresent: true }),
-  'workspace-settings:read': SETTINGS,
+  // Home is unaddressed in Electron. Give it the same route and mode as the native capture.
+  'workspace-settings:read': scene.newChat === undefined ? SETTINGS : {
+    ...SETTINGS,
+    newChatRoute: { ...teammates.find((t) => t.teammateId === scene.newChat).route, mode: 'accept-edits' }
+  },
   'models:list': ok({ models: [] }),
   'app:changelog': { version: '0.883.0', firstRun: false, entries: [] },
   'groups:list': ok({ groups: [], members: {}, left: {} }),
@@ -592,6 +598,8 @@ Object.assign(window.__refAnswers, {
   'conversation:references': { ok: true, references: [] }
 })
 // The preload theme paints the window; ThemeSetting.tsx reads the saved choice separately.
+// A scene on a project folder (settings-own-copies): the Project folder page draws its rows only with one open.
+if (scene.workspace) Object.assign(window.__refAnswers['app:info'], { workspacePath: scene.workspace, workspaceName: 'shop', workspaceMade: true })
 if (scene.appearance) window.__refAnswers['appearance:get'] = { theme: scene.appearance, resolved: scene.theme, liquid: false }
 if (${settingsSections}) Object.assign(window.__refAnswers, {
   'appearance:get': { theme: 'dark', resolved: 'dark', liquid: false },
@@ -728,6 +736,7 @@ const STEPS = {
   'settings-agents': ['Settings', 'AI agents'],
   'settings-teammates': ['Settings', 'Teammates'],
   'settings-models': ['Settings', 'Your own models'],
+  'settings-workspace': ['Settings', 'Project folder'],
   // A finished turn's sidebar row, by its title (TURNS above).
   'open-context': ['Summarize this context fixture.'],
   'open-next': ['Clean up the update images.'],

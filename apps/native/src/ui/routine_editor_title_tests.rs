@@ -13,7 +13,7 @@ fn title_of(rt: &Runtime<State>) -> Option<String> {
 fn new_routine_editor_is_titled_new_routine_not_save_as_routine() {
     let mut s = State::default();
     crate::scenes::team_scene(&mut s);
-    s.routines.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Routines);
     s.routines.file = json!({"schemaVersion": 1, "routines": []});
 
     let mut rt = Runtime::new(

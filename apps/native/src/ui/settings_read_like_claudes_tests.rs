@@ -10,7 +10,7 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
 
 fn window(id: SettingsPageId) -> Runtime<State> {
     let mut s = State::default();
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(id);
     let mut rt = Runtime::new(s, view, (1200.0, 4000.0), Env::new(true, 1.0));
     rt.frame(0.0);
@@ -157,7 +157,7 @@ fn puts_no_card_around_a_setting_rows_sit_on_the_pane_with_a_hairline_between() 
         (SettingsPageId::App, "Voice typing", "settings-line-voice-typing"),
     ] {
         let mut s = State::default();
-        s.settings_panel.open = true;
+        crate::pages::show(&mut s, crate::pages::Page::Settings);
         s.settings_panel.page = Some(page);
         s.settings_panel.search.replace_text(query.to_owned());
         let mut rt = Runtime::new(s, view, (1200.0, 4000.0), Env::new(true, 1.0));
@@ -190,6 +190,11 @@ fn puts_no_card_around_a_setting_rows_sit_on_the_pane_with_a_hairline_between() 
             // entire groups, never their individual settings.
             SettingsPageId::App => &["door-local-box", "your-account-settings-box", "phone-settings-box", "chat-apps-box", "settings-line-voice-typing", "scout-setting", "settings-startup-box", "settings-problem-report-box"],
             SettingsPageId::Teammates => &["saved-approvals"],
+            // Screens.tsx:2088–2108,2135–2210,3018–3065 and shell.css:25628–25636,25890–25906:
+            // only these complete sections are grouped; the setting rows inside still sit on the section.
+            SettingsPageId::Chat => &["settings-section-your-commands", "settings-section-how-to-write-one"],
+            SettingsPageId::Workspace => &["settings-project-card"],
+            SettingsPageId::Memory => &["settings-memory-card"],
             // Screens.tsx:3754–3762 and shell.css:25628–25636 enclose the whole Trash section,
             // not the individual rows in it (shell.css:6116–6153).
             SettingsPageId::Privacy => &["trash-section"],
@@ -300,7 +305,7 @@ fn each_section_electron_folds_says_how_it_works_under_it_and_opens_on_its_own_w
         assert!(crate::settings_pages::page_by_id(*page).headings.contains(heading), "{key}: under {heading}");
         assert!(!words.is_empty());
         let mut s = State::default();
-        s.settings_panel.open = true;
+        crate::pages::show(&mut s, crate::pages::Page::Settings);
         s.settings_panel.page = Some(*page);
         let mut rt = Runtime::new(s, view, (1200.0, 9000.0), Env::new(true, 1.0));
         rt.frame(0.0);
@@ -348,7 +353,7 @@ fn each_section_electron_folds_says_how_it_works_under_it_and_opens_on_its_own_w
 fn window_with_store(id: SettingsPageId, root: &std::path::Path) -> Runtime<State> {
     let mut s = State::default();
     s.data = Some(crate::store::Store::new(root.join("native"), root.join("electron")).unwrap());
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(id);
     let mut rt = Runtime::new(s, view, (1200.0, 4000.0), Env::new(true, 1.0));
     rt.frame(0.0);

@@ -376,17 +376,9 @@ pub(super) fn comparison_row_visible(s: &State, row: &SidebarMission) -> bool {
 }
 
 pub(super) fn open_comparison(s: &mut State, id: &str) {
-    crate::room_screen::close(s);
-    crate::missions_screen::close(s);
+    crate::pages::show(s, crate::pages::Page::Compare);
     s.compare.active_id = Some(id.to_owned());
     crate::compare_view::read_catalog_if_needed(s);
-    s.benchmarks_open = false;
-    s.home.home_open = false;
-    s.home.board_open = false;
-    s.home.boot_open = false;
-    s.people_panel.open = false;
-    s.settings_panel.open = false;
-    s.routines.open = false;
 }
 
 fn undecided_comparison<'a>(s: &'a State, row: &SidebarMission) -> Option<&'a locust_core::compare::Compare> {
@@ -1180,6 +1172,8 @@ pub(super) fn delete_conversation(s: &mut State, store: &crate::store::Store, ke
     if shown.is_some_and(|id| keys.contains(&id)) {
         s.ledger = None;
     }
+    s.parked_ledgers
+        .retain(|kept| !kept.conversation.conversation_id.as_ref().is_some_and(|id| keys.contains(id)));
     if let Err(error) = cleared {
         return Err(format!("Moved to Trash, but its pins and put-away marks could not be cleared: {error}"));
     }
@@ -1399,7 +1393,7 @@ fn places_tabs(l: &crate::look::controls::Look) -> El {
             .border_sides([0.0, 0.0, 0.0, if first { 0.0 } else { 1.0 }], l.c("border-hairline"))
             .help(help)
             .key(format!("sidebar-place-{}", words.to_lowercase()))
-            .on_press(crate::pages::opening(press))
+            .on_press(press)
     };
     row()
         .key("sidebar-places")
@@ -1449,7 +1443,7 @@ fn pinned_place(
 
 /// `background.onOpen` (App.tsx:9402): the workroom, the cloud panel shut, the background panel open.
 pub(super) fn open_background(s: &mut State) {
-    crate::pages::close_all(s);
+    crate::pages::show(s, crate::pages::Page::Conversation);
     s.cloud.open = false;
     s.background_runs.open = true;
 }
@@ -1483,7 +1477,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
         places = places.child(
             pinned_place(&l, &crate::look::icons::TARGET, "Benchmarks",
                 "Benchmarks -- every comparison you ran again, and which model leads it", benchmarks, "benchmarks",
-                crate::pages::opening(crate::benchmarks_panel::open)),
+                crate::benchmarks_panel::open),
         );
     }
     let missions = sidebar_missions_now(s);
@@ -2201,7 +2195,7 @@ fn faces_strip(s: &State, p: &Palette, l: &crate::look::controls::Look, owned: &
                 .role("button")
                 .label(format!("{rest} more on the team — open the roster"))
                 .help(format!("{rest} more on the team — open the roster"))
-                .on_press(crate::pages::opening(crate::people_panel::open)),
+                .on_press(crate::people_panel::open),
         );
     }
     // `.lc-faces__team` (shell.css:20145 at 3f8b2e0b2): pushed to the end, so however many faces there are the way to
@@ -2226,7 +2220,7 @@ fn faces_strip(s: &State, p: &Palette, l: &crate::look::controls::Look, owned: &
             .role("button")
             .label("Team")
             .help(team_title)
-            .on_press(crate::pages::opening(crate::people_panel::open)),
+            .on_press(crate::people_panel::open),
     ));
     Some(strip)
 }
@@ -2297,7 +2291,7 @@ fn footer(l: &crate::look::controls::Look, found: &[locust_core::agents::Found])
             .label(words)
             .help(help)
             .key(format!("sidebar-footer-{}", words.to_lowercase()))
-            .on_press(crate::pages::opening(press))
+            .on_press(press)
     };
     // `.lc-sidebar__footer` (shell.css:16975–16980, 20232–20286 at 3f8b2e0b2): inside the nav's 1px right border;
     // Settings and Board take auto width, and `.lc-sidebar__nav .lc-connected` centres the ready count in the

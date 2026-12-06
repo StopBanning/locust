@@ -135,7 +135,7 @@ fn policy_refuses_add() -> bool {
 
 fn press(s: &mut State, what: Press, drawn: &Connection) {
     // LocustMcpSettings.tsx:100,116–119: these presses only belong to the mounted row and its current action.
-    if !s.settings_panel.open || crate::settings_panel::shown_page(s) != Some(crate::settings_pages::SettingsPageId::App)
+    if !crate::pages::is(s, crate::pages::Page::Settings) || crate::settings_panel::shown_page(s) != Some(crate::settings_pages::SettingsPageId::App)
         || s.claude_app.busy || s.claude_app_job.is_pending() || s.claude_app.connection.as_ref() != Some(drawn)
         || (what.needs_door() && (s.claude_app.managed || policy_refuses_add()))
     {

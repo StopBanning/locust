@@ -90,7 +90,7 @@ fn the_approval_card_holds_a_commands_flags_and_not_a_connector_calls() {
 fn the_board_holds_a_commands_flags() {
     let mut s = State::default();
     s.recent = vec![ConversationRow { id: "m_run".into(), teammate: String::new(), title: "Run the tests".into(), started_by: "the person".into(), state: "running".into(), updated: String::new() }];
-    s.home.board_open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Board);
     s.home.asks.insert("m_run".into(), crate::home_panel::BoardAsk { approval_id: "ap_1".into(), kind: "command".into(), command: Some(COMMAND.into()), where_: Some("C:/acme-storefront".into()), shown: std::time::Instant::now() });
     s.home.waiting_for.insert("m_run".into(), "Run a command".into());
     let mut rt = rune::Runtime::new(s, |s, _| crate::home_panel::board_view(s, &Palette::new(true)), (1200.0, 2000.0), rune::Env::new(true, 1.0));

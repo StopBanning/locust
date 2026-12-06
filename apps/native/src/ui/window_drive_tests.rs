@@ -278,9 +278,9 @@ fn choosing_a_teammate_leaves_the_board_for_their_conversation() {
     let (_dirs, _store, mut rt) = window();
     rt.update(|s, _| home_panel::open_board(s));
     settle(&mut rt);
-    assert!(rt.state.home.board_open);
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Board));
     click(&mut rt, "rail-tm_codec");
-    assert!(!rt.state.home.board_open, "the Board closed");
+    assert!(!crate::pages::is(&rt.state, crate::pages::Page::Board), "the Board closed");
     assert!(rt.find("composer").is_some(), "the conversation's message box is on screen");
 }
 
@@ -434,7 +434,7 @@ fn a_pressed_notification_opens_its_conversation() {
     settle(&mut rt);
     crate::notify::clicked(&mission);
     pump(&mut rt, "the conversation open", |s| {
-        !s.home.board_open && s.ledger.as_ref().is_some_and(|p| !p.loading && p.conversation.conversation_id.as_deref() == Some(mission.as_str()))
+        !crate::pages::is(s, crate::pages::Page::Board) && s.ledger.as_ref().is_some_and(|p| !p.loading && p.conversation.conversation_id.as_deref() == Some(mission.as_str()))
     });
     assert_eq!(rt.state.ledger.as_ref().unwrap().header.name, "Codec");
 }
@@ -448,7 +448,7 @@ fn all_of_a_teammates_conversations_opens_the_board_narrowed_to_them() {
     pump(&mut rt, "the recent row", |s| s.recent.iter().any(|r| r.teammate == "Codec"));
     click(&mut rt, "rail-tm_codec");
     click(&mut rt, "rail-all-theirs");
-    assert!(rt.state.home.board_open);
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Board));
     assert_eq!(rt.state.home.board_teammate.as_deref(), Some("Codec"));
     assert!(rt.find("board-narrowed").is_some(), "the Board says it shows only Codec's");
     click(&mut rt, "board-everyone");
@@ -1361,7 +1361,7 @@ fn the_ai_agents_page_lists_each_agent_usable_first_with_what_to_do() {
         agent("codex", "Codex CLI", true, Auth::Authenticated, Probe::Ready),
     ];
     rt.update(move |s, _| {
-        s.settings_panel.open = true;
+        crate::pages::show(s, crate::pages::Page::Settings);
         s.settings_panel.page = crate::settings_pages::SettingsPageId::from_str("runtimes");
         s.settings_panel.agents = Some(found);
     });
@@ -1812,7 +1812,10 @@ fn own_copy_is_turned_on_in_the_card_and_a_copy_is_removed_only_after_its_change
     // A copy with uncommitted work: Remove names the changes; only then can it go, branch kept.
     let tree = locust_core::worktrees::Manager::new(&work).ensure("tm_codec", "Codec", None).unwrap();
     std::fs::write(tree.join("draft.md"), "not committed\n").unwrap();
-    rt.update(|s, _| {
+    // Settings shows the window's open project, not a teammate's own folder (Screens.tsx:2110-2154).
+    let project_path = work.to_string_lossy().into_owned();
+    rt.update(move |s, _| {
+        s.home.folder_path = Some(project_path);
         crate::settings_panel::open(s);
         s.settings_panel.page = crate::settings_pages::SettingsPageId::from_str("workspace");
     });
@@ -2059,7 +2062,7 @@ fn privacy_page_backs_up_previews_and_applies_restore_at_next_start() {
 
     // Open Settings -> Privacy & data.
     rt.update(|s, _| {
-        s.settings_panel.open = true;
+        crate::pages::show(s, crate::pages::Page::Settings);
         s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Privacy);
         crate::backup_section::reload(s);
     });
@@ -2193,7 +2196,7 @@ fn privacy_page_previews_and_confirms_retention_keeping_running_and_electron() {
     std::fs::write(&running_path, format!("{}\n", lines.join("\n"))).unwrap();
 
     rt.update(|s, _| {
-        s.settings_panel.open = true;
+        crate::pages::show(s, crate::pages::Page::Settings);
         s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Privacy);
         crate::backup_section::reload(s);
     });
@@ -2268,7 +2271,7 @@ fn privacy_page_trash_lists_restores_and_keeps_owner() {
     );
 
     rt.update(|s, _| {
-        s.settings_panel.open = true;
+        crate::pages::show(s, crate::pages::Page::Settings);
         s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Privacy);
         crate::backup_section::reload(s);
     });
@@ -2329,7 +2332,7 @@ fn privacy_page_empties_trash_and_drops_owner_from_teammates_json() {
     assert!(locust_core::trash::delete_mission(&ledger, "mission_empty_1", &[]).unwrap());
 
     rt.update(|s, _| {
-        s.settings_panel.open = true;
+        crate::pages::show(s, crate::pages::Page::Settings);
         s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Privacy);
         crate::backup_section::reload(s);
     });
@@ -2775,7 +2778,9 @@ fn creating_a_teammate_runs_the_interview() {
     let (_dirs, store, mut rt) = window();
     let _hook = native::hooks::install(store.clone(), None);
     rt.update(|s, _| {
-        s.home.home_open = false;
+        if crate::pages::is(s, crate::pages::Page::Home) {
+            crate::pages::show(s, crate::pages::Page::Conversation);
+        }
         crate::people_panel::open(s);
         s.people_panel.form_open = true;
         s.people_panel.fields[0].replace_text("Ada");
@@ -2795,7 +2800,7 @@ fn creating_a_teammate_runs_the_interview() {
         .find(|t| t.name == "Ada")
         .expect("Ada created")
         .clone();
-    assert!(!rt.state.people_panel.open);
+    assert!(!crate::pages::is(&rt.state, crate::pages::Page::Team));
     let prompt = rt
         .state
         .flight
@@ -2880,7 +2885,9 @@ fn a_teammates_setup_opens_from_its_card() {
         )
         .unwrap();
     rt.update(|s, _| {
-        s.home.home_open = false;
+        if crate::pages::is(s, crate::pages::Page::Home) {
+            crate::pages::show(s, crate::pages::Page::Conversation);
+        }
         s.home.folder_path = Some(work.to_string_lossy().into_owned());
         let team = native::parse_roster(&people::team(&store).unwrap().to_string()).unwrap();
         apply_team(s, team);
@@ -2907,7 +2914,7 @@ fn a_teammates_setup_opens_from_its_card() {
     assert!(rt.find("setup-card").is_none());
 
     // /setup from the composer also opens it.
-    rt.update(|s, _| s.people_panel.open = false);
+    rt.update(|s, _| if crate::pages::is(s, crate::pages::Page::Team) { crate::pages::show(s, crate::pages::Page::Conversation) });
     settle(&mut rt);
     type_and_send(&mut rt, "/setup");
     settle(&mut rt);
@@ -2938,7 +2945,9 @@ fn a_send_with_the_connectors_off_says_so_first() {
         )
         .unwrap();
     rt.update(|s, _| {
-        s.home.home_open = false;
+        if crate::pages::is(s, crate::pages::Page::Home) {
+            crate::pages::show(s, crate::pages::Page::Conversation);
+        }
         let team = native::parse_roster(&people::team(&store).unwrap().to_string()).unwrap();
         apply_team(s, team);
         // This fixture replaces the roster; explicitly pick its new teammate.
@@ -2982,7 +2991,9 @@ fn a_dropped_free_model_is_said_before_the_send() {
         )
         .unwrap();
     rt.update(|s, _| {
-        s.home.home_open = false;
+        if crate::pages::is(s, crate::pages::Page::Home) {
+            crate::pages::show(s, crate::pages::Page::Conversation);
+        }
         let team = native::parse_roster(&people::team(&store).unwrap().to_string()).unwrap();
         apply_team(s, team);
         // This fixture replaces the roster; explicitly pick its new teammate.
@@ -3072,7 +3083,7 @@ fn starter_team_makes_its_teammates() {
     let mut s = State::default();
     s.engine = Some(Kind::Native);
     s.data = Some(store.clone());
-    s.home.home_open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Home);
     s.home.folder_path = Some(root.join("work").to_string_lossy().into());
     let mut rt = Runtime::new(s, view, (1100.0, 780.0), Env::new(true, 1.0));
     rt.frame(0.0);
@@ -3132,7 +3143,7 @@ fn team_card_exported_and_imported_brings_routines_and_auto_arrives_in_edit() {
     let mut dst_state = State::default();
     dst_state.engine = Some(Kind::Native);
     dst_state.data = Some(dst_store.clone());
-    dst_state.home.home_open = true;
+    crate::pages::show(&mut dst_state, crate::pages::Page::Home);
     dst_state.home.folder_path = Some(dst_root.join("work").to_string_lossy().into());
     let mut dst_rt = Runtime::new(dst_state, view, (1100.0, 780.0), Env::new(true, 1.0));
     dst_rt.frame(0.0);
@@ -3325,7 +3336,7 @@ fn settings_opens_on_general_like_electron() {
     let (_dirs, _store, mut rt) = window();
     rt.update(|s, tx| crate::command_palette::run_palette_action(s, "settings", tx));
     settle(&mut rt);
-    assert!(rt.state.settings_panel.open);
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Settings));
     assert_eq!(rt.state.settings_panel.page, Some(crate::settings_pages::SettingsPageId::App));
 }
 
@@ -3558,7 +3569,7 @@ fn a_note_on_a_changed_line_goes_with_the_next_message_and_shows_under_the_bubbl
     rt.frame(0.016);
     click(&mut rt, "diff-note-save");
     assert!(text_in(&rt, &format!("diff-note-{key}")).join(" ").contains("Read it from PORT."));
-    rt.update(|s, _| s.changes.open = false);
+    rt.update(|s, _| if crate::pages::is(s, crate::pages::Page::Changes) { crate::pages::show(s, crate::pages::Page::Conversation) });
     settle(&mut rt);
     assert_eq!(text_in(&rt, "diff-notes-tile").join(" ").replace(" ×", ""), "1 note on the changes");
     assert!(can_send(&rt.state), "notes alone should allow sending");
@@ -3718,7 +3729,7 @@ fn a_link_opens_a_new_conversation_with_its_message_ready_and_never_sends_it() {
     let link = locust_core::locust_link::locust_link_for(&format!("Explain this project to me.{hidden}"));
     rt.update(|s, _| crate::link_open::open(s, &format!("{link}&send=1&folder=%2Ftmp")));
     settle(&mut rt);
-    assert!(!rt.state.settings_panel.open && !rt.state.home.home_open);
+    assert!(!crate::pages::is(&rt.state, crate::pages::Page::Settings) && !crate::pages::is(&rt.state, crate::pages::Page::Home));
     assert_eq!(rt.state.draft.text, "Explain this project to me.");
     assert!(rt.state.draft.focused);
     assert!(rt.state.flight.is_none(), "a link sent its message");
@@ -3999,7 +4010,9 @@ fn setup_tune_window() -> (Dirs, Store, Runtime<State>, PathBuf, native::hooks::
         )
         .unwrap();
     rt.update(|s, _| {
-        s.home.home_open = false;
+        if crate::pages::is(s, crate::pages::Page::Home) {
+            crate::pages::show(s, crate::pages::Page::Conversation);
+        }
         s.home.folder_path = Some(work.to_string_lossy().into_owned());
         s.selected = 0;
         let team = native::parse_roster(&people::team(&store).unwrap().to_string()).unwrap();
@@ -4447,7 +4460,7 @@ fn home_shows_the_months_usage_once_there_is_something_to_count() {
     assert!(rt.find("usage-line").is_none(), "a new person's Home is unchanged");
 
     let _g = native::hooks::install(store.clone(), fake("m1-app-server.py", "success"));
-    rt.update(|s, _| s.home.home_open = false);
+    rt.update(|s, _| if crate::pages::is(s, crate::pages::Page::Home) { crate::pages::show(s, crate::pages::Page::Conversation) });
     type_and_send(&mut rt, "Synthetic prompt");
     pump(&mut rt, "the answer", answered);
     rt.update(|s, _| crate::home_panel::open_home(s));
@@ -4772,7 +4785,7 @@ fn install_runs_the_rows_line_and_says_how_it_ended() {
         checking: false,
     };
     rt.update(move |s, _| {
-        s.settings_panel.open = true;
+        crate::pages::show(s, crate::pages::Page::Settings);
         s.settings_panel.page = crate::settings_pages::SettingsPageId::from_str("runtimes");
         s.settings_panel.agents = Some(vec![missing]);
     });
@@ -4816,7 +4829,9 @@ fn a_key_asked_for_is_kept_from_its_card_and_listed_in_the_teammates_form() {
     let answer = "I need two keys.\n\n<locust-key name=\"STRIPE_KEY\">To make test charges</locust-key>\n<locust-key name=\"OPENAI_API_KEY\">to call the model</locust-key>";
     let (who, said) = (mira.clone(), answer.to_owned());
     rt.update(move |s, _| {
-        s.home.home_open = false;
+        if crate::pages::is(s, crate::pages::Page::Home) {
+            crate::pages::show(s, crate::pages::Page::Conversation);
+        }
         s.teammates = vec![who.clone()];
         s.selected = 0;
         s.conversations.entry(who.id.clone()).or_default().turns = vec![("You".into(), "Charge a test card".into()), (who.name.clone(), said.clone())];
@@ -4928,7 +4943,7 @@ fn update_installs_the_newer_version_and_the_row_says_updated() {
         checking: false,
     };
     rt.update(move |s, _| {
-        s.settings_panel.open = true;
+        crate::pages::show(s, crate::pages::Page::Settings);
         s.settings_panel.page = crate::settings_pages::SettingsPageId::from_str("runtimes");
         s.settings_panel.agents = Some(vec![codex]);
     });
@@ -4963,7 +4978,9 @@ fn undo_puts_a_turns_files_back_off_the_windows_thread_and_says_so() {
     turn.finish(&store, "mission_native_undo_1").unwrap();
     let mate = Teammate { id: "tm_wren".into(), name: "Wren".into(), role: "Code".into(), runtime: Some("codex".into()), model: None, account: None, busy: false, runs_in: "ask".into(), folder: Some(folder.to_string_lossy().into()) };
     rt.update(move |s, _| {
-        s.home.home_open = false;
+        if crate::pages::is(s, crate::pages::Page::Home) {
+            crate::pages::show(s, crate::pages::Page::Conversation);
+        }
         s.teammates = vec![mate.clone()];
         s.selected = 0;
         s.conversations.entry(mate.id.clone()).or_default();
@@ -5796,7 +5813,7 @@ fn scout_send_to_starts_teammates_fresh_conversation_and_dismisses_card() {
 
     click_into_view(&mut rt, "scout-send-c_send");
     pump(&mut rt, "drafted turn answered and card dismissed", |s| {
-        !s.home.home_open
+        !crate::pages::is(s, crate::pages::Page::Home)
             && answered(s)
             && s.scout
                 .state
@@ -5864,7 +5881,7 @@ fn scout_change_it_first_puts_draft_into_box_and_dismisses_card() {
 
     click(&mut rt, "scout-draft-c_edit");
     pump(&mut rt, "card dismissed into composer", |s| {
-        !s.home.home_open
+        !crate::pages::is(s, crate::pages::Page::Home)
             && s.scout
                 .state
                 .as_ref()
@@ -6084,7 +6101,7 @@ fn scout_urgent_card_is_on_board_and_actions_match_home() {
     // Clicking "Change it first" closes Board, fills composer draft, and dismisses the card.
     click(&mut rt, "board-scout-change-c_board");
     pump(&mut rt, "board card drafted into composer and dismissed", |s| {
-        !s.home.board_open
+        !crate::pages::is(s, crate::pages::Page::Board)
             && s.scout
                 .state
                 .as_ref()
@@ -6287,7 +6304,9 @@ fn scout_fixes_settings_apply_and_skip_work_from_window_in_isolated_fix_root() {
     // 2. Open Home, pause fix completion on a gate, and trigger a real look on the failing check.
     std::fs::write(fix_root.join("hold.gate"), b"wait\n").unwrap();
     rt.update(|s, _| {
-        s.settings_panel.open = false;
+        if crate::pages::is(s, crate::pages::Page::Settings) {
+            crate::pages::show(s, crate::pages::Page::Conversation);
+        }
         home_panel::open_home(s);
     });
     settle(&mut rt);
@@ -6630,7 +6649,9 @@ fn scout_comment_ask_sends_and_posts_reviewed_reply_from_window() {
     host.deps.set_gh_input_hook(Some(gh_input_hook));
 
     rt.update(|s, _| {
-        s.settings_panel.open = false;
+        if crate::pages::is(s, crate::pages::Page::Settings) {
+            crate::pages::show(s, crate::pages::Page::Conversation);
+        }
         home_panel::open_home(s);
     });
     host.scout.comments_now();
@@ -7151,7 +7172,7 @@ fn the_message_box_makes_one_line_as_tall_as_send() {
 fn away_home(said: bool) -> Runtime<State> {
     let (_dirs, _store, mut rt) = window();
     rt.update(move |s, _| {
-        s.home.home_open = true;
+        crate::pages::show(s, crate::pages::Page::Home);
         s.home.away = Some(locust_core::away::AwaySummary {
             since: "2026-10-12T03:00:00.000Z".into(),
             ran: vec![locust_core::away::AwayItem { mission_id: "m_polish".into(), title: "Polish overnight".into(), at: "2026-10-12T06:12:00.000Z".into(), owner_id: None, routine_id: None }],
@@ -7243,7 +7264,7 @@ fn a_recent_route_picked_with_no_level_starts_on_its_runtimes_default_level() {
 #[test]
 fn home_keeps_the_message_box_at_its_foot() {
     let (_dirs, _store, mut rt) = window();
-    rt.update(|s, _| s.home.home_open = true);
+    rt.update(|s, _| crate::pages::show(s, crate::pages::Page::Home));
     settle(&mut rt);
     assert!(rt.find("home-pane").is_some(), "Home is drawn");
     assert!(rt.find("composer").is_some(), "the message box is under it");

@@ -7,7 +7,7 @@ const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
 
 fn settings(installed: bool, state: Option<RemoteControlState>) -> Runtime<State> {
     let mut s = State::default();
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(SettingsPageId::Runtimes);
     s.settings_panel.agents = Some(vec![found_claude(installed)]);
     s.remote_control = state;

@@ -22,6 +22,7 @@ fn room(started_at: &str) -> Runtime<State> {
         tasks: Vec::new(),
     };
     let mut s = State::default();
+    crate::pages::show(&mut s, crate::pages::Page::Rooms);
     s.rooms.active = RoomView::Room(room.room_id.clone());
     s.rooms.rooms = vec![room];
     s.rooms.transcripts.insert("m1".into(), RoomTranscriptView {
