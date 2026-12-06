@@ -11,6 +11,8 @@ mod chat_apps_lifecycle;
 mod memory_settings;
 #[path = "project_folder_settings.rs"]
 mod project_folder_settings;
+#[path = "settings_updates_job.rs"]
+mod settings_updates_job;
 use crate::settings_pages::{
     self, RUNS_IN_LOCUST, SEARCH_EMPTY, SEARCH_PLACEHOLDER, SETTINGS_PAGES,
     SETTINGS_TITLE, SettingsGroup, SettingsPageId,
@@ -93,6 +95,7 @@ pub(super) struct Panel {
     pub update_refusal: Option<String>,
     pub update_installing: bool,
     pub update_service: Option<locust_core::updates::UpdateService<Box<dyn locust_core::updates::UpdaterLike>>>,
+    update_jobs: settings_updates_job::UpdateJobs,
     /// "Voice typing": the model picked, whether a key is kept, and the key field.
     pub voice: crate::voice_settings::Line,
     pub select: components::SelectState,
@@ -314,6 +317,7 @@ fn forget_closed_settings(s: &mut State) -> bool {
 /// Settings' window tick: unmount its local forms and apply a fresh code-font reading.
 pub(super) fn sync_code_font(s: &mut State, tx: &mut Tx) -> bool {
     let unmounted = forget_closed_settings(s);
+    let update_changed = settings_updates_job::tick(s, tx);
     crate::agent_accounts_card::schedule(s, tx);
     let mut refresh = std::mem::take(&mut s.settings_panel.code_font_refresh);
     if let Some(font) = crate::phone_section::take_desk_code_font(s) {
@@ -323,7 +327,7 @@ pub(super) fn sync_code_font(s: &mut State, tx: &mut Tx) -> bool {
     if refresh {
         apply_code_font(&s.settings_panel.settings.code_font, tx);
     }
-    refresh || unmounted
+    refresh || unmounted || update_changed
 }
 
 fn set_code_font(s: &mut State, font: &str, tx: &mut Tx) {
@@ -1102,7 +1106,7 @@ fn org_policy_section(p: &Palette) -> Option<El> {
 /// Commit a ready install once. A stale display without an updater cannot request a restart.
 fn install_ready_update(s: &mut State) {
     use locust_core::updates::{AppUpdateResponse, NOT_READY_MESSAGE};
-    if s.settings_panel.update_installing {
+    if s.settings_panel.update_installing || s.settings_panel.update_jobs.checking() {
         return;
     }
     s.settings_panel.update_refusal = None;
@@ -1127,29 +1131,18 @@ fn updates_section(s: &State, p: &Palette) -> El {
     let update = &s.settings_panel.update;
     let phase = update.phase;
     let line_text = update_control_line(Some(update), s.settings_panel.update_installing);
-    let check_disabled = phase == AppUpdatePhase::Unsupported || phase == AppUpdatePhase::Checking;
+    let check_disabled = settings_updates_job::check_disabled(update, s.settings_panel.update_jobs.checking())
+        || s.settings_panel.update_installing;
 
     let mut check_btn = controls::button(&l, "Check now", Tone::Neutral, check_disabled)
         .key("settings-update-check")
         .role("button");
     if phase == AppUpdatePhase::Unsupported {
         check_btn = check_btn.help(line_text.clone());
-    } else if phase == AppUpdatePhase::Checking {
+    } else if phase == AppUpdatePhase::Checking || s.settings_panel.update_jobs.checking() {
         check_btn = check_btn.help("Checking now.");
     }
-    check_btn = check_btn.on_press(|s: &mut State| {
-        let p = s.settings_panel.update.phase;
-        if p == AppUpdatePhase::Unsupported || p == AppUpdatePhase::Checking {
-            return;
-        }
-        s.settings_panel.update_refusal = None;
-        if let Some(svc) = s.settings_panel.update_service.clone() {
-            let resp = svc.check();
-            if let Some(next) = resp.data() {
-                s.settings_panel.update = next.clone();
-            }
-        }
-    });
+    check_btn = check_btn.on_press_tx(settings_updates_job::check);
 
     let mut row_el = row()
         .w_full()
@@ -1174,15 +1167,14 @@ fn updates_section(s: &State, p: &Palette) -> El {
                 .key("settings-update-download")
                 .role("button")
                 .on_press(move |s: &mut State| {
-                    s.settings_panel.update_refusal = None;
-                    s.opened_links.push(url.clone());
+                    settings_updates_job::download(s, &url);
                 }),
         );
     }
 
     if phase == AppUpdatePhase::Ready {
         row_el = row_el.child(
-            controls::button(&l, "Install and restart", Tone::Neutral, s.settings_panel.update_installing)
+            controls::button(&l, "Install and restart", Tone::Neutral, s.settings_panel.update_installing || s.settings_panel.update_jobs.checking())
                 .key("settings-update-install")
                 .role("button")
                 .on_press(install_ready_update),
@@ -1224,14 +1216,7 @@ fn updates_section(s: &State, p: &Palette) -> El {
                 .child(
                     controls::switch(&l, every_build, "Beta builds", false)
                         .key("settings-update-beta-builds")
-                        .on_press(|s: &mut State| {
-                            let next = !s.settings_panel.update.every_build;
-                            if let Some(svc) = s.settings_panel.update_service.clone() {
-                                s.settings_panel.update = svc.set_every_build(next);
-                            } else {
-                                s.settings_panel.update.every_build = next;
-                            }
-                        }),
+                        .on_press_tx(settings_updates_job::choose_lane),
                 ),
         );
     }
@@ -2730,6 +2715,7 @@ mod tests {
             rt.pointer_down(x, y);
             rt.pointer_up(x, y);
             rt.frame(0.016);
+            rt.update(settings_updates_job::wait_for_work);
             rt.frame(0.5);
         }
 
