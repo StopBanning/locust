@@ -3776,6 +3776,21 @@ apps/desktop/src/renderer/src/a-claude-route-names-its-version.test.tsx	believes
 apps/desktop/src/renderer/src/a-cloud-environment-is-optional-and-validated.test.tsx	The cloud form names the optional environment and explains when it is saved.	yes
 apps/desktop/src/renderer/src/a-cloud-environment-is-optional-and-validated.test.tsx	The cloud form marks invalid environment ids and explains how to correct them.	yes
 apps/desktop/src/renderer/src/a-cloud-environment-is-optional-and-validated.test.tsx	Only a Claude cloud start form offers the organization environment field.	yes
+apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	says where it ran, between the words and the work	yes
+apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	offers its change, still there, with what it touched	yes
+apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	says it was brought home, and says nothing more for a change a later turn carries	yes
+apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	says so when nothing changed there, or when what changed could not be read	yes
+apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	offers a pull request beside Apply, and the open one by its number	yes
+apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	says a change went to a pull request, with a way to open it	yes
+apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	reads a path in the task's copy there as this folder's own	yes
+apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	says each step of readying it on the live line	no
+apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	offers Open, Copy and Show for a turn that ran here	no
+apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	offers none of them while the change is on the cloud computer, and says where it is	no
+apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	says an edit reported without its diff changed on the cloud computer, not that the runtime failed to say	no
+apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	knows when they are here: a turn that ran here, a change brought home, or one carried into a change that was	no
+apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	says what it is and what it costs before anything is made	no
+apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	shows each step as it happens, the one under way marked	no
+apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	asks for GitHub's permission in the person's own browser	no
 apps/desktop/src/renderer/src/a-cloud-watch-stops-when-it-should.test.ts	Watch reads every ninety seconds and stops after two unchanged reads despite new timestamps.	yes
 apps/desktop/src/renderer/src/a-cloud-watch-stops-when-it-should.test.ts	Watch resets its unchanged count when a reply or change arrives.	yes
 apps/desktop/src/renderer/src/a-cloud-watch-stops-when-it-should.test.ts	Watch stops after thirty minutes even when every read brings something new.	yes
