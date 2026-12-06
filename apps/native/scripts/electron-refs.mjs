@@ -248,6 +248,16 @@ const TURNS = {
       reply('reply-decision', 'I found two notes files in the folder.\n\n<locust-ask>\nWhich file should we keep?\n- Keep notes.md :: the newer file with the updated defaults\n- Keep NOTES.txt :: preserves the original uppercase name\n</locust-ask>'),
       ['run.completed', {}]
     ]
+  },
+  // scenes.rs thread_attachment_scene: a finished turn sent with a .txt attachment.
+  attachment: {
+    at: '2026-11-08T21:24:00.000Z',
+    prompt: 'Read this file in the workspace before you answer:\n- .locust/attachments/notes.txt\n\nSummarize it.',
+    events: [
+      ['run.started', {}],
+      reply('reply-attach', 'The notes say herons gather by the lock.'),
+      ['run.completed', {}]
+    ]
   }
 }
 
@@ -281,7 +291,9 @@ const SCENES = {
   'thread-stopped': { theme: 'dark', turn: 'stopped', go: ['open-stopped'] },
   // A finished turn ending in a decision card (scenes.rs thread_decision_scene / thread_decision_light_scene).
   'thread-decision': { theme: 'dark', turn: 'decision', go: ['open-decision'] },
-  'thread-decision-light': { theme: 'light', turn: 'decision', go: ['open-decision'] }
+  'thread-decision-light': { theme: 'light', turn: 'decision', go: ['open-decision'] },
+  // A finished turn sent with a .txt attachment (scenes.rs thread_attachment_scene).
+  'thread-attachment': { theme: 'dark', turn: 'attachment', go: ['open-attachment'] }
 }
 if (settingsSections) {
   // Resolve each crop in the real app after navigating to its Settings page.
@@ -643,7 +655,8 @@ const STEPS = {
   'open-quiet': ['Create notes/a.txt containing the word ALPHA. Then say ONE.'],
   'open-command': ['Build the release and run its tests.'],
   'open-stopped': ['Check the project and run its tests.'],
-  'open-decision': ['Clean up the duplicate notes files.\\nneeds you']
+  'open-decision': ['Clean up the duplicate notes files.\\nneeds you'],
+  'open-attachment': ['Summarize it.']
 }
 const NAMES = { codec: 'Codec' }
 const KEYED = ${JSON.stringify(KEYED)}

@@ -151,6 +151,62 @@ fn cloud_marker(place: &locust_core::cloud_turns::CloudPlace, p: &Palette) -> El
         .child(text(which).font(l.ty.mono).color(p.muted).wrap())
 }
 
+/// `.lc-sentfiles` and `.lc-sentfile` (Thread.tsx:1518–1557, shell.css:1126–1168 at 3f8b2e0b2): right-aligned under the
+/// user's bubble, at most 78% wide, wrapping pills with a 12px file icon and mono caption path.
+pub(super) fn sent_files_row(s: &State, files: &[String], scope: &str, p: &Palette) -> El {
+    let l = crate::look::controls::Look::new(p.dark);
+    let label = crate::look::type_::SIDEBAR_MONO_CAPTION;
+    let name_style = label.lh(label.size * type_::LEADING);
+    let primary = l.c("text-primary");
+    let muted = l.c("text-muted");
+    let mut strip = row()
+        .key(format!("{scope}-sent-files"))
+        .max_w_frac(BUBBLE_MAX)
+        .flex_wrap()
+        .justify_end()
+        .gap(l.t.px("space-2"));
+    for (idx, path) in files.iter().enumerate() {
+        let item = if crate::pdf::is_pdf_path(path) {
+            crate::pdf_pages_ui::card(s, path, p)
+        } else {
+            let scope_owned = scope.to_owned();
+            let path_owned = path.clone();
+            row()
+                .key(format!("{scope}-sent-file-{idx}"))
+                .center_y()
+                .gap(l.t.px("space-2"))
+                .py(3.0)
+                .px(8.0)
+                .radius(999.0)
+                .border(1.0, l.c("border-control"))
+                .border_layout()
+                .hover_border(l.c("border-strong"))
+                .hover_group()
+                .cursor(rune::Cursor::Pointer)
+                .focusable(true)
+                .focus_ring(2.0, 2.0, l.c("focus-ring"))
+                .role("button")
+                .label(path.clone())
+                .help(format!("Show {path} in the file manager"))
+                .child(rune::icon(&crate::look::icons::FILE, 12.0).color(muted).group_color(primary))
+                .child(
+                    text(path.clone())
+                        .font(name_style)
+                        .color(muted)
+                        .group_color(primary)
+                        .max_w(320.0)
+                        .no_wrap()
+                        .truncate(),
+                )
+                .on_press(move |s: &mut State| {
+                    crate::handed_files::reveal_handed_file(s, &scope_owned, &path_owned);
+                })
+        };
+        strip = strip.child(item);
+    }
+    row().w_full().justify_end().mt(l.t.px("space-2")).child(strip)
+}
+
 /// `.lc-thread__column { gap: var(--lc-space-5) }` (shell.css): items inside one turn sit 12 apart.
 pub(super) const COLUMN_GAP: f32 = 12.0;
 
@@ -531,10 +587,22 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                 if this_meta.is_some_and(|m| locust_core::conversation_turns::turn_line(m).is_none()) { continue; }
                 let hit = s.prompt_rail.hit_key.as_deref() == Some(key.as_str());
                 // Notes on a diff came as one block after the person's words: the bubble shows the words, the notes go under it.
+                // Attached files came in the prompt preamble (Thread.tsx:1485–1557, shell.css:1126–1168): the bubble shows
+                // only the person's words, and each file sits right-aligned underneath as `.lc-sentfile`.
                 let kind = this_meta.and_then(|m| m.started_by_kind.as_deref());
                 let body = if kind.is_none() { locust_core::conversation_turns::tagged_words(body) } else { body };
-                let (own_words, sent_notes) = locust_core::diff_notes::split_diff_notes(body);
-                let edit = crate::edit_message::edit_control(s, ui, &own_words, !sent_notes.is_empty(), p);
+                let (body_without_files, sent_files) = if matches!(kind, None | Some("routine" | "room")) {
+                    locust_core::attachments::split_attachments(body)
+                } else {
+                    (body.to_owned(), Vec::new())
+                };
+                let (own_words, sent_notes) = locust_core::diff_notes::split_diff_notes(&body_without_files);
+                // Thread.tsx:1495: no inline Edit button when the message carried attached files.
+                let edit = if sent_files.is_empty() {
+                    crate::edit_message::edit_control(s, ui, &own_words, !sent_notes.is_empty(), p)
+                } else {
+                    None
+                };
                 let turn_edited: Option<&[locust_core::changes::File]> = s.ledger.as_ref().and_then(|pane| {
                     let meta = pane.snapshot.turn_metas.get(person_turn_at(&pane.snapshot.turn_metas, ui)?)?;
                     pane.snapshot.turn_edits.get(&meta.mission_id)?.as_deref()
@@ -545,7 +613,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                         tx.live_only();
                     }
                 };
-                let bubble_row = if own_words.trim().is_empty() && !sent_notes.is_empty() {
+                let bubble_row = if own_words.trim().is_empty() && (!sent_notes.is_empty() || !sent_files.is_empty()) {
                     None
                 } else {
                     // `.lc-bubble` is set in `--lc-text-said`, which grows with the reply size, on the body's leading.
@@ -568,7 +636,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                     )
                 };
                 let bubble_row = if sent_notes.is_empty() {
-                    bubble_row.expect("empty notes always have a bubble")
+                    bubble_row
                 } else {
                     let folder = selected_conversation(s).and_then(|(t, _)| t.folder.clone());
                     let notes_row = row().w_full().justify_end().child(
@@ -582,9 +650,18 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                                 p,
                             )),
                     );
-                    match bubble_row {
+                    Some(match bubble_row {
                         Some(b) => col().w_full().gap(6.0).child(b).child(notes_row),
                         None => col().w_full().on_layout_tx(layout_track).child(notes_row),
+                    })
+                };
+                let bubble_row = if sent_files.is_empty() {
+                    bubble_row.expect("empty notes and attachments always have a bubble")
+                } else {
+                    let files_row = sent_files_row(s, &sent_files, &key, p);
+                    match bubble_row {
+                        Some(b) => col().w_full().gap(COLUMN_GAP).child(b).child(files_row),
+                        None => col().w_full().on_layout_tx(layout_track).child(files_row),
                     }
                 };
                 let bubble_row = if let Some(chips) = pull_request_chip::link_chips_for_text(s, body, p) {
@@ -2463,6 +2540,10 @@ mod thread_left_edges_tests;
 #[cfg(test)]
 #[path = "cancellation_placement_tests.rs"]
 mod cancellation_placement_tests;
+
+#[cfg(test)]
+#[path = "messages_sent_files_tests.rs"]
+mod messages_sent_files_tests;
 
 /// The words a person or an app gave the running turn, as their own bubble where they were given (Thread.tsx@3dd0bca:
 /// 567-576): `.lc-midturn` stacks the bubble over its mark at the column's end, `--lc-space-2` apart (shell.css@3dd0bca:
