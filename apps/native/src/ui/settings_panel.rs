@@ -7,6 +7,8 @@ pub(crate) mod components;
 
 #[path = "settings_chat_apps_lifecycle.rs"]
 mod chat_apps_lifecycle;
+#[path = "settings_memory.rs"]
+mod memory_settings;
 #[path = "project_folder_settings.rs"]
 mod project_folder_settings;
 use crate::settings_pages::{
@@ -14,8 +16,7 @@ use crate::settings_pages::{
     SETTINGS_TITLE, SettingsGroup, SettingsPageId,
 };
 use crate::workspace_settings::{
-    self, AppearancePrefs, GlassGround, LookChoice, MEMORY_ASK, MEMORY_KEEP,
-    MEMORY_OFF, MEMORY_WHEN, PROJECT_FOLDER_LEDE, THEME_HEADING, ThemeChoice,
+    self, AppearancePrefs, GlassGround, LookChoice, PROJECT_FOLDER_LEDE, THEME_HEADING, ThemeChoice,
 };
 
 /// Whether the App section (Chat apps) is the page on screen: its rows follow the app's state only while mounted
@@ -2076,54 +2077,7 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
         }
         SettingsPageId::Memory => {
             looped = true;
-            for heading in headings {
-                let mut section = col().w_full().gap(8.0);
-                if heading == "What your team remembers" {
-                    let mode = s.settings_panel.settings.memory_mode.as_str();
-                    section = section.child(
-                        col()
-                            .w_full()
-                            .gap(6.0)
-                            .padding(10.0)
-                            .child(text(heading.to_owned()).role("heading").level(2).font(type_::TITLE).color(p.text))
-                            .child(
-                                text(MEMORY_WHEN.to_owned())
-                                    .font(type_::LABEL)
-                                    .color(p.secondary),
-                            )
-                            .child(
-                                row()
-                                    .gap(6.0)
-                                    .child(active_button(MEMORY_KEEP, p, mode == "auto").on_press(
-                                        |s: &mut State| {
-                                            s.settings_panel.settings.memory_mode = "auto".into();
-                                            persist(s);
-                                        },
-                                    ))
-                                    .child(active_button(MEMORY_ASK, p, mode == "ask").on_press(
-                                        |s: &mut State| {
-                                            s.settings_panel.settings.memory_mode = "ask".into();
-                                            persist(s);
-                                        },
-                                    ))
-                                    .child(active_button(MEMORY_OFF, p, mode == "off").on_press(
-                                        |s: &mut State| {
-                                            s.settings_panel.settings.memory_mode = "off".into();
-                                            persist(s);
-                                        },
-                                    )),
-                            ),
-                    );
-                    // Screens.tsx:3094–3103: the Memory page opens the one shared Memory screen.
-                    section = section.child(row().w_full().justify_end()
-                        .child(crate::look::controls::ghost_button(&crate::look::controls::Look::new(p.dark), "Open memory")
-                            .key("open-memory-from-settings").on_press(crate::people_panel::open_memory)));
-                    section = section.child(more(s, p, "memory"));
-                } else {
-                    section = section.child(deferred(heading, p));
-                }
-                body = body.child(section.key(section_key(heading)));
-            }
+            body = body.child(col().w_full().key(section_key("What your team remembers")).child(memory_settings::section(s, p)));
         }
         SettingsPageId::Workspace => return project_folder_settings::section(s, p),
         SettingsPageId::Relay => body = body.child(between_teammates(s, p)),

@@ -1,0 +1,95 @@
+use super::*;
+use rune::{ElementInfo, Env, FontSmoothing, Runtime};
+
+fn render(dark: bool, smoothing: FontSmoothing, change: impl FnOnce(&mut State)) -> Runtime<State> {
+    let mut s = State::default();
+    s.settings_panel.open = true;
+    s.settings_panel.page = Some(SettingsPageId::Memory);
+    change(&mut s);
+    let mut fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    fonts.set_font_smoothing(smoothing);
+    let mut rt = Runtime::with_text(s,
+        |s, cx| view(s, &Palette::new(cx.system_dark())),
+        (1215.0, 800.0), Env::new(dark, 1.0), fonts);
+    rt.frame(0.0);
+    rt
+}
+
+fn node(rt: &Runtime<State>, key: &str) -> ElementInfo {
+    rt.elements().into_iter().find(|el| el.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("missing {key}"))
+}
+
+fn press(rt: &mut Runtime<State>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.016);
+}
+
+#[test]
+fn settings_memory_draws_the_two_rows_in_one_box() {
+    // Screens.tsx:3018–3065; pinned shell.css:25627–25636,25795–25812 (source-derived, not an Electron it()).
+    let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+    assert!(css.contains("padding: 11px 0;"));
+    for dark in [false, true] {
+        for smoothing in [FontSmoothing::Off, FontSmoothing::On] {
+            let rt = render(dark, smoothing, |_| {});
+            let card = node(&rt, "settings-memory-card");
+            let policy = node(&rt, "settings-memory-policy");
+            let history = node(&rt, "settings-memory-history");
+            assert!((policy.rect[0] - card.rect[0] - 16.0).abs() < 0.3);
+            assert!((policy.rect[1] + policy.rect[3] - history.rect[1]).abs() < 0.3);
+            assert_eq!(node(&rt, "settings-memory-label").text.as_deref(), Some("When a teammate writes a memory"));
+            assert_eq!(node(&rt, "settings-memory-receipt").text.as_deref(), Some("Nothing remembered yet."));
+        }
+    }
+}
+
+#[test]
+fn settings_memory_counts_kept_and_waiting_separately() {
+    // App.tsx:9896–9897; Screens.tsx:3057–3058 (source-derived).
+    let rt = render(true, FontSmoothing::Off, |s| {
+        s.people_panel.memories = serde_json::json!({"memories": [
+            {"status":"kept","on":false}, {"status":"proposed"}, {"status":"forgotten"}
+        ]});
+    });
+    assert_eq!(node(&rt, "settings-memory-receipt").text.as_deref(), Some("1 memory kept. 1 waiting for you."));
+}
+
+#[test]
+fn settings_memory_open_goes_to_the_existing_memory_screen() {
+    // Screens.tsx:3060–3062 (source-derived). The same shared screen the shortcut opens.
+    let mut rt = render(true, FontSmoothing::Off, |_| {});
+    press(&mut rt, "open-memory-from-settings");
+    assert!(!rt.state.settings_panel.open && rt.state.people_panel.open && rt.state.people_panel.memory_tab);
+}
+
+#[test]
+fn settings_memory_chooses_each_mode_through_its_radio_press() {
+    // Screens.tsx:3033–3051 (source-derived).
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let root = std::env::temp_dir().join(format!("locust-memory-setting-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let store = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+    workspace_settings::write_settings(&store, &serde_json::json!({ "memoryMode": "auto", "askConnectors": true })).unwrap();
+    let mut rt = render(true, FontSmoothing::Off, |s| s.data = Some(store.clone()));
+    for value in ["off", "ask", "auto"] {
+        press(&mut rt, &format!("settings-memory-mode-{value}"));
+        assert_eq!(rt.state.settings_panel.settings.memory_mode, value);
+        let saved = workspace_settings::load(&store).unwrap();
+        assert_eq!(saved.memory_mode, value);
+        assert!(saved.ask_connectors, "a memory press writes only its own setting");
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn settings_memory_more_only_opens_the_explanation() {
+    // Screens.tsx:1395–1401,3024–3030 (source-derived).
+    let mut rt = render(true, FontSmoothing::Off, |_| {});
+    assert_eq!(node(&rt, "how-it-works-memory").expanded, Some(false));
+    press(&mut rt, "how-it-works-memory");
+    assert_eq!(node(&rt, "how-it-works-memory").expanded, Some(true));
+    assert!(rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("The way Claude Code and Cursor do"))));
+}
