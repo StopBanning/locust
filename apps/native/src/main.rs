@@ -605,7 +605,9 @@ fn park_ledger(s: &mut State) {
     if s.parked_ledgers.len() > PARKED_LEDGERS {
         let evicted = s.parked_ledgers.remove(0);
         if let Some(id) = evicted.conversation.conversation_id {
-                }
+            // A warmed pane the cap pushed out is no longer the warmer's to keep track of.
+            s.recents.forgot_pane(&id);
+        }
     }
 }
 

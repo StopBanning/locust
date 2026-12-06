@@ -56,6 +56,12 @@ impl Fixture {
             row(1, "run.started", serde_json::json!({})),
             row(2, "message.delta", serde_json::json!({"itemId":"answer","operation":"append","text":ANSWER,"final":true})),
             row(3, "run.completed", serde_json::json!({})))).unwrap();
+        // A record on disk was written before anyone reads it: the folder's time is outside the
+        // reader's same-moment window (ledger.rs folders_unchanged), as a real record's is.
+        let earlier = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        for path in [self.dir.join(format!("{id}.jsonl")), self.dir.clone()] {
+            std::fs::File::open(&path).unwrap().set_times(std::fs::FileTimes::new().set_modified(earlier)).unwrap();
+        }
     }
 }
 
@@ -315,4 +321,30 @@ fn history_waits_for_the_recorded_owners_folder_when_the_team_is_still_landing()
     assert!(take(&mut f.state).is_none(), "the reader is started off the window thread");
     let _ = land(&mut f.state, warm_ready);
     assert_eq!(f.state.parked_ledgers[0].header.folder.as_ref(), Some(&folder));
+}
+
+#[test]
+fn a_warmed_pane_the_cap_pushes_out_is_forgotten_by_the_warmer() {
+    if !in_test_process("a_warmed_pane_the_cap_pushes_out_is_forgotten_by_the_warmer") { return; }
+    let mut f = Fixture::new();
+    let rows: Vec<_> = (0..20).map(|n| format!("m_cap_{n:02}")).collect();
+    let ids: Vec<_> = rows.iter().map(String::as_str).collect();
+    for id in &ids { f.write(id); }
+    let ready = waker(&f.state);
+    let mut entries = batch([]);
+    for id in &ids {
+        let row = candidate(id).row;
+        entries.summaries.insert(row.id.clone(), ledger::Summary { mission_id: row.id.clone(), runtime: "claude".into(),
+            model: "claude".into(), ..Default::default() });
+        entries.rows.push(row);
+    }
+    assert!(stage(&mut f.state, entries).is_none());
+    let _ = land(&mut f.state, ready);
+    assert_eq!(f.state.recents.warmer.warmed.len(), 20);
+    let oldest = f.state.parked_ledgers[0].conversation.conversation_id.clone().unwrap();
+    open_recent_for_test(&mut f.state, "m_person", ASK);
+    open_recent_for_test(&mut f.state, "m_next", ANSWER);
+    assert!(!already_has_pane(&f.state, &oldest), "the cap pushed the oldest warm pane out");
+    assert!(!f.state.recents.warmer.warmed.contains(&oldest), "the warmer still counts a pane it no longer has");
+    assert_eq!(f.state.recents.warmer.warmed.len(), 19);
 }
