@@ -50,7 +50,7 @@ Replay the recorded run. Background task: sleep 8 seconds then write to out.txt 
 Replay the recorded run. I'll read notes.txt first, then make the changes. Read a file, edited a file, created a file +4 −1 Done. Updated notes.txt to change 'line two' to 'line 2', and created hello.md with a heading and one sentence. Edited 2 files +4 −1 notes.txt +1 −1 hello.md new +3 (time) · 1 tool call Details
 
 ## claude/helper-calls.jsonl
-Replay the recorded run. Asked a helper: Count files in the working directory Waiting for the agent to count the files in the directory—it's running in the background and I'll report the result when it completes. The C:\work directory contains 5 files. (time) · asked 1 subagent Claude Code 5-hour window 69% used · resets 2026-10-05T07:30:00.000Z · 7-day window 58% used · resets 2026-10-05T07:00:00.000Z Details
+Replay the recorded run. Asked a helper: Count files in the working directory Waiting for the agent to count the files in the directory—it's running in the background and I'll report the result when it completes. The C:\work directory contains 5 files. (time) · asked 1 subagent Details
 
 ## codex/approval-declined.jsonl
 Replay the recorded run. I’ll run the requested marker command with the specified approval prompt. 1 step · 1 declined APPROVAL_DECLINED (time) · 1 declined Details
