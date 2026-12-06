@@ -150,6 +150,8 @@ Run Rune's tests in the copy with `cargo test -p rune --lib system_material` fro
   Windows (`IFileOpenDialog.SetOkButtonLabel` and the owning HWND). Headless requests record `acceptLabel`. Settings
   uses Electron’s "Work here" (`tests/rune_folder_dialog_accept_label.rs` and `project_folder_settings_tests.rs`).
 
+- A Settings receipt can now draw sentence case without changing its source text or accessible name. The Own copies
+  tag uses it; `tests/rune_text_sentence_case.rs` checks both the rendered measure and the authored words.
 
 The two notes below were written for the first
 two; the later ones are additive in the same way.

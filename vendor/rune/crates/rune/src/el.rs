@@ -1375,8 +1375,8 @@ impl El {
         }
         self
     }
-    /// Draw this text in capitals or lower case without changing its string, like SwiftUI's
-    /// `textCase`: `text("Text channels").text_case(TextCase::Uppercase)` draws "TEXT CHANNELS".
+    /// Draw this text in capitals, lower case, or sentence case without changing its string.
+    /// `text("Text channels").text_case(TextCase::Uppercase)` draws "TEXT CHANNELS".
     /// The dev tree, tools and link labels keep the authored text, and [`Span`] and [`Link`]
     /// ranges stay byte ranges of it. Casing follows `str::to_uppercase`, so "ß" draws "SS".
     /// Text fields draw what is typed and ignore it.

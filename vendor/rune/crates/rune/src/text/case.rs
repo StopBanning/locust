@@ -8,6 +8,9 @@ pub enum TextCase {
     Uppercase,
     /// Lower case, by `str::to_lowercase` (a word-final "Σ" draws "ς").
     Lowercase,
+    /// Lowercase with the first alphabetic character capitalized. The authored string still reads
+    /// unchanged in accessibility and tools: "OWN COPIES" draws "Own copies".
+    Sentence,
 }
 
 /// The authored string behind a cased one, and where each of its characters landed.
@@ -21,9 +24,21 @@ pub(crate) struct Source {
 impl Source {
     /// The cased string to draw, and the source that maps back to `text`.
     pub(crate) fn new(case: TextCase, text: String) -> (String, Source) {
+        let first = if case == TextCase::Sentence { text.char_indices().find(|(_, c)| c.is_alphabetic()) } else { None };
         let shown = match case {
             TextCase::Uppercase => text.to_uppercase(),
             TextCase::Lowercase => text.to_lowercase(),
+            TextCase::Sentence => {
+                // Lower the complete string so context-sensitive casing (a final sigma) survives.
+                let mut lower = text.to_lowercase();
+                if let Some((i, c)) = first {
+                    let at: usize = text[..i].chars().flat_map(char::to_lowercase).map(char::len_utf8).sum();
+                    let count: usize = c.to_lowercase().map(char::len_utf8).sum();
+                    let initial: String = c.to_lowercase().flat_map(char::to_uppercase).collect();
+                    lower.replace_range(at..at + count, &initial);
+                }
+                lower
+            }
         };
         let mut bounds = Vec::with_capacity(text.len() + 1);
         let mut at = 0u32;
@@ -33,7 +48,10 @@ impl Source {
             // final sigma, swaps σ for ς, both two bytes.
             at += match case {
                 TextCase::Uppercase => c.to_uppercase().map(char::len_utf8).sum::<usize>(),
-                TextCase::Lowercase => c.to_lowercase().map(char::len_utf8).sum::<usize>(),
+                TextCase::Sentence if first.is_some_and(|(at, _)| i == at) => {
+                    c.to_lowercase().flat_map(char::to_uppercase).map(char::len_utf8).sum::<usize>()
+                }
+                TextCase::Lowercase | TextCase::Sentence => c.to_lowercase().map(char::len_utf8).sum::<usize>(),
             } as u32;
         }
         debug_assert_eq!(at as usize, shown.len());
