@@ -54,7 +54,7 @@ fn main_scene_table_registers_home_cover_matching_electron_refs() {
         .expect("main.rs SCENES must register home-cover");
     let mut s = State::default();
     build(&mut s);
-    assert!(s.home.home_open && !s.home.splash_open, "home-cover opens unobstructed Home");
+    assert!(crate::pages::is(&s, crate::pages::Page::Home) && !s.home.splash_open, "home-cover opens unobstructed Home");
     assert!(
         ELECTRON_REFS.contains("'home-cover': { theme: 'dark', idle: true, go: ['home'] }"),
         "scripts/electron-refs.mjs SCENES must carry home-cover"
