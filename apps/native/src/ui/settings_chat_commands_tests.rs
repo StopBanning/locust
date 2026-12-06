@@ -2,6 +2,8 @@
 use super::*;
 use crate::own_commands_ui::own_commands_ui_tests as command_fixtures;
 use rune::{ElementInfo, Env, Runtime};
+use std::sync::mpsc::RecvTimeoutError;
+use std::time::{Duration, Instant};
 
 fn window(mut s: State) -> Runtime<State> {
     crate::pages::show(&mut s, crate::pages::Page::Settings);
@@ -11,24 +13,53 @@ fn window(mut s: State) -> Runtime<State> {
     rt
 }
 
-fn take_jobs(rt: &mut Runtime<State>) {
+// The window drive's 60 s overall budget, not a fresh 60 s after each wake (window_drive_tests.rs:157–168).
+const COMMAND_JOB_DEADLINE: Duration = Duration::from_secs(60);
+
+fn wait_for_command_jobs(
+    what: &str,
+    mut poll: impl FnMut() -> Option<String>,
+    mut elapsed: impl FnMut() -> Duration,
+    mut wait: impl FnMut(Duration) -> Result<(), RecvTimeoutError>,
+) -> Result<(), String> {
+    while let Some(pending) = poll() {
+        let remaining = COMMAND_JOB_DEADLINE.saturating_sub(elapsed());
+        if remaining.is_zero() {
+            return Err(format!("timed out waiting for {what}: {pending}"));
+        }
+        match wait(remaining) {
+            Ok(()) => {}
+            Err(RecvTimeoutError::Timeout) => return Err(format!("timed out waiting for {what}: {pending}")),
+            Err(RecvTimeoutError::Disconnected) => return Err(format!("wake channel closed while waiting for {what}: {pending}")),
+        }
+    }
+    Ok(())
+}
+
+fn take_jobs(rt: &mut Runtime<State>, what: &str) {
     let (send, recv) = std::sync::mpsc::channel();
     let wake: rune::Waker = std::sync::Arc::new(move || { let _ = send.send(()); });
     rt.state.own_commands.settings.read.set_waker(wake.clone());
     for (_, open) in &rt.state.own_commands.settings.opening {
         open.set_waker(wake.clone());
     }
-    loop {
-        crate::own_commands_ui::poll(&mut rt.state, &mut Tx::default());
-        let settings = &rt.state.own_commands.settings;
-        if !settings.read.is_pending() && settings.opening.is_empty() {
+    // Instant is only the test watchdog; drawing still uses the fixture's time.
+    let started = Instant::now();
+    wait_for_command_jobs(
+        what,
+        || {
             crate::own_commands_ui::poll(&mut rt.state, &mut Tx::default());
-            rt.invalidate();
-            rt.frame(0.0);
-            return;
-        }
-        recv.recv().unwrap();
-    }
+            let settings = &rt.state.own_commands.settings;
+            let reading = settings.read.is_pending();
+            let opens = settings.opening.len();
+            (reading || opens != 0).then(|| format!("read pending {reading}; {opens} folder opens pending"))
+        },
+        || started.elapsed(),
+        |remaining| recv.recv_timeout(remaining),
+    ).unwrap_or_else(|why| panic!("{why}"));
+    crate::own_commands_ui::poll(&mut rt.state, &mut Tx::default());
+    rt.invalidate();
+    rt.frame(0.0);
 }
 
 fn item(rt: &Runtime<State>, key: &str) -> ElementInfo {
@@ -59,7 +90,7 @@ fn settings_chat_opens_only_the_hosts_global_and_current_project_command_folders
     let (dir, mut s) = command_fixtures::state();
     s.own_commands.settings.open_for_test = Some(opener);
     let mut rt = window(s);
-    take_jobs(&mut rt);
+    take_jobs(&mut rt, "the initial command lists");
     for (key, label, path) in [
         ("chat-commands-open-global", "Open your commands folder", "electron/commands"),
         ("chat-commands-open-project", "Open this folder's commands", "work/.locust/commands"),
@@ -68,7 +99,7 @@ fn settings_chat_opens_only_the_hosts_global_and_current_project_command_folders
         assert!(!dir.0.join(path).exists());
         press(&mut rt, key);
         assert_eq!(rt.state.own_commands.settings.opening.len(), 1, "the press queues one job");
-        take_jobs(&mut rt);
+        take_jobs(&mut rt, label);
         assert!(dir.0.join(path).is_dir());
         assert_eq!(item(&rt, "chat-commands-refusal").text.as_deref(),
             Some(format!("Refused by the opener: {}", dir.0.join(path).display()).as_str()));
@@ -82,9 +113,9 @@ fn settings_chat_project_open_refuses_without_a_project() {
     s.home.folder_path = None;
     s.own_commands.settings.open_for_test = Some(opener);
     let mut rt = window(s);
-    take_jobs(&mut rt);
+    take_jobs(&mut rt, "the command list without a project");
     press(&mut rt, "chat-commands-open-project");
-    take_jobs(&mut rt);
+    take_jobs(&mut rt, "the no-project refusal");
     assert_eq!(item(&rt, "chat-commands-refusal").text.as_deref(), Some("Choose a folder first. There is nowhere to open."));
     assert!(!dir.0.join("electron/commands").exists());
 }
@@ -94,12 +125,12 @@ fn settings_chat_stale_project_button_does_not_open_either_projects_folder() {
     let (dir, mut s) = command_fixtures::state();
     s.own_commands.settings.open_for_test = Some(opener);
     let mut rt = window(s);
-    take_jobs(&mut rt);
+    take_jobs(&mut rt, "the first project command list");
     rt.state.home.folder_path = Some(dir.0.join("next").display().to_string());
     // Intentionally no frame after switching projects: this press targets the prior frame.
     press(&mut rt, "chat-commands-open-project");
     assert!(rt.state.own_commands.settings.opening.is_empty());
-    take_jobs(&mut rt);
+    take_jobs(&mut rt, "the command list after the stale press");
     assert!(!dir.0.join("work/.locust/commands").exists());
     assert!(!dir.0.join("next/.locust/commands").exists());
 }
@@ -118,7 +149,7 @@ fn settings_chat_lists_markdown_from_both_origins_then_shows_how_to_write_it() {
     s.conversations.insert("chosen".into(), Conversation::default());
     command_fixtures::write(&dir.0.join("other/.locust/commands/wrong.md"), "Do not list\n");
     let mut rt = window(s);
-    take_jobs(&mut rt);
+    take_jobs(&mut rt, "the global and current project Markdown command lists");
     let labels = words(&rt);
     // The navigation also contains a “This folder” group; test the ordered words inside the Settings pane.
     let start = labels.iter().position(|label| label == "Your commands").expect("the Chat pane");
@@ -148,4 +179,68 @@ fn settings_chat_two_folder_rows_have_one_hairline_and_the_css_button_geometry()
     assert!((open_y - global_y - (global_h - open_h) / 2.0).abs() < 0.01);
     assert!(global_h >= 44.0);
     assert_eq!(project_y - (global_y + global_h), 1.0);
+}
+
+#[test]
+fn settings_chat_a_stuck_poll_reports_what_it_waited_for() {
+    let mut waits = 0;
+    let result = wait_for_command_jobs(
+        "the two command lists",
+        || Some("read pending true; 0 folder opens pending".into()),
+        || Duration::ZERO,
+        |remaining| {
+            waits += 1;
+            assert_eq!(remaining, Duration::from_secs(60));
+            Err(RecvTimeoutError::Timeout)
+        },
+    );
+    assert_eq!(result.unwrap_err(), "timed out waiting for the two command lists: read pending true; 0 folder opens pending");
+    assert_eq!(waits, 1);
+}
+
+#[test]
+fn settings_chat_extra_wakes_do_not_reset_the_poll_deadline() {
+    let mut times = [0, 59, 60].into_iter();
+    let mut waits = Vec::new();
+    let result = wait_for_command_jobs(
+        "the project folder open",
+        || Some("read pending false; 1 folder opens pending".into()),
+        || Duration::from_secs(times.next().expect("no poll beyond the deadline")),
+        |remaining| {
+            waits.push(remaining);
+            assert!(!remaining.is_zero(), "an expired wait must not touch the receiver");
+            Ok(())
+        },
+    );
+    assert_eq!(waits, [Duration::from_secs(60), Duration::from_secs(1)]);
+    assert_eq!(result.unwrap_err(), "timed out waiting for the project folder open: read pending false; 1 folder opens pending");
+}
+
+#[test]
+fn settings_chat_ending_a_poll_leaves_its_last_wake_unread() {
+    let mut pending = [Some("the read".to_string()), None].into_iter();
+    let mut waits = 0;
+    let result = wait_for_command_jobs(
+        "the listing",
+        || pending.next().expect("no poll after the listing landed"),
+        || Duration::from_secs(59),
+        |remaining| {
+            assert_eq!(remaining, Duration::from_secs(1));
+            waits += 1;
+            Ok(())
+        },
+    );
+    assert_eq!(result, Ok(()));
+    assert_eq!(waits, 1);
+}
+
+#[test]
+fn settings_chat_a_closed_wake_channel_names_the_pending_job() {
+    let result = wait_for_command_jobs(
+        "the global folder open",
+        || Some("read pending false; 1 folder opens pending".into()),
+        || Duration::ZERO,
+        |_| Err(RecvTimeoutError::Disconnected),
+    );
+    assert_eq!(result.unwrap_err(), "wake channel closed while waiting for the global folder open: read pending false; 1 folder opens pending");
 }
