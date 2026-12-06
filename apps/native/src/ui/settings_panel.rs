@@ -25,6 +25,8 @@ pub(super) fn app_section_mounted(s: &State) -> bool {
 #[derive(Default)]
 pub(super) struct Panel {
     pub open: bool,
+    /// Tracks the lifetime of Settings itself, even if search temporarily shows no section.
+    needs_unmount: bool,
     /// Which "How it works" folds are open, by key.
     pub folds: crate::how_it_works::Folds,
     /// "What a face says": which face the legend shows, and since when.
@@ -142,10 +144,9 @@ pub(super) fn read_login_item(s: &mut State) {
 pub(super) fn open(s: &mut State) {
     crate::room_screen::close(s);
     s.settings_panel.open = true;
+    s.settings_panel.needs_unmount = true;
     s.settings_panel.select = Default::default();
-    s.agent_accounts.forget_forms();
-    own_agents_section::leave(s);
-    chat_apps_lifecycle::forget_forms(s);
+    forget_forms(s);
     // SettingsScreen mounts fresh each time it opens (App.tsx renders it only on the settings screen), so its
     // `useState('')` search starts empty (Screens.tsx:1946).
     s.settings_panel.search = TextEdit::default();
@@ -284,8 +285,31 @@ fn apply_code_font(font: &str, tx: &mut Tx) {
     tx.set_font_families(sans, mono);
 }
 
-/// Apply a new reading when the person looks at Settings again, or a paired browser writes it.
+fn forget_forms(s: &mut State) {
+    s.agent_accounts.forget_forms();
+    own_agents_section::leave(s);
+    chat_apps_lifecycle::forget_forms(s);
+}
+
+/// App.tsx:9761 unmounts Settings when the selected screen changes. Native's Escape and screen
+/// navigation already clear `open`; the next window tick forgets the local forms, not saved state.
+fn forget_closed_settings(s: &mut State) -> bool {
+    if s.settings_panel.open {
+        s.settings_panel.needs_unmount = true;
+        return false;
+    }
+    if !std::mem::take(&mut s.settings_panel.needs_unmount) {
+        return false;
+    }
+    s.settings_panel.landed = (None, None);
+    forget_forms(s);
+    s.settings_panel.select = Default::default();
+    true
+}
+
+/// Settings' window tick: unmount its local forms and apply a fresh code-font reading.
 pub(super) fn sync_code_font(s: &mut State, tx: &mut Tx) -> bool {
+    let unmounted = forget_closed_settings(s);
     crate::agent_accounts_card::schedule(s, tx);
     let mut refresh = std::mem::take(&mut s.settings_panel.code_font_refresh);
     if let Some(font) = crate::phone_section::take_desk_code_font(s) {
@@ -295,7 +319,7 @@ pub(super) fn sync_code_font(s: &mut State, tx: &mut Tx) -> bool {
     if refresh {
         apply_code_font(&s.settings_panel.settings.code_font, tx);
     }
-    refresh
+    refresh || unmounted
 }
 
 fn set_code_font(s: &mut State, font: &str, tx: &mut Tx) {
@@ -1618,10 +1642,6 @@ fn send_metal_card(s: &State, l: &crate::look::controls::Look) -> El {
 
 fn appearance_body(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
-    // shell.css:25696–25701 wants 22/650. Existing shared face is the nearest in both size and weight.
-    let title = text("Appearance").key("settings-appearance-title").role("heading").level(1)
-        .font(type_::IDLE_GREETING.lh(22.0 * type_::LEADING).tracking(-0.015 * type_::IDLE_GREETING.size))
-        .color(l.c("text-primary")).mt(2.0).mb(18.0);
     // The theme heads Appearance and Look sits under it (Screens.tsx:3067–3075): both drawn whatever was searched for,
     // as every section is; neither is a heading of the index (settingsPages.ts:128).
     let mut group = col().w_full().child(theme_row(s, &l));
@@ -1658,7 +1678,7 @@ fn appearance_body(s: &State, p: &Palette) -> El {
             _ => continue,
         }
     }
-    let mut page = col().key("settings-appearance-page").w_full().child(title)
+    let mut page = col().key("settings-appearance-page").w_full()
         // shell.css:25614–25645: the run of rows shares one rounded box, no boxes around individual settings.
         .child(components::settings_box(&l, "settings-theme", group).pt(l.t.px("space-2")).pb(0.0));
     if send_metal {
@@ -1676,12 +1696,6 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
     // A search does not hide a page's sections: the whole page is drawn, and the pane lands on the first that answers
     // (Screens.tsx:1964–1991; every section renders on `shownPage` alone, 2063–3475).
     let headings: Vec<&str> = meta.headings.to_vec();
-    let mut page_col = col().w_full().gap(8.0);
-    // A page whose name is also one of its section headings draws that heading itself (Electron's h2), so the name
-    // is not said twice.
-    if !meta.headings.contains(&meta.label) {
-        page_col = page_col.child(text(meta.label.to_owned()).font(type_::TITLE).color(p.text));
-    }
     let mut body = col().w_full().gap(8.0);
     // Whether the page's sections were drawn one heading at a time, each keyed as its own section.
     let mut looped = false;
@@ -2218,7 +2232,7 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
     {
         body = body.key(section_key(only));
     }
-    page_col.child(body)
+    body
 }
 
 /// The version this window runs: the one Home was told, else the one it was built as.
@@ -2232,6 +2246,35 @@ pub(crate) fn settings_meta(version: &str, development: bool) -> String {
     format!("Locust {version}{} · local only", if development { " · development build" } else { "" })
 }
 
+/// Screens.tsx:2063–2065 lists exactly these pages. On the others the first section is its
+/// heading, even when the nav calls the page something shorter (e.g. “AI agents”).
+fn page_heading(page: SettingsPageId, l: &crate::look::controls::Look) -> Option<El> {
+    use SettingsPageId::*;
+    if !matches!(page, App | Teammates | Appearance | Chat | Memory | Connectors | WhatsNew) {
+        return None;
+    }
+    // Preserve the locked Appearance geometry test's element key.
+    let key = if page == Appearance { "settings-appearance-title" } else { "settings-page-heading" };
+    Some(col().key("settings-page-heading-box").w_full().max_w(720.0).mt(2.0).mb(18.0)
+        .child(text(settings_pages::page_by_id(page).label).key(key).role("paragraph").self_start()
+            .font(type_::SETTINGS_PAGE_HEADING).color(l.c("text-primary"))))
+}
+
+/// The first section can itself bear the pane heading (shell.css:25710–25725).
+pub(super) fn first_section_heading(words: &str, p: &Palette) -> El {
+    text(words.to_owned()).role("heading").level(2).font(type_::SETTINGS_PAGE_HEADING)
+        .self_start().color(p.text).self_start().mt(2.0).mb(18.0)
+}
+
+fn screen_header(s: &State, l: &crate::look::controls::Look) -> El {
+    // Screens.tsx:155–161, 1993–2003 passes no actions; shell.css:11529–11538,25979–25986,26140–26149.
+    row().key("settings-header").w_full().h(60.0).px(l.t.px("space-7")).gap(l.t.px("space-5")).center_y()
+        .fill(l.c("bg-chrome")).border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout()
+        .child(text(SETTINGS_TITLE).key("settings-title").font(type_::SCREEN_HEADING).color(l.c("text-primary")))
+        .child(text(settings_meta(&running_version(s), cfg!(debug_assertions))).key("settings-meta")
+            .font(type_::SCREEN_META).color(l.c("text-muted")))
+}
+
 pub(super) fn view(s: &State, p: &Palette) -> El {
     let query = s.settings_panel.search.text.trim().to_owned();
     let l = crate::look::controls::Look::new(p.dark);
@@ -2239,15 +2282,16 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
     let page = shown_page(s);
     // Screens.tsx:2004–2047 and shell.css:5917–6027 put the single search before the first nav group.
     let search = text_input(&s.settings_panel.search, type_::BODY)
-        .key("settings-search").label(SEARCH_PLACEHOLDER).single_line().w_full()
+        .key("settings-search").role("searchbox").label(SEARCH_PLACEHOLDER).single_line().w_full()
         .px(10.0).py(6.0).border_layout().border(1.0, l.c("border-control"))
         .radius(css.px("radius-control")).fill(l.c("bg-control")).color(l.c("text-primary"))
         .focus_ring(2.0, 1.0, l.c("border-hover")).mb(css.px("space-4"))
-        .placeholder(SEARCH_PLACEHOLDER, l.c("text-muted"))
+        // Screens.tsx:2005–2011 uses type=search; shell.css:5926–5935 leaves placeholder ink
+        // to Chromium. The referee computes #757575 in both themes.
+        .placeholder(SEARCH_PLACEHOLDER, rune::color::hex("#757575").unwrap())
         .on_edit(|s: &mut State| &mut s.settings_panel.search)
         .on_input_change(|s: &mut State, tx| land(s, tx));
-    let mut nav = col().key("settings-nav").role("navigation").label("Settings sections")
-        .w(208.0).gap(css.px("space-2")).pb(22.0).child(search);
+    let mut nav = col().w_full().gap(css.px("space-2")).pb(22.0).child(search);
     let mut last_group: Option<SettingsGroup> = None;
     for entry in SETTINGS_PAGES {
         if !query.is_empty() && !settings_pages::page_matches(entry, &query) {
@@ -2267,11 +2311,14 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         let label = if selected { "text-primary" } else { "text-secondary" };
         let icon = crate::look::controls::glyph(&l, entry.icon, 16.0, Some(l.c(if selected { "text-primary" } else { "text-muted" })))
             .key(format!("settings-navicon-{}", id.as_str())).group_color(l.c("text-primary"));
+        // shell.css:5974–5988 selects by weight and ground, retaining the same hit box.
+        let nav_font = rune::TextStyle { weight: if selected { 500.0 } else { 400.0 }, ..type_::BODY };
         let label_row = row().gap(10.0).center_y().child(icon)
-            .child(text(entry.label).font(type_::BODY).color(l.c(label)).group_color(l.c("text-primary")));
+            .child(text(entry.label).font(nav_font).color(l.c(label)).group_color(l.c("text-primary")));
         let mut item = col().key(format!("settings-nav-{}", id.as_str())).w_full().gap(2.0)
-            .px(11.0).py(7.0).radius(9.0).role("button").label(entry.label).focusable(true)
-            .hover_group().hover(l.c("bg-raised-2")).child(label_row)
+            .px(10.0).py(6.0).radius(9.0).border(1.0, rune::Color::TRANSPARENT).border_layout()
+            .role("button").label(entry.label).focusable(true)
+            .hover_group().hover(l.c(if selected { "bg-selected" } else { "bg-raised-2" })).child(label_row)
             .on_press_tx(move |s: &mut State, tx| {
                 let query = s.settings_panel.search.text.trim();
                 if s.settings_panel.open && (query.is_empty() || settings_pages::page_matches(settings_pages::page_by_id(id), query)) {
@@ -2284,47 +2331,32 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         if !query.is_empty() {
             let hits = settings_pages::matched_headings(entry, &query).join(" · ");
             if !hits.is_empty() {
-                item = item.child(text(hits).font(type_::SIDEBAR_CAPTION).color(l.c("text-muted")).truncate());
+                item = item.child(text(hits).font(type_::SIDEBAR_CAPTION.lh(type_::SIDEBAR_CAPTION.size * type_::LEADING))
+                    .color(l.c("text-muted")).truncate());
             }
         }
         nav = nav.child(item);
     }
     if last_group.is_none() {
-        nav = nav.child(text(SEARCH_EMPTY).font(type_::LABEL).color(l.c("text-muted")).wrap());
+        // Screens.tsx:2014 and shell.css:12872–12876: the nav's empty result is a normal
+        // paragraph, not the smaller note used inside a pane box. Its block margin is 1em.
+        nav = nav.child(text(SEARCH_EMPTY).key("settings-search-empty").role("paragraph")
+            .font(type_::BODY).color(l.c("text-secondary")).mt(type_::BODY.size).mb(type_::BODY.size)
+            .w_full().wrap().pretty_lines());
     }
 
-    // Screens.tsx's `pane` (`.lc-settings__pane`): the column a search lands on its heading.
-    let mut content = col().key("settings-pane").grow(1.0).min_h(0.0).min_w(0.0).scroll(ScrollSpec {
-        stick_bottom: false,
-    });
+    // shell.css:5916–5924,6029–6036,18077–18085: each column reserves the 10px scrollbar lane only
+    // when it overflows. The pane has its own right padding too, and both scroll past 22px of end space.
+    let nav = col().key("settings-nav").role("navigation").label("Settings sections")
+        .w(208.0).min_h(0.0).h_full().scroll(ScrollSpec { stick_bottom: false })
+        .auto_scrollbar_lane(10.0).child(nav);
+    let mut content = col().key("settings-pane").grow(1.0).min_h(0.0).min_w(0.0).h_full()
+        .pr(css.px("space-6")).scroll(ScrollSpec { stick_bottom: false }).auto_scrollbar_lane(10.0);
     if let Some(page) = page {
-        // as_str keeps the page id vocabulary tied to SETTINGS_PAGES.
-        let _page_id = page.as_str();
-        content = content.child(page_body(s, p, page));
+        content = content.child(col().w_full().children(page_heading(page, &l)).child(page_body(s, p, page)).pb(22.0));
     }
 
-    let title = text(SETTINGS_TITLE).color(l.c("text-primary"));
-    let meta = text(settings_meta(&running_version(s), cfg!(debug_assertions))).key("settings-meta").color(l.c("text-muted"));
-    let header = if page == Some(SettingsPageId::Appearance) {
-        // ScreenHeader has no Close action here (Screens.tsx:1995–2003); Escape still leaves Settings in main.rs.
-        // shell.css:26130–26135: shared Settings title target is 20/650; preserve the existing shared heading.
-        row().key("settings-header").w_full().h(60.0).px(css.px("space-7")).gap(css.px("space-5")).center_y()
-            .fill(l.c("bg-chrome")).border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
-            .child(title.font(type_::REPLY_HEADING_1.lh(20.0 * type_::LEADING).tracking(-0.015 * type_::REPLY_HEADING_1.size)))
-            // Electron's .lc-screen__meta is 13pt (shell.css:25967–25972). Keep the
-            // native picture's unlocked one-line build suffix within its existing 20px budget.
-            .child(meta.font(type_::BODY.lh(18.0)))
-    } else {
-        row().w_full().padding(12.0).gap(8.0).center_y()
-            .child(title.font(type_::TITLE)).child(meta.font(type_::LABEL).grow(1.0))
-            .child(button("Close", p).on_press(|s: &mut State| {
-                s.agent_accounts.forget_forms();
-                own_agents_section::leave(s);
-                chat_apps_lifecycle::forget_forms(s);
-                s.settings_panel.open = false;
-            }))
-    };
-    let mut shell = col().w_full().h_full().fill(p.bg).child(header);
+    let mut shell = col().key("settings-shell").w_full().h_full().fill(p.bg).child(screen_header(s, &l));
     if !s.settings_panel.error.is_empty() {
         shell = shell.child(
             text(s.settings_panel.error.clone())
@@ -2334,10 +2366,8 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                 .padding(12.0),
         );
     }
-    // Electron reserves the shell scrollbar’s 10px lane (shell.css:18082–18085).
-    let scroll_lane = if page == Some(SettingsPageId::Appearance) { 10.0 } else { 0.0 };
     let shell = shell.child(
-        row()
+        row().key("settings-columns")
             .w_full()
             .grow(1.0)
             .shrink()
@@ -2345,8 +2375,8 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             .gap(css.px("space-7"))
             .px(css.px("space-7"))
             .pt(14.0)
-            .child(nav.pr(scroll_lane).min_h(0.0).h_full().scroll(ScrollSpec { stick_bottom: false }))
-            .child(content.fill(p.bg).pr(css.px("space-6") + scroll_lane).pb(22.0).h_full()),
+            .child(nav)
+            .child(content.fill(p.bg)),
     );
     if page == Some(SettingsPageId::App)
         && let Some(menu) = crate::scout_setting::settings_select_menu(s, &l)
@@ -2414,6 +2444,10 @@ pub(super) fn light_scene(s: &mut State) {
     s.appearance = Some(false);
     s.settings_panel.theme = ThemeChoice::Light;
 }
+
+#[cfg(test)]
+#[path = "settings_shell_port_tests.rs"]
+mod settings_shell_port_tests;
 
 #[cfg(test)]
 #[path = "settings_door_tests.rs"]
@@ -3054,3 +3088,7 @@ mod settings_own_agents_heading_tests;
 #[cfg(test)]
 #[path = "locust_mcp_geometry_tests.rs"]
 mod locust_mcp_geometry_tests;
+
+#[cfg(test)]
+#[path = "settings_privacy_port_tests.rs"]
+mod settings_privacy_port_tests;

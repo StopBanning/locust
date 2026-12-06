@@ -1,6 +1,6 @@
 //! Switching the Settings page actually unmounts its local forms in Electron.
 use super::*;
-use rune::{Env, Runtime};
+use rune::{Env, Key, KeyEvent, Runtime};
 
 fn window(page: SettingsPageId) -> Runtime<State> {
     let mut state = State::default();
@@ -54,9 +54,10 @@ fn leaving_ai_agents_cancels_its_unsaved_account_forms_but_not_its_accounts() {
 }
 
 #[test]
-fn leaving_general_or_pressing_close_clears_its_unsubmitted_chat_setup() {
+fn leaving_general_or_closing_settings_clears_its_unsubmitted_chat_setup() {
     // ChatAppsSettings.tsx:60–68,120–136, TelegramSettings.tsx:34–42; Screens.tsx:3521–3542.
-    for destination in ["settings-nav-appearance", "close"] {
+    // Screens.tsx:1993–2003 passes no Close to ScreenHeader. Use the real window Escape and unmount.
+    for destination in ["settings-nav-appearance", "escape"] {
         let mut rt = window(SettingsPageId::App);
         rt.update(|s, _| {
             let a = &mut s.chat_apps;
@@ -69,16 +70,18 @@ fn leaving_general_or_pressing_close_clears_its_unsubmitted_chat_setup() {
             a.telegram_token = TextEdit::new("synthetic field fixture");
         });
         rt.frame(0.02);
-        let point = if destination == "close" {
-            let [x,y,w,h] = rt.elements().into_iter().find(|e| !e.exiting && (e.label.as_deref() == Some("Close") || e.text.as_deref() == Some("Close")))
-                .expect("the Settings Close button").rect;
-            (x + w / 2.0, y + h / 2.0)
+        if destination == "escape" {
+            rt.update(|s, tx| { super::sync_code_font(s, tx); }); // the normal tick while Settings is open
+            rt.update(|s, tx| {
+                assert!(crate::on_key(s, &KeyEvent::from(Key::Escape), tx));
+                assert!(!s.settings_panel.open);
+                assert!(super::sync_code_font(s, tx), "leaving Settings unmounts its local forms");
+            });
+            rt.frame(0.02);
         } else {
-            rt.find(destination).expect("Appearance in the Settings sidebar")
-        };
-        rt.pointer_down(point.0, point.1);
-        rt.pointer_up(point.0, point.1);
-        rt.frame(0.02);
+            press(&mut rt, destination);
+            assert_eq!(rt.state.settings_panel.page, Some(SettingsPageId::Appearance));
+        }
         let a = &rt.state.chat_apps;
         assert!(!a.discord_open && !a.slack_open && !a.telegram_open, "a setup disclosure survived {destination}");
         assert!([&a.discord_token, &a.slack_bot_token, &a.slack_app_token, &a.telegram_token]

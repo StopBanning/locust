@@ -1,0 +1,319 @@
+//! SettingsScreen's shared frame, measured at its real mount. Rules named here are unchanged
+//! from the 3dd0bca2 referee; the bundled shell.css and tokens.css supply their values.
+use super::*;
+use rune::{ElementInfo, Env, FontSmoothing, Runtime};
+
+const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+const SCREENS: &str = include_str!("../../../desktop/src/renderer/src/components/Screens.tsx");
+pub(super) const PAGE_HEAD: &str =
+    ".lc-settings__pane .lc-settings__pagehead,\n.lc-settings__pane > :first-child > .lc-settings__heading:first-child:not(.lc-settings__heading--section)";
+const SIZE: (f32, f32) = (976.0, 840.0);
+
+fn rule(selector: &str, property: &str) -> &'static str {
+    let marker = format!("\n{selector} {{");
+    CSS.split(marker.as_str()).skip(1).filter_map(|after| {
+        after.split_once('}')?.0.lines().map(str::trim)
+            .find_map(|line| line.strip_prefix(property).and_then(|s| s.strip_prefix(':')))
+    }).last().expect(property).trim().trim_end_matches(';')
+}
+
+fn px(selector: &str, property: &str) -> f32 {
+    rule(selector, property).strip_suffix("px").unwrap().parse().unwrap()
+}
+
+fn near(actual: f32, expected: f32) {
+    assert!((actual - expected).abs() < 0.2, "{actual} vs {expected}");
+}
+
+fn element(rt: &Runtime<State>, key: &str) -> ElementInfo {
+    rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no {key}"))
+}
+
+fn draw(s: &State, _: &mut Cx<State>) -> El {
+    super::view(s, &Palette::new(s.appearance.unwrap_or(true)))
+}
+
+fn window(page: SettingsPageId, dark: bool, smoothing: FontSmoothing) -> Runtime<State> {
+    let mut s = State::default();
+    s.settings_panel.open = true;
+    s.settings_panel.needs_unmount = true;
+    s.settings_panel.page = Some(page);
+    s.settings_panel.landed = (Some(page), None);
+    s.appearance = Some(dark);
+    s.home.current_version = "0.882.0".to_owned();
+    s.demo = true;
+    let text = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let mut rt = Runtime::with_text(s, draw, SIZE, Env::new(dark, 1.0), text);
+    rt.set_font_smoothing(smoothing);
+    rt.frame(0.0);
+    rt
+}
+
+const SMOOTHING: [FontSmoothing; 2] = [FontSmoothing::On, FontSmoothing::Off];
+
+pub(super) fn text_metrics(words: &str, selector: &str, smoothing: FontSmoothing) -> (f32, f32) {
+    let size = px(selector, "font-size");
+    let (weight, tracking) = if selector == ".lc-screen__meta" {
+        assert_eq!(rule(selector, "letter-spacing"), "0");
+        (400.0, 0.0) // body’s inherited weight
+    } else {
+        (rule(selector, "font-weight").parse().unwrap(),
+        rule(selector, "letter-spacing").strip_suffix("em").unwrap().parse::<f32>().unwrap() * size)
+    };
+    let mut text = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    text.set_font_smoothing(smoothing);
+    let font = rune::TextStyle { size, weight, tracking, line_height: size * type_::LEADING, ..type_::BODY };
+    (text.measure(words, font, 1.0).0, size * type_::LEADING)
+}
+
+
+fn press(rt: &mut Runtime<State>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("cannot press {key}"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.016);
+}
+
+fn words(s: &str) -> Vec<&str> {
+    s.split_ascii_whitespace().collect()
+}
+
+#[test]
+fn every_settings_page_has_one_screen_header_without_close() {
+    // CSS and component coverage: there is no Electron test of SettingsScreen's shared header.
+    // Screens.tsx:155–161,1993–2003 and shell.css:11529–11538,25981–25986,26144–26149.
+    let _fonts = rune::text::with_families("Figtree", "Geist Mono");
+    for dark in [true, false] {
+        let l = crate::look::controls::Look::new(dark);
+        for smoothing in SMOOTHING {
+            let mut rt = window(SettingsPageId::App, dark, smoothing);
+            for page in SETTINGS_PAGES {
+                rt.update(|s, tx| {
+                    s.settings_panel.page = Some(page.id);
+                    tx.instant();
+                });
+                rt.frame(0.016);
+                let head = element(&rt, "settings-header");
+                let title = element(&rt, "settings-title");
+                let meta = element(&rt, "settings-meta");
+                let all = rt.elements();
+                assert_eq!(all.iter().filter(|e| e.key.as_deref() == Some("settings-header")).count(), 1);
+                assert!(!all.iter().any(|e| e.path.starts_with(&format!("{}/", head.path))
+                    && (e.role == "button" || e.text.as_deref() == Some("Close"))), "{} header has no actions", page.label);
+                assert_eq!(title.text.as_deref(), Some("Settings"));
+                let suffix = if cfg!(debug_assertions) { " · development build" } else { "" };
+                assert_eq!(meta.text, Some(format!("Locust 0.882.0{suffix} · local only")));
+                near(head.rect[3], px(".lc-screen__header", "height"));
+                near(title.rect[0] - head.rect[0], l.t.px("space-7"));
+                near(meta.rect[0] - title.rect[0] - title.rect[2], l.t.px("space-5"));
+                let (width, height) = text_metrics("Settings", ".lc-screen__title", smoothing);
+                near(title.rect[2], width);
+                near(title.rect[3], height);
+                let border = words(rule(".lc-screen__header", "border-bottom"))[0]
+                    .trim_end_matches("px").parse::<f32>().unwrap();
+                near(title.rect[1] - head.rect[1] + height / 2.0, (head.rect[3] - border) / 2.0);
+                assert_eq!(head.border_width, border);
+                assert_eq!(head.border, l.c("border-hairline"));
+                let (width, height) = text_metrics(meta.text.as_deref().unwrap(), ".lc-screen__meta", smoothing);
+                near(meta.rect[2], width);
+                near(meta.rect[3], height);
+                assert_eq!(head.fill, l.c("bg-chrome"));
+                assert_eq!(meta.text_color, Some(l.c("text-muted")));
+            }
+        }
+    }
+}
+
+// case: keeps its controls off its scrollbar
+#[test]
+fn keeps_its_controls_off_its_scrollbar() {
+    // main/settings-controls-keep-off-the-scrollbar.test.ts:19–22, shell.css:5908–5924,6029–6036,18082–18085.
+    // The actual nav and pane share only the flex row. Neither a section nor the search eats the lane.
+    let _fonts = rune::text::with_families("Figtree", "Geist Mono");
+    for dark in [true, false] {
+        let l = crate::look::controls::Look::new(dark);
+        for smoothing in SMOOTHING {
+            for (page, first) in [(SettingsPageId::App, "General"), (SettingsPageId::Connectors, "Connectors")] {
+                let mut rt = window(page, dark, smoothing);
+                rt.set_viewport((SIZE.0, 260.0), 1.0);
+                rt.frame(0.016);
+                let nav = element(&rt, "settings-nav");
+                let search = element(&rt, "settings-search");
+                let pane = element(&rt, "settings-pane");
+                let head = element(&rt, "settings-header");
+                let heading = element(&rt, "settings-page-heading-box");
+                let lane = px("::-webkit-scrollbar", "width");
+                let right = l.t.px("space-6");
+                assert_eq!(rule(".lc-settings__pane", "padding-right"), "var(--lc-space-6)");
+                near(nav.rect[2], px(".lc-settings__nav", "width"));
+                near(nav.rect[0] - head.rect[0], l.t.px("space-7"));
+                let pad = words(rule(".lc-settings", "padding"))[0].trim_end_matches("px").parse::<f32>().unwrap();
+                near(nav.rect[1] - head.rect[1] - head.rect[3], pad);
+                assert_eq!(search.role, "searchbox");
+                assert_eq!(search.label.as_deref(), Some("Search settings"));
+                near(search.rect[0], nav.rect[0]);
+                near(search.rect[1], nav.rect[1]);
+                near(search.rect[2], nav.rect[2] - lane);
+                let padding = words(rule(".lc-settings__search", "padding"))[0]
+                    .trim_end_matches("px").parse::<f32>().unwrap();
+                let border = words(rule(".lc-settings__search", "border"))[0]
+                    .trim_end_matches("px").parse::<f32>().unwrap();
+                near(search.rect[3], type_::BODY.size * type_::LEADING + 2.0 * (padding + border));
+                near(pane.rect[0] - nav.rect[0] - nav.rect[2], l.t.px("space-7"));
+                near(heading.rect[2], pane.rect[2] - lane - right);
+                assert!(heading.path.starts_with(&format!("{}/", pane.path)));
+                assert_eq!(element(&rt, "settings-page-heading").text.as_deref(), Some(first));
+                rt.set_viewport((SIZE.0, 4000.0), 1.0);
+                rt.frame(0.016);
+                near(element(&rt, "settings-search").rect[2], nav.rect[2]);
+                near(element(&rt, "settings-page-heading-box").rect[2], pane.rect[2] - right);
+            }
+        }
+    }
+}
+
+#[test]
+fn only_electrons_seven_page_leads_use_the_shared_page_heading() {
+    // Screens.tsx:2063–2065 and shell.css:25709–25716; no Electron test measures this heading.
+    let condition = SCREENS.lines().find(|l| l.contains("shownPage === 'app' || shownPage === 'teammates'")).unwrap();
+    let leads: Vec<_> = condition.split('\'').skip(1).step_by(2).collect();
+    assert_eq!(leads, ["app", "teammates", "appearance", "chat", "memory", "connectors", "whatsnew"]);
+    let _fonts = rune::text::with_families("Figtree", "Geist Mono");
+    for dark in [true, false] {
+        for smoothing in SMOOTHING {
+            let mut rt = window(SettingsPageId::App, dark, smoothing);
+            for page in SETTINGS_PAGES {
+                rt.update(|s, tx| {
+                    s.settings_panel.page = Some(page.id);
+                    tx.instant();
+                });
+                rt.frame(0.016);
+                let all = rt.elements();
+                let title = all.iter().find(|e| !e.exiting && matches!(e.key.as_deref(),
+                    Some("settings-page-heading" | "settings-appearance-title")));
+                assert_eq!(title.is_some(), leads.contains(&page.id.as_str()), "{}", page.label);
+                if let Some(title) = title {
+                    let pane = element(&rt, "settings-pane");
+                    assert_eq!(title.text.as_deref(), Some(page.label));
+                    assert_eq!(title.role, "paragraph");
+                    near(title.rect[1] - pane.rect[1], 2.0);
+                    let (width, height) = text_metrics(page.label, PAGE_HEAD, smoothing);
+                    near(title.rect[2], width);
+                    near(title.rect[3], height);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn choosing_a_page_through_its_actual_nav_button_changes_the_pane_and_selection() {
+    // Screens.tsx:2025–2029, shell.css:5984–5988. No separate geometry test on Electron.
+    for dark in [true, false] {
+        let l = crate::look::controls::Look::new(dark);
+        for smoothing in SMOOTHING {
+            let mut rt = window(SettingsPageId::App, dark, smoothing);
+            assert_eq!(element(&rt, "settings-nav-app").fill, l.c("bg-selected"));
+            press(&mut rt, "settings-nav-connectors");
+            for _ in 0..120 { rt.frame(0.016); }
+            assert_eq!(element(&rt, "settings-nav-connectors").fill, l.c("bg-selected"));
+            assert_ne!(element(&rt, "settings-nav-app").fill, l.c("bg-selected"));
+            assert_eq!(element(&rt, "settings-page-heading").text.as_deref(), Some("Connectors"));
+        }
+    }
+}
+
+#[test]
+fn nav_hover_keeps_the_current_tint_and_only_raises_another_page() {
+    // Electron's selected rule follows the same-specificity hover rule: shell.css:5957–5959,5984–5988.
+    for dark in [true, false] {
+        let l = crate::look::controls::Look::new(dark);
+        for smoothing in SMOOTHING {
+            let mut rt = window(SettingsPageId::App, dark, smoothing);
+            for (key, token) in [("settings-nav-app", "bg-selected"), ("settings-nav-chat", "bg-raised-2")] {
+                let (x, y) = rt.find(key).unwrap();
+                rt.pointer_move(x, y);
+                for _ in 0..120 { rt.frame(0.016); }
+                assert_eq!(rt.painted_fill(key), Some(l.c(token)));
+            }
+        }
+    }
+}
+
+#[test]
+fn no_search_results_preserve_the_frame_and_draw_one_nav_note() {
+    // Screens.tsx:2003–2015,2050–2051 and shell.css:12872–12876.
+    let _fonts = rune::text::with_families("Figtree", "Geist Mono");
+    for dark in [true, false] {
+        let l = crate::look::controls::Look::new(dark);
+        for smoothing in SMOOTHING {
+            let mut rt = window(SettingsPageId::App, dark, smoothing);
+            press(&mut rt, "settings-search");
+            rt.paste("not anywhere in settings zzqx");
+            rt.frame(0.016);
+            let search = element(&rt, "settings-search");
+            let note = element(&rt, "settings-search-empty");
+            assert_eq!(note.text.as_deref(), Some("Nothing matches. The pages are still here; clear the search to see them."));
+            assert_eq!(note.text_color, Some(l.c("text-secondary")));
+            // Search's 8px margin, navigation's gap and the UA paragraph block margin precede the note.
+            near(note.rect[1] - search.rect[1] - search.rect[3],
+                 l.t.px("space-4") + l.t.px("space-2") + 13.0);
+            assert!(rt.find("settings-header").is_some());
+            assert!(rt.find("settings-pane").is_some());
+            assert!(!rt.elements().iter().any(|e| matches!(e.key.as_deref(),
+                Some("settings-page-heading" | "settings-nav-app"))));
+        }
+    }
+}
+
+#[test]
+fn escape_unmounts_local_account_chat_and_acp_forms_without_waiting_for_a_reopen() {
+    // App.tsx:9761 mounts SettingsScreen only while Settings is the chosen screen. Native keeps Escape (main.rs:2043).
+    // The ACP field is filled through its real input; the other fixtures contain no actual credential or account.
+    let mut rt = window(SettingsPageId::Runtimes, true, FontSmoothing::Off);
+    rt.update(|s, tx| tx.scroll_into_view("acp-agent-name"));
+    for _ in 0..30 { rt.frame(0.016); }
+    press(&mut rt, "acp-agent-name");
+    rt.paste("Draft ACP");
+    rt.frame(0.016);
+    assert_eq!(element(&rt, "acp-agent-name").text.as_deref(), Some("Draft ACP"));
+    rt.update(|s, _| {
+        s.settings_panel.folds.toggle("acp-agents");
+        s.agent_accounts.form_mut(locust_core::agent_accounts::Agent::Claude).adding = true;
+        s.chat_apps.discord_open = true;
+    });
+    rt.update(|s, tx| {
+        assert!(crate::on_key(s, &KeyEvent::from(Key::Escape), tx));
+        assert!(!s.settings_panel.open);
+        assert!(super::sync_code_font(s, tx), "the next window tick unmounts Settings");
+    });
+    rt.frame(0.016);
+    assert!(!rt.state.agent_accounts.form(locust_core::agent_accounts::Agent::Claude).adding);
+    assert!(!rt.state.chat_apps.discord_open);
+    assert!(!rt.state.settings_panel.folds.is_open("acp-agents"));
+    assert_ne!(element(&rt, "acp-agent-name").text.as_deref(), Some("Draft ACP"));
+}
+
+
+
+#[test]
+fn escape_cleans_a_hidden_draft_even_when_the_search_has_no_page() {
+    let mut rt = window(SettingsPageId::Appearance, true, FontSmoothing::Off);
+    // A local chat edit can outlive a page switch; this placeholder fixture is not a key.
+    rt.update(|s, _| {
+        s.chat_apps.discord_open = true;
+        s.chat_apps.discord_token.replace_text("unfinished local draft");
+    });
+    press(&mut rt, "settings-search");
+    rt.paste("not anywhere in settings zzqx");
+    rt.frame(0.016);
+    assert_eq!(rt.state.settings_panel.landed, (None, None));
+    assert!(!rt.state.chat_apps.discord_token.text.is_empty(), "the now-hidden edit remains until unmount");
+    rt.update(|s, tx| {
+        assert!(crate::on_key(s, &KeyEvent::from(Key::Escape), tx));
+        assert!(super::sync_code_font(s, tx), "the next window tick must still unmount Settings");
+        assert!(!super::sync_code_font(s, tx), "unmount happens once");
+    });
+    assert!(!rt.state.chat_apps.discord_open);
+    assert!(rt.state.chat_apps.discord_token.text.is_empty());
+}
