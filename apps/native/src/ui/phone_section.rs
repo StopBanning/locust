@@ -2353,7 +2353,9 @@ mod tests {
     }
 
     fn pump_until(rt: &mut rune::Runtime<State>, what: &str, mut done: impl FnMut(&State) -> bool) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        // Long enough for a loaded machine: the Mac CI job shares its runner with local builds, and 5 s timed out
+        // there (native runs on exec, 6 Dec). The wait ends the moment `done` holds, so a healthy run is unchanged.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while !done(&rt.state) {
             assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}");
             rt.update(|s, tx| {
