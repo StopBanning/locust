@@ -241,3 +241,11 @@ fn settings_old_install_press_cannot_restart_once_a_check_is_pending() {
     assert!(!rt.state.settings_panel.update_installing);
     assert!(!element(&rt, "settings-update-install").focusable);
 }
+
+#[test]
+fn check_now_is_disabled_while_a_manual_check_runs_even_when_a_download_is_shown() {
+    // Screens.tsx:1328,1359–1374: the manual check's promise disables Check now; Downloading alone does not.
+    let downloading = locust_core::updates::AppUpdateState { phase: locust_core::updates::AppUpdatePhase::Downloading, ..Default::default() };
+    assert!(!check_disabled(&downloading, false), "Downloading alone leaves Check now pressable");
+    assert!(check_disabled(&downloading, true), "a check in flight disables it");
+}
