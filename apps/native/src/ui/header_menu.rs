@@ -125,7 +125,7 @@ pub(super) fn control(s: &State, p: &Palette) -> Option<El> {
     if items(s).is_empty() {
         return None;
     }
-    let button = crate::look::controls::head_icon(&crate::look::icons::DOTS, "More", "More actions for this conversation").on_press(|s: &mut State| {
+    let button = crate::look::controls::head_icon(&crate::look::icons::DOTS, "More actions", "More actions").on_press(|s: &mut State| {
         let r = s.header_menu_at;
         let target = latest_turn(s).unwrap_or_default();
         s.row_menu = Some(MenuState {
