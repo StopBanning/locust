@@ -114,8 +114,13 @@ fn closing_every_page_leaves_the_conversation() {
 fn a_changes_page_and_a_comparison_close_too() {
     let mut s = State::default();
     s.changes.open = true;
+    assert_eq!(crate::open_pages(&s), [Page::Changes]);
+    crate::home_panel::open_board(&mut s);
+    assert_eq!(crate::open_pages(&s), [Page::Board]);
+
+    let mut s = State::default();
     s.compare.active_id = Some("compare_1".into());
-    assert_eq!(crate::open_pages(&s), [Page::Changes, Page::Compare]);
+    assert_eq!(crate::open_pages(&s), [Page::Compare]);
     crate::home_panel::open_board(&mut s);
     assert_eq!(crate::open_pages(&s), [Page::Board]);
 }
