@@ -20,7 +20,7 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
 /// The page with this id, drawn tall enough that nothing scrolls out: its title and its section headings.
 fn drawn(id: SettingsPageId) -> (Vec<String>, Vec<String>) {
     let mut s = State::default();
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(id);
     s.settings_panel.phone = Some(locust_core::phone_host::PhoneSettings::default());
     let mut rt = Runtime::new(s, view, (1200.0, 6000.0), Env::new(true, 1.0));

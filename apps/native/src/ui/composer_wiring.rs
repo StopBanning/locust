@@ -476,7 +476,7 @@ fn attach_selected_paths(s: &mut State, paths: &[std::path::PathBuf], pasted: bo
     let workspace = s.home.folder_path.as_ref().map(std::path::PathBuf::from).or_else(|| {
         let teammate = selected_conversation(s).map(|(teammate, _)| teammate);
         let (current, new) = crate::thread_view::conversation_folders(s, teammate);
-        match if s.home.home_open { new } else { current } {
+        match if crate::pages::is(s, crate::pages::Page::Home) { new } else { current } {
             native::RunFolder::Here(path) if path.is_absolute() => Some(path),
             _ => None,
         }

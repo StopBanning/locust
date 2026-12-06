@@ -147,7 +147,7 @@ fn with_records(fill: impl FnOnce(&mut State)) -> (Dirs, Store, PathBuf, native:
         });
         std::fs::write(ledger.join(format!("{}.jsonl", row.id)), format!("{line}\n")).unwrap();
     }
-    s.missions.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Missions);
     let rt = drawn(s);
     (Dirs(root), store, ledger, hook, rt)
 }
@@ -308,7 +308,7 @@ fn the_bar_appears_only_once_something_is_selected() {
 fn no_boxes_and_no_bar_with_no_way_to_delete() {
     let mut s = State::default();
     six(&mut s);
-    s.missions.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Missions);
     let rt = drawn(s);
     assert_eq!(rows(&rt).len(), 6);
     assert!(!rt.elements().iter().any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("missions-pick-"))));
@@ -370,7 +370,7 @@ fn the_box_sits_beside_the_row() {
     let button = element(&rt, "missions-open-c1").rect;
     assert!(boxed[0] + boxed[2] <= button[0], "the box ends before the row's button begins");
     click(&mut rt, "missions-pick-c1");
-    assert!(rt.state.missions.open, "a press on the box does not open the conversation");
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Missions), "a press on the box does not open the conversation");
     assert!(rt.state.missions.picked.contains("c1"));
 }
 
@@ -474,14 +474,14 @@ fn ctrl_1_and_the_palette_open_it_and_escape_closes_it() {
     let mut tx = Tx::default();
     let ctrl_1 = KeyEvent { key: Key::Command('1'), mods: rune::Mods { cmd: true, ..Default::default() } };
     assert!(on_key(&mut s, &ctrl_1, &mut tx));
-    assert!(s.missions.open);
+    assert!(crate::pages::is(&s, crate::pages::Page::Missions));
     assert!(on_key(&mut s, &KeyEvent { key: Key::Escape, mods: Default::default() }, &mut tx));
-    assert!(!s.missions.open);
+    assert!(!crate::pages::is(&s, crate::pages::Page::Missions));
     let actions = default_palette_actions(&[], false, false);
     let go = actions.iter().find(|a| a.id == "go-missions").expect("Go to → Conversations");
     assert_eq!((go.group.as_str(), go.label.as_str()), ("Go to", "Conversations"));
     run_palette_action(&mut s, "go-missions", &mut tx);
-    assert!(s.missions.open);
+    assert!(crate::pages::is(&s, crate::pages::Page::Missions));
 }
 
 #[test]
@@ -572,7 +572,7 @@ fn a_conversation_the_engine_runs_is_not_offered() {
         on_key(s, &KeyEvent { key: Key::Command('1'), mods: rune::Mods { cmd: true, ..Default::default() } }, tx);
     });
     settle(&mut rt);
-    assert!(rt.state.missions.open);
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Missions));
     let boxed = element(&rt, &format!("missions-pick-{live}"));
     assert!(!boxed.focusable, "the running conversation's box cannot be reached");
     assert_eq!(said(&rt, &format!("missions-tag-{live}")), "Running");

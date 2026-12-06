@@ -199,7 +199,7 @@ pub(super) fn poll(s: &mut State) -> bool {
 
     if !s.demo
         && s.engine == Some(Kind::Native)
-        && (s.home.home_open || s.settings_panel.open)
+        && (crate::pages::is(s, crate::pages::Page::Home) || crate::pages::is(s, crate::pages::Page::Settings))
         && !s.scout.opencode_requested
         && default_scout_route(s).is_none()
     {
@@ -628,8 +628,12 @@ pub(super) fn open_target(s: &mut State, open: ScoutOpen, tx: &mut Tx) {
             crate::published_cards::open_web_link(s, &url);
         }
         ScoutOpen::Conversation { mission_id, .. } => {
-            s.home.home_open = false;
-            s.home.board_open = false;
+            if crate::pages::is(s, crate::pages::Page::Home) {
+                crate::pages::show(s, crate::pages::Page::Conversation);
+            }
+            if crate::pages::is(s, crate::pages::Page::Board) {
+                crate::pages::show(s, crate::pages::Page::Conversation);
+            }
             crate::peer_thread::open_mission_by_id(s, mission_id, tx);
         }
     }
@@ -652,8 +656,12 @@ pub(super) fn send_draft(s: &mut State, card_id: String, draft: ScoutDraft, tx: 
         s.scout.pending_send_card_id = Some(card_id.clone());
     }
     super::send(s, tx);
-    s.home.home_open = false;
-    s.home.board_open = false;
+    if crate::pages::is(s, crate::pages::Page::Home) {
+        crate::pages::show(s, crate::pages::Page::Conversation);
+    }
+    if crate::pages::is(s, crate::pages::Page::Board) {
+        crate::pages::show(s, crate::pages::Page::Conversation);
+    }
     if !is_comment {
         dismiss_card(s, card_id, Some(ScoutOutcome::Sent));
     }
@@ -664,8 +672,12 @@ pub(super) fn draft_into_box(s: &mut State, card_id: String, draft: ScoutDraft, 
     super::select_teammate(s, &draft.teammate_id, tx);
     s.draft.replace_text(&draft.message);
     s.draft.focused = true;
-    s.home.home_open = false;
-    s.home.board_open = false;
+    if crate::pages::is(s, crate::pages::Page::Home) {
+        crate::pages::show(s, crate::pages::Page::Conversation);
+    }
+    if crate::pages::is(s, crate::pages::Page::Board) {
+        crate::pages::show(s, crate::pages::Page::Conversation);
+    }
     if is_comment {
         s.scout.composer_card = Some((card_id, draft.teammate_id, s.home.folder_path.clone()));
     } else {
@@ -1396,7 +1408,9 @@ pub(super) fn board_wait_card(s: &State, card: &ScoutCard, l: &Look) -> El {
                 .label(send_label)
                 .key(format!("board-scout-send-{}", card.card_id))
                 .on_press_tx(move |s: &mut State, tx| {
-                    s.home.board_open = false;
+                    if crate::pages::is(s, crate::pages::Page::Board) {
+                        crate::pages::show(s, crate::pages::Page::Conversation);
+                    }
                     send_draft(s, id_send.clone(), d_send.clone(), tx);
                 }),
         );
@@ -1409,7 +1423,9 @@ pub(super) fn board_wait_card(s: &State, card: &ScoutCard, l: &Look) -> El {
                 .label("Change it first")
                 .key(format!("board-scout-change-{}", card.card_id))
                 .on_press_tx(move |s: &mut State, tx| {
-                    s.home.board_open = false;
+                    if crate::pages::is(s, crate::pages::Page::Board) {
+                        crate::pages::show(s, crate::pages::Page::Conversation);
+                    }
                     draft_into_box(s, id_edit.clone(), d_edit.clone(), tx);
                 }),
         );
@@ -1440,7 +1456,9 @@ pub(super) fn board_wait_card(s: &State, card: &ScoutCard, l: &Look) -> El {
         .child(face)
         .child(content)
         .on_press(move |s: &mut State| {
-            s.home.board_open = false;
+            if crate::pages::is(s, crate::pages::Page::Board) {
+                crate::pages::show(s, crate::pages::Page::Conversation);
+            }
             s.scout.focus_card_id = Some(focus_id.clone());
             crate::home_panel::open_home(s);
         })
@@ -2312,11 +2330,11 @@ pub(super) mod tests {
     fn clicking_board_scout_card_opens_home_with_card_focused() {
         let s = board_test_state(vec![board_wait_card_now(false)], true);
         let mut s = s;
-        s.home.board_open = true;
+        crate::pages::show(&mut s, crate::pages::Page::Board);
         let mut rt = render_state(s, draw_board_dark);
         click_key(&mut rt, "board-scout-card_now");
-        assert!(!rt.state.home.board_open);
-        assert!(rt.state.home.home_open);
+        assert!(!crate::pages::is(&rt.state, crate::pages::Page::Board));
+        assert!(crate::pages::is(&rt.state, crate::pages::Page::Home));
         assert_eq!(rt.state.scout.focus_card_id.as_deref(), Some("card_now"));
     }
 

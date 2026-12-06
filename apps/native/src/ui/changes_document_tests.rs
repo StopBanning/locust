@@ -23,8 +23,8 @@ diff --git a/workspace-policy.md b/workspace-policy.md
 
 fn panel_of(diff: &str) -> rune::Runtime<State> {
     let mut s = State::default();
+    crate::pages::show(&mut s, crate::pages::Page::Changes);
     s.changes = Panel {
-        open: true,
         diff: Some(Ok(changes::Folder {
             base: "main".into(),
             branch: "feature".into(),

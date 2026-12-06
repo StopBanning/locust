@@ -23,7 +23,7 @@ impl Drop for StoreFixture {
 
 fn window(store: &crate::store::Store, relay: bool, dark: bool, smoothing: FontSmoothing) -> Runtime<State> {
     let mut s = State::default();
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(SettingsPageId::Relay);
     s.settings_panel.landed = (Some(SettingsPageId::Relay), None);
     s.settings_panel.settings.relay = relay;

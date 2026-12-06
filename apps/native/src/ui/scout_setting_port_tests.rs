@@ -6,7 +6,7 @@ const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
 
 fn state() -> State {
     let mut s = State::default();
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::App);
     s.scout.state = Some(ScoutState {
         settings: ScoutSettings { on: true, quiet: Some(ScoutQuietHours { from: 22, to: 7 }), ..Default::default() },

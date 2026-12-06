@@ -45,7 +45,9 @@ fn setup(runtime: &str, window: u64, reported: Option<u64>) -> (Temp, State) {
     let mut s = State::default();
     s.data = Some(store);
     s.browser.initialized = true;
-    s.home.home_open = false;
+    if crate::pages::is(&s, crate::pages::Page::Home) {
+        crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    }
     s.appearance = Some(true);
     s.ledger = Some(LedgerPane {
         cold_tip: None,

@@ -253,6 +253,7 @@ fn three_judges_score_the_answers_and_their_pick_is_marked() {
     }
     let cid = cmp.compare_id.clone();
     rt.update(|s, tx| {
+        crate::pages::show(s, crate::pages::Page::Compare);
         s.compare.active_id = Some(cid.clone());
         crate::compare_view::reload_compares(s);
         poll(s, 1.0, tx);
@@ -415,6 +416,7 @@ fn keep_this_one_brings_column_change_into_folder_and_other_copies_go() {
 
     rt.update(|s, tx| {
         s.home.folder_path = Some(workspace.to_string_lossy().into());
+        crate::pages::show(s, crate::pages::Page::Compare);
         s.compare.active_id = Some(cmp.compare_id.clone());
         crate::compare_view::reload_compares(s);
         poll(s, 1.0, tx);
@@ -472,6 +474,7 @@ fn a_column_run_again_answers_again() {
     let _g = native::hooks::install(store, fake("m1-app-server.py", "success"));
 
     rt.update(|s, tx| {
+        crate::pages::show(s, crate::pages::Page::Compare);
         s.compare.active_id = Some(cmp.compare_id.clone());
         crate::compare_view::reload_compares(s);
         poll(s, 1.0, tx);
@@ -574,6 +577,7 @@ fn a_benchmark_of_two_runs_reads_as_one_table() {
     }
 
     rt.update(|s, tx| {
+        crate::pages::show(s, crate::pages::Page::Compare);
         s.compare.active_id = Some(origin.compare_id.clone());
         crate::compare_view::reload_compares(s);
         poll(s, 1.0, tx);
@@ -1075,7 +1079,10 @@ fn compare_view_cursor_header_and_picker_name_the_same_family() {
     assert_eq!(text_in(&rt, "compare-pick-0"), ["Gemini 4 Argon"]);
     assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("compare-effort-0") &&
         e.label.as_deref() == Some("Effort for model A: High")));
-    rt.update(move |s, _| s.compare.active_id = Some(id.clone()));
+    rt.update(move |s, _| {
+        crate::pages::show(s, crate::pages::Page::Compare);
+        s.compare.active_id = Some(id.clone());
+    });
     settle(&mut rt);
     assert!(text_in(&rt, "compare-head-a").contains(&"Gemini 4 Argon".to_owned()));
     assert!(!text_in(&rt, "compare-head-a").contains(&"Gemini 4 Argon Low".to_owned()));
@@ -1098,6 +1105,7 @@ fn compare_view_cursor_route_without_catalog_keeps_its_previous_name() {
     compare.slots[0].route = locust_core::compare::CompareRoute::new("cursor", "gemini-4-argon-low");
     compare.slots[0].route.label = Some("Gemini 4 Argon Low".into());
     rt.update(move |s, _| {
+        crate::pages::show(s, crate::pages::Page::Compare);
         s.compare.active_id = Some(compare.compare_id.clone());
         s.compare.compares = vec![compare];
     });
@@ -1118,6 +1126,7 @@ fn whole_compare_window(blind: bool, long_answer: bool) -> (Dirs, Runtime<State>
         slot.route = CompareRoute { label: Some(label.into()), ..CompareRoute::new("opencode", model) };
     }
     rt.update(move |s, _| {
+        crate::pages::show(s, crate::pages::Page::Compare);
         s.compare.active_id = Some(compare.compare_id.clone());
         s.compare.changes_lines.insert((compare.compare_id.clone(), CompareSlotId::A), "+1273 -0 in 1 file".into());
         s.compare.compares = vec![compare];
@@ -1302,6 +1311,7 @@ fn recorded_completion(id: &str) -> serde_json::Value {
 
 fn reopen_recorded_compare(rt: &mut Runtime<State>, id: String) {
     rt.update(move |s, _| {
+        crate::pages::show(s, crate::pages::Page::Compare);
         s.compare.active_id = Some(id.clone());
         s.compare.loaded = false;
         compare_view::poll(s);

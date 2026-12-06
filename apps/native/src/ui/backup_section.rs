@@ -355,7 +355,7 @@ fn network_receipt(s: &State, l: &crate::look::controls::Look) -> El {
             .child(text("›").font(type_::BODY).color(l.c("text-secondary"))
                 .group_color(l.c("text-primary")).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }))
             .on_press(|s: &mut State| {
-                if s.settings_panel.open && crate::settings_panel::shown_page(s) == Some(crate::settings_pages::SettingsPageId::Privacy) {
+                if crate::pages::is(s, crate::pages::Page::Settings) && crate::settings_panel::shown_page(s) == Some(crate::settings_pages::SettingsPageId::Privacy) {
                     s.settings_panel.folds.toggle(NETWORK_FOLD);
                 }
             }));
@@ -371,7 +371,7 @@ fn network_receipt(s: &State, l: &crate::look::controls::Look) -> El {
             .font(type_::BODY).color(l.c("text-secondary")).wrap()
             .link(rune::Link::new(COPY.len() - LINK.len()..COPY.len(), LINK).role("button").hover(paint))
             .on_link(|s: &mut State, id, tx| {
-                if id == LINK && s.settings_panel.open
+                if id == LINK && crate::pages::is(s, crate::pages::Page::Settings)
                     && crate::settings_panel::shown_page(s) == Some(crate::settings_pages::SettingsPageId::Privacy)
                     && s.settings_panel.folds.is_open(NETWORK_FOLD)
                 {
@@ -419,7 +419,7 @@ fn retention_more(s: &State, l: &crate::look::controls::Look) -> El {
         .child(text("How it works").font(type_::LABEL).color(l.c("text-muted"))
             .group_color(l.c("text-secondary")))
         .on_press(|s: &mut State| {
-            if s.settings_panel.open && crate::settings_panel::shown_page(s) == Some(crate::settings_pages::SettingsPageId::Privacy) {
+            if crate::pages::is(s, crate::pages::Page::Settings) && crate::settings_panel::shown_page(s) == Some(crate::settings_pages::SettingsPageId::Privacy) {
                 s.settings_panel.folds.toggle(KEY);
             }
         }));

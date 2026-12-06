@@ -32,7 +32,9 @@ fn with_context(running: bool) -> State {
     let mut s = State::default();
     s.browser.initialized = true;
     s.appearance = Some(true);
-    s.home.home_open = false;
+    if crate::pages::is(&s, crate::pages::Page::Home) {
+        crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    }
     s.ledger = Some(LedgerPane {
         cold_tip: None,
         header: Teammate {

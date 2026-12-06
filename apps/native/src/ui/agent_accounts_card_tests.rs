@@ -63,7 +63,7 @@ fn a_ready_account_can_be_picked_for_new_conversations_and_back_to_this_computer
     std::fs::create_dir_all(data.join("electron")).unwrap();
     let store = crate::store::Store::new(data.join("native"), data.join("electron")).unwrap();
     let mut s = State::default();
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Runtimes);
     let mut mounted = State::default();
     crate::agents_section::scene(&mut mounted);
@@ -123,7 +123,7 @@ fn an_added_account_offers_the_chip_switch_and_the_press_is_kept() {
     let root = std::env::temp_dir().join(format!("locust-chip-account-{}-{}", std::process::id(), locust_core::invariants::unique_nanos()));
     let store = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
     let mut s = State::default();
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Runtimes);
     let mut mounted = State::default();
     crate::agents_section::scene(&mut mounted);
@@ -152,7 +152,7 @@ fn the_delete_confirmation_stays_below_the_account_you_picked() {
     let max = "account_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     let work = "account_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     let mut s = State::default();
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Runtimes);
     let mut mounted = State::default();
     crate::agents_section::scene(&mut mounted);
@@ -194,7 +194,7 @@ fn agents_page(root: &Path, accounts: Accounts) -> Runtime<State> {
     let data = root.join("data");
     std::fs::create_dir_all(data.join("electron")).unwrap();
     let mut s = State::default();
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Runtimes);
     let mut mounted = State::default();
     crate::agents_section::scene(&mut mounted);
@@ -302,7 +302,7 @@ fn this_machine_s_row_names_the_machine_and_says_what_uses_it() {
     assert_eq!(this_sign_in(machine_words(Some("win32"))), "This PC's sign-in");
     let max = "account_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     let mut s = State::default();
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Runtimes);
     let mut mounted = State::default();
     crate::agents_section::scene(&mut mounted);
@@ -436,7 +436,7 @@ fn the_accounts_scenes_draw_every_state_on_screen_in_both_themes() {
     }
     for (light, scene_fn) in [(false, scene as fn(&mut State)), (true, light_scene)] {
         let mut s = State::default();
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Runtimes);
     let mut mounted = State::default();
     crate::agents_section::scene(&mut mounted);

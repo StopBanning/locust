@@ -890,7 +890,7 @@ pub(super) fn set_scout_away(s: &mut State, action: ScoutAwaySet) {
 }
 
 fn poll_scout_away(s: &mut State, phone_went_off: bool) -> bool {
-    let showing = s.settings_panel.open
+    let showing = crate::pages::is(s, crate::pages::Page::Settings)
         && s.settings_panel.page == Some(crate::settings_pages::SettingsPageId::App)
         && s.scout.state.as_ref().is_some_and(|state| state.settings.on);
     if s.phone_anywhere_link.away.is_none() && !showing { return false; }
@@ -2325,7 +2325,7 @@ mod tests {
         s.engine = Some(Kind::Native);
         s.settings_panel.phone = Some(off_wifi());
         s.data = Some(store);
-        s.settings_panel.open = true;
+        crate::pages::show(&mut s, crate::pages::Page::Settings);
         s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::App);
         // What a browser holding the window hears comes from a stand-in engine: the process's own is shared by every
         // test running beside this one, and their cards would be told (and withdrawn) here.

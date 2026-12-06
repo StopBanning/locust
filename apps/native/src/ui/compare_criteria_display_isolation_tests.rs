@@ -64,6 +64,7 @@ fn compare_criteria_box_does_not_show_another_comparisons_points() {
         .entry(first)
         .or_default()
         .replace_text("Only for the first comparison");
+    crate::pages::show(&mut s, crate::pages::Page::Compare);
     s.compare.active_id = Some(second);
 
     let mut rt = Runtime::new(s, |s, _| view(s, &Palette::new(true)), (1450., 1500.), Env::new(true, 1.));

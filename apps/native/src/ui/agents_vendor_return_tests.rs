@@ -86,7 +86,7 @@ fn check_vendor_page_return(overlapping_sweep: bool) {
         held: Box::new(|| None),
     }));
     let mut s = State::default();
-    s.home.home_open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Home);
     s.home.agents_open = true;
     s.home.others_open = true;
     s.settings_panel.agents = Some(service.get().unwrap());

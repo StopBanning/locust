@@ -60,7 +60,7 @@ fn state_for(routines: Vec<Value>, recent: Vec<locust_core::engine::Conversation
         folder: None,
     });
     s.recent = recent;
-    s.routines.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Routines);
     s.routines.file = json!({ "schemaVersion": 1, "routines": routines });
     s.routines.read_saved = read_stub;
     s.routines.save_from_shelf = if can_save { Some(save_conversation_from_shelf) } else { None };

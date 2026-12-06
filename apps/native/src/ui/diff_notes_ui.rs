@@ -386,7 +386,7 @@ diff --git a/src/app.ts b/src/app.ts
 
     fn state_with_changes(folder: &str, file: changes::File, active: bool) -> State {
         let mut s = state_with_teammate("tm1", "Wren", Some(folder), active);
-        s.changes.open = true;
+        crate::pages::show(&mut s, crate::pages::Page::Changes);
         s.changes.folder = PathBuf::from(folder);
         s.changes.diff = Some(Ok(changes::Folder {
             base: "main".into(),

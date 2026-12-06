@@ -35,7 +35,7 @@ fn draw(s: &State, _: &mut Cx<State>) -> El {
 
 fn window(page: SettingsPageId, dark: bool, smoothing: FontSmoothing) -> Runtime<State> {
     let mut s = State::default();
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.needs_unmount = true;
     s.settings_panel.page = Some(page);
     s.settings_panel.landed = (Some(page), None);
@@ -286,7 +286,7 @@ fn escape_unmounts_local_account_chat_and_acp_forms_without_waiting_for_a_reopen
     });
     rt.update(|s, tx| {
         assert!(crate::on_key(s, &KeyEvent::from(Key::Escape), tx));
-        assert!(!s.settings_panel.open);
+        assert!(!crate::pages::is(s, crate::pages::Page::Settings));
         assert!(super::sync_code_font(s, tx), "the next window tick unmounts Settings");
     });
     rt.frame(0.016);

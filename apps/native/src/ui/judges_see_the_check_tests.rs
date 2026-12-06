@@ -95,6 +95,7 @@ fn state(said: [Said; 2], folder_command: Option<&str>) -> State {
         s.compare.snapshots.insert(id.into(), ledger::Snapshot { tip: id.into(), items, ..Default::default() });
     }
     s.compare.compares = vec![compare()];
+    crate::pages::show(&mut s, crate::pages::Page::Compare);
     s.compare.active_id = Some("cmp_1".into());
     s.compare.loaded = true;
     s

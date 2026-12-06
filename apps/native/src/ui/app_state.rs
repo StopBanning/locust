@@ -193,6 +193,7 @@ impl ModelCatalogues {
 }
 
 pub(super) struct State {
+    pub(super) page: crate::pages::Page,
     pub(super) window_fallback: crate::window_fallback::Boundary,
     pub(super) scout: crate::scout_cards::Panel,
     pub(super) background_runs: crate::background_runs::Panel,
@@ -576,7 +577,6 @@ pub(super) struct State {
     pub(super) instructions_card: crate::instructions_card::InstructionsCardState,
     pub(super) tune_card: Option<crate::tune_teammate::TuneCardState>,
     pub(super) compare: crate::compare_view::CompareState,
-    pub(super) benchmarks_open: bool,
     pub(super) rooms: crate::room_screen::RoomsState,
     pub(super) workroom_messages: HashMap<String, locust_core::workroom::Message>,
     /// Handoffs heard from the workroom, held for their moment (`handoff_glances.rs`).
@@ -632,6 +632,7 @@ impl Default for State {
         Self {
             window_fallback: Default::default(),
             engine: None,
+            page: crate::pages::Page::Conversation,
             routines: crate::routines_panel::Panel::default(),
             people_panel: crate::people_panel::Panel::default(),
             missions: crate::missions_screen::Screen::default(),
@@ -900,7 +901,6 @@ impl Default for State {
             instructions_card: crate::instructions_card::InstructionsCardState::default(),
             tune_card: None,
             compare: crate::compare_view::CompareState::default(),
-            benchmarks_open: false,
             rooms: crate::room_screen::RoomsState::new(),
             workroom_messages: HashMap::new(),
             handoff_glances: Default::default(),

@@ -45,7 +45,7 @@ fn tidy_pass() -> Vec<Value> {
 
 fn state(memories: Vec<Value>) -> State {
     let mut s = State::default();
-    s.people_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Team);
     s.people_panel.tab = 1;
     s.people_panel.memory_tab = true;
     s.people_panel.memory_mode = "auto".to_owned();

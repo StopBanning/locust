@@ -113,7 +113,7 @@ fn on_disk(routines: Value) -> (State, std::path::PathBuf) {
     store.save_json("routines.json", &json!({"schemaVersion": 1, "routines": routines})).unwrap();
     let mut s = State::default();
     crate::scenes::team_scene(&mut s);
-    s.routines.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Routines);
     s.routines.file = crate::routines::list(&store).unwrap();
     s.data = Some(store);
     (s, root)
@@ -403,7 +403,7 @@ fn the_empty_shelf_lists_conversations_in_one_card_with_a_save_button_on_each() 
     let l = look();
     let mut s = State::default();
     crate::scenes::team_scene(&mut s);
-    s.routines.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Routines);
     s.routines.file = json!({"schemaVersion": 1, "routines": []});
     let owner = s.teammates[0].id.clone();
     let row = |id: &str, title: &str| locust_core::engine::ConversationRow { id: id.into(), teammate: owner.clone(), title: title.into(), started_by: "the person".into(), state: "completed".into(), updated: "2026-11-20T10:00:00.000Z".into() };

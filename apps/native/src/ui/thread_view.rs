@@ -82,7 +82,7 @@ pub(super) fn thread_view(s: &State, p: &Palette) -> El {
 pub(crate) fn start_screen_shown(s: &State) -> bool {
     s.load_error.is_none()
         && s.ledger.is_none()
-        && !s.home.home_open
+        && !crate::pages::is(s, crate::pages::Page::Home)
         && selected_conversation(s).is_some_and(|(_, c)| c.turns.is_empty())
 }
 
@@ -1179,7 +1179,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
 
         // Home sits above the message box, which stays at the window's foot (Electron: FirstLaunch in App's thread
         // column, the composer under it). Drawing Home in place of the whole column left no message box (live hour).
-        if s.home.home_open {
+        if crate::pages::is(s, crate::pages::Page::Home) {
             return col()
                 .grow(1.0)
                 .shrink()

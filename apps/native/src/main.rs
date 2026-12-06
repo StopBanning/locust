@@ -572,7 +572,7 @@ fn select_teammate(s: &mut State, id: &str, tx: &mut Tx) {
     s.composer_mode = None;
     s.mode_menu = false;
     // Choosing a teammate opens their conversation, whatever screen was open (Electron's onSelectTeammate).
-    pages::close_all(s);
+    crate::pages::show(s, crate::pages::Page::Conversation);
     // Cancel any in-flight request from the previous conversation when switching teammates.
     if s.selected != index || s.flight.is_some() || s.opening_teammate.is_some() {
         detach(s);
@@ -1185,7 +1185,7 @@ fn send(s: &mut State, _: &mut Tx) {
     // A message sent from Home starts a new conversation, however Home was reached (Electron: Home is drawn only with no
     // run shown, App.tsx onHome / FirstLaunch). Done here, not by resetting the conversation, so the route picked and the
     // files attached on Home go with it.
-    let on_home = s.home.home_open;
+    let on_home = crate::pages::is(s, crate::pages::Page::Home);
     let conversation_id = if on_home { None } else { conversation.conversation_id.clone() };
     let header = teammate.clone();
     let comment_card = s.scout.pending_send_card_id.take().or_else(|| {
@@ -1228,7 +1228,9 @@ fn send(s: &mut State, _: &mut Tx) {
     s.draft.clear();
     // A message sent from Home opens its conversation (Electron: a started mission is the live run, which replaces
     // FirstLaunch), so what happens to it is on screen, not behind Home.
-    s.home.home_open = false;
+    if crate::pages::is(s, crate::pages::Page::Home) {
+        crate::pages::show(s, crate::pages::Page::Conversation);
+    }
     set_status(s, &teammate_id, "Sending…", StatusTone::Muted);
 
     let crosses_runtimes = handoff_divider::crosses_runtimes(s);
@@ -1456,7 +1458,7 @@ fn native_stop_key(s: &State) -> Option<String> {
 }
 
 pub(crate) fn active_record_mission_id(s: &State) -> Option<String> {
-    if s.demo || s.home.splash_open || s.home.boot_open || s.home.board_open || s.home.home_open {
+    if s.demo || s.home.splash_open || crate::pages::is(s, crate::pages::Page::Boot) || crate::pages::is(s, crate::pages::Page::Board) || crate::pages::is(s, crate::pages::Page::Home) {
         return None;
     }
     if let Some(pane) = &s.ledger
@@ -1856,8 +1858,7 @@ fn apply_team(s: &mut State, team: Vec<Teammate>) {
 }
 
 fn open_recent(s: &mut State, mut row: ConversationRow, tx: &mut Tx) {
-    room_screen::close(s);
-    missions_screen::close(s);
+    crate::pages::show(s, crate::pages::Page::Conversation);
     home_panel::opened(s, &row.id);
     if let Some(title) =
         crate::conversation_list::conversation_title_for(&recent_as_missions(s), Some(&row.id))
@@ -1991,7 +1992,7 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if thread_view::mode_menu_digit(s, event) {
         return true;
     }
-    if s.changes.open && event.mods.shift && !event.mods.alt && event.is_command('y') {
+    if crate::pages::is(s, crate::pages::Page::Changes) && event.mods.shift && !event.mods.alt && event.is_command('y') {
         s.changes.files = !s.changes.files;
         return true;
     }
@@ -2015,8 +2016,8 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             s.rail_pinned = false;
             return true;
         }
-        if s.changes.open {
-            s.changes.open = false;
+        if crate::pages::is(s, crate::pages::Page::Changes) {
+            pages::show(s, pages::Page::Conversation);
             return true;
         }
         if s.home.splash_open {
@@ -2024,24 +2025,24 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             s.home.seen_version = Some(s.home.current_version.clone());
             return true;
         }
-        if s.home.boot_open {
-            s.home.boot_open = false;
+        if crate::pages::is(s, crate::pages::Page::Boot) {
+            pages::show(s, pages::Page::Conversation);
             return true;
         }
-        if s.home.board_open {
-            s.home.board_open = false;
+        if crate::pages::is(s, crate::pages::Page::Board) {
+            pages::show(s, pages::Page::Conversation);
             return true;
         }
-        if s.missions.open {
-            missions_screen::close(s);
+        if crate::pages::is(s, crate::pages::Page::Missions) {
+            pages::show(s, pages::Page::Conversation);
             return true;
         }
-        if s.home.home_open {
-            s.home.home_open = false;
+        if crate::pages::is(s, crate::pages::Page::Home) {
+            pages::show(s, pages::Page::Conversation);
             return true;
         }
-        if s.settings_panel.open {
-            s.settings_panel.open = false;
+        if crate::pages::is(s, crate::pages::Page::Settings) {
+            pages::show(s, pages::Page::Conversation);
             return true;
         }
         if s.usage_panel.open {
@@ -2072,8 +2073,8 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             crate::import_dialog::close(s);
             return true;
         }
-        if s.people_panel.open {
-            s.people_panel.open = false;
+        if crate::pages::is(s, crate::pages::Page::Team) {
+            pages::show(s, pages::Page::Conversation);
             return true;
         }
         if room_screen::handle_escape(s) {
@@ -2225,7 +2226,9 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             s.inspector_open = !s.inspector_open;
             if s.inspector_open {
                 s.review = None;
-                s.changes.open = false;
+                if crate::pages::is(s, crate::pages::Page::Changes) {
+                    crate::pages::show(s, crate::pages::Page::Conversation);
+                }
                 s.terminal.open = false;
             }
         }
@@ -2248,18 +2251,6 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     }
     // Ctrl 2-5 are Teammates, Settings, Rooms and Memory (App.tsx `setScreen`): one screen at a time, each opened as
     // its own button opens it.
-    if ('2'..='5').any(|d| event.is_command(d)) {
-        missions_screen::close(s);
-        room_screen::close(s);
-        s.home.home_open = false;
-        s.home.board_open = false;
-        s.home.boot_open = false;
-        s.settings_panel.open = false;
-        s.people_panel.open = false;
-        s.routines.open = false;
-        s.benchmarks_open = false;
-        s.changes.open = false;
-    }
     if event.is_command('2') {
         people_panel::open(s);
         s.people_panel.tab = 0;
@@ -2475,9 +2466,6 @@ fn open_pressed_notification(s: &mut State, tx: &mut Tx, clicked: Option<String>
     });
     if let Some(row) = row {
         s.open_when_listed = None;
-        s.home.home_open = false;
-        s.home.board_open = false;
-        s.settings_panel.open = false;
         open_recent(s, row, tx);
         return true;
     }
@@ -2908,7 +2896,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 s.recent_total = batch.total;
                 s.recent_damage = batch.damage;
                 s.recent_error = None;
-                if s.missions.open {
+                if crate::pages::is(s, crate::pages::Page::Missions) {
                     missions_screen::refresh_running(s);
                 }
                 if let Some(id) = s.import_dialog.open_after_import.take()
@@ -3171,35 +3159,9 @@ fn markdown_style(p: &Palette) -> MarkdownStyle {
         .body_font(type_::BODY)
 }
 
-/// Every page whose flag is set, in the order the view tries them. Every entry closes the others first
-/// (`pages::close_all`), so a window that is working holds one.
-fn open_pages(s: &State) -> Vec<pages::Page> {
-    use pages::Page;
-    let changes_open = s.changes.open
-        && s.changes_repo
-            .as_ref()
-            .is_none_or(|(path, yes)| path == &s.changes.folder && *yes);
-    [
-        (changes_open, Page::Changes),
-        (s.routines.open, Page::Routines),
-        (s.home.boot_open, Page::Boot),
-        (s.home.board_open, Page::Board),
-        (s.home.home_open, Page::Home),
-        (s.settings_panel.open, Page::Settings),
-        (s.people_panel.open, Page::Team),
-        (s.benchmarks_open, Page::Benchmarks),
-        (s.missions.open, Page::Missions),
-        (s.compare.active_id.is_some(), Page::Compare),
-        (s.rooms.active != room_screen::RoomView::None, Page::Rooms),
-    ]
-    .into_iter()
-    .filter_map(|(open, page)| open.then_some(page))
-    .collect()
-}
-
-/// The page the main pane shows: the first one set, else the conversation.
+/// The page the main pane shows.
 fn page_shown(s: &State) -> pages::Page {
-    open_pages(s).first().copied().unwrap_or(pages::Page::Conversation)
+    s.page
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {

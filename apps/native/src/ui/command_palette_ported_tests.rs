@@ -232,13 +232,13 @@ fn the_actions_are_electrons_in_its_groups_and_order() {
         rt
     };
     let rt = go("go-teammates");
-    assert!(rt.state.people_panel.open && rt.state.people_panel.tab == 0 && !rt.state.people_panel.memory_tab, "Team");
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Team) && rt.state.people_panel.tab == 0 && !rt.state.people_panel.memory_tab, "Team");
     let rt = go("go-memory");
-    assert!(rt.state.people_panel.open && rt.state.people_panel.memory_tab, "Memory");
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Team) && rt.state.people_panel.memory_tab, "Memory");
     let rt = go("go-rooms");
     assert_eq!(rt.state.rooms.active, crate::room_screen::RoomView::List, "Rooms");
     let rt = go("new-teammate");
-    assert!(rt.state.people_panel.open && rt.state.people_panel.form_open, "New teammate");
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Team) && rt.state.people_panel.form_open, "New teammate");
 }
 
 #[test]
@@ -328,9 +328,9 @@ fn mission(id: &str, title: &str, hours_ago: Option<i64>, said: &str) -> crate::
 fn back_to_the_conversation_closes_the_screen_that_is_open() {
     // App.tsx:11445 `run: () => setScreen('workroom')`: from Team, Settings or Memory, the conversation comes to the front.
     for open in [
-        (|s: &mut State| s.people_panel.open = true) as fn(&mut State),
-        |s: &mut State| s.settings_panel.open = true,
-        |s: &mut State| s.routines.open = true,
+        (|s: &mut State| crate::pages::show(s, crate::pages::Page::Team)) as fn(&mut State),
+        |s: &mut State| crate::pages::show(s, crate::pages::Page::Settings),
+        |s: &mut State| crate::pages::show(s, crate::pages::Page::Routines),
     ] {
         let mut s = palette_state(actions());
         open(&mut s);
@@ -340,7 +340,7 @@ fn back_to_the_conversation_closes_the_screen_that_is_open() {
         rt.pointer_up(x, y);
         rt.frame(0.05);
         assert!(!rt.state.palette_open, "the palette closes");
-        assert!(!rt.state.people_panel.open && !rt.state.settings_panel.open && !rt.state.routines.open, "the screen closes");
+        assert!(!crate::pages::is(&rt.state, crate::pages::Page::Team) && !crate::pages::is(&rt.state, crate::pages::Page::Settings) && !crate::pages::is(&rt.state, crate::pages::Page::Routines), "the screen closes");
     }
 }
 

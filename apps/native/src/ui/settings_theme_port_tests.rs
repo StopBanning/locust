@@ -10,7 +10,7 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
 
 fn from_settings(theme: ThemeChoice, resolved: bool) -> Runtime<State> {
     let mut s = State::default();
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(SettingsPageId::Appearance);
     s.settings_panel.theme = theme;
     s.appearance = Some(resolved);

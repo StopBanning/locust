@@ -10,7 +10,7 @@ fn page() -> Runtime<State> {
 
 fn page_appearance(dark: bool) -> Runtime<State> {
     let mut s = State::default();
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Runtimes);
     let mut rt = Runtime::new(s, crate::view, (1200.0, 9000.0), Env::new(dark, 1.0));
     rt.frame(0.0);

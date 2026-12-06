@@ -36,7 +36,7 @@ fn receipt(phase: BootPhase) -> BootView {
 fn preview(phase: BootPhase, tube: &str, reduced: bool) -> State {
     let mut s = State::default();
     s.appearance = Some(true);
-    s.home.boot_open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Boot);
     s.home.boot_view = Some(receipt(phase));
     s.settings_panel.settings.tube = tube.into();
     s.reduced_motion.set(reduced);
@@ -175,6 +175,6 @@ fn clicking_the_pane_dismisses_only_boot_without_changing_the_discovery_receipt(
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(0.0);
-    assert!(!rt.state.home.boot_open);
+    assert!(!crate::pages::is(&rt.state, crate::pages::Page::Boot));
     assert_eq!(rt.state.home.boot_view, held);
 }

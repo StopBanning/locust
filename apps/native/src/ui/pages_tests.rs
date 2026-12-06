@@ -4,6 +4,15 @@
 use super::*;
 use rune::{Env, Runtime};
 
+const ALL: [Page; 12] = [
+    Page::Changes, Page::Routines, Page::Boot, Page::Board, Page::Home, Page::Settings,
+    Page::Team, Page::Benchmarks, Page::Missions, Page::Compare, Page::Rooms, Page::Conversation,
+];
+
+fn shown_pages(state: &State) -> Vec<Page> {
+    ALL.into_iter().filter(|&page| page != Page::Conversation && is(state, page)).collect()
+}
+
 /// A page the sidebar reaches: the key of its entry, and what the window then shows.
 const ENTRIES: [(&str, Page); 6] = [
     ("sidebar-place-conversations", Page::Missions),
@@ -44,7 +53,7 @@ fn every_sidebar_entry_opens_from_every_page() {
             let mut rt = sidebar_window();
             press(&mut rt, from);
             press(&mut rt, to);
-            assert_eq!(crate::open_pages(&rt.state), [shown], "{from} then {to}: one page open, the one asked for");
+            assert_eq!(shown_pages(&rt.state), [shown], "{from} then {to}: one page open, the one asked for");
         }
     }
 }
@@ -88,13 +97,13 @@ fn board_and_home_open_over_any_page_however_they_are_reached() {
         crate::team_scene(&mut s);
         open(&mut s);
         crate::home_panel::open_board(&mut s);
-        assert_eq!(crate::open_pages(&s), [Page::Board], "page {n} then Board");
+        assert_eq!(shown_pages(&s), [Page::Board], "page {n} then Board");
         open(&mut s);
         crate::home_panel::open_home(&mut s);
-        assert_eq!(crate::open_pages(&s), [Page::Home], "page {n} then Home");
+        assert_eq!(shown_pages(&s), [Page::Home], "page {n} then Home");
         open(&mut s);
         crate::home_panel::open_boot(&mut s);
-        assert_eq!(crate::open_pages(&s), [Page::Boot], "page {n} then the install check");
+        assert_eq!(shown_pages(&s), [Page::Boot], "page {n} then the install check");
     }
 }
 
@@ -105,7 +114,7 @@ fn closing_every_page_leaves_the_conversation() {
         crate::team_scene(&mut s);
         open(&mut s);
         assert_ne!(crate::page_shown(&s), Page::Conversation);
-        close_all(&mut s);
+        show(&mut s, Page::Conversation);
         assert_eq!(crate::page_shown(&s), Page::Conversation);
     }
 }
@@ -113,16 +122,17 @@ fn closing_every_page_leaves_the_conversation() {
 #[test]
 fn a_changes_page_and_a_comparison_close_too() {
     let mut s = State::default();
-    s.changes.open = true;
-    assert_eq!(crate::open_pages(&s), [Page::Changes]);
+    crate::pages::show(&mut s, crate::pages::Page::Changes);
+    assert_eq!(shown_pages(&s), [Page::Changes]);
     crate::home_panel::open_board(&mut s);
-    assert_eq!(crate::open_pages(&s), [Page::Board]);
+    assert_eq!(shown_pages(&s), [Page::Board]);
 
     let mut s = State::default();
+    crate::pages::show(&mut s, crate::pages::Page::Compare);
     s.compare.active_id = Some("compare_1".into());
-    assert_eq!(crate::open_pages(&s), [Page::Compare]);
+    assert_eq!(shown_pages(&s), [Page::Compare]);
     crate::home_panel::open_board(&mut s);
-    assert_eq!(crate::open_pages(&s), [Page::Board]);
+    assert_eq!(shown_pages(&s), [Page::Board]);
 }
 
 #[test]
@@ -138,13 +148,13 @@ fn the_compact_rail_opens_every_entry_from_every_page_too() {
     let mut rt = rail_window();
     rt.update(|s, _| crate::settings_panel::open(s));
     press(&mut rt, "rail-place-teammates-memory");
-    assert_eq!(crate::open_pages(&rt.state), [Page::Team]);
+    assert_eq!(shown_pages(&rt.state), [Page::Team]);
     let mut rt = rail_window();
     rt.update(|s, _| crate::routines_panel::open(s));
     press(&mut rt, "rail-place-settings");
-    assert_eq!(crate::open_pages(&rt.state), [Page::Settings]);
+    assert_eq!(shown_pages(&rt.state), [Page::Settings]);
     press(&mut rt, "rail-place-board");
-    assert_eq!(crate::open_pages(&rt.state), [Page::Board]);
+    assert_eq!(shown_pages(&rt.state), [Page::Board]);
 }
 
 #[test]
@@ -166,9 +176,69 @@ fn benchmarks_and_conversations_open_over_any_page_too() {
     let mut rt = window();
     press(&mut rt, "sidebar-place-conversations");
     press(&mut rt, "sidebar-place-benchmarks");
-    assert_eq!(crate::open_pages(&rt.state), [Page::Benchmarks]);
+    assert_eq!(shown_pages(&rt.state), [Page::Benchmarks]);
     let mut rt = window();
-    rt.update(|s, _| s.compare.active_id = Some("cmp_1".into()));
+    rt.update(|s, _| {
+        show(s, Page::Compare);
+        s.compare.active_id = Some("cmp_1".into());
+    });
     press(&mut rt, "sidebar-place-conversations");
-    assert_eq!(crate::open_pages(&rt.state), [Page::Missions]);
+    assert_eq!(shown_pages(&rt.state), [Page::Missions]);
+}
+
+
+// case: App.tsx screen selects one main pane for each navigation
+#[test]
+fn opening_every_pair_of_pages_shows_only_the_second() {
+    for first in ALL {
+        for second in ALL {
+            let mut state = State::default();
+            show(&mut state, first);
+            assert_eq!(crate::page_shown(&state), first);
+            show(&mut state, second);
+            assert_eq!(crate::page_shown(&state), second, "{first:?} then {second:?}");
+            assert_eq!(ALL.into_iter().filter(|&page| is(&state, page)).count(), 1);
+        }
+    }
+}
+
+// case: App.tsx screen navigation leaves a Rooms or Compare view behind
+#[test]
+fn leaving_a_page_closes_its_room_comparison_and_selection_state() {
+    let mut state = State::default();
+    crate::room_screen::open_new(&mut state);
+    state.rooms.menu_open = true;
+    crate::sidebar::open_comparison(&mut state, "compare_1");
+    assert_eq!(crate::page_shown(&state), Page::Compare);
+    assert_eq!(state.rooms.active, crate::room_screen::RoomView::None);
+    assert!(!state.rooms.menu_open);
+    crate::missions_screen::open(&mut state);
+    assert!(state.compare.active_id.is_none());
+    state.missions.armed = true;
+    crate::home_panel::open_board(&mut state);
+    assert!(!state.missions.armed);
+}
+
+// case: App.tsx screen has one setter regardless of navigation entry point
+#[test]
+fn only_show_writes_the_main_page() {
+    fn check(path: &std::path::Path) {
+        for entry in std::fs::read_dir(path).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                check(&path);
+            } else if path.extension().is_some_and(|ext| ext == "rs")
+                && !path.file_name().is_some_and(|name| name == "pages.rs")
+            {
+                let source = std::fs::read_to_string(&path).unwrap();
+                assert!(
+                    !source.contains(&["s", ".page", " = "].concat()),
+                    "{} writes the current page",
+                    path.display()
+                );
+            }
+        }
+    }
+
+    check(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").as_path());
 }

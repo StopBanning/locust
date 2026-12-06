@@ -64,7 +64,7 @@ fn missions_lists_recovered_receipts_separately_from_an_unreadable_file() {
     let listed = native::list_recent(20, true).expect("two receipts are recoverable");
     assert_eq!(listed.summaries.len(), 2);
     let mut s = State::default();
-    s.missions.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Missions);
     s.recent_damage = listed.damage;
     for summary in listed.summaries {
         let id = summary.mission_id.clone();

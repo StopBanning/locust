@@ -20,8 +20,8 @@ diff --git a/test/total.test.js b/test/total.test.js
 
 fn panel_with(walk: Option<Walk>) -> rune::Runtime<State> {
     let mut s = State::default();
+    crate::pages::show(&mut s, crate::pages::Page::Changes);
     s.changes = Panel {
-        open: true,
         diff: Some(Ok(changes::Folder {
             base: "main".into(),
             branch: "feature".into(),

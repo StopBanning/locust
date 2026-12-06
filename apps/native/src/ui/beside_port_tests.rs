@@ -83,7 +83,9 @@ fn mate(id: &str, name: &str) -> Teammate {
 /// Wren in the middle; Sable's "Count from 1 to 150." beside it, its run in `state`.
 fn with_sable(state: &str) -> State {
     let mut s = State { demo: true, ..State::default() };
-    s.home.home_open = false;
+    if crate::pages::is(&s, crate::pages::Page::Home) {
+        crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    }
     s.teammates = vec![mate("tm_wren", "Wren"), mate("tm_sable", "Sable")];
     s.conversations.insert("tm_wren".into(), Conversation { conversation_id: Some("mission_wren".into()), turns: vec![] });
     s.recent.push(ConversationRow { id: "mission_sable".into(), title: "Count from 1 to 150.".into(), teammate: "Sable".into(), started_by: "native".into(), state: state.into(), updated: "2026-09-27T10:00:01.000Z".into() });
