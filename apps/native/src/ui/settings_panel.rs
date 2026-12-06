@@ -5,9 +5,6 @@ use super::*;
 #[path = "settings_components.rs"]
 pub(crate) mod components;
 
-#[path = "settings_accounts_lifecycle.rs"]
-mod accounts_lifecycle;
-
 #[path = "settings_chat_apps_lifecycle.rs"]
 mod chat_apps_lifecycle;
 use crate::settings_pages::{
@@ -146,7 +143,7 @@ pub(super) fn open(s: &mut State) {
     crate::room_screen::close(s);
     s.settings_panel.open = true;
     s.settings_panel.select = Default::default();
-    accounts_lifecycle::forget_form(s);
+    s.agent_accounts.forget_forms();
     own_agents_section::leave(s);
     chat_apps_lifecycle::forget_forms(s);
     // SettingsScreen mounts fresh each time it opens (App.tsx renders it only on the settings screen), so its
@@ -289,6 +286,7 @@ fn apply_code_font(font: &str, tx: &mut Tx) {
 
 /// Apply a new reading when the person looks at Settings again, or a paired browser writes it.
 pub(super) fn sync_code_font(s: &mut State, tx: &mut Tx) -> bool {
+    crate::agent_accounts_card::schedule(s, tx);
     let mut refresh = std::mem::take(&mut s.settings_panel.code_font_refresh);
     if let Some(font) = crate::phone_section::take_desk_code_font(s) {
         s.settings_panel.settings.code_font = font;
@@ -1243,7 +1241,7 @@ pub(super) fn land(s: &mut State, tx: &mut Tx) {
     }
     let before = s.settings_panel.landed.0;
     if before == Some(SettingsPageId::Runtimes) && now.0 != before {
-        accounts_lifecycle::forget_form(s);
+        s.agent_accounts.forget_forms();
         own_agents_section::leave(s);
     }
     if before != now.0 {
@@ -2316,7 +2314,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         row().w_full().padding(12.0).gap(8.0).center_y()
             .child(title.font(type_::TITLE)).child(meta.font(type_::LABEL).grow(1.0))
             .child(button("Close", p).on_press(|s: &mut State| {
-                accounts_lifecycle::forget_form(s);
+                s.agent_accounts.forget_forms();
                 own_agents_section::leave(s);
                 chat_apps_lifecycle::forget_forms(s);
                 s.settings_panel.open = false;

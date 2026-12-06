@@ -17,6 +17,11 @@ fn click(rt: &mut Runtime<State>, key: &str) {
     let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element {key} on screen"));
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
+    rt.frame(0.02);
+    rt.update(|s, _| {
+        complete_in_test(s, Agent::Claude);
+        complete_in_test(s, Agent::Codex);
+    });
     settle(rt);
 }
 
@@ -94,7 +99,7 @@ fn a_ready_account_can_be_picked_for_new_conversations_and_back_to_this_computer
     // Home is picked: new conversations move to it, and Work offers the button now.
     click(&mut rt, &format!("account-for-new-{h}"));
     let picked = rt.state.agent_accounts.accounts.len();
-    assert_eq!(picked, 2, "{:?}", rt.state.agent_accounts.message);
+    assert_eq!(picked, 2, "{:?}", rt.state.agent_accounts.form(Agent::Codex).message);
     let now = accounts(&rt.state).and_then(|a| a.for_new("codex").ok().flatten());
     assert_eq!(now.as_deref(), Some(home.as_str()));
     assert!(text_in(&rt, &format!("account-{h}")).contains("Signed in. New conversations use this account."));
@@ -276,9 +281,9 @@ fn under_the_organization_s_policy_every_control_is_drawn_disabled_and_says_why(
     // Remove is not the organization's to stop (Electron disables it only while a sign-in waits).
     assert!(!faded(&rt, &format!("account-remove-{w}")));
     click(&mut rt, "account-add-another-codex");
-    assert!(rt.state.agent_accounts.adding.is_none(), "a disabled Add opens no name");
+    assert!(!rt.state.agent_accounts.form(Agent::Codex).adding, "a disabled Add opens no name");
     click(&mut rt, &format!("account-rename-{w}"));
-    assert!(rt.state.agent_accounts.editing.is_none(), "a disabled Rename opens no name");
+    assert!(rt.state.agent_accounts.form(Agent::Codex).editing.is_none(), "a disabled Rename opens no name");
     locust_core::org_policy::use_policy_on_this_thread(None);
     rt.update(|_, _| {});
     settle(&mut rt);
@@ -378,7 +383,7 @@ fn the_card_is_drawn_to_electron_s_rules_in_both_themes() {
     let (m, w) = (max[8..16].to_owned(), work[8..16].to_owned());
     rt.update(|s, _| {
         s.usage_readings.insert(locust_core::agent_accounts::usage_key("claude", Some(&work)), READING.into());
-        s.agent_accounts.removing = s.agent_accounts.accounts.iter().find(|a| a.id == max).cloned();
+        s.agent_accounts.form_mut(Agent::Claude).removing = s.agent_accounts.accounts.iter().find(|a| a.id == max).cloned();
     });
     for dark in [true, false] {
         rt.update(move |s, _| s.appearance = Some(dark));
@@ -453,7 +458,7 @@ fn the_accounts_scenes_draw_every_state_on_screen_in_both_themes() {
         }
         assert!(rt.elements().iter().any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("account-usage-"))), "Max's plan is read");
         assert!(text_in(&rt, "accounts-codex").contains("Sign-in did not finish. Your other accounts are unchanged."));
-        assert!(rt.state.agent_accounts.message.is_none(), "{:?}", rt.state.agent_accounts.message);
+        assert!(rt.state.agent_accounts.form(Agent::Codex).message.is_none(), "{:?}", rt.state.agent_accounts.form(Agent::Codex).message);
     }
     let _ = std::fs::remove_dir_all(std::env::temp_dir().join(format!("locust-accounts-scene-{}", std::process::id())));
 }

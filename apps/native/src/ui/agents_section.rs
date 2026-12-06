@@ -249,7 +249,7 @@ pub(super) fn poll(s: &mut State) -> bool {
         }
         changed = true;
     }
-    changed
+    changed | crate::agent_accounts_card::reconcile_mounts(s)
 }
 
 #[cfg(test)]

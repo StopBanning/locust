@@ -5,23 +5,85 @@
 
 use super::*;
 use locust_core::agent_accounts::{Account, AccountState, Accounts, Agent};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+/// State that disappears when this agent's account section unmounts (Electron's local useState).
 #[derive(Default)]
-pub(super) struct Card {
-    pub accounts: Vec<Account>,
-    pub adding: Option<Agent>,
+pub(super) struct Form {
+    pub adding: bool,
     pub name: TextEdit,
     pub editing: Option<String>,
     pub removing: Option<Account>,
     pub message: Option<String>,
-    pub message_for: Option<Agent>,
+    add_key: u64,
+    edit_key: u64,
+    remove_key: u64,
+}
+
+#[derive(Default)]
+pub(super) struct Card {
+    pub accounts: Vec<Account>,
+    claude: Form,
+    codex: Form,
+    next_key: u64,
+    read_error: Option<String>,
+    reload_after_changes: bool,
     pub read_at: Option<Instant>,
     /// The added accounts new conversations run on, one per agent at most (`Accounts::for_new`, Electron `forNew`).
     pub for_new: Vec<String>,
+    jobs: std::collections::HashMap<Agent, Pending>,
+    #[cfg(test)]
+    jobs_started: usize,
     #[cfg(test)]
     fixture_accounts: Option<Arc<Accounts>>,
+}
+
+impl Card {
+    pub(super) fn form(&self, agent: Agent) -> &Form {
+        match agent { Agent::Claude => &self.claude, Agent::Codex => &self.codex }
+    }
+
+    pub(super) fn form_mut(&mut self, agent: Agent) -> &mut Form {
+        match agent { Agent::Claude => &mut self.claude, Agent::Codex => &mut self.codex }
+    }
+
+    pub(super) fn forget_forms(&mut self) {
+        self.forget_form(Agent::Claude);
+        self.forget_form(Agent::Codex);
+        self.read_error = None;
+    }
+
+    fn forget_form(&mut self, agent: Agent) -> bool {
+        let form = self.form_mut(agent);
+        let changed = form.adding || form.editing.is_some() || form.removing.is_some() || form.message.is_some()
+            || !form.name.text.is_empty();
+        if changed { *form = Form::default(); }
+        // A submitted operation still belongs to the store, even if Settings closed. Its list may
+        // land, but a completion for the old mount cannot close a replacement form or announce an error there.
+        if let Some(job) = self.jobs.get_mut(&agent) { job.form_is_mounted = false; }
+        changed
+    }
+
+    fn form_key(&mut self) -> u64 {
+        self.next_key += 1;
+        self.next_key
+    }
+
+    fn busy(&self, agent: Agent) -> bool { self.jobs.contains_key(&agent) }
+}
+
+// The two older full-window Codex fixtures use field syntax on Card. Keep those protected readers
+// compiling until their drive passes an explicit runtime and awaits the asynchronous completion.
+#[cfg(test)]
+impl std::ops::Deref for Card {
+    type Target = Form;
+    fn deref(&self) -> &Form { self.form(Agent::Codex) }
+}
+
+#[cfg(test)]
+impl std::ops::DerefMut for Card {
+    fn deref_mut(&mut self) -> &mut Form { self.form_mut(Agent::Codex) }
 }
 
 static ACCOUNTS: Mutex<Option<Arc<Accounts>>> = Mutex::new(None);
@@ -82,6 +144,11 @@ pub(super) fn clear_accounts() {
 }
 
 pub(super) fn reload(s: &mut State) {
+    // The same store serializes changes. A read here must not join its lock on the window thread.
+    if !s.agent_accounts.jobs.is_empty() {
+        s.agent_accounts.reload_after_changes = true;
+        return;
+    }
     let accounts = accounts(s).or_else(|| {
         let store = s.data.as_ref().filter(|store| {
             store.root().join(locust_core::agent_accounts::FOLDER).join("accounts.json").exists()
@@ -100,8 +167,11 @@ pub(super) fn reload(s: &mut State) {
         return;
     };
     match accounts.list() {
-        Ok(list) => s.agent_accounts.accounts = list,
-        Err(why) => s.agent_accounts.message = Some(why),
+        Ok(list) => {
+            s.agent_accounts.accounts = list;
+            s.agent_accounts.read_error = None;
+        },
+        Err(why) => s.agent_accounts.read_error = Some(why),
     }
     s.agent_accounts.for_new = [Agent::Claude, Agent::Codex]
         .into_iter()
@@ -110,27 +180,140 @@ pub(super) fn reload(s: &mut State) {
     s.agent_accounts.read_at = Some(Instant::now());
 }
 
-/// While a sign-in waits, read again each second (Electron's refresh while waiting).
+/// Called from the Settings tick already reached by the window. A worker never needs an
+/// input event to land. After that, Electron refreshes waiting sign-ins once per second.
+pub(super) fn schedule(s: &State, tx: &mut Tx) {
+    if !s.agent_accounts.jobs.is_empty() {
+        tx.wake_after(Duration::from_millis(16));
+    } else if waiting_here(s) {
+        let age = s.agent_accounts.read_at.map(|at| at.elapsed()).unwrap_or_default();
+        tx.wake_after(Duration::from_secs(1).saturating_sub(age));
+    }
+}
+
 pub(super) fn poll(s: &mut State) -> bool {
-    let waiting = s.agent_accounts.accounts.iter().any(|a| a.state == AccountState::Waiting);
-    if !s.settings_panel.open || !waiting || s.agent_accounts.read_at.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
+    let mut changed = false;
+    for agent in [Agent::Claude, Agent::Codex] {
+        let answer = s.agent_accounts.jobs.get(&agent).and_then(|pending| match pending.answer.try_recv() {
+            Ok(answer) => Some(answer),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => Some(Answer {
+                result: Err(CHANGE_FAILED.into()), list: Err(CHANGE_FAILED.into()), for_new: Err(CHANGE_FAILED.into()),
+            }),
+        });
+        if let Some(answer) = answer {
+            finish(s, agent, answer);
+            changed = true;
+        }
+    }
+    if changed {
+        // A picker or another screen may have requested a whole-store read, not just
+        // the runtime whose worker finished. Keep that request across the serial writes.
+        if s.agent_accounts.jobs.is_empty() && std::mem::take(&mut s.agent_accounts.reload_after_changes) {
+            reload(s);
+        }
+        return true;
+    }
+    if !waiting_here(s) || !s.agent_accounts.jobs.is_empty()
+        || s.agent_accounts.read_at.is_some_and(|at| at.elapsed() < Duration::from_secs(1))
+    {
         return false;
     }
     let before = s.agent_accounts.accounts.clone();
+    let previous_pick = s.agent_accounts.for_new.clone();
     reload(s);
-    s.agent_accounts.accounts != before
+    s.agent_accounts.accounts != before || s.agent_accounts.for_new != previous_pick
 }
 
-fn act(s: &mut State, agent: Agent, f: impl FnOnce(&Accounts) -> Result<(), String>) -> bool {
-    let Some(accounts) = accounts(s) else { return false };
-    s.agent_accounts.message = None;
-    s.agent_accounts.message_for = Some(agent);
-    let done = f(&accounts);
-    if let Err(why) = &done {
-        s.agent_accounts.message = Some(why.clone());
+fn waiting_here(s: &State) -> bool {
+    s.agent_accounts.accounts.iter().any(|a| a.state == AccountState::Waiting && active(s, a.agent))
+}
+
+const CHANGE_FAILED: &str = "The account could not be changed. Your other accounts are unchanged.";
+
+#[derive(Clone, Copy)]
+enum ChangesForm {
+    None,
+    Add(u64),
+    Rename(u64),
+    Remove(u64),
+}
+
+struct Pending {
+    answer: mpsc::Receiver<Answer>,
+    changed_form: ChangesForm,
+    form_is_mounted: bool,
+}
+
+struct Answer {
+    result: Result<(), String>,
+    list: Result<Vec<Account>, String>,
+    for_new: Result<Option<String>, String>,
+}
+
+/// AgentAccountsSettings.tsx:51–55. Busy belongs to this runtime; the store does every
+/// mutation and its policy checks off the frame, and remains the source of the visible list.
+fn act(s: &mut State, tx: &mut Tx, agent: Agent, changed_form: ChangesForm, f: impl FnOnce(&Accounts) -> Result<(), String> + Send + 'static) {
+    if s.agent_accounts.busy(agent) { return; }
+    let Some(accounts) = accounts(s) else { return };
+    let (send, answer) = mpsc::channel();
+    s.agent_accounts.form_mut(agent).message = None;
+    s.agent_accounts.jobs.insert(agent, Pending { answer, changed_form, form_is_mounted: true });
+    #[cfg(test)]
+    { s.agent_accounts.jobs_started += 1; }
+    schedule(s, tx);
+    let _ = std::thread::Builder::new().name("locust-account-change".into()).spawn(move || {
+        let result = f(&accounts);
+        let list = accounts.list().map(|all| all.into_iter().filter(|a| a.agent == agent).collect());
+        let for_new = accounts.for_new(agent.as_str());
+        let _ = send.send(Answer { result, list, for_new });
+    });
+}
+
+fn finish(s: &mut State, agent: Agent, answer: Answer) {
+    let Some(pending) = s.agent_accounts.jobs.remove(&agent) else { return; };
+    let card = &mut s.agent_accounts;
+    match answer.list {
+        Ok(only) => {
+            match answer.for_new {
+                Ok(picked) => {
+                    let was: Vec<_> = card.accounts.iter().filter(|x| x.agent == agent).map(|x| x.id.clone()).collect();
+                    card.for_new.retain(|id| !was.contains(id));
+                    card.for_new.extend(picked);
+                    card.read_error = None;
+                }
+                Err(error) => card.read_error = Some(error),
+            }
+            card.accounts.retain(|x| x.agent != agent);
+            card.accounts.extend(only);
+        }
+        Err(error) => card.read_error = Some(error),
     }
-    reload(s);
-    done.is_ok()
+    if !pending.form_is_mounted || !active(s, agent) { return; }
+    let form = s.agent_accounts.form_mut(agent);
+    match answer.result {
+        Err(why) => form.message = Some(why),
+        Ok(()) => match pending.changed_form {
+            ChangesForm::Add(key) if form.add_key == key => {
+                form.adding = false;
+                form.name = TextEdit::default();
+            }
+            ChangesForm::Rename(key) if form.edit_key == key => form.editing = None,
+            ChangesForm::Remove(key) if form.remove_key == key => form.removing = None,
+            _ => {}
+        },
+    }
+}
+
+#[cfg(test)]
+pub(super) fn complete_in_test(s: &mut State, agent: Agent) {
+    if let Some(job) = s.agent_accounts.jobs.get_mut(&agent) {
+        let answer = job.answer.recv().expect("account fixture worker sent its answer");
+        let (send, next) = mpsc::channel();
+        send.send(answer).unwrap_or_else(|_| panic!("fixture completion channel was closed"));
+        job.answer = next;
+        poll(s);
+    }
 }
 
 fn blocked() -> bool {
@@ -148,7 +331,7 @@ fn state_sentence(state: AccountState) -> &'static str {
 
 /// `.lc-agentaccounts .lc-button`: the page's button, 28 high and 8 across (shell.css `height: 28px; padding: 0 space-4`).
 fn sized(e: El) -> El {
-    e.h(28.0).px(8.0)
+    e.h(28.0).px(8.0).border_layout()
 }
 
 fn button(l: &crate::look::controls::Look, label: &str, key: String) -> El {
@@ -170,7 +353,7 @@ fn add_another(l: &crate::look::controls::Look, key: String, disabled: bool) -> 
         .center_y()
         .radius(l.t.px("radius-control"))
         .fill(l.c("bg-control"))
-        .border(1.0, l.c("border-control"))
+        .border(1.0, l.c("border-control")).border_layout()
         .child(crate::look::controls::glyph(l, &crate::look::icons::PLUS, 13.0, Some(l.c("text-secondary"))).key(format!("{key}-plus")))
         .child(text(WORDS).font(l.ty.body).color(l.c("text-secondary")));
     if disabled {
@@ -184,9 +367,9 @@ fn add_another(l: &crate::look::controls::Look, key: String, disabled: bool) -> 
 
 /// A button that can be refused (`disabled={busy || blocked}`): drawn faded and given nothing to do, as a disabled
 /// `<button>` takes no press.
-fn may_press(l: &crate::look::controls::Look, label: &str, key: String, disabled: bool, press: impl Fn(&mut State) + 'static) -> El {
+fn may_press(l: &crate::look::controls::Look, label: &str, key: String, disabled: bool, press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
     let e = sized(crate::look::controls::button(l, label, crate::look::controls::Tone::Neutral, disabled)).key(key);
-    if disabled { e } else { e.on_press(press) }
+    if disabled { e } else { e.on_press_tx(press) }
 }
 
 /// `This ${windowWords().computer}'s sign-in`: "This Mac's sign-in" on a Mac, "This PC's sign-in" elsewhere.
@@ -202,18 +385,33 @@ fn active(s: &State, agent: Agent) -> bool {
         })
 }
 
+/// Screens.tsx mounts the form only in an installed runtime's row. Losing that runtime
+/// must forget its draft without affecting another row that is still mounted or the saved accounts.
+pub(super) fn reconcile_mounts(s: &mut State) -> bool {
+    let mut changed = false;
+    for agent in [Agent::Claude, Agent::Codex] {
+        if !active(s, agent) {
+            changed |= s.agent_accounts.forget_form(agent);
+        }
+    }
+    changed
+}
+
 fn same_account(s: &State, drawn: &Account) -> bool {
     active(s, drawn.agent) && s.agent_accounts.accounts.contains(drawn)
 }
 
-fn button_allowed(s: &mut State, drawn: &Account, command: fn(&Accounts, &str) -> Result<(), String>) {
+fn button_allowed(s: &mut State, tx: &mut Tx, drawn: &Account, command: fn(&Accounts, &str) -> Result<(), String>) {
     if same_account(s, drawn) && !blocked() {
-        act(s, drawn.agent, |a| command(a, &drawn.id));
+        let id = drawn.id.clone();
+        act(s, tx, drawn.agent, ChangesForm::None, move |a| command(a, &id));
     }
 }
 
 fn who(l: &crate::look::controls::Look, name: &str, said: &str, status: bool) -> El {
-    let said = text(said.to_owned()).font(l.ty.body).color(l.c("text-muted")).wrap();
+    // shell.css:24754–24757 inherits body's 1.55 leading (24–29); the
+    // generic Look description is 18px high, 2.15px short per account row.
+    let said = text(said.to_owned()).font(type_::BODY).color(l.c("text-muted")).wrap();
     let said = if status { said.role("status").live_region(rune::LiveRegion::Polite) } else { said };
     col()
         .grow(1.0).shrink().min_w(0.0)
@@ -222,8 +420,8 @@ fn who(l: &crate::look::controls::Look, name: &str, said: &str, status: bool) ->
         .child(said)
 }
 
-fn name_field(s: &State, l: &crate::look::controls::Look, placeholder: &str, submit: impl Fn(&mut State, &mut Tx) + 'static) -> El {
-    text_input(&s.agent_accounts.name, l.ty.control)
+fn name_field(s: &State, l: &crate::look::controls::Look, agent: Agent, placeholder: &str, submit: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+    text_input(&s.agent_accounts.form(agent).name, l.ty.control)
         .key("account-name")
         .label("Account name")
         .placeholder(placeholder, l.c("text-muted"))
@@ -235,30 +433,28 @@ fn name_field(s: &State, l: &crate::look::controls::Look, placeholder: &str, sub
         .border(1.0, l.c("border-card")).border_layout()
         .fill(l.c("bg-raised"))
         .color(l.c("text-primary"))
-        .on_edit(|s: &mut State| &mut s.agent_accounts.name)
+        .on_edit(move |s: &mut State| &mut s.agent_accounts.form_mut(agent).name)
         .on_submit(submit)
 }
 
-fn add_submit(s: &mut State, agent: Agent) {
-    if !active(s, agent) || blocked() || s.agent_accounts.adding != Some(agent) {
+fn add_submit(s: &mut State, tx: &mut Tx, agent: Agent, key: u64) {
+    let form = s.agent_accounts.form(agent);
+    if !active(s, agent) || blocked() || !form.adding || form.add_key != key {
         return;
     }
-    let name = s.agent_accounts.name.text.clone();
+    let name = form.name.text.clone();
     if name.trim().is_empty() { return; }
-    if act(s, agent, |a| a.add(agent.as_str(), &name).map(|_| ())) {
-        s.agent_accounts.adding = None;
-        s.agent_accounts.name = TextEdit::default();
-    }
+    act(s, tx, agent, ChangesForm::Add(key), move |a| a.add(agent.as_str(), &name).map(|_| ()));
 }
 
-fn rename_submit(s: &mut State, drawn: &Account) {
-    if !same_account(s, drawn) || blocked() || s.agent_accounts.editing.as_deref() != Some(&drawn.id) {
+fn rename_submit(s: &mut State, tx: &mut Tx, drawn: &Account, key: u64) {
+    let form = s.agent_accounts.form(drawn.agent);
+    if !same_account(s, drawn) || blocked() || form.edit_key != key || form.editing.as_deref() != Some(&drawn.id) {
         return;
     }
-    let name = s.agent_accounts.name.text.clone();
-    if act(s, drawn.agent, |a| a.rename(&drawn.id, &name)) {
-        s.agent_accounts.editing = None;
-    }
+    let name = form.name.text.clone();
+    let id = drawn.id.clone();
+    act(s, tx, drawn.agent, ChangesForm::Rename(key), move |a| a.rename(&id, &name));
 }
 
 fn choose_account_on_chip(s: &mut State, agent: Agent, shown: bool) {
@@ -268,8 +464,7 @@ fn choose_account_on_chip(s: &mut State, agent: Agent, shown: bool) {
     match locust_core::workspace_settings::write_settings(store, &serde_json::json!({ "accountOnChip": !shown })) {
         Ok(kept) => s.settings_panel.settings.account_on_chip = kept.account_on_chip,
         Err(why) => {
-            s.agent_accounts.message = Some(why);
-            s.agent_accounts.message_for = Some(agent);
+            s.agent_accounts.form_mut(agent).message = Some(why);
         }
     }
 }
@@ -280,6 +475,9 @@ pub(super) fn confirm_edge(l: &crate::look::controls::Look) -> rune::Color {
 }
 
 fn remove_confirmation(s: &State, l: &crate::look::controls::Look, removing: &Account) -> El {
+    let agent = removing.agent;
+    let key = s.agent_accounts.form(agent).remove_key;
+    let busy = s.agent_accounts.busy(agent);
     let asked_for = removing.clone();
     let kept = removing.clone();
     let home = accounts(s).map(|a| a.home_for(&removing.id).display().to_string());
@@ -308,17 +506,22 @@ fn remove_confirmation(s: &State, l: &crate::look::controls::Look, removing: &Ac
     asked.child(
             row()
                 .gap(4.0)
-                .child(sized(crate::look::controls::button(l, "Delete this account", crate::look::controls::Tone::Danger, false)).key("account-delete").on_press(move |s: &mut State| {
-                    if same_account(s, &asked_for) && asked_for.state != AccountState::Waiting
-                        && s.agent_accounts.removing.as_ref() == Some(&asked_for)
-                        && act(s, asked_for.agent, |a| a.remove(&asked_for.id))
-                    {
-                        s.agent_accounts.removing = None;
-                    }
-                }))
+                .child({
+                    let delete = sized(crate::look::controls::button(l, "Delete this account", crate::look::controls::Tone::Danger, busy)).key("account-delete");
+                    if busy { delete } else { delete.on_press_tx(move |s: &mut State, tx| {
+                        let form = s.agent_accounts.form(agent);
+                        if same_account(s, &asked_for) && asked_for.state != AccountState::Waiting
+                            && form.remove_key == key && form.removing.as_ref() == Some(&asked_for)
+                        {
+                            let id = asked_for.id.clone();
+                            act(s, tx, agent, ChangesForm::Remove(key), move |a| a.remove(&id));
+                        }
+                    }) }
+                })
                 .child(button(l, "Keep account", "account-keep".into()).on_press(move |s: &mut State| {
-                    if s.agent_accounts.removing.as_ref() == Some(&kept) {
-                        s.agent_accounts.removing = None;
+                    let form = s.agent_accounts.form_mut(agent);
+                    if form.remove_key == key && form.removing.as_ref() == Some(&kept) {
+                        form.removing = None;
                     }
                 })),
         )
@@ -327,6 +530,9 @@ fn remove_confirmation(s: &State, l: &crate::look::controls::Look, removing: &Ac
 fn agent_block(s: &State, l: &crate::look::controls::Look, agent: Agent) -> El {
     let card = &s.agent_accounts;
     let managed = blocked();
+    let busy = card.busy(agent);
+    let locked = managed || busy;
+    let form = card.form(agent);
     let a = agent.as_str();
     // `.lc-agentaccounts`: a hairline over the list, then one row each, each with a hairline under it.
     let mut block = col()
@@ -342,18 +548,19 @@ fn agent_block(s: &State, l: &crate::look::controls::Look, agent: Agent) -> El {
     mac = mac.child(who(l, &this_sign_in(locust_core::machine_words::this_machine()), said, false));
     if !on_mac {
         // New conversations go back to this computer's own sign-in (Electron `for-new` with no id).
-        mac = mac.child(may_press(l, "Use for new conversations", format!("account-for-new-this-computer-{a}"), managed, move |s: &mut State| {
+        mac = mac.child(may_press(l, "Use for new conversations", format!("account-for-new-this-computer-{a}"), locked, move |s: &mut State, tx| {
             if active(s, agent) && !blocked() && s.agent_accounts.accounts.iter().any(|x|
                 x.agent == agent && x.state == AccountState::Ready && s.agent_accounts.for_new.contains(&x.id))
             {
-                act(s, agent, |x| x.use_for_new(agent.as_str(), None));
+                act(s, tx, agent, ChangesForm::None, move |x| x.use_for_new(agent.as_str(), None));
             }
         }));
     }
     block = block.child(mac).child(rule(l, format!("account-rule-this-computer-{a}")));
     for account in card.accounts.iter().filter(|x| x.agent == agent) {
         let short = account.id[8..16].to_owned();
-        if card.editing.as_deref() == Some(&account.id) {
+        if form.editing.as_deref() == Some(&account.id) {
+            let key = form.edit_key;
             let enter = account.clone();
             let save_for = account.clone();
             let cancelled = account.id.clone();
@@ -364,14 +571,15 @@ fn agent_block(s: &State, l: &crate::look::controls::Look, agent: Agent) -> El {
                         .gap(4.0)
                         .py(8.0)
                         .center_y()
-                        .flex_wrap()
-                        .child(name_field(s, l, "", move |s, _| rename_submit(s, &enter)))
+                        .flex_wrap().key(format!("account-edit-form-{a}"))
+                        .child(name_field(s, l, agent, "", move |s, tx| rename_submit(s, tx, &enter, key)))
                         .child({
-                            let save = sized(crate::look::controls::button(l, "Save name", crate::look::controls::Tone::Neutral, managed)).key("account-save-name");
-                            if managed { save } else { save.on_press(move |s: &mut State| rename_submit(s, &save_for)) }
+                            let save = sized(crate::look::controls::button(l, "Save name", crate::look::controls::Tone::Neutral, locked)).key("account-save-name");
+                            if locked { save } else { save.on_press_tx(move |s: &mut State, tx| rename_submit(s, tx, &save_for, key)) }
                         })
                         .child(button(l, "Cancel", "account-rename-cancel".into()).on_press(move |s: &mut State| {
-                            if s.agent_accounts.editing.as_deref() == Some(&cancelled) { s.agent_accounts.editing = None; }
+                            let form = s.agent_accounts.form_mut(agent);
+                            if form.edit_key == key && form.editing.as_deref() == Some(&cancelled) { form.editing = None; }
                         })),
                 )
                 .child(rule(l, format!("account-rule-{short}")));
@@ -381,42 +589,51 @@ fn agent_block(s: &State, l: &crate::look::controls::Look, agent: Agent) -> El {
         let mut actions = row().gap(4.0).flex_wrap();
         if account.state == AccountState::Waiting {
             let asked = account.clone();
-            actions = actions.child(button(l, "Cancel sign-in", format!("account-cancel-{short}")).on_press(move |s: &mut State| {
-                if same_account(s, &asked) { act(s, agent, |x| x.cancel(&asked.id)); }
+            actions = actions.child(may_press(l, "Cancel sign-in", format!("account-cancel-{short}"), busy, move |s: &mut State, tx| {
+                if same_account(s, &asked) {
+                    let id = asked.id.clone();
+                    act(s, tx, agent, ChangesForm::None, move |x| x.cancel(&id));
+                }
             }));
         } else {
             let asked = account.clone();
             let words = if account.state == AccountState::Ready { "Sign in again" } else { "Sign in" };
-            actions = actions.child(may_press(l, words, format!("account-sign-in-{short}"), managed, move |s: &mut State| {
-                button_allowed(s, &asked, Accounts::login);
+            actions = actions.child(may_press(l, words, format!("account-sign-in-{short}"), locked, move |s: &mut State, tx| {
+                button_allowed(s, tx, &asked, Accounts::login);
             }));
         }
         let for_new = account.state == AccountState::Ready && card.for_new.contains(&account.id);
         if account.state == AccountState::Ready && !for_new {
             let asked = account.clone();
-            actions = actions.child(may_press(l, "Use for new conversations", format!("account-for-new-{short}"), managed, move |s: &mut State| {
+            actions = actions.child(may_press(l, "Use for new conversations", format!("account-for-new-{short}"), locked, move |s: &mut State, tx| {
                 if same_account(s, &asked) && !blocked() && !s.agent_accounts.for_new.contains(&asked.id) {
-                    act(s, agent, |x| x.use_for_new(agent.as_str(), Some(&asked.id)));
+                    let id = asked.id.clone();
+                    act(s, tx, agent, ChangesForm::None, move |x| x.use_for_new(agent.as_str(), Some(&id)));
                 }
             }));
         }
         {
             let asked = account.clone();
-            actions = actions.child(may_press(l, "Rename", format!("account-rename-{short}"), managed, move |s: &mut State| {
-                if !same_account(s, &asked) || blocked() { return; }
-                s.agent_accounts.adding = None;
-                s.agent_accounts.editing = Some(asked.id.clone());
-                s.agent_accounts.name = TextEdit::new(&asked.name).html_input_max_length(80);
-                s.agent_accounts.name.focused = true;
+            actions = actions.child(may_press(l, "Rename", format!("account-rename-{short}"), locked, move |s: &mut State, _| {
+                if !same_account(s, &asked) || blocked() || s.agent_accounts.busy(agent) { return; }
+                let key = s.agent_accounts.form_key();
+                let form = s.agent_accounts.form_mut(agent);
+                form.edit_key = key;
+                form.editing = Some(asked.id.clone());
+                form.name = TextEdit::new(&asked.name).html_input_max_length(80);
+                form.name.focused = true;
             }));
         }
         {
             // Drawn while a sign-in waits, disabled (`disabled={busy || a.state === 'waiting'}`): the policy does not stop it.
             let account = account.clone();
             let waiting = account.state == AccountState::Waiting;
-            actions = actions.child(may_press(l, "Remove", format!("account-remove-{short}"), waiting, move |s: &mut State| {
-                if same_account(s, &account) && account.state != AccountState::Waiting {
-                    s.agent_accounts.removing = Some(account.clone());
+            actions = actions.child(may_press(l, "Remove", format!("account-remove-{short}"), waiting || busy, move |s: &mut State, _| {
+                if same_account(s, &account) && account.state != AccountState::Waiting && !s.agent_accounts.busy(agent) {
+                    let key = s.agent_accounts.form_key();
+                    let form = s.agent_accounts.form_mut(agent);
+                    form.remove_key = key;
+                    form.removing = Some(account.clone());
                 }
             }));
         }
@@ -426,7 +643,7 @@ fn agent_block(s: &State, l: &crate::look::controls::Look, agent: Agent) -> El {
             .gap(6.0)
             .py(8.0)
             .child(row().w_full().gaps(6.0, 8.0).center_y().flex_wrap().key(format!("account-{short}")).child(who(l, &account.name, state, true)).child(actions));
-        if let Some(removing) = card.removing.as_ref().filter(|picked| picked.id == account.id) {
+        if let Some(removing) = form.removing.as_ref().filter(|picked| picked.id == account.id) {
             one = one.child(remove_confirmation(s, l, removing));
         }
         // `.lc-agentaccounts__usage`: the account's own plan, when its windows are known (accountUsageKey).
@@ -435,41 +652,45 @@ fn agent_block(s: &State, l: &crate::look::controls::Look, agent: Agent) -> El {
         }
         block = block.child(one).child(rule(l, format!("account-rule-{short}")));
     }
-    if card.adding == Some(agent) {
+    if form.adding {
+        let key = form.add_key;
         // `.lc-agentaccounts__adding`: the name, Add account and Cancel, and under them what Sign in does.
         block = block.child(
             col()
                 .w_full()
                 .gap(6.0)
-                .py(8.0)
+                .py(8.0).key(format!("account-add-form-{a}"))
                 .child(
                     row()
                         .gap(4.0)
                         .center_y()
                         .flex_wrap()
-                        .child(name_field(s, l, "Name it, like Work", move |s, _| add_submit(s, agent)))
+                        .child(name_field(s, l, agent, "Name it, like Work", move |s, tx| add_submit(s, tx, agent, key)))
                         .child({
-                            let refused = managed || s.agent_accounts.name.text.trim().is_empty();
+                            let refused = locked || form.name.text.trim().is_empty();
                             let add = sized(crate::look::controls::button(l, "Add account", crate::look::controls::Tone::Neutral, refused)).key("account-add");
-                            if refused { add } else { add.on_press(move |s: &mut State| add_submit(s, agent)) }
+                            if refused { add } else { add.on_press_tx(move |s: &mut State, tx| add_submit(s, tx, agent, key)) }
                         })
                         .child(button(l, "Cancel", "account-add-cancel".into()).on_press(move |s: &mut State| {
-                            if s.agent_accounts.adding == Some(agent) { s.agent_accounts.adding = None; }
+                            let form = s.agent_accounts.form_mut(agent);
+                            if form.add_key == key { form.adding = false; }
                         })),
                 )
                 .child(text("Then Sign in opens the agent's own sign-in in your browser.").font(l.ty.body).color(l.c("text-muted")).wrap()),
         );
     } else {
-        let add = add_another(l, format!("account-add-another-{a}"), managed);
-        block = block.child(if managed {
+        let add = add_another(l, format!("account-add-another-{a}"), locked);
+        block = block.child(if locked {
             add
         } else {
             add.on_press(move |s: &mut State| {
-                if !active(s, agent) || blocked() { return; }
-                s.agent_accounts.editing = None;
-                s.agent_accounts.adding = Some(agent);
-                s.agent_accounts.name = TextEdit::default().html_input_max_length(80);
-                s.agent_accounts.name.focused = true;
+                if !active(s, agent) || blocked() || s.agent_accounts.busy(agent) || s.agent_accounts.form(agent).adding { return; }
+                let key = s.agent_accounts.form_key();
+                let form = s.agent_accounts.form_mut(agent);
+                form.add_key = key;
+                form.adding = true;
+                form.name = TextEdit::default().html_input_max_length(80);
+                form.name.focused = true;
             })
         });
     }
@@ -487,7 +708,7 @@ fn agent_block(s: &State, l: &crate::look::controls::Look, agent: Agent) -> El {
         // ManagedPolicyNote (`.lc-settings__note`): why every control above is disabled.
         block = block.child(text("Set by your organization").font(l.ty.body).color(l.c("text-secondary")).key(format!("accounts-managed-{a}")));
     }
-    if let Some(why) = card.message.as_ref().filter(|_| card.message_for.is_none_or(|which| which == agent)) {
+    if let Some(why) = form.message.as_ref().or(card.read_error.as_ref()) {
         block = block.child(text(why.clone()).font(l.ty.body).color(l.c("text-secondary")).wrap()
             .role("alert").live_region(rune::LiveRegion::Assertive));
     }
@@ -542,7 +763,7 @@ pub(super) fn scene(s: &mut State) {
                 "weekly window 64% used · resets 2099-11-04T06:36:18.000Z · 5-hour window 15% left · as of 2026-11-23T10:00:00.000Z".into(),
             );
         }
-        Err(why) => s.agent_accounts.message = Some(why),
+        Err(why) => s.agent_accounts.read_error = Some(why),
     }
 }
 
@@ -559,3 +780,12 @@ mod agent_accounts_card_tests;
 #[cfg(test)]
 #[path = "account_runtime_mount_tests.rs"]
 mod account_runtime_mount_tests;
+
+#[cfg(test)]
+#[path = "agent_account_forms_job77_tests.rs"]
+mod agent_account_forms_job77_tests;
+
+
+#[cfg(test)]
+#[path = "agent_account_row_geometry_tests.rs"]
+mod agent_account_row_geometry_tests;
