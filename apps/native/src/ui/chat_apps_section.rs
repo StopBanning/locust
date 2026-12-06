@@ -353,15 +353,15 @@ fn app_row(s: &State, p: &Palette, l: &crate::look::controls::Look, app: ChatApp
 fn pairing_code(s: &State, l: &crate::look::controls::Look, app: ChatAppId, code: &str) -> El {
     let label = if app == ChatAppId::Slack { "The code to send the Locust app" } else { "The code to send the bot" };
     // shell.css:24670–24671: 22px tabular mono, .12em tracking, 4×10 padding and an 8px radius.
-    let digits = rune::TextStyle { size: 22.0, ..l.ty.mono }.lh(22.0 * 1.55).tracking(22.0 * 0.12).features("tnum");
+    let digits = rune::TextStyle { size: crate::look::type_::CHAT_PAIRING_CODE_PX, ..l.ty.mono }.lh(crate::look::type_::CHAT_PAIRING_CODE_PX * 1.55).tracking(crate::look::type_::CHAT_PAIRING_CODE_PX * 0.12).features("tnum");
     row().key(format!("chat-app-code-{}", app.as_str())).center_y().flex_wrap().gap(l.t.px("space-3"))
-        .child(col().key(format!("chat-app-digits-{}", app.as_str())).px(11.0).py(5.0).radius(8.0)
+        .child(col().key(format!("chat-app-digits-{}", app.as_str())).px(11.0).py(5.0).radius(crate::look::shape::CHAT_APPS_SECTION_PAIRING_CODE_CHAT_APP_DIGITS)
             .fill(l.c("bg-field")).border(1.0, l.c("border-hairline")).label(label)
             .child(text(spaced_code(code)).key(format!("chat-app-code-text-{}", app.as_str())).font(digits).color(l.c("text-primary")).selectable(true)))
         .child(copy_button(s, l, app, false))
 }
 
-const COPIED_FOR: std::time::Duration = std::time::Duration::from_millis(2_500);
+const COPIED_FOR: std::time::Duration = crate::look::motion::CHAT_PAIR_COPY_RECEIPT_HOLD;
 
 /// While the App section is mounted, each row follows its app (ChatAppRow.tsx:11-45): it reads again when the host
 /// reports a change, asks once per mount for a pairing link when a bot with no chat has none, and asks for a fresh
@@ -706,7 +706,7 @@ fn telegram_qr(url: &str, label: &str) -> Option<El> {
     let code = locust_core::qr::qr_code(url)?;
     let square = 176.0 / (code.size + 8) as f32;
     let mut rows = col().key("phone-code").role("img").label(label.to_owned())
-        .w(176.0).h(176.0).shrink_weight(0.0).radius(10.0).clip_rounded(10.0)
+        .w(176.0).h(176.0).shrink_weight(0.0).radius(crate::look::shape::CHAT_APPS_SECTION_TELEGRAM_QR_PHONE_CODE).clip_rounded(crate::look::shape::CHAT_APPS_SECTION_TELEGRAM_QR_PHONE_CODE)
         .fill(Color::WHITE).padding(4.0 * square);
     for r in 0..code.size {
         let mut line = row().h(square);

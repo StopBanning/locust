@@ -103,7 +103,7 @@ pub(crate) const SIDEBAR_WIDTH: f32 = 268.0;
 /// The panel's inset from the window's edges and its corner radius (glassPanel.ts GLASS_INSET, GLASS_RADIUS; shell.css
 /// `--lc-liquid-inset`, `--lc-liquid-radius`).
 pub(crate) const GLASS_INSET: f32 = 8.0;
-pub(crate) const GLASS_RADIUS: f32 = 16.0;
+pub(crate) const GLASS_RADIUS: f32 = crate::look::shape::WINDOW_GLASS_PANE;
 
 /// Where the sidebar's glass panel goes, in points from the window's top left.
 #[derive(Clone, Copy, Debug, PartialEq)]

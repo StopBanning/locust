@@ -256,7 +256,7 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
                 .center()
                 .self_start()
                 .mt(((decision_text(sizes.said).line_px() - 19.0) / 2.0).max(0.0))
-                .radius(5.0)
+                .radius(crate::look::shape::DECISION_CARD_CARD_CORNER)
                 .fill(l.c("bg-window"))
                 .border_sides([1.0, 1.0, 2.0, 1.0], l.c("border-control"))
                 .border_layout()

@@ -180,7 +180,7 @@ pub(super) fn sent_files_row(s: &State, files: &[String], scope: &str, p: &Palet
                 .gap(l.t.px("space-2"))
                 .py(3.0)
                 .px(8.0)
-                .radius(999.0)
+                .radius(crate::look::shape::MESSAGES_SENT_FILES_ROW_PILL)
                 .border(1.0, l.c("border-control"))
                 .border_layout()
                 .hover_border(l.c("border-strong"))
@@ -624,7 +624,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                     let mut bubble = pull_request_chip::linked_words(&own_words, type_::said(said), p)
                     .py(12.0)
                     .px(16.0)
-                    .radius(10.0)
+                    .radius(crate::look::shape::MESSAGES_MESSAGE_COLUMN_CORNER)
                     .fill(p.your_bubble);
                     if hit {
                         bubble = bubble.border(1.5, p.amber);
@@ -1119,7 +1119,7 @@ fn plan_peek(step: &str, open: bool, look: &crate::look::controls::Look, p: &Pal
     let [top, right, bottom, left] = PEEK_PAD;
     row().key("live-step-peek").center_y().gap(PEEK_GAP).ml(PEEK_ML)
         .pt(top + PEEK_BORDER).pr(right + PEEK_BORDER).pb(bottom + PEEK_BORDER).pl(left + PEEK_BORDER)
-        .radius(999.0).border(PEEK_BORDER, edge).hover_border(look.c("border-hover")).hover_group()
+        .radius(crate::look::shape::MESSAGES_PLAN_PEEK_LIVE_STEP_PEEK_WORDS).border(PEEK_BORDER, edge).hover_border(look.c("border-hover")).hover_group()
         .child(text(step.to_owned()).key("live-step-peek-words").font(RAIL_META.lh(RAIL_META.size * PEEK_LEADING)).color(ink).group_color(lit))
         .child(crate::look::controls::glyph(look, &crate::look::icons::CHEVRON_DOWN, PEEK_CHEVRON, Some(ink)).key("live-step-peek-chevron").group_color(lit))
         .role("button").label(format!("Show the plan, {step}")).focusable(true).expanded(open)
@@ -1142,7 +1142,7 @@ fn live_plan_card(
             .child(text(step.text.clone()).font(look.ty.body).color(look.c(ink)).grow(1.0).shrink().wrap());
         list = list.child(row);
     }
-    col().key("live-plan-card").w_full().max_h(220.0).padding(10.0).radius(8.0)
+    col().key("live-plan-card").w_full().max_h(220.0).padding(10.0).radius(crate::look::shape::MESSAGES_LIVE_PLAN_CARD)
         .fill(look.c("bg-raised")).border(1.0, look.c("border-hairline"))
         .scroll(ScrollSpec { stick_bottom: false }).child(list)
 }
@@ -2562,7 +2562,7 @@ pub(crate) fn said_mid_turn(said: &str, from: &str, app: Option<&str>, s: &State
     let bubble = pull_request_chip::linked_words(said, type_::said(size), p)
         .py(12.0)
         .px(16.0)
-        .radius(10.0)
+        .radius(crate::look::shape::MESSAGES_SAID_MID_TURN_CORNER)
         .fill(p.your_bubble);
     col()
         .w_full()

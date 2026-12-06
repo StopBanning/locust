@@ -484,7 +484,7 @@ pub(super) fn mono() -> rune::TextStyle {
     rune::TextStyle {
         family: rune::Family::SystemMono,
         line_height: 16.,
-        ..rune::TextStyle::new(12., 400.)
+        ..rune::TextStyle::new(crate::look::type_::TERMINAL_LOG_PX, 400.)
     }
 }
 /// The words the end of a shell writes into its tab (TerminalPanel.tsx:146).
@@ -820,7 +820,7 @@ pub(super) fn view_in(s: &State, p: &Palette, window: Option<f32>) -> El {
         .grow(1.)
         .min_h(0.)
         .padding(8.)
-        .clip_rounded(0.)
+        .clip_rounded(crate::look::shape::TERMINAL_PANEL_VIEW_IN_TERMINAL_SCREEN)
         .focusable(true)
         .on_key(input)
         .on_wheel(move |s: &mut State, e: rune::WheelEvent, _: &mut Tx| {

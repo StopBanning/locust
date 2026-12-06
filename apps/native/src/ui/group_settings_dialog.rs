@@ -266,7 +266,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
     // shell.css:20635–20687. The row itself is boxed; the dot and single-line value are inside it.
     let route = row().key("group-settings-route").w_full().center_y().gap(section_gap).px(11.0).py(9.0)
         .fill(l.c("bg-raised")).border(1.0, l.c("border-hairline")).border_layout().radius(l.t.px("radius-button"))
-        .child(el().key("group-settings-route-dot").size(6.0, 6.0).radius(3.0)
+        .child(el().key("group-settings-route-dot").size(6.0, 6.0).radius(crate::look::shape::GROUP_SETTINGS_DIALOG_GROUP_SETTINGS_ROUTE_DOT)
             .fill(l.c(if has_route { "green" } else { "neutral" })))
         .child(text(route_now_label).key("group-settings-route-value").font(type_::BODY)
             .color(l.c(if has_route { "text-secondary" } else { "text-muted" })).grow(1.0).shrink().min_w(0.0).truncate())

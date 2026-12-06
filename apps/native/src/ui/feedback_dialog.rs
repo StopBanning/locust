@@ -291,7 +291,7 @@ fn problem_report_more(s: &State, l: &Look) -> El {
         .focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring")).hover_group()
         .gap(6.0).min_h(type_::BODY_INHERITED.size * type_::LEADING).center_y()
         .child(text("›").w(10.0).font(type_::LABEL).color(l.c("text-muted")).group_color(l.c("text-secondary"))
-            .rotate_motion(rune::Curve::tween(0.12, rune::Easing::EASE)).rotate(angle))
+            .rotate_motion(rune::Curve::tween(crate::look::motion::FEEDBACK_DISCLOSURE_SECONDS, rune::Easing::EASE)).rotate(angle))
         .child(text(label).font(type_::LABEL).color(l.c("text-muted")).group_color(l.c("text-secondary")))
         .on_press(|s: &mut State| s.settings_panel.folds.toggle(KEY));
     let mut fold = col().w_full().child(summary);
@@ -315,7 +315,7 @@ fn open_settings_feedback(s: &mut State) {
 
 /// .lc-ghostbutton (shell.css:11272–11287). Feedback's disabled ghost buttons keep their ink and opacity.
 fn feedback_ghost(l: &Look, label: &str, enabled: bool) -> El {
-    let ease = Curve::tween(0.14, Easing::EASE);
+    let ease = Curve::tween(crate::look::motion::FEEDBACK_CONTROL_HOVER_SECONDS, Easing::EASE);
     row()
         .h(32.0)
         .px(15.0)
@@ -337,7 +337,7 @@ fn feedback_ghost(l: &Look, label: &str, enabled: bool) -> El {
 /// The Chromium checkbox in FeedbackDialog.tsx:159 is not an app switch. The native
 /// checkbox is followed by the component's separately styled label, shell.css:20560–20570.
 fn conversation_checkbox(l: &Look, checked: bool, generation: u64) -> El {
-    let mut box_ = row().size(13.0, 13.0).center().radius(2.0)
+    let mut box_ = row().size(13.0, 13.0).center().radius(crate::look::shape::FEEDBACK_DIALOG_CONVERSATION_CHECKBOX_BOX)
         .fill(if checked { rune::color::hex("#0075ff").unwrap() } else { Color::WHITE })
         .border(1.0, if checked { Color::TRANSPARENT } else { rune::color::hex("#767676").unwrap() })
         .a11y_hidden();

@@ -396,7 +396,7 @@ fn tab_hue(l: &crate::look::controls::Look, hues: &[(String, String)], id: &str)
 
 /// `.lc-browser__hue` (shell.css:24689) and `.lc-browser__partition.is-own::before` (24684): a 6 dot in the hue.
 fn hue_dot(hue: Color, key: String) -> El {
-    el().key(key).w(6.).h(6.).radius(3.).fill(hue).a11y_hidden()
+    el().key(key).w(6.).h(6.).radius(crate::look::shape::BROWSER_PANEL_HUE_DOT_CORNER).fill(hue).a11y_hidden()
 }
 
 /// `browserRuntimeUnsupportedNote` (shared/browser.ts:155-159 at 3f8b2e0b2), which the panel shows for the conversation's

@@ -528,7 +528,7 @@ fn pr_tone_name(pr: &FolderPullRequest) -> &'static str {
 
 /// The box, feedback and focus of Electron's .lc-button (shell.css:686–708).
 fn pr_button(l: &crate::look::controls::Look, border: &str) -> El {
-    let ease = rune::Curve::tween(0.14, rune::Easing::EASE);
+    let ease = rune::Curve::tween(crate::look::motion::PULL_REQUEST_CHIP_HOVER_SECONDS, rune::Easing::EASE);
     row()
         .h(30.0)
         .px(l.t.px("space-5"))
@@ -571,7 +571,7 @@ pub(super) fn chip_view(pr: &FolderPullRequest, p: &Palette) -> El {
         .child(rune::icon(&GITHUB_MARK, 13.0).key("pr-chip-mark").color(l.c("text-secondary")))
         .child(text(format!("#{}", pr.number)).key("pr-chip-number")
             .font(words.mono().features("'tnum' 1")).color(l.c("text-secondary")))
-        .child(el().key("pr-chip-dot").size(6.0, 6.0).radius(3.0).fill(l.c(tone)))
+        .child(el().key("pr-chip-dot").size(6.0, 6.0).radius(crate::look::shape::PULL_REQUEST_CHIP_CHIP_PR_CHIP_STATE).fill(l.c(tone)))
         .child(text(pr.state.word()).key("pr-chip-state").font(words).color(l.c("text-secondary")))
 }
 
@@ -736,7 +736,7 @@ pub(super) fn pull_link_chip(link: &LinkedPullRequest, p: &Palette) -> El {
         .px(7.0)
         .gap(5.0)
         .center_y()
-        .radius(999.0)
+        .radius(crate::look::shape::PULL_REQUEST_CHIP_PULL_LINK_CHIP_PR_LINK_CHIP)
         .fill(l.c("bg-control"))
         .border(1.0, l.c("border-card"))
         .role("status")
@@ -749,7 +749,7 @@ pub(super) fn pull_link_chip(link: &LinkedPullRequest, p: &Palette) -> El {
             PullLinkChecks::Passing => "green",
             PullLinkChecks::None => "text-muted",
         };
-        chip = chip.child(el().key("pr-link-mark").size(6.0, 6.0).radius(3.0).fill(l.c(dot_tone)));
+        chip = chip.child(el().key("pr-link-mark").size(6.0, 6.0).radius(crate::look::shape::PULL_REQUEST_CHIP_PULL_LINK_CHIP_PR_LINK_MARK).fill(l.c(dot_tone)));
     }
     chip
 }
@@ -817,13 +817,13 @@ pub(super) fn issue_link_chip(link: &LinkedIssue, p: &Palette) -> El {
         .px(7.0)
         .gap(5.0)
         .center_y()
-        .radius(999.0)
+        .radius(crate::look::shape::PULL_REQUEST_CHIP_ISSUE_LINK_CHIP)
         .fill(l.c(tint))
         .border(1.0, l.c("border-card"))
         .role("status")
         .label(hover.clone())
         .help(hover)
-        .child(el().key("issue-link-dot").size(6.0, 6.0).radius(3.0).fill(l.c(tone)))
+        .child(el().key("issue-link-dot").size(6.0, 6.0).radius(crate::look::shape::PULL_REQUEST_CHIP_ISSUE_LINK_CHIP_ISSUE_LINK_STATE).fill(l.c(tone)))
         .child(text(word).key("issue-link-state").font(type_::LABEL).color(l.c(ink)))
 }
 

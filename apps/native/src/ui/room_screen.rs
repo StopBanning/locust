@@ -1257,7 +1257,7 @@ fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                     .single_line()
                     .grow(1.0)
                     .padding(6.0)
-                    .radius(6.0)
+                    .radius(crate::look::shape::ROOM_SCREEN_VIEW_ROOM_ROOM_RENAME_INPUT)
                     .fill(p.field)
                     .border(1.0, p.hairline)
                     .color(p.text)
@@ -1285,7 +1285,7 @@ fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                 col()
                     .grow(1.0)
                     .gap(2.0)
-                    .child(text(room.name.clone()).font(rune::TextStyle::new(16.0, 600.0)).color(p.text))
+                    .child(text(room.name.clone()).font(rune::TextStyle::new(crate::look::type_::ROOM_TITLE_PX, 600.0)).color(p.text))
                     .child(
                         text(member_names.join(" · "))
                             .font(l.ty.label)
@@ -1298,7 +1298,7 @@ fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                     .key("room-side-by-side")
                     .px(10.0)
                     .py(6.0)
-                    .radius(6.0)
+                    .radius(crate::look::shape::ROOM_SCREEN_VIEW_ROOM_ROOM_SIDE_BY_SIDE)
                     .border(1.0, p.hairline)
                     .fill(if s.rooms.side_by_side {
                         p.selected
@@ -1394,7 +1394,7 @@ fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                 .key("room-empty-posts")
                 .w_full()
                 .padding(16.0)
-                .radius(8.0)
+                .radius(crate::look::shape::ROOM_SCREEN_VIEW_ROOM_ROOM_EMPTY_POSTS)
                 .fill(p.raised)
                 .border(1.0, p.hairline)
                 .child(
@@ -1454,7 +1454,7 @@ fn view_task_board(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
         .w_full()
         .padding(12.0)
         .gap(8.0)
-        .radius(8.0)
+        .radius(crate::look::shape::ROOM_SCREEN_VIEW_TASK_BOARD_ROOM_TASKS)
         .fill(p.raised)
         .border(1.0, p.hairline)
         .child(
@@ -1488,7 +1488,7 @@ fn view_task_board(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                         .single_line()
                         .grow(1.0)
                         .padding(6.0)
-                        .radius(6.0)
+                        .radius(crate::look::shape::ROOM_SCREEN_VIEW_TASK_BOARD_ROOM_TASK_ADD_INPUT)
                         .fill(p.field)
                         .border(1.0, p.hairline)
                         .color(p.text)
@@ -1583,7 +1583,7 @@ fn view_task_row(
                     .key(format!("room-task-actions-{}", task.task_id))
                     .px(8.0)
                     .py(4.0)
-                    .radius(6.0)
+                    .radius(crate::look::shape::ROOM_SCREEN_VIEW_TASK_ROW_ROOM_TASK_ACTIONS)
                     .border(1.0, p.hairline)
                     .hover(l.c("hover-surface"))
                     .role("button")
@@ -1845,7 +1845,7 @@ fn view_post(
         .w_full()
         .gap(10.0)
         .padding(14.0)
-        .radius(10.0)
+        .radius(crate::look::shape::ROOM_SCREEN_VIEW_POST_ROOM_POST)
         .fill(p.raised)
         .border(1.0, p.hairline)
         .child(
@@ -1908,7 +1908,7 @@ fn view_post(
                 .gap(8.0)
                 .px(10.0)
                 .py(6.0)
-                .radius(6.0)
+                .radius(crate::look::shape::ROOM_SCREEN_VIEW_POST_ROOM_POST_WAITING)
                 .fill(p.bg)
                 .child(
                     text(format!(
@@ -2397,7 +2397,7 @@ fn view_answer_card(
         .w_full()
         .padding(12.0)
         .gap(8.0)
-        .radius(8.0)
+        .radius(crate::look::shape::ROOM_SCREEN_VIEW_ANSWER_CARD_ROOM_ANSWER)
         .fill(p.bg)
         .border(1.0, p.hairline)
         .child(
@@ -2496,7 +2496,7 @@ fn view_composer(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
             .w_full()
             .padding(6.0)
             .gap(4.0)
-            .radius(8.0)
+            .radius(crate::look::shape::ROOM_SCREEN_VIEW_COMPOSER_ROOM_MENTION_POPUP)
             .fill(p.raised)
             .border(1.0, p.hairline);
         for choice in choices {
@@ -2511,7 +2511,7 @@ fn view_composer(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                     .py(6.0)
                     .gap(8.0)
                     .center_y()
-                    .radius(6.0)
+                    .radius(crate::look::shape::ROOM_SCREEN_VIEW_COMPOSER_CORNER)
                     .hover(l.c("hover-surface"))
                     .role("button")
                     .child(face(
@@ -2565,7 +2565,7 @@ fn view_composer(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
         .gap(8.0)
         .center_y()
         .padding(8.0)
-        .radius(10.0)
+        .radius(crate::look::shape::ROOM_SCREEN_VIEW_COMPOSER_INPUT_ROW)
         .fill(p.field)
         .border(1.0, p.hairline)
         .child(

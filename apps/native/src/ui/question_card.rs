@@ -171,7 +171,7 @@ fn question_fields(s: &State, card: &approval::Request, p: &Palette, target: Tar
                     .gap(8.0)
                     .px(8.0)
                     .py(6.0)
-                    .radius(6.0)
+                    .radius(crate::look::shape::QUESTION_CARD_QUESTION_FIELDS_LINE)
                     .border(1.0, if on { p.amber } else { p.hairline })
                     .key(format!("question-{}-option-{index}", question.id))
                     .role("radio")

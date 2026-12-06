@@ -34,7 +34,7 @@ fn active(label: impl Into<String>, p: &Palette, on: bool) -> El {
         .color(if on { p.text } else { p.secondary })
         .padding(7.0)
         .fill(if on { p.selected } else { p.field })
-        .radius(6.0)
+        .radius(crate::look::shape::USAGE_PANEL_ACTIVE_CORNER)
 }
 
 pub(super) fn open(s: &mut State) {
@@ -327,7 +327,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         .key("usage-dialog")
         .w(640.0)
         .h(720.0)
-        .radius(10.0)
+        .radius(crate::look::shape::USAGE_PANEL_USAGE_DIALOG)
         .fill(p.raised)
         .border(1.0, p.hairline)
         .child(
@@ -380,9 +380,9 @@ fn plan_meter(l: &crate::look::controls::Look, account: &str, window: UsageWindo
     if !window.expired {
         let tone = if window.percent >= 100 { Tone::Spent } else if window.percent >= 80 { Tone::Pressing } else { Tone::Calm };
         let fill = crate::agent_card_ui::bar_colour(l, tone);
-        line = line.child(row().h(5.0).w_full().radius(2.5).fill(l.c("border-hairline"))
+        line = line.child(row().h(5.0).w_full().radius(crate::look::shape::USAGE_PANEL_PLAN_METER_CORNER).fill(l.c("border-hairline"))
             .key(&key).role("meter").label(format!("{name} used")).range_value(f64::from(window.percent), 0., 100.)
-            .child(el().w_frac(window.percent as f32 / 100.).h(5.0).radius(2.5).fill(fill).key(format!("{key}-fill")).a11y_hidden()));
+            .child(el().w_frac(window.percent as f32 / 100.).h(5.0).radius(crate::look::shape::USAGE_PANEL_PLAN_METER_CORNER).fill(fill).key(format!("{key}-fill")).a11y_hidden()));
     }
     line.children(window.resets.map(|at| {
         text(if window.expired { format!("reset {at}") } else { format!("Resets {at}") })
@@ -405,7 +405,7 @@ pub(super) fn heatmap(summary: &usage::UsageSummary, p: &Palette) -> El {
         3 => p.text.alpha(0.7),
         _ => p.text,
     };
-    let cell = |level: u8| el().size(CELL, CELL).radius(2.0).fill(shade(level));
+    let cell = |level: u8| el().size(CELL, CELL).radius(crate::look::shape::USAGE_PANEL_HEATMAP_MONTHS).fill(shade(level));
     let mut months = row().gap(GAP).child(el().w(26.0));
     let mut grid = row().gap(GAP);
     for (index, column) in columns.iter().enumerate() {
@@ -418,7 +418,7 @@ pub(super) fn heatmap(summary: &usage::UsageSummary, p: &Palette) -> El {
                     let said = if day.turns == 0 { "nothing".to_owned() } else { usage::plural(day.turns, "turn") };
                     let mut c = cell(usage::heat_level(day.turns, busiest)).key(format!("heat-cell-{}", day.date)).label(format!("{}: {said}", usage::day_label(&day.date)));
                     if day.date == summary.today {
-                        c = c.child(el().key("heat-today").size(CELL, CELL).radius(2.0).border(1.5, p.text));
+                        c = c.child(el().key("heat-today").size(CELL, CELL).radius(crate::look::shape::USAGE_PANEL_HEATMAP_HEAT_TODAY).border(1.5, p.text));
                     }
                     c
                 }

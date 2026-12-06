@@ -1172,7 +1172,7 @@ fn lc_button(l: &crate::look::controls::Look, label: &str, words_key: String, di
     if disabled {
         e = e.opacity(0.5);
     } else {
-        let ease = rune::Curve::tween(0.14, rune::Easing::EASE);
+        let ease = rune::Curve::tween(crate::look::motion::ROUTINE_CONTROL_HOVER_SECONDS, rune::Easing::EASE);
         e = e.hover(l.c("hover-surface")).hover_border(l.c("hover-border")).hover_motion(ease, ease).press_scale(0.98);
     }
     e
@@ -1399,7 +1399,7 @@ fn hook_link_view(s: &State, p: &Palette) -> El {
     use locust_core::routine_hooks::{HOOK_ASK, HOOK_WARNING, LINK_ON_THIS_COMPUTER};
     let panel = &s.routines;
     let routine_id = panel.entry["routineId"].as_str().filter(|id| !id.is_empty()).map(str::to_owned);
-    let mut box_el = col().key("routine-hook-section").w_full().gap(6.0).padding(8.0).fill(p.field).radius(6.0);
+    let mut box_el = col().key("routine-hook-section").w_full().gap(6.0).padding(8.0).fill(p.field).radius(crate::look::shape::ROUTINES_PANEL_HOOK_LINK_ROUTINE_HOOK_SECTION);
     if panel.remote_browser {
         box_el = box_el.child(
             text(LINK_ON_THIS_COMPUTER)
@@ -1765,7 +1765,7 @@ pub(super) fn board_wait_card(s: &State, id: &str, name: &str, l: &crate::look::
             }))
         .child(controls::ghost_button(l, "Open the copy").role("button").label("Open the copy").key(format!("board-routine-copy-{id}"))
             .on_press(move |s: &mut State| open_copy(s, &copy)));
-    let mut card = row().w_full().gap(12.0).padding(10.0).radius(8.0).fill(l.c("amber-tint")).border(1.0, l.c("amber-border"))
+    let mut card = row().w_full().gap(12.0).padding(10.0).radius(crate::look::shape::ROUTINES_PANEL_BOARD_WAIT_CARD_BOARD_ROUTINE).fill(l.c("amber-tint")).border(1.0, l.c("amber-border"))
         .key(format!("board-routine-{id}"));
     if let Some(mate) = mate {
         card = card.child(crate::look::faces::face(s.image_cache.as_deref(), &mate.id, &mate.name, s.looks.get(&mate.id), 26.0,
@@ -2056,7 +2056,7 @@ fn inputs_editor(s: &State, p: &Palette) -> El {
             .padding(8.0)
             .gap(6.0)
             .fill(p.raised)
-            .radius(6.0)
+            .radius(crate::look::shape::ROUTINES_PANEL_INPUTS_EDITOR_ITEM)
             .child(
                 row()
                     .gap(6.0)
@@ -2163,7 +2163,7 @@ fn run_dialog_view(dlg: &RunDialogState, p: &Palette) -> El {
         .padding(14.0)
         .gap(8.0)
         .fill(p.field)
-        .radius(10.0)
+        .radius(crate::look::shape::ROUTINES_PANEL_RUN_DIALOG_BOX_EL)
         .child(
             row()
                 .w_full()
@@ -2439,7 +2439,7 @@ fn import_preview_view(s: &State, imp: &ImportPreviewState, p: &Palette) -> El {
         .padding(14.0)
         .gap(8.0)
         .fill(p.field)
-        .radius(10.0)
+        .radius(crate::look::shape::ROUTINES_PANEL_IMPORT_PREVIEW_ROUTINE_IMPORT)
         .key("routine-import")
         .label(if imp.from_template { "Add a starter routine" } else { "Import routine" })
         .child(
@@ -2568,7 +2568,7 @@ fn export_dialog_view(exp: &ExportDialogState, p: &Palette) -> El {
         .padding(14.0)
         .gap(8.0)
         .fill(p.field)
-        .radius(10.0)
+        .radius(crate::look::shape::ROUTINES_PANEL_EXPORT_DIALOG_CORNER)
         .child(
             row()
                 .w_full()

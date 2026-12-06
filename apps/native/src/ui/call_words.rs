@@ -117,7 +117,7 @@ fn call_head(s: &State, l: &Look, call: &serde_json::Value, id: &str, name: &str
             .radius(l.t.px("radius-card")).fill(l.c("bg-terminal"))
             .border(1.0, l.c("border-card")).border_layout().hover_border(l.c("hover-border"))
             .child(row().key(format!("call-wave-mark-{id}")).w(30.0).h(30.0).min_w(30.0)
-                .radius(15.0).border(1.0, l.c("border-control")).center()
+                .radius(crate::look::shape::CALL_WORDS_CALL_HEAD_CALL_WAVE_MARK).border(1.0, l.c("border-control")).center()
                 .child(rune::icon(&icons::WAVEFORM, 14.0).color(l.c("text-secondary")).a11y_hidden()))
             .child(col().grow(1.0).min_w(0.0).gap(2.0)
                 .child(text(format!("Call with {name} · {duration}")).font(rune::TextStyle {
@@ -139,7 +139,7 @@ fn call_head(s: &State, l: &Look, call: &serde_json::Value, id: &str, name: &str
     let rule = || row().grow(1.0).h(1.0).fill(l.c("border-hairline"));
     let mut who = row().center_y().gap(7.0);
     if live {
-        who = who.child(row().key(format!("call-live-dot-{id}")).w(6.0).h(6.0).radius(3.0)
+        who = who.child(row().key(format!("call-live-dot-{id}")).w(6.0).h(6.0).radius(crate::look::shape::CALL_WORDS_CALL_HEAD_CALL_LIVE_DOT)
             .fill(l.c("lime")).a11y_hidden());
     }
     who = who.child(text(title).key(format!("call-title-{id}"))
@@ -148,7 +148,7 @@ fn call_head(s: &State, l: &Look, call: &serde_json::Value, id: &str, name: &str
         .gap(l.t.px("space-4")).center_y().child(rule()).child(who);
     if !live {
         divider = divider.child(text("Hide").key(format!("call-hide-{id}")).role("button").expanded(true)
-            .focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring")).radius(4.0)
+            .focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring")).radius(crate::look::shape::CALL_WORDS_CALL_HEAD_CALL_HIDE)
             .font(font).hover_group().color(l.c("text-secondary")).group_color(l.c("text-primary"))
             .on_press(move |s: &mut State| {
                 if conversation_draft_key(s) == origin {
@@ -224,7 +224,7 @@ fn todo_pill(l: &Look, status: &str) -> El {
         || (l.c("text-muted"), rune::Color::TRANSPARENT, l.c("border-hairline")),
         |tone| (l.c(&format!("{tone}-text")), l.c(&format!("{tone}-tint")), l.c(&format!("{tone}-border"))),
     );
-    row().px(8.0).py(1.0).radius(999.0).fill(fill).border(1.0, border).border_layout()
+    row().px(8.0).py(1.0).radius(crate::look::shape::CALL_WORDS_TODO_PILL_PILL).fill(fill).border(1.0, border).border_layout()
         .child(text(status.to_owned()).font(type_::BODY.lh(type_::BODY.size * 1.5)).color(ink))
 }
 

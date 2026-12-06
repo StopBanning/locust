@@ -28,13 +28,13 @@ pub(super) const FRAMES: [&str; 12] = [
     "\u{00B7}",
 ];
 /// One turn (`animation: lc-spark 1.44s`): twelve slots of 120 ms.
-pub(super) const PERIOD_SECONDS: f32 = 1.44;
+pub(super) const PERIOD_SECONDS: f32 = crate::look::motion::WORKING_SPARK_CYCLE_SECONDS;
 /// The spark at rest (`.lc-spark::before { content: '\273B\FE0E' }`), held under reduced motion.
 pub(super) const STILL: &str = "\u{273B}\u{FE0E}";
 /// The footprint, the finished dot's (`.lc-spark`: 6 by 6, the glyph spilling out of it).
 pub(super) const FOOTPRINT: f32 = 6.0;
 /// How often the window wakes for a spark: three times a slot, so a frame turns at most 40 ms late.
-const WAKES_PER_SECOND: f32 = 25.0;
+const WAKES_PER_SECOND: f32 = crate::look::motion::WORKING_SPARK_FRAME_FPS;
 
 const S: f32 = 1.0 / 12.0;
 /// Glyph `i` of the first six frames is lit in slots `i` and `11 - i`; the middle two slots are both ✽.
@@ -64,7 +64,7 @@ pub(super) fn working_spark(l: &crate::look::controls::Look, key: impl Into<Stri
     for (index, (glyph, cycle)) in layers().enumerate() {
         glyphs = glyphs.child(
             row().absolute(0.0, 0.0).size(BOX, BOX).center()
-                .child(text(glyph).font(rune::TextStyle::new(13.0, 400.0).lh(13.0)).color(ink))
+                .child(text(glyph).font(rune::TextStyle::new(crate::look::type_::WORKING_SPARK_GLYPH_PX, 400.0).lh(13.0)).color(ink))
                 .cycle(cycle)
                 .key(format!("spark-glyph-{index}")),
         );

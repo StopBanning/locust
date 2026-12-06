@@ -137,7 +137,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         .gap(14.0)
         .fill(p.raised)
         .border(1.0, p.hairline)
-        .radius(12.0)
+        .radius(crate::look::shape::SAVE_RECORD_DIALOG)
         .key("save-record-dialog")
         .child(
             row()

@@ -579,7 +579,7 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
                     .key(format!("conversation-runtime-{}", item.mission_id))
                     .role("img").label(locust_core::inspector::runtime_display_name(runtime))));
         // `.lc-conv__nobody`: a 16 box, 2 either side, centred in the face's 20.
-        title = title.child(mark.unwrap_or_else(|| el().size(16.0, 16.0).mx((OWNER_FACE - 16.0) / 2.0).radius(4.0)
+        title = title.child(mark.unwrap_or_else(|| el().size(16.0, 16.0).mx((OWNER_FACE - 16.0) / 2.0).radius(crate::look::shape::SIDEBAR_MISSION_ROW_CONVERSATION_RUNTIME)
             .border(1.0, l.c("border-hairline")).a11y_hidden()
             .key(format!("conversation-nobody-{}", item.mission_id))));
     }
@@ -626,7 +626,7 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
             .group_color(l.c("text-name"))
     };
     title = title.child(
-        name.font(rune::TextStyle::new(14.0, 400.0))
+        name.font(rune::TextStyle::new(crate::look::type_::SIDEBAR_CONVERSATION_NAME_PX, 400.0))
             .grow(1.0)
             .shrink()
             .min_w(0.0)
@@ -638,7 +638,7 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
     if item.needs_you {
         // Waiting on the person: amber words where the age goes (Sidebar.tsx `lc-conv__age lc-tone-amber` "needs you");
         // its amber dot is the row's left one.
-        tail.push(text("needs you").font(rune::TextStyle::new(11.5, 400.0)).color(p.amber).key(format!("conversation-needs-you-{}", item.mission_id)));
+        tail.push(text("needs you").font(rune::TextStyle::new(crate::look::type_::SIDEBAR_NEEDS_YOU_PX, 400.0)).color(p.amber).key(format!("conversation-needs-you-{}", item.mission_id)));
     } else if conversation_keys(item).iter().any(|id| crate::voice_panel::calling(s, id)) {
         // `lc-conv__age lc-mono lc-conv__oncall`: an 11 waveform, then the words, 4 apart, mono caption, muted.
         tail.push(on_a_call(&l, &item.mission_id));
@@ -766,7 +766,7 @@ pub(super) const ROW_DOT: f32 = 6.0;
 pub(super) fn row_dot(p: &Palette, id: &str, dot: RowDot) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let spot = |fill: rune::Color, key: String| {
-        el().size(ROW_DOT, ROW_DOT).radius(ROW_DOT / 2.0).fill(fill).a11y_hidden().key(key)
+        el().size(ROW_DOT, ROW_DOT).radius(crate::look::shape::disc_radius(ROW_DOT)).fill(fill).a11y_hidden().key(key)
     };
     match dot {
         RowDot::NeedsYou => spot(l.c("amber-text"), format!("conversation-needs-you-dot-{id}")),
@@ -793,10 +793,10 @@ pub(super) fn on_a_call(l: &crate::look::controls::Look, id: &str) -> El {
 pub(super) const CONVERSATION_ROW_HEIGHT: f32 = 32.0;
 /// `.lc-conv { border-radius: var(--lc-radius-control) }` (shell.css:19913 at 3f8b2e0b2; tokens.css `--lc-radius-control:
 /// 7px`).
-pub(super) const ROW_RADIUS: f32 = 7.0;
+pub(super) const ROW_RADIUS: f32 = crate::look::shape::SIDEBAR_CONVERSATION_ROW;
 /// `.lc-conv__vs` (shell.css:15157): 10px mono, a 1px lime-border box, radius 4, padding 0 4.
 pub(super) const VS_SIZE: f32 = type_::SIDEBAR_VS.size;
-pub(super) const VS_RADIUS: f32 = 4.0;
+pub(super) const VS_RADIUS: f32 = crate::look::shape::SIDEBAR_VS_BADGE;
 pub(super) const VS_PAD: f32 = 4.0;
 /// `border: 1px solid`. Rune draws an edge inside the box, taking no room, where a CSS edge adds to it; the room is
 /// given back as padding wherever an edge is ported.
@@ -1352,7 +1352,7 @@ pub(super) const PLACE_PAD_Y: f32 = 6.0;
 pub(super) const PLACE_PAD_X: f32 = 3.0;
 pub(super) const PLACE_PINNED_LEFT: f32 = 6.0;
 pub(super) const PLACE_GAP: f32 = 4.0;
-pub(super) const PLACE_RADIUS: f32 = 7.0;
+pub(super) const PLACE_RADIUS: f32 = crate::look::shape::SIDEBAR_PLACE_ROW;
 pub(super) const PLACE_WORDS: f32 = type_::SIDEBAR_SMALL.size;
 pub(super) const PLACE_ICON: f32 = 14.0;
 /// `.lc-sidebar__count` (:9638): pushed to the end, 4 from it, muted.
@@ -1754,7 +1754,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                                     .color(p.muted)
                                     .px(6.0)
                                     .py(2.0)
-                                    .radius(4.0)
+                                    .radius(crate::look::shape::SIDEBAR_GROUP_MENU)
                                     .hover(l.c("hover-surface"))
                                     .role("button")
                                     .on_press(move |s: &mut State| {
@@ -1787,7 +1787,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                             .mx(10.0)
                             .padding(8.0)
                             .gap(6.0)
-                            .radius(8.0)
+                            .radius(crate::look::shape::SIDEBAR_GROUP_MENU_PANEL)
                             .fill(p.raised)
                             .border(1.0, p.hairline)
                             .child(
@@ -1905,11 +1905,11 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                     .w_full()
                     .py(8.0)
                     .px(10.0)
-                    .radius(8.0)
+                    .radius(crate::look::shape::SIDEBAR_LIST_MORE)
                     .hover(l.c("hover-surface"))
                     .child(
                         text(list_more_label(not_drawn))
-                            .font(rune::TextStyle::new(11.5, 400.0).lh(15.0))
+                            .font(rune::TextStyle::new(crate::look::type_::SIDEBAR_LIST_MORE_PX, 400.0).lh(15.0))
                             .color(l.c("text-muted")),
                     )
                     .on_press(|s: &mut State| {
@@ -2010,7 +2010,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
         // `padding: 0 10px` inside its 1 edge, which Rune draws inside the box.
         .px(10.0 + 1.0)
         .center_y()
-        .radius(8.0)
+        .radius(crate::look::shape::SIDEBAR_CORNER)
         .fill(l.c("bg-raised-2"))
         .border(1.0, if focused { l.c("focus-edge") } else { l.c("border-hairline") })
         .focus_within_glow(SEARCH_GLOW, l.c("focus-glow"));
@@ -2021,7 +2021,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
         search_box
             .child(crate::look::controls::glyph(&l, &crate::look::icons::SEARCH, SEARCH_ICON, Some(l.c("text-muted"))))
             .child(
-                text_input(&s.sidebar_query, rune::TextStyle::new(13.0, 400.0))
+                text_input(&s.sidebar_query, rune::TextStyle::new(crate::look::type_::SIDEBAR_SEARCH_PX, 400.0))
                     .key("sidebar-search")
                     .single_line()
                     .grow(1.0)
@@ -2072,7 +2072,7 @@ fn sidebar_head(s: &State, l: &crate::look::controls::Look) -> El {
                 .label("Home")
                 .help("Home")
                 .focusable(true)
-                .radius(6.0)
+                .radius(crate::look::shape::SIDEBAR_SIDEBAR_HEAD_SIDEBAR_HOME_BUTTON)
                 .focus_ring(2.0, 2.0, l.c("focus-ring"))
                 .on_press(crate::rail::go_home),
         )
@@ -2152,7 +2152,7 @@ fn faces_strip(s: &State, p: &Palette, l: &crate::look::controls::Look, owned: &
         let mut face = el()
             .key(format!("teammate-{}", teammate.id))
             .padding(FACE_PAD + FACE_EDGE)
-            .radius(7.0)
+            .radius(crate::look::shape::SIDEBAR_FACES_STRIP_TEAMMATE)
             .border(if filtering { 1.5 } else { FACE_EDGE }, if on || filtering { l.c("focus-edge") } else { Color::TRANSPARENT })
             .fill(if on { selected } else { crate::window_glass::sidebar_row_ground(s, p) })
             // In Electron the selected rule comes after :hover. Pointing at the active face keeps its square.
@@ -2161,7 +2161,7 @@ fn faces_strip(s: &State, p: &Palette, l: &crate::look::controls::Look, owned: &
         if let Some(view) = view {
             // `.lc-faces__pip { right: 0; bottom: 0 }` inside the 1 edge.
             let pip = STRIP_FACE + 2.0 * FACE_PAD + FACE_EDGE - 6.0;
-            face = face.child(el().absolute(pip, pip).size(6.0, 6.0).radius(3.0)
+            face = face.child(el().absolute(pip, pip).size(6.0, 6.0).radius(crate::look::shape::SIDEBAR_FACES_STRIP_MARK)
                 .fill(crate::teammate_faces::tone_color(l, view.tone)).a11y_hidden());
         }
         let mut face = face.role("button").checked(on).label(format!("{} — open their conversation", teammate.name));
@@ -2238,7 +2238,7 @@ pub(super) const FACES_BOTTOM: f32 = 6.0;
 /// `--lc-text-mono-caption`.
 pub(super) const TEAM_PAD: f32 = 4.0;
 pub(super) const TEAM_GAP: f32 = 4.0;
-pub(super) const TEAM_RADIUS: f32 = 7.0;
+pub(super) const TEAM_RADIUS: f32 = crate::look::shape::SIDEBAR_TEAM_FACE_TILE;
 pub(super) const TEAM_SIZE: f32 = type_::SIDEBAR_CAPTION.size;
 /// `.lc-faces__clear`: `margin: 0 var(--lc-space-3) var(--lc-space-2)`, `padding: 4px var(--lc-space-3)`,
 /// `gap: var(--lc-space-3)`, `--lc-radius-control`, `--lc-text-mono-caption`.
@@ -2247,7 +2247,7 @@ pub(super) const CLEAR_BOTTOM: f32 = 4.0;
 pub(super) const CLEAR_PAD_X: f32 = 6.0;
 pub(super) const CLEAR_PAD_Y: f32 = 4.0;
 pub(super) const CLEAR_GAP: f32 = 6.0;
-pub(super) const CLEAR_RADIUS: f32 = 7.0;
+pub(super) const CLEAR_RADIUS: f32 = crate::look::shape::SIDEBAR_CLEAR_BUTTON;
 pub(super) const CLEAR_SIZE: f32 = type_::SIDEBAR_CAPTION.size;
 /// `.lc-search`: `margin: 0 14px`, the magnifier `size={13}`, the focus glow `0 0 0 3px`.
 pub(super) const SEARCH_SIDE: f32 = 14.0;
@@ -2267,7 +2267,7 @@ pub(super) const FOOTER_GAP: f32 = 5.0;
 pub(super) const FOOTER_PAD_X: f32 = 4.0;
 pub(super) const FOOTER_PAD_Y: f32 = 7.0;
 pub(super) const FOOTER_WORDS: f32 = type_::SIDEBAR_FOOTER.size;
-pub(super) const FOOTER_RADIUS: f32 = 7.0;
+pub(super) const FOOTER_RADIUS: f32 = crate::look::shape::SIDEBAR_FOOTER_ROW;
 pub(super) const FOOTER_ROW_GAP: f32 = 2.0;
 /// `border-top: 1px solid var(--lc-border-hairline)`, drawn by Rune inside the box, so its room is added to the top.
 pub(super) const FOOTER_EDGE: f32 = 1.0;
@@ -2318,7 +2318,7 @@ fn footer(l: &crate::look::controls::Look, found: &[locust_core::agents::Found])
                     row().key("sidebar-ready").gap(7.0).center_y()
                         .label(format!("{ready} AI {noun} ready"))
                         .help(format!("{ready} AI {noun} ready"))
-                        .child(el().key("sidebar-ready-dot").size(6.0, 6.0).radius(3.0)
+                        .child(el().key("sidebar-ready-dot").size(6.0, 6.0).radius(crate::look::shape::SIDEBAR_FOOTER_SIDEBAR_READY_DOT)
                             .fill(l.c(if ready == 0 { "neutral" } else { "green" })).a11y_hidden())
                         .child(text(format!("{ready} {noun} ready")).key("sidebar-ready-words")
                             .font(type_::SIDEBAR_SMALL).color(l.c("text-muted"))),

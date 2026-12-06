@@ -376,7 +376,7 @@ fn look_box(shelf: &Shelf, p: &Palette) -> El {
                 .grow(1.0)
                 .h(34.0)
                 .px(11.0)
-                .radius(8.0)
+                .radius(crate::look::shape::SKILLS_FROM_GITHUB_LOOK_BOX_SURFACE)
                 .border(1.0, card_rule(p))
                 .fill(p.raised)
                 .color(p.text)
@@ -388,7 +388,7 @@ fn look_box(shelf: &Shelf, p: &Palette) -> El {
 
 fn skill_row(skill: &PreviewSkill, sha: &str, picked: bool, p: &Palette) -> El {
     let held = skill.held.is_some();
-    let mut check = row().w(13.0).h(13.0).radius(3.0).border(1.0, p.muted).center();
+    let mut check = row().w(13.0).h(13.0).radius(crate::look::shape::SKILLS_FROM_GITHUB_SKILL_ROW_CHECK).border(1.0, p.muted).center();
     if picked && !held {
         check = check.fill(p.text).child(rune::icon(&crate::look::icons::CHECK, 11.0).color(p.bg).a11y_hidden());
     }
@@ -398,7 +398,7 @@ fn skill_row(skill: &PreviewSkill, sha: &str, picked: bool, p: &Palette) -> El {
     if let Some(at) = &skill.kept_at {
         name = name.child(text(if at == sha { "KEPT".to_owned() } else { format!("KEPT AT {}", short(at).to_ascii_uppercase()) })
             .font(reading(type_::REPLY_CODE_BADGE))
-            .px(6.0).py(1.0).radius(7.0).border(1.0, card_rule(p)).color(p.muted));
+            .px(6.0).py(1.0).radius(crate::look::shape::SKILLS_FROM_GITHUB_SKILL_ROW_SURFACE).border(1.0, card_rule(p)).color(p.muted));
     }
     let mut c = col().gap(2.0).grow(1.0).shrink().child(name);
     if let Some(d) = &skill.description {
@@ -573,7 +573,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
             .w_full()
             .gap(6.0)
             .px(12.0).py(8.0)
-            .radius(10.0)
+            .radius(crate::look::shape::SKILLS_FROM_GITHUB_SECTION_LIST)
             .fill(p.raised)
             .border(1.0, card_rule(p))
             .key("skills-preview")

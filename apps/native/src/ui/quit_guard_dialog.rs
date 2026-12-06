@@ -90,7 +90,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         .gap(12.0)
         .padding(16.0)
         .fill(p.raised)
-        .radius(10.0)
+        .radius(crate::look::shape::QUIT_GUARD_DIALOG_CORNER)
         .child(
             text(s.quit_guard.message.clone())
                 .font(type_::TITLE)

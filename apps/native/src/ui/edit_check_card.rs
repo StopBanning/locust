@@ -212,7 +212,7 @@ pub(super) fn check_fix_line(
             col()
                 .w_full()
                 .padding(8.0)
-                .radius(6.0)
+                .radius(crate::look::shape::EDIT_CHECK_CARD_CHECK_FIX_LINE_CORNER)
                 .fill(p.field)
                 .child(
                     text(prompt.to_owned())
