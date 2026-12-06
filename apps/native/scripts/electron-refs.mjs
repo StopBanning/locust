@@ -238,6 +238,16 @@ const TURNS = {
       ['tool.started', { itemId: 'c2', name: 'Bash', command: 'npm test' }],
       ['run.cancelled', {}]
     ]
+  },
+  // scenes.rs thread_decision_scene / thread_decision_light_scene: a finished turn ending in <locust-ask>.
+  decision: {
+    at: '2026-11-08T21:24:00.000Z',
+    prompt: 'Clean up the duplicate notes files.',
+    events: [
+      ['run.started', {}],
+      reply('reply-decision', 'I found two notes files in the folder.\n\n<locust-ask>\nWhich file should we keep?\n- Keep notes.md :: the newer file with the updated defaults\n- Keep NOTES.txt :: preserves the original uppercase name\n</locust-ask>'),
+      ['run.completed', {}]
+    ]
   }
 }
 
@@ -268,7 +278,10 @@ const SCENES = {
   // thread-rich's live turn, its planned step running (scenes.rs thread_plan_scene).
   'thread-plan': { theme: 'dark', open: 'codec', thread: true, go: [] },
   // A cancelled turn with plan, settled and cut-off commands (scenes.rs thread_stopped_scene).
-  'thread-stopped': { theme: 'dark', turn: 'stopped', go: ['open-stopped'] }
+  'thread-stopped': { theme: 'dark', turn: 'stopped', go: ['open-stopped'] },
+  // A finished turn ending in a decision card (scenes.rs thread_decision_scene / thread_decision_light_scene).
+  'thread-decision': { theme: 'dark', turn: 'decision', go: ['open-decision'] },
+  'thread-decision-light': { theme: 'light', turn: 'decision', go: ['open-decision'] }
 }
 if (settingsSections) {
   // Resolve each crop in the real app after navigating to its Settings page.
@@ -629,7 +642,8 @@ const STEPS = {
   'open-failed': ['Run the tests and the build.'],
   'open-quiet': ['Create notes/a.txt containing the word ALPHA. Then say ONE.'],
   'open-command': ['Build the release and run its tests.'],
-  'open-stopped': ['Check the project and run its tests.']
+  'open-stopped': ['Check the project and run its tests.'],
+  'open-decision': ['Clean up the duplicate notes files.\\nneeds you']
 }
 const NAMES = { codec: 'Codec' }
 const KEYED = ${JSON.stringify(KEYED)}

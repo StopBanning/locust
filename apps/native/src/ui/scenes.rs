@@ -1989,6 +1989,61 @@ pub(super) fn thread_stopped_scene(s: &mut State) {
     list_restored_picture_turn(s);
 }
 
+/// A finished turn that ended with a `<locust-ask>` decision card, dark or light, beside electron-refs.mjs's `decision` turn.
+fn thread_decision_scene_in(s: &mut State, light: bool) {
+    ledger_scene(s, false, light);
+    seed_picture_agents(s);
+    s.voice = crate::voice_panel::Panel::picture();
+    let prompt = "Clean up the duplicate notes files.";
+    let reply = "I found two notes files in the folder.\n\n<locust-ask>\nWhich file should we keep?\n- Keep notes.md :: the newer file with the updated defaults\n- Keep NOTES.txt :: preserves the original uppercase name\n</locust-ask>";
+    let at = "2026-11-08T21:24:00.000Z";
+    let rows = [
+        ("run.started", serde_json::json!({})),
+        ("message.delta", serde_json::json!({"itemId": "reply-decision", "operation": "replace", "text": reply, "final": true})),
+        ("run.completed", serde_json::json!({})),
+    ];
+    let mut transcript = ledger::Transcript::default();
+    transcript.apply(
+        rows.into_iter()
+            .enumerate()
+            .map(|(n, (kind, payload))| serde_json::json!({"event": {"sequence": n, "type": kind, "occurredAt": at, "payload": payload}}))
+            .collect(),
+    );
+    if let Some(pane) = s.ledger.as_mut() {
+        pane.items = vec![ledger::Item::User(prompt.into())];
+        pane.items.extend(transcript.items);
+        pane.snapshot.items = pane.items.clone();
+        pane.snapshot.running = false;
+        pane.snapshot.timings = vec![locust_core::time_marker::TurnTiming {
+            before_item: 0,
+            first_at: Some(at.into()),
+            last_at: Some(at.into()),
+        }];
+        pane.snapshot.turn_metas = vec![ledger::Metadata {
+            mission_id: "synthetic-ledger".into(),
+            prompt: prompt.into(),
+            runtime: "codex".into(),
+            model: "gpt-6.1-sol".into(),
+            sandbox: "read-only".into(),
+            created_at: at.into(),
+            ..Default::default()
+        }];
+        pane.snapshot.started_label = Some("Nov 8, 4:24 PM".into());
+        pane.after_tip = None;
+    }
+    s.flight = None;
+    s.ledger_restored = true;
+    list_restored_picture_turn(s);
+}
+
+pub(super) fn thread_decision_scene(s: &mut State) {
+    thread_decision_scene_in(s, false);
+}
+
+pub(super) fn thread_decision_light_scene(s: &mut State) {
+    thread_decision_scene_in(s, true);
+}
+
 #[cfg(test)]
 #[path = "thread_next_ready_tests.rs"]
 mod thread_next_ready_tests;
