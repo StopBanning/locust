@@ -2067,6 +2067,12 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
                 body = body.child(section.key(section_key(heading)));
             }
         }
+        SettingsPageId::Chat => {
+            looped = true;
+            body = body
+                .child(crate::own_commands_ui::settings_commands(s, p).key(section_key("Your commands")))
+                .child(crate::own_commands_ui::settings_syntax(p).key(section_key("How to write one")));
+        }
         SettingsPageId::Memory => {
             looped = true;
             for heading in headings {
