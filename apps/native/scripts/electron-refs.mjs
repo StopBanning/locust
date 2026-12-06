@@ -285,6 +285,17 @@ const TURNS = {
       ['message.delta', { itemId: 'reply-thread-end', operation: 'replace', text: 'The receipt fixtures are updated. One runtime edit did not report its line counts.', final: true }, '2026-11-29T12:07:41Z'],
       ['run.completed', { process: { exitCode: 0 } }, '2026-11-29T12:07:41Z']
     ]
+  },
+  // scenes.rs thread_folder_scene: a finished turn run in another folder (Codex) than the window's open folder (locust).
+  folder: {
+    at: '2026-11-08T21:24:00.000Z',
+    workspaceId: 'ws_other',
+    prompt: 'Check the build in Codex.',
+    events: [
+      ['run.started', {}],
+      reply('reply-folder', 'The Codex folder is ready.'),
+      ['run.completed', {}]
+    ]
   }
 }
 
@@ -322,7 +333,9 @@ const SCENES = {
   // A finished turn sent with a .txt attachment (scenes.rs thread_attachment_scene).
   'thread-attachment': { theme: 'dark', turn: 'attachment', go: ['open-attachment'] },
   // A finished turn that changed files and remembered a thing (scenes.rs thread_end_scene).
-  'thread-end': { theme: 'dark', turn: 'end', go: ['open-end'] }
+  'thread-end': { theme: 'dark', turn: 'end', go: ['open-end'] },
+  // A finished turn run in another folder than the window's open folder (scenes.rs thread_folder_scene).
+  'thread-folder': { theme: 'dark', turn: 'folder', go: ['open-folder'] }
 }
 if (settingsSections) {
   // Resolve each crop in the real app after navigating to its Settings page.
@@ -457,8 +470,8 @@ const ipc = {
 }
 /* The missions: team_scene's four Recent rows (sample-2 running), and thread_rich's live turn with Codec. */
 const WS = 'ws_electron_refs'
-const mission = (missionId, owner, prompt, phase, at, events, sourceAdapter = 'made-up') => ({
-  missionId, runId: 'run_' + missionId, workspaceId: WS, prompt,
+const mission = (missionId, owner, prompt, phase, at, events, sourceAdapter = 'made-up', workspaceId = WS) => ({
+  missionId, runId: 'run_' + missionId, workspaceId, prompt,
   runtime: teammates.find((t) => t.teammateId === owner).route.runtime,
   model: teammates.find((t) => t.teammateId === owner).route.model,
   requestedRouteId: 'made-up', resolvedRouteId: 'made-up', cliVersion: null, createdAt: at, lastUpdatedAt: at, phase,
@@ -477,7 +490,7 @@ if (scene.turn) {
   // A finished turn, the newest of Codec's conversations: opened by the scene's "open their conversation" click.
   const turn = TURNS[scene.turn]
   const began = turn.at ? new Date(turn.at) : turn.events[0][2] === undefined ? new Date() : new Date(Date.now() - turn.events[0][2] * 60000)
-  missions.unshift(mission('synthetic-ledger', 'codec', turn.prompt, turn.phase ?? (turn.live ? 'interrupted' : 'completed'), began.toISOString(), turn.events, turn.sourceAdapter ?? 'made-up'))
+  missions.unshift(mission('synthetic-ledger', 'codec', turn.prompt, turn.phase ?? (turn.live ? 'interrupted' : 'completed'), began.toISOString(), turn.events, turn.sourceAdapter ?? 'made-up', turn.workspaceId ?? WS))
   if (turn.live) live.push('synthetic-ledger')
 }
 const owners = Object.fromEntries(missions.map((m) => [m.missionId, RECENT.find((r) => r[0] === m.missionId)?.[1] ?? 'codec']))
@@ -486,15 +499,23 @@ const SETTINGS = { swarm: false, relay: true, relayHopCap: 2, memoryMode: 'auto'
 const READY = [...teammates.map((t) => t.route.runtime), ...(${settingsSections} ? ['claude'] : [])]
 const RUNTIMES = ['codex', 'claude', 'opencode', 'antigravity', 'cursor', 'copilot']
 const ok = (data) => ({ ok: true, data })
+let activeFolder = scene.turn === 'folder'
+  ? { id: WS, path: '/tmp/locust-scene-locust', name: 'locust' }
+  : scene.turn === 'end'
+    ? { id: WS, path: '/tmp/locust-thread-end-fixture', name: 'locust-thread-end-fixture' }
+    : undefined
+const allFolders = scene.turn === 'folder'
+  ? [activeFolder, { id: 'ws_other', path: '/tmp/locust-scene-Codex', name: 'Codex' }]
+  : activeFolder ? [activeFolder] : []
 Object.assign(window.__refAnswers, {
-  'app:info': {
+  'app:info': () => ({
     name: 'Locust', version: '0.883.0', packaged: true, platform: 'darwin', osRelease: '25.0.0', arch: 'arm64',
-    workspaceName: scene.turn === 'end' ? 'locust-thread-end-fixture' : '',
-    workspacePath: scene.turn === 'end' ? '/tmp/locust-thread-end-fixture' : '',
+    workspaceName: activeFolder?.name ?? '',
+    workspacePath: activeFolder?.path ?? '',
     workspaceMade: false
-  },
+  }),
   'teammates:list': ok({ teammates, missionOwners: owners, missionTitles: titles, missionPins: [] }),
-  'mission-history:list': ok({ missions, liveMissionIds: live, currentWorkspaceId: WS, issueCount: 0, unreadableCount: 0, limitedRuntimes: {}, usageWindows: {} }),
+  'mission-history:list': () => ok({ missions, liveMissionIds: live, currentWorkspaceId: activeFolder?.id ?? WS, issueCount: 0, unreadableCount: 0, limitedRuntimes: {}, usageWindows: {} }),
   'mission-history:read': (id) => { const m = missions.find((one) => one.missionId === id); return m ? ok({ mission: m }) : { ok: false, error: { code: 'MISSION_UNAVAILABLE', message: 'made-up' } } },
   // The three teammates' agents are installed and ready, as Rust draws them (idle, working, "Message Codec…"); with
   // none ready Electron opens its install screen instead. Rust seeds the same ready agents in the paired scenes.
@@ -517,9 +538,13 @@ Object.assign(window.__refAnswers, {
   }),
   'runtime:setup': ok({ runtimes: {}, workspaceBrief: null }),
   'worktrees:list': ok({ worktrees: [], reason: undefined }),
-  'folder:list': scene.turn === 'end'
-    ? { folders: [{ id: WS, path: '/tmp/locust-thread-end-fixture', name: 'locust-thread-end-fixture' }], currentId: WS }
-    : { folders: [], currentId: undefined },
+  'folder:list': () => ({ folders: allFolders, currentId: activeFolder?.id }),
+  'folder:switch': (id) => {
+    const found = allFolders.find((f) => f.id === id)
+    if (!found) return { ok: false, message: 'unknown folder' }
+    activeFolder = found
+    return { ok: true, folder: found }
+  },
   'remote-mcp:get': { enabled: false, apps: [], asking: [] },
   'usage:read': { ok: false, message: 'made-up' },
   'agent-accounts:call': { ok: true, accounts: [] },
@@ -574,7 +599,8 @@ if (${settingsSections}) Object.assign(window.__refAnswers, {
   'own-commands:run': () => ({ ok: true, id: 'reference-command' })
 })
 if (replay) {
-  Object.assign(window.__refAnswers['app:info'], { workspacePath: replay.folder.path, workspaceName: replay.folder.name, workspaceMade: true })
+  const baseInfo = window.__refAnswers['app:info']()
+  window.__refAnswers['app:info'] = { ...baseInfo, workspacePath: replay.folder.path, workspaceName: replay.folder.name, workspaceMade: true }
   window.__refAnswers['folder:list'] = { folders: [replay.folder], currentId: replay.folder.id }
   window.__refAnswers['mission-history:list'] = replay.history
   window.__refAnswers['mission-history:read'] = (id) => id === replay.id ? replay.one : undefined
@@ -702,7 +728,8 @@ const STEPS = {
   'open-stopped': ['Check the project and run its tests.'],
   'open-decision': ['Clean up the duplicate notes files.\\nneeds you'],
   'open-attachment': ['Summarize it.'],
-  'open-end': ['Update the receipt fixtures and summarize what changed.']
+  'open-end': ['Update the receipt fixtures and summarize what changed.'],
+  'open-folder': ['Check the build in Codex.']
 }
 const NAMES = { codec: 'Codec' }
 const KEYED = ${JSON.stringify(KEYED)}

@@ -2110,6 +2110,65 @@ pub(super) fn thread_attachment_scene(s: &mut State) {
     }
 }
 
+/// Row 12 (`thread-folder`): a finished turn that ran in another folder (`Codex`) than the window's open folder
+/// (`locust`), so both the window title bar and the composer's folder chip read `Codex` (native::run_folder_choice).
+pub(super) fn thread_folder_scene(s: &mut State) {
+    crate::thread_view::forget_run_folders();
+    ledger_scene(s, false, false);
+    seed_picture_agents(s);
+    s.voice = crate::voice_panel::Panel::picture();
+    let root = std::env::temp_dir().join(format!("locust-scene-folder-{}", std::process::id()));
+    let open = root.join("locust");
+    let ran = root.join("Codex");
+    let _ = std::fs::create_dir_all(&open);
+    let _ = std::fs::create_dir_all(&ran);
+    let _ = std::fs::create_dir_all(root.join("electron"));
+    let store = locust_core::store::Store::new(root.join("native"), root.join("electron"))
+        .expect("scene folder store");
+    let known = locust_core::folders::use_folder(&store, &ran, "2026-11-08T21:24:00.000Z")
+        .expect("register conversation folder");
+    let _ = native::set_open_folder(&store, &open);
+    let _ = std::fs::write(
+        root.join("electron").join("workspace.json"),
+        serde_json::json!({"schemaVersion": 1, "path": open.to_string_lossy()}).to_string(),
+    );
+    s.data = Some(store);
+    s.home.folder_path = Some(open.to_string_lossy().into_owned());
+    s.teammates[0].folder = None;
+    let prompt = "Check the build in Codex.";
+    let reply = "The Codex folder is ready.";
+    let at = "2026-11-08T21:24:00.000Z";
+    let items = vec![
+        ledger::Item::User(prompt.into()),
+        ledger::Item::Assistant { item_id: "reply-folder".into(), r#final: true, text: reply.into() },
+    ];
+    if let Some(pane) = s.ledger.as_mut() {
+        pane.header.folder = None;
+        pane.items = items.clone();
+        pane.snapshot.items = items;
+        pane.snapshot.running = false;
+        pane.snapshot.timings = vec![locust_core::time_marker::TurnTiming {
+            before_item: 0,
+            first_at: Some(at.into()),
+            last_at: Some(at.into()),
+        }];
+        pane.snapshot.turn_metas = vec![ledger::Metadata {
+            mission_id: "synthetic-ledger".into(),
+            workspace_id: Some(known.id),
+            prompt: prompt.into(),
+            runtime: pane.header.runtime.clone().unwrap_or_default(),
+            model: pane.header.model.clone().unwrap_or_default(),
+            created_at: at.into(),
+            ..Default::default()
+        }];
+        pane.snapshot.started_label = Some("Nov 8, 4:24 PM".into());
+        pane.after_tip = None;
+    }
+    s.flight = None;
+    s.ledger_restored = true;
+    list_restored_picture_turn(s);
+}
+
 #[cfg(test)]
 #[path = "thread_next_ready_tests.rs"]
 mod thread_next_ready_tests;
@@ -2121,3 +2180,7 @@ mod picture_agents_ready_tests;
 #[cfg(test)]
 #[path = "scenes_thread_end_tests.rs"]
 mod scenes_thread_end_tests;
+
+#[cfg(test)]
+#[path = "scenes_thread_folder_tests.rs"]
+mod scenes_thread_folder_tests;
