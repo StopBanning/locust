@@ -1,0 +1,166 @@
+//! Measured from the pinned Electron renderer, not a picture assertion.
+use super::*;
+
+const ELECTRON: &str = include_str!("thread_header_electron_geometry.json");
+const SMOOTHING: [rune::FontSmoothing; 2] = [rune::FontSmoothing::On, rune::FontSmoothing::Off];
+
+fn near(got: f32, expected: f32, what: &str) {
+    assert!((got - expected).abs() <= 0.65, "{what}: Native {got:.2}, Electron {expected:.2}");
+}
+
+fn right(r: [f32; 4]) -> f32 { r[0] + r[2] }
+fn bottom(r: [f32; 4]) -> f32 { r[1] + r[3] }
+fn mid_y(r: [f32; 4]) -> f32 { r[1] + r[3] / 2.0 }
+
+fn fonts(smoothing: rune::FontSmoothing) -> rune::text::TextSystem {
+    let mut fonts = rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono"));
+    fonts.set_font_smoothing(smoothing);
+    fonts
+}
+
+fn window(size: (f32, f32), dark: bool, smoothing: rune::FontSmoothing) -> rune::Runtime<State> {
+    struct TestClock(Option<i64>);
+    impl Drop for TestClock {
+        fn drop(&mut self) {
+            crate::messages::TEST_NOW_MS.set(self.0);
+        }
+    }
+    let _restore = TestClock(crate::messages::TEST_NOW_MS.replace(Some(1_762_620_240_000)));
+    let mut s = State::default();
+    if dark {
+        crate::scenes::thread_rich_scene(&mut s);
+    } else {
+        crate::scenes::thread_rich_light_scene(&mut s);
+    }
+    s.browser.initialized = true;
+    let mut rt = rune::Runtime::with_text(s, crate::view, size, rune::Env::new(dark, 1.0), fonts(smoothing));
+    for _ in 0..25 {
+        rt.frame(1.0 / 60.0);
+    }
+    rt
+}
+
+fn item(rt: &rune::Runtime<State>, key: &str) -> rune::ElementInfo {
+    rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("window did not draw {key}"))
+}
+
+fn rect(value: &serde_json::Value) -> [f32; 4] {
+    std::array::from_fn(|i| value["rect"][i].as_f64().expect("measured Electron rect") as f32)
+}
+
+fn computed(value: &serde_json::Value, name: &str) -> f32 {
+    value[name].as_str().unwrap_or_else(|| panic!("missing computed {name}"))
+        .trim_end_matches("px").parse().unwrap()
+}
+
+fn measured(dump: &serde_json::Value, dark: bool, width: f32) -> &serde_json::Value {
+    let scene = if dark { "thread-rich" } else { "thread-rich-light" };
+    &dump[scene][(width as u32).to_string().as_str()]
+}
+
+// No Electron interaction case: App.tsx:10161–10209 + shell.css:569–579,610–629,644–647,658–663.
+// Compare the actual header boxes from the real window at both capture sizes and both font smoothings.
+#[test]
+fn the_conversation_header_matches_electrons_box_at_both_widths() {
+    let dump: serde_json::Value = serde_json::from_str(ELECTRON).unwrap();
+    let _families = rune::text::with_families("Figtree", "Geist Mono");
+    for size in [(1215.0, 800.0), (1900.0, 1000.0)] {
+        for dark in [true, false] {
+            let e = measured(&dump, dark, size.0);
+            let eh = rect(&e["header"]);
+            let ef = rect(&e["face"]);
+            let ew = rect(&e["who"]);
+            let ea = rect(&e["actions"]);
+            for smoothing in SMOOTHING {
+                let rt = window(size, dark, smoothing);
+                let h = item(&rt, "thread-header");
+                let face = item(&rt, "thread-header-face").rect;
+                let who = item(&rt, "thread-header-who").rect;
+                let actions = item(&rt, "thread-header-actions").rect;
+                near(h.rect[3], eh[3], "header height");
+                near(face[0] - h.rect[0], ef[0] - eh[0], "left inset");
+                near(right(h.rect) - right(actions), right(eh) - right(ea), "right inset");
+                near(face[2], ef[2], "teammate face size");
+                near(who[0] - right(face), ew[0] - right(ef), "face-to-title gap");
+                near(mid_y(face) - h.rect[1], mid_y(ef) - eh[1], "face vertical centre");
+                near(mid_y(who) - h.rect[1], mid_y(ew) - eh[1], "two-line title vertical centre");
+                near(mid_y(actions) - h.rect[1], mid_y(ea) - eh[1], "actions vertical centre");
+                assert_eq!(h.fill.hex(), e["header"]["backgroundColor"].as_str().unwrap());
+                let keys = ["inspector-open", "terminal-toggle", "browser-toggle", "thread-header-more"];
+                let mut previous: Option<[f32; 4]> = None;
+                for key in keys {
+                    let control = item(&rt, key);
+                    near(control.rect[2], ea[3], "icon's layout width");
+                    near(control.rect[3], ea[3], "icon's layout height");
+                    if let Some(before) = previous {
+                        near(control.rect[0] - right(before), computed(&e["actions"], "columnGap"),
+                            "space between present actions");
+                    }
+                    previous = Some(control.rect);
+                    assert!(control.rect[0] >= actions[0] && right(control.rect) <= right(actions) + 0.01,
+                        "header still offers {key}");
+                }
+            }
+        }
+    }
+}
+
+// The title line and mission line inherit the body leading, with no extra row gap.
+// Electron shell.css:29,610–629,644–647,658–663; tokens.css:499,545,570,576.
+#[test]
+fn the_conversation_header_keeps_the_two_measured_type_lines() {
+    let dump: serde_json::Value = serde_json::from_str(ELECTRON).unwrap();
+    let _families = rune::text::with_families("Figtree", "Geist Mono");
+    for size in [(1215.0, 800.0), (1900.0, 1000.0)] {
+        for dark in [true, false] {
+            let e = measured(&dump, dark, size.0);
+            let titleline = rect(&e["titleline"]);
+            let mission = rect(&e["mission"]);
+            for smoothing in SMOOTHING {
+                let rt = window(size, dark, smoothing);
+                let title = item(&rt, "thread-header-titleline").rect;
+                let line = item(&rt, "thread-header-mission").rect;
+                let name = item(&rt, "thread-header-name");
+                let role = item(&rt, "thread-header-role");
+                let route = item(&rt, "thread-header-route");
+                near(title[3], titleline[3], "name line height");
+                near(line[3], mission[3], "runtime/model line height");
+                near(line[1] - bottom(title), mission[1] - bottom(titleline), "line gap");
+                let en = rect(&e["name"]);
+                let er = rect(&e["role"]);
+                near(role.rect[0] - right(name.rect), er[0] - right(en), "name-to-role gap");
+                near(role.rect[1] - name.rect[1], er[1] - en[1], "role sits on the title baseline");
+                assert_eq!(name.text.as_deref(), Some("Codec"));
+                // App.tsx:10255–10358 puts the role and the runtime on the first
+                // line and keeps the model (and news) on the second.
+                // One span (App.tsx:10179-10192): the role, the separator, the mark inline, the runtime.
+                assert_eq!(role.text.as_deref(), Some("Code & Migrations · Codex CLI"));
+                near(role.rect[2], er[2], "the role span's width, its mark inline");
+                assert!(route.text.as_deref().is_some_and(|t| t.starts_with("GPT-6.1 Sol")));
+                assert!(!route.text.as_deref().unwrap().contains("Codex"));
+                for (actual, css) in [(&name, &e["name"]), (&role, &e["role"]), (&route, &e["mission"])] {
+                    let style = rune::TextStyle {
+                        size: computed(css, "fontSize"),
+                        weight: computed(css, "fontWeight"),
+                        line_height: computed(css, "lineHeight"),
+                        ..type_::BODY
+                    };
+                    let mut reference = rune::Runtime::with_text(
+                        (actual.text.clone().unwrap(), style),
+                        |(word, style), _| row().items_start().child(text(word.clone()).key("reference").font(*style)),
+                        size, rune::Env::new(dark, 1.0), fonts(smoothing),
+                    );
+                    reference.frame(0.0);
+                    let wanted = reference.elements().into_iter().find(|e| e.key.as_deref() == Some("reference")).unwrap();
+                    // The role span holds the runtime's 12px mark and its 0.42em gap inline (App.tsx:10179-10192,
+                    // shell.css:409-421): its width is Electron's measured span, not the words' alone.
+                    let inline_mark = if std::ptr::eq(actual, &role) { 12.0 + 0.42 * style.size } else { 0.0 };
+                    near(actual.rect[2], wanted.rect[2] + inline_mark, "glyph measure at Electron's size and weight");
+                    near(actual.rect[3], wanted.rect[3], "computed line height");
+                    assert_eq!(actual.text_color.unwrap().hex(), css["color"].as_str().unwrap());
+                }
+            }
+        }
+    }
+}

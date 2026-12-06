@@ -46,7 +46,9 @@ fn setup() -> TeammateSetup {
 
 fn state(open: Option<SetupCard>) -> State {
     let mut s = State::default();
-    s.home.home_open = false;
+    if crate::pages::is(&s, crate::pages::Page::Home) {
+        crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    }
     s.teammates.push(ada());
     s.selected = 0;
     s.conversations.insert(ID.into(), Conversation::default());
@@ -249,4 +251,87 @@ fn setup_traps_keyboard_focus_and_escape_dismisses_it() {
     settle(&mut rt);
     assert!(rt.state.setup_card.is_none());
     assert!(!item(&rt, "composer").inert);
+}
+
+fn mounted_pretty_note(c: SetupCard, dark: bool, smoothing: rune::FontSmoothing) -> Runtime<State> {
+    let mut fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    fonts.set_font_smoothing(smoothing);
+    let mut rt = Runtime::with_text(state(Some(c)), |s, cx| {
+        let p = Palette::new(cx.system_dark());
+        col().w_full().h_full().children(super::view(s, &p))
+    }, (800.0, 800.0), Env::new(dark, 1.0), fonts);
+    settle(&mut rt);
+    rt
+}
+
+fn line_glyphs(rt: &Runtime<State>, key: &str) -> Vec<usize> {
+    let [x, y, w, h] = item(rt, key).rect;
+    let mut out = vec![0; (h / 19.5).round() as usize];
+    for glyph in rt.instances.iter().filter(|i| i.params[1] == rune::render::KIND_GLYPH) {
+        let [gx, gy, gw, gh] = glyph.rect;
+        let gx = gx + gw * 0.5;
+        let gy = gy + gh * 0.5;
+        if gx >= x && gx < x + w && gy >= y && gy < y + h {
+            if let Some(line) = out.get_mut(((gy - y) / 19.5).floor() as usize) {
+                *line += 1;
+            }
+        }
+    }
+    out
+}
+
+fn assert_electron_lines(c: &SetupCard, key: &str, expected: &[&str]) {
+    for dark in [true, false] {
+        for smoothing in [rune::FontSmoothing::On, rune::FontSmoothing::Off] {
+            let window = mounted_pretty_note(c.clone(), dark, smoothing);
+            assert_eq!(item(&window, key).text.as_deref(), Some(expected.join(" ").as_str()));
+            // These ASCII words and the smart apostrophe/ellipsis have one glyph per non-space
+            // character in Figtree. Count their actual painted line, not an unwrapped string.
+            let count: Vec<_> = expected.iter().map(|s| s.chars().filter(|c| !c.is_whitespace()).count()).collect();
+            assert_eq!(line_glyphs(&window, key), count, "{dark:?} / {smoothing:?}");
+        }
+    }
+}
+
+// Measured from TeammateSetup.tsx:44 under shell.css:11248–54, in Electron with Figtree loaded.
+#[test]
+fn a_setup_section_avoids_an_orphan_in_the_drawn_note() {
+    let mut c = card();
+    c.name = "Ada Ada Ada Ada Ada".into();
+    c.setup = Some(setup());
+    assert_electron_lines(&c, "setup-note-0", &[
+        "What Ada Ada Ada Ada Ada is given on every turn, in",
+        "this order.",
+    ]);
+}
+
+// TeammateSetup.tsx:40 shares the same rule while the setup is being read.
+#[test]
+fn the_loading_note_uses_the_dialog_note_breaks_too() {
+    let mut c = card();
+    c.name = "Ada Ada Ada Ada Ada Ada Ada".into();
+    assert_electron_lines(&c, "setup-reading", &[
+        "Reading what shapes Ada Ada Ada Ada Ada Ada",
+        "Ada’s turns…",
+    ]);
+}
+
+#[test]
+#[ignore = "optional Job 74 visual proof; run alone with LOCUST_SETUP_WRAP_SNAP"]
+fn draw_the_real_setup_note_for_the_side_by_side() {
+    let Ok(path) = std::env::var("LOCUST_SETUP_WRAP_SNAP") else { return };
+    let mut c = card();
+    c.name = "Ada Ada Ada Ada Ada".into();
+    c.setup = Some(setup());
+    let spec = rune::tooling::AppSpec { fonts: crate::look::FONTS, families: crate::look::FAMILIES,
+        ..rune::tooling::AppSpec::new("Setup wrapping", (438.0, 800.0), State::default, |s, cx| {
+            let p = Palette::new(cx.system_dark());
+            col().w_full().h_full().items_center().fill(p.bg).children(super::view(s, &p))
+        })
+    };
+    let tree = std::path::Path::new(&path).with_extension("json");
+    let args = ["--snap", &path, "--tree", tree.to_str().unwrap(), "--scale", "1", "--theme", "dark"];
+    let app = rune::App::new(spec).init(move || state(Some(c))).srgb_blend(true)
+        .font_smoothing(crate::look::type_::SMOOTHING);
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
 }

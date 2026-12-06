@@ -61,6 +61,7 @@ fn window(tune: bool) -> (Dirs, locust_core::compare::CompareStore, Runtime<Stat
         models: vec![model("opencode/judge-free", "Judge Free"), model("opencode/judge-two", "Judge Two"),
             model("opencode/judge-three", "Judge Three")],
     }]);
+    crate::pages::show(&mut s, crate::pages::Page::Compare);
     s.compare.active_id = Some(add_compare(&compare_store, &mut s, tune));
     let mut rt = Runtime::new(s, crate::view, (1450., 1500.), Env::new(true, 1.));
     settle(&mut rt);
@@ -197,6 +198,7 @@ fn compare_judges_use_the_points_typed_in_this_comparison() {
     ];
     std::fs::write(ledger_dir.join(format!("{draft}.jsonl")), rows.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
     rt.update(|s, _| {
+        crate::pages::show(s, crate::pages::Page::Compare);
         s.compare.active_id = Some(id.clone());
         poll(s);
     });

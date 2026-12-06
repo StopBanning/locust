@@ -11,6 +11,7 @@ struct FakeRelay {
     address: Mutex<Option<String>>,
     opened: Mutex<Vec<bool>>,
     reachable: AtomicBool,
+    deny_claim: AtomicBool,
     shared: Mutex<Vec<Value>>,
 }
 impl McpRelay for FakeRelay {
@@ -20,6 +21,16 @@ impl McpRelay for FakeRelay {
     fn open(&self, on: bool) -> bool {
         self.opened.lock().unwrap().push(on);
         self.reachable.load(Ordering::SeqCst)
+    }
+    fn opening(&self, on: bool) -> McpOpening {
+        let reachable = self.open(on);
+        if on && self.deny_claim.load(Ordering::SeqCst) {
+            McpOpening::Occupied
+        } else if reachable {
+            McpOpening::Accepted
+        } else {
+            McpOpening::Unreachable
+        }
     }
     fn share(&self, keys: Value) {
         self.shared.lock().unwrap().push(keys);
@@ -64,8 +75,12 @@ fn world(label: &str) -> World {
     world_waiting(label, Duration::from_secs(20))
 }
 fn world_waiting(label: &str, wait: Duration) -> World {
+    world_with(label, wait, None)
+}
+/// The world on a computer named as `computer_label` names it (None keeps this computer's own).
+fn world_with(label: &str, wait: Duration, computer: Option<&str>) -> World {
     let folder = folder(label);
-    let relay = Arc::new(FakeRelay { address: Mutex::new(Some("https://app.locust.lol/v1/room/r/mcp".into())), opened: Mutex::new(vec![]), reachable: AtomicBool::new(true), shared: Mutex::new(vec![]) });
+    let relay = Arc::new(FakeRelay { address: Mutex::new(Some("https://app.locust.lol/v1/room/r/mcp".into())), opened: Mutex::new(vec![]), reachable: AtomicBool::new(true), deny_claim: AtomicBool::new(false), shared: Mutex::new(vec![]) });
     let tools = Arc::new(FakeTools::default());
     let now = Arc::new(AtomicI64::new(START));
     let told = Arc::new(Mutex::new(Vec::new()));
@@ -81,6 +96,10 @@ fn world_waiting(label: &str, wait: Duration) -> World {
     let r = refused.clone();
     options.refusal = Arc::new(move || r.lock().unwrap().clone());
     options.asking_wait = wait;
+    if let Some(computer) = computer {
+        let computer = computer.to_owned();
+        options.computer = Arc::new(move || Some(computer.clone()));
+    }
     World { remote: Arc::new(RemoteMcp::new(options)), relay, tools, now, folder, told, said, refused }
 }
 impl World {
@@ -795,7 +814,9 @@ fn the_doors_own_tools_answer_an_app_from_anywhere_in_ask_unless_each_teammates_
     let store = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
     let tools: Arc<dyn McpTools> = Arc::new(crate::door::tools_from_anywhere(store.clone()));
     let runs_in = |tools: &Arc<dyn McpTools>| {
-        let listed: Value = serde_json::from_str(&tools.call("list_teammates", &json!({})).unwrap().text).unwrap();
+        let answer = tools.call("list_teammates", &json!({})).unwrap();
+        let body = answer.text.strip_prefix(concat!("Answered by Locust Native ", env!("CARGO_PKG_VERSION"), " (preview)\n")).unwrap();
+        let listed: Value = serde_json::from_str(body).unwrap();
         (listed[0]["name"].clone(), listed[0]["runs_in"].clone())
     };
     // locust-mcp-tools.ts: `runs_in: own ? t.route?.mode ?? 'ask' : 'ask'`, the switch read as each call comes.
@@ -853,4 +874,108 @@ fn sync_and_settings_hold_the_same_transition_until_the_relay_answers() {
 
     assert_eq!(*witness.wire.lock().unwrap(), [(false, true), (true, true), (true, true), (false, true)]);
     assert_eq!(*witness.during_notification.lock().unwrap(), [false, false]);
+}
+
+/// Give these handshake tests a fake authenticated app without a card, a timer, or a live network.
+fn put_test_grant(room: &World) -> String {
+    let key = "A".repeat(43);
+    let grant = Grant {
+        id: "local-fixture".into(), name: "Fake app".into(), client_id: "fake".into(), host: "fake.invalid".into(),
+        added: START, used: None, access: sha256_base64url(&key), access_until: START + ACCESS_MS,
+        refresh: "fake-hash".into(), refresh_until: START + REFRESH_MS, before: None, before_until: None,
+    };
+    room.remote.lock().grants.push(grant);
+    key
+}
+
+#[test]
+fn the_remote_hello_names_the_native_preview_machine_and_build() {
+    let room = world("hello-identity");
+    assert!(room.remote.set_enabled(&json!(true)).enabled);
+    let access = put_test_grant(&room);
+    let (status, init) = room.rpc(&access, "initialize", None, Some(1));
+    assert_eq!(status, 200);
+    let hello = init.unwrap();
+    let info = &hello["result"]["serverInfo"];
+    assert_eq!(info["name"], "locust");
+    assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
+    assert!(info["title"].as_str().unwrap().starts_with("Locust Native (preview) on "));
+    assert!(info["title"].as_str().unwrap().len() > "Locust Native (preview) on ".len());
+}
+
+#[test]
+fn the_second_app_shows_the_refusal_and_does_not_open_publish_keys_or_close_the_room() {
+    let room = world("another-locust");
+    room.relay.deny_claim.store(true, Ordering::SeqCst);
+    let declined = room.remote.set_enabled(&json!(true));
+    assert_eq!(declined.message.as_deref(), Some("Another Locust already answers here"));
+    assert!(!declined.enabled && declined.address.is_none());
+    assert!(room.file().is_empty(), "a refused switch never saves On");
+    assert!(room.relay.shared.lock().unwrap().is_empty());
+    room.remote.set_enabled(&json!(false));
+    assert_eq!(*room.relay.opened.lock().unwrap(), [true]);
+    room.relay.deny_claim.store(false, Ordering::SeqCst);
+    let reopened = room.remote.set_enabled(&json!(true));
+    assert!(reopened.enabled && reopened.address.is_some() && reopened.message.is_none());
+}
+
+#[test]
+fn a_refused_reconnect_hides_the_address_and_does_not_share_or_answer_with_saved_grants() {
+    let room = world("another-locust-reconnect");
+    assert!(room.remote.set_enabled(&json!(true)).enabled);
+    let key = put_test_grant(&room);
+    let saved = room.file();
+    let shares = room.relay.shared.lock().unwrap().len();
+    room.relay.deny_claim.store(true, Ordering::SeqCst);
+    room.remote.sync();
+    let state = room.remote.look();
+    assert_eq!(state.message.as_deref(), Some("Another Locust already answers here"));
+    assert!(!state.enabled && state.address.is_none());
+    assert_eq!(room.relay.shared.lock().unwrap().len(), shares);
+    assert_eq!(room.file(), saved);
+    assert_eq!(room.rpc(&key, "initialize", None, Some(1)).0, 503);
+    room.relay.deny_claim.store(false, Ordering::SeqCst);
+    room.remote.sync();
+    let state = room.remote.look();
+    assert!(state.enabled && state.message.is_none());
+    assert_eq!(room.rpc(&key, "initialize", None, Some(1)).0, 200);
+    assert_eq!(room.relay.shared.lock().unwrap().len(), shares + 1);
+}
+
+// case: says which computer it is, in its name, its instructions and every tool, so two computers can be told apart
+// an-app-uses-the-team-from-anywhere.test.ts:106-121 on Electron main (3dd0bca). "having both of my locust accounts
+// connected to Claude ... sometimes it won't recognize the windows one even if it's on" (22 Nov). The title keeps this
+// app's own name, "Locust Native (preview) on", which the_remote_hello_names_the_native_preview_machine_and_build holds;
+// Electron's is "Locust on DESKTOP-7Q2 (Windows)".
+#[test]
+fn says_which_computer_it_is_in_its_name_its_instructions_and_every_tool_so_two_computers_can_be_told_apart() {
+    let room = world_with("which-computer", Duration::from_secs(20), Some("DESKTOP-7Q2 (Windows)"));
+    assert!(room.remote.set_enabled(&json!(true)).enabled);
+    let access = put_test_grant(&room);
+    let (status, init) = room.rpc(&access, "initialize", Some(json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "claude"}})), Some(1));
+    assert_eq!(status, 200);
+    let result = &init.unwrap()["result"];
+    assert_eq!(result["serverInfo"]["name"], "locust");
+    assert_eq!(result["serverInfo"]["title"], "Locust Native (preview) on DESKTOP-7Q2 (Windows)");
+    let instructions = result["instructions"].as_str().unwrap();
+    assert!(instructions.starts_with("This is Locust on DESKTOP-7Q2 (Windows)."), "{instructions}");
+    assert!(instructions.contains("each is a connector of its own"), "{instructions}");
+    let (_, listed) = room.rpc(&access, "tools/list", None, Some(2));
+    let listed = listed.unwrap()["result"]["tools"].as_array().unwrap().clone();
+    let own = remote_mcp_tools();
+    let own = own.as_array().unwrap();
+    assert_eq!(listed.iter().map(|t| t["name"].clone()).collect::<Vec<_>>(), own.iter().map(|t| t["name"].clone()).collect::<Vec<_>>());
+    for (tool, own) in listed.iter().zip(own) {
+        assert_eq!(tool["description"], json!(format!("{} (Locust on DESKTOP-7Q2 (Windows).)", own["description"].as_str().unwrap())), "{}", tool["name"]);
+    }
+}
+
+// case: names a computer the way its owner knows it
+#[test]
+fn names_a_computer_the_way_its_owner_knows_it() {
+    assert_eq!(computer_label("Colins-Mac-mini.local", "darwin"), "Colins-Mac-mini (Mac)");
+    assert_eq!(computer_label("DESKTOP-7Q2", "win32"), "DESKTOP-7Q2 (Windows)");
+    assert_eq!(computer_label("box.lan", "linux"), "box (Linux)");
+    assert_eq!(computer_label("", "win32"), "this Windows");
+    assert_eq!(computer_label("a<b>\"c", "freebsd"), "abc");
 }

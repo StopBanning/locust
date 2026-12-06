@@ -170,7 +170,7 @@ impl Locust for Fake {
 }
 
 fn reply(r: &ToolResult) -> Value {
-    serde_json::from_str(&r.text).unwrap_or(Value::Null)
+    serde_json::from_str(r.text.strip_prefix(concat!("Answered by Locust Native ", env!("CARGO_PKG_VERSION"), " (preview)\n")).unwrap_or(&r.text)).unwrap_or(Value::Null)
 }
 
 #[test]
@@ -872,3 +872,16 @@ fn the_call_scope_is_neither_shared_nor_kept() {
     assert!(tools.call("send_message", &ask("mission_7")).is_error);
     assert!(tools.locust.started.lock().unwrap().is_empty());
 }
+
+#[test]
+fn list_teammates_names_the_native_build_then_returns_the_same_json_array() {
+    let reply = Tools::new(Fake::default()).call("list_teammates", &json!({}));
+    assert!(!reply.is_error);
+    let (first, body) = reply.text.split_once('\n').expect("one identity line before the array");
+    assert_eq!(first, concat!("Answered by Locust Native ", env!("CARGO_PKG_VERSION"), " (preview)"));
+    // Electron locust-mcp-tools.ts:334–342: exact order and optional fields of the old response.
+    assert_eq!(body, r#"[{"id":"tm_scout","name":"Scout","role":"Builder","folder":"/known/open","runtime":"codex","model":"gpt-5.5","effort":"high","busy":false,"runs_in":"ask"},{"id":"tm_pip","name":"Pip","role":"Builder","folder":"/known/open","runtime":"codex","model":"gpt-5.5","effort":null,"busy":false,"runs_in":"ask"}]"#);
+}
+
+#[path = "agy_picker_catalogue_tests.rs"]
+mod agy_picker_catalogue_tests;

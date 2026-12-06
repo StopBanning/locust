@@ -14,9 +14,9 @@ fn drawn(items: &[ledger::Item], s: State) -> (usize, usize) {
     // A reply carries no name (ThreadItems.tsx `lc-agentline`: the face says who), so a run is counted by its face.
     assert!(!elements.iter().any(|e| e.text.as_deref() == Some("Codec")), "a teammate's name over its reply");
     let faces = elements.iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("thread-face-"))).count();
-    // In sight at rest: an older turn's last reply keeps a Copy too, hidden until the pointer is on it
-    // (REVIEW-ui-changes-2026-11-26.md change 8, reply_copy_tests.rs).
-    let copies = elements.iter().filter(|e| e.label.as_deref() == Some("Copy reply") && e.opacity > 0.5).count();
+    // Job 66 follows shell.css:23083–23105 for rest visibility; keep one named button per turn
+    // (REVIEW-ui-changes-2026-11-26.md change 8). Count the buttons, not the pixels.
+    let copies = elements.iter().filter(|e| e.label.as_deref() == Some("Copy this reply")).count();
     (faces, copies)
 }
 
@@ -56,5 +56,5 @@ fn each_turn_shows_its_teammates_face_and_has_its_own_copy_only_at_the_end() {
     ];
     let (faces, copies) = drawn(&items, State::default());
     assert_eq!(faces, 2, "the person's words start a new run");
-    assert_eq!(copies, 1, "Copy sits under the last reply only");
+    assert_eq!(copies, 2, "one Copy at the end of each turn");
 }

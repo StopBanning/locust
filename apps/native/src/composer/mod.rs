@@ -49,4 +49,21 @@ pub const EDIT_LABEL: &str = "Edit";
 pub const DISCARD_LABEL: &str = "Discard";
 pub const SEND_NOW_LABEL: &str = "Send now";
 pub const STOP_AND_SEND_NOW_LABEL: &str = "Stop and send now";
+/// Send now where the run takes a message at its next step: given there, without stopping it (Composer.tsx@3dd0bca:1951).
+pub fn steer_now_title(working_name: &str) -> String {
+    format!("Gives this to {working_name} now; it reads it at its next step without stopping")
+}
+/// An app's queued message (Composer.tsx@3dd0bca:2005-2007): whose it is, then when it goes or why it is held.
+pub fn app_queued_note(from: Option<&str>, held: Option<&str>, working_name: &str) -> String {
+    let when = match held {
+        None => format!("Sends when {working_name} finishes"),
+        Some(held) => {
+            let mut chars = held.chars();
+            chars.next().map_or_else(String::new, |c| format!("{}{}", c.to_uppercase(), chars.as_str()))
+        }
+    };
+    format!("From {} · {when}", from.unwrap_or("an app"))
+}
+/// Its Discard's name (Composer.tsx@3dd0bca:2010).
+pub const DISCARD_APP_QUEUED_LABEL: &str = "Discard the app's queued message";
 pub const QUEUE_SEND_TITLE: &str = "Send this when the reply finishes";

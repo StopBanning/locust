@@ -6,7 +6,7 @@
 
 use super::*;
 use locust_core::browser_point::{
-    BROWSER_POINT_KEYS, PagePointChip, PointAnswer, PointControl, add_page_point, begin_browser_point, browser_point_control, is_browser_point_shortcut,
+    PagePointChip, PointAnswer, PointControl, add_page_point, begin_browser_point, browser_point_control, is_browser_point_shortcut,
     message_of_page_points, note_on_page_point, style_summary, without_page_point,
 };
 use std::collections::HashMap;
@@ -51,24 +51,6 @@ pub(super) fn control_of(host: &crate::browser::Host, s: &State) -> PointControl
     let page = active_of(host).filter(|(_, url)| !url.is_empty());
     let blocked = page.as_ref().is_some_and(|(_, url)| s.page_points.blocked.as_deref() == Some(url.as_str()));
     browser_point_control(host.refusal.as_deref(), blocked, s.page_points.waiting.is_some(), page.is_some())
-}
-
-/// The browser panel's point button: its name is what it would do, or why it cannot.
-pub(super) fn point_button(c: PointControl, p: &Palette) -> El {
-    let mut button = el()
-        .key("browser-point")
-        .role("button")
-        .label(c.label.clone())
-        .shortcut_hint(BROWSER_POINT_KEYS)
-        .disabled(c.disabled)
-        .child(text(if c.sentence { c.label.clone() } else if c.pressed { "Stop pointing".into() } else { "Point".into() }).font(type_::LABEL).color(if c.disabled { p.muted } else if c.pressed { p.green } else { p.secondary }));
-    if c.pressed {
-        button = button.checked(true);
-    }
-    if !c.disabled {
-        button = button.on_press(toggle);
-    }
-    button
 }
 
 /// Starts a pick in the open tab, or lets the running one go.

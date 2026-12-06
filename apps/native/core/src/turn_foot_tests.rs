@@ -148,3 +148,21 @@ fn has_no_foot_when_nothing_changed() {
     e.push("run.completed", json!({}));
     assert!(turn_foot(&e.items(), Some("C:/work")).is_none());
 }
+
+// case: reads as changed on the runtime's own row, with its word, not as "did not report"
+#[test]
+fn a_named_file_the_host_saw_change_but_could_not_read_reads_on_the_runtimes_own_row() {
+    let mut e = Events::new();
+    e.tool("w", "write_to_file", "write_to_file", "report.md", None, None);
+    e.push("run.completed", json!({"process": {}}));
+    e.tool("obs", "observed_edit", "edit", "report.md", Some("reported by the runtime, changed on disk"), None);
+    let items = e.items();
+    // Electron's `activityEntries` over the turn: one row for report.md, the runtime's own (its tool, its word), marked
+    // as seen changing by the host.
+    let rows: Vec<&Item> = items.iter().filter(|i| crate::activity_entries::unreported(i).is_some_and(|(name, ..)| name.contains("report.md"))).collect();
+    assert_eq!(rows.len(), 1, "{items:#?}");
+    let Item::Tool { name, detail, .. } = rows[0] else { unreachable!() };
+    assert_eq!(name, "write_to_file");
+    assert!(detail.observed_edit || detail.runtime_status.contains("changed on disk"), "{detail:?}");
+    assert_eq!(crate::activity_entries::file_tool_word(name), "Write");
+}

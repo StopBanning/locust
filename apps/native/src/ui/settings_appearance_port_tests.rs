@@ -13,7 +13,7 @@ fn draw(s: &State, _: &mut Cx<State>) -> El {
 fn window(smoothing: rune::FontSmoothing) -> Runtime<State> {
     let mut s = State::default();
     s.appearance = Some(true);
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(SettingsPageId::Appearance);
     s.settings_panel.theme = ThemeChoice::Dark;
     s.settings_panel.settings.terminal_faces = true;
@@ -58,7 +58,7 @@ fn the_real_settings_mount_places_search_in_navigation_and_the_appearance_rows_i
     // Screens.tsx:2004–2064 and shell.css:5917–5939,25614–25645,25696–25701.
     let _fonts = rune::text::with_families("Figtree", "Geist Mono");
     for smoothing in SMOOTH {
-        let rt = window(smoothing);
+        let mut rt = window(smoothing);
         let l = crate::look::controls::Look::new(true);
         let nav = elem(&rt, "settings-nav");
         let search = elem(&rt, "settings-search");
@@ -68,7 +68,8 @@ fn the_real_settings_mount_places_search_in_navigation_and_the_appearance_rows_i
         assert_eq!(search.label.as_deref(), Some("Search settings"));
         near(nav.rect[2], px(".lc-settings__nav {", "width"));
         near(search.rect[0], nav.rect[0]);
-        near(search.rect[2], nav.rect[2] - px("\n::-webkit-scrollbar {", "width"));
+        // shell.css:5916–5924 and :18077–18085: overflow-y:auto has no lane when everything fits.
+        near(search.rect[2], nav.rect[2]);
         near(search.rect[1], nav.rect[1]);
         near(title.rect[0] - nav.rect[0] - nav.rect[2], l.t.px("space-7"));
         near(title.rect[1] - nav.rect[1], 2.0);
@@ -86,6 +87,9 @@ fn the_real_settings_mount_places_search_in_navigation_and_the_appearance_rows_i
             y = row.rect[1];
         }
         assert!(!rt.elements().into_iter().any(|e| e.label.as_deref() == Some("Close")));
+        rt.set_viewport((947.0, 300.0), 1.0);
+        rt.frame(0.016);
+        near(elem(&rt, "settings-search").rect[2], nav.rect[2] - px("\n::-webkit-scrollbar {", "width"));
     }
 }
 
@@ -165,7 +169,9 @@ fn stale_old_frame_press_does_not_write_a_hidden_appearance_option() {
     let mut rt = window(rune::FontSmoothing::Off);
     let (x,y) = rt.find("settings-terminal-faces-off").unwrap();
     rt.pointer_down(x,y);
-    rt.update(|s, _| s.settings_panel.search.replace_text("Boot screen"));
+    // A search draws every Appearance row (Screens.tsx:3069–3475 render on `shownPage` alone), so the row goes only
+    // when the search moves the pane to another page: "trash" is Privacy's (settingsPages.ts:150).
+    rt.update(|s, _| s.settings_panel.search.replace_text("trash"));
     rt.pointer_up(x,y);
     for _ in 0..24 { rt.frame(0.016); }
     assert!(rt.state.settings_panel.settings.terminal_faces);
@@ -180,6 +186,6 @@ fn open_memory_in_settings_opens_the_memory_page_not_team() {
     rt.update(|s, _| s.settings_panel.page = Some(SettingsPageId::Memory));
     rt.frame(0.1);
     press(&mut rt, "open-memory-from-settings");
-    assert!(rt.state.people_panel.open, "the people page opens");
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Team), "the people page opens");
     assert!(rt.state.people_panel.memory_tab && rt.state.people_panel.tab == 1, "on Memory, not Team");
 }

@@ -24,7 +24,7 @@ use locust_core::phone_host::{PhoneCalls, PhoneHost, PhoneSent, PhoneSettings, P
 use locust_core::phone_anywhere::{AwayCallbacks, AwayForPhone, DeskCallbacks, HooksCallbacks, LettersPage, McpCallbacks, RelayLetter};
 use locust_core::scout_away::{ScoutAway, ScoutAwayDeps, ScoutAwayGh, ScoutAwayRelay, ScoutAwaySet, ScoutAwayStatus, SCOUT_AWAY_FILE};
 use std::sync::atomic::{AtomicBool, Ordering};
-use locust_core::remote_mcp::{McpRelay, RemoteMcp, RemoteMcpAsk, RemoteMcpReply};
+use locust_core::remote_mcp::{McpOpening, McpRelay, RemoteMcp, RemoteMcpAsk, RemoteMcpReply};
 use locust_core::routine_hooks::{HookLettersPage, HookRelay, HookRoom, RoutineHooks};
 use locust_core::routine_host::LiveHost;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -162,6 +162,12 @@ impl McpRelay for SharedLink {
     }
     fn open(&self, on: bool) -> bool {
         self.live().map_or(!on, |link| link.mcp_open(on))
+    }
+    fn opening(&self, on: bool) -> McpOpening {
+        self.live().map_or(if on { McpOpening::Unreachable } else { McpOpening::Accepted }, |link| link.mcp_opening(on))
+    }
+    fn occupied(&self) -> bool {
+        self.live().is_some_and(|link| link.mcp_room_occupied())
     }
     /// Sent off the caller's thread (Remove is pressed on the window's), one at a time, the newest list last.
     fn share(&self, keys: serde_json::Value) {
@@ -884,7 +890,7 @@ pub(super) fn set_scout_away(s: &mut State, action: ScoutAwaySet) {
 }
 
 fn poll_scout_away(s: &mut State, phone_went_off: bool) -> bool {
-    let showing = s.settings_panel.open
+    let showing = crate::pages::is(s, crate::pages::Page::Settings)
         && s.settings_panel.page == Some(crate::settings_pages::SettingsPageId::App)
         && s.scout.state.as_ref().is_some_and(|state| state.settings.on);
     if s.phone_anywhere_link.away.is_none() && !showing { return false; }
@@ -2155,6 +2161,7 @@ mod tests {
         closed: Arc<std::sync::atomic::AtomicBool>,
         github_off: bool,
         refuse_next_mcp_open: Arc<std::sync::atomic::AtomicBool>,
+        room_taken: Arc<std::sync::atomic::AtomicBool>,
         notes: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
         away_letters: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
     }
@@ -2168,6 +2175,10 @@ mod tests {
             let reply = match kind {
                 "mcp-open" if self.refuse_next_mcp_open.swap(false, std::sync::atomic::Ordering::SeqCst) => {
                     id.map(|id| serde_json::json!({ "t": "err", "id": id, "code": "refused" }))
+                }
+                // The relay's guard for a second app on the same room (dot job 72 report): no command id.
+                "auth" if self.room_taken.load(std::sync::atomic::Ordering::SeqCst) => {
+                    Some(serde_json::json!({ "t": "err", "code": "mcp-already-open" }))
                 }
                 "auth" => Some(serde_json::json!({ "t": "ok", "as": "pc", "devices": [] })),
                 "letters" => id.map(|id| {
@@ -2226,6 +2237,7 @@ mod tests {
         callbacks: Arc<std::sync::Mutex<Option<Arc<dyn locust_core::phone_anywhere::RelaySocketCallbacks>>>>,
         github_off: bool,
         refuse_next_mcp_open: Arc<std::sync::atomic::AtomicBool>,
+        room_taken: Arc<std::sync::atomic::AtomicBool>,
         notes: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
         away_letters: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
     }
@@ -2239,6 +2251,7 @@ mod tests {
                 callbacks: Arc::new(std::sync::Mutex::new(None)),
                 github_off: false,
                 refuse_next_mcp_open: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                room_taken: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 notes: Arc::new(std::sync::Mutex::new(Vec::new())),
                 away_letters: Arc::new(std::sync::Mutex::new(Vec::new())),
             }
@@ -2257,6 +2270,7 @@ mod tests {
             let callbacks = Arc::clone(&self.callbacks);
             let github_off = self.github_off;
             let refuse_next_mcp_open = Arc::clone(&self.refuse_next_mcp_open);
+            let room_taken = Arc::clone(&self.room_taken);
             let notes = Arc::clone(&self.notes);
             let away_letters = Arc::clone(&self.away_letters);
             Arc::new(move |_url: &str| {
@@ -2267,6 +2281,7 @@ mod tests {
                     closed: Arc::clone(&closed),
                     github_off,
                     refuse_next_mcp_open: Arc::clone(&refuse_next_mcp_open),
+                    room_taken: Arc::clone(&room_taken),
                     notes: Arc::clone(&notes),
                     away_letters: Arc::clone(&away_letters),
                 }) as Arc<dyn locust_core::phone_anywhere::RelaySocket>)
@@ -2310,7 +2325,7 @@ mod tests {
         s.engine = Some(Kind::Native);
         s.settings_panel.phone = Some(off_wifi());
         s.data = Some(store);
-        s.settings_panel.open = true;
+        crate::pages::show(&mut s, crate::pages::Page::Settings);
         s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::App);
         // What a browser holding the window hears comes from a stand-in engine: the process's own is shared by every
         // test running beside this one, and their cards would be told (and withdrawn) here.
@@ -2338,7 +2353,9 @@ mod tests {
     }
 
     fn pump_until(rt: &mut rune::Runtime<State>, what: &str, mut done: impl FnMut(&State) -> bool) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        // Long enough for a loaded machine: the Mac CI job shares its runner with local builds, and 5 s timed out
+        // there (native runs on exec, 6 Dec). The wait ends the moment `done` holds, so a healthy run is unchanged.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while !done(&rt.state) {
             assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}");
             rt.update(|s, tx| {
@@ -3293,7 +3310,10 @@ mod tests {
         let reply = answered(&relay, "Ask_three-16char");
         assert_eq!(reply["status"], 200);
         let reply: serde_json::Value = serde_json::from_str(reply["body"].as_str().unwrap()).unwrap();
-        let listed: serde_json::Value = serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+        let body = text.strip_prefix(concat!("Answered by Locust Native ", env!("CARGO_PKG_VERSION"), " (preview)\n"))
+            .expect("the MCP reply identifies this Native build before its list");
+        let listed: serde_json::Value = serde_json::from_str(body).unwrap();
         assert_eq!((listed[0]["name"].as_str(), listed[0]["runs_in"].as_str()), (Some("Reader"), Some("ask")));
 
         // From anywhere off turns this off too (index.ts `changed`).
@@ -3353,6 +3373,29 @@ mod tests {
         assert_eq!(sent(&relay, "mcp-open"), 1, "the refused open was tried");
         assert!(remote.set_enabled(&serde_json::json!(true)).enabled);
         assert_eq!(sent(&relay, "mcp-open"), 2, "a refused open did not authorize a later opening");
+    }
+
+    /// The window's phone link tells Use from anywhere that the room is taken (SharedLink::occupied): a second app
+    /// whose sign-in the relay refuses says so on Settings before anything is switched on, and tries no opening.
+    #[test]
+    fn a_room_another_locust_holds_is_named_on_settings_without_an_opening() {
+        use std::sync::atomic::Ordering;
+
+        let (_root, store) = temp_store("room-taken");
+        let relay = FakeRelay::new();
+        relay.room_taken.store(true, Ordering::SeqCst);
+        let mut rt = headless_phone_window(store, &relay);
+        click_key(&mut rt, "phone-switch");
+        let remote = crate::remote_mcp_card::made(&rt.state).expect("the window's pairing");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while remote.look().message.as_deref() != Some(locust_core::remote_mcp::OTHER_LOCUST) {
+            assert!(std::time::Instant::now() < deadline, "Settings never named the other Locust: {:?}", remote.look());
+            rt.frame(0.05);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!remote.look().enabled);
+        assert!(!remote.set_enabled(&serde_json::json!(true)).enabled);
+        assert_eq!(sent(&relay, "mcp-open"), 0, "a taken room is not asked to open");
     }
 
     #[test]

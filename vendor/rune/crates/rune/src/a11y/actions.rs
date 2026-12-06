@@ -42,7 +42,9 @@ impl<S: 'static> Runtime<S> {
         let handlers = n.handlers.get();
         let pressable = handlers.is_some_and(|h| h.on_press.is_some());
         let secondary = handlers.is_some_and(|h| h.on_secondary_press.is_some());
-        let (input, editable) = (n.input.is_some(), n.input.as_ref().is_some_and(|i| i.access.is_some()));
+        let input = n.input.is_some();
+        // The OS may still have an older tree when a field is disabled.
+        let editable = !n.a11y.disabled && n.input.as_ref().is_some_and(|i| i.access.is_some());
         let (expanded, steps, scrolls) = (n.a11y.expanded, n.focus.step.is_some(), n.scroll.is_some());
         let focusable = self.can_focus(i);
         let action = match (request.action, link) {
@@ -52,11 +54,11 @@ impl<S: 'static> Runtime<S> {
                 Action::LinkSecondary(path, k, self.pointer_event(i, r[0], r[3]))
             }
             (Ak::Focus, Some(k)) if focusable => Action::A11y(path, A11yAct::Focus(Some(k))),
-            (Ak::Click, None) if pressable => Action::Press(path, crate::PointerButton::Primary),
+            (Ak::Click, None) if pressable => Action::Press(path, crate::PointerButton::Primary, 0),
             (Ak::Click, None) if input => Action::A11y(path, A11yAct::Focus(None)),
             (Ak::Focus, None) if focusable => Action::A11y(path, A11yAct::Focus(None)),
             (Ak::Expand | Ak::Collapse, None) if pressable && expanded == Some(request.action == Ak::Collapse) => {
-                Action::Press(path, crate::PointerButton::Primary)
+                Action::Press(path, crate::PointerButton::Primary, 0)
             }
             (Ak::ShowContextMenu, None) if secondary => {
                 let r = self.drawn_box(i);

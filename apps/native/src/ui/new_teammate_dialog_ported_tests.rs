@@ -341,7 +341,7 @@ fn the_foot_is_cancel_then_the_primary_at_the_right_and_the_body_scrolls_between
     let l = look();
     let mut s = state(None);
     s.people_panel.fields[0] = field("Ada");
-    s.people_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Team);
     let mut rt = draw_screen(s, (1100.0, 700.0));
     let scrim = info(&rt, "team-dialog-scrim");
     assert!(same(scrim.fill, colour(&l, ".lc-scrim", "background")), "the scrim's dim");
@@ -555,7 +555,7 @@ fn own_browser_sign_ins_is_a_switch_that_writes_at_once() {
 fn the_team_screen_opens_the_dialog_over_itself() {
     // The call site: `people_panel::view` draws the dialog in the scrim over the screen, not in the screen's flow.
     let mut s = state(Some(wren()));
-    s.people_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Team);
     s.people_panel.form_open = false;
     let mut rt = draw_screen(s, (1100.0, 800.0));
     assert!(!has(&rt, "team-form"));
@@ -586,4 +586,76 @@ fn create_stays_off_while_the_name_is_another_teammates_in_any_case() {
     s.people_panel.fields[0] = field("Ada");
     let rt = draw(s);
     assert!(!in_state(&rt, "team-save", "disabled"), "Create is on for a free name");
+}
+
+/// The words the Voice select shows on its face.
+fn voice_shown(rt: &Runtime<State>) -> String {
+    let [x, y, w, h] = info(rt, "team-voice").rect;
+    rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| {
+        let (cx, cy) = (e.rect[0] + e.rect[2] / 2.0, e.rect[1] + e.rect[3] / 2.0);
+        (cx >= x && cx <= x + w && cy >= y && cy <= y + h).then_some(e.text?)
+    }).collect::<Vec<_>>().join(" | ")
+}
+
+fn press_at(rt: &mut Runtime<State>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} absent"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    for _ in 0..4 {
+        rt.frame(0.05);
+    }
+}
+
+#[test]
+fn the_voice_is_a_select_of_talks_own_and_chatgpts_nine_and_its_hint_names_the_teammate() {
+    // NewTeammateDialog.tsx:1071-1084, voice-call.ts:44-57.
+    let rt = draw(state(None));
+    assert!(texts(&rt).iter().any(|t| t == "Voice"), "the field's name");
+    let select = info(&rt, "team-voice");
+    assert_eq!(select.label.as_deref(), Some("Voice for this teammate"));
+    assert_eq!(voice_shown(&rt), "Talk\u{2019}s own voice, from Settings", "a new teammate has Talk's own");
+    let l = look();
+    let instructions = info(&rt, "person-field-0");
+    assert!(near(select.rect[3], length(&l, decl(".lc-input", "height"))), "an .lc-input's height: {:?}", select.rect);
+    assert!(near(select.rect[2], instructions.rect[2]) || select.rect[2] > instructions.rect[2], "full width (.lc-voicepick > .lc-select flex 1)");
+    assert!(texts(&rt).iter().any(|t| t == "How this teammate sounds when you press Talk in its conversation. ChatGPT\u{2019}s voices, on your ChatGPT plan; the work stays on its own AI agent."));
+    let rt = draw(state(Some(wren())));
+    assert!(texts(&rt).iter().any(|t| t.starts_with("How Wren sounds when you press Talk in Wren\u{2019}s conversation.")));
+    // Every voice of voice-call.ts, in its order, as `Name — about`.
+    let voices = include_str!("../../../desktop/src/shared/voice-call.ts");
+    let words: Vec<String> = voice_options().iter().map(|o| o.words.clone()).collect();
+    assert_eq!(words.len(), 10);
+    for (i, line) in voices.lines().filter(|l| l.trim_start().starts_with("{ id: '")).enumerate() {
+        let id = line.split("id: '").nth(1).unwrap().split('\'').next().unwrap();
+        let about = line.split("about: '").nth(1).unwrap().split('\'').next().unwrap();
+        let name = format!("{}{}", id[..1].to_uppercase(), &id[1..]);
+        assert_eq!(words[i + 1], format!("{name} \u{2014} {about}"));
+    }
+}
+
+#[test]
+fn choosing_a_voice_saves_it_and_talks_own_takes_it_off_an_edit() {
+    // NewTeammateDialog.tsx:398 `...(voice !== '' ? { voice } : editing ? { voice: null } : {})`.
+    let mut rt = draw_screen(state(Some(wren())), (1400.0, 3200.0));
+    // Select.tsx opens its list on a click (`onClick`), never on the pointer passing over it.
+    let (x, y) = rt.find("team-voice").unwrap();
+    rt.pointer_move(x, y);
+    for _ in 0..4 {
+        rt.frame(0.05);
+    }
+    assert!(!has(&rt, "team-voice-maple"), "hovering leaves the list shut");
+    press_at(&mut rt, "team-voice");
+    assert!(has(&rt, "team-voice-maple"), "the list opens");
+    press_at(&mut rt, "team-voice-maple");
+    assert!(!has(&rt, "team-voice-maple"), "the list closes on a choice");
+    assert_eq!(voice_shown(&rt), "Maple \u{2014} Cheerful and candid");
+    assert_eq!(build_entry_from_form(&rt.state).unwrap()["voice"], "maple", "Save writes it");
+    press_at(&mut rt, "team-voice");
+    press_at(&mut rt, "team-voice-talk");
+    assert!(build_entry_from_form(&rt.state).unwrap().get("voice").is_none(), "Talk's own: the record keeps no voice");
+    // A kept voice opens chosen.
+    let mut kept = wren();
+    kept["voice"] = json!("cove");
+    let rt = draw(state(Some(kept)));
+    assert_eq!(voice_shown(&rt), "Cove \u{2014} Composed and direct");
 }

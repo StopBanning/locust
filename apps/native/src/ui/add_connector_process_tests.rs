@@ -63,8 +63,8 @@ fn wait_until(rt: &mut Runtime<State>, done: impl Fn(&State) -> bool) {
 fn settings(agents: Installed) -> Runtime<State> {
     use_agents(Arc::new(agents));
     let mut s = State::default();
-    crate::pages::close_all(&mut s);
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Connectors);
     let mut rt = Runtime::new(s, crate::view, (1200.0, 1800.0), rune::Env::new(true, 1.0));
     rt.update(|s, _| crate::connectors_section::request(s, false));

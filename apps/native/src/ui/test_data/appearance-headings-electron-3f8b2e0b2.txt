@@ -1,0 +1,6 @@
+  {
+    id: 'appearance',
+    label: 'Appearance',
+    group: 'Locust',
+    icon: 'palette',
+    headings: ['Reply text size', 'Code font', 'Terminal faces', 'What a face says', 'Plush', 'Sidebar', 'Send button', 'Boot screen'],

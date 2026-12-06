@@ -93,6 +93,40 @@ fn a_resting_window_s_reads_share_one_connection() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Send now on the queued card asks whether the run on screen takes a message at its next step
+/// (App.tsx@3dd0bca:7396-7405 `steerKindOf`): a window behind the engine process reads it with the running turns, over
+/// the kept connection, and a turn the engine does not name is not offered it.
+#[test]
+fn a_window_reads_which_running_turns_take_a_message_at_their_next_step() {
+    struct Steers(Arc<Named>);
+    impl EngineApi for Steers {
+        fn send(&self, job: Send, origin: Origin) -> Result<Started, String> { self.0.send(job, origin) }
+        fn stop(&self, c: &str) -> Result<String, String> { self.0.stop(c) }
+        fn owns(&self, c: &str) -> bool { self.0.owns(c) }
+        fn taking_mid_turn(&self) -> Vec<String> { vec!["mission_a".into()] }
+        fn running(&self) -> Vec<String> { vec!["mission_a".into(), "mission_b".into()] }
+        fn waiting(&self) -> Vec<Request> { Vec::new() }
+        fn decide(&self, a: &str, d: Decision, r: Option<String>) -> Result<(), String> { self.0.decide(a, d, r) }
+        fn answer(&self, a: &str, x: Vec<(String, Vec<String>)>) -> Result<(), String> { self.0.answer(a, x) }
+        fn save_rule_and_decide(&self, c: &Request, e: RuleEffect) -> Result<(), String> { self.0.save_rule_and_decide(c, e) }
+        fn carry(&self, m: &str, r: &str, x: Option<&str>) -> Result<(String, Option<String>, String), String> { self.0.carry(m, r, x) }
+        fn shut_down(&self) {}
+        fn wait_for_shutdown(&self) {}
+        fn room_notices(&self) -> Vec<crate::room_tasks::RoomNotice> { Vec::new() }
+    }
+    let dir = dir();
+    let server = Server::start_with(&dir, Arc::new(Steers(Named::new("mission_a")))).unwrap();
+    let window = Client::new(server.socket().to_path_buf());
+    assert!(window.takes_mid_turn("mission_a"));
+    assert!(!window.takes_mid_turn("mission_b"), "running, but its runtime cannot take one");
+    assert!(!window.takes_mid_turn(""));
+    assert_eq!(accepted(&server), 1, "read with the running turns, on the kept connection");
+    // An engine that says nothing of it offers it nowhere.
+    assert!(!Named::new("mission_a").takes_mid_turn("mission_a"));
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Until `done`, or two seconds.
 fn soon(what: &str, mut done: impl FnMut() -> bool) {
     let end = std::time::Instant::now() + Duration::from_secs(2);

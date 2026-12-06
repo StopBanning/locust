@@ -134,6 +134,7 @@ pub mod compare_judge;
 pub mod compare_reruns;
 pub mod compare_score;
 pub mod compact_now;
+pub mod auto_compact;
 pub mod connector_add;
 pub mod connector_reader;
 pub mod connectors_off;
@@ -290,6 +291,7 @@ pub mod scout;
 pub mod machine_words;
 pub mod secrets;
 pub mod session_import;
+pub mod session_lock;
 pub mod shell_path;
 pub mod shell_words;
 #[cfg(test)]

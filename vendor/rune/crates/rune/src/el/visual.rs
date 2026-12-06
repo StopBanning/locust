@@ -56,6 +56,7 @@ pub struct VisualCold {
     pub(crate) live_shape: Option<crate::shape::LiveShape>,
     /// An RGBA image scaled into the element's rect, over the fill and shape.
     pub pixels: Option<crate::pixels::Pixels>,
+    pub(crate) liquid: Option<Box<crate::LiquidMove>>,
     /// How `pixels` keeps its aspect ratio; `None` stretches it to the rect.
     pub pixels_fit: Option<crate::SurfaceFit>,
     /// An effect slot (`El::effect`).
@@ -79,11 +80,13 @@ pub struct VisualCold {
     pub(crate) hover_share: Option<Rc<str>>,
     /// `El::hover_group_focus`: keyboard focus on it or inside it hovers it too.
     pub(crate) hover_focus: bool,
+    pub(crate) hover_pointer_focus: bool,
     /// `El::icon_rotation`: the icon's turn in radians, clockwise.
     pub(crate) icon_turn: f32,
     /// Optional app-supplied key mixed into the cached subtree's signature (`El::cache_key`).
     pub(crate) cache_key: Option<u64>,
     pub(crate) offset_motion: Option<Box<Anim>>,
+    pub(crate) layout_motion: Option<Box<Anim>>,
     /// The curve `El::scale` changes on.
     pub(crate) scale_motion: Option<Box<Anim>>,
     /// `El::origin`: the unit point scale and rotation pivot about; `None` is the centre.
@@ -132,6 +135,7 @@ impl Empty for VisualCold {
         shape: None,
         live_shape: None,
         pixels: None,
+        liquid: None,
         pixels_fit: None,
         effect: None,
         backdrop_blur: 0.0,
@@ -142,10 +146,12 @@ impl Empty for VisualCold {
         hover_border: None,
         hover_alone: false,
         hover_focus: false,
+        hover_pointer_focus: false,
         hover_share: None,
         icon_turn: 0.0,
         cache_key: None,
         offset_motion: None,
+        layout_motion: None,
         scale_motion: None,
         origin: None,
         rotate_motion: None,

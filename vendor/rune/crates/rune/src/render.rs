@@ -8,6 +8,7 @@ use crate::text::{ATLAS_SIZE, Atlas};
 mod backdrop_blur;
 mod dxbc;
 mod first_use;
+mod glyph_band;
 pub(crate) mod gpu_events;
 pub(crate) mod layer_blur;
 mod layers;
@@ -715,6 +716,7 @@ pub struct Renderer {
     /// Stable image pages; the initial bind group uses a 1×1 stand-in.
     images: Vec<Option<(wgpu::Texture, wgpu::BindGroup)>>,
     image_batches: Vec<(std::ops::Range<u32>, BatchBind)>,
+    glyph_bands: glyph_band::GlyphBandPipelines,
     instances: wgpu::Buffer,
     capacity: usize,
     count: u32,
@@ -810,6 +812,7 @@ impl Renderer {
             atlas_pages: Vec::new(),
             images: Vec::new(),
             image_batches: Vec::new(),
+            glyph_bands: Default::default(),
             instances,
             capacity,
             count: 0,
@@ -906,6 +909,7 @@ impl Renderer {
 
     /// Builds the pipeline for another target format (e.g. an `Rgba16Float` layer), once.
     pub fn add_format(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) {
+        self.ensure_glyph_band_format(device, format, Blend::SourceOver);
         if format != self.format && !self.extra.iter().any(|(f, _)| *f == format) {
             let p = Self::pipeline(device, &self.layout, &self.shader, format, self.vertex_entry, Blend::SourceOver);
             self.extra.push((format, p));
@@ -929,6 +933,7 @@ impl Renderer {
         let old = std::mem::replace(&mut self.pipeline, next);
         self.extra.push((self.format, old));
         self.format = format;
+        self.ensure_glyph_band_format(device, format, Blend::SourceOver);
         self.srgb_blend = !format.is_srgb();
         if self.layer_stats().targets > 0 { self.add_layer_format(device, format); }
         let [vw, vh] = self.target_frame(None).1;
@@ -1068,7 +1073,9 @@ impl Renderer {
         if range.is_empty() {
             return;
         }
-        let pipeline = if self.layer_blend(target) == Blend::PlusLighter {
+        let pipeline = if self.glyph_bands.active {
+            self.glyph_bands.for_format(format, self.layer_blend(target))
+        } else if self.layer_blend(target) == Blend::PlusLighter {
             &self.layers.additive.as_ref().expect("prepared dissolve").0
         } else if format == self.format {
             &self.pipeline

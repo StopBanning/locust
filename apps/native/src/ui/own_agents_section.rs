@@ -24,18 +24,70 @@ pub(crate) enum Done {
     Added { name: String, saved: Result<Vec<AcpAgent>, String> },
 }
 
-#[derive(Default)]
 pub(crate) struct Card {
     /// The saved agents, read when the page is shown; None until then.
     agents: Option<Vec<AcpAgent>>,
     name: TextEdit,
     command_line: TextEdit,
     busy: bool,
+    show_answer: bool,
+    more_hover: bool,
     /// What the last Test or Add said, and whether it went well.
     said: Option<(String, bool)>,
     /// The agent whose Remove was pressed once, and when.
     armed: Option<(AcpAgent, std::time::Instant)>,
     job: Latest<Done>,
+}
+
+impl Default for Card {
+    fn default() -> Self {
+        Self {
+            agents: None,
+            name: name_edit(),
+            command_line: command_edit(),
+            busy: false,
+            show_answer: false,
+            more_hover: false,
+            said: None,
+            armed: None,
+            job: Latest::default(),
+        }
+    }
+}
+
+// AcpAgentsSettings.tsx:97,104. Chromium limits the edit, not the resulting suffix.
+fn name_edit() -> TextEdit { TextEdit::default().html_input_max_length(40) }
+fn command_edit() -> TextEdit { TextEdit::default().html_input_max_length(1000) }
+
+fn reset_form(card: &mut Card) {
+    card.name = name_edit();
+    card.command_line = command_edit();
+}
+
+/// Unmount a page's local form, but do not cancel something the person already sent to the store.
+pub(super) fn leave(s: &mut State) {
+    let card = &mut s.own_agents;
+    card.agents = None;
+    card.armed = None;
+    card.said = None;
+    card.show_answer = false;
+    card.more_hover = false;
+    if !card.name.text.is_empty() || !card.command_line.text.is_empty() {
+        reset_form(card);
+    }
+    if s.settings_panel.folds.is_open("acp-agents") {
+        s.settings_panel.folds.toggle("acp-agents");
+    }
+}
+
+fn models_changed(s: &mut State) {
+    // AcpAgentsSettings.tsx:60,89 rereads the model list. Invalidate even an in-flight list; the picker
+    // requests fresh models on open (main.rs request_models).
+    s.model_job.cancel();
+    let ids: Vec<_> = s.models.keys().cloned().collect();
+    for id in ids {
+        s.models.remove(&id);
+    }
 }
 
 fn store(s: &State) -> Option<AcpAgentsStore> {
@@ -66,13 +118,10 @@ fn meta(agent: &AcpAgent) -> String {
     format!("{}{} \u{b7} {models} models", agent.command_line, who.unwrap_or_default())
 }
 
+/// Whether the section is on screen: the AI agents page is shown, and a search draws the whole page (Screens.tsx:2831,
+/// `shownPage === 'runtimes'` alone).
 fn shown(s: &State) -> bool {
-    use crate::settings_pages::{SettingsPageId, matched_headings, page_by_id};
-    if !s.settings_panel.open || shown_page(s) != Some(SettingsPageId::Runtimes) {
-        return false;
-    }
-    let query = s.settings_panel.search.text.trim();
-    query.is_empty() || matched_headings(page_by_id(SettingsPageId::Runtimes), query).contains(&HEADING)
+    crate::pages::is(s, crate::pages::Page::Settings) && shown_page(s) == Some(crate::settings_pages::SettingsPageId::Runtimes)
 }
 
 /// Reads the list once the page is up, takes a Test's or an Add's answer, and forgets the list when Settings closes so
@@ -81,21 +130,30 @@ pub(crate) fn poll(s: &mut State) -> bool {
     let mut changed = false;
     if let Some(done) = s.own_agents.job.take() {
         s.own_agents.busy = false;
-        match done {
-            Done::Tested(Ok(answer)) => s.own_agents.said = Some((answer_sentence(&answer), true)),
-            Done::Tested(Err(why)) => s.own_agents.said = Some((why, false)),
-            Done::Added { saved: Err(why), .. } => {
-                // Electron's store write throws on I/O errors. Domain refusals still carry their own words.
-                let persistence_failed = ["Could not save custom agents:", "Could not encode custom agents:",
-                    "Could not write custom agents:", "Could not replace custom agents:"]
-                    .into_iter().any(|start| why.starts_with(start));
-                s.own_agents.said = Some((if persistence_failed { ADD_FAILED.to_owned() } else { why }, false));
+        let mounted = shown(s);
+        let show_answer = mounted && s.own_agents.show_answer;
+        s.own_agents.show_answer = false;
+        if let Done::Added { saved: Ok(agents), .. } = &done {
+            models_changed(s);
+            if mounted {
+                s.own_agents.agents = Some(agents.clone());
             }
-            Done::Added { name, saved: Ok(agents) } => {
-                s.own_agents.said = Some((format!("{name} is in every teammate's model list, in a group of its own. It runs in Approve each."), true));
-                s.own_agents.name = TextEdit::default();
-                s.own_agents.command_line = TextEdit::default();
-                s.own_agents.agents = Some(agents);
+        }
+        if show_answer {
+            match done {
+                Done::Tested(Ok(answer)) => s.own_agents.said = Some((answer_sentence(&answer), true)),
+                Done::Tested(Err(why)) => s.own_agents.said = Some((why, false)),
+                Done::Added { saved: Err(why), .. } => {
+                    // Electron's store write throws on I/O errors. Domain refusals still carry their own words.
+                    let persistence_failed = ["Could not save custom agents:", "Could not encode custom agents:",
+                        "Could not write custom agents:", "Could not replace custom agents:"]
+                        .into_iter().any(|start| why.starts_with(start));
+                    s.own_agents.said = Some((if persistence_failed { ADD_FAILED.to_owned() } else { why }, false));
+                }
+                Done::Added { name, saved: Ok(_) } => {
+                    s.own_agents.said = Some((format!("{name} is in every teammate's model list, in a group of its own. It runs in Approve each."), true));
+                    reset_form(&mut s.own_agents);
+                }
             }
         }
         changed = true;
@@ -106,8 +164,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
             changed = true;
         }
     } else if !shown(s) {
-        s.own_agents.agents = None;
-        s.own_agents.armed = None;
+        leave(s);
     }
     changed
 }
@@ -115,6 +172,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
 fn run(s: &mut State, work: impl FnOnce(AcpAgentsStore) -> Done + Send + 'static) {
     let Some(store) = store(s) else { return };
     s.own_agents.busy = true;
+    s.own_agents.show_answer = true;
     s.own_agents.said = Some((TESTING.to_owned(), true));
     if let Some(waker) = s.pet_faces.waker.borrow().clone() {
         s.own_agents.job.set_waker(waker);
@@ -162,9 +220,10 @@ fn remove(s: &mut State, drawn: &AcpAgent, tx: &Tx) {
                     s.own_agents.agents = None;
                     return;
                 }
-                match store.remove(id) {
-                    Ok(agents) => s.own_agents.agents = Some(agents),
-                    Err(why) => s.own_agents.said = Some((why, false)),
+                // AcpAgentsSettings.tsx:57–61 leaves the list and Test/Add status alone if the write fails.
+                if let Ok(agents) = store.remove(id) {
+                    s.own_agents.agents = Some(agents);
+                    models_changed(s);
                 }
             }
         }
@@ -182,7 +241,12 @@ fn disarm_remove(s: &mut State, id: &str) -> bool {
 }
 
 fn field(l: &crate::look::controls::Look, edit: &TextEdit, key: &str, label: &str, placeholder: &str, mono: bool, pick: fn(&mut State) -> &mut TextEdit) -> El {
-    let control = if mono { l.ty.control.mono().lh(0.0) } else { l.ty.control };
+    // AcpAgentsSettings.tsx:101–110 and shell.css:24–29,10821–10828.
+    // Chromium centers the inherited 21.7px line inside a 34px input with
+    // a 1px border. Rune lays out input text at its content inset.
+    let control = l.ty.control.lh(l.ty.control.size * type_::LEADING);
+    let control = if mono { control.mono() } else { control };
+    let line_inset = (34.0 - control.line_px()) * 0.5 - 1.0;
     col()
         .gap(l.t.px("space-2"))
         .min_w(0.0)
@@ -192,10 +256,11 @@ fn field(l: &crate::look::controls::Look, edit: &TextEdit, key: &str, label: &st
                 .key(key.to_owned())
                 .single_line()
                 .label(label.to_owned())
-                .placeholder(placeholder, l.c("text-muted"))
+                // Chromium's ::placeholder is its UA gray: .lc-input does not override it.
+                .placeholder(placeholder, rune::color::hex("#757575").unwrap())
                 .w_full()
                 .h(34.0)
-                .px(11.0)
+                .px(11.0).py(line_inset)
                 .radius(l.t.px("radius-button"))
                 .border(1.0, l.c("border-card"))
                 .border_layout()
@@ -205,31 +270,62 @@ fn field(l: &crate::look::controls::Look, edit: &TextEdit, key: &str, label: &st
                 .focus_within_glow(3.0, l.c("focus-glow"))
                 .color(l.c("text-primary"))
                 .on_edit(pick)
-                .on_submit(|s: &mut State, _| add(s))
-                .on_input_change(move |s: &mut State, _| {
-                    let edit = pick(s);
-                    let mut units = 0;
-                    let max = if mono { 1000 } else { 40 }; // AcpAgentsSettings.tsx:97,105, DOM maxLength.
-                    if let Some(end) = edit.text.char_indices().find_map(|(i, c)| {
-                        units += c.len_utf16();
-                        (units > max).then_some(i)
-                    }) {
-                        edit.replace_text(edit.text[..end].to_owned());
-                    }
-                }),
+                .on_submit(|s: &mut State, _| add(s)),
         )
 }
 
-/// The section: heading, lede and How it works, the saved agents, and the form that tests and adds one.
+/// Screens.tsx:2831–2854 and shell.css:25620–25636,25727–25778.
 pub(crate) fn section(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
-    let out = col()
-        .w_full()
-        .key("acp-agents")
-        .child(section_heading(HEADING, p))
-        .child(text(LEDE).font(type_::LABEL).color(p.secondary).wrap().padding(10.0))
-        .child(more(s, p, "acp-agents"));
-    out.child(rows(s, &l))
+    let content = col().w_full()
+        .child(section_heading(HEADING, p).px(0.0))
+        .child(components::setting_lede(&l, "acp-agents-lede", LEDE).pretty_lines().mb(10.0))
+        .child(acp_more(s, &l))
+        .child(rows(s, &l));
+    components::settings_box(&l, "acp-agents", content).mb(20.0)
+}
+
+fn acp_more(s: &State, l: &crate::look::controls::Look) -> El {
+    const FOLD: &str = "acp-agents";
+    let open = s.settings_panel.folds.is_open(FOLD);
+    // shell.css:12440–12469,13126–13130,25770–25778: the pane overrides the mono uppercase summary.
+    let style = type_::LABEL;
+    let ink = l.c(if s.own_agents.more_hover { "text-secondary" } else { "text-muted" });
+    let summary = row()
+        .key("how-it-works-acp-agents")
+        .role("button")
+        .label("How it works")
+        .expanded(open)
+        .focusable(true)
+        .focus_ring(2.0, 2.0, l.c("focus-ring"))
+        .on_hover_change(|s: &mut State, over, _| s.own_agents.more_hover = over)
+        .gap(6.0)
+        .h(style.line_px())
+        .center_y()
+        .child(text("›").font(style).color(ink).w(10.0).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }))
+        .child(text("How it works").font(style).color(ink))
+        .on_press(|s: &mut State| {
+            if shown(s) {
+                s.settings_panel.folds.toggle(FOLD);
+            }
+        });
+
+    // The block margins collapse: the lede's 10px wins over summary's 6px (shell.css:25752–25773).
+    // A summary is inline-flex inside the details' 13px description line, not a full-width flex item.
+    // Its 12px text has its own line box. shell.css:24–29,12435–12451,25770–25778.
+    let mut body = col().w_full()
+        .child(row().w_full().h(type_::BODY.line_px()).center_y().child(summary));
+    if open {
+        let mut paragraphs = col().w_full().mt(l.t.px("space-3")).gap(l.t.px("space-3")).key("how-it-works-acp-agents-text");
+        for words in crate::how_it_works::words(FOLD) {
+            let spans: Vec<_> = ["goose acp", "qwen --acp"].into_iter().filter_map(|literal| {
+                words.find(literal).map(|at| rune::Span::new(at, at + literal.len()).mono())
+            }).collect();
+            paragraphs = paragraphs.child(text(*words).font(type_::BODY).color(l.c("text-muted")).wrap().pretty_lines().spans(spans));
+        }
+        body = body.child(paragraphs);
+    }
+    body
 }
 
 fn rows(s: &State, l: &crate::look::controls::Look) -> El {
@@ -260,15 +356,20 @@ fn rows(s: &State, l: &crate::look::controls::Look) -> El {
             if i != 0 {
                 listing = listing.border_sides([1.0, 0.0, 0.0, 0.0], l.c("text-primary").alpha(0.08)).border_layout();
             }
+            let mut remove_button = button(l, &shown, Tone::Neutral, false)
+                .border_layout()
+                .key(format!("acp-agent-remove-{}", agent.id));
+            if armed {
+                // ArmedButton.tsx:50–52 uses the armed name for both the title and accessible label.
+                remove_button = remove_button.help(label.clone());
+            }
             kept = kept.child(listing
                 .child(col().grow(1.0).min_w(0.0).shrink().gap(2.0)
                     .child(text(agent.name.clone()).font(rune::TextStyle { weight: 600.0, ..l.ty.control }.lh(control_size * type_::LEADING))
                         .color(l.c("text-primary")))
                     .child(text(meta(agent)).font(l.ty.mono.lh(meta_size * type_::LEADING))
                         .color(l.c("text-muted")).truncate().key(format!("acp-agent-meta-{}", agent.id))))
-                .child(button(l, &shown, Tone::Neutral, false)
-                    .key(format!("acp-agent-remove-{}", agent.id))
-                    .label(label)
+                .child(remove_button.label(label)
                     .on_physical_input(move |s: &mut State, event, _| {
                         matches!(event, rune::PhysicalInput::FocusLost) && disarm_remove(s, &blur)
                     })
@@ -279,11 +380,18 @@ fn rows(s: &State, l: &crate::look::controls::Look) -> El {
     }
     let filled = !card.name.text.trim().is_empty() && !card.command_line.text.trim().is_empty();
     let can_test = !card.command_line.text.trim().is_empty() && !card.busy && s.data.is_some();
-    let mut test_button = button(l, "Test", Tone::Neutral, !can_test).key("acp-agent-test");
+    let mut test_button = button(l, "Test", Tone::Neutral, !can_test).border_layout().key("acp-agent-test");
     if can_test {
         test_button = test_button.on_press(test);
     }
-    let mut add_button = primary_button(l, "Add agent", !filled || card.busy).key("acp-agent-add");
+    // shell.css:11317–11339: the transparent border still reserves a pixel on each side; it
+    // does not erase the fill. The primary button dims to 38%, unlike the 50% secondary action.
+    let add_disabled = !filled || card.busy;
+    let mut add_button = primary_button(l, "Add agent", add_disabled)
+        .px(l.t.px("space-6") + 1.0).key("acp-agent-add");
+    if add_disabled {
+        add_button = add_button.opacity(0.38);
+    }
     if filled && !card.busy {
         add_button = add_button.on_press(add);
     }
@@ -293,19 +401,23 @@ fn rows(s: &State, l: &crate::look::controls::Look) -> El {
     let command = field(l, &card.command_line, "acp-agent-command", "Command", "goose acp", true, |s| {
         &mut s.own_agents.command_line
     });
-    // The Settings-wide no-box rule is owned by another lane. Keep the source's inset, not its outer paint.
+    // CSS 12665–12672: the border is inside Rune's box; add its point to the inset.
     let mut form = col().w_full().gap(l.t.px("space-3")).px(l.t.px("space-5") + 1.0).py(l.t.px("space-4") + 1.0)
-        .key("acp-agent-form")
+        .key("acp-agent-form").radius(l.t.px("radius-card")).border(1.0, l.c("border-card")).fill(l.c("bg-raised"))
         .child(row().w_full().child(col().w_frac(0.5).pr(l.t.px("space-4") * 0.5).child(name)))
         .child(command)
         .child(row().w_full().justify_end().gap(l.t.px("space-3")).child(test_button).child(add_button));
     if let Some((words, good)) = &card.said {
         form = form.child(text(words.clone()).font(type_::BODY)
             .color(if *good { l.c("text-secondary") } else { l.c("amber-text") })
-            .wrap().role("status").key("acp-agent-said"));
+            .wrap().role("status").live_region(rune::LiveRegion::Polite).key("acp-agent-said"));
     }
     body.child(form)
 }
+
+#[cfg(test)]
+#[path = "own_agents_alignment_tests.rs"]
+mod alignment_tests;
 
 #[cfg(test)]
 #[path = "own_agents_section_tests.rs"]

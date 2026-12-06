@@ -51,6 +51,9 @@ Native status evidence: each cell names its module or round notes; the engine is
 | Selection ask and copied read-only side chat | `renderer/src/components/SelectionAsk.tsx`, `renderer/src/components/SideChat.tsx` | **partial** — Hydrogen: `core/src/side_question.rs` forks the conversation read-only (Claude `--fork-session`, Codex `thread/fork`, OpenCode 1 `/session/:id/fork`; OpenCode 2 a fresh briefed session), in a slot of its own, never in memory, the sidebar or a teammate's branch; `src/ui/side_chat.rs`: Ask about this quotes a selected part of a reply into the message box, Ask on the side opens the panel with approve, deny and stop; Electron's side-question tests carried over, a headless window test; question cards in the panel, /tune and Compare callers remain (notes/SIDE-CHAT-NOTES.md) | yes | no | yes |
 | Published-link cards and pinned page/tracker status controls | `renderer/src/components/PublishedCards.tsx`, `renderer/src/components/StatusChip.tsx`, `renderer/src/pinnedPages.ts` | **partial** — `core/src/published_links.rs` (Electron's publishedLinks.ts: Claude artifacts and docs, Google Docs, Sheets and Slides, Notion, Figma and gists by https host and path, the reply's own words for a name, each once, in order, none inside code, a stray % kept as written; and isWebLink) and `src/ui/published_cards.rs`: a card for each under the reply, Open in the person's browser, a refusal said beside it. Web links in a reply now open too. The tracker's status chips (StatusChip) and pinned pages remain | yes | no | yes |
 | Reply route/provenance and recovery inspector | `renderer/src/components/Inspector.tsx` | **partial** — Hydrogen: `core/src/inspector.rs` (what it may do for every agent, sandbox and account words, checkpoints, receipts, cost) and `src/ui/inspector_panel.rs` (the Activity icon, About this reply with Activity, Details, Artifacts and Receipt, a switcher for each turn); Electron's permissions-panel tests carried, a headless window test; the per-file reveal button remains (notes/TRASH-INSPECTOR-NOTES.md) | yes | no | no |
+| A decision on the newest recorded answer | `renderer/src/missionView.ts`, `renderer/src/components/DecisionCard.tsx` | **done** — Read the latest provider-final reply before folding the thread. A displayed progress note cannot replace the answer. | yes | no — window: synthetic recorded turn | yes |
+| Stopped receipt under the current turn | `renderer/src/components/Thread.tsx`, `renderer/src/components/CancellationCard.tsx` | **partial** — The current receipt follows the turn and its notices; the older turns keep only the stopped-before-reply note where applicable. The Stop owner is still recorded by conversation, not mission. | yes | no — window: synthetic recorded turn | yes |
+| Recorded runtime on the conversation header | `renderer/src/App.tsx`, `renderer/src/shell.css` | **done** — The runtime mark and name sit beside the title. The recorded model and phase are below. Narrow headers give the title the available width. | yes | no — window: recorded Claude fixture | yes |
 
 ### Area 2: Composer & Input
 
@@ -105,6 +108,7 @@ Native status evidence: each cell names its module or round notes; the engine is
 | Named Codex/Claude accounts and explicit account selection | `renderer/src/components/AgentAccountsSettings.tsx`, `main/agent-accounts.ts` | **done** — `core/src/agent_accounts.rs` (registry + home/env isolation), `core/src/route_at_start.rs`, `core/src/native.rs` (Codex/Claude named-account launch env, `CODEX_HOME`/`CLAUDE_CONFIG_DIR`, `codex_config_for_home`, cold `route-switch`, `resolvedRouteId`), `core/src/people.rs` (`route.account`), `core/src/usage_ledger.rs` (per-account usage windows & exhausted limits), `core/src/runtime_terminal.rs` (Open in Terminal env exports), `src/ui/agent_accounts_card.rs`, `src/ui/people_panel.rs`, `src/ui/thread_view.rs`, `src/ui/compare_view.rs`; `claude-background` awaits row 128 (`ACCOUNTS-NOTES.md`) | yes | no | yes |
 | Agent discovery (including Gemini), install, sign-in, updates and capability reporting | `renderer/src/components/SignInButton.tsx`, `main/runtime-discovery.ts`, `main/runtime-installer.ts`, `main/runtime-setup.ts`, `main/runtime-sign-in.ts`, `main/runtime-updates.ts`, `shared/runtimes.ts` | **partial** — `core/src/agents.rs`: discovery of nine agents (version, help features, sign-in check, credentials file presence, Antigravity through agy), each check bounded at 10 s, held to 72 Electron discovery decisions over real help texts; the AI agents screen's tags and words held to 396 Electron answers; `src/ui/agents_section.rs` lists them usable first with the install or sign-in line and Copy (`--agents` prints the same). Sign in opens a Terminal in the home folder running the agent's own sign-in command against the program discovery found (runtime-sign-in.ts); Install runs the row's own npm line off the window's thread with npm's latest line shown, six failures said in words, a system-owned global folder retried into ~/.npm-global, and discovery asked again once installed (core/src/agent_install.rs, runtime-installer.ts); Update is built (core/src/agent_updates.rs, runtime-updates.ts: Codex and Copilot kept current, the row's words, Update and the automatic switch, notes/UPDATES-NOTES.md); capability reporting remains (notes/AGENTS-NOTES.md) | yes | no | yes |
 | Cross-runtime handoff briefing and omission choices | `main/handoff.ts`, `renderer/src/components/HandoffDivider.tsx` | **done** — Electron's brief and checkpoint, matched on generated cases, plus `ui/handoff_divider.rs` model/runtime switch badge and persistent omission toggles (`left_out` / `carry_on::left_out_in_words`) | yes | no | yes |
+| Antigravity effort in the Native picker | `renderer/src/components/Composer.tsx`, `packages/runtime-adapters/src/commands.ts` | **done** — Retain the listed levels in the window’s model reply even without a teammate. The public MCP reply stays the same. | yes | no — window: fake model catalogue and CLI argument list | yes |
 
 ### Area 5: Approvals & Permissions
 
@@ -279,10 +283,10 @@ Computed from Section 1 only; removed claims, engine inventory and native-only u
 
 | # | Area | Done | Partial | Missing | Total | Alone | Live |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | Conversations & Thread Rendering | 16 | 9 | 0 | 25 | 25 | 3 |
+| 1 | Conversations & Thread Rendering | 18 | 10 | 0 | 28 | 28 | 3 |
 | 2 | Composer & Input | 11 | 3 | 0 | 14 | 14 | 2 |
 | 3 | Teammates, Rooms, Memory & Skills | 9 | 5 | 0 | 14 | 14 | 0 |
-| 4 | Runtimes, Routing & Fallback | 7 | 4 | 0 | 11 | 11 | 5 |
+| 4 | Runtimes, Routing & Fallback | 8 | 4 | 0 | 12 | 12 | 5 |
 | 5 | Approvals & Permissions | 1 | 8 | 0 | 9 | 9 | 2 |
 | 6 | Changes, Git, Worktrees, Issues & Scout | 4 | 9 | 0 | 13 | 13 | 0 |
 | 7 | Terminal & Own Commands | 0 | 3 | 0 | 3 | 3 | 0 |
@@ -294,7 +298,7 @@ Computed from Section 1 only; removed claims, engine inventory and native-only u
 | 13 | Onboarding, Home, Updates & CLI | 7 | 6 | 0 | 13 | 13 | 2 |
 | 14 | Pets, Bots & Look / Window Chrome | 3 | 4 | 0 | 7 | 7 | 1 |
 | 15 | Documents, Diagrams & File Viewer | 1 | 6 | 0 | 7 | 7 | 0 |
-| | **TOTAL** | **75** | **76** | **3** | **154** | **151** | **15** |
+| | **TOTAL** | **78** | **77** | **3** | **158** | **155** | **15** |
 
 Source-size context: physical lines including blanks/comments; TypeScript excludes test/spec/declaration files. Rust production lines stop before each trailing cfg(test) module. Files serve multiple areas, so the draft's exact per-area allocations and additive engine counts have been withdrawn.
 

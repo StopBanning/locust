@@ -1,10 +1,11 @@
 use super::*;
 
-fn account_on_route<'a>(s: &'a State, teammate: &'a Teammate, conversation: &Conversation, runtime: &str, picked: Option<&'a TurnPick>) -> Option<&'a str> {
+fn account_on_route<'a>(s: &'a State, target: &ComposerTarget<'a>, runtime: &str, picked: Option<&'a TurnPick>) -> Option<&'a str> {
+    let teammate = target.teammate;
     if let Some(explicit) = picked.and_then(|p| p.account.as_ref()) {
         return explicit.as_deref();
     }
-    if let Some(meta) = s.ledger.as_ref().filter(|pane| pane.conversation.conversation_id == conversation.conversation_id)
+    if let Some(meta) = target.ledger
         .and_then(|pane| pane.snapshot.turn_metas.iter().find(|m| m.mission_id == pane.snapshot.tip))
         .filter(|meta| meta.runtime == runtime)
     {
@@ -13,7 +14,7 @@ fn account_on_route<'a>(s: &'a State, teammate: &'a Teammate, conversation: &Con
     if teammate.runtime.as_deref() == Some(runtime) && teammate.account.is_some() {
         return teammate.account.as_deref();
     }
-    if conversation.conversation_id.is_none() {
+    if target.conversation_id().is_none() {
         return s.agent_accounts.accounts.iter()
             .find(|a| a.agent.as_str() == runtime && s.agent_accounts.for_new.contains(&a.id))
             .map(|a| a.id.as_str());
@@ -47,14 +48,49 @@ fn composer_model_name(
 /// What the thread says while an opened conversation's record is read (main.rs `begin_ledger` sets the same status).
 const LOADING_CONVERSATION: &str = "Loading conversation\u{2026}";
 
+/// The person's words of a first send this window has made in the conversation on screen, while nothing of that turn
+/// has been read back yet: from the press (`flight.message`, main.rs `send`) until the send is accepted, and from then
+/// (the loading pane `begin_ledger` opens with them as its title) until its record is read. Electron draws them at the
+/// press and never goes back to the welcome for that turn (App.tsx:5871-5879 at 3f8b2e0b2, `liveRun` set, so
+/// App.tsx:9952 draws the thread and not IdleTeammate); here the welcome stayed, with `canStart` false, so its line read
+/// "Connect a runtime to start a mission." (IdleTeammate.tsx:190) until the first event.
+fn first_send_on_screen(s: &State, teammate: &Teammate, conversation: &Conversation) -> Option<String> {
+    let flight = s.flight.as_ref().filter(|f| f.teammate_id == teammate.id)?;
+    let words = match &s.ledger {
+        None if conversation.turns.is_empty() && flight.conversation_id == conversation.conversation_id => flight.message.clone(),
+        Some(pane)
+            if pane.loading
+                && pane.items.is_empty()
+                && pane.after_tip.is_none()
+                && pane.header.id == teammate.id
+                && pane.conversation.conversation_id.is_some()
+                && pane.conversation.conversation_id == flight.conversation_id =>
+        {
+            pane.conversation.turns.iter().rev().find(|(who, _)| who == "You").map(|(_, words)| words.clone())
+        }
+        _ => None,
+    }?;
+    (!words.trim().is_empty()).then_some(words)
+}
+
 #[cfg(test)]
 pub(super) fn thread_view(s: &State, p: &Palette) -> El {
     thread_view_with_layout(s, p, None)
 }
 
+/// The idle teammate's start screen is showing: a conversation picked with nothing in it yet and no ledger open
+/// (the same test `thread_view_with_layout` draws `idle_teammate::view` by).
+pub(crate) fn start_screen_shown(s: &State) -> bool {
+    s.load_error.is_none()
+        && s.ledger.is_none()
+        && !crate::pages::is(s, crate::pages::Page::Home)
+        && selected_conversation(s).is_some_and(|(_, c)| c.turns.is_empty())
+}
+
 pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<State>>) -> El {
     // Local history remains readable even when the MCP engine is unavailable.
-    let error = s.load_error.as_ref().filter(|_| s.ledger.is_none());
+    let target = composer_target(s);
+    let error = s.load_error.as_ref().filter(|_| target.as_ref().and_then(|target| target.ledger).is_none());
 
     if let Some(error) = error {
         col()
@@ -84,9 +120,18 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     .child(text("Try again").font(type_::LABEL).color(p.text))
                     .on_press(load_team),
             )
-    } else if let Some((teammate, conversation)) = selected_conversation(s) {
+    } else if let Some(target) = target {
+        let teammate = target.teammate;
+        let fresh = Conversation::default();
+        let conversation = target.conversation.unwrap_or(&fresh);
         let fallback;
-        let items = if let Some(pane) = &s.ledger {
+        let sent;
+        let items = if let Some(words) = first_send_on_screen(s, teammate, conversation) {
+            // App.tsx:5871-5879 (3f8b2e0b2): the press puts a `starting` run holding the person's prompt on screen at once
+            // (`withNewRun`, `setShownKey`), so the welcome is gone before the runtime says anything.
+            sent = vec![ledger::Item::User(words)];
+            &sent
+        } else if let Some(pane) = &s.ledger {
             &pane.items
         } else {
             fallback = conversation
@@ -161,33 +206,37 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             }
             empty.child(approval_card(s, p))
         } else {
-            col()
-                .key("messages")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec { stick_bottom: true })
-                .on_at_bottom(|s: &mut State, at| {
-                    s.thread_away = !at;
-                })
-                .on_layout_tx(|s: &mut State, r, tx| {
-                    let changed = (0..4).any(|i| (s.prompt_rail.viewport_rect[i] - r[i]).abs() > 0.5);
-                    s.prompt_rail.viewport_rect = r;
-                    if !changed {
-                        tx.live_only();
-                    }
-                })
-                .child(
-                    row().w_full().justify_center().child(
-                        col()
-                            .w_full()
-                            .items_center()
-                            .child(message_column(items, &teammate.name, p, s).max_w(width + 48.0))
-                            .children(crate::free_offer::view(s, p))
-                            .children(crate::busy_continue::view(s, p))
-                            .children(crate::failure_offers::view(s, p)),
+            rune_kit::ScrollBar::scroll_bar_styled(
+                col()
+                    .key("messages")
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .scroll(ScrollSpec { stick_bottom: true })
+                    .on_at_bottom(|s: &mut State, at| {
+                        s.thread_away = !at;
+                    })
+                    .on_layout_tx(|s: &mut State, r, tx| {
+                        let changed = (0..4).any(|i| (s.prompt_rail.viewport_rect[i] - r[i]).abs() > 0.5);
+                        s.prompt_rail.viewport_rect = r;
+                        if !changed {
+                            tx.live_only();
+                        }
+                    })
+                    .child(
+                        row().w_full().justify_center().child(
+                            col()
+                                .w_full()
+                                .items_center()
+                                .child(message_column(items, &teammate.name, p, s).max_w(width + 48.0))
+                                .children(crate::free_offer::view(s, p))
+                                .children(crate::busy_continue::view(s, p))
+                                .children(crate::failure_offers::view(s, p)),
+                        ),
                     ),
-                )
+                // shell.css:18185–18211 at 3f8b2e0b2 ("The scroller, everywhere"): 4px thumb in --lc-scroll-thumb.
+                crate::sidebar::list_scroll_bar(&crate::look::controls::Look::new(p.dark)),
+            )
         };
         let mut transcript_box = col()
             .w_full()
@@ -211,17 +260,21 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         // Terminal, Changes, Browser, the folder, then More (App.tsx 0.797, "CLAUDE CODE'S ROW OF ICONS"). No clock:
         // Electron reads the terminal back on its own when the conversation is shown or focused (terminal_panel::poll);
         // Ask on the side is in More (header_menu::items).
+        // Electron shell.css:15847–15862; tokens.css:575. The actions are 30px boxes
+        // with 6px between present controls, not gaps on either side of an absent one.
+        let head_icon_box = |icon: El| icon.w(30.0).h(30.0);
         let actions = row()
-            .gap(4.0)
+            .key("thread-header-actions")
+            .gap(6.0)
             .center_y()
             .child(pull_request_chip::control(s, p))
             .child(commit_panel::control(s, p))
-            .children(inspector_panel::control(s, p))
+            .children(inspector_panel::control(s, p).map(head_icon_box))
             .child(terminal_panel::toggle(s, p))
-            .children(review_changes::control(s, p))
-            .child(changes_panel::controls(s, p))
-            .child(browser_panel::toggle(s, p))
-            .children(crate::header_menu::folder_control(s, p))
+            .children(review_changes::control(s, p).map(head_icon_box))
+            .children(teammate.folder.is_some().then(|| changes_panel::controls(s, p)))
+            .child(head_icon_box(browser_panel::toggle(s, p)))
+            .children(crate::header_menu::folder_control(s, p).map(head_icon_box))
             .children(crate::header_menu::control(s, p));
         // Electron has no row above the box at rest; a real status or the activity dot may still use it.
         let status = composer_status(s, p);
@@ -234,7 +287,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         };
         let field = text_input(&s.draft, type_::COMPOSER_INPUT)
             .key("composer")
-            .disabled(turn_running(s) && queue_front(s).is_some())
+            .disabled(composer_running(s) && queue_front(s).is_some())
             .placeholder(placeholder, p.muted)
             .color(p.text)
             .w_full()
@@ -244,20 +297,18 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .on_submit(|s: &mut State, tx: &mut Tx| submit_composer(s, tx, false))
             .on_input_key(composer_input_key)
             .on_input_paste(|s: &mut State, content, _| {
-                let mut added = Vec::new();
-                for path in content.files() {
-                    added.push(path.to_string_lossy().replace('\\', "/"));
+                let files = content.files();
+                if !files.is_empty() {
+                    crate::composer_wiring::attach_pasted_paths(s, files);
                 }
                 if let Some(image) = content.image()
                     && let Some(path) = save_pasted_image(s, image.png())
                 {
-                    added.push(path);
+                    attach_files(s, &[path]);
+                    return true;
                 }
-                if added.is_empty() {
-                    return false;
-                }
-                attach_files(s, &added);
-                true
+                // An oversized clipboard file was handled even when not attached.
+                !files.is_empty()
             });
         let l = crate::look::controls::Look::new(p.dark);
         let composer = rune::auto_grow(
@@ -271,7 +322,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         .on_drop_files(|s: &mut State, files, _| attach_dropped_paths(s, files));
 
         let queueing = can_queue(s);
-        let stopping = (stop_press_ui::offered(s) || demo_own_turn_running(s))
+        let stopping = target.conversation.is_some()
+            && (stop_press_ui::offered(s) || demo_own_turn_running(s))
             && !queueing
             && own_command::bang(&s.draft.text).is_none();
         let blocked = send_blocked_now(s);
@@ -305,13 +357,21 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         if stopping {
             let mode = crate::look::stop_beam::mode(s.stopping.is_pending(), s.reduced_motion.get());
             button = crate::look::stop_beam::wrap(button, mode, p.dark);
+        } else if send_state == SendState::Idle && !composer_running(s) && s.settings_panel.settings.metal != "off" {
+            // A running turn without a local Stop action keeps the plain disabled disc.
+            button = with_send_metal(s, button, false, p.dark);
+        } else if send_state == SendState::Ready {
+            // Composer.tsx wraps Send in MetalSend whether or not there is something to send; Stop and Queue stay plain.
+            button = with_send_metal(s, button, true, p.dark);
+        } else {
+            crate::look::send_metal::forget();
         }
 
         let id = teammate.id.clone();
-        let pane = s.ledger.as_ref().filter(|pane| pane.conversation.conversation_id == conversation.conversation_id);
+        let pane = target.ledger;
         let tip = pane.and_then(|pane| pane.snapshot.turn_metas.iter().find(|m| m.mission_id == pane.snapshot.tip));
         let running = pane.is_some_and(|pane| pane.snapshot.running);
-        let picked = (!running).then(|| s.picks.get(&id)).flatten();
+        let picked = (!running).then(|| target.pick(s)).flatten();
         let agents = s.models.get(&id);
         // Composer.tsx names the running route, the next pick, or the opened conversation’s route.
         let runtime = picked.and_then(|p| p.runtime.as_deref())
@@ -356,7 +416,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         let levels = reading.as_ref().map_or(&[][..], |r| r.levels.as_slice());
         let default = reading.as_ref().and_then(|r| r.default_effort.as_deref());
         let shown_effort = locust_core::run_effort::run_effort(runtime, model, levels, default, effort);
-        let active_account = account_on_route(s, teammate, conversation, runtime, picked);
+        let active_account = account_on_route(s, &target, runtime, picked);
         let (model_name, chip_is_free) = composer_model_name(
             runtime, model, family.as_ref(), model_chip_name(model, current), resolved_id,
             default_model_name.as_deref(), shown_effort.as_deref(), active_account.is_some(),
@@ -395,9 +455,11 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         };
         let mut chip = crate::look::controls::composer_route_chip(
             &l, mark, &label, runtime_word, model_word, chip_is_free && !no_agent,
-            effort_text.as_deref().filter(|_| !no_agent), narrow,
+            effort_text.as_deref().filter(|_| !no_agent), narrow, s.chip_hover,
+            no_agent || (model == locust_core::models::ACCOUNT_DEFAULT && runtime_word.is_none()),
         )
             .key("model-chip")
+            .expanded(s.model_menu.as_deref() == Some(id.as_str()))
             .on_hover_change(|s: &mut State, over, _| {
                 s.chip_hover = over;
                 if over {
@@ -453,7 +515,9 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             );
         }
 
-        let mut composer_stack = col().key("composer-column").w_full().gap(8.0).px(24.0).pb(24.0);
+        // shell.css:8624–8625 and tokens.css:577–578: keep the clear 12px above the
+        // composer as well as the 16px under the chip row.
+        let mut composer_stack = col().key("composer-column").w_full().gap(8.0).px(24.0).pt(12.0).pb(16.0);
 
         composer_stack = composer_stack.children(crate::voice_panel::notices(s, p));
         if let Some(question) = crate::folder_confirmation::view(s, p) {
@@ -637,7 +701,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             let key = front.key.clone();
             let count = composer::queued_in(&s.queue_rows, Some(&key)).len();
             let verdict = composer::queued_verdict(composer::VerdictInput {
-                running: turn_running(s),
+                running: composer_running(s),
                 phase: Some(queue_phase(s)),
                 on_screen: true,
                 restored: front.restored,
@@ -661,7 +725,26 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 )
                 .child(text(note).font(type_::LABEL).color(p.muted));
             let mut actions = row().gap(8.0);
-            if turn_running(s) {
+            // Where the run takes it at its next step, Send now gives it there without stopping it, first; Stop and
+            // send now stays beside it (Composer.tsx@3dd0bca:1949-1961).
+            if composer_running(s) && !s.steering.is_pending() && steerable_now(s).is_some() {
+                let look = crate::look::controls::Look::new(p.dark);
+                let send_now = el()
+                    .key("queued-steer-now")
+                    .padding(6.0)
+                    .child(text(composer::SEND_NOW_LABEL).font(type_::LABEL).color(p.text))
+                    .on_press(|s: &mut State| {
+                        steer_queued_now(s);
+                    });
+                actions = actions.child(super::hover::tip(
+                    s,
+                    &look,
+                    "queued-steer-now-tip",
+                    &composer::steer_now_title(&working_name(s)),
+                    send_now,
+                ));
+            }
+            if composer_running(s) {
                 actions = actions.child(
                     el().padding(6.0)
                         .child(
@@ -708,8 +791,40 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 );
             strip = strip.child(actions);
             composer_stack = composer_stack.child(strip);
-        } else if s.off_the_queue {
-            let note = if turn_running(s) {
+        }
+        // An app's message (app_queue.rs): it goes on its own when the turn finishes; the person may drop it
+        // (Composer.tsx@3dd0bca:1997-2015).
+        for queued in app_queued_here(s) {
+            let id = queued.id.clone();
+            let note = composer::app_queued_note(None, queued.held.as_deref(), &working_name(s));
+            composer_stack = composer_stack.child(
+                col()
+                    .key(format!("app-queued-{}", queued.id))
+                    .w_full()
+                    .gap(6.0)
+                    .padding(10.0)
+                    .radius(9.0)
+                    .fill(p.raised)
+                    .border(1.0, p.hairline)
+                    .child(text(queued.text.clone()).font(type_::BODY).color(p.text).w_full().wrap())
+                    .child(
+                        row()
+                            .gap(8.0)
+                            .child(text(note).font(type_::LABEL).color(p.muted).grow(1.0).shrink().min_w(0.0).wrap())
+                            .child(
+                                el().key(format!("app-queued-discard-{}", queued.id))
+                                    .padding(6.0)
+                                    .label(composer::DISCARD_APP_QUEUED_LABEL)
+                                    .child(text(composer::DISCARD_LABEL).font(type_::LABEL).color(p.text))
+                                    .on_press(move |s: &mut State| {
+                                        discard_app_queued(s, &id);
+                                    }),
+                            ),
+                    ),
+            );
+        }
+        if queue_front(s).is_none() && s.off_the_queue {
+            let note = if composer_running(s) {
                 format!(
                     "Off the queue while you edit — Enter queues it again for when {} finishes",
                     working_name(s)
@@ -839,8 +954,9 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                             .on_press(move |s: &mut State| {
                                 s.dropped_problem = None;
                                 if !on_teammate {
-                                    s.picks.insert(
-                                        switch_id.clone(),
+                                    pick_composer_model(
+                                        s,
+                                        &switch_id,
                                         TurnPick {
                                             runtime: Some("opencode".into()),
                                             model: next_model.clone(),
@@ -956,29 +1072,19 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
 
         // The box, then the chips under it: the mode and the folder on the left, the model on the right (Electron's
         // `.lc-composer__box` and its footer row).
-        let mode_runtime = s
-            .picks
-            .get(&teammate.id)
-            .and_then(|pk| pk.runtime.as_deref())
+        let mode_runtime = target.pick(s)
+            .and_then(|pick| pick.runtime.as_deref())
             .or(teammate.runtime.as_deref())
             .unwrap_or("codex");
-        // The mode these turns run in, as Electron's composer is handed it (composer_mode.rs `mode_shown`): the one
-        // chosen here, else the mode the open conversation's newest turn recorded, else the teammate's own, else
-        // App.tsx's first mode; never one the route's agent cannot run.
-        let recorded_mode = s
-            .ledger
-            .as_ref()
-            .filter(|pane| pane.header.id == teammate.id)
-            .and_then(|pane| pane.snapshot.turn_metas.last())
-            .and_then(|turn| turn.mode.as_deref());
-        let mode_now = locust_core::composer_mode::mode_shown(s.composer_mode.as_deref(), recorded_mode, &teammate.runs_in, mode_runtime);
+        let mode_now = target.mode(s, mode_runtime);
         let mode_word = locust_core::mode_facts::fact(&mode_now).chip;
         let has_connectors = s.connectors.connectors.as_ref().is_some_and(|c| !c.is_empty());
         let mode_tip = locust_core::mode_facts::connectors_note(mode_runtime, &mode_now, has_connectors)
             .unwrap_or_else(|| "Permission mode".to_owned());
         // Where the turn runs: the conversation's own folder once it has one (native::resolve_run_folder), else where
         // native::folder_for starts a new one: the teammate's own folder, else the one Locust has open.
-        let (chosen, for_new) = conversation_folders(s, Some(&teammate));
+        let (recorded_folder, for_new) = conversation_folders(s, Some(teammate));
+        let chosen = if target.conversation.is_some() { recorded_folder } else { for_new.clone() };
         let (run_folder, refusal) = chip_folder(&chosen);
         let folder = run_folder.as_deref();
         // KNOWN-DIFFERENCES (Big Brother, 2 Dec): when the conversation runs elsewhere than a new one would start, the
@@ -986,30 +1092,32 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         let new_folder = chip_folder(&for_new).0.filter(|new| Some(new.as_str()) != folder);
         let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).ok();
         let system = std::env::var("SystemRoot").ok();
-        let mode_btn = crate::look::controls::composer_chip(&l, None, mode_word, true)
+        let mode_btn = crate::look::controls::composer_footer_chip(&l, None, mode_word, true, 6.0, s.mode_chip_hover)
             .key("mode-chip")
+            .expanded(s.mode_menu)
+            .on_hover_change(|s: &mut State, over, _| s.mode_chip_hover = over)
             .role("button")
             .label(format!("Mode: {}", locust_core::mode_facts::fact(&mode_now).name))
             .on_press(|s: &mut State| {
                 s.mode_menu = !s.mode_menu;
                 s.reference_menu = false;
             });
-        let footer = row()
-            .w_full()
-            .center_y()
-            .gap(10.0)
-            .px(6.0)
-            // Composer.tsx `lc-composer__under`: the chat mode first, then the permission mode, then the folder.
-            .child(crate::compare_view::composer_mode_chip(s, &l))
-            .child(crate::hover::tip(s, &l, "mode-chip-tip", &mode_tip, el().child(mode_btn)))
-            .child(
-                folder_chip(&l, folder, home.as_deref(), cfg!(windows), system.as_deref(), refusal.as_deref(), new_folder.as_deref())
-                    .on_press(|s: &mut State| s.reference_menu = !s.reference_menu),
-            )
-            .child(rune::spacer())
-            // ContextRing.tsx: how full the model's context is, a ring just before the model chip.
-            .children(context_ring::control(s, p))
-            .child(chip);
+        // shell.css:25125–25140: the under-box row has 8px side insets and two groups with 2px between controls.
+        let footer = row().key("composer-footer").w_full().center_y().justify_between().gap(8.0).px(8.0)
+            .child(row().center_y().min_w(0.0).shrink().gap(2.0)
+                .child(crate::compare_view::composer_mode_chip(s, &l))
+                .child(crate::hover::tip(s, &l, "mode-chip-tip", &mode_tip, el().child(mode_btn)))
+                .child(
+                    folder_chip(&l, folder, home.as_deref(), cfg!(windows), system.as_deref(), refusal.as_deref(),
+                        new_folder.as_deref(), s.folder_chip_hover)
+                        .expanded(s.reference_menu)
+                        .on_hover_change(|s: &mut State, over, _| s.folder_chip_hover = over)
+                        .on_press(|s: &mut State| s.reference_menu = !s.reference_menu),
+                ))
+            .child(row().center_y().min_w(0.0).gap(2.0)
+                // ContextRing.tsx: how full the model's context is, a ring just before the model chip.
+                .children(context_ring::control(s, p).map(|ring| row().pr(l.t.px("space-2")).child(ring)))
+                .child(chip));
         if let Some(chips) = crate::reference_chips::view(s, &l, teammate) {
             composer_stack = composer_stack.child(chips);
         }
@@ -1034,9 +1142,10 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         composer_stack = composer_stack
             .children(crate::update_banner::view(s, p))
             .children(crate::handoff_divider::composer_omissions(s, teammate, p))
-            .children(crate::edit_message::line(s, p))
+            .children(target.ledger.and_then(|_| crate::edit_message::line(s, p)))
             .child(
-                crate::look::controls::composer_box(&l).key("composer-box")
+                // shell.css:25131: four pixels from the box to the row of quiet controls.
+                col().w_full().gap(4.0).child(crate::window_glass::liquid_composer(s, p.dark, crate::look::controls::composer_box(&l)).key("composer-box")
                     // The + in a slot as tall as the send, so on the last line both share the line's centre.
                     .child(row().h(crate::look::controls::SEND_SIZE).center_y().child(plus_seat(s, &l)))
                     .child(composer)
@@ -1044,18 +1153,19 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                         row().key("composer-voice-send").gap(12.0).center_y()
                             .children(crate::voice_panel::controls(s, p))
                             .child(button),
-                    ),
-            )
-            .child(footer);
-        // The footer's menus open above the box, where the model picker does, taking their room from the thread: the
-        // box never moves (Electron's menus open upward from their chip).
+                    ))
+                    .child(footer),
+            );
         overlays.extend(crate::reference_chips::folder_menu(s, &l));
         if s.mode_menu {
             overlays.push(mode_menu(s, &l, teammate, &mode_now));
         }
         if let Some(menu) = context_ring::menu(s, p) {
-            // Over the ring, at the foot's right (ContextRingMenu opens upward from its ring).
-            picker = picker.child(row().w_full().px(6.0).justify_end().child(menu));
+            // Composer.tsx:2721–2751 nests this under the ring's anchor. shell.css:13369–13373,
+            // 13389–13400,18270–18275: right edges meet, with space-4 above the ring, out of flow.
+            composer_stack = composer_stack.child(
+                menu.anchored_fit("context-ring", rune::Side::Top, rune::Align::End, l.t.px("space-4")),
+            );
         }
         if let Some(cmenu) = crate::compare_view::composer_mode_menu(s, &l) {
             picker = picker.child(row().w_full().px(6.0).child(cmenu));
@@ -1066,7 +1176,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
 
         // Home sits above the message box, which stays at the window's foot (Electron: FirstLaunch in App's thread
         // column, the composer under it). Drawing Home in place of the whole column left no message box (live hour).
-        if s.home.home_open {
+        if crate::pages::is(s, crate::pages::Page::Home) {
             return col()
                 .grow(1.0)
                 .shrink()
@@ -1080,15 +1190,17 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .grow(1.0)
             .shrink()
             .h_full()
-            .child(
-                // The thread's head: the teammate's initial (faces come in C4), name and role, the agent's mark and
-                // model under them, and the conversation's actions at the right.
+            // App.tsx:10088-10144: the start screen takes the whole workroom, with no header; its browser and
+            // terminal buttons move to the title bar (main.rs, TitleBar.tsx:36-38).
+            .children((!start_screen_shown(s)).then(||
+                // Workroom header box: Electron shell.css:569–579; --lc-space-5 is 12px (tokens.css:577).
                 row()
+                    .key("thread-header")
                     .w_full()
-                    .h(88.0)
-                    .px(24.0)
-                    .pt(28.0)
+                    .h(60.0)
+                    .px(20.0)
                     .gap(12.0)
+                    .fill(l.c("bg-chrome"))
                     .center_y()
                     .window_drag()
                     .border_sides([0.0, 0.0, 1.0, 0.0], p.hairline)
@@ -1099,75 +1211,13 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                         crate::look::faces::face(s.image_cache.as_deref(), LEDGER_TARGET, "", Some(&plain), 32.0, s.settings_panel.settings.terminal_faces, &l)
                             .key("thread-header-plain-face")
                     } else {
-                        crate::look::faces::face(s.image_cache.as_deref(), &teammate.id, &teammate.name, s.looks.get(&teammate.id), 36.0, s.settings_panel.settings.terminal_faces, &l)
+                        // App.tsx:10166–10169 uses botSizes.ts's workroomHeader (40px).
+                        crate::look::faces::face(s.image_cache.as_deref(), &teammate.id, &teammate.name, s.looks.get(&teammate.id), 40.0, s.settings_panel.settings.terminal_faces, &l)
+                            .key("thread-header-face")
                     })
-                    .child(
-                        col()
-                            .gap(3.0)
-                            .grow(1.0)
-                            .shrink()
-                            .child(
-                                row()
-                                    .gap(8.0)
-                                    .center_y()
-                                    .child(text(header_name(s, teammate)).font(rune::TextStyle::new(15.0, 600.0)).color(l.c("text-name")).key("thread-header-name"))
-                                    // A conversation no teammate owns has no role to say (App.tsx
-                                    // `missionOwner === undefined ? '' : roleLabelOf(missionOwner)`).
-                                    .children((teammate.id != LEDGER_TARGET).then(|| text(teammate.role.clone()).font(rune::TextStyle::new(12.5, 400.0)).color(l.c("text-muted")).truncate().shrink())),
-                            )
-                            .child({
-                                let mut line = row().gap(5.0).center_y();
-                                if let Some(mark) = crate::look::controls::agent_mark(&l, teammate.runtime.as_deref().unwrap_or("codex"), 11.0, l.c("text-muted")) {
-                                    line = line.child(mark);
-                                }
-                                let header_cost = locust_core::benchmark::header_cost_tail(
-                                    s.ledger.as_ref().and_then(|ledger| ledger.snapshot.cost.as_ref()),
-                                    turn_running(s),
-                                );
-                                // The runtime, then the mission strip: the model by the chip's name and the phase only when it
-                                // is news; no id, no `Mission ·`, no permission prose (mission_strip.rs, THREE-PLACEMENTS).
-                                // A routine's step says which one it is on, in place of "running" (App.tsx
-                                // `routineStepPhrase(liveRun.startedBy, routines) ?? 'running'`).
-                                let step_phrase = s.ledger.as_ref().and_then(|ledger| ledger.snapshot.turn_metas.last()).and_then(|run| {
-                                    crate::conversation_list::routine_step_phrase(
-                                        run.started_by_kind.as_deref(),
-                                        run.started_by_routine.as_deref(),
-                                        run.started_by_step,
-                                        &s.org.routines,
-                                    )
-                                });
-                                let phase = if turn_running(s) {
-                                    step_phrase.as_deref().unwrap_or("running")
-                                } else if s.ledger.as_ref().is_some_and(|ledger| ledger.snapshot.failed) {
-                                    "failed"
-                                } else {
-                                    "completed"
-                                };
-                                let strip = locust_core::mission_strip::mission_strip(
-                                    teammate.runtime.as_deref().unwrap_or(""),
-                                    teammate.model.as_deref(),
-                                    phase,
-                                    &header_cost,
-                                );
-                                let runtime_word = teammate.runtime.as_deref().map(engine::runtime_name).unwrap_or("Agent");
-                                let in_locust = (s.engine == Some(Kind::Native) && !native::supported(teammate)).then_some("runs in Locust for now");
-                                let route_words = [Some(runtime_word), (!strip.is_empty()).then_some(strip.as_str()), in_locust]
-                                    .into_iter()
-                                    .flatten()
-                                    .collect::<Vec<_>>()
-                                    .join(" · ");
-                                line.child(
-                                    text(route_words)
-                                        .key("thread-header-route")
-                                        .font(rune::TextStyle::new(12.0, 400.0))
-                                        .color(l.c("text-muted"))
-                                        .truncate()
-                                        .shrink(),
-                                )
-                            }),
-                    )
-                    .child(actions),
-            )
+                    .child(conversation_header_identity(s, teammate, &l, cx))
+                    .child(actions)
+            ))
             .children(crate::exchange_strip::view(s, p))
             .child(transcript_box)
             .child(terminal_panel::commands(s, p))
@@ -1233,7 +1283,7 @@ pub(super) fn model_picker(
         r.role("button")
     };
     // RoutePicker.tsx lists the routes and nothing before them: the teammate's own model is its row in its group.
-    let picked = if for_team { None } else { s.picks.get(id) };
+    let picked = (!for_team).then(|| composer_pick_for(s, id)).flatten();
     let needle = route_search_text(&s.model_query.text);
     let searching = !needle.is_empty();
     let policy = locust_core::org_policy::current();
@@ -1478,21 +1528,24 @@ pub(super) fn model_picker(
     // The levels the chosen model takes, at the foot.
     let levels: Vec<String> = agents
         .iter()
+        .filter(|a| a.runtime == active_runtime)
         .flat_map(|a| a.models.iter())
         .find(|m| m.id == model)
         .map(|m| m.efforts.clone())
-        .or_else(|| current.and_then(|a| a.models.iter().find(|m| Some(m.id.as_str()) == a.model.as_deref())).map(|m| m.efforts.clone()))
+        .or_else(|| current.filter(|a| a.runtime == active_runtime)
+            .and_then(|a| a.models.iter().find(|m| Some(m.id.as_str()) == a.model.as_deref()))
+            .map(|m| m.efforts.clone()))
         .unwrap_or_default();
     // Claude Code's effort control (EffortSlider in the RoutePicker's effort slot), on the level shown or its default.
     let mut foot = row().w_full().gap(6.0).center_y();
     if !levels.is_empty() && !for_team {
         let (key, pick_model) = (id.to_owned(), model.to_owned());
-        let pick_runtime = s.picks.get(id).and_then(|p| p.runtime.clone());
-        let pick_account = s.picks.get(id).and_then(|p| p.account.clone());
+        let pick_runtime = picked.and_then(|p| p.runtime.clone());
+        let pick_account = picked.and_then(|p| p.account.clone());
         let pick: crate::effort_slider::PickLevel = std::rc::Rc::new(move |s: &mut State, level: String| {
             apply_model_pick(s, &key, TurnPick { model: pick_model.clone(), effort: Some(level), runtime: pick_runtime.clone(), account: pick_account.clone() }, for_team);
         });
-        let shown_runtime = s.picks.get(id).and_then(|p| p.runtime.as_deref()).or(teammate.runtime.as_deref()).unwrap_or(active_runtime);
+        let shown_runtime = picked.and_then(|p| p.runtime.as_deref()).or(teammate.runtime.as_deref()).unwrap_or(active_runtime);
         let shown_effort = locust_core::run_effort::run_effort(shown_runtime, model, &levels, None, effort);
         foot = foot.child(crate::effort_slider::effort_panel(s, l, &levels, shown_effort.as_deref(), shown_runtime, pick));
     }
@@ -1537,7 +1590,7 @@ fn apply_model_pick(s: &mut State, target: &str, pick: TurnPick, for_team: bool)
     if for_team {
         crate::people_panel::pick_model(s, pick);
     } else {
-        s.picks.insert(target.to_owned(), pick);
+        pick_composer_model(s, target, pick);
     }
 }
 
@@ -1761,8 +1814,7 @@ fn mode_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate, cu
 
 /// The agent the mode menu reads its modes for: the one picked for this turn, else the teammate's.
 fn mode_menu_runtime(s: &State, teammate: &Teammate) -> String {
-    s.picks
-        .get(&teammate.id)
+    composer_pick_for(s, &teammate.id)
         .and_then(|p| p.runtime.clone())
         .or_else(|| teammate.runtime.clone())
         .unwrap_or_else(|| "codex".into())
@@ -1773,7 +1825,7 @@ fn choose_mode(s: &mut State, mode: &str) {
     if mode == "auto" {
         enable_auto_mode(s);
     }
-    s.composer_mode = Some(mode.to_owned());
+    pick_composer_mode(s, mode.to_owned());
     s.mode_menu = false;
 }
 
@@ -1787,8 +1839,8 @@ pub(super) fn mode_menu_digit(s: &mut State, event: &KeyEvent) -> bool {
     let Key::Text(typed) = &event.key else { return false };
     let held = Held { ctrl: event.mods.ctrl, meta: event.mods.cmd, alt: event.mods.alt, shift: event.mods.shift };
     let Some(nth) = menu_row_from_digit(typed, held, false) else { return false };
-    let Some(teammate) = selected_conversation(s).map(|(t, _)| t.clone()) else { return false };
-    let runtime = mode_menu_runtime(s, &teammate);
+    let Some(teammate) = composer_target(s).map(|target| target.teammate) else { return false };
+    let runtime = mode_menu_runtime(s, teammate);
     let policy = locust_core::org_policy::current();
     let Some(mode) = locust_core::mode_facts::MODE_FACTS
         .iter()
@@ -1841,6 +1893,69 @@ pub(super) const THREAD_MAX: f32 = 840.0 + 48.0;
 
 fn column(inner: El, width: f32) -> El {
     row().w_full().justify_center().child(inner.max_w(width + 48.0))
+}
+
+/// The workroom's recorded runtime sits beside the name, its model below
+/// (Electron App.tsx:10255–10358; shell.css:610–679).
+fn conversation_header_identity(s: &State, teammate: &Teammate, l: &crate::look::controls::Look, cx: Option<&Cx<State>>) -> El {
+    let snapshot = s.ledger.as_ref().map(|pane| &pane.snapshot);
+    let tip = snapshot.and_then(|snap| snap.turn_metas.last());
+    let recorded = tip.filter(|meta| !meta.runtime.is_empty());
+    let runtime = recorded.map(|meta| meta.runtime.as_str()).or(teammate.runtime.as_deref()).unwrap_or("codex");
+    let model = match recorded {
+        Some(meta) => Some(meta.model.as_str()),
+        None => teammate.model.as_deref(),
+    };
+    let own = model.is_some_and(locust_core::teammate_tooltip::is_own_route);
+    let phase = if turn_running(s) {
+        tip.and_then(|run| crate::conversation_list::routine_step_phrase(
+            run.started_by_kind.as_deref(), run.started_by_routine.as_deref(), run.started_by_step, &s.org.routines,
+        )).unwrap_or_else(|| "running".into())
+    } else if snapshot.is_some_and(|snap| snap.failed) {
+        "failed".into()
+    } else if snapshot.is_some_and(|snap| snap.interrupted) {
+        "interrupted".into()
+    } else if snapshot.is_some_and(|snap| matches!(snap.run_end, Some(ledger::RunEnd::Cancelled))) {
+        "cancelled".into()
+    } else {
+        "completed".into()
+    };
+    let cost = locust_core::benchmark::header_cost_tail(snapshot.and_then(|s| s.cost.as_ref()), turn_running(s));
+    let earned = model.and_then(|id| s.resolved_model_names.get(&format!("{runtime}:{id}"))).map(String::as_str);
+    let model_line = match earned {
+        Some(earned) => locust_core::mission_strip::mission_strip_earned(runtime, model, &phase, &cost, Some(earned)),
+        None => locust_core::mission_strip::mission_strip(runtime, model, &phase, &cost),
+    };
+    // The CSS container is the workroom's content box (its 20px left and right padding is outside).
+    let narrow = cx.and_then(|cx| cx.layout_with("thread-header", |r| r[2] - 40.0 <= 560.0)).unwrap_or(false);
+    let muted = l.c("text-muted");
+    let name = text(header_name(s, teammate))
+        .font(rune::TextStyle { weight: 500.0, ..type_::TEAMMATE_NAME }).color(l.c("text-name"))
+        .min_w(0.0).max_w_frac(if narrow { 1.0 } else { 0.6 }).truncate().key("thread-header-name");
+    let mut title = row().key("thread-header-titleline").w_full().items_end().gap(l.t.px("space-4")).child(name);
+    if !narrow {
+        // App.tsx:10179-10192: one `.lc-workroom__role` span, the role and separator, the runtime's mark inline
+        // (RuntimeMark.tsx and shell.css:409-421: 12px and 0.42em on its right), then the runtime's name.
+        let prefix = if teammate.id != LEDGER_TARGET { format!("{} · ", teammate.role) } else { String::new() };
+        let words = if own { "Your model" } else if runtime == "acp" { "Your own agent" }
+            else if runtime == "gemini" { "Gemini CLI" } else { locust_core::failure_words::runtime_display_name(runtime) };
+        let mut line = text(format!("{prefix}{words}")).key("thread-header-role").font(type_::BODY).color(muted)
+            .truncate().shrink().min_w(0.0);
+        if !own && let Some(mark) = crate::look::controls::mark_drawn(runtime, false) {
+            // Claude's mark keeps its own orange; every other mark takes the words' colour (controls::runtime_mark).
+            let colour = if runtime == "claude" { l.c("mark-claude") } else { muted };
+            line = line.inline_icon(prefix.len(),
+                rune::InlineIcon::glyph(mark).size(12.0).gap(0.42 * type_::BODY.size).color(colour));
+        }
+        title = title.child(line);
+    }
+    col().key("thread-header-who").grow(1.0).min_w(0.0).shrink().child(title).child(
+        row().key("thread-header-mission").w_full().children((!model_line.is_empty()).then(|| {
+            // An empty div has no CSS line box (App.tsx:10339–10358);
+            // an empty Rune text element would still take a line.
+            text(model_line).key("thread-header-route").font(type_::BODY).color(muted).truncate().shrink()
+        }))
+    )
 }
 
 /// What the conversation's header is called (App.tsx `missionOwner?.name ?? shownConversationTitle ?? missionTitle(...)`):
@@ -2066,7 +2181,7 @@ pub(crate) fn chip_folder(choice: &native::RunFolder) -> (Option<String>, Option
     (folder, choice.refusal())
 }
 
-/// Settings folders retain the ordinary chip treatment; the hover explains why.
+/// The composer folder stays quiet; the hover description explains where the turn runs.
 fn folder_chip(
     l: &crate::look::controls::Look,
     folder: Option<&str>,
@@ -2075,6 +2190,7 @@ fn folder_chip(
     system: Option<&str>,
     refusal: Option<&str>,
     new_folder: Option<&str>,
+    hovered: bool,
 ) -> El {
     let word = folder
         .map(locust_core::folders::folder_name)
@@ -2086,22 +2202,28 @@ fn folder_chip(
         (None, Some(new_folder)) => locust_core::thread_view::conversation_folder_help(folder.unwrap_or_default(), new_folder),
         (None, None) => locust_core::thread_view::folder_help(folder, home, windows, system),
     };
-    crate::look::controls::composer_chip(
+    crate::look::controls::composer_footer_chip(
         l,
         Some(crate::look::controls::glyph(
             l,
             &crate::look::icons::FOLDER,
             13.0,
-            Some(l.c("text-muted")),
+            Some(crate::look::controls::composer_footer_ink(l, hovered)),
         )),
         &word,
         false,
+        6.0, // The later .lc-control (shell.css:9106) overrides the folder rule at :3470.
+        hovered,
     )
     .key("folder-chip")
     .max_w(260.0)
     .role("button")
     .help(help)
 }
+
+#[cfg(test)]
+#[path = "composer_footer_chip_tests.rs"]
+mod composer_footer_chip_tests;
 
 #[cfg(test)]
 mod renderer_folder_chip_tests {
@@ -2119,6 +2241,7 @@ mod renderer_folder_chip_tests {
                     None,
                     None,
                     None,
+                    false,
                 ))
             },
             (1000., 500.),
@@ -2260,6 +2383,10 @@ mod the_box_foot_reads_like_electrons_tests;
 mod account_on_chip_tests;
 
 #[cfg(test)]
+#[path = "first_send_drawn_tests.rs"]
+mod first_send_drawn_tests;
+
+#[cfg(test)]
 #[path = "composer_box_layout_tests.rs"]
 mod composer_box_layout_tests;
 
@@ -2304,3 +2431,83 @@ mod composer_send_controls_tests;
 #[cfg(test)]
 #[path = "running_thread_stop_tests.rs"]
 mod running_thread_stop_tests;
+
+#[cfg(test)]
+#[path = "thread_header_geometry_tests.rs"]
+mod thread_header_geometry_tests;
+
+#[cfg(test)]
+#[path = "composer_accessibility_tests.rs"]
+mod composer_accessibility_tests;
+
+/// The send button on its metal (`MetalSend`): metal-fx's own frames behind it (look/send_metal.rs), still at rest and
+/// moving while the pointer or keyboard focus is on a Send that can be pressed, or always when Settings > Send button >
+/// When it moves is "Always on"; "Off" leaves the button as it is. Empty, the frame's disc is the button's ground and the
+/// button gives up its own fill. `ready`: the button keeps its solid fill over the whole disc, as Electron's
+/// `.lc-send:not(:disabled)` rule wins over metal-fx's (Big Brother's render, 4 Dec): the ring is hidden, the halo shows.
+fn with_send_metal(s: &State, button: El, ready: bool, dark: bool) -> El {
+    let settings = &s.settings_panel.settings;
+    let Some(metal) = crate::look::send_metal::ring(&settings.metal, &settings.metal_strength, dark, ready) else {
+        crate::look::send_metal::forget();
+        return button;
+    };
+    let size = crate::look::controls::SEND_SIZE;
+    let button = if ready { button } else { button.fill(rune::Color::TRANSPARENT).border(0.0, rune::Color::TRANSPARENT) };
+    // metal-fx 2.0.10's circle ground under the transparent button (dist/index.es.js:2392-2405; shell.css:26182-26189):
+    // the baked frame covers it pixel for pixel, but it is the layer Electron's tree has there.
+    let ground = if dark { rune::color::hex("#272727").expect("metal-fx dark ground") } else { rune::Color::WHITE };
+    row().key("send-metal-host").w(size).h(size).radius(size / 2.0).fill(ground)
+        .on_hover_change(|s: &mut State, inside: bool, _tx: &mut Tx| s.send_metal_awake = inside)
+        .on_focus_change(|s: &mut State, within: bool, _tx: &mut Tx| s.send_metal_focused = within)
+        .child(metal)
+        .child(button)
+}
+
+#[cfg(test)]
+#[path = "recorded_header_tests.rs"]
+mod recorded_header_tests;
+
+#[cfg(test)]
+#[path = "agy_picker_effort_tests.rs"]
+mod agy_picker_effort_tests;
+
+#[cfg(test)]
+#[path = "thread_scroll_thumb_tests.rs"]
+mod thread_scroll_thumb_tests;
+
+#[cfg(test)]
+mod home_composer_tests {
+    use super::*;
+
+    // case: App.tsx composerRouteFor reads a fresh pick on Home independently of followRouteOf
+    #[test]
+    fn the_home_model_chip_reads_its_own_pick_and_the_teammates_saved_route() {
+        let mut s = State::default();
+        scenes::team_scene(&mut s);
+        scenes::seed_picture_agents(&mut s);
+        s.selected = 2;
+        s.picks.insert("scout".into(), TurnPick {
+            model: "gemini-4-neon".into(), effort: Some("medium".into()), runtime: Some("cursor".into()), account: None,
+        });
+        pages::show(&mut s, pages::Page::Home);
+        assert!(composer_placeholder(&s).contains("Scout"));
+        let mut rt = rune::Runtime::new(s, view, (1215.0, 800.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        let chip = |rt: &rune::Runtime<State>| {
+            rt.elements().into_iter().find(|el| el.key.as_deref() == Some("model-chip"))
+                .and_then(|el| el.label).expect("model chip")
+        };
+        let saved = chip(&rt);
+        assert!(saved.contains("DeepSeek") && !saved.contains("Neon"), "{saved}");
+        rt.update(|s, _| pick_composer_model(s, "scout", TurnPick {
+            model: "gpt-6.1-sol".into(), effort: None, runtime: Some("codex".into()), account: None,
+        }));
+        rt.frame(0.0);
+        let picked = chip(&rt);
+        assert!(picked.contains("Sol") && !picked.contains("DeepSeek"), "{picked}");
+        rt.update(|s, _| pages::show(s, pages::Page::Conversation));
+        rt.frame(0.0);
+        assert!(chip(&rt).contains("Neon"));
+    }
+
+}

@@ -5,7 +5,7 @@ use rune::{Env, Runtime};
 fn home(ready: bool, tube: &str, reduced: bool) -> Runtime<State> {
     let mut state = State::default();
     state.demo = true;
-    state.home.home_open = true;
+    crate::pages::show(&mut state, crate::pages::Page::Home);
     state.settings_panel.agents = ready.then(Vec::new);
     state.settings_panel.settings.tube = tube.into();
     state.reduced_motion.set(reduced);

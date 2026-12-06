@@ -49,7 +49,7 @@ fn resume(s: &mut State, mission: String, runtime: String) {
 
 // The card is a snapshot, not authority. A pane can change between its last paint and the next press.
 fn resume_current(s: &mut State, mission: &str, conversation: Option<&str>, runtime: &str, painted: &Offer) {
-    if s.engine != Some(Kind::Native) || s.home.home_open || s.home.board_open || s.home.boot_open {
+    if s.engine != Some(Kind::Native) || crate::pages::is(s, crate::pages::Page::Home) || crate::pages::is(s, crate::pages::Page::Board) || crate::pages::is(s, crate::pages::Page::Boot) {
         return;
     }
     let Some(pane) = &s.ledger else { return };

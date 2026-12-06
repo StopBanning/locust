@@ -732,11 +732,14 @@ pub fn check_folder(store: &Store, path: &str) -> Result<PathBuf, String> {
     check_app_folder(path, &known, &common_dir)
 }
 
-/// The door's `list_models` answer for this computer, for the window's own model picker on the native engine.
+/// This computer's policy-filtered model list, with levels for the Native window's picker.
 pub fn list_models_here(teammate: Option<&str>) -> Result<String, String> {
     let store = Store::local().map_err(|e| e.to_string())?;
-    let tools = Tools::new(Engine { store, settings: Arc::new(Mutex::new(Settings::default())), voice: false });
-    let said = tools.list_models(teammate);
+    list_models_for_picker(Engine { store, settings: Arc::new(Mutex::new(Settings::default())), voice: false }, teammate)
+}
+
+pub(crate) fn list_models_for_picker<L: crate::door_tools::Locust>(locust: L, teammate: Option<&str>) -> Result<String, String> {
+    let said = Tools::new(locust).list_picker_models(teammate);
     if said.is_error { Err(said.text) } else { Ok(said.text) }
 }
 
@@ -1435,7 +1438,7 @@ fn bridge_with_tools<W: Write + Send + 'static>(connection: &Path, input: impl B
             "initialize" => {
                 let asked = rpc["params"]["protocolVersion"].as_str().unwrap_or("");
                 let version = if ["2024-11-05", "2025-03-26", "2025-06-18"].contains(&asked) { asked } else { "2025-06-18" };
-                send(&out, json!({"jsonrpc": "2.0", "id": id, "result": {"protocolVersion": version, "capabilities": {"tools": {}}, "serverInfo": {"name": SERVER_NAME, "version": "1"}}}));
+                send(&out, json!({"jsonrpc": "2.0", "id": id, "result": {"protocolVersion": version, "capabilities": {"tools": {}}, "serverInfo": crate::build_info::mcp_server_info(SERVER_NAME, crate::build_info::version())}}));
             }
             "ping" => send(&out, json!({"jsonrpc": "2.0", "id": id, "result": {}})),
             "tools/list" => send(&out, json!({"jsonrpc": "2.0", "id": id, "result": {"tools": tools}})),

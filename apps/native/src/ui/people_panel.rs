@@ -2,7 +2,6 @@ use super::*;
 use serde_json::{Value, json};
 #[derive(Default)]
 pub(super) struct Panel {
-    pub open: bool,
     pub model_open: bool,
     pub route_changed: bool,
     pub month_job: Latest<Result<Vec<locust_core::usage::UsageTurn>, String>>,
@@ -23,7 +22,8 @@ pub(super) struct Panel {
     pub memories: Value,
     pub rules: Vec<crate::approval_rules::ApprovalRule>,
     rules_problem: Option<String>,
-    tried_rule: TextEdit,
+    rule_removals: RuleRemovals,
+    tried_rule: RuleTrial,
     pub confirming_remove_all: bool,
     /// Forget everything, pressed once: `Some("workspace")` for this folder, `Some("all")` for every memory (MemoryScreen
     /// confirmClear), asking before it forgets.
@@ -68,16 +68,28 @@ pub(super) struct Panel {
     pub about_said: Option<(String, bool)>,
     /// What a Custom teammate does, in its own words (NewTeammateDialog.tsx `roleTitle`).
     pub role_title: TextEdit,
+    /// The teammate whose waiting button is under the pointer: its Answer is underlined (shell.css:16737-16739).
+    answer_hover: Option<String>,
+    /// What adding a team from an image did, said on the Team screen under its header (App.tsx:8024-8054 `teamNotice`).
+    pub team_notice: Option<String>,
 }
+// Electron SavedApprovalRules.tsx:164–172 limits user edits on this field, not submitted commands elsewhere.
+struct RuleTrial(TextEdit);
+
+impl Default for RuleTrial {
+    fn default() -> Self {
+        Self(TextEdit::default().html_input_max_length(500))
+    }
+}
+
 fn field(value: &str) -> TextEdit {
     let mut edit = TextEdit::default();
     edit.replace_text(value);
     edit
 }
 pub(super) fn open(s: &mut State) {
-    crate::room_screen::close(s);
-    s.people_panel.tried_rule = TextEdit::default();
-    s.people_panel.open = true;
+    s.people_panel.tried_rule = RuleTrial::default();
+    crate::pages::show(s, crate::pages::Page::Team);
     s.people_panel.tidy_menu_open = false;
     reload(s);
     edit(s, None);
@@ -93,19 +105,14 @@ pub(super) fn open_team(s: &mut State) {
 
 /// Settings → Memory → Open memory (Screens.tsx onOpenMemory). Ctrl+5 remains a separate entry.
 pub(super) fn open_memory(s: &mut State) {
-    crate::pages::close_all(s);
+    crate::pages::show(s, crate::pages::Page::Conversation);
     open(s);
     s.people_panel.tab = 1;
     s.people_panel.memory_tab = true;
 }
 
 pub(super) fn open_new(s: &mut State) {
-    crate::room_screen::close(s);
-    s.home.home_open = false;
-    s.home.board_open = false;
-    s.settings_panel.open = false;
-    s.routines.open = false;
-    s.people_panel.open = true;
+    crate::pages::show(s, crate::pages::Page::Team);
     s.people_panel.tab = 0;
     s.people_panel.memory_tab = false;
     s.people_panel.tidy_menu_open = false;
@@ -114,12 +121,7 @@ pub(super) fn open_new(s: &mut State) {
     s.people_panel.removing = None;
 }
 pub(super) fn open_edit(s: &mut State, id: &str) {
-    crate::room_screen::close(s);
-    s.home.home_open = false;
-    s.home.board_open = false;
-    s.settings_panel.open = false;
-    s.routines.open = false;
-    s.people_panel.open = true;
+    crate::pages::show(s, crate::pages::Page::Team);
     s.people_panel.tab = 0;
     s.people_panel.memory_tab = false;
     s.people_panel.tidy_menu_open = false;
@@ -128,7 +130,7 @@ pub(super) fn open_edit(s: &mut State, id: &str) {
     s.people_panel.removing = None;
 }
 pub(super) fn poll(s: &mut State) -> bool {
-    let mut changed = false;
+    let mut changed = poll_rule_removals(s);
     // What a finished reply did to memory (memory-reader.ts `memory-changed`): the newest says the Memory screen's notice.
     for update in locust_core::native::take_memory_changes() {
         heard_memory_changed(s, &update);
@@ -141,7 +143,7 @@ pub(super) fn poll(s: &mut State) -> bool {
         }
         changed = true;
     }
-    if s.people_panel.open && s.people_panel.month_read.is_none_or(|at| at.elapsed() >= Duration::from_secs(30)) {
+    if crate::pages::is(s, crate::pages::Page::Team) && s.people_panel.month_read.is_none_or(|at| at.elapsed() >= Duration::from_secs(30)) {
         request_month(s);
     }
     changed
@@ -170,7 +172,7 @@ pub(super) fn heard_memory_changed(s: &mut State, changed: &locust_core::people:
     s.people_panel.memory_notice_waits = crate::memory_card::notice_waits(&update);
     // The screen reads memory again, so what changed is drawn with the notice.
     refresh_memories(s);
-    if s.people_panel.open {
+    if crate::pages::is(s, crate::pages::Page::Team) {
         reload(s);
     }
 }
@@ -595,7 +597,9 @@ fn save_and_interview(s: &mut State, tx: &mut Tx) {
         return;
     }
     s.people_panel.form_open = false;
-    s.people_panel.open = false;
+    if crate::pages::is(s, crate::pages::Page::Team) {
+        crate::pages::show(s, crate::pages::Page::Conversation);
+    }
     s.conversations.remove(&teammate_id);
     select_teammate(s, &teammate_id, tx);
     let Some(mate) = s.teammates.iter().find(|t| t.id == teammate_id).cloned() else {
@@ -700,25 +704,18 @@ fn tried_rule_sentence(
 
 fn try_saved_rule(panel: &Panel, p: &Palette) -> El {
     const LABEL: &str = "What would happen if a teammate asked to run:";
-    let command = &panel.tried_rule.text;
+    let command = &panel.tried_rule.0.text;
     let l = crate::look::controls::Look::new(p.dark);
     // .lc-ruletry inherits the pane's transparent settingcard and the input's own border (shell.css:10821,25775).
     let mut body = col().key("try-saved-rule").w_full().mt(4.0).gap(l.t.px("space-3"))
         .child(saved_rule_note(&l, LABEL))
-        .child(text_input(&panel.tried_rule, l.ty.control.mono())
+        .child(text_input(&panel.tried_rule.0, l.ty.control.mono())
             .key("try-saved-rule-command").label(LABEL).w_full().h(34.0).px(11.0)
             .radius(l.t.px("radius-button")).border(1.0, l.c("border-card")).border_layout()
             .fill(l.c("bg-raised")).color(l.c("text-primary"))
             .single_line().placeholder("npm run test -- --watch", p.muted)
-            .on_edit(|s: &mut State| &mut s.people_panel.tried_rule));
-    // Rune has no input maxLength. Do not give a verdict for a truncated command.
-    let too_long = command.encode_utf16().take(501).count() > 500;
-    let lines = if too_long {
-        body = body.child(text("Use 500 characters or fewer to try a saved rule.").color(p.muted).w_full().wrap());
-        Vec::new()
-    } else {
-        tried_rule_lines(command, &panel.rules)
-    };
+            .on_edit(|s: &mut State| &mut s.people_panel.tried_rule.0));
+    let lines = tried_rule_lines(command, &panel.rules);
     if !lines.is_empty() {
         let mut answers = col().key("try-saved-rule-answers").w_full().gap(4.0);
         for (place, verdict) in lines {
@@ -736,8 +733,98 @@ fn try_saved_rule(panel: &Panel, p: &Palette) -> El {
         .my(12.0))
 }
 
+type RuleList = Vec<crate::approval_rules::ApprovalRule>;
+type RuleMutation = Result<RuleList, String>;
+type RuleScope = (std::path::PathBuf, std::path::PathBuf);
+type RuleStore = crate::store::Store;
+#[cfg(test)]
+type FakeRuleRemove = std::sync::Arc<dyn Fn(&RuleStore, &str) -> RuleMutation + Send + Sync>;
+
+#[derive(Default)]
+struct RuleRemovals {
+    queue: std::collections::VecDeque<RuleRemoval>,
+    running: Option<(RuleRemoval, Latest<RuleMutation>)>,
+    // Reloading (including Remove all) invalidates a previously read snapshot.
+    revision: u64,
+    #[cfg(test)]
+    fake: Option<FakeRuleRemove>,
+}
+
+struct RuleRemoval {
+    store: RuleStore,
+    id: String,
+    revision: u64,
+}
+
+fn rule_scope(store: &RuleStore) -> (&std::path::Path, &std::path::Path) {
+    (store.root(), store.electron())
+}
+
+impl RuleRemovals {
+    fn pending(&self, (root, profile): (&std::path::Path, &std::path::Path), id: &str) -> bool {
+        self.running.iter().map(|(request, _)| request).chain(&self.queue)
+            .any(|request| request.id == id && rule_scope(&request.store) == (root, profile))
+    }
+}
+
+const REMOVE_RULE_FAILED: &str = "That rule could not be removed. It still answers cards; try again.";
+
+fn begin_rule_removal(s: &mut State, rendered: Option<&RuleScope>, id: &str) {
+    let settings = crate::pages::is(s, crate::pages::Page::Settings)
+        && crate::settings_panel::shown_page(s) == Some(crate::settings_pages::SettingsPageId::Teammates);
+    let people = crate::pages::is(s, crate::pages::Page::Team) && s.people_panel.tab == 2;
+    if !(settings || people) || !s.people_panel.rules.iter().any(|rule| rule.rule_id == id) {
+        return;
+    }
+    let (Some(store), Some((root, profile))) = (s.data.as_ref(), rendered) else { return };
+    let scope = rule_scope(store);
+    let panel = &mut s.people_panel;
+    if scope != (root.as_path(), profile.as_path()) || panel.rule_removals.pending(scope, id) {
+        return;
+    }
+    panel.rule_removals.queue.push_back(RuleRemoval {
+        store: store.clone(), id: id.to_owned(), revision: panel.rule_removals.revision,
+    });
+    start_rule_removal(panel);
+}
+
+fn start_rule_removal(panel: &mut Panel) {
+    let removals = &mut panel.rule_removals;
+    if removals.running.is_some() { return; }
+    let Some(request) = removals.queue.pop_front() else { return };
+    let work = panel.month_job.sibling();
+    #[cfg(test)]
+    let fake = removals.fake.clone();
+    work.request((request.store.clone(), request.id.clone()), move |(store, id)| {
+        #[cfg(test)]
+        if let Some(fake) = fake { return fake(&store, &id); }
+        crate::approval_rule_store::remove(&store, &id)?;
+        crate::approval_rule_store::list(&store)
+    });
+    removals.running = Some((request, work));
+}
+
+fn poll_rule_removals(s: &mut State) -> bool {
+    let panel = &mut s.people_panel;
+    if !panel.rule_removals.running.as_ref().is_some_and(|(_, work)| !work.is_pending()) { return false; }
+    let (finished, work) = panel.rule_removals.running.take().unwrap();
+    if s.data.as_ref().map(rule_scope) == Some(rule_scope(&finished.store)) {
+        match work.take() {
+            Some(Ok(rules)) if finished.revision == panel.rule_removals.revision => panel.rules = rules,
+            // An authoritative synchronous reload overtook this snapshot. A successful deletion
+            // can still remove its own row, but cannot bring back other deleted rules.
+            Some(Ok(_)) => panel.rules.retain(|rule| rule.rule_id != finished.id),
+            Some(Err(problem)) => panel.rules_problem = Some(problem),
+            None => panel.rules_problem = Some(REMOVE_RULE_FAILED.into()),
+        }
+    }
+    start_rule_removal(panel);
+    true
+}
+
 // SavedApprovalRules.tsx mounts in Settings > Teammates, not behind a second Open button.
 pub(super) fn reload_rules(s: &mut State) {
+    s.people_panel.rule_removals.revision = s.people_panel.rule_removals.revision.wrapping_add(1);
     let result = s.data.as_ref().ok_or(()).and_then(|store| {
         crate::approval_rule_store::list(store).map_err(|_| ())
     });
@@ -753,26 +840,12 @@ pub(super) fn reload_rules(s: &mut State) {
     }
 }
 
-fn remove_rule(s: &mut State, id: Option<&str>) {
-    let result = s.data.as_ref().ok_or(()).and_then(|store| {
-        match id {
-            Some(id) => crate::approval_rule_store::remove(store, id),
-            None => crate::approval_rule_store::remove_all(store).map(|_| ()),
-        }
-        .map_err(|_| ())
-    });
-    if id.is_none() {
-        s.people_panel.confirming_remove_all = false;
-    }
+fn remove_all_rules(s: &mut State) {
+    let result = s.data.as_ref().ok_or(()).and_then(|store| crate::approval_rule_store::remove_all(store).map_err(|_| ()));
+    s.people_panel.confirming_remove_all = false;
     match result {
-        Ok(()) => reload_rules(s),
-        Err(()) => {
-            s.people_panel.rules_problem = Some(if id.is_some() {
-                "That rule could not be removed. It still answers cards; try again."
-            } else {
-                "The rules could not be removed. They still answer cards; try again."
-            }.into());
-        }
+        Ok(_) => reload_rules(s),
+        Err(()) => s.people_panel.rules_problem = Some("The rules could not be removed. They still answer cards; try again.".into()),
     }
 }
 
@@ -818,6 +891,9 @@ pub(super) fn saved_approvals(s: &State, p: &Palette) -> El {
         let class_ink = l.c(if allow { "lime-text" } else { "red-text" });
         let class_words = if allow { "Allow" } else { "Never" };
         let id = rule.rule_id.clone();
+        let scope = s.data.as_ref().map(rule_scope);
+        let removing = scope.is_some_and(|scope| panel.rule_removals.pending(scope, &id));
+        let target = scope.map(|(root, profile)| (root.to_owned(), profile.to_owned()));
         let name = rule.teammate_id.as_deref().and_then(|id| {
             panel.team["teammates"].as_array()?.iter()
                 .find(|teammate| teammate["teammateId"].as_str() == Some(id))?["name"].as_str()
@@ -838,9 +914,14 @@ pub(super) fn saved_approvals(s: &State, p: &Palette) -> El {
                 saved_rule_note(&l, format!("{sentence}{uses}"))
                     .spans(vec![rune::Span::new(sentence.len(), sentence.len() + uses.len()).color(l.c("text-muted"))]),
             ))
-            .child(ghost_button(&l, rules::SAVED_APPROVALS_REMOVE).key(format!("rule-remove-{id}"))
-                .hover(l.c("hover-surface-strong")).hover_border(l.c("hover-border"))
-                .on_press(move |s: &mut State| remove_rule(s, Some(&id)))));
+            .child(if removing {
+                ghost_button(&l, "Removing…").key(format!("rule-remove-{id}"))
+                    .focusable(false).disabled(true)
+            } else {
+                ghost_button(&l, rules::SAVED_APPROVALS_REMOVE).key(format!("rule-remove-{id}"))
+                    .hover(l.c("hover-surface-strong")).hover_border(l.c("hover-border"))
+                    .on_press(move |s: &mut State| begin_rule_removal(s, target.as_ref(), &id))
+            }));
     }
     let controls = saved_rule_row(&l, false).key("saved-approval-remove-all").mt(l.t.px("space-4"));
     let controls = if panel.confirming_remove_all {
@@ -853,7 +934,7 @@ pub(super) fn saved_approvals(s: &State, p: &Palette) -> El {
         controls
             .child(col().grow(1.0).shrink().min_w(0.0).child(saved_rule_note(&l, confirm)))
             .child(deny_button(&l, rules::SAVED_APPROVALS_REMOVE_ALL).key("confirm-remove-all-rules")
-                .on_press(|s: &mut State| remove_rule(s, None)))
+                .on_press(remove_all_rules))
             .child(ghost_button(&l, rules::SAVED_APPROVALS_KEEP_THEM).key("keep-saved-rules")
                 .on_press(|s: &mut State| s.people_panel.confirming_remove_all = false))
     } else {
@@ -868,11 +949,19 @@ pub(super) fn saved_approvals(s: &State, p: &Palette) -> El {
 pub(super) fn view(s: &State, p: &Palette) -> El {
     let panel = &s.people_panel;
     let l = crate::look::controls::Look::new(p.dark);
-    if panel.tab == 2 || panel.memory_tab {
-        let page = if panel.tab == 2 { saved_approvals(s, p) } else { memory_screen(s, p) };
+    if panel.memory_tab && panel.tab != 2 {
+        // `.lc-screen` (shell.css:11521-11527) holds `.lc-screen__header` (`flex: none`, 11529-11538) above
+        // `.lc-screen__scroll` (`flex: 1; overflow-y: auto`, 11666-11671): the band stays put, the sections scroll under it.
+        let (header, sections) = memory_screen_parts(s, p);
+        return col().key("people-screen").grow(1.0).h_full().min_w(0.0)
+            .child(header)
+            .child(col().key("people-scroll").grow(1.0).min_h(0.0)
+                .scroll(ScrollSpec { stick_bottom: false }).child(sections));
+    }
+    if panel.tab == 2 {
         return col().key("people-screen").grow(1.0).h_full().min_w(0.0)
             .child(col().key("people-scroll").grow(1.0).min_h(0.0)
-                .scroll(ScrollSpec { stick_bottom: false }).child(page));
+                .scroll(ScrollSpec { stick_bottom: false }).child(saved_approvals(s, p)));
     }
 
     // Screens.tsx:155–163,910–929; shell.css:11538–11547,22355–22362,26062–26067,26225–26230.
@@ -886,7 +975,8 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         .child(rune::spacer());
     let mut header_actions = row().gap(l.t.px("space-3")).center_y()
         .child(team_ghost(&l, "Add team from image").help("Add the teammates on a Locust team card").key("team-import-image").on_press_tx(|s: &mut State, tx: &mut Tx| {
-            if team_is_shown(s) { import_team_from_image(tx); }
+            // App.tsx:8028: a new try clears what the last one said.
+            if team_is_shown(s) { s.people_panel.team_notice = None; import_team_from_image(tx); }
         }));
     if count > 0 {
         header_actions = header_actions.child(team_ghost(&l, "Share team").help("Save your team as an image anyone with Locust can add").key("team-share").on_press(|s: &mut State| {
@@ -898,6 +988,11 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         }));
     }
     header = header.child(header_actions);
+    // `<p class="lc-claim lc-claim--hint lc-teamnotice" role="status">` between the header and the scroll
+    // (Screens.tsx:928): mono 11px on a 1.7 line, centred (shell.css:5767-5774), 6px above it and secondary
+    // (12430-12433, 22364-22366).
+    let notice = panel.team_notice.as_ref().map(|words| text(words.clone()).key("team-notice").role("status")
+        .font(type_::TEAM_NOTICE).color(l.c("text-secondary")).w_full().mt(l.t.px("space-3")).wrap().align(rune::Align::Center));
     let mut body = col().w_full().pt(14.0).px(l.t.px("space-7")).pb(22.0);
     if !panel.error.is_empty() {
         body = body.child(text(panel.error.clone()).role("status").color(p.red).wrap());
@@ -906,12 +1001,12 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
     let scroll = col().key("people-scroll").grow(1.0).min_h(0.0).min_w(0.0)
         .scroll(ScrollSpec { stick_bottom: false }).child(body);
     col().key("people-screen").grow(1.0).h_full().min_w(0.0)
-        .child(header).child(scroll)
+        .child(header).children(notice).child(scroll)
         .children(panel.form_open.then(|| teammate_dialog_layer(s, p)))
 }
 
 fn team_is_shown(s: &State) -> bool {
-    s.people_panel.open && !s.people_panel.memory_tab && s.people_panel.tab != 2
+    crate::pages::is(s, crate::pages::Page::Team) && !s.people_panel.memory_tab && s.people_panel.tab != 2
         && !s.people_panel.form_open && !s.people_panel.share_card_open
 }
 
@@ -1046,6 +1141,77 @@ fn teammate_dialog_layer(s: &State, p: &Palette) -> El {
         .padding(l.t.px("space-8") / 2.0)
         .center()
         .child(edit_form(s, p).modal(false, close_form))
+        // The Voice select's list (Select.tsx's portal), over the dialog.
+        .children(crate::settings_panel::components::select_menu(&l, s, voice_select(s)))
+}
+
+/// ChatGPT's nine voices (voice-call.ts:44-54 CHATGPT_VOICES), each said as `voiceName — about` (voice-call.ts:57).
+const VOICES: [(&str, &str); 9] = [
+    ("juniper", "Open and upbeat"),
+    ("maple", "Cheerful and candid"),
+    ("spruce", "Calm and affirming"),
+    ("ember", "Confident and optimistic"),
+    ("vale", "Bright and inquisitive"),
+    ("breeze", "Animated and earnest"),
+    ("arbor", "Easygoing and versatile"),
+    ("sol", "Savvy and relaxed"),
+    ("cove", "Composed and direct"),
+];
+
+fn voice_options() -> &'static [crate::settings_panel::components::SelectOption] {
+    static OPTIONS: std::sync::OnceLock<Vec<crate::settings_panel::components::SelectOption>> = std::sync::OnceLock::new();
+    OPTIONS.get_or_init(|| {
+        // NewTeammateDialog.tsx:1074-1077: Talk's own first, then each voice.
+        std::iter::once(("".to_owned(), "Talk\u{2019}s own voice, from Settings".to_owned()))
+            .chain(VOICES.iter().map(|(id, about)| {
+                let mut name = id.to_string();
+                name[..1].make_ascii_uppercase();
+                (id.to_string(), format!("{name} \u{2014} {about}"))
+            }))
+            .map(|(id, words)| crate::settings_panel::components::SelectOption { key: format!("team-voice-{}", if id.is_empty() { "talk" } else { &id }), words, disabled: false })
+            .collect()
+    })
+}
+
+/// NewTeammateDialog.tsx:398: a voice is kept; going back to Talk's own drops it, so the saved record holds none.
+fn choose_voice(s: &mut State, i: usize) {
+    match VOICES.get(i.wrapping_sub(1)).filter(|_| i > 0) {
+        Some((id, _)) => s.people_panel.entry["voice"] = json!(id),
+        None => { if let Some(obj) = s.people_panel.entry.as_object_mut() { obj.remove("voice"); } }
+    }
+}
+
+fn voice_select(s: &State) -> crate::settings_panel::components::Select<'static> {
+    let chosen = s.people_panel.entry["voice"].as_str().and_then(|v| VOICES.iter().position(|(id, _)| *id == v)).map_or(0, |i| i + 1);
+    crate::settings_panel::components::Select {
+        key: "team-voice", label: "Voice for this teammate", current: Some(chosen), options: voice_options(),
+        disabled: false, width: 0.0, choose: choose_voice,
+    }
+}
+
+/// Voice (NewTeammateDialog.tsx:1071-1084): `.lc-voicepick`'s select wears `.lc-input` (shell.css:10829-10838, 13542),
+/// full width, and the hint says how it sounds. VoicePlay, the button that plays a voice before it is chosen, is
+/// Talk's, which is paused (KNOWN-DIFFERENCES); the select and what it saves are here.
+fn voice_field(s: &State, l: &crate::look::controls::Look, name: &str) -> El {
+    let spec = voice_select(s);
+    let open = s.settings_panel.select.is_open(spec.key);
+    let words = spec.current.and_then(|i| spec.options.get(i)).map(|o| o.words.clone()).unwrap_or_default();
+    static CHEVRON: rune::Icon = rune::Icon {
+        name: "team-voice-chevron", view: 16.0,
+        body: r#"<path d="M5 7L8 10L11 7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+    };
+    let face = row().key(spec.key).role("combobox").label(spec.label).a11y_value(words.clone()).expanded(open)
+        .focusable(true).focus_ring(3.0, 0.0, l.c("focus-glow"))
+        .w_full().h(34.0).px(11.0).gap(8.0).center_y().justify_between()
+        .radius(l.t.px("radius-button")).border(1.0, l.c("border-card")).fill(l.c("bg-raised"))
+        .child(text(words).font(rune::TextStyle { size: l.t.px("text-control"), weight: 400.0, line_height: 0.0, ..l.ty.body })
+            .color(l.c("text-primary")).grow(1.0).shrink().min_w(0.0).truncate())
+        .child(rune::icon(&CHEVRON, 16.0).color(l.c("chip-chevron")).a11y_hidden());
+    let (who, whose) = if name.is_empty() { ("this teammate".to_owned(), "its".to_owned()) } else { (name.to_owned(), format!("{name}\u{2019}s")) };
+    col().key("team-voice-field").w_full().gap(l.t.px("space-3"))
+        .child(field_label(l, "Voice"))
+        .child(crate::settings_panel::components::select_with_face(s, spec, face))
+        .child(field_hint(l, format!("How {who} sounds when you press Talk in {whose} conversation. ChatGPT\u{2019}s voices, on your ChatGPT plan; the work stays on its own AI agent.")))
 }
 
 pub(super) fn edit_form(s: &State, p: &Palette) -> El {
@@ -1226,6 +1392,7 @@ pub(super) fn edit_form(s: &State, p: &Palette) -> El {
         if let Some(lessons) = lessons_field(store, tm_id, &l) { body = body.child(lessons); }
         if let Some(skills) = skills_field(s, store, tm_id, &l) { body = body.child(skills); }
     }
+    body = body.child(voice_field(s, &l, &name_now));
     // `.lc-dialog__summary` / `.lc-summarycard` (1086-1099; shell.css:11218-11246): the mode the next run takes, and APPROVALS.
     let summary = locust_core::mode_facts::mode_summary(shown_route(s).as_ref().map(|r| r.mode.as_str()).unwrap_or("ask"));
     body = body.child(
@@ -1646,14 +1813,10 @@ fn team_grid(s: &State, p: &Palette) -> El {
             .child(row().role("heading").level(2).label(section.title()).gap(l.t.px("space-3")).center_y()
                 .child(el().size(7.0, 7.0).radius(3.5).fill(l.c(dot)).a11y_hidden())
                 .child(text(section.title()).font(type_::GROUP_LABEL.lh(12.0 * type_::LEADING)).color(ink))
-                .child(text(members.len().to_string()).font(team_mono(&l)).color(ink).opacity(0.7)))
+                .child(text(members.len().to_string()).key(format!("team-section-count-{}", section.title())).font(type_::ROSTER_COUNT).color(ink).opacity(0.7)))
             .child(grid));
     }
     rows.child(line)
-}
-
-fn team_mono(l: &crate::look::controls::Look) -> rune::TextStyle {
-    type_::REPLY_CODE_BADGE.tracking(l.t.px("text-mono-label") * 0.08)
 }
 
 fn team_icon(l: &crate::look::controls::Look, icon: &'static rune::Icon, label: String, danger: bool) -> El {
@@ -1716,7 +1879,8 @@ fn confirm_team_removal(s: &mut State, id: &str, tx: &Tx) {
 fn team_age(s: &State, iso: &str) -> Option<String> {
     #[cfg(test)]
     if let Some(now) = s.people_panel.roster_now { return ago_label_at(iso, now); }
-    let _ = s;
+    // A scene pins its own clock (electron-refs.mjs freezes Date), so a locked picture never reads the wall clock.
+    if let Some(now) = s.scene_live_now_ms.and_then(chrono::DateTime::from_timestamp_millis) { return ago_label_at(iso, now); }
     ago_label(iso)
 }
 
@@ -1748,11 +1912,13 @@ fn team_card(s: &State, p: &Palette, l: &crate::look::controls::Look, t: &Value,
     let face = crate::look::faces::bot_face(s, &format!("team-face-{id}"), id, name, 44.0,
         crate::look::faces::BotFaceOpts { presence, activity, ..Default::default() }, l);
     let (message, edit_id, remove_id) = (id.to_owned(), id.to_owned(), id.to_owned());
-    let mut actions = row().gap(l.t.px("space-1")).center_y()
+    let mut actions = row().key(format!("team-actions-{id}")).gap(l.t.px("space-1")).center_y()
         .child(team_icon(l, &crate::look::icons::MESSAGE, format!("Message {name}"), false).help("Message teammate").key(format!("team-message-{id}"))
             .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                 if !team_has(s, &message) { return; }
-                s.people_panel.open = false;
+                if crate::pages::is(s, crate::pages::Page::Team) {
+                    crate::pages::show(s, crate::pages::Page::Conversation);
+                }
                 select_teammate(s, &message, tx);
             }))
         .child(team_icon(l, &crate::look::icons::PENCIL, format!("Edit {name}"), false).help("Edit teammate").key(format!("team-edit-{id}"))
@@ -1817,7 +1983,7 @@ fn team_card(s: &State, p: &Palette, l: &crate::look::controls::Look, t: &Value,
             && let Some(mark) = crate::look::controls::agent_mark(l, runtime, 12.0, l.c("text-secondary"))
         { words = words.child(mark); }
         let mut model_name = text(locust_core::teammate_tooltip::route_label(runtime, model))
-            .font(type_::LABEL).color(if dropped { l.c("amber-text") } else { l.c("text-secondary") }).wrap().shrink();
+            .font(type_::ROSTER_ROUTE).color(if dropped { l.c("amber-text") } else { l.c("text-secondary") }).wrap().shrink();
         if dropped {
             let model = locust_core::teammate_tooltip::route_model_name(runtime, model);
             model_name = model_name.help(format!("OpenCode no longer offers {model}. Message {name} to switch."));
@@ -1842,12 +2008,12 @@ fn team_card(s: &State, p: &Palette, l: &crate::look::controls::Look, t: &Value,
             waiting_line(Waiting::Decision { what }).map(|q| (mission_id.clone(), q)),
         _ => None,
     }) {
-        card = card.child(team_mission_button(l, question, "Answer".into(), "amber", format!("team-wait-{id}"), mission, None));
+        card = card.child(team_waiting(l, id, question, mission, panel.answer_hover.as_deref() == Some(id)));
     }
     let stat = |label: &str, value: String, quiet: bool| {
         col().gap(l.t.px("space-1"))
             .child(text(label.to_owned()).font(type_::LABEL).color(l.c("text-muted")))
-            .child(text(value).font(l.ty.control.features("'tnum' 1")).color(l.c(if quiet { "text-muted" } else { "text-primary" })).wrap_anywhere())
+            .child(text(value).font(type_::ROSTER_STAT.features("'tnum' 1")).color(l.c(if quiet { "text-muted" } else { "text-primary" })).wrap_anywhere())
     };
     card = card.child(row().w_full().gaps(6.0, 28.0).flex_wrap()
         .child(stat("Runs", runs.to_string(), runs == 0).key(format!("team-runs-{id}")))
@@ -1856,18 +2022,35 @@ fn team_card(s: &State, p: &Palette, l: &crate::look::controls::Look, t: &Value,
     if let Some(error) = &panel.month_error {
         // Keep honest when the read fails, rather than telling the person there was no spend.
         card = card.child(text(format!("This month's spending could not be read: {error}")).font(type_::LABEL).color(p.red).w_full().wrap());
-    } else if let Some(line) = locust_core::teammate_month::month_spend_line(spent.as_ref(), t["monthlyLimitUsd"].as_f64()) {
-        card = card.child(col().key(format!("team-month-{id}")).gap(2.0)
-            .child(text(if line.reached { "Limit reached" } else { "This month" }).font(type_::LABEL).color(if line.reached { p.amber } else { p.muted }))
-            .child(text(line.text).font(type_::SIDEBAR_MONO_CAPTION).color(p.text)));
+    } else if let Some(line) = locust_core::teammate_month::month_spend_line(spent.as_ref(),
+        // The managed limit, not the raw team file's: a policy cap lowers it (a-person-cannot-lift-the-organizations-spend-limit).
+        locust_core::people::managed_teammate(t, Some(&locust_core::org_policy::current()))["monthlyLimitUsd"].as_f64()) {
+        // `.lc-rostercard__cost` (Screens.tsx:820-826): one wrapping row, label then amount on the text's baseline,
+        // `gap: 2px 10px` (shell.css:16743-16753, its box taken off at 26020-26024); the label in the app's face, 12px
+        // weight 600, secondary (25951-25976); the amount mono at 11.5px (16764-16770), amber at the limit, where the row
+        // wears the amber tint (16775-16782); runs on a model of one's own a muted line of its own (16786-16789).
+        let mut cost = row().key(format!("team-month-{id}")).w_full().flex_wrap().items_baseline().gaps(2.0, 10.0)
+            .radius(l.t.px("radius-control"))
+            .child(text(if line.reached { "Limit reached" } else { "This month" }).key(format!("team-month-label-{id}"))
+                .font(type_::GROUP_LABEL).color(l.c("text-secondary")))
+            .child(text(line.text).key(format!("team-month-amount-{id}")).font(type_::SIDEBAR_MONO_CAPTION)
+                .color(l.c(if line.reached { "amber-text" } else { "text-primary" })).wrap_anywhere().shrink().min_w(0.0));
+        if line.reached { cost = cost.fill(l.c("amber-tint")); }
         if let Some(unpriced) = line.unpriced {
-            card = card.child(text(unpriced).font(type_::LABEL).color(p.muted));
+            let mut words = text(unpriced).key(format!("team-month-unpriced-{id}")).font(type_::SIDEBAR_MONO_CAPTION)
+                .color(l.c("text-muted")).w_full().wrap_anywhere();
+            if let Some(note) = line.note { words = words.help(note); }
+            cost = cost.child(words);
         }
+        card = card.child(cost);
     }
     if !work.recent.is_empty() {
         let mut recent = col().w_full().gap(l.t.px("space-1")).pt(l.t.px("space-5"))
             .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline"))
-            .child(text("Recent").font(type_::GROUP_LABEL).color(l.c("text-secondary")).px(l.t.px("space-4")).pb(l.t.px("space-2")));
+            // `.lc-rostercard__recentlabel` (shell.css:16918-16925, 26033-26048): its padding around the word, which keeps
+            // the body's line-height.
+            .child(row().px(l.t.px("space-4")).pb(l.t.px("space-2"))
+                .child(text("Recent").key("team-recent-label").font(type_::ROSTER_RECENT_LABEL).color(l.c("text-secondary"))));
         for r in &work.recent {
             let m = r.mission;
             let phase = if s.live_turns.contains(&m.mission_id) || m.running { "running" }
@@ -1907,22 +2090,49 @@ fn team_mission_button(l: &crate::look::controls::Look, words: String, tail: Str
     // Screens.tsx:827–841; shell.css:15908–15934,16927–16936.
     let dot = el().size(6.0, 6.0).radius(3.0).fill(l.c(tone));
     let dot = match phase {
-        Some(phase) => dot.key(format!("team-recent-{mission}")).role("status").label(phase.to_owned()),
+        // Screens.tsx:837: a bare `.lc-dot` span, saying nothing of its own; the row's title and age are what is read.
+        Some(_) => dot.key(format!("team-recent-{mission}")).a11y_hidden(),
         None => dot.a11y_hidden(),
     };
+    let age_key = format!("{key}-age");
     row().key(key).w_full().px(l.t.px("space-4")).py(5.0).gap(l.t.px("space-4")).center_y()
         .role("button").label(words.clone()).focusable(true).radius(l.t.px("radius-control")).hover(l.c("hover-surface"))
         .child(dot)
         .child(text(words).grow(1.0).min_w(0.0).truncate().font(type_::BODY).color(l.c("text-secondary")))
-        .child(text(tail).font(team_mono(l)).color(l.c("text-muted")))
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
-            if !team_is_shown(s) || !(s.ledger_summaries.contains_key(&mission) || s.recent.iter().any(|r| r.id == mission)
-                || crate::rail::needs_you_items(s).iter().any(|item| matches!(item,
-                    locust_core::needs_you::NeedsYouItem::Approval { mission_id, .. }
-                    | locust_core::needs_you::NeedsYouItem::Decision { mission_id, .. } if mission_id == &mission))) { return; }
-            crate::pages::close_all(s);
-            crate::peer_thread::open_mission_by_id(s, mission.clone(), tx);
+        .child(text(tail).key(age_key).font(type_::ROSTER_AGE).color(l.c("text-muted")))
+        .on_press_tx(move |s: &mut State, tx: &mut Tx| open_team_mission(s, &mission, tx))
+}
+
+/// A card's Recent row or its waiting button opens that conversation (Screens.tsx:782,834), if it is still there.
+fn open_team_mission(s: &mut State, mission: &str, tx: &mut Tx) {
+    if !team_is_shown(s) || !(s.ledger_summaries.contains_key(mission) || s.recent.iter().any(|r| r.id == mission)
+        || crate::rail::needs_you_items(s).iter().any(|item| matches!(item,
+            locust_core::needs_you::NeedsYouItem::Approval { mission_id, .. }
+            | locust_core::needs_you::NeedsYouItem::Decision { mission_id, .. } if mission_id == mission))) { return; }
+    crate::pages::show(s, crate::pages::Page::Conversation);
+    crate::peer_thread::open_mission_by_id(s, mission.to_owned(), tx);
+}
+
+/// `.lc-rostercard__waiting` (Screens.tsx:780-785): one button, the question over its Answer. The question takes two
+/// lines at most, breaking anywhere, its whole words its hover (shell.css:16721-16728); Answer and its chevron are amber
+/// (16730-16735) and underlined while the button is under the pointer (16737-16739). It opens the waiting
+/// conversation, never the newest one.
+fn team_waiting(l: &crate::look::controls::Look, id: &str, question: String, mission: String, hovered: bool) -> El {
+    let hover = id.to_owned();
+    let answer = "Answer";
+    let underline = if hovered { vec![rune::Span::new(0, answer.len()).underline(l.c("amber-text"))] } else { Vec::new() };
+    col().key(format!("team-wait-{id}")).w_full().gap(l.t.px("space-2")).items_start()
+        .role("button").label(question.clone()).focusable(true).cursor(rune::Cursor::Pointer)
+        .child(text(question.clone()).key(format!("team-wait-question-{id}")).font(type_::ROSTER_QUESTION)
+            .color(l.c("text-secondary")).w_full().wrap_anywhere().max_lines(2).help(question))
+        .child(row().key(format!("team-wait-answer-{id}")).gap(l.t.px("space-1")).center_y()
+            .child(text(answer).key(format!("team-wait-answer-words-{id}")).font(type_::ROSTER_ANSWER).color(l.c("amber-text")).spans(underline))
+            .child(crate::look::controls::glyph(l, &crate::look::icons::CHEVRON_RIGHT, 13.0, Some(l.c("amber-text")))))
+        .on_hover_change(move |s: &mut State, on, _| {
+            if on { s.people_panel.answer_hover = Some(hover.clone()); }
+            else if s.people_panel.answer_hover.as_deref() == Some(hover.as_str()) { s.people_panel.answer_hover = None; }
         })
+        .on_press_tx(move |s: &mut State, tx: &mut Tx| open_team_mission(s, &mission, tx))
 }
 
 fn team_new(l: &crate::look::controls::Look) -> El {
@@ -2011,8 +2221,17 @@ fn ask_to_tidy(s: &mut State, teammate_id: &str, tx: &mut Tx) {
 /// MemoryScreen.tsx (main 3f8b2e0b2), drawn as Electron draws it: the screen header band, then in its scrolling column
 /// (`.lc-screen__scroll`, padding 14 24 22) the sections in Electron's order -- the notice, the error, Waiting for you,
 /// About you, How memory is kept, This folder, Everywhere, Other folders, Recently forgotten, Remember something,
-/// Forget -- each a box of its own (shell.css:26086-26120), each memory a card of its own (`.lc-memory`).
+/// Forget -- each a box of its own (shell.css:26086-26120), each memory a card of its own (`.lc-memory`). The window
+/// draws the two parts apart (the band stays as the sections scroll); this whole is the tests'.
+#[cfg(test)]
 fn memory_screen(s: &State, p: &Palette) -> El {
+    let (header, sections) = memory_screen_parts(s, p);
+    col().key("memory-screen").w_full().child(header).child(sections)
+}
+
+/// The Memory screen's header band and its scrolling column of sections, apart, so `view` can scroll the one under the
+/// other.
+fn memory_screen_parts(s: &State, p: &Palette) -> (El, El) {
     let panel = &s.people_panel;
     let l = crate::look::controls::Look::new(p.dark);
     let ink = l.c("text-primary");
@@ -2033,8 +2252,12 @@ fn memory_screen(s: &State, p: &Palette) -> El {
     // The heading 13/600, 4 above what follows (shell.css:26096-26100); lede and notes 12.5/1.45 secondary (26102-26107).
     let heading = |words: String| text(words).font(rune::TextStyle { size: 13.0, weight: 600.0, line_height: 0.0, ..l.ty.body }).color(l.c("text-primary")).mb(4.0);
     let small = rune::TextStyle { size: 12.5, weight: 400.0, line_height: 0.0, ..l.ty.body }.lh(12.5 * 1.45);
-    let lede = |words: &str| text(words.to_owned()).font(small).color(l.c("text-secondary")).w_full().wrap().mb(l.t.px("space-4"));
+    // `.lc-settings__lede` (shell.css:12325-12331) keeps its 62ch measure inside the section.
+    let lede = |words: &str| text(words.to_owned()).font(small).color(l.c("text-secondary")).w_full().max_w(LEDE_MEASURE_CH * rune::text::advance("0", small)).wrap().mb(l.t.px("space-4"));
     let note = |words: &str| text(words.to_owned()).font(small).color(l.c("text-secondary")).w_full().wrap();
+    // A `span.lc-settings__note` in `.lc-memoryform__row` (shell.css:3889-3894): as wide as its words, wrapping only when
+    // the row has no room, so the button after it follows it rather than the row's far end.
+    let inline_note = |words: &str| text(words.to_owned()).font(small).color(l.c("text-secondary")).shrink().min_w(0.0).wrap();
     let memories: Vec<&Value> = panel.memories["memories"].as_array().into_iter().flatten().collect();
     let id_texts: Vec<(&str, &str)> = memories
         .iter()
@@ -2085,15 +2308,18 @@ fn memory_screen(s: &State, p: &Palette) -> El {
     if let Some(notice) = panel.memory_notice.as_deref().filter(|n| !n.is_empty())
         && !(panel.memory_notice_waits && waiting_count == 0)
     {
+        // `p.lc-settings__note.lc-memory__notice` (MemoryScreen.tsx:373-380): the scroll column's width, not a section's;
+        // the description size (the Look's body) in secondary ink (shell.css:12872-12876), space-3 under it (3879-3881); Dismiss follows the
+        // words after a space -- inside a paragraph the ghost button's `margin-left: auto` (11272-11273) pushes nothing.
+        let notice_font = l.ty.body;
         out = out.child(
             row()
                 .w_full()
-                .max_w(MEMORY_SECTION.0)
                 .mb(l.t.px("space-3"))
-                .gap(8.0)
+                .gap(rune::text::advance(" ", notice_font))
                 .center_y()
                 .key("memory-notice")
-                .child(text(notice.to_owned()).font(l.ty.body).color(l.c("text-secondary")).grow(1.0).shrink().wrap())
+                .child(text(notice.to_owned()).key("memory-notice-words").font(notice_font).color(l.c("text-secondary")).shrink().min_w(0.0).wrap())
                 .child(crate::look::controls::ghost_button(&l, "Dismiss").key("memory-notice-dismiss").on_press(|s: &mut State| {
                     s.people_panel.memory_notice = None;
                     s.people_panel.memory_notice_waits = false;
@@ -2138,7 +2364,7 @@ fn memory_screen(s: &State, p: &Palette) -> El {
     let saved = panel.team["settings"]["aboutYou"].as_str().unwrap_or("").to_owned();
     let draft = panel.note.text.clone();
     let changed = draft.trim() != saved.trim();
-    let left = ABOUT_YOU_MAX as i64 - draft.chars().count() as i64;
+    let left = ABOUT_YOU_MAX as i64 - utf16_len(&draft) as i64;
     let status = match &panel.about_said {
         Some((said, _)) => said.clone(),
         None if left < 200 => format!("{left} characters left"),
@@ -2163,7 +2389,7 @@ fn memory_screen(s: &State, p: &Palette) -> El {
                             .placeholder("For example: I read diffs, not long explanations. Keep answers short. Ask before deleting anything.", l.c("text-muted"))
                             .on_edit(|s: &mut State| {
                                 s.people_panel.about_said = None;
-                                &mut s.people_panel.note
+                                bounded(&mut s.people_panel.note, ABOUT_YOU_MAX)
                             }),
                     )
                     .child(
@@ -2275,14 +2501,14 @@ fn memory_screen(s: &State, p: &Palette) -> El {
     }
 
     // Remember something (MemoryScreen.tsx:507-538): two rows, the count from 240, where it applies, and Remember.
-    let draft_len = panel.memory.text.chars().count();
+    let draft_len = utf16_len(&panel.memory.text);
     let mut form = col().key("memory-form").w_full().gap(l.t.px("space-2")).child(
         memory_textarea(&l, &panel.memory)
             .label("What to remember")
             .key("memory-text")
             .min_h(textarea_rows(2))
             .placeholder("One sentence, specific enough to act on", l.c("text-muted"))
-            .on_edit(|s: &mut State| &mut s.people_panel.memory),
+            .on_edit(|s: &mut State| bounded(&mut s.people_panel.memory, MEMORY_MAX)),
     );
     if let Some(count) = length_left(draft_len, &l) {
         form = form.child(count);
@@ -2293,7 +2519,8 @@ fn memory_screen(s: &State, p: &Palette) -> El {
             .child(segmented(&l, "Where it applies", "memory-scope", "memory-scope", &[("workspace", "This folder"), ("global", "Everywhere")], scope, |s: &mut State, value: &'static str| {
                 s.people_panel.memory_everywhere = value == "global";
             }))
-            .child(el().grow(1.0))
+            // `.lc-primarybutton` has no `margin-left: auto` (shell.css:11317-11328; only About you's row gives it one,
+            // 3903-3905): Remember follows the choice of where it applies.
             .child(crate::look::controls::primary_button(&l, "Remember", panel.memory.text.trim().is_empty()).key("memory-remember").on_press(move |s: &mut State| {
                 let words = s.people_panel.memory.text.trim().to_owned();
                 if words.is_empty() {
@@ -2333,7 +2560,9 @@ fn memory_screen(s: &State, p: &Palette) -> El {
                 let what = if scope == "all" { "Every memory, every folder, forgotten. ".to_owned() } else { format!("Everything remembered for {folder_name}, forgotten. ") };
                 forget_card = forget_card.child(
                     memory_form_row(&l)
-                        .child(note(&format!("{what}You can restore them from Recently forgotten for 7 days.")).key("memory-forget-confirm").grow(1.0).shrink())
+                        // MemoryScreen.tsx:555-575: the words, Yes, forget after them, and Cancel's `margin-left: auto`
+                        // (shell.css:11272-11273; this row is not `--start`) taking it to the row's end.
+                        .child(inline_note(&format!("{what}You can restore them from Recently forgotten for 7 days.")).key("memory-forget-confirm"))
                         .child(crate::look::controls::button(&l, "Yes, forget", crate::look::controls::Tone::Active, false).key("memory-forget-yes").on_press(move |s: &mut State| {
                             s.people_panel.confirming_clear = None;
                             let folder = if scope == "all" { None } else { current_workspace_id(s) };
@@ -2343,13 +2572,14 @@ fn memory_screen(s: &State, p: &Palette) -> El {
                             let result = s.data.as_ref().ok_or("No native data folder".into()).and_then(|store| people::clear_memories(store, folder.as_deref()).map(|_| ()));
                             done(s, result);
                         }))
+                        .child(el().grow(1.0))
                         .child(crate::look::controls::ghost_button(&l, "Cancel").key("memory-forget-cancel").on_press(|s: &mut State| s.people_panel.confirming_clear = None)),
                 );
             }
         }
         out = out.child(forget_card);
     }
-    col().key("memory-screen").w_full().child(header).child(out)
+    (header, out)
 }
 
 
@@ -2359,6 +2589,22 @@ const MEMORY_SECTION: (f32, f32, f32, f32, f32) = (680.0, 20.0, 14.0, 16.0, 12.0
 const MEMORY_META: rune::TextStyle = rune::TextStyle { size: 12.0, weight: 400.0, line_height: 0.0, ..type_::BODY };
 /// `MAX_ABOUT_YOU` (shared/about-you.ts).
 const ABOUT_YOU_MAX: usize = 2000;
+/// A memory box's `maxLength={300}` (MemoryScreen.tsx:199, 515).
+const MEMORY_MAX: usize = 300;
+/// `.lc-settings__lede`'s `max-width: 62ch` (shell.css:12327).
+const LEDE_MEASURE_CH: f32 = 62.0;
+
+/// A string's `.length` as the renderer counts it: UTF-16 units.
+fn utf16_len(words: &str) -> usize {
+    words.encode_utf16().count()
+}
+
+/// A textarea's `maxLength`: Chromium bounds each insert by the room left (`TextEdit::html_input_max_length`). The limit
+/// rides on the box being edited, so a box filled or reset elsewhere takes it at its next keystroke.
+fn bounded(edit: &mut TextEdit, limit: usize) -> &mut TextEdit {
+    *edit = std::mem::take(edit).html_input_max_length(limit);
+    edit
+}
 /// `BOT_SIZE.memoryAuthor` (botSizes.ts:47).
 const MEMORY_AUTHOR: f32 = 18.0;
 
@@ -2558,7 +2804,7 @@ fn memory_row(s: &State, memory: &Value, id_texts: &[(&str, &str)], l: &crate::l
                 .key(format!("memory-edit-{id}"))
                 .label("Memory text")
                 .min_h(textarea_rows(2))
-                .on_edit(|s: &mut State| &mut s.people_panel.memory_edit)
+                .on_edit(|s: &mut State| bounded(&mut s.people_panel.memory_edit, MEMORY_MAX))
                 .on_input_key(|s: &mut State, event: &KeyEvent, _: &mut Tx| match event.key {
                     Key::Escape => {
                         s.people_panel.memory_editing = None;
@@ -2571,7 +2817,7 @@ fn memory_row(s: &State, memory: &Value, id_texts: &[(&str, &str)], l: &crate::l
                     _ => false,
                 }),
         );
-        if let Some(count) = length_left(panel.memory_edit.text.chars().count(), l) {
+        if let Some(count) = length_left(utf16_len(&panel.memory_edit.text), l) {
             body = body.child(count);
         }
     } else if let Some(merges) = memory["merges"].as_array() {
@@ -2860,36 +3106,50 @@ pub(super) fn import_team_from_image(tx: &mut Tx) {
         let Ok(Some(path)) = answer else { return };
         let Some(store) = s.data.clone() else { return };
         let ws = current_workspace_id(s);
-        match locust_core::team_card::import_team_card_file(&store, &store, ws.as_deref(), &path) {
+        let notice = match locust_core::team_card::import_team_card_file(&store, &store, ws.as_deref(), &path) {
             Ok(res) => {
                 reload(s);
                 s.team = Latest::default();
                 s.home.first_launch_done = true;
                 s.people_panel.error.clear();
-                if s.routines.open {
+                if crate::pages::is(s, crate::pages::Page::Routines) {
                     if let Ok(list) = crate::routines::list(&store) {
                         s.routines.file = list;
                     }
                 }
-                let routines_note = if res.routines.is_empty() {
-                    String::new()
-                } else {
-                    format!(" ({} routines)", res.routines.len())
-                };
-                s.status = if res.added.is_empty() {
-                    format!("Team card imported{routines_note}.")
-                } else {
-                    format!("Added {}{routines_note}.", res.added.join(", "))
-                };
-                s.status_tone = StatusTone::Green;
+                team_notice_words(&res)
             }
-            Err(e) => {
-                s.people_panel.error = e.clone();
-                s.status = e;
-                s.status_tone = StatusTone::Amber;
-            }
+            Err(e) => Some(e),
+        };
+        let Some(notice) = notice else { return };
+        // From Home, the Team screen is where the team, and this sentence, are (App.tsx:8034,8041).
+        if !crate::pages::is(s, crate::pages::Page::Team) || s.people_panel.memory_tab || s.people_panel.tab == 2 {
+            crate::pages::show(s, crate::pages::Page::Conversation);
+            open_team(s);
         }
+        s.people_panel.team_notice = Some(notice);
     });
+}
+
+/// What adding a team from an image did, in App.tsx's words (8036-8052): who was added, who could not be, whose
+/// instructions to read first, which routines came paused and which were not brought. Nothing when no one was added or
+/// skipped (8036), as Electron says nothing then.
+fn team_notice_words(res: &locust_core::team_card::TeamCardImportResult) -> Option<String> {
+    if res.added.is_empty() && res.skipped.is_empty() { return None; }
+    let added = if res.added.is_empty() { "No one was added.".to_owned() } else { format!("Added {} from the team card.", res.added.join(", ")) };
+    let skipped = if res.skipped.is_empty() { String::new() } else {
+        format!(" {} could not be added: the card's details for them did not read.", res.skipped.join(", "))
+    };
+    let instructed = if res.instructed.is_empty() { String::new() } else {
+        format!(" {} came with instructions: read them in Edit teammate first.", res.instructed.join(", "))
+    };
+    let routines = match res.routines.as_slice() {
+        [] => String::new(),
+        [one] => format!(" {one} came too, paused: it runs only when you start it, read-only."),
+        many => format!(" {} routines came too, paused: {}. They run only when you start them, read-only.", many.len(), many.join(", ")),
+    };
+    let left = if res.routines_left.is_empty() { String::new() } else { format!(" Not brought: {}.", res.routines_left.join(", ")) };
+    Some(format!("{added}{skipped}{instructed}{routines}{left}"))
 }
 
 /// An interview's first turn runs in Ask, as a review starts, so it changes nothing (Electron: `startMission(
@@ -2935,7 +3195,7 @@ mod saved_rules_tests {
 
     fn draw(confirming: bool, count: usize) -> Vec<String> {
         let mut s = State::default();
-        s.people_panel.open = true;
+        crate::pages::show(&mut s, crate::pages::Page::Team);
         s.people_panel.tab = 2;
         s.people_panel.rules = sample_rules(count);
         s.people_panel.confirming_remove_all = confirming;
@@ -3105,7 +3365,7 @@ mod renderer_month_tests {
     use super::*;
     fn state(limit: Option<f64>) -> State {
         let mut s = State::default();
-        s.people_panel.open = true;
+        crate::pages::show(&mut s, crate::pages::Page::Team);
         s.people_panel.team = json!({"teammates":[{"teammateId":"tm_wren","name":"Wren","hue":"lime","role":"Code & Migrations","createdAt":"2026-09-01T00:00:00.000Z","monthlyLimitUsd":limit}],"missionOwners":{}});
         s
     }
@@ -3410,7 +3670,7 @@ mod memory_proposal_tests {
 
     fn memory_window_state(memories: Vec<Value>, mode: &str) -> State {
         let mut s = State::default();
-        s.people_panel.open = true;
+        crate::pages::show(&mut s, crate::pages::Page::Team);
         s.people_panel.tab = 1;
         s.people_panel.memory_tab = true;
         s.people_panel.memory_mode = mode.to_owned();
@@ -3782,7 +4042,7 @@ for line in sys.stdin:
         assert_eq!(flight.teammate_id, "tm_wren");
         assert_eq!(rt.state.teammates[rt.state.selected].id, "tm_wren");
         assert_eq!(flight.conversation_id, None, "tidy starts a fresh conversation");
-        assert!(!rt.state.people_panel.open);
+        assert!(!crate::pages::is(&rt.state, crate::pages::Page::Team));
 
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
         let proposal_id = loop {
@@ -3994,6 +4254,13 @@ mod memory_screen_round_tests;
 #[cfg(test)]
 #[path = "memory_screen_ported_tests.rs"]
 mod memory_screen_ported_tests;
+#[cfg(test)]
+#[path = "memory_screen_team2_tests.rs"]
+mod memory_screen_team2_tests;
+
+#[cfg(test)]
+#[path = "team_screen_team2_tests.rs"]
+mod team_screen_team2_tests;
 
 #[cfg(test)]
 #[path = "mode_registers_tests.rs"]
@@ -4038,3 +4305,7 @@ mod saved_approval_settings_tests;
 #[cfg(test)]
 #[path = "team_screen_port_tests.rs"]
 mod team_screen_port_tests;
+
+#[cfg(test)]
+#[path = "saved_rule_length_tests.rs"]
+mod saved_rule_length_tests;

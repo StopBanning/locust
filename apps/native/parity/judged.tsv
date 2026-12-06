@@ -1,0 +1,11 @@
+# Scenes re-judged against Electron (Big Brother's parity review, cleanup step 2): each mismatch fixed or a register row.
+# scripts/parity-pictures.mjs holds a scene listed here to zero open mismatches: a re-pin of it must match Electron, or
+# every difference must be approved in parity/differences.tsv. A scene not listed may be re-pinned when it passes the
+# ratchet against the base (no new mismatch, none worse) and the commit carries its compare.
+#
+# A scene is added only by the change that finishes its re-judge, as the main chat names it with Big Brother; lanes do
+# not edit this file. The check reads the list at the base and at HEAD and applies both, so taking a scene out does not
+# loosen it.
+#
+# Columns, tab-separated: scene (one name), date (YYYY-MM-DD, the re-judge).
+scene	date

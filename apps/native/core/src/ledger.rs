@@ -108,6 +108,7 @@ pub struct Summary {
     pub parent: Option<String>,
     pub words: String,
     pub mission_id: String,
+    pub window_send_id: Option<String>,
     pub title: String,
     pub runtime: String,
     pub model: String,
@@ -147,6 +148,14 @@ pub enum Item {
     Trace(crate::activity_trace::Trace),
     Handoff { from: Box<Metadata>, to: Box<Metadata> },
     User(String),
+    /// Words given to the running turn without stopping it (missionView.ts@3dd0bca:1161 'said-mid-turn', from
+    /// `host.steered`): the person's or an app's, drawn as their own bubble where they were given, not as a notice.
+    SaidMidTurn {
+        text: String,
+        /// "person" or "app" (missionView.ts@3dd0bca:3848).
+        from: String,
+        app: Option<String>,
+    },
     CarryOn {
         conversation_id: String,
         /// The agent that stopped, and why in carry-on.ts's word (plan, provider or process), for the card's sentence.
@@ -453,6 +462,11 @@ pub fn safe_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// Local first-send correlation belongs to the history row, not the shared turn metadata type.
+pub(crate) fn window_send_id(record: &Record) -> Option<String> {
+    record["metadata"]["windowSendId"].as_str().filter(|id| safe_id(id)).map(str::to_owned)
 }
 
 pub fn metadata(record: &Record) -> Option<Metadata> {
@@ -1548,6 +1562,18 @@ impl Transcript {
                     if crate::setup_notes::is_setup_note(&string(p, "message")) {
                         continue;
                     }
+                    // A MESSAGE GIVEN MID-TURN (missionView.ts@3dd0bca:3841-3851): what was said, where it was given;
+                    // with no words it falls through as any other diagnostic.
+                    if code == crate::mid_turn::STEERED_CODE
+                        && let Some(said) = p["said"].as_str().filter(|said| !said.trim().is_empty())
+                    {
+                        items.push(Item::SaidMidTurn {
+                            text: said.to_owned(),
+                            from: if p["from"] == "app" { "app" } else { "person" }.into(),
+                            app: p["app"].as_str().map(str::to_owned),
+                        });
+                        continue;
+                    }
                     if let Some(shown) = retrying_note(&self.events, *sequence, &code, &string(p, "message")) {
                         if let Some(text) = shown {
                             items.push(Item::Note { level, text: scrub(&text) });
@@ -1570,7 +1596,7 @@ impl Transcript {
                             level: if level == "info" { String::new() } else { level },
                             text: scrub(&string(p, "message")),
                         });
-                    } else if code == "host.check_fix" || code == "host.relay_ended" {
+                    } else if code == "host.check_fix" || code == "host.relay_ended" || code == crate::checkpoints::PRE_FLIGHT_NOTE {
                         items.push(Item::Note {
                             level: if level == "info" { String::new() } else { level },
                             text: scrub(&string(p, "message")),
@@ -2102,9 +2128,10 @@ pub fn try_list_recent(dir: &Path, limit: usize) -> io::Result<Vec<Summary>> {
         let Ok((mut records, read_bytes, lines)) = head_with_offset(&path) else {
             continue;
         };
-        let Some(m) = records.iter().find_map(metadata) else {
+        let Some((header, m)) = records.iter().find_map(|record| metadata(record).map(|m| (record, m))) else {
             continue;
         };
+        let window_send_id = window_send_id(header);
         if m.side || m.started_by_kind.as_deref() == Some("scout") {
             continue;
         }
@@ -2172,6 +2199,7 @@ pub fn try_list_recent(dir: &Path, limit: usize) -> io::Result<Vec<Summary>> {
             parent: m.parent,
             words: m.prompt,
             mission_id: m.mission_id,
+            window_send_id,
             title: if title.is_empty() {
                 "Untitled".into()
             } else {
@@ -2228,6 +2256,9 @@ pub struct Snapshot {
     pub turn_edits: BTreeMap<String, Option<Vec<crate::changes::File>>>,
     pub cost: Option<crate::benchmark::RunCost>,
     pub tip: String,
+    /// The latest turn's own question, before folding or combining the thread. Outer None
+    /// means there is no projected ledger tip (for example a synthetic or legacy transcript).
+    pub tip_decision: Option<Option<crate::protocol_tags::DecisionRequest>>,
     pub running: bool,
     pub failed: bool,
     pub run_end: Option<RunEnd>,
@@ -2245,6 +2276,22 @@ pub struct Snapshot {
     pub sign_in: bool,
     /// Part of the tip's record could not be read: the same fact the inspector counts as an integrity issue.
     pub damaged: bool,
+}
+
+/// Electron missionView.ts:3110–3122,4434–4443 uses the last message *the provider*
+/// marked final in the current mission. The transcript marks additional messages
+/// final for drawing (for example when a tool begins); those are not provider finals.
+fn decision_from_record(turn: &Transcript) -> Option<crate::protocol_tags::DecisionRequest> {
+    // Transcript::hold has already joined each item's deltas, carrying the
+    // last fragment's provider flag and keeping its first place in the turn.
+    let events = turn.events.values();
+    let end = events.rev().find(|event| event["type"] == "message.delta" && event["payload"]["final"] == true)?;
+    let id = end["payload"]["itemId"].as_str()?;
+    let last = turn.items.iter().find_map(|item| match item {
+        Item::Assistant { item_id, text, .. } if item_id == id => Some(text.as_str()),
+        _ => None,
+    })?;
+    crate::protocol_tags::parse_decision(last)
 }
 
 /// A follow-up is a NEW mission file although MCP returns the original conversation ID.
@@ -2373,6 +2420,17 @@ impl Session {
     pub fn tip_quiet(&self, now: SystemTime) -> Option<Duration> {
         let modified = self.readers.last()?.tail.modified?;
         Some(now.duration_since(modified).unwrap_or_default())
+    }
+
+    /// Whether anything this reader follows changed since its last poll: a file written, cut short or replaced, or a
+    /// folder changed, which is how a follow-up's new file shows. The window draws a conversation it kept in memory at
+    /// once only when nothing did (main.rs `begin_ledger`); otherwise its first poll reads what changed. A reader that
+    /// has read nothing yet has nothing to be behind.
+    pub fn changed_on_disk(&self) -> bool {
+        self.readers.iter().any(|r| match fs::metadata(&r.tail.path) {
+            Ok(meta) => meta.len() != r.tail.offset || meta.modified().ok() != r.tail.modified,
+            Err(_) => true,
+        }) || (self.scan_began.is_some() && !self.folders_unchanged())
     }
 
     pub fn anchor(&self) -> &str {
@@ -2655,18 +2713,27 @@ impl Session {
                 reader.edits.clone()
             };
             snapshot.turn_edits.insert(reader.id.clone(), turn_edits);
-            // The start's phase (startPhase.ts `carriedStartPhase`): `native::send` returns once the ledger exists and the
-            // runtime is being launched on its own thread, so the phase the host is in from then until the runtime's first
-            // word is Electron's `starting-runtime`, "Starting Codex". The live line drops it the moment anything arrives.
-            if is_tip && snapshot.running && reader.transcript.starting_label.is_none()
-                && let Some(label) = reader.transcript.metadata.as_ref().and_then(|m| crate::thread_view::launched_phase_label(&m.runtime))
-            {
-                reader.transcript.set_starting_label(Some(label));
+            // Electron's start-phase update is live, and its label stops when the runtime starts doing work.
+            if is_tip && snapshot.running {
+                let label = if crate::start_timing::reading_folder(&reader.tail.path) {
+                    Some(crate::start_timing::start_phase_label(Some(crate::start_timing::Phase::ReadingFolder), ""))
+                } else if crate::start_timing::first_setup(&reader.tail.path) {
+                    reader.transcript.metadata.as_ref().and_then(|m| crate::start_timing::setting_up_label(&m.runtime))
+                } else {
+                    reader.transcript.metadata.as_ref().and_then(|m| crate::thread_view::launched_phase_label(&m.runtime))
+                };
+                if reader.transcript.starting_label != label {
+                    reader.transcript.set_starting_label(label);
+                }
             }
             snapshot.live = if snapshot.running { reader.transcript.live.clone() } else { None };
             snapshot.failed = reader.transcript.failed;
             if is_tip {
                 snapshot.run_end = RunEnd::latest(reader.transcript.events.values());
+                snapshot.tip_decision = Some((!snapshot.running
+                    && reader.transcript.metadata.as_ref().is_some_and(|m| !m.prompt.trim().is_empty()))
+                    .then(|| decision_from_record(&reader.transcript))
+                    .flatten());
             }
             snapshot.never_started = crate::thread_view::runtime_never_started(reader.transcript.events.values());
             snapshot.busy_continue = crate::failure_words::offers_continue(reader.transcript.events.values(), snapshot.running);
@@ -4008,7 +4075,7 @@ mod tests {
                     Item::Plan { .. } => plans += 1,
                     Item::Thought { .. } => notes += 1,
                     Item::Note { .. } | Item::Limit { .. } => notes += 1,
-                    Item::Handoff { .. } | Item::Trace(_) | Item::CarryOn { .. } | Item::CheckFix { .. } | Item::EditCheck { .. } => {}
+                    Item::Handoff { .. } | Item::SaidMidTurn { .. } | Item::Trace(_) | Item::CarryOn { .. } | Item::CheckFix { .. } | Item::EditCheck { .. } => {}
                 }
             }
         }

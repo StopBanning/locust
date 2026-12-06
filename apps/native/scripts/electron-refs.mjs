@@ -4,13 +4,15 @@
 //
 //   node scripts/electron-refs.mjs [--only empty,people] [--deps <node_modules>] [--rust-bin <locust-native>]
 //        [--sheets <folder>] [--no-sheets] [--keep]
-//   --settings-sections --referee <3f8b2e0b2 checkout>: match Settings sections at their own bounds.
+//   --settings-sections: match Settings sections at their own bounds.
+//   --referee <checkout at REFEREE>: draw from that checkout instead of an archive of REFEREE (below).
 //   node scripts/electron-refs.mjs --replay <cut.jsonl> --now <ms> [--assume-live] --out <folder>
 //   --keep leaves the bundle and main.cjs in the temp folder.
+//   --register <tsv>: the register the compare applies (default apps/native/parity/differences.tsv).
 //
 // What it does, all of it offscreen:
-//  1. bundles apps/desktop's own renderer (this checkout's source) with esbuild, behind a made-up `window.desktop`:
-//     the real desktopApiOver (shared/desktop-api.ts) over a fake ipcRenderer that answers each call from the scene's
+//  1. bundles apps/desktop's own renderer as it was at the referee commit (REFEREE below) with esbuild, behind a
+//     made-up `window.desktop`: the real desktopApiOver (shared/desktop-api.ts) over a fake ipcRenderer that answers each call from the scene's
 //     state below -- the Rust scene's teammates, conversations and settings, never a real profile;
 //  2. opens it in an Electron BrowserWindow with show:false (never on screen), 1215x800 at scale 1 as the Rust
 //     pictures are, puts the window where the scene is (a click or two, as a person would) and captures the page into
@@ -18,11 +20,15 @@
 //  3. renders the Rust side with the release binary's headless scene mode (`--scene NAME --snap out.png --at 1
 //     --scale 1`, through scripts/isolated-test-runner.py, as scripts/picture-lock.sh does) and writes one sheet per
 //     scene, Rust | Electron | difference, into --sheets (default ~/work/scratch/evidence/electron-refs), with the
-//     share of pixels that differ by more than picture_tests.rs's tolerance (8 levels).
+//     share of pixels that differ by more than picture_tests.rs's tolerance (8 levels): pictures for eyes only;
+//  4. the element compare (scripts/parity-compare.mjs): each full scene's Rust `--tree` (SHEETS/rust/NAME.tree.json)
+//     against the page's own elements (SHEETS/electron/NAME.dom.json, domElements below), matched by their words. The
+//     mismatches, each approved or not by apps/native/parity/differences.tsv, go to SHEETS/compare/NAME.mismatches.tsv
+//     and .json, which parity-ratchet.mjs and parity-pictures.mjs read. The share of pixels is never the ranking.
 //
 // Dependencies: Electron, esbuild (vite's) and the renderer's packages come from a node_modules that has them:
 // --deps, else LOCUST_ELECTRON_DEPS, else apps/desktop/node_modules when installed, else the main checkout's
-// (~/work/locust/apps/desktop/node_modules). The source drawn is always this checkout's. Nothing is sent anywhere,
+// (~/work/locust/apps/desktop/node_modules). The source drawn is always the referee's. Nothing is sent anywhere,
 // nothing is signed in to, and no Locust data folder is read: the window's profile is a throwaway folder.
 
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
@@ -32,6 +38,7 @@ import { createRequire } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { KEYED, REGISTER_PATH, compareFolder, deadRowWarnings, readRegister } from './parity-compare.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const NATIVE = resolve(here, '..')
@@ -58,21 +65,29 @@ if (replayFile) {
 }
 const work = await mkdtemp(join(tmpdir(), 'locust-electron-refs-'))
 const settingsSections = args.includes('--settings-sections')
+/*
+ * THE REFEREE: every Electron picture, crop and element dump is drawn from apps/desktop at this one commit of main, never
+ * from this checkout's own apps/desktop (which follows whatever branch it is on) and never from a moving main. Bumping it
+ * is a decision of its own: change it here, rerun the whole compare, and commit the new pictures with it, so a
+ * "regression" is never Electron moving under the Rust window (Big Brother's parity review, 2 Dec).
+ * --referee <checkout> may stand in for the archive when that checkout is at exactly this commit.
+ */
+const REFEREE = '3f8b2e0b2f3c9a0a2500d15667b7afe7d0c53d9f'
 const referee = option('--referee')
-if (settingsSections && (!referee || execFileSync('git', ['rev-parse', 'HEAD'], { cwd: referee, encoding: 'utf8' }).trim() !== '3f8b2e0b2f3c9a0a2500d15667b7afe7d0c53d9f')) {
-  throw new Error('--settings-sections needs --referee with Electron at 3f8b2e0b2')
+if (referee && execFileSync('git', ['rev-parse', 'HEAD'], { cwd: referee, encoding: 'utf8' }).trim() !== REFEREE) {
+  throw new Error('--referee must be a checkout at ' + REFEREE.slice(0, 9))
 }
-const REPO = replayFile ? join(work, 'referee') : referee ? resolve(referee) : WORKTREE
-if (replayFile) {
+const REPO = referee ? resolve(referee) : join(work, 'referee')
+if (!referee) {
   await mkdir(REPO)
-  const archive = execFileSync('git', ['archive', '3f8b2e0b2', 'apps/desktop', 'packages', 'tsconfig.base.json'], {
+  const archive = execFileSync('git', ['archive', REFEREE, 'apps/desktop', 'packages', 'tsconfig.base.json'], {
     cwd: WORKTREE, maxBuffer: 128 * 1024 * 1024
   })
   execFileSync('tar', ['-xf', '-', '-C', REPO], { input: archive })
 }
 const DESKTOP = join(REPO, 'apps', 'desktop')
 
-const depsCandidates = [option('--deps'), process.env.LOCUST_ELECTRON_DEPS, join(DESKTOP, 'node_modules'), join(homedir(), 'work', 'locust', 'apps', 'desktop', 'node_modules')]
+const depsCandidates = [option('--deps'), process.env.LOCUST_ELECTRON_DEPS, join(WORKTREE, 'apps', 'desktop', 'node_modules'), join(homedir(), 'work', 'locust', 'apps', 'desktop', 'node_modules')]
 const DEPS = depsCandidates.find((dir) => dir !== undefined && existsSync(join(dir, 'electron', 'package.json')))
 if (DEPS === undefined) throw new Error(`no node_modules with Electron in: ${depsCandidates.filter(Boolean).join(', ')}`)
 const require = createRequire(join(DEPS, '..', 'package.json'))
@@ -125,6 +140,16 @@ const THREAD_RICH = {
  */
 const reply = (itemId, text) => ['message.delta', { itemId, operation: 'replace', text, final: true }]
 const TURNS = {
+  // scenes.rs context_menu_picture: a settled Claude turn, whose last context reading is in the completion.
+  context: {
+    prompt: 'Summarize this context fixture.',
+    at: '2026-11-08T21:24:00.000Z',
+    events: [
+      ['run.started', {}],
+      reply('context-answer', 'The synthetic context fixture is ready.'),
+      ['run.completed', { usage: { contextTokens: 118000, contextWindow: 400000 }, process: {} }]
+    ]
+  },
   // scenes.rs thread_quiet_scene: running, begun 10 minutes ago, its last word 7 minutes ago (an event's third entry
   // is how many minutes ago it happened).
   quiet: {
@@ -137,6 +162,7 @@ const TURNS = {
   },
   // scenes.rs thread_steps_scene (THREAD_STEPS_EVENTS): a finished turn of words, steps and words, then its receipt.
   steps: {
+    at: '2026-11-08T21:24:00.000Z', // Fixed, as scenes.rs stamps its saved turn: the Started marker must not read the wall clock.
     prompt: 'What does this project do? Check its tests.',
     events: [
       ['run.started', {}],
@@ -156,12 +182,80 @@ const TURNS = {
       ['run.completed', {}]
     ]
   },
+  // scenes.rs thread_command_scene (THREAD_COMMAND_PROMPT, THREAD_COMMAND_LINE): live, begun 8 minutes ago, its one
+  // command open for 7m 54s.
+  command: {
+    prompt: 'Build the release and run its tests.',
+    live: true,
+    events: [
+      ['run.started', {}, 8],
+      ['message.delta', { itemId: 'm1', operation: 'replace', text: 'Building the release first.', final: true }, 477 / 60],
+      ['tool.started', { itemId: 'c1', toolKind: 'commandExecution', name: 'shell', command: 'export CARGO_TARGET_DIR=/tmp/locust-target && cargo test --release' }, 474 / 60]
+    ]
+  },
+  // scenes.rs thread_failed_scene (THREAD_FAILED_PROMPT): a step of two commands, one failing, then a lone failure.
+  failed: {
+    at: '2026-11-08T21:24:00.000Z', // Fixed, as scenes.rs stamps its saved turn: the Started marker must not read the wall clock.
+    prompt: 'Run the tests and the build.',
+    events: [
+      ['run.started', {}],
+      reply('m1', 'Running the tests first.'),
+      ['tool.started', { itemId: 'c1', name: 'Bash', command: 'npm test' }],
+      ['tool.failed', { itemId: 'c1', name: 'Bash', output: '1 failing', exitCode: 1, durationMs: 4200 }],
+      ['tool.started', { itemId: 'c2', name: 'Bash', command: 'npm run lint' }],
+      ['tool.completed', { itemId: 'c2', name: 'Bash', output: 'no problems', exitCode: 0, durationMs: 1800 }],
+      reply('m2', 'One test fails. Now the build.'),
+      ['tool.started', { itemId: 'c3', name: 'Bash', title: 'Build the release', command: 'npm run build' }],
+      ['tool.failed', { itemId: 'c3', name: 'Bash', output: 'build failed', exitCode: 2, durationMs: 900 }],
+      reply('m3', 'The build fails too.'),
+      ['run.completed', {}]
+    ]
+  },
   // scenes.rs thread_next_scene (THREAD_NEXT_PROMPT, THREAD_NEXT_REPLY).
   next: {
+    at: '2026-11-08T21:24:00.000Z', // The saved turn's fixed timestamp, as thread_next_scene uses.
     prompt: 'Clean up the update images.',
     events: [
       ['run.started', {}],
       reply('reply-next', "Done: the update images are cleaned up after an install.\n\n<locust-next>\nClean the Linux cache too :: Do the same for the AppImage cache, keeping the one waiting to install.\nTell people in What's new :: Add a line to the next changelog saying old updates no longer pile up after an install, which folders were touched, how much space each one gave back, and that the one waiting to install is always kept.\n</locust-next>"),
+      ['run.completed', {}]
+    ]
+  },
+  // scenes.rs thread_stopped_scene: a cancelled turn with a plan, one settled command and one cut-off command.
+  stopped: {
+    at: '2026-11-08T21:24:00.000Z',
+    phase: 'cancelled',
+    prompt: 'Check the project and run its tests.',
+    events: [
+      ['run.started', {}],
+      ['plan.updated', { itemId: 'plan', plan: [
+        { step: 'List the source files', status: 'completed' },
+        { step: 'Run the test suite', status: 'in_progress' },
+        { step: 'Write the summary', status: 'pending' }
+      ] }],
+      ['tool.started', { itemId: 'c1', name: 'Bash', command: 'ls src' }],
+      ['tool.completed', { itemId: 'c1', name: 'Bash', output: 'main.rs\nlib.rs', exitCode: 0, durationMs: 200 }],
+      ['tool.started', { itemId: 'c2', name: 'Bash', command: 'npm test' }],
+      ['run.cancelled', {}]
+    ]
+  },
+  // scenes.rs thread_decision_scene / thread_decision_light_scene: a finished turn ending in <locust-ask>.
+  decision: {
+    at: '2026-11-08T21:24:00.000Z',
+    prompt: 'Clean up the duplicate notes files.',
+    events: [
+      ['run.started', {}],
+      reply('reply-decision', 'I found two notes files in the folder.\n\n<locust-ask>\nWhich file should we keep?\n- Keep notes.md :: the newer file with the updated defaults\n- Keep NOTES.txt :: preserves the original uppercase name\n</locust-ask>'),
+      ['run.completed', {}]
+    ]
+  },
+  // scenes.rs thread_attachment_scene: a finished turn sent with a .txt attachment.
+  attachment: {
+    at: '2026-11-08T21:24:00.000Z',
+    prompt: 'Read this file in the workspace before you answer:\n- .locust/attachments/notes.txt\n\nSummarize it.',
+    events: [
+      ['run.started', {}],
+      reply('reply-attach', 'The notes say herons gather by the lock.'),
       ['run.completed', {}]
     ]
   }
@@ -172,17 +266,35 @@ const TURNS = {
  * it has drawn, as a person's clicks would be; `note` says how close the two made-up states are.
  */
 const SCENES = {
+  home: { theme: 'dark', go: [], rustScene: 'home-reference', newChat: 'codec' },
   empty: { theme: 'dark', open: 'codec', go: [] },
   'empty-light': { theme: 'light', open: 'codec', go: [] },
+  'context-menu': { theme: 'dark', turn: 'context', go: ['open-context', 'context-menu'] },
+  'context-menu-light': { theme: 'light', turn: 'context', go: ['open-context', 'context-menu'] },
   'thread-rich': { theme: 'dark', open: 'codec', thread: true, go: [] },
   'thread-rich-light': { theme: 'light', open: 'codec', thread: true, go: [] },
   people: { theme: 'dark', open: 'codec', go: ['team'] },
   'people-light': { theme: 'light', open: 'codec', go: ['team'] },
   settings: { theme: 'dark', open: 'codec', go: ['settings-appearance'] },
-  'settings-light': { theme: 'light', open: 'codec', go: ['settings-appearance'] },
+  'settings-light': { theme: 'light', appearance: 'light', open: 'codec', go: ['settings-appearance'] },
   'thread-next': { theme: 'dark', turn: 'next', go: ['open-next'] },
   'thread-quiet': { theme: 'dark', turn: 'quiet', go: [] },
-  'thread-steps': { theme: 'dark', turn: 'steps', go: ['open-steps'] }
+  'thread-steps': { theme: 'dark', turn: 'steps', go: ['open-steps'] },
+  // The quiet turn with Stop offered (scenes.rs thread_stop_scene): Electron's run is live, so the same turn, opened by
+  // its row so the composer addresses its owner (status.ts ownerToSelect), as Rust's open conversation does.
+  'thread-stop': { theme: 'dark', turn: 'quiet', go: ['open-quiet'] },
+  'thread-failed': { theme: 'dark', turn: 'failed', go: ['open-failed'] },
+  // A live turn with a command running (scenes.rs thread_command_scene), opened by its row.
+  'thread-command': { theme: 'dark', turn: 'command', go: ['open-command'] },
+  // thread-rich's live turn, its planned step running (scenes.rs thread_plan_scene).
+  'thread-plan': { theme: 'dark', open: 'codec', thread: true, go: [] },
+  // A cancelled turn with plan, settled and cut-off commands (scenes.rs thread_stopped_scene).
+  'thread-stopped': { theme: 'dark', turn: 'stopped', go: ['open-stopped'] },
+  // A finished turn ending in a decision card (scenes.rs thread_decision_scene / thread_decision_light_scene).
+  'thread-decision': { theme: 'dark', turn: 'decision', go: ['open-decision'] },
+  'thread-decision-light': { theme: 'light', turn: 'decision', go: ['open-decision'] },
+  // A finished turn sent with a .txt attachment (scenes.rs thread_attachment_scene).
+  'thread-attachment': { theme: 'dark', turn: 'attachment', go: ['open-attachment'] }
 }
 if (settingsSections) {
   // Resolve each crop in the real app after navigating to its Settings page.
@@ -203,6 +315,7 @@ if (settingsSections) {
       theme: 'dark', open: 'codec', go: [], rustScene: 'settings-reference-command', crop: '.lc-commandlog',
       rustKey: 'command-log', command: 'printf hello'
     },
+    'settings-own-copies': { ...settings('settings-workspace', 'settings-reference-workspace', undefined, '.lc-policyrow--stack:not(:has(input, button))', 'own-copies'), workspace: '/projects/shop' },
     'settings-own-models': settings('settings-models', 'settings-reference-models', undefined, '.lc-ownmodels', 'own-models', 'Test')
   })
 }
@@ -281,11 +394,17 @@ const replay = ${JSON.stringify(replay)}
 if (replay) {
   (${freezeDate.toString()})(${replay ? replayNow : 0})
   Object.defineProperty(performance, 'now', { value: () => 0 })
+} else if (scene.turn === 'quiet') {
+  // Match scenes.rs: both the quiet events and the renderer's elapsed label use a fixture clock.
+  (${freezeDate.toString()})(1795910400000)
 }
 const HUES = ['lime', 'blue', 'violet', 'clay', 'teal', 'butter', 'rose', 'slate', 'pearl', 'indigo', 'coral']
 const hueFor = (id) => { const s = seedAvatar(id + '#hue'); return HUES[(s.headwear * 12 + s.accessory * 4 + s.mouth) % HUES.length] }
 const CREATED = '2026-11-01T09:00:00.000Z'
-const teammates = TEAM.map((t) => ({ ...t, hue: hueFor(t.teammateId), avatar: seedAvatar(t.teammateId), createdAt: CREATED }))
+const teammates = TEAM.map((t) => ({
+  ...t, hue: hueFor(t.teammateId), avatar: seedAvatar(t.teammateId), createdAt: CREATED,
+  ...(scene.turn === 'context' && t.teammateId === 'codec' ? { route: { runtime: 'claude', model: 'sonnet', mode: 'ask' } } : {})
+}))
 
 /* Errors the page logs, with their stacks, for REF_DEBUG='window.__refErrors.join("\\n")'. */
 window.__refErrors = []
@@ -330,14 +449,14 @@ if (scene.thread) {
 if (scene.turn) {
   // A finished turn, the newest of Codec's conversations: opened by the scene's "open their conversation" click.
   const turn = TURNS[scene.turn]
-  const began = turn.events[0][2] === undefined ? new Date() : new Date(Date.now() - turn.events[0][2] * 60000)
-  missions.unshift(mission('synthetic-ledger', 'codec', turn.prompt, turn.live ? 'interrupted' : 'completed', began.toISOString(), turn.events))
+  const began = turn.at ? new Date(turn.at) : turn.events[0][2] === undefined ? new Date() : new Date(Date.now() - turn.events[0][2] * 60000)
+  missions.unshift(mission('synthetic-ledger', 'codec', turn.prompt, turn.phase ?? (turn.live ? 'interrupted' : 'completed'), began.toISOString(), turn.events))
   if (turn.live) live.push('synthetic-ledger')
 }
 const owners = Object.fromEntries(missions.map((m) => [m.missionId, RECENT.find((r) => r[0] === m.missionId)?.[1] ?? 'codec']))
 const titles = Object.fromEntries(RECENT.map(([id, , title]) => [id, title]))
 const SETTINGS = { swarm: false, relay: true, relayHopCap: 2, memoryMode: 'auto', autoMode: false, askConnectors: false, keepATodoList: false, layout: 'auto', tube: 'full', replySize: 'standard' }
-const READY = [...TEAM.map((t) => t.route.runtime), ...(${settingsSections} ? ['claude'] : [])]
+const READY = [...teammates.map((t) => t.route.runtime), ...(${settingsSections} ? ['claude'] : [])]
 const RUNTIMES = ['codex', 'claude', 'opencode', 'antigravity', 'cursor', 'copilot']
 const ok = (data) => ({ ok: true, data })
 Object.assign(window.__refAnswers, {
@@ -346,9 +465,13 @@ Object.assign(window.__refAnswers, {
   'mission-history:list': ok({ missions, liveMissionIds: live, currentWorkspaceId: WS, issueCount: 0, unreadableCount: 0, limitedRuntimes: {}, usageWindows: {} }),
   'mission-history:read': (id) => { const m = missions.find((one) => one.missionId === id); return m ? ok({ mission: m }) : { ok: false, error: { code: 'MISSION_UNAVAILABLE', message: 'made-up' } } },
   // The three teammates' agents are installed and ready, as Rust draws them (idle, working, "Message Codec…"); with
-  // none ready Electron opens its install screen instead. Rust's foot still says "0 agents ready" (a known difference).
+  // none ready Electron opens its install screen instead. Rust seeds the same ready agents in the paired scenes.
   'runtime-discovery:get': ok({ checkedAt: '2026-11-08T21:00:00Z', runtimes: RUNTIMES.map((id) => (READY.includes(id) ? { id, displayName: id, installed: true, version: '1.0.0', auth: 'authenticated', ready: true, status: 'ready' } : { id, displayName: id, installed: false, version: null, auth: 'unknown', ready: false, status: 'not-installed' })), npmPresent: true }),
-  'workspace-settings:read': SETTINGS,
+  // Home is unaddressed in Electron. Give it the same route and mode as the native capture.
+  'workspace-settings:read': scene.newChat === undefined ? SETTINGS : {
+    ...SETTINGS,
+    newChatRoute: { ...teammates.find((t) => t.teammateId === scene.newChat).route, mode: 'accept-edits' }
+  },
   'models:list': ok({ models: [] }),
   'app:changelog': { version: '0.883.0', firstRun: false, entries: [] },
   'groups:list': ok({ groups: [], members: {}, left: {} }),
@@ -361,7 +484,16 @@ Object.assign(window.__refAnswers, {
   'remote-mcp:get': { enabled: false, apps: [], asking: [] },
   'usage:read': { ok: false, message: 'made-up' },
   'agent-accounts:call': { ok: true, accounts: [] },
-  'runtime:commands': {},
+  'runtime:commands': scene.turn === 'context'
+    ? { claude: [{ name: 'compact', description: 'Clear conversation history but keep a summary', argumentHint: '' }] }
+    : {},
+  'mission:claude-context': (id) => scene.turn === 'context' && id === 'synthetic-ledger' ? {
+    used: 118000, window: 400000,
+    categories: [
+      { name: 'Messages', tokens: 75000 }, { name: 'Skills', tokens: 20000 }, { name: 'System prompt', tokens: 15000 },
+      { name: 'MCP tools', tokens: 8000 }, { name: 'Free space', tokens: 282000 }
+    ]
+  } : undefined,
   'queued-messages:read': { ok: true, rows: [] },
   'compare:reruns': [],
   'compare:list': ok({ compares: [] }),
@@ -385,6 +517,10 @@ Object.assign(window.__refAnswers, {
   'runtime-artifacts:list': [],
   'conversation:references': { ok: true, references: [] }
 })
+// The preload theme paints the window; ThemeSetting.tsx reads the saved choice separately.
+// A scene on a project folder (settings-own-copies): the Project folder page draws its rows only with one open.
+if (scene.workspace) Object.assign(window.__refAnswers['app:info'], { workspacePath: scene.workspace, workspaceName: 'shop', workspaceMade: true })
+if (scene.appearance) window.__refAnswers['appearance:get'] = { theme: scene.appearance, resolved: scene.theme, liquid: false }
 if (${settingsSections}) Object.assign(window.__refAnswers, {
   'appearance:get': { theme: 'dark', resolved: 'dark', liquid: false },
   'voice:settings-read': { mode: 'openai', hasKey: true, openaiConsent: false },
@@ -462,13 +598,15 @@ await mkdir(OUT, { recursive: true })
 /* The Rust side first: the release binary's headless scene mode, at picture-lock.sh's time and scale, isolated. */
 const RUST_DIR = join(SHEETS, 'rust')
 const sheets = !replay && !args.includes('--no-sheets')
+if (sheets) await mkdir(join(SHEETS, 'electron'), { recursive: true })
 if (sheets) {
   if (!existsSync(RUST_BIN)) throw new Error(`no release binary at ${RUST_BIN}: pass --rust-bin or set LOCUST_NATIVE_BIN`)
   await mkdir(RUST_DIR, { recursive: true })
   for (const scene of wanted) {
     const { rustScene, rustKey } = SCENES[scene]
     const crop = rustKey ? ['--size', WIDTH + 'x' + (SCENES[scene].command ? 800 : HEIGHT), '--fps', '10', '--crop', rustKey] : []
-    const run = spawnSync('python3', [join(NATIVE, 'scripts', 'isolated-test-runner.py'), RUST_BIN, '--scene', rustScene ?? scene, '--snap', join(RUST_DIR, scene + '.png'), '--at', '1', '--scale', '1', ...crop], { cwd: NATIVE, stdio: ['ignore', 'ignore', 'inherit'] })
+    const tree = rustKey ? [] : ['--tree', join(RUST_DIR, scene + '.tree.json')]
+    const run = spawnSync('python3', [join(NATIVE, 'scripts', 'isolated-test-runner.py'), RUST_BIN, '--scene', rustScene ?? scene, '--snap', join(RUST_DIR, scene + '.png'), ...tree, '--at', '1', '--scale', '1', ...crop], { cwd: NATIVE, stdio: ['ignore', 'ignore', 'inherit'] })
     if (run.status !== 0) {
       if (!settingsSections) throw new Error(`rust render of ${scene} failed (${run.status})`)
       console.error(`rust: ${scene} unavailable (${run.status})`)
@@ -517,11 +655,21 @@ const STEPS = {
   'settings-agents': ['Settings', 'AI agents'],
   'settings-teammates': ['Settings', 'Teammates'],
   'settings-models': ['Settings', 'Your own models'],
+  'settings-workspace': ['Settings', 'Project folder'],
   // A finished turn's sidebar row, by its title (TURNS above).
+  'open-context': ['Summarize this context fixture.'],
   'open-next': ['Clean up the update images.'],
-  'open-steps': ['What does this project do? Check its tests.']
+  'open-steps': ['What does this project do? Check its tests.'],
+  'open-failed': ['Run the tests and the build.'],
+  'open-quiet': ['Create notes/a.txt containing the word ALPHA. Then say ONE.'],
+  'open-command': ['Build the release and run its tests.'],
+  'open-stopped': ['Check the project and run its tests.'],
+  'open-decision': ['Clean up the duplicate notes files.\\nneeds you'],
+  'open-attachment': ['Summarize it.']
 }
 const NAMES = { codec: 'Codec' }
+const KEYED = ${JSON.stringify(KEYED)}
+const ELEMENTS_DIR = ${JSON.stringify(sheets ? join(SHEETS, 'electron') : '')}
 const REPLAY_ID = ${JSON.stringify(replay?.id ?? null)}
 const visibleText = () => {
   const runs = []
@@ -563,6 +711,145 @@ const visibleText = () => {
     }
   }
   return runs
+}
+
+/*
+ * THE ELEMENT DUMP the compare reads (scripts/parity-compare.mjs), from the page as drawn:
+ *  - one text item per element that holds words directly (its inline children folded in, as a line of a paragraph
+ *    reads), with the words as shown (text-transform applied), the box of the words themselves, the text colour, the
+ *    ground behind them (every background from the first opaque one down, laid over each other; groundFallback and
+ *    groundLayers when no opaque one was found and the theme ground stood in) and the alignment;
+ *  - one keyed item per element of KEYED (Rust key -> its selector) found on the page: elements with no words of their own
+ *    (the send button, rings) that the words cannot anchor;
+ *  - one labelled item per other element with an aria-label (or a title) and no words (the mic, the face buttons, the
+ *    header's toggles), with its box, fill, ground and, when it draws one, its ring (a border, outline or spread shadow:
+ *    the selected face's focus edge). Form fields are left out: their words are a placeholder or a value.
+ * Every colour is #rrggbbaa in sRGB, read back through a canvas, as the Rust tree writes its colours.
+ */
+const domElements = (KEYED, themeGround) => {
+  const canvas = document.createElement('canvas')
+  canvas.width = canvas.height = 1
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })
+  const rgba = (css) => {
+    ctx.clearRect(0, 0, 1, 1)
+    ctx.fillStyle = '#00000000'
+    ctx.fillStyle = css
+    ctx.fillRect(0, 0, 1, 1)
+    return [...ctx.getImageData(0, 0, 1, 1).data]
+  }
+  const hex = (c) => '#' + c.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')
+  const over = (top, under) => {
+    const a = top[3] / 255
+    return [0, 1, 2].map((i) => top[i] * a + under[i] * (1 - a)).concat(255)
+  }
+  // The ground behind an element, and whether the page drew it: groundFallback is true when no element under it has an
+  // opaque background, so the theme ground stands in for the window's vibrancy the hidden window cannot draw; then
+  // groundLayers holds the translucent backgrounds it does draw over that (a selected row's fill), top first, each with
+  // the lc- classes (or tag) of the element that draws it.
+  const groundOf = (el) => {
+    const layers = [], from = []
+    for (let at = el; at; at = at.parentElement) {
+      const c = rgba(getComputedStyle(at).backgroundColor)
+      if (c[3] > 0) { layers.push(c); from.push(([...at.classList].filter((n) => n.startsWith('lc-')).slice(0, 2).join('.')) || at.tagName.toLowerCase()) }
+      if (c[3] === 255) break
+    }
+    const drawn = layers.length > 0 && layers[layers.length - 1][3] === 255
+    const own = drawn ? [] : layers.map((c, i) => ({ color: hex(c), at: from[i] }))
+    let g = drawn ? layers.pop() : rgba(themeGround)
+    while (layers.length) g = over(layers.pop(), g)
+    return { ground: hex(g), groundFallback: !drawn, ...(own.length ? { groundLayers: own } : {}) }
+  }
+  const visibleIn = (el, rects) => {
+    if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false
+    let bounds = [0, 0, innerWidth, innerHeight]
+    for (let parent = el; parent; parent = parent.parentElement) {
+      const css = getComputedStyle(parent)
+      if (css.overflowX === 'visible' && css.overflowY === 'visible') continue
+      const rect = parent.getBoundingClientRect()
+      if (css.overflowX !== 'visible') { bounds[0] = Math.max(bounds[0], rect.left); bounds[2] = Math.min(bounds[2], rect.right) }
+      if (css.overflowY !== 'visible') { bounds[1] = Math.max(bounds[1], rect.top); bounds[3] = Math.min(bounds[3], rect.bottom) }
+    }
+    const inside = rects.filter((r) => r.width > 0 && r.height > 0 && r.right > bounds[0] && r.left < bounds[2] && r.bottom > bounds[1] && r.top < bounds[3])
+    // The part that shows: words cut off by an ellipsis or a scroll edge count only up to that edge.
+    return inside.length ? inside.map((r) => DOMRect.fromRect({ x: Math.max(r.left, bounds[0]), y: Math.max(r.top, bounds[1]),
+      width: Math.min(r.right, bounds[2]) - Math.max(r.left, bounds[0]), height: Math.min(r.bottom, bounds[3]) - Math.max(r.top, bounds[1]) })) : undefined
+  }
+  const transform = (text, how) => how === 'uppercase' ? text.toUpperCase() : how === 'lowercase' ? text.toLowerCase()
+    : how === 'capitalize' ? text.replace(/\\b\\p{L}/gu, (c) => c.toUpperCase()) : text
+  const holders = new Map()
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const parent = node.parentElement
+    if (!node.data.trim() || !parent || parent.closest('script,style,svg,template')) continue
+    let holder = parent
+    while (holder.parentElement && ['inline', 'contents'].includes(getComputedStyle(holder).display) && holder !== document.body) holder = holder.parentElement
+    const range = document.createRange()
+    range.selectNodeContents(node)
+    const rects = visibleIn(parent, [...range.getClientRects()])
+    if (!rects) continue
+    const css = getComputedStyle(parent)
+    if (!holders.has(holder)) holders.set(holder, { parts: [], rects: [], color: css.color, font: parseFloat(css.fontSize) })
+    const h = holders.get(holder)
+    const drawn = rects
+    const last = h.rects[h.rects.length - 1]
+    const gap = last && drawn[0] && Math.abs(drawn[0].top - last.top) < 2 && drawn[0].left - last.right > 2
+    if (gap && !/\\s$/.test(h.parts[h.parts.length - 1]) && !/^\\s/.test(node.data)) h.parts.push(' ')
+    h.parts.push(transform(node.data, css.textTransform))
+    h.rects.push(...drawn)
+  }
+  const box = (rects) => {
+    const l = Math.min(...rects.map((r) => r.left)), t = Math.min(...rects.map((r) => r.top))
+    const r = Math.max(...rects.map((r) => r.right)), b = Math.max(...rects.map((r) => r.bottom))
+    return [l, t, r - l, b - t].map((v) => Math.round(v * 100) / 100)
+  }
+  const where = (el) => {
+    const names = []
+    for (let at = el; at && at !== document.body; at = at.parentElement) {
+      const cls = [...at.classList].filter((c) => c.startsWith('lc-')).slice(0, 2)
+      if (cls.length) names.push(cls.join('.'))
+    }
+    return names.reverse().join(' > ')
+  }
+  const items = []
+  for (const [holder, h] of holders) {
+    const text = h.parts.join('').replace(/\\s+/g, ' ').trim()
+    if (!text || !h.rects.length) continue
+    const css = getComputedStyle(holder)
+    items.push({ kind: 'text', text, rect: box(h.rects), color: hex(rgba(h.color)), ...groundOf(holder), font: h.font,
+      align: ['center', '-webkit-center'].includes(css.textAlign) ? 'center' : ['right', 'end', '-webkit-right'].includes(css.textAlign) ? 'right' : 'left',
+      where: where(holder) })
+  }
+  for (const [key, { selector }] of Object.entries(KEYED)) {
+    const el = [...document.querySelectorAll(selector)].find((one) => visibleIn(one, [one.getBoundingClientRect()]))
+    if (!el) continue
+    const r = el.getBoundingClientRect()
+    items.push({ kind: 'keyed', key, rect: box([r]), fill: hex(rgba(getComputedStyle(el).backgroundColor)), ...groundOf(el), where: where(el) })
+  }
+  const keyedEls = new Set(Object.values(KEYED).flatMap(({ selector }) => [...document.querySelectorAll(selector)]))
+  const ringOf = (css) => {
+    const line = (style, width, color) => {
+      const w = style === 'none' || style === 'hidden' ? 0 : parseFloat(width) || 0
+      const c = rgba(color)
+      return w > 0 && c[3] > 0 ? { color: hex(c), width: w } : undefined
+    }
+    const shadow = /^(rgba?[(][^)]*[)]) 0px 0px 0px ([0-9.]+)px/.exec(css.boxShadow)
+    const spread = shadow && line('solid', shadow[2], shadow[1])
+    return line(css.borderTopStyle, css.borderTopWidth, css.borderTopColor) ?? line(css.outlineStyle, css.outlineWidth, css.outlineColor) ?? spread
+  }
+  for (const el of document.querySelectorAll('[aria-label], [title]')) {
+    if (keyedEls.has(el) || el.closest('script,style,template') || el.matches('input, textarea, select')) continue
+    // PlusMenu.tsx:186–195: closed satellites share the trigger's box but are hidden and cannot be reached.
+    // Their labels count only once the person opens the menu; the trigger is independently named.
+    if (el.matches('.lc-plusmenu__satellite[aria-hidden="true"]')) continue
+    const label = (el.getAttribute('aria-label') || el.getAttribute('title') || '').replace(/\\s+/g, ' ').trim()
+    if (!label || (el instanceof HTMLElement && el.innerText.trim())) continue
+    const r = el.getBoundingClientRect()
+    if (!visibleIn(el, [r])) continue
+    const css = getComputedStyle(el)
+    const ring = ringOf(css)
+    items.push({ kind: 'labelled', label, rect: box([r]), fill: hex(rgba(css.backgroundColor)), ...groundOf(el), ...(ring ? { ring } : {}), where: where(el) })
+  }
+  return { viewport: [innerWidth, innerHeight], elements: items }
 }
 
 /* Rust | Electron | difference, side by side; the difference is red where a channel differs by more than 8. */
@@ -637,10 +924,40 @@ async function main() {
       }
     }
     if (!scene.thread && scene.open) steps.push(await win.webContents.executeJavaScript(click(NAMES[scene.open] + ' — open their conversation')))
-    for (const step of scene.go) for (const label of STEPS[step]) { steps.push(await win.webContents.executeJavaScript(click(label))); await sleep(700) }
+    for (const step of scene.go) {
+      if (step === 'context-menu') {
+        const clicked = await win.webContents.executeJavaScript(\`(() => {
+          const ring = document.querySelector('button.lc-contextring__button')
+          if (!ring) return false
+          ring.click()
+          return true
+        })()\`)
+        if (!clicked) throw new Error(name + ': no context ring button for the completed Claude turn')
+        steps.push('clicked: context ring')
+      } else {
+        for (const label of STEPS[step]) { steps.push(await win.webContents.executeJavaScript(click(label))); await sleep(700) }
+      }
+    }
     await sleep(1200)
+    if (scene.turn === 'context' && !await win.webContents.executeJavaScript(
+      \`Boolean(document.querySelector('.lc-menu--context .lc-contextbreakdown'))\`
+    )) throw new Error(name + ': the context menu did not draw its /context breakdown')
     writeFileSync(join(${JSON.stringify(work)}, name + '.asked.json'), await win.webContents.executeJavaScript('JSON.stringify([...window.__refAsked])'))
     writeFileSync(join(${JSON.stringify(work)}, name + '.txt'), await win.webContents.executeJavaScript('document.body.innerText'))
+    if (name === 'settings-light') {
+      // ThemeSetting.tsx's Light case must have finished reading the fake saved choice before this is a reference.
+      const theme = await win.webContents.executeJavaScript(\`(() => {
+        const control = document.querySelector('[aria-label="Which theme Locust is drawn in"]')
+        return {
+          drawn: document.documentElement.dataset.theme,
+          selected: control?.querySelector('[aria-checked=true]')?.textContent,
+          lede: control?.closest('.lc-settingline')?.querySelector('.lc-settings__lede')?.textContent
+        }
+      })()\`)
+      if (theme.drawn !== 'light' || theme.selected !== 'Light' || theme.lede !== 'Light. For a bright room, or a desktop that is light.') {
+        throw new Error('settings-light did not draw its saved Light choice: ' + JSON.stringify(theme))
+      }
+    }
     if (process.env.REF_DEBUG) process.stdout.write(String(await win.webContents.executeJavaScript(process.env.REF_DEBUG)) + '\\n')
     if (REPLAY_ID) {
       const asked = await win.webContents.executeJavaScript('[...window.__refAsked.keys()]')
@@ -667,6 +984,11 @@ async function main() {
       writeFileSync(join(OUT, name + '.json'), JSON.stringify({ viewport: [W, H], elements, accessibility }))
       const faked = asked.filter(channel => !['mission-history:list', 'mission-history:read'].includes(channel))
       process.stdout.write('stubbed IPC: ' + faked.sort().join(', ') + '\\n')
+    }
+    if (ELEMENTS_DIR && !scene.crop) {
+      const ground = JSON.stringify(scene.theme === 'light' ? '#f3f2ee' : '#090a0c')
+      const dump = await win.webContents.executeJavaScript('(' + domElements.toString() + ')(' + JSON.stringify(KEYED) + ', ' + ground + ')')
+      writeFileSync(join(ELEMENTS_DIR, name + '.dom.json'), JSON.stringify({ scene: name, referee: ${JSON.stringify(REFEREE)}, ...dump }, null, 1))
     }
     if (scene.command) {
       const command = JSON.stringify('!' + scene.command)
@@ -720,6 +1042,15 @@ const code = await new Promise((done) => {
   const child = spawn(electron, [mainPath, '--force-device-scale-factor=1', ...flags], { stdio: ['ignore', 'inherit', 'inherit'] })
   child.on('close', done)
 })
+/* The element compare: each full scene's Rust tree against its Electron dump, mismatches into SHEETS/compare. */
+if (code === 0 && sheets) {
+  const compared = compareFolder(SHEETS, wanted.filter((name) => !SCENES[name].crop), option('--register'))
+  for (const [name, { counts }] of Object.entries(compared)) {
+    console.log(`compare: ${name} ${counts.open} open, ${counts.approved} approved ${JSON.stringify(counts.byKind)}`)
+  }
+  const lists = Object.fromEntries(Object.entries(compared).map(([name, { mismatches }]) => [name, mismatches]))
+  for (const line of deadRowWarnings(readRegister(option('--register') ?? REGISTER_PATH), lists)) console.log(line)
+}
 if (!args.includes('--keep')) await rm(work, { recursive: true, force: true })
 else console.log(`kept ${work}`)
 process.exit(code ?? 1)

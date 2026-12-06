@@ -49,9 +49,9 @@ fn a_board_with_no_routine_waiting_is_as_it_was() {
 fn opening_the_card_marks_that_routine_on_the_routines_screen() {
     // case: marks that row so Routines can bring it into view
     let mut rt = render_state(with_digest(false, Some(1)), board);
-    rt.state.home.board_open = true;
+    crate::pages::show(&mut rt.state, crate::pages::Page::Board);
     click_key(&mut rt, "board-routine-name-rt_inbox");
-    assert!(rt.state.routines.open && !rt.state.home.board_open);
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Routines) && !crate::pages::is(&rt.state, crate::pages::Page::Board));
     assert_eq!(rt.state.routines.focus.as_deref(), Some("rt_inbox"));
     let mut s = rt.state;
     s.routines.file = serde_json::json!({"schemaVersion": 1, "routines": [

@@ -102,7 +102,7 @@ fn the_header_is_activity_terminal_browser_the_folder_and_more_in_claude_codes_o
     let name = locust_core::folders::folder_name(&shop.path().display().to_string());
     assert_eq!(
         header_buttons(&rt),
-        ["Activity", "Terminal", "Browser", &format!("Open {name} in the file manager"), "More"],
+        ["Activity", "Terminal", "Browser", &format!("Open {name} in the file manager"), "More actions"],
         "Electron's row: no clock (the terminal comes back on its own) and no Ask on the side icon (it is in More)"
     );
 }
@@ -112,7 +112,7 @@ fn the_header_is_activity_terminal_browser_the_folder_and_more_in_claude_codes_o
 fn the_folder_button_is_drawn_only_while_a_folder_is_open() {
     let rt = window(None);
     assert!(rt.find("thread-header-folder").is_none());
-    assert_eq!(header_buttons(&rt), ["Activity", "Terminal", "Browser", "More"]);
+    assert_eq!(header_buttons(&rt), ["Activity", "Terminal", "Browser", "More actions"]);
 }
 
 // Measured against App.tsx:10419-10429: named "Open <the folder's name> in the file manager", its hover "Open the folder:

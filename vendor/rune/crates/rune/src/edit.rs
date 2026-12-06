@@ -42,6 +42,12 @@ enum LineMode {
     Multi,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LengthLimit {
+    Retained(usize),
+    HtmlInput(usize),
+}
+
 #[derive(Clone, Default, PartialEq)]
 pub struct TextEdit {
     /// Use `replace_text` to replace a secret without leaving its old allocation behind.
@@ -65,7 +71,8 @@ pub struct TextEdit {
     revealed: bool,
     /// Mirrors the field's `El::single_line()`; the runtime sets it before each edit.
     line_mode: LineMode,
-    max_utf16: Option<usize>,
+    length_limit: Option<LengthLimit>,
+    pub(crate) textarea_resize: Option<Box<crate::textarea_resize::TextareaResize>>,
     /// Formatting keys and rich paste are on (see [`TextEdit::rich`]).
     rich: bool,
     /// The mark kinds this field keeps, one bit per [`Mark::kind_order`]; `None` keeps all.
@@ -114,6 +121,7 @@ impl std::hash::Hash for TextEdit {
         self.secure.hash(h);
         self.revealed.hash(h);
         self.is_single_line().hash(h);
+        self.textarea_resize.as_ref().and_then(|r| r.height).map(f32::to_bits).hash(h);
     }
 }
 
@@ -164,7 +172,8 @@ impl TextEdit {
             secure: false,
             revealed: false,
             line_mode: LineMode::Default,
-            max_utf16: None,
+            length_limit: None,
+            textarea_resize: None,
             rich: false,
             allowed_marks: None,
             allowed_blocks: None,
@@ -717,16 +726,29 @@ impl TextEdit {
         self.replace(self.range(), s, false);
     }
 
-    /// Limits plain text input in UTF-16 code units, as HTML's `maxlength` does.
+    /// Limits text in UTF-16 code units, counting only text outside the selection.
     /// Existing app-provided values and undo history are not rewritten.
     pub fn max_utf16(mut self, limit: usize) -> Self {
-        self.max_utf16 = Some(limit);
+        self.length_limit = Some(LengthLimit::Retained(limit));
+        self
+    }
+
+    /// Match the plain HTML input in Electron 44.7 / Chromium 152: bound a single insert by
+    /// the room before the edit. A selection is removed even if no incoming character fits.
+    /// A later insertion may use the newly freed room. Whole surrogate pairs are preserved.
+    pub fn html_input_max_length(mut self, limit: usize) -> Self {
+        self.length_limit = Some(LengthLimit::HtmlInput(limit));
         self
     }
 
     fn bounded_insert<'a>(&self, a: usize, b: usize, s: &'a str) -> &'a str {
-        let Some(limit) = self.max_utf16 else { return s };
-        let held = self.text[..a].encode_utf16().count() + self.text[b..].encode_utf16().count();
+        let (limit, held) = match self.length_limit {
+            None => return s,
+            Some(LengthLimit::Retained(limit)) => {
+                (limit, self.text[..a].encode_utf16().count() + self.text[b..].encode_utf16().count())
+            }
+            Some(LengthLimit::HtmlInput(limit)) => (limit, self.text.encode_utf16().count()),
+        };
         let mut left = limit.saturating_sub(held);
         for (i, c) in s.char_indices() {
             let Some(rest) = left.checked_sub(c.len_utf16()) else {
@@ -735,6 +757,11 @@ impl TextEdit {
             left = rest;
         }
         s
+    }
+
+    fn refused_insert(&self, a: usize, b: usize, incoming: &str, bounded: &str) -> bool {
+        !incoming.is_empty() && bounded.is_empty()
+            && (a == b || !matches!(self.length_limit, Some(LengthLimit::HtmlInput(_))))
     }
 
     pub(crate) fn set_single_line(&mut self, single_line: bool) {
@@ -963,7 +990,7 @@ impl TextEdit {
         }
         if self.secure {
             let bounded = self.bounded_insert(a, b, s);
-            if !s.is_empty() && bounded.is_empty() {
+            if self.refused_insert(a, b, s, bounded) {
                 return;
             }
             let s = bounded;
@@ -981,7 +1008,7 @@ impl TextEdit {
         // Backspace or Delete next to a pill, or a selection into one, takes it whole.
         let (a, b) = self.cover_pills(a, b);
         let bounded = self.bounded_insert(a, b, s);
-        if !s.is_empty() && bounded.is_empty() {
+        if self.refused_insert(a, b, s, bounded) {
             return;
         }
         let s = bounded;

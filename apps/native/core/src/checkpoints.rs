@@ -13,6 +13,8 @@ use std::{
     },
 };
 const MAX_FILE: u64 = 10 * 1024 * 1024;
+const MAX_FILES: usize = 20_000;
+const MAX_BYTES: u64 = 300 * 1024 * 1024;
 type Files = BTreeMap<String, String>;
 type Active = BTreeMap<PathBuf, Vec<Arc<AtomicBool>>>;
 static ACTIVE: OnceLock<Mutex<Active>> = OnceLock::new();
@@ -140,10 +142,8 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<String>) -> io::Res
                     .into_owned(),
             )
         }
-        if out.len() > 20_000 {
-            return Err(io::Error::other(
-                "This folder has more than 20,000 files, too many to keep a copy of before each turn.",
-            ));
+        if out.len() > MAX_FILES {
+            return Err(io::Error::other(TOO_MANY_FILES));
         }
     }
     Ok(())
@@ -163,6 +163,8 @@ pub fn take(store: &Store, workspace: &Path) -> io::Result<Snapshot> {
 /// How long a folder found too big to keep is believed, before it is listed again (TOO_BIG_REMEMBERED_MS): finding
 /// it out lists and stats every file, 0.35 s a turn in a 300 MB folder, to say the same thing every turn.
 const TOO_MANY_FILES: &str = "This folder has more than 20,000 files, too many to keep a copy of before each turn.";
+const TOO_MANY_BYTES: &str = "This folder holds more than 300 MB of files, too much to keep a copy of before each turn.";
+pub(crate) const PRE_FLIGHT_NOTE: &str = "host.checkpoint-not-kept";
 pub const TOO_BIG_REMEMBERED: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 static TOO_BIG: OnceLock<Mutex<std::collections::HashMap<PathBuf, (std::time::Instant, String)>>> = OnceLock::new();
 
@@ -227,10 +229,11 @@ fn take_with_git_at(store: &Store, workspace: &Path, git_here: bool, now: std::t
         let why = e.to_string();
         return Err(if why.contains("too many to keep") { too_big(&dir, why, now) } else { e });
     }
-    if listed.len() > 20_000 {
+    if listed.len() > MAX_FILES {
         return Err(too_big(&dir, TOO_MANY_FILES.into(), now));
     }
-    let mut files = Files::new();
+    // Check the entire budget before reading or writing any blobs (checkpoints.ts).
+    let mut kept = Vec::new();
     let mut not_kept = vec![];
     let mut total = 0u64;
     for p in listed {
@@ -251,17 +254,24 @@ fn take_with_git_at(store: &Store, workspace: &Path, git_here: bool, now: std::t
             continue;
         }
         total += info.len();
-        if total > 300 * 1024 * 1024 {
-            return Err(too_big(
-                &dir,
-                "This folder holds more than 300 MB of files, too much to keep a copy of before each turn.".into(),
-                now,
-            ));
+        if total > MAX_BYTES {
+            return Err(too_big(&dir, TOO_MANY_BYTES.into(), now));
         }
+        kept.push(p);
+    }
+    let mut files = Files::new();
+    let mut copied = 0u64;
+    for p in kept {
+        let Ok(full) = safe(workspace, &p) else { continue };
         let content = match bytes(&full) {
             Ok(content) => content,
             Err(_) => continue,
         };
+        // A file may grow between the size check and the read. The budget still applies.
+        copied += content.len() as u64;
+        if copied > MAX_BYTES {
+            return Err(too_big(&dir, TOO_MANY_BYTES.into(), now));
+        }
         let hash = hash(&content);
         save(store, &dir.join("blobs"), &hash, &content)?;
         files.insert(p, hash);
@@ -306,6 +316,12 @@ impl Turn {
             shared,
         }
     }
+    /// The same reasons Electron returns on caps. Never forward a path-bearing OS error to the thread.
+    pub(crate) fn refusal(&self) -> Option<&'static str> {
+        let why = self.before.as_ref().err()?.to_string();
+        [TOO_MANY_FILES, TOO_MANY_BYTES].into_iter().find(|note| *note == why)
+    }
+
     pub fn is_shared(&self) -> bool {
         self.shared.load(Ordering::SeqCst)
     }
@@ -353,12 +369,11 @@ impl Turn {
         snapshot: fn(&Store, &Path) -> io::Result<Snapshot>,
     ) -> io::Result<(bool, Option<Vec<String>>)> {
         self.leave_active();
-        let after = snapshot(store, &self.workspace);
         let before = self
             .before
             .as_ref()
             .map_err(|e| io::Error::other(e.to_string()))?;
-        let after = after?;
+        let after = snapshot(store, &self.workspace)?;
         let edited = before.files != after.files;
         let mut not = before.not_kept.clone();
         not.extend(after.not_kept);

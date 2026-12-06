@@ -43,7 +43,7 @@ pub(super) fn dispose() {
 
 /// What the server is doing, read while Settings is open (Electron reads it every second).
 pub(super) fn poll(s: &mut State) -> bool {
-    if !s.settings_panel.open {
+    if !crate::pages::is(s, crate::pages::Page::Settings) {
         return false;
     }
     let Some(service) = service(s) else { return false };

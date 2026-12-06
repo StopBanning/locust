@@ -145,6 +145,13 @@ impl El {
         self.lead = Some((lead, trail));
         self
     }
+    /// Override the curve used by this element's box. Unlike `motion`, this changes
+    /// neither other paints nor descendants. Explicit transaction curves and instant
+    /// layouts (window resize, reduced motion, or `Tx::instant`) still take precedence.
+    pub fn layout_motion(mut self, anim: impl Into<Anim>) -> Self {
+        self.vis.cold_mut().layout_motion = Some(Box::new(anim.into()));
+        self
+    }
     /// The X axis springs faster (`0.78×` duration) when this element resizes or travels.
     pub fn width_leads(mut self) -> Self {
         self.width_leads = true;

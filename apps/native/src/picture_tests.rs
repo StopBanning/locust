@@ -22,10 +22,17 @@ pub(crate) const LOCKED: &[(&str, fn(&mut State))] = &[
     ("thread-rich-light", thread_rich_light_scene),
     ("empty", empty_scene),
     ("empty-light", empty_light_scene),
+    ("context-menu", context_menu_scene),
+    ("context-menu-light", context_menu_light_scene),
+];
+
+/// Whole scenes deliberately not in LOCKED, as distinct from UNLOCKED element masks below.
+const UNLOCKED_SCENES: &[(&str, &str)] = &[
+    ("context-menu-compact", "Rust-only: the Electron context menu has no Auto-compact dropdown"),
 ];
 
 /// The render: one second in (past the opening fades; frame 0 is still loading and differs run to run), at 1x so the
-/// eight references stay under a megabyte in all. scripts/picture-lock.sh passes the same two (a test holds it to them).
+/// references stay compact. scripts/picture-lock.sh passes the same two (a test holds it to them).
 pub(crate) const AT: &str = "1";
 pub(crate) const SCALE: &str = "1";
 
@@ -290,11 +297,37 @@ fn a_rich_thread_keeps_its_approved_look() {
 }
 
 #[test]
+fn the_headless_tree_reports_the_labelled_faces_drawn_border() {
+    // Drive the same tree export the parity compare uses, not an invented JSON ring.
+    let rendered = render("empty");
+    let elements = rendered.tree["elements"].as_array().unwrap();
+    let face = |key: &str| elements.iter().find(|e| e["key"] == key).unwrap();
+    let chosen = face("teammate-codec");
+    assert_eq!(chosen["label"], "Codec — open their conversation");
+    assert_eq!(chosen["borderWidth"], 1.0);
+    assert_eq!(chosen["border"], crate::look::controls::Look::new(true).c("focus-edge").hex());
+    assert_eq!(face("teammate-scout")["border"], "#00000000");
+}
+
+#[test]
 fn a_light_rich_thread_keeps_its_approved_look() {
     // The live row's "3s" reads the window's clock: pinned, so a slow render never draws "4s".
     crate::messages::TEST_NOW_MS.with(|now| now.set(Some(1_796_000_000_000)));
     holds("thread-rich-light");
 }
+
+#[test]
+fn the_context_menu_keeps_its_approved_look() {
+    holds("context-menu");
+}
+
+#[test]
+fn the_light_context_menu_keeps_its_approved_look() {
+    holds("context-menu-light");
+}
+
+#[path = "ui/context_menu_picture_tests.rs"]
+mod context_menu_picture_tests;
 
 #[test]
 fn the_empty_window_keeps_its_approved_look() {
@@ -553,7 +586,10 @@ fn the_settings_header_leaves_out_only_its_meta_line() {
     let skip = render("settings").skip;
     assert_eq!(skip.len(), 1, "the meta line alone; the working title is compared: {skip:?}");
     let meta = skip.iter().find(|[_, top, _, _]| *top < 100).expect("the meta line is in the header");
-    assert!(meta[0] > 248 && meta[3] - meta[1] <= 20, "right of the sidebar, one line high: {meta:?}");
+    // One line of the meta's own type (13px UI at shell.css:25967-25972, on Locust's leading), rounded out to whole
+    // pixels at both edges: a fractional top makes it one row taller, never two.
+    let one_line = crate::look::type_::SCREEN_META.line_height.ceil() as u32 + 1;
+    assert!(meta[0] > 248 && meta[3] - meta[1] <= one_line, "right of the sidebar, one line high ({one_line}): {meta:?}");
 }
 
 
@@ -678,7 +714,7 @@ fn the_lock_script_renders_locked_scenes_at_the_tests_time_and_scale_through_the
 fn the_lock_script_refuses_a_scene_the_tests_do_not_lock_and_writes_nothing() {
     let root = lock_tree("refuse");
     // An UNLOCKED key, a prefix of a locked name, an unknown name; and a good one beside a bad one.
-    for scenes in [&["settings-meta"][..], &["sett"], &["nope"], &["empty", "nope"]] {
+    for scenes in [&["settings-meta"][..], &["context-menu-compact"], &["sett"], &["nope"], &["empty", "nope"]] {
         let out = lock(&root, scenes);
         assert_eq!(out.status.code(), Some(2), "{scenes:?}");
         assert!(String::from_utf8_lossy(&out.stderr).contains("is not a locked scene"), "{scenes:?}");
@@ -686,4 +722,73 @@ fn the_lock_script_refuses_a_scene_the_tests_do_not_lock_and_writes_nothing() {
     assert!(!root.join("runner-args").exists(), "nothing was rendered");
     assert_eq!(std::fs::read_dir(root.join("pictures")).unwrap().count(), 0, "nothing was approved");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/* ---------------------------------------------------------------- Electron's references (notes/PICTURES.md, "The element compare") */
+
+fn electron_refs_script() -> String {
+    std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/electron-refs.mjs")).expect("electron-refs.mjs")
+}
+
+/// The names electron-refs.mjs's `SCENES` map draws: its entries, one per line, two spaces in, up to the map's close.
+fn electron_scene_names(script: &str) -> Vec<String> {
+    let start = script.find("\nconst SCENES = {").expect("a SCENES map in electron-refs.mjs");
+    let body = &script[start..start + script[start..].find("\n}\n").expect("the SCENES map closes")];
+    body.lines()
+        .filter_map(|line| line.strip_prefix("  ").filter(|l| !l.starts_with(' ')))
+        .filter_map(|line| line.split_once(": {").map(|(name, _)| name.trim_matches('\'').to_owned()))
+        .collect()
+}
+
+#[test]
+fn every_electron_reference_has_a_scene_in_the_committed_script() {
+    // Four references (thread-command, thread-failed, thread-plan, thread-stop) were once drawn by a copy of the script
+    // that was never committed, so nobody could rebuild them. Every reference names its scene in the script.
+    let names = electron_scene_names(&electron_refs_script());
+    assert!(names.len() >= 15, "{names:?}");
+    let pictures: Vec<String> = std::fs::read_dir(pictures_dir().join("electron"))
+        .unwrap()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter_map(|f| f.strip_suffix(".png").map(str::to_owned))
+        .collect();
+    assert!(pictures.len() >= 15, "{pictures:?}");
+    let orphans: Vec<&String> = pictures.iter().filter(|p| !names.contains(p)).collect();
+    assert!(orphans.is_empty(), "pictures/electron has references no SCENES entry can rebuild: {orphans:?}");
+    for orphan in ["thread-command", "thread-failed", "thread-plan", "thread-stop"] {
+        assert!(names.iter().any(|n| n == orphan), "{orphan}");
+    }
+    // The reader itself: an entry left out of the map, or a picture with no entry, is seen.
+    let without = electron_refs_script().replace("  'thread-plan': {", "  // 'thread-plan': {");
+    assert!(!electron_scene_names(&without).iter().any(|n| n == "thread-plan"));
+}
+
+#[test]
+fn every_electron_render_is_drawn_from_the_one_referee() {
+    let script = electron_refs_script();
+    let compare = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/parity-compare.mjs")).unwrap();
+    let referee = |text: &str| -> String {
+        let at = text.find("REFEREE = '").expect("a REFEREE") + "REFEREE = '".len();
+        text[at..at + 40].to_owned()
+    };
+    assert_eq!(referee(&script), "3f8b2e0b2f3c9a0a2500d15667b7afe7d0c53d9f");
+    assert_eq!(referee(&compare), referee(&script), "the compare checks dumps against the same referee");
+    // Drawn from an archive of the referee (or a checkout proven to be at it), never from this checkout's apps/desktop.
+    assert!(script.contains("['archive', REFEREE, 'apps/desktop'"), "the archive is the referee's");
+    assert!(script.contains("const REPO = referee ? resolve(referee) : join(work, 'referee')"), "no path draws this checkout's apps/desktop");
+    assert!(script.contains(") !== REFEREE) {"), "a --referee checkout is held to the commit");
+    // No other commit is named anywhere a render could be drawn from.
+    let commits = script.split(|c: char| !c.is_ascii_hexdigit()).filter(|w| w.len() >= 9 && w.chars().any(|c| c.is_ascii_digit()) && w.chars().any(|c| c.is_ascii_alphabetic()));
+    for commit in commits {
+        assert!(referee(&script).starts_with(commit), "electron-refs.mjs names another commit: {commit}");
+    }
+}
+
+#[test]
+fn every_locked_name_draws_the_same_scene_through_the_headless_table() {
+    // picture-lock.sh pins pictures/NAME.png through `--scene NAME` (crate::SCENES); the tests render LOCKED's function.
+    // If the two disagree, a re-pin approves one scene while its test holds another.
+    for (name, locked) in LOCKED {
+        let headless = crate::SCENES.iter().find(|(n, _)| n == name).unwrap_or_else(|| panic!("{name} has no --scene"));
+        assert!(std::ptr::fn_addr_eq(headless.1, *locked), "--scene {name} draws a different scene than its picture test locks");
+    }
 }

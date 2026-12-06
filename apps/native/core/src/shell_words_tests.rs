@@ -69,6 +69,7 @@ fn a_shell_row_whose_host_wrapped_only_a_lone_quote_shows_nothing_and_never_pani
     assert_eq!(shell_command_text("cmd.exe /c '"), "");
 }
 
+// case: collapses whitespace and bounds a long command
 #[test]
 fn a_rail_label_collapses_whitespace_and_bounds_a_long_command() {
     let long = r#"tool.shell · "C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command "Get-Content -Raw -LiteralPath .\package.json""#;
@@ -78,6 +79,7 @@ fn a_rail_label_collapses_whitespace_and_bounds_a_long_command() {
     assert!(label.starts_with("tool.shell · \"C:\\Windows"));
 }
 
+// case: leaves a short label exactly as it is
 #[test]
 fn a_rail_label_leaves_a_short_label_exactly_as_it_is() {
     assert_eq!(rail_label("tool.shell · pnpm test"), "tool.shell · pnpm test");
@@ -85,6 +87,7 @@ fn a_rail_label_leaves_a_short_label_exactly_as_it_is() {
     assert_eq!(rail_label(&exactly), exactly, "at the limit is not past it");
 }
 
+// case: does not let a multi-line command become multiple rail lines
 #[test]
 fn a_rail_label_never_lets_a_multi_line_command_become_multiple_lines() {
     assert_eq!(rail_label("a\nb\n  c"), "a b c");

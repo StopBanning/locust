@@ -51,7 +51,7 @@ fn names_the_file_and_every_setting_in_settings_and_shows_broken_policy_alert() 
     let _guard = PolicyGuard;
     locust_core::org_policy::use_policy(Some(sample_policy()));
     let mut s = State::default();
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::App);
     s.settings_panel.phone = Some(locust_core::phone_host::PhoneSettings::default());
     fn view(s: &State, _cx: &mut Cx<State>) -> El {
@@ -149,7 +149,7 @@ fn filters_the_picker_and_mode_menu_and_shows_monthly_limit_under_policy() {
 
     // People panel new teammate dialog shows maximum monthly limit
     let mut sp = State::default();
-    sp.people_panel.open = true;
+    crate::pages::show(&mut sp, crate::pages::Page::Team);
     sp.people_panel.form_open = true;
     fn view_people(s: &State, _cx: &mut Cx<State>) -> El {
         col().w_full().child(crate::people_panel::edit_form(s, &Palette::new(true)))

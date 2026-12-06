@@ -189,10 +189,13 @@ impl<S: 'static> Runtime<S> {
             self.copy_request = Some(copy);
         }
         if std::mem::take(&mut tx.paste) { self.paste_request = Some(self.paste_target()); }
-        for read in tx.clipboard_reads.drain(..).filter_map(|read| read.take()) {
+        for (read, outcome) in tx.clipboard_reads.drain(..).filter_map(|read| read.take()) {
             self.next_clipboard_read += 1;
             self.clipboard_reads.push((self.next_clipboard_read, read));
-            self.read_requests.push(self.next_clipboard_read);
+            self.read_requests.push(match outcome {
+                Some(outcome) => crate::clipboard::Purpose::Confirm(self.next_clipboard_read, outcome),
+                None => crate::clipboard::Purpose::Read(self.next_clipboard_read),
+            });
         }
         self.popups.extend(tx.popups.drain(..).filter_map(|call| call.take()));
         for request in tx.file_dialogs.drain(..).filter_map(|call| call.take()) {
@@ -505,6 +508,17 @@ impl<S: 'static> Runtime<S> {
                 { ran_other |= r && checks == self.live_checks; }
                 ran |= r;
                 if r { why |= CommitWhy::INPUT; }
+            }
+            // Some controls withdraw consent on blur. They must hear that focus change
+            // before the next already-queued press, not on the next frame.
+            for queued in self.queue.take_ordered_focus() {
+                let _input = crate::input::time::scope(queued.at);
+                if self.run_action(queued.action, &mut tx) {
+                    ran = true;
+                    why |= CommitWhy::INPUT;
+                    #[cfg(debug_assertions)]
+                    { ran_other = true; }
+                }
             }
             self.run_pick_reads(&mut tx);
         }

@@ -4,8 +4,7 @@ use super::*;
 
 /// Words copied from Electron `BesideConversation.tsx`.
 pub const BESIDE_OPEN_HERE: &str = "Open it here";
-/// Electron `title` on the open-here control (tooltip); kept for exact-word tests.
-#[cfg(test)]
+/// Electron `title` on the open-here control (its tooltip, BesideConversation.tsx:70).
 pub const BESIDE_OPEN_HERE_TITLE: &str = "Open it here, to answer it";
 pub const BESIDE_CLOSE: &str = "Close";
 pub const BESIDE_FALLBACK_NAME: &str = "Conversation";
@@ -44,11 +43,16 @@ pub(super) fn beside_lines(items: &[ledger::Item]) -> Vec<String> {
         .collect()
 }
 
+/// The phases a run is still going in (BesideConversation.tsx:41 `GOING`, App's LiveRunPhase): the face works while
+/// the conversation's row is in one of them.
+const GOING: [&str; 3] = ["starting", "running", "cancelling"];
+
 pub(super) fn beside_panel(s: &State, p: &Palette) -> Option<El> {
     if !beside_shown(s) {
         return None;
     }
     let beside = s.beside.as_ref()?;
+    let l = crate::look::controls::Look::new(p.dark);
     let name = beside
         .owner_name
         .clone()
@@ -83,66 +87,61 @@ pub(super) fn beside_panel(s: &State, p: &Palette) -> Option<El> {
         );
     }
 
+    // `.lc-viewer__head` (shell.css:21152 at 3f8b2e0b2; BesideConversation.tsx:63-76): the owner's face at
+    // `BOT_SIZE.besideHead` (botSizes.ts:53), working while the run goes; who over what (`.lc-beside__who`, 20917: a
+    // column 1 apart), the name as `.lc-viewer__name` and the title as `.lc-beside__title` (20924: 11.5 in the window's
+    // face, muted, one line cut short); a spacer; then the maximize and × icon buttons.
+    let mut head = crate::browser_panel::viewer_head(&l, "beside-head");
+    if let Some(owner) = beside.owner_name.as_ref().and_then(|n| s.teammates.iter().find(|t| &t.name == n)) {
+        let running = s.recent.iter().any(|r| r.id == beside.mission_id && GOING.contains(&r.state.as_str()));
+        let activity = if running { locust_core::bot_rig::FaceActivity::Working } else { locust_core::bot_rig::FaceActivity::Idle };
+        head = head.child(
+            el().key("beside-face").child(crate::look::faces::bot_face(
+                s,
+                &format!("beside-{}", owner.id),
+                &owner.id,
+                &owner.name,
+                locust_core::bot_spec::bot_size::BESIDE_HEAD,
+                crate::look::faces::BotFaceOpts { activity, ..Default::default() },
+                &l,
+            )),
+        );
+    }
+    let caption = l.t.px("text-mono-caption");
+    head = head
+        .child(
+            col()
+                .key("beside-who")
+                .min_w(0.0)
+                .shrink()
+                .gap(1.0)
+                .child(crate::browser_panel::viewer_name(&l, name).key("beside-name"))
+                .child(
+                    text(title.clone())
+                        .key("beside-title")
+                        .font(rune::TextStyle { size: caption, ..type_::BODY }.lh(caption * type_::LEADING))
+                        .color(l.c("text-muted"))
+                        .truncate(),
+                ),
+        )
+        .child(rune::spacer())
+        .child(
+            crate::browser_panel::viewer_action(&l, &crate::look::icons::MAXIMIZE, "beside-open-here", BESIDE_OPEN_HERE, BESIDE_OPEN_HERE_TITLE, false)
+                .on_press_tx(|s: &mut State, tx| open_beside_here(s, tx)),
+        )
+        .child(
+            crate::browser_panel::viewer_action(&l, &crate::look::icons::CLOSE, "beside-close", BESIDE_CLOSE, BESIDE_CLOSE, false)
+                .on_press(|s: &mut State| s.beside = None),
+        );
+
+    // `.lc-viewer.lc-beside` (shell.css:20883-20903, 20913): the viewer's width, a hairline on its left, on
+    // `--lc-bg-chrome`. The accessible name is the `aria-label` alone, never a drawn line (BesideConversation.tsx:62).
     Some(
-        col()
+        crate::browser_panel::viewer_pane(&l, s.layout_compact.get())
             .key("beside-panel")
-            .label(aria.clone())
-            .w(320.0)
-            .h_full()
-            .fill(p.sidebar)
-            .border_sides([0.0, 0.0, 0.0, 1.0], p.hairline)
-            .child(
-                row()
-                    .w_full()
-                    .center_y()
-                    .gap(8.0)
-                    .px(12.0)
-                    .py(10.0)
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .shrink()
-                            .gap(2.0)
-                            .child(text(name).font(type_::TITLE).color(p.text).truncate())
-                            .child(
-                                text(title.clone())
-                                    .font(type_::LABEL)
-                                    .color(p.muted)
-                                    .truncate(),
-                            ),
-                    )
-                    .child(
-                        text(BESIDE_OPEN_HERE)
-                            .key("beside-open-here")
-                            .role("button")
-                            .label(BESIDE_OPEN_HERE)
-                            .font(type_::LABEL)
-                            .color(p.secondary)
-                            .on_press_tx(|s: &mut State, tx| {
-                                open_beside_here(s, tx);
-                            }),
-                    )
-                    .child(
-                        text(BESIDE_CLOSE)
-                            .key("beside-close")
-                            .role("button")
-                            .label(BESIDE_CLOSE)
-                            .font(type_::LABEL)
-                            .color(p.muted)
-                            .on_press(|s: &mut State| {
-                                s.beside = None;
-                            }),
-                    ),
-            )
-            .child(
-                text(aria)
-                    .key("beside-aria")
-                    .font(type_::LABEL)
-                    .color(p.muted)
-                    .w_full()
-                    .px(12.0)
-                    .truncate(),
-            )
+            .role("complementary")
+            .label(aria)
+            .child(head)
             .child(
                 col()
                     .w_full()
@@ -203,3 +202,7 @@ mod tests {
 #[cfg(test)]
 #[path = "beside_drawn_tests.rs"]
 mod beside_drawn_tests;
+
+#[cfg(test)]
+#[path = "beside_port_tests.rs"]
+mod beside_port_tests;

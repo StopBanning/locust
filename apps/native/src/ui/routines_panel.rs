@@ -34,7 +34,6 @@ pub(super) struct ExportDialogState {
 }
 
 pub(super) struct Panel {
-    pub open: bool,
     pub initialized: bool,
     /// Process open time for closed-miss accounting (Electron `appOpenedAt`).
     pub opened_at: chrono::DateTime<chrono::Local>,
@@ -129,7 +128,6 @@ pub(super) struct Engine {
 impl Default for Panel {
     fn default() -> Self {
         Self {
-            open: false,
             initialized: false,
             opened_at: chrono::Local::now(),
             reviewed: None,
@@ -207,8 +205,7 @@ fn offer_savable(s: &mut State) {
     };
 }
 pub(super) fn open(s: &mut State) {
-    crate::room_screen::close(s);
-    s.routines.open = true;
+    crate::pages::show(s, crate::pages::Page::Routines);
     let _ = engine(s);
     reload(s);
     // The note under the list says whether Locust starts at login, so read it as Settings does.
@@ -1320,7 +1317,7 @@ fn empty_shelf(s: &State, p: &Palette) -> El {
 }
 pub(super) fn scene(s: &mut State) {
     crate::scenes::team_scene(s);
-    s.routines.open = true;
+    crate::pages::show(s, crate::pages::Page::Routines);
     s.routines.file = json!({"schemaVersion":1,"routines":[{"routineId":"rt_review","name":"Review the weekly changes","teammateId":"codec","steps":["Review changes"],"schedule":{"kind":"weekly","days":[1,2,3,4,5],"at":"09:00"},"runs":3,"paused":true,"history":[{"kind":"missed","dueAt":"2026-11-09T14:00:00Z"}]}]});
 }
 pub(super) fn light_scene(s: &mut State) {
@@ -1577,7 +1574,9 @@ fn open_button(label: &str, mission: String, p: &Palette) -> El {
     // A button to a screen reader as well as to the eye (routine-recovery.test.tsx finds it by its role).
     button(label, p).role("button").on_press_tx(move |s: &mut State, tx| {
         if let Some(row) = s.recent.iter().find(|row| row.id == mission).cloned() {
-            s.routines.open = false;
+            if crate::pages::is(s, crate::pages::Page::Routines) {
+                crate::pages::show(s, crate::pages::Page::Conversation);
+            }
             open_recent(s, row, tx);
         } else {
             s.routines.error = "The conversation is not in Recent yet. Reload the team, then open Routines again.".into();
@@ -1590,7 +1589,9 @@ fn recovery_card(s: &State, r: &Value, mut card: El, p: &Palette) -> El {
     let Some(e) = r.get("execution").filter(|e| e.is_object()) else { return card };
     let id = r["routineId"].as_str().unwrap_or("").to_owned();
     let (step, of) = (e["step"].as_u64().unwrap_or(1), e["of"].as_u64().unwrap_or(1));
-    if e["status"] == "running" || e["status"] == "dispatching" {
+    // RoutineRecovery.tsx:22 (3dd0bca): only a running attempt has no review. A dispatch whose outcome is not known
+    // yet has the same visible protection as a held one (routine-recovery.test.tsx:113-117).
+    if e["status"] == "running" {
         return card.child(text(format!("Running · step {step} of {of}")).font(type_::LABEL).color(p.secondary));
     }
     let attempt = e["attemptId"].as_str().unwrap_or("").to_owned();
@@ -1775,7 +1776,9 @@ pub(super) fn board_wait_card(s: &State, id: &str, name: &str, l: &crate::look::
             .child(meta)
             .child(actions))
         .on_press_tx(move |s: &mut State, tx| {
-            s.home.board_open = false;
+            if crate::pages::is(s, crate::pages::Page::Board) {
+                crate::pages::show(s, crate::pages::Page::Conversation);
+            }
             show_routine(s, &open, tx);
         })
 }
@@ -2706,7 +2709,7 @@ mod renderer_handoff_tests {
     }
     fn draw(count: usize) -> rune::Runtime<State> {
         let mut s = State::default(); s.teammates = team().into_iter().take(count).collect();
-        s.routines.open = true;
+        crate::pages::show(&mut s, crate::pages::Page::Routines);
         s.routines.entry = json!({"name":"Intake to review", "teammateId":"tm_wren", "steps":["Find the bug.","Plan the fix.","Check the plan."], "handOffs":[{},{"teammateId":"tm_atlas"},{"teammateId":"tm_sable","check":true}]});
         s.routines.fields = vec![field("Intake to review"), field("")];
         s.routines.steps = ["Find the bug.", "Plan the fix.", "Check the plan."].into_iter().map(field).collect();

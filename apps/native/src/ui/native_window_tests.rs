@@ -532,3 +532,171 @@ fn the_box_says_what_a_reply_on_another_runtime_carries() {
     let drawn: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
     assert!(drawn.iter().any(|t| *t == line), "{drawn:?}");
 }
+
+/// Electron draws Home only when no conversation is open (App.tsx: FirstLaunch under `liveRun === undefined`), so its
+/// message box there has no reply to hand over. Colin, 4 Dec: the open conversation's "It carries the task..." strip and
+/// its leave-out buttons stayed under Home.
+#[test]
+fn home_draws_no_handoff_strip_from_the_conversation_left_behind() {
+    // case: a-handoff-says-what-it-carries.test.ts (Home has no reply to carry)
+    let (_dirs, store, mut s) = setup();
+    s.data = Some(store.clone());
+    let _g = native::hooks::install(store.clone(), fake("success"));
+    s.draft.replace_text("Synthetic prompt");
+    send(&mut s, &mut Tx::default());
+    pump(&mut s, "the answer", |s| idle(s) && answers(s) >= 1);
+    let teammate = s.ledger.as_ref().unwrap().header.id.clone();
+    s.picks.insert(teammate, TurnPick { model: "sonnet".into(), effort: None, runtime: Some("claude".into()), account: None });
+    handoff_divider::refresh_preview(&mut s);
+    assert!(handoff_divider::composer_omissions(&s, &s.ledger.as_ref().unwrap().header, &Palette::new(true)).is_some(), "the conversation itself shows it");
+    crate::pages::show(&mut s, crate::pages::Page::Home);
+    handoff_divider::refresh_preview(&mut s);
+    assert!(s.handoff_preview.is_none(), "Home composes no handoff");
+    assert!(handoff_divider::composer_omissions(&s, &s.ledger.as_ref().unwrap().header, &Palette::new(true)).is_none(), "Home draws no strip");
+}
+
+/// Electron's Home press closes the shown conversation (App.tsx onHome), so a message typed on Home starts a new
+/// conversation. Colin, 4 Dec: one typed on Home went into an old lane's conversation that was still open behind it.
+#[test]
+fn a_message_typed_on_home_starts_a_new_conversation_not_a_follow_up() {
+    // case: Home's composer starts a mission (App.tsx onHome + FirstLaunch under liveRun === undefined)
+    let (_dirs, store, mut s) = setup();
+    s.data = Some(store.clone());
+    let _g = native::hooks::install(store.clone(), fake("success"));
+    s.draft.replace_text("Synthetic prompt");
+    send(&mut s, &mut Tx::default());
+    pump(&mut s, "the answer", |s| idle(s) && answers(s) >= 1);
+    let first = s.ledger.as_ref().and_then(|p| p.conversation.conversation_id.clone()).expect("a conversation");
+    crate::home_panel::open_home(&mut s);
+    assert!(s.ledger.is_none(), "Home closes the conversation it was opened from");
+    s.draft.replace_text("Synthetic prompt") /* the fake app-server answers only this prompt */;
+    send(&mut s, &mut Tx::default());
+    let flight = s.flight.as_ref().expect("the message went");
+    assert_ne!(flight.conversation_id.as_deref(), Some(first.as_str()), "not a follow-up to the conversation left behind");
+    assert!(flight.conversation_id.is_none(), "a new conversation");
+    assert!(!crate::pages::is(&s, crate::pages::Page::Home), "the new conversation is on screen, not hidden behind Home");
+    // Let the run end here: engine_api's running list is process-wide, and a run left going holds up the next test's wait.
+    pump(&mut s, "the Home message's answer", |s| idle(s) && answers(s) >= 1 && locust_core::engine_api::api().running().is_empty());
+    assert_ne!(s.ledger.as_ref().and_then(|p| p.conversation.conversation_id.clone()).as_deref(), Some(first.as_str()));
+}
+
+/// However Home was reached, a message sent there is a new conversation: with no conversation open, the teammate's last
+/// one is still on file (Big Brother, 4 Dec), and Home was set without the Home press.
+#[test]
+fn a_send_on_home_is_new_even_with_the_teammates_last_conversation_on_file() {
+    // case: Home's composer starts a mission (App.tsx FirstLaunch under liveRun === undefined)
+    let (_dirs, store, mut s) = setup();
+    s.data = Some(store.clone());
+    let _g = native::hooks::install(store.clone(), fake("success"));
+    s.ledger = None;
+    let teammate = s.teammates.get(s.selected).expect("a teammate").id.clone();
+    s.conversations.insert(teammate, Conversation { conversation_id: Some("old".into()), turns: Vec::new() });
+    crate::pages::show(&mut s, crate::pages::Page::Home);
+    s.draft.replace_text("Synthetic prompt") /* the fake app-server answers only this prompt */;
+    send(&mut s, &mut Tx::default());
+    let flight = s.flight.as_ref().expect("the message went");
+    assert!(flight.conversation_id.is_none(), "{:?}", flight.conversation_id);
+    // Let the run end here (engine_api's running list is process-wide).
+    pump(&mut s, "the Home message's answer", |s| idle(s) && answers(s) >= 1 && locust_core::engine_api::api().running().is_empty());
+}
+
+fn assert_main_composer(s: &mut State, page: pages::Page, id: Option<&str>, chip: Option<&str>) {
+    assert_eq!(page_shown(s), page);
+    let target = composer_target(s).expect("composer target");
+    assert_eq!(target.teammate.id, "tm_codec");
+    assert_eq!(target.conversation_id(), id);
+    let mut rt = rune::Runtime::new(std::mem::take(s), view, (1215.0, 800.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    let label = rt.elements().into_iter().find(|el| el.key.as_deref() == Some("model-chip"))
+        .and_then(|el| el.label);
+    match chip {
+        Some(expected) => assert!(label.as_deref().is_some_and(|label| label.contains(expected)), "{label:?}"),
+        None => assert_eq!(label, None),
+    }
+    *s = rt.state;
+}
+
+// case: App.tsx onHome starts a fresh mission and followRouteOf follows the conversation opened from Recent
+#[test]
+fn the_main_composer_follows_home_recent_board_stop_and_follow_up() {
+    let (_dirs, store, mut s) = setup();
+    s.data = Some(store.clone());
+    let _hooks = native::hooks::install(store.clone(), fake("success"));
+    let mut tx = Tx::default();
+    let model = Some("Synthetic Model");
+
+    home_panel::open_home(&mut s);
+    assert_main_composer(&mut s, pages::Page::Home, None, model);
+    s.draft.replace_text("Synthetic prompt");
+    send(&mut s, &mut tx);
+    assert_main_composer(&mut s, pages::Page::Conversation, None, model);
+    pump(&mut s, "first Home answer", |s| answers(s) == 1 && idle(s));
+    let first = composer_target(&s).unwrap().conversation_id().unwrap().to_owned();
+    let listed = native::list_recent(12, true).unwrap();
+    let recent = listed.summaries.into_iter().find(|meta| meta.mission_id == first)
+        .expect("first Home send is listed");
+    s.ledger_summaries.insert(first.clone(), recent.clone());
+    open_recent(&mut s, ConversationRow {
+        id: first.clone(),
+        teammate: "Codec".into(),
+        title: recent.title,
+        started_by: "native".into(),
+        state: "completed".into(),
+        updated: recent.updated,
+    }, &mut tx);
+    pump(&mut s, "sidebar conversation", |s| answers(s) == 1 && idle(s));
+    assert_main_composer(&mut s, pages::Page::Conversation, Some(&first), model);
+
+    home_panel::open_home(&mut s);
+    assert_main_composer(&mut s, pages::Page::Home, None, model);
+    s.draft.replace_text("Synthetic prompt");
+    send(&mut s, &mut tx);
+    assert_main_composer(&mut s, pages::Page::Conversation, None, model);
+    pump(&mut s, "second Home answer", |s| answers(s) == 1 && idle(s));
+    let second = composer_target(&s).unwrap().conversation_id().unwrap().to_owned();
+    assert_ne!(first, second);
+
+    home_panel::open_board(&mut s);
+    assert_main_composer(&mut s, pages::Page::Board, None, None);
+    pages::show(&mut s, pages::Page::Conversation);
+    assert_main_composer(&mut s, pages::Page::Conversation, Some(&second), model);
+
+    *crate::invariants::lock(&native::hooks::STATE) = (Some(store.clone()), fake("resume-interrupt"));
+    s.draft.replace_text("Synthetic follow-up");
+    send(&mut s, &mut tx);
+    pump(&mut s, "Stop to appear", can_stop);
+    stop(&mut s);
+    pump(&mut s, "stopped answer", |s| !s.stopping.is_pending() && idle(s) && !can_stop(s));
+    assert_main_composer(&mut s, pages::Page::Conversation, Some(&second), model);
+
+    *crate::invariants::lock(&native::hooks::STATE) = (Some(store), fake("resume"));
+    s.draft.replace_text("Synthetic follow-up");
+    send(&mut s, &mut tx);
+    assert_eq!(s.flight.as_ref().unwrap().conversation_id.as_deref(), Some(second.as_str()));
+    pump(&mut s, "follow-up answer", |s| answers(s) == 2 && idle(s));
+    assert_main_composer(&mut s, pages::Page::Conversation, Some(&second), model);
+}
+
+// case: App.tsx sends with the target the workroom would open, including after visiting another screen
+#[test]
+fn main_sends_from_board_team_and_missions_start_new_turns() {
+    for page in [pages::Page::Board, pages::Page::Team, pages::Page::Missions] {
+        let (_dirs, store, mut s) = setup();
+        s.data = Some(store.clone());
+        let _hooks = native::hooks::install(store, fake("success"));
+        let mut tx = Tx::default();
+        s.draft.replace_text("Synthetic prompt");
+        send(&mut s, &mut tx);
+        pump(&mut s, "first answer", |s| answers(s) == 1 && idle(s));
+        let old = composer_target(&s).unwrap().conversation_id().unwrap().to_owned();
+        pages::show(&mut s, page);
+        s.draft.replace_text("Synthetic prompt");
+        send(&mut s, &mut tx);
+        let flight = s.flight.as_ref().expect("message sent");
+        assert_eq!(flight.conversation_id, None, "{page:?}");
+        assert_eq!(flight.after_tip, None, "{page:?}");
+        assert_eq!(page_shown(&s), pages::Page::Conversation);
+        pump(&mut s, "new answer", |s| answers(s) == 1 && idle(s));
+        assert_ne!(composer_target(&s).unwrap().conversation_id(), Some(old.as_str()));
+    }
+}

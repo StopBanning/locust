@@ -429,6 +429,27 @@ mod tests {
         rt.elements().into_iter().filter_map(|e| e.key).collect()
     }
 
+    #[test]
+    fn use_from_anywhere_says_when_another_locust_already_answers() {
+        struct Occupied;
+        impl McpRelay for Occupied {
+            fn address(&self) -> Option<String> { Some("https://relay.test/v1/room/fake/mcp".into()) }
+            fn open(&self, _: bool) -> bool { panic!("Settings must keep the relay's refusal reason") }
+            fn opening(&self, _: bool) -> locust_core::remote_mcp::McpOpening {
+                locust_core::remote_mcp::McpOpening::Occupied
+            }
+        }
+        let options = Options::new(std::path::PathBuf::new(), Arc::new(Occupied),
+            Arc::new(|_: &str, _: &serde_json::Value| -> locust_core::door_tools::ToolResult { panic!("refusal calls no tool") }));
+        let remote = RemoteMcp::new(options);
+        let state = remote.set_enabled(&json!(true));
+        let printed = words(State { remote_mcp: Some(state.clone()), ..State::default() });
+        assert!(printed.contains("Another Locust already answers here"), "{printed}");
+        let drawn = keys(State { remote_mcp: Some(state), ..State::default() });
+        assert!(drawn.iter().any(|key| key == "remote-mcp-message"));
+        assert!(!drawn.iter().any(|key| key == "remote-mcp-address"));
+    }
+
     // Lane check: the window keeps two things. `SERVICE` holds the one pairing (index.ts's `remoteMcp`, made once and kept
     // until Locust quits), and `State::remote_mcp` holds what the window last drew of it, thrown away for the pairing's
     // new state only when that state changed (the window redraws only then).

@@ -350,7 +350,8 @@ impl LocustClient {
         if body["isError"] == true {
             return Err(LocalError(text));
         }
-        serde_json::from_str(&text).map_err(|_| unreadable())
+        let payload = if name == "list_teammates" { crate::engine::teammates_payload(&text) } else { &text };
+        serde_json::from_str(payload).map_err(|_| unreadable())
     }
 
     pub fn teammates(&self) -> Result<Vec<CliTeammate>, LocalError> {

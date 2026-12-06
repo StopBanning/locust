@@ -204,13 +204,31 @@ fn append_open_conversations(
     }
 }
 
+/// The identical Native send may reach the list before its worker's reply gives the flight a mission ID.
+fn awaiting_send_id(s: &State) -> Option<&str> {
+    let flight = s.flight.as_ref()?;
+    if flight.conversation_id.is_none() && flight.message.is_some() {
+        s.window_send_id.as_deref()
+    } else {
+        None
+    }
+}
+
 pub(super) fn recent_as_missions(s: &State) -> Vec<SidebarMission> {
     let judges = locust_core::compare::judge_mission_ids(&s.compare.compares);
     let reruns = locust_core::compare::rerun_mission_ids(&s.compare.compares);
     let mut rows = Vec::new();
     let by_id: HashMap<_, _> = s.recent.iter().map(|m| (m.id.as_str(), m)).collect();
     let mut groups: Vec<(String, Vec<&ConversationRow>)> = Vec::new();
+    let awaiting_send = awaiting_send_id(s);
     for item in &s.recent {
+        // Electron's live row outranks the same history row (App.tsx:8360-8364). Until the
+        // receipt gives this flight a mission id, only its exact Native send marker can match.
+        if awaiting_send.is_some_and(|id| {
+            s.ledger_summaries.get(&item.id).and_then(|m| m.window_send_id.as_deref()) == Some(id)
+        }) {
+            continue;
+        }
         if judges.contains(&item.id) || reruns.contains(&item.id) || is_background_run(s, &item.id) {
             continue;
         }
@@ -358,17 +376,9 @@ pub(super) fn comparison_row_visible(s: &State, row: &SidebarMission) -> bool {
 }
 
 pub(super) fn open_comparison(s: &mut State, id: &str) {
-    crate::room_screen::close(s);
-    crate::missions_screen::close(s);
+    crate::pages::show(s, crate::pages::Page::Compare);
     s.compare.active_id = Some(id.to_owned());
     crate::compare_view::read_catalog_if_needed(s);
-    s.benchmarks_open = false;
-    s.home.home_open = false;
-    s.home.board_open = false;
-    s.home.boot_open = false;
-    s.people_panel.open = false;
-    s.settings_panel.open = false;
-    s.routines.open = false;
 }
 
 fn undecided_comparison<'a>(s: &'a State, row: &SidebarMission) -> Option<&'a locust_core::compare::Compare> {
@@ -649,46 +659,47 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
         .chain(from_routine.clone())
         .collect::<Vec<_>>()
         .join(" · ");
-    // THE ROW'S `⋯` SHOWS, AND TAKES THE AGE'S PLACE (shell.css `.lc-teammate__missionmenu`, `.lc-convrow:hover`): 22
-    // square, 4 from the row's right end, over the age's slot rather than in a strip held for it, and the age steps out
-    // of sight while it shows, so the two never blend and the title keeps the width.
-    let menu_shown = picked || s.recent_hover.as_deref() == Some(&item.mission_id);
+    // Sidebar.tsx:911–922,1044–1055: the row and its Actions button are two tab stops,
+    // not a button inside a button. Shell.css:20081–20089 swaps Actions for the age
+    // on hover or focus within, never just because the conversation is open.
     for part in tail {
-        title = title.child(if menu_shown { part.opacity(0.0).a11y_hidden() } else { part });
+        title = title.child(part.group_opacity(1.0, 0.0));
     }
-    if menu_shown {
-        let menu_id = item.mission_id.clone();
-        let menu_key = format!("org-menu-open-{menu_id}");
-        title = title.child(
-            crate::look::controls::head_icon(&crate::look::icons::DOTS, &format!("Actions for {}", item.title), ROW_MENU_HOVER)
-                .control_size(rune_kit::ControlSize::Small)
-                .on_press(move |s: &mut State| s.org_menu_id = Some(menu_id.clone()))
-                .build(l.k)
-                .key(menu_key)
-                .size(ROW_MENU, ROW_MENU)
-                .pin(None, Some((CONVERSATION_ROW_HEIGHT - ROW_MENU) / 2.0), Some(ROW_MENU_RIGHT), None),
-        );
-    }
-    let hover_id = id.clone();
     let mission = item.clone();
+    let open = move |s: &mut State, tx: &mut Tx| open_sidebar_mission(s, &mission, tx);
+    let menu_id = id.clone();
+    let show_actions = move |s: &mut State, _: &mut Tx| s.org_menu_id = Some(menu_id.clone());
     let row_key = compare.map_or_else(|| format!("recent-{id}"), |compare| format!("sidebar-compare-{}", compare.compare_id));
+    let title = title
+        .key(format!("conversation-open-{id}"))
+        .role("button")
+        .label(item.title.clone())
+        .focusable(true)
+        .radius(ROW_RADIUS)
+        .focus_ring(2.0, 2.0, l.c("focus-ring")) // tokens.css:1007–1023, keyboard only
+        .on_key(enter_on_conversation_button(open.clone()))
+        .on_press_tx(open);
+    let actions =
+        crate::look::controls::head_icon(&crate::look::icons::DOTS, &format!("Actions for {}", item.title), ROW_MENU_HOVER)
+            .control_size(rune_kit::ControlSize::Small)
+            .on_press_tx(show_actions.clone())
+            .build(l.k)
+            .on_key(enter_on_conversation_button(show_actions))
+            .key(format!("org-menu-open-{id}"))
+            .size(ROW_MENU, ROW_MENU)
+            .pin(None, Some((CONVERSATION_ROW_HEIGHT - ROW_MENU) / 2.0), Some(ROW_MENU_RIGHT), None)
+            .group_opacity(0.0, 1.0);
     let mut row_el = col()
-        .on_hover_change(move |s: &mut State, over, _| {
-            if over {
-                s.recent_hover = Some(hover_id.clone());
-            } else if s.recent_hover.as_deref() == Some(&hover_id) {
-                s.recent_hover = None;
-            }
-        })
         .key(row_key)
         .w_full()
         .radius(ROW_RADIUS)
         .fill(if picked { l.c("bg-selected") } else { crate::window_glass::sidebar_row_ground(s, p) })
         .hover(l.c("hover-surface"))
-        .hover_group()
+        .hover_group_focus_within()
+        .hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
         .help(hover)
         .child(title)
-        .on_press_tx(move |s: &mut State, tx| open_sidebar_mission(s, &mission, tx))
+        .child(actions)
         // Right-click: the conversation's menu at the pointer (Sidebar.tsx onContextMenu -> App.tsx openMissionMenu).
         .on_secondary_press({
             let (menu_id, menu_title) = (item.mission_id.clone(), item.title.clone());
@@ -701,6 +712,18 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
         row_el = row_el.child(org_menu(s, p, &item.mission_id));
     }
     row_el
+}
+
+// HTML buttons take Enter as well as Space. The local key handlers also keep these two
+// browser-style Tab stops reachable without enabling full keyboard access for the entire app.
+fn enter_on_conversation_button(
+    action: impl Fn(&mut State, &mut Tx) + 'static,
+) -> impl Fn(&mut State, &rune::KeyEvent, &mut Tx) -> bool {
+    move |s, key, tx| {
+        if key.key != rune::Key::Enter || key.mods != rune::Mods::default() { return false; }
+        if !tx.key_repeat() { action(s, tx); }
+        true
+    }
 }
 
 /// What a conversation row's left dot says (Sidebar.tsx:976-985 over status.ts `missionPhaseView`).
@@ -1149,6 +1172,8 @@ pub(super) fn delete_conversation(s: &mut State, store: &crate::store::Store, ke
     if shown.is_some_and(|id| keys.contains(&id)) {
         s.ledger = None;
     }
+    s.parked_ledgers
+        .retain(|kept| !kept.conversation.conversation_id.as_ref().is_some_and(|id| keys.contains(id)));
     if let Err(error) = cleared {
         return Err(format!("Moved to Trash, but its pins and put-away marks could not be cleared: {error}"));
     }
@@ -1360,12 +1385,15 @@ fn place_button(l: &crate::look::controls::Look, icon: &'static rune::Icon, word
 fn places_tabs(l: &crate::look::controls::Look) -> El {
     let tab = |icon: &'static rune::Icon, words: &'static str, help: String, press: fn(&mut State), first: bool| {
         place_button(l, icon, words)
+            // shell.css:24–37,9589–9603,25957–25959 and tokens.css:570: the inherited
+            // line box is taller than the icon. Apply it to the three tabs, not the separate pinned rows.
+            .h(PLACE_WORDS * 1.55 + 2.0 * PLACE_PAD_Y)
             .shrink()
             .center()
             .border_sides([0.0, 0.0, 0.0, if first { 0.0 } else { 1.0 }], l.c("border-hairline"))
             .help(help)
             .key(format!("sidebar-place-{}", words.to_lowercase()))
-            .on_press(crate::pages::opening(press))
+            .on_press(press)
     };
     row()
         .key("sidebar-places")
@@ -1415,7 +1443,7 @@ fn pinned_place(
 
 /// `background.onOpen` (App.tsx:9402): the workroom, the cloud panel shut, the background panel open.
 pub(super) fn open_background(s: &mut State) {
-    crate::pages::close_all(s);
+    crate::pages::show(s, crate::pages::Page::Conversation);
     s.cloud.open = false;
     s.background_runs.open = true;
 }
@@ -1424,7 +1452,8 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     // The three regular destinations share one bar; Cloud tasks, In the background and Benchmarks each take a row
     // under it, only while they hold something (App.tsx:9399-9403).
-    let mut places = col().w_full().child(places_tabs(&l));
+    // The places, like the search above them, stand inside the sidebar's right hairline.
+    let mut places = col().w_full().pr(1.0).child(places_tabs(&l));
     let cloud_count = crate::cloud_tasks::sidebar_count(s);
     if cloud_count > 0 {
         places = places.child(
@@ -1448,7 +1477,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
         places = places.child(
             pinned_place(&l, &crate::look::icons::TARGET, "Benchmarks",
                 "Benchmarks -- every comparison you ran again, and which model leads it", benchmarks, "benchmarks",
-                crate::pages::opening(crate::benchmarks_panel::open)),
+                crate::benchmarks_panel::open),
         );
     }
     let missions = sidebar_missions_now(s);
@@ -1461,8 +1490,9 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
 
     // An ungrouped list has no extra heading or refresh control (Sidebar.tsx).
     // `.lc-sidebar__scroll { padding: 0 var(--lc-space-4) }` and `.lc-convlist { padding: … var(--lc-space-3) }`: the
-    // list, its rows and its notes stand 14 in from the column's sides.
-    let mut recent = col().w_full().px(LIST_INSET).pb(16.0).gap(2.0);
+    // list, its rows and its notes stand 14 in from the column's sides; .lc-convlist starts with 4px top
+    // padding (shell.css:19900–19904), distinct from the roster padding above it.
+    let mut recent = col().w_full().px(LIST_INSET).pt(4.0).pb(16.0).gap(2.0);
 
     // A source narrowing says which, before the rest of the line or the count (Sidebar.tsx `narrowing`): one sentence
     // for the face and the search together, with the count, and one Clear for both.
@@ -1481,7 +1511,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
         // `.lc-faces__clear` (shell.css:20190 at 3f8b2e0b2): the sentence on the left, the way out on the right; margin
         // 0 6 4, padding 4 6, gap 6, radius 7, the hover surface, 11.5 (`--lc-text-mono-caption`) in the UI face.
         // `.lc-faces__clearlink:hover` raises Clear from muted to text-name.
-        row().key("sidebar-faces-clear").mx(CLEAR_SIDE).mb(CLEAR_BOTTOM).px(CLEAR_PAD_X).py(CLEAR_PAD_Y).gap(CLEAR_GAP)
+        row().key("sidebar-faces-clear").ml(CLEAR_SIDE).mr(CLEAR_SIDE + 1.0).mb(CLEAR_BOTTOM).px(CLEAR_PAD_X).py(CLEAR_PAD_Y).gap(CLEAR_GAP)
             .center_y().radius(CLEAR_RADIUS)
             .fill(l.c("hover-surface"))
             .child(text(line).font(type_::SIDEBAR_CAPTION).color(l.c("text-secondary")).grow(1.0).shrink()
@@ -1855,11 +1885,17 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
         let budget = s.sidebar_list_budget.max(LIST_PAGE);
         let drawn = list_window_count(entries.len(), budget, open_at);
         let not_drawn = entries.len().saturating_sub(drawn);
+        // The flat .lc-convlist has no row gap (shell.css:19900–19925). The
+        // sidebar scroller's 2px gap separates groups, not the rows inside one.
+        let mut rows = col().w_full();
         for entry in &entries[..drawn] {
-            recent = match entry {
-                ListEntry::Conversation(item) => append_rows(recent, std::slice::from_ref(*item)),
-                ListEntry::Room { room, answers } => recent.child(room_row(s, p, room, answers)),
+            rows = match entry {
+                ListEntry::Conversation(item) => append_rows(rows, std::slice::from_ref(*item)),
+                ListEntry::Room { room, answers } => rows.child(room_row(s, p, room, answers)),
             };
+        }
+        if drawn > 0 {
+            recent = recent.child(rows);
         }
         if not_drawn > 0 {
             recent = recent.child(
@@ -1981,7 +2017,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
     if !focused {
         search_box = search_box.hover_border(l.c("border-hover"));
     }
-    let search = row().w_full().px(SEARCH_SIDE).child(
+    let search = row().w_full().pl(SEARCH_SIDE).pr(SEARCH_SIDE + 1.0).child(
         search_box
             .child(crate::look::controls::glyph(&l, &crate::look::icons::SEARCH, SEARCH_ICON, Some(l.c("text-muted"))))
             .child(
@@ -2002,47 +2038,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
         .pl(crate::window_glass::sidebar_inset(s))
         .fill(crate::window_glass::sidebar_ground(s, p))
         .border_sides([0.0, 1.0, 0.0, 0.0], crate::window_glass::edge(s, p.hairline))
-        .child(
-            // `.lc-sidebar__brand`: under the title bar now, which holds the window's lights.
-            col()
-                .w_full()
-                .pt(18.0)
-                .px(16.0)
-                .pb(12.0)
-                // The lockup is the way home and the `+` starts a conversation, side by side (`.lc-sidebar__brand`).
-                .child(
-                    row()
-                        .w_full()
-                        .center_y()
-                        .gap(12.0)
-                        .child(
-                            row()
-                                .key("sidebar-home-button")
-                                .grow(1.0)
-                                .child(crate::look::controls::brand_row(&l))
-                                .role("button")
-                                .label("Home")
-                                .help("Home")
-                                .on_press(crate::rail::go_home),
-                        )
-                        .child(
-                            el().key("sidebar-add-button")
-                                .on_layout(|s: &mut State, r| {
-                                    if s.add_menu_at != r {
-                                        s.add_menu_at = r;
-                                    }
-                                })
-                                .child(
-                                    crate::look::controls::head_icon(&crate::look::icons::PLUS, "Add", "Add")
-                                        .on_press(|s: &mut State| {
-                                            crate::context_menu::toggle_add_menu(s, "sidebar-add-button", s.add_menu_at);
-                                        })
-                                        .build(l.k)
-                                        .expanded(crate::context_menu::is_anchored_to(s, "sidebar-add-button")),
-                                ),
-                        ),
-                ),
-        )
+        .child(sidebar_head(s, &l))
         .child(search)
         .children(source_menu(s, &l).map(|row| row.pt(SOURCE_TOP)))
         .child(places)
@@ -2061,6 +2057,48 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                 .scroll_bar_styled(list_scroll_bar(&l)),
         )
         .child(footer(&l, s.settings_panel.agents.as_deref().unwrap_or_default()))
+}
+
+/// Sidebar.tsx:1062–1094 and shell.css:204–241,248–269,17683–17699.
+fn sidebar_head(s: &State, l: &crate::look::controls::Look) -> El {
+    let open = crate::context_menu::is_anchored_to(s, "sidebar-add-button");
+    row().key("sidebar-head").w_full().center_y().justify_between().gap(12.0)
+        // The CSS padding sits inside the nav's right hairline (shell.css:198–209).
+        .pt(18.0).pl(16.0).pr(16.0 + 1.0).pb(12.0)
+        .child(
+            crate::look::controls::brand_row(l)
+                .key("sidebar-home-button")
+                .role("button")
+                .label("Home")
+                .help("Home")
+                .focusable(true)
+                .radius(6.0)
+                .focus_ring(2.0, 2.0, l.c("focus-ring"))
+                .on_press(crate::rail::go_home),
+        )
+        .child(
+            row().key("sidebar-add-button").size(28.0, 28.0).center()
+                .on_layout(|s: &mut State, r| {
+                    if s.add_menu_at != r {
+                        s.add_menu_at = r;
+                    }
+                })
+                .radius(l.t.px("radius-button"))
+                .child(crate::look::controls::glyph(l, &crate::look::icons::PLUS, 14.0, Some(l.c("text-muted")))
+                    .group_color(l.c("text-primary")).key("sidebar-add-mark"))
+                .hover(l.c("hover-surface-strong"))
+                .hover_group()
+                .press_scale(0.94)
+                .role("button")
+                .label("Add")
+                .help("Add")
+                .focusable(true)
+                .focus_ring(2.0, 2.0, l.c("focus-ring"))
+                .expanded(open)
+                .on_press(|s: &mut State| {
+                    crate::context_menu::toggle_add_menu(s, "sidebar-add-button", s.add_menu_at);
+                }),
+        )
 }
 
 /// The list's scroller (shell.css:18185-18211 at 3f8b2e0b2, "The scroller, everywhere"): no trough
@@ -2095,8 +2133,13 @@ fn faces_strip(s: &State, p: &Palette, l: &crate::look::controls::Look, owned: &
         .map(|h| locust_core::bot_rig::Handoff { key: &h.key, from: &h.from, to: &h.to })
         .collect();
     let glances = locust_core::bot_rig::glances_among(&line, &handoffs, locust_core::bot_rig::GlanceAxis::Row);
-    // Highlight the addressed teammate, not the first index before a conversation is picked.
-    let on_id = selected_conversation(s).map(|(mate, _)| mate.id.as_str());
+    // App.tsx:4214–4227,9416 passes the addressed teammate, not the owner of a live turn
+    // we are merely showing. Opening a saved conversation explicitly addresses its owner.
+    let on_id = if s.ledger_restored || s.selected != usize::MAX {
+        selected_conversation(s).map(|(mate, _)| mate.id.as_str())
+    } else {
+        None
+    };
     // `.lc-faces` (shell.css:20093 at 3f8b2e0b2): `padding: var(--lc-space-2) var(--lc-space-3) var(--lc-space-3)` (4 6
     // 6), `gap: var(--lc-space-2)` (4).
     let mut strip = row().key("sidebar-faces").w_full().px(FACES_SIDE).pt(FACES_TOP).pb(FACES_BOTTOM).gap(FACES_GAP).center_y();
@@ -2121,7 +2164,7 @@ fn faces_strip(s: &State, p: &Palette, l: &crate::look::controls::Look, owned: &
             face = face.child(el().absolute(pip, pip).size(6.0, 6.0).radius(3.0)
                 .fill(crate::teammate_faces::tone_color(l, view.tone)).a11y_hidden());
         }
-        let mut face = face.role("button").label(format!("{} — open their conversation", teammate.name));
+        let mut face = face.role("button").checked(on).label(format!("{} — open their conversation", teammate.name));
         if let Some(view) = view {
             face = face.description(locust_core::face_status::state_in_words(view));
         }
@@ -2152,7 +2195,7 @@ fn faces_strip(s: &State, p: &Palette, l: &crate::look::controls::Look, owned: &
                 .role("button")
                 .label(format!("{rest} more on the team — open the roster"))
                 .help(format!("{rest} more on the team — open the roster"))
-                .on_press(crate::pages::opening(crate::people_panel::open)),
+                .on_press(crate::people_panel::open),
         );
     }
     // `.lc-faces__team` (shell.css:20145 at 3f8b2e0b2): pushed to the end, so however many faces there are the way to
@@ -2177,7 +2220,7 @@ fn faces_strip(s: &State, p: &Palette, l: &crate::look::controls::Look, owned: &
             .role("button")
             .label("Team")
             .help(team_title)
-            .on_press(crate::pages::opening(crate::people_panel::open)),
+            .on_press(crate::people_panel::open),
     ));
     Some(strip)
 }
@@ -2242,33 +2285,44 @@ fn footer(l: &crate::look::controls::Look, found: &[locust_core::agents::Found])
             .radius(FOOTER_RADIUS)
             .hover(l.c("hover-surface"))
             .child(crate::look::controls::glyph(l, icon, 14.0, Some(l.c("text-secondary"))))
-            .child(text(words).font(type_::SIDEBAR_FOOTER).color(l.c("text-secondary")))
+            // Inherits body's 1.55 unitless line-height (shell.css:29, tokens.css:570).
+            .child(text(words).font(type_::SIDEBAR_FOOTER.lh(type_::SIDEBAR_FOOTER.size * type_::LEADING)).color(l.c("text-secondary")))
             .role("button")
             .label(words)
             .help(help)
             .key(format!("sidebar-footer-{}", words.to_lowercase()))
-            .on_press(crate::pages::opening(press))
+            .on_press(press)
     };
+    // `.lc-sidebar__footer` (shell.css:16975–16980, 20232–20286 at 3f8b2e0b2): inside the nav's 1px right border;
+    // Settings and Board take auto width, and `.lc-sidebar__nav .lc-connected` centres the ready count in the
+    // remaining `minmax(0, 1fr)` track (specificity 0,2,0 over `.lc-connected--beside`).
     row()
         .key("sidebar-footer")
         .w_full()
         .center_y()
         .gap(FOOTER_ROW_GAP)
         .pt(FOOTER_EDGE + FOOTER_TOP)
-        .px(FOOTER_SIDE)
+        .pl(FOOTER_SIDE)
+        .pr(FOOTER_SIDE + 1.0)
         .pb(FOOTER_BOTTOM)
         .border_sides([FOOTER_EDGE, 0.0, 0.0, 0.0], l.c("border-hairline"))
         .child(cell(&crate::look::icons::SETTINGS, "Settings", format!("Settings ({})", window_keys("Ctrl 3")), settings_panel::open))
         .child(cell(&crate::look::icons::COLUMNS, "Board", "Board — every conversation by what it needs from you".to_owned(), home_panel::open_board))
-        .child(rune::spacer())
         .child(
-            row().key("sidebar-ready").gap(7.0).center_y()
-                .label(format!("{ready} AI {noun} ready"))
-                .help(format!("{ready} AI {noun} ready"))
-                .child(el().key("sidebar-ready-dot").size(6.0, 6.0).radius(3.0)
-                    .fill(l.c(if ready == 0 { "neutral" } else { "green" })).a11y_hidden())
-                .child(text(format!("{ready} {noun} ready")).key("sidebar-ready-words")
-                    .font(type_::SIDEBAR_SMALL).color(l.c("text-muted"))),
+            row()
+                .grow(1.0)
+                .min_w(0.0)
+                .justify_center()
+                .center_y()
+                .child(
+                    row().key("sidebar-ready").gap(7.0).center_y()
+                        .label(format!("{ready} AI {noun} ready"))
+                        .help(format!("{ready} AI {noun} ready"))
+                        .child(el().key("sidebar-ready-dot").size(6.0, 6.0).radius(3.0)
+                            .fill(l.c(if ready == 0 { "neutral" } else { "green" })).a11y_hidden())
+                        .child(text(format!("{ready} {noun} ready")).key("sidebar-ready-words")
+                            .font(type_::SIDEBAR_SMALL).color(l.c("text-muted"))),
+                ),
         )
 }
 
@@ -2853,3 +2907,15 @@ mod sidebar_port_tests;
 #[cfg(test)]
 #[path = "sidebar_open_conversation_tests.rs"]
 mod sidebar_open_conversation_tests;
+
+#[cfg(test)]
+#[path = "sidebar_head_agent_tests.rs"]
+mod sidebar_head_agent_tests;
+
+#[cfg(test)]
+#[path = "sidebar_row_actions_tests.rs"]
+mod sidebar_row_actions_tests;
+
+#[cfg(test)]
+#[path = "sidebar_first_send_refresh_tests.rs"]
+mod sidebar_first_send_refresh_tests;

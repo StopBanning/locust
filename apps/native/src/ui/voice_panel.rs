@@ -94,6 +94,19 @@ pub(super) struct Panel {
 }
 
 impl Panel {
+    /// The paired Electron scenes describe a Mac. Draw that host's mic without offering real audio.
+    /// The platform this panel was told it runs on; `None` means the host's.
+    #[cfg(test)]
+    pub(crate) fn stated_platform(&self) -> Option<&'static str> {
+        self.platform
+    }
+
+    pub(super) fn picture() -> Self {
+        let mut panel = Self::default();
+        panel.platform = Some("darwin");
+        panel
+    }
+
     /// Live app panel: wires real HTTPS transcription and native audio hardware.
     pub(super) fn live() -> Self {
         let mut panel = Self::default();
@@ -558,16 +571,18 @@ pub(super) const VOICE_CALL_TITLE: &str =
     "Talk with ChatGPT’s voice. It can read this folder and change nothing.";
 
 pub(super) fn controls(s: &State, p: &Palette) -> Vec<El> {
-    if !voice_audio::talk_runs_on(platform(s)) || s.demo || s.voice.audio.is_none() {
+    // VoiceButton.tsx:145–150 keeps the icon on macOS and Windows, even without a usable bridge.
+    if !matches!(platform(s), "darwin" | "win32") {
         return Vec::new();
     }
+    let unavailable = s.demo || s.voice.audio.is_none();
     let capture = s.voice.capture.as_ref().map(|capture| &capture.state);
     let recording = matches!(capture, Some(CaptureState::Recording(..)));
     let busy = matches!(capture, Some(CaptureState::Opening(_) | CaptureState::Transcribing(_)))
         || s.voice.consent_for.is_some();
     let queue_waiting = turn_running(s) && queue_key_now(s)
         .is_some_and(|key| s.queue_rows.iter().any(|row| row.key == key));
-    let disabled = busy || queue_waiting;
+    let disabled = unavailable || busy || queue_waiting;
     // VoiceButton.tsx keeps the accessible name stable while opening or typing. Only recording changes the action.
     let (mic_label, mic_help) = if recording {
         ("Stop voice typing", "Stop and insert the words. Esc cancels.")
@@ -581,20 +596,20 @@ pub(super) fn controls(s: &State, p: &Palette) -> Vec<El> {
         None => None,
     };
     let l = crate::look::controls::Look::new(p.dark);
-    let mic_look = if recording { VoiceLook::Recording } else { VoiceLook::Rest };
+    let mic_look = if recording { VoiceLook::Recording } else if disabled { VoiceLook::Disabled } else { VoiceLook::Rest };
     let mic_button = voice_control(&l, &crate::look::icons::MIC, mic_word.as_deref(), mic_label, mic_help, mic_look)
         .key("voice-typing")
         .focusable(!disabled).checked(recording);
     let mut controls = vec![if disabled { mic_button.disabled(true) } else { mic_button.on_press_tx(mic) }];
-    if s.ledger.as_ref().is_some_and(|pane| pane.header.folder.is_some())
+    if !unavailable && (s.ledger.as_ref().is_some_and(|pane| pane.header.folder.is_some())
         || s.home.folder_path.is_some()
-        || s.voice.call.is_some()
+        || s.voice.call.is_some())
     {
         let on = s.voice.call.is_some();
         let (label, help) = if on {
             ("End the voice call", "End the call".to_owned())
         } else if let Some((teammate, _)) =
-            selected_conversation(s).filter(|(teammate, _)| !s.home.home_open && !native::is_nobody(teammate))
+            selected_conversation(s).filter(|(teammate, _)| !crate::pages::is(s, crate::pages::Page::Home) && !native::is_nobody(teammate))
         {
             let name = &teammate.name;
             ("Talk", format!("Talk to {name}. What you ask goes to {name} in this conversation; the voice is ChatGPT’s."))
@@ -614,6 +629,7 @@ pub(super) fn controls(s: &State, p: &Palette) -> Vec<El> {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum VoiceLook {
     Rest,
+    Disabled,
     Recording,
     OnCall,
 }
@@ -632,6 +648,7 @@ pub(super) fn voice_control(
 ) -> El {
     let (ink, fill, ring) = match look {
         VoiceLook::Rest => (l.c("text-secondary"), None, None),
+        VoiceLook::Disabled => (l.c("text-muted"), None, None),
         VoiceLook::Recording => (l.c("text-primary"), Some(l.c("hover-surface")), Some(l.c("text-primary"))),
         VoiceLook::OnCall => (l.c("lime-text"), Some(l.c("lime-tint")), Some(l.c("lime-border"))),
     };
@@ -649,6 +666,7 @@ pub(super) fn voice_control(
         .help(help.to_owned());
     button = match fill {
         Some(fill) => button.fill(fill),
+        None if look == VoiceLook::Disabled => button,
         None => button.hover(l.c("hover-surface")),
     };
     if let Some(ring) = ring {

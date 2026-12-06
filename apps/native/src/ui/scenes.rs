@@ -115,6 +115,8 @@ pub(super) fn team_scene(s: &mut State) {
 
 pub(super) fn empty_scene(s: &mut State) {
     team_scene(s);
+    seed_picture_agents(s);
+    s.voice = crate::voice_panel::Panel::picture();
     for conversation in s.conversations.values_mut() {
         *conversation = Conversation::default();
     }
@@ -500,7 +502,7 @@ pub(super) fn approval_reach_scene_light(s: &mut State) {
 pub(super) fn approval_rules_scene(s: &mut State, light: bool) {
     team_scene(s);
     s.appearance = Some(!light);
-    s.people_panel.open = true;
+    crate::pages::show(s, crate::pages::Page::Team);
     s.people_panel.tab = 2;
     s.people_panel.memory_tab = false;
     s.people_panel.rules = vec![
@@ -676,8 +678,32 @@ pub(super) fn nobodys_conversation_scene(s: &mut State) {
     s.status_tone = StatusTone::Muted;
 }
 
+// The picture fixtures start with all the team's agents installed and signed in, like electron-refs.mjs.
+pub(super) fn seed_picture_agents(s: &mut State) {
+    use locust_core::agents::{Auth, Found, Probe};
+    s.settings_panel.agents = Some(s.teammates.iter().filter_map(|t| t.runtime.as_ref()).map(|id| Found {
+        id: id.clone(),
+        display_name: id.clone(),
+        installed: true,
+        ready: true,
+        status: Probe::Ready,
+        version: Some("1.0.0".into()),
+        auth: Auth::Authenticated,
+        unsupported_note: None,
+        through_cli: false,
+        checking: false,
+    }).collect());
+}
+
 pub(super) fn thread_rich_scene(s: &mut State) {
     ledger_scene(s, true, false);
+    seed_picture_agents(s);
+    s.voice = crate::voice_panel::Panel::picture();
+    // Electron's capture shows the live ledger without clicking a teammate or a sidebar row.
+    s.selected = usize::MAX;
+    s.ledger_restored = false;
+    // Match the initial Edit choice in Electron's App.tsx.
+    s.composer_mode = Some("accept-edits".into());
     // Three seconds before the clock the live row reads (messages::wall_now_ms), so a picture test that pins that
     // clock always draws "3s", as Electron's thread-rich does.
     let began = chrono::DateTime::from_timestamp_millis(crate::messages::wall_now_ms() - 3_000).unwrap_or_default().to_rfc3339();
@@ -1110,13 +1136,20 @@ pub(super) fn carry_on_light_scene(s: &mut State) {
 
 pub(super) fn people_scene(s: &mut State) {
     team_scene(s);
-    s.people_panel.open = true;
+    seed_picture_agents(s);
+    crate::pages::show(s, crate::pages::Page::Team);
     s.people_panel.entry = serde_json::json!({"teammateId":"codec"});
+    // The ages read this fixture time, not the wall clock: 1 Dec 2026, when every row reads "3 weeks ago" as Electron's capture does.
+    s.scene_live_now_ms = Some(1_796_083_200_000);
     s.people_panel.team = serde_json::json!({"schemaVersion":1,"teammates":[
         {"teammateId":"codec","name":"Codec","role":"Code & Migrations","route":{"runtime":"codex","model":"gpt-6.1-sol","mode":"accept-edits","effort":"high"}},
         {"teammateId":"argon","name":"Argon","role":"Code & Migrations","route":{"runtime":"antigravity","model":"gemini-3.8-flash","mode":"auto"}},
         {"teammateId":"scout","name":"Scout","role":"Custom","route":{"runtime":"opencode","model":"opencode/deepseek-v4.1-flash-free","mode":"ask"}}
-    ],"settings":{}});
+    ],
+    // Whose each of team_scene's four conversations is, as Electron's reference gives them (scripts/electron-refs.mjs
+    // RECENT and `owners`): without them every card said Runs 0, never, and no Recent.
+    "missionOwners":{"sample-1":"scout","sample-2":"argon","sample-3":"codec","sample-4":"scout"},
+    "settings":{}});
     s.people_panel.fields = [
         "Codec",
         "Code & Migrations",
@@ -1158,7 +1191,7 @@ pub(super) fn people_light_scene(s: &mut State) {
 }
 pub(super) fn memory_scene(s: &mut State) {
     team_scene(s);
-    s.people_panel.open = true;
+    crate::pages::show(s, crate::pages::Page::Team);
     s.people_panel.memory_tab = true;
     s.people_panel
         .note
@@ -1243,7 +1276,9 @@ pub(super) fn plus_menu_light_scene(s: &mut State) {
 /// The Conversations screen (Ctrl 1): a three-turn conversation, one running, one failed, two picked for deleting.
 pub(super) fn missions_scene(s: &mut State) {
     team_scene(s);
-    s.home.home_open = false;
+    if crate::pages::is(s, crate::pages::Page::Home) {
+        crate::pages::show(s, crate::pages::Page::Conversation);
+    }
     let at = |minutes: i64| (chrono::Utc::now() - chrono::Duration::minutes(minutes)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let turns: [(&str, Option<&str>, &str, &str, &str, &str, &str, i64, i64); 7] = [
         ("m_ship", Some("m_signup"), "Good, ship it", "codec", "codex", "account-default", "completed", 41, 40),
@@ -1474,6 +1509,10 @@ mod thread_stop_scene_tests;
 #[path = "thread_rich_running_tests.rs"]
 mod thread_rich_running_tests;
 
+#[cfg(test)]
+#[path = "thread_next_details_tests.rs"]
+mod thread_next_details_tests;
+
 /// The words of the `thread-next` scene's reply: a finished answer that ends in two suggested tasks, the second with a
 /// brief long enough to be cut at two lines. scripts/electron-refs.mjs's `thread-next` turn carries the same words.
 pub(super) const THREAD_NEXT_PROMPT: &str = "Clean up the update images.";
@@ -1486,6 +1525,8 @@ which folders were touched, how much space each one gave back, and that the one 
 /// A finished turn whose reply suggests two tasks (NextSteps.tsx's cards), dark: the suggested-task card's scene.
 pub(super) fn thread_next_scene(s: &mut State) {
     ledger_scene(s, false, false);
+    seed_picture_agents(s);
+    s.voice = crate::voice_panel::Panel::picture();
     let items = vec![
         ledger::Item::User(THREAD_NEXT_PROMPT.into()),
         ledger::Item::Assistant { item_id: "reply-next".into(), r#final: true, text: THREAD_NEXT_REPLY.into() },
@@ -1494,9 +1535,113 @@ pub(super) fn thread_next_scene(s: &mut State) {
         pane.items = items.clone();
         pane.snapshot.items = items;
         pane.snapshot.running = false;
+        // electron-refs.mjs opens this completed mission from history. App.tsx:691–692,10679 passes
+        // the restored record, which Thread.tsx:2186–2192 closes with its receipt.
+        pane.snapshot.turn_metas = vec![ledger::Metadata {
+            mission_id: pane.snapshot.tip.clone(),
+            prompt: THREAD_NEXT_PROMPT.into(),
+            runtime: pane.header.runtime.clone().unwrap_or_default(),
+            model: pane.header.model.clone().unwrap_or_default(),
+            created_at: "2026-11-08T21:24:00.000Z".into(),
+            ..Default::default()
+        }];
+        pane.snapshot.started_label = Some("Nov 8, 4:24 PM".into());
         pane.after_tip = None;
     }
     s.flight = None;
+    s.ledger_restored = true;
+    list_restored_picture_turn(s);
+}
+
+// electron-refs.mjs:394–409 gives history the synthetic turn before it is opened.
+fn list_restored_picture_turn(s: &mut State) {
+    let Some(pane) = &s.ledger else { return };
+    let Some(turn) = pane.snapshot.turn_metas.first() else { return };
+    s.recent.insert(0, ConversationRow {
+        id: turn.mission_id.clone(),
+        title: turn.prompt.clone(),
+        teammate: pane.header.name.clone(),
+        started_by: "the person".into(),
+        state: "completed".into(),
+        updated: turn.created_at.clone(),
+    });
+}
+
+// The context-menu twins in electron-refs.mjs use this completed Claude turn and its /context estimate.
+fn context_menu_picture(s: &mut State, light: bool, dropdown: bool) {
+    use locust_core::claude_context::{ClaudeContextBreakdown, ContextCategory};
+    use locust_core::context_usage::Reading;
+
+    ledger_scene(s, false, light);
+    let prompt = "Summarize this context fixture.";
+    let reply = "The synthetic context fixture is ready.";
+    let reading = Reading { used: 118_000, window: 400_000, percent: 30 };
+    let tip = "synthetic-ledger";
+    let at = "2026-11-08T21:24:00.000Z";
+    s.teammates[0].runtime = Some("claude".into());
+    s.teammates[0].model = Some("sonnet".into());
+    seed_picture_agents(s);
+    s.voice = crate::voice_panel::Panel::picture();
+    let pane = s.ledger.as_mut().expect("ledger_scene makes a conversation");
+    pane.header = s.teammates[0].clone();
+    pane.items = vec![
+        ledger::Item::User(prompt.into()),
+        ledger::Item::Assistant { item_id: "context-answer".into(), r#final: true, text: reply.into() },
+    ];
+    pane.snapshot.items = pane.items.clone();
+    pane.snapshot.timings = vec![locust_core::time_marker::TurnTiming {
+        before_item: 0, first_at: Some(at.into()), last_at: Some(at.into()),
+    }];
+    pane.snapshot.turn_metas = vec![ledger::Metadata {
+        mission_id: tip.into(), prompt: prompt.into(), runtime: "claude".into(),
+        model: "sonnet".into(), created_at: at.into(), ..Default::default()
+    }];
+    pane.snapshot.context = Some(reading.clone());
+    // The Electron fixture reopens a saved mission (App.tsx:10720–10724). Real snapshots get this
+    // local label during ledger polling; use the same fixed wall time as the Electron DOM dump here.
+    pane.snapshot.started_label = Some("Nov 8, 4:24 PM".into());
+    s.ledger_restored = true;
+    s.recent.insert(0, ConversationRow {
+        id: tip.into(), title: prompt.into(), teammate: "Codec".into(),
+        started_by: "the person".into(), state: "completed".into(), updated: at.into(),
+    });
+    s.runtime_commands.by_runtime.insert("claude".into(), vec![locust_core::runtime_commands::CommandInfo {
+        name: "compact".into(), description: "Clear conversation history but keep a summary".into(), argument_hint: String::new(),
+    }]);
+    s.runtime_commands.ring_open = true;
+    s.runtime_commands.breakdown = Some(ClaudeContextBreakdown {
+        used: reading.used,
+        window: reading.window,
+        categories: [
+            ("Messages", 75_000), ("Skills", 20_000), ("System prompt", 15_000),
+            ("MCP tools", 8_000), ("Free space", 282_000),
+        ].into_iter().map(|(name, n)| ContextCategory::new(name, n)).collect(),
+    });
+    if dropdown {
+        crate::runtime_commands_ui::context_dropdown_picture(s, reading);
+    }
+}
+
+pub(super) fn context_menu_scene(s: &mut State) {
+    context_menu_picture(s, false, false);
+}
+
+pub(super) fn context_menu_light_scene(s: &mut State) {
+    context_menu_picture(s, true, false);
+}
+
+pub(super) fn context_menu_compact_scene(s: &mut State) {
+    context_menu_picture(s, false, true);
+}
+
+pub(super) fn context_menu_auto_scene(s: &mut State) {
+    context_menu_picture(s, false, false);
+    crate::runtime_commands_ui::context_auto_picture(s);
+}
+
+pub(super) fn context_menu_auto_light_scene(s: &mut State) {
+    context_menu_picture(s, true, false);
+    crate::runtime_commands_ui::context_auto_picture(s);
 }
 
 /// The composer's footer menus, each open over thread-next's finished turn: scripts/electron-refs.mjs `menu-*` opens
@@ -1535,7 +1680,16 @@ pub(super) fn menu_plus_scene(s: &mut State) {
 /// scripts/electron-refs.mjs's `quiet` turn carries the same events at the same ages.
 pub(super) fn thread_quiet_scene(s: &mut State) {
     ledger_scene(s, true, false);
-    let ago = |minutes: i64| (chrono::Utc::now() - chrono::Duration::minutes(minutes)).to_rfc3339();
+    seed_picture_agents(s);
+    s.voice = crate::voice_panel::Panel::picture();
+    // Electron's capture shows the live ledger without clicking a teammate or a sidebar row.
+    s.selected = usize::MAX;
+    s.ledger_restored = false;
+    // electron-refs.mjs freezes Date for its scenes. Set both the event ages and the rendered clock from one fixture time.
+    let now = 1_795_910_400_000;
+    s.scene_live_now_ms = Some(now);
+    let ago = |minutes: i64| chrono::DateTime::from_timestamp_millis(now - minutes * 60_000)
+        .expect("valid quiet-turn fixture time").to_rfc3339();
     let began = ago(10);
     let events = [
         serde_json::json!({"type": "run.started", "occurredAt": began, "payload": {}}),
@@ -1560,6 +1714,8 @@ pub(super) fn thread_quiet_scene(s: &mut State) {
 pub(super) fn thread_stop_scene(s: &mut State) {
     thread_quiet_scene(s);
     // A demo never stops a turn (can_stop's first test); this scene is the window's own run, as stop_beam_ui_tests'.
+    // Unlike thread-quiet, electron-refs.mjs opens the quiet turn by pressing its sidebar row.
+    s.selected = 0;
     s.demo = false;
     s.own_turn = Some(OwnTurn { conversation: "synthetic-ledger".into(), tip: Some("synthetic-ledger".into()), before: None });
 }
@@ -1568,6 +1724,8 @@ pub(super) fn thread_stop_scene(s: &mut State) {
 /// `steps` turn carries the same events). The items come from the events by the reader's own Transcript.
 pub(super) fn thread_steps_scene(s: &mut State) {
     ledger_scene(s, false, false);
+    seed_picture_agents(s);
+    s.voice = crate::voice_panel::Panel::picture();
     let say = |id: &str, words: &str| serde_json::json!({"itemId": id, "operation": "replace", "text": words, "final": true});
     let run = |id: &str, command: &str| serde_json::json!({"itemId": id, "name": "Bash", "command": command});
     let ran = |id: &str, output: &str, ms: u64| serde_json::json!({"itemId": id, "name": "Bash", "output": output, "exitCode": 0, "durationMs": ms});
@@ -1605,11 +1763,17 @@ pub(super) fn thread_steps_scene(s: &mut State) {
             prompt: "What does this project do? Check its tests.".into(),
             runtime: "codex".into(),
             model: "gpt-6.1-sol".into(),
+            created_at: "2026-11-08T21:24:00.000Z".into(),
             ..Default::default()
         }];
+        // electron-refs.mjs reopens this saved turn at the fixed time thread-next uses (TURNS.steps/failed `at`),
+        // so both apps draw the same Started marker (App.tsx:10720–10724, Thread.tsx:1700–1702).
+        pane.snapshot.started_label = Some("Nov 8, 4:24 PM".into());
         pane.after_tip = None;
     }
     s.flight = None;
+    s.ledger_restored = true;
+    list_restored_picture_turn(s);
 }
 
 /// Finished Claude Code turn shared with the electron-refs thread-end fixture. Seven paths include new, deleted,
@@ -1677,6 +1841,8 @@ pub(super) const THREAD_FAILED_PROMPT: &str = "Run the tests and the build.";
 /// (ActivityCard.tsx `.lc-steps__extra`, `.lc-steps__text.is-amber`), beside electron-refs.mjs's `failed` turn.
 pub(super) fn thread_failed_scene(s: &mut State) {
     ledger_scene(s, false, false);
+    seed_picture_agents(s);
+    s.voice = crate::voice_panel::Panel::picture();
     let say = |id: &str, words: &str| serde_json::json!({"itemId": id, "operation": "replace", "text": words, "final": true});
     let rows = [
         ("run.started", serde_json::json!({})),
@@ -1708,11 +1874,17 @@ pub(super) fn thread_failed_scene(s: &mut State) {
             prompt: THREAD_FAILED_PROMPT.into(),
             runtime: "codex".into(),
             model: "gpt-6.1-sol".into(),
+            created_at: "2026-11-08T21:24:00.000Z".into(),
             ..Default::default()
         }];
+        // electron-refs.mjs reopens this saved turn at the fixed time thread-next uses (TURNS.steps/failed `at`),
+        // so both apps draw the same Started marker (App.tsx:10720–10724, Thread.tsx:1700–1702).
+        pane.snapshot.started_label = Some("Nov 8, 4:24 PM".into());
         pane.after_tip = None;
     }
     s.flight = None;
+    s.ledger_restored = true;
+    list_restored_picture_turn(s);
 }
 
 /// The rich turn with its live line up, dark: a planned step running ("Check the result · step 2 of 3", missionView.ts
@@ -1750,6 +1922,8 @@ pub(super) const THREAD_COMMAND_LINE: &str = "export CARGO_TARGET_DIR=/tmp/locus
 /// `.lc-livestep` with a tool open, missionView.ts `liveActionLine`), beside electron-refs.mjs's `command` turn.
 pub(super) fn thread_command_scene(s: &mut State) {
     ledger_scene(s, true, false);
+    seed_picture_agents(s);
+    s.voice = crate::voice_panel::Panel::picture();
     let ago = |seconds: i64| (chrono::Utc::now() - chrono::Duration::seconds(seconds)).to_rfc3339();
     let began = ago(480);
     let rows = [
@@ -1774,3 +1948,167 @@ pub(super) fn thread_command_scene(s: &mut State) {
             vec![locust_core::time_marker::TurnTiming { before_item: 0, first_at: Some(began.clone()), last_at: Some(ago(474)) }];
     }
 }
+
+/// A stopped turn with a plan, one settled command and one cut-off command, beside electron-refs.mjs's `stopped` turn.
+pub(super) fn thread_stopped_scene(s: &mut State) {
+    ledger_scene(s, false, false);
+    seed_picture_agents(s);
+    s.voice = crate::voice_panel::Panel::picture();
+    let prompt = "Check the project and run its tests.";
+    let at = "2026-11-08T21:24:00.000Z";
+    let rows = [
+        ("run.started", serde_json::json!({})),
+        ("plan.updated", serde_json::json!({"itemId": "plan", "plan": [
+            {"step": "List the source files", "status": "completed"},
+            {"step": "Run the test suite", "status": "in_progress"},
+            {"step": "Write the summary", "status": "pending"},
+        ]})),
+        ("tool.started", serde_json::json!({"itemId": "c1", "name": "Bash", "command": "ls src"})),
+        ("tool.completed", serde_json::json!({"itemId": "c1", "name": "Bash", "output": "main.rs\nlib.rs", "exitCode": 0, "durationMs": 200})),
+        ("tool.started", serde_json::json!({"itemId": "c2", "name": "Bash", "command": "npm test"})),
+        ("run.cancelled", serde_json::json!({})),
+    ];
+    let mut transcript = ledger::Transcript::default();
+    transcript.apply(
+        rows.into_iter()
+            .enumerate()
+            .map(|(n, (kind, payload))| serde_json::json!({"event": {"sequence": n, "type": kind, "occurredAt": at, "payload": payload}}))
+            .collect(),
+    );
+    if let Some(pane) = s.ledger.as_mut() {
+        pane.items = vec![ledger::Item::User(prompt.into())];
+        pane.items.extend(transcript.items);
+        pane.snapshot.items = pane.items.clone();
+        pane.snapshot.running = false;
+        pane.snapshot.timings = vec![locust_core::time_marker::TurnTiming {
+            before_item: 0,
+            first_at: Some(at.into()),
+            last_at: Some(at.into()),
+        }];
+        pane.snapshot.turn_metas = vec![ledger::Metadata {
+            mission_id: "synthetic-ledger".into(),
+            prompt: prompt.into(),
+            runtime: "codex".into(),
+            model: "gpt-6.1-sol".into(),
+            created_at: at.into(),
+            ..Default::default()
+        }];
+        pane.snapshot.started_label = Some("Nov 8, 4:24 PM".into());
+        pane.after_tip = None;
+    }
+    s.flight = None;
+    s.ledger_restored = true;
+    list_restored_picture_turn(s);
+}
+
+/// A finished turn that ended with a `<locust-ask>` decision card, dark or light, beside electron-refs.mjs's `decision` turn.
+fn thread_decision_scene_in(s: &mut State, light: bool) {
+    ledger_scene(s, false, light);
+    seed_picture_agents(s);
+    s.voice = crate::voice_panel::Panel::picture();
+    let prompt = "Clean up the duplicate notes files.";
+    let reply = "I found two notes files in the folder.\n\n<locust-ask>\nWhich file should we keep?\n- Keep notes.md :: the newer file with the updated defaults\n- Keep NOTES.txt :: preserves the original uppercase name\n</locust-ask>";
+    let at = "2026-11-08T21:24:00.000Z";
+    let rows = [
+        ("run.started", serde_json::json!({})),
+        ("message.delta", serde_json::json!({"itemId": "reply-decision", "operation": "replace", "text": reply, "final": true})),
+        ("run.completed", serde_json::json!({})),
+    ];
+    let mut transcript = ledger::Transcript::default();
+    transcript.apply(
+        rows.into_iter()
+            .enumerate()
+            .map(|(n, (kind, payload))| serde_json::json!({"event": {"sequence": n, "type": kind, "occurredAt": at, "payload": payload}}))
+            .collect(),
+    );
+    if let Some(pane) = s.ledger.as_mut() {
+        pane.items = vec![ledger::Item::User(prompt.into())];
+        pane.items.extend(transcript.items);
+        pane.snapshot.items = pane.items.clone();
+        pane.snapshot.running = false;
+        pane.snapshot.timings = vec![locust_core::time_marker::TurnTiming {
+            before_item: 0,
+            first_at: Some(at.into()),
+            last_at: Some(at.into()),
+        }];
+        pane.snapshot.turn_metas = vec![ledger::Metadata {
+            mission_id: "synthetic-ledger".into(),
+            prompt: prompt.into(),
+            runtime: "codex".into(),
+            model: "gpt-6.1-sol".into(),
+            sandbox: "read-only".into(),
+            created_at: at.into(),
+            ..Default::default()
+        }];
+        pane.snapshot.started_label = Some("Nov 8, 4:24 PM".into());
+        pane.after_tip = None;
+    }
+    s.flight = None;
+    s.ledger_restored = true;
+    list_restored_picture_turn(s);
+}
+
+pub(super) fn thread_decision_scene(s: &mut State) {
+    thread_decision_scene_in(s, false);
+}
+
+pub(super) fn thread_decision_light_scene(s: &mut State) {
+    thread_decision_scene_in(s, true);
+}
+
+/// A finished turn sent with a `.txt` attachment, beside electron-refs.mjs's `attachment` turn.
+pub(super) fn thread_attachment_scene(s: &mut State) {
+    ledger_scene(s, false, false);
+    seed_picture_agents(s);
+    s.voice = crate::voice_panel::Panel::picture();
+    let prompt = "Read this file in the workspace before you answer:\n- .locust/attachments/notes.txt\n\nSummarize it.";
+    let reply = "The notes say herons gather by the lock.";
+    let at = "2026-11-08T21:24:00.000Z";
+    let rows = [
+        ("run.started", serde_json::json!({})),
+        ("message.delta", serde_json::json!({"itemId": "reply-attach", "operation": "replace", "text": reply, "final": true})),
+        ("run.completed", serde_json::json!({})),
+    ];
+    let mut transcript = ledger::Transcript::default();
+    transcript.apply(
+        rows.into_iter()
+            .enumerate()
+            .map(|(n, (kind, payload))| serde_json::json!({"event": {"sequence": n, "type": kind, "occurredAt": at, "payload": payload}}))
+            .collect(),
+    );
+    if let Some(pane) = s.ledger.as_mut() {
+        pane.items = vec![ledger::Item::User(prompt.into())];
+        pane.items.extend(transcript.items);
+        pane.snapshot.items = pane.items.clone();
+        pane.snapshot.running = false;
+        pane.snapshot.timings = vec![locust_core::time_marker::TurnTiming {
+            before_item: 0,
+            first_at: Some(at.into()),
+            last_at: Some(at.into()),
+        }];
+        pane.snapshot.turn_metas = vec![ledger::Metadata {
+            mission_id: "synthetic-ledger".into(),
+            prompt: prompt.into(),
+            runtime: "codex".into(),
+            model: "gpt-6.1-sol".into(),
+            created_at: at.into(),
+            ..Default::default()
+        }];
+        pane.snapshot.started_label = Some("Nov 8, 4:24 PM".into());
+        pane.after_tip = None;
+    }
+    s.flight = None;
+    s.ledger_restored = true;
+    list_restored_picture_turn(s);
+    if let Some(row) = s.recent.first_mut() {
+        row.title = locust_core::ledger::mission_title(prompt);
+    }
+}
+
+#[cfg(test)]
+#[path = "thread_next_ready_tests.rs"]
+mod thread_next_ready_tests;
+
+#[cfg(test)]
+#[path = "picture_agents_ready_tests.rs"]
+mod picture_agents_ready_tests;

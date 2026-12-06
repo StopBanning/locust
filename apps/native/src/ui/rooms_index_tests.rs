@@ -66,6 +66,7 @@ fn room(id: &str, name: &str, members: &[&str]) -> locust_core::room_store::Publ
 fn rooms_screen(rooms: Vec<locust_core::room_store::PublicRoom>) -> State {
     let mut s = State::default();
     crate::scenes::team_scene(&mut s);
+    crate::pages::show(&mut s, crate::pages::Page::Rooms);
     s.rooms.active = crate::room_screen::RoomView::List;
     s.rooms.rooms = rooms;
     s

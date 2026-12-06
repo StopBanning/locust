@@ -17,7 +17,6 @@ pub(crate) const STILL_RUNNING: &str = "Still running — stop it first";
 
 #[derive(Default)]
 pub(crate) struct Screen {
-    pub(crate) open: bool,
     /// Only this teammate's conversations (a teammate id), as a teammate's card asks for; `None` is everyone's.
     pub(crate) owner: Option<String>,
     /// One of `FILTERS`; empty reads as "All".
@@ -179,16 +178,7 @@ pub(crate) fn refresh_running(s: &mut State) {
 
 /// Ctrl 1 and the palette's Conversations: everyone's, or the teammate it was last narrowed to.
 pub(crate) fn open(s: &mut State) {
-    crate::room_screen::close(s);
-    s.home.board_open = false;
-    s.home.home_open = false;
-    s.home.boot_open = false;
-    s.settings_panel.open = false;
-    s.people_panel.open = false;
-    s.routines.open = false;
-    s.benchmarks_open = false;
-    s.changes.open = false;
-    s.missions.open = true;
+    crate::pages::show(s, crate::pages::Page::Missions);
     s.missions.armed = false;
     refresh_running(s);
 }
@@ -200,7 +190,6 @@ pub(crate) fn open_for(s: &mut State, teammate_id: &str) {
 }
 
 pub(crate) fn close(s: &mut State) {
-    s.missions.open = false;
     s.missions.armed = false;
 }
 
@@ -641,3 +630,7 @@ mod design_pass_holds_tests;
 #[cfg(test)]
 #[path = "missions_screen_integrity_tests.rs"]
 mod integrity_tests;
+
+#[cfg(test)]
+#[path = "one_fact_one_surface_tests.rs"]
+mod one_fact_one_surface_tests;

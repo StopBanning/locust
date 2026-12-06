@@ -197,7 +197,11 @@ fn only_a_ready_or_active_row_signs_in_again() {
     let mut rt = rune::Runtime::new(s, |s, _| section(s, &Palette::new(true)), (1100.0, 1400.0), rune::Env::new(true, 1.0));
     settle(&mut rt);
     let all = words(&rt);
-    assert!(all.contains("AT LIMIT") && all.contains("PREVIEW") && all.contains("EXPERIMENTAL"), "{all}");
+    // shell.css:26156-26181 paints each tag in sentence case; read it under its own row, not anywhere in the words.
+    for (id, tag) in [("codex", "At limit"), ("kilo", "Preview"), ("antigravity", "Experimental")] {
+        assert!(rt.elements().iter().any(|e| e.path.contains(&format!("/agents-status-{id}")) && e.text.as_deref() == Some(tag)),
+            "{id} tag {tag}: {all}");
+    }
     for id in ["codex", "kilo", "antigravity"] {
         assert!(rt.find(&format!("agents-sign-in-again-{id}")).is_none(), "{id}: {all}");
     }

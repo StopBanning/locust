@@ -47,6 +47,7 @@ pub struct Codex {
     control: Arc<Control>,
     lines: Receiver<io::Result<Wire>>,
     normal: Normalizer,
+    compact_limit_override: bool,
     queued: VecDeque<Event>,
     request_id: u64,
     stopping: Option<Instant>,
@@ -89,6 +90,8 @@ fn err(message: impl ToString) -> io::Error {
 }
 impl Codex {
     pub fn spawn(command: &mut Command) -> io::Result<Self> {
+        let compact_limit_override = command.get_args().any(|arg|
+            arg.to_str().is_some_and(|arg| arg.starts_with("model_auto_compact_token_limit=")));
         let mut child = super::process::spawn(command, Stdio::piped(), Stdio::piped())?;
         let (stderr, stderr_reader) = super::process::stderr_end(
             child
@@ -186,6 +189,7 @@ impl Codex {
             control,
             lines,
             normal: Normalizer::default(),
+            compact_limit_override,
             queued: VecDeque::new(),
             request_id: 0,
             stopping: None,
@@ -353,13 +357,24 @@ impl Codex {
                 "item/tool/requestUserInput" => self.answer_question(&method_owned, &params, wire_id.clone())?,
                 // The legacy requests are never put on a card; their refusal is their own shape (0.172 schema).
                 "execCommandApproval" | "applyPatchApproval" => crate::approval::codex_legacy_refusal(),
+                // Anything else is refused in its own shape (codexRefusalFor): an elicitation declined, a permissions
+                // request granted nothing, a tool call failed. A run with a card host says it denied a request it could
+                // not describe (approval-channel.ts `refuse`); a request with no shape at all gets -32601, and the
+                // answer that failed is said (app-server.ts `request-handler-failed`).
                 _ => {
-                    self.send(json!({"jsonrpc":"2.0","id":wire_id,"error":{"code":-32601,"message":"Native does not support this interactive request"}}))?;
-                    self.queued.push_back(self.normal.diagnostic(
-                        &method_owned,
-                        "Codex requested an unsupported interaction; native declined it.",
-                    ));
-                    return Ok(());
+                    if self.approvals.is_some() {
+                        let said = crate::approval::unrecognised_request(&method_owned);
+                        self.queued.push_back(self.normal.diagnostic(&method_owned, &said));
+                    }
+                    match crate::approval::codex_refusal_for(&method_owned) {
+                        Ok(result) => result,
+                        Err(said) => {
+                            self.send(json!({"jsonrpc":"2.0","id":wire_id,"error":{"code":-32601,"message":said}}))?;
+                            let failed = format!("Answering {method_owned} failed: {said}");
+                            self.queued.push_back(self.normal.diagnostic(&method_owned, &failed));
+                            return Ok(());
+                        }
+                    }
                 }
             };
             self.send(json!({"jsonrpc":"2.0","id":wire_id,"result":result}))?;
@@ -648,6 +663,10 @@ impl Runtime for Codex {
                 Err(_) if self.cancelled() => return Err(err("Interrupted before the turn started")),
                 Err(refused) => (Value::Null, Some(refused.to_string())),
             };
+            if !self.compact_limit_override {
+                self.normal.reported_auto_compact =
+                    settings["model_auto_compact_token_limit"].as_u64().filter(|&n| n >= 100_000);
+            }
             thread_config(&settings, failure.as_deref(), self.sealed)?
         } else {
             json!({})
@@ -1102,7 +1121,14 @@ mod codex_decision_schema_tests;
 #[cfg(all(test, unix))]
 #[path = "codex_question_refusal_tests.rs"]
 mod codex_question_refusal_tests;
+#[cfg(all(test, unix))]
+#[path = "codex_app_server_refusals_tests.rs"]
+mod codex_app_server_refusals_tests;
 
 #[cfg(test)]
 #[path = "codex_deny_parity_tests.rs"]
 mod codex_deny_parity_tests;
+
+#[cfg(test)]
+#[path = "codex_context_compaction_tests.rs"]
+mod context_compaction_tests;

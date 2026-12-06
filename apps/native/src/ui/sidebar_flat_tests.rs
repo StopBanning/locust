@@ -118,7 +118,7 @@ const LONG: &str = "Go through every file under apps/native/src/ui and tell me w
 fn lets_only_the_title_give_so_nothing_is_pushed_off_the_edge() {
     // case: lets only the title give, so nothing is pushed off the edge
     let mut s = state(vec![mate("tm_wren", "Wren")], vec![conv("m_long", LONG, "Wren", 0)]);
-    // Picked, so the row carries its actions at the end, where a long title would push them.
+    // See where the actions will sit without asking the title to reserve a strip.
     let mut open = Conversation::default();
     open.conversation_id = Some("m_long".into());
     s.conversations.insert("tm_wren".into(), open);
@@ -299,7 +299,7 @@ fn place(name: &str) -> State {
 fn conversations_has_a_button_in_the_places_list_at_the_top() {
     // case: Conversations has a button in the places list at the top
     // case: ${name} has a button in the places list at the top
-    assert!(place("Conversations").missions.open);
+    assert!(crate::pages::is(&place("Conversations"), crate::pages::Page::Missions));
 }
 
 #[test]
@@ -311,7 +311,7 @@ fn rooms_has_a_button_in_the_places_list_at_the_top() {
 #[test]
 fn routines_has_a_button_in_the_places_list_at_the_top() {
     // case: Routines has a button in the places list at the top
-    assert!(place("Routines").routines.open);
+    assert!(crate::pages::is(&place("Routines"), crate::pages::Page::Routines));
 }
 
 #[test]
@@ -322,7 +322,7 @@ fn settings_has_a_button_in_the_footer() {
     let settings = rect(&rt, "sidebar-footer-settings");
     assert!(settings[1] >= footer[1], "{settings:?} in {footer:?}");
     press(&mut rt, "sidebar-footer-settings");
-    assert!(rt.state.settings_panel.open);
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Settings));
 }
 
 #[test]
@@ -333,7 +333,7 @@ fn the_roster_is_reachable_too_from_the_faces_row_rather_than_the_footer() {
     let team_at = rect(&rt, "sidebar-faces-team");
     assert!(team_at[1] >= strip[1] && team_at[1] < strip[1] + strip[3], "Team is in the faces row");
     press(&mut rt, "sidebar-faces-team");
-    assert!(rt.state.people_panel.open);
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Team));
 }
 
 #[test]
@@ -390,7 +390,7 @@ fn counts_what_it_does_not_draw_instead_of_hiding_it() {
     assert_eq!(more.label.as_deref(), Some("8 more on the team — open the roster"));
     let mut rt = rt;
     press(&mut rt, "sidebar-faces-more");
-    assert!(rt.state.people_panel.open);
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Team));
 }
 
 #[test]

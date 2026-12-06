@@ -1,0 +1,16 @@
+# Approved differences between the Rust window and Electron (the referee). The element compare
+# (scripts/parity-compare.mjs) reads this file: a mismatch a row covers is approved, not a failure.
+#
+# LANES NEVER WRITE A ROW HERE. A lane that finds a difference proposes a row in its report. A row is added only in
+# the change the main chat names as approved with Big Brother (or by Colin), with that decision's date; Colin's words
+# stay in the private docs/KNOWN-DIFFERENCES.md (this repository is public, so no quotes here).
+# parity-ratchet.mjs fails a change that adds or edits a row without PARITY_REGISTER_APPROVED naming the decision.
+#
+# Columns, tab-separated: scene (globs joined by commas, !glob takes scenes out), element (the mismatch's words,
+# key:NAME, region:NAME, region:NAME/<glob> for words inside that region only, or surface:KEY, globs allowed), difference (missing, extra, words, ambiguous, moved, resized,
+# text-colour, ground, fill, or behaviour for what no picture shows; several joined by |), why, decided_by, date.
+scene	element	difference	why	decided_by	date
+*	behaviour:running-elsewhere	behaviour	A turn another Locust process runs shows running up to 15 min after its ledger was written; Electron shows it interrupted (KNOWN-DIFFERENCES row 1)	Big Brother	2026-11-30
+*	region:title/Locust 0.883.0	words	Electron's title bar reads the app name and its version; Rust's reads the app name, or the folder name alone in a conversation (KNOWN-DIFFERENCES row 2, and the version drop as its own decision: a new referee version decides it again)	Big Brother	2026-12-02
+*	region:header/* · *	words	The conversation header is the title alone with runtime · model on the line under; Electron's inline runtime badge and busier sub line are not ported (KNOWN-DIFFERENCES row 2)	Big Brother, for Colin	2026-12-02
+*	key:folder-chip	behaviour	The folder chip's hover names both folders when the conversation runs elsewhere than a new one would (KNOWN-DIFFERENCES, folder chip)	Big Brother	2026-12-02

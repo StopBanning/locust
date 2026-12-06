@@ -107,6 +107,31 @@ pub fn supported(t: &Teammate) -> bool {
     ) && t.runs_in != IN_LOCUST
 }
 
+/// The OpenCode CLI a run's command starts: the version discovery named, else 2 for the ACP protocol.
+fn opencode_cli_version(command: &std::process::Command) -> Option<String> {
+    command
+        .get_envs()
+        .find(|(k, _)| *k == "LOCUST_NATIVE_OPENCODE_VERSION")
+        .and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
+        .or_else(|| crate::runtime::opencode::uses_acp(command).then(|| "2.0.0".to_owned()))
+}
+
+/// Electron's `setsItselfUp` for this start (codex-mission.ts:1762, index.ts:2960): OpenCode 1 before its first-start
+/// install has run here. In tests, only what the test says (`hooks::SETS_ITSELF_UP`).
+fn turn_sets_itself_up(runtime: &str, command: &std::process::Command) -> bool {
+    #[cfg(any(test, feature = "test-hooks"))]
+    {
+        let _ = command;
+        crate::invariants::lock(&hooks::SETS_ITSELF_UP).is_some_and(|says| says(runtime))
+    }
+    #[cfg(not(any(test, feature = "test-hooks")))]
+    {
+        crate::start_timing::sets_itself_up(runtime, opencode_cli_version(command).as_deref(), || {
+            crate::opencode_first_start::shared().will_set_up()
+        })
+    }
+}
+
 // ---- test hooks: one place, compiled only into tests (and the window's tests, through the test-hooks feature) -------------------------------------------------------------
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod hooks {
@@ -120,8 +145,19 @@ pub mod hooks {
     /// The turns that have reached that hold: every record their end writes before the wind-down is on disk, so a
     /// test reading their ledger now reads what the window will keep reading.
     pub static AT_WIND_DOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    /// Fired once, after a turn has left `running_ids` and before its ending says whether it carries the turn on
+    /// (a-plan-that-runs-out-is-carried-on.test.ts: carry on runs before the limit toast).
+    pub static BEFORE_CARRY_ON: Mutex<Option<Box<dyn FnOnce(&str) + std::marker::Send>>> = Mutex::new(None);
     /// Fired once when `record_disk_observation` is about to take the after-snapshot (`qa-0365-concurrency.test.ts`).
     pub static ON_AFTER_DISK: Mutex<Option<Box<dyn FnOnce() + std::marker::Send>>> = Mutex::new(None);
+    #[cfg(test)]
+    pub(super) static ON_BEFORE_CHECKPOINT: Mutex<Option<Box<dyn FnOnce() + std::marker::Send>>> = Mutex::new(None);
+    /// Fired once on the turn's thread after the start is timed as starting the runtime, before the runtime is run.
+    #[cfg(test)]
+    pub(super) static ON_BEFORE_RUNTIME: Mutex<Option<Box<dyn FnOnce() + std::marker::Send>>> = Mutex::new(None);
+    /// Which runtimes set themselves up on their first start, while set (Electron's injected `setsItselfUp`). Unset,
+    /// none does: a test never reads this machine's OpenCode folder.
+    pub static SETS_ITSELF_UP: Mutex<Option<fn(&str) -> bool>> = Mutex::new(None);
     /// What a start's readiness is asked through while a test holds the engine. None: the fake stands in for the
     /// runtime, and nothing is asked.
     pub static READINESS: Mutex<Option<Arc<crate::agents::StartReadiness>>> = Mutex::new(None);
@@ -141,8 +177,10 @@ pub mod hooks {
         super::reset_relay_state();
         crate::runtime::opencode_config::FAIL_V2_GUARD.with(|f| f.set(false));
         *crate::invariants::lock(&STATE) = (Some(store), command);
+        *crate::invariants::lock(&SETS_ITSELF_UP) = None;
         *crate::invariants::lock(&READINESS) = None;
         *crate::invariants::lock(&ON_AFTER_DISK) = None;
+        *crate::invariants::lock(&BEFORE_CARRY_ON) = None;
         *crate::invariants::lock(&CLAUDE_CONTEXT_RUN) = None;
         guard
     }
@@ -163,8 +201,10 @@ pub mod hooks {
             super::reset_relay_state();
             crate::runtime::opencode_config::FAIL_V2_GUARD.with(|f| f.set(false));
             *crate::invariants::lock(&STATE) = (None, None);
+            *crate::invariants::lock(&SETS_ITSELF_UP) = None;
             *crate::invariants::lock(&READINESS) = None;
             *crate::invariants::lock(&ON_AFTER_DISK) = None;
+            *crate::invariants::lock(&BEFORE_CARRY_ON) = None;
         }
     }
     /// An empty saved-rules store for a test that asks for approval and expects a card. It holds LOCK as `install` does,
@@ -687,7 +727,7 @@ fn record_disk_observation(
     mission_id: &str,
     folder: &Path,
     disk_before: Option<crate::disk_observation::WorkspaceSnapshot>,
-    checkpoint: &crate::checkpoints::Turn,
+    checkpoint: Option<&crate::checkpoints::Turn>,
 ) -> Vec<String> {
     let Some(before) = disk_before else { return Vec::new() };
     #[cfg(any(test, feature = "test-hooks"))]
@@ -697,7 +737,7 @@ fn record_disk_observation(
             hook();
         }
     }
-    let before_lookup = |rel: &str| checkpoint.before_text(store, rel);
+    let before_lookup = |rel: &str| checkpoint.and_then(|c| c.before_text(store, rel));
     let host = crate::disk_observation::DefaultDiskHost::with_before_text(&before_lookup);
     let Some(after) = crate::disk_observation::snapshot_workspace(folder, &host) else {
         return Vec::new();
@@ -710,7 +750,7 @@ fn record_disk_observation(
         return Vec::new();
     };
     let existing_events: Vec<Value> = turn_records(mission_id).map(|t| t.events).unwrap_or_default();
-    let shared = checkpoint.is_shared();
+    let shared = checkpoint.is_some_and(crate::checkpoints::Turn::is_shared);
     let _ = crate::ledger_write::append_events(&path, |run, mission, adapter, next_seq, at| {
         if shared {
             vec![crate::disk_observation::shared_tree_notice(
@@ -1100,6 +1140,38 @@ pub fn real_tip(conversation: &str) -> Result<String, String> {
     session(dir, conversation.to_owned())
         .chain_tip()
         .map_err(|_| "The conversation's ledger could not be found.".to_string())
+}
+
+/// Read the setting off the drawing thread, and only for a writable native turn on a supporting agent.
+pub fn auto_compact_for_menu(
+    store: &Store, tip: &str, runtime: &str,
+) -> Option<crate::auto_compact::Preference> {
+    use crate::auto_compact::{self, Level, Preference};
+    if !auto_compact::editable(store, tip, runtime) || auto_compact::cloud(store, tip) {
+        return None;
+    }
+    if runtime == "claude" {
+        let program = crate::runtime::discovery::find_named("claude").ok()?;
+        if !auto_compact::claude_supports(&program) {
+            return None;
+        }
+    }
+    let (reported_auto, reading) = auto_compact::measurements(store, tip);
+    Some(Preference { level: auto_compact::saved(store, tip).unwrap_or(Level::Auto), reported_auto, reading })
+}
+
+/// The menu may have been drawn before a turn began, or a different turn became the tip.
+pub(crate) fn choose_auto_compact(
+    store: &Store, conversation: &str, tip: &str, runtime: &str, window: Option<u64>,
+    level: crate::auto_compact::Level,
+) -> Result<(), String> {
+    if crate::auto_compact::tip(store, conversation).as_deref() != Some(tip)
+        || crate::auto_compact::cloud(store, tip)
+        || turn_header(tip).is_none_or(|header| context_busy(tip, &header))
+    {
+        return Err("The conversation has changed. Open Context again.".into());
+    }
+    crate::auto_compact::choose(store, tip, runtime, window, level)
 }
 
 pub struct Prior {
@@ -1544,6 +1616,17 @@ pub fn stop(conversation: &str) -> Result<String, String> {
 
 static SHUTDOWN: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
 
+/// What the last quit could not write (bounded-shutdown.ts `failed`): Electron leaves with exit code 1 when its flush
+/// throws, rather than as a clean exit. Cleared as each quit begins.
+static SHUTDOWN_FAILURES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// After `wait_for_shutdown`: what the quit could not write to disk, if anything, said as one line each. The app leaves
+/// with a failure, not a clean exit, when there is any (index.ts: `failed` calls `app.exit(1)`).
+pub fn shutdown_failed() -> Option<String> {
+    let failures = crate::invariants::lock(&SHUTDOWN_FAILURES);
+    (!failures.is_empty()).then(|| failures.join("\n"))
+}
+
 /// On window close: ask every turn to stop, at once and without waiting. A background thread watches for each turn to
 /// write its terminal record (the runtime's own watchdog kills an unresponsive server after five seconds). The UI
 /// thread never waits here; `wait_for_shutdown` runs after the window is gone.
@@ -1554,6 +1637,7 @@ pub fn shutdown_in_background() {
 pub fn shutdown_in_background_for(limit: Duration) {
     // codex-mission.ts `dispose`: the turns the quit cuts short are named before they are told to stop, since each
     // leaves the running list as it settles.
+    crate::invariants::lock(&SHUTDOWN_FAILURES).clear();
     let cut_short = with_running(|m| {
         m.values().for_each(|f| f.store(true, Ordering::Relaxed));
         running_turn_ids(m)
@@ -1623,7 +1707,12 @@ fn checkpoint_on_quit(id: &str) -> Result<(), String> {
     }
     let epoch = turn.checkpoints as u64 + 1;
     let checkpoint = crate::carry_on::reconcile(&turn.metadata, &turn.events, turn.incomplete, "shutdown", epoch, &crate::ledger_write::now());
-    crate::ledger_write::append_checkpoint(&turn.path, &checkpoint).map_err(|e| e.to_string())
+    // A turn whose records could not be found or are not native's is not one native writes; a write that failed is.
+    crate::ledger_write::append_checkpoint(&turn.path, &checkpoint).map_err(|e| {
+        let why = e.to_string();
+        crate::invariants::lock(&SHUTDOWN_FAILURES).push(format!("The checkpoint for {id} was not written as Locust closed: {why}"));
+        why
+    })
 }
 
 /// The registry key of the turn the window may stop right now: the newest turn of what it shows, or the
@@ -1944,6 +2033,35 @@ pub fn handoff_preview(conversation: &str, runtime: &str, reply: &str, left_out_
 /// Turns already carried on, so a second press while the first is starting is refused rather than run twice.
 static CARRIED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+/// Turns that have left `RUNNING` and whose ending has not yet said whether it carries them on (main/index.ts run-end:
+/// 'carry on' before 'attention', 0.774), so the window tells of none of them too early.
+static UNSAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// One turn in `UNSAID`, from before it leaves `RUNNING` until its ending has said whether it carries on.
+struct Unsaid(String);
+impl Unsaid {
+    fn begin(mission: &str) -> Self {
+        crate::invariants::lock(&UNSAID).push(mission.to_owned());
+        Unsaid(mission.to_owned())
+    }
+}
+impl Drop for Unsaid {
+    fn drop(&mut self) {
+        crate::invariants::lock(&UNSAID).retain(|m| m != &self.0);
+    }
+}
+
+/// main/index.ts's 'attention' step, after 'carry on': whether the window may tell of a turn that has left
+/// `running_ids` (its limit, its question, its finish). `None` while its ending has not yet said whether it carries on;
+/// `Some(false)` once it was carried on, so nothing says it stopped and is waiting (`carryOn.carried`); `Some(true)`
+/// otherwise.
+pub fn may_tell_of_end(mission: &str) -> Option<bool> {
+    if crate::invariants::lock(&UNSAID).iter().any(|m| m == mission) {
+        return None;
+    }
+    Some(!crate::invariants::lock(&CARRIED).iter().any(|m| m == mission))
+}
+
 /// main/carry-on.ts `carry`: carry a turn that stopped on its plan, its provider or its process on to another agent.
 /// The new turn continues the conversation in the stopped turn's mode (and an app's folder), told what was done.
 /// Returns the new turn's id, the folder it works in and the mode it runs in.
@@ -2256,6 +2374,8 @@ pub struct Origin {
     pub mode: Option<Mode>,
     pub folder: Option<PathBuf>,
     pub started_by: Option<Value>,
+    /// The window's own first-send marker, so an early list refresh can match it before the receipt.
+    pub window_send_id: Option<String>,
     /// A follow-up's runtime and model, kept from the conversation rather than the teammate's saved route.
     pub runtime: Option<String>,
     /// An explicit account pick (`Some(None)` = machine sign-in, `Some(Some(id))` = named account, `None` = follow teammate/default).
@@ -3534,6 +3654,15 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
         }
         _ => (resume, runtime_prompt),
     };
+    // One runtime process per runtime session (session_lock.rs; codex-mission.ts:3062): a resumed session is locked
+    // before anything is recorded or spawned. Held by the other app, the send is refused and never queued; held by this
+    // app, it gets the busy words its queues wait on. Let go when the turn is no longer this window's, or dropped with
+    // a start that fails before then.
+    let (session_lock, lock_notes) =
+        match crate::session_lock::at_start(&crate::session_lock::app_seams(store.root()), runtime_name, resume.as_deref(), is_side, &id) {
+            crate::session_lock::Start::Go { held, notes } => (held, notes),
+            crate::session_lock::Start::Refused(words) => return Err(words),
+        };
     // No teammate ends the person's browser, Copilot too (0.721): the guard as a plugin, before the browser's config.
     if runtime_name == "copilot" {
         let plugin = crate::runtime::permission_bridge::bridge_executable()
@@ -3653,6 +3782,21 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
             ask_every_connector,
         )?);
     }
+    // This command is built again even when it reopens a runtime session. Read the conversation's choice here,
+    // not from a previous child process or from the teammate's defaults.
+    let auto_compact = if !sealed && !is_side && !is_slot {
+        previous.as_deref().or(job.conversation.as_deref())
+            .and_then(|tip| crate::auto_compact::saved(&store, tip))
+    } else {
+        None
+    };
+    if runtime_name == "claude" && let Some(level) = auto_compact {
+        if crate::auto_compact::claude_supports(Path::new(command.get_program())) {
+            command.args(crate::auto_compact::claude_flags(level));
+        }
+    } else if runtime_name == "codex" {
+        crate::auto_compact::codex_flag(&mut command, auto_compact);
+    }
     let args: Vec<String> = command
         .get_args()
         .map(|a| a.to_string_lossy().into_owned())
@@ -3684,13 +3828,11 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
         "workspaceId": turn_workspace_id,
         "resolvedRouteId": resolved_route_id,
     });
+    if !sealed && !is_side && !is_slot {
+        extra[crate::auto_compact::SETTING] = crate::auto_compact::snapshot(auto_compact);
+    }
     if runtime_name == "opencode" {
-        let cli_version = command
-            .get_envs()
-            .find(|(k, _)| *k == "LOCUST_NATIVE_OPENCODE_VERSION")
-            .and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
-            .or_else(|| crate::runtime::opencode::uses_acp(&command).then(|| "2.0.0".to_owned()));
-        if let Some(version) = cli_version {
+        if let Some(version) = opencode_cli_version(&command) {
             extra["cliVersion"] = json!(version);
         }
     }
@@ -3718,6 +3860,9 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
                 .map_err(|_| "That conversation could not be reconciled, so it cannot be continued on another runtime.".to_string())?;
         }
     }
+    if job.conversation.is_none() && let Some(marker) = origin.window_send_id.as_deref().filter(|id| crate::ledger::safe_id(id)) {
+        extra["windowSendId"] = json!(marker);
+    }
     let mut writer = LedgerWriter::create_runtime_with(
         &store,
         &id,
@@ -3734,6 +3879,10 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
     .map_err(|e| crate::ledger_failure::sentence(Some(&format!("{e}."))))?;
     // Whatever the run says or does that holds a key's value has it taken out before it is written.
     writer.take_out(run_keys);
+    // The session lock's notes, first in the turn's record (codex-mission.ts:1243): a takeover, or a turn run unlocked.
+    for (code, message) in &lock_notes {
+        let _ = writer.append("adapter.diagnostic", crate::session_lock::note_payload(code, message), None);
+    }
     // An edit partway through sets turns aside: what they posted to a teammate and nobody read is never delivered
     // (0.512). Editing the first message keeps the old conversation as it was, so nothing of it is retired.
     if let Some(rewind) = origin.rewind.as_ref().filter(|r| r.before.is_some())
@@ -3837,6 +3986,13 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
         .and_then(crate::relay::MissionStarter::from_json);
     let relay_teammate = crate::people::peer_roster_entry(&store, &job.teammate.id);
     let unreadable_workroom_of = workroom_unreadable.then(|| id.clone());
+    // Publish the phase before handing the turn back to the window, and keep it through both folder reads.
+    let reads_folder = check_mode.sandbox() != "read-only";
+    let reading_folder = reads_folder.then(|| crate::start_timing::ReadingFolder::begin(&memory_store, &memory_id)).flatten();
+    // A runtime that sets itself up on this start says so once it is being started, for as long as it says nothing.
+    let first_setup = turn_sets_itself_up(runtime_name, &command)
+        .then(|| crate::start_timing::FirstSetup::begin(&memory_store, &memory_id))
+        .flatten();
     // Counted before the spawn, so a test's guard can never look between the spawn and the count.
     #[cfg(any(test, feature = "test-hooks"))]
     let counted = TurnThread::begin();
@@ -3850,19 +4006,42 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
             let memory_completion = registered;
             let _reference_lease = reference_lease;
             let _browser_registration = browser_registration;
-            let checkpoint = crate::checkpoints::Turn::begin(&memory_store, &memory_folder);
+            #[cfg(test)]
+            {
+                let hook = crate::invariants::lock(&hooks::ON_BEFORE_CHECKPOINT).take();
+                if let Some(hook) = hook {
+                    hook();
+                }
+            }
+            if reads_folder {
+                clock.mark(crate::start_timing::Phase::ReadingFolder);
+            }
+            let checkpoint = reads_folder.then(|| crate::checkpoints::Turn::begin(&memory_store, &memory_folder));
+            if let Some(why) = checkpoint.as_ref().and_then(crate::checkpoints::Turn::refusal) {
+                let _ = writer.append("adapter.diagnostic", json!({
+                    "level": "info", "code": crate::checkpoints::PRE_FLIGHT_NOTE, "message": why,
+                    "terminal": false, "evidence": {"redacted": true}
+                }), None);
+            }
             let cursor_guard = crate::cursor_config::CursorRunGuard::begin(memory_store.root(), &runtime_owned, &memory_folder, check_mode, check_model.as_deref());
             let disk_before = if check_mode.sandbox() == "read-only" {
                 None
             } else {
-                clock.mark(crate::start_timing::Phase::ReadingFolder);
                 crate::disk_observation::snapshot_workspace(
                     &memory_folder,
                     &crate::disk_observation::DefaultDiskHost::new(),
                 )
             };
+            drop(reading_folder);
             clock.mark(crate::start_timing::Phase::StartingRuntime);
             let timing_runtime = crate::engine::runtime_name(&runtime_owned).to_owned();
+            #[cfg(test)]
+            {
+                let hook = crate::invariants::lock(&hooks::ON_BEFORE_RUNTIME).take();
+                if let Some(hook) = hook {
+                    hook();
+                }
+            }
             run_turn(
                 writer,
                 command,
@@ -3878,13 +4057,16 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
                 codex_home,
                 slash_command,
             );
+            drop(first_setup);
             cursor_guard.end();
             // The run's process has exited: leave ACTIVE before taking the after-snapshot or firing the relay,
             // so a relayed reply or a run started while the disk is still being read is not marked as sharing the folder.
-            checkpoint.leave_active();
+            if let Some(checkpoint) = &checkpoint {
+                checkpoint.leave_active();
+            }
             // The run's skill copies go with it.
             drop(skill_copies);
-            let changed = record_disk_observation(&memory_store, &memory_id, &memory_folder, disk_before, &checkpoint);
+            let changed = record_disk_observation(&memory_store, &memory_id, &memory_folder, disk_before, checkpoint.as_ref());
             // Where the seconds before "started" went: one host note after the run's own events.
             if let Ok(path) = memory_store.write_path(&memory_id) {
                 let timing = clock.timing();
@@ -3896,12 +4078,13 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
             if !memory_who.is_empty() {
                 crate::recent_edits::record(&memory_folder.to_string_lossy(), &memory_who, &memory_name, &changed);
             }
-            let (edited, seen_changes) = match checkpoint.finish_reporting_changes(&memory_store, &memory_id) {
-                Ok((edited, seen)) => (Some(edited), seen),
-                Err(error) => {
+            let (edited, seen_changes) = match checkpoint.map(|c| c.finish_reporting_changes(&memory_store, &memory_id)) {
+                Some(Ok((edited, seen))) => (Some(edited), seen),
+                Some(Err(error)) => {
                     eprintln!("Undo checkpoint was not kept: {error}");
                     (None, None)
                 }
+                None => (None, None),
             };
             // What a share carries as seen by the host: nothing for a read-only run, which cannot have changed files.
             let observed = if check_mode.sandbox() == "read-only" { None } else { seen_changes };
@@ -4029,6 +4212,11 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
                     std::thread::sleep(Duration::from_millis(5));
                 }
             }
+            // Released as the turn stops being this window's (codex-mission.ts clearActive), before anything its ending
+            // starts: a queued message, a carry-on or a check-fix resumes the same session.
+            drop(session_lock);
+            // Said before the turn leaves `RUNNING`, so the window never sees it ended and not yet carried on.
+            let unsaid = Unsaid::begin(&memory_id);
             drop(memory_completion);
             if !posted_relayed.is_empty()
                 && let Some(peer) = relay_teammate.clone()
@@ -4072,9 +4260,18 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
             crate::chat_host::on_run_ended(&memory_id);
             // Last of the hosts' steps: a message an app queued behind this turn starts the next one (app_queue.rs).
             crate::app_queue::on_run_ended(&memory_id);
+            #[cfg(any(test, feature = "test-hooks"))]
+            {
+                let hold = crate::invariants::lock(&hooks::BEFORE_CARRY_ON).take();
+                if let Some(hold) = hold {
+                    hold(&memory_id);
+                }
+            }
             if person_sent {
                 carry_on_without_asking(&memory_store, &memory_id);
             }
+            // The window may tell of this turn now (main/index.ts: 'attention' runs after 'carry on').
+            drop(unsaid);
             if let Some(result) = check_result {
                 run_check_fix(
                     &memory_store,
@@ -4848,6 +5045,17 @@ impl crate::claude_background::BackgroundHost for NativeBackgroundHost {
         crate::runtime::claude::run_background_cli(cmd, cwd, args)
     }
 
+    fn auto_compact_flags(&self, conversation: &str) -> Option<[String; 2]> {
+        use crate::auto_compact;
+        let tip = auto_compact::tip(&self.store, conversation)?;
+        let level = auto_compact::saved(&self.store, &tip)?;
+        let program = match &self.program {
+            Some(path) => PathBuf::from(path),
+            None => crate::runtime::discovery::find_named("claude").ok()?,
+        };
+        auto_compact::claude_supports(&program).then(|| auto_compact::claude_flags(level))
+    }
+
     fn session_of(&self, conversation: &str, _account: Option<&str>) -> Option<String> {
         let newest = real_tip(conversation).unwrap_or_else(|_| conversation.to_string());
         let (meta, rows) = crate::runtime_terminal::mission(&newest).ok()?;
@@ -4944,3 +5152,6 @@ mod cold_start_tests;
 #[cfg(test)]
 #[path = "approval_order_tests.rs"]
 mod approval_order_tests;
+
+#[cfg(all(test, unix))]
+mod auto_compact_launch_tests;

@@ -215,16 +215,9 @@ pub(crate) fn sidebar_count(s: &State) -> usize {
 
 /// Opens the cloud panel in the workroom from the sidebar's `Cloud tasks` badge (`App.tsx:9372`).
 pub(crate) fn open_from_sidebar(s: &mut State) {
-    crate::room_screen::close(s);
-    crate::missions_screen::close(s);
-    s.compare.active_id = None;
-    s.benchmarks_open = false;
-    s.home.home_open = false;
-    s.home.board_open = false;
-    s.home.boot_open = false;
-    s.people_panel.open = false;
-    s.settings_panel.open = false;
-    s.routines.open = false;
+    if !crate::pages::is(s, crate::pages::Page::Changes) {
+        crate::pages::show(s, crate::pages::Page::Conversation);
+    }
     s.background_runs.open = false;
     s.cloud.open = true;
     refresh(s);

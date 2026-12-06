@@ -27,7 +27,9 @@ fn drawn_with(dark: bool, c: OwnCopies, prep: impl FnOnce(&mut State)) -> Runtim
     s.settings_panel.own_copies = Some(c);
     prep(&mut s);
     DARK.with(|d| d.set(dark));
-    let mut rt = Runtime::new(s, drawn, (720.0, 600.0), Env::new(dark, 1.0));
+    // Hosted as Settings hosts it: in a column, at its own height (a row that wraps stretches its lines into any
+    // height it is given, in CSS and in Rune alike).
+    let mut rt = Runtime::new(s, |s, cx| col().child(drawn(s, cx)), (720.0, 600.0), Env::new(dark, 1.0));
     rt.frame(0.0);
     rt
 }
@@ -86,7 +88,8 @@ fn each_copy_is_a_card_on_the_control_fill_with_no_edge_radius_ten_and_four_by_s
 }
 
 /// `.lc-worktreelist { gap: var(--lc-space-1); margin-top: var(--lc-space-2) }` (shell.css:3981-3987; tokens.css:573-574):
-/// the cards 2 apart and the list 4 under the words above it, not the section's 8.
+/// Two between cards. The list takes a line of its own (`flex-basis: 100%`) 12 under the words (`.lc-policyrow` gap
+/// `--lc-space-5`, shell.css:12333–12336; tokens.css:577), and its own four-point margin under that.
 #[test]
 fn the_cards_are_two_apart_and_the_list_four_under_the_words_above() {
     let rt = drawn_with(true, copies(&[("tm_a", "locust/a", "/w/a"), ("tm_b", "locust/b", "/w/b")], vec![], vec![]), |_| {});
@@ -94,8 +97,8 @@ fn the_cards_are_two_apart_and_the_list_four_under_the_words_above() {
     assert!((b[1] - (a[1] + a[3]) - 2.0).abs() < 0.5, "2 apart: {a:?} {b:?}");
     let list = info(&rt, "own-copy-list").rect;
     let above = said(&rt, "Removing one keeps its branch, with what was committed on it; uncommitted changes are named before anything is deleted.").rect;
-    // The section's own gap (8) and the list's margin (4) both stand between them.
-    assert!((list[1] - (above[1] + above[3]) - (8.0 + 4.0)).abs() < 0.5, "4 more under the words: {above:?} {list:?}");
+    // `.lc-policyrow--stack` wraps (shell.css:3977–3979): the row gap (12) and the list's margin (4) stand between them.
+    assert!((list[1] - (above[1] + above[3]) - (12.0 + 4.0)).abs() < 0.5, "4 more under the words: {above:?} {list:?}");
 }
 
 /// `.lc-worktreerow { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto; gap: var(--lc-space-3) }`
@@ -254,4 +257,70 @@ fn another_failure_on_a_copy_with_changes_is_shown_as_itself() {
     assert_eq!((note.role, note.text.as_deref()), ("alert", Some(answer.message.as_str())));
     let _ = std::process::Command::new("git").args(["worktree", "unlock", &tree.to_string_lossy()]).current_dir(&work).output();
     let _ = std::fs::remove_dir_all(&root);
+}
+
+// Electron does not name a policy-tag case: measure Screens.tsx:2192–2199, shell.css:25744–25749,
+// :25795–25807 and :26156–26189 in the same row that draws the actual receipt and worktrees.
+#[test]
+fn the_own_copies_receipt_uses_the_settings_dot_note_and_row_spacing() {
+    let note = "None yet. Turn Own copy on in a teammate's card and its next run makes one.";
+    for (dark, muted, secondary) in [
+        (true, "#8b9190", "#c7c3bc"), (false, "#5f6563", "#3a3e3d"),
+    ] {
+        for smoothing in [rune::FontSmoothing::On, rune::FontSmoothing::Off] {
+            let mut s = State::default();
+            s.settings_panel.own_copies = Some(copies(&[], vec![], vec![]));
+            DARK.with(|d| d.set(dark));
+            let _families = rune::text::with_families("Figtree", "Geist Mono");
+            let mut fonts = rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono"));
+            fonts.set_font_smoothing(smoothing);
+            let mut rt = Runtime::with_text(s, |s, cx| {
+                col().child(drawn(s, cx)).child(row().child(text("Own copies").key("electron-sentence-case")
+                    .font(rune::TextStyle { size: 12.0, weight: 500.0, line_height: 18.6, ..type_::LABEL })))
+            }, (720.0, 560.0), Env::new(dark, 1.0), fonts);
+            rt.frame(0.0);
+            let near = |actual: f32, want: f32| assert!((actual - want).abs() < 0.2, "{actual} != {want}");
+            let section = info(&rt, "own-copies");
+            let tag = info(&rt, "own-copies-tag");
+            let word = info(&rt, "own-copies-tag-words");
+            let dot = info(&rt, "own-copies-tag-dot");
+            let receipt = info(&rt, "own-copies-receipt");
+            assert_eq!(word.label.as_deref(), Some("OWN COPIES"));
+            // Rune exposes authored text, as the browser does. The measured glyphs use CSS casing.
+            assert_eq!(word.text.as_deref(), Some("OWN COPIES"));
+            near(word.rect[2], info(&rt, "electron-sentence-case").rect[2]);
+            assert_eq!(receipt.text.as_deref(), Some(note));
+            assert!(same(word.text_color.unwrap(), color(muted)));
+            assert!(same(dot.fill, color(muted)));
+            assert!(same(receipt.text_color.unwrap(), color(secondary)));
+            assert_eq!(tag.border_width, 0.0);
+            assert_eq!(tag.fill.a, 0.0);
+            near(dot.rect[2], 6.0);
+            near(dot.rect[3], 6.0);
+            near(dot.radius, 3.0);
+            near(word.rect[0] - tag.rect[0], 12.0);
+            near(dot.rect[1] + dot.rect[3] / 2.0 - tag.rect[1], tag.rect[3] * 0.55);
+            near(tag.rect[1] - section.rect[1], 11.0);
+            near(tag.rect[0], section.rect[0]);
+            // A short note sits beside the tag, 12 after it and level with its top (`.lc-policyrow`: flex, gap
+            // `--lc-space-5`, `align-items: flex-start`, shell.css:12333–12336), as Electron draws it (6 Dec sheet).
+            near(receipt.rect[0] - tag.rect[0] - tag.rect[2], 12.0);
+            near(receipt.rect[1], tag.rect[1]);
+            near(section.rect[1] + section.rect[3] - tag.rect[1] - tag.rect[3].max(receipt.rect[3]), 11.0);
+            near(word.rect[3], 18.6);
+            let receipt_lines = receipt.rect[3] / (12.0 * 1.42);
+            near(receipt_lines, receipt_lines.round());
+        }
+    }
+}
+
+#[test]
+fn the_unavailable_own_copies_receipt_keeps_its_reason_in_front() {
+    let mut c = copies(&[], vec![], vec![]);
+    c.reason = Some("This folder is not a git repository.".into());
+    let rt = drawn_with(true, c, |_| {});
+    assert_eq!(info(&rt, "own-copies-receipt").text.as_deref(), Some(
+        "This folder is not a git repository. A teammate with Own copy on cannot start until this is fixed."
+    ));
+    assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("own-copy-list")));
 }

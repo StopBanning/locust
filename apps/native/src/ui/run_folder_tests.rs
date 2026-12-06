@@ -118,14 +118,19 @@ fn a_conversation_whose_folder_is_gone_names_it_in_the_chips_grey_with_the_runne
         .filter(|e| !e.exiting)
         .find(|e| e.text.as_deref() == Some("Gone"))
         .expect("the chip names the folder the conversation ran in");
-    // Composer.tsx:2700-2702 (0.803): the folder chip is never yellow; the refusal is said in the hover.
-    let grey = crate::look::controls::Look::new(true).c("text-secondary");
+    // Composer.tsx:2700–2702 keeps the warning out of the ink. The under-box chip
+    // uses muted grey at rest and secondary grey on hover (shell.css:25141–25161).
+    let look = crate::look::controls::Look::new(true);
+    let grey = look.c("text-muted");
     assert_eq!(name.text_color, Some(grey), "the folder's name keeps the chip's grey");
     let (x, y) = rt.find("folder-chip").unwrap();
     rt.pointer_move(x, y);
     for _ in 0..100 {
         rt.frame(0.016);
     }
+    let hovered = rt.elements().into_iter()
+        .find(|e| !e.exiting && e.text.as_deref() == Some("Gone")).expect("the hover keeps the folder's name");
+    assert_eq!(hovered.text_color, Some(look.c("text-secondary")), "the warning does not turn the hovered chip yellow");
     let words = rt.accessibility_json().to_string();
     assert!(words.contains(&refusal), "the hover says the runner's own refusal: {words}");
 }

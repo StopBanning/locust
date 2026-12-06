@@ -271,7 +271,7 @@ fn pressing_one_benchmark_opens_that_comparison_not_the_next_one() {
     rt.pointer_up(x, y);
     rt.frame(0.0);
     assert_eq!(rt.state.compare.active_id.as_deref(), Some("cmp_b"));
-    assert!(!rt.state.benchmarks_open);
+    assert!(!crate::pages::is(&rt.state, crate::pages::Page::Benchmarks));
 }
 
 // Electron App.tsx openBenchmark checks that the id still exists. An already-drawn button must not open a replacement.
@@ -287,7 +287,7 @@ fn a_drawn_benchmark_that_is_gone_does_not_open_the_other_row() {
     rt.pointer_up(x, y);
     rt.frame(0.0);
 
-    assert!(rt.state.benchmarks_open);
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Benchmarks));
     assert!(rt.state.compare.active_id.is_none());
 }
 

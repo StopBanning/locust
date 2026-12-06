@@ -457,12 +457,14 @@ pub(super) fn reply(s: &State, body: &str, live: bool, p: &Palette) -> El {
 /// A reply, with Copy under it only when `copy` (the turn's last reply, `speech_runs::last_speech`). Its status chips
 /// are only drawn: this is a reply with no box to write into (a file preview).
 pub(super) fn reply_with_copy(s: &State, body: &str, live: bool, copy: bool, p: &Palette) -> El {
-    reply_with(s, body, live, copy, false, p)
+    reply_with(s, body, live, copy, false, false, p)
 }
 
 /// A reply in a conversation's thread, which has the box: a status chip in it can be changed (StatusChip.tsx, 0.733).
+/// It is the one reply with a strip of the pictures its links name (Thread.tsx:338 on Electron main, 3dd0bca, is the
+/// only `AgentText` given `pictures`): a document, a file or a cloud answer drawn the same way reads none.
 pub(super) fn reply_in_thread(s: &State, body: &str, live: bool, copy: bool, p: &Palette) -> El {
-    reply_with(s, body, live, copy, true, p)
+    reply_with(s, body, live, copy, true, true, p)
 }
 
 /// A status in a teammate's tracker, being changed: the reply it is in, its tone now, and the row it names.
@@ -473,24 +475,35 @@ pub(super) struct StatusChange {
     pub item: String,
 }
 
-/// A press on a status chip: where the thread has a box it opens the other statuses under that reply (a second press
-/// closes them); anywhere else the chip is the plain chip it was.
-/// COPY UNDER EVERY TURN'S LAST REPLY, NOT ONLY THE NEWEST (REVIEW-ui-changes-2026-11-26.md change 8, Colin's yes 26
-/// Nov). The newest reply shows its Copy at rest, quietly (`reply_in_thread`); an older turn's last reply keeps
-/// Electron's: hidden until the pointer is on the reply (shell.css:23083-23105, `.lc-agentline__copy` at opacity 0,
-/// shown on `.lc-agentline:hover`), hanging just under it out of flow as `.lc-agentline__tools` does, so it adds no
-/// height to the thread. Once pressed, "Copied" stays in sight (`[aria-label^='Copied']`).
-pub(super) fn with_hover_copy(reply: El, s: &State, body: &str, older_turn_end: bool, p: &Palette) -> El {
-    if !older_turn_end {
-        return reply;
-    }
-    let feedback = s.copy_feedback.as_ref();
-    let settled = copy_label(feedback, body, Instant::now()) != "Copy";
-    let button = copy_button(feedback, body.into(), p).key(format!("reply-copy-hover/{}", body_key(body)));
-    let button = if settled { button } else { button.group_opacity(0.0, 1.0) };
-    reply.hover_group().child(button.pin(None, None, Some(0.0), Some(-24.0)))
+/// Thread.tsx:343,688 and CopyButton.tsx:44: the hidden-at-rest button is still named and in keyboard order.
+pub(super) fn thread_copy_button(s: &State, body: String, p: &Palette) -> El {
+    let label = copy_label(s.copy_feedback.as_ref(), &body, Instant::now());
+    let l = crate::look::controls::Look::new(p.dark);
+    let button = copy_button_after_reading_label(label, body, p)
+        .label(if label == "Copied" { "Copied this reply" } else { "Copy this reply" })
+        .focusable(true).focus_ring(2.0, 1.0, l.c("focus-ring"));
+    // shell.css:23083–23115, including the exception for completed Copy feedback. Group opacity does not
+    // remove the control from the accessibility tree or the Tab order.
+    if label == "Copied" { button } else { button.group_opacity(0.0, 1.0) }
 }
 
+/// Keep Copy under every turn's last reply (REVIEW-ui-changes-2026-11-26.md change 8).
+/// Job 66 changes the newest reply's resting visibility too, not which replies can be copied.
+pub(super) fn with_thread_copy(reply: El, s: &State, body: &str, scope: &str, newest: bool, p: &Palette) -> El {
+    let prefix = if newest { "reply-copy" } else { "reply-copy-hover" };
+    let hover = format!("copy-reply/{scope}");
+    let button = thread_copy_button(s, body.into(), p).key(format!("{prefix}/{}", body_key(body)))
+        .hover_group_shared(hover.clone());
+    // shell.css:23070–23081: the tools start 6px left and 2px below the reply;
+    // the absolutely placed holder has no height, even when Copy says "Copied".
+    // The shared hover includes the button itself, which lies outside the reply's rectangle.
+    reply.hover_group_shared(hover).hover_group_focus()
+        .child(row().h(0.0).pin(Some(-6.0), None, None, Some(-2.0))
+            .child(button.pin(Some(0.0), Some(0.0), None, None)))
+}
+
+/// A press on a status chip: where the thread has a box it opens the other statuses under that reply (a second press
+/// closes them); anywhere else the chip is the plain chip it was.
 pub(super) fn status_pressed(s: &mut State, url: &str, can_draft: bool, reply: u64) {
     let Some((tone, item)) = crate::markdown_prep::status_of_link(url) else { return };
     if !can_draft {
@@ -537,7 +550,7 @@ fn status_strip(change: &StatusChange, p: &Palette) -> El {
     strip
 }
 
-fn reply_with(s: &State, body: &str, live: bool, copy: bool, can_draft: bool, p: &Palette) -> El {
+fn reply_with(s: &State, body: &str, live: bool, copy: bool, can_draft: bool, pictures: bool, p: &Palette) -> El {
     let mut out = col().w_full().gap(8.0);
     let mut start = 0;
     let mut offset = 0;
@@ -559,7 +572,7 @@ fn reply_with(s: &State, body: &str, live: bool, copy: bool, can_draft: bool, p:
             .strip_prefix("<truncated ").and_then(|t| t.strip_suffix(" bytes>"))
             .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) {
             if start < offset {
-                out = out.child(reply_markdown(s, &body[start..offset], live, false, can_draft, p));
+                out = out.child(reply_markdown(s, &body[start..offset], live, false, can_draft, pictures, p));
             }
             out = out.child(text(format!("{bytes} bytes the runtime did not keep"))
                 .key(format!("runtime-gap-{offset}"))
@@ -569,10 +582,10 @@ fn reply_with(s: &State, body: &str, live: bool, copy: bool, can_draft: bool, p:
         offset += line.len();
     }
     if start == 0 {
-        return reply_markdown(s, body, live, copy, can_draft, p);
+        return reply_markdown(s, body, live, copy, can_draft, pictures, p);
     }
     if start < body.len() {
-        out = out.child(reply_markdown(s, &body[start..], live, false, can_draft, p));
+        out = out.child(reply_markdown(s, &body[start..], live, false, can_draft, pictures, p));
     }
     // A reply with a gap in it still copies whole, once.
     if copy {
@@ -583,13 +596,13 @@ fn reply_with(s: &State, body: &str, live: bool, copy: bool, can_draft: bool, p:
 
 #[cfg(test)]
 pub(super) fn reply_markdown_for_tests(s: &State, body: &str, p: &Palette) -> El {
-    reply_markdown(s, body, false, true, true, p)
+    reply_markdown(s, body, false, true, true, true, p)
 }
 
 /// The reply as it is drawn while it is still arriving.
 #[cfg(test)]
 pub(super) fn live_reply_markdown_for_tests(s: &State, body: &str, p: &Palette) -> El {
-    reply_markdown(s, body, true, true, true, p)
+    reply_markdown(s, body, true, true, true, true, p)
 }
 
 /// Sizes a rasterised math PNG (drawn at 2x in `math_tex::render_png`) to its point dimensions so
@@ -1183,7 +1196,7 @@ pub(super) const REPLY_FLOW: rune_kit::markdown::BlockFlow = rune_kit::markdown:
     media: [0.0, 0.0],
 };
 
-fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool, p: &Palette) -> El {
+fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool, pictures_linked: bool, p: &Palette) -> El {
     let chip_reply = body_key(body);
     let feedback = s.copy_feedback.clone();
     let crate::markdown_prep::Prepared {
@@ -1196,7 +1209,8 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
     let image_cache = s.image_cache.clone();
     let pictures = crate::step_pictures::reply_pictures(s, &prepared);
     // The pictures its links name, once the reply is final: nothing is read while the words are arriving (1 Dec 2026).
-    let link_pictures = if live { Vec::new() } else { crate::step_pictures::link_pictures(s, body) };
+    // Only a teammate's reply in its thread has the strip; anywhere else the same words ask for nothing.
+    let link_pictures = if live || !pictures_linked { Vec::new() } else { crate::step_pictures::link_pictures(s, body) };
     let link_refusals: std::collections::HashMap<String, String> = link_pictures
         .iter()
         .filter_map(|(link, said)| crate::step_pictures::picture_link_help(&link.href, said).map(|help| (link.href.clone(), help)))
@@ -1637,7 +1651,7 @@ pub(super) fn viewer_on(s: &State, p: &Palette, platform: &'static str, editor_i
                     .min_h(0.0)
                     .w_full()
                     .scroll(ScrollSpec { stick_bottom: false })
-                    .child(reply_markdown(s, body, false, false, false, p)),
+                    .child(reply_markdown(s, body, false, false, false, false, p)),
             );
         }
         // Anything else verbatim, in its own scroll box.

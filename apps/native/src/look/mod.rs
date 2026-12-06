@@ -18,6 +18,7 @@ pub(crate) mod orb;
 pub mod puppets;
 pub mod lockup;
 pub mod select_keys;
+pub mod send_metal;
 pub mod stop_beam;
 pub mod type_;
 
@@ -424,6 +425,9 @@ mod tests {
 #[cfg(test)]
 #[path = "runtime_marks_tests.rs"]
 mod runtime_marks_tests;
+#[cfg(test)]
+#[path = "apple_intelligence_runs_in_ask_only_tests.rs"]
+mod apple_intelligence_runs_in_ask_only_tests;
 
 #[cfg(test)]
 #[path = "face_motion_sites_tests.rs"]

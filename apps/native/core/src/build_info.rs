@@ -19,6 +19,37 @@ pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
+/// This computer's host name (Electron's os.hostname()), when it has one.
+pub(crate) fn host_name() -> Option<String> {
+    #[cfg(unix)]
+    let computer = {
+        let mut bytes = [0u8; 256];
+        // gethostname writes at most the supplied length; accept only a complete name.
+        let ok = unsafe { libc::gethostname(bytes.as_mut_ptr().cast(), bytes.len()) } == 0;
+        ok.then(|| std::ffi::CStr::from_bytes_until_nul(&bytes).ok()).flatten()
+            .map(|name| name.to_string_lossy().into_owned())
+    };
+    #[cfg(not(unix))]
+    let computer = std::env::var("COMPUTERNAME").ok();
+    computer.map(|name| name.trim().to_owned()).filter(|name| !name.is_empty())
+}
+
+/// The machine named in the MCP hello (Electron uses os.hostname()).
+pub(crate) fn mcp_server_info(name: &str, version: &str) -> serde_json::Value {
+    let computer = host_name();
+    let computer = computer.as_deref().unwrap_or("this computer");
+    mcp_server_info_on(name, version, computer)
+}
+
+/// The MCP hello for a computer already named.
+pub(crate) fn mcp_server_info_on(name: &str, version: &str, computer: &str) -> serde_json::Value {
+    serde_json::json!({
+        "name": name,
+        "title": format!("Locust Native (preview) on {computer}"),
+        "version": version,
+    })
+}
+
 /// The commit this build was made from, or `dev`.
 pub fn commit() -> &'static str {
     commit_of(GIVEN_COMMIT)

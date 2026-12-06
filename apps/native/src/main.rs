@@ -494,6 +494,8 @@ fn begin_ledger(
     }
     let folder = header.folder.clone();
     // Preserve existing Session and transcript items when continuing the same ledger conversation.
+    let mut reopened = false;
+    let mut reread = false;
     let (mut items, mut worker, snapshot, cold_tip) = match s.ledger.take() {
         Some(mut prev) if prev.conversation.conversation_id.as_deref() == Some(id.as_str()) => {
             let worker = prev
@@ -502,12 +504,34 @@ fn begin_ledger(
                 .unwrap_or_else(|| native::session_for(dir.clone(), id.clone(), folder.as_deref()));
             (prev.items, worker, prev.snapshot, prev.cold_tip)
         }
-        _ => (
-            Vec::new(),
-            native::session_for(dir.clone(), id.clone(), folder.as_deref()),
-            ledger::Snapshot::default(),
-            None,
-        ),
+        other => {
+            s.ledger = other;
+            park_ledger(s);
+            match unpark_ledger(s, &id, folder.as_deref()) {
+                Some(mut kept) => {
+                    reopened = true;
+                    // Kept as its reader left it: drawn at once. Changed since, or its reader lost to a poll in flight
+                    // when it was left: the thread stays on screen and the first poll reads what changed.
+                    let worker = match kept.worker.take() {
+                        Some(worker) => {
+                            reread = worker.changed_on_disk();
+                            worker
+                        }
+                        None => {
+                            reread = true;
+                            native::session_for(dir.clone(), id.clone(), folder.as_deref())
+                        }
+                    };
+                    (kept.items, worker, kept.snapshot, kept.cold_tip)
+                }
+                None => (
+                    Vec::new(),
+                    native::session_for(dir.clone(), id.clone(), folder.as_deref()),
+                    ledger::Snapshot::default(),
+                    None,
+                ),
+            }
+        }
     };
     if let Some(replay) = BENCH_REPLAY.get().filter(|replay| replay.conversation == id) {
         worker = worker.with_headless_replay(replay.now, replay.assume_live);
@@ -515,7 +539,9 @@ fn begin_ledger(
     if after_tip.is_some() {
         items.retain(|item| !matches!(item, ledger::Item::CarryOn { .. }));
     }
-    let loading = items.is_empty();
+    let loading = items.is_empty() || reread;
+    // A parked conversation says what it last said (the reader's next poll confirms it), not "Working…".
+    let reopened_state = (reopened && !loading).then(|| (snapshot.running || after_tip.is_some(), snapshot.failed));
     s.ledger = Some(LedgerPane {
         header,
         conversation: Conversation {
@@ -533,6 +559,18 @@ fn begin_ledger(
         after_tip_deadline: None,
         backoff: 0.0,
     });
+    if let Some((active, failed)) = reopened_state {
+        s.status = if active { "Working…" } else { "Ready" }.into();
+        s.status_tone = if failed {
+            StatusTone::Red
+        } else if active {
+            StatusTone::Green
+        } else {
+            StatusTone::Muted
+        };
+        tx.wake_after(Duration::ZERO);
+        return;
+    }
     s.status = if loading {
         "Loading conversation…"
     } else {
@@ -547,6 +585,47 @@ fn begin_ledger(
     tx.wake_after(Duration::ZERO);
 }
 
+/// How many left conversations stay in memory: each holds its drawn thread and its reader's place in the files.
+const PARKED_LEDGERS: usize = 8;
+
+/// Keep the shown conversation for a quick return (State::parked_ledgers). One with nothing read yet is dropped.
+fn park_ledger(s: &mut State) {
+    let Some(pane) = s.ledger.take() else {
+        return;
+    };
+    let Some(id) = pane.conversation.conversation_id.clone() else {
+        return;
+    };
+    if pane.items.is_empty() {
+        return;
+    }
+    s.parked_ledgers
+        .retain(|kept| kept.conversation.conversation_id.as_deref() != Some(id.as_str()));
+    s.parked_ledgers.push(pane);
+    if s.parked_ledgers.len() > PARKED_LEDGERS {
+        s.parked_ledgers.remove(0);
+    }
+}
+
+/// Take a parked conversation back out, when it was read for the same folder.
+fn unpark_ledger(s: &mut State, id: &str, folder: Option<&str>) -> Option<LedgerPane> {
+    let at = s
+        .parked_ledgers
+        .iter()
+        .position(|kept| kept.conversation.conversation_id.as_deref() == Some(id))?;
+    let kept = s.parked_ledgers.remove(at);
+    (kept.header.folder.as_deref() == folder).then_some(kept)
+}
+
+/// `detach`, keeping the shown conversation's reader so a parked conversation picks up where it left off.
+fn detach_keeping_reader(s: &mut State) {
+    let reader = s.ledger.as_mut().and_then(|pane| pane.worker.take());
+    detach(s);
+    if let Some(pane) = s.ledger.as_mut() {
+        pane.worker = reader;
+    }
+}
+
 fn leave_ledger(s: &mut State) {
     s.ledger_job.cancel();
     s.picks.remove(LEDGER_TARGET);
@@ -557,9 +636,9 @@ fn leave_ledger(s: &mut State) {
             .as_ref()
             .is_some_and(|f| f.teammate_id == LEDGER_TARGET)
     {
-        detach(s);
+        detach_keeping_reader(s);
     }
-    s.ledger = None;
+    park_ledger(s);
     s.calls = call_words::ThreadCalls::default();
     s.thread_away = false;
     s.prompt_rail.reset();
@@ -577,7 +656,7 @@ fn select_teammate(s: &mut State, id: &str, tx: &mut Tx) {
     s.composer_mode = None;
     s.mode_menu = false;
     // Choosing a teammate opens their conversation, whatever screen was open (Electron's onSelectTeammate).
-    pages::close_all(s);
+    crate::pages::show(s, crate::pages::Page::Conversation);
     // Cancel any in-flight request from the previous conversation when switching teammates.
     if s.selected != index || s.flight.is_some() || s.opening_teammate.is_some() {
         detach(s);
@@ -972,6 +1051,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     );
     s.changes_job.set_waker(waker.clone());
     s.tag_job.set_waker(waker.clone());
+    s.next_steps_job.set_waker(waker.clone());
     s.review_job.set_waker(waker.clone());
     s.github_job.set_waker(waker.clone());
     s.connectors_job.set_waker(waker.clone());
@@ -996,6 +1076,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.own_commands_job.set_waker(waker.clone());
     s.own_commands_expand_job.set_waker(waker.clone());
     s.runtime_commands.breakdown_job.set_waker(waker.clone());
+    s.runtime_commands.compact_choice_job.set_waker(waker.clone());
     s.settings_panel.agents_recheck.set_waker(waker.clone());
     s.files_job.set_waker(waker.clone());
     s.stopping.set_waker(waker.clone());
@@ -1050,7 +1131,8 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     }
     sync_draft_key(s);
     // Home shows the folder Locust has open: --workspace, launch folder (unless unsafe), else remembered/default.
-    if !s.demo && s.home.folder_path.is_none() {
+    // A `--scene` render draws only the scene's own made-up state: it never takes the shell's folder.
+    if takes_startup_folder(s.demo, s.home.folder_path.is_some(), SCENE_RUN.load(std::sync::atomic::Ordering::Relaxed)) {
         open_startup_folder(s, |remembered| {
             if !startup || cfg!(test) {
                 remembered.map(str::to_owned)
@@ -1070,6 +1152,13 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
 /// The folder the window opens at startup becomes the one Locust has open (LIVE2 #10): the engine and the door read
 /// that from `workspace.json` (`native::open_folder`), so a launch folder or `--workspace` only the window knew left a
 /// door turn running elsewhere while the folder chip named this one. Electron has one folder, held in one process.
+/// Whether the window fills in the folder Locust has open at startup. Not for a demo, not when one is already set, and
+/// never for a `--scene` render: a scene that turns the demo off (thread-stop, for its Stop) otherwise drew a Folder
+/// button for whatever directory the render was started from, which Electron's made-up state does not have.
+fn takes_startup_folder(demo: bool, has_folder: bool, scene_run: bool) -> bool {
+    !demo && !has_folder && !scene_run
+}
+
 fn open_startup_folder(s: &mut State, resolve: impl FnOnce(Option<&str>) -> Option<String>) {
     let remembered = native::open_folder().map(|p| p.to_string_lossy().into_owned());
     let chosen = resolve(remembered.as_deref());
@@ -1098,6 +1187,80 @@ fn selected_conversation(s: &State) -> Option<(&Teammate, &Conversation)> {
     Some((teammate, s.conversations.get(&teammate.id)?))
 }
 
+struct ComposerTarget<'a> {
+    teammate: &'a Teammate,
+    conversation: Option<&'a Conversation>,
+    ledger: Option<&'a LedgerPane>,
+    page: pages::Page,
+}
+
+impl<'a> ComposerTarget<'a> {
+    fn conversation_id(&self) -> Option<&'a str> {
+        self.conversation.and_then(|conversation| conversation.conversation_id.as_deref())
+    }
+
+    fn pick(&self, s: &'a State) -> Option<&'a TurnPick> {
+        composer_pick_for(s, &self.teammate.id)
+    }
+
+    fn picked_mode(&self, s: &'a State) -> Option<&'a str> {
+        composer_mode_for(s, self.page)
+    }
+
+    fn mode(&self, s: &'a State, runtime: &str) -> String {
+        let recorded = self.ledger
+            .filter(|pane| pane.header.id == self.teammate.id)
+            .and_then(|pane| pane.snapshot.turn_metas.last())
+            .and_then(|turn| turn.mode.as_deref());
+        locust_core::composer_mode::mode_shown(self.picked_mode(s), recorded, &self.teammate.runs_in, runtime)
+    }
+}
+
+fn composer_target(s: &State) -> Option<ComposerTarget<'_>> {
+    let page = page_shown(s);
+    if page == pages::Page::Conversation {
+        let (teammate, conversation) = selected_conversation(s)?;
+        Some(ComposerTarget { teammate, conversation: Some(conversation), ledger: s.ledger.as_ref(), page })
+    } else {
+        let teammate = s.teammates.get(s.selected)?;
+        Some(ComposerTarget { teammate, conversation: None, ledger: None, page })
+    }
+}
+
+fn composer_pick_for<'a>(s: &'a State, teammate: &str) -> Option<&'a TurnPick> {
+    if page_shown(s) == pages::Page::Conversation {
+        s.picks.get(teammate)
+    } else {
+        s.page_picks.get(&(page_shown(s), teammate.to_owned()))
+    }
+}
+
+fn composer_mode_for(s: &State, page: pages::Page) -> Option<&str> {
+    if page == pages::Page::Conversation {
+        s.composer_mode.as_deref()
+    } else {
+        s.page_modes.get(&page).map(String::as_str)
+    }
+}
+
+fn pick_composer_model(s: &mut State, teammate: &str, pick: TurnPick) {
+    let page = page_shown(s);
+    if page == pages::Page::Conversation {
+        s.picks.insert(teammate.to_owned(), pick);
+    } else {
+        s.page_picks.insert((page, teammate.to_owned()), pick);
+    }
+}
+
+fn pick_composer_mode(s: &mut State, mode: String) {
+    let page = page_shown(s);
+    if page == pages::Page::Conversation {
+        s.composer_mode = Some(mode);
+    } else {
+        s.page_modes.insert(page, mode);
+    }
+}
+
 fn can_send(s: &State) -> bool {
     if s.compare.composer_mode != compare_view::CompareComposerMode::Direct {
         return !s.demo
@@ -1109,13 +1272,13 @@ fn can_send(s: &State) -> bool {
             && s.compare.picks.len() >= locust_core::compare::MIN_COMPARE_SLOTS
             && !s.draft.text.trim().is_empty();
     }
+    let Some(target) = composer_target(s) else { return false };
     !s.demo
-        && (s.load_error.is_none() || s.ledger.is_some())
+        && (s.load_error.is_none() || target.ledger.is_some())
         && !s.team.is_pending()
         && s.flight.is_none()
-        && s.opening_teammate.is_none()
-        && !s.ledger.as_ref().is_some_and(|p| p.loading)
-        && selected_conversation(s).is_some()
+        && (target.conversation.is_none() || s.opening_teammate.is_none())
+        && !target.ledger.is_some_and(|pane| pane.loading)
         && !native_blocked(s)
         && composer_wiring::selected_ready_now(s)
         && s.route_can_run
@@ -1125,7 +1288,7 @@ fn can_send(s: &State) -> bool {
 
 fn can_queue(s: &State) -> bool {
     turn_running(s)
-        && selected_conversation(s).is_some()
+        && composer_target(s).is_some_and(|target| target.conversation.is_some())
         && queue_front(s).is_none()
         && !s.draft.text.trim().is_empty()
 }
@@ -1133,7 +1296,7 @@ fn can_queue(s: &State) -> bool {
 /// On the native engine, a teammate that is not a Codex one runs in Locust for now: nothing is sent.
 fn native_blocked(s: &State) -> bool {
     s.engine == Some(Kind::Native)
-        && selected_conversation(s).is_some_and(|(teammate, _)| !native::supported(teammate))
+        && composer_target(s).is_some_and(|target| !native::supported(target.teammate))
 }
 
 fn set_status(s: &mut State, id: &str, message: &str, ink: StatusTone) {
@@ -1172,13 +1335,35 @@ fn send(s: &mut State, _: &mut Tx) {
         compare_view::start_comparison(s);
         return;
     }
-    let Some((teammate, conversation)) = selected_conversation(s) else {
+    let Some(target) = composer_target(s) else {
         s.scout.pending_send_card_id = None;
         return;
     };
-    let teammate_id = teammate.id.clone();
-    let conversation_id = conversation.conversation_id.clone();
-    let header = teammate.clone();
+    let header = target.teammate.clone();
+    let teammate_id = header.id.clone();
+    let conversation_id = target.conversation_id().map(str::to_owned);
+    let after_tip = target.ledger.map(|p| p.snapshot.tip.clone()).filter(|tip| !tip.is_empty());
+    let page = target.page;
+    let from_page = page != pages::Page::Conversation;
+    let crosses_runtimes = handoff_divider::crosses_runtimes(s);
+    let edit = target.ledger.and_then(|_| edit_message::for_send(s));
+    let picked_mode = target.picked_mode(s).map(str::to_owned);
+    let runtime = target.pick(s).and_then(|p| p.runtime.as_deref()).or(header.runtime.as_deref()).unwrap_or("codex");
+    let mode = locust_core::approval::Mode::parse(&target.mode(s, runtime));
+    let pick = if from_page {
+        s.page_picks.remove(&(page, teammate_id.clone()))
+    } else {
+        take_turn_pick(s, &teammate_id)
+    };
+    if from_page {
+        // The new flight will be observed in the workroom. Retire the old view before giving it the flight.
+        detach(s);
+        s.ledger = None;
+        s.edit.editing = None;
+        s.picks.remove(&teammate_id);
+        s.conversations.insert(teammate_id.clone(), Conversation::default());
+        s.composer_mode = picked_mode.clone();
+    }
     let comment_card = s.scout.pending_send_card_id.take().or_else(|| {
         s.scout
             .composer_card
@@ -1188,11 +1373,6 @@ fn send(s: &mut State, _: &mut Tx) {
     });
     s.scout.in_flight_comment_card =
         comment_card.map(|cid| (cid, teammate_id.clone(), conversation_id.clone()));
-    let after_tip = s
-        .ledger
-        .as_ref()
-        .map(|p| p.snapshot.tip.clone())
-        .filter(|v| !v.is_empty());
     let message = terminal_panel::carry(s, s.draft.text.clone());
     // The notes on the changes go with this message, as one block after the person's words.
     let message = diff_notes_ui::take_into(s, message);
@@ -1206,31 +1386,28 @@ fn send(s: &mut State, _: &mut Tx) {
         message: Some(message.clone()),
     });
 
+    let window_send_id = (from_page && s.engine == Some(Kind::Native)).then(|| {
+        format!("window_{}_{}", std::process::id(), locust_core::invariants::unique_nanos())
+    });
+    s.window_send_id = window_send_id.clone();
+
     // An idle ledger result must not clear a new send. Reopen after acceptance.
     if s.ledger.is_some() {
         s.ledger_job.cancel();
     }
     s.draft.clear();
+    if from_page {
+        pages::show(s, pages::Page::Conversation);
+    }
     set_status(s, &teammate_id, "Sending…", StatusTone::Muted);
 
-    let crosses_runtimes = handoff_divider::crosses_runtimes(s);
-    let pick = take_turn_pick(s, &teammate_id);
     s.model_menu = None;
-    // On the native engine the turn runs here, in this process, not through the Electron door.
     let native_job = (s.engine == Some(Kind::Native)).then(|| flight_teammate(s, &teammate_id));
-    // The mode the mode chip shows, read with thread_view.rs's inputs (composer_mode.rs `mode_shown`): chosen here, else
-    // the open conversation's newest turn's, else the teammate's own, else App.tsx's first. Electron's send carries it.
-    let recorded = s.ledger.as_ref().filter(|p| p.header.id == teammate_id).and_then(|p| p.snapshot.turn_metas.last()).and_then(|t| t.mode.as_deref());
-    let header = s.flight.as_ref().and_then(|f| f.header.as_ref());
-    let runtime = pick.as_ref().and_then(|p| p.runtime.as_deref()).or(header.and_then(|h| h.runtime.as_deref())).unwrap_or("codex");
-    let shown = locust_core::composer_mode::mode_shown(s.composer_mode.as_deref(), recorded, header.map_or("", |h| h.runs_in.as_str()), runtime);
-    let mode = locust_core::approval::Mode::parse(&shown);
     let references = reference_chips::ids(s);
     let left_out_by_you = std::mem::take(&mut s.left_out_by_you);
     let left_out_by_you = if crosses_runtimes { left_out_by_you } else { Vec::new() };
     // An earlier message being edited: the turn starts again from the one before it, after the files the person asked to
     // have put back are (off the window's thread, in this same job).
-    let edit = edit_message::for_send(s);
     let (rewind, put_back) = match edit {
         Some(edit_message::ForSend { rewind, put_back }) => (Some(rewind), put_back),
         None => (None, None),
@@ -1267,6 +1444,7 @@ fn send(s: &mut State, _: &mut Tx) {
                     },
                     native::Origin {
                         reference_ids: Some(references),
+                        window_send_id,
                         runtime,
                         account,
                         mode,
@@ -1361,7 +1539,7 @@ fn native_thread_models(s: &State) -> Option<String> {
     {
         return None;
     }
-    let (teammate, _) = selected_conversation(s)?;
+    let teammate = composer_target(s)?.teammate;
     let runtime = teammate.runtime.as_deref()?;
     if s.models.contains_key(&teammate.id) {
         return None;
@@ -1436,7 +1614,7 @@ fn native_stop_key(s: &State) -> Option<String> {
 }
 
 pub(crate) fn active_record_mission_id(s: &State) -> Option<String> {
-    if s.demo || s.home.splash_open || s.home.boot_open || s.home.board_open || s.home.home_open {
+    if s.demo || s.home.splash_open || crate::pages::is(s, crate::pages::Page::Boot) || crate::pages::is(s, crate::pages::Page::Board) || crate::pages::is(s, crate::pages::Page::Home) {
         return None;
     }
     if let Some(pane) = &s.ledger
@@ -1677,6 +1855,7 @@ fn detach(s: &mut State) {
     s.find_show_earlier = false;
     s.find_pieces.clear();
     s.sending.cancel();
+    s.window_send_id = None;
     s.waiting.cancel();
     s.opening.cancel();
     s.ledger_job.cancel();
@@ -1835,8 +2014,7 @@ fn apply_team(s: &mut State, team: Vec<Teammate>) {
 }
 
 fn open_recent(s: &mut State, mut row: ConversationRow, tx: &mut Tx) {
-    room_screen::close(s);
-    missions_screen::close(s);
+    crate::pages::show(s, crate::pages::Page::Conversation);
     home_panel::opened(s, &row.id);
     if let Some(title) =
         crate::conversation_list::conversation_title_for(&recent_as_missions(s), Some(&row.id))
@@ -1844,7 +2022,7 @@ fn open_recent(s: &mut State, mut row: ConversationRow, tx: &mut Tx) {
         row.title = title.to_owned();
     }
     if let Some(summary) = s.ledger_summaries.get(&row.id).cloned() {
-        detach(s);
+        detach_keeping_reader(s);
         s.own_turn = None;
         s.picks.remove(LEDGER_TARGET);
         s.model_menu = None;
@@ -1893,13 +2071,13 @@ fn open_recent(s: &mut State, mut row: ConversationRow, tx: &mut Tx) {
     let Some(id) = s.teammates.get(index).map(|t| t.id.clone()) else {
         return;
     };
-    detach(s);
+    detach_keeping_reader(s);
     s.own_turn = None;
     s.picks.remove(LEDGER_TARGET);
     s.picks.remove(&id);
     s.model_menu = None;
     s.composer_mode = None;
-    s.ledger = None;
+    park_ledger(s);
     s.thread_away = false;
     s.prompt_rail.reset();
     s.selected = index;
@@ -1925,11 +2103,11 @@ fn open_recent(s: &mut State, mut row: ConversationRow, tx: &mut Tx) {
 fn fresh_conversation(s: &mut State) {
     // Close any open ledger on Cmd+N, and do not wipe a teammate's conversation when closing a Recent ledger.
     let ledger_owner = s.ledger.as_ref().map(|p| p.header.id.clone());
-    detach(s);
+    detach_keeping_reader(s);
     s.own_turn = None;
     s.picks.remove(LEDGER_TARGET);
     s.model_menu = None;
-    s.ledger = None;
+    park_ledger(s);
     s.thread_away = false;
     s.prompt_rail.reset();
     let target_id = match ledger_owner.as_deref() {
@@ -1970,7 +2148,7 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if thread_view::mode_menu_digit(s, event) {
         return true;
     }
-    if s.changes.open && event.mods.shift && !event.mods.alt && event.is_command('y') {
+    if crate::pages::is(s, crate::pages::Page::Changes) && event.mods.shift && !event.mods.alt && event.is_command('y') {
         s.changes.files = !s.changes.files;
         return true;
     }
@@ -1994,8 +2172,8 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             s.rail_pinned = false;
             return true;
         }
-        if s.changes.open {
-            s.changes.open = false;
+        if crate::pages::is(s, crate::pages::Page::Changes) {
+            pages::show(s, pages::Page::Conversation);
             return true;
         }
         if s.home.splash_open {
@@ -2003,24 +2181,24 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             s.home.seen_version = Some(s.home.current_version.clone());
             return true;
         }
-        if s.home.boot_open {
-            s.home.boot_open = false;
+        if crate::pages::is(s, crate::pages::Page::Boot) {
+            pages::show(s, pages::Page::Conversation);
             return true;
         }
-        if s.home.board_open {
-            s.home.board_open = false;
+        if crate::pages::is(s, crate::pages::Page::Board) {
+            pages::show(s, pages::Page::Conversation);
             return true;
         }
-        if s.missions.open {
-            missions_screen::close(s);
+        if crate::pages::is(s, crate::pages::Page::Missions) {
+            pages::show(s, pages::Page::Conversation);
             return true;
         }
-        if s.home.home_open {
-            s.home.home_open = false;
+        if crate::pages::is(s, crate::pages::Page::Home) {
+            pages::show(s, pages::Page::Conversation);
             return true;
         }
-        if s.settings_panel.open {
-            s.settings_panel.open = false;
+        if crate::pages::is(s, crate::pages::Page::Settings) {
+            pages::show(s, pages::Page::Conversation);
             return true;
         }
         if s.usage_panel.open {
@@ -2051,8 +2229,8 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             crate::import_dialog::close(s);
             return true;
         }
-        if s.people_panel.open {
-            s.people_panel.open = false;
+        if crate::pages::is(s, crate::pages::Page::Team) {
+            pages::show(s, pages::Page::Conversation);
             return true;
         }
         if room_screen::handle_escape(s) {
@@ -2204,7 +2382,9 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             s.inspector_open = !s.inspector_open;
             if s.inspector_open {
                 s.review = None;
-                s.changes.open = false;
+                if crate::pages::is(s, crate::pages::Page::Changes) {
+                    crate::pages::show(s, crate::pages::Page::Conversation);
+                }
                 s.terminal.open = false;
             }
         }
@@ -2227,18 +2407,6 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     }
     // Ctrl 2-5 are Teammates, Settings, Rooms and Memory (App.tsx `setScreen`): one screen at a time, each opened as
     // its own button opens it.
-    if ('2'..='5').any(|d| event.is_command(d)) {
-        missions_screen::close(s);
-        room_screen::close(s);
-        s.home.home_open = false;
-        s.home.board_open = false;
-        s.home.boot_open = false;
-        s.settings_panel.open = false;
-        s.people_panel.open = false;
-        s.routines.open = false;
-        s.benchmarks_open = false;
-        s.changes.open = false;
-    }
     if event.is_command('2') {
         people_panel::open(s);
         s.people_panel.tab = 0;
@@ -2454,9 +2622,6 @@ fn open_pressed_notification(s: &mut State, tx: &mut Tx, clicked: Option<String>
     });
     if let Some(row) = row {
         s.open_when_listed = None;
-        s.home.home_open = false;
-        s.home.board_open = false;
-        s.settings_panel.open = false;
         open_recent(s, row, tx);
         return true;
     }
@@ -2479,6 +2644,8 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let seen = home_panel::mark_seen_if_looking(s) | home_panel::poll_cover(s, tx);
     // The orb turns behind other windows too, by redrawing its own image (look/orb.rs `tick`); nothing moves at rest.
     if let Some(wake) = look::orb::tick(s, now) { tx.wake_after(wake); }
+    // The send button's metal steps its own image the same way, only while it is awake (look/send_metal.rs `tick`).
+    if let Some(wake) = look::send_metal::tick(s, now) { tx.wake_after(wake); }
     if s.demo {
         return seen;
     }
@@ -2519,6 +2686,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= background_runs::poll(s, now);
     changed |= claude_cloud_panel::poll(s, now);
     changed |= tag_send::poll(s);
+    changed |= next_steps::poll(s, tx);
     changed |= rail::poll(s);
     changed |= open_pressed_notification(s, tx, notify::take_clicked());
     bench_opened(s);
@@ -2538,6 +2706,8 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= tune_teammate::poll(s);
     changed |= room_screen::poll(s, tx);
     changed |= update_banner::poll(s);
+    changed |= chat_apps_section::poll_copy(s, tx);
+    changed |= chat_apps_section::poll(s, tx);
     if let Some(feedback) = &s.copy_feedback {
         let remain = feedback
             .until
@@ -2701,6 +2871,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 
     if let Some(result) = s.sending.take() {
         changed = true;
+        s.window_send_id = None;
         // Drop a landed send result if its flight tag no longer matches the active conversation.
         let matches_active = s
             .flight
@@ -2881,7 +3052,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 s.recent_total = batch.total;
                 s.recent_damage = batch.damage;
                 s.recent_error = None;
-                if s.missions.open {
+                if crate::pages::is(s, crate::pages::Page::Missions) {
                     missions_screen::refresh_running(s);
                 }
                 if let Some(id) = s.import_dialog.open_after_import.take()
@@ -3048,6 +3219,11 @@ fn on_quit(s: &mut State, _: &mut Tx) {
     } else {
         locust_core::engine_api::api().shut_down();
         locust_core::engine_api::api().wait_for_shutdown();
+        // index.ts:11606-11609 on main: a quit that could not write its checkpoint exits 1.
+        if let Some(why) = locust_core::native::shutdown_failed() {
+            eprintln!("{why}");
+            std::process::exit(1);
+        }
     }
 }
 
@@ -3139,35 +3315,9 @@ fn markdown_style(p: &Palette) -> MarkdownStyle {
         .body_font(type_::BODY)
 }
 
-/// Every page whose flag is set, in the order the view tries them. Every entry closes the others first
-/// (`pages::close_all`), so a window that is working holds one.
-fn open_pages(s: &State) -> Vec<pages::Page> {
-    use pages::Page;
-    let changes_open = s.changes.open
-        && s.changes_repo
-            .as_ref()
-            .is_none_or(|(path, yes)| path == &s.changes.folder && *yes);
-    [
-        (changes_open, Page::Changes),
-        (s.routines.open, Page::Routines),
-        (s.home.boot_open, Page::Boot),
-        (s.home.board_open, Page::Board),
-        (s.home.home_open, Page::Home),
-        (s.settings_panel.open, Page::Settings),
-        (s.people_panel.open, Page::Team),
-        (s.benchmarks_open, Page::Benchmarks),
-        (s.missions.open, Page::Missions),
-        (s.compare.active_id.is_some(), Page::Compare),
-        (s.rooms.active != room_screen::RoomView::None, Page::Rooms),
-    ]
-    .into_iter()
-    .filter_map(|(open, page)| open.then_some(page))
-    .collect()
-}
-
-/// The page the main pane shows: the first one set, else the conversation.
+/// The page the main pane shows.
 fn page_shown(s: &State) -> pages::Page {
-    open_pages(s).first().copied().unwrap_or(pages::Page::Conversation)
+    s.page
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -3206,7 +3356,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         pages::Page::Boot => home_panel::boot_view_ui(s, &p),
         pages::Page::Board => home_panel::board_view(s, &p),
         // With a conversation to send in, Home is drawn inside the thread column, above its message box.
-        pages::Page::Home if selected_conversation(s).is_some() => thread_view_with_layout(s, &p, Some(cx)),
+        pages::Page::Home if composer_target(s).is_some() => thread_view_with_layout(s, &p, Some(cx)),
         pages::Page::Home => home_panel::home_view(s, &p),
         pages::Page::Settings => settings_panel::view(s, &p),
         pages::Page::Team => people_panel::view(s, &p),
@@ -3292,7 +3442,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let side_width = if compact { rail::RAIL_WIDTH } else { window_glass::sidebar_width(s) };
     let mut app = window_glass::window_ground(col().key("app-window").w_full().h_full(), s, &p)
         .children(window_glass::liquid_panel(s, &p, side_width))
-        .child(rail::title_bar(s, &p, !thread_shown, running))
+        // TitleBar.tsx:36-38 carries the browser and terminal buttons wherever the workroom header does not.
+        .child(rail::title_bar(s, &p, !thread_shown || thread_view::start_screen_shown(s), running))
         .children(restored_folders_card::card(s, &p))
         .children(backup_section::restore_notice_banner(s, &p))
         .children(remote_mcp_card::card(s, &p))
@@ -3677,6 +3828,8 @@ fn run_bench_headless(args: &[String], process_start: std::time::Instant) {
 static DOOR: std::sync::OnceLock<locust_core::door::Door> = std::sync::OnceLock::new();
 /// A snapshot, video or script: it never opens the door.
 static HEADLESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set when the window was started with `--scene`: it draws a made-up scene, never the computer it runs on.
+static SCENE_RUN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The door for other apps, wherever it is served: by the shared engine, which runs the door's turns (E4), else by
 /// this window. None when there is no door at all.
@@ -3806,6 +3959,179 @@ fn seed_from_electron(out: &mut dyn std::io::Write) -> i32 {
     }
     0
 }
+
+/// Every named scene `--scene` can start from (picture-lock.sh and electron-refs.mjs render through these). The
+/// picture tests hold LOCKED to this table, so a name can never draw a different scene than the one its test locks.
+pub(crate) const SCENES: &[(&str, fn(&mut State))] = &[
+    ("kit", kit_scene),
+    ("kit-light", kit_light_scene),
+    ("icons", icons_scene),
+    ("icons-light", icons_light_scene),
+    ("browser", browser_panel::scene),
+    ("browser-light", browser_panel::light_scene),
+    ("terminal", terminal_panel::scene),
+    ("terminal-light", terminal_panel::light_scene),
+    ("undo", changes_panel::undo_scene),
+    ("undo-light", changes_panel::undo_light_scene),
+    ("commit", commit_panel::scene),
+    ("commit-light", commit_panel::light_scene),
+    ("commit-done", commit_panel::done_scene),
+    ("changes", changes_panel::scene),
+    ("changes-light", changes_panel::light_scene),
+    ("reviews-handed", reviews_handed_scene),
+    ("reviews-save", reviews_save_scene),
+    ("reviews-live", reviews_live_scene),
+    ("live-thinking", live_thinking_scene),
+    ("live-shell", live_shell_scene),
+    ("live-read", live_read_scene),
+    ("live-subagent", live_subagent_scene),
+    ("live-stopping", live_stopping_scene),
+    ("live-limit", live_limit_scene),
+    ("live-after-send", live_after_send_scene),
+    ("thread-rich", thread_rich_scene),
+    ("thread-pictures", thread_pictures_scene),
+    ("reply-link-pictures", reply_link_pictures_scene),
+    ("thread-rich-open", thread_rich_open_scene),
+    ("thread-rich-open-light", thread_rich_open_light_scene),
+    ("thread-rich-light", thread_rich_light_scene),
+    ("thread-next", thread_next_scene),
+    ("thread-quiet", thread_quiet_scene),
+    ("thread-stop", thread_stop_scene),
+    ("thread-steps", thread_steps_scene),
+    ("thread-failed", thread_failed_scene),
+    ("thread-plan", thread_plan_scene),
+    ("thread-command", thread_command_scene),
+    ("thread-stopped", thread_stopped_scene),
+    ("thread-decision", thread_decision_scene),
+    ("thread-decision-light", thread_decision_light_scene),
+    ("thread-attachment", thread_attachment_scene),
+    ("context-menu", context_menu_scene),
+    ("context-menu-light", context_menu_light_scene),
+    ("context-menu-compact", context_menu_compact_scene),
+    ("context-menu-auto", context_menu_auto_scene),
+    ("context-menu-auto-light", context_menu_auto_light_scene),
+    ("menu-model", menu_model_scene),
+    ("menu-mode", menu_mode_scene),
+    ("menu-folder", menu_folder_scene),
+    ("menu-plus", menu_plus_scene),
+    ("people", people_scene),
+    ("people-light", people_light_scene),
+    ("team-look", team_look_scene),
+    ("team-look-light", team_look_light_scene),
+    ("memory", memory_scene),
+    ("memory-light", memory_light_scene),
+    ("memory-forget", memory_forget_scene),
+    ("team", team_scene),
+    ("empty", empty_scene),
+    ("replay", replay_scene),
+    ("team-light", team_light_scene),
+    ("empty-light", empty_light_scene),
+    ("replay-light", replay_light_scene),
+    ("ledger-transcript", ledger_transcript_scene),
+    ("ledger-live", ledger_live_scene),
+    ("ledger-transcript-light", ledger_transcript_light_scene),
+    ("ledger-live-light", ledger_live_light_scene),
+    ("nobodys-conversation", nobodys_conversation_scene),
+    ("native", native_scene_idle),
+    ("native-live", native_scene_live),
+    ("approval", approval_scene_dark),
+    ("approval-light", approval_scene_light),
+    ("approval-reach", approval_reach_scene_dark),
+    ("approval-reach-light", approval_reach_scene_light),
+    ("approval-rules", approval_rules_scene_dark),
+    ("approval-rules-light", approval_rules_scene_light),
+    ("routines", routines_panel::scene),
+    ("routines-light", routines_panel::light_scene),
+    ("settings", settings_panel::scene),
+    ("settings-reference-general", settings_reference_scenes::general),
+    ("settings-reference-agents", settings_reference_scenes::agents),
+    ("settings-reference-approvals", settings_reference_scenes::approvals),
+    ("settings-reference-models", settings_reference_scenes::models),
+    ("settings-reference-command", settings_reference_scenes::command),
+    ("settings-reference-workspace", settings_reference_scenes::workspace),
+    ("chat-apps", chat_apps_section::scene),
+    ("settings-door", settings_panel::door_scene),
+    ("settings-connectors", add_connector::scene),
+    ("settings-connectors-added", add_connector::added_scene),
+    ("settings-carry", settings_panel::carry_settings_scene),
+    ("settings-carry-light", settings_panel::carry_settings_light_scene),
+    ("references", references_scene),
+    ("mode-menu", mode_menu_scene),
+    ("plus-menu", plus_menu_scene),
+    ("plus-menu-light", plus_menu_light_scene),
+    ("mode-menu-light", mode_menu_light_scene),
+    ("references-light", references_light_scene),
+    ("models", models_scene),
+    ("picker-names", picker_names_scene),
+    ("models-light", models_light_scene),
+    ("models-apple", models_apple_scene),
+    ("carry-on", carry_on_scene),
+    ("carry-on-light", carry_on_light_scene),
+    ("settings-door-light", settings_panel::door_light_scene),
+    ("settings-phone", phone_section::scene),
+    ("settings-phone-light", phone_section::light_scene),
+    ("settings-light", settings_panel::light_scene),
+    ("usage", usage_panel::scene),
+    ("usage-light", usage_panel::light_scene),
+    ("keyboard", keyboard_sheet::scene),
+    ("keyboard-light", keyboard_sheet::light_scene),
+    ("keychain-note", keychain_note_scene_dark),
+    ("keychain-note-light", keychain_note_scene_light),
+    ("composer", composer_scene),
+    ("composer-light", composer_light_scene),
+    ("composer-slash", composer_slash_scene),
+    ("composer-slash-light", composer_slash_light_scene),
+    ("composer-mention", composer_mention_scene),
+    ("composer-mention-light", composer_mention_light_scene),
+    ("composer-queue", composer_queue_scene),
+    ("composer-queue-light", composer_queue_light_scene),
+    ("composer-blocked", composer_blocked_scene),
+    ("composer-blocked-light", composer_blocked_light_scene),
+    ("diagram", diagram_scene),
+    ("diagram-light", diagram_light_scene),
+    ("math", math_scene),
+    ("math-light", math_light_scene),
+    ("documents", documents_scene),
+    ("documents-light", documents_light_scene),
+    ("reply-code", reply_code_scene),
+    ("reply-code-light", reply_code_light_scene),
+    ("file-viewer", file_viewer_scene),
+    ("file-viewer-light", file_viewer_light_scene),
+    ("recovery", recovery_scene),
+    ("recovery-light", recovery_light_scene),
+    ("org-sidebar", org_sidebar_scene),
+    ("sidebar-sources", sidebar_sources_scene),
+    ("thread-memories", thread_memories_scene),
+    ("sidebar-sources-open", sidebar_sources_open_scene),
+    ("org-sidebar-light", org_sidebar_light_scene),
+    ("org-search", org_search_scene),
+    ("org-search-light", org_search_light_scene),
+    ("org-find", org_find_scene),
+    ("org-find-light", org_find_light_scene),
+    ("org-palette", org_palette_scene),
+    ("org-palette-light", org_palette_light_scene),
+    ("org-beside", org_beside_scene),
+    ("org-beside-light", org_beside_light_scene),
+    ("home", home_panel::home_scene),
+    ("home-reference", home_panel::home_reference_scene),
+    ("rail-flyout", rail::flyout_scene),
+    ("rail-flyout-light", rail::flyout_light_scene),
+    ("settings-sidebar", rail::sidebar_setting_scene),
+    ("settings-agents", agents_section::scene),
+    ("settings-agents-light", agents_section::light_scene),
+    ("settings-accounts", agent_accounts_card::scene),
+    ("settings-accounts-light", agent_accounts_card::light_scene),
+    ("home-light", home_panel::home_light_scene),
+    ("board", home_panel::board_scene),
+    ("missions", missions_scene),
+    ("board-light", home_panel::board_light_scene),
+    ("boot", home_panel::boot_scene),
+    ("boot-light", home_panel::boot_light_scene),
+    ("away", home_panel::away_scene),
+    ("away-light", home_panel::away_light_scene),
+    ("whatsnew", home_panel::whatsnew_scene),
+    ("whatsnew-light", home_panel::whatsnew_light_scene),
+];
 
 fn main() {
     // The command guard hook runs before every shell command a Claude Code turn makes: answer at once, before anything
@@ -3984,6 +4310,7 @@ fn main() {
         locust_core::own_models::keep_away_from_the_keychain();
     }
     HEADLESS.store(headless, std::sync::atomic::Ordering::Relaxed);
+    SCENE_RUN.store(args.iter().any(|a| a == "--scene"), std::sync::atomic::Ordering::Relaxed);
 
     if !headless && let Some(store) = locust_core::native::store() {
         // Only while no engine has the stores; an engine still exiting from the last Restore and restart gets a moment.
@@ -4019,165 +4346,7 @@ fn main() {
 
     main_window_look(App::new(AppSpec {
         min_size: Some((placement.min_width as f32, placement.min_height as f32)),
-        scenes: &[
-            ("kit", kit_scene),
-            ("kit-light", kit_light_scene),
-            ("icons", icons_scene),
-            ("icons-light", icons_light_scene),
-            ("browser", browser_panel::scene),
-            ("browser-light", browser_panel::light_scene),
-            ("terminal", terminal_panel::scene),
-            ("terminal-light", terminal_panel::light_scene),
-            ("undo", changes_panel::undo_scene),
-            ("undo-light", changes_panel::undo_light_scene),
-            ("commit", commit_panel::scene),
-            ("commit-light", commit_panel::light_scene),
-            ("commit-done", commit_panel::done_scene),
-            ("changes", changes_panel::scene),
-            ("changes-light", changes_panel::light_scene),
-            ("reviews-handed", reviews_handed_scene),
-            ("reviews-save", reviews_save_scene),
-            ("reviews-live", reviews_live_scene),
-            ("live-thinking", live_thinking_scene),
-            ("live-shell", live_shell_scene),
-            ("live-read", live_read_scene),
-            ("live-subagent", live_subagent_scene),
-            ("live-stopping", live_stopping_scene),
-            ("live-limit", live_limit_scene),
-            ("live-after-send", live_after_send_scene),
-            ("thread-rich", thread_rich_scene),
-            ("thread-pictures", thread_pictures_scene),
-            ("reply-link-pictures", reply_link_pictures_scene),
-            ("thread-rich-open", thread_rich_open_scene),
-            ("thread-rich-open-light", thread_rich_open_light_scene),
-            ("thread-rich-light", thread_rich_light_scene),
-            ("thread-next", thread_next_scene),
-            ("thread-quiet", thread_quiet_scene),
-            ("thread-stop", thread_stop_scene),
-            ("thread-steps", thread_steps_scene),
-            ("thread-failed", thread_failed_scene),
-            ("thread-plan", thread_plan_scene),
-            ("thread-command", thread_command_scene),
-            ("menu-model", menu_model_scene),
-            ("menu-mode", menu_mode_scene),
-            ("menu-folder", menu_folder_scene),
-            ("menu-plus", menu_plus_scene),
-            ("people", people_scene),
-            ("people-light", people_light_scene),
-            ("team-look", team_look_scene),
-            ("team-look-light", team_look_light_scene),
-            ("memory", memory_scene),
-            ("memory-light", memory_light_scene),
-            ("memory-forget", memory_forget_scene),
-            ("team", team_scene),
-            ("empty", empty_scene),
-            ("replay", replay_scene),
-            ("team-light", team_light_scene),
-            ("empty-light", empty_light_scene),
-            ("replay-light", replay_light_scene),
-            ("ledger-transcript", ledger_transcript_scene),
-            ("ledger-live", ledger_live_scene),
-            ("ledger-transcript-light", ledger_transcript_light_scene),
-            ("ledger-live-light", ledger_live_light_scene),
-            ("nobodys-conversation", nobodys_conversation_scene),
-            ("native", native_scene_idle),
-            ("native-live", native_scene_live),
-            ("approval", approval_scene_dark),
-            ("approval-light", approval_scene_light),
-            ("approval-reach", approval_reach_scene_dark),
-            ("approval-reach-light", approval_reach_scene_light),
-            ("approval-rules", approval_rules_scene_dark),
-            ("approval-rules-light", approval_rules_scene_light),
-            ("routines", routines_panel::scene),
-            ("routines-light", routines_panel::light_scene),
-            ("settings", settings_panel::scene),
-            ("settings-reference-general", settings_reference_scenes::general),
-            ("settings-reference-agents", settings_reference_scenes::agents),
-            ("settings-reference-approvals", settings_reference_scenes::approvals),
-            ("settings-reference-models", settings_reference_scenes::models),
-            ("settings-reference-command", settings_reference_scenes::command),
-            ("chat-apps", chat_apps_section::scene),
-            ("settings-door", settings_panel::door_scene),
-            ("settings-connectors", add_connector::scene),
-            ("settings-connectors-added", add_connector::added_scene),
-            ("settings-carry", settings_panel::carry_settings_scene),
-            ("settings-carry-light", settings_panel::carry_settings_light_scene),
-            ("references", references_scene),
-            ("mode-menu", mode_menu_scene),
-            ("plus-menu", plus_menu_scene),
-            ("plus-menu-light", plus_menu_light_scene),
-            ("mode-menu-light", mode_menu_light_scene),
-            ("references-light", references_light_scene),
-            ("models", models_scene),
-            ("picker-names", picker_names_scene),
-            ("models-light", models_light_scene),
-        ("models-apple", models_apple_scene),
-            ("carry-on", carry_on_scene),
-            ("carry-on-light", carry_on_light_scene),
-            ("settings-door-light", settings_panel::door_light_scene),
-            ("settings-phone", phone_section::scene),
-            ("settings-phone-light", phone_section::light_scene),
-            ("settings-light", settings_panel::light_scene),
-            ("usage", usage_panel::scene),
-            ("usage-light", usage_panel::light_scene),
-            ("keyboard", keyboard_sheet::scene),
-            ("keyboard-light", keyboard_sheet::light_scene),
-            ("keychain-note", keychain_note_scene_dark),
-            ("keychain-note-light", keychain_note_scene_light),
-            ("composer", composer_scene),
-            ("composer-light", composer_light_scene),
-            ("composer-slash", composer_slash_scene),
-            ("composer-slash-light", composer_slash_light_scene),
-            ("composer-mention", composer_mention_scene),
-            ("composer-mention-light", composer_mention_light_scene),
-            ("composer-queue", composer_queue_scene),
-            ("composer-queue-light", composer_queue_light_scene),
-            ("composer-blocked", composer_blocked_scene),
-            ("composer-blocked-light", composer_blocked_light_scene),
-            ("diagram", diagram_scene),
-            ("diagram-light", diagram_light_scene),
-            ("math", math_scene),
-            ("math-light", math_light_scene),
-            ("documents", documents_scene),
-            ("documents-light", documents_light_scene),
-            ("reply-code", reply_code_scene),
-            ("reply-code-light", reply_code_light_scene),
-            ("file-viewer", file_viewer_scene),
-            ("file-viewer-light", file_viewer_light_scene),
-            ("recovery", recovery_scene),
-            ("recovery-light", recovery_light_scene),
-            ("org-sidebar", org_sidebar_scene),
-            ("sidebar-sources", sidebar_sources_scene),
-            ("thread-memories", thread_memories_scene),
-            ("sidebar-sources-open", sidebar_sources_open_scene),
-            ("org-sidebar-light", org_sidebar_light_scene),
-            ("org-search", org_search_scene),
-            ("org-search-light", org_search_light_scene),
-            ("org-find", org_find_scene),
-            ("org-find-light", org_find_light_scene),
-            ("org-palette", org_palette_scene),
-            ("org-palette-light", org_palette_light_scene),
-            ("org-beside", org_beside_scene),
-            ("org-beside-light", org_beside_light_scene),
-            ("home", home_panel::home_scene),
-            ("rail-flyout", rail::flyout_scene),
-            ("rail-flyout-light", rail::flyout_light_scene),
-            ("settings-sidebar", rail::sidebar_setting_scene),
-            ("settings-agents", agents_section::scene),
-            ("settings-agents-light", agents_section::light_scene),
-            ("settings-accounts", agent_accounts_card::scene),
-            ("settings-accounts-light", agent_accounts_card::light_scene),
-            ("home-light", home_panel::home_light_scene),
-            ("board", home_panel::board_scene),
-            ("missions", missions_scene),
-            ("board-light", home_panel::board_light_scene),
-            ("boot", home_panel::boot_scene),
-            ("boot-light", home_panel::boot_light_scene),
-            ("away", home_panel::away_scene),
-            ("away-light", home_panel::away_light_scene),
-            ("whatsnew", home_panel::whatsnew_scene),
-            ("whatsnew-light", home_panel::whatsnew_light_scene),
-        ],
+        scenes: SCENES,
         fonts: look::FONTS,
         families: look::families_for(
             &locust_core::workspace_settings::startup_code_font(locust_core::native::store().as_ref()),
@@ -4205,6 +4374,10 @@ fn main() {
     }
     // The window is gone: let cancelled records land (bounded; an unresponsive server is killed by its watchdog).
     locust_core::engine_api::api().wait_for_shutdown();
+    if let Some(why) = locust_core::native::shutdown_failed() {
+        eprintln!("{why}");
+        std::process::exit(1);
+    }
 }
 
 /// The main window's glass options, glyph smoothing and frame: main() and the picture tests' render both take them here.
@@ -4353,3 +4526,5 @@ mod bench_replay_tests;
 mod main_headless_replay_tests;
 #[cfg(test)]
 mod main_ledger_wake_tests;
+#[cfg(test)]
+mod main_parked_ledger_tests;

@@ -74,3 +74,11 @@ fn the_folder_the_window_opens_at_startup_is_where_a_door_turn_runs() {
     open_startup_folder(&mut again, |remembered| remembered.map(str::to_owned));
     assert_eq!(again.home.folder_path.map(PathBuf::from).and_then(|p| p.canonicalize().ok()), Some(canonical));
 }
+
+#[test]
+fn a_scene_render_never_takes_the_folder_it_was_started_in() {
+    assert!(takes_startup_folder(false, false, false), "a real window opens its startup folder");
+    assert!(!takes_startup_folder(false, false, true), "a --scene render keeps the scene's own state");
+    assert!(!takes_startup_folder(true, false, false), "a demo has its own folder");
+    assert!(!takes_startup_folder(false, true, false), "a folder already set stays");
+}

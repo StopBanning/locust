@@ -20,7 +20,7 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
 /// The page with this id, drawn tall enough that nothing scrolls out: its title and its section headings.
 fn drawn(id: SettingsPageId) -> (Vec<String>, Vec<String>) {
     let mut s = State::default();
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(id);
     s.settings_panel.phone = Some(locust_core::phone_host::PhoneSettings::default());
     let mut rt = Runtime::new(s, view, (1200.0, 6000.0), Env::new(true, 1.0));
@@ -30,6 +30,7 @@ fn drawn(id: SettingsPageId) -> (Vec<String>, Vec<String>) {
         .iter()
         .filter(|e| e.role == "heading" && e.level == Some(2) && !e.exiting)
         .filter_map(|e| e.text.clone())
+        .filter(|heading| !OUTSIDE_SCREENS.contains(&heading.as_str()))
         .collect();
     (all.into_iter().filter_map(|e| e.text).collect(), headings)
 }
@@ -47,6 +48,11 @@ fn every_page() -> Vec<(SettingsPageId, Vec<String>, Vec<String>)> {
         })
         .collect()
 }
+
+/// The headings Appearance draws from components of their own, ThemeSetting.tsx:40 ("Theme") and LookSetting.tsx:56
+/// ("Look"). Electron's guard reads Screens.tsx alone (settings-pages-are-real.test.ts:25, 31), so neither is held to
+/// the index, and settingsPages.ts:128 indexes neither.
+const OUTSIDE_SCREENS: [&str; 2] = ["Theme", "Look"];
 
 fn indexed() -> Vec<String> {
     SETTINGS_PAGES.iter().flat_map(|p| p.headings.iter().map(|h| (*h).to_owned())).collect()
@@ -77,12 +83,22 @@ fn index_every_heading_the_screen_renders_and_invent_none() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Screens.tsx:2063–2065 doesn't add a separate heading to these pages; their first section
+/// introduces them (Screens.tsx:2338,3693), separately from the shorter nav names.
+fn page_lead(id: SettingsPageId) -> &'static str {
+    match id {
+        SettingsPageId::Privacy => "Privacy & local data",
+        SettingsPageId::Runtimes => "AI agents & accounts",
+        _ => settings_pages::page_by_id(id).label,
+    }
+}
+
 #[test]
 fn are_the_areas_the_screen_actually_splits_on() {
     for (id, texts, headings) in every_page() {
         let page = crate::settings_pages::page_by_id(id);
         // The page's own name heads it, so a page in the index with nothing behind it would show as someone else's.
-        assert!(texts.iter().any(|t| t == page.label), "page {} draws its name", id.as_str());
+        assert!(texts.iter().any(|t| t == page_lead(id)), "page {} draws its lead", id.as_str());
         assert!(!headings.is_empty(), "page {} draws its own sections", id.as_str());
         for other in SETTINGS_PAGES.iter().filter(|p| p.id != id) {
             for heading in other.headings.iter().filter(|h| !page.headings.contains(h)) {
@@ -97,12 +113,26 @@ fn are_the_areas_the_screen_actually_splits_on() {
 #[test]
 fn a_page_says_its_own_name_once_besides_the_nav() {
     let mut twice = Vec::new();
-    for (id, texts, _) in every_page() {
+    for (id, texts, headings) in every_page() {
         let page = crate::settings_pages::page_by_id(id);
         let said = texts.iter().filter(|t| *t == page.label).count();
-        // One in the nav, one heading the page.
-        if said != 2 {
-            twice.push(format!("{} said {said} times", page.label));
+        let distinct_lead = page.label != page_lead(id);
+        let expected = if distinct_lead {
+            1
+        } else if id == SettingsPageId::Connectors {
+            // Screens.tsx:2031–2034 in the nav, :2063–2065 above the pane, and :2646–2650
+            // as the h2 in the section after GitHub. The page's lead is a paragraph.
+            assert_eq!(headings.iter().filter(|h| *h == page.label).count(), 1);
+            3
+        } else {
+            2
+        };
+        if said != expected {
+            twice.push(format!("{} said {said} times, expected {expected}", page.label));
+        }
+        if distinct_lead {
+            assert_eq!(texts.iter().filter(|t| *t == page_lead(id)).count(), 1,
+                "{} has its own single section heading", page.label);
         }
     }
     assert!(twice.is_empty(), "{}", twice.join("\n"));

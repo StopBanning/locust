@@ -1,6 +1,6 @@
 //! The `thread-rich` and `thread-rich-light` running-conversation scenes against Electron's `thread-rich` fixture
 //! (`apps/native/scripts/electron-refs.mjs:107-121, 325-329`) and stylesheet (`shell.css` at `3f8b2e0b2`):
-//! 1. Live step row (face, orb, "Check the result", "· 3s", "step 2 of 3" PlanPeek pill)
+//! 1. Live step row (face, orb, "Check the result", "· 3s", "step 2 of 3" plain caption while the full card is in view)
 //! 2. Composer Stop disc (40x40 radius 999, 14x14 stop-square radius 3, "Stop the running reply", harmless in demo)
 //! 3. Plan card head (24x24 solving orb left, "PLAN" centred between orb and "1 of 3 done")
 //! 4. Plan card running step (20x20 dotted wave spinner orb, no filled pulsing radio)
@@ -40,22 +40,13 @@ fn px(selector: &str, name: &str) -> f32 {
 }
 
 fn render_rich(light: bool, smoothing: FontSmoothing) -> (PinNow, Runtime<State>, Vec<rune::ElementInfo>) {
+    let pin = PinNow::at(1_795_910_400_000);
     let mut s = State::default();
     if light {
         thread_rich_light_scene(&mut s);
     } else {
         thread_rich_scene(&mut s);
     }
-    let started_ms = chrono::DateTime::parse_from_rfc3339(
-        &s.ledger
-            .as_ref()
-            .and_then(|p| p.snapshot.live.as_ref())
-            .expect("thread_rich_scene sets pane.snapshot.live")
-            .started_at,
-    )
-    .expect("valid RFC3339 started_at")
-    .timestamp_millis();
-    let pin = PinNow::at(started_ms + 3_000);
     let mut rt = Runtime::new(s, crate::view, (1215.0, 800.0), Env::new(!light, 1.0));
     rt.set_font_smoothing(smoothing);
     rt.frame(0.0);
@@ -92,7 +83,7 @@ fn thread_rich_matches_electrons_five_running_thread_elements_in_both_themes_and
         let dark = !light;
         let l = crate::look::controls::Look::new(dark);
 
-        // 1. Live step row: teammate face (34), orb (26, composing), "Check the result", "· 3s", "step 2 of 3" pill.
+        // 1. Live step row: teammate face (34), orb (26, composing), "Check the result", "· 3s", "step 2 of 3" caption.
         let face = els
             .iter()
             .find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("thread-face-live-")))
@@ -108,9 +99,13 @@ fn thread_rich_matches_electrons_five_running_thread_elements_in_both_themes_and
         assert_eq!(live_time.text.as_deref(), Some("· 3s"));
         assert!(live_time.rect[2] > 0.0 && live_time.rect[3] > 0.0, "live time measured in {smoothing:?}");
         let peek = keyed(&els, "live-step-peek");
-        assert_eq!(peek.role, "button");
-        assert_eq!(peek.label.as_deref(), Some("Show the plan, step 2 of 3"));
-        let peek_words = keyed(&els, "live-step-peek-words");
+        // ThreadItems.tsx:977–979 draws a non-button span while the full plan is in sight.
+        assert_ne!(peek.role, "button");
+        assert_eq!(peek.label, None);
+        assert!(!peek.focusable);
+        assert_eq!(peek.border_width, 0.0);
+        assert!(els.iter().all(|e| e.key.as_deref() != Some("live-step-peek-chevron")));
+        let peek_words = peek;
         assert_eq!(peek_words.text.as_deref(), Some("step 2 of 3"));
         assert!(peek_words.rect[2] > 0.0 && peek_words.rect[3] > 0.0, "peek words measured in {smoothing:?}");
 
@@ -188,4 +183,36 @@ fn the_live_row_began_three_seconds_before_the_windows_clock() {
     rt.frame(0.016);
     let words: Vec<String> = rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| e.text).collect();
     assert!(words.iter().any(|w| w.trim().trim_start_matches('·').trim() == "3s"), "no \"3s\" in the live row: {words:?}");
+}
+
+#[test]
+fn the_rich_pictures_show_the_three_agents_ready_in_the_electron_fixture() {
+    // electron-refs.mjs READY is the three teammate runtimes, all installed and authenticated.
+    for light in [false, true] {
+        for smoothing in [FontSmoothing::Off, FontSmoothing::On] {
+            let (_pin, _, els) = render_rich(light, smoothing);
+            assert_eq!(
+                keyed(&els, "sidebar-ready-words").text.as_deref(),
+                Some("3 agents ready"),
+                "same discovery state as Electron for light={light}, smoothing={smoothing:?}",
+            );
+        }
+    }
+}
+
+#[test]
+fn the_rich_pictures_show_the_same_edit_choice_as_the_electron_composer() {
+    // App.tsx:2387 at 3f8b2e0b2 starts the fixture's open composer in accept-edits; Composer.tsx:2622 calls it Edit.
+    for light in [false, true] {
+        for smoothing in [FontSmoothing::Off, FontSmoothing::On] {
+            let (_pin, _, els) = render_rich(light, smoothing);
+            let chip = keyed(&els, "mode-chip");
+            assert_eq!(chip.label.as_deref(), Some("Mode: Edit"));
+            assert!(els.iter().any(|e| {
+                e.text.as_deref() == Some("Edit")
+                    && e.rect[0] >= chip.rect[0] && e.rect[0] < chip.rect[0] + chip.rect[2]
+                    && e.rect[1] >= chip.rect[1] && e.rect[1] < chip.rect[1] + chip.rect[3]
+            }), "Edit is drawn inside the permission chip");
+        }
+    }
 }

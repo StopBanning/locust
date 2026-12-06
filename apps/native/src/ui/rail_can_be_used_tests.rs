@@ -70,7 +70,7 @@ fn add_menu_offers_what_the_plus_adds_with_keys_and_no_new_group() {
     // Pressing `t` opens the New teammate form; pressing `r` opens New room.
     rt.key(Key::Text("t".into()).into());
     rt.frame(0.016);
-    assert!(rt.state.people_panel.open && rt.state.people_panel.form_open, "t opens New teammate");
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Team) && rt.state.people_panel.form_open, "t opens New teammate");
     assert!(rt.state.row_menu.is_none());
 
     // The dialog is modal and its scrim covers the rail (NewTeammateDialog.tsx:484-498, `aria-modal`, Escape closes;
@@ -133,9 +133,11 @@ fn way_home_is_the_mark_and_is_a_button() {
     let home = element(&rt, "sidebar-home-button");
     assert_eq!(home.role, "button");
     assert_eq!(home.label.as_deref(), Some("Home"));
-    rt.state.home.home_open = false;
+    if crate::pages::is(&rt.state, crate::pages::Page::Home) {
+        crate::pages::show(&mut rt.state, crate::pages::Page::Conversation);
+    }
     click(&mut rt, "sidebar-home-button");
-    assert!(rt.state.home.home_open, "pressing the brand mark goes Home");
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Home), "pressing the brand mark goes Home");
 }
 
 #[test]
@@ -146,7 +148,9 @@ fn way_home_keeps_a_real_size_in_the_rail() {
     assert_eq!(home.role, "button");
     assert_eq!(home.label.as_deref(), Some("Home"));
     assert!(home.rect[2] >= 24.0 && home.rect[3] >= 15.0, "real clickable area in the rail: {:?}", home.rect);
-    rt.state.home.home_open = false;
+    if crate::pages::is(&rt.state, crate::pages::Page::Home) {
+        crate::pages::show(&mut rt.state, crate::pages::Page::Conversation);
+    }
     click(&mut rt, "rail-home-button");
-    assert!(rt.state.home.home_open, "clickable in the 64px rail");
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Home), "clickable in the 64px rail");
 }

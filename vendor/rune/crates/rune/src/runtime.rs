@@ -608,6 +608,7 @@ pub struct Runtime<S: 'static> {
     modal_index: Option<usize>,
     modal_members: Vec<bool>,
     loops: HashMap<NodeId, rune_motion::LoopTrack>,
+    liquid_surfaces: HashMap<NodeId, crate::liquid::Surface>,
     loop_clock: loop_clock::LoopClock,
     loops_active: bool,
     /// `El::scale` per node that has one or had one: (factor, animation time it last changed,
@@ -678,7 +679,7 @@ pub struct Runtime<S: 'static> {
     // Outer None: no read; inner None: app-level paste rather than a focused editor.
     pub(crate) paste_request: Option<Option<String>>,
     /// `Tx::read_clipboard` reads for the shell to start, by id.
-    pub(crate) read_requests: Vec<u64>,
+    pub(crate) read_requests: Vec<crate::clipboard::Purpose>,
     /// Their callbacks, until the clipboard answers.
     clipboard_reads: Vec<(u64, crate::el::ReadFn)>,
     /// The plain text and pill ranges of this runtime's last copy that held pills, for web
@@ -976,6 +977,7 @@ impl<S: 'static> Runtime<S> {
             modal_index: None,
             modal_members: Vec::new(),
             loops: HashMap::default(),
+            liquid_surfaces: HashMap::default(),
             loop_clock: Default::default(),
             loops_active: false,
             static_scales: HashMap::default(),

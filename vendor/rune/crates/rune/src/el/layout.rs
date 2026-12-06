@@ -61,6 +61,12 @@ impl El {
         self.style.set_grow(g);
         self
     }
+    /// Set the initial main-axis size used for flex line breaking and growth (CSS `flex-basis`).
+    /// Call after [`Self::grow`], which defaults the basis to zero.
+    pub fn flex_basis(mut self, points: f32) -> Self {
+        self.style.set_flex_basis(length(points));
+        self
+    }
     pub fn padding(mut self, p: f32) -> Self {
         self.style.set_padding_all(p);
         self
@@ -135,6 +141,12 @@ impl El {
     /// Centre children on the cross axis (CSS `align-items: center`; same as `center_y`).
     pub fn items_center(mut self) -> Self {
         self.style.set_align_items(AlignItems::CENTER);
+        self
+    }
+    /// Put the first text baselines of a row or grid track on one line (CSS
+    /// `align-items: baseline`). A box without text contributes its normal fallback baseline.
+    pub fn items_baseline(mut self) -> Self {
+        self.style.set_align_items(AlignItems::BASELINE);
         self
     }
     /// Stretch children across the cross axis (CSS `align-items: stretch`).
@@ -235,8 +247,13 @@ impl El {
         self
     }
     /// Allow shrinking below content size along the parent's main axis.
-    pub fn shrink(mut self) -> Self {
-        self.style.set_flex_shrink(1.0);
+    pub fn shrink(self) -> Self {
+        self.shrink_weight(1.0)
+    }
+    /// Allow shrinking below content size with a CSS flex-shrink factor: a child's share of
+    /// the overflow is weighted by this factor times its original flex basis.
+    pub fn shrink_weight(mut self, weight: f32) -> Self {
+        self.style.set_flex_shrink(weight.max(0.0));
         self.style.set_min_width(length(0.0));
         self
     }

@@ -94,7 +94,7 @@ fn door_on() -> Option<locust_core::door::State> {
 
 /// Read where Locust stands in the Claude app, as Settings opens.
 pub(super) fn request(s: &mut State) {
-    s.claude_app.managed = locust_core::org_policy::feature_refusal(Some(&locust_core::org_policy::current()), "otherApps").is_some();
+    s.claude_app.managed = policy_refuses_add();
     let Some(connector) = connector() else { return };
     if s.claude_app_job.is_pending() {
         return;
@@ -118,12 +118,27 @@ pub(super) fn poll(s: &mut State) -> bool {
 #[derive(Clone, Copy)]
 enum Press {
     Add,
+    Update,
     Remove,
     Restart,
 }
 
-fn press(s: &mut State, what: Press) {
-    if s.claude_app.busy || (s.claude_app.managed && matches!(what, Press::Add)) {
+impl Press {
+    fn needs_door(self) -> bool {
+        matches!(self, Self::Add | Self::Update)
+    }
+}
+
+fn policy_refuses_add() -> bool {
+    locust_core::org_policy::feature_refusal(Some(&locust_core::org_policy::current()), "otherApps").is_some()
+}
+
+fn press(s: &mut State, what: Press, drawn: &Connection) {
+    // LocustMcpSettings.tsx:100,116–119: these presses only belong to the mounted row and its current action.
+    if !crate::pages::is(s, crate::pages::Page::Settings) || crate::settings_panel::shown_page(s) != Some(crate::settings_pages::SettingsPageId::App)
+        || s.claude_app.busy || s.claude_app_job.is_pending() || s.claude_app.connection.as_ref() != Some(drawn)
+        || (what.needs_door() && (s.claude_app.managed || policy_refuses_add()))
+    {
         return;
     }
     let Some(connector) = connector() else {
@@ -132,7 +147,7 @@ fn press(s: &mut State, what: Press) {
         return;
     };
     s.claude_app.said.clear();
-    if matches!(what, Press::Add) {
+    if what.needs_door() {
         // Add turns the door on first; when it cannot, the Claude app is not changed.
         let state = door_on();
         let on = state.as_ref().is_some_and(|d| d.settings.enabled);
@@ -146,9 +161,13 @@ fn press(s: &mut State, what: Press) {
         }
     }
     s.claude_app.busy = true;
-    s.claude_app_job.request((connector, what), |(c, what)| {
+    s.claude_app_job.request((connector, what, drawn.clone()), |(c, what, drawn)| {
+        let current = c.status();
+        if current != drawn {
+            return Answer::Pressed(current, None);
+        }
         let done = match what {
-            Press::Add => c.add(),
+            Press::Add | Press::Update => c.add(),
             Press::Remove => c.remove(),
             Press::Restart => c.restart(),
         };
@@ -157,7 +176,7 @@ fn press(s: &mut State, what: Press) {
 }
 
 // This row uses .lc-control rather than the shared .lc-button / .lc-ghostbutton. In particular, Remove is unboxed.
-fn button(l: &crate::look::controls::Look, label: &str, key: &str, boxed: bool, disabled: bool, what: Press) -> El {
+fn button(l: &crate::look::controls::Look, label: &str, key: &str, boxed: bool, disabled: bool, what: Press, connection: &Connection) -> El {
     let style = l.ty.control.lh(0.0);
     let style = style.lh(style.size * type_::LEADING);
     // Electron shell.css:9095–9129,9149–9155. The boxed control's border also takes space.
@@ -182,7 +201,8 @@ fn button(l: &crate::look::controls::Look, label: &str, key: &str, boxed: bool, 
         }
     }
     if !disabled {
-        control = control.hover(l.c("hover-surface")).on_press(move |s: &mut State| press(s, what));
+        let drawn = connection.clone();
+        control = control.hover(l.c("hover-surface")).on_press(move |s: &mut State| press(s, what, &drawn));
     }
     control
 }
@@ -192,16 +212,17 @@ pub(super) fn section(s: &State, p: &Palette) -> Option<El> {
     let card = &s.claude_app;
     let connection = card.connection.as_ref()?;
     let added = matches!(connection, Connection::Added { .. });
-    if matches!(connection, Connection::NoApp) || (card.managed && !added) {
+    let managed = card.managed || policy_refuses_add();
+    if matches!(connection, Connection::NoApp) || (managed && !added) {
         return None;
     }
     let l = crate::look::controls::Look::new(p.dark);
-    Some(claude_app_line(s, &l, connection, added))
+    Some(claude_app_line(s, &l, connection, added, managed))
 }
 
-fn claude_app_line(s: &State, l: &crate::look::controls::Look, connection: &Connection, added: bool) -> El {
+fn claude_app_line(s: &State, l: &crate::look::controls::Look, connection: &Connection, added: bool, managed: bool) -> El {
     let card = &s.claude_app;
-    // Electron shell.css:25722–25754. ch is the advance of “0” in this font, not an estimate in points.
+    // Electron shell.css:25736–25768. ch is the advance of “0” in this font, not an estimate in points.
     let heading = rune::TextStyle { weight: 500.0, ..type_::BODY };
     let note = type_::LABEL.lh(12.0 * 1.42);
     let measure = rune::text::advance("0", note) * 58.0;
@@ -220,21 +241,21 @@ fn claude_app_line(s: &State, l: &crate::look::controls::Look, connection: &Conn
             .mt(note.size).mb(note.size).role("status").live_region(rune::LiveRegion::Polite).key("claude-app-said"));
     }
     let restart = matches!(connection, Connection::Added { restart: true, .. } | Connection::NotAdded { restart: true });
-    let mut acts = row().gap(l.t.px("space-2")).center_y().key("claude-app-acts");
-    let locked = card.managed || card.busy;
+    let mut acts = row().shrink_weight(0.0).gap(l.t.px("space-2")).center_y().key("claude-app-acts");
+    let locked = managed || card.busy;
     if matches!(connection, Connection::NotAdded { .. }) {
-        acts = acts.child(button(l, "Add to the Claude app", "claude-app-add", true, locked, Press::Add));
+        acts = acts.child(button(l, "Add to the Claude app", "claude-app-add", true, locked, Press::Add, connection));
     }
     if matches!(connection, Connection::Added { stale: true, .. }) {
-        acts = acts.child(button(l, "Update", "claude-app-update", true, locked, Press::Add));
+        acts = acts.child(button(l, "Update", "claude-app-update", true, locked, Press::Update, connection));
     }
     if restart {
-        acts = acts.child(button(l, "Restart Claude", "claude-app-restart", true, card.busy, Press::Restart));
+        acts = acts.child(button(l, "Restart Claude", "claude-app-restart", true, card.busy, Press::Restart, connection));
     }
     if added {
-        acts = acts.child(button(l, "Remove", "claude-app-remove", false, card.busy, Press::Remove));
+        acts = acts.child(button(l, "Remove", "claude-app-remove", false, card.busy, Press::Remove, connection));
     }
-    // shell.css:13221–13225 is the scoped margin, padding and hairline; :23685 spaces the controls themselves.
+    // shell.css:13221–13225 is the scoped margin, padding and hairline; :23697–23699 spaces the controls themselves.
     row().w_full().gap(24.0).min_h(24.0).mt(14.0).pt(14.0).center_y()
         .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout()
         .key("claude-app-card").label("The Claude app").child(words).child(acts)
@@ -243,3 +264,7 @@ fn claude_app_line(s: &State, l: &crate::look::controls::Look, connection: &Conn
 #[cfg(test)]
 #[path = "locust_mcp_settings_port_tests.rs"]
 mod locust_mcp_settings_port_tests;
+
+#[cfg(test)]
+#[path = "locust_mcp_stale_press_tests.rs"]
+mod locust_mcp_stale_press_tests;

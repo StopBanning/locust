@@ -35,9 +35,9 @@ pub(super) fn card(summary: &Summary, by_person: bool, stopped_at: Option<&str>,
         .child(row().w(2.0).pin(Some(0.0), Some(0.0), None, Some(0.0))
             .fill(l.c("border-card")).key("stopped-rule"))
         .child(
-            row().w_full().gap(inset).px(inset).py(outer).center_y()
-                .child(text(title).font(title_style).color(amber).grow(1.0).shrink().wrap())
-                // shell.css:26171–26175 paints the dot at x=3px, y=55% of the badge, with 12px before the words.
+            row().key("stopped-head").w_full().gap(inset).px(inset).py(outer).center_y()
+                .child(text(title).key("stopped-title").font(title_style).color(amber).grow(1.0).shrink().wrap())
+                // shell.css:26183–26189 paints the dot at x=3px, y=55% of the badge, with 12px before the words.
                 .child(row().pl(12.0).key("stopped-tag")
                     .child(row().size(6.0, 6.0).radius(3.0).absolute(0.0, dot_y)
                         .fill(amber).key("stopped-dot").a11y_hidden())
@@ -59,7 +59,7 @@ pub(super) fn card(summary: &Summary, by_person: bool, stopped_at: Option<&str>,
         // .lc-receipt: one shared max-content label column, then the 60ch-limited value column.
         let value_cap = rune::text::measure("0", &[], caption, None).0 * 60.0;
         let line = |words: &str, body: El| {
-            row().w_full().gap(l.t.px("space-6"))
+            row().key(format!("stopped-fact-{words}")).w_full().gap(l.t.px("space-6"))
                 .child(text(words.to_owned()).font(label).color(secondary).w(label_width).pt(2.0))
                 .child(body.grow(1.0).shrink().max_w(value_cap))
         };
@@ -71,7 +71,7 @@ pub(super) fn card(summary: &Summary, by_person: bool, stopped_at: Option<&str>,
             })
         };
         // .lc-receipt leaves Chromium's default dl block margins intact: 1em at its own 13px.
-        let mut facts = col().w_full().px(inset).pb(inset).mt(description).mb(description).gap(l.t.px("space-3"));
+        let mut facts = col().key("stopped-facts").w_full().px(inset).pb(inset).mt(description).mb(description).gap(l.t.px("space-3"));
         if let Some(plan) = cancellation::plan_line(summary) {
             facts = facts.child(line("Plan", text(plan).font(caption).color(secondary).wrap_anywhere()));
         }

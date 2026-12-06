@@ -1,0 +1,275 @@
+//! Settings' own receipt and Trash through the window's page body, not a test-only drawing.
+use super::*;
+use locust_core::{retention::StorageReport, trash::TrashedMission};
+use rune::{ElementInfo, Env, FontSmoothing, Key, KeyEvent, Runtime};
+
+const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+const TOKENS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
+const DELETE: &str = "trash-empty-action";
+
+fn fixture(dark: bool, smoothing: FontSmoothing, st: impl FnOnce(&mut State)) -> Runtime<State> {
+    let mut state = State::default();
+    crate::pages::show(&mut state, crate::pages::Page::Settings);
+    state.settings_panel.page = Some(SettingsPageId::Privacy);
+    st(&mut state);
+    let mut fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    fonts.set_font_smoothing(smoothing);
+    let mut rt = Runtime::with_text(state,
+        |s, cx| page_body(s, &Palette::new(cx.system_dark()), SettingsPageId::Privacy),
+        (1215.0, 1350.0), Env::new(dark, 1.0), fonts);
+    rt.frame(0.0);
+    rt
+}
+
+fn element(rt: &Runtime<State>, key: &str) -> ElementInfo {
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("Missing {key}"))
+}
+
+fn press_at(rt: &mut Runtime<State>, (x, y): (f32, f32)) {
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+}
+
+fn press(rt: &mut Runtime<State>, key: &str) {
+    let point = rt.find(key).unwrap_or_else(|| panic!("Missing {key}"));
+    press_at(rt, point);
+}
+
+fn fake_mission() -> TrashedMission {
+    TrashedMission { mission_id: "mission_privacy".into(), deleted_at: "2026-11-08T16:24:00.000Z".into(),
+        bytes: 10, prompt: Some("Keep the first words\nnot the second line".into()), created_at: None }
+}
+
+fn near(n: f32, expected: f32) {
+    assert!((n - expected).abs() <= 0.25, "expected {expected}, got {n}");
+}
+
+#[test]
+fn privacy_places_the_flush_receipt_and_its_network_fold_above_retention() {
+    // Source-derived: Screens.tsx:3691–3751; shell.css receipt margins, not an Electron test case.
+    assert!(CSS.contains("grid-template-columns: max-content minmax(0, 60ch)"));
+    assert!(CSS.contains("gap: var(--lc-space-3) var(--lc-space-6)"));
+    assert!(TOKENS.contains("--lc-space-3: 6px") && TOKENS.contains("--lc-space-6: 16px"));
+    let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    for dark in [false, true] {
+        for smoothing in [FontSmoothing::Off, FontSmoothing::On] {
+            let rt = fixture(dark, smoothing, |s| {
+                s.settings_panel.privacy.storage = Some(Ok(StorageReport {
+                    mission_count: 1, byte_total: 15 * 1024 + 512, ..Default::default()
+                }));
+            });
+            let record = element(&rt, "privacy-record-value");
+            let usage = element(&rt, "privacy-disk-value");
+            assert_eq!(record.text.as_deref(), Some("in this profile"));
+            assert_eq!(usage.text.as_deref(), Some("1 turn · 16 KB"));
+            near(record.rect[0], usage.rect[0]);
+            near(usage.rect[1] - record.rect[1] - record.rect[3], 6.0);
+            let summary = element(&rt, "privacy-network-fold");
+            near(summary.rect[0], record.rect[0]);
+            assert!(element(&rt, "retention-review").rect[1] > summary.rect[1] + summary.rect[3]);
+            assert_eq!(summary.expanded, Some(false));
+            assert!(rt.find("settings-voice-call-disclosure").is_none());
+        }
+    }
+}
+
+// case: Settings says the same, and links the list in the public copy
+#[test]
+fn privacy_network_discloses_the_apps_own_connections_and_opens_the_public_list() {
+    // main/the-network-is-written-down.test.ts:152–162, Screens.tsx:3725–3739.
+    let mut rt = fixture(true, FontSmoothing::Off, |_| {});
+    press(&mut rt, "privacy-network-fold");
+    let summary = element(&rt, "privacy-network-fold");
+    assert_eq!(summary.expanded, Some(true));
+    let details = rt.elements().into_iter().filter_map(|e| e.text).collect::<Vec<_>>().join(" ");
+    for words in ["checks for and downloads its own updates", "installs the AI agents you ask it to",
+        "keeps Codex CLI and Copilot CLI current", "reads the pet gallery",
+        "a model of your own about it when you press Test", "Every connection, listed"]
+    {
+        assert!(details.contains(words), "missing {words}");
+    }
+    rt.key(KeyEvent { key: Key::Tab, mods: Default::default() });
+    rt.frame(0.0);
+    rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
+    rt.frame(0.0);
+    assert_eq!(rt.take_url_requests(), ["https://github.com/StopBanning/locust/blob/main/docs/NETWORK.md"]);
+    press(&mut rt, "privacy-network-fold");
+    assert_eq!(element(&rt, "privacy-network-fold").expanded, Some(false));
+    assert!(rt.find("settings-voice-call-disclosure").is_none());
+}
+
+#[test]
+fn retention_how_it_works_only_opens_the_explanation() {
+    // Source-derived: Screens.tsx:3742–3749. It is separate from the network disclosure.
+    let mut rt = fixture(false, FontSmoothing::On, |_| {});
+    press(&mut rt, "how-it-works-privacy");
+    assert_eq!(element(&rt, "how-it-works-privacy").expanded, Some(true));
+    let text = rt.elements().into_iter().filter_map(|e| e.text).collect::<Vec<_>>().join(" ");
+    assert!(text.contains("Nothing here is ever deleted on a timer."));
+    assert_eq!(element(&rt, "privacy-network-fold").expanded, Some(false));
+    press(&mut rt, "how-it-works-privacy");
+    assert_eq!(element(&rt, "how-it-works-privacy").expanded, Some(false));
+    assert!(rt.find("retention-confirm").is_none());
+}
+
+#[test]
+fn trash_draws_the_receipt_its_mono_date_and_a_real_danger_button() {
+    // Source-derived: Screens.tsx:1040–1075,3754–3761; shell.css:6116–6153,686–708,16055–16059.
+    assert!(CSS.contains(".lc-trash__when {") && CSS.contains("text-overflow: ellipsis"));
+    let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    for dark in [false, true] {
+        for smoothing in [FontSmoothing::Off, FontSmoothing::On] {
+            let rt = fixture(dark, smoothing, |s| {
+                s.settings_panel.privacy.trash.held = Some(Ok(vec![fake_mission()]));
+            });
+            // shell.css:25628–25636: one surrounding section, not a filled conversation row.
+            assert!(CSS.contains("padding: 14px var(--lc-settings-box-pad)"));
+            let outer = element(&rt, "trash-section");
+            let row = element(&rt, "trash-row-mission_privacy");
+            near(outer.radius, 12.0);
+            near(row.rect[0] - outer.rect[0], 16.0);
+            assert!(outer.fill.a > 0.0);
+            assert_eq!(row.fill.a, 0.0);
+            assert_eq!(row.radius, 0.0);
+            let date = element(&rt, "trash-date-mission_privacy");
+            assert_eq!(date.text.as_deref(), Some("2026-11-08 16:24"));
+            near(date.rect[2], rune::text::advance("2026-11-08 16:24", type_::BODY.mono()).ceil());
+            let restore = element(&rt, "trash-restore-mission_privacy");
+            near(restore.rect[0] - (date.rect[0] + date.rect[2]), 12.0);
+            near(restore.rect[3], 30.0);
+            let empty = element(&rt, DELETE);
+            assert_eq!(empty.label.as_deref(), Some("Empty the trash"));
+            near(empty.border_width, 1.0);
+            let texts: Vec<_> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+            assert!(texts.contains(&"Keep the first words".to_owned()));
+            assert!(!texts.iter().any(|w| w.contains("not the second line")));
+            assert!(element(&rt, "trash-lede").text.unwrap().contains("a deletion you did not mean can be undone"));
+        }
+    }
+}
+
+struct TestDir(std::path::PathBuf);
+
+impl TestDir {
+    fn new() -> Self {
+        let unique = locust_core::native::uuid_v4().expect("temp fixture id");
+        let path = std::env::temp_dir().join(format!("locust-settings-trash-{unique}"));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    fn path(&self) -> &std::path::Path { &self.0 }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+}
+
+fn with_disk() -> (TestDir, std::path::PathBuf, Runtime<State>) {
+    let dir = TestDir::new();
+    let store = crate::store::Store::new(dir.path().join("native"), dir.path().join("electron")).unwrap();
+    let ledger = store.ledger_dir().unwrap();
+    let held = ledger.join(".trash/mission_privacy.jsonl");
+    std::fs::create_dir_all(held.parent().unwrap()).unwrap();
+    std::fs::write(&held, "{\"metadata\":{\"prompt\":\"Keep the first words\"}}\n").unwrap();
+    let rt = fixture(true, FontSmoothing::Off, move |s| {
+        s.data = Some(store);
+        s.settings_panel.privacy.trash.held = Some(Ok(vec![fake_mission()]));
+    });
+    (dir, held, rt)
+}
+
+#[test]
+fn trash_declines_the_second_click_of_one_pair_but_accepts_a_new_click() {
+    // Source-derived: Screens.tsx:1028–1032,1069–1070 (M34, no Electron renderer case pins it).
+    let (_dir, held, mut rt) = with_disk();
+    let point = rt.find("trash-empty").unwrap();
+    press_at(&mut rt, point);
+    assert_eq!(element(&rt, DELETE).label.as_deref(), Some("Delete 1 for good?"));
+    assert!(held.exists(), "the first decision only arms");
+    press_at(&mut rt, point);
+    assert_eq!(element(&rt, DELETE).label.as_deref(), Some("Delete 1 for good?"));
+    assert!(held.exists(), "the old click of this pair does not delete");
+    rt.frame(1.5);
+    press_at(&mut rt, point);
+    assert!(!held.exists(), "a separate decision really empties trash");
+    assert_eq!(element(&rt, "trash-message").text.as_deref(), Some("Deleted 1 for good."));
+}
+
+#[test]
+fn trash_requires_a_new_keyboard_press_after_arming() {
+    // Screens.tsx:1069 renders a button; keyboard activation has detail zero
+    // and is a different decision. Holding Return is not a second press.
+    let (_dir, held, mut rt) = with_disk();
+    press(&mut rt, "trash-empty");
+    let enter = KeyEvent { key: Key::Enter, mods: Default::default() };
+    rt.repeat_key(enter.clone());
+    rt.frame(0.0);
+    assert!(held.exists());
+    rt.key(enter);
+    rt.frame(0.0);
+    assert!(!held.exists());
+}
+
+#[test]
+fn trash_puts_back_only_the_marked_conversation_and_a_stale_press_does_nothing() {
+    // Source-derived: Screens.tsx:1013–1020,1054–1064.
+    let (_dir, held, mut rt) = with_disk();
+    let point = rt.find("trash-restore-mission_privacy").unwrap();
+    rt.state.settings_panel.page = Some(SettingsPageId::App);
+    press_at(&mut rt, point);
+    assert!(held.exists(), "old-frame Restore on another page must not touch disk");
+    rt.state.settings_panel.page = Some(SettingsPageId::Privacy);
+    press_at(&mut rt, point);
+    assert!(!held.exists());
+    assert!(held.parent().unwrap().parent().unwrap().join("mission_privacy.jsonl").exists());
+    assert_eq!(element(&rt, "trash-message").text.as_deref(), Some("Put back."));
+}
+
+#[test]
+fn trash_confirmation_refuses_a_replaced_entry_at_the_same_count_before_the_next_frame() {
+    for same_id in [false, true] {
+        let (_dir, held, mut rt) = with_disk();
+        press(&mut rt, "trash-empty");
+        rt.frame(1.5);
+        let old_confirmation = rt.find("trash-empty-confirm").unwrap();
+        let mut replacement = fake_mission();
+        replacement.deleted_at = "2026-11-09T16:24:00.000Z".into();
+        let replacement_file = if same_id {
+            held.clone()
+        } else {
+            replacement.mission_id = "mission_other".into();
+            let file = held.with_file_name("mission_other.jsonl");
+            std::fs::rename(&held, &file).unwrap();
+            file
+        };
+        std::fs::write(&replacement_file, "{\"metadata\":{\"prompt\":\"Replacement\"}}\n").unwrap();
+        rt.state.settings_panel.privacy.trash.held = Some(Ok(vec![replacement]));
+        press_at(&mut rt, old_confirmation);
+        assert!(replacement_file.exists(), "the stale confirmation cannot empty a different reading");
+        assert!(rt.state.settings_panel.privacy.trash.message.is_none());
+    }
+}
+
+#[test]
+fn trash_buttons_from_an_old_store_refuse_an_identical_row_in_the_replacement_store() {
+    for empty in [false, true] {
+        let (dir, original, mut rt) = with_disk();
+        let next = crate::store::Store::new(dir.path().join("other-native"), dir.path().join("other-electron")).unwrap();
+        let replacement = next.ledger_dir().unwrap().join(".trash/mission_privacy.jsonl");
+        std::fs::create_dir_all(replacement.parent().unwrap()).unwrap();
+        std::fs::copy(&original, &replacement).unwrap();
+        if empty {
+            press(&mut rt, "trash-empty");
+            rt.frame(1.5);
+        }
+        let key = if empty { "trash-empty-confirm" } else { "trash-restore-mission_privacy" };
+        let stale = rt.find(key).unwrap();
+        rt.state.data = Some(next);
+        press_at(&mut rt, stale);
+        assert!(replacement.exists(), "a press from the old profile cannot change the new profile");
+        assert!(original.exists());
+        assert!(rt.state.settings_panel.privacy.trash.message.is_none());
+    }
+}

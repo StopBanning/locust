@@ -5,7 +5,7 @@
 //! joins the project).
 
 use crate::look::controls::{Look, Tone, button, dialog, primary_button};
-use crate::{org, selected_conversation, Palette, State, TurnPick, LEDGER_TARGET, type_};
+use crate::{composer_mode_for, composer_pick_for, composer_target, page_shown, org, pick_composer_mode, pick_composer_model, Palette, State, TurnPick, LEDGER_TARGET, type_};
 use locust_core::groups::{is_valid_route, utf16_prefix, GroupRoute, MAX_GROUP_INSTRUCTIONS_LENGTH};
 use rune::{El, Shadow, TextEdit, TextStyle, col, el, row, text, text_input};
 
@@ -61,10 +61,9 @@ pub(super) fn close(s: &mut State) {
 
 /// The composer's current route (runtime, model, mode, account, effort) for `Use current`.
 pub(super) fn current_composer_route(s: &State) -> Option<GroupRoute> {
-    let teammate = selected_conversation(s)
-        .map(|(t, _)| t)
-        .or_else(|| s.teammates.get(s.selected))?;
-    let pick = s.picks.get(&teammate.id);
+    let target = composer_target(s);
+    let teammate = target.as_ref().map(|target| target.teammate).or_else(|| s.teammates.get(s.selected))?;
+    let pick = composer_pick_for(s, &teammate.id);
     let runtime = pick
         .and_then(|p| p.runtime.clone())
         .or_else(|| teammate.runtime.clone())?;
@@ -73,10 +72,7 @@ pub(super) fn current_composer_route(s: &State) -> Option<GroupRoute> {
         .filter(|m| !m.trim().is_empty())
         .or_else(|| teammate.model.clone().filter(|m| !m.trim().is_empty()))
         .unwrap_or_else(|| "account-default".into());
-    let mode = s
-        .composer_mode
-        .clone()
-        .unwrap_or_else(|| teammate.runs_in.clone());
+    let mode = composer_mode_for(s, page_shown(s)).unwrap_or(&teammate.runs_in).to_owned();
     let account = pick
         .and_then(|p| p.account.clone())
         .unwrap_or_else(|| teammate.account.clone());
@@ -92,12 +88,13 @@ pub(super) fn current_composer_route(s: &State) -> Option<GroupRoute> {
 }
 
 pub(super) fn seed_route_from_group(s: &mut State, route: &GroupRoute) {
-    let target = selected_conversation(s)
-        .map(|(t, _)| t.id.clone())
+    let target = composer_target(s)
+        .map(|target| target.teammate.id.clone())
         .or_else(|| s.teammates.get(s.selected).map(|t| t.id.clone()))
         .unwrap_or_else(|| LEDGER_TARGET.to_owned());
-    s.picks.insert(
-        target,
+    pick_composer_model(
+        s,
+        &target,
         TurnPick {
             model: route.model.clone(),
             effort: route.effort.clone(),
@@ -105,7 +102,7 @@ pub(super) fn seed_route_from_group(s: &mut State, route: &GroupRoute) {
             account: route.account.clone().map(Some),
         },
     );
-    s.composer_mode = Some(route.mode.clone());
+    pick_composer_mode(s, route.mode.clone());
 }
 
 /// `GroupSettingsDialog.tsx` `routeLabel`: the route in the composer chip's own names (`routeChrome` over

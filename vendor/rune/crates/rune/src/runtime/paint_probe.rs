@@ -71,6 +71,16 @@ impl<S: 'static> Runtime<S> {
         }
         out
     }
+
+    /// The fill the element keyed `key` paints this frame: its own fill with its hover and press
+    /// overlays laid over it as far as each has come, faded by its own and its ancestors' layer
+    /// opacity. `None` when nothing presented has that key. What a test reads to see an
+    /// [`El::press`] or [`El::hover`] colour, which [`ElementInfo::fill`] leaves out.
+    pub fn painted_fill(&self, key: &str) -> Option<Color> {
+        let n = self.nodes.iter().find(|n| n.key.as_deref() == Some(key))?;
+        let path = n.path.clone();
+        self.paints().into_iter().find(|((p, leaving), _)| !leaving && *p == path).map(|(_, paint)| paint.colors[C_FILL])
+    }
 }
 
 fn unpremul([r, g, b, a]: [f32; 4]) -> Color {

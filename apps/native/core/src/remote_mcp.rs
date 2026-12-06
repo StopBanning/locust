@@ -185,12 +185,27 @@ impl RemoteMcpState {
     }
 }
 
+pub const OTHER_LOCUST: &str = "Another Locust already answers here";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum McpOpening {
+    Accepted,
+    Unreachable,
+    Occupied,
+}
+
 /// The relay, behind a trait: tests bring a fake, and the real transport comes later (see [`StubMcpRelay`]).
 pub trait McpRelay: Send + Sync {
     /// Where apps connect, while From anywhere is on: `None` otherwise.
     fn address(&self) -> Option<String>;
     /// The relay is told it may take apps, or no longer. `false` when it could not be reached.
     fn open(&self, on: bool) -> bool;
+    /// The live relay can refuse because someone already holds the room.
+    fn opening(&self, on: bool) -> McpOpening {
+        if self.open(on) { McpOpening::Accepted } else { McpOpening::Unreachable }
+    }
+    /// The relay can refuse the authenticated PC connection, before it accepts MCP commands.
+    fn occupied(&self) -> bool { false }
     /// The relay is told the apps' live keys, by hash, with when each runs out (30 Nov 2026, Electron's `share`): it
     /// answers an app's hello for these only while this computer is off, so Remove, a renewal or Off ends that at once.
     /// `keys` is `[{"h": <hash>, "until": <ms>}]`. Never blocks the caller on the relay.
@@ -240,6 +255,9 @@ pub struct Options {
     pub version: String,
     /// How long a sign-in card waits for the person (ASKING_MS; shorter in tests).
     pub asking_wait: Duration,
+    /// Which computer this is, as an app is told it (`computer_label`): with Locust on two computers, each is a
+    /// connector of its own (remote-mcp.ts:146 on Electron main, 3dd0bca). None says nothing of it.
+    pub computer: Arc<dyn Fn() -> Option<String> + Send + Sync>,
 }
 
 impl Options {
@@ -252,10 +270,49 @@ impl Options {
             changed: Arc::new(|_| {}),
             asked: Arc::new(|_| {}),
             now: Arc::new(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)),
-            version: "1".into(),
+            version: crate::build_info::version().into(),
             asking_wait: Duration::from_millis(ASKING_MS as u64),
+            // index.ts:10744 on Electron main: computerLabel(hostname(), process.platform).
+            computer: Arc::new(|| Some(computer_label(&crate::build_info::host_name().unwrap_or_default(), this_platform()))),
         }
     }
+}
+
+/// This computer's kind in Node's words (process.platform), for `computer_label`.
+fn this_platform() -> &'static str {
+    match std::env::consts::OS {
+        "macos" => "darwin",
+        "windows" => "win32",
+        other => other,
+    }
+}
+
+/// The computer's name as its owner knows it: the host name without its network domain, and Mac, Windows or Linux
+/// (remote-mcp.ts:119-124 `computerLabel` on Electron main, 3dd0bca).
+pub fn computer_label(host: &str, platform: &str) -> String {
+    let bare = crate::invariants::regex(r"(?i)\.(local|lan|home|localdomain)$").replace(host, "");
+    let name: String = bare.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '_' | '\'' | '-')).collect();
+    let name: String = name.trim().chars().take(60).collect();
+    let kind = match platform {
+        "darwin" => Some("Mac"),
+        "win32" => Some("Windows"),
+        "linux" => Some("Linux"),
+        _ => None,
+    };
+    match (name.is_empty(), kind) {
+        (true, None) => "this computer".into(),
+        (true, Some(kind)) => format!("this {kind}"),
+        (false, None) => name,
+        (false, Some(kind)) => format!("{name} ({kind})"),
+    }
+}
+
+/// What an app is told of the computer it reached (remote-mcp.ts:114-116 `onComputer`).
+fn on_computer(computer: &str) -> String {
+    format!(
+        "This is Locust on {computer}. Its teammates work in folders on that computer only. When the person has Locust on more \
+         than one computer, each is a connector of its own: use the one on the computer they name, and say which one you used."
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -336,6 +393,7 @@ struct Asking {
 
 struct Inner {
     enabled: bool,
+    occupied: bool,
     grants: Vec<Grant>,
     message: Option<String>,
     codes: Vec<Code>,
@@ -397,7 +455,7 @@ impl RemoteMcp {
     pub fn new(options: Options) -> Self {
         Self {
             options,
-            inner: Mutex::new(Inner { enabled: false, grants: Vec::new(), message: None, codes: Vec::new(), asking: Vec::new(), used_due: None }),
+            inner: Mutex::new(Inner { enabled: false, occupied: false, grants: Vec::new(), message: None, codes: Vec::new(), asking: Vec::new(), used_due: None }),
             relay_transition: Mutex::new(()),
             writing: Mutex::new(()),
         }
@@ -410,12 +468,18 @@ impl RemoteMcp {
         (self.options.now)()
     }
 
+    fn occupied(&self, inner: &Inner) -> bool {
+        inner.occupied || self.options.relay.occupied()
+    }
+
     fn state_of(&self, inner: &Inner) -> RemoteMcpState {
+        let occupied = self.occupied(inner);
+        let enabled = inner.enabled && !occupied;
         let address = self.options.relay.address();
         let now = self.now();
         RemoteMcpState {
-            enabled: inner.enabled,
-            address: if inner.enabled { address } else { None },
+            enabled,
+            address: if enabled { address } else { None },
             apps: inner
                 .grants
                 .iter()
@@ -424,10 +488,10 @@ impl RemoteMcp {
             asking: inner
                 .asking
                 .iter()
-                .filter(|a| a.until > now)
+                .filter(|a| !occupied && a.until > now)
                 .map(|a| RemoteMcpAsking { request: a.request.clone(), name: a.name.clone(), host: a.host.clone(), match_digits: a.match_digits.clone(), until: a.until })
                 .collect(),
-            message: inner.message.clone(),
+            message: if occupied { Some(OTHER_LOCUST.into()) } else { inner.message.clone() },
         }
     }
     /// What the settings are now, without the due write: the window reads them through `look`.
@@ -513,7 +577,7 @@ impl RemoteMcp {
             }
             return reply(403, json!({"error": "denied"}));
         };
-        if !allowed || !self.lock().enabled {
+        if !allowed || { let inner = self.lock(); !inner.enabled || self.occupied(&inner) } {
             return reply(403, json!({"error": "denied"}));
         }
         let Ok(code) = random_base64url(32) else { return reply(500, json!({"error": "server_error"})) };
@@ -682,10 +746,27 @@ impl RemoteMcp {
         match method {
             "initialize" => {
                 let asked = PROTOCOLS.iter().find(|one| params.get("protocolVersion").and_then(Value::as_str) == Some(**one)).unwrap_or(&PROTOCOLS[0]);
-                self.rpc(id, json!({"protocolVersion": asked, "capabilities": {"tools": {}}, "serverInfo": {"name": "locust", "version": self.options.version}}))
+                // Which computer it reached, in its title and its instructions (remote-mcp.ts:299-300). The title keeps this
+                // app's own "Locust Native (preview)" name (the_remote_hello_names_the_native_preview_machine_and_build).
+                match (self.options.computer)() {
+                    Some(computer) => self.rpc(id, json!({"protocolVersion": asked, "capabilities": {"tools": {}}, "serverInfo": crate::build_info::mcp_server_info_on("locust", &self.options.version, &computer), "instructions": on_computer(&computer)})),
+                    None => self.rpc(id, json!({"protocolVersion": asked, "capabilities": {"tools": {}}, "serverInfo": crate::build_info::mcp_server_info("locust", &self.options.version)})),
+                }
             }
             "ping" => self.rpc(id, json!({})),
-            "tools/list" => self.rpc(id, json!({"tools": remote_mcp_tools()})),
+            // Every tool says which computer it reaches (remote-mcp.ts:308), so two computers' tools can be told apart.
+            "tools/list" => {
+                let mut tools = remote_mcp_tools();
+                if let Some(computer) = (self.options.computer)()
+                    && let Some(all) = tools.as_array_mut()
+                {
+                    for tool in all {
+                        let said = tool["description"].as_str().unwrap_or_default().to_owned();
+                        tool["description"] = json!(format!("{said} (Locust on {computer}.)"));
+                    }
+                }
+                self.rpc(id, json!({"tools": tools}))
+            }
             "tools/call" => {
                 let tools = remote_mcp_tools();
                 let wanted = params.get("name").and_then(Value::as_str);
@@ -719,10 +800,41 @@ impl RemoteMcp {
 
     /// The relay is told again, as the PC connects: it answers apps only while this says so.
     pub fn sync(&self) {
-        let _transition = self.relay_transition.lock().unwrap_or_else(|p| p.into_inner());
-        let enabled = self.lock().enabled;
-        self.options.relay.open(enabled);
-        self.share_keys();
+        let transition = self.relay_transition.lock().unwrap_or_else(|p| p.into_inner());
+        let (enabled, locally_occupied) = {
+            let inner = self.lock();
+            (inner.enabled, inner.occupied)
+        };
+        // Off on the refused app must not send Off to the answering app.
+        if !enabled && locally_occupied {
+            return;
+        }
+        let answer = self.options.relay.opening(enabled);
+        let (changed, waiting) = {
+            let mut inner = self.lock();
+            let before = inner.occupied;
+            let mut waiting = Vec::new();
+            match answer {
+                McpOpening::Occupied => {
+                    inner.occupied = enabled;
+                    inner.codes.clear();
+                    waiting.extend(inner.asking.drain(..).map(|a| a.decision));
+                }
+                McpOpening::Accepted => inner.occupied = false,
+                McpOpening::Unreachable => {}
+            }
+            (before != inner.occupied, waiting)
+        };
+        for decision in waiting {
+            settle(&decision, false);
+        }
+        if answer == McpOpening::Accepted {
+            self.share_keys();
+        }
+        drop(transition);
+        if changed {
+            self.tell();
+        }
     }
 
     /// The relay's list of live keys: told after every change, and on every line to it (`sync`).
@@ -730,6 +842,9 @@ impl RemoteMcp {
         let now = self.now();
         let keys: Vec<Value> = {
             let inner = self.lock();
+            if self.occupied(&inner) {
+                return; // Never replace the answering Locust's hello keys.
+            }
             if !inner.enabled {
                 Vec::new()
             } else {
@@ -750,15 +865,28 @@ impl RemoteMcp {
                 self.lock().message = Some(refused);
                 return self.settings();
             }
+            if self.options.relay.occupied() {
+                return self.settings();
+            }
             if self.options.relay.address().is_none() {
                 self.lock().message = Some(NEEDS_FROM_ANYWHERE.into());
                 return self.settings();
             }
-            if !self.options.relay.open(true) {
-                self.lock().message = Some(RELAY_UNREACHED.into());
-                return self.settings();
+            match self.options.relay.opening(true) {
+                McpOpening::Occupied => {
+                    self.lock().occupied = true;
+                    return self.settings();
+                }
+                McpOpening::Unreachable => {
+                    self.lock().message = Some(RELAY_UNREACHED.into());
+                    return self.settings();
+                }
+                McpOpening::Accepted => {
+                    let mut inner = self.lock();
+                    inner.occupied = false;
+                    inner.enabled = true;
+                }
             }
-            self.lock().enabled = true;
         } else {
             // Off takes every app's keys away, here and at the relay.
             let waiting: Vec<Decision> = {
@@ -772,7 +900,9 @@ impl RemoteMcp {
             for decision in waiting {
                 settle(&decision, false);
             }
-            self.options.relay.open(false);
+            if !self.occupied(&self.lock()) {
+                self.options.relay.open(false);
+            }
         }
         if self.persist().is_err() {
             self.lock().message = Some(NOT_SAVED.into());
@@ -798,7 +928,7 @@ impl RemoteMcp {
     pub fn answer_sign_in(&self, request: &str, allow: bool) -> RemoteMcpState {
         let one = {
             let mut inner = self.lock();
-            let enabled = inner.enabled;
+            let enabled = inner.enabled && !self.occupied(&inner);
             inner.asking.iter().position(|a| a.request == request).map(|at| (inner.asking.remove(at).decision, enabled))
         };
         if let Some((decision, enabled)) = one {
@@ -810,6 +940,9 @@ impl RemoteMcp {
 
     /// An app's request the relay passed on. A connect waits here for the person's answer on the card.
     pub fn answer(&self, asked: &RemoteMcpAsk) -> RemoteMcpReply {
+        if self.occupied(&self.lock()) {
+            return reply(503, json!({"error": "mcp-already-open"}));
+        }
         match asked.kind {
             AskKind::Connect => self.connect(&asked.body),
             AskKind::Token => self.token(&asked.body),

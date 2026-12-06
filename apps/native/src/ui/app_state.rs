@@ -193,6 +193,7 @@ impl ModelCatalogues {
 }
 
 pub(super) struct State {
+    pub(super) page: crate::pages::Page,
     pub(super) window_fallback: crate::window_fallback::Boundary,
     pub(super) scout: crate::scout_cards::Panel,
     pub(super) background_runs: crate::background_runs::Panel,
@@ -212,6 +213,8 @@ pub(super) struct State {
     pub(super) turn_undo_job: Latest<crate::turn_undo::Answer>,
     /// The tagged teammates' runs, started off the window's thread (`tag_send`).
     pub(super) tag_job: Latest<locust_core::tagging::Tagged>,
+    pub(super) next_steps_starting: bool,
+    pub(super) next_steps_job: Latest<crate::next_steps::StartAllAnswer>,
     pub(super) commit: crate::commit_panel::Panel,
     pub(super) commit_read_job: Latest<crate::commit_panel::ReadAnswer>,
     pub(super) commit_job: Latest<crate::commit_panel::CommitAnswer>,
@@ -256,6 +259,9 @@ pub(super) struct State {
     pub(super) picker_reset_wake: Option<(i64, std::time::Instant)>,
     /// The pointer is on the model chip.
     pub(super) chip_hover: bool,
+    pub(super) mode_chip_hover: bool,
+    pub(super) folder_chip_hover: bool,
+    pub(super) chat_mode_chip_hover: bool,
     pub(super) hover: crate::hover::HoverState,
     /// The conversation whose run the person stopped from this window.
     pub(super) stopped_by_you: Option<String>,
@@ -301,7 +307,6 @@ pub(super) struct State {
     pub(super) claude_app_job: Latest<crate::claude_app_card::Answer>,
     pub(super) review_job: Latest<crate::review_changes::Answer>,
     pub(super) selection_ask: Option<crate::side_chat::SelectionAskState>,
-    pub(super) recent_hover: Option<String>,
     pub(super) people_panel: crate::people_panel::Panel,
     /// The Conversations screen (Ctrl 1).
     pub(super) missions: crate::missions_screen::Screen,
@@ -335,6 +340,8 @@ pub(super) struct State {
     /// A tracker status in a reply being changed: its strip of other statuses is open (reply_actions::StatusChange).
     pub(super) status_change: Option<crate::reply_actions::StatusChange>,
     pub(super) picks: HashMap<String, TurnPick>,
+    pub(super) page_picks: HashMap<(crate::pages::Page, String), TurnPick>,
+    pub(super) page_modes: HashMap<crate::pages::Page, String>,
     pub(super) models: ModelCatalogues,
     pub(super) limited_runtimes: HashMap<String, String>,
     pub(super) model_menu: Option<String>,
@@ -375,6 +382,8 @@ pub(super) struct State {
     /// The window's clock at its last poll, in seconds (the `now` Rune hands poll), taken to the start of its step
     /// (`working_shimmer::on_step`): where a working row's band and the live word's sweep stand.
     pub(crate) frame_clock: f64,
+    /// Frozen wall time for made-up live scenes; real turns always use the window's live clock.
+    pub(super) scene_live_now_ms: Option<i64>,
     /// The band's and the sweep's next step this window has a wake for (`working_shimmer::next_step_wake`).
     pub(crate) band_wake: Option<i64>,
     /// The minute an open conversation's started label has a wake for (`ledger_tick`, `working_shimmer::next_grid_wake`).
@@ -399,6 +408,8 @@ pub(super) struct State {
     pub(super) status_tone: StatusTone,
     pub(super) load_error: Option<String>,
     pub(super) flight: Option<Flight>,
+    /// Per-press correlator, until the send receipt gives this window the mission id.
+    pub(super) window_send_id: Option<String>,
     pub(super) demo: bool,
     // None follows the system; snapshot scenes explicitly choose an appearance.
     pub(super) appearance: Option<bool>,
@@ -412,6 +423,10 @@ pub(super) struct State {
     pub(super) bot_stage: crate::look::bot_stage::BotStage,
     /// Last observed system reduced-motion setting from `Cx::is_reduced_motion()`.
     pub(super) reduced_motion: std::cell::Cell<bool>,
+    /// The pointer is on the send button: its metal flows (MetalSend.tsx `awake`; still at rest).
+    pub(super) send_metal_awake: bool,
+    /// Keyboard or pointer focus is on Send (MetalSend's `focused`).
+    pub(super) send_metal_focused: bool,
     /// The icon gallery scene (look::gallery::icons_view).
     pub(super) icon_gallery: bool,
     pub(super) activity_open: HashMap<String, bool>,
@@ -426,6 +441,9 @@ pub(super) struct State {
     pub(super) ledger_summaries: HashMap<String, ledger::Summary>,
     pub(super) ledger_available: bool,
     pub(super) ledger: Option<LedgerPane>,
+    /// Conversations shown earlier and left, newest last, so opening one again draws it at once while its reader
+    /// catches up: Electron keeps every run it has drawn in `runs` (App.tsx openMission), never reading it again.
+    pub(super) parked_ledgers: Vec<LedgerPane>,
     pub(super) ledger_job: Latest<LedgerAnswer>,
     pub(super) calls: crate::call_words::ThreadCalls,
     pub(super) voice: crate::voice_panel::Panel,
@@ -447,9 +465,20 @@ pub(super) struct State {
     pub(super) queue_rows: Vec<composer::QueuedRow>,
     pub(super) queue_error: Option<String>,
     pub(super) queue_send_now: Option<String>,
+    /// A queued message given to the running turn by Send now, and the rows it took off the queue: put back as they
+    /// were if the run did not take it (App.tsx@3dd0bca:11202-11216).
+    pub(super) steering: Latest<(Vec<composer::QueuedRow>, locust_core::mid_turn::Given)>,
+    /// What apps queued behind working turns (app_queue.rs), as the file last read.
+    pub(super) app_queued: Vec<locust_core::app_queue::Row>,
+    pub(super) app_queue_job: Latest<Result<Vec<locust_core::app_queue::Row>, String>>,
+    pub(super) app_queue_read: Option<std::time::Instant>,
     /// The queued row the queue just sent, until its send lands: refused as busy, it goes back in line (retried_after_busy).
     pub(super) queue_in_flight: Option<composer::QueuedRow>,
     pub(super) composer_note: Option<String>,
+    /// A choice sent from a decision card, until its send lands (App.tsx:10700-10705).
+    pub(super) decision_press: Option<crate::decision_card::DecisionPress>,
+    /// Why a choice on that card was not sent, for that card only (App.tsx `answerRefusal`).
+    pub(super) decision_refusal: Option<(crate::decision_card::DecisionSource, String)>,
     pub(super) slash_at: usize,
     pub(super) at_at: usize,
     pub(super) at_dismissed: Option<String>,
@@ -553,7 +582,6 @@ pub(super) struct State {
     pub(super) instructions_card: crate::instructions_card::InstructionsCardState,
     pub(super) tune_card: Option<crate::tune_teammate::TuneCardState>,
     pub(super) compare: crate::compare_view::CompareState,
-    pub(super) benchmarks_open: bool,
     pub(super) rooms: crate::room_screen::RoomsState,
     pub(super) workroom_messages: HashMap<String, locust_core::workroom::Message>,
     /// Handoffs heard from the workroom, held for their moment (`handoff_glances.rs`).
@@ -609,7 +637,7 @@ impl Default for State {
         Self {
             window_fallback: Default::default(),
             engine: None,
-            recent_hover: None,
+            page: crate::pages::Page::Conversation,
             routines: crate::routines_panel::Panel::default(),
             people_panel: crate::people_panel::Panel::default(),
             missions: crate::missions_screen::Screen::default(),
@@ -638,6 +666,8 @@ impl Default for State {
             turn_undo: crate::turn_undo::Panel::default(),
             turn_undo_job: Latest::default(),
             tag_job: Latest::default(),
+            next_steps_starting: false,
+            next_steps_job: Latest::default(),
             commit: crate::commit_panel::Panel::default(),
             commit_read_job: Latest::default(),
             commit_job: Latest::default(),
@@ -669,6 +699,9 @@ impl Default for State {
             picker_usage_job: Latest::default(),
             picker_reset_wake: None,
             chip_hover: false,
+            mode_chip_hover: false,
+            folder_chip_hover: false,
+            chat_mode_chip_hover: false,
             hover: Default::default(),
             stopped_by_you: None,
             ledger_restored: true,
@@ -706,6 +739,8 @@ impl Default for State {
             draft: TextEdit::new(""),
             status_change: None,
             picks: HashMap::new(),
+            page_picks: HashMap::new(),
+            page_modes: HashMap::new(),
             models: ModelCatalogues::default(),
             limited_runtimes: HashMap::new(),
             model_menu: None,
@@ -730,6 +765,7 @@ impl Default for State {
             finishes_due: None,
             seen_live: Vec::new(),
             frame_clock: 0.0,
+            scene_live_now_ms: None,
             band_wake: None,
             minute_wake: None,
             composer_mode: None,
@@ -749,6 +785,7 @@ impl Default for State {
             status_tone: StatusTone::Muted,
             load_error: None,
             flight: None,
+            window_send_id: None,
             demo: false,
             appearance: None,
             mac_glass: false,
@@ -756,6 +793,8 @@ impl Default for State {
             looks: std::collections::HashMap::new(),
             bot_stage: crate::look::bot_stage::BotStage::default(),
             reduced_motion: std::cell::Cell::new(false),
+            send_metal_awake: false,
+            send_metal_focused: false,
             icon_gallery: false,
             activity_open: HashMap::new(),
             recent: Vec::new(),
@@ -769,6 +808,7 @@ impl Default for State {
             recent_route_keys: Vec::new(),
             ledger_available: false,
             ledger: None,
+            parked_ledgers: Vec::new(),
             ledger_job: Latest::default(),
             calls: crate::call_words::ThreadCalls::default(),
             voice: crate::voice_panel::Panel::live(),
@@ -787,8 +827,14 @@ impl Default for State {
             queue_rows: Vec::new(),
             queue_error: None,
             queue_send_now: None,
+            steering: Latest::default(),
+            app_queued: Vec::new(),
+            app_queue_job: Latest::default(),
+            app_queue_read: None,
             queue_in_flight: None,
             composer_note: None,
+            decision_press: None,
+            decision_refusal: None,
             slash_at: 0,
             at_at: 0,
             at_dismissed: None,
@@ -863,7 +909,6 @@ impl Default for State {
             instructions_card: crate::instructions_card::InstructionsCardState::default(),
             tune_card: None,
             compare: crate::compare_view::CompareState::default(),
-            benchmarks_open: false,
             rooms: crate::room_screen::RoomsState::new(),
             workroom_messages: HashMap::new(),
             handoff_glances: Default::default(),

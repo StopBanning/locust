@@ -408,7 +408,7 @@ fn home_holds_still_at_every_height_once_it_has_measured() {
 
 /// Home inside the whole window, beside the sidebar and under the title bar, as a person sees it.
 fn in_window(mut s: State, size: (f32, f32)) -> rune::Runtime<State> {
-    s.home.home_open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Home);
     let mut rt = rune::Runtime::new(s, crate::view, size, rune::Env::new(true, 1.0));
     for _ in 0..16 {
         rt.frame(0.25);

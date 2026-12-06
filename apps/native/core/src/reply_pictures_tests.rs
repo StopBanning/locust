@@ -4,8 +4,11 @@ const PNG: &str = "file:///Users/locust/work/locust-wt/style-anything-logos/expe
 
 #[test]
 fn a_link_names_the_path_of_a_local_picture_and_nothing_else() {
+    // case: turns a link into the path of a local picture, and nothing else
+    // a-reply-shows-the-pictures-it-links.test.tsx:32-42 on Electron main (3dd0bca).
     assert_eq!(local_image_path(PNG).as_deref(), Some("/Users/locust/work/locust-wt/style-anything-logos/experiments/retro-logos/rounds/lineup-2.png"));
     assert_eq!(local_image_path("file://localhost/tmp/My%20Shot.PNG").as_deref(), Some("/tmp/My Shot.PNG"));
+    assert_eq!(local_image_path("file:///C:/work/shot.jpg").as_deref(), Some("C:/work/shot.jpg"));
     assert_eq!(local_image_path("rounds/round-4.png").as_deref(), Some("rounds/round-4.png"));
     assert_eq!(local_image_path("/abs/round-5.webp").as_deref(), Some("/abs/round-5.webp"));
     assert_eq!(local_image_path("C:\\work\\shot.gif").as_deref(), Some("C:\\work\\shot.gif"));
@@ -20,6 +23,8 @@ fn a_link_names_the_path_of_a_local_picture_and_nothing_else() {
         "file:///tmp/a.svg",
         "file:///tmp/notes.md",
         "file:///tmp/a.png?x=1",
+        "file:///tmp/%E0%A4%A.png",
+        "file:///tmp/%A.png",
         "chart.png?x=1",
         "",
     ] {
@@ -29,6 +34,7 @@ fn a_link_names_the_path_of_a_local_picture_and_nothing_else() {
 
 #[test]
 fn a_reply_names_each_linked_local_picture_once_in_order_never_in_code_or_an_image_span() {
+    // case: finds each linked local picture once, in order, and never one in code or an image span
     let body = [
         &format!("Lineup: [lineup-2.png]({PNG})"),
         "- **Round:** [round 4](rounds/round-4.png) and again [same](rounds/round-4.png)",

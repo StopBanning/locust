@@ -175,6 +175,7 @@ pub(super) fn prompt_rail_motion(reduced: bool) -> RailMotion {
 pub(super) struct PromptRailState {
     pub viewport_rect: [f32; 4],
     pub column_rect: [f32; 4],
+    pub(super) live_plan_rect: Option<(String, [f32; 4])>,
     pub tops: Vec<f32>,
     pub current: usize,
     pub hovered: Option<usize>,
@@ -186,6 +187,7 @@ pub(super) struct PromptRailState {
 impl PromptRailState {
     pub fn reset(&mut self) {
         self.tops.clear();
+        self.live_plan_rect = None;
         self.current = 0;
         self.hovered = None;
         self.hit_key = None;

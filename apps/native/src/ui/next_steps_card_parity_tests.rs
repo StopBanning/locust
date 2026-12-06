@@ -1,7 +1,7 @@
 use super::*;
 use rune::{Env, Runtime};
 
-// Native part of the cards case: Start all is not supported (one active turn).
+// The finished reply draws each card; putting one away leaves the other available.
 #[test]
 fn a_finished_reply_draws_each_suggested_task_and_puts_away_only_the_pressed_one() {
     let mut s = State::default();

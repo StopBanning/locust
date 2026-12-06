@@ -241,18 +241,18 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     } else if let Some(setup) = &card.setup {
         for (i, section) in setup_sections(setup, &card.name, &card.runtime_display).into_iter().enumerate() {
             // .lc-fieldlabel and .lc-dialog__note with .lc-setup__title/section overrides, shell.css:10815–10819,
-            // 11248–11254,25080–25082. Rune has no CSS pretty wrapping; facts use word-anywhere wrapping.
+            // 11248–11254,25080–25082. Pretty applies to the note, not to the fact value (25087).
             let key = format!("setup-facts-{i}");
             body = body.child(
                 col().w_full().gap(l.t.px("space-2")).role("group").label(section.title.clone())
                     .child(text(section.title).font(l.ty.body.mono()).color(l.c("text-secondary")))
-                    .child(text(section.note).font(note_style).color(l.c("text-muted")).wrap())
+                    .child(text(section.note).key(format!("setup-note-{i}")).font(note_style).color(l.c("text-muted")).pretty_lines())
                     .child(facts(&l, &key, section.rows.into_iter().map(|r| (r.label, r.value)))),
             );
         }
     } else {
         body = body.child(text(format!("Reading what shapes {}’s turns…", card.name))
-            .key("setup-reading").role("status").font(note_style).color(l.c("text-muted")).wrap());
+            .key("setup-reading").role("status").font(note_style).color(l.c("text-muted")).pretty_lines());
     }
 
     let header_opening = card.opening.clone();

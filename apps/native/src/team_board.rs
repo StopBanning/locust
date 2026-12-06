@@ -173,7 +173,7 @@ mod surface_tests {
                 mate.busy = false;
             }
             s.people_panel.team = serde_json::json!({"teammates": s.teammates.iter().map(|m| serde_json::json!({"teammateId":m.id,"name":m.name,"role":m.role,"route":{"runtime":m.runtime}})).collect::<Vec<_>>()});
-            s.people_panel.open = true;
+            crate::pages::show(&mut s, crate::pages::Page::Team);
             s.people_panel.tab = 0;
             // A live teammate belongs under Working on both real surfaces.
             s.teammates[0].busy = true;
@@ -185,7 +185,7 @@ mod surface_tests {
                 mate.busy = false;
             }
             s.people_panel.team = serde_json::json!({"teammates": s.teammates.iter().map(|m| serde_json::json!({"teammateId":m.id,"name":m.name,"role":m.role,"route":{"runtime":m.runtime}})).collect::<Vec<_>>()});
-            s.people_panel.open = true;
+            crate::pages::show(&mut s, crate::pages::Page::Team);
             s.people_panel.tab = 0;
             let shown = draw(s, home);
             assert!(
@@ -236,7 +236,7 @@ mod team_is_a_board_tests {
             m.busy = false;
         }
         s.people_panel.team = serde_json::json!({"teammates":s.teammates.iter().map(|m|serde_json::json!({"teammateId":m.id,"name":m.name,"role":m.role,"route":{"runtime":m.runtime}})).collect::<Vec<_>>(),"missionOwners":{"done":"tm_done"}});
-        s.people_panel.open = true;
+        crate::pages::show(&mut s, crate::pages::Page::Team);
         s.people_panel.tab = 0;
         s
     }
@@ -340,9 +340,15 @@ mod team_is_a_board_tests {
         settle(&mut rt);
         assert!(rt.state.home.teammates_unseen.is_empty());
         rt.update(|s, _| {
-            s.home.home_open = false;
-            s.home.board_open = false;
-            s.home.boot_open = false;
+            if crate::pages::is(s, crate::pages::Page::Home) {
+                crate::pages::show(s, crate::pages::Page::Conversation);
+            }
+            if crate::pages::is(s, crate::pages::Page::Board) {
+                crate::pages::show(s, crate::pages::Page::Conversation);
+            }
+            if crate::pages::is(s, crate::pages::Page::Boot) {
+                crate::pages::show(s, crate::pages::Page::Conversation);
+            }
             s.home.to_look_at.clear();
             s.conversations
                 .entry(id.clone())
@@ -386,16 +392,18 @@ mod team_is_a_board_tests {
         s.live_turns.insert("live".into());
         let mut rt = runtime(s);
         let dot = card(&rt, "team-recent-live");
-        assert_eq!(dot.label.as_deref(), Some("Running"));
+        // Screens.tsx:837 draws the dot as a bare span: it says nothing of its own; its tone carries the state.
+        assert_eq!(dot.label, None);
         // Screens.tsx:837, status.ts:494 and shell.css:19011–19013 use primary ink for the live dot.
         assert_eq!(dot.fill, crate::look::controls::Look::new(true).c("text-primary"));
         rt.update(|s, _| {
             s.live_turns.clear();
         });
         settle(&mut rt);
-        assert_eq!(
-            card(&rt, "team-recent-live").label.as_deref(),
-            Some("Interrupted")
+        assert_ne!(
+            card(&rt, "team-recent-live").fill,
+            crate::look::controls::Look::new(true).c("text-primary"),
+            "once the turn ends the record's interrupted tone comes back"
         );
     }
 }

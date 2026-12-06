@@ -106,8 +106,12 @@ pub(super) fn reveal_handed_file(s: &mut State, scope: &str, path: &str) {
     s.handed_file_refusal = crate::file_menu::reveal_path(&resolved).err().map(|err| (scope.to_owned(), err));
 }
 
-/// How much of a handed file's path its pill keeps when the reply is narrow; the note gives way first.
-const PATH_KEPT: f32 = 96.0;
+// Electron shell.css:1198–1202,1285–1292,1306–1317.
+const INLINE_NOTE_ABOVE: f32 = 520.0;
+const PATH_MIN_CH: f32 = 6.0;
+const PATH_MAX: f32 = 320.0;
+const NOTE_MAX: f32 = 260.0;
+const NOTE_SHRINK: f32 = 1000.0;
 
 pub(super) fn view(
     s: &State,
@@ -126,7 +130,13 @@ pub(super) fn view(
         // Beside the browser the reply is ~418px wide (the-thread-beside-the-browser-keeps-its-parts-whole, 0.867): a
         // file and its buttons wrap to a line of their own, the pill gives way inside the reply, its note before its
         // path, and Copy and Save a copy stay whole.
-        let mut pills = row().w_full().gap(8.0).flex_wrap();
+        let container_key = format!("handed-files-width-{scope}");
+        let show_notes = rune::memo::layout_with(&container_key, |rect| rect[2] > INLINE_NOTE_ABOVE).unwrap_or(false);
+        let mut pills = row().key(container_key).w_full().gap(l.t.px("space-2")).mt(l.t.px("space-2")).flex_wrap();
+        // The plain HTML button inherits the unitless leading (shell.css:29; tokens.css:570).
+        let label = crate::look::type_::SIDEBAR_MONO_CAPTION;
+        let name_style = label.lh(label.size * 1.55);
+        let min_name = rune::text::advance("0", name_style) * PATH_MIN_CH;
         for (idx, file) in files.iter().enumerate() {
             let display_path = if protocol_tags::is_whole_path(&file.path) {
                 file.path
@@ -137,27 +147,30 @@ pub(super) fn view(
             } else {
                 file.path.clone()
             };
+            // shell.css:1243–1256,1267–1277. The icon controls consume fixed space inside the
+            // same pill, not the width of their English labels. Only the open side gives way.
             let mut inner = row()
-                .gap(6.0)
+                .gap(l.t.px("space-2"))
                 .center_y()
-                .child(rune::icon(&crate::look::icons::FILE, 12.0).color(l.c("text-secondary")))
+                .child(rune::icon(&crate::look::icons::FILE, 12.0).color(l.c("text-muted")))
                 .child(
                     text(display_path)
-                        .font(l.ty.label)
-                        .color(l.c("text-primary"))
-                        .shrink()
-                        .truncate()
-                        .min_w(PATH_KEPT),
-                );
-            if let Some(note) = &file.note {
-                // Electron's note is `flex: 0 1000 auto`: it goes before the path does. Rune has no shrink weight, so
-                // the path keeps PATH_KEPT and the note takes the rest of the cut.
-                inner = inner.child(
-                    text(note.clone())
-                        .font(l.ty.label)
+                        .font(name_style)
                         .color(l.c("text-muted"))
                         .shrink()
-                        .truncate(),
+                        .truncate()
+                        .min_w(min_name)
+                        .max_w(PATH_MAX),
+                );
+            if show_notes && let Some(note) = &file.note {
+                inner = inner.child(
+                    text(note.clone())
+                        .font(name_style)
+                        .color(l.c("text-muted"))
+                        .opacity(0.85)
+                        .truncate()
+                        .shrink_weight(NOTE_SHRINK)
+                        .max_w(NOTE_MAX),
                 );
             }
             let path = file.path.clone();
@@ -165,12 +178,8 @@ pub(super) fn view(
             let pill = inner
                 .shrink()
                 .key(format!("handed-file-{scope}-{idx}"))
-                .py(5.0)
-                .px(10.0)
-                .radius(6.0)
-                .fill(l.c("bg-control"))
-                .border(1.0, l.c("border-control"))
-                .hover(l.c("hover-surface"))
+                .py(3.0)
+                .px(8.0)
                 .focusable(true)
                 .focus_ring(2.0, 2.0, l.c("focus-ring"))
                 .role("button")
@@ -185,18 +194,24 @@ pub(super) fn view(
             // The tooltip's anchor row must give way as the pill does, or a narrow reply cannot cut the note.
             let pill = super::hover::tip(s, &l, &format!("handed-tip-{scope}-{idx}"), &hover, pill).shrink().min_w(0.0);
             let (copy_path, copy_scope, save_path, save_scope) = (file.path.clone(), scope.to_owned(), file.path.clone(), scope.to_owned());
-            let small = |label: &str, key: String, words: String| {
-                text(label.to_owned()).font(l.ty.label).color(l.c("text-secondary")).py(5.0).px(8.0).radius(6.0).hover(l.c("hover-surface")).key(key).role("button").label(words)
+            let small = |icon, key: String, words: String| {
+                row().center_y().py(3.0).px(8.0)
+                    .border_sides([0.0, 0.0, 0.0, 1.0], l.c("border-control")).border_layout()
+                    .hover(l.c("bg-control")).key(key).role("button").label(words)
+                    .child(rune::icon(icon, 12.0).color(l.c("text-muted")))
             };
             pills = pills.child(
                 row()
-                    .gap(8.0)
-                    .center_y()
+                    .items_stretch()
                     .shrink()
+                    .radius(999.0)
+                    .clip_rounded(999.0)
+                    .border(1.0, l.c("border-control")).border_layout()
+                    .hover_border(l.c("border-strong"))
                     .key(format!("handed-group-{scope}-{idx}"))
                     .child(pill)
-                    .child(small("Copy", format!("handed-file-copy-{scope}-{idx}"), format!("Copy {}", file.path)).on_press_tx(move |s: &mut State, tx: &mut Tx| copy_handed_file(s, tx, &copy_scope, &copy_path)))
-                    .child(small("Save a copy\u{2026}", format!("handed-file-save-{scope}-{idx}"), format!("Save a copy of {}", file.path)).on_press_tx(move |s: &mut State, tx: &mut Tx| save_handed_copy(s, tx, &save_scope, &save_path))),
+                    .child(small(&crate::look::icons::COPY, format!("handed-file-copy-{scope}-{idx}"), format!("Copy {}", file.path)).on_press_tx(move |s: &mut State, tx: &mut Tx| copy_handed_file(s, tx, &copy_scope, &copy_path)))
+                    .child(small(&crate::look::icons::DOWNLOAD, format!("handed-file-save-{scope}-{idx}"), format!("Save a copy of {}", file.path)).on_press_tx(move |s: &mut State, tx: &mut Tx| save_handed_copy(s, tx, &save_scope, &save_path))),
             );
         }
         container = container.child(pills);

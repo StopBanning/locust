@@ -96,27 +96,35 @@ pub(super) fn view(
         .shrink()
         .child(title);
 
+    let unsettled = to_meta.checkpoint_epoch.and_then(|epoch| from_meta?.checkpoint_unsettled.get(&epoch).copied()).unwrap_or(0);
+    // HandoffDivider.tsx:95-108 on main (3dd0bca, PR #66; Colin, 2026-12-02): a limit says who hit it, once. The first
+    // note is Locust's reason for the switch: a provider or a process said as such, anything else as a limit, with
+    // "Nothing left half-done." on the same note when nothing was left in doubt.
+    let reason = to_meta.carried_on_for.as_deref();
+    let a_limit = carried_on && !matches!(reason, Some("provider") | Some("process"));
     if carried_on {
-        let carried_note = match to_meta.carried_on_for.as_deref() {
+        let carried_note = match reason {
             Some("provider") => format!(
                 "{from_label}’s provider failed before it did anything, so Locust carried the work on with {to_label}."
             ),
             Some("process") => format!(
                 "{from_label}’s process failed, so Locust carried the work on with {to_label}."
             ),
-            _ => format!("{from_label} ran out of its plan, so Locust carried the work on with {to_label}."),
+            _ => format!("{from_label} hit its limit.{}", if unsettled == 0 { " Nothing left half-done." } else { "" }),
         };
         body = body.child(note(carried_note, muted));
     }
 
-    let unsettled = to_meta.checkpoint_epoch.and_then(|epoch| from_meta?.checkpoint_unsettled.get(&epoch).copied()).unwrap_or(0);
-    let in_flight = if unsettled == 0 {
-        format!("Nothing was in flight, so {to_label} picked up from a clean stop.")
-    } else {
-        format!("{unsettled} action{} had started and never reported back. {to_label} was told to check {} before building on {}.",
-            if unsettled == 1 { "" } else { "s" }, if unsettled == 1 { "it" } else { "them" }, if unsettled == 1 { "it" } else { "them" })
-    };
-    body = body.child(note(in_flight, muted));
+    // :104-108: the second note, unless a limit's own note already said nothing was left half-done.
+    if !(a_limit && unsettled == 0) {
+        let in_flight = if unsettled == 0 {
+            "Nothing left half-done.".to_owned()
+        } else {
+            format!("{unsettled} action{} had started and never reported back. {to_label} was told to check {} before building on {}.",
+                if unsettled == 1 { "" } else { "s" }, if unsettled == 1 { "it" } else { "them" }, if unsettled == 1 { "it" } else { "them" })
+        };
+        body = body.child(note(in_flight, muted));
+    }
 
     if !to_meta.omitted_briefing.is_empty() {
         // `lc-tone-amber` (HandoffDivider.tsx:113, shell.css:19019): the amber meant for words.
@@ -149,10 +157,11 @@ pub(super) fn view(
 
 /// What the next reply would go to and carry: the key the cached preview was composed for.
 fn preview_key(s: &State) -> Option<(String, String, String)> {
-    let pane = s.ledger.as_ref()?;
-    let conversation = pane.conversation.conversation_id.clone()?;
-    let teammate = &pane.header;
-    let runtime = s.picks.get(&teammate.id).and_then(|pk| pk.runtime.clone()).or_else(|| teammate.runtime.clone()).unwrap_or_else(|| "codex".into());
+    let target = composer_target(s)?;
+    let pane = target.ledger?;
+    let conversation = target.conversation_id()?.to_owned();
+    let runtime = target.pick(s).and_then(|pk| pk.runtime.clone())
+        .or_else(|| target.teammate.runtime.clone()).unwrap_or_else(|| "codex".into());
     // Only a reply on another runtime has a handoff to preview: the same runtime reads nothing.
     if pane.snapshot.turn_metas.last().is_none_or(|meta| meta.runtime == runtime) {
         return None;
@@ -182,8 +191,10 @@ fn preview_line(s: &State) -> Option<String> {
 }
 
 pub(super) fn composer_omissions(s: &State, teammate: &Teammate, p: &Palette) -> Option<El> {
-    let tip_meta = s.ledger.as_ref()?.snapshot.turn_metas.last()?;
-    let pick = s.picks.get(&teammate.id);
+    let target = composer_target(s)?;
+    let pane = target.ledger?;
+    let tip_meta = pane.snapshot.turn_metas.last()?;
+    let pick = target.pick(s);
     let next_runtime = pick
         .and_then(|pk| pk.runtime.as_deref())
         .or(teammate.runtime.as_deref())
@@ -387,7 +398,16 @@ mod tests {
     }
 
     fn divider_said(to: ledger::Metadata) -> String {
-        let from = meta("m1", "codex", "account-default");
+        divider_said_with(to, 0)
+    }
+
+    /// The divider with `unsettled` actions left in doubt at the seam (Electron's `unsettledCount`).
+    fn divider_said_with(mut to: ledger::Metadata, unsettled: usize) -> String {
+        let mut from = meta("m1", "codex", "account-default");
+        if unsettled > 0 {
+            from.checkpoint_unsettled.insert(1, unsettled);
+            to.checkpoint_epoch = Some(1);
+        }
         let mut rt = rune::Runtime::new((from, to), |(from, to), _| view(Some(from), to, &Palette::new(true)).expect("a divider"), (700.0, 300.0), rune::Env::new(true, 1.0));
         rt.frame(0.0);
         said(&rt)
@@ -396,14 +416,26 @@ mod tests {
     #[test]
     fn the_divider_says_the_plan_ran_out_and_where_the_work_went() {
         // case: the divider says the plan ran out and where the work went
+        // a-carried-on-turn-is-said-as-locusts.test.tsx:38-55 on main (3dd0bca), HandoffDivider.tsx:95-108.
         let mut carried = meta("m2", "claude", "account-default");
         carried.started_by_kind = Some("carry-on".into());
         let plan = divider_said(carried.clone());
-        assert!(plan.contains("Codex ran out of its plan, so Locust carried the work on with Claude Code."), "{plan}");
-        // A plain switch of agent is the person's own and says nothing about a plan.
+        // Colin, 2026-12-02: who hit the limit, once, and nothing about a clean stop.
+        assert!(plan.contains("Codex hit its limit. Nothing left half-done."), "{plan}");
+        assert_eq!(plan.matches("Nothing left half-done.").count(), 1, "{plan}");
+        assert!(!plan.contains("clean stop"), "{plan}");
+        // A plain switch of agent is the person's own: nothing half-done, and no limit.
         let mut plain = meta("m2", "claude", "account-default");
         plain.continues_reason = Some("route-switch".into());
-        assert!(!divider_said(plain).contains("ran out of its plan"));
+        let plain = divider_said(plain);
+        assert!(plain.contains("Nothing left half-done."), "{plain}");
+        assert!(!plain.contains("hit its limit"), "{plain}");
+        assert!(!plain.contains("ran out of its plan"), "{plain}");
+        // A limit with actions left in doubt: who hit it, then the count, and never "Nothing left half-done.".
+        let unsettled = divider_said_with(carried.clone(), 2);
+        assert!(unsettled.contains("Codex hit its limit."), "{unsettled}");
+        assert!(unsettled.contains("2 actions had started and never reported back."), "{unsettled}");
+        assert!(!unsettled.contains("Nothing left half-done."), "{unsettled}");
         // 0.839: a provider that failed before the turn did anything is said as that, not as a plan.
         carried.carried_on_for = Some("provider".into());
         let provider = divider_said(carried);
@@ -432,6 +464,27 @@ mod tests {
         let words = said(&stopped_run("provider"));
         assert!(words.contains("stopped on an error before it did anything, so another agent can do the task from the start."), "{words}");
         assert!(!words.contains("ran out of its plan"), "{words}");
+    }
+
+    #[test]
+    fn names_a_process_crash_on_the_card_and_seam_and_asks_the_next_agent_to_reconcile_unfinished_actions() {
+        // case: names a process crash on the card and seam, and asks the next agent to reconcile unfinished actions
+        // a-carried-on-turn-is-said-as-locusts.test.tsx:63-70 on main (3dd0bca).
+        let card = said(&stopped_run("process"));
+        assert!(card.contains("stopped because its process failed."), "{card}");
+        assert!(card.contains("reconcile unfinished actions"), "{card}");
+        let mut carried = meta("m2", "claude", "account-default");
+        carried.started_by_kind = Some("carry-on".into());
+        carried.carried_on_for = Some("process".into());
+        let seam = divider_said_with(carried.clone(), 1);
+        assert!(seam.contains("process failed, so Locust carried the work on"), "{seam}");
+        assert!(seam.contains("was told to check it"), "{seam}");
+        assert!(!seam.contains("hit its limit"), "{seam}");
+        // HandoffDivider.tsx:104 on main: a process failure is not a limit, so with nothing in doubt its seam still
+        // says so on a note of its own.
+        let calm = divider_said(carried);
+        assert!(calm.contains("Codex’s process failed, so Locust carried the work on with Claude Code."), "{calm}");
+        assert!(calm.contains("Nothing left half-done."), "{calm}");
     }
 
     #[test]
@@ -469,3 +522,8 @@ mod handoff_carry_reason_tests;
 #[cfg(test)]
 #[path = "handoff_divider_port_tests.rs"]
 mod handoff_divider_port_tests;
+
+
+#[cfg(test)]
+#[path = "handoff_note_tests.rs"]
+mod handoff_note_tests;

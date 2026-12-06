@@ -75,7 +75,7 @@ pub(crate) const FOLDS: &[(&str, &str, &[&str])] = &[
         "project-folder",
         "Project folder",
         &[
-            "Changing the project folder from Settings is not here yet.",
+            "Changing the folder reopens Locust, so stop anything running first.",
             "A notes file named LOCUST.md at the folder’s root is given to every teammate, on every AI agent, before each run. A teammate with Own copy on works in its own copy of the folder (a git worktree of its repository), kept under .locust/worktrees. Each turn it finishes is saved on its branch as a commit; Review changes in its conversation shows them and lands them on your branch as one commit of yours. Removing one here keeps its branch.",
         ],
     ),

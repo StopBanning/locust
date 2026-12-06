@@ -262,3 +262,4 @@ fn liquid_glass_sidebar_has_the_one_point_rim_only_on_liquid() {
         assert!(info(&drawn(s), "liquid-panel-top-rim").is_none());
     }
 }
+

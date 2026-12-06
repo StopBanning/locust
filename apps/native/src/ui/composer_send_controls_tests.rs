@@ -73,6 +73,8 @@ fn only_an_enabled_send_gets_the_solid_foreground() {
     assert_eq!(b.fill, color(SOLID,"background"));
     let mut idle = state("");
     idle.demo = false;
+    // The MetalSend.tsx:272 plain path retains the CSS disc on the control itself.
+    idle.settings_panel.settings.metal = "off".to_owned();
     let rt = window(idle);
     assert_eq!(element(&rt,"send").fill, color(DISC,"background"));
     assert!(!element(&rt,"send").focusable);
@@ -84,4 +86,329 @@ fn stop_uses_the_spoken_action_from_the_composer() {
     assert_eq!(element(&rt,"send").label.as_deref(), Some(accessible_after("className=\"send-button lc-send is-stop\"")));
     assert_eq!(element(&rt,"send").fill, color(DISC,"background"));
     let _square = element(&rt,"stop-square");
+}
+
+
+fn drawn_send(
+    mut s: State,
+    size: (f32, f32),
+    dark: bool,
+    smoothing: rune::FontSmoothing,
+) -> rune::Runtime<State> {
+    s.appearance = Some(dark);
+    // Constructing a TextSystem also notes fonts for layout helpers. Keep that
+    // registry on this test thread so another window cannot borrow its fonts.
+    let _families = rune::text::with_families("Figtree", "Geist Mono");
+    let mut fonts = rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono"));
+    fonts.set_font_smoothing(smoothing);
+    let mut rt = rune::Runtime::with_text(s, crate::view, size, rune::Env::new(dark, 1.0), fonts);
+    settle(&mut rt);
+    rt
+}
+
+fn composer_appearances(mut check: impl FnMut((f32, f32), bool, rune::FontSmoothing)) {
+    for size in [(1215.0, 800.0), (1900.0, 1000.0)] {
+        for dark in [true, false] {
+            for smoothing in [rune::FontSmoothing::On, rune::FontSmoothing::Off] {
+                check(size, dark, smoothing);
+            }
+        }
+    }
+}
+
+fn theme_color(dark: bool, selector: &str, declared: &str) -> rune::Color {
+    let raw = value(css(selector), declared);
+    let token = raw.split("var(--lc-").nth(1).unwrap().split(')').next().unwrap();
+    crate::look::tokens(dark).color(token)
+}
+
+// The layered disabled circle is set in MetalSend.tsx:272,291–299 and shell.css:8862–8865,26182–26189. The ground is
+// metal-fx's own disc inside its baked frame (look/send_metal.rs), under a clear button.
+#[test]
+fn empty_metal_send_has_a_transparent_button_over_the_theme_circle() {
+    composer_appearances(|size, dark, smoothing| {
+        let mut idle = state("");
+        idle.demo = false;
+        idle.settings_panel.settings.metal = "silver".into();
+        let rt = drawn_send(idle, size, dark, smoothing);
+        let send = element(&rt, "send");
+        let list = rt.elements();
+        let parent = &list[send.parent.expect("idle Send sits on its metal")];
+        assert_eq!(parent.key.as_deref(), Some("send-metal-host"));
+        assert_eq!(send.rect, parent.rect, "the transparent button covers the same circle");
+        // metal-fx 2.0.10 dist/index.es.js:2392-2405: the circle's own ground, #272727 dark and white light.
+        let ground = if dark { rune::color::hex("#272727").unwrap() } else { rune::Color::WHITE };
+        assert_eq!(parent.fill, ground, "metal-fx's circle ground under the clear button");
+        assert!(list.iter().any(|e| e.key.as_deref() == Some("send-metal")), "metal-fx's frame under it");
+        assert_eq!(send.fill, rune::Color::TRANSPARENT, "idle metal button itself has no fill");
+        assert_eq!(send.label.as_deref(), Some(accessible_after("className=\"send-button lc-send\"")));
+        assert!(!send.focusable, "the empty composer does not offer Send");
+        let opacity: f32 = value(css(".lc-send:disabled"), "opacity").parse().unwrap();
+        assert_eq!(send.opacity, opacity, "only the disabled button is dimmed");
+    });
+}
+
+#[test]
+fn metal_off_keeps_the_plain_idle_circle_without_a_backplate() {
+    composer_appearances(|size, dark, smoothing| {
+        let mut idle = state("");
+        idle.demo = false;
+        idle.settings_panel.settings.metal = "off".into();
+        let rt = drawn_send(idle, size, dark, smoothing);
+        let send = element(&rt, "send");
+        assert_eq!(send.fill, theme_color(dark, DISC, "background"), "Off uses the plain CSS disc");
+        assert!(!send.focusable);
+    });
+}
+
+#[test]
+fn typing_or_running_replaces_the_idle_metal_look_without_changing_the_action() {
+    composer_appearances(|size, dark, smoothing| {
+        let mut ready = state("Send now");
+        ready.demo = false;
+        ready.selected_ready = true;
+        ready.route_can_run = true;
+        ready.nothing_installed = false;
+        let rt = drawn_send(ready, size, dark, smoothing);
+        let send = element(&rt, "send");
+        assert_eq!(send.fill, theme_color(dark, SOLID, "background"), "typed Send is solid");
+        assert!(send.focusable);
+        assert_eq!(element(&rt, "send-arrow").text_color, Some(theme_color(dark, SOLID, "color")));
+
+        let rt = drawn_send(running(""), size, dark, smoothing);
+        let send = element(&rt, "send");
+        assert_eq!(send.fill, theme_color(dark, DISC, "background"), "Stop keeps its own disc");
+        assert_eq!(send.label.as_deref(), Some(accessible_after("className=\"send-button lc-send is-stop\"")));
+        assert_eq!(element(&rt, "stop-square").fill,
+            theme_color(dark, ".lc-composer__controls .lc-send.is-stop", "color"));
+    });
+}
+
+// Composer.tsx:2315–2345: the running turn uses the plain disc, never the idle metal layer.
+#[test]
+fn watching_a_running_turn_does_not_draw_an_idle_metal_disc() {
+    composer_appearances(|size, dark, smoothing| {
+        let mut watching = State::default();
+        crate::scenes::thread_quiet_scene(&mut watching);
+        watching.browser.initialized = true;
+        let rt = drawn_send(watching, size, dark, smoothing);
+        let send = element(&rt, "send");
+        assert_eq!(send.fill, theme_color(dark, DISC, "background"), "running disc stays plain");
+        assert!(!send.focusable, "watching never invents a Stop action");
+    });
+}
+
+
+fn metal_frame(rt: &rune::Runtime<State>) -> Option<rune::ElementInfo> {
+    rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("send-metal"))
+}
+
+fn ready() -> State {
+    let mut s = state("Send now");
+    s.selected_ready = true;
+    s.route_can_run = true;
+    s.nothing_installed = false;
+    s
+}
+
+fn metal(mut s: State, metal: &str, strength: &str, motion: &str) -> rune::Runtime<State> {
+    s.demo = false;
+    s.settings_panel.settings.metal = metal.into();
+    s.settings_panel.settings.metal_strength = strength.into();
+    s.settings_panel.settings.metal_motion = motion.into();
+    let mut rt = window(s);
+    settle(&mut rt);
+    rt
+}
+
+// Composer.tsx:2383 wraps Send in `<MetalSend>` empty or typed; MetalSend.tsx draws `<MetalFx variant="circle">`
+// around the button. The 4 Dec side-by-side: Electron's chrome ring, the Rust window's flat grey circle. The frame is
+// metal-fx's own 96-point picture with the 40-point button in its middle.
+fn wears_the_metal(name: &str, s: State) {
+    let rt = metal(s, "silver", "standard", "hover");
+    let frame = metal_frame(&rt).unwrap_or_else(|| panic!("{name}: no metal"));
+    let [x, y, w, h] = element(&rt, "send").rect;
+    let reach = crate::look::send_metal::REACH_PT;
+    assert_eq!(frame.rect, [x - reach, y - reach, w + 2.0 * reach, h + 2.0 * reach], "{name}: the button sits in its middle");
+    let (key, _) = crate::look::send_metal::shown().expect("a set on screen");
+    assert!(key.ends_with("/silver-standard"), "{name}: {key}");
+}
+
+#[test]
+fn empty_send_wears_the_metal() {
+    wears_the_metal("empty", state(""));
+}
+
+#[test]
+fn typed_send_wears_the_metal() {
+    wears_the_metal("typed", ready());
+}
+
+// shell.css:26185 `.lc-send:not(:disabled)...{background: text-primary !important}` beats metal-fx's clear button, and
+// metal-fx lifts the button above its ring: Big Brother's render of the real rule (metal-frames/ready-check/ready.png)
+// is a whole ivory disc, the ring hidden, the halo outside it under the pointer.
+#[test]
+fn a_ready_send_is_a_whole_solid_disc_over_the_metal() {
+    let rt = metal(ready(), "silver", "standard", "hover");
+    let send = element(&rt, "send");
+    assert_eq!(send.fill, color(SOLID, "background"));
+    assert_eq!(send.rect, element(&rt, "send-metal-host").rect, "over the whole disc");
+    assert!(metal_frame(&rt).is_some(), "the metal under it, for the halo");
+    let empty = metal(state(""), "silver", "standard", "hover");
+    assert_eq!(element(&empty, "send").fill, rune::Color::TRANSPARENT, "an empty Send shows the metal's own disc");
+}
+
+#[test]
+fn the_metal_is_the_chosen_set() {
+    let rt = metal(state(""), "gold", "strong", "hover");
+    assert!(metal_frame(&rt).is_some());
+    let (key, _) = crate::look::send_metal::shown().expect("a set on screen");
+    assert!(key.ends_with("/gold-strong"), "{key}");
+}
+
+// MetalSend.tsx:272 (off: the plain button) and Composer.tsx's comment: "The stop and queue variants above stay plain".
+#[test]
+fn off_and_stop_wear_no_metal() {
+    let off = metal(ready(), "off", "standard", "hover");
+    assert!(metal_frame(&off).is_none(), "off");
+    assert!(crate::look::send_metal::shown().is_none(), "nothing left turning");
+    let stop = metal(running(""), "silver", "standard", "hover");
+    assert!(metal_frame(&stop).is_none(), "stop");
+    assert!(crate::look::send_metal::shown().is_none(), "nothing left turning");
+}
+
+fn hover_send(rt: &mut rune::Runtime<State>, inside: bool) {
+    let [x, y, w, h] = element(rt, "send").rect;
+    if inside { rt.pointer_move(x + w / 2.0, y + h / 2.0) } else { rt.pointer_move(x - 200.0, y - 200.0) }
+    settle(rt);
+}
+
+/// Steps the metal's clock frame by frame from `from` until it stops asking; how many frames that took.
+fn frames_until_still(rt: &rune::Runtime<State>, from: f64) -> usize {
+    use crate::look::send_metal::{FPS, tick};
+    (0..20).take_while(|n| tick(&rt.state, from + *n as f64 / FPS).is_some()).count()
+}
+
+// Big Brother's test (2) and MetalSend.tsx: with motion "hover" the still frame holds at rest; pointing at Send plays the
+// loop; leaving fades the halo back to the still frame over FADE_FRAMES (Electron's ~240 ms), then nothing moves.
+#[test]
+fn pointing_at_send_plays_the_loop_and_leaving_fades_to_the_still_frame() {
+    use crate::look::send_metal::{FADE_FRAMES, FPS, fading, shown, tick};
+    let mut rt = metal(ready(), "silver", "standard", "hover");
+    assert_eq!(tick(&rt.state, 1.0), None, "nothing moves at rest");
+    assert_eq!(shown().unwrap().1, None, "the still frame");
+    hover_send(&mut rt, true);
+    assert!(rt.state.send_metal_awake);
+    assert!(tick(&rt.state, 2.0).is_some(), "asks for the next frame");
+    assert_eq!(shown().unwrap().1, Some((2.0 * FPS) as usize));
+    tick(&rt.state, 2.0 + 1.0 / FPS);
+    assert_eq!(shown().unwrap().1, Some((2.0 * FPS) as usize + 1), "one frame on");
+    hover_send(&mut rt, false);
+    let left = 3.0;
+    assert!(tick(&rt.state, left).is_some(), "the fade asks for frames");
+    assert_eq!(fading(left), Some(1));
+    assert_eq!(frames_until_still(&rt, left + 1.0 / FPS) as i64, FADE_FRAMES - 2, "the rest of the fade");
+    assert_eq!(fading(left + 1.0), None);
+    assert_eq!(shown().unwrap().1, None, "the still frame again");
+    assert_eq!(tick(&rt.state, left + 2.0), None, "and then nothing moves");
+}
+
+#[test]
+fn always_on_plays_with_no_pointer_and_reduced_motion_never_plays() {
+    use crate::look::send_metal::{shown, tick};
+    let always = metal(ready(), "silver", "standard", "always");
+    assert!(tick(&always.state, 1.0).is_some(), "Always on");
+    assert!(shown().unwrap().1.is_some());
+    let still = metal(ready(), "silver", "standard", "always");
+    still.state.reduced_motion.set(true);
+    assert_eq!(tick(&still.state, 1.0), None, "reduced motion");
+    assert_eq!(shown().unwrap().1, None);
+}
+
+// The window's own clock steps the metal (main.rs `poll`, beside the orbs): with motion "always" one poll moves it off
+// the still frame.
+#[test]
+fn the_windows_clock_steps_the_metal() {
+    let mut s = ready();
+    // Set up already, so the poll installs no browser tools for the whole test process (the dot's flag, 29 Nov).
+    s.browser.initialized = true;
+    let mut rt = metal(s, "silver", "standard", "always");
+    assert_eq!(crate::look::send_metal::shown().unwrap().1, None, "still before the clock runs");
+    rt.update(|s, tx| {
+        crate::poll(s, 1.0, tx);
+    });
+    assert!(crate::look::send_metal::shown().unwrap().1.is_some(), "the poll stepped the metal");
+}
+
+// MetalSend.tsx: a disabled button never hears the pointer, so an empty Send stays still under it; one that disables
+// under the pointer (the draft sent or cleared) falls back to the still frame.
+#[test]
+fn an_empty_send_stays_still_under_the_pointer_and_one_that_empties_falls_asleep() {
+    use crate::look::send_metal::{FPS, shown, tick};
+    let mut empty = metal(state(""), "silver", "standard", "hover");
+    hover_send(&mut empty, true);
+    assert_eq!(tick(&empty.state, 1.0), None, "a disabled Send does not wake");
+
+    let mut rt = metal(ready(), "silver", "standard", "hover");
+    hover_send(&mut rt, true);
+    assert!(tick(&rt.state, 1.0).is_some());
+    rt.state.selected_ready = false;
+    rt.state.route_can_run = false;
+    settle(&mut rt);
+    assert!(!element(&rt, "send").focusable, "Send disabled under the pointer");
+    let n = frames_until_still(&rt, 1.0 + 1.0 / FPS);
+    assert!(n > 0 && n < 6, "fades, then stops: {n}");
+    assert_eq!(shown().unwrap().1, None);
+}
+
+// MetalSend.tsx `awake = hover || focused`: Tab onto Send wakes the metal as the pointer does; Tab away stills it.
+#[test]
+fn keyboard_focus_on_send_wakes_the_metal() {
+    use crate::look::send_metal::tick;
+    let mut rt = metal(ready(), "silver", "standard", "hover");
+    for _ in 0..40 {
+        if element(&rt, "send").focused { break; }
+        rt.key(rune::KeyEvent { key: rune::Key::Tab, mods: Default::default() });
+        settle(&mut rt);
+    }
+    assert!(element(&rt, "send").focused, "Tab reaches Send");
+    assert!(rt.state.send_metal_focused);
+    assert!(tick(&rt.state, 1.0).is_some(), "focus wakes the metal");
+    rt.key(rune::KeyEvent { key: rune::Key::Tab, mods: Default::default() });
+    settle(&mut rt);
+    assert!(!element(&rt, "send").focused);
+    assert!(!rt.state.send_metal_focused, "Tab away stills it");
+}
+
+/// Shadows drawn on the message box, by kind: `(inset, outer)`.
+fn composer_shadows(liquid: bool, dark: bool) -> (usize, usize) {
+    let mut s = state("");
+    s.demo = false;
+    s.mac_glass = true;
+    s.appearance = Some(dark);
+    s.settings_panel.look = locust_core::workspace_settings::LookChoice::Liquid;
+    s.settings_panel.liquid_offered = liquid;
+    let rt = window(s);
+    let [x, y, w, h] = element(&rt, "composer-box").rect;
+    let k = 1.0;
+    let near = |i: &&rune::render::Instance| {
+        let [ix, iy, iw, _] = i.rect.map(|v| v / k);
+        ix < x + w && ix + iw > x && iy < y + h + 40.0 && iy > y - 40.0 && iw >= w * 0.9 && iw <= w + 80.0
+    };
+    let kind = |want: f32| rt.instances.iter().filter(|i| i.params[1] == want).filter(near).count();
+    (kind(rune::render::KIND_INSET), kind(rune::render::KIND_SHADOW))
+}
+
+// shell.css `:root[data-look='liquid'] .lc-composer__box`: `inset 0 0 0 0.5px var(--lc-liquid-rim), inset 0 1px 0
+// var(--lc-liquid-rim-top), 0 10px 30px rgba(0, 0, 0, 0.22)`. The 4 Dec side-by-side: Electron's box had its rim, the
+// Rust window's had none.
+#[test]
+fn the_message_box_wears_its_liquid_rim_and_shadow_only_in_liquid() {
+    let (liquid_inset, liquid_outer) = composer_shadows(true, true);
+    let (plain_inset, plain_outer) = composer_shadows(false, true);
+    assert_eq!(liquid_inset, plain_inset + 2, "the rim and the top shine");
+    assert_eq!(liquid_outer, plain_outer + 1, "the shadow under the box");
+    let rule = css(":root[data-look='liquid'] .lc-composer__box");
+    assert!(rule.contains("inset 0 0 0 0.5px var(--lc-liquid-rim)") && rule.contains("0 10px 30px rgba(0, 0, 0, 0.22)"), "{rule}");
+    assert_eq!(crate::window_glass::LIQUID_COMPOSER_RIM, 0.5);
 }

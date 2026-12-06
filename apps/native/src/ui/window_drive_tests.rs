@@ -136,13 +136,37 @@ fn pump_saying(rt: &mut Runtime<State>, what: &str, mut done: impl FnMut(&State)
     }
 }
 
+/// What a relay test waits on, said when it times out: which part never came true on CI (6 Dec: engine, flight and
+/// the thread's run were all idle, yet the wait went on).
+fn relay_said(s: &State, store: &Store) -> String {
+    let tail: Vec<String> = s.ledger.as_ref().map_or_else(Vec::new, |p| {
+        p.items.iter().rev().take(4).map(|i| format!("{i:?}").chars().take(120).collect()).collect()
+    });
+    format!(
+        "pip_hub={:?} seen_live={:?} recents_pending={} summaries_running={} workroom={} peer_links={} last_items={tail:?}",
+        locust_core::people::hub_of(store, "tm_pip"),
+        s.seen_live,
+        s.recents.is_pending(),
+        s.ledger_summaries.values().filter(|m| m.running).count(),
+        s.workroom_messages.len(),
+        s.ledger.as_ref().map_or(0, |p| p.snapshot.peer_links.len()),
+    )
+}
+
 /// The window's own poll and a frame, until `done`, or fail.
 fn pump(rt: &mut Runtime<State>, what: &str, mut done: impl FnMut(&State) -> bool) {
     // Generous: on a loaded machine (two other agents building) a window test waited past 20 s.
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
     let mut now = 0.0;
     while !done(&rt.state) {
-        assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}: status {:?}", rt.state.status);
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {what}: status {:?}; engine running {:?}; flight {}; ledger running {:?}",
+            rt.state.status,
+            locust_core::engine_api::api().running(),
+            rt.state.flight.is_some(),
+            rt.state.ledger.as_ref().map(|p| p.snapshot.running),
+        );
         rt.update(move |s, tx| {
             poll(s, now, tx);
         });
@@ -254,9 +278,9 @@ fn choosing_a_teammate_leaves_the_board_for_their_conversation() {
     let (_dirs, _store, mut rt) = window();
     rt.update(|s, _| home_panel::open_board(s));
     settle(&mut rt);
-    assert!(rt.state.home.board_open);
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Board));
     click(&mut rt, "rail-tm_codec");
-    assert!(!rt.state.home.board_open, "the Board closed");
+    assert!(!crate::pages::is(&rt.state, crate::pages::Page::Board), "the Board closed");
     assert!(rt.find("composer").is_some(), "the conversation's message box is on screen");
 }
 
@@ -410,7 +434,7 @@ fn a_pressed_notification_opens_its_conversation() {
     settle(&mut rt);
     crate::notify::clicked(&mission);
     pump(&mut rt, "the conversation open", |s| {
-        !s.home.board_open && s.ledger.as_ref().is_some_and(|p| !p.loading && p.conversation.conversation_id.as_deref() == Some(mission.as_str()))
+        !crate::pages::is(s, crate::pages::Page::Board) && s.ledger.as_ref().is_some_and(|p| !p.loading && p.conversation.conversation_id.as_deref() == Some(mission.as_str()))
     });
     assert_eq!(rt.state.ledger.as_ref().unwrap().header.name, "Codec");
 }
@@ -424,7 +448,7 @@ fn all_of_a_teammates_conversations_opens_the_board_narrowed_to_them() {
     pump(&mut rt, "the recent row", |s| s.recent.iter().any(|r| r.teammate == "Codec"));
     click(&mut rt, "rail-tm_codec");
     click(&mut rt, "rail-all-theirs");
-    assert!(rt.state.home.board_open);
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Board));
     assert_eq!(rt.state.home.board_teammate.as_deref(), Some("Codec"));
     assert!(rt.find("board-narrowed").is_some(), "the Board says it shows only Codec's");
     click(&mut rt, "board-everyone");
@@ -1087,6 +1111,8 @@ fn a_decision_is_answered_by_number_and_without_a_teammate_names_nobody() {
         if let Some(pane) = &mut s.ledger {
             pane.header.id = LEDGER_TARGET.into();
             pane.header.name = "Codex CLI".into();
+            // This is an injected display transcript, not a newly read ledger tip.
+            pane.snapshot.tip_decision = None;
             pane.items.push(ledger::Item::Assistant {
                 item_id: "ask-anon".into(),
                 text: "<locust-ask>\nWhat next?\n- Option A\n- Option B\n</locust-ask>".into(),
@@ -1114,8 +1140,9 @@ fn a_reply_suggests_tasks_as_cards_and_acts_on_do_it_here() {
     let msg_texts = text_in(&rt, "messages").join("\n");
     assert!(!msg_texts.contains("locust-next"), "{msg_texts}");
     assert!(msg_texts.contains("2 suggested tasks"), "{msg_texts}");
-    // No Start all: it would put tasks away that this window cannot start together (next_steps.rs).
-    assert!(!msg_texts.contains("Start all"), "{msg_texts}");
+    // The native engine starts each suggestion as its own conversation, so Start all is offered
+    // (NextSteps.tsx:30–40; next_steps.rs can_start_all). Its own tests are next_steps_start_all_tests.rs.
+    assert!(msg_texts.contains("Start all"), "{msg_texts}");
     assert!(msg_texts.contains("Clean the Linux cache too"), "{msg_texts}");
     assert!(msg_texts.contains("Tell people in What's new"), "{msg_texts}");
     assert!(msg_texts.contains("Do it here"), "{msg_texts}");
@@ -1169,7 +1196,13 @@ fn a_reply_hands_over_files_and_half_written_tags_never_show_while_streaming() {
         "{msg_texts}"
     );
     // Copy and Save a copy sit beside each file (Thread.tsx's handed files). A file not written is said, nothing copied.
-    assert!(msg_texts.contains("Copy") && msg_texts.contains("Save a copy\u{2026}"), "{msg_texts}");
+    // Thread.tsx:177-194: both are icon buttons named for the screen reader (CopyButton's label is the
+    // path; Save's aria-label "Save a copy of <path>", its title "Save a copy…"), not words on the pill.
+    let named = |prefix: &str| rt.elements().into_iter()
+        .find(|e| e.key.as_deref().is_some_and(|k| k.starts_with(prefix) && k.ends_with("-0")))
+        .and_then(|e| e.label);
+    assert_eq!(named("handed-file-copy-").as_deref(), Some("Copy docs/report.md"));
+    assert_eq!(named("handed-file-save-").as_deref(), Some("Save a copy of docs/report.md"));
     let copy_key = rt.elements().into_iter().filter_map(|e| e.key).find(|k| k.contains("handed-file-copy-")).expect("a Copy beside the file");
     click(&mut rt, &copy_key);
     assert!(rt.state.handed_file_refusal.as_ref().is_some_and(|(_, why)| why == "That file is not there. The teammate named it but did not write it."), "{:?}", rt.state.handed_file_refusal);
@@ -1328,7 +1361,7 @@ fn the_ai_agents_page_lists_each_agent_usable_first_with_what_to_do() {
         agent("codex", "Codex CLI", true, Auth::Authenticated, Probe::Ready),
     ];
     rt.update(move |s, _| {
-        s.settings_panel.open = true;
+        crate::pages::show(s, crate::pages::Page::Settings);
         s.settings_panel.page = crate::settings_pages::SettingsPageId::from_str("runtimes");
         s.settings_panel.agents = Some(found);
     });
@@ -1336,8 +1369,10 @@ fn the_ai_agents_page_lists_each_agent_usable_first_with_what_to_do() {
     let words = text_in(&rt, "agents-section").join("\n");
     assert!(words.contains("AI agents & accounts") && words.contains(&format!("Each AI agent starts with this {}'s sign-in.", locust_core::machine_words::this_machine().computer)), "{words}");
     // Usable first, then signed out, then not installed, then planned (Electron's RUNTIME_BAND).
-    let at = |needle: &str| words.find(needle).unwrap_or_else(|| panic!("{needle} missing:\n{words}"));
-    assert!(at("Codex CLI") < at("Claude Code") && at("Claude Code") < at("OpenCode") && at("OpenCode") < at("Gemini CLI"), "{words}");
+    // Screens.tsx:2344–2345 names Claude in the lede; measure the actual agent rows.
+    let at = |id: &str| rt.presented(&format!("agents-row-{id}"))
+        .unwrap_or_else(|| panic!("missing runtime row {id}:\n{words}")).0[1];
+    assert!(at("codex") < at("claude") && at("claude") < at("opencode") && at("opencode") < at("gemini"), "{words}");
     // A ready row says nothing more; the others say what to do, with the line to copy.
     assert!(!words.contains("Signed in on this machine"), "said once, in the lede");
     assert!(words.contains("Installed, but Claude Code is not signed in."), "{words}");
@@ -1357,8 +1392,10 @@ fn the_ai_agents_page_lists_each_agent_usable_first_with_what_to_do() {
     // Install is on the row, so the sentence says to press it, as Electron's does.
     assert!(words.contains("OpenCode was not found on this machine. Press Install.") && rt.find("agents-install-opencode").is_some(), "{words}");
     assert!(words.contains("Not built yet. Shown so the roadmap is visible, not because it works."), "{words}");
-    for tag in ["READY", "SIGN IN", "NOT INSTALLED", "PLANNED"] {
-        assert!(words.contains(tag), "{tag} missing:\n{words}");
+    let badges = rt.elements();
+    for tag in ["Ready", "Sign in", "Not installed", "Planned"] {
+        assert!(badges.iter().any(|e| e.path.contains("/agents-status-") && e.text.as_deref() == Some(tag)),
+            "{tag} badge missing:\n{words}");
     }
     // While nothing has been found yet, the page says it is checking.
     rt.update(|s, _| s.settings_panel.agents = None);
@@ -1489,6 +1526,10 @@ fn a_branch_pull_request_shows_its_chip_watches_and_shows_the_news_banner() {
         s.pr.commits = Arc::new(FolderCommits::new(Box::new(FakeGh(AtomicUsize::new(0)))));
         s.pr.link_reader = Arc::new(PullLinkReader::new(fake_gh.clone()));
         s.pr.folder = None;
+        // The PR chip is in the workroom header, which the start screen has none of (App.tsx:10088-10144): the
+        // conversation has said something, as one whose branch has a pull request has.
+        let id = s.teammates[s.selected].id.clone();
+        s.conversations.entry(id).or_default().turns.push(("You".into(), "Fix the totals".into()));
         s.pr.record_opened_urls = true;
     });
 
@@ -1605,6 +1646,10 @@ mod watched_pull_request {
         rt.update(move |s, _| {
             s.pr.commits = Arc::new(FolderCommits::new(Box::new(Counting(reads, counted))));
             s.pr.folder = None;
+            // The PR chip is in the workroom header, which the start screen has none of (App.tsx:10088-10144): the
+            // conversation has said something, as one whose branch has a pull request has.
+            let id = s.teammates[s.selected].id.clone();
+            s.conversations.entry(id).or_default().turns.push(("You".into(), "Fix the totals".into()));
         });
         pump(&mut rt, "the pull request chip", |s| s.pr.current.as_ref().is_some_and(|(_, pr)| pr.is_some()));
         settle(&mut rt);
@@ -1767,7 +1812,10 @@ fn own_copy_is_turned_on_in_the_card_and_a_copy_is_removed_only_after_its_change
     // A copy with uncommitted work: Remove names the changes; only then can it go, branch kept.
     let tree = locust_core::worktrees::Manager::new(&work).ensure("tm_codec", "Codec", None).unwrap();
     std::fs::write(tree.join("draft.md"), "not committed\n").unwrap();
-    rt.update(|s, _| {
+    // Settings shows the window's open project, not a teammate's own folder (Screens.tsx:2110-2154).
+    let project_path = work.to_string_lossy().into_owned();
+    rt.update(move |s, _| {
+        s.home.folder_path = Some(project_path);
         crate::settings_panel::open(s);
         s.settings_panel.page = crate::settings_pages::SettingsPageId::from_str("workspace");
     });
@@ -2014,7 +2062,7 @@ fn privacy_page_backs_up_previews_and_applies_restore_at_next_start() {
 
     // Open Settings -> Privacy & data.
     rt.update(|s, _| {
-        s.settings_panel.open = true;
+        crate::pages::show(s, crate::pages::Page::Settings);
         s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Privacy);
         crate::backup_section::reload(s);
     });
@@ -2148,7 +2196,7 @@ fn privacy_page_previews_and_confirms_retention_keeping_running_and_electron() {
     std::fs::write(&running_path, format!("{}\n", lines.join("\n"))).unwrap();
 
     rt.update(|s, _| {
-        s.settings_panel.open = true;
+        crate::pages::show(s, crate::pages::Page::Settings);
         s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Privacy);
         crate::backup_section::reload(s);
     });
@@ -2223,7 +2271,7 @@ fn privacy_page_trash_lists_restores_and_keeps_owner() {
     );
 
     rt.update(|s, _| {
-        s.settings_panel.open = true;
+        crate::pages::show(s, crate::pages::Page::Settings);
         s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Privacy);
         crate::backup_section::reload(s);
     });
@@ -2284,7 +2332,7 @@ fn privacy_page_empties_trash_and_drops_owner_from_teammates_json() {
     assert!(locust_core::trash::delete_mission(&ledger, "mission_empty_1", &[]).unwrap());
 
     rt.update(|s, _| {
-        s.settings_panel.open = true;
+        crate::pages::show(s, crate::pages::Page::Settings);
         s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Privacy);
         crate::backup_section::reload(s);
     });
@@ -2730,7 +2778,9 @@ fn creating_a_teammate_runs_the_interview() {
     let (_dirs, store, mut rt) = window();
     let _hook = native::hooks::install(store.clone(), None);
     rt.update(|s, _| {
-        s.home.home_open = false;
+        if crate::pages::is(s, crate::pages::Page::Home) {
+            crate::pages::show(s, crate::pages::Page::Conversation);
+        }
         crate::people_panel::open(s);
         s.people_panel.form_open = true;
         s.people_panel.fields[0].replace_text("Ada");
@@ -2750,7 +2800,7 @@ fn creating_a_teammate_runs_the_interview() {
         .find(|t| t.name == "Ada")
         .expect("Ada created")
         .clone();
-    assert!(!rt.state.people_panel.open);
+    assert!(!crate::pages::is(&rt.state, crate::pages::Page::Team));
     let prompt = rt
         .state
         .flight
@@ -2835,7 +2885,9 @@ fn a_teammates_setup_opens_from_its_card() {
         )
         .unwrap();
     rt.update(|s, _| {
-        s.home.home_open = false;
+        if crate::pages::is(s, crate::pages::Page::Home) {
+            crate::pages::show(s, crate::pages::Page::Conversation);
+        }
         s.home.folder_path = Some(work.to_string_lossy().into_owned());
         let team = native::parse_roster(&people::team(&store).unwrap().to_string()).unwrap();
         apply_team(s, team);
@@ -2862,7 +2914,7 @@ fn a_teammates_setup_opens_from_its_card() {
     assert!(rt.find("setup-card").is_none());
 
     // /setup from the composer also opens it.
-    rt.update(|s, _| s.people_panel.open = false);
+    rt.update(|s, _| if crate::pages::is(s, crate::pages::Page::Team) { crate::pages::show(s, crate::pages::Page::Conversation) });
     settle(&mut rt);
     type_and_send(&mut rt, "/setup");
     settle(&mut rt);
@@ -2893,7 +2945,9 @@ fn a_send_with_the_connectors_off_says_so_first() {
         )
         .unwrap();
     rt.update(|s, _| {
-        s.home.home_open = false;
+        if crate::pages::is(s, crate::pages::Page::Home) {
+            crate::pages::show(s, crate::pages::Page::Conversation);
+        }
         let team = native::parse_roster(&people::team(&store).unwrap().to_string()).unwrap();
         apply_team(s, team);
         // This fixture replaces the roster; explicitly pick its new teammate.
@@ -2937,7 +2991,9 @@ fn a_dropped_free_model_is_said_before_the_send() {
         )
         .unwrap();
     rt.update(|s, _| {
-        s.home.home_open = false;
+        if crate::pages::is(s, crate::pages::Page::Home) {
+            crate::pages::show(s, crate::pages::Page::Conversation);
+        }
         let team = native::parse_roster(&people::team(&store).unwrap().to_string()).unwrap();
         apply_team(s, team);
         // This fixture replaces the roster; explicitly pick its new teammate.
@@ -3027,7 +3083,7 @@ fn starter_team_makes_its_teammates() {
     let mut s = State::default();
     s.engine = Some(Kind::Native);
     s.data = Some(store.clone());
-    s.home.home_open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Home);
     s.home.folder_path = Some(root.join("work").to_string_lossy().into());
     let mut rt = Runtime::new(s, view, (1100.0, 780.0), Env::new(true, 1.0));
     rt.frame(0.0);
@@ -3087,7 +3143,7 @@ fn team_card_exported_and_imported_brings_routines_and_auto_arrives_in_edit() {
     let mut dst_state = State::default();
     dst_state.engine = Some(Kind::Native);
     dst_state.data = Some(dst_store.clone());
-    dst_state.home.home_open = true;
+    crate::pages::show(&mut dst_state, crate::pages::Page::Home);
     dst_state.home.folder_path = Some(dst_root.join("work").to_string_lossy().into());
     let mut dst_rt = Runtime::new(dst_state, view, (1100.0, 780.0), Env::new(true, 1.0));
     dst_rt.frame(0.0);
@@ -3280,7 +3336,7 @@ fn settings_opens_on_general_like_electron() {
     let (_dirs, _store, mut rt) = window();
     rt.update(|s, tx| crate::command_palette::run_palette_action(s, "settings", tx));
     settle(&mut rt);
-    assert!(rt.state.settings_panel.open);
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Settings));
     assert_eq!(rt.state.settings_panel.page, Some(crate::settings_pages::SettingsPageId::App));
 }
 
@@ -3383,11 +3439,13 @@ fn quitting_with_a_turn_running_says_so_first() {
 #[test]
 fn report_shows_what_it_sends_and_sends_nothing_until_pressed() {
     let (_dirs, _store, mut rt) = window();
-    rt.update(|s, _| {
+    rt.update(|s, tx| {
         s.feedback_dialog.suppress_os_open = true;
         crate::settings_panel::open(s);
         s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::App);
         s.settings_panel.search.replace_text("Report a problem");
+        // The search draws the whole page and opens it at Report a problem (Screens.tsx:1976–1991), as typing does.
+        crate::settings_panel::land(s, tx);
     });
     settle(&mut rt);
 
@@ -3471,8 +3529,9 @@ fn connectors_list_their_states_in_words_and_copy_a_report() {
     pump(&mut rt, "the connectors read", |s| s.connectors.connectors.is_some());
     settle(&mut rt);
     let list = text_in(&rt, "connectors-health").join(" | ");
-    assert!(list.contains("CONNECTED") && list.contains("claude.ai Robinhood") && list.contains("agent.robinhood.com"), "{list}");
-    assert!(list.contains("NEEDS SIGN-IN") && list.contains("Run /mcp in Claude Code and sign in to claude.ai Notion."), "{list}");
+    // ConnectorHealth.tsx:53–57 displays connectorStateWords' sentence-case status verbatim.
+    assert!(list.contains("Connected") && list.contains("claude.ai Robinhood") && list.contains("agent.robinhood.com"), "{list}");
+    assert!(list.contains("Needs sign-in") && list.contains("Run /mcp in Claude Code and sign in to claude.ai Notion."), "{list}");
     assert!(!list.contains("/mcp/trading"), "a path leaked into the list: {list}");
     click(&mut rt, "connectors-copy-report");
     assert_eq!(rt.state.connectors.notice.as_deref(), Some("Report copied: names, states, timings and hosts only."));
@@ -3510,7 +3569,7 @@ fn a_note_on_a_changed_line_goes_with_the_next_message_and_shows_under_the_bubbl
     rt.frame(0.016);
     click(&mut rt, "diff-note-save");
     assert!(text_in(&rt, &format!("diff-note-{key}")).join(" ").contains("Read it from PORT."));
-    rt.update(|s, _| s.changes.open = false);
+    rt.update(|s, _| if crate::pages::is(s, crate::pages::Page::Changes) { crate::pages::show(s, crate::pages::Page::Conversation) });
     settle(&mut rt);
     assert_eq!(text_in(&rt, "diff-notes-tile").join(" ").replace(" ×", ""), "1 note on the changes");
     assert!(can_send(&rt.state), "notes alone should allow sending");
@@ -3670,7 +3729,7 @@ fn a_link_opens_a_new_conversation_with_its_message_ready_and_never_sends_it() {
     let link = locust_core::locust_link::locust_link_for(&format!("Explain this project to me.{hidden}"));
     rt.update(|s, _| crate::link_open::open(s, &format!("{link}&send=1&folder=%2Ftmp")));
     settle(&mut rt);
-    assert!(!rt.state.settings_panel.open && !rt.state.home.home_open);
+    assert!(!crate::pages::is(&rt.state, crate::pages::Page::Settings) && !crate::pages::is(&rt.state, crate::pages::Page::Home));
     assert_eq!(rt.state.draft.text, "Explain this project to me.");
     assert!(rt.state.draft.focused);
     assert!(rt.state.flight.is_none(), "a link sent its message");
@@ -3804,21 +3863,32 @@ fn another_account_is_added_signed_in_renamed_and_removed_from_settings() {
     rt.update(|s, _| {
         crate::settings_panel::open(s);
         s.settings_panel.page = crate::settings_pages::SettingsPageId::from_str("runtimes");
+        // Screens.tsx:2444–2445: the Settings account controls live inside an installed agent's row.
+        let mut found = State::default();
+        crate::agents_section::scene(&mut found);
+        s.settings_panel.agents = found.settings_panel.agents.take().map(|mut rows| {
+            rows.retain(|f| f.id == "codex");
+            rows
+        });
     });
     settle(&mut rt);
     let codex = text_in(&rt, "accounts-codex").join(" | ");
-    assert!(codex.contains("Codex accounts") && codex.contains(&crate::agent_accounts_card::this_sign_in(locust_core::machine_words::this_machine())) && codex.contains("New conversations use this, and a teammate with no account picked.") && codex.contains("Add another account"), "{codex}");
+    assert!(!codex.contains("Codex accounts") && codex.contains(&crate::agent_accounts_card::this_sign_in(locust_core::machine_words::this_machine())) && codex.contains("New conversations use this, and a teammate with no account picked.") && codex.contains("Add another account"), "{codex}");
 
     click(&mut rt, "account-add-another-codex");
     rt.paste("Work");
     click(&mut rt, "account-add");
-    assert_eq!(rt.state.agent_accounts.accounts.len(), 1, "{:?}", rt.state.agent_accounts.message);
+    rt.update(|s, _| crate::agent_accounts_card::complete_in_test(s, Agent::Codex));
+    settle(&mut rt);
+    assert_eq!(rt.state.agent_accounts.accounts.len(), 1, "{:?}", rt.state.agent_accounts.form(Agent::Codex).message);
     let account = rt.state.agent_accounts.accounts[0].clone();
     let short = account.id[8..16].to_owned();
     assert!(root.join("agent-accounts").join(&account.id).is_dir());
     assert!(text_in(&rt, &format!("account-{short}")).join(" ").contains("Ready to sign in."));
 
     click(&mut rt, &format!("account-sign-in-{short}"));
+    rt.update(|s, _| crate::agent_accounts_card::complete_in_test(s, Agent::Codex));
+    settle(&mut rt);
     assert!(text_in(&rt, &format!("account-{short}")).join(" ").contains("Finish signing in in your browser."));
     (dones.lock().unwrap().remove(0))(true);
     rt.update(|s, _| crate::agent_accounts_card::reload(s));
@@ -3827,8 +3897,10 @@ fn another_account_is_added_signed_in_renamed_and_removed_from_settings() {
     assert!(signed.contains("Signed in.") && signed.contains("Sign in again"), "{signed}");
 
     click(&mut rt, &format!("account-rename-{short}"));
-    rt.update(|s, _| s.agent_accounts.name.replace_text("Client"));
+    rt.update(|s, _| s.agent_accounts.form_mut(Agent::Codex).name.replace_text("Client"));
     click(&mut rt, "account-save-name");
+    rt.update(|s, _| crate::agent_accounts_card::complete_in_test(s, Agent::Codex));
+    settle(&mut rt);
     assert_eq!(rt.state.agent_accounts.accounts[0].name, "Client");
 
     click(&mut rt, &format!("account-remove-{short}"));
@@ -3836,6 +3908,8 @@ fn another_account_is_added_signed_in_renamed_and_removed_from_settings() {
     assert!(asked.contains("Remove Client?") && asked.contains("This deletes only Client's agent home that Locust created"), "{asked}");
     assert!(root.join("agent-accounts").join(&account.id).is_dir(), "nothing goes before the person says so");
     click(&mut rt, "account-delete");
+    rt.update(|s, _| crate::agent_accounts_card::complete_in_test(s, Agent::Codex));
+    settle(&mut rt);
     assert!(rt.state.agent_accounts.accounts.is_empty());
     assert!(!root.join("agent-accounts").join(&account.id).exists());
     crate::agent_accounts_card::clear_accounts();
@@ -3936,7 +4010,9 @@ fn setup_tune_window() -> (Dirs, Store, Runtime<State>, PathBuf, native::hooks::
         )
         .unwrap();
     rt.update(|s, _| {
-        s.home.home_open = false;
+        if crate::pages::is(s, crate::pages::Page::Home) {
+            crate::pages::show(s, crate::pages::Page::Conversation);
+        }
         s.home.folder_path = Some(work.to_string_lossy().into_owned());
         s.selected = 0;
         let team = native::parse_roster(&people::team(&store).unwrap().to_string()).unwrap();
@@ -4315,12 +4391,21 @@ fn removing_account_while_teammate_turn_runs_is_refused() {
     rt.update(|s, _| {
         crate::settings_panel::open(s);
         s.settings_panel.page = crate::settings_pages::SettingsPageId::from_str("runtimes");
+        // Screens.tsx:2444–2445: the Settings account controls live inside an installed agent's row.
+        let mut found = State::default();
+        crate::agents_section::scene(&mut found);
+        s.settings_panel.agents = found.settings_panel.agents.take().map(|mut rows| {
+            rows.retain(|f| f.id == "codex");
+            rows
+        });
     });
     settle(&mut rt);
 
     click(&mut rt, &format!("account-remove-{short}"));
     click(&mut rt, "account-delete");
-    assert_eq!(rt.state.agent_accounts.message.as_deref(), Some(BUSY_REMOVE));
+    rt.update(|s, _| crate::agent_accounts_card::complete_in_test(s, Agent::Codex));
+    settle(&mut rt);
+    assert_eq!(rt.state.agent_accounts.form(Agent::Codex).message.as_deref(), Some(BUSY_REMOVE));
     assert_eq!(rt.state.agent_accounts.accounts.len(), 1);
 
     std::fs::write(&gate, "go").unwrap();
@@ -4330,7 +4415,9 @@ fn removing_account_while_teammate_turn_runs_is_refused() {
 
     click(&mut rt, &format!("account-remove-{short}"));
     click(&mut rt, "account-delete");
-    assert!(rt.state.agent_accounts.accounts.is_empty(), "{:?}", rt.state.agent_accounts.message);
+    rt.update(|s, _| crate::agent_accounts_card::complete_in_test(s, Agent::Codex));
+    settle(&mut rt);
+    assert!(rt.state.agent_accounts.accounts.is_empty(), "{:?}", rt.state.agent_accounts.form(Agent::Codex).message);
     on_quit(&mut rt.state, &mut Tx::default());
 }
 
@@ -4373,7 +4460,7 @@ fn home_shows_the_months_usage_once_there_is_something_to_count() {
     assert!(rt.find("usage-line").is_none(), "a new person's Home is unchanged");
 
     let _g = native::hooks::install(store.clone(), fake("m1-app-server.py", "success"));
-    rt.update(|s, _| s.home.home_open = false);
+    rt.update(|s, _| if crate::pages::is(s, crate::pages::Page::Home) { crate::pages::show(s, crate::pages::Page::Conversation) });
     type_and_send(&mut rt, "Synthetic prompt");
     pump(&mut rt, "the answer", answered);
     rt.update(|s, _| crate::home_panel::open_home(s));
@@ -4529,7 +4616,8 @@ fn relay_share_starts_recipient_and_returns_reply_to_origin_thread() {
     let _g = native::hooks::install(store.clone(), fake("m1-app-server.py", "relay-roundtrip"));
 
     type_and_send(&mut rt, "Check Vite config");
-    pump(&mut rt, "relay roundtrip finishes and returns to Codec's thread", |s| {
+    let said_store = store.clone();
+    pump_saying(&mut rt, "relay roundtrip finishes and returns to Codec's thread", |s| {
         s.flight.is_none()
             && locust_core::engine_api::api().running().is_empty()
             && locust_core::people::hub_of(&store, "tm_pip").is_some()
@@ -4539,7 +4627,7 @@ fn relay_share_starts_recipient_and_returns_reply_to_origin_thread() {
                     && !p.snapshot.peer_links.is_empty()
             })
             && !s.workroom_messages.is_empty()
-    });
+    }, move |s| relay_said(s, &said_store));
     settle(&mut rt);
 
     assert!(rt.presented("exchange-strip").is_some(), "ExchangeStrip must appear on Codec's thread");
@@ -4600,7 +4688,8 @@ fn relay_stops_at_hop_cap_and_exchange_strip_stop_ends_live_run() {
         // The strip draws from what this window knows, not from the engine: its live list at the last poll and the
         // history read it last took. So the wait is for those too, or a hop that ended after the last poll (or a read
         // still out) leaves Stop drawn after the engine has let go of every run (gate 27 Nov 12:01, harden-1).
-        pump(&mut rt, "cap=2 stops exchange", |s| {
+        let said_store = store.clone();
+        pump_saying(&mut rt, "cap=2 stops exchange", |s| {
             s.flight.is_none()
                 && locust_core::engine_api::api().running().is_empty()
                 && s.seen_live.is_empty()
@@ -4611,7 +4700,7 @@ fn relay_stops_at_hop_cap_and_exchange_strip_stop_ends_live_run() {
                     !p.snapshot.running
                         && p.items.iter().any(|i| matches!(i, ledger::Item::Note { text, .. } if text.contains("Stopped after 2 automatic replies.")))
                 })
-        });
+        }, move |s| relay_said(s, &said_store));
         settle(&mut rt);
         assert!(rt.presented("exchange-strip").is_some(), "ExchangeStrip shown after cap stop");
         assert!(rt.presented("exchange-stop").is_none(), "Stop button disappears once no run is live");
@@ -4696,7 +4785,7 @@ fn install_runs_the_rows_line_and_says_how_it_ended() {
         checking: false,
     };
     rt.update(move |s, _| {
-        s.settings_panel.open = true;
+        crate::pages::show(s, crate::pages::Page::Settings);
         s.settings_panel.page = crate::settings_pages::SettingsPageId::from_str("runtimes");
         s.settings_panel.agents = Some(vec![missing]);
     });
@@ -4740,7 +4829,9 @@ fn a_key_asked_for_is_kept_from_its_card_and_listed_in_the_teammates_form() {
     let answer = "I need two keys.\n\n<locust-key name=\"STRIPE_KEY\">To make test charges</locust-key>\n<locust-key name=\"OPENAI_API_KEY\">to call the model</locust-key>";
     let (who, said) = (mira.clone(), answer.to_owned());
     rt.update(move |s, _| {
-        s.home.home_open = false;
+        if crate::pages::is(s, crate::pages::Page::Home) {
+            crate::pages::show(s, crate::pages::Page::Conversation);
+        }
         s.teammates = vec![who.clone()];
         s.selected = 0;
         s.conversations.entry(who.id.clone()).or_default().turns = vec![("You".into(), "Charge a test card".into()), (who.name.clone(), said.clone())];
@@ -4852,7 +4943,7 @@ fn update_installs_the_newer_version_and_the_row_says_updated() {
         checking: false,
     };
     rt.update(move |s, _| {
-        s.settings_panel.open = true;
+        crate::pages::show(s, crate::pages::Page::Settings);
         s.settings_panel.page = crate::settings_pages::SettingsPageId::from_str("runtimes");
         s.settings_panel.agents = Some(vec![codex]);
     });
@@ -4887,7 +4978,9 @@ fn undo_puts_a_turns_files_back_off_the_windows_thread_and_says_so() {
     turn.finish(&store, "mission_native_undo_1").unwrap();
     let mate = Teammate { id: "tm_wren".into(), name: "Wren".into(), role: "Code".into(), runtime: Some("codex".into()), model: None, account: None, busy: false, runs_in: "ask".into(), folder: Some(folder.to_string_lossy().into()) };
     rt.update(move |s, _| {
-        s.home.home_open = false;
+        if crate::pages::is(s, crate::pages::Page::Home) {
+            crate::pages::show(s, crate::pages::Page::Conversation);
+        }
         s.teammates = vec![mate.clone()];
         s.selected = 0;
         s.conversations.entry(mate.id.clone()).or_default();
@@ -5720,7 +5813,7 @@ fn scout_send_to_starts_teammates_fresh_conversation_and_dismisses_card() {
 
     click_into_view(&mut rt, "scout-send-c_send");
     pump(&mut rt, "drafted turn answered and card dismissed", |s| {
-        !s.home.home_open
+        !crate::pages::is(s, crate::pages::Page::Home)
             && answered(s)
             && s.scout
                 .state
@@ -5788,7 +5881,7 @@ fn scout_change_it_first_puts_draft_into_box_and_dismisses_card() {
 
     click(&mut rt, "scout-draft-c_edit");
     pump(&mut rt, "card dismissed into composer", |s| {
-        !s.home.home_open
+        !crate::pages::is(s, crate::pages::Page::Home)
             && s.scout
                 .state
                 .as_ref()
@@ -6008,7 +6101,7 @@ fn scout_urgent_card_is_on_board_and_actions_match_home() {
     // Clicking "Change it first" closes Board, fills composer draft, and dismisses the card.
     click(&mut rt, "board-scout-change-c_board");
     pump(&mut rt, "board card drafted into composer and dismissed", |s| {
-        !s.home.board_open
+        !crate::pages::is(s, crate::pages::Page::Board)
             && s.scout
                 .state
                 .as_ref()
@@ -6211,7 +6304,9 @@ fn scout_fixes_settings_apply_and_skip_work_from_window_in_isolated_fix_root() {
     // 2. Open Home, pause fix completion on a gate, and trigger a real look on the failing check.
     std::fs::write(fix_root.join("hold.gate"), b"wait\n").unwrap();
     rt.update(|s, _| {
-        s.settings_panel.open = false;
+        if crate::pages::is(s, crate::pages::Page::Settings) {
+            crate::pages::show(s, crate::pages::Page::Conversation);
+        }
         home_panel::open_home(s);
     });
     settle(&mut rt);
@@ -6554,7 +6649,9 @@ fn scout_comment_ask_sends_and_posts_reviewed_reply_from_window() {
     host.deps.set_gh_input_hook(Some(gh_input_hook));
 
     rt.update(|s, _| {
-        s.settings_panel.open = false;
+        if crate::pages::is(s, crate::pages::Page::Settings) {
+            crate::pages::show(s, crate::pages::Page::Conversation);
+        }
         home_panel::open_home(s);
     });
     host.scout.comments_now();
@@ -7075,7 +7172,7 @@ fn the_message_box_makes_one_line_as_tall_as_send() {
 fn away_home(said: bool) -> Runtime<State> {
     let (_dirs, _store, mut rt) = window();
     rt.update(move |s, _| {
-        s.home.home_open = true;
+        crate::pages::show(s, crate::pages::Page::Home);
         s.home.away = Some(locust_core::away::AwaySummary {
             since: "2026-10-12T03:00:00.000Z".into(),
             ran: vec![locust_core::away::AwayItem { mission_id: "m_polish".into(), title: "Polish overnight".into(), at: "2026-10-12T06:12:00.000Z".into(), owner_id: None, routine_id: None }],
@@ -7167,7 +7264,7 @@ fn a_recent_route_picked_with_no_level_starts_on_its_runtimes_default_level() {
 #[test]
 fn home_keeps_the_message_box_at_its_foot() {
     let (_dirs, _store, mut rt) = window();
-    rt.update(|s, _| s.home.home_open = true);
+    rt.update(|s, _| crate::pages::show(s, crate::pages::Page::Home));
     settle(&mut rt);
     assert!(rt.find("home-pane").is_some(), "Home is drawn");
     assert!(rt.find("composer").is_some(), "the message box is under it");
@@ -7214,3 +7311,6 @@ fn escape_and_a_press_outside_put_the_model_picker_away() {
     rt.frame(0.3);
     assert!(rt.state.model_menu.is_none(), "a press outside puts the picker away");
 }
+
+#[path = "text_attachment_drive_tests.rs"]
+mod text_attachment_drive_tests;

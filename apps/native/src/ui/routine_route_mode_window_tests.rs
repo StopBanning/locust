@@ -10,7 +10,7 @@ fn the_edit_routine_window_says_the_live_model_and_the_saved_mode() {
     s.teammates[0].model = Some("grok-4.7".into());
     s.teammates[0].runs_in = "ask".into();
     let owner = s.teammates[0].id.clone();
-    s.routines.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Routines);
     edit(&mut s, json!({
         "routineId":"rt_1", "name":"Weekly check", "teammateId":owner,
         "route":{"runtime":"codex","model":"old-model","mode":"accept-edits"},

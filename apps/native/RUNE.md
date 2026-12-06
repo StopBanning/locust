@@ -68,6 +68,16 @@ too (`cargo tree -i rune` shows one `rune`). The copy is in two commits, so the 
 Run Rune's tests in the copy with `cargo test -p rune --lib system_material` from `vendor/rune` (its own workspace).
 
 **Later changes to the copy** (each in its own commit, with its tests; `git log -- vendor/rune` lists them):
+- Consent that a focus loss withdraws can opt into `El::on_focus_change_before_next_input`. It delivers that
+  focus notification before another queued input is sent, without moving other controls' focus notifications.
+  Your account uses it; `tests/rune_focus_before_next_input.rs` covers two presses in one frame.
+- `Latest::sibling` creates an independent background request that wakes the same window. Saved approvals uses it to wait for a store change without blocking the frame. Tested by `tests/rune_latest_sibling.rs`.
+- `El::auto_scrollbar_lane` reserves a non-overlay vertical scrollbar’s width only while its content overflows, and reflows it before the frame is drawn. Settings uses it for Electron’s nav and pane. Tested by `tests/rune_auto_scrollbar_lane.rs`.
+- Pass the pointer click count to press handlers (zero for key and accessibility activation). This lets a destructive confirmation ignore the second click of one double-click, as in Electron.
+- `El::flex_basis(points)` makes a growing, shrinkable child wrap at its CSS flex basis instead of at zero. Chat Apps uses it for the 220pt token and Telegram side columns. Tested by `tests/rune_flex_basis.rs`.
+- `Tx::copy_with_status` reports the clipboard worker’s write outcome without reading what was already there. Chat Apps says “Copied” only after this write succeeds. Tested by `tests/rune_clipboard_write_status.rs`.
+
+- `El::max_w_frac` caps a child by the parent’s content width without turning the child’s natural width into a fixed percentage. The conversation header uses it for Electron’s 60% title cap; `apps/native/tests/rune_fractional_max_width.rs` covers two widths.
 - `9e0ada3bf` (26 Nov): a window behind another app's asks for no frames for its loops.
 - `c3451d29a` (26 Nov): a running turn still moves in a window that shows behind another app's.
 - `b714ce6d3` (27 Nov, Hover 1 row 1): the pointing hand on everything pressable.
@@ -93,6 +103,55 @@ Run Rune's tests in the copy with `cargo test -p rune --lib system_material` fro
 
 - Composer outlines use opt-in hover and focus-within paint. The hover ring takes no layout
   space, and a separate glow sits behind the focused edge. Existing outlines keep their behavior.
+
+- Job 74: opt-in `TextEdit::html_input_max_length` for the Electron 44.7 plain input's
+  UTF-16 insertion and selection behavior. `TextEdit::max_utf16` keeps its existing budget.
+  Tested through Locust Native's `rune_html_input_max_length` integration target.
+
+- Job 74: `El::shrink_weight` passes a numeric CSS shrink factor to Taffy without changing
+  the existing `shrink()` weight. Tested in Locust Native's `rune_flex_shrink_weight`.
+
+- Job 74: vertical textarea grip, measured against Chromium 152's native used-size behavior.
+  A mounted editor keeps the height independently of its text or focus. Verified through
+  Locust Native's rune_vertical_textarea integration target.
+
+- Job 74: opt-in CSS pretty breaking for plain paragraphs, separate from balanced headings.
+  The fitting candidates are Parley's own Unicode breaks; the non-justified score and final
+  four-line window are Chromium 152's. The same shaping is shared, not the line-break cache key.
+  Tested through Locust Native's `rune_pretty_wrap` integration and the actual setup card.
+
+- Job 74: `El::items_baseline` passes the laid-out first text baseline (with its border
+  and padding) to Taffy. Nested rows keep that baseline, decoration stays out of it,
+  and ordinary centering is unchanged. Gates through Locust Native's `rune_text_baseline`.
+
+- Job 74: horizontal linear paint clipped at the actual glyph mask, as a replacement
+  fill or as a second paint over the label. It shapes the text once and preserves the
+  ordinary precompiled shader for other frames. Per-fragment CPU/GPU layout and pixel
+  behaviour are checked through Locust Native's glyph gradient tests.
+
+- Job 74, effort slider: `El::liquid_move` paints an opt-in rounded control surface. The selected position stays in
+  layout while the surface follows a substepped spring, deforms along its horizontal velocity, filters its source mask
+  through Gaussian blur and alpha contrast, then casts shadows from that filtered boundary. The paint uses Rune's
+  streaming raster atlas, not a second thumb or a shader change for other controls. Exercised in
+  `apps/native/tests/rune_liquid_surface.rs` without building Rune's own unit suite.
+
+- Job 74, effort slider: `El::layout_motion` lets a box take a fixed CSS tween without
+  changing its descendants' motion, its paints, or how explicit transaction curves work.
+  Tested against a real window's reported box in `tests/rune_layout_curve.rs`.
+
+- Send metal (4 Dec): `El::on_focus_change`, told `true` when focus moves onto the element or into its subtree and
+  `false` when it leaves, as React's `onFocus`/`onBlur` bubble. Queued from `set_focus` as `Action::FocusChange`, only
+  for nodes that carry the handler; nothing else changes. Locust uses it so Tab onto Send wakes the baked metal as
+  MetalSend's `awake = hover || focused` does (`keyboard_focus_on_send_wakes_the_metal`).
+
+- An optional affirmative label on a folder chooser (`FileDialogOptions::accept_label`), rather than replacing the OS
+  dialog when the app needs a different verb. Other chooser kinds keep their existing defaults. The same window-owned
+  chooser reads it on Linux (XDG FileChooser `accept_label`), macOS (the parent sheet's `NSOpenPanel.setPrompt`), and
+  Windows (`IFileOpenDialog.SetOkButtonLabel` and the owning HWND). Headless requests record `acceptLabel`. Settings
+  uses Electron’s "Work here" (`tests/rune_folder_dialog_accept_label.rs` and `project_folder_settings_tests.rs`).
+
+- A Settings receipt can now draw sentence case without changing its source text or accessible name. The Own copies
+  tag uses it; `tests/rune_text_sentence_case.rs` checks both the rendered measure and the authored words.
 
 The two notes below were written for the first
 two; the later ones are additive in the same way.

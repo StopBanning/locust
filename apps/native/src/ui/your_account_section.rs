@@ -13,6 +13,9 @@ use locust_core::your_account::{
 };
 use std::sync::OnceLock;
 
+#[path = "your_account_armed.rs"]
+mod armed;
+
 pub(crate) const HEADING: &str = "Your account";
 const SWITCH_LABEL: &str = "Keep a copy on Locust\u{2019}s relay";
 /// Electron YourAccountSettings.tsx:96–100: this is visible next to the signed-in lede.
@@ -27,9 +30,7 @@ pub(crate) struct AccountPanelState {
     pub recovery_input: TextEdit,
     pub bringing: Option<String>,
     pub failure: Option<String>,
-    pub armed_delete: bool,
-    pub armed_bring: bool,
-    pub armed_approve: Option<String>,
+    arms: armed::Arms,
 }
 
 static ACCOUNT: OnceLock<YourAccount> = OnceLock::new();
@@ -84,6 +85,8 @@ pub(crate) fn open() {
 pub(crate) fn open() {}
 
 pub(crate) fn read(s: &mut State) {
+    // Settings reload mounts a new card (YourAccountSettings.tsx:47–54).
+    reset_confirmations(s);
     if let Some(account) = ACCOUNT.get() {
         s.settings_panel.account.status = account.status();
         if s.settings_panel.account.failure.as_deref() == Some(READ_FAILED) {
@@ -92,6 +95,10 @@ pub(crate) fn read(s: &mut State) {
     } else if !s.demo && s.engine == Some(Kind::Native) {
         s.settings_panel.account.failure = Some(READ_FAILED.to_owned());
     }
+}
+
+pub(super) fn reset_confirmations(s: &mut State) {
+    s.settings_panel.account.arms.clear();
 }
 
 /// Formats byte sizes as Electron's `YourAccountSettings.tsx` `sizeOf`: KB, MB (1 decimal), GB (2 decimals).
@@ -127,6 +134,7 @@ pub(crate) fn ago_of(at: &str, now_ms: i64) -> String {
 }
 
 fn toggle_sync(s: &mut State) {
+    reset_confirmations(s);
     let on = s.settings_panel.account.status.sync == AccountSyncState::On;
     if let Some(account) = account_for_action(s) {
         if on {
@@ -151,11 +159,6 @@ fn sync_now(s: &mut State) {
 }
 
 fn delete_copy(s: &mut State) {
-    if !s.settings_panel.account.armed_delete {
-        s.settings_panel.account.armed_delete = true;
-        return;
-    }
-    s.settings_panel.account.armed_delete = false;
     if let Some(account) = account_for_action(s) {
         s.settings_panel.account.status = account.delete_copy();
     }
@@ -166,11 +169,6 @@ fn bring_here(s: &mut State) {
     if acct.bringing.is_some() || acct.recovery_input.text.trim().encode_utf16().count() < 10 {
         return;
     }
-    if !s.settings_panel.account.armed_bring {
-        s.settings_panel.account.armed_bring = true;
-        return;
-    }
-    s.settings_panel.account.armed_bring = false;
     let typed = s.settings_panel.account.recovery_input.text.clone();
     if let Some(account) = account_for_action(s) {
         match account.bring_here(&typed) {
@@ -198,18 +196,13 @@ fn stop_asking(s: &mut State) {
 }
 
 fn approve_ask(s: &mut State, room: String, match_code: String) {
-    if s.settings_panel.account.armed_approve.as_deref() != Some(room.as_str()) {
-        s.settings_panel.account.armed_approve = Some(room);
-        return;
-    }
-    s.settings_panel.account.armed_approve = None;
     if let Some(account) = account_for_action(s) {
         s.settings_panel.account.status = account.approve(&room, &match_code);
     }
 }
 
 fn ignore_ask(s: &mut State, room: String) {
-    s.settings_panel.account.armed_approve = None;
+    s.settings_panel.account.arms.forget_approval(&room);
     if let Some(account) = account_for_action(s) {
         s.settings_panel.account.status = account.ignore(&room);
     }
@@ -339,16 +332,10 @@ pub(crate) fn section_at(s: &State, p: &Palette, now_ms: i64) -> El {
 
     if !on && let Some(elsewhere) = &status.elsewhere {
         let input_disabled = acct.bringing.is_some();
-        let bring_disabled = input_disabled || acct.recovery_input.text.trim().encode_utf16().count() < 10;
         let who = if elsewhere.computers == 1 {
             "Another computer keeps".to_owned()
         } else {
             format!("{} other computers keep", elsewhere.computers)
-        };
-        let bring_label = if acct.armed_bring {
-            "Restart and bring it"
-        } else {
-            "Bring it here"
         };
         root = root.child(
             row()
@@ -379,15 +366,16 @@ pub(crate) fn section_at(s: &State, p: &Palette, now_ms: i64) -> El {
                                     .fill(l.c("bg-raised")).color(l.c("text-primary"))
                                     .placeholder("XXXXX-XXXXX-…", p.muted)
                                     .disabled(input_disabled).focusable(!input_disabled)
-                                    .on_edit(|s: &mut State| &mut s.settings_panel.account.recovery_input),
+                                    .on_edit(|s: &mut State| &mut s.settings_panel.account.recovery_input)
+                                    .on_input_change(|s: &mut State, _| {
+                                        armed::drop_disabled_bring(s);
+                                    }),
                             ),
                         ),
                 )
                 .child(
-                    crate::phone_section::phone_boxed(&l, bring_label, bring_disabled)
-                        .key("account-bring-button")
-                        .label("Bring your Locust here")
-                        .on_press(bring_here),
+                    armed::button(s, &l, armed::Action::Bring, "account-bring-button",
+                        "Bring it here", "Bring your Locust here".to_owned(), "Restart and bring it", bring_here),
                 ),
         );
 
@@ -456,17 +444,8 @@ pub(crate) fn section_at(s: &State, p: &Palette, now_ms: i64) -> El {
                     .on_press(sync_now),
             );
         }
-        let delete_label = if acct.armed_delete {
-            "Delete it"
-        } else {
-            "Delete my copy"
-        };
-        acts = acts.child(
-            boxed_button(delete_label, &l)
-                .key("account-delete-copy")
-                .label("Delete my copy on Locust\u{2019}s relay")
-                .on_press(delete_copy),
-        );
+        acts = acts.child(armed::button(s, &l, armed::Action::Delete, "account-delete-copy",
+            "Delete my copy", "Delete my copy on Locust’s relay".to_owned(), "Delete it", delete_copy));
         root = root.child(acts);
     }
 
@@ -474,8 +453,6 @@ pub(crate) fn section_at(s: &State, p: &Palette, now_ms: i64) -> El {
         let room_approve = ask.room.clone();
         let match_approve = ask.match_code.clone();
         let room_ignore = ask.room.clone();
-        let armed = acct.armed_approve.as_deref() == Some(ask.room.as_str());
-        let approve_label = if armed { "Approve it" } else { "Approve" };
         root = root.child(
             row()
                 .key(format!("account-ask-{}", ask.room))
@@ -504,12 +481,11 @@ pub(crate) fn section_at(s: &State, p: &Palette, now_ms: i64) -> El {
                     row()
                         .gap(4.0)
                         .child(
-                            boxed_button(approve_label, &l)
-                                .key(format!("account-approve-{}", ask.room))
-                                .label(format!("Approve {}", ask.name))
-                                .on_press(move |s: &mut State| {
-                                    approve_ask(s, room_approve.clone(), match_approve.clone());
-                                }),
+                            armed::button(s, &l, armed::Action::Approve {
+                                room: ask.room.clone(), match_code: ask.match_code.clone(),
+                            }, format!("account-approve-{}", ask.room), "Approve",
+                                format!("Approve {}", ask.name), "Approve it",
+                                move |s: &mut State| approve_ask(s, room_approve.clone(), match_approve.clone())),
                         )
                         .child(
                             boxed_button("Not mine", &l)
@@ -560,7 +536,7 @@ mod tests {
 
     fn render(status: YourAccountStatus, code: Option<&str>) -> Vec<ElementInfo> {
         let mut s = State::default();
-        s.settings_panel.open = true;
+        crate::pages::show(&mut s, crate::pages::Page::Settings);
         s.settings_panel.page = Some(SettingsPageId::App);
         s.settings_panel.account.status = status;
         s.settings_panel.account.code = code.map(str::to_owned);

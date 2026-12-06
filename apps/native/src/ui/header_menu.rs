@@ -81,12 +81,7 @@ pub(super) fn conversation_for_report(s: &State) -> Option<String> {
             ledger::Item::Assistant { text, .. } => {
                 if let Some(turn) = turns.last_mut() {
                     let said = locust_core::protocol_tags::shown_text(text);
-                    if !said.trim().is_empty() {
-                        if !turn.reply.is_empty() {
-                            turn.reply.push_str("\n\n");
-                        }
-                        turn.reply.push_str(said.trim());
-                    }
+                    turn.reply = locust_core::thread_view::turn_text([turn.reply.as_str(), said.trim()]);
                 }
             }
             ledger::Item::Note { level, text } if level == "error" => {
@@ -125,31 +120,62 @@ pub(super) fn run(s: &mut State, action: &str) -> bool {
     true
 }
 
+/// Electron `.lc-headicon` (shell.css:15856–15874 at 3f8b2e0b2): 30 square, control radius, transparent in muted ink,
+/// hover surface and primary ink under the pointer, 15px glyph (App.tsx:10429,10449).
+fn header_icon_button(
+    l: &crate::look::controls::Look,
+    key: &'static str,
+    icon: &'static rune::Icon,
+    label: String,
+    help: String,
+) -> El {
+    let primary = l.c("text-primary");
+    row()
+        .key(key)
+        .w(30.0)
+        .h(30.0)
+        .center()
+        .radius(l.t.px("radius-control"))
+        .child(crate::look::controls::glyph(l, icon, 15.0, Some(l.c("text-muted"))).group_color(primary))
+        .role("button")
+        .label(label)
+        .help(help)
+        .hover(l.c("hover-surface"))
+        .hover_group()
+        .cursor(rune::Cursor::Pointer)
+        .focusable(true)
+        .focus_ring(2.0, 1.0, l.c("border-strong"))
+}
+
 /// The `⋯` button, at the end of the header's actions; it opens the menu under itself. No entries, no button.
 pub(super) fn control(s: &State, p: &Palette) -> Option<El> {
     if items(s).is_empty() {
         return None;
     }
-    let button = crate::look::controls::head_icon(&crate::look::icons::DOTS, "More", "More actions for this conversation").on_press(|s: &mut State| {
-        let r = s.header_menu_at;
-        let target = latest_turn(s).unwrap_or_default();
-        s.row_menu = Some(MenuState {
-            x: r[0] + r[2] - crate::context_menu::MENU_WIDTH,
-            y: r[1] + r[3] + 4.0,
-            title: "Conversation actions".into(),
-            target,
-            anchor: None,
-            items: items(s),
-            armed: None,
-            open_sub: None,
-        });
-    });
-    let button = button.build(crate::look::controls::Look::new(p.dark).k);
-    Some(el().key("thread-header-more").child(button).on_layout(|s: &mut State, r| {
-        if s.header_menu_at != r {
-            s.header_menu_at = r;
-        }
-    }))
+    let l = crate::look::controls::Look::new(p.dark);
+    // App.tsx:10431-10450 at 3f8b2e0b2: aria-label="More actions", title="More actions", 15px dots glyph in .lc-headicon.
+    Some(
+        header_icon_button(&l, "thread-header-more", &crate::look::icons::DOTS, "More actions".into(), "More actions for this conversation".into())
+            .on_press(|s: &mut State| {
+                let r = s.header_menu_at;
+                let target = latest_turn(s).unwrap_or_default();
+                s.row_menu = Some(MenuState {
+                    x: r[0] + r[2] - crate::context_menu::MENU_WIDTH,
+                    y: r[1] + r[3] + 4.0,
+                    title: "Conversation actions".into(),
+                    target,
+                    anchor: None,
+                    items: items(s),
+                    armed: None,
+                    open_sub: None,
+                });
+            })
+            .on_layout(|s: &mut State, r| {
+                if s.header_menu_at != r {
+                    s.header_menu_at = r;
+                }
+            }),
+    )
 }
 
 /// What the folder button says when the folder is gone (main/index.ts WORKSPACE_OPEN_CHANNEL).
@@ -208,13 +234,15 @@ fn file_manager(dir: &std::path::Path) -> Result<(), String> {
 pub(super) fn folder_control(s: &State, p: &Palette) -> Option<El> {
     let path = s.home.folder_path.clone()?;
     let l = crate::look::controls::Look::new(p.dark);
-    let button = crate::look::controls::head_icon(&crate::look::icons::FOLDER, &folder_label(&path), &format!("Open the folder: {path}"))
-        .on_press(move |s: &mut State| {
-            if let Err(problem) = open_workspace_folder(&path, &mut file_manager) {
-                s.composer_note = Some(problem);
-            }
-        });
-    Some(button.build(l.k).key("thread-header-folder"))
+    // App.tsx:10419-10429 at 3f8b2e0b2: .lc-headicon with 15px folder glyph.
+    Some(
+        header_icon_button(&l, "thread-header-folder", &crate::look::icons::FOLDER, folder_label(&path), format!("Open the folder: {path}"))
+            .on_press(move |s: &mut State| {
+                if let Err(problem) = open_workspace_folder(&path, &mut file_manager) {
+                    s.composer_note = Some(problem);
+                }
+            }),
+    )
 }
 
 #[cfg(test)]

@@ -162,7 +162,21 @@ impl<S: 'static> Runtime<S> {
         if let Some(input) = n.input.as_deref() && input.single_line {
             x -= self.input_scroll.get(&n.path).copied().unwrap_or(0.0);
         }
-        Some(lines(layout, &content, s, [x, r[1] + n.inset[1]]))
+        let y = r[1] + n.inset[1];
+        let mut runs = lines(layout, &content, s, [x, y]);
+        // The displayed placeholder is not editable text. AccessKit still needs a run
+        // of length zero to expose the empty field's caret and accept a range at zero.
+        if runs.is_empty() && content.is_empty() && n.input.is_some() {
+            runs.push(Line {
+                range: 0..0,
+                rect: [x, y, 0.0, layout.height() / s],
+                lengths: Vec::new(),
+                positions: Vec::new(),
+                widths: Vec::new(),
+                word_starts: Vec::new(),
+            });
+        }
+        Some(runs)
     }
 
     /// A field's caret or selection, in its lines.

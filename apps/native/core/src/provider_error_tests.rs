@@ -228,3 +228,29 @@ fn formats_antigravity_clis_result_error_before_adding_a_runtime_prefix() {
     assert_eq!(failed.payload["message"], provider_error_sentence(RATE, Some("antigravity")));
     assert_eq!(failed.payload["evidence"]["raw"]["result"]["error"], RATE);
 }
+
+// ---- round 30 (catch-up-2): two more cases of 'Codex preserves provider evidence', through the app server's reader --------
+// Electron 3dd0bca packages/runtime-adapters/test/provider-error.test.ts:73-86. Rust's Codex has no exec transport, so the
+// exec `turn.failed` record is the app server's `turn/completed` with status failed (events.rs, which reads it as its error,
+// as app-server-events.ts:647-650 does), and a provider object is carried as the error's message.
+
+// case: reads a direct provider object without an HTTP status and accepts statusCode
+#[test]
+fn reads_a_direct_provider_object_without_an_http_status_and_accepts_status_code() {
+    for raw in [MODEL_ERROR.replace(r#","status":400"#, ""), MODEL_ERROR.replace(r#""status":400"#, r#""statusCode":400"#)] {
+        assert_ne!(raw, MODEL_ERROR);
+        let events = app_server_error(&raw, false);
+        assert_eq!(of(&events, "run.failed").payload["message"], CASES[0].1, "{raw}");
+        let retried = app_server_error(&raw, true);
+        assert_eq!(of(&retried, "adapter.diagnostic").payload["message"], CASES[0].1, "{raw}");
+    }
+}
+
+// case: formats a failed turn's own message
+#[test]
+fn formats_a_failed_turns_own_message() {
+    let events = Normalizer::default().accept("turn/completed", &json!({ "turn": { "status": "failed", "error": { "message": MODEL_ERROR } } }));
+    let failed = of(&events, "run.failed");
+    assert_eq!(failed.payload["message"], CASES[0].1);
+    assert_eq!(failed.payload["evidence"]["raw"]["message"], MODEL_ERROR);
+}

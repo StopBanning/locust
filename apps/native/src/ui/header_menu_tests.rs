@@ -79,6 +79,19 @@ fn send_feedback_carries_what_was_said_in_this_conversation() {
     assert!(said.contains("Codec: The migration is fine."), "{said}");
 }
 
+/// The report reads a turn's every message, as Electron's feedback.ts does through `turnText`, not only its last.
+#[test]
+fn send_feedback_carries_everything_said_in_a_turn_not_only_its_last_message() {
+    let mut rt = window(false);
+    let pane = rt.state.ledger.as_mut().unwrap();
+    pane.items.insert(1, ledger::Item::Assistant { item_id: "a0".into(), text: "I will read the migration first.".into(), r#final: true });
+    pane.items.insert(2, ledger::Item::Assistant { item_id: "blank".into(), text: "   ".into(), r#final: true });
+    let said = conversation_for_report(&rt.state).unwrap();
+    let (first, last) = (said.find("I will read the migration first.").expect(&said), said.find("The migration is fine.").expect(&said));
+    assert!(first < last, "{said}");
+    assert!(!said.contains("first.\n\n\n"), "a blank message adds no blank paragraph: {said:?}");
+}
+
 #[test]
 fn delete_conversation_is_offered_only_once_nothing_runs() {
     let mut rt = window(true);
@@ -124,7 +137,7 @@ fn save_as_routine_is_there_on_a_finished_conversation_with_turns_of_yours_in_it
         })
     };
     press(&mut rt, "row-menu-item-save-conversation-as-routine");
-    assert!(rt.state.routines.open, "the Routines screen opened");
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Routines), "the Routines screen opened");
     assert_eq!(rt.state.routines.steps.iter().map(|f| f.text.clone()).collect::<Vec<_>>(), ["Check the migration."]);
     assert_eq!(rt.state.routines.fields[0].text, "Check the migration.");
     assert_eq!(rt.state.routines.entry["teammateId"], "tm", "the conversation's own teammate runs it");
@@ -324,4 +337,38 @@ fn review_pair_avoids_the_agent_the_newest_turn_ran_on_not_the_headers() {
     let review = rt.state.row_menu.as_ref().unwrap().items[3].clone();
     let pair = review.submenu.expect("submenu").into_iter().find(|i| i.divider_above).expect("a pair");
     assert_eq!(pair.action, "header:review-pair:ash:vale", "{}", pair.label);
+}
+
+// App.tsx:10419-10450 and shell.css:15856-15874 at 3f8b2e0b2: More actions and the folder button draw as
+// .lc-headicon (30x30, radius-control, 15px glyph in --lc-text-muted at rest), with aria-label and title "More actions".
+#[test]
+fn header_more_and_folder_buttons_match_electron_headicon_in_dark_and_light() {
+    for dark in [true, false] {
+        let mut s = window(false).state;
+        s.appearance = Some(dark);
+        s.home.folder_path = Some("/tmp/shop".into());
+        let mut rt = Runtime::new(s, crate::view, (1400.0, 900.0), Env::new(dark, 1.0));
+        for _ in 0..5 {
+            rt.frame(0.05);
+        }
+        let l = crate::look::controls::Look::new(dark);
+        let elements = rt.elements();
+        for (key, want_label, want_help) in [
+            ("thread-header-more", "More actions", "More actions for this conversation"),
+            ("thread-header-folder", "Open shop in the file manager", "Open the folder: /tmp/shop"),
+        ] {
+            let idx = elements.iter().position(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"));
+            let btn = &elements[idx];
+            assert_eq!(btn.role, "button", "{key}");
+            assert_eq!(btn.label.as_deref(), Some(want_label), "{key}");
+            assert_eq!(btn.help.as_deref(), Some(want_help), "{key}");
+            assert!((btn.rect[2] - 30.0).abs() < 0.5 && (btn.rect[3] - 30.0).abs() < 0.5, "{key}: {:?}", btn.rect);
+            assert!((btn.radius - l.t.px("radius-control")).abs() < 0.5, "{key}: radius {}", btn.radius);
+            let icon = elements.iter().find(|e| !e.exiting && e.parent == Some(idx))
+                .unwrap_or_else(|| panic!("missing icon child for {key}"));
+            assert!((icon.rect[2] - 15.0).abs() < 0.5 && (icon.rect[3] - 15.0).abs() < 0.5, "{key} icon: {:?}", icon.rect);
+            assert_eq!(icon.text_color, Some(l.c("text-muted")), "{key} icon must rest in text-muted (shell.css:15866)");
+        }
+    }
 }

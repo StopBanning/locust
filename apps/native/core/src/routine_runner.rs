@@ -241,9 +241,10 @@ fn abandoned(e: &Option<Value>) -> bool {
     e.as_ref().is_some_and(|e| e["status"] == "abandoned")
 }
 
-/// Runtimes the runner can start: the ones whose events the host reads (`hostReadsEventsOf`).
+/// Runtimes the runner can start: the ones whose events the host reads (`hostReadsEventsOf`, runtimes.ts:92-106 on
+/// Electron main, 3dd0bca, which reads Apple Intelligence's helper too).
 pub fn can_start_routine(runtime: &str) -> bool {
-    matches!(runtime, "kilo" | "acp" | "antigravity" | "codex" | "claude" | "cursor" | "opencode" | "copilot" | "muse")
+    matches!(runtime, "apple" | "kilo" | "acp" | "antigravity" | "codex" | "claude" | "cursor" | "opencode" | "copilot" | "muse")
 }
 
 fn phase_words(phase: Option<Phase>) -> &'static str {
@@ -383,7 +384,7 @@ fn started_plan(held: &Value, execution: &Value) -> Value {
 }
 
 /// A refusal that proves no dispatch: only these clear a first step's receipt.
-const PREFLIGHT: &[&str] = &["INVALID_PROMPT", "RUN_ALREADY_ACTIVE", "CODEX_UNAVAILABLE", "SPEND_LIMIT_REACHED", "POLICY_REFUSED"];
+const PREFLIGHT: &[&str] = &["INVALID_PROMPT", "RUN_ALREADY_ACTIVE", "CODEX_UNAVAILABLE", "SPEND_LIMIT_REACHED", "POLICY_REFUSED", "SESSION_HELD"];
 
 struct Refusal {
     message: String,
@@ -768,7 +769,7 @@ impl Inner {
                     if let Some(Arrival::Hook(batch)) = arrived {
                         self.host.hook_restore(&id, batch);
                     }
-                } else if code == "SPEND_LIMIT_REACHED" {
+                } else if code == "SPEND_LIMIT_REACHED" || code == "SESSION_HELD" {
                     self.hold(routine, intent, &format!("Step {step} was not started: {message}"), true, true, false)?;
                 } else {
                     self.hold(routine, intent, &format!("Dispatch not confirmed for step {step}: {message}. Review external work before proceeding."), false, true, false)?;

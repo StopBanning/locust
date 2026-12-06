@@ -1,0 +1,149 @@
+//! Account rows and actions through the installed runtime's real Settings row.
+use super::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use rune::{Env, Runtime};
+
+pub(super) fn fixture() -> (Runtime<State>, Arc<Accounts>, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+    static SERIAL: AtomicUsize = AtomicUsize::new(0);
+    let root = std::env::temp_dir().join(format!("settings-accounts-{}-{}", std::process::id(), SERIAL.fetch_add(1, Ordering::Relaxed)));
+    let store = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+    let sign_ins = Arc::new(AtomicUsize::new(0));
+    let cancellations = Arc::new(AtomicUsize::new(0));
+    let asks = sign_ins.clone();
+    let cancelled = cancellations.clone();
+    let service = Arc::new(Accounts::new(&root, Arc::new(move |_, _, _, _| {
+        asks.fetch_add(1, Ordering::Relaxed);
+        let cancelled = cancelled.clone();
+        Ok(Box::new(move || { cancelled.fetch_add(1, Ordering::Relaxed); }))
+    }), Box::new(|| None), Box::new(|_, _| false)));
+    let mut s = State::default();
+    crate::agents_section::scene(&mut s);
+    s.settings_panel.agents.as_mut().unwrap().retain(|f| matches!(f.id.as_str(), "codex" | "claude"));
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
+    s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Runtimes);
+    s.agent_accounts.fixture_accounts = Some(service.clone());
+    s.data = Some(store);
+    let mut rt = Runtime::new(s, |s, cx| crate::settings_panel::view(s, &Palette::new(cx.system_dark())),
+        (1215.0, 1800.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    (rt, service, sign_ins, cancellations)
+}
+
+pub(super) fn press(rt: &mut Runtime<State>, key: &str) {
+    held_press(rt, key, |_| {});
+    rt.update(|s, _| complete_in_test(s, Agent::Codex));
+    rt.frame(0.02);
+}
+
+pub(super) fn held_press(rt: &mut Runtime<State>, key: &str, update: impl FnOnce(&mut State)) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no {key} in the Settings pane"));
+    rt.pointer_down(x, y);
+    update(&mut rt.state);
+    rt.pointer_up(x, y);
+    for _ in 0..12 { rt.frame(0.02); }
+}
+
+#[test]
+fn the_account_lists_are_inside_only_their_installed_runtime_rows() {
+    // No Electron case holds the node positions. Screens.tsx:2444–2452 and AgentAccountsSettings.tsx:57–60.
+    let (mut rt, _, _, _) = fixture();
+    let els = rt.elements();
+    for agent in ["claude", "codex"] {
+        let row = format!("agents-row-{agent}");
+        let key = format!("accounts-{agent}");
+        let item = els.iter().find(|e| e.key.as_deref() == Some(&key)).expect("installed account list");
+        let parent = item.parent.map(|i| &els[i]).expect("runtime parent");
+        let column = format!("agents-text-{agent}");
+        assert_eq!(parent.key.as_deref(), Some(column.as_str()), "{agent} goes inside the text column");
+        assert_eq!(parent.parent.and_then(|i| els[i].key.as_deref()), Some(row.as_str()),
+            "{agent} must be inside its own runtime row");
+        assert!((item.rect[2] - parent.rect[2]).abs() < 0.01, "account controls use the text column's width");
+        assert_eq!(item.label.as_deref(), Some(format!("{agent} accounts").as_str()));
+        assert!(!els.iter().any(|e| e.text.as_deref() == Some("Codex accounts") || e.text.as_deref() == Some("Claude Code accounts")));
+    }
+    rt.update(|s, _| s.settings_panel.agents.as_mut().unwrap().retain(|f| f.id == "codex"));
+    rt.frame(0.02);
+    assert!(rt.find("accounts-claude").is_none());
+    assert!(rt.find("accounts-codex").is_some());
+}
+
+#[test]
+fn adding_and_renaming_an_account_use_the_current_in_place_form() {
+    // AgentAccountsSettings.tsx:68–71,97–107. The old Save has no right to a newer form.
+    let (mut rt, service, logins, _) = fixture();
+    press(&mut rt, "account-add-another-codex");
+    assert!(rt.find("account-name").is_some());
+    rt.paste("Work");
+    rt.frame(0.02);
+    press(&mut rt, "account-add");
+    let [account]: [Account; 1] = service.list().unwrap().try_into().expect("one added account");
+    assert_eq!((account.agent, account.name.as_str()), (Agent::Codex, "Work"));
+    assert_eq!(logins.load(Ordering::Relaxed), 0, "Add does not sign in");
+    let rename = format!("account-rename-{}", &account.id[8..16]);
+    press(&mut rt, &rename);
+    rt.update(|s, _| s.agent_accounts.form_mut(Agent::Codex).name.replace_text("Work renamed"));
+    rt.frame(0.02);
+    held_press(&mut rt, "account-save-name", |s| s.agent_accounts.form_mut(Agent::Codex).editing = None);
+    assert!(!rt.state.agent_accounts.busy(Agent::Codex), "the stale press must not queue a host operation");
+    assert_eq!(service.list().unwrap()[0].name, "Work");
+    rt.frame(0.1);
+    press(&mut rt, &rename);
+    rt.update(|s, _| s.agent_accounts.form_mut(Agent::Codex).name.replace_text("Work renamed"));
+    rt.frame(0.02);
+    press(&mut rt, "account-save-name");
+    assert_eq!(service.list().unwrap()[0].name, "Work renamed");
+}
+
+#[test]
+fn sign_in_and_cancel_ask_the_account_host_once_each() {
+    // AgentAccountsSettings.tsx:78–83. Add left the fake account ready to sign in.
+    let (mut rt, service, logins, cancelled) = fixture();
+    let work = service.add("codex", "Work").unwrap();
+    let short = &work.id[8..16];
+    rt.update(|s, _| reload(s));
+    rt.frame(0.02);
+    press(&mut rt, &format!("account-sign-in-{short}"));
+    assert_eq!(logins.load(Ordering::Relaxed), 1);
+    assert_eq!(service.list().unwrap()[0].state, AccountState::Waiting);
+    press(&mut rt, &format!("account-cancel-{short}"));
+    assert_eq!(cancelled.load(Ordering::Relaxed), 1);
+    assert_ne!(service.list().unwrap()[0].state, AccountState::Waiting);
+}
+
+#[test]
+fn deletion_cannot_cross_to_another_account_confirmation() {
+    // AgentAccountsSettings.tsx:85–93 keeps confirmation inside the selected row.
+    let (mut rt, service, _, _) = fixture();
+    let first = service.add("codex", "Work").unwrap();
+    let second = service.add("codex", "Personal").unwrap();
+    rt.update(|s, _| reload(s));
+    rt.frame(0.02);
+    let remove_first = format!("account-remove-{}", &first.id[8..16]);
+    press(&mut rt, &remove_first);
+    held_press(&mut rt, "account-delete", |s| s.agent_accounts.form_mut(Agent::Codex).removing = Some(second.clone()));
+    assert!(!rt.state.agent_accounts.busy(Agent::Codex), "the stale press must not queue a host operation");
+    assert_eq!(service.list().unwrap(), [first.clone(), second.clone()]);
+    rt.update(|_, _| {});
+    for _ in 0..12 { rt.frame(0.02); }
+    press(&mut rt, "account-keep");
+    assert_eq!(service.list().unwrap(), [first, second]);
+    assert!(rt.state.agent_accounts.form(Agent::Codex).removing.is_none(), "Keep closes the current question only");
+
+}
+
+#[test]
+fn delete_this_account_removes_just_the_account_it_named() {
+    // AgentAccountsSettings.tsx:85–93: the positive Delete press belongs to this account.
+    let (mut fresh, store, _, _) = fixture();
+    let only = store.add("codex", "Personal").unwrap();
+    let kept = store.add("codex", "Keep me").unwrap();
+    fresh.update(|s, _| reload(s));
+    fresh.frame(0.02);
+    press(&mut fresh, &format!("account-remove-{}", &only.id[8..16]));
+    assert_eq!(fresh.state.agent_accounts.form(Agent::Codex).removing.as_ref(), Some(&only));
+    let (x, y) = fresh.find("account-delete").unwrap();
+    fresh.pointer_move(x, y);
+    fresh.frame(0.02);
+    press(&mut fresh, "account-delete");
+    assert_eq!(store.list().unwrap(), [kept], "{:?}", fresh.state.agent_accounts.form(Agent::Codex).message);
+}

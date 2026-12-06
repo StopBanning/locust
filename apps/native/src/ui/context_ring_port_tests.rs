@@ -32,7 +32,9 @@ fn with_context(running: bool) -> State {
     let mut s = State::default();
     s.browser.initialized = true;
     s.appearance = Some(true);
-    s.home.home_open = false;
+    if crate::pages::is(&s, crate::pages::Page::Home) {
+        crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    }
     s.ledger = Some(LedgerPane {
         cold_tip: None,
         header: Teammate {
@@ -79,25 +81,29 @@ fn press(rt: &mut rune::Runtime<State>, key: &str) {
     settle(rt);
 }
 
-// No Electron geometry test. The arrangement is in Composer.tsx:2742–2750 and shell.css:9110,9183–9195.
+// Composer.tsx:2742–2750 mounts the ring below the box. The later footer rules in
+// shell.css:25141–25161 override the earlier :9110 and :9183–9195 button rules.
 #[test]
-fn a_pressable_ring_keeps_its_three_pixel_inset_and_shared_hover() {
+fn a_pressable_ring_uses_the_under_box_seat_and_hover_wash() {
     let mut rt = window(with_context(false));
     let button = part(&rt, "context-ring");
     let disc = part(&rt, "context-ring-track");
-    let inset = px(declaration(rule(".lc-contextring__button"), "padding"));
-    assert_eq!(button.rect[2..], [disc.rect[2] + 2.0 * inset, disc.rect[3] + 2.0 * inset]);
+    let footer = rule(".lc-composer__under .lc-contextring__button");
+    let pad: Vec<_> = declaration(footer, "padding").split_whitespace().map(px).collect();
+    let min_h = px(declaration(footer, "min-height"));
+    assert_eq!(button.rect[2..], [disc.rect[2] + 2.0 * pad[1], (disc.rect[3] + 2.0 * pad[0]).max(min_h)]);
     assert!(button.focusable);
-    assert!(button.radius >= button.rect[2] * 0.5, "the button is round");
+    assert_eq!(button.radius, px(declaration(footer, "border-radius")));
     assert_eq!(button.fill, Color::TRANSPARENT);
     let (x, y) = rt.find("context-ring").unwrap();
     rt.pointer_move(x, y);
     settle(&mut rt);
-    assert!(rule(".lc-control:hover:not(:disabled)").contains("background: var(--lc-hover-surface)"));
+    let hover = rule(".lc-composer__under .lc-contextring__button:hover:not(:disabled)");
+    let token = declaration(hover, "background").strip_prefix("var(--lc-").unwrap().strip_suffix(')').unwrap();
     // ElementInfo.fill is the underlying fill. Rune paints hover as a separate instance.
     let button = part(&rt, "context-ring");
     assert!(button.hover > 0.99);
-    let expected = dark("hover-surface").a;
+    let expected = dark(token).a;
     assert!(rt.instances.iter().any(|instance| {
         instance.rect.iter().zip(button.rect).all(|(a, b)| (*a - b).abs() < 0.6)
             && (instance.fill[3] - expected).abs() < 0.001

@@ -1533,6 +1533,72 @@ fn a_read_only_runs_note_reads_no_folder() {
     assert!(!said.contains("read the folder"), "{said}");
 }
 
+// case: says the runtime is setting itself up when its start will, and times it as the start
+#[test]
+fn a_start_the_runtime_sets_itself_up_for_says_so_and_is_timed_as_starting_it() {
+    // codex-mission.test.ts:4169-4180 on main: Electron's `setsItselfUp` is injected for codex, and the phases said are
+    // first-setup, briefing, reading-folder, first-setup. Native says the phase through the ledger's live line, which
+    // the window reads from disk: the folder is read first ("Reading the folder"), then the runtime is being started.
+    let t = Temp::new();
+    fs::write(t.0.join("work/commands-reply.json"), json!({"text": "Done.", "status": "completed"}).to_string()).unwrap();
+    let _hook = hooks::install(t.store(), codex_commands_hook(&t));
+    // Live line once the folder is read and the runtime is being started, before it has said anything.
+    let line_while_starting = |t: &Temp| -> (String, String, String) {
+        let (at_folder, folder_read) = std::sync::mpsc::channel();
+        let (go_on, release_folder) = std::sync::mpsc::channel::<()>();
+        *crate::invariants::lock(&hooks::ON_BEFORE_CHECKPOINT) = Some(Box::new(move || {
+            if at_folder.send(()).is_ok() {
+                let _ = release_folder.recv();
+            }
+        }));
+        let (at_start, starting) = std::sync::mpsc::channel();
+        let (let_start, release_start) = std::sync::mpsc::channel::<()>();
+        *crate::invariants::lock(&hooks::ON_BEFORE_RUNTIME) = Some(Box::new(move || {
+            if at_start.send(()).is_ok() {
+                let _ = release_start.recv();
+            }
+        }));
+        let mut writing = job(t, None, "Say done.");
+        writing.teammate.runs_in = "approve-each".into();
+        let started = send(writing).unwrap();
+        let mut reader = session(t.electron().join("mission-ledger"), started.conversation_id.clone());
+        folder_read.recv_timeout(crate::load_waits::UNDER_LOAD).unwrap();
+        let reading = reader.poll().unwrap().live.unwrap().label;
+        go_on.send(()).unwrap();
+        starting.recv_timeout(crate::load_waits::UNDER_LOAD).unwrap();
+        let path = path_of(t, &started.conversation_id);
+        assert!(kinds(&path).iter().all(|k| k != "run.started"), "the runtime has not said anything yet");
+        let booting = reader.poll().unwrap().live.unwrap().label;
+        let_start.send(()).unwrap();
+        finished(&started.conversation_id);
+        let (_, note) = start_timing_note(&records(&path));
+        assert!(!path.with_extension("first-setup").exists(), "said only while it starts");
+        (reading, booting, note["payload"]["message"].as_str().unwrap().to_owned())
+    };
+
+    *crate::invariants::lock(&hooks::SETS_ITSELF_UP) = Some(|runtime| runtime == "codex");
+    let (reading, booting, said) = line_while_starting(&t);
+    assert_eq!(reading, "Reading the folder");
+    assert_eq!(booting, "Setting up Codex for its first start, about a minute and a half");
+    // Timed as the start it is: the note still names the runtime's own boot.
+    assert!(said.contains("; Codex took ") && said.ends_with(" to say it had started."), "{said}");
+
+    // A runtime that does not set itself up on this start is only being started.
+    *crate::invariants::lock(&hooks::SETS_ITSELF_UP) = Some(|runtime| runtime == "opencode");
+    let (_, booting, _) = line_while_starting(&t);
+    assert_eq!(booting, "Starting Codex");
+}
+
+#[test]
+fn opencode_1_sets_itself_up_only_before_its_first_start_has_run_here() {
+    // index.ts:2960: OpenCode, major version 1, and the first-start install still to run.
+    assert!(crate::start_timing::sets_itself_up("opencode", Some("1.2.3"), || true));
+    assert!(!crate::start_timing::sets_itself_up("opencode", Some("1.2.3"), || false));
+    assert!(!crate::start_timing::sets_itself_up("opencode", Some("2.0.0"), || true));
+    assert!(!crate::start_timing::sets_itself_up("opencode", None, || true));
+    assert!(!crate::start_timing::sets_itself_up("codex", Some("1.0.0"), || true));
+}
+
 // ---- a-resumed-session-is-told-only-what-changed.test.ts: through the mission service (A2.5) ----
 #[test]
 fn briefs_a_resumed_turn_with_what_changed_and_in_full_again_after_the_session_compacted() {
@@ -1941,3 +2007,219 @@ fn a_cursor_run_on_a_sibling_variant_starts_on_the_variant_its_level_names() {
         }
     }
 }
+
+// ---- a person's or an app's message mid-turn (mid_turn.rs; codex-mission.test.ts on main, 3dd0bca) ----
+
+/// A conversation's first mission: the id its ledger was created under.
+fn first_mission(t: &Temp, conversation: &str) -> String {
+    header(&path_of(t, conversation))["missionId"].as_str().unwrap_or(conversation).to_owned()
+}
+
+/// Every event of the run in its ledger, in order.
+fn events_of(path: &Path) -> Vec<Value> {
+    records(path).into_iter().filter(|r| r["recordType"] == "mission.event").map(|r| r["event"].clone()).collect()
+}
+
+/// The lines a fake runtime logged as given to it on its open input, each a stream-json user line.
+fn given_lines(path: &Path) -> Vec<Value> {
+    fs::read_to_string(path).unwrap_or_default().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+}
+
+// case: gives a running Claude turn a message, records it mid-stream, and gives one id once
+// case: hands a running Claude turn a message through its open input (A2.10)
+// (A2.10 is codex-mission.test.ts:1311-1340 on main: the message goes in on the run's stream-json input, as the lines
+// below read it; its second half, a run that cannot take one says so, is the test after this one.)
+// codex-mission.test.ts:1346-1401 on main: handed to the running turn, recorded in its own stream between the runtime's
+// events with the sequence kept contiguous, and never handed over twice for one id. Claude Code takes it on its open
+// stream-json input (claude.rs `steer`); scripts/fixtures/claude-mid-turn.py logs every line it is given after its
+// prompt and ends its turn on the gate.
+#[test]
+fn gives_a_running_claude_turn_a_message_records_it_mid_stream_and_gives_one_id_once() {
+    use crate::mid_turn::{Given, steer_message, takes_mid_turn};
+    let t = Temp::new();
+    let given = t.0.join("given.jsonl");
+    let gate = t.0.join("finish.gate");
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/fixtures/claude-mid-turn.py");
+    let args = vec![fixture.to_owned(), given.to_string_lossy().into_owned(), gate.to_string_lossy().into_owned()];
+    let _hook = hooks::install(t.store(), Some((PathBuf::from("python3"), args)));
+    let claude = Teammate { id: "tm_claude".into(), name: "Claude".into(), runtime: Some("claude".into()), model: Some("claude-x".into()), runs_in: "accept-edits".into(), ..codex(&t) };
+    let started = send(Send { teammate: claude, model: Some("claude-x".into()), ..job(&t, None, "Count to 200.") }).unwrap();
+    let path = path_of(&t, &started.conversation_id);
+    let mission = first_mission(&t, &started.conversation_id);
+    // steerKindOf: 'next-step', once the run's events are being read (`run.started` is written by its drive loop).
+    wait("the run's events to be read", || kinds(&path).iter().any(|k| k == "run.started"));
+    assert!(takes_mid_turn(&mission), "a running Claude turn takes a message at its next step");
+    // Taken once the run's events are being read; a try before then is refused and sends nothing.
+    let mut answer = Given::Refused;
+    wait("the message to be steered", || {
+        answer = steer_message(&mission, "Stop at 100.", "person", "m-1");
+        answer == Given::Steered
+    });
+    // The same id again is answered from what was given, and nothing is sent twice.
+    assert_eq!(steer_message(&mission, "Stop at 100.", "person", "m-1"), Given::Already);
+    wait("the line to reach Claude Code", || !given_lines(&given).is_empty());
+    fs::write(&gate, "go").unwrap();
+    finished(&started.conversation_id);
+    let lines = given_lines(&given);
+    assert_eq!(lines.len(), 1, "given once: {lines:?}");
+    assert_eq!((lines[0]["type"].as_str(), lines[0]["message"]["content"].as_str()), (Some("user"), Some("Stop at 100.")));
+    let events = events_of(&path);
+    let sequences: Vec<u64> = events.iter().filter_map(|e| e["sequence"].as_u64()).collect();
+    assert_eq!(sequences, (1..=events.len() as u64).collect::<Vec<_>>(), "the sequence stays contiguous");
+    let steered = events
+        .iter()
+        .position(|e| e["type"] == "adapter.diagnostic" && e["payload"]["code"] == crate::mid_turn::STEERED_CODE)
+        .expect("recorded in the run's own events");
+    let completed = events.iter().position(|e| e["type"] == "run.completed").expect("the turn completed");
+    assert!(steered > 0 && steered < completed, "between the runtime's events: {steered} of {completed}");
+    let payload = &events[steered]["payload"];
+    assert_eq!((payload["said"].as_str(), payload["from"].as_str(), payload["messageId"].as_str()), (Some("Stop at 100."), Some("person"), Some("m-1")));
+    // Over: nothing more is handed over, and the caller is told so it can queue.
+    assert!(!takes_mid_turn(&mission));
+    assert_eq!(steer_message(&mission, "Stop at 100.", "person", "m-2"), Given::Refused);
+    assert_eq!(given_lines(&given).len(), 1);
+}
+
+// case: does not give a message mid-turn to a run that cannot take one
+// codex-mission.test.ts:1403-1409 on main. Electron's run there is a Claude run whose transport has no open input
+// (steerKindOf undefined). Every Claude run here has one, so the run that cannot take one is an ACP agent's (OpenCode 2,
+// scripts/fixtures/m4-opencode-acp.py holding its prompt open): ACP keeps a steer for its NEXT prompt (mid-turn.ts:12-15),
+// which is not a message given mid-turn, so the app's message is refused and never handed over.
+#[test]
+fn does_not_give_a_message_mid_turn_to_a_run_that_cannot_take_one() {
+    use crate::mid_turn::{Given, steer_message, takes_mid_turn};
+    let t = Temp::new();
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/fixtures/m4-opencode-acp.py");
+    let _hook = hooks::install(t.store(), Some((PathBuf::from("python3"), vec![fixture.to_owned(), "stop".into(), "acp".into()])));
+    let open = Teammate { id: "oc_v2".into(), name: "Open".into(), role: "Custom".into(), runtime: Some("opencode".into()), model: Some("opencode/zen-free".into()), ..codex(&t) };
+    let started = send(Send { teammate: open, model: Some("opencode/zen-free".into()), ..job(&t, None, "Count to 200.") }).unwrap();
+    let path = path_of(&t, &started.conversation_id);
+    let mission = first_mission(&t, &started.conversation_id);
+    // An ACP run writes run.started only with its first update; its drive loop going is the run having started.
+    wait("the run's drive loop", || crate::mid_turn::running(&mission));
+    assert!(owns(&started.conversation_id), "still running: its prompt is held open");
+    assert!(!takes_mid_turn(&mission), "steerKindOf: nothing for a run that cannot take one");
+    assert_eq!(steer_message(&mission, "Stop.", "app", "x"), Given::Refused);
+    stop(&started.conversation_id).unwrap();
+    finished(&started.conversation_id);
+    assert!(
+        !events_of(&path).iter().any(|e| e["payload"]["code"] == crate::mid_turn::STEERED_CODE),
+        "nothing was handed over, so nothing is recorded as given"
+    );
+}
+
+// case: holds a read-only mode read-only, and never asks for full access on its behalf
+// codex-mission.test.ts:3625-3636 on main: an Ask turn starts its Codex thread read-only, and nothing the host sends
+// the app-server names the sandbox that means full access.
+#[test]
+fn holds_a_read_only_mode_read_only_and_never_asks_for_full_access() {
+    let t = Temp::new();
+    let _hook = hooks::install(t.store(), codex_commands_hook(&t));
+    let started = send(job(&t, None, "Just look.")).unwrap();
+    finished(&started.conversation_id);
+    let told = codex_requests(&t);
+    let thread = told.iter().find(|r| r["method"] == "thread/start").expect("a thread was started");
+    assert_eq!(thread["params"]["sandbox"], "read-only");
+    for request in &told {
+        assert!(!request.to_string().contains("danger-full-access"), "{request}");
+    }
+}
+
+// case: does not repeat a file the runtime already named, and never looks on a read-only run
+// codex-mission.test.ts:3457-3483 on main. A write-capable turn whose own command named the file (`apply_patch
+// src/notes.ts`) gets no "observed on disk" row for it (its row says the runtime reported it); a read-only turn never
+// takes the after-look at all.
+#[test]
+fn does_not_repeat_a_file_the_runtime_named_and_never_looks_on_a_read_only_run() {
+    let t = Temp::new();
+    let _hook = hooks::install(t.store(), codex_commands_hook(&t));
+    fs::create_dir_all(t.0.join("work/src")).unwrap();
+    fs::write(t.0.join("work/src/notes.ts"), "one\n").unwrap();
+    let patch = json!({"id": "i1", "type": "commandExecution", "command": "apply_patch src/notes.ts", "status": "completed", "exitCode": 0});
+    fs::write(
+        t.0.join("work/commands-reply.json"),
+        json!({
+            "ask": {"method": "item/commandExecution/requestApproval", "params": {"command": "apply_patch src/notes.ts", "cwd": "C:\\work"}},
+            "goal_notices": [
+                {"method": "item/started", "params": {"item": {"id": "i1", "type": "commandExecution", "command": "apply_patch src/notes.ts", "status": "inProgress"}}},
+                {"method": "item/completed", "params": {"item": patch}},
+            ],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let looked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = |looked: &Arc<std::sync::atomic::AtomicUsize>| {
+        let looked = looked.clone();
+        *crate::invariants::lock(&hooks::ON_AFTER_DISK) = Some(Box::new(move || {
+            looked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }));
+    };
+    count(&looked);
+    let started = approve_each(&t, "polish the notes");
+    let card = card_for(&started.conversation_id);
+    fs::write(t.0.join("work/src/notes.ts"), "two\n").unwrap();
+    decide_approval(&card.approval_id, Decision::ApproveOnce, None).unwrap();
+    finished(&started.conversation_id);
+    // It did look, and what changed was the file the runtime's own command had named: no row repeats it.
+    assert_eq!(looked.load(std::sync::atomic::Ordering::SeqCst), 1, "a write-capable turn looks");
+    let events: Vec<Value> = records(&path_of(&t, &started.conversation_id)).iter().filter_map(|r| r.get("event").cloned()).collect();
+    assert!(events.iter().any(|e| e["type"] == "tool.started" && e["payload"]["command"] == "apply_patch src/notes.ts"), "{events:?}");
+    assert!(!events.iter().any(|e| e["payload"]["status"] == "observed on disk"), "{events:?}");
+
+    // The same change on a read-only turn: the after-look is never taken.
+    fs::remove_file(t.0.join("work/commands-reply.json")).unwrap();
+    count(&looked);
+    let read_only = send(job(&t, None, "just read")).unwrap();
+    finished(&read_only.conversation_id);
+    assert_eq!(looked.load(std::sync::atomic::Ordering::SeqCst), 1, "a read-only turn never looks");
+    *crate::invariants::lock(&hooks::ON_AFTER_DISK) = None;
+}
+
+// case: is still said to have changed on disk, on the runtime's own row, with no patch
+// codex-mission.test.ts:4065-4106 on main: a file the runtime's own change named, but whose text the host cannot read
+// (here a binary, as Electron's comment lists), is still said to have changed, on both rows, and carries no patch.
+#[test]
+fn a_file_the_runtime_named_but_the_host_could_not_read_is_still_said_to_have_changed_with_no_patch() {
+    let t = Temp::new();
+    let _hook = hooks::install(t.store(), codex_commands_hook(&t));
+    fs::create_dir_all(t.0.join("work/src")).unwrap();
+    fs::write(t.0.join("work/src/app.ts"), b"one\n").unwrap();
+    let change = json!({"id": "fc", "type": "fileChange", "status": "completed", "changes": [{"path": "src/app.ts", "kind": {"type": "update"}, "diff": ""}]});
+    fs::write(
+        t.0.join("work/commands-reply.json"),
+        json!({
+            "ask": {"method": "item/commandExecution/requestApproval", "params": {"command": "python3 fix.py", "cwd": "C:\\work"}},
+            "goal_notices": [{"method": "item/completed", "params": {"item": change}}],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let started = approve_each(&t, "Fix app.ts.");
+    let card = card_for(&started.conversation_id);
+    // Nothing readable behind it: bytes that are not text.
+    fs::write(t.0.join("work/src/app.ts"), b"\x00\x01\x02binary\x00").unwrap();
+    decide_approval(&card.approval_id, Decision::ApproveOnce, None).unwrap();
+    finished(&started.conversation_id);
+    let observed: Vec<Value> = records(&path_of(&t, &started.conversation_id))
+        .iter()
+        .filter_map(|r| r.get("event").cloned())
+        .filter(|e| e["payload"]["toolKind"] == "observed_edit")
+        .collect();
+    let rows: Vec<(&str, &str, &str)> = observed
+        .iter()
+        .map(|e| (e["type"].as_str().unwrap(), e["payload"]["command"].as_str().unwrap(), e["payload"]["status"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("tool.started", "src/app.ts", "reported by the runtime, changed on disk"),
+            ("tool.completed", "src/app.ts", "reported by the runtime, changed on disk"),
+        ],
+        "{observed:?}"
+    );
+    assert!(observed[1]["payload"].get("patch").is_none(), "{:?}", observed[1]);
+}
+
+#[path = "first_send_checkpoint_tests.rs"]
+mod first_send_checkpoint_tests;

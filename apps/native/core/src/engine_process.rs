@@ -93,6 +93,9 @@ fn send_from(v: &Value) -> Result<Send, String> {
 pub(crate) fn origin_json(o: &Origin) -> Value {
     let mut obj = json!({"mode": o.mode.map(Mode::as_str), "folder": o.folder.as_ref().map(|f| f.to_string_lossy()),
         "startedBy": o.started_by, "runtime": o.runtime, "referenceIds": o.reference_ids});
+    if let Some(id) = &o.window_send_id {
+        obj["windowSendId"] = json!(id);
+    }
     if let Some(acc) = &o.account {
         obj["accountOverride"] = json!(acc);
     }
@@ -198,6 +201,7 @@ pub(crate) fn origin_from(v: &Value) -> Result<Origin, String> {
         mode,
         folder: text(v, "folder").map(PathBuf::from),
         started_by: Some(v["startedBy"].clone()).filter(|b| !b.is_null()),
+        window_send_id: text(v, "windowSendId").filter(|id| crate::ledger::safe_id(id)),
         runtime: text(v, "runtime"),
         account,
         reference_ids: v["referenceIds"]
@@ -409,6 +413,12 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
                 .collect();
             engine.answer(&needed(request, "approvalId")?, answers).map(|()| Value::Null)
         }
+        "choose-auto-compact" => {
+            let level = crate::auto_compact::Level::from_payload(&request["setting"])
+                .ok_or("Invalid auto-compact level.")?;
+            engine.choose_auto_compact(&needed(request, "conversation")?, &needed(request, "tip")?,
+                &needed(request, "runtime")?, request["window"].as_u64(), level).map(|()| Value::Null)
+        }
         "save-rule-and-decide" => engine
             .save_rule_and_decide(&card_from(&request["card"])?, effect_from(&needed(request, "effect")?)?)
             .map(|()| Value::Null),
@@ -447,6 +457,7 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
         "reads" => Ok(json!({
             "running": engine.running(),
             "running_checks": engine.running_checks(),
+            "mid_turn": engine.taking_mid_turn(),
             "waiting": engine.waiting().iter().map(card_json).collect::<Vec<_>>(),
             "room_notices": notices_json(&engine.room_notices()),
         })),
@@ -644,6 +655,8 @@ fn only_reads(request: &Value) -> bool {
 #[derive(Clone)]
 struct Reads {
     running: Vec<String>,
+    /// The running turns that take a message at their next step (mid_turn.rs).
+    mid_turn: Vec<String>,
     checks: Vec<(String, String)>,
     waiting: Vec<Request>,
     said: Value,
@@ -692,6 +705,7 @@ fn reads_from(v: &Value) -> (Reads, Vec<crate::room_tasks::RoomNotice>) {
     let said = json!({"running": sorted(&v["running"]), "running_checks": sorted(&v["running_checks"]), "waiting": sorted(&v["waiting"])});
     let reads = Reads {
         running: strings(&v["running"]),
+        mid_turn: strings(&v["mid_turn"]),
         checks: checks_from(&v["running_checks"]),
         waiting: v["waiting"].as_array().into_iter().flatten().filter_map(|c| card_from(c).ok()).collect(),
         said,
@@ -946,6 +960,9 @@ impl EngineApi for Client {
             Err(_) => crate::mid_turn::Given::Unknown,
         }
     }
+    fn taking_mid_turn(&self) -> Vec<String> {
+        self.reads().map(|r| r.mid_turn).unwrap_or_default()
+    }
     fn running(&self) -> Vec<String> {
         self.reads().map(|r| r.running).unwrap_or_default()
     }
@@ -962,6 +979,13 @@ impl EngineApi for Client {
     fn answer(&self, approval_id: &str, answers: Vec<(String, Vec<String>)>) -> Result<(), String> {
         let answers: Vec<Value> = answers.into_iter().map(|(id, given)| json!([id, given])).collect();
         self.changing(self.call(json!({"op": "answer", "approvalId": approval_id, "answers": answers}))).map(|_| ())
+    }
+    fn choose_auto_compact(&self, conversation: &str, tip: &str, runtime: &str,
+        window: Option<u64>, level: crate::auto_compact::Level) -> Result<(), String>
+    {
+        self.changing(self.call(json!({ "op":"choose-auto-compact", "conversation":conversation,
+            "tip":tip, "runtime":runtime, "window":window, "setting":crate::auto_compact::snapshot(Some(level)) })))
+            .map(|_| ())
     }
     fn save_rule_and_decide(&self, card: &Request, effect: RuleEffect) -> Result<(), String> {
         self.changing(self.call(json!({"op": "save-rule-and-decide", "card": card_json(card), "effect": effect_word(&effect)})))
@@ -1078,3 +1102,7 @@ mod tests;
 #[cfg(test)]
 #[path = "engine_process_kept_tests.rs"]
 mod kept_tests;
+
+#[cfg(test)]
+#[path = "auto_compact_engine_tests.rs"]
+mod auto_compact_tests;

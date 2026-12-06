@@ -13,6 +13,8 @@ pub(super) enum Action {
     PointerMove(String, PointerEvent),
     Hover(String),
     HoverChange(String, bool),
+    /// `El::on_focus_change`.
+    FocusChange(String, bool, bool),
     /// `El::on_selection_change`.
     SelectionChange(String, crate::SelectionChange),
     AtBottom(String, bool),
@@ -24,7 +26,7 @@ pub(super) enum Action {
     DrawnLayout(String, [f32; 4], bool),
     /// `El::on_visible`: the element came on screen or left it.
     Visible(String, bool),
-    Press(String, crate::PointerButton),
+    Press(String, crate::PointerButton, u32),
     DoublePress(String),
     Link(String, usize),
     /// `El::on_link_secondary`: the text, its link and the press.
@@ -83,6 +85,16 @@ impl ActionQueue {
     pub(super) fn is_empty(&self) -> bool { self.0.is_empty() }
     pub(super) fn retain(&mut self, mut keep: impl FnMut(&Action) -> bool) { self.0.retain(|q| keep(&q.action)); }
     pub(super) fn remove(&mut self, index: usize) -> Action { self.0.remove(index).action }
+    /// Leave other queued effects in order. Most actions do not produce a focus notification.
+    pub(super) fn take_ordered_focus(&mut self) -> Vec<Queued> {
+        if !self.0.iter().any(|q| matches!(q.action, Action::FocusChange(_, _, true))) {
+            return Vec::new();
+        }
+        let (focus, rest) = std::mem::take(&mut self.0).into_iter()
+            .partition(|q| matches!(q.action, Action::FocusChange(_, _, true)));
+        self.0 = rest;
+        focus
+    }
 }
 
 impl Extend<Action> for ActionQueue {
@@ -138,7 +150,7 @@ pub(super) fn live_only_handler(action: &Action) -> Option<&'static str> {
 #[cfg(debug_assertions)]
 pub(super) fn action_path(action: &Action) -> Option<&str> {
     match action {
-        Action::PointerMove(path, _) | Action::DrawnLayout(path, ..) | Action::Layout(path, _) | Action::Hover(path) | Action::HoverChange(path, _) | Action::SelectionChange(path, _) | Action::Press(path, _) | Action::DoublePress(path)
+        Action::PointerMove(path, _) | Action::DrawnLayout(path, ..) | Action::Layout(path, _) | Action::Hover(path) | Action::HoverChange(path, _) | Action::SelectionChange(path, _) | Action::Press(path, ..) | Action::DoublePress(path)
         | Action::Link(path, _) | Action::LinkSecondary(path, ..) | Action::SecondaryPress(path, _) | Action::Drag(path, ..) | Action::DragRepeat(path, ..) | Action::DragStart(path)
         | Action::DragEnd(path, _) | Action::Visible(path, _) => Some(path),
         Action::Wheel(_, chain, _) | Action::Gesture(chain, _) => chain.first().map(String::as_str),
@@ -378,6 +390,11 @@ impl<S: 'static> Runtime<S> {
                 f(states!(self), &mut one);
                 true
             }
+            Action::FocusChange(path, within, _) => {
+                let Some(f) = self.node(&path).and_then(|n| n.handlers.on_focus_change.clone()) else { return false };
+                f(states!(self), within, &mut one);
+                true
+            }
             Action::HoverChange(path, inside) => {
                 let gone = self.hover_gone.iter().position(|g| g.0 == path).map(|i| self.hover_gone.remove(i).1);
                 // A leave still reaches an element on its way out.
@@ -392,10 +409,11 @@ impl<S: 'static> Runtime<S> {
                 one.select_from_change = one.select.is_some();
                 true
             }
-            Action::Press(path, button) => {
+            Action::Press(path, button, clicks) => {
                 let Some(f) = self.node(&path).and_then(|n| n.handlers.on_press.clone()) else { return false };
                 log_event!(self, "press {path}");
                 one.button = button;
+                one.press_clicks = clicks;
                 f(states!(self), &mut one);
                 true
             }

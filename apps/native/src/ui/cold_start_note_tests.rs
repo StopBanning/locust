@@ -248,9 +248,9 @@ fn leaves_the_boundary_marker_centred_because_it_is_a_boundary() {
     let words = all.iter().find(|e| e.text.is_some() && e.parent == Some(at)).expect("the marker's words");
     let centre = words.rect[0] + words.rect[2] / 2.0;
     assert!((centre - (left + right) / 2.0).abs() <= 1.0, "centred: words at {:?} in {left}..{right}", words.rect);
-    // Mono capitals (text-transform: uppercase), muted; the words as said stay in its label.
-    assert_eq!(words.text.as_deref(), Some("STARTED NOV 21, 09:00"));
+    // shell.css:25913–25953 overrides :940–947: sentence case, 12/600 UI face and secondary ink.
+    assert_eq!(words.text.as_deref(), Some("Started Nov 21, 09:00"));
     assert_eq!(marker.label.as_deref(), Some("Started Nov 21, 09:00"));
     let l = crate::look::controls::Look::new(true);
-    assert_eq!(words.text_color, Some(l.c("text-muted")));
+    assert_eq!(words.text_color, Some(l.c("text-secondary")));
 }

@@ -624,6 +624,16 @@ impl<L: Locust> Tools<L> {
 
     /// list_models: a teammate's agent's models with their efforts, or, with no teammate, every agent and its models.
     pub fn list_models(&self, teammate: Option<&str>) -> ToolResult {
+        self.list_models_for_surface(teammate, false)
+    }
+
+    /// The window needs each model's levels even without a teammate. Keep the
+    /// MCP discovery reply unchanged (locust-mcp-tools.ts:478–484).
+    pub(crate) fn list_picker_models(&self, teammate: Option<&str>) -> ToolResult {
+        self.list_models_for_surface(teammate, true)
+    }
+
+    fn list_models_for_surface(&self, teammate: Option<&str>, picker: bool) -> ToolResult {
         let all = self.offered_models();
         let Some(who) = teammate else {
             let current: Vec<&Value> = all.iter().filter(|m| m["own"] != true && m["older"] != true).collect();
@@ -639,7 +649,13 @@ impl<L: Locust> Tools<L> {
                 .iter()
                 .map(|r| {
                     let models: Vec<Value> =
-                        current.iter().filter(|m| m["runtime"] == *r).map(|m| json!({"id": m["id"], "name": m["displayName"]})).collect();
+                        current.iter().filter(|m| m["runtime"] == *r).map(|m| {
+                            let mut row = json!({"id": m["id"], "name": m["displayName"]});
+                            if picker {
+                                row["efforts"] = json!(efforts(m));
+                            }
+                            row
+                        }).collect();
                     json!({"runtime": r, "models": models})
                 })
                 .collect();
@@ -880,7 +896,7 @@ impl<L: Locust> Tools<L> {
                         row
                     })
                     .collect();
-                ToolResult::ok(Value::Array(rows).to_string())
+                ToolResult::ok(format!("Answered by Locust Native {} (preview)\n{}", crate::build_info::version(), Value::Array(rows)))
             }
             "list_background_runs" => ToolResult::ok("[]"),
             "start_conversation" => {

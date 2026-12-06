@@ -490,3 +490,16 @@ fn refuses_a_connection_file_whose_token_is_not_64_hex() {
         assert_eq!(app.requests(), [], "{token:?}");
     }
 }
+
+#[test]
+fn the_local_command_still_reads_teammates_after_the_native_identity_line() {
+    let app = fake_app(
+        |_, _| {
+            let result = crate::door_tools::ToolResult::ok(format!("Answered by Locust Native 0.900.0 (preview)\n{}", team_json())).to_json();
+            let body = result.to_string();
+            Answer::Raw(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()))
+        },
+        2_000,
+    );
+    assert_eq!(app.client.teammates().unwrap(), vec![mate("mate-one", "One", "codex", "test-model"), mate("mate-two", "Two", "claude", "other-model")]);
+}

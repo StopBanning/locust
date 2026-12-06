@@ -30,6 +30,15 @@ pub trait EngineApi: std::marker::Send + Sync {
         let _ = (mission, text, from, message_id);
         crate::mid_turn::Given::Refused
     }
+    /// The running turns that take a message at their next step now (mid_turn.rs); the rest are refused.
+    fn taking_mid_turn(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Whether this turn takes a message at its next step now: the queued card's Send now gives it there
+    /// (App.tsx@3dd0bca:7396-7405, `steerKindOf(...) === 'next-step'`).
+    fn takes_mid_turn(&self, mission: &str) -> bool {
+        !mission.is_empty() && self.taking_mid_turn().iter().any(|m| m == mission)
+    }
     /// The first of `tip` and `conversation` this engine runs a turn in.
     fn owned_key(&self, tip: Option<&str>, conversation: Option<&str>) -> Option<String> {
         [tip, conversation].into_iter().flatten().find(|k| !k.is_empty() && self.owns(k)).map(str::to_owned)
@@ -64,6 +73,12 @@ pub trait EngineApi: std::marker::Send + Sync {
     ) -> Result<(String, Option<String>, String), String> {
         let _ = also;
         self.carry(mission, runtime, model)
+    }
+    /// Keep a Context choice in the engine that owns the conversation's ledger writer.
+    fn choose_auto_compact(&self, _conversation: &str, _tip: &str, _runtime: &str,
+        _window: Option<u64>, _level: crate::auto_compact::Level) -> Result<(), String>
+    {
+        Err("This engine cannot keep auto-compact levels.".into())
     }
     /// Ask every running turn to stop and record its ending, without waiting.
     fn shut_down(&self);
@@ -120,6 +135,9 @@ impl EngineApi for InProcess {
     fn steer_message(&self, mission: &str, text: &str, from: &str, message_id: &str) -> crate::mid_turn::Given {
         crate::mid_turn::steer_message(mission, text, from, message_id)
     }
+    fn taking_mid_turn(&self) -> Vec<String> {
+        crate::mid_turn::taking()
+    }
     fn running(&self) -> Vec<String> {
         native::running_ids()
     }
@@ -149,6 +167,12 @@ impl EngineApi for InProcess {
         also: &crate::carry_on::CarryOnAlso,
     ) -> Result<(String, Option<String>, String), String> {
         native::carry_with(mission, runtime, model, also)
+    }
+    fn choose_auto_compact(&self, conversation: &str, tip: &str, runtime: &str,
+        window: Option<u64>, level: crate::auto_compact::Level) -> Result<(), String>
+    {
+        let store = native::store().ok_or("Native data folder is unavailable.")?;
+        native::choose_auto_compact(&store, conversation, tip, runtime, window, level)
     }
     fn shut_down(&self) {
         native::shutdown_in_background();

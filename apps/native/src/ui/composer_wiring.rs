@@ -30,6 +30,22 @@ pub(super) fn restore_failed_draft(s: &mut State, message: String) {
 /// it was typed in and not tried again before its retry time (App.tsx `startMission`'s `requeue`, `retriedAfterBusy`).
 /// An explicit Send instead goes back held on any refusal. True means its words should not also enter the draft.
 pub(super) fn requeued_after_busy(s: &mut State, error: &str) -> bool {
+    let pressed = s.decision_press.take();
+    // The other Locust app is running this conversation (App.tsx:6010-6019, SESSION_HELD): nothing started and nothing
+    // is queued. Said where it was pressed: a decision card's choice, whose words were never in the box, on that card;
+    // anything else back in the box with the line.
+    if locust_core::session_lock::is_held_refusal(error) {
+        let sent = crate::decision_card::flight_identity(s);
+        if let Some(press) = pressed.filter(|press| s.queue_in_flight.is_none() && sent.as_ref() == Some(&press.sent_as)) {
+            crate::decision_card::refused_on(s, press, error);
+            return true;
+        }
+        // A queued row whose acknowledgement was lost stays held in the queue (below), so only words that do go back
+        // in the box are told so.
+        if !s.queue_in_flight.as_ref().is_some_and(|row| row.held.as_deref() == Some(QUEUED_SEND_NOT_ACKNOWLEDGED)) {
+            s.composer_note = Some(format!("Not sent: {error} Your message is back in the box."));
+        }
+    }
     let Some(row) = s.queue_in_flight.take() else {
         return false;
     };
@@ -51,11 +67,8 @@ fn epoch_ms() -> u64 {
 }
 
 pub(super) fn conversation_draft_key(s: &State) -> Option<String> {
-    let (teammate, conversation) = selected_conversation(s)?;
-    Some(composer::draft_key(
-        conversation.conversation_id.as_deref(),
-        &teammate.id,
-    ))
+    let target = composer_target(s)?;
+    Some(composer::draft_key(target.conversation_id(), &target.teammate.id))
 }
 
 pub(super) fn sync_draft_key(s: &mut State) {
@@ -67,10 +80,9 @@ pub(super) fn sync_draft_key(s: &mut State) {
 }
 
 pub(super) fn queue_key_now(s: &State) -> Option<String> {
-    let (_, conversation) = selected_conversation(s)?;
-    conversation
-        .conversation_id
-        .clone()
+    composer_target(s)?
+        .conversation_id()
+        .map(str::to_owned)
         .or_else(|| conversation_draft_key(s))
 }
 
@@ -82,9 +94,13 @@ pub(super) fn turn_running(s: &State) -> bool {
             .is_some_and(|p| p.snapshot.running || p.after_tip.is_some())
 }
 
+pub(super) fn composer_running(s: &State) -> bool {
+    page_shown(s) == pages::Page::Conversation && turn_running(s)
+}
+
 pub(super) fn working_name(s: &State) -> String {
-    selected_conversation(s)
-        .map(|(t, _)| t.name.clone())
+    composer_target(s)
+        .map(|target| target.teammate.name.clone())
         .unwrap_or_else(|| "this mission".into())
 }
 
@@ -194,13 +210,13 @@ pub(super) fn composer_placeholder(s: &State) -> String {
         return "Describe a task for Codex Cloud…".into();
     }
     if native_blocked(s)
-        && let Some((teammate, _)) = selected_conversation(s)
+        && let Some(target) = composer_target(s)
     {
-        return format!("{} runs in Locust for now", teammate.name);
+        return format!("{} runs in Locust for now", target.teammate.name);
     }
     // A conversation no teammate owns is nobody's: the box says "Write a message…", never the agent's name as if it
     // were a teammate's (App.tsx `teammateName={pickedTeammate?.name}`, undefined for such a conversation).
-    let teammate_name = selected_conversation(s).map(|(t, _)| t).filter(|t| t.id != LEDGER_TARGET).map(|t| t.name.as_str());
+    let teammate_name = composer_target(s).map(|target| target.teammate).filter(|t| t.id != LEDGER_TARGET).map(|t| t.name.as_str());
     let agents = s.settings_panel.agents.as_deref().unwrap_or(&[]);
     // Something else here can run, though the box does not point at it (`readyElsewhere`).
     let ready_elsewhere = agents
@@ -216,7 +232,7 @@ pub(super) fn composer_placeholder(s: &State) -> String {
     let gave_up = installed && s.settings_panel.agents_gave_up;
     let installed_silent = if gave_up { agents.iter().filter(|f| f.installed && !usable(f)).count() } else { 0 };
     composer::placeholder(composer::PlaceholderInput {
-        working_now: turn_running(s),
+        working_now: composer_running(s),
         working_name: &working_name(s),
         queued: queue_front(s).is_some(),
         route_can_run: s.route_can_run && !native_blocked(s),
@@ -272,7 +288,7 @@ pub(super) fn send_blocked_now(s: &State) -> Option<&'static str> {
         nothing_installed: s.nothing_installed,
         runtime_ready: selected_ready_now(s) && !native_blocked(s),
         route_can_run: s.route_can_run,
-        busy: s.team.is_pending() || s.opening_teammate.is_some(),
+        busy: s.team.is_pending() || (page_shown(s) == pages::Page::Conversation && s.opening_teammate.is_some()),
         empty: s.draft.text.trim().is_empty() && s.attached.is_empty(),
     })
 }
@@ -397,7 +413,7 @@ pub(super) fn run_slash_command(s: &mut State, command: &composer::SlashCommand)
     s.slash_at = 0;
     match &command.action {
         composer::SlashAction::Mode(mode) => {
-            s.composer_mode = Some((*mode).to_owned());
+            pick_composer_mode(s, (*mode).to_owned());
             s.draft.clear();
         }
         composer::SlashAction::Stop => {
@@ -440,11 +456,57 @@ pub(super) fn run_slash_command(s: &mut State, command: &composer::SlashCommand)
 }
 
 pub(super) fn attach_dropped_paths(s: &mut State, paths: &[std::path::PathBuf]) {
-    let as_str: Vec<String> = paths
-        .iter()
-        .map(|p| p.to_string_lossy().replace('\\', "/"))
-        .collect();
-    attach_files(s, &as_str);
+    attach_selected_paths(s, paths, false);
+}
+
+pub(super) fn attach_pasted_paths(s: &mut State, paths: &[std::path::PathBuf]) {
+    attach_selected_paths(s, paths, true);
+}
+
+fn attach_selected_paths(s: &mut State, paths: &[std::path::PathBuf], pasted: bool) {
+    let text_file = |path: &std::path::Path| path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("txt"));
+    let display_path = |path: &std::path::Path| path.to_string_lossy().replace('\\', "/");
+    if !paths.iter().any(|path| text_file(path)) {
+        // Leave the existing PDF, photo and other attachment intake alone.
+        attach_files(s, &paths.iter().map(|path| display_path(path)).collect::<Vec<_>>());
+        return;
+    }
+    // Electron picks relative to the open project even when the run uses a worktree or a
+    // teammate's folder. Native can run with a teammate folder and no open project.
+    let workspace = s.home.folder_path.as_ref().map(std::path::PathBuf::from).or_else(|| {
+        let teammate = selected_conversation(s).map(|(teammate, _)| teammate);
+        let (current, new) = crate::thread_view::conversation_folders(s, teammate);
+        match if crate::pages::is(s, crate::pages::Page::Home) { new } else { current } {
+            native::RunFolder::Here(path) if path.is_absolute() => Some(path),
+            _ => None,
+        }
+    });
+    let mut placed = Vec::new();
+    let mut note = None;
+    for source in paths.iter().take(locust_core::attachments::MAX_ATTACHMENTS) {
+        if text_file(source) {
+            let result = workspace.as_ref().ok_or("Choose the folder your teammates work in first.").and_then(|folder| {
+                locust_core::attachments_for_run::take_text_attachment(folder, source, pasted)
+            });
+            match result {
+                Ok(path) => placed.push(path),
+                Err(why) => note = Some(why),
+            }
+        } else {
+            placed.push(display_path(source));
+        }
+    }
+    if !placed.is_empty() {
+        attach_files(s, &placed);
+        // The local picker returns the successful paths if any copied; paste
+        // reports each refusal even when another file was attached.
+        if !pasted {
+            return;
+        }
+    }
+    if let Some(note) = note {
+        s.composer_note = Some(note.to_owned());
+    }
 }
 
 /// Files going with the next message, kept to a message's limit. A PDF among the new ones starts being opened for the
@@ -650,26 +712,29 @@ pub(super) fn composer_input_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -
 /// Shift+Tab on the message box: the mode chip moves to the next mode this teammate's route can run (in the menu's
 /// order), Auto only while Settings' Auto switch is on. The mode a turn runs in is the chip's (`composer_mode`).
 pub(super) fn cycle_mode(s: &mut State) {
-    let Some(teammate) = s.teammates.get(s.selected) else { return };
-    let runtime = s
-        .picks
-        .get(&teammate.id)
-        .and_then(|p| p.runtime.clone())
-        .or_else(|| teammate.runtime.clone())
-        .unwrap_or_else(|| "codex".into());
-    let current = s.composer_mode.clone().unwrap_or_else(|| teammate.runs_in.clone());
+    let target = composer_target(s);
+    let Some(teammate) = target.as_ref().map(|target| target.teammate).or_else(|| s.teammates.get(s.selected))
+        else { return };
+    let runtime = composer_pick_for(s, &teammate.id)
+        .and_then(|pick| pick.runtime.as_deref())
+        .or(teammate.runtime.as_deref())
+        .unwrap_or("codex");
+    let current = target.as_ref().map(|target| target.mode(s, runtime))
+        .unwrap_or_else(|| composer_mode_for(s, page_shown(s)).unwrap_or(&teammate.runs_in).to_owned());
     let usable: Vec<&str> = locust_core::mode_facts::MODE_FACTS
         .iter()
         .map(|f| f.mode)
-        .filter(|mode| locust_core::mode_facts::runs_on(mode, &runtime))
+        .filter(|mode| locust_core::mode_facts::runs_on(mode, runtime))
         .collect();
     let auto_allowed = s.settings_panel.settings.auto_mode;
     if let Some(next) = composer::shift_tab_mode(&current, &usable, auto_allowed) {
-        s.composer_mode = Some(next);
+        pick_composer_mode(s, next);
     }
 }
 
 pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
+    // A send from the box is the box's: the card's press, if any, is set again by the card after this returns.
+    s.decision_press = None;
     // Nothing goes while the allow card waits (Composer.tsx `submit`'s `commandAsk !== undefined`).
     if s.demo || s.own_commands.ask.is_some() {
         return;
@@ -712,7 +777,7 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
     if crate::cloud_tasks::send(s, &typed) {
         return;
     }
-    if turn_running(s) {
+    if composer_running(s) {
         // A queued message carries the parts pointed at too; they leave the box only once it is queued.
         let (queued, attached) = crate::page_points_ui::with_points(s, &typed, &s.attached);
         if queue_front(s).is_some() || !enqueue_follow_up(s, queued, attached) {
@@ -727,6 +792,10 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
             s.queue_send_now = queue_key_now(s);
             stop(s);
             // Queued send after stop is drained in poll when the turn ends.
+        } else {
+            // SENT WHILE IT WORKS (App.tsx@3dd0bca:11169-11174): Enter gives words to the running turn on screen where
+            // it takes them at its next step; a file, a command, or a run that cannot take one stays queued.
+            steer_queued_now(s);
         }
         return;
     }
@@ -797,6 +866,13 @@ pub(super) fn queue_phase(s: &State) -> &'static str {
 }
 
 pub(super) fn drain_queue_after_turn(s: &mut State, tx: &mut Tx) {
+    read_app_queue(s);
+    // A Send now still out: its rows are off the queue until the run answers, and nothing behind them goes first.
+    settle_steer(s);
+    if s.steering.is_pending() {
+        tx.wake_after(STEER_LOOK);
+        return;
+    }
     let Some(key) = queue_key_now(s) else {
         return;
     };
@@ -897,3 +973,155 @@ mod blockers1_pdf_attach_tests;
 #[cfg(test)]
 #[path = "restored_queue_window_persistence_tests.rs"]
 mod restored_queue_window_persistence_tests;
+
+/// How often the window looks again for a Send now's answer, or at what apps queued while a turn works.
+const STEER_LOOK: std::time::Duration = std::time::Duration::from_millis(100);
+const APP_QUEUE_LOOK: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The turn on screen, when it takes a message at its next step now: the mission to give it to (App.tsx@3dd0bca:
+/// 7396-7405 `steerableKey`, and :11199, `queueKey === steerableKey && queueKey === liveOnScreen`).
+pub(super) fn steerable_now(s: &State) -> Option<String> {
+    let pane = s.ledger.as_ref().filter(|pane| pane.snapshot.running)?;
+    if pane.conversation.conversation_id.is_none() || pane.conversation.conversation_id != queue_key_now(s) {
+        return None;
+    }
+    let tip = pane.snapshot.tip.as_str();
+    locust_core::engine_api::api().takes_mid_turn(tip).then(|| tip.to_owned())
+}
+
+/// Send now on the queued card (App.tsx@3dd0bca:11202-11216): off the queue FIRST, so the run ending meanwhile cannot
+/// also send it as the next turn, then given to the running turn. Only words go (`steerInto`, :7383-7394): a file or
+/// a slash command stays queued. True when it went to the run.
+pub(super) fn steer_queued_now(s: &mut State) -> bool {
+    if s.steering.is_pending() {
+        return false;
+    }
+    let (Some(mission), Some(key)) = (steerable_now(s), queue_key_now(s)) else {
+        return false;
+    };
+    let own: Vec<composer::QueuedRow> = composer::queued_in(&s.queue_rows, Some(&key)).into_iter().cloned().collect();
+    let folded = composer::queue::combine_queued(&own);
+    let Some(going) = folded.first().cloned() else {
+        return false;
+    };
+    if !going.attachments.is_empty() || going.text.trim().is_empty() || going.text.trim_start().starts_with('/') {
+        return false;
+    }
+    let went: Vec<composer::QueuedRow> = own[..own.len() - (folded.len() - 1)].to_vec();
+    let before = s.queue_rows.clone();
+    s.queue_rows.retain(|row| !went.iter().any(|w| w.id == row.id));
+    if !persist_queue(s) {
+        s.queue_rows = before;
+        return false;
+    }
+    let message_id = format!("steer_{}", composer::new_queue_id());
+    s.steering.request((mission, going.text, message_id, went), |(mission, text, message_id, went): (String, String, String, Vec<composer::QueuedRow>)| {
+        let given = locust_core::engine_api::api().steer_message(&mission, &text, "person", &message_id);
+        (went, given)
+    });
+    true
+}
+
+/// A Send now's answer. Refused, its rows go back at the front, still waiting, as they were (App.tsx@3dd0bca:11214);
+/// anything else (given, or its answer lost) is not queued again (`steerInto`: `!== 'refused'`).
+pub(super) fn settle_steer(s: &mut State) -> bool {
+    let Some((went, given)) = s.steering.take() else {
+        return false;
+    };
+    if given == locust_core::mid_turn::Given::Refused {
+        let mut rows = went;
+        rows.append(&mut s.queue_rows);
+        s.queue_rows = rows;
+        persist_queue(s);
+    }
+    true
+}
+
+/// What apps queued while a turn works, read again at most once a second while there is a turn or a row to show
+/// (the host's app-queue update, App.tsx@3dd0bca:3431 and :7407-7413).
+fn read_app_queue(s: &mut State) {
+    if let Some(read) = s.app_queue_job.take() {
+        if let Ok(rows) = read {
+            s.app_queued = rows;
+        }
+    }
+    let Some(store) = s.data.as_ref() else {
+        return;
+    };
+    if !(turn_running(s) || !s.app_queued.is_empty()) || s.app_queue_job.is_pending() {
+        return;
+    }
+    if s.app_queue_read.is_some_and(|at| at.elapsed() < APP_QUEUE_LOOK) {
+        return;
+    }
+    s.app_queue_read = Some(std::time::Instant::now());
+    s.app_queue_job.request(store.root().to_path_buf(), |root| locust_core::app_queue::AppQueue::at(&root).list());
+}
+
+/// The app rows for the conversation the box shows the queue of: queued under its id or one of its turns'
+/// (App.tsx@3dd0bca:7467, `(row.turnId ?? row.conversationId) === queueMissionId`).
+pub(super) fn app_queued_here(s: &State) -> Vec<locust_core::app_queue::Row> {
+    let Some(key) = queue_key_now(s) else {
+        return Vec::new();
+    };
+    let turns: Vec<&str> = s.ledger.as_ref().filter(|pane| pane.conversation.conversation_id.as_deref() == Some(key.as_str()))
+        .map(|pane| pane.snapshot.turn_metas.iter().map(|m| m.mission_id.as_str()).chain([pane.snapshot.tip.as_str()]).collect())
+        .unwrap_or_default();
+    s.app_queued.iter().filter(|row| row.conversation_id == key || turns.contains(&row.conversation_id.as_str())).cloned().collect()
+}
+
+/// Discard on an app's queued row (Composer.tsx@3dd0bca:2009-2013, `removeAppQueued`): out of the file, then the card.
+pub(super) fn discard_app_queued(s: &mut State, id: &str) -> bool {
+    let Some(store) = s.data.as_ref() else {
+        return false;
+    };
+    // Electron says nothing when it fails (`void ...removeAppQueued`): the row stays, as the file does.
+    let removed = locust_core::app_queue::AppQueue::at(store.root()).remove(id).is_ok();
+    if removed {
+        s.app_queued.retain(|row| row.id != id);
+    }
+    removed
+}
+
+#[cfg(test)]
+#[path = "a_message_sent_while_it_works_tests.rs"]
+mod a_message_sent_while_it_works_tests;
+
+#[cfg(test)]
+mod page_draft_tests {
+    use super::*;
+
+    // case: App.tsx composerDraftKey distinguishes a shown conversation from the new box
+    #[test]
+    fn home_and_the_shown_conversation_keep_their_own_drafts() {
+        let mut s = State::default();
+        crate::scenes::team_scene(&mut s);
+        s.conversations.get_mut("codec").unwrap().conversation_id = Some("old-conversation".into());
+        s.draft.replace_text("A follow-up.");
+        pages::show(&mut s, pages::Page::Home);
+        assert_eq!(conversation_draft_key(&s).as_deref(), Some("pending:codec"));
+        assert_eq!(s.draft.text, "");
+        s.draft.replace_text("A new message.");
+        pages::show(&mut s, pages::Page::Conversation);
+        assert_eq!(s.draft.text, "A follow-up.");
+        pages::show(&mut s, pages::Page::Home);
+        assert_eq!(s.draft.text, "A new message.");
+    }
+
+    #[test]
+    fn a_model_picked_on_one_page_stays_that_pages_and_never_reaches_another() {
+        let pick = |model: &str| TurnPick { model: model.into(), effort: None, runtime: None, account: None };
+        let mut s = State::default();
+        crate::scenes::team_scene(&mut s);
+        pages::show(&mut s, pages::Page::Home);
+        crate::pick_composer_model(&mut s, "codec", pick("home-model"));
+        pages::show(&mut s, pages::Page::Board);
+        assert_eq!(crate::composer_pick_for(&s, "codec"), None, "the Board's box starts with no pick of its own");
+        crate::pick_composer_model(&mut s, "codec", pick("board-model"));
+        assert_eq!(crate::composer_pick_for(&s, "codec").map(|p| p.model.as_str()), Some("board-model"));
+        pages::show(&mut s, pages::Page::Home);
+        assert_eq!(crate::composer_pick_for(&s, "codec").map(|p| p.model.as_str()), Some("home-model"));
+        pages::show(&mut s, pages::Page::Conversation);
+        assert_eq!(crate::composer_pick_for(&s, "codec"), None, "a page's pick never becomes the conversation's");
+    }
+}

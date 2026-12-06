@@ -118,6 +118,13 @@ pub(crate) struct SelectState {
     typed: (String, Option<std::time::Instant>),
 }
 
+impl SelectState {
+    /// Whether the select with this key has its list open.
+    pub(crate) fn is_open(&self, key: &str) -> bool {
+        self.open == Some(key)
+    }
+}
+
 pub(crate) struct SelectOption {
     pub key: String,
     pub words: String,
@@ -161,16 +168,9 @@ fn key_input(
     outcome.prevent
 }
 
-/// The Select.tsx trigger keeps focus, while the list is mounted over the pane.
-pub(crate) fn select(l: &Look, s: &State, spec: Select<'_>) -> El {
-    let Select { key, label, current, options, disabled, width, choose } = spec;
-    let open = !disabled && s.settings_panel.select.open == Some(key);
-    let words = current.and_then(|i| options.get(i)).map(|option| option.words.as_str()).unwrap_or("");
+/// The shared select face. The caller owns which scope may open and commit a choice.
+pub(crate) fn select_face(l: &Look, key: &'static str, label: &str, words: &str, open: bool, disabled: bool, width: f32) -> El {
     let colour = l.c(if disabled { "text-muted" } else { "text-secondary" });
-    let enabled: Vec<_> = options.iter().enumerate().filter(|(_, o)| !o.disabled).map(|(i, _)| i as i64).collect();
-    let selected = current.filter(|&i| enabled.contains(&(i as i64))).map(|i| i as i64);
-    let first = selected.or_else(|| enabled.first().copied()).unwrap_or(-1);
-    let all_words: Vec<_> = options.iter().map(|o| o.words.clone()).collect();
     // Select.tsx:352's ChevronGlyph is a 16px right chevron, turned down by shell.css:21938.
     static CHEVRON: rune::Icon = rune::Icon {
         name: "settings-select-chevron", view: 16.0,
@@ -183,17 +183,36 @@ pub(crate) fn select(l: &Look, s: &State, spec: Select<'_>) -> El {
         .child(text(words.to_owned()).font(control_font).color(colour).grow(1.0).shrink().min_w(0.0).truncate())
         .child(rune::icon(&CHEVRON, 16.0).color(l.c("chip-chevron")).a11y_hidden());
     if width > 0.0 { button = button.w(width); }
-    if !disabled {
-        button = button.hover(l.c("hover-surface"))
-            .on_press(move |s: &mut State| {
-                let state = &mut s.settings_panel.select;
-                state.open = (state.open != Some(key)).then_some(key);
-                state.active = first;
-                state.typed = Default::default();
-            })
-            .on_key(move |s: &mut State, event, _| key_input(s, event, key, &all_words, &enabled, current, choose));
-    }
     button
+}
+
+/// The Select.tsx trigger keeps focus, while the list is mounted over the pane.
+pub(crate) fn select(l: &Look, s: &State, spec: Select<'_>) -> El {
+    let open = !spec.disabled && s.settings_panel.select.open == Some(spec.key);
+    let words = spec.current.and_then(|i| spec.options.get(i)).map(|option| option.words.as_str()).unwrap_or("");
+    let mut face = select_face(l, spec.key, spec.label, words, open, spec.disabled, spec.width);
+    if !spec.disabled { face = face.hover(l.c("hover-surface")); }
+    select_with_face(s, spec, face)
+}
+
+/// Select.tsx's trigger wearing another class on its button (`className`, as NewTeammateDialog's Voice wears
+/// `lc-input`): `face` is that button's look; it opens, chooses and takes keys as `select` does, and `select_menu`
+/// draws its list.
+pub(crate) fn select_with_face(s: &State, spec: Select<'_>, face: El) -> El {
+    let _ = s;
+    let Select { key, current, options, disabled, choose, .. } = spec;
+    let enabled: Vec<_> = options.iter().enumerate().filter(|(_, o)| !o.disabled).map(|(i, _)| i as i64).collect();
+    let selected = current.filter(|&i| enabled.contains(&(i as i64))).map(|i| i as i64);
+    let first = selected.or_else(|| enabled.first().copied()).unwrap_or(-1);
+    let all_words: Vec<_> = options.iter().map(|o| o.words.clone()).collect();
+    if disabled { return face; }
+    face.on_press(move |s: &mut State| {
+            let state = &mut s.settings_panel.select;
+            state.open = (state.open != Some(key)).then_some(key);
+            state.active = first;
+            state.typed = Default::default();
+        })
+        .on_key(move |s: &mut State, event, _| key_input(s, event, key, &all_words, &enabled, current, choose))
 }
 
 pub(crate) fn select_menu(l: &Look, s: &State, spec: Select<'_>) -> Option<El> {

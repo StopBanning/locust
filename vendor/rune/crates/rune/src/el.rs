@@ -38,6 +38,7 @@ mod growth;
 mod handler_set;
 mod handlers;
 mod layout;
+mod fractional_size;
 pub(crate) mod layout_watch;
 mod live_colors;
 pub mod motion;
@@ -60,6 +61,8 @@ pub fn text(content: impl Into<String>) -> El {
         spans: Vec::new(),
         wrap: false,
         balance: false,
+        pretty: false,
+        glyph_band: None,
         reveal: -1.0,
         truncate: false,
         elide: Elide::End,
@@ -504,6 +507,8 @@ pub(crate) struct ScrollEdges {
     pub(crate) margin: f32,
     /// The viewport keeps its top row where it is when content above it changes.
     pub(crate) anchor: bool,
+    /// Space taken out of the inline box when this vertical viewport overflows.
+    pub(crate) scrollbar_lane: f32,
 }
 
 /// The axes a scroll viewport moves on: `El::scroll` (vertical), `El::scroll_x`, `El::scroll_xy`.
@@ -791,6 +796,23 @@ pub fn auto_grow(field: El, min_lines: usize, max_lines: usize) -> El {
 }
 
 impl El {
+    /// Called with `true` when focus (keyboard or pointer) moves onto this element or one inside it, and `false`
+    /// when it moves out: React's `onFocus` / `onBlur`, which bubble.
+    /// An element removed while focus is inside it is not told `false`: like React, the blur goes with the node, so
+    /// state the handler set must be reset where the element stops being drawn.
+    pub fn on_focus_change<S: 'static>(mut self, f: impl Fn(&mut S, bool, &mut Tx) + 'static) -> Self {
+        self.handlers.on_focus_change = Some(Rc::new(move |s, within, tx| f(downcast::<S>(s), within, tx)));
+        self.handlers.focus_change_before_next_input = false;
+        self
+    }
+    /// Like [`El::on_focus_change`], but if an input moves focus, its notification runs
+    /// before the next input from the same frame. Use for controls whose blur withdraws
+    /// consent: a later press must not see the consent from before that blur.
+    pub fn on_focus_change_before_next_input<S: 'static>(self, f: impl Fn(&mut S, bool, &mut Tx) + 'static) -> Self {
+        let mut el = self.on_focus_change(f);
+        el.handlers.focus_change_before_next_input = true;
+        el
+    }
     /// On the root, receive native window activation/deactivation (not text-field focus).
     /// Also works on interactive overlays. Headless hosts may call Runtime::window_focus.
     pub fn on_window_focus<S: 'static>(mut self, f: impl Fn(&mut S, bool, &mut Tx) + 'static) -> Self {
@@ -1353,8 +1375,8 @@ impl El {
         }
         self
     }
-    /// Draw this text in capitals or lower case without changing its string, like SwiftUI's
-    /// `textCase`: `text("Text channels").text_case(TextCase::Uppercase)` draws "TEXT CHANNELS".
+    /// Draw this text in capitals, lower case, or sentence case without changing its string.
+    /// `text("Text channels").text_case(TextCase::Uppercase)` draws "TEXT CHANNELS".
     /// The dev tree, tools and link labels keep the authored text, and [`Span`] and [`Link`]
     /// ranges stay byte ranges of it. Casing follows `str::to_uppercase`, so "ß" draws "SS".
     /// Text fields draw what is typed and ignore it.
