@@ -71,6 +71,7 @@ Run Rune's tests in the copy with `cargo test -p rune --lib system_material` fro
 - Consent that a focus loss withdraws can opt into `El::on_focus_change_before_next_input`. It delivers that
   focus notification before another queued input is sent, without moving other controls' focus notifications.
   Your account uses it; `tests/rune_focus_before_next_input.rs` covers two presses in one frame.
+- `Latest::sibling` creates an independent background request that wakes the same window. Saved approvals uses it to wait for a store change without blocking the frame. Tested by `tests/rune_latest_sibling.rs`.
 - `El::auto_scrollbar_lane` reserves a non-overlay vertical scrollbar’s width only while its content overflows, and reflows it before the frame is drawn. Settings uses it for Electron’s nav and pane. Tested by `tests/rune_auto_scrollbar_lane.rs`.
 - Pass the pointer click count to press handlers (zero for key and accessibility activation). This lets a destructive confirmation ignore the second click of one double-click, as in Electron.
 - `El::flex_basis(points)` makes a growing, shrinkable child wrap at its CSS flex basis instead of at zero. Chat Apps uses it for the 220pt token and Telegram side columns. Tested by `tests/rune_flex_basis.rs`.
