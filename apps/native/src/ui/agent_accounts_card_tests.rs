@@ -541,3 +541,21 @@ fn the_remove_question_s_edge_and_the_gap_above_add_are_electron_s() {
     clear_accounts();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+// Job 77's shared-run failures: one test's fake accounts reached a discovery fixture on another thread. A test's
+// accounts now belong to its own thread; a window on another thread sees none of them.
+#[test]
+fn a_tests_accounts_stay_on_its_own_thread() {
+    let _guard = test_guard();
+    let root = std::env::temp_dir().join(format!("locust-own-thread-{}-{}", std::process::id(), locust_core::invariants::unique_nanos()));
+    std::fs::create_dir_all(&root).unwrap();
+    let login: Arc<locust_core::agent_accounts::Login> = Arc::new(|_: Agent, _: &Path, _: &[(&'static str, String)], _done: Box<dyn FnOnce(bool) + Send>| {
+        Ok(Box::new(|| {}) as Cancel)
+    });
+    use_accounts(Accounts::new(&root, login, Box::new(|| None), Box::new(|_, _| false)));
+    assert!(accounts(&State::default()).is_some(), "this test's window reads its own accounts");
+    let elsewhere = std::thread::spawn(|| accounts(&State::default()).is_none()).join().unwrap();
+    assert!(elsewhere, "a window on another thread sees none of them");
+    clear_accounts();
+    let _ = std::fs::remove_dir_all(&root);
+}

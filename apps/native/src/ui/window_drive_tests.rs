@@ -1368,8 +1368,10 @@ fn the_ai_agents_page_lists_each_agent_usable_first_with_what_to_do() {
     // Install is on the row, so the sentence says to press it, as Electron's does.
     assert!(words.contains("OpenCode was not found on this machine. Press Install.") && rt.find("agents-install-opencode").is_some(), "{words}");
     assert!(words.contains("Not built yet. Shown so the roadmap is visible, not because it works."), "{words}");
-    for tag in ["READY", "SIGN IN", "NOT INSTALLED", "PLANNED"] {
-        assert!(words.contains(tag), "{tag} missing:\n{words}");
+    let badges = rt.elements();
+    for tag in ["Ready", "Sign in", "Not installed", "Planned"] {
+        assert!(badges.iter().any(|e| e.path.contains("/agents-status-") && e.text.as_deref() == Some(tag)),
+            "{tag} badge missing:\n{words}");
     }
     // While nothing has been found yet, the page says it is checking.
     rt.update(|s, _| s.settings_panel.agents = None);
@@ -3841,13 +3843,17 @@ fn another_account_is_added_signed_in_renamed_and_removed_from_settings() {
     click(&mut rt, "account-add-another-codex");
     rt.paste("Work");
     click(&mut rt, "account-add");
-    assert_eq!(rt.state.agent_accounts.accounts.len(), 1, "{:?}", rt.state.agent_accounts.message);
+    rt.update(|s, _| crate::agent_accounts_card::complete_in_test(s, Agent::Codex));
+    settle(&mut rt);
+    assert_eq!(rt.state.agent_accounts.accounts.len(), 1, "{:?}", rt.state.agent_accounts.form(Agent::Codex).message);
     let account = rt.state.agent_accounts.accounts[0].clone();
     let short = account.id[8..16].to_owned();
     assert!(root.join("agent-accounts").join(&account.id).is_dir());
     assert!(text_in(&rt, &format!("account-{short}")).join(" ").contains("Ready to sign in."));
 
     click(&mut rt, &format!("account-sign-in-{short}"));
+    rt.update(|s, _| crate::agent_accounts_card::complete_in_test(s, Agent::Codex));
+    settle(&mut rt);
     assert!(text_in(&rt, &format!("account-{short}")).join(" ").contains("Finish signing in in your browser."));
     (dones.lock().unwrap().remove(0))(true);
     rt.update(|s, _| crate::agent_accounts_card::reload(s));
@@ -3856,8 +3862,10 @@ fn another_account_is_added_signed_in_renamed_and_removed_from_settings() {
     assert!(signed.contains("Signed in.") && signed.contains("Sign in again"), "{signed}");
 
     click(&mut rt, &format!("account-rename-{short}"));
-    rt.update(|s, _| s.agent_accounts.name.replace_text("Client"));
+    rt.update(|s, _| s.agent_accounts.form_mut(Agent::Codex).name.replace_text("Client"));
     click(&mut rt, "account-save-name");
+    rt.update(|s, _| crate::agent_accounts_card::complete_in_test(s, Agent::Codex));
+    settle(&mut rt);
     assert_eq!(rt.state.agent_accounts.accounts[0].name, "Client");
 
     click(&mut rt, &format!("account-remove-{short}"));
@@ -3865,6 +3873,8 @@ fn another_account_is_added_signed_in_renamed_and_removed_from_settings() {
     assert!(asked.contains("Remove Client?") && asked.contains("This deletes only Client's agent home that Locust created"), "{asked}");
     assert!(root.join("agent-accounts").join(&account.id).is_dir(), "nothing goes before the person says so");
     click(&mut rt, "account-delete");
+    rt.update(|s, _| crate::agent_accounts_card::complete_in_test(s, Agent::Codex));
+    settle(&mut rt);
     assert!(rt.state.agent_accounts.accounts.is_empty());
     assert!(!root.join("agent-accounts").join(&account.id).exists());
     crate::agent_accounts_card::clear_accounts();
@@ -4356,7 +4366,9 @@ fn removing_account_while_teammate_turn_runs_is_refused() {
 
     click(&mut rt, &format!("account-remove-{short}"));
     click(&mut rt, "account-delete");
-    assert_eq!(rt.state.agent_accounts.message.as_deref(), Some(BUSY_REMOVE));
+    rt.update(|s, _| crate::agent_accounts_card::complete_in_test(s, Agent::Codex));
+    settle(&mut rt);
+    assert_eq!(rt.state.agent_accounts.form(Agent::Codex).message.as_deref(), Some(BUSY_REMOVE));
     assert_eq!(rt.state.agent_accounts.accounts.len(), 1);
 
     std::fs::write(&gate, "go").unwrap();
@@ -4366,7 +4378,9 @@ fn removing_account_while_teammate_turn_runs_is_refused() {
 
     click(&mut rt, &format!("account-remove-{short}"));
     click(&mut rt, "account-delete");
-    assert!(rt.state.agent_accounts.accounts.is_empty(), "{:?}", rt.state.agent_accounts.message);
+    rt.update(|s, _| crate::agent_accounts_card::complete_in_test(s, Agent::Codex));
+    settle(&mut rt);
+    assert!(rt.state.agent_accounts.accounts.is_empty(), "{:?}", rt.state.agent_accounts.form(Agent::Codex).message);
     on_quit(&mut rt.state, &mut Tx::default());
 }
 

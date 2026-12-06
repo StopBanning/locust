@@ -73,20 +73,15 @@ impl Card {
     fn busy(&self, agent: Agent) -> bool { self.jobs.contains_key(&agent) }
 }
 
-// The two older full-window Codex fixtures use field syntax on Card. Keep those protected readers
-// compiling until their drive passes an explicit runtime and awaits the asynchronous completion.
-#[cfg(test)]
-impl std::ops::Deref for Card {
-    type Target = Form;
-    fn deref(&self) -> &Form { self.form(Agent::Codex) }
-}
-
-#[cfg(test)]
-impl std::ops::DerefMut for Card {
-    fn deref_mut(&mut self) -> &mut Form { self.form_mut(Agent::Codex) }
-}
-
+#[cfg(not(test))]
 static ACCOUNTS: Mutex<Option<Arc<Accounts>>> = Mutex::new(None);
+
+#[cfg(test)]
+thread_local! {
+    /// A test's own accounts: the process-wide slot handed one window's fixture to another test running beside it
+    /// (job 77's shared-run discovery failures). Jobs capture their Arc before leaving the window thread.
+    static TEST_ACCOUNTS: std::cell::RefCell<Option<Arc<Accounts>>> = const { std::cell::RefCell::new(None) };
+}
 
 /// This computer's accounts, under the native data folder. Tests never run an agent's sign-in: without accounts of
 /// their own there is no card.
@@ -95,25 +90,39 @@ fn accounts(s: &State) -> Option<Arc<Accounts>> {
     if let Some(accounts) = &s.agent_accounts.fixture_accounts {
         return Some(accounts.clone());
     }
-    let mut held = ACCOUNTS.lock().unwrap_or_else(|e| e.into_inner());
-    if cfg!(test) {
-        return held.clone();
+    #[cfg(test)]
+    {
+        TEST_ACCOUNTS.with_borrow(Clone::clone)
     }
-    if held.is_none() {
-        let store = s.data.clone()?;
-        let login: Arc<locust_core::agent_accounts::Login> = Arc::new(|agent: Agent, home: &std::path::Path, env: &[(&'static str, String)], done| {
-            let program = crate::runtime::find_executable(agent.as_str()).map_err(|e| e.to_string())?;
-            locust_core::agent_accounts::start_login(&program, agent, home, env, done)
-        });
-        let shared = locust_core::agent_accounts::shared(
-            store.root(),
-            login,
-            Box::new(|| locust_core::org_policy::feature_refusal(Some(&locust_core::org_policy::current()), "accounts")),
-            Box::new(|agent, id| locust_core::engine_api::api().account_in_use(agent, id)),
-        );
-        *held = Some(shared);
+    #[cfg(not(test))]
+    {
+        let mut held = ACCOUNTS.lock().unwrap_or_else(|e| e.into_inner());
+        if held.is_none() {
+            let store = s.data.clone()?;
+            let login: Arc<locust_core::agent_accounts::Login> = Arc::new(|agent: Agent, home: &std::path::Path, env: &[(&'static str, String)], done| {
+                let program = crate::runtime::find_executable(agent.as_str()).map_err(|e| e.to_string())?;
+                locust_core::agent_accounts::start_login(&program, agent, home, env, done)
+            });
+            let shared = locust_core::agent_accounts::shared(
+                store.root(),
+                login,
+                Box::new(|| locust_core::org_policy::feature_refusal(Some(&locust_core::org_policy::current()), "accounts")),
+                Box::new(|agent, id| locust_core::engine_api::api().account_in_use(agent, id)),
+            );
+            *held = Some(shared);
+        }
+        held.clone()
     }
-    held.clone()
+}
+
+/// Keeps `accounts` as the ones this window reads: the shared slot in the app, the test's own in a test.
+fn hold_accounts(accounts: Arc<Accounts>) {
+    #[cfg(test)]
+    TEST_ACCOUNTS.with_borrow_mut(|held| *held = Some(accounts));
+    #[cfg(not(test))]
+    {
+        *ACCOUNTS.lock().unwrap_or_else(|e| e.into_inner()) = Some(accounts);
+    }
 }
 
 #[cfg(test)]
@@ -135,12 +144,12 @@ pub(super) fn test_guard() -> AccountsTestGuard {
 #[cfg(test)]
 pub(super) fn use_accounts(accounts: Accounts) {
     let arc = locust_core::agent_accounts::register(Arc::new(accounts));
-    *ACCOUNTS.lock().unwrap_or_else(|e| e.into_inner()) = Some(arc);
+    TEST_ACCOUNTS.with_borrow_mut(|held| *held = Some(arc));
 }
 
 #[cfg(test)]
 pub(super) fn clear_accounts() {
-    *ACCOUNTS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    TEST_ACCOUNTS.with_borrow_mut(|held| *held = None);
 }
 
 pub(super) fn reload(s: &mut State) {
@@ -754,7 +763,7 @@ pub(super) fn scene(s: &mut State) {
         accounts.login(&work)?;
         Ok(max)
     })();
-    *ACCOUNTS.lock().unwrap_or_else(|e| e.into_inner()) = Some(locust_core::agent_accounts::register(Arc::new(accounts)));
+    hold_accounts(locust_core::agent_accounts::register(Arc::new(accounts)));
     reload(s);
     match made {
         Ok(max) => {
