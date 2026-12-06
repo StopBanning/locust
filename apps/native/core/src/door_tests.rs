@@ -598,6 +598,9 @@ fn the_doors_engine_gives_an_apps_message_to_the_running_turn() {
     let store = Store::new(dir.join("native"), dir.join("electron")).unwrap();
     let engine = Engine { store, settings: Arc::new(Mutex::new(Settings { own_mode: true, ..Settings::default() })), voice: false };
     let mission = format!("mission_door_steer_{}", crate::invariants::unique_nanos());
+    // Every engine test resets the runs that take a message mid-turn as it takes and lets go of the engine: hold it
+    // too, or one running beside this test wipes this run before its message is given.
+    let _engine = crate::native::hooks::install(engine.store.clone(), None);
     crate::mid_turn::run_began(&mission, true);
     let loop_side = {
         let mission = mission.clone();
