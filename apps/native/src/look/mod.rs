@@ -21,6 +21,8 @@ pub mod select_keys;
 pub mod send_metal;
 pub mod stop_beam;
 pub mod type_;
+pub(crate) mod shape;
+pub(crate) mod motion;
 
 use rune::{Color, Shadow, TextStyle};
 use rune_kit::{Kit, PaletteSeed, StateColors, Type, css};
