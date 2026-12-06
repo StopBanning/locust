@@ -49,6 +49,9 @@ export interface SessionLockSeams {
   readonly isLocust: (pid: number) => boolean
   /** Tests only: runs between a beat's look and its write, where another app's takeover could land. */
   readonly beforeBeatWrite?: () => Promise<void>
+  /** Tests only: runs between finding a stale lock unchanged and removing it, the window two takers once both got
+   * through. */
+  readonly afterStaleCheck?: () => Promise<void>
 }
 
 /** How often a holder beats the locks of its running turns, and how long after the last beat a live holder's lock is
@@ -138,6 +141,28 @@ async function createWhole(path: string, body: SessionLockBody): Promise<boolean
   }
 }
 
+/** How many times a take reads the lock again before it settles on who holds it. A taker that finds another one
+ * replacing a stale lock waits a few milliseconds each time, so this covers that replacement. */
+const TAKE_TRIES = 200
+
+/** A takeover left by a taker that died mid-replacement is abandoned after this long. */
+const TAKEOVER_ABANDONED_MS = 30_000
+
+/** The right to replace one stale lock, held as `<lock>.takeover` while it is removed and created again. Undefined:
+ * another taker holds it now. */
+async function claimTakeover(path: string): Promise<string | undefined> {
+  const turn = `${path}.takeover`
+  try {
+    await (await fs.open(turn, 'wx')).close()
+    return turn
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code !== 'EEXIST') throw cause
+    const at = await fs.stat(turn).then((s) => s.mtimeMs).catch(() => undefined)
+    if (at !== undefined && Date.now() - at > TAKEOVER_ABANDONED_MS) await fs.unlink(turn).catch(() => undefined)
+    return undefined
+  }
+}
+
 export async function takeSessionLock(
   seams: SessionLockSeams,
   wanted: { readonly runtime: string; readonly sessionId: string; readonly missionId: string }
@@ -165,16 +190,29 @@ async function take(
     takenAt: new Date(seams.now()).toISOString()
   }
   let tookOver: SessionLockBody | undefined
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+  for (let attempt = 0; attempt < TAKE_TRIES; attempt += 1) {
     if (await createWhole(path, mine)) return held(path, mine, tookOver, seams.now, seams.beforeBeatWrite)
     const seen = await readText(path)
     if (seen === undefined) continue // released between the two steps: try again
     const holder = parse(seen)
     if (!isStale(holder, seams)) return { ok: false, holder: holder!, own: holder!.pid === seams.pid && holder!.app === seams.app }
-    // Removed only if it is still the stale lock that was read; another taker that got there first keeps its own.
-    if ((await readText(path)) !== seen) continue
-    await fs.unlink(path).catch(() => undefined)
-    tookOver = holder
+    // Only one taker may replace a stale lock: reading it again and removing it are two steps, and a second taker that
+    // read the same stale lock could otherwise remove the first taker's new lock (two winners).
+    const turn = await claimTakeover(path)
+    if (turn === undefined) {
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      continue
+    }
+    try {
+      // Removed only if it is still the stale lock that was read; another taker that got there first keeps its own.
+      if ((await readText(path)) !== seen) continue
+      await seams.afterStaleCheck?.()
+      await fs.unlink(path).catch(() => undefined)
+      tookOver = holder
+      if (await createWhole(path, mine)) return held(path, mine, tookOver, seams.now, seams.beforeBeatWrite)
+    } finally {
+      await fs.unlink(turn).catch(() => undefined)
+    }
   }
   const last = parse((await readText(path)) ?? '')
   if (last !== undefined) return { ok: false, holder: last, own: last.pid === seams.pid && last.app === seams.app }

@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -130,6 +130,37 @@ describe('one runtime process per runtime session, across both apps', () => {
     const body = JSON.parse(readFileSync(join(base.root, lockName(session.runtime, session.sessionId)), 'utf8')) as SessionLockBody
     expect([400, 500]).toContain(body.pid)
     expect(readdirSync(base.root).filter((name) => name.endsWith('.tmp'))).toEqual([])
+  })
+
+  // Regression (Rust port's CI, 6 Dec): both takers of one stale lock won. Each pauses between finding the stale lock
+  // unchanged and removing it; without the takeover the second removes the first one's new lock.
+  it('two takers paused inside the stale check still leave exactly one winner', async () => {
+    const base = seams()
+    await takeSessionLock({ ...base, pid: 300 }, { ...session, missionId: 'mission_dead' })
+    const dead = (pid: number): boolean => pid !== 300
+    const pause = (ms: number) => () => new Promise<void>((resolve) => setTimeout(resolve, ms))
+    const [a, b] = await Promise.all([
+      takeSessionLock({ ...base, pid: 400, alive: dead, afterStaleCheck: pause(10) }, { ...session, missionId: 'mission_a' }),
+      takeSessionLock({ ...base, pid: 500, app: 'native', alive: dead, afterStaleCheck: pause(60) }, { ...session, missionId: 'mission_b' })
+    ])
+    expect([a.ok, b.ok].filter((ok) => ok === true)).toHaveLength(1)
+    expect(readdirSync(base.root).filter((name) => name.endsWith('.takeover'))).toEqual([])
+  })
+
+  it('a takeover left by a dead taker is cleared once old, and a fresh one is respected', async () => {
+    const base = seams()
+    await takeSessionLock({ ...base, pid: 300 }, { ...session, missionId: 'mission_dead' })
+    const path = join(base.root, lockName(session.runtime, session.sessionId))
+    const turn = `${path}.takeover`
+    writeFileSync(turn, '')
+    const dead = (pid: number): boolean => pid !== 300
+    const fresh = await takeSessionLock({ ...base, pid: 400, alive: dead }, { ...session, missionId: 'mission_a' })
+    expect(fresh.ok).not.toBe(true)
+    const old = new Date(Date.now() - 60_000)
+    utimesSync(turn, old, old)
+    const taken = await takeSessionLock({ ...base, pid: 400, alive: dead }, { ...session, missionId: 'mission_a' })
+    expect(taken.ok).toBe(true)
+    expect(existsSync(turn)).toBe(false)
   })
 
   it('a stale lock another taker replaced between the look and the removal is left alone', async () => {
