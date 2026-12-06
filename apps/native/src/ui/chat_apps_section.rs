@@ -248,6 +248,48 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
     }
 }
 
+/// ChatAppsSettings.tsx:193 and Screens.tsx:3526–3538 put this disclosure after the list, in the same box.
+pub(super) fn section_with_more(s: &State, p: &Palette) -> El {
+    let l = crate::look::controls::Look::new(p.dark);
+    col().w_full().child(section(s, p)).child(chat_more(s, &l))
+}
+
+fn chat_more(s: &State, l: &crate::look::controls::Look) -> El {
+    const FOLD: &str = "chat-apps";
+    const KEY: &str = "how-it-works-chat-apps";
+    let open = s.settings_panel.folds.is_open(FOLD);
+    let generation = s.chat_apps.press_generation;
+    // shell.css:12440–12469,13126–13130,13155–13158,25770–25778: the summary sits flush left.
+    // The more-specific line-section selector gives 2px at the top. There is no extra bottom padding.
+    let ink = l.c("text-muted");
+    let hover = l.c("text-secondary");
+    let summary = row().key(KEY).role("button").label("How it works").expanded(open).focusable(true)
+        .focus_ring(2.0, 2.0, l.c("focus-ring")).hover_group().center_y().gap(6.0)
+        .child(text("›").key("chat-apps-more-marker").font(type_::LABEL).color(ink).group_color(hover)
+            .w(10.0).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).a11y_hidden())
+        .child(text("How it works").key("chat-apps-more-words").font(type_::LABEL).color(ink).group_color(hover))
+        .on_press(move |s: &mut State| {
+            let mounted = s.settings_panel.open
+                && crate::settings_panel::shown_page(s) == Some(crate::settings_pages::SettingsPageId::App);
+            if mounted && s.chat_apps.press_generation == generation && s.settings_panel.folds.is_open(FOLD) == open {
+                s.settings_panel.folds.toggle(FOLD);
+            }
+        });
+    // The inline-flex summary sits on a normal description-size line. A zero-width space
+    // provides this line's inherited strut without drawing or saying extra words.
+    let summary_line = row().key("chat-apps-more-line").items_baseline()
+        .child(text("\u{200b}").font(type_::BODY).w(0.0).a11y_hidden()).child(summary);
+    let mut fold = col().key("chat-apps-more").items_start().w_full().mt(2.0).child(summary_line);
+    if open {
+        let paragraphs = crate::how_it_works::words(FOLD).iter().map(|words| {
+            text(*words).font(type_::BODY).color(ink).wrap().pretty_lines()
+        });
+        fold = fold.child(col().key("how-it-works-chat-apps-text").w_full()
+            .mt(l.t.px("space-3")).gap(l.t.px("space-3")).children(paragraphs));
+    }
+    fold
+}
+
 // ChatAppsSettings.tsx:185–189 and shell.css:24655.
 fn chat_rows(s: &State, p: &Palette, l: &crate::look::controls::Look) -> El {
     col().key("chat-apps-list").role("list").label("Chat apps").w_full()
@@ -258,7 +300,9 @@ fn chat_rows(s: &State, p: &Palette, l: &crate::look::controls::Look) -> El {
 }
 
 fn btn(l: &crate::look::controls::Look, label: &str, disabled: bool) -> El {
+    // shell.css:686–696: 12px on either side of the label, inside the 1px border.
     crate::look::controls::button(l, label, crate::look::controls::Tone::Neutral, disabled)
+        .px(l.t.px("space-5") + 1.0)
 }
 
 // shell.css:24656–24662: 6px vertical padding, no side inset, 4px between the head and its body.
@@ -759,8 +803,9 @@ fn pairing_steps(
                 side = side.child(pairing_action(s, l, app, "Make a pairing link", true));
                 None
             };
-            body = body.child(telegram_pair(qr, side.child(remove_button(s, l, app, "Remove the bot"))));
-
+            // The QR and its side are direct children of the pairing row. The row is itself the body
+            // child (TelegramSettings.tsx:47–63, shell.css:24662–24663), with no phone-section top margin.
+            return telegram_pair(qr, side.child(remove_button(s, l, app, "Remove the bot")));
         }
     }
     body
@@ -795,7 +840,8 @@ fn paired_steps(
     let devices = col().w_full().role("list").label(if app == ChatAppId::Telegram { "Your Telegram chat" } else { "The paired account" })
         .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).pt(1.0)
         .child(row().key(format!("chat-app-paired-{}", app.as_str())).role("listitem").w_full().center_y().flex_wrap()
-            .gap(l.t.px("space-4")).py(l.t.px("space-3")).pb(l.t.px("space-3") + 1.0).border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
+            .gaps(l.t.px("space-3"), l.t.px("space-4")).py(l.t.px("space-3"))
+            .pb(l.t.px("space-3") + 1.0).border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
             .child(col().grow(1.0).min_w(0.0).gap(2.0)
                 .child(text(who).font(l.ty.control.lh(l.ty.control.size * 1.55)).color(l.c("text-primary")).wrap())
                 .child(text(paired_state).font(l.ty.body.lh(l.ty.body.size * 1.55)).color(l.c("text-muted")).wrap()))
@@ -973,3 +1019,7 @@ mod exact_actions_tests;
 #[cfg(test)]
 #[path = "chat_apps_follow_tests.rs"]
 mod follow_tests;
+
+#[cfg(test)]
+#[path = "chat_apps_layout_tests.rs"]
+mod layout_tests;

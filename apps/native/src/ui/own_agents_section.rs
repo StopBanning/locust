@@ -241,7 +241,12 @@ fn disarm_remove(s: &mut State, id: &str) -> bool {
 }
 
 fn field(l: &crate::look::controls::Look, edit: &TextEdit, key: &str, label: &str, placeholder: &str, mono: bool, pick: fn(&mut State) -> &mut TextEdit) -> El {
-    let control = if mono { l.ty.control.mono().lh(0.0) } else { l.ty.control };
+    // AcpAgentsSettings.tsx:101–110 and shell.css:24–29,10821–10828.
+    // Chromium centers the inherited 21.7px line inside a 34px input with
+    // a 1px border. Rune lays out input text at its content inset.
+    let control = l.ty.control.lh(l.ty.control.size * type_::LEADING);
+    let control = if mono { control.mono() } else { control };
+    let line_inset = (34.0 - control.line_px()) * 0.5 - 1.0;
     col()
         .gap(l.t.px("space-2"))
         .min_w(0.0)
@@ -251,10 +256,11 @@ fn field(l: &crate::look::controls::Look, edit: &TextEdit, key: &str, label: &st
                 .key(key.to_owned())
                 .single_line()
                 .label(label.to_owned())
-                .placeholder(placeholder, l.c("text-muted"))
+                // Chromium's ::placeholder is its UA gray: .lc-input does not override it.
+                .placeholder(placeholder, rune::color::hex("#757575").unwrap())
                 .w_full()
                 .h(34.0)
-                .px(11.0)
+                .px(11.0).py(line_inset)
                 .radius(l.t.px("radius-button"))
                 .border(1.0, l.c("border-card"))
                 .border_layout()
@@ -294,6 +300,7 @@ fn acp_more(s: &State, l: &crate::look::controls::Look) -> El {
         .focus_ring(2.0, 2.0, l.c("focus-ring"))
         .on_hover_change(|s: &mut State, over, _| s.own_agents.more_hover = over)
         .gap(6.0)
+        .h(style.line_px())
         .center_y()
         .child(text("›").font(style).color(ink).w(10.0).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }))
         .child(text("How it works").font(style).color(ink))
@@ -304,7 +311,10 @@ fn acp_more(s: &State, l: &crate::look::controls::Look) -> El {
         });
 
     // The block margins collapse: the lede's 10px wins over summary's 6px (shell.css:25752–25773).
-    let mut body = col().w_full().child(summary);
+    // A summary is inline-flex inside the details' 13px description line, not a full-width flex item.
+    // Its 12px text has its own line box. shell.css:24–29,12435–12451,25770–25778.
+    let mut body = col().w_full()
+        .child(row().w_full().h(type_::BODY.line_px()).center_y().child(summary));
     if open {
         let mut paragraphs = col().w_full().mt(l.t.px("space-3")).gap(l.t.px("space-3")).key("how-it-works-acp-agents-text");
         for words in crate::how_it_works::words(FOLD) {
@@ -347,6 +357,7 @@ fn rows(s: &State, l: &crate::look::controls::Look) -> El {
                 listing = listing.border_sides([1.0, 0.0, 0.0, 0.0], l.c("text-primary").alpha(0.08)).border_layout();
             }
             let mut remove_button = button(l, &shown, Tone::Neutral, false)
+                .border_layout()
                 .key(format!("acp-agent-remove-{}", agent.id));
             if armed {
                 // ArmedButton.tsx:50–52 uses the armed name for both the title and accessible label.
@@ -369,11 +380,18 @@ fn rows(s: &State, l: &crate::look::controls::Look) -> El {
     }
     let filled = !card.name.text.trim().is_empty() && !card.command_line.text.trim().is_empty();
     let can_test = !card.command_line.text.trim().is_empty() && !card.busy && s.data.is_some();
-    let mut test_button = button(l, "Test", Tone::Neutral, !can_test).key("acp-agent-test");
+    let mut test_button = button(l, "Test", Tone::Neutral, !can_test).border_layout().key("acp-agent-test");
     if can_test {
         test_button = test_button.on_press(test);
     }
-    let mut add_button = primary_button(l, "Add agent", !filled || card.busy).key("acp-agent-add");
+    // shell.css:11317–11339: the transparent border still reserves a pixel on each side; it
+    // does not erase the fill. The primary button dims to 38%, unlike the 50% secondary action.
+    let add_disabled = !filled || card.busy;
+    let mut add_button = primary_button(l, "Add agent", add_disabled)
+        .px(l.t.px("space-6") + 1.0).key("acp-agent-add");
+    if add_disabled {
+        add_button = add_button.opacity(0.38);
+    }
     if filled && !card.busy {
         add_button = add_button.on_press(add);
     }
@@ -396,6 +414,10 @@ fn rows(s: &State, l: &crate::look::controls::Look) -> El {
     }
     body.child(form)
 }
+
+#[cfg(test)]
+#[path = "own_agents_alignment_tests.rs"]
+mod alignment_tests;
 
 #[cfg(test)]
 #[path = "own_agents_section_tests.rs"]

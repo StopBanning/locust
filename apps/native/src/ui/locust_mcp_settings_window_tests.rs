@@ -148,7 +148,7 @@ fn the_hand_setup_uses_a_26_square_icon_and_copies_only_the_current_host_value()
             let fold = keyed(&rt, "door-by-hand-fold");
             let summary = keyed(&rt, BY_HAND_KEY);
             assert_eq!(fold.border_width, 1.0);
-            assert!((summary.rect[1] - fold.rect[1] - 13.0).abs() < 0.25);
+            assert!((summary.rect[1] - fold.rect[1] - 14.0).abs() < 0.25);
             let e = labelled(&rt, "Copy the Claude Code command");
             assert_eq!([e.rect[2], e.rect[3]], [26.0, 26.0]);
             assert_eq!(e.fill.a, 0.0);

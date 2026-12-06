@@ -1092,15 +1092,18 @@ fn section_inner(s: &State, p: &Palette, for_home: bool) -> El {
         }
         words = words.children(account_rows).children(artifacts_part(s, &l, &f));
         let tag_words = if for_home && status.tag == "NOT INSTALLED" { crate::boot_view::READY_TO_INSTALL } else { status.tag };
-        let tag = text(tag_words.to_owned())
-            .font(l.ty.label)
-            .color(if status.selectable { l.c("text-primary") } else { l.c("text-secondary") })
-            .px(8.0)
-            .py(2.0)
-            .radius(999.0)
-            .border(1.0, l.c("border-card"))
-            // A row with a sentence under its name is taller than the tag: the tag keeps its own height at the top.
-            .self_start();
+        let tag = if for_home {
+            text(tag_words.to_owned())
+                .font(l.ty.label)
+                .color(if status.selectable { l.c("text-primary") } else { l.c("text-secondary") })
+                .px(8.0)
+                .py(2.0)
+                .radius(999.0)
+                .border(1.0, l.c("border-card"))
+                .self_start()
+        } else {
+            settings_runtime_tag(&l, &f.id, tag_words)
+        };
         let runtime_row = row().gap(12.0).w_full().child(words).child(tag).key(format!("agents-row-{}", f.id));
         if for_home {
             list = list.child(runtime_row.padding(12.0));
@@ -1151,6 +1154,26 @@ fn section_inner(s: &State, p: &Palette, for_home: bool) -> El {
             .role("button")
             .on_press(check_again),
     )
+}
+
+/// Screens.tsx:2456–2472 picks the tone; shell.css:26156–26189 replaces the old
+/// boxed tag with interface text, sentence case, and a dot behind the 12px leading inset.
+fn settings_runtime_tag(l: &crate::look::controls::Look, id: &str, tag: &str) -> El {
+    let ink = l.c(match tag {
+        "READY" | "ACTIVE" => "green-text",
+        "SIGN IN" => "red-text",
+        "PREVIEW" | "EXPERIMENTAL" | "AT LIMIT" => "amber-text",
+        _ => "text-muted",
+    });
+    let mut word = tag.to_ascii_lowercase();
+    if let Some(first) = word.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    let ty = rune::TextStyle { weight: 500.0, ..crate::look::type_::LABEL };
+    row().key(format!("agents-status-{id}")).self_start()
+        .child(el().key(format!("agents-status-dot-{id}")).size(12.0, ty.line_px()).a11y_hidden()
+            .radial_gradient([0.25, 0.55], 3.5, [(0.0, ink), (3.0 / 3.5, ink), (1.0, Color::TRANSPARENT)]))
+        .child(text(word).font(ty).color(ink))
 }
 
 /// Settings › AI agents with made-up discovery results, one of each kind of row: for `--snap` frames.
@@ -1326,7 +1349,7 @@ mod tests {
             rt.elements().into_iter().filter_map(|e| e.text).collect::<Vec<_>>().join(" | ")
         };
         let drawn = texts(&rt);
-        assert!(drawn.contains("AT LIMIT"), "{drawn}");
+        assert!(drawn.contains("At limit"), "{drawn}");
         assert!(drawn.contains(future_out), "{drawn}");
 
         // Once the reset time the limit named is in the past, refreshing lifts AT LIMIT back to READY.
@@ -1335,8 +1358,8 @@ mod tests {
         woke.recv_timeout(std::time::Duration::from_secs(20)).expect("the refreshed quota read wakes the window");
         rt.frame(0.05);
         let drawn = texts(&rt);
-        assert!(!drawn.contains("AT LIMIT"), "{drawn}");
-        assert!(drawn.contains("READY"), "{drawn}");
+        assert!(!drawn.contains("At limit"), "{drawn}");
+        assert!(drawn.contains("Ready"), "{drawn}");
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1441,7 +1464,7 @@ mod tests {
         ]);
         assert_eq!(drawn_order(&rt), ["codex", "antigravity", "claude", "muse", "gemini", "omniroute"]);
         let tags: Vec<String> = drawn_order(&rt).iter().map(|id| row_words(&rt, id)).collect();
-        for (words, tag) in tags.iter().zip(["READY", "EXPERIMENTAL", "SIGN IN", "NOT INSTALLED", "PLANNED", "PLANNED"]) {
+        for (words, tag) in tags.iter().zip(["Ready", "Experimental", "Sign in", "Not installed", "Planned", "Planned"]) {
             assert!(words.ends_with(tag), "{words} should carry {tag}");
         }
     }
@@ -1467,8 +1490,8 @@ mod tests {
         recheck(&mut rt, vec![agents::pending_found("claude", "Claude Code"), agent("codex", "Codex CLI", None, Auth::Authenticated, Probe::Ready)]);
         let claude = row_words(&rt, "claude");
         // A signed-in row carries Sign in again, to change accounts (SignInButton `again`).
-        assert_eq!(claude, "Claude Code | 2.1.270 | Sign in again | READY");
-        assert_eq!(row_words(&rt, "codex"), "Codex CLI | 0.153.0 | Sign in again | READY");
+        assert_eq!(claude, "Claude Code | 2.1.270 | Sign in again | Ready");
+        assert_eq!(row_words(&rt, "codex"), "Codex CLI | 0.153.0 | Sign in again | Ready");
     }
 
     // case: takes every DEFINITE answer at once, including the unwelcome ones
@@ -1487,11 +1510,11 @@ mod tests {
             agent("opencode", "OpenCode", Some("1.18.27"), Auth::NotApplicable, Probe::Ready),
             agent("codex", "Codex CLI", Some("0.58.0"), Auth::Authenticated, Probe::Ready),
         ]);
-        assert!(row_words(&rt, "claude").ends_with("SIGN IN"), "{}", row_words(&rt, "claude"));
-        assert!(row_words(&rt, "cursor").ends_with("NOT INSTALLED"), "{}", row_words(&rt, "cursor"));
+        assert!(row_words(&rt, "claude").ends_with("Sign in"), "{}", row_words(&rt, "claude"));
+        assert!(row_words(&rt, "cursor").ends_with("Not installed"), "{}", row_words(&rt, "cursor"));
         assert!(!row_words(&rt, "cursor").contains("1.0"), "{}", row_words(&rt, "cursor"));
-        assert_eq!(row_words(&rt, "opencode"), "OpenCode | 1.18.27 | READY");
-        assert_eq!(row_words(&rt, "codex"), "Codex CLI | 0.58.0 | Sign in again | READY");
+        assert_eq!(row_words(&rt, "opencode"), "OpenCode | 1.18.27 | Ready");
+        assert_eq!(row_words(&rt, "codex"), "Codex CLI | 0.58.0 | Sign in again | Ready");
     }
 }
 
@@ -1506,3 +1529,8 @@ mod agents_vendor_return_tests;
 #[cfg(test)]
 #[path = "agents_first_hour_updates_tests.rs"]
 mod agents_first_hour_updates_tests;
+
+
+#[cfg(test)]
+#[path = "agent_runtime_tag_geometry_tests.rs"]
+mod agent_runtime_tag_geometry_tests;

@@ -525,7 +525,7 @@ impl SetupLine {
 /// LocustMcpSettings.tsx:129–144, shell.css:12890–12928 and CopyButton.tsx:43–50.
 fn setup_block(s: &State, l: &crate::look::controls::Look, said: &str, kind: SetupLine, command: Option<&str>) -> El {
     let mut code = row().w_full().gap(l.t.px("space-2"))
-        .child(text(command.unwrap_or_default().to_owned()).font(l.ty.mono)
+        .child(text(command.unwrap_or_default().to_owned()).font(crate::look::type_::LABEL.mono().lh(12.0 * 1.42))
             .color(l.c("text-secondary")).grow(1.0).min_w(0.0).wrap_anywhere().selectable(true));
     if let Some(command) = command {
         let word = crate::reply_actions::copy_label(s.copy_feedback.as_ref(), command, std::time::Instant::now());
@@ -537,8 +537,9 @@ fn setup_block(s: &State, l: &crate::look::controls::Look, said: &str, kind: Set
             .role("button").label(if copied { format!("Copied {name}") } else { format!("Copy {name}") })
             .help(if word == "Not copied" { crate::reply_actions::CLIPBOARD_REFUSED } else { word })
             .child(crate::look::controls::glyph(l, if copied { &crate::look::icons::CHECK } else { &crate::look::icons::COPY },
-                12.0, Some(l.c("text-muted"))))
-            .children((word != "Copy").then(|| text(word).font(l.ty.body).color(l.c("text-muted"))));
+                12.0, Some(l.c("text-muted"))).group_color(l.c("text-secondary")))
+            .children((word != "Copy").then(|| text(word).font(crate::look::type_::LABEL.lh(12.0 * 1.42))
+                .ml(l.t.px("space-1")).color(l.c("text-muted")).group_color(l.c("text-secondary"))));
         let previous = command.to_owned();
         code = code.child(copy.on_press_tx(move |s: &mut State, tx| {
             if !s.settings_panel.folds.is_open(BY_HAND_KEY) || door_managed() {
@@ -555,7 +556,7 @@ fn setup_block(s: &State, l: &crate::look::controls::Look, said: &str, kind: Set
         }));
     }
     col().w_full()
-        .child(components::note(l, said).my(12.0))
+        .child(components::note(l, said).pretty_lines().my(12.0))
         .child(code)
 }
 
@@ -845,7 +846,11 @@ fn by_hand_fold(s: &State, l: &crate::look::controls::Look, door: &locust_core::
         .on_press(|s: &mut State| {
             if door_option_available(s) { s.settings_panel.folds.toggle(BY_HAND_KEY); }
         });
-    let by_hand = col().w_full().gap(l.t.px("space-3")).mt(14.0).pt(12.0)
+    // shell.css:13228–13232; the 6px details child margin collapses with the
+    // first paragraph's default 1em (12px). Keep the larger margin, not both.
+    // The 13px summary is an inline-flex inside the inherited 13.5px line box:
+    // its baseline adds 1px after the 12px padding (measured in Chromium).
+    let by_hand = col().w_full().mt(14.0).pt(13.0)
         .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout()
         .key("door-by-hand-fold").child(summary);
     if !open {
@@ -873,7 +878,7 @@ fn by_hand_fold(s: &State, l: &crate::look::controls::Look, door: &locust_core::
     }
     instructions = instructions.child(
         components::note(l, "Locust changes another app\u{2019}s settings only when you press Add to the Claude app; it keeps a copy of the file first, and Remove takes its entry out again. Turning this off stops new requests, not turns already running.")
-            .my(12.0),
+            .pretty_lines().my(12.0),
     );
     by_hand.child(instructions)
 }
@@ -1715,8 +1720,7 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
                     // Screens.tsx:3521–3542: the grouping box encloses the list
                     // and its More, not one box around each app or its controls.
                     let l = crate::look::controls::Look::new(p.dark);
-                    let apps = col().w_full().child(crate::chat_apps_section::section(s, p))
-                        .child(more(s, p, "chat-apps").mt(l.t.px("space-3")));
+                    let apps = crate::chat_apps_section::section_with_more(s, p);
                     section = section.child(components::settings_box(&l, "chat-apps-box", apps));
                 } else if heading == crate::your_account_section::HEADING {
                     section = section.child(crate::your_account_section::section(s, p));
@@ -3045,3 +3049,8 @@ mod settings_personal_forms_tests;
 #[cfg(test)]
 #[path = "settings_own_agents_heading_tests.rs"]
 mod settings_own_agents_heading_tests;
+
+
+#[cfg(test)]
+#[path = "locust_mcp_geometry_tests.rs"]
+mod locust_mcp_geometry_tests;
