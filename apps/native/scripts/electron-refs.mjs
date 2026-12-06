@@ -335,7 +335,9 @@ const SCENES = {
   // A finished turn that changed files and remembered a thing (scenes.rs thread_end_scene).
   'thread-end': { theme: 'dark', turn: 'end', go: ['open-end'] },
   // A finished turn run in another folder than the window's open folder (scenes.rs thread_folder_scene).
-  'thread-folder': { theme: 'dark', turn: 'folder', go: ['open-folder'] }
+  'thread-folder': { theme: 'dark', turn: 'folder', go: ['open-folder'] },
+  // Home cover unobstructed with agents ready and no teammate running (scenes.rs home_cover_scene).
+  'home-cover': { theme: 'dark', idle: true, go: ['home'] }
 }
 if (settingsSections) {
   // Resolve each crop in the real app after navigating to its Settings page.
@@ -479,8 +481,11 @@ const mission = (missionId, owner, prompt, phase, at, events, sourceAdapter = 'm
   eventCount: events.length, eventsTruncated: false, integrityIssueCount: 0, sandbox: 'read-only', mode: 'ask', checkpoints: [], peerMessages: []
 })
 const PHASE = { completed: 'completed', failed: 'failed', running: 'interrupted' }
-const missions = RECENT.map(([id, owner, title, state, at]) => mission(id, owner, title, PHASE[state], at, state === 'running' ? [['run.started', {}]] : []))
-const live = ['sample-2']
+const missions = RECENT.map(([id, owner, title, state, at]) => {
+  const effective = scene.idle && state === 'running' ? 'completed' : state
+  return mission(id, owner, title, PHASE[effective], at, effective === 'running' ? [['run.started', {}]] : [])
+})
+const live = scene.idle ? [] : ['sample-2']
 if (scene.thread) {
   // Stamped as the page loads: the live turn has just started, so no elapsed clock (Rust's scene draws none).
   missions.unshift(mission('synthetic-ledger', 'codec', THREAD_RICH.prompt, 'interrupted', new Date().toISOString(), THREAD_RICH.events))
@@ -729,7 +734,8 @@ const STEPS = {
   'open-decision': ['Clean up the duplicate notes files.\\nneeds you'],
   'open-attachment': ['Summarize it.'],
   'open-end': ['Update the receipt fixtures and summarize what changed.'],
-  'open-folder': ['Check the build in Codex.']
+  'open-folder': ['Check the build in Codex.'],
+  home: ['Home']
 }
 const NAMES = { codec: 'Codec' }
 const KEYED = ${JSON.stringify(KEYED)}

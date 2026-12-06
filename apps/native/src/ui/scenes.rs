@@ -2181,6 +2181,28 @@ mod picture_agents_ready_tests;
 #[path = "scenes_thread_end_tests.rs"]
 mod scenes_thread_end_tests;
 
+/// Row 16 (`home-cover`): Home with its cover unobstructed (splash dismissed, agents ready, no teammate working),
+/// beside Electron's Home cover (`HomeCover.tsx`: claim line, lower-edge glass glow, shaded plastic bots).
+pub(super) fn home_cover_scene(s: &mut State) {
+    crate::home_panel::home_scene(s);
+    s.home.splash_open = false;
+    s.home.splash_entries.clear();
+    for row in &mut s.recent {
+        if row.state == "running" {
+            row.state = "completed".into();
+        }
+    }
+    for mate in &mut s.teammates {
+        mate.busy = false;
+    }
+    seed_picture_agents(s);
+    s.voice = crate::voice_panel::Panel::picture();
+}
+
 #[cfg(test)]
 #[path = "scenes_thread_folder_tests.rs"]
 mod scenes_thread_folder_tests;
+
+#[cfg(test)]
+#[path = "scenes_home_cover_tests.rs"]
+mod scenes_home_cover_tests;
