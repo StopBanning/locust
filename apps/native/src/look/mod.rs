@@ -451,3 +451,6 @@ mod ui_face_tests;
 #[cfg(test)]
 #[path = "stop_button_tests.rs"]
 mod controls_stop_button_tests;
+
+#[cfg(test)]
+mod design_values_tests;
