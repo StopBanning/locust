@@ -82,7 +82,7 @@ pub(super) fn download(s: &mut State, url: &str) {
 }
 
 fn showing(s: &State) -> bool {
-    s.settings_panel.open && shown_page(s) == Some(SettingsPageId::App)
+    crate::pages::is(s, crate::pages::Page::Settings) && shown_page(s) == Some(SettingsPageId::App)
 }
 
 fn work(service: Service, run: impl FnOnce(Service) + Send + 'static) -> Receiver<()> {

@@ -3,6 +3,7 @@ use super::*;
 use crate::look::controls::{Look, Tone, button};
 use crate::settings_panel::{components, shown_page};
 use crate::settings_pages::SettingsPageId;
+#[cfg(test)]
 use std::path::Path;
 
 const LEDE: &str = "Markdown files become slash commands in the chat box, next to the agents' own. Yours are on this computer. A folder's are in that folder, and only there.";
@@ -27,7 +28,7 @@ pub(super) struct SettingsCommands {
 }
 
 fn scope(s: &State) -> Option<FolderScope> {
-    if !s.settings_panel.open || shown_page(s) != Some(SettingsPageId::Chat) {
+    if !crate::pages::is(s, crate::pages::Page::Settings) || shown_page(s) != Some(SettingsPageId::Chat) {
         return None;
     }
     let profile = context(s)?.profile;

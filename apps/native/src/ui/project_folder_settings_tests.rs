@@ -5,7 +5,7 @@ const OPEN: &str = "/tmp/locust-open-workspace";
 
 fn make_state(folder: Option<String>) -> State {
     let mut s = State::default();
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(SettingsPageId::Workspace);
     s.home.folder_path = folder;
     s

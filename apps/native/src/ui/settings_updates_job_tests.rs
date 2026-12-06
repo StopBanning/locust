@@ -83,7 +83,7 @@ impl FakeHost {
 
 fn window(svc: Service) -> Runtime<State> {
     let mut s = State::default();
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(SettingsPageId::App);
     s.settings_panel.update = svc.state();
     s.settings_panel.update_service = Some(svc);

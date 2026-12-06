@@ -3,7 +3,7 @@ use rune::{ElementInfo, Env, FontSmoothing, Runtime};
 
 fn render(dark: bool, smoothing: FontSmoothing, change: impl FnOnce(&mut State)) -> Runtime<State> {
     let mut s = State::default();
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(SettingsPageId::Memory);
     change(&mut s);
     let mut fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
@@ -62,7 +62,7 @@ fn settings_memory_open_goes_to_the_existing_memory_screen() {
     // Screens.tsx:3060–3062 (source-derived). The same shared screen the shortcut opens.
     let mut rt = render(true, FontSmoothing::Off, |_| {});
     press(&mut rt, "open-memory-from-settings");
-    assert!(!rt.state.settings_panel.open && rt.state.people_panel.open && rt.state.people_panel.memory_tab);
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Team) && rt.state.people_panel.memory_tab);
 }
 
 #[test]

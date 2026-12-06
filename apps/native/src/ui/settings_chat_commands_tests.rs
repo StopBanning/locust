@@ -4,7 +4,7 @@ use crate::own_commands_ui::own_commands_ui_tests as command_fixtures;
 use rune::{ElementInfo, Env, Runtime};
 
 fn window(mut s: State) -> Runtime<State> {
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(SettingsPageId::Chat);
     let mut rt = Runtime::new(s, |s, _| crate::settings_panel::view(s, &Palette::new(true)), (1215.0, 800.0), Env::new(true, 1.0));
     rt.frame(0.0);

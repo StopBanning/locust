@@ -29,7 +29,7 @@ fn receipt(memories: &serde_json::Value) -> String {
 }
 
 fn is_showing(s: &State) -> bool {
-    s.settings_panel.open && shown_page(s) == Some(SettingsPageId::Memory)
+    crate::pages::is(s, crate::pages::Page::Settings) && shown_page(s) == Some(SettingsPageId::Memory)
 }
 
 pub(super) fn section(s: &State, p: &Palette) -> El {
