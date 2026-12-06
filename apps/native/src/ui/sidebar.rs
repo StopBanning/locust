@@ -1172,6 +1172,8 @@ pub(super) fn delete_conversation(s: &mut State, store: &crate::store::Store, ke
     if shown.is_some_and(|id| keys.contains(&id)) {
         s.ledger = None;
     }
+    s.parked_ledgers
+        .retain(|kept| !kept.conversation.conversation_id.as_ref().is_some_and(|id| keys.contains(id)));
     if let Err(error) = cleared {
         return Err(format!("Moved to Trash, but its pins and put-away marks could not be cleared: {error}"));
     }

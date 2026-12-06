@@ -489,6 +489,7 @@ fn begin_ledger(
     }
     let folder = header.folder.clone();
     // Preserve existing Session and transcript items when continuing the same ledger conversation.
+    let mut reopened = false;
     let (mut items, mut worker, snapshot, cold_tip) = match s.ledger.take() {
         Some(mut prev) if prev.conversation.conversation_id.as_deref() == Some(id.as_str()) => {
             let worker = prev
@@ -497,12 +498,26 @@ fn begin_ledger(
                 .unwrap_or_else(|| native::session_for(dir.clone(), id.clone(), folder.as_deref()));
             (prev.items, worker, prev.snapshot, prev.cold_tip)
         }
-        _ => (
-            Vec::new(),
-            native::session_for(dir.clone(), id.clone(), folder.as_deref()),
-            ledger::Snapshot::default(),
-            None,
-        ),
+        other => {
+            s.ledger = other;
+            park_ledger(s);
+            match unpark_ledger(s, &id, folder.as_deref()) {
+                Some(mut kept) => {
+                    reopened = true;
+                    let worker = kept
+                        .worker
+                        .take()
+                        .unwrap_or_else(|| native::session_for(dir.clone(), id.clone(), folder.as_deref()));
+                    (kept.items, worker, kept.snapshot, kept.cold_tip)
+                }
+                None => (
+                    Vec::new(),
+                    native::session_for(dir.clone(), id.clone(), folder.as_deref()),
+                    ledger::Snapshot::default(),
+                    None,
+                ),
+            }
+        }
     };
     if let Some(replay) = BENCH_REPLAY.get().filter(|replay| replay.conversation == id) {
         worker = worker.with_headless_replay(replay.now, replay.assume_live);
@@ -511,6 +526,8 @@ fn begin_ledger(
         items.retain(|item| !matches!(item, ledger::Item::CarryOn { .. }));
     }
     let loading = items.is_empty();
+    // A parked conversation says what it last said (the reader's next poll confirms it), not "Working…".
+    let reopened_state = (reopened && !loading).then(|| (snapshot.running || after_tip.is_some(), snapshot.failed));
     s.ledger = Some(LedgerPane {
         header,
         conversation: Conversation {
@@ -528,6 +545,18 @@ fn begin_ledger(
         after_tip_deadline: None,
         backoff: 0.0,
     });
+    if let Some((active, failed)) = reopened_state {
+        s.status = if active { "Working…" } else { "Ready" }.into();
+        s.status_tone = if failed {
+            StatusTone::Red
+        } else if active {
+            StatusTone::Green
+        } else {
+            StatusTone::Muted
+        };
+        tx.wake_after(Duration::ZERO);
+        return;
+    }
     s.status = if loading {
         "Loading conversation…"
     } else {
@@ -542,6 +571,47 @@ fn begin_ledger(
     tx.wake_after(Duration::ZERO);
 }
 
+/// How many left conversations stay in memory: each holds its drawn thread and its reader's place in the files.
+const PARKED_LEDGERS: usize = 8;
+
+/// Keep the shown conversation for a quick return (State::parked_ledgers). One with nothing read yet is dropped.
+fn park_ledger(s: &mut State) {
+    let Some(pane) = s.ledger.take() else {
+        return;
+    };
+    let Some(id) = pane.conversation.conversation_id.clone() else {
+        return;
+    };
+    if pane.items.is_empty() {
+        return;
+    }
+    s.parked_ledgers
+        .retain(|kept| kept.conversation.conversation_id.as_deref() != Some(id.as_str()));
+    s.parked_ledgers.push(pane);
+    if s.parked_ledgers.len() > PARKED_LEDGERS {
+        s.parked_ledgers.remove(0);
+    }
+}
+
+/// Take a parked conversation back out, when it was read for the same folder.
+fn unpark_ledger(s: &mut State, id: &str, folder: Option<&str>) -> Option<LedgerPane> {
+    let at = s
+        .parked_ledgers
+        .iter()
+        .position(|kept| kept.conversation.conversation_id.as_deref() == Some(id))?;
+    let kept = s.parked_ledgers.remove(at);
+    (kept.header.folder.as_deref() == folder).then_some(kept)
+}
+
+/// `detach`, keeping the shown conversation's reader so a parked conversation picks up where it left off.
+fn detach_keeping_reader(s: &mut State) {
+    let reader = s.ledger.as_mut().and_then(|pane| pane.worker.take());
+    detach(s);
+    if let Some(pane) = s.ledger.as_mut() {
+        pane.worker = reader;
+    }
+}
+
 fn leave_ledger(s: &mut State) {
     s.ledger_job.cancel();
     s.picks.remove(LEDGER_TARGET);
@@ -552,9 +622,9 @@ fn leave_ledger(s: &mut State) {
             .as_ref()
             .is_some_and(|f| f.teammate_id == LEDGER_TARGET)
     {
-        detach(s);
+        detach_keeping_reader(s);
     }
-    s.ledger = None;
+    park_ledger(s);
     s.calls = call_words::ThreadCalls::default();
     s.thread_away = false;
     s.prompt_rail.reset();
@@ -1938,7 +2008,7 @@ fn open_recent(s: &mut State, mut row: ConversationRow, tx: &mut Tx) {
         row.title = title.to_owned();
     }
     if let Some(summary) = s.ledger_summaries.get(&row.id).cloned() {
-        detach(s);
+        detach_keeping_reader(s);
         s.own_turn = None;
         s.picks.remove(LEDGER_TARGET);
         s.model_menu = None;
@@ -1987,13 +2057,13 @@ fn open_recent(s: &mut State, mut row: ConversationRow, tx: &mut Tx) {
     let Some(id) = s.teammates.get(index).map(|t| t.id.clone()) else {
         return;
     };
-    detach(s);
+    detach_keeping_reader(s);
     s.own_turn = None;
     s.picks.remove(LEDGER_TARGET);
     s.picks.remove(&id);
     s.model_menu = None;
     s.composer_mode = None;
-    s.ledger = None;
+    park_ledger(s);
     s.thread_away = false;
     s.prompt_rail.reset();
     s.selected = index;
@@ -2019,11 +2089,11 @@ fn open_recent(s: &mut State, mut row: ConversationRow, tx: &mut Tx) {
 fn fresh_conversation(s: &mut State) {
     // Close any open ledger on Cmd+N, and do not wipe a teammate's conversation when closing a Recent ledger.
     let ledger_owner = s.ledger.as_ref().map(|p| p.header.id.clone());
-    detach(s);
+    detach_keeping_reader(s);
     s.own_turn = None;
     s.picks.remove(LEDGER_TARGET);
     s.model_menu = None;
-    s.ledger = None;
+    park_ledger(s);
     s.thread_away = false;
     s.prompt_rail.reset();
     let target_id = match ledger_owner.as_deref() {
@@ -4428,3 +4498,5 @@ mod bench_replay_tests;
 mod main_headless_replay_tests;
 #[cfg(test)]
 mod main_ledger_wake_tests;
+#[cfg(test)]
+mod main_parked_ledger_tests;
