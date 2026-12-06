@@ -47,6 +47,31 @@ fn composer_model_name(
 /// What the thread says while an opened conversation's record is read (main.rs `begin_ledger` sets the same status).
 const LOADING_CONVERSATION: &str = "Loading conversation\u{2026}";
 
+/// The person's words of a first send this window has made in the conversation on screen, while nothing of that turn
+/// has been read back yet: from the press (`flight.message`, main.rs `send`) until the send is accepted, and from then
+/// (the loading pane `begin_ledger` opens with them as its title) until its record is read. Electron draws them at the
+/// press and never goes back to the welcome for that turn (App.tsx:5871-5879 at 3f8b2e0b2, `liveRun` set, so
+/// App.tsx:9952 draws the thread and not IdleTeammate); here the welcome stayed, with `canStart` false, so its line read
+/// "Connect a runtime to start a mission." (IdleTeammate.tsx:190) until the first event.
+fn first_send_on_screen(s: &State, teammate: &Teammate, conversation: &Conversation) -> Option<String> {
+    let flight = s.flight.as_ref().filter(|f| f.teammate_id == teammate.id)?;
+    let words = match &s.ledger {
+        None if conversation.turns.is_empty() && flight.conversation_id == conversation.conversation_id => flight.message.clone(),
+        Some(pane)
+            if pane.loading
+                && pane.items.is_empty()
+                && pane.after_tip.is_none()
+                && pane.header.id == teammate.id
+                && pane.conversation.conversation_id.is_some()
+                && pane.conversation.conversation_id == flight.conversation_id =>
+        {
+            pane.conversation.turns.iter().rev().find(|(who, _)| who == "You").map(|(_, words)| words.clone())
+        }
+        _ => None,
+    }?;
+    (!words.trim().is_empty()).then_some(words)
+}
+
 #[cfg(test)]
 pub(super) fn thread_view(s: &State, p: &Palette) -> El {
     thread_view_with_layout(s, p, None)
@@ -95,7 +120,13 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             )
     } else if let Some((teammate, conversation)) = selected_conversation(s) {
         let fallback;
-        let items = if let Some(pane) = &s.ledger {
+        let sent;
+        let items = if let Some(words) = first_send_on_screen(s, teammate, conversation) {
+            // App.tsx:5871-5879 (3f8b2e0b2): the press puts a `starting` run holding the person's prompt on screen at once
+            // (`withNewRun`, `setShownKey`), so the welcome is gone before the runtime says anything.
+            sent = vec![ledger::Item::User(words)];
+            &sent
+        } else if let Some(pane) = &s.ledger {
             &pane.items
         } else {
             fallback = conversation
@@ -2350,6 +2381,10 @@ mod the_box_foot_reads_like_electrons_tests;
 #[cfg(test)]
 #[path = "account_on_chip_tests.rs"]
 mod account_on_chip_tests;
+
+#[cfg(test)]
+#[path = "first_send_drawn_tests.rs"]
+mod first_send_drawn_tests;
 
 #[cfg(test)]
 #[path = "composer_box_layout_tests.rs"]
