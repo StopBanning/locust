@@ -6,6 +6,10 @@ use super::*;
 use locust_core::own_commands::{self, Expanded, Source, StoredCommand};
 use std::path::PathBuf;
 
+#[path = "settings_chat_commands.rs"]
+mod settings_chat_commands;
+pub(super) use settings_chat_commands::{settings_commands, settings_syntax};
+
 /// Who a command is read for: the profile its own folder is in, the conversation's teammate, and the folder Locust has
 /// open (App.tsx's context: the run's mission, the picked teammate, else the workspace).
 #[derive(Clone, Debug, PartialEq)]
@@ -34,6 +38,7 @@ pub(super) struct Own {
     pub read_for: Option<Context>,
     /// A folder's command waiting for Allow or Not now.
     pub ask: Option<Ask>,
+    settings: settings_chat_commands::SettingsCommands,
 }
 
 /// The context now, or nothing before Locust has a data folder.
@@ -52,7 +57,7 @@ pub(super) fn context(s: &State) -> Option<Context> {
 
 /// Take a finished read, and ask again when the context has changed; and take a chosen command once it is expanded.
 pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
-    let mut changed = false;
+    let mut changed = settings_chat_commands::poll(s, tx);
     if let Some((chosen, answer)) = s.own_commands_expand_job.take() {
         landed(s, tx, chosen, answer);
         changed = true;

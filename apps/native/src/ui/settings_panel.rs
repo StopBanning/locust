@@ -7,13 +7,18 @@ pub(crate) mod components;
 
 #[path = "settings_chat_apps_lifecycle.rs"]
 mod chat_apps_lifecycle;
+#[path = "settings_memory.rs"]
+mod memory_settings;
+#[path = "project_folder_settings.rs"]
+mod project_folder_settings;
+#[path = "settings_updates_job.rs"]
+mod settings_updates_job;
 use crate::settings_pages::{
     self, RUNS_IN_LOCUST, SEARCH_EMPTY, SEARCH_PLACEHOLDER, SETTINGS_PAGES,
     SETTINGS_TITLE, SettingsGroup, SettingsPageId,
 };
 use crate::workspace_settings::{
-    self, AppearancePrefs, DATA_FOLDER_HEADING, GlassGround, LookChoice, MEMORY_ASK, MEMORY_KEEP,
-    MEMORY_OFF, MEMORY_WHEN, PROJECT_FOLDER_LEDE, THEME_HEADING, ThemeChoice,
+    self, AppearancePrefs, GlassGround, LookChoice, PROJECT_FOLDER_LEDE, THEME_HEADING, ThemeChoice,
 };
 
 /// Whether the App section (Chat apps) is the page on screen: its rows follow the app's state only while mounted
@@ -77,6 +82,7 @@ pub(super) struct Panel {
     /// "OWN COPIES": the project folder's teammate copies, and what a Remove came back with.
     pub own_copies: Option<crate::own_copies::OwnCopies>,
     pub check_command: TextEdit,
+    project_folder: project_folder_settings::ProjectFolder,
     /// "Privacy & data": storage report, retention, and backup/restore state.
     pub privacy: crate::backup_section::PrivacyPanelState,
     /// "Your phone": the phone host's switch and link (None when this window has no phone host).
@@ -88,6 +94,7 @@ pub(super) struct Panel {
     pub update_refusal: Option<String>,
     pub update_installing: bool,
     pub update_service: Option<locust_core::updates::UpdateService<Box<dyn locust_core::updates::UpdaterLike>>>,
+    update_jobs: settings_updates_job::UpdateJobs,
     /// "Voice typing": the model picked, whether a key is kept, and the key field.
     pub voice: crate::voice_settings::Line,
     pub select: components::SelectState,
@@ -189,14 +196,11 @@ fn build_update_service(s: &mut State) {
 }
 
 fn active_project_folder(s: &State) -> Option<String> {
-    s.teammates
-        .get(s.selected)
-        .and_then(|t| t.folder.clone())
-        .or_else(|| s.home.folder_path.clone())
-        .filter(|p| !p.trim().is_empty())
+    s.home.folder_path.clone().filter(|p| !p.trim().is_empty())
 }
 
 fn reload(s: &mut State) {
+    s.settings_panel.check_command = std::mem::take(&mut s.settings_panel.check_command).html_input_max_length(500);
     let active_ws = active_project_folder(s)
         .map(|p| workspace_settings::workspace_id_for(std::path::Path::new(&p)));
     match &s.data {
@@ -255,6 +259,7 @@ fn reload(s: &mut State) {
     crate::backup_section::reload(s);
     let folder = active_project_folder(s);
     crate::own_copies::reload(s, folder);
+    project_folder_settings::reload(s);
     crate::scout_cards::request_refresh_state(s);
 }
 
@@ -310,6 +315,7 @@ fn forget_closed_settings(s: &mut State) -> bool {
 /// Settings' window tick: unmount its local forms and apply a fresh code-font reading.
 pub(super) fn sync_code_font(s: &mut State, tx: &mut Tx) -> bool {
     let unmounted = forget_closed_settings(s);
+    let update_changed = settings_updates_job::tick(s, tx);
     crate::agent_accounts_card::schedule(s, tx);
     let mut refresh = std::mem::take(&mut s.settings_panel.code_font_refresh);
     if let Some(font) = crate::phone_section::take_desk_code_font(s) {
@@ -319,7 +325,7 @@ pub(super) fn sync_code_font(s: &mut State, tx: &mut Tx) -> bool {
     if refresh {
         apply_code_font(&s.settings_panel.settings.code_font, tx);
     }
-    refresh || unmounted
+    refresh || unmounted || update_changed
 }
 
 fn set_code_font(s: &mut State, font: &str, tx: &mut Tx) {
@@ -1098,7 +1104,7 @@ fn org_policy_section(p: &Palette) -> Option<El> {
 /// Commit a ready install once. A stale display without an updater cannot request a restart.
 fn install_ready_update(s: &mut State) {
     use locust_core::updates::{AppUpdateResponse, NOT_READY_MESSAGE};
-    if s.settings_panel.update_installing {
+    if s.settings_panel.update_installing || s.settings_panel.update_jobs.checking() {
         return;
     }
     s.settings_panel.update_refusal = None;
@@ -1123,29 +1129,18 @@ fn updates_section(s: &State, p: &Palette) -> El {
     let update = &s.settings_panel.update;
     let phase = update.phase;
     let line_text = update_control_line(Some(update), s.settings_panel.update_installing);
-    let check_disabled = phase == AppUpdatePhase::Unsupported || phase == AppUpdatePhase::Checking;
+    let check_disabled = settings_updates_job::check_disabled(update, s.settings_panel.update_jobs.checking())
+        || s.settings_panel.update_installing;
 
     let mut check_btn = controls::button(&l, "Check now", Tone::Neutral, check_disabled)
         .key("settings-update-check")
         .role("button");
     if phase == AppUpdatePhase::Unsupported {
         check_btn = check_btn.help(line_text.clone());
-    } else if phase == AppUpdatePhase::Checking {
+    } else if phase == AppUpdatePhase::Checking || s.settings_panel.update_jobs.checking() {
         check_btn = check_btn.help("Checking now.");
     }
-    check_btn = check_btn.on_press(|s: &mut State| {
-        let p = s.settings_panel.update.phase;
-        if p == AppUpdatePhase::Unsupported || p == AppUpdatePhase::Checking {
-            return;
-        }
-        s.settings_panel.update_refusal = None;
-        if let Some(svc) = s.settings_panel.update_service.clone() {
-            let resp = svc.check();
-            if let Some(next) = resp.data() {
-                s.settings_panel.update = next.clone();
-            }
-        }
-    });
+    check_btn = check_btn.on_press_tx(settings_updates_job::check);
 
     let mut row_el = row()
         .w_full()
@@ -1170,15 +1165,14 @@ fn updates_section(s: &State, p: &Palette) -> El {
                 .key("settings-update-download")
                 .role("button")
                 .on_press(move |s: &mut State| {
-                    s.settings_panel.update_refusal = None;
-                    s.opened_links.push(url.clone());
+                    settings_updates_job::download(s, &url);
                 }),
         );
     }
 
     if phase == AppUpdatePhase::Ready {
         row_el = row_el.child(
-            controls::button(&l, "Install and restart", Tone::Neutral, s.settings_panel.update_installing)
+            controls::button(&l, "Install and restart", Tone::Neutral, s.settings_panel.update_installing || s.settings_panel.update_jobs.checking())
                 .key("settings-update-install")
                 .role("button")
                 .on_press(install_ready_update),
@@ -1220,14 +1214,7 @@ fn updates_section(s: &State, p: &Palette) -> El {
                 .child(
                     controls::switch(&l, every_build, "Beta builds", false)
                         .key("settings-update-beta-builds")
-                        .on_press(|s: &mut State| {
-                            let next = !s.settings_panel.update.every_build;
-                            if let Some(svc) = s.settings_panel.update_service.clone() {
-                                s.settings_panel.update = svc.set_every_build(next);
-                            } else {
-                                s.settings_panel.update.every_build = next;
-                            }
-                        }),
+                        .on_press_tx(settings_updates_job::choose_lane),
                 ),
         );
     }
@@ -2065,239 +2052,17 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
                 body = body.child(section.key(section_key(heading)));
             }
         }
+        SettingsPageId::Chat => {
+            looped = true;
+            body = body
+                .child(crate::own_commands_ui::settings_commands(s, p).key(section_key("Your commands")))
+                .child(crate::own_commands_ui::settings_syntax(p).key(section_key("How to write one")));
+        }
         SettingsPageId::Memory => {
             looped = true;
-            for heading in headings {
-                let mut section = col().w_full().gap(8.0);
-                if heading == "What your team remembers" {
-                    let mode = s.settings_panel.settings.memory_mode.as_str();
-                    section = section.child(
-                        col()
-                            .w_full()
-                            .gap(6.0)
-                            .padding(10.0)
-                            .child(text(heading.to_owned()).role("heading").level(2).font(type_::TITLE).color(p.text))
-                            .child(
-                                text(MEMORY_WHEN.to_owned())
-                                    .font(type_::LABEL)
-                                    .color(p.secondary),
-                            )
-                            .child(
-                                row()
-                                    .gap(6.0)
-                                    .child(active_button(MEMORY_KEEP, p, mode == "auto").on_press(
-                                        |s: &mut State| {
-                                            s.settings_panel.settings.memory_mode = "auto".into();
-                                            persist(s);
-                                        },
-                                    ))
-                                    .child(active_button(MEMORY_ASK, p, mode == "ask").on_press(
-                                        |s: &mut State| {
-                                            s.settings_panel.settings.memory_mode = "ask".into();
-                                            persist(s);
-                                        },
-                                    ))
-                                    .child(active_button(MEMORY_OFF, p, mode == "off").on_press(
-                                        |s: &mut State| {
-                                            s.settings_panel.settings.memory_mode = "off".into();
-                                            persist(s);
-                                        },
-                                    )),
-                            ),
-                    );
-                    // Screens.tsx:3094–3103: the Memory page opens the one shared Memory screen.
-                    section = section.child(row().w_full().justify_end()
-                        .child(crate::look::controls::ghost_button(&crate::look::controls::Look::new(p.dark), "Open memory")
-                            .key("open-memory-from-settings").on_press(crate::people_panel::open_memory)));
-                    section = section.child(more(s, p, "memory"));
-                } else {
-                    section = section.child(deferred(heading, p));
-                }
-                body = body.child(section.key(section_key(heading)));
-            }
+            body = body.child(col().w_full().key(section_key("What your team remembers")).child(memory_settings::section(s, p)));
         }
-        SettingsPageId::Workspace => {
-            let folder = active_project_folder(s);
-            let ws_id = folder
-                .as_deref()
-                .map(|f| workspace_settings::workspace_id_for(std::path::Path::new(f)));
-            let saved_cmd = ws_id
-                .as_deref()
-                .and_then(|ws| s.settings_panel.settings.check_commands.get(ws))
-                .cloned()
-                .unwrap_or_default();
-            let draft_trimmed = s.settings_panel.check_command.text.trim().to_owned();
-            let changed = draft_trimmed != saved_cmd;
-            let has_check = !saved_cmd.is_empty();
-            let fix_tries = ws_id
-                .as_deref()
-                .and_then(|ws| s.settings_panel.settings.check_fixes.get(ws).copied());
-
-            body = body
-                .child(section_heading("Project folder", p))
-                .child(
-                    text(PROJECT_FOLDER_LEDE.to_owned())
-                        .font(type_::LABEL)
-                        .color(p.secondary)
-                        .wrap()
-                        .padding(10.0),
-                )
-                .child(more(s, p, "project-folder"))
-                .child(
-                    col()
-                        .w_full()
-                        .gap(4.0)
-                        .padding(10.0)
-                        .child(text(DATA_FOLDER_HEADING.to_owned()).role("heading").level(3).font(type_::LABEL).color(p.text))
-                        .child(
-                            text(if s.settings_panel.data_folder.is_empty() {
-                                "No folder chosen".into()
-                            } else {
-                                s.settings_panel.data_folder.clone()
-                            })
-                            .font(type_::LABEL)
-                            .color(p.text)
-                            .wrap(),
-                        )
-                        .child(
-                            text(if s.settings_panel.data_folder.is_empty() {
-                                String::new()
-                            } else {
-                                format!(
-                                    "id {}",
-                                    workspace_settings::workspace_id_for(std::path::Path::new(
-                                        &s.settings_panel.data_folder
-                                    ))
-                                )
-                            })
-                            .font(type_::LABEL)
-                            .color(p.muted)
-                            .wrap(),
-                        )
-                        .child(
-                            text("Native keeps its own settings copy here, seeded once from Electron. Electron's folder is never written.")
-                                .font(type_::LABEL)
-                                .color(p.muted)
-                                .wrap(),
-                        ),
-                );
-            if let Some(ws) = ws_id {
-                let save_label = if draft_trimmed.is_empty() && has_check {
-                    "Turn off"
-                } else {
-                    "Save"
-                };
-                let ws_save = ws.clone();
-                let mut check_col = col()
-                    .w_full()
-                    .gap(8.0)
-                    .padding(10.0)
-                    .child(text("CHECK AFTER EDITS").font(type_::TITLE).color(p.text))
-                    .child(
-                        text("A command Locust runs in a teammate's folder after a turn that changed files, such as npm test. Only failures that were not there at the last check count. Set here only: a project never chooses its own.")
-                            .font(type_::LABEL)
-                            .color(p.secondary)
-                            .wrap(),
-                    )
-                    .child(
-                        row()
-                            .w_full()
-                            .gap(8.0)
-                            .center_y()
-                            .child(
-                                text_input(&s.settings_panel.check_command, type_::BODY)
-                                    .key("settings-check-command")
-                                    .grow(1.0)
-                                    .padding(8.0)
-                                    .radius(6.0)
-                                    .fill(p.field)
-                                    .color(p.text)
-                                    .placeholder("npm test", p.muted)
-                                    .on_edit(|s: &mut State| &mut s.settings_panel.check_command),
-                            )
-                            .child(
-                                active_button(save_label, p, changed)
-                                    .key("settings-check-save")
-                                    .on_press(move |s: &mut State| {
-                                        let trimmed = s.settings_panel.check_command.text.trim().to_owned();
-                                        if trimmed.is_empty() {
-                                            s.settings_panel.settings.check_commands.remove(&ws_save);
-                                            s.settings_panel.check_command.replace_text(String::new());
-                                            persist(s);
-                                        } else if let Some(cmd) = locust_core::edit_check::parsed_check_command(&trimmed) {
-                                            s.settings_panel.settings.check_commands.insert(ws_save.clone(), cmd.clone());
-                                            s.settings_panel.check_command.replace_text(cmd);
-                                            persist(s);
-                                        }
-                                    }),
-                            ),
-                    );
-                let ws_off = ws.clone();
-                let ws_on = ws.clone();
-                let mut fail_row = row()
-                    .w_full()
-                    .gap(8.0)
-                    .center_y()
-                    .child(text("When it fails").font(type_::LABEL).color(p.secondary))
-                    .child(
-                        active_button("Show me", p, fix_tries.is_none())
-                            .role("radio")
-                            .label(chosen_label("Show me", fix_tries.is_none()))
-                            .key("settings-check-fix-off")
-                            .on_press(move |s: &mut State| {
-                                s.settings_panel.settings.check_fixes.remove(&ws_off);
-                                persist(s);
-                            }),
-                    )
-                    .child({
-                        // Off until there is a check to run (CheckAfterEditsRow): it says why on hover.
-                        let unusable = !has_check && fix_tries.is_none();
-                        let mut on = active_button("Send it back to fix", p, fix_tries.is_some())
-                            .role("radio")
-                            .label(chosen_label("Send it back to fix", fix_tries.is_some()))
-                            .key("settings-check-fix-on");
-                        if unusable {
-                            on = on.opacity(0.45).help("Save a check first.");
-                        }
-                        on
-                            .on_press(move |s: &mut State| {
-                                let has = s.settings_panel.settings.check_commands.contains_key(&ws_on);
-                                let current = s.settings_panel.settings.check_fixes.get(&ws_on).copied();
-                                if has || current.is_some() {
-                                    let next = current.unwrap_or(locust_core::edit_check::DEFAULT_CHECK_FIXES);
-                                    s.settings_panel.settings.check_fixes.insert(ws_on.clone(), next);
-                                    persist(s);
-                                }
-                            })
-                    });
-                if let Some(tries) = fix_tries {
-                    fail_row = fail_row.child(text("at most").font(type_::LABEL).color(p.secondary));
-                    for most in 1..=locust_core::edit_check::MAX_CHECK_FIXES {
-                        let ws_m = ws.clone();
-                        fail_row = fail_row.child(
-                            active_button(most.to_string(), p, tries == most)
-                                .role("radio")
-                                .label(chosen_label(&format!("{most} {}", if most == 1 { "fix" } else { "fixes" }), tries == most))
-                                .key(format!("settings-check-fix-{most}"))
-                                .on_press(move |s: &mut State| {
-                                    s.settings_panel.settings.check_fixes.insert(ws_m.clone(), most);
-                                    persist(s);
-                                }),
-                        );
-                    }
-                    fail_row = fail_row.child(
-                        text(if tries == 1 { "fix" } else { "fixes" })
-                            .font(type_::LABEL)
-                            .color(p.secondary),
-                    );
-                }
-                check_col = check_col.child(fail_row).child(
-                    text(check_fix_note(has_check, fix_tries)).key("settings-check-fix-note").font(type_::LABEL).color(p.secondary).w_full().wrap(),
-                );
-                body = body.child(check_col);
-            }
-            body = body.child(crate::own_copies::section(s, p));
-        }
+        SettingsPageId::Workspace => return project_folder_settings::section(s, p),
         SettingsPageId::Relay => body = body.child(between_teammates(s, p)),
         SettingsPageId::WhatsNew => {
             // Screens.tsx: "Changelog", and which version is running.
@@ -2948,6 +2713,7 @@ mod tests {
             rt.pointer_down(x, y);
             rt.pointer_up(x, y);
             rt.frame(0.016);
+            rt.update(settings_updates_job::wait_for_work);
             rt.frame(0.5);
         }
 
