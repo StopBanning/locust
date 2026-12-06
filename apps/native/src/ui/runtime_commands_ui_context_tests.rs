@@ -102,3 +102,49 @@ fn compact_session_is_available_even_when_the_auto_threshold_is_unknown() {
     assert!(rt.find("auto-compact-until").is_none());
     assert_eq!(element(&rt, "compact-now").label.as_deref(), Some("Compact session"));
 }
+
+// case: Claude Code rail: a recorded compaction is drawn as one quiet line in the thread
+#[test]
+fn a_recorded_compaction_is_drawn_as_one_quiet_line_in_the_thread() {
+    use locust_core::ledger_write::LedgerWriter;
+    use serde_json::json;
+
+    struct Temp(std::path::PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let temp = Temp(std::env::temp_dir().join(format!("locust-compaction-line-{}",
+        locust_core::invariants::unique_nanos())));
+    let store = store::Store::new(temp.0.join("native"), temp.0.join("electron")).unwrap();
+    let id = "synthetic-ledger";
+    let mut writer = LedgerWriter::create_runtime(&store, id, "Summarize the fixture.",
+        "sonnet", "claude", "claude", &[], None).unwrap();
+    let mut claude = locust_core::runtime::claude_events::ClaudeNormalizer::default();
+    writer.append_all(&claude.accept(&json!({
+        "type":"system", "subtype":"compact_boundary", "session_id":"fixture_session",
+        "compact_metadata":{"trigger":"auto","pre_tokens":300000}
+    }))).unwrap();
+    writer.append("run.completed", json!({}), Some("fixture_session")).unwrap();
+    drop(writer);
+
+    let record = ledger::read_ledger(&store.write_path(id).unwrap()).unwrap();
+    assert_eq!(record.records.iter().filter(|row|
+        row["event"]["payload"]["code"] == "claude.context_compacted").count(), 1);
+    let mut conversation = ledger::Session::new(store.ledger_dir().unwrap(), id.into());
+    let snapshot = conversation.poll().unwrap();
+
+    let mut s = State::default();
+    crate::scenes::context_menu_scene(&mut s);
+    s.runtime_commands.ring_open = false;
+    let pane = s.ledger.as_mut().unwrap();
+    pane.items = snapshot.items.clone();
+    pane.snapshot = snapshot;
+    let rt = window(s);
+    let said = "The conversation outgrew the model's context, so Claude Code summarized it and carried on from the summary.";
+    let lines: Vec<_> = rt.elements().into_iter().filter(|el| !el.exiting && el.text.as_deref() == Some(said)).collect();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].text_color, Some(Palette::new(true).muted));
+}
