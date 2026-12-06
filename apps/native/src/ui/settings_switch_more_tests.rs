@@ -1,7 +1,8 @@
 //! Review change 6 (Words 1): Settings says each switch in one line, and the rules and exceptions its paragraph gave go
 //! behind "More", shut until pressed. Drawn through the whole Settings window, as a person opens it: every switch that
 //! used to open its words with "On." or "Off." (which the switch already shows) says what it does instead, its More
-//! holds every fact the old paragraph had, and a press opens that one fold alone.
+//! holds every fact the old paragraph had, and a press opens that one fold alone. The explicit Job 78 request restores
+//! Electron's inline Without asking exception (Screens.tsx:2771–2795).
 use super::*;
 use crate::settings_pages::SettingsPageId;
 use locust_core::scout::types::{ScoutSettings, ScoutState};
@@ -64,6 +65,9 @@ fn no_line_opens_with_its_state(rt: &Runtime<State>) {
             || t.starts_with(crate::remote_mcp_card::LEDE_OFF)
             // ScoutSetting.tsx:227–249 follows the same state-in-lede rule.
             || t == locust_core::scout::view::SCOUT_OFF_LEDE
+            // Job 78 explicitly restores both inline state sentences here (Screens.tsx:2775–2779).
+            || t == WITHOUT_ASKING_ON
+            || t == WITHOUT_ASKING_OFF
         {
             continue;
         }
@@ -167,15 +171,13 @@ fn auto_mode_says_what_it_does_and_its_more_follows_the_switch() {
 }
 
 #[test]
-fn without_asking_says_what_it_does_its_more_says_when_and_with_no_agent_picked_it_says_why_it_cannot_be_pressed() {
+fn without_asking_says_its_state_inline_and_with_no_agent_picked_says_why_it_cannot_be_pressed() {
     let mut s = State::default();
     s.settings_panel.plan_runs_out = Some(locust_core::carry_on::PlanRunsOut { runtime: "codex".into(), model: None, automatic: true });
-    let mut rt = window(s, SettingsPageId::Runtimes);
+    let rt = window(s, SettingsPageId::Runtimes);
     no_line_opens_with_its_state(&rt);
-    assert!(says(&rt, WITHOUT_ASKING_LINE));
-    assert!(!says(&rt, WITHOUT_ASKING_ON));
-    press(&mut rt, "more-without-asking");
-    assert!(text_in(&rt, "more-without-asking-text").contains(WITHOUT_ASKING_ON));
+    assert_eq!(text_in(&rt, "carry-on-without-asking-row"), format!("Without asking | {WITHOUT_ASKING_ON}"));
+    assert!(!has_key(&rt, "more-without-asking"));
 
     let rt = window(State::default(), SettingsPageId::Runtimes);
     assert!(says(&rt, WITHOUT_ASKING_PICK_FIRST), "with nothing picked, why the switch is held is said");

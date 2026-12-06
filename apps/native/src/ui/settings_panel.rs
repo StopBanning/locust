@@ -918,12 +918,56 @@ fn set_plan(s: &mut State, plan: Option<locust_core::carry_on::PlanRunsOut>) {
     }
 }
 
-/// "Without asking" (Screens.tsx:2779): one line of what it does (review change 6), what it used to say after "On." or
-/// "Off." under its More, and while no agent is picked, why it cannot be pressed.
-pub(super) const WITHOUT_ASKING_LINE: &str = "Carries the work on by itself instead of waiting for your press.";
-pub(super) const WITHOUT_ASKING_ON: &str = "Only for messages you send yourself, never a comparison, a routine or a reply between teammates.";
-pub(super) const WITHOUT_ASKING_OFF: &str = "The card waits for your press.";
+/// Screens.tsx:2771–2795: say the selected policy immediately beside its switch.
+pub(super) const WITHOUT_ASKING_ON: &str = "On. Only for messages you send yourself, never a comparison, a routine or a reply between teammates.";
+pub(super) const WITHOUT_ASKING_OFF: &str = "Off. The card waits for your press.";
 pub(super) const WITHOUT_ASKING_PICK_FIRST: &str = "Pick an agent above first: Locust never moves your work on its own to an agent you did not choose.";
+
+/// Keep the policy explanation in three rows; the late .lc-tag rule renders their capitalized first letter
+/// and its dot, not the uppercase spelling from JSX (shell.css:26156–26189).
+fn carry_policy_more(s: &State, l: &crate::look::controls::Look) -> El {
+    const KEY: &str = "plan-runs-out";
+    let open = s.settings_panel.folds.is_open(KEY);
+    // The CSS ::before supplies a 10px-wide › and rotates it in place when shown (12454–12461).
+    let marker = text("›").font(type_::LABEL).w(10.0).color(l.c("text-muted"))
+        .group_color(l.c("text-secondary")).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 })
+        .a11y_hidden();
+    let summary = row().key("how-it-works-plan-runs-out").role("button").label(crate::settings_pages::HOW_IT_WORKS)
+        .expanded(open).focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring")).center_y().gap(6.0).hover_group()
+        .child(marker)
+        .child(text(crate::settings_pages::HOW_IT_WORKS).font(type_::LABEL)
+            .color(l.c("text-muted")).group_color(l.c("text-secondary")))
+        .on_press(|s: &mut State| s.settings_panel.folds.toggle(KEY));
+    // The inline-flex summary sits on the inherited 13px line (shell.css:12435–12456,13126–13131,25771–25778).
+    // Keep that line's baseline strut without making the entire width of the details row a press target.
+    let summary_line = row().items_baseline()
+        .child(text("\u{200b}").font(type_::BODY).w(0.0).a11y_hidden())
+        .child(summary);
+    let mut fold = col().w_full().gap(6.0).mt(6.0).child(summary_line);
+    if open {
+        // Screens.tsx:2797–2828. The policy rows have no nested box; the CSS paints rules between rows.
+        // shell.css:12333–12337,12462–12470,12945–12968,25788–25807.
+        let notes = crate::how_it_works::words(KEY);
+        let mut policies = col().w_full().mt(4.0);
+        for (i, (key, title)) in [("hand-off", "Hand off"), ("continue-elsewhere", "Continue elsewhere"), ("carry-on", "Carry on")].into_iter().enumerate() {
+            let style = rune::TextStyle { weight: 500.0, ..type_::LABEL };
+            let words = notes[i + 1].split_once(" — ").map_or(notes[i + 1], |(_, text)| text);
+            let ink = l.c("text-muted");
+            let dot = el().pin(Some(0.0), Some(style.line_px() * 0.55 - 3.0), None, None).w(6.0).h(6.0).radius(3.0).fill(ink);
+            let tag = text(title).font(style).color(ink).pl(12.0).child(dot);
+            let mut policy = row().key(format!("carry-policy-{key}")).w_full().gap(12.0).py(11.0)
+                .child(tag).child(components::note(l, words).shrink().min_w(0.0));
+            if i != 0 {
+                policy = policy.pt(12.0).child(el().pin(Some(0.0), Some(0.0), Some(0.0), None).h(1.0).fill(l.c("text-primary").alpha(0.08)));
+            }
+            policies = policies.child(policy);
+        }
+        fold = fold.child(col().key("how-it-works-plan-runs-out-text").w_full().gap(6.0)
+            .child(text(notes[0]).font(type_::BODY).color(l.c("text-muted")).pretty_lines())
+            .child(policies));
+    }
+    fold
+}
 
 /// Screens.tsx "When an agent cannot go on": First one ready, or one agent; and Without asking once one is picked.
 fn plan_runs_out_section(s: &State, p: &Palette) -> El {
@@ -938,7 +982,8 @@ fn plan_runs_out_section(s: &State, p: &Palette) -> El {
     }
     let label = |runtime: &str| -> String {
         let named = match &plan {
-            Some(c) if c.runtime == runtime && c.model.is_some() => format!("{} · {}", display_name(runtime), c.model.clone().unwrap_or_default()),
+            Some(c) if c.runtime == runtime && c.model.is_some() => format!("{} · {}", display_name(runtime),
+                locust_core::teammate_tooltip::model_display_name(runtime, c.model.as_deref().unwrap_or_default())),
             _ => display_name(runtime).to_owned(),
         };
         if s.settings_panel.carry_choices.iter().any(|c| c == runtime) { named } else { format!("{named} (not ready)") }
@@ -948,51 +993,57 @@ fn plan_runs_out_section(s: &State, p: &Palette) -> El {
         Some(c) if c.automatic => format!("{} carries the work on by itself when another agent's plan runs out, or its provider fails before it does anything, told what was done.", label(&c.runtime)),
         Some(c) => format!("A run whose plan runs out, or whose provider fails before it does anything, stops where it is, and its card offers to carry the work on with {}.", label(&c.runtime)),
     };
-    let mut picks = row().gap(6.0).flex_wrap();
-    picks = picks.child(
-        crate::look::controls::button(&l, "First one ready", if plan.is_none() { crate::look::controls::Tone::Active } else { crate::look::controls::Tone::Neutral }, false)
-            .role("radio")
-            .on_press(|s: &mut State| set_plan(s, None)),
-    );
+    // .lc-carryon (shell.css:3653–3662): 26px controls with 6px plus the border inside and 4px between them.
+    let radio = |words: &str, on| {
+        let tone = if on { crate::look::controls::Tone::Active } else { crate::look::controls::Tone::Neutral };
+        crate::look::controls::button(&l, words, tone, false).h(26.0).px(7.0).role("radio").checked(on)
+    };
+    let mut picks = row().key("carry-on-choices").role("radiogroup").label("Carry on with").gap(4.0).flex_wrap();
+    picks = picks.child(radio("First one ready", plan.is_none()).key("carry-on-first").on_press(|s: &mut State| set_plan(s, None)));
     for runtime in choices {
         let on = plan.as_ref().is_some_and(|c| c.runtime == runtime);
-        let automatic = plan.as_ref().is_some_and(|c| c.automatic);
-        let keep = plan.clone();
         let words = label(&runtime);
         picks = picks.child(
-            crate::look::controls::button(&l, &words, if on { crate::look::controls::Tone::Active } else { crate::look::controls::Tone::Neutral }, false)
-                .role("radio")
+            radio(&words, on).key(format!("carry-on-choice-{runtime}"))
                 .on_press(move |s: &mut State| {
-                    let next = if on { keep.clone() } else { Some(PlanRunsOut { runtime: runtime.clone(), model: None, automatic }) };
+                    let current = &s.settings_panel.plan_runs_out;
+                    let same = current.as_ref().is_some_and(|c| c.runtime == runtime);
+                    if !same && !s.settings_panel.carry_choices.contains(&runtime) { return; }
+                    let automatic = current.as_ref().is_some_and(|c| c.automatic);
+                    let next = if same { current.clone() } else { Some(PlanRunsOut { runtime: runtime.clone(), model: None, automatic }) };
                     set_plan(s, next);
                 }),
         );
     }
-    let mut words = col()
-        .grow(1.0)
-        .gap(4.0)
-        .child(text("Without asking").font(l.ty.control).color(l.c("text-primary")))
-        .child(text(WITHOUT_ASKING_LINE).font(l.ty.body).color(l.c("text-secondary")).wrap());
-    words = match &plan {
-        // Why the switch cannot be pressed yet: said, not folded.
-        None => words.child(text(WITHOUT_ASKING_PICK_FIRST).font(l.ty.body).color(l.c("text-secondary")).wrap()),
-        Some(c) => words.child(switch_more(s, &l, "without-asking", &[if c.automatic { WITHOUT_ASKING_ON } else { WITHOUT_ASKING_OFF }])),
-    };
     let automatic = plan.as_ref().is_some_and(|c| c.automatic);
-    let toggle = crate::look::controls::switch(&l, automatic, "Carry on without asking", plan.is_none()).on_press(|s: &mut State| {
-        if let Some(mut c) = s.settings_panel.plan_runs_out.clone() {
-            c.automatic = !c.automatic;
-            set_plan(s, Some(c));
-        }
-    });
-    col()
-        .w_full()
-        .gap(10.0)
-        .padding(10.0)
-        .child(text("When an agent cannot go on").role("heading").level(2).font(l.ty.control).color(l.c("text-primary")))
-        .child(text(lede).font(l.ty.body).color(l.c("text-secondary")).wrap())
+    let inline = match &plan {
+        None => WITHOUT_ASKING_PICK_FIRST,
+        Some(c) if c.automatic => WITHOUT_ASKING_ON,
+        Some(_) => WITHOUT_ASKING_OFF,
+    };
+    let words = col().gap(1.0).grow(1.0).shrink().min_w(0.0)
+        .child(text("Without asking").role("heading").level(3)
+            .font(rune::TextStyle { weight: 500.0, ..type_::BODY }).color(l.c("text-primary")))
+        .child(components::note(&l, inline));
+    let toggle = crate::look::controls::switch(&l, automatic, "Carry on without asking", plan.is_none())
+        .key("carry-on-without-asking").on_press(move |s: &mut State| {
+            // The old frame cannot turn on automatic carry for a different choice.
+            if s.settings_panel.plan_runs_out != plan { return; }
+            if let Some(mut c) = plan.clone() {
+                c.automatic = !c.automatic;
+                set_plan(s, Some(c));
+            }
+        });
+    // The subrow's 14px gap and padding and its 1px inset painted rule (shell.css:25781–25786).
+    let sub = components::setting_row("carry-on-without-asking-row", words, toggle).mt(14.0).pt(14.0)
+        .child(el().pin(Some(0.0), Some(0.0), Some(0.0), None).h(1.0).fill(l.c("text-primary").alpha(0.08)));
+    let heading = type_::TITLE.lh(13.0 * type_::LEADING);
+    components::settings_box(&l, "carry-on-settings", col().w_full()
+        .child(text("When an agent cannot go on").role("heading").level(2).font(heading).color(l.c("text-primary")).mb(4.0))
+        .child(components::note(&l, lede).mb(10.0))
         .child(picks)
-        .child(row().w_full().gap(16.0).pl(24.0).center_y().child(words).child(toggle))
+        .child(sub)
+        .child(carry_policy_more(s, &l)))
 }
 
 fn org_policy_section(p: &Palette) -> Option<El> {
@@ -1814,7 +1865,7 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
             for heading in headings {
                 let mut section = col().w_full().gap(8.0);
                 if heading == "When an agent cannot go on" {
-                    section = section.child(plan_runs_out_section(s, p)).child(more(s, p, "plan-runs-out"));
+                    section = section.child(plan_runs_out_section(s, p));
                 } else if heading == crate::what_locust_can_stop_ui::HEADING {
                     section = section.child(crate::what_locust_can_stop_ui::section(s, p));
                 } else if heading == crate::agents_section::HEADING {
@@ -3047,6 +3098,10 @@ mod settings_general_tests;
 #[cfg(test)]
 #[path = "settings_switch_more_tests.rs"]
 mod settings_switch_more_tests;
+
+#[cfg(test)]
+#[path = "settings_carry_policy_tests.rs"]
+mod settings_carry_policy_tests;
 
 #[cfg(test)]
 #[path = "settings_install_update_state_tests.rs"]

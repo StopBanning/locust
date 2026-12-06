@@ -194,7 +194,8 @@ fn puts_no_card_around_a_setting_rows_sit_on_the_pane_with_a_hairline_between() 
             SettingsPageId::Models => &["own-model-form"],
             // Screens.tsx:2831–2855 and AcpAgentsSettings.tsx:70–94 draw only this section and its form.
             // shell.css:12665–12672,25628–25637: the kept-agent rows themselves stay unboxed.
-            SettingsPageId::Runtimes => &["acp-agents", "acp-agent-form"],
+            // Screens.tsx:2730–2824 and shell.css:25628–25637: the carry policy is a whole section box.
+            SettingsPageId::Runtimes => &["carry-on-settings", "acp-agents", "acp-agent-form"],
             // Screens.tsx:2647–2690, shell.css:25628–25637: the pane groups permission and health once.
             SettingsPageId::Connectors => &["settings-connectors-box"],
             _ => &[],
@@ -309,6 +310,19 @@ fn each_section_electron_folds_says_how_it_works_under_it_and_opens_on_its_own_w
         let all = shown(&rt);
         let said: Vec<_> = all.iter().filter_map(|e| e.text.clone()).collect();
         for paragraph in *words {
+            // Screens.tsx:2802–2827 is a tag and a separate note, not one string; shell.css:26156–26181 sets
+            // the first-letter spelling. Require both pieces without treating the old separator as renderer copy.
+            if *key == "plan-runs-out" && let Some((tag, note)) = paragraph.split_once(" — ") {
+                let title = match tag {
+                    "HAND OFF" => "Hand off",
+                    "CONTINUE ELSEWHERE" => "Continue elsewhere",
+                    "CARRY ON" => "Carry on",
+                    _ => panic!("unexpected carry policy tag: {tag}"),
+                };
+                assert!(said.iter().any(|t| t == title), "{key}: {title}");
+                assert!(said.iter().any(|t| t == note), "{key}: {note}");
+                continue;
+            }
             // Screens.tsx:2660–2665 replaces the old no-switch notice with the explanation of the live switch.
             let expected = if *key == "connectors"
                 && *paragraph == "The switch to stop a run and ask before every connector call is not here yet."
