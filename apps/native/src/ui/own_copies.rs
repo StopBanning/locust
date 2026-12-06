@@ -177,17 +177,21 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
             "Removing one keeps its branch, with what was committed on it; uncommitted changes are named before anything is deleted.".to_owned()
         }
     };
-    let mut column = col()
+    // Screens.tsx:2192–2199 `.lc-policyrow.lc-policyrow--stack`: a row that wraps (shell.css:3977–3979), its tag,
+    // note and list 12 apart either way (`.lc-policyrow` gap `--lc-space-5`, shell.css:12333–12336) and from the top
+    // (`align-items: flex-start`); 11 above and below in Settings (shell.css:25783–25787), whose card paints the hairline.
+    let mut column = row()
         .key("own-copies")
         .w_full()
-        // Screens.tsx:2192–2199: a stacked policy row inside the Project folder card.
-        // shell.css:25795–25807: the parent already paints the top hairline.
-        .gap(l.t.px("space-3"))
+        .flex_wrap()
+        .items_start()
+        .gap(l.t.px("space-5"))
         .py(11.0)
         .child(own_copies_tag(&l))
         .child(crate::settings_panel::components::note(&l, note).key("own-copies-receipt"));
     // `.lc-worktreelist` (shell.css:3981-3987): the cards 2 apart (`--lc-space-1`), 4 under what is above
     // (`--lc-space-2`).
+    // `flex-basis: 100%`: the list always takes a line of its own.
     let mut list = col().key("own-copy-list").w_full().gap(l.t.px("space-1")).mt(l.t.px("space-2"));
     for tree in &copies.list {
         let id = tree.teammate_id.clone();

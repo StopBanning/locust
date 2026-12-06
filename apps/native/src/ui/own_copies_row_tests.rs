@@ -27,7 +27,9 @@ fn drawn_with(dark: bool, c: OwnCopies, prep: impl FnOnce(&mut State)) -> Runtim
     s.settings_panel.own_copies = Some(c);
     prep(&mut s);
     DARK.with(|d| d.set(dark));
-    let mut rt = Runtime::new(s, drawn, (720.0, 600.0), Env::new(dark, 1.0));
+    // Hosted as Settings hosts it: in a column, at its own height (a row that wraps stretches its lines into any
+    // height it is given, in CSS and in Rune alike).
+    let mut rt = Runtime::new(s, |s, cx| col().child(drawn(s, cx)), (720.0, 600.0), Env::new(dark, 1.0));
     rt.frame(0.0);
     rt
 }
@@ -86,7 +88,8 @@ fn each_copy_is_a_card_on_the_control_fill_with_no_edge_radius_ten_and_four_by_s
 }
 
 /// `.lc-worktreelist { gap: var(--lc-space-1); margin-top: var(--lc-space-2) }` (shell.css:3981-3987; tokens.css:573-574):
-/// Two between cards. The list's own four-point margin follows the six-point policy row gap.
+/// Two between cards. The list takes a line of its own (`flex-basis: 100%`) 12 under the words (`.lc-policyrow` gap
+/// `--lc-space-5`, shell.css:12333–12336; tokens.css:577), and its own four-point margin under that.
 #[test]
 fn the_cards_are_two_apart_and_the_list_four_under_the_words_above() {
     let rt = drawn_with(true, copies(&[("tm_a", "locust/a", "/w/a"), ("tm_b", "locust/b", "/w/b")], vec![], vec![]), |_| {});
@@ -94,8 +97,8 @@ fn the_cards_are_two_apart_and_the_list_four_under_the_words_above() {
     assert!((b[1] - (a[1] + a[3]) - 2.0).abs() < 0.5, "2 apart: {a:?} {b:?}");
     let list = info(&rt, "own-copy-list").rect;
     let above = said(&rt, "Removing one keeps its branch, with what was committed on it; uncommitted changes are named before anything is deleted.").rect;
-    // The Project card's policy row uses space-3 (tokens.css:575) before the list's four-point margin.
-    assert!((list[1] - (above[1] + above[3]) - (6.0 + 4.0)).abs() < 0.5, "4 more under the words: {above:?} {list:?}");
+    // `.lc-policyrow--stack` wraps (shell.css:3977–3979): the row gap (12) and the list's margin (4) stand between them.
+    assert!((list[1] - (above[1] + above[3]) - (12.0 + 4.0)).abs() < 0.5, "4 more under the words: {above:?} {list:?}");
 }
 
 /// `.lc-worktreerow { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto; gap: var(--lc-space-3) }`
@@ -299,8 +302,11 @@ fn the_own_copies_receipt_uses_the_settings_dot_note_and_row_spacing() {
             near(dot.rect[1] + dot.rect[3] / 2.0 - tag.rect[1], tag.rect[3] * 0.55);
             near(tag.rect[1] - section.rect[1], 11.0);
             near(tag.rect[0], section.rect[0]);
-            near(receipt.rect[1] - tag.rect[1] - tag.rect[3], 6.0);
-            near(section.rect[1] + section.rect[3] - receipt.rect[1] - receipt.rect[3], 11.0);
+            // A short note sits beside the tag, 12 after it and level with its top (`.lc-policyrow`: flex, gap
+            // `--lc-space-5`, `align-items: flex-start`, shell.css:12333–12336), as Electron draws it (6 Dec sheet).
+            near(receipt.rect[0] - tag.rect[0] - tag.rect[2], 12.0);
+            near(receipt.rect[1], tag.rect[1]);
+            near(section.rect[1] + section.rect[3] - tag.rect[1] - tag.rect[3].max(receipt.rect[3]), 11.0);
             near(word.rect[3], 18.6);
             let receipt_lines = receipt.rect[3] / (12.0 * 1.42);
             near(receipt_lines, receipt_lines.round());

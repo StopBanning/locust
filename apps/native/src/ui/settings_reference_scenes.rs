@@ -111,3 +111,13 @@ mod settings_section_render_tests;
 #[cfg(test)]
 #[path = "settings_job78_evidence.rs"]
 mod settings_job78_evidence;
+
+/// The Project folder page with no own copies yet: Screens.tsx:2191–2208 against electron-refs' `worktrees:list` stub.
+pub(super) fn workspace(s: &mut State) {
+    settings_panel::scene(s);
+    s.settings_panel.page = Some(SettingsPageId::Workspace);
+    s.home.folder_path = Some("/projects/shop".into());
+    let mut copies = crate::own_copies::OwnCopies::default();
+    copies.folder = "/projects/shop".into();
+    s.settings_panel.own_copies = Some(copies);
+}
