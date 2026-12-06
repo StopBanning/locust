@@ -39,8 +39,8 @@ fn fourteen() -> String {
 
 fn panel_of(diff: &str) -> rune::Runtime<State> {
     let mut s = State::default();
+    crate::pages::show(&mut s, crate::pages::Page::Changes);
     s.changes = Panel {
-        open: true,
         diff: Some(Ok(changes::Folder {
             base: "main".into(),
             branch: "feature".into(),
@@ -373,8 +373,8 @@ fn a_new_pages_change_in_the_activity_drawer_says_what_the_runtime_counted_in_al
 // The real window draws the panel and receives the same key events as the native shell.
 fn changes_files_window() -> rune::Runtime<State> {
     let mut s = State::default();
+    crate::pages::show(&mut s, crate::pages::Page::Changes);
     s.changes = Panel {
-        open: true,
         files: true,
         diff: Some(Ok(changes::Folder {
             base: "main".into(),

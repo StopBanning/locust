@@ -5,7 +5,7 @@ use rune::{Env, Runtime};
 
 fn appearance(offered: bool) -> Vec<rune::ElementInfo> {
     let mut s = State::default();
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(SettingsPageId::Appearance);
     s.settings_panel.liquid_offered = offered;
     let mut rt = Runtime::new(s, crate::view, (1200.0, 4000.0), Env::new(true, 1.0));

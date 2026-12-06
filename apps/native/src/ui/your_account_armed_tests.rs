@@ -8,7 +8,7 @@ const APPROVE: &str = "account-approve-room";
 
 fn draw(other_copy: bool) -> Runtime<State> {
     let mut s = State::default();
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::App);
     let acct = &mut s.settings_panel.account;
     acct.status.signed_in = Some(SignedInAccount { login: "fixture".into() });
@@ -105,9 +105,9 @@ fn leaving_settings_discards_the_pending_confirmation_when_the_account_is_remoun
     let mut rt = draw(false);
     press_at(&mut rt, DELETE, 0);
     rt.update(|s, _| {
-        s.settings_panel.open = false;
+        crate::pages::show(s, crate::pages::Page::Conversation);
         super::super::read(s);
-        s.settings_panel.open = true;
+        crate::pages::show(s, crate::pages::Page::Settings);
     });
     rt.frame(0.016);
     label(&rt, DELETE, "Delete my copy on Locust’s relay");

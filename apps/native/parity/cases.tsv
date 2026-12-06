@@ -6648,7 +6648,7 @@ apps/desktop/src/renderer/src/three-judges-vote.test.tsx	names the judges' pick 
 apps/desktop/src/renderer/src/three-judges-vote.test.tsx	offers each judge a model the others are not, and holds a pick while it is offered	no
 apps/desktop/src/renderer/src/three-judges-vote.test.tsx	draws each point as the vote, a dot a judge, and names the three	no
 apps/desktop/src/renderer/src/three-judges-vote.test.tsx	offers to draft the points on the judge picked, while the box is empty (0.766)	no
-apps/desktop/src/renderer/src/tool-vocabulary.test.ts	${row.adapter}: ${row.name} is ${row.shell ? 'a command' : row.edit ? 'a file change' : 'neither'}	no
+apps/desktop/src/renderer/src/tool-vocabulary.test.ts	${row.adapter}: ${row.name} is ${row.shell ? 'a command' : row.edit ? 'a file change' : 'neither'}	yes
 apps/desktop/src/renderer/src/tool-vocabulary.test.ts	a name that only LOOKS at a file is never a change, however it is spelled	yes
 apps/desktop/src/renderer/src/tool-vocabulary.test.ts	never calls a connector tool a file change, whatever its verb	yes
 apps/desktop/src/renderer/src/transcriptView.test.ts	reads Normal until Verbose was chosen, and ignores anything else	yes

@@ -33,7 +33,7 @@ fn is_gone_what_changed_lives_in_settings_and_a_big_build_gets_the_splash() {
     assert!(!quiet.contains("Here is what changed"), "{quiet}");
     // What changed lives in Settings > What's new: every version, newest first.
     let mut s = State::default();
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::WhatsNew);
     // What settings_panel::open reads when the notes are not loaded yet.
     s.home.changelog = changelog::entries(&changelog::native_notes(None));
@@ -61,7 +61,7 @@ fn the_notes_are_drawn_as_markdown_never_with_their_asterisks() {
     assert!(!home.contains("**Home"), "the splash draws the bold, not the asterisks: {home}");
 
     let mut s = State::default();
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::WhatsNew);
     s.home.changelog = changelog::entries(notes);
     s.home.changelog_shown = changelog::WHATS_NEW_PAGE;

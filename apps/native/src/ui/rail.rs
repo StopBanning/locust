@@ -140,25 +140,16 @@ fn place(l: &crate::look::controls::Look, icon: &'static rune::Icon, words: &str
         .help(words.to_owned())
         .on_press(move |s: &mut State| {
             close(s);
-            crate::pages::close_all(s);
             press(s);
         })
 }
 
 pub(super) fn new_conversation(s: &mut State) {
-    crate::room_screen::close(s);
-    s.home.home_open = false;
-    s.home.board_open = false;
-    s.settings_panel.open = false;
-    s.people_panel.open = false;
-    s.routines.open = false;
+    crate::pages::show(s, crate::pages::Page::Conversation);
     fresh_conversation(s);
 }
 
 pub(super) fn go_home(s: &mut State) {
-    s.settings_panel.open = false;
-    s.people_panel.open = false;
-    s.routines.open = false;
     home_panel::open_home(s);
 }
 

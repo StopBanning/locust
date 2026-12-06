@@ -5,7 +5,7 @@ const OPEN: &str = "/tmp/locust-open-workspace";
 
 fn make_state(folder: Option<String>) -> State {
     let mut s = State::default();
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(SettingsPageId::Workspace);
     s.home.folder_path = folder;
     s
@@ -267,4 +267,22 @@ fn old_copies_do_not_show_under_a_different_project_path() {
     let card = item(&rt,"settings-project-card");
     let copies = item(&rt,"own-copies");
     assert!(copies.path.starts_with(&card.path));
+}
+
+#[test]
+fn picking_the_folder_locust_is_installed_in_is_refused_and_changes_nothing() {
+    // main/index.ts:5518–5556: the install folder is never a project; the workspace stays as it was.
+    let install = locust_core::workspace_launch::startup_install_directory(std::env::current_exe().ok().as_deref())
+        .expect("the test binary has an install folder");
+    let (t, mut rt) = as_project(None);
+    press(&mut rt, "settings-project-choose");
+    assert!(rt.file_dialog().is_some());
+    rt.resolve_file_dialog(Some(std::path::PathBuf::from(&install))).unwrap();
+    rt.frame(0.016);
+    assert_eq!(
+        rt.state.settings_panel.project_folder.notice.as_deref(),
+        Some("That is where Locust itself is installed. Pick a project folder instead.")
+    );
+    assert!(rt.state.home.folder_path.is_none());
+    assert!(!t.path().join("native/workspace.json").exists());
 }

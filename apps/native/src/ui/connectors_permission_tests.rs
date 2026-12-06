@@ -16,7 +16,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
 
 fn fixture(dark: bool, smoothing: FontSmoothing, width: f32, on: bool) -> Runtime<State> {
     let mut s = State::default();
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(SettingsPageId::Connectors);
     s.settings_panel.settings.ask_connectors = on;
     s.connectors.connectors = Some(vec![]);

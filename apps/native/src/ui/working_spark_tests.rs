@@ -202,6 +202,7 @@ fn benchmark(working: bool, going: bool) -> State {
     let mut s = State::default();
     s.demo = true;
     s.compare.compares = vec![comparison("cmp_origin", vec!["cmp_rerun".into()], None), comparison("cmp_rerun", vec![], Some("cmp_origin".into()))];
+    crate::pages::show(&mut s, crate::pages::Page::Compare);
     s.compare.active_id = Some("cmp_origin".into());
     s.compare.snapshots.insert("cmp_origin_a".into(), snapshot(working));
     s.compare.snapshots.insert("cmp_origin_b".into(), snapshot(false));

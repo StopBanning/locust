@@ -64,7 +64,7 @@ impl Action {
 }
 
 fn mounted(s: &State) -> bool {
-    s.settings_panel.open
+    crate::pages::is(s, crate::pages::Page::Settings)
         && crate::settings_panel::shown_page(s) == Some(crate::settings_pages::SettingsPageId::App)
 }
 

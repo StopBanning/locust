@@ -34,7 +34,9 @@ fn window_with(current: Option<&str>, view: fn(&State, &mut Cx<State>) -> El) ->
         account: None, busy: false, runs_in: "ask".into(), folder: None,
     }];
     s.selected = 0;
-    s.home.home_open = false;
+    if crate::pages::is(&s, crate::pages::Page::Home) {
+        crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    }
     s.conversations.entry("tm_ada".into()).or_default().turns = vec![
         ("You".into(), OPENING.into()),
         ("Ada".into(), format!("Thanks, that is enough.\n\n<locust-instructions>\n{WRITTEN}\n</locust-instructions>")),

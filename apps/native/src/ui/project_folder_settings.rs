@@ -31,7 +31,7 @@ pub(super) fn reload(s: &mut State) {
 }
 
 fn folder_is_current(s: &State, folder: Option<&str>) -> bool {
-    s.settings_panel.open
+    crate::pages::is(s, crate::pages::Page::Settings)
         && shown_page(s) == Some(SettingsPageId::Workspace)
         && active_project_folder(s).as_deref() == folder
 }

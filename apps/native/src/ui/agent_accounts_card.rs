@@ -387,7 +387,7 @@ pub(super) fn this_sign_in(words: locust_core::machine_words::MachineWords) -> S
 }
 
 fn active(s: &State, agent: Agent) -> bool {
-    s.settings_panel.open
+    crate::pages::is(s, crate::pages::Page::Settings)
         && crate::settings_panel::shown_page(s) == Some(crate::settings_pages::SettingsPageId::Runtimes)
         && s.settings_panel.agents.as_ref().is_some_and(|found| {
             found.iter().any(|f| f.id == agent.as_str() && f.installed)

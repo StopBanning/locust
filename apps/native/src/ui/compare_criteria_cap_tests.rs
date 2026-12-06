@@ -111,6 +111,7 @@ fn compare_judge_caps_criteria_at_one_thousand_characters() {
         );
     }
     s.compare.compares.push(compare_store.get(&cmp.compare_id).unwrap().unwrap());
+    crate::pages::show(&mut s, crate::pages::Page::Compare);
     s.compare.active_id = Some(cmp.compare_id.clone());
 
     // 6 lines of 170 chars (= 1025 chars with newlines), followed by a 7th point well past the 1000-char cap.

@@ -63,7 +63,7 @@ fn near(a: f32, b: f32) -> bool {
 
 fn mates(s: &mut State, list: &[(&str, &str, &str, bool)]) {
     crate::team_scene(s);
-    s.home.home_open = true;
+    crate::pages::show(s, crate::pages::Page::Home);
     s.teammates.truncate(list.len());
     while s.teammates.len() < list.len() {
         let more = s.teammates[0].clone();
@@ -195,7 +195,7 @@ fn new_teammate_is_the_chip_button_with_its_plus_first() {
     rt.pointer_down(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
     rt.pointer_up(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
     rt.frame(0.05);
-    assert!(!rt.state.home.home_open, "Home gives way to the team page");
+    assert!(!crate::pages::is(&rt.state, crate::pages::Page::Home), "Home gives way to the team page");
 }
 
 // case: stacks its team cards one to a row below 600px of section
@@ -415,7 +415,7 @@ fn pressing_a_card_talks_to_that_teammate() {
     rt.pointer_up(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
     rt.frame(0.05);
     assert_eq!(rt.state.teammates[rt.state.selected].id, "tm_c", "their conversation");
-    assert!(!rt.state.home.home_open, "Home gives way to it");
+    assert!(!crate::pages::is(&rt.state, crate::pages::Page::Home), "Home gives way to it");
 }
 
 /// Scout keeping watch on the first card (as home_cover_tests' `watching_scout`).
@@ -487,7 +487,7 @@ fn pressing_the_eye_sends_scout_to_look_now() {
     rt.pointer_up(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
     rt.frame(0.05);
     assert!(rt.state.scout.looking, "a look is out");
-    assert!(rt.state.home.home_open && rt.state.selected == selected, "Home stays; the card was not pressed");
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Home) && rt.state.selected == selected, "Home stays; the card was not pressed");
     let _ = std::fs::remove_dir_all(root);
 }
 

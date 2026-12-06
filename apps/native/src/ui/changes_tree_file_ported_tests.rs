@@ -8,7 +8,7 @@ const PATCH: &str = "--- a/src/report.ts\n+++ b/src/report.ts\n@@ -1 +1,2 @@\n-b
 
 fn panel() -> Runtime<State> {
     let mut s = State::default();
-    s.changes.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Changes);
     s.changes.files = true;
     s.changes.diff = Some(Ok(changes::Folder { files: changes::parse(PATCH), ..Default::default() }));
     s.changes.folded.insert(0);

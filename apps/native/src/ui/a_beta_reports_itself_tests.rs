@@ -125,7 +125,7 @@ fn panics_are_kept_on_this_machine_as_settings_says() {
     let mut s = State::default();
     s.data = Some(store.clone());
     // Screens.tsx:3692–3696 puts the "Nothing is uploaded" sentence in Privacy & local data.
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Privacy);
     let mut privacy = Runtime::new(s, |s, _| crate::settings_panel::view(s, &Palette::new(true)),
         (1215.0, 4000.0), Env::new(true, 1.0));

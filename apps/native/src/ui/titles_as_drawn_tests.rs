@@ -46,7 +46,7 @@ fn a_screens_title_is_bold_and_keeps_its_own_case() {
     assert!(memory_words.iter().any(|w| w == "Memory"), "{memory_words:?}");
     assert!(!memory_words.iter().any(|w| w == "MEMORY"), "{memory_words:?}");
     let mut s = State::default();
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     let settings_words = words(&drawn(s, crate::view));
     assert!(settings_words.iter().any(|w| w == crate::settings_pages::SETTINGS_TITLE), "{settings_words:?}");
     assert!(!settings_words.iter().any(|w| w == "SETTINGS"), "{settings_words:?}");
@@ -60,7 +60,7 @@ fn a_screens_title_is_bold_and_keeps_its_own_case() {
 fn a_section_inside_a_screen_is_a_sentence_one_step_above_its_text() {
     // case: a section inside a screen is a sentence, one step above its text (Colin, 0.356)
     let mut s = State::default();
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Appearance);
     let all = drawn(s, crate::view);
     let headings: Vec<&ElementInfo> = all.iter().filter(|e| e.role == "heading" || (e.role == "text" && e.text.as_deref() == Some("Code font"))).collect();
@@ -86,7 +86,7 @@ fn the_code_font_line_says_what_electrons_says() {
     // Locust starts." when the face began to switch at once, and the second sentence went with it: the test above
     // reads only the lede's start.
     let mut s = State::default();
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Appearance);
     let all = drawn(s, crate::view);
     let lede = "The face for code, paths and commands. Replies and the rest of the app keep theirs.";

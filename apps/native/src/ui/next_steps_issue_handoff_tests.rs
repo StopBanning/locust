@@ -22,7 +22,7 @@ fn settle(rt: &mut Runtime<State>) {
 }
 
 fn open_home_issue_picker(rt: &mut Runtime<State>) {
-    rt.update(|s, _| s.home.home_open = true);
+    rt.update(|s, _| crate::pages::show(s, crate::pages::Page::Home));
     press(rt, "home-start-from-issue");
     settle(rt);
     assert!(rt.find("issue-5").is_some(), "the real Home action opened the issue list");
@@ -75,7 +75,7 @@ fn issue_handoff_only_puts_the_chosen_issue_in_the_same_untouched_draft() {
     let mut s = State::default();
     crate::scenes::ledger_scene(&mut s, false, false);
     s.demo = true;
-    s.home.home_open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Home);
     s.ledger.as_mut().unwrap().header.folder = Some("/tmp/plain".into());
     let mut rt = Runtime::new(s, crate::view, (1280., 1500.), Env::new(true, 1.));
     rt.update(|s, _| { poll(s); });

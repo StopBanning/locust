@@ -75,7 +75,7 @@ fn panel() -> (Runtime<State>, mpsc::Receiver<()>) {
         crate::settings_panel::view(s, &Palette::new(true))
     }
     let mut s = State::default();
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(SettingsPageId::App);
     s.settings_panel.door = Some(Default::default());
     let (tx, rx) = mpsc::channel();

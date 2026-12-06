@@ -6,7 +6,7 @@ use super::*;
 fn board(route: (&str, &str)) -> rune::Runtime<State> {
     let at = (chrono::Utc::now() - chrono::Duration::minutes(5)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let mut s = State::default();
-    s.home.board_open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Board);
     s.recent = vec![ConversationRow { id: "m_app".into(), teammate: String::new(), title: "Read the logs".into(),
         started_by: "Claude Code".into(), state: "completed".into(), updated: at.clone() }];
     s.ledger_summaries.insert("m_app".into(), locust_core::ledger::Summary { mission_id: "m_app".into(), title: "Read the logs".into(),

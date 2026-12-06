@@ -6,7 +6,7 @@ const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
 
 fn fixture() -> State {
     let mut s = State::default();
-    s.people_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Team);
     s.people_panel.roster_now = Some("2026-11-25T12:00:00Z".parse().unwrap());
     s.browser.initialized = true;
     let members = [("tm_wren", "Wren"), ("tm_codec", "Codec"), ("tm_newt", "Newt")];
@@ -77,12 +77,14 @@ fn team_is_a_page_with_ghost_actions_and_the_working_card_is_not_full_width() {
 #[test]
 fn the_rail_reopens_team_without_inheriting_the_memory_page() {
     let mut s = fixture();
-    s.people_panel.open = false;
+    if crate::pages::is(&s, crate::pages::Page::Team) {
+        crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    }
     s.people_panel.memory_tab = true;
     let mut rt = Runtime::new(s, |s, _| crate::rail::rail(s, &Palette::new(true)), (150.0, 740.0), Env::new(true, 1.0));
     flip(&mut rt);
     press(&mut rt, "rail-place-teammates-memory");
-    assert!(rt.state.people_panel.open && !rt.state.people_panel.memory_tab);
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Team) && !rt.state.people_panel.memory_tab);
 }
 
 // case: counts only the missions the host recorded as theirs
@@ -110,7 +112,7 @@ fn another_profile_run_is_counted_and_can_be_opened_from_recent() {
         assert!(said.iter().any(|v| v == word), "{word}: {said:?}");
     }
     press(&mut rt, "team-recent-open-m_team_imported");
-    assert!(!rt.state.people_panel.open, "Recent leaves Team for the named conversation");
+    assert!(!crate::pages::is(&rt.state, crate::pages::Page::Team), "Recent leaves Team for the named conversation");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

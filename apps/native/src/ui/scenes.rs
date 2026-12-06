@@ -502,7 +502,7 @@ pub(super) fn approval_reach_scene_light(s: &mut State) {
 pub(super) fn approval_rules_scene(s: &mut State, light: bool) {
     team_scene(s);
     s.appearance = Some(!light);
-    s.people_panel.open = true;
+    crate::pages::show(s, crate::pages::Page::Team);
     s.people_panel.tab = 2;
     s.people_panel.memory_tab = false;
     s.people_panel.rules = vec![
@@ -1137,7 +1137,7 @@ pub(super) fn carry_on_light_scene(s: &mut State) {
 pub(super) fn people_scene(s: &mut State) {
     team_scene(s);
     seed_picture_agents(s);
-    s.people_panel.open = true;
+    crate::pages::show(s, crate::pages::Page::Team);
     s.people_panel.entry = serde_json::json!({"teammateId":"codec"});
     // The ages read this fixture time, not the wall clock: 1 Dec 2026, when every row reads "3 weeks ago" as Electron's capture does.
     s.scene_live_now_ms = Some(1_796_083_200_000);
@@ -1191,7 +1191,7 @@ pub(super) fn people_light_scene(s: &mut State) {
 }
 pub(super) fn memory_scene(s: &mut State) {
     team_scene(s);
-    s.people_panel.open = true;
+    crate::pages::show(s, crate::pages::Page::Team);
     s.people_panel.memory_tab = true;
     s.people_panel
         .note
@@ -1276,7 +1276,9 @@ pub(super) fn plus_menu_light_scene(s: &mut State) {
 /// The Conversations screen (Ctrl 1): a three-turn conversation, one running, one failed, two picked for deleting.
 pub(super) fn missions_scene(s: &mut State) {
     team_scene(s);
-    s.home.home_open = false;
+    if crate::pages::is(s, crate::pages::Page::Home) {
+        crate::pages::show(s, crate::pages::Page::Conversation);
+    }
     let at = |minutes: i64| (chrono::Utc::now() - chrono::Duration::minutes(minutes)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let turns: [(&str, Option<&str>, &str, &str, &str, &str, &str, i64, i64); 7] = [
         ("m_ship", Some("m_signup"), "Good, ship it", "codec", "codex", "account-default", "completed", 41, 40),

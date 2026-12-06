@@ -609,7 +609,7 @@ pub(super) fn controls(s: &State, p: &Palette) -> Vec<El> {
         let (label, help) = if on {
             ("End the voice call", "End the call".to_owned())
         } else if let Some((teammate, _)) =
-            selected_conversation(s).filter(|(teammate, _)| !s.home.home_open && !native::is_nobody(teammate))
+            selected_conversation(s).filter(|(teammate, _)| !crate::pages::is(s, crate::pages::Page::Home) && !native::is_nobody(teammate))
         {
             let name = &teammate.name;
             ("Talk", format!("Talk to {name}. What you ask goes to {name} in this conversation; the voice is ChatGPT’s."))

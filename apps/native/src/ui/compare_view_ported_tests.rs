@@ -125,6 +125,7 @@ fn screen(change: impl FnOnce(&mut State)) -> Runtime<State> {
         settled: false,
         point_drafts: vec![],
     }];
+    crate::pages::show(&mut s, crate::pages::Page::Compare);
     s.compare.active_id = Some("cmp_1".into());
     s.compare.loaded = true;
     change(&mut s);

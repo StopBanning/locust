@@ -14,7 +14,7 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
 /// Settings on `page`, in a window short enough that a page's later sections are under the fold.
 fn window(page: SettingsPageId) -> Runtime<State> {
     let mut s = State::default();
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(page);
     let mut rt = Runtime::new(s, view, (1200.0, 300.0), Env::new(true, 1.0));
     rt.frame(0.0);
@@ -146,7 +146,7 @@ fn the_theme_heads_appearance_whatever_was_searched_for() {
 fn settings_opens_with_nothing_typed() {
     let mut rt = window(SettingsPageId::Privacy);
     type_search(&mut rt, "trash");
-    rt.update(|s, _| s.settings_panel.open = false);
+    rt.update(|s, _| if crate::pages::is(s, crate::pages::Page::Settings) { crate::pages::show(s, crate::pages::Page::Conversation) });
     rt.frame(0.016);
     rt.update(|s, _| super::open(s));
     rt.frame(0.016);

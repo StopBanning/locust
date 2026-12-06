@@ -12,7 +12,7 @@ fn rule(id: &str, effect: RuleEffect) -> ApprovalRule {
 }
 
 fn settings(mut s: State) -> rune::Runtime<State> {
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Teammates);
     let mut rt = rune::Runtime::new(s, |s, _| crate::settings_panel::view(s, &Palette::new(true)),
         // Tall enough for the whole Teammates page: the saved approvals sit below the teammates' own sections.

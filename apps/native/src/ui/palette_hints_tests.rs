@@ -201,7 +201,7 @@ fn the_row_under_the_pointer_becomes_the_chosen_one_and_enter_runs_it() {
         rt.frame(0.05);
     }
     assert!(!rt.state.palette_open, "Enter closed it");
-    assert!(rt.state.people_panel.open && rt.state.people_panel.tab == 0 && !rt.state.people_panel.memory_tab, "and ran Team, the lit row");
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Team) && rt.state.people_panel.tab == 0 && !rt.state.people_panel.memory_tab, "and ran Team, the lit row");
 }
 
 #[test]

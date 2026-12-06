@@ -13,7 +13,7 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
 }
 
 fn window(mut s: State, page: SettingsPageId) -> Runtime<State> {
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(page);
     let mut rt = Runtime::new(s, view, (1200.0, 9000.0), Env::new(true, 1.0));
     rt.frame(0.0);

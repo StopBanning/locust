@@ -33,7 +33,7 @@ fn row(id: &str, title: &str, state: &str, teammate: &str, updated: &str) -> Con
 fn shelf() -> State {
     let mut s = State::default();
     crate::scenes::team_scene(&mut s);
-    s.routines.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Routines);
     s.routines.file = json!({"schemaVersion": 1, "routines": []});
     s
 }

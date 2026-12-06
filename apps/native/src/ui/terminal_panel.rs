@@ -223,7 +223,7 @@ pub(super) fn toggle_open(s: &mut State) {
 /// panel all close. Both ways, open or hide.
 pub(super) fn close_competing_panes(s: &mut State) {
     crate::invariants::lock(&s.browser.host).open = false;
-    crate::pages::close_all(s);
+    crate::pages::show(s, crate::pages::Page::Conversation);
     s.inspector_open = false;
     s.review = None;
     s.beside = None;

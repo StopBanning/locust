@@ -192,14 +192,14 @@ fn sidebar_shows_folder_cloud_task_count_and_opens_cloud_panel_from_another_scre
 
     // Move to another screen (Routines) and click the sidebar badge: it returns to workroom and opens the cloud panel.
     rt.update(|s, _| {
-        s.routines.open = true;
+        crate::pages::show(s, crate::pages::Page::Routines);
     });
     settle(&mut rt);
-    assert!(rt.state.routines.open);
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Routines));
 
     click(&mut rt, "sidebar-place-cloud-tasks");
     assert!(
-        !rt.state.routines.open,
+        !crate::pages::is(&rt.state, crate::pages::Page::Routines),
         "clicking Cloud tasks leaves the Routines screen"
     );
     assert!(

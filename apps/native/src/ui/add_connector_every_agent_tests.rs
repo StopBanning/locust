@@ -67,7 +67,7 @@ fn connectors_page(installed: Vec<&'static str>) -> (Arc<Kept>, Runtime<State>) 
     let kept = Arc::new(Kept { installed, ..Default::default() });
     use_agents(kept.clone());
     let mut s = State::default();
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Connectors);
     let mut rt = Runtime::new(s, view, (1000.0, 2400.0), rune::Env::new(true, 1.0));
     rt.update(|s, _| crate::connectors_section::request(s, false));

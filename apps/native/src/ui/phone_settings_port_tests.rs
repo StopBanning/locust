@@ -14,7 +14,7 @@ fn css_rule(selector: &str, property: &str) -> f32 {
 }
 
 fn render(mut s: State) -> Runtime<State> {
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(SettingsPageId::App);
     let mut rt = Runtime::new(s, |s, _| crate::settings_panel::view(s, &Palette::new(true)),
         (1200.0, 4200.0), Env::new(true, 1.0));

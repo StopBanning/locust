@@ -33,7 +33,7 @@ fn the_terminal_takes_its_share_of_the_window_on_the_conversation() {
 #[test]
 fn the_terminal_shows_on_the_workroom_only_not_over_another_page() {
     let mut s = open();
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     let rt = window(s, 1600.0);
     assert!(rect(&rt, "terminal-panel").is_none(), "Settings is open: the terminal waits for the workroom");
 }

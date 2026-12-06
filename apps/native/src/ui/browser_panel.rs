@@ -243,8 +243,8 @@ fn keep_up(s: &mut State) -> Duration {
         h.occluded = s.pending_approval.is_some()
             || s.palette_open
             || s.keyboard_sheet.open
-            || s.settings_panel.open
-            || s.people_panel.open;
+            || crate::pages::is(s, crate::pages::Page::Settings)
+            || crate::pages::is(s, crate::pages::Page::Team);
         let due = s.browser.profile_refresh.is_none_or(|t| t.elapsed() > Duration::from_secs(1));
         if due {
             #[cfg(test)]

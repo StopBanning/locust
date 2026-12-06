@@ -105,7 +105,7 @@ fn takes_the_words_typed_on_each_side_of_the_switch_never_the_hosts_briefing() {
     let mut s = composer("opencode", &[]);
     s.routines.read_saved = |tip| locust_core::routine_draft::saved_from(tip, handed_turn);
     crate::routines_panel::save_conversation(&mut s, "r2");
-    assert!(s.routines.open, "Save conversation as routine opened the editor");
+    assert!(crate::pages::is(&s, crate::pages::Page::Routines), "Save conversation as routine opened the editor");
     let steps: Vec<String> = s.routines.steps.iter().map(|f| f.text.clone()).collect();
     assert_eq!(steps, ["Remember the word marigold.", "What was the word?"]);
 }

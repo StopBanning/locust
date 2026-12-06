@@ -19,7 +19,7 @@ pub(super) fn fixture() -> (Runtime<State>, Arc<Accounts>, Arc<AtomicUsize>, Arc
     let mut s = State::default();
     crate::agents_section::scene(&mut s);
     s.settings_panel.agents.as_mut().unwrap().retain(|f| matches!(f.id.as_str(), "codex" | "claude"));
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Runtimes);
     s.agent_accounts.fixture_accounts = Some(service.clone());
     s.data = Some(store);

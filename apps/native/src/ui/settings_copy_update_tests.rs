@@ -3,7 +3,7 @@ use locust_core::updates::HeldBack;
 
 fn settings(held_back: Option<HeldBack>) -> rune::Runtime<State> {
     let mut s = State::default();
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(SettingsPageId::App);
     s.settings_panel.update.held_back = held_back;
     let mut rt = rune::Runtime::new(s, |s, _| view(s, &Palette::new(true)), (1200.0, 1200.0), rune::Env::new(true, 1.0));

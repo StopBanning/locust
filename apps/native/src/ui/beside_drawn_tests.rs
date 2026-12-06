@@ -21,7 +21,9 @@ fn sables_turn() -> Vec<ledger::Item> {
 /// The window with Wren's conversation `middle` in the middle and Sable's `mission_sable` beside it.
 fn window_with_beside(middle: &str, prep: impl FnOnce(&mut State)) -> rune::Runtime<State> {
     let mut s = State::default();
-    s.home.home_open = false;
+    if crate::pages::is(&s, crate::pages::Page::Home) {
+        crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    }
     s.teammates.push(Teammate { id: "tm_wren".into(), name: "Wren".into(), role: String::new(), runtime: Some("claude".into()), model: None, account: None, busy: false, runs_in: "ask".into(), folder: None });
     s.conversations.insert("tm_wren".into(), Conversation { conversation_id: Some(middle.into()), turns: vec![] });
     s.beside = Some(BesideState {

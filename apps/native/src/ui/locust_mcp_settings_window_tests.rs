@@ -7,7 +7,7 @@ use std::{cell::RefCell, rc::Rc};
 fn state(dark: bool) -> State {
     let mut s = State::default();
     s.appearance = Some(dark);
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(SettingsPageId::App);
     s.settings_panel.voice.platform = Some("darwin");
     s.settings_panel.door = Some(door::State {
