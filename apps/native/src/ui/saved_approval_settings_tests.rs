@@ -284,3 +284,37 @@ fn saved_approval_remove_completion_never_brings_rules_back_after_remove_all() {
     assert!(rt.state.people_panel.rules.is_empty());
     assert!(rt.find("rule-remove-b").is_none());
 }
+
+/// SavedApprovals.tsx's Remove button goes with the page that draws it (Settings > Teammates, or the Team page's rules
+/// tab): a press from the last frame drawn before that page went, landing before the next frame, removes nothing.
+fn press_after_the_page_went(rt: &mut rune::Runtime<State>, key: &str, leave: impl FnOnce(&mut State)) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+    leave(&mut rt.state);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.2);
+}
+
+#[test]
+fn a_remove_press_from_a_frame_drawn_before_settings_closed_removes_nothing() {
+    let (_dir, store, s, _) = with_store();
+    let mut rt = settings(s);
+    press_after_the_page_went(&mut rt, "rule-remove-a", |s| crate::pages::show(s, crate::pages::Page::Conversation));
+    assert!(rt.state.people_panel.rule_removals.running.is_none(), "Settings closed: the press is a stale one");
+    assert!(rt.state.people_panel.rule_removals.queue.is_empty());
+    assert_eq!(crate::approval_rule_store::list(&store).unwrap().len(), 2);
+}
+
+#[test]
+fn a_remove_press_with_the_team_rules_tab_left_behind_off_the_team_page_removes_nothing() {
+    let (_dir, store, s, _) = with_store();
+    let mut rt = settings(s);
+    press_after_the_page_went(&mut rt, "rule-remove-a", |s| {
+        // The rules tab is still the Team page's chosen tab, but the Team page is not shown.
+        s.people_panel.tab = 2;
+        crate::pages::show(s, crate::pages::Page::Conversation);
+    });
+    assert!(rt.state.people_panel.rule_removals.running.is_none(), "the Team page is not shown: nothing removes");
+    assert!(rt.state.people_panel.rule_removals.queue.is_empty());
+    assert_eq!(crate::approval_rule_store::list(&store).unwrap().len(), 2);
+}

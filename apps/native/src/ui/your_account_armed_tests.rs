@@ -177,3 +177,24 @@ fn leaving_general_for_another_settings_page_forgets_an_armed_delete() {
     });
     assert!(rt.state.settings_panel.account.arms.at.is_empty(), "the armed press went with General");
 }
+
+/// ArmedButton.tsx:40-69 lives inside General: once Settings has closed the button is gone, so a press from the last
+/// frame drawn before that (a press that lands before the next frame) neither arms it nor confirms it.
+#[test]
+fn a_press_from_a_frame_drawn_before_settings_closed_neither_arms_nor_confirms() {
+    // The same press with Settings still shown arms the button: the press reaches it.
+    let mut shown = draw(false);
+    let (x, y) = shown.find(DELETE).expect(DELETE);
+    shown.pointer_down(x, y);
+    shown.pointer_up(x, y);
+    shown.frame(0.016);
+    assert!(!shown.state.settings_panel.account.arms.at.is_empty(), "the press arms Delete while General is shown");
+
+    let mut rt = draw(false);
+    crate::pages::show(&mut rt.state, crate::pages::Page::Conversation);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.016);
+    assert!(rt.state.settings_panel.account.arms.at.is_empty(), "nothing armed on a page no longer shown");
+    failure(&rt, None);
+}
