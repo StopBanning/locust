@@ -5,6 +5,10 @@ use super::*;
 use rune::{Env, Runtime};
 
 fn rendered(prompt: &str, kind: Option<&str>) -> Vec<rune::ElementInfo> {
+    window(prompt, kind).elements()
+}
+
+fn window(prompt: &str, kind: Option<&str>) -> Runtime<State> {
     let mut s = State::default();
     crate::scenes::thread_attachment_scene(&mut s);
     s.demo = false;
@@ -20,7 +24,7 @@ fn rendered(prompt: &str, kind: Option<&str>) -> Vec<rune::ElementInfo> {
     let mut rt = Runtime::new(s, crate::view, (1215.0, 800.0), Env::new(true, 1.0));
     rt.frame(0.0);
     rt.frame(0.05);
-    rt.elements()
+    rt
 }
 
 // case: splits a single attachment cleanly from the prompt
@@ -58,4 +62,36 @@ fn relay_turn_does_not_draw_sent_file_pills() {
     let prompt = "Read this file in the workspace before you answer:\n- .locust/attachments/notes.txt\n\nSummarize it.";
     let elements = rendered(prompt, Some("relay"));
     assert!(!elements.iter().any(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.ends_with("-sent-files"))));
+}
+
+// case: pressing a sent file asks to show it in the file manager (Thread.tsx:1544-1551 onClick revealFile)
+#[test]
+fn pressing_a_sent_file_asks_to_show_it_and_a_file_no_teammate_named_is_refused() {
+    // A path outside every folder that no teammate named is refused rather than opened, so the press is seen
+    // without a file manager: the refusal is the reveal's own answer (handed_files::reveal_handed_file).
+    let never = "/home/someone/.locust-never-named/notes.txt";
+    let prompt = format!("Read this file in the workspace before you answer:\n- {never}\n\nSummarize it.");
+    let mut rt = window(&prompt, None);
+    assert_eq!(rt.state.handed_file_refusal, None);
+    let key = rt.elements().into_iter()
+        .find(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.ends_with("-sent-file-0")))
+        .and_then(|e| e.key)
+        .expect("the sent file's pill");
+    let (x, y) = rt.find(&key).expect("the pill is on screen");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.1);
+    let (_, said) = rt.state.handed_file_refusal.clone().expect("the press asked to show the file");
+    assert!(said.contains("so Locust will not open it."), "{said}");
+}
+
+// case: a sent PDF shows its page card, not a file pill (Thread.tsx:1520 isPdf -> the PDF card)
+#[test]
+fn a_sent_pdf_shows_its_page_card_not_a_file_pill() {
+    let prompt = "Read this file in the workspace before you answer:\n- .locust/attachments/report.pdf\n\nSummarize it.";
+    let elements = rendered(prompt, None);
+    assert!(elements.iter().any(|e| !e.exiting && e.key.as_deref() == Some("pdf-card/.locust/attachments/report.pdf")),
+        "the PDF's card");
+    assert!(!elements.iter().any(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.ends_with("-sent-file-0"))),
+        "no plain pill for a PDF");
 }
