@@ -14,7 +14,7 @@ pub(super) enum Action {
     Hover(String),
     HoverChange(String, bool),
     /// `El::on_focus_change`.
-    FocusChange(String, bool),
+    FocusChange(String, bool, bool),
     /// `El::on_selection_change`.
     SelectionChange(String, crate::SelectionChange),
     AtBottom(String, bool),
@@ -85,6 +85,16 @@ impl ActionQueue {
     pub(super) fn is_empty(&self) -> bool { self.0.is_empty() }
     pub(super) fn retain(&mut self, mut keep: impl FnMut(&Action) -> bool) { self.0.retain(|q| keep(&q.action)); }
     pub(super) fn remove(&mut self, index: usize) -> Action { self.0.remove(index).action }
+    /// Leave other queued effects in order. Most actions do not produce a focus notification.
+    pub(super) fn take_ordered_focus(&mut self) -> Vec<Queued> {
+        if !self.0.iter().any(|q| matches!(q.action, Action::FocusChange(_, _, true))) {
+            return Vec::new();
+        }
+        let (focus, rest) = std::mem::take(&mut self.0).into_iter()
+            .partition(|q| matches!(q.action, Action::FocusChange(_, _, true)));
+        self.0 = rest;
+        focus
+    }
 }
 
 impl Extend<Action> for ActionQueue {
@@ -380,7 +390,7 @@ impl<S: 'static> Runtime<S> {
                 f(states!(self), &mut one);
                 true
             }
-            Action::FocusChange(path, within) => {
+            Action::FocusChange(path, within, _) => {
                 let Some(f) = self.node(&path).and_then(|n| n.handlers.on_focus_change.clone()) else { return false };
                 f(states!(self), within, &mut one);
                 true

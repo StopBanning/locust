@@ -249,3 +249,6 @@ fn check_now_is_disabled_while_a_manual_check_runs_even_when_a_download_is_shown
     assert!(!check_disabled(&downloading, false), "Downloading alone leaves Check now pressable");
     assert!(check_disabled(&downloading, true), "a check in flight disables it");
 }
+
+#[path = "settings_mac_download_tests.rs"]
+mod mac_download;

@@ -802,7 +802,16 @@ impl El {
     /// state the handler set must be reset where the element stops being drawn.
     pub fn on_focus_change<S: 'static>(mut self, f: impl Fn(&mut S, bool, &mut Tx) + 'static) -> Self {
         self.handlers.on_focus_change = Some(Rc::new(move |s, within, tx| f(downcast::<S>(s), within, tx)));
+        self.handlers.focus_change_before_next_input = false;
         self
+    }
+    /// Like [`El::on_focus_change`], but if an input moves focus, its notification runs
+    /// before the next input from the same frame. Use for controls whose blur withdraws
+    /// consent: a later press must not see the consent from before that blur.
+    pub fn on_focus_change_before_next_input<S: 'static>(self, f: impl Fn(&mut S, bool, &mut Tx) + 'static) -> Self {
+        let mut el = self.on_focus_change(f);
+        el.handlers.focus_change_before_next_input = true;
+        el
     }
     /// On the root, receive native window activation/deactivation (not text-field focus).
     /// Also works on interactive overlays. Headless hosts may call Runtime::window_focus.
@@ -1366,8 +1375,8 @@ impl El {
         }
         self
     }
-    /// Draw this text in capitals or lower case without changing its string, like SwiftUI's
-    /// `textCase`: `text("Text channels").text_case(TextCase::Uppercase)` draws "TEXT CHANNELS".
+    /// Draw this text in capitals, lower case, or sentence case without changing its string.
+    /// `text("Text channels").text_case(TextCase::Uppercase)` draws "TEXT CHANNELS".
     /// The dev tree, tools and link labels keep the authored text, and [`Span`] and [`Link`]
     /// ranges stay byte ranges of it. Casing follows `str::to_uppercase`, so "ß" draws "SS".
     /// Text fields draw what is typed and ignore it.

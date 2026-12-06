@@ -12,6 +12,7 @@ fn rule(id: &str, effect: RuleEffect) -> ApprovalRule {
 }
 
 fn settings(mut s: State) -> rune::Runtime<State> {
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Teammates);
     let mut rt = rune::Runtime::new(s, |s, _| crate::settings_panel::view(s, &Palette::new(true)),
         // Tall enough for the whole Teammates page: the saved approvals sit below the teammates' own sections.
@@ -129,24 +130,63 @@ impl Drop for RuleStoreDir {
     }
 }
 
-// case: removing one rule removes that rule and the list shows what is left
-#[test]
-fn removing_one_rule_removes_only_it_and_the_list_shows_the_rest() {
-    // SavedApprovalRules (Electron 3f8b2e0b2): each rule's Remove deletes that rule, then the list is read again.
-    let root = std::env::temp_dir().join(format!("locust-saved-rules-{}", locust_core::invariants::unique_nanos()));
-    let _dir = RuleStoreDir(root.clone());
-    let store = locust_core::store::Store::new(root.join("native"), root.join("electron")).unwrap();
-    let draft = |pattern: &str| locust_core::approval_rules::ApprovalRuleDraft {
-        effect: RuleEffect::Allow, kind: RuleKind::Command, pattern: pattern.into(), teammate_id: None, folder: None,
-    };
-    let first = crate::approval_rule_store::add(&store, draft("echo one")).unwrap();
-    crate::approval_rule_store::add(&store, draft("echo two")).unwrap();
+static NEXT_DIR: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn temp_store() -> (RuleStoreDir, RuleStore) {
+    let root = std::env::temp_dir().join(format!("locust-saved-rules-{}-{}", std::process::id(),
+        NEXT_DIR.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let store = RuleStore::new(root.join("native"), root.join("electron")).unwrap();
+    store.save_json("approval-rules.json", &json!({
+        "schemaVersion": 1,
+        "rules": [
+            {"ruleId": "a", "effect": "allow", "kind": "command", "pattern": "echo one", "createdAt": "2026-11-29T12:00:00Z"},
+            {"ruleId": "b", "effect": "allow", "kind": "command", "pattern": "echo two", "createdAt": "2026-11-29T12:00:00Z"}
+        ]
+    })).unwrap();
+    (RuleStoreDir(root), store)
+}
+
+fn with_store() -> (RuleStoreDir, RuleStore, State, std::sync::mpsc::Receiver<()>) {
+    let (dir, store) = temp_store();
+    let (wake, receive) = std::sync::mpsc::channel();
     let mut s = State::default();
+    s.people_panel.month_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
     s.data = Some(store.clone());
     reload_rules(&mut s);
     assert_eq!(s.people_panel.rules.len(), 2);
+    (dir, store, s, receive)
+}
+
+fn complete(rt: &mut rune::Runtime<State>, wakes: &std::sync::mpsc::Receiver<()>) {
+    wakes.recv().unwrap();
+    assert!(poll_rule_removals(&mut rt.state));
+    rt.invalidate();
+    rt.frame(0.0);
+}
+
+fn paused(s: &mut State) -> (
+    std::sync::mpsc::Receiver<String>, std::sync::mpsc::Sender<Result<(), String>>
+) {
+    let (started, running) = std::sync::mpsc::channel();
+    let (release, pause) = std::sync::mpsc::channel();
+    let paused = std::sync::Mutex::new(pause);
+    s.people_panel.rule_removals.fake = Some(std::sync::Arc::new(move |store, id| {
+        started.send(id.to_owned()).unwrap();
+        paused.lock().unwrap().recv().unwrap()?;
+        crate::approval_rule_store::remove(store, id)?;
+        crate::approval_rule_store::list(store)
+    }));
+    (running, release)
+}
+
+// case: removing one rule removes that rule and the list shows what is left
+#[test]
+fn removing_one_rule_removes_only_it_and_the_list_shows_the_rest() {
+    let (_dir, store, s, wake) = with_store();
     let mut rt = settings(s);
-    press(&mut rt, &format!("rule-remove-{}", first.rule_id));
+    press(&mut rt, "rule-remove-a");
+    assert!(rt.state.people_panel.rule_removals.running.is_some(), "the real press starts the job");
+    complete(&mut rt, &wake);
     let left = crate::approval_rule_store::list(&store).unwrap();
     assert_eq!(left.iter().map(|r| r.pattern.as_str()).collect::<Vec<_>>(), ["echo two"], "only the pressed rule goes");
     assert_eq!(rt.state.people_panel.rules.iter().map(|r| r.pattern.as_str()).collect::<Vec<_>>(), ["echo two"],
@@ -154,3 +194,127 @@ fn removing_one_rule_removes_only_it_and_the_list_shows_the_rest() {
     assert!(rt.state.people_panel.rules_problem.is_none());
 }
 
+#[test]
+fn saved_approval_remove_is_pending_only_under_its_own_rule_and_the_neighbour_can_remove() {
+    let (_dir, store, mut s, wake) = with_store();
+    let (started, release) = paused(&mut s);
+    let mut rt = settings(s);
+    let (x, y) = rt.find("rule-remove-a").unwrap();
+    for _ in 0..2 {
+        // Both presses land before a new frame can disable the old element.
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+    }
+    rt.frame(0.2);
+    assert!(rt.state.people_panel.rule_removals.queue.is_empty(), "a second old-frame press must not queue a duplicate");
+    assert_eq!(element(&rt, "rule-remove-a").label.as_deref(), Some("Removing…"));
+    assert!(!element(&rt, "rule-remove-a").focusable);
+    assert_eq!(element(&rt, "rule-remove-b").label.as_deref(), Some("Remove"));
+    assert!(element(&rt, "rule-remove-b").focusable);
+    assert_eq!(started.recv().unwrap(), "a");
+    assert_eq!(crate::approval_rule_store::list(&store).unwrap().len(), 2, "the worker is paused");
+    press(&mut rt, "rule-remove-b");
+    assert_eq!(element(&rt, "rule-remove-b").label.as_deref(), Some("Removing…"));
+    assert_eq!(rt.state.people_panel.rule_removals.queue.len(), 1);
+    release.send(Ok(())).unwrap();
+    complete(&mut rt, &wake);
+    assert!(rt.find("rule-remove-a").is_none());
+    assert_eq!(element(&rt, "rule-remove-b").label.as_deref(), Some("Removing…"));
+    assert_eq!(started.recv().unwrap(), "b");
+    release.send(Ok(())).unwrap();
+    complete(&mut rt, &wake);
+    assert!(rt.state.people_panel.rules.is_empty());
+    assert!(crate::approval_rule_store::list(&store).unwrap().is_empty());
+}
+
+#[test]
+fn saved_approval_remove_refusal_appears_in_place_and_the_rule_can_be_tried_again() {
+    let (_dir, store, mut s, wake) = with_store();
+    let (started, release) = paused(&mut s);
+    let mut rt = settings(s);
+    press(&mut rt, "rule-remove-a");
+    assert!(rt.state.people_panel.rule_removals.running.is_some());
+    assert_eq!(started.recv().unwrap(), "a");
+    release.send(Err(REMOVE_RULE_FAILED.into())).unwrap();
+    complete(&mut rt, &wake);
+    assert!(rt.elements().iter().any(|e| e.role == "status" && e.text.as_deref() == Some(REMOVE_RULE_FAILED)));
+    assert_eq!(element(&rt, "rule-remove-a").label.as_deref(), Some("Remove"));
+    assert_eq!(crate::approval_rule_store::list(&store).unwrap().len(), 2);
+    press(&mut rt, "rule-remove-a");
+    assert!(rt.state.people_panel.rule_removals.running.is_some());
+    assert_eq!(started.recv().unwrap(), "a");
+    release.send(Ok(())).unwrap();
+    complete(&mut rt, &wake);
+    assert_eq!(rt.state.people_panel.rules.len(), 1);
+}
+
+#[test]
+fn saved_approval_remove_old_frame_cannot_retarget_a_new_profile_or_a_deleted_rule() {
+    let (_dir, store, s, _) = with_store();
+    let (_new_dir, new_store) = temp_store();
+    let mut rt = settings(s);
+    rt.state.data = Some(new_store.clone());
+    press(&mut rt, "rule-remove-a");
+    assert!(rt.state.people_panel.rule_removals.running.is_none());
+    assert_eq!(crate::approval_rule_store::list(&store).unwrap().len(), 2);
+    assert_eq!(crate::approval_rule_store::list(&new_store).unwrap().len(), 2);
+
+    rt.state.people_panel.rules.retain(|rule| rule.rule_id != "a");
+    press(&mut rt, "rule-remove-a");
+    assert!(rt.state.people_panel.rule_removals.running.is_none());
+    assert_eq!(crate::approval_rule_store::list(&new_store).unwrap().len(), 2);
+}
+
+#[test]
+fn saved_approval_remove_completion_never_brings_rules_back_after_remove_all() {
+    let (_dir, store, mut s, wake) = with_store();
+    let (started, release) = paused(&mut s);
+    let mut rt = settings(s);
+    press(&mut rt, "rule-remove-a");
+    assert!(rt.state.people_panel.rule_removals.running.is_some());
+    assert_eq!(started.recv().unwrap(), "a");
+    release.send(Ok(())).unwrap();
+    wake.recv().unwrap(); // The worker has already read "b"; its answer hasn't reached the frame.
+    press(&mut rt, "ask-remove-all-rules");
+    press(&mut rt, "confirm-remove-all-rules");
+    assert!(crate::approval_rule_store::list(&store).unwrap().is_empty());
+    assert!(poll_rule_removals(&mut rt.state));
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(rt.state.people_panel.rules.is_empty());
+    assert!(rt.find("rule-remove-b").is_none());
+}
+
+/// SavedApprovals.tsx's Remove button goes with the page that draws it (Settings > Teammates, or the Team page's rules
+/// tab): a press from the last frame drawn before that page went, landing before the next frame, removes nothing.
+fn press_after_the_page_went(rt: &mut rune::Runtime<State>, key: &str, leave: impl FnOnce(&mut State)) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+    leave(&mut rt.state);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.2);
+}
+
+#[test]
+fn a_remove_press_from_a_frame_drawn_before_settings_closed_removes_nothing() {
+    let (_dir, store, s, _) = with_store();
+    let mut rt = settings(s);
+    press_after_the_page_went(&mut rt, "rule-remove-a", |s| crate::pages::show(s, crate::pages::Page::Conversation));
+    assert!(rt.state.people_panel.rule_removals.running.is_none(), "Settings closed: the press is a stale one");
+    assert!(rt.state.people_panel.rule_removals.queue.is_empty());
+    assert_eq!(crate::approval_rule_store::list(&store).unwrap().len(), 2);
+}
+
+#[test]
+fn a_remove_press_with_the_team_rules_tab_left_behind_off_the_team_page_removes_nothing() {
+    let (_dir, store, s, _) = with_store();
+    let mut rt = settings(s);
+    press_after_the_page_went(&mut rt, "rule-remove-a", |s| {
+        // The rules tab is still the Team page's chosen tab, but the Team page is not shown.
+        s.people_panel.tab = 2;
+        crate::pages::show(s, crate::pages::Page::Conversation);
+    });
+    assert!(rt.state.people_panel.rule_removals.running.is_none(), "the Team page is not shown: nothing removes");
+    assert!(rt.state.people_panel.rule_removals.queue.is_empty());
+    assert_eq!(crate::approval_rule_store::list(&store).unwrap().len(), 2);
+}

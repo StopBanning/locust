@@ -8,7 +8,7 @@
 //! `/Applications`.
 
 use crate::updates::{
-    CheckForUpdatesResult, EventListener, EventPayload, NO_FEED_MESSAGE, UpdateInfo, UpdaterLike,
+    CheckForUpdatesResult, EventListener, EventPayload, NO_FEED_MESSAGE, UpdateCheck, UpdateInfo, UpdaterLike,
     newer_mac_release,
 };
 use sha2::{Digest, Sha256};
@@ -232,6 +232,14 @@ impl MacUpdater {
         }
     }
 
+    fn download_release(&self, release: &crate::updates::MacRelease) -> Result<(), String> {
+        if let Err(err) = self.prepare(release) {
+            self.emit("error", Some(EventPayload::error(err.clone())));
+            return Err(err);
+        }
+        Ok(())
+    }
+
     fn prepare(&self, release: &crate::updates::MacRelease) -> Result<(), String> {
         let image = if let Some(test_image) = &self.options.test_image {
             test_image.path.clone()
@@ -385,6 +393,16 @@ impl UpdaterLike for MacUpdater {
     }
 
     fn check_for_updates(&mut self) -> Result<Option<CheckForUpdatesResult>, String> {
+        // Standalone updater callers can still complete the download themselves; the service
+        // takes the check and download separately so its receipts appear in order.
+        let UpdateCheck { mut result, download } = self.check_for_updates_deferred()?;
+        if let Some(answer) = &mut result {
+            answer.download_result = download.map(|run| run());
+        }
+        Ok(result)
+    }
+
+    fn check_for_updates_deferred(&mut self) -> Result<UpdateCheck, String> {
         let release = if let Some(test_image) = &self.options.test_image {
             Some(crate::updates::MacRelease {
                 version: test_image.version.clone(),
@@ -402,14 +420,17 @@ impl UpdaterLike for MacUpdater {
             newer_mac_release(&list, &self.options.current_version, &self.options.arch)
         };
         let Some(release) = release else {
-            return Ok(Some(CheckForUpdatesResult {
-                update_info: UpdateInfo {
-                    version: self.options.current_version.clone(),
-                    files: None,
-                },
-                is_update_available: Some(false),
-                download_result: None,
-            }));
+            return Ok(UpdateCheck {
+                result: Some(CheckForUpdatesResult {
+                    update_info: UpdateInfo {
+                        version: self.options.current_version.clone(),
+                        files: None,
+                    },
+                    is_update_available: Some(false),
+                    download_result: None,
+                }),
+                download: None,
+            });
         };
         let (already_ready, auto_download) = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -424,28 +445,18 @@ impl UpdaterLike for MacUpdater {
                 "update-downloaded",
                 Some(EventPayload::version(release.version.clone())),
             );
-            return Ok(Some(CheckForUpdatesResult {
-                update_info: UpdateInfo {
-                    version: release.version,
-                    files: None,
-                },
-                is_update_available: Some(true),
-                download_result: None,
-            }));
         }
-        let download_result = if auto_download {
-            Some(self.download_update())
-        } else {
-            None
-        };
-        Ok(Some(CheckForUpdatesResult {
-            update_info: UpdateInfo {
-                version: release.version,
-                files: None,
-            },
+        let result = CheckForUpdatesResult {
+            update_info: UpdateInfo { version: release.version.clone(), files: None },
             is_update_available: Some(true),
-            download_result,
-        }))
+            download_result: None,
+        };
+        let download = (auto_download && !already_ready).then(|| {
+            let updater = self.clone();
+            Box::new(move || updater.download_release(&release))
+                as Box<dyn FnOnce() -> Result<(), String> + Send>
+        });
+        Ok(UpdateCheck { result: Some(result), download })
     }
 
     fn download_update(&mut self) -> Result<(), String> {
@@ -458,11 +469,7 @@ impl UpdaterLike for MacUpdater {
         let Some(release) = found else {
             return Err("There is nothing to download.".into());
         };
-        if let Err(err) = self.prepare(&release) {
-            self.emit("error", Some(EventPayload::error(err.clone())));
-            return Err(err);
-        }
-        Ok(())
+        self.download_release(&release)
     }
 
     fn quit_and_install(&mut self, _is_silent: Option<bool>, _is_force_run_after: Option<bool>) {
