@@ -101,7 +101,9 @@ fn every_settings_page_has_one_screen_header_without_close() {
                 assert!(!all.iter().any(|e| e.path.starts_with(&format!("{}/", head.path))
                     && (e.role == "button" || e.text.as_deref() == Some("Close"))), "{} header has no actions", page.label);
                 assert_eq!(title.text.as_deref(), Some("Settings"));
-                let suffix = if cfg!(debug_assertions) { " · development build" } else { "" };
+                // A debug build says so, except in a made-up scene, which draws an installed build as Electron's
+                // reference capture does (settings_panel::development_build).
+                let suffix = if cfg!(debug_assertions) && !rt.state.demo { " · development build" } else { "" };
                 assert_eq!(meta.text, Some(format!("Locust 0.882.0{suffix} · local only")));
                 near(head.rect[3], px(".lc-screen__header", "height"));
                 near(title.rect[0] - head.rect[0], l.t.px("space-7"));
