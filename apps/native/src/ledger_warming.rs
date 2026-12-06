@@ -1,5 +1,7 @@
-//! Keep the first history page's recent conversations ready to draw. The list and its
-//! warmed readers land together, as they do in Electron's readMissionHistory.
+//! Keep the first history page's recent conversations ready to draw, as Electron's
+//! readMissionHistory sends the newest missions whole. The list shows as soon as it is read;
+//! its warmed readers follow off the window thread and are parked when they answer. A press
+//! that comes first opens its conversation the ordinary way.
 use super::*;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -7,8 +9,7 @@ use std::path::PathBuf;
 pub(super) const COUNT: usize = 20;
 const BYTES: u64 = 4 * 1024 * 1024;
 
-/// The list remains pending until its newest readable panes land. Existing list
-/// observers (loading labels, early live-row readback) see one coherent job.
+/// The list job, and the warming that follows each list it lands.
 #[derive(Default)]
 pub(super) struct RecentReads {
     list: Latest<Result<RecentBatch, String>>,
@@ -25,7 +26,7 @@ impl RecentReads {
     }
 
     pub(super) fn is_pending(&self) -> bool {
-        self.list.is_pending() || self.warmer.staged.is_some()
+        self.list.is_pending()
     }
 
     pub(super) fn set_waker(&self, waker: Waker) {
@@ -46,10 +47,31 @@ impl RecentReads {
 #[derive(Default)]
 struct Warming {
     job: Latest<Answer>,
-    staged: Option<(RecentBatch, Option<String>)>,
+    staged: Option<(Listed, Option<String>)>,
     waiting_for_team: bool,
     known: HashMap<String, (String, u64)>,
     warmed: HashSet<String>,
+}
+
+/// The newest rows of a landed list, with what `keep` needs to check each warmed pane
+/// against: the list itself has already gone to the window.
+struct Listed {
+    rows: Vec<ConversationRow>,
+    summaries: HashMap<String, ledger::Summary>,
+    mission_owners: HashMap<String, String>,
+}
+
+impl Listed {
+    fn of(batch: &RecentBatch) -> Self {
+        let rows: Vec<ConversationRow> = batch.rows.iter().take(COUNT).cloned().collect();
+        let summaries = rows.iter()
+            .filter_map(|row| Some((row.id.clone(), batch.summaries.get(&row.id)?.clone())))
+            .collect();
+        let mission_owners = rows.iter()
+            .filter_map(|row| Some((row.id.clone(), batch.mission_owners.get(&row.id)?.clone())))
+            .collect();
+        Self { rows, summaries, mission_owners }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -178,8 +200,8 @@ impl Warming {
     }
 }
 
-fn candidates(s: &State, batch: &RecentBatch) -> Vec<Candidate> {
-    batch.rows.iter().take(COUNT).filter_map(|row| {
+fn candidates(s: &State, batch: &Listed) -> Vec<Candidate> {
+    batch.rows.iter().filter_map(|row| {
         let summary = batch.summaries.get(&row.id)?;
         let owner = batch.mission_owners.get(&row.id).map(String::as_str);
         let kept = already_has_pane(s, &row.id);
@@ -195,7 +217,8 @@ fn already_has_pane(s: &State, id: &str) -> bool {
         .any(|pane| pane.conversation.conversation_id.as_deref() == Some(id))
 }
 
-pub(super) fn stage(s: &mut State, batch: RecentBatch) -> Option<RecentBatch> {
+/// Hand the list straight back to be shown, and start warming its newest records.
+pub(super) fn stage(s: &mut State, batch: RecentBatch) -> RecentBatch {
     stage_with(s, batch, read)
 }
 
@@ -203,36 +226,48 @@ fn stage_with(
     s: &mut State,
     batch: RecentBatch,
     load: impl FnMut(Candidate, PathBuf) -> Option<Warm> + Send + 'static,
-) -> Option<RecentBatch> {
-    if !batch.local { return Some(batch); }
-    let Some(dir) = ledger_dir() else { return Some(batch) };
-    let eligible: HashSet<_> = batch.rows.iter().take(COUNT).map(|row| row.id.as_str()).collect();
+) -> RecentBatch {
+    if !batch.local { return batch; }
+    let Some(dir) = ledger_dir() else { return batch };
     s.recents.warmer.known.retain(|id, _| batch.summaries.contains_key(id));
+    start(s, Listed::of(&batch), dir, load);
+    batch
+}
+
+fn start(
+    s: &mut State,
+    listed: Listed,
+    dir: PathBuf,
+    load: impl FnMut(Candidate, PathBuf) -> Option<Warm> + Send + 'static,
+) {
+    let eligible: HashSet<_> = listed.rows.iter().map(|row| row.id.clone()).collect();
     s.parked_ledgers.retain(|pane| pane.conversation.conversation_id.as_ref().is_none_or(|id|
-        !s.recents.warmer.warmed.contains(id) || eligible.contains(id.as_str())));
-    s.recents.warmer.warmed.retain(|id| eligible.contains(id.as_str()));
-    let candidates = candidates(s, &batch);
+        !s.recents.warmer.warmed.contains(id) || eligible.contains(id)));
+    s.recents.warmer.warmed.retain(|id| eligible.contains(id));
+    let candidates = candidates(s, &listed);
     let free = PARKED_LEDGERS.saturating_sub(s.parked_ledgers.len());
     if free == 0 || candidates.iter().all(|candidate| candidate.kept || candidate.known.is_some()) {
-        return Some(batch);
+        s.recents.warmer.cancel();
+        return;
     }
     // History and the team are read independently on launch. Where the known
     // owner has not arrived, wait for the same folder that open_recent will use.
     let wait_for_team = s.team.is_pending() && candidates.iter().any(|candidate| {
-        candidate.header.id == LEDGER_TARGET && batch.mission_owners.contains_key(&candidate.row.id)
+        candidate.header.id == LEDGER_TARGET && listed.mission_owners.contains_key(&candidate.row.id)
     });
-    s.recents.warmer.staged = Some((batch, s.home.folder_path.clone()));
+    s.recents.warmer.staged = Some((listed, s.home.folder_path.clone()));
     if wait_for_team {
+        s.recents.warmer.job.cancel();
         s.recents.warmer.waiting_for_team = true;
-        return None;
+        return;
     }
+    s.recents.warmer.waiting_for_team = false;
     s.recents.warmer.job.request((candidates, dir), move |(candidates, dir)| {
         read_prefix(candidates, dir, BYTES, free, load)
     });
-    None
 }
 
-fn keep(s: &mut State, batch: &RecentBatch, entry: Warm) {
+fn keep(s: &mut State, batch: &Listed, entry: Warm) {
     let id = entry.id();
     if already_has_pane(s, id) || s.parked_ledgers.len() >= PARKED_LEDGERS {
         return;
@@ -249,27 +284,31 @@ fn keep(s: &mut State, batch: &RecentBatch, entry: Warm) {
     s.parked_ledgers.insert(0, entry.pane);
 }
 
-pub(super) fn take(s: &mut State) -> Option<RecentBatch> {
+/// Park what the warm job read, once it answers. True when an answer was taken.
+pub(super) fn take(s: &mut State) -> bool {
     if s.recents.warmer.waiting_for_team {
-        if s.team.is_pending() { return None; }
+        if s.team.is_pending() { return false; }
         s.recents.warmer.waiting_for_team = false;
-        let (batch, folder) = s.recents.warmer.staged.take()?;
-        return if folder == s.home.folder_path { stage(s, batch) } else { None };
+        let Some((listed, folder)) = s.recents.warmer.staged.take() else { return false };
+        if folder == s.home.folder_path && let Some(dir) = ledger_dir() {
+            start(s, listed, dir, read);
+        }
+        return false;
     }
-    if s.recents.warmer.staged.is_none() { return None; }
-    let warmed = s.recents.warmer.job.take().or_else(|| {
+    if s.recents.warmer.staged.is_none() { return false; }
+    let Some(warmed) = s.recents.warmer.job.take().or_else(|| {
         // A worker can send between take() and is_pending(). Take again once settled;
-        // only a settled worker without an answer should publish the list by itself.
+        // a settled worker without an answer has nothing to park.
         (!s.recents.warmer.job.is_pending())
             .then(|| s.recents.warmer.job.take().unwrap_or_default())
-    })?;
-    let (batch, folder) = s.recents.warmer.staged.take()?;
-    if folder != s.home.folder_path { return None; }
+    }) else { return false };
+    let Some((listed, folder)) = s.recents.warmer.staged.take() else { return false };
+    if folder != s.home.folder_path { return false; }
     s.recents.warmer.known.extend(warmed.sizes);
     for entry in warmed.entries {
-        keep(s, &batch, entry);
+        keep(s, &listed, entry);
     }
-    Some(batch)
+    true
 }
 
 #[cfg(test)]

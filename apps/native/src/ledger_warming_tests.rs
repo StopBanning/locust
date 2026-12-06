@@ -97,9 +97,13 @@ fn waker(s: &State) -> mpsc::Receiver<()> {
     ready
 }
 
-fn land(s: &mut State, ready: mpsc::Receiver<()>) -> RecentBatch {
+fn land(s: &mut State, ready: mpsc::Receiver<()>) {
     ready.recv_timeout(Duration::from_secs(60)).expect("the history warmer did not finish");
-    take(s).expect("history lands with the warm readers")
+    assert!(take(s), "the warm readers' answer lands");
+}
+
+fn warming(s: &State) -> bool {
+    s.recents.warmer.staged.is_some()
 }
 
 fn history_poll(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
@@ -138,7 +142,7 @@ fn a_first_sidebar_press_draws_the_unopened_conversation_without_loading() {
     });
     listed.recv_timeout(Duration::from_secs(60)).expect("the listing did not finish");
     history_poll(&mut f.state, 0.0, &mut Tx::default());
-    assert!(f.state.recents.is_pending(), "the list still waits for its warming result");
+    assert_eq!(f.state.recent.first().map(|row| row.id.as_str()), Some("m_first"), "the list shows before its warm readers");
     ready.recv_timeout(Duration::from_secs(60)).expect("warming did not finish");
     history_poll(&mut f.state, 0.0, &mut Tx::default());
     assert!(f.state.ledger.is_none());
@@ -168,22 +172,24 @@ fn a_paused_reader_never_stops_a_window_frame_and_never_rereads_a_kept_tip() {
     let ui = std::thread::current().id();
     let (started, off_window) = mpsc::channel();
     let (resume, paused) = mpsc::channel();
-    assert!(stage_with(&mut f.state, batch(["m_first"]), move |candidate, dir| {
+    let _ = stage_with(&mut f.state, batch(["m_first"]), move |candidate, dir| {
         let on = std::thread::current().id();
         started.send(on).unwrap();
         if on != ui {
             paused.recv_timeout(Duration::from_secs(60)).expect("the window did not release the worker");
         }
         read(candidate, dir)
-    }).is_none());
+    });
+    assert!(warming(&f.state));
     let worker = off_window.recv_timeout(Duration::from_secs(60)).expect("the warm job did not start");
     assert_ne!(worker, ui);
-    assert!(take(&mut f.state).is_none());
+    assert!(!take(&mut f.state));
     assert!(f.state.parked_ledgers.is_empty());
     resume.send(()).unwrap();
-    let batch = land(&mut f.state, ready);
+    land(&mut f.state, ready);
     assert_eq!(f.state.parked_ledgers.len(), 1);
-    assert!(stage_with(&mut f.state, batch, |_, _| panic!("a parked tip must not be read again")).is_some());
+    let _ = stage_with(&mut f.state, batch(["m_first"]), |_, _| panic!("a parked tip must not be read again"));
+    assert!(!warming(&f.state), "nothing is left to warm");
 }
 
 fn sizes(f: &Fixture, budget: u64, sizes: &[u64]) -> Vec<String> {
@@ -229,11 +235,12 @@ fn deleted_and_moved_records_do_not_come_back_from_a_late_reader() {
     f.write("m_deleted");
     f.write("m_moved");
     let ready = waker(&f.state);
-    assert!(stage(&mut f.state, batch(["m_deleted", "m_moved"])).is_none());
+    let _ = stage(&mut f.state, batch(["m_deleted", "m_moved"]));
+    assert!(warming(&f.state));
     ready.recv_timeout(Duration::from_secs(60)).expect("the worker did not finish");
     std::fs::remove_file(f.dir.join("m_deleted.jsonl")).unwrap();
     std::fs::rename(f.dir.join("m_moved.jsonl"), f.root.join("m_moved.jsonl")).unwrap();
-    assert!(take(&mut f.state).is_some());
+    assert!(take(&mut f.state));
     assert!(f.state.parked_ledgers.is_empty());
 }
 
@@ -252,7 +259,8 @@ fn an_opened_pane_outlasts_warmed_ones_when_the_cache_fills() {
             model: "claude".into(), ..Default::default() });
         entries.rows.push(row);
     }
-    assert!(stage(&mut f.state, entries).is_none());
+    let _ = stage(&mut f.state, entries);
+    assert!(warming(&f.state));
     let _ = land(&mut f.state, ready);
     assert_eq!(f.state.parked_ledgers.len(), 20);
     open_recent_for_test(&mut f.state, "m_person", ASK);
@@ -284,10 +292,11 @@ fn a_warm_result_from_the_previous_project_never_lands() {
     f.write("m_first");
     f.state.home.folder_path = Some("project_a".into());
     let ready = waker(&f.state);
-    assert!(stage(&mut f.state, batch(["m_first"])).is_none());
+    let _ = stage(&mut f.state, batch(["m_first"]));
+    assert!(warming(&f.state));
     ready.recv_timeout(Duration::from_secs(60)).expect("the worker did not finish");
     f.state.home.folder_path = Some("project_b".into());
-    assert!(take(&mut f.state).is_none());
+    assert!(!take(&mut f.state));
     assert!(f.state.parked_ledgers.is_empty());
 }
 
@@ -312,13 +321,14 @@ fn history_waits_for_the_recorded_owners_folder_when_the_team_is_still_landing()
         paused.recv_timeout(Duration::from_secs(60)).expect("the fixture did not release its team");
         Ok((Kind::Native, vec![owner]))
     });
-    assert!(stage(&mut f.state, listing).is_none());
+    let _ = stage(&mut f.state, listing);
+    assert!(warming(&f.state));
     assert!(f.state.recents.warmer.waiting_for_team);
     assert!(f.state.parked_ledgers.is_empty());
     release.send(()).unwrap();
     team_ready.recv_timeout(Duration::from_secs(60)).expect("the team did not arrive");
     f.state.teammates = f.state.team.take().unwrap().unwrap().1;
-    assert!(take(&mut f.state).is_none(), "the reader is started off the window thread");
+    assert!(!take(&mut f.state), "the reader is started off the window thread");
     let _ = land(&mut f.state, warm_ready);
     assert_eq!(f.state.parked_ledgers[0].header.folder.as_ref(), Some(&folder));
 }
@@ -338,7 +348,8 @@ fn a_warmed_pane_the_cap_pushes_out_is_forgotten_by_the_warmer() {
             model: "claude".into(), ..Default::default() });
         entries.rows.push(row);
     }
-    assert!(stage(&mut f.state, entries).is_none());
+    let _ = stage(&mut f.state, entries);
+    assert!(warming(&f.state));
     let _ = land(&mut f.state, ready);
     assert_eq!(f.state.recents.warmer.warmed.len(), 20);
     let oldest = f.state.parked_ledgers[0].conversation.conversation_id.clone().unwrap();
@@ -347,4 +358,24 @@ fn a_warmed_pane_the_cap_pushes_out_is_forgotten_by_the_warmer() {
     assert!(!already_has_pane(&f.state, &oldest), "the cap pushed the oldest warm pane out");
     assert!(!f.state.recents.warmer.warmed.contains(&oldest), "the warmer still counts a pane it no longer has");
     assert_eq!(f.state.recents.warmer.warmed.len(), 19);
+}
+
+#[test]
+fn a_conversation_already_open_or_kept_is_never_read_by_the_warmer() {
+    if !in_test_process("a_conversation_already_open_or_kept_is_never_read_by_the_warmer") { return; }
+    let mut f = Fixture::new();
+    for id in ["m_open", "m_parked", "m_cold"] { f.write(id); }
+    open_recent_for_test(&mut f.state, "m_parked", ASK);
+    open_recent_for_test(&mut f.state, "m_open", ANSWER);
+    assert!(already_has_pane(&f.state, "m_parked") && already_has_pane(&f.state, "m_open"));
+    let ready = waker(&f.state);
+    let (seen, read_ids) = mpsc::channel();
+    let _ = stage_with(&mut f.state, batch(["m_open", "m_parked", "m_cold"]), move |candidate, dir| {
+        seen.send(candidate.row.id.clone()).unwrap();
+        read(candidate, dir)
+    });
+    land(&mut f.state, ready);
+    let read_ids: Vec<String> = read_ids.try_iter().collect();
+    assert_eq!(read_ids, ["m_cold"], "a shown or kept conversation was read again");
+    assert!(already_has_pane(&f.state, "m_cold"));
 }

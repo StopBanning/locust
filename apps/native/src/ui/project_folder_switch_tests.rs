@@ -260,3 +260,30 @@ fn the_home_starter_folder_route_also_leaves_the_old_conversation() {
     assert_eq!(s.home.folder_path.as_deref(), profile.after().to_str());
     assert!(s.ledger.is_none());
 }
+
+// case: App.tsx:7256 `refreshForFolder()` — a successful pick reads the new folder's history.
+#[test]
+fn a_successful_project_pick_reads_the_new_folders_history() {
+    // The history read uses the process's one engine store: give it its own test process.
+    const CHILD: &str = "LOCUST_TEST_PROJECT_PICK_HISTORY_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let name = concat!(module_path!(), "::a_successful_project_pick_reads_the_new_folders_history");
+        let name = name.split_once("::").map_or(name, |(_, rest)| rest);
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"]).env(CHILD, "1").output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    let (profile, mut s) = Profile::create();
+    let _engine = native::hooks::install(s.data.clone().unwrap(), None);
+    s.demo = false;
+    let mut rt = window(s);
+    assert!(!rt.state.recents.is_pending());
+    press(&mut rt, "fixture-choose-folder");
+    pick(&mut rt, Some(profile.after()));
+    assert_eq!(rt.state.home.folder_path.as_deref(), profile.after().to_str());
+    assert!(rt.state.recents.is_pending() || rt.state.recents.take().is_some(),
+        "the new folder's history was not read");
+}

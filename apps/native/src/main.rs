@@ -2634,11 +2634,13 @@ fn open_pressed_notification(s: &mut State, tx: &mut Tx, clicked: Option<String>
 }
 
 fn land_recent(s: &mut State, tx: &mut Tx, now: f64) -> bool {
+    // The list shows the moment it is read; its newest records warm behind it (ledger_warming.rs).
     let landed = match s.recents.take() {
-        Some(Ok(batch)) => ledger_warming::stage(s, batch).map(Ok),
+        Some(Ok(batch)) => Some(Ok(ledger_warming::stage(s, batch))),
         Some(Err(words)) => Some(Err(words)),
-        None => ledger_warming::take(s).map(Ok),
+        None => None,
     };
+    let warmed = ledger_warming::take(s);
     if let Some(result) = landed {
         match result {
             Ok(batch) => {
@@ -2685,7 +2687,7 @@ fn land_recent(s: &mut State, tx: &mut Tx, now: f64) -> bool {
         }
         return true;
     }
-    false
+    warmed
 }
 
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
