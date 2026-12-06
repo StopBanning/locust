@@ -3956,6 +3956,7 @@ pub(crate) const SCENES: &[(&str, fn(&mut State))] = &[
     ("org-beside", org_beside_scene),
     ("org-beside-light", org_beside_light_scene),
     ("home", home_panel::home_scene),
+    ("home-reference", home_panel::home_reference_scene),
     ("rail-flyout", rail::flyout_scene),
     ("rail-flyout-light", rail::flyout_light_scene),
     ("settings-sidebar", rail::sidebar_setting_scene),

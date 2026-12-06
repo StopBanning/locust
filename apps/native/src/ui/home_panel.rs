@@ -2582,6 +2582,13 @@ pub(super) fn home_scene(s: &mut State) {
     s.home.splash_open = !s.home.splash_entries.is_empty();
 }
 
+pub(super) fn home_reference_scene(s: &mut State) {
+    team_scene(s);
+    s.teammates[s.selected].runs_in = "accept-edits".into();
+    crate::scenes::seed_picture_agents(s);
+    crate::pages::show(s, crate::pages::Page::Home);
+}
+
 pub(super) fn home_light_scene(s: &mut State) {
     home_scene(s);
     s.appearance = Some(false);
