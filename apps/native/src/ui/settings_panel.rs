@@ -45,6 +45,8 @@ pub(super) struct Panel {
     pub keep_running: bool,
     pub stay_awake: bool,
     pub login_item: locust_core::login_item::LoginItemState,
+    #[cfg(test)]
+    pub(super) set_login_item_for_test: Option<fn(bool) -> locust_core::login_item::LoginItemState>,
     pub data_folder: String,
     pub error: String,
     /// Locust's door, as its switches stand (None when this window has no door).
@@ -1794,11 +1796,13 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
                 } else if heading == crate::voice_settings::HEADING {
                     section = section.child(crate::voice_settings::section(s, p, first));
                 } else if heading == "Startup" {
-                    section = section.child(crate::quit_guard_dialog::startup_section(s, p));
+                    let l = crate::look::controls::Look::new(p.dark);
+                    section = section.child(components::settings_box(&l, "settings-startup-box", crate::quit_guard_dialog::startup_section(s, p)));
                 } else if heading == "Updates" {
                     section = section.child(updates_section(s, p));
                 } else if heading == "Report a problem" {
-                    section = section.child(crate::feedback_dialog::settings_section(s, p)).child(more(s, p, "report-a-problem"));
+                    let l = crate::look::controls::Look::new(p.dark);
+                    section = section.child(components::settings_box(&l, "settings-problem-report-box", crate::feedback_dialog::settings_section(s, p)));
                 } else if heading == locust_core::scout::view::SCOUT_SETTING_HEADING {
                     section = section.child(crate::scout_setting::section(
                         s,

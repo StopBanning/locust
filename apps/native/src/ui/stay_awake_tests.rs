@@ -23,6 +23,7 @@ fn drawn(stay_awake: bool) -> (String, Option<bool>, Option<String>) {
     (words, checked, name)
 }
 
+// case: sits in Settings under Startup and says what it leaves alone
 #[test]
 fn sits_in_settings_under_startup_and_says_what_it_leaves_alone() {
     let named = "Keep this computer awake while it is plugged in, so routines and Scout run on time.";
