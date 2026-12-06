@@ -56,6 +56,15 @@ impl El {
         let spec = self.scroll.unwrap_or(ScrollSpec { stick_bottom: false });
         self.viewport(spec, ScrollAxes::Both, taffy::Overflow::Scroll, taffy::Overflow::Scroll)
     }
+    /// On a vertical scroll viewport, reserve `width` points at the right only when its
+    /// contents overflow, like CSS `overflow-y: auto` with a non-overlay scrollbar. The
+    /// viewport's outer box keeps its size; its children reflow in the smaller content box.
+    /// A resize that makes the contents fit returns the lane. This reserves space, not paint.
+    pub fn auto_scrollbar_lane(mut self, width: f32) -> Self {
+        self.scroll_edges.scrollbar_lane = if width.is_finite() { width.max(0.0) } else { 0.0 };
+        self
+    }
+
     /// On a scroll viewport, called with whether it shows its bottom (within a point): once
     /// after its first layout, then only when that changes, never per frame. Pair with
     /// [`Tx::scroll_to_bottom`] for a "jump to latest" button.
