@@ -490,6 +490,7 @@ fn begin_ledger(
     let folder = header.folder.clone();
     // Preserve existing Session and transcript items when continuing the same ledger conversation.
     let mut reopened = false;
+    let mut reread = false;
     let (mut items, mut worker, snapshot, cold_tip) = match s.ledger.take() {
         Some(mut prev) if prev.conversation.conversation_id.as_deref() == Some(id.as_str()) => {
             let worker = prev
@@ -504,10 +505,18 @@ fn begin_ledger(
             match unpark_ledger(s, &id, folder.as_deref()) {
                 Some(mut kept) => {
                     reopened = true;
-                    let worker = kept
-                        .worker
-                        .take()
-                        .unwrap_or_else(|| native::session_for(dir.clone(), id.clone(), folder.as_deref()));
+                    // Kept as its reader left it: drawn at once. Changed since, or its reader lost to a poll in flight
+                    // when it was left: the thread stays on screen and the first poll reads what changed.
+                    let worker = match kept.worker.take() {
+                        Some(worker) => {
+                            reread = worker.changed_on_disk();
+                            worker
+                        }
+                        None => {
+                            reread = true;
+                            native::session_for(dir.clone(), id.clone(), folder.as_deref())
+                        }
+                    };
                     (kept.items, worker, kept.snapshot, kept.cold_tip)
                 }
                 None => (
@@ -525,7 +534,7 @@ fn begin_ledger(
     if after_tip.is_some() {
         items.retain(|item| !matches!(item, ledger::Item::CarryOn { .. }));
     }
-    let loading = items.is_empty();
+    let loading = items.is_empty() || reread;
     // A parked conversation says what it last said (the reader's next poll confirms it), not "Working…".
     let reopened_state = (reopened && !loading).then(|| (snapshot.running || after_tip.is_some(), snapshot.failed));
     s.ledger = Some(LedgerPane {
