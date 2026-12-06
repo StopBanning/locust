@@ -68,6 +68,8 @@ too (`cargo tree -i rune` shows one `rune`). The copy is in two commits, so the 
 Run Rune's tests in the copy with `cargo test -p rune --lib system_material` from `vendor/rune` (its own workspace).
 
 **Later changes to the copy** (each in its own commit, with its tests; `git log -- vendor/rune` lists them):
+- `El::auto_scrollbar_lane` reserves a non-overlay vertical scrollbar’s width only while its content overflows, and reflows it before the frame is drawn. Settings uses it for Electron’s nav and pane. Tested by `tests/rune_auto_scrollbar_lane.rs`.
+- Pass the pointer click count to press handlers (zero for key and accessibility activation). This lets a destructive confirmation ignore the second click of one double-click, as in Electron.
 - `El::flex_basis(points)` makes a growing, shrinkable child wrap at its CSS flex basis instead of at zero. Chat Apps uses it for the 220pt token and Telegram side columns. Tested by `tests/rune_flex_basis.rs`.
 - `Tx::copy_with_status` reports the clipboard worker’s write outcome without reading what was already there. Chat Apps says “Copied” only after this write succeeds. Tested by `tests/rune_clipboard_write_status.rs`.
 

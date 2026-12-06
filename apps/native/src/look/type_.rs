@@ -192,3 +192,14 @@ pub const ROSTER_QUESTION: TextStyle = TextStyle::new(14.0, 400.0).lh(21.0);
 pub const ROSTER_ANSWER: TextStyle = TextStyle::new(14.0, 400.0).lh(20.0);
 /// A screen's quiet claim, `.lc-claim` (shell.css:5767-5774 on main): mono at 11px on a 1.7 line.
 pub const TEAM_NOTICE: TextStyle = TextStyle::new(11.0, 400.0).mono().lh(11.0 * 1.7);
+
+
+// Settings titles follow the late Electron cascade (main 3dd0bca2).
+/// The heading over the boxes in the pane: shell.css:25709–25716.
+pub const SETTINGS_PAGE_HEADING: TextStyle =
+    TextStyle::new(22.0, 650.0).lh(22.0 * LEADING).tracking(-0.015 * 22.0);
+/// The ScreenHeader title: shell.css:26144–26149.
+pub const SCREEN_HEADING: TextStyle =
+    TextStyle::new(20.0, 650.0).lh(20.0 * LEADING).tracking(-0.015 * 20.0);
+/// The ScreenHeader metadata is rendered in UI type, not mono: shell.css:25979–25986.
+pub const SCREEN_META: TextStyle = BODY;

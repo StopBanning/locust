@@ -2912,6 +2912,7 @@ apps/desktop/src/main/scouts-cards-are-on-your-phone.test.ts	dismisses a card th
 apps/desktop/src/main/scouts-cards-are-on-your-phone.test.ts	has the page show them, and what the away looks found with the computer off	no
 apps/desktop/src/main/scouts-look-is-sealed.test.ts	starts every look in its own slot, sealed	no
 apps/desktop/src/main/scouts-look-is-sealed.test.ts	on the mode that reads and changes nothing	no
+apps/desktop/src/main/settings-controls-keep-off-the-scrollbar.test.ts	keeps its controls off its scrollbar	yes
 apps/desktop/src/main/settings-pages-are-real.test.ts	are found at all, so this cannot pass by reading nothing	yes
 apps/desktop/src/main/settings-pages-are-real.test.ts	index every heading the screen renders, and invent none	yes
 apps/desktop/src/main/settings-pages-are-real.test.ts	are the areas the screen actually splits on	yes
@@ -3233,6 +3234,16 @@ apps/desktop/src/main/the-message-box-focus-meets-3-to-1.test.ts	is at least 3:1
 apps/desktop/src/main/the-message-box-is-one-row.test.ts	lays the +, the field and the buttons out on one row	yes
 apps/desktop/src/main/the-message-box-is-one-row.test.ts	keeps the buttons on the last line as the field grows	yes
 apps/desktop/src/main/the-message-box-is-one-row.test.ts	makes one line of text as tall as the send, so they share a centre	yes
+apps/desktop/src/main/the-network-is-written-down.test.ts	finds the files that do, and no others, each with as many places as listed	no
+apps/desktop/src/main/the-network-is-written-down.test.ts	names each in the document	no
+apps/desktop/src/main/the-network-is-written-down.test.ts	reference clones use the person's gh and only a fixed GitHub HTTPS fallback	no
+apps/desktop/src/main/the-network-is-written-down.test.ts	each chat app has one fixed HTTPS destination, and a stand-in only on this computer	no
+apps/desktop/src/main/the-network-is-written-down.test.ts	OpenAI voice typing has one fixed HTTPS destination	no
+apps/desktop/src/main/the-network-is-written-down.test.ts	the update feed, the Mac release list, the verdict file, the pet gallery and the report page	no
+apps/desktop/src/main/the-network-is-written-down.test.ts	every host a previewed page may load from, and no other	no
+apps/desktop/src/main/the-network-is-written-down.test.ts	every package Locust installs with npm	no
+apps/desktop/src/main/the-network-is-written-down.test.ts	Settings says the same, and links the list in the public copy	yes
+apps/desktop/src/main/the-network-is-written-down.test.ts	the window loads nothing but a previewed page's libraries, in the installed app	no
 apps/desktop/src/main/the-next-turn-is-not-refused-while-the-last-winds-down.test.ts	takes the next turn of that conversation	yes
 apps/desktop/src/main/the-next-turn-is-not-refused-while-the-last-winds-down.test.ts	starts another conversation at once: it waits for nothing (0.551)	no
 apps/desktop/src/main/the-orb-uses-the-asset-that-reads.test.ts	gives the density shapes the 64 asset	yes
