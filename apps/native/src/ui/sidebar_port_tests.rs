@@ -693,3 +693,21 @@ fn the_thumb_lifts_to_the_hover_colour_under_the_pointer() {
     point_at(&mut rt, at);
     near(painted(&rt, thumb(&rt).expect("a thumb")).expect("the thumb paints").0, lit, "under the pointer");
 }
+
+// shell.css:29,16975,20232,20278 at 3f8b2e0b2: footer buttons inherit 1.55 leading, and `.lc-sidebar__nav .lc-connected`
+// centres the ready count in the spare track inside the sidebar's right border.
+#[test]
+fn the_footer_ready_count_centres_in_its_track_with_electrons_leading() {
+    let mut s = State::default();
+    crate::scenes::empty_scene(&mut s);
+    let rt = draw(s);
+    let footer = info(&rt, "sidebar-footer").rect;
+    let board = info(&rt, "sidebar-footer-board").rect;
+    let ready = info(&rt, "sidebar-ready").rect;
+    let settings_words = words_in(&rt, "Settings", info(&rt, "sidebar-footer-settings").rect);
+    close(settings_words.rect[3], 13.0 * type_::LEADING, "13px footer text inherits 1.55 leading");
+    let track_left = right(board) + FOOTER_ROW_GAP;
+    let track_right = right(footer) - (FOOTER_SIDE + 1.0);
+    let want_left = track_left + (track_right - track_left - ready[2]) / 2.0;
+    close(ready[0], want_left, "ready count centred in spare footer track");
+}

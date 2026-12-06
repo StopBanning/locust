@@ -2291,33 +2291,44 @@ fn footer(l: &crate::look::controls::Look, found: &[locust_core::agents::Found])
             .radius(FOOTER_RADIUS)
             .hover(l.c("hover-surface"))
             .child(crate::look::controls::glyph(l, icon, 14.0, Some(l.c("text-secondary"))))
-            .child(text(words).font(type_::SIDEBAR_FOOTER).color(l.c("text-secondary")))
+            // Inherits body's 1.55 unitless line-height (shell.css:29, tokens.css:570).
+            .child(text(words).font(type_::SIDEBAR_FOOTER.lh(type_::SIDEBAR_FOOTER.size * type_::LEADING)).color(l.c("text-secondary")))
             .role("button")
             .label(words)
             .help(help)
             .key(format!("sidebar-footer-{}", words.to_lowercase()))
             .on_press(crate::pages::opening(press))
     };
+    // `.lc-sidebar__footer` (shell.css:16975–16980, 20232–20286 at 3f8b2e0b2): inside the nav's 1px right border;
+    // Settings and Board take auto width, and `.lc-sidebar__nav .lc-connected` centres the ready count in the
+    // remaining `minmax(0, 1fr)` track (specificity 0,2,0 over `.lc-connected--beside`).
     row()
         .key("sidebar-footer")
         .w_full()
         .center_y()
         .gap(FOOTER_ROW_GAP)
         .pt(FOOTER_EDGE + FOOTER_TOP)
-        .px(FOOTER_SIDE)
+        .pl(FOOTER_SIDE)
+        .pr(FOOTER_SIDE + 1.0)
         .pb(FOOTER_BOTTOM)
         .border_sides([FOOTER_EDGE, 0.0, 0.0, 0.0], l.c("border-hairline"))
         .child(cell(&crate::look::icons::SETTINGS, "Settings", format!("Settings ({})", window_keys("Ctrl 3")), settings_panel::open))
         .child(cell(&crate::look::icons::COLUMNS, "Board", "Board — every conversation by what it needs from you".to_owned(), home_panel::open_board))
-        .child(rune::spacer())
         .child(
-            row().key("sidebar-ready").gap(7.0).center_y()
-                .label(format!("{ready} AI {noun} ready"))
-                .help(format!("{ready} AI {noun} ready"))
-                .child(el().key("sidebar-ready-dot").size(6.0, 6.0).radius(3.0)
-                    .fill(l.c(if ready == 0 { "neutral" } else { "green" })).a11y_hidden())
-                .child(text(format!("{ready} {noun} ready")).key("sidebar-ready-words")
-                    .font(type_::SIDEBAR_SMALL).color(l.c("text-muted"))),
+            row()
+                .grow(1.0)
+                .min_w(0.0)
+                .justify_center()
+                .center_y()
+                .child(
+                    row().key("sidebar-ready").gap(7.0).center_y()
+                        .label(format!("{ready} AI {noun} ready"))
+                        .help(format!("{ready} AI {noun} ready"))
+                        .child(el().key("sidebar-ready-dot").size(6.0, 6.0).radius(3.0)
+                            .fill(l.c(if ready == 0 { "neutral" } else { "green" })).a11y_hidden())
+                        .child(text(format!("{ready} {noun} ready")).key("sidebar-ready-words")
+                            .font(type_::SIDEBAR_SMALL).color(l.c("text-muted"))),
+                ),
         )
 }
 
