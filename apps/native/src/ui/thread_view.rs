@@ -201,33 +201,37 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             }
             empty.child(approval_card(s, p))
         } else {
-            col()
-                .key("messages")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec { stick_bottom: true })
-                .on_at_bottom(|s: &mut State, at| {
-                    s.thread_away = !at;
-                })
-                .on_layout_tx(|s: &mut State, r, tx| {
-                    let changed = (0..4).any(|i| (s.prompt_rail.viewport_rect[i] - r[i]).abs() > 0.5);
-                    s.prompt_rail.viewport_rect = r;
-                    if !changed {
-                        tx.live_only();
-                    }
-                })
-                .child(
-                    row().w_full().justify_center().child(
-                        col()
-                            .w_full()
-                            .items_center()
-                            .child(message_column(items, &teammate.name, p, s).max_w(width + 48.0))
-                            .children(crate::free_offer::view(s, p))
-                            .children(crate::busy_continue::view(s, p))
-                            .children(crate::failure_offers::view(s, p)),
+            rune_kit::ScrollBar::scroll_bar_styled(
+                col()
+                    .key("messages")
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .scroll(ScrollSpec { stick_bottom: true })
+                    .on_at_bottom(|s: &mut State, at| {
+                        s.thread_away = !at;
+                    })
+                    .on_layout_tx(|s: &mut State, r, tx| {
+                        let changed = (0..4).any(|i| (s.prompt_rail.viewport_rect[i] - r[i]).abs() > 0.5);
+                        s.prompt_rail.viewport_rect = r;
+                        if !changed {
+                            tx.live_only();
+                        }
+                    })
+                    .child(
+                        row().w_full().justify_center().child(
+                            col()
+                                .w_full()
+                                .items_center()
+                                .child(message_column(items, &teammate.name, p, s).max_w(width + 48.0))
+                                .children(crate::free_offer::view(s, p))
+                                .children(crate::busy_continue::view(s, p))
+                                .children(crate::failure_offers::view(s, p)),
+                        ),
                     ),
-                )
+                // shell.css:18185–18211 at 3f8b2e0b2 ("The scroller, everywhere"): 4px thumb in --lc-scroll-thumb.
+                crate::sidebar::list_scroll_bar(&crate::look::controls::Look::new(p.dark)),
+            )
         };
         let mut transcript_box = col()
             .w_full()
@@ -2470,3 +2474,7 @@ mod recorded_header_tests;
 #[cfg(test)]
 #[path = "agy_picker_effort_tests.rs"]
 mod agy_picker_effort_tests;
+
+#[cfg(test)]
+#[path = "thread_scroll_thumb_tests.rs"]
+mod thread_scroll_thumb_tests;

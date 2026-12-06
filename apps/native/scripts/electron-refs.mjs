@@ -220,6 +220,44 @@ const TURNS = {
       reply('reply-next', "Done: the update images are cleaned up after an install.\n\n<locust-next>\nClean the Linux cache too :: Do the same for the AppImage cache, keeping the one waiting to install.\nTell people in What's new :: Add a line to the next changelog saying old updates no longer pile up after an install, which folders were touched, how much space each one gave back, and that the one waiting to install is always kept.\n</locust-next>"),
       ['run.completed', {}]
     ]
+  },
+  // scenes.rs thread_stopped_scene: a cancelled turn with a plan, one settled command and one cut-off command.
+  stopped: {
+    at: '2026-11-08T21:24:00.000Z',
+    phase: 'cancelled',
+    prompt: 'Check the project and run its tests.',
+    events: [
+      ['run.started', {}],
+      ['plan.updated', { itemId: 'plan', plan: [
+        { step: 'List the source files', status: 'completed' },
+        { step: 'Run the test suite', status: 'in_progress' },
+        { step: 'Write the summary', status: 'pending' }
+      ] }],
+      ['tool.started', { itemId: 'c1', name: 'Bash', command: 'ls src' }],
+      ['tool.completed', { itemId: 'c1', name: 'Bash', output: 'main.rs\nlib.rs', exitCode: 0, durationMs: 200 }],
+      ['tool.started', { itemId: 'c2', name: 'Bash', command: 'npm test' }],
+      ['run.cancelled', {}]
+    ]
+  },
+  // scenes.rs thread_decision_scene / thread_decision_light_scene: a finished turn ending in <locust-ask>.
+  decision: {
+    at: '2026-11-08T21:24:00.000Z',
+    prompt: 'Clean up the duplicate notes files.',
+    events: [
+      ['run.started', {}],
+      reply('reply-decision', 'I found two notes files in the folder.\n\n<locust-ask>\nWhich file should we keep?\n- Keep notes.md :: the newer file with the updated defaults\n- Keep NOTES.txt :: preserves the original uppercase name\n</locust-ask>'),
+      ['run.completed', {}]
+    ]
+  },
+  // scenes.rs thread_attachment_scene: a finished turn sent with a .txt attachment.
+  attachment: {
+    at: '2026-11-08T21:24:00.000Z',
+    prompt: 'Read this file in the workspace before you answer:\n- .locust/attachments/notes.txt\n\nSummarize it.',
+    events: [
+      ['run.started', {}],
+      reply('reply-attach', 'The notes say herons gather by the lock.'),
+      ['run.completed', {}]
+    ]
   }
 }
 
@@ -248,7 +286,14 @@ const SCENES = {
   // A live turn with a command running (scenes.rs thread_command_scene), opened by its row.
   'thread-command': { theme: 'dark', turn: 'command', go: ['open-command'] },
   // thread-rich's live turn, its planned step running (scenes.rs thread_plan_scene).
-  'thread-plan': { theme: 'dark', open: 'codec', thread: true, go: [] }
+  'thread-plan': { theme: 'dark', open: 'codec', thread: true, go: [] },
+  // A cancelled turn with plan, settled and cut-off commands (scenes.rs thread_stopped_scene).
+  'thread-stopped': { theme: 'dark', turn: 'stopped', go: ['open-stopped'] },
+  // A finished turn ending in a decision card (scenes.rs thread_decision_scene / thread_decision_light_scene).
+  'thread-decision': { theme: 'dark', turn: 'decision', go: ['open-decision'] },
+  'thread-decision-light': { theme: 'light', turn: 'decision', go: ['open-decision'] },
+  // A finished turn sent with a .txt attachment (scenes.rs thread_attachment_scene).
+  'thread-attachment': { theme: 'dark', turn: 'attachment', go: ['open-attachment'] }
 }
 if (settingsSections) {
   // Resolve each crop in the real app after navigating to its Settings page.
@@ -403,7 +448,7 @@ if (scene.turn) {
   // A finished turn, the newest of Codec's conversations: opened by the scene's "open their conversation" click.
   const turn = TURNS[scene.turn]
   const began = turn.at ? new Date(turn.at) : turn.events[0][2] === undefined ? new Date() : new Date(Date.now() - turn.events[0][2] * 60000)
-  missions.unshift(mission('synthetic-ledger', 'codec', turn.prompt, turn.live ? 'interrupted' : 'completed', began.toISOString(), turn.events))
+  missions.unshift(mission('synthetic-ledger', 'codec', turn.prompt, turn.phase ?? (turn.live ? 'interrupted' : 'completed'), began.toISOString(), turn.events))
   if (turn.live) live.push('synthetic-ledger')
 }
 const owners = Object.fromEntries(missions.map((m) => [m.missionId, RECENT.find((r) => r[0] === m.missionId)?.[1] ?? 'codec']))
@@ -608,7 +653,10 @@ const STEPS = {
   'open-steps': ['What does this project do? Check its tests.'],
   'open-failed': ['Run the tests and the build.'],
   'open-quiet': ['Create notes/a.txt containing the word ALPHA. Then say ONE.'],
-  'open-command': ['Build the release and run its tests.']
+  'open-command': ['Build the release and run its tests.'],
+  'open-stopped': ['Check the project and run its tests.'],
+  'open-decision': ['Clean up the duplicate notes files.\\nneeds you'],
+  'open-attachment': ['Summarize it.']
 }
 const NAMES = { codec: 'Codec' }
 const KEYED = ${JSON.stringify(KEYED)}

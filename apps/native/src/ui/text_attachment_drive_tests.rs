@@ -57,6 +57,10 @@ fn text_attachment_drop_reaches_the_runtime_as_a_readable_workspace_reference() 
     let sent = std::fs::read_to_string(work.join("sent.txt")).unwrap();
     assert!(sent.contains(READ_NOTES), "{sent}");
     assert!(!sent.contains(TEXT), "the prompt never inlines the file");
+    let shown: Vec<String> = rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| e.text).collect();
+    assert!(shown.iter().any(|t| t == "Summarize it."), "thread shows the typed words: {shown:?}");
+    assert!(shown.iter().any(|t| t == ".locust/attachments/notes.txt"), "thread shows the .lc-sentfile pill: {shown:?}");
+    assert!(!shown.iter().any(|t| t.contains("Read this file in the workspace")), "thread hides the attachment preamble: {shown:?}");
 }
 
 // No Electron it() for this size boundary on a disk pick: main/index.ts:7238–7262 copies from disk without a byte cap.
