@@ -321,7 +321,8 @@ mod tests {
         assert!(hold_send(&mut s));
         let mut rt = rt(s);
         click(&mut rt, "folder-question-choose");
-        assert!(rt.state.folder_question.is_none());
+        // App.tsx:7252–7256: the question goes only when the chooser answers with a folder.
+        assert!(rt.state.folder_question.is_some(), "a cancelled chooser leaves the question open");
         assert!(
             confirmed(rt.state.data.as_ref().unwrap())
                 .unwrap()
