@@ -1107,4 +1107,21 @@ mod page_draft_tests {
         pages::show(&mut s, pages::Page::Home);
         assert_eq!(s.draft.text, "A new message.");
     }
+
+    #[test]
+    fn a_model_picked_on_one_page_stays_that_pages_and_never_reaches_another() {
+        let pick = |model: &str| TurnPick { model: model.into(), effort: None, runtime: None, account: None };
+        let mut s = State::default();
+        crate::scenes::team_scene(&mut s);
+        pages::show(&mut s, pages::Page::Home);
+        crate::pick_composer_model(&mut s, "codec", pick("home-model"));
+        pages::show(&mut s, pages::Page::Board);
+        assert_eq!(crate::composer_pick_for(&s, "codec"), None, "the Board's box starts with no pick of its own");
+        crate::pick_composer_model(&mut s, "codec", pick("board-model"));
+        assert_eq!(crate::composer_pick_for(&s, "codec").map(|p| p.model.as_str()), Some("board-model"));
+        pages::show(&mut s, pages::Page::Home);
+        assert_eq!(crate::composer_pick_for(&s, "codec").map(|p| p.model.as_str()), Some("home-model"));
+        pages::show(&mut s, pages::Page::Conversation);
+        assert_eq!(crate::composer_pick_for(&s, "codec"), None, "a page's pick never becomes the conversation's");
+    }
 }
