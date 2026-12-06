@@ -2,7 +2,6 @@ use super::*;
 use serde_json::{Value, json};
 #[derive(Default)]
 pub(super) struct Panel {
-    pub open: bool,
     pub model_open: bool,
     pub route_changed: bool,
     pub month_job: Latest<Result<Vec<locust_core::usage::UsageTurn>, String>>,
@@ -88,9 +87,8 @@ fn field(value: &str) -> TextEdit {
     edit
 }
 pub(super) fn open(s: &mut State) {
-    crate::room_screen::close(s);
     s.people_panel.tried_rule = RuleTrial::default();
-    s.people_panel.open = true;
+    crate::pages::show(s, crate::pages::Page::Team);
     s.people_panel.tidy_menu_open = false;
     reload(s);
     edit(s, None);
@@ -106,19 +104,14 @@ pub(super) fn open_team(s: &mut State) {
 
 /// Settings → Memory → Open memory (Screens.tsx onOpenMemory). Ctrl+5 remains a separate entry.
 pub(super) fn open_memory(s: &mut State) {
-    crate::pages::close_all(s);
+    crate::pages::show(s, crate::pages::Page::Conversation);
     open(s);
     s.people_panel.tab = 1;
     s.people_panel.memory_tab = true;
 }
 
 pub(super) fn open_new(s: &mut State) {
-    crate::room_screen::close(s);
-    s.home.home_open = false;
-    s.home.board_open = false;
-    s.settings_panel.open = false;
-    s.routines.open = false;
-    s.people_panel.open = true;
+    crate::pages::show(s, crate::pages::Page::Team);
     s.people_panel.tab = 0;
     s.people_panel.memory_tab = false;
     s.people_panel.tidy_menu_open = false;
@@ -127,12 +120,7 @@ pub(super) fn open_new(s: &mut State) {
     s.people_panel.removing = None;
 }
 pub(super) fn open_edit(s: &mut State, id: &str) {
-    crate::room_screen::close(s);
-    s.home.home_open = false;
-    s.home.board_open = false;
-    s.settings_panel.open = false;
-    s.routines.open = false;
-    s.people_panel.open = true;
+    crate::pages::show(s, crate::pages::Page::Team);
     s.people_panel.tab = 0;
     s.people_panel.memory_tab = false;
     s.people_panel.tidy_menu_open = false;
@@ -154,7 +142,7 @@ pub(super) fn poll(s: &mut State) -> bool {
         }
         changed = true;
     }
-    if s.people_panel.open && s.people_panel.month_read.is_none_or(|at| at.elapsed() >= Duration::from_secs(30)) {
+    if crate::pages::is(s, crate::pages::Page::Team) && s.people_panel.month_read.is_none_or(|at| at.elapsed() >= Duration::from_secs(30)) {
         request_month(s);
     }
     changed
@@ -183,7 +171,7 @@ pub(super) fn heard_memory_changed(s: &mut State, changed: &locust_core::people:
     s.people_panel.memory_notice_waits = crate::memory_card::notice_waits(&update);
     // The screen reads memory again, so what changed is drawn with the notice.
     refresh_memories(s);
-    if s.people_panel.open {
+    if crate::pages::is(s, crate::pages::Page::Team) {
         reload(s);
     }
 }
@@ -608,7 +596,9 @@ fn save_and_interview(s: &mut State, tx: &mut Tx) {
         return;
     }
     s.people_panel.form_open = false;
-    s.people_panel.open = false;
+    if crate::pages::is(s, crate::pages::Page::Team) {
+        crate::pages::show(s, crate::pages::Page::Conversation);
+    }
     s.conversations.remove(&teammate_id);
     select_teammate(s, &teammate_id, tx);
     let Some(mate) = s.teammates.iter().find(|t| t.id == teammate_id).cloned() else {
@@ -931,7 +921,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
 }
 
 fn team_is_shown(s: &State) -> bool {
-    s.people_panel.open && !s.people_panel.memory_tab && s.people_panel.tab != 2
+    crate::pages::is(s, crate::pages::Page::Team) && !s.people_panel.memory_tab && s.people_panel.tab != 2
         && !s.people_panel.form_open && !s.people_panel.share_card_open
 }
 
@@ -1841,7 +1831,9 @@ fn team_card(s: &State, p: &Palette, l: &crate::look::controls::Look, t: &Value,
         .child(team_icon(l, &crate::look::icons::MESSAGE, format!("Message {name}"), false).help("Message teammate").key(format!("team-message-{id}"))
             .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                 if !team_has(s, &message) { return; }
-                s.people_panel.open = false;
+                if crate::pages::is(s, crate::pages::Page::Team) {
+                    crate::pages::show(s, crate::pages::Page::Conversation);
+                }
                 select_teammate(s, &message, tx);
             }))
         .child(team_icon(l, &crate::look::icons::PENCIL, format!("Edit {name}"), false).help("Edit teammate").key(format!("team-edit-{id}"))
@@ -2032,7 +2024,7 @@ fn open_team_mission(s: &mut State, mission: &str, tx: &mut Tx) {
         || crate::rail::needs_you_items(s).iter().any(|item| matches!(item,
             locust_core::needs_you::NeedsYouItem::Approval { mission_id, .. }
             | locust_core::needs_you::NeedsYouItem::Decision { mission_id, .. } if mission_id == mission))) { return; }
-    crate::pages::close_all(s);
+    crate::pages::show(s, crate::pages::Page::Conversation);
     crate::peer_thread::open_mission_by_id(s, mission.to_owned(), tx);
 }
 
@@ -3035,7 +3027,7 @@ pub(super) fn import_team_from_image(tx: &mut Tx) {
                 s.team = Latest::default();
                 s.home.first_launch_done = true;
                 s.people_panel.error.clear();
-                if s.routines.open {
+                if crate::pages::is(s, crate::pages::Page::Routines) {
                     if let Ok(list) = crate::routines::list(&store) {
                         s.routines.file = list;
                     }
@@ -3046,8 +3038,8 @@ pub(super) fn import_team_from_image(tx: &mut Tx) {
         };
         let Some(notice) = notice else { return };
         // From Home, the Team screen is where the team, and this sentence, are (App.tsx:8034,8041).
-        if !s.people_panel.open || s.people_panel.memory_tab || s.people_panel.tab == 2 {
-            crate::pages::close_all(s);
+        if !crate::pages::is(s, crate::pages::Page::Team) || s.people_panel.memory_tab || s.people_panel.tab == 2 {
+            crate::pages::show(s, crate::pages::Page::Conversation);
             open_team(s);
         }
         s.people_panel.team_notice = Some(notice);
@@ -3118,7 +3110,7 @@ mod saved_rules_tests {
 
     fn draw(confirming: bool, count: usize) -> Vec<String> {
         let mut s = State::default();
-        s.people_panel.open = true;
+        crate::pages::show(&mut s, crate::pages::Page::Team);
         s.people_panel.tab = 2;
         s.people_panel.rules = sample_rules(count);
         s.people_panel.confirming_remove_all = confirming;
@@ -3288,7 +3280,7 @@ mod renderer_month_tests {
     use super::*;
     fn state(limit: Option<f64>) -> State {
         let mut s = State::default();
-        s.people_panel.open = true;
+        crate::pages::show(&mut s, crate::pages::Page::Team);
         s.people_panel.team = json!({"teammates":[{"teammateId":"tm_wren","name":"Wren","hue":"lime","role":"Code & Migrations","createdAt":"2026-09-01T00:00:00.000Z","monthlyLimitUsd":limit}],"missionOwners":{}});
         s
     }
@@ -3593,7 +3585,7 @@ mod memory_proposal_tests {
 
     fn memory_window_state(memories: Vec<Value>, mode: &str) -> State {
         let mut s = State::default();
-        s.people_panel.open = true;
+        crate::pages::show(&mut s, crate::pages::Page::Team);
         s.people_panel.tab = 1;
         s.people_panel.memory_tab = true;
         s.people_panel.memory_mode = mode.to_owned();
@@ -3965,7 +3957,7 @@ for line in sys.stdin:
         assert_eq!(flight.teammate_id, "tm_wren");
         assert_eq!(rt.state.teammates[rt.state.selected].id, "tm_wren");
         assert_eq!(flight.conversation_id, None, "tidy starts a fresh conversation");
-        assert!(!rt.state.people_panel.open);
+        assert!(!crate::pages::is(&rt.state, crate::pages::Page::Team));
 
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
         let proposal_id = loop {

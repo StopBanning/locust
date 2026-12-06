@@ -341,7 +341,7 @@ fn the_foot_is_cancel_then_the_primary_at_the_right_and_the_body_scrolls_between
     let l = look();
     let mut s = state(None);
     s.people_panel.fields[0] = field("Ada");
-    s.people_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Team);
     let mut rt = draw_screen(s, (1100.0, 700.0));
     let scrim = info(&rt, "team-dialog-scrim");
     assert!(same(scrim.fill, colour(&l, ".lc-scrim", "background")), "the scrim's dim");
@@ -555,7 +555,7 @@ fn own_browser_sign_ins_is_a_switch_that_writes_at_once() {
 fn the_team_screen_opens_the_dialog_over_itself() {
     // The call site: `people_panel::view` draws the dialog in the scrim over the screen, not in the screen's flow.
     let mut s = state(Some(wren()));
-    s.people_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Team);
     s.people_panel.form_open = false;
     let mut rt = draw_screen(s, (1100.0, 800.0));
     assert!(!has(&rt, "team-form"));

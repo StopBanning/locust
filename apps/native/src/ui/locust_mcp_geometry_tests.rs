@@ -12,7 +12,7 @@ fn the_setup_takes_the_css_reading_width_and_the_note_line_height() {
             let mut s = State::default();
             s.appearance = Some(dark);
             s.settings_panel.voice.platform = Some("linux");
-            s.settings_panel.open = true;
+            crate::pages::show(&mut s, crate::pages::Page::Settings);
             s.settings_panel.page = Some(SettingsPageId::App);
             s.settings_panel.door = Some(locust_core::door::State {
                 settings: locust_core::door::Settings { enabled: true, ..Default::default() },

@@ -9,7 +9,7 @@ const DELETE: &str = "trash-empty-action";
 
 fn fixture(dark: bool, smoothing: FontSmoothing, st: impl FnOnce(&mut State)) -> Runtime<State> {
     let mut state = State::default();
-    state.settings_panel.open = true;
+    crate::pages::show(&mut state, crate::pages::Page::Settings);
     state.settings_panel.page = Some(SettingsPageId::Privacy);
     st(&mut state);
     let mut fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);

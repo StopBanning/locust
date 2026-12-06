@@ -25,7 +25,7 @@ fn state(rows: Vec<ConversationRow>, prep: impl FnOnce(&mut State)) -> State {
     let mut s = State::default();
     s.teammates = vec![wren()];
     s.recent = rows;
-    s.home.board_open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Board);
     prep(&mut s);
     s
 }
@@ -142,7 +142,7 @@ fn pressing_a_card_opens_its_conversation_and_clears_its_dot() {
     rt.frame(0.0);
     assert_eq!(rt.state.opening_conversation.as_deref(), Some("ended"));
     assert!(!rt.state.home.to_look_at.contains("ended"));
-    assert!(!rt.state.home.board_open);
+    assert!(!crate::pages::is(&rt.state, crate::pages::Page::Board));
 }
 
 #[test]

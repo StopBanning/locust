@@ -12,7 +12,7 @@ fn kept(id: &str, text: &str) -> Value {
 }
 fn draw(prepare: impl FnOnce(&mut State)) -> Vec<String> {
     let mut s = State::default();
-    s.people_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Team);
     s.people_panel.tab = 1;
     s.people_panel.memory_tab = true;
     s.people_panel.memory_mode = "auto".into();
@@ -254,7 +254,7 @@ fn forget_everything_for_this_folder_asks_first_then_holds_what_it_forgot() {
     people::add_memory(&store, "Deploys go out on Thursdays.", None, "workspace", &ws, json!({"name": "you"}), "kept").unwrap();
     people::add_memory(&store, "Diffs, not prose.", None, "global", &ws, json!({"name": "you"}), "kept").unwrap();
     let mut s = State::default();
-    s.people_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Team);
     s.people_panel.tab = 1;
     s.people_panel.memory_tab = true;
     s.people_panel.memory_mode = "auto".into();

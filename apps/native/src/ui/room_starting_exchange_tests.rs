@@ -42,6 +42,7 @@ fn state_without_peer_links(starting: Option<RelayStarting>) -> State {
         posts: vec![post],
         tasks: Vec::new(),
     };
+    crate::pages::show(&mut s, crate::pages::Page::Rooms);
     s.rooms.active = RoomView::Room(room.room_id.clone());
     s.rooms.rooms = vec![room];
     for (mid, owner, at, text) in [

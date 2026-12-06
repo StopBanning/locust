@@ -269,7 +269,7 @@ fn chat_more(s: &State, l: &crate::look::controls::Look) -> El {
             .w(10.0).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).a11y_hidden())
         .child(text("How it works").key("chat-apps-more-words").font(type_::LABEL).color(ink).group_color(hover))
         .on_press(move |s: &mut State| {
-            let mounted = s.settings_panel.open
+            let mounted = crate::pages::is(s, crate::pages::Page::Settings)
                 && crate::settings_panel::shown_page(s) == Some(crate::settings_pages::SettingsPageId::App);
             if mounted && s.chat_apps.press_generation == generation && s.settings_panel.folds.is_open(FOLD) == open {
                 s.settings_panel.folds.toggle(FOLD);
@@ -901,7 +901,7 @@ fn paired_steps(
 pub(super) fn scene(s: &mut State) {
     s.demo = true;
     s.appearance = Some(true);
-    s.settings_panel.open = true;
+    crate::pages::show(s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::App);
     s.chat_apps.discord = ChatAppSettings {
         connected: true,

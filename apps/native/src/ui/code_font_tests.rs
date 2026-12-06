@@ -21,7 +21,7 @@ fn window(store: &Store) -> rune::Runtime<State> {
     let mut state = State::default();
     state.data = Some(store.clone());
     state.settings_panel.settings = workspace_settings::load(store).unwrap();
-    state.settings_panel.open = true;
+    crate::pages::show(&mut state, crate::pages::Page::Settings);
     state.settings_panel.page = SettingsPageId::from_str("appearance");
     let code = workspace_settings::startup_code_font(Some(store));
     let (sans, mono) = crate::look::families_for(&code);

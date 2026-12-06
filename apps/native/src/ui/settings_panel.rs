@@ -24,12 +24,11 @@ use crate::workspace_settings::{
 /// Whether the App section (Chat apps) is the page on screen: its rows follow the app's state only while mounted
 /// (ChatAppRow.tsx:11-45 lives inside it).
 pub(super) fn app_section_mounted(s: &State) -> bool {
-    s.settings_panel.open && s.settings_panel.landed.0 == Some(SettingsPageId::App)
+    crate::pages::is(s, crate::pages::Page::Settings) && s.settings_panel.landed.0 == Some(SettingsPageId::App)
 }
 
 #[derive(Default)]
 pub(super) struct Panel {
-    pub open: bool,
     /// Tracks the lifetime of Settings itself, even if search temporarily shows no section.
     needs_unmount: bool,
     /// Which "How it works" folds are open, by key.
@@ -151,8 +150,7 @@ pub(super) fn read_login_item(s: &mut State) {
 }
 
 pub(super) fn open(s: &mut State) {
-    crate::room_screen::close(s);
-    s.settings_panel.open = true;
+    crate::pages::show(s, crate::pages::Page::Settings);
     s.settings_panel.needs_unmount = true;
     s.settings_panel.select = Default::default();
     forget_forms(s);
@@ -301,7 +299,7 @@ fn forget_forms(s: &mut State) {
 /// App.tsx:9761 unmounts Settings when the selected screen changes. Native's Escape and screen
 /// navigation already clear `open`; the next window tick forgets the local forms, not saved state.
 fn forget_closed_settings(s: &mut State) -> bool {
-    if s.settings_panel.open {
+    if crate::pages::is(s, crate::pages::Page::Settings) {
         s.settings_panel.needs_unmount = true;
         return false;
     }
@@ -1346,7 +1344,7 @@ pub(super) fn shown_page(s: &State) -> Option<SettingsPageId> {
 /// (`cover_watch`). Off screen it starts again from Idle, as the component does when it mounts.
 pub(super) fn tick_face_legend(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     use locust_core::face_legend::LegendClock;
-    if !(s.settings_panel.open && shown_page(s) == Some(SettingsPageId::Appearance)) {
+    if !(crate::pages::is(s, crate::pages::Page::Settings) && shown_page(s) == Some(SettingsPageId::Appearance)) {
         s.settings_panel.face_legend = LegendClock::default();
         return false;
     }
@@ -1418,7 +1416,7 @@ fn face_legend(s: &State, l: &crate::look::controls::Look, first: bool) -> El {
 
 /// Recheck the destination and filter at press time. A queued click from the old pane must not edit the new one.
 fn appearance_active(s: &State) -> bool {
-    s.settings_panel.open && shown_page(s) == Some(SettingsPageId::Appearance)
+    crate::pages::is(s, crate::pages::Page::Settings) && shown_page(s) == Some(SettingsPageId::Appearance)
 }
 
 /// Every row is drawn whatever was searched for (Screens.tsx:3067–3475), so a press stands while Appearance is shown.
@@ -1741,7 +1739,7 @@ enum RelayChange {
 }
 
 fn change_relay(s: &mut State, change: RelayChange, drawn_root: Option<&std::path::Path>) {
-    if !s.settings_panel.open || shown_page(s) != Some(SettingsPageId::Relay)
+    if !crate::pages::is(s, crate::pages::Page::Settings) || shown_page(s) != Some(SettingsPageId::Relay)
         || s.data.as_ref().map(|store| store.root()) != drawn_root
     {
         return;
@@ -1880,7 +1878,7 @@ fn between_teammates(s: &State, p: &Palette) -> El {
                 .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).a11y_hidden())
             .child(text(crate::settings_pages::HOW_IT_WORKS).font(type_::LABEL).color(ink).group_color(hover))
             .on_press(move |s: &mut State| {
-                if s.settings_panel.open && shown_page(s) == Some(SettingsPageId::Relay)
+                if crate::pages::is(s, crate::pages::Page::Settings) && shown_page(s) == Some(SettingsPageId::Relay)
                     && s.settings_panel.folds.is_open(FOLD) == open
                 {
                     s.settings_panel.folds.toggle(FOLD);
@@ -2204,7 +2202,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             .hover_group().hover(l.c(if selected { "bg-selected" } else { "bg-raised-2" })).child(label_row)
             .on_press_tx(move |s: &mut State, tx| {
                 let query = s.settings_panel.search.text.trim();
-                if s.settings_panel.open && (query.is_empty() || settings_pages::page_matches(settings_pages::page_by_id(id), query)) {
+                if crate::pages::is(s, crate::pages::Page::Settings) && (query.is_empty() || settings_pages::page_matches(settings_pages::page_by_id(id), query)) {
                     s.settings_panel.select = Default::default();
                     s.settings_panel.page = Some(id);
                     land(s, tx);
@@ -2274,8 +2272,8 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
 pub(super) fn scene(s: &mut State) {
     team_scene(s);
     s.appearance = Some(true);
+    crate::pages::show(s, crate::pages::Page::Settings);
     s.settings_panel = Panel {
-        open: true,
         page: Some(SettingsPageId::Appearance),
         theme: ThemeChoice::Dark,
         data_folder: "/Users/locust/Library/Application Support/Locust-native".into(),
@@ -2561,7 +2559,7 @@ mod tests {
     fn scene_opens_appearance() {
         let mut s = State::default();
         scene(&mut s);
-        assert!(s.settings_panel.open);
+        assert!(crate::pages::is(&s, crate::pages::Page::Settings));
         assert_eq!(s.settings_panel.page, Some(SettingsPageId::Appearance));
     }
 
@@ -2899,7 +2897,7 @@ mod voice_call_disclosure_tests {
         assert!(network.contains("**A voice call.**"));
 
         let mut state = State::default();
-        state.settings_panel.open = true;
+        crate::pages::show(&mut state, crate::pages::Page::Settings);
         state.settings_panel.page = Some(SettingsPageId::Privacy);
         let mut rt = Runtime::new(
             state,

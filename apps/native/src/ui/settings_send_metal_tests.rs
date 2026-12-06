@@ -47,7 +47,7 @@ fn draw(s: &State, _: &mut Cx<State>) -> El {
 fn window(fixture: &Fixture, smoothing: rune::FontSmoothing) -> Runtime<State> {
     let mut s = State::default();
     s.appearance = Some(true);
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(SettingsPageId::Appearance);
     s.settings_panel.theme = ThemeChoice::Dark;
     s.data = Some(fixture.store());

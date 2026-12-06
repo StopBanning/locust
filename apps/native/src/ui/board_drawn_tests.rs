@@ -21,7 +21,7 @@ fn board(rows: Vec<ConversationRow>, prep: impl FnOnce(&mut State)) -> (Vec<Stri
     let mut s = State::default();
     s.teammates = vec![wren()];
     s.recent = rows;
-    s.home.board_open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Board);
     prep(&mut s);
     let mut rt = rune::Runtime::new(s, |s, _| board_view(s, &Palette::new(true)), (1200.0, 3000.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);

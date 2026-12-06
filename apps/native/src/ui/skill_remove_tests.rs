@@ -32,7 +32,7 @@ fn page() -> (Temp, std::path::PathBuf, rune::Runtime<State>) {
     reload(&mut s);
     s.browser.initialized = true;
     s.skills_from_github.remove_clock = Some(std::time::Instant::now());
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Teammates);
     let mut rt = rune::Runtime::new(s, crate::view, (1400.0, 6000.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
@@ -109,7 +109,7 @@ fn skill_remove_escape_disarms_without_closing_settings() {
     click(&mut rt, REMOVE);
     rt.key(KeyEvent::from(Key::Escape));
     rt.frame(0.0);
-    assert!(rt.state.settings_panel.open, "the button took Escape rather than closing Settings");
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Settings), "the button took Escape rather than closing Settings");
     assert!(!words(&rt).contains("Remove 1 skill?"), "the question is put away");
     clock(&mut rt, 400);
     click(&mut rt, REMOVE);
@@ -120,7 +120,7 @@ fn skill_remove_escape_disarms_without_closing_settings() {
 fn skill_remove_is_unarmed_when_settings_is_reopened() {
     let (_dir, file, mut rt) = page();
     click(&mut rt, REMOVE);
-    rt.update(|s, _| s.settings_panel.open = false);
+    rt.update(|s, _| if crate::pages::is(s, crate::pages::Page::Settings) { crate::pages::show(s, crate::pages::Page::Conversation) });
     rt.frame(0.0);
     assert!(rt.find(REMOVE).is_none(), "the button has unmounted");
     rt.update(|s, _| {

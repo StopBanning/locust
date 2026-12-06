@@ -188,6 +188,7 @@ type Strip = Runtime<State>;
 fn strip_of(store: &locust_core::store::Store, cmp: Compare, smoothing: rune::FontSmoothing) -> Strip {
     let mut s = State::default();
     s.data = Some(store.clone());
+    crate::pages::show(&mut s, crate::pages::Page::Compare);
     s.compare.active_id = Some(cmp.compare_id.clone());
     s.compare.compares = vec![cmp];
     let mut rt = Runtime::with_text(
@@ -212,6 +213,7 @@ fn the_compare_page_offers_the_kept_instructions_without_saving_them() {
     let cmp = tune("opencode", "opencode/example-free", edit("Check your work."), edit("Name assumptions."), CompareSlotId::B);
     let mut s = State::default();
     s.data = Some(store.clone());
+    crate::pages::show(&mut s, crate::pages::Page::Compare);
     s.compare.active_id = Some(cmp.compare_id.clone());
     s.compare.compares = vec![cmp];
     let mut rt = Runtime::with_text(

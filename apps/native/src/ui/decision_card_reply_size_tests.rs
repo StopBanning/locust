@@ -59,7 +59,7 @@ fn is_what_the_card_and_the_bubble_are_set_in() {
 fn settings_window(store: Option<locust_core::store::Store>) -> rune::Runtime<State> {
     let mut s = State::default();
     s.data = store;
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Appearance);
     let mut rt = rune::Runtime::new(s, |s, _| crate::settings_panel::view(s, &Palette::new(true)), (1200.0, 4000.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);

@@ -39,8 +39,8 @@ fn panel(diff: &str, dark: bool, reply_size: &str) -> rune::Runtime<State> {
     let mut s = State::default();
     s.appearance = Some(dark);
     s.settings_panel.settings.reply_size = reply_size.to_owned();
+    crate::pages::show(&mut s, crate::pages::Page::Changes);
     s.changes = Panel {
-        open: true,
         diff: Some(Ok(changes::Folder {
             showing: "all".into(),
             files: changes::parse(diff),

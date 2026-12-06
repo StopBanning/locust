@@ -48,6 +48,7 @@ fn screen(mode: Option<&str>, folder: bool, lines: &[(CompareSlotId, &str)]) -> 
     for (id, line) in lines {
         s.compare.changes_lines.insert(("cmp_edit".into(), *id), (*line).into());
     }
+    crate::pages::show(&mut s, crate::pages::Page::Compare);
     s.compare.active_id = Some("cmp_edit".into());
     s.compare.loaded = true;
     let mut rt = Runtime::new(s, |s: &State, _: &mut Cx<State>| view(s, &Palette::new(true)), (1400.0, 2400.0), Env::new(true, 1.0));

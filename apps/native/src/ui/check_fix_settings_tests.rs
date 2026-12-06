@@ -16,7 +16,7 @@ fn page(saved: &str, fix_tries: Option<u32>) -> Vec<ElementInfo> {
     if let Some(tries) = fix_tries {
         s.settings_panel.settings.check_fixes.insert(ws, tries);
     }
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(SettingsPageId::Workspace);
     let view = |s: &State, _: &mut Cx<State>| super::view(s, &Palette::new(true));
     let mut rt = Runtime::new(s, view, (1200.0, 4000.0), Env::new(true, 1.0));
@@ -61,7 +61,7 @@ fn cannot_be_turned_on_before_there_is_a_check_to_run() {
     // And pressing it changes nothing.
     let mut s = State::default();
     s.home.folder_path = Some(FOLDER.into());
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(SettingsPageId::Workspace);
     let view = |s: &State, _: &mut Cx<State>| super::view(s, &Palette::new(true));
     let mut rt = Runtime::new(s, view, (1200.0, 4000.0), Env::new(true, 1.0));

@@ -4,8 +4,8 @@ use rune::{Env, Runtime};
 #[test]
 fn changes_files_button_shows_selected_fill_only_when_file_tree_is_open() {
     let mut s = State::default();
+    crate::pages::show(&mut s, crate::pages::Page::Changes);
     s.changes = Panel {
-        open: true,
         files: true,
         diff: Some(Ok(changes::Folder {
             base: "main".into(),

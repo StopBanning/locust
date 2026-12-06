@@ -117,6 +117,7 @@ fn a_benchmark_run_again_draws_its_score_chart_with_the_leader() {
     let mut s = State::default();
     s.demo = true;
     s.compare.compares = vec![comparison("cmp_origin", vec!["cmp_rerun".into()], None), comparison("cmp_rerun", vec![], Some("cmp_origin".into()))];
+    crate::pages::show(&mut s, crate::pages::Page::Compare);
     s.compare.active_id = Some("cmp_origin".into());
     for id in ["cmp_origin", "cmp_rerun"] {
         s.compare.snapshots.insert(format!("{id}_a"), said("Merge sort is stable.", 30));

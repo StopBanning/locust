@@ -4,7 +4,7 @@ use rune::{Env, Key, KeyEvent, Runtime};
 
 fn window(page: SettingsPageId) -> Runtime<State> {
     let mut state = State::default();
-    state.settings_panel.open = true;
+    crate::pages::show(&mut state, crate::pages::Page::Settings);
     state.settings_panel.page = Some(page);
     state.settings_panel.landed = (Some(page), None);
     let mut rt = Runtime::new(state, |s, cx| view(s, &Palette::new(cx.system_dark())),
@@ -74,7 +74,7 @@ fn leaving_general_or_closing_settings_clears_its_unsubmitted_chat_setup() {
             rt.update(|s, tx| { super::sync_code_font(s, tx); }); // the normal tick while Settings is open
             rt.update(|s, tx| {
                 assert!(crate::on_key(s, &KeyEvent::from(Key::Escape), tx));
-                assert!(!s.settings_panel.open);
+                assert!(!crate::pages::is(s, crate::pages::Page::Settings));
                 assert!(super::sync_code_font(s, tx), "leaving Settings unmounts its local forms");
             });
             rt.frame(0.02);

@@ -113,7 +113,7 @@ fn the_old_undo_target_cannot_restore_files_after_the_confirmation_or_folder_cha
         s.changes.folder = PathBuf::from("/no-such-locust-window-undo-fixture");
         let mut rt = draw(s);
         match change {
-            "close" => rt.state.changes.open = false,
+            "close" => if crate::pages::is(&rt.state, crate::pages::Page::Changes) { crate::pages::show(&mut rt.state, crate::pages::Page::Conversation) },
             "folder" => rt.state.changes.folder = PathBuf::from("/another-no-such-locust-window-undo-fixture"),
             _ => rt.state.changes.asking = None,
         }
@@ -145,7 +145,7 @@ fn the_changes_route_mounts_the_file_rail_and_the_diff_in_the_application_window
     let mut s = panel();
     crate::scenes::team_scene(&mut s);
     s.appearance = Some(true);
-    s.changes.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Changes);
     s.changes.files = true;
     s.browser.initialized = true;
     let mut rt = rune::Runtime::new(s, crate::view, (1215.0, 800.0), rune::Env::new(true, 1.0));

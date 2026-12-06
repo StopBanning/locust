@@ -11,12 +11,12 @@ pub(super) struct Question {
 }
 
 fn target(s: &State) -> Option<(String, String)> {
-    let (mate, conversation) = selected_conversation(s)?;
-    if conversation.conversation_id.is_some() {
+    let target = composer_target(s)?;
+    if target.conversation_id().is_some() {
         return None;
     }
     Some((
-        mate.id.clone(),
+        target.teammate.id.clone(),
         s.home.folder_path.as_ref()?.clone(),
     ))
 }

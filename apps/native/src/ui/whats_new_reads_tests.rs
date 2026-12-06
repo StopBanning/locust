@@ -14,7 +14,7 @@ fn window(s: State) -> Runtime<State> {
 /// Settings open on What's new, holding these notes (or none read yet).
 fn whats_new(notes: Option<&str>) -> Runtime<State> {
     let mut s = State::default();
-    s.settings_panel.open = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::WhatsNew);
     if let Some(notes) = notes {
         s.home.changelog = changelog::entries(notes);

@@ -19,11 +19,8 @@ use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
 pub(super) struct Panel {
-    pub home_open: bool,
-    pub board_open: bool,
     /// The Board narrowed to one teammate's conversations (the rail card's "All of Scout's conversations").
     pub board_teammate: Option<String>,
-    pub boot_open: bool,
     pub splash_open: bool,
     pub folder_path: Option<String>,
     pub folder_invented: bool,
@@ -147,16 +144,13 @@ fn primary(label: impl Into<String>, p: &Palette) -> El {
 }
 
 pub(super) fn open_home(s: &mut State) {
-    crate::pages::close_all(s);
     // Electron's Home press deselects the teammate and the shown conversation (App.tsx onHome: setSelectedTeammateId and
     // setShownKey to undefined), so Home's message box starts a new conversation. Leaving the conversation open behind
     // Home sent a message typed there into it as a follow-up (Colin, 4 Dec: it went to an old lane's conversation).
     if s.flight.is_none() {
         fresh_conversation(s);
     }
-    s.home.home_open = true;
-    s.home.board_open = false;
-    s.home.boot_open = false;
+    crate::pages::show(s, crate::pages::Page::Home);
     sync_board_asks(s);
     refresh_away(s);
     refresh_changelog(s);
@@ -169,19 +163,13 @@ pub(super) fn open_home(s: &mut State) {
 }
 
 pub(super) fn open_board(s: &mut State) {
-    crate::pages::close_all(s);
     s.home.board_teammate = None;
-    s.home.board_open = true;
-    s.home.home_open = false;
-    s.home.boot_open = false;
+    crate::pages::show(s, crate::pages::Page::Board);
     sync_board_asks(s);
 }
 
 pub(super) fn open_boot(s: &mut State) {
-    crate::pages::close_all(s);
-    s.home.boot_open = true;
-    s.home.home_open = false;
-    s.home.board_open = false;
+    crate::pages::show(s, crate::pages::Page::Boot);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -352,9 +340,7 @@ fn answer_board(s: &mut State, approval_id: &str, approve: bool) {
 }
 
 fn workroom_visible(s: &State) -> bool {
-    !(s.home.home_open || s.home.board_open || s.home.boot_open
-        || s.people_panel.open || s.settings_panel.open || s.routines.open || s.changes.open
-        || s.compare.active_id.is_some() || s.benchmarks_open || s.rooms.active != crate::room_screen::RoomView::None)
+    matches!(crate::page_shown(s), crate::pages::Page::Conversation | crate::pages::Page::Missions)
 }
 
 /// Like App.tsx's screen effect: returning to the workroom clears that teammate's roster mark.
@@ -438,9 +424,15 @@ pub(super) fn opened(s: &mut State, id: &str) {
     if seen {
         save_unseen(s);
     }
-    s.home.home_open = false;
-    s.home.board_open = false;
-    s.home.boot_open = false;
+    if crate::pages::is(s, crate::pages::Page::Home) {
+        crate::pages::show(s, crate::pages::Page::Conversation);
+    }
+    if crate::pages::is(s, crate::pages::Page::Board) {
+        crate::pages::show(s, crate::pages::Page::Conversation);
+    }
+    if crate::pages::is(s, crate::pages::Page::Boot) {
+        crate::pages::show(s, crate::pages::Page::Conversation);
+    }
 }
 
 pub(super) fn save_attention(s: &mut State) {
@@ -484,7 +476,9 @@ fn compare_starter(s: &mut State, prompt: &str, changes: bool) {
         s.compare.model_menu = Some(0);
     }
     s.draft = TextEdit::new(prompt);
-    s.home.home_open = false;
+    if crate::pages::is(s, crate::pages::Page::Home) {
+        crate::pages::show(s, crate::pages::Page::Conversation);
+    }
 }
 
 fn apply_starter(s: &mut State, starter_id: &str, prompt: &str, mode: Option<&str>) {
@@ -519,7 +513,9 @@ fn apply_starter(s: &mut State, starter_id: &str, prompt: &str, mode: Option<&st
     };
     maybe_switch_named_folder(s, prompt);
     s.draft = TextEdit::new(prompt);
-    s.home.home_open = false;
+    if crate::pages::is(s, crate::pages::Page::Home) {
+        crate::pages::show(s, crate::pages::Page::Conversation);
+    }
 }
 
 /// When the composer sends from Home, switch to a project the message names.
@@ -738,7 +734,7 @@ fn cover_pointer(s: &mut State, pointer: Option<rune::PointerEvent>, tx: &mut Tx
 pub(super) fn poll_cover(s: &mut State, tx: &mut Tx) -> bool {
     use locust_core::home_cover::{DOZE_AFTER_MS, LightingPlan, hopper_wakes};
 
-    if !s.home.home_open || s.home.boot_open || s.home.board_open || !cover_ready(s) {
+    if !crate::pages::is(s, crate::pages::Page::Home) || crate::pages::is(s, crate::pages::Page::Boot) || crate::pages::is(s, crate::pages::Page::Board) || !cover_ready(s) {
         return false;
     }
     let now = cover_now();
@@ -1435,7 +1431,9 @@ fn home_team(s: &State, l: &crate::look::controls::Look, p: &Palette) -> El {
         .child(rune::spacer())
         .child(chip_button(l, &format!("+  {NEW_TEAMMATE}")).key("home-new-teammate").on_press(|s: &mut State| {
             crate::people_panel::open(s);
-            s.home.home_open = false;
+            if crate::pages::is(s, crate::pages::Page::Home) {
+                crate::pages::show(s, crate::pages::Page::Conversation);
+            }
         }));
     // `.lc-hometeam__grid`: `repeat(3, minmax(0, 1fr))` with a `--lc-space-3` gap; one column at 600px of section or
     // less (`@container (max-width: 600px)`). The section is the column the cover's card spans.
@@ -1713,7 +1711,7 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
             .child(rune::spacer())
             .child(
                 crate::look::controls::head_icon(&crate::look::icons::CLOSE, "Close Home", "Close")
-                    .on_press(|s: &mut State| s.home.home_open = false)
+                    .on_press(|s: &mut State| if crate::pages::is(s, crate::pages::Page::Home) { crate::pages::show(s, crate::pages::Page::Conversation) })
                     .build(l.k),
             )
             .key("home-close-row"),
@@ -1835,7 +1833,9 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
                         }
                         list.child(entry.on_press(move |s: &mut State| {
                             s.opening_conversation = Some(mission_id.clone());
-                            s.home.home_open = false;
+                            if crate::pages::is(s, crate::pages::Page::Home) {
+                                crate::pages::show(s, crate::pages::Page::Conversation);
+                            }
                         }))
                     };
                     for item in summary.failed.iter().take(AWAY_SHOWN) {
@@ -1852,7 +1852,9 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
                                 .help(format!("{}: due {}, Locust was closed", item.name, away::when_label(&item.due_at, now_ms)))
                                 .on_press(|s: &mut State| {
                                     crate::routines_panel::open(s);
-                                    s.home.home_open = false;
+                                    if crate::pages::is(s, crate::pages::Page::Home) {
+                                        crate::pages::show(s, crate::pages::Page::Conversation);
+                                    }
                                 }),
                         );
                     }
@@ -1902,7 +1904,9 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
                     }))
                     .child(crate::look::controls::ghost_button(&l, &format!("+  {NEW_TEAMMATE}")).key("home-templates-new-teammate").on_press(|s: &mut State| {
                         crate::people_panel::open(s);
-                        s.home.home_open = false;
+                        if crate::pages::is(s, crate::pages::Page::Home) {
+                            crate::pages::show(s, crate::pages::Page::Conversation);
+                        }
                     })),
             );
         for template in &TEAM_TEMPLATES {
@@ -1961,7 +1965,9 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
             crate::look::controls::composer_chip(&l, None, START_FROM_ISSUE, false)
                 .key("home-start-from-issue")
                 .on_press(|s: &mut State| {
-                    s.home.home_open = false;
+                    if crate::pages::is(s, crate::pages::Page::Home) {
+                        crate::pages::show(s, crate::pages::Page::Conversation);
+                    }
                     crate::issue_list::open_list(s);
                 }),
         );
@@ -2286,7 +2292,9 @@ fn board_card(
         if s.home.to_look_at.remove(&open_id) {
             save_unseen(s);
         }
-        s.home.board_open = false;
+        if crate::pages::is(s, crate::pages::Page::Board) {
+            crate::pages::show(s, crate::pages::Page::Conversation);
+        }
     });
     let Some(ask) = ask else { return conv };
     let state = if ask.command.is_some() { WANTS_TO_RUN.into() } else { state_line };
@@ -2322,7 +2330,9 @@ fn board_card(
         let open_id = mission_id.clone();
         wait = wait.child(button(label, p).on_press(move |s: &mut State| {
             s.opening_conversation = Some(open_id.clone());
-            s.home.board_open = false;
+            if crate::pages::is(s, crate::pages::Page::Board) {
+                crate::pages::show(s, crate::pages::Page::Conversation);
+            }
         }));
     }
     col().w_full().gap(8.0).child(conv).child(wait)
@@ -2551,8 +2561,8 @@ fn close_whats_new(s: &mut State) {
 pub(super) fn home_scene(s: &mut State) {
     team_scene(s);
     s.appearance = Some(true);
+    crate::pages::show(s, crate::pages::Page::Home);
     s.home = Panel {
-        home_open: true,
         current_version: "0.1.0".into(),
         seen_version: Some("0.0.1".into()),
         changelog: changelog::entries(changelog::NATIVE_CHANGELOG),
@@ -2572,6 +2582,13 @@ pub(super) fn home_scene(s: &mut State) {
     s.home.splash_open = !s.home.splash_entries.is_empty();
 }
 
+pub(super) fn home_reference_scene(s: &mut State) {
+    team_scene(s);
+    s.teammates[s.selected].runs_in = "accept-edits".into();
+    crate::scenes::seed_picture_agents(s);
+    crate::pages::show(s, crate::pages::Page::Home);
+}
+
 pub(super) fn home_light_scene(s: &mut State) {
     home_scene(s);
     s.appearance = Some(false);
@@ -2580,8 +2597,7 @@ pub(super) fn home_light_scene(s: &mut State) {
 pub(super) fn board_scene(s: &mut State) {
     team_scene(s);
     s.appearance = Some(true);
-    s.home.board_open = true;
-    s.home.home_open = false;
+    crate::pages::show(s, crate::pages::Page::Board);
     // Demo board rows.
     s.recent = vec![
         ConversationRow {
@@ -2740,7 +2756,7 @@ pub(super) fn whatsnew_scene(s: &mut State) {
     s.home.changelog = changelog::entries(&notes);
     s.home.changelog_shown = changelog::WHATS_NEW_PAGE;
     // Settings shell only: the scene is a synthetic value and needs no data reads.
-    s.settings_panel.open = true;
+    crate::pages::show(s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::WhatsNew);
     s.home.seen_version = Some("0.0.1".into());
     s.home.current_version = "0.1.0".into();
@@ -2768,12 +2784,12 @@ mod tests {
     fn scenes_open_expected_surfaces() {
         let mut s = State::default();
         home_scene(&mut s);
-        assert!(s.home.home_open);
+        assert!(crate::pages::is(&s, crate::pages::Page::Home));
         board_scene(&mut s);
-        assert!(s.home.board_open);
+        assert!(crate::pages::is(&s, crate::pages::Page::Board));
         assert!(s.home.asks.contains_key("m_ask"));
         boot_scene(&mut s);
-        assert!(s.home.boot_open);
+        assert!(crate::pages::is(&s, crate::pages::Page::Boot));
         assert!(s.home.boot_view.is_some());
         whatsnew_scene(&mut s);
         assert!(s.home.splash_open);
@@ -2918,7 +2934,7 @@ mod finish_review_tests {
         s.recent = next;
         opened(&mut s, "m_live");
         assert!(s.home.to_look_at.is_empty());
-        assert!(!s.home.board_open);
+        assert!(!crate::pages::is(&s, crate::pages::Page::Board));
     }
 }
 
@@ -3166,7 +3182,7 @@ mod home_issue_starter_tests {
     fn offers_start_from_an_issue_on_home_only_when_the_folder_has_issues_to_read() {
         let make_state = |ready: bool| {
             let mut s = State::default();
-            s.home.home_open = true;
+            crate::pages::show(&mut s, crate::pages::Page::Home);
             s.teammates = vec![locust_core::engine::Teammate {
                 id: "tm_wren".into(),
                 name: "Wren".into(),
@@ -3209,7 +3225,7 @@ mod home_issue_starter_tests {
         rt_present.pointer_down(x, y);
         rt_present.pointer_up(x, y);
         rt_present.frame(0.0);
-        assert!(!rt_present.state.home.home_open);
+        assert!(!crate::pages::is(&rt_present.state, crate::pages::Page::Home));
         // The press was this chip's own, not a starter's beside it: no prompt was put in the box, no compare opened.
         assert!(rt_present.state.draft.text.is_empty(), "the issue chip puts nothing in the message box");
         assert!(rt_present.state.compare.picks.is_empty(), "and opens no comparison");
@@ -3219,17 +3235,17 @@ mod home_issue_starter_tests {
     #[test]
     fn opening_the_board_closes_home() {
         let mut s = State::default();
-        s.home.home_open = true;
+        crate::pages::show(&mut s, crate::pages::Page::Home);
         open_board(&mut s);
-        assert!(s.home.board_open, "the Board is open");
-        assert!(!s.home.home_open, "and Home is not drawn over it");
+        assert!(crate::pages::is(&s, crate::pages::Page::Board), "the Board is open");
+        assert!(!crate::pages::is(&s, crate::pages::Page::Home), "and Home is not drawn over it");
     }
 
     #[test]
     fn board_request_command_uses_the_code_face() {
         DRAWN_BOARD_COMMAND.with(|f| f.set(None));
         let mut s = State::default();
-        s.home.board_open = true;
+        crate::pages::show(&mut s, crate::pages::Page::Board);
         s.recent = vec![ConversationRow {
             id: "m_cmd".into(),
             teammate: String::new(),

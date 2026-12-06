@@ -193,6 +193,7 @@ impl ModelCatalogues {
 }
 
 pub(super) struct State {
+    pub(super) page: crate::pages::Page,
     pub(super) window_fallback: crate::window_fallback::Boundary,
     pub(super) scout: crate::scout_cards::Panel,
     pub(super) background_runs: crate::background_runs::Panel,
@@ -339,6 +340,8 @@ pub(super) struct State {
     /// A tracker status in a reply being changed: its strip of other statuses is open (reply_actions::StatusChange).
     pub(super) status_change: Option<crate::reply_actions::StatusChange>,
     pub(super) picks: HashMap<String, TurnPick>,
+    pub(super) page_picks: HashMap<(crate::pages::Page, String), TurnPick>,
+    pub(super) page_modes: HashMap<crate::pages::Page, String>,
     pub(super) models: ModelCatalogues,
     pub(super) limited_runtimes: HashMap<String, String>,
     pub(super) model_menu: Option<String>,
@@ -576,7 +579,6 @@ pub(super) struct State {
     pub(super) instructions_card: crate::instructions_card::InstructionsCardState,
     pub(super) tune_card: Option<crate::tune_teammate::TuneCardState>,
     pub(super) compare: crate::compare_view::CompareState,
-    pub(super) benchmarks_open: bool,
     pub(super) rooms: crate::room_screen::RoomsState,
     pub(super) workroom_messages: HashMap<String, locust_core::workroom::Message>,
     /// Handoffs heard from the workroom, held for their moment (`handoff_glances.rs`).
@@ -632,6 +634,7 @@ impl Default for State {
         Self {
             window_fallback: Default::default(),
             engine: None,
+            page: crate::pages::Page::Conversation,
             routines: crate::routines_panel::Panel::default(),
             people_panel: crate::people_panel::Panel::default(),
             missions: crate::missions_screen::Screen::default(),
@@ -733,6 +736,8 @@ impl Default for State {
             draft: TextEdit::new(""),
             status_change: None,
             picks: HashMap::new(),
+            page_picks: HashMap::new(),
+            page_modes: HashMap::new(),
             models: ModelCatalogues::default(),
             limited_runtimes: HashMap::new(),
             model_menu: None,
@@ -900,7 +905,6 @@ impl Default for State {
             instructions_card: crate::instructions_card::InstructionsCardState::default(),
             tune_card: None,
             compare: crate::compare_view::CompareState::default(),
-            benchmarks_open: false,
             rooms: crate::room_screen::RoomsState::new(),
             workroom_messages: HashMap::new(),
             handoff_glances: Default::default(),

@@ -137,7 +137,7 @@ fn save_as_routine_is_there_on_a_finished_conversation_with_turns_of_yours_in_it
         })
     };
     press(&mut rt, "row-menu-item-save-conversation-as-routine");
-    assert!(rt.state.routines.open, "the Routines screen opened");
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Routines), "the Routines screen opened");
     assert_eq!(rt.state.routines.steps.iter().map(|f| f.text.clone()).collect::<Vec<_>>(), ["Check the migration."]);
     assert_eq!(rt.state.routines.fields[0].text, "Check the migration.");
     assert_eq!(rt.state.routines.entry["teammateId"], "tm", "the conversation's own teammate runs it");

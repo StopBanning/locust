@@ -157,14 +157,11 @@ pub(super) fn view(
 
 /// What the next reply would go to and carry: the key the cached preview was composed for.
 fn preview_key(s: &State) -> Option<(String, String, String)> {
-    // Home is not the conversation left open behind it (Electron shows Home only with no run open).
-    if s.home.home_open {
-        return None;
-    }
-    let pane = s.ledger.as_ref()?;
-    let conversation = pane.conversation.conversation_id.clone()?;
-    let teammate = &pane.header;
-    let runtime = s.picks.get(&teammate.id).and_then(|pk| pk.runtime.clone()).or_else(|| teammate.runtime.clone()).unwrap_or_else(|| "codex".into());
+    let target = composer_target(s)?;
+    let pane = target.ledger?;
+    let conversation = target.conversation_id()?.to_owned();
+    let runtime = target.pick(s).and_then(|pk| pk.runtime.clone())
+        .or_else(|| target.teammate.runtime.clone()).unwrap_or_else(|| "codex".into());
     // Only a reply on another runtime has a handoff to preview: the same runtime reads nothing.
     if pane.snapshot.turn_metas.last().is_none_or(|meta| meta.runtime == runtime) {
         return None;
@@ -194,11 +191,10 @@ fn preview_line(s: &State) -> Option<String> {
 }
 
 pub(super) fn composer_omissions(s: &State, teammate: &Teammate, p: &Palette) -> Option<El> {
-    if s.home.home_open {
-        return None;
-    }
-    let tip_meta = s.ledger.as_ref()?.snapshot.turn_metas.last()?;
-    let pick = s.picks.get(&teammate.id);
+    let target = composer_target(s)?;
+    let pane = target.ledger?;
+    let tip_meta = pane.snapshot.turn_metas.last()?;
+    let pick = target.pick(s);
     let next_runtime = pick
         .and_then(|pk| pk.runtime.as_deref())
         .or(teammate.runtime.as_deref())
