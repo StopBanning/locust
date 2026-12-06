@@ -193,11 +193,18 @@ fn opening_every_pair_of_pages_shows_only_the_second() {
     for first in ALL {
         for second in ALL {
             let mut state = State::default();
+            crate::scenes::team_scene(&mut state);
+            state.conversations.get_mut("codec").unwrap().conversation_id = Some("conv".into());
             show(&mut state, first);
             assert_eq!(crate::page_shown(&state), first);
             show(&mut state, second);
             assert_eq!(crate::page_shown(&state), second, "{first:?} then {second:?}");
             assert_eq!(ALL.into_iter().filter(|&page| is(&state, page)).count(), 1);
+            assert_eq!(
+                crate::composer_target(&state).unwrap().conversation_id(),
+                (second == Page::Conversation).then_some("conv"),
+                "{first:?} then {second:?}"
+            );
         }
     }
 }
@@ -241,4 +248,86 @@ fn only_show_writes_the_main_page() {
     }
 
     check(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").as_path());
+}
+
+
+fn assert_new_composer_target(page: Page) {
+    let mut state = State::default();
+    crate::scenes::team_scene(&mut state);
+    state.selected = 2;
+    let mate = state.teammates[2].clone();
+    state.conversations.get_mut(&mate.id).unwrap().conversation_id = Some("old-chat".into());
+    state.picks.insert(mate.id.clone(), TurnPick {
+        model: "gemini-4-neon".into(), effort: Some("medium".into()), runtime: Some("cursor".into()), account: None,
+    });
+    state.composer_mode = Some("plan".into());
+    show(&mut state, page);
+    let target = crate::composer_target(&state).unwrap();
+    assert_eq!(target.teammate.id, "scout");
+    assert_eq!(target.conversation_id(), None);
+    assert!(target.ledger.is_none());
+    assert!(target.pick(&state).is_none());
+    assert_eq!(target.teammate.model.as_deref(), mate.model.as_deref());
+    assert_eq!(target.picked_mode(&state), None);
+    assert_eq!(crate::conversation_draft_key(&state).as_deref(), Some("pending:scout"));
+}
+
+// case: App.tsx onHome clears the shown conversation
+#[test]
+fn home_targets_a_new_chat() {
+    assert_new_composer_target(Page::Home);
+}
+
+// case: App.tsx screen board has no workroom composer
+#[test]
+fn board_targets_a_new_chat() {
+    assert_new_composer_target(Page::Board);
+}
+
+// case: App.tsx screen teammates has no workroom composer
+#[test]
+fn team_targets_a_new_chat() {
+    assert_new_composer_target(Page::Team);
+}
+
+// case: App.tsx screen missions has no workroom composer
+#[test]
+fn missions_targets_a_new_chat() {
+    assert_new_composer_target(Page::Missions);
+}
+
+// case: App.tsx RoomScreen has its own post box
+#[test]
+fn rooms_targets_a_new_chat() {
+    assert_new_composer_target(Page::Rooms);
+}
+
+// case: App.tsx CompareView uses the selected comparison
+#[test]
+fn compare_targets_a_new_chat() {
+    assert_new_composer_target(Page::Compare);
+}
+
+// case: App.tsx screen settings has no workroom composer
+#[test]
+fn settings_targets_a_new_chat() {
+    assert_new_composer_target(Page::Settings);
+}
+
+// case: App.tsx Changes panel has no separate conversation target
+#[test]
+fn changes_targets_a_new_chat() {
+    assert_new_composer_target(Page::Changes);
+}
+
+// case: App.tsx AutomationsScreen has no workroom composer
+#[test]
+fn routines_targets_a_new_chat() {
+    assert_new_composer_target(Page::Routines);
+}
+
+// case: App.tsx screen benchmarks has no workroom composer
+#[test]
+fn benchmarks_targets_a_new_chat() {
+    assert_new_composer_target(Page::Benchmarks);
 }

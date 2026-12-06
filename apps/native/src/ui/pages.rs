@@ -2,7 +2,7 @@
 
 use super::*;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Page {
     Changes,
     Routines,
@@ -25,7 +25,13 @@ pub(crate) fn show(s: &mut State, page: Page) {
     }
     crate::missions_screen::close(s);
     s.compare.active_id = None;
+    let previous_draft = conversation_draft_key(s);
     s.page = page;
+    let next_draft = conversation_draft_key(s);
+    if next_draft != previous_draft {
+        let fill = s.drafts.switch_page(previous_draft, next_draft, &s.draft.text);
+        s.draft.replace_text(fill);
+    }
 }
 
 pub(crate) fn is(s: &State, page: Page) -> bool {

@@ -67,11 +67,8 @@ fn epoch_ms() -> u64 {
 }
 
 pub(super) fn conversation_draft_key(s: &State) -> Option<String> {
-    let (teammate, conversation) = selected_conversation(s)?;
-    Some(composer::draft_key(
-        conversation.conversation_id.as_deref(),
-        &teammate.id,
-    ))
+    let target = composer_target(s)?;
+    Some(composer::draft_key(target.conversation_id(), &target.teammate.id))
 }
 
 pub(super) fn sync_draft_key(s: &mut State) {
@@ -83,10 +80,9 @@ pub(super) fn sync_draft_key(s: &mut State) {
 }
 
 pub(super) fn queue_key_now(s: &State) -> Option<String> {
-    let (_, conversation) = selected_conversation(s)?;
-    conversation
-        .conversation_id
-        .clone()
+    composer_target(s)?
+        .conversation_id()
+        .map(str::to_owned)
         .or_else(|| conversation_draft_key(s))
 }
 
@@ -98,9 +94,13 @@ pub(super) fn turn_running(s: &State) -> bool {
             .is_some_and(|p| p.snapshot.running || p.after_tip.is_some())
 }
 
+pub(super) fn composer_running(s: &State) -> bool {
+    page_shown(s) == pages::Page::Conversation && turn_running(s)
+}
+
 pub(super) fn working_name(s: &State) -> String {
-    selected_conversation(s)
-        .map(|(t, _)| t.name.clone())
+    composer_target(s)
+        .map(|target| target.teammate.name.clone())
         .unwrap_or_else(|| "this mission".into())
 }
 
@@ -210,13 +210,13 @@ pub(super) fn composer_placeholder(s: &State) -> String {
         return "Describe a task for Codex Cloud…".into();
     }
     if native_blocked(s)
-        && let Some((teammate, _)) = selected_conversation(s)
+        && let Some(target) = composer_target(s)
     {
-        return format!("{} runs in Locust for now", teammate.name);
+        return format!("{} runs in Locust for now", target.teammate.name);
     }
     // A conversation no teammate owns is nobody's: the box says "Write a message…", never the agent's name as if it
     // were a teammate's (App.tsx `teammateName={pickedTeammate?.name}`, undefined for such a conversation).
-    let teammate_name = selected_conversation(s).map(|(t, _)| t).filter(|t| t.id != LEDGER_TARGET).map(|t| t.name.as_str());
+    let teammate_name = composer_target(s).map(|target| target.teammate).filter(|t| t.id != LEDGER_TARGET).map(|t| t.name.as_str());
     let agents = s.settings_panel.agents.as_deref().unwrap_or(&[]);
     // Something else here can run, though the box does not point at it (`readyElsewhere`).
     let ready_elsewhere = agents
@@ -232,7 +232,7 @@ pub(super) fn composer_placeholder(s: &State) -> String {
     let gave_up = installed && s.settings_panel.agents_gave_up;
     let installed_silent = if gave_up { agents.iter().filter(|f| f.installed && !usable(f)).count() } else { 0 };
     composer::placeholder(composer::PlaceholderInput {
-        working_now: turn_running(s),
+        working_now: composer_running(s),
         working_name: &working_name(s),
         queued: queue_front(s).is_some(),
         route_can_run: s.route_can_run && !native_blocked(s),
@@ -288,7 +288,7 @@ pub(super) fn send_blocked_now(s: &State) -> Option<&'static str> {
         nothing_installed: s.nothing_installed,
         runtime_ready: selected_ready_now(s) && !native_blocked(s),
         route_can_run: s.route_can_run,
-        busy: s.team.is_pending() || s.opening_teammate.is_some(),
+        busy: s.team.is_pending() || (page_shown(s) == pages::Page::Conversation && s.opening_teammate.is_some()),
         empty: s.draft.text.trim().is_empty() && s.attached.is_empty(),
     })
 }
@@ -413,7 +413,7 @@ pub(super) fn run_slash_command(s: &mut State, command: &composer::SlashCommand)
     s.slash_at = 0;
     match &command.action {
         composer::SlashAction::Mode(mode) => {
-            s.composer_mode = Some((*mode).to_owned());
+            pick_composer_mode(s, (*mode).to_owned());
             s.draft.clear();
         }
         composer::SlashAction::Stop => {
@@ -712,22 +712,23 @@ pub(super) fn composer_input_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -
 /// Shift+Tab on the message box: the mode chip moves to the next mode this teammate's route can run (in the menu's
 /// order), Auto only while Settings' Auto switch is on. The mode a turn runs in is the chip's (`composer_mode`).
 pub(super) fn cycle_mode(s: &mut State) {
-    let Some(teammate) = s.teammates.get(s.selected) else { return };
-    let runtime = s
-        .picks
-        .get(&teammate.id)
-        .and_then(|p| p.runtime.clone())
-        .or_else(|| teammate.runtime.clone())
-        .unwrap_or_else(|| "codex".into());
-    let current = s.composer_mode.clone().unwrap_or_else(|| teammate.runs_in.clone());
+    let target = composer_target(s);
+    let Some(teammate) = target.as_ref().map(|target| target.teammate).or_else(|| s.teammates.get(s.selected))
+        else { return };
+    let runtime = composer_pick_for(s, &teammate.id)
+        .and_then(|pick| pick.runtime.as_deref())
+        .or(teammate.runtime.as_deref())
+        .unwrap_or("codex");
+    let current = target.as_ref().map(|target| target.mode(s, runtime))
+        .unwrap_or_else(|| composer_mode_for(s, page_shown(s)).unwrap_or(&teammate.runs_in).to_owned());
     let usable: Vec<&str> = locust_core::mode_facts::MODE_FACTS
         .iter()
         .map(|f| f.mode)
-        .filter(|mode| locust_core::mode_facts::runs_on(mode, &runtime))
+        .filter(|mode| locust_core::mode_facts::runs_on(mode, runtime))
         .collect();
     let auto_allowed = s.settings_panel.settings.auto_mode;
     if let Some(next) = composer::shift_tab_mode(&current, &usable, auto_allowed) {
-        s.composer_mode = Some(next);
+        pick_composer_mode(s, next);
     }
 }
 
@@ -776,7 +777,7 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
     if crate::cloud_tasks::send(s, &typed) {
         return;
     }
-    if turn_running(s) {
+    if composer_running(s) {
         // A queued message carries the parts pointed at too; they leave the box only once it is queued.
         let (queued, attached) = crate::page_points_ui::with_points(s, &typed, &s.attached);
         if queue_front(s).is_some() || !enqueue_follow_up(s, queued, attached) {
@@ -1085,3 +1086,25 @@ pub(super) fn discard_app_queued(s: &mut State, id: &str) -> bool {
 #[cfg(test)]
 #[path = "a_message_sent_while_it_works_tests.rs"]
 mod a_message_sent_while_it_works_tests;
+
+#[cfg(test)]
+mod page_draft_tests {
+    use super::*;
+
+    // case: App.tsx composerDraftKey distinguishes a shown conversation from the new box
+    #[test]
+    fn home_and_the_shown_conversation_keep_their_own_drafts() {
+        let mut s = State::default();
+        crate::scenes::team_scene(&mut s);
+        s.conversations.get_mut("codec").unwrap().conversation_id = Some("old-conversation".into());
+        s.draft.replace_text("A follow-up.");
+        pages::show(&mut s, pages::Page::Home);
+        assert_eq!(conversation_draft_key(&s).as_deref(), Some("pending:codec"));
+        assert_eq!(s.draft.text, "");
+        s.draft.replace_text("A new message.");
+        pages::show(&mut s, pages::Page::Conversation);
+        assert_eq!(s.draft.text, "A follow-up.");
+        pages::show(&mut s, pages::Page::Home);
+        assert_eq!(s.draft.text, "A new message.");
+    }
+}

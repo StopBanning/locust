@@ -340,6 +340,8 @@ pub(super) struct State {
     /// A tracker status in a reply being changed: its strip of other statuses is open (reply_actions::StatusChange).
     pub(super) status_change: Option<crate::reply_actions::StatusChange>,
     pub(super) picks: HashMap<String, TurnPick>,
+    pub(super) page_picks: HashMap<(crate::pages::Page, String), TurnPick>,
+    pub(super) page_modes: HashMap<crate::pages::Page, String>,
     pub(super) models: ModelCatalogues,
     pub(super) limited_runtimes: HashMap<String, String>,
     pub(super) model_menu: Option<String>,
@@ -734,6 +736,8 @@ impl Default for State {
             draft: TextEdit::new(""),
             status_change: None,
             picks: HashMap::new(),
+            page_picks: HashMap::new(),
+            page_modes: HashMap::new(),
             models: ModelCatalogues::default(),
             limited_runtimes: HashMap::new(),
             model_menu: None,

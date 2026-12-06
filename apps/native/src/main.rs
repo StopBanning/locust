@@ -1103,6 +1103,80 @@ fn selected_conversation(s: &State) -> Option<(&Teammate, &Conversation)> {
     Some((teammate, s.conversations.get(&teammate.id)?))
 }
 
+struct ComposerTarget<'a> {
+    teammate: &'a Teammate,
+    conversation: Option<&'a Conversation>,
+    ledger: Option<&'a LedgerPane>,
+    page: pages::Page,
+}
+
+impl<'a> ComposerTarget<'a> {
+    fn conversation_id(&self) -> Option<&'a str> {
+        self.conversation.and_then(|conversation| conversation.conversation_id.as_deref())
+    }
+
+    fn pick(&self, s: &'a State) -> Option<&'a TurnPick> {
+        composer_pick_for(s, &self.teammate.id)
+    }
+
+    fn picked_mode(&self, s: &'a State) -> Option<&'a str> {
+        composer_mode_for(s, self.page)
+    }
+
+    fn mode(&self, s: &'a State, runtime: &str) -> String {
+        let recorded = self.ledger
+            .filter(|pane| pane.header.id == self.teammate.id)
+            .and_then(|pane| pane.snapshot.turn_metas.last())
+            .and_then(|turn| turn.mode.as_deref());
+        locust_core::composer_mode::mode_shown(self.picked_mode(s), recorded, &self.teammate.runs_in, runtime)
+    }
+}
+
+fn composer_target(s: &State) -> Option<ComposerTarget<'_>> {
+    let page = page_shown(s);
+    if page == pages::Page::Conversation {
+        let (teammate, conversation) = selected_conversation(s)?;
+        Some(ComposerTarget { teammate, conversation: Some(conversation), ledger: s.ledger.as_ref(), page })
+    } else {
+        let teammate = s.teammates.get(s.selected)?;
+        Some(ComposerTarget { teammate, conversation: None, ledger: None, page })
+    }
+}
+
+fn composer_pick_for<'a>(s: &'a State, teammate: &str) -> Option<&'a TurnPick> {
+    if page_shown(s) == pages::Page::Conversation {
+        s.picks.get(teammate)
+    } else {
+        s.page_picks.get(&(page_shown(s), teammate.to_owned()))
+    }
+}
+
+fn composer_mode_for(s: &State, page: pages::Page) -> Option<&str> {
+    if page == pages::Page::Conversation {
+        s.composer_mode.as_deref()
+    } else {
+        s.page_modes.get(&page).map(String::as_str)
+    }
+}
+
+fn pick_composer_model(s: &mut State, teammate: &str, pick: TurnPick) {
+    let page = page_shown(s);
+    if page == pages::Page::Conversation {
+        s.picks.insert(teammate.to_owned(), pick);
+    } else {
+        s.page_picks.insert((page, teammate.to_owned()), pick);
+    }
+}
+
+fn pick_composer_mode(s: &mut State, mode: String) {
+    let page = page_shown(s);
+    if page == pages::Page::Conversation {
+        s.composer_mode = Some(mode);
+    } else {
+        s.page_modes.insert(page, mode);
+    }
+}
+
 fn can_send(s: &State) -> bool {
     if s.compare.composer_mode != compare_view::CompareComposerMode::Direct {
         return !s.demo
@@ -1114,13 +1188,13 @@ fn can_send(s: &State) -> bool {
             && s.compare.picks.len() >= locust_core::compare::MIN_COMPARE_SLOTS
             && !s.draft.text.trim().is_empty();
     }
+    let Some(target) = composer_target(s) else { return false };
     !s.demo
-        && (s.load_error.is_none() || s.ledger.is_some())
+        && (s.load_error.is_none() || target.ledger.is_some())
         && !s.team.is_pending()
         && s.flight.is_none()
-        && s.opening_teammate.is_none()
-        && !s.ledger.as_ref().is_some_and(|p| p.loading)
-        && selected_conversation(s).is_some()
+        && (target.conversation.is_none() || s.opening_teammate.is_none())
+        && !target.ledger.is_some_and(|pane| pane.loading)
         && !native_blocked(s)
         && composer_wiring::selected_ready_now(s)
         && s.route_can_run
@@ -1130,7 +1204,7 @@ fn can_send(s: &State) -> bool {
 
 fn can_queue(s: &State) -> bool {
     turn_running(s)
-        && selected_conversation(s).is_some()
+        && composer_target(s).is_some_and(|target| target.conversation.is_some())
         && queue_front(s).is_none()
         && !s.draft.text.trim().is_empty()
 }
@@ -1138,7 +1212,7 @@ fn can_queue(s: &State) -> bool {
 /// On the native engine, a teammate that is not a Codex one runs in Locust for now: nothing is sent.
 fn native_blocked(s: &State) -> bool {
     s.engine == Some(Kind::Native)
-        && selected_conversation(s).is_some_and(|(teammate, _)| !native::supported(teammate))
+        && composer_target(s).is_some_and(|target| !native::supported(target.teammate))
 }
 
 fn set_status(s: &mut State, id: &str, message: &str, ink: StatusTone) {
@@ -1177,17 +1251,35 @@ fn send(s: &mut State, _: &mut Tx) {
         compare_view::start_comparison(s);
         return;
     }
-    let Some((teammate, conversation)) = selected_conversation(s) else {
+    let Some(target) = composer_target(s) else {
         s.scout.pending_send_card_id = None;
         return;
     };
-    let teammate_id = teammate.id.clone();
-    // A message sent from Home starts a new conversation, however Home was reached (Electron: Home is drawn only with no
-    // run shown, App.tsx onHome / FirstLaunch). Done here, not by resetting the conversation, so the route picked and the
-    // files attached on Home go with it.
-    let on_home = crate::pages::is(s, crate::pages::Page::Home);
-    let conversation_id = if on_home { None } else { conversation.conversation_id.clone() };
-    let header = teammate.clone();
+    let header = target.teammate.clone();
+    let teammate_id = header.id.clone();
+    let conversation_id = target.conversation_id().map(str::to_owned);
+    let after_tip = target.ledger.map(|p| p.snapshot.tip.clone()).filter(|tip| !tip.is_empty());
+    let page = target.page;
+    let from_page = page != pages::Page::Conversation;
+    let crosses_runtimes = handoff_divider::crosses_runtimes(s);
+    let edit = target.ledger.and_then(|_| edit_message::for_send(s));
+    let picked_mode = target.picked_mode(s).map(str::to_owned);
+    let runtime = target.pick(s).and_then(|p| p.runtime.as_deref()).or(header.runtime.as_deref()).unwrap_or("codex");
+    let mode = locust_core::approval::Mode::parse(&target.mode(s, runtime));
+    let pick = if from_page {
+        s.page_picks.remove(&(page, teammate_id.clone()))
+    } else {
+        take_turn_pick(s, &teammate_id)
+    };
+    if from_page {
+        // The new flight will be observed in the workroom. Retire the old view before giving it the flight.
+        detach(s);
+        s.ledger = None;
+        s.edit.editing = None;
+        s.picks.remove(&teammate_id);
+        s.conversations.insert(teammate_id.clone(), Conversation::default());
+        s.composer_mode = picked_mode.clone();
+    }
     let comment_card = s.scout.pending_send_card_id.take().or_else(|| {
         s.scout
             .composer_card
@@ -1197,12 +1289,6 @@ fn send(s: &mut State, _: &mut Tx) {
     });
     s.scout.in_flight_comment_card =
         comment_card.map(|cid| (cid, teammate_id.clone(), conversation_id.clone()));
-    let after_tip = s
-        .ledger
-        .as_ref()
-        .filter(|_| !on_home)
-        .map(|p| p.snapshot.tip.clone())
-        .filter(|v| !v.is_empty());
     let message = terminal_panel::carry(s, s.draft.text.clone());
     // The notes on the changes go with this message, as one block after the person's words.
     let message = diff_notes_ui::take_into(s, message);
@@ -1216,7 +1302,7 @@ fn send(s: &mut State, _: &mut Tx) {
         message: Some(message.clone()),
     });
 
-    let window_send_id = (on_home && s.engine == Some(Kind::Native)).then(|| {
+    let window_send_id = (from_page && s.engine == Some(Kind::Native)).then(|| {
         format!("window_{}_{}", std::process::id(), locust_core::invariants::unique_nanos())
     });
     s.window_send_id = window_send_id.clone();
@@ -1226,32 +1312,18 @@ fn send(s: &mut State, _: &mut Tx) {
         s.ledger_job.cancel();
     }
     s.draft.clear();
-    // A message sent from Home opens its conversation (Electron: a started mission is the live run, which replaces
-    // FirstLaunch), so what happens to it is on screen, not behind Home.
-    if crate::pages::is(s, crate::pages::Page::Home) {
-        crate::pages::show(s, crate::pages::Page::Conversation);
+    if from_page {
+        pages::show(s, pages::Page::Conversation);
     }
     set_status(s, &teammate_id, "Sending…", StatusTone::Muted);
 
-    let crosses_runtimes = handoff_divider::crosses_runtimes(s);
-    let pick = take_turn_pick(s, &teammate_id);
     s.model_menu = None;
-    // On the native engine the turn runs here, in this process, not through the Electron door.
     let native_job = (s.engine == Some(Kind::Native)).then(|| flight_teammate(s, &teammate_id));
-    // The mode the mode chip shows, read with thread_view.rs's inputs (composer_mode.rs `mode_shown`): chosen here, else
-    // the open conversation's newest turn's, else the teammate's own, else App.tsx's first. Electron's send carries it.
-    let recorded = s.ledger.as_ref().filter(|p| !on_home && p.header.id == teammate_id).and_then(|p| p.snapshot.turn_metas.last()).and_then(|t| t.mode.as_deref());
-    let header = s.flight.as_ref().and_then(|f| f.header.as_ref());
-    let runtime = pick.as_ref().and_then(|p| p.runtime.as_deref()).or(header.and_then(|h| h.runtime.as_deref())).unwrap_or("codex");
-    let shown = locust_core::composer_mode::mode_shown(s.composer_mode.as_deref(), recorded, header.map_or("", |h| h.runs_in.as_str()), runtime);
-    let mode = locust_core::approval::Mode::parse(&shown);
     let references = reference_chips::ids(s);
     let left_out_by_you = std::mem::take(&mut s.left_out_by_you);
     let left_out_by_you = if crosses_runtimes { left_out_by_you } else { Vec::new() };
     // An earlier message being edited: the turn starts again from the one before it, after the files the person asked to
     // have put back are (off the window's thread, in this same job).
-    // An edit belongs to the conversation it was begun in, never to a new one from Home.
-    let edit = if on_home { None } else { edit_message::for_send(s) };
     let (rewind, put_back) = match edit {
         Some(edit_message::ForSend { rewind, put_back }) => (Some(rewind), put_back),
         None => (None, None),
@@ -1383,7 +1455,7 @@ fn native_thread_models(s: &State) -> Option<String> {
     {
         return None;
     }
-    let (teammate, _) = selected_conversation(s)?;
+    let teammate = composer_target(s)?.teammate;
     let runtime = teammate.runtime.as_deref()?;
     if s.models.contains_key(&teammate.id) {
         return None;
@@ -3200,7 +3272,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         pages::Page::Boot => home_panel::boot_view_ui(s, &p),
         pages::Page::Board => home_panel::board_view(s, &p),
         // With a conversation to send in, Home is drawn inside the thread column, above its message box.
-        pages::Page::Home if selected_conversation(s).is_some() => thread_view_with_layout(s, &p, Some(cx)),
+        pages::Page::Home if composer_target(s).is_some() => thread_view_with_layout(s, &p, Some(cx)),
         pages::Page::Home => home_panel::home_view(s, &p),
         pages::Page::Settings => settings_panel::view(s, &p),
         pages::Page::Team => people_panel::view(s, &p),

@@ -13,6 +13,15 @@ impl Drafts {
     /// Switch draft key. Returns the text that should fill the box.
     /// A `pending…` key that gains a real id keeps the in-box text (Electron).
     pub fn switch(&mut self, next: Option<String>, value_now: &str) -> String {
+        self.switch_key(next, value_now, true)
+    }
+
+    pub(crate) fn switch_page(&mut self, previous: Option<String>, next: Option<String>, value_now: &str) -> String {
+        self.current = previous;
+        self.switch_key(next, value_now, false)
+    }
+
+    fn switch_key(&mut self, next: Option<String>, value_now: &str, carry_pending: bool) -> String {
         let before = self.current.clone();
         if before.as_deref() == next.as_deref() {
             return value_now.to_owned();
@@ -24,7 +33,7 @@ impl Drafts {
                 self.map.insert(before.clone(), value_now.to_owned());
             }
             self.current = next.clone();
-            if before.starts_with("pending") {
+            if carry_pending && before.starts_with("pending") {
                 return value_now.to_owned();
             }
         } else {
