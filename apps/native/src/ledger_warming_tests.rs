@@ -1,0 +1,318 @@
+use super::*;
+use std::sync::mpsc;
+
+const AT: &str = "2026-12-06T15:30:00.000Z";
+const ASK: &str = "Read the opening fixture";
+const ANSWER: &str = "The first frame already has this answer.";
+
+// The real native Session has one engine store. The runner gives this child
+// a throwaway profile, so other tests never see a store chosen by this fixture.
+fn in_test_process(name: &str) -> bool {
+    const CHILD: &str = "LOCUST_WARM_LEDGER_TEST_CHILD";
+    if std::env::var_os(CHILD).is_some() { return true; }
+    let name = format!("ledger_warming::tests::{name}");
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &name, "--nocapture"])
+        .env(CHILD, "1")
+        .output()
+        .expect("start the isolated warm-ledger test");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && stdout.contains("1 passed"),
+        "{stdout}\n{}", String::from_utf8_lossy(&out.stderr));
+    false
+}
+
+struct Fixture {
+    root: PathBuf,
+    dir: PathBuf,
+    _engine: native::hooks::Guard,
+    state: State,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!("locust-warm-{}-{}", std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)));
+        let dir = root.join("electron/mission-ledger");
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = locust_core::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        let guard = native::hooks::install(store.clone(), None);
+        let mut state = State::default();
+        state.data = Some(store);
+        Self { root, dir, _engine: guard, state }
+    }
+
+    fn write(&self, id: &str) {
+        let header = serde_json::json!({"schemaVersion":27,"recordType":"mission.created","metadata":{
+            "missionId":id,"prompt":ASK,"runtime":"claude","model":"claude","createdAt":AT,"sandbox":"read-only"
+        }});
+        let row = |sequence, kind, payload: serde_json::Value| serde_json::json!({
+            "schemaVersion":27,"recordType":"mission.event",
+            "event":{"sequence":sequence,"type":kind,"occurredAt":AT,"payload":payload}
+        });
+        std::fs::write(self.dir.join(format!("{id}.jsonl")), format!("{header}\n{}\n{}\n{}\n",
+            row(1, "run.started", serde_json::json!({})),
+            row(2, "message.delta", serde_json::json!({"itemId":"answer","operation":"append","text":ANSWER,"final":true})),
+            row(3, "run.completed", serde_json::json!({})))).unwrap();
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.root); }
+}
+
+fn candidate(id: &str) -> Candidate {
+    Candidate {
+        row: ConversationRow { id: id.into(), title: ASK.into(), teammate: "Claude Code".into(),
+            started_by: "ledger".into(), state: "completed".into(), updated: AT.into() },
+        header: Teammate { id: LEDGER_TARGET.into(), name: "Claude Code".into(), role: "Conversation".into(),
+            runtime: Some("claude".into()), model: Some("claude".into()), account: None, busy: false,
+            runs_in: String::new(), folder: None },
+        kept: false,
+        known: None,
+    }
+}
+
+fn batch(ids: impl IntoIterator<Item = &'static str>) -> RecentBatch {
+    let rows: Vec<_> = ids.into_iter().map(|id| candidate(id).row).collect();
+    let summaries = rows.iter().map(|row| (row.id.clone(), ledger::Summary {
+        mission_id: row.id.clone(), title: ASK.into(), runtime: "claude".into(), model: "claude".into(),
+        updated: row.updated.clone(), ..Default::default()
+    })).collect();
+    RecentBatch { rows, summaries, workroom_messages: HashMap::new(), mission_owners: HashMap::new(),
+        relay_hop_cap: 0, local: true, total: None, damage: Default::default() }
+}
+
+fn waker(s: &State) -> mpsc::Receiver<()> {
+    let (send, ready) = mpsc::channel();
+    s.recents.warmer.job.set_waker(Arc::new(move || { let _ = send.send(()); }));
+    ready
+}
+
+fn land(s: &mut State, ready: mpsc::Receiver<()>) -> RecentBatch {
+    ready.recv_timeout(Duration::from_secs(60)).expect("the history warmer did not finish");
+    take(s).expect("history lands with the warm readers")
+}
+
+fn history_poll(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
+    super::super::land_recent(s, tx, 0.0)
+}
+
+fn thread(s: &State, cx: &mut Cx<State>) -> El {
+    let p = Palette::new(cx.system_dark());
+    if let Some(pane) = &s.ledger {
+        return col().children([text(s.status.clone()), crate::messages::message_column(&pane.items, "Claude Code", &p, s)]);
+    }
+    crate::sidebar::sidebar(s, &p)
+}
+
+#[test]
+fn a_first_sidebar_press_draws_the_unopened_conversation_without_loading() {
+    if !in_test_process("a_first_sidebar_press_draws_the_unopened_conversation_without_loading") { return; }
+    let mut f = Fixture::new();
+    f.write("m_first");
+    let folder = f.root.join("owned-project");
+    std::fs::create_dir(&folder).unwrap();
+    let folder = folder.to_string_lossy().into_owned();
+    let mut owner = candidate("m_first").header;
+    owner.id = "tm_wren".into();
+    owner.name = "Wren".into();
+    owner.folder = Some(folder.clone());
+    f.state.teammates.push(owner);
+    locust_core::people::record_owner(f.state.data.as_ref().unwrap(), "m_first", "tm_wren").unwrap();
+    let (send, listed) = mpsc::channel();
+    f.state.recents.list.set_waker(Arc::new(move || { let _ = send.send(()); }));
+    let ready = waker(&f.state);
+    f.state.recents.request((), |()| {
+        let mut batch = batch(["m_first"]);
+        batch.mission_owners.insert("m_first".into(), "tm_wren".into());
+        Ok(batch)
+    });
+    listed.recv_timeout(Duration::from_secs(60)).expect("the listing did not finish");
+    history_poll(&mut f.state, 0.0, &mut Tx::default());
+    assert!(f.state.recents.is_pending(), "the list still waits for its warming result");
+    ready.recv_timeout(Duration::from_secs(60)).expect("warming did not finish");
+    history_poll(&mut f.state, 0.0, &mut Tx::default());
+    assert!(f.state.ledger.is_none());
+    assert_eq!(f.state.recent[0].id, "m_first");
+    let s = std::mem::take(&mut f.state);
+    let mut rt = rune::Runtime::new(s, thread, (1215., 800.), rune::Env::new(true, 1.));
+    rt.frame(0.0);
+    let (x, y) = rt.find("conversation-open-m_first").expect("the listed row");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.016);
+    assert_eq!(rt.state.status, "Ready");
+    let pane = rt.state.ledger.as_ref().unwrap();
+    assert!(!pane.loading);
+    assert_eq!(pane.header.folder.as_deref(), Some(folder.as_str()));
+    let words: Vec<_> = rt.elements().iter().filter_map(|el| el.text.clone()).collect();
+    assert!(words.iter().any(|word| word.contains(ANSWER)), "{words:?}");
+    assert!(!words.iter().any(|word| word.contains("Loading conversation")));
+}
+
+#[test]
+fn a_paused_reader_never_stops_a_window_frame_and_never_rereads_a_kept_tip() {
+    if !in_test_process("a_paused_reader_never_stops_a_window_frame_and_never_rereads_a_kept_tip") { return; }
+    let mut f = Fixture::new();
+    f.write("m_first");
+    let ready = waker(&f.state);
+    let ui = std::thread::current().id();
+    let (started, off_window) = mpsc::channel();
+    let (resume, paused) = mpsc::channel();
+    assert!(stage_with(&mut f.state, batch(["m_first"]), move |candidate, dir| {
+        let on = std::thread::current().id();
+        started.send(on).unwrap();
+        if on != ui {
+            paused.recv_timeout(Duration::from_secs(60)).expect("the window did not release the worker");
+        }
+        read(candidate, dir)
+    }).is_none());
+    let worker = off_window.recv_timeout(Duration::from_secs(60)).expect("the warm job did not start");
+    assert_ne!(worker, ui);
+    assert!(take(&mut f.state).is_none());
+    assert!(f.state.parked_ledgers.is_empty());
+    resume.send(()).unwrap();
+    let batch = land(&mut f.state, ready);
+    assert_eq!(f.state.parked_ledgers.len(), 1);
+    assert!(stage_with(&mut f.state, batch, |_, _| panic!("a parked tip must not be read again")).is_some());
+}
+
+fn sizes(f: &Fixture, budget: u64, sizes: &[u64]) -> Vec<String> {
+    for id in ["a", "b", "c"] { f.write(id); }
+    read_prefix(["a", "b", "c"].into_iter().take(sizes.len()).map(candidate).collect(),
+        f.dir.clone(), budget, COUNT, |candidate, dir| {
+            let index = candidate.row.id.as_bytes()[0] as usize - b'a' as usize;
+            let mut warm = read(candidate, dir).unwrap();
+            warm.stamps[0].len = sizes[index];
+            Some(warm)
+        }).entries.into_iter().map(|warm| warm.id().to_owned()).collect()
+}
+
+// case: stops adding missions once the response would exceed its budget
+#[test]
+fn stops_warming_at_the_first_record_that_exceeds_the_budget() {
+    if !in_test_process("stops_warming_at_the_first_record_that_exceeds_the_budget") { return; }
+    let f = Fixture::new();
+    assert_eq!(sizes(&f, BYTES, &[BYTES / 2, BYTES / 2, 1]), ["a", "b"]);
+    assert_eq!(sizes(&f, BYTES, &[BYTES / 2, BYTES, 1]), ["a"], "no skipping over the large second row");
+}
+
+// case: always returns the first mission even when it alone is over budget
+#[test]
+fn warmlist_always_keeps_the_first_record() {
+    if !in_test_process("warmlist_always_keeps_the_first_record") { return; }
+    let f = Fixture::new();
+    assert_eq!(sizes(&f, BYTES, &[BYTES + 1, 1, 1]), ["a"]);
+}
+
+// case: keeps everything when the whole response fits
+#[test]
+fn warmlist_keeps_every_record_that_fits() {
+    if !in_test_process("warmlist_keeps_every_record_that_fits") { return; }
+    let f = Fixture::new();
+    assert_eq!(sizes(&f, BYTES, &[120, 120, 120]), ["a", "b", "c"]);
+}
+
+#[test]
+fn deleted_and_moved_records_do_not_come_back_from_a_late_reader() {
+    if !in_test_process("deleted_and_moved_records_do_not_come_back_from_a_late_reader") { return; }
+    let mut f = Fixture::new();
+    f.write("m_deleted");
+    f.write("m_moved");
+    let ready = waker(&f.state);
+    assert!(stage(&mut f.state, batch(["m_deleted", "m_moved"])).is_none());
+    ready.recv_timeout(Duration::from_secs(60)).expect("the worker did not finish");
+    std::fs::remove_file(f.dir.join("m_deleted.jsonl")).unwrap();
+    std::fs::rename(f.dir.join("m_moved.jsonl"), f.root.join("m_moved.jsonl")).unwrap();
+    assert!(take(&mut f.state).is_some());
+    assert!(f.state.parked_ledgers.is_empty());
+}
+
+#[test]
+fn an_opened_pane_outlasts_warmed_ones_when_the_cache_fills() {
+    if !in_test_process("an_opened_pane_outlasts_warmed_ones_when_the_cache_fills") { return; }
+    let mut f = Fixture::new();
+    let rows: Vec<_> = (0..20).map(|n| format!("m_warm_{n:02}")).collect();
+    let ids: Vec<_> = rows.iter().map(String::as_str).collect();
+    for id in &ids { f.write(id); }
+    let ready = waker(&f.state);
+    let mut entries = batch([]);
+    for id in &ids {
+        let row = candidate(id).row;
+        entries.summaries.insert(row.id.clone(), ledger::Summary { mission_id: row.id.clone(), runtime: "claude".into(),
+            model: "claude".into(), ..Default::default() });
+        entries.rows.push(row);
+    }
+    assert!(stage(&mut f.state, entries).is_none());
+    let _ = land(&mut f.state, ready);
+    assert_eq!(f.state.parked_ledgers.len(), 20);
+    open_recent_for_test(&mut f.state, "m_person", ASK);
+    // The oldest warm pane is what the person asks to see while the cache is full.
+    // Parking the current pane must not evict that target before it is opened.
+    begin_ledger(&mut f.state, "m_warm_19".into(), ASK.into(), candidate("m_warm_19").header,
+        None, &mut Tx::default());
+    assert_eq!(f.state.status, "Ready", "the oldest warm pane still opens immediately");
+    assert!(!f.state.ledger.as_ref().unwrap().loading);
+    open_recent_for_test(&mut f.state, "m_next", ANSWER);
+    assert_eq!(f.state.parked_ledgers.len(), 20);
+    assert!(already_has_pane(&f.state, "m_person"));
+    assert!(already_has_pane(&f.state, "m_warm_19"), "a clicked pane stays ahead of warmed ones");
+    assert!(already_has_pane(&f.state, "m_warm_00"));
+    assert!(!already_has_pane(&f.state, "m_warm_18"));
+}
+
+fn open_recent_for_test(s: &mut State, id: &str, words: &str) {
+    begin_ledger(s, id.into(), "fixture".into(), candidate(id).header, None, &mut Tx::default());
+    let pane = s.ledger.as_mut().unwrap();
+    pane.items = vec![ledger::Item::User(words.into())];
+    pane.loading = false;
+}
+
+#[test]
+fn a_warm_result_from_the_previous_project_never_lands() {
+    if !in_test_process("a_warm_result_from_the_previous_project_never_lands") { return; }
+    let mut f = Fixture::new();
+    f.write("m_first");
+    f.state.home.folder_path = Some("project_a".into());
+    let ready = waker(&f.state);
+    assert!(stage(&mut f.state, batch(["m_first"])).is_none());
+    ready.recv_timeout(Duration::from_secs(60)).expect("the worker did not finish");
+    f.state.home.folder_path = Some("project_b".into());
+    assert!(take(&mut f.state).is_none());
+    assert!(f.state.parked_ledgers.is_empty());
+}
+
+#[test]
+fn history_waits_for_the_recorded_owners_folder_when_the_team_is_still_landing() {
+    if !in_test_process("history_waits_for_the_recorded_owners_folder_when_the_team_is_still_landing") { return; }
+    let mut f = Fixture::new();
+    f.write("m_first");
+    let path = f.root.join("owned");
+    std::fs::create_dir(&path).unwrap();
+    let folder = path.to_string_lossy().into_owned();
+    let mut owner = candidate("m_first").header;
+    owner.id = "tm_wren".into();
+    owner.folder = Some(folder.clone());
+    let mut listing = batch(["m_first"]);
+    listing.mission_owners.insert("m_first".into(), owner.id.clone());
+    let warm_ready = waker(&f.state);
+    let (send_team, team_ready) = mpsc::channel();
+    f.state.team.set_waker(Arc::new(move || { let _ = send_team.send(()); }));
+    let (release, paused) = mpsc::channel();
+    f.state.team.request((), move |()| {
+        paused.recv_timeout(Duration::from_secs(60)).expect("the fixture did not release its team");
+        Ok((Kind::Native, vec![owner]))
+    });
+    assert!(stage(&mut f.state, listing).is_none());
+    assert!(f.state.recents.warmer.waiting_for_team);
+    assert!(f.state.parked_ledgers.is_empty());
+    release.send(()).unwrap();
+    team_ready.recv_timeout(Duration::from_secs(60)).expect("the team did not arrive");
+    f.state.teammates = f.state.team.take().unwrap().unwrap().1;
+    assert!(take(&mut f.state).is_none(), "the reader is started off the window thread");
+    let _ = land(&mut f.state, warm_ready);
+    assert_eq!(f.state.parked_ledgers[0].header.folder.as_ref(), Some(&folder));
+}
