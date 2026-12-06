@@ -194,6 +194,48 @@ fn create_whole(path: &Path, body: &Body) -> io::Result<bool> {
     }
 }
 
+/// How many times a take reads the lock again before it settles on who holds it. A taker that finds another one
+/// replacing a stale lock waits a few milliseconds each time, so this covers that replacement.
+const TAKE_TRIES: usize = 200;
+
+/// A takeover left by a taker that died mid-replacement is abandoned after this long.
+const TAKEOVER_ABANDONED: std::time::Duration = std::time::Duration::from_secs(30);
+
+#[cfg(test)]
+thread_local! {
+    /// A test's pause, on its own thread, between finding the stale lock unchanged and removing it: the window two
+    /// takers once both got through.
+    pub(crate) static PAUSE_AFTER_STALE_CHECK: std::cell::Cell<Option<std::time::Duration>> = const { std::cell::Cell::new(None) };
+}
+
+/// The right to replace one stale lock, held as `<lock>.takeover` while it is removed and created again.
+struct Takeover(PathBuf);
+
+impl Takeover {
+    fn claim(lock: &Path) -> io::Result<Option<Self>> {
+        let path = PathBuf::from(format!("{}.takeover", lock.display()));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(_) => Ok(Some(Self(path))),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                let abandoned = std::fs::metadata(&path)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|at| at.elapsed().ok())
+                    .is_some_and(|age| age > TAKEOVER_ABANDONED);
+                if abandoned { let _ = std::fs::remove_file(&path); }
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
+    }
+}
+
+impl Drop for Takeover {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// What asking for a lock came to (session-lock.ts `TakeResult`).
 pub enum Take {
     Held(Held),
@@ -231,7 +273,7 @@ fn take_inner(seams: &Seams, runtime: &str, session_id: &str, mission_id: &str) 
     };
     let own = |holder: &Body| holder.pid == seams.pid && holder.app == seams.app;
     let mut took_over: Option<Body> = None;
-    for _ in 0..3 {
+    for _ in 0..TAKE_TRIES {
         if create_whole(&path, &mine)? {
             return Ok(Take::Held(Held::new(path, mine, took_over, seams.clone())));
         }
@@ -243,12 +285,23 @@ fn take_inner(seams: &Seams, runtime: &str, session_id: &str, mission_id: &str) 
             let own = own(&holder);
             return Ok(Take::Refused { holder, own });
         }
+        // Only one taker may replace a stale lock: reading it again and removing it are two steps, and a second
+        // taker that read the same stale lock could otherwise remove the first taker's new lock (two winners).
+        let Some(_turn) = Takeover::claim(&path)? else {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            continue;
+        };
         // Removed only if it is still the stale lock that was read; another taker that got there first keeps its own.
         if read_text(&path).as_deref() != Some(seen.as_str()) {
             continue;
         }
+        #[cfg(test)]
+        PAUSE_AFTER_STALE_CHECK.with(|pause| if let Some(d) = pause.get() { std::thread::sleep(d) });
         let _ = std::fs::remove_file(&path);
         took_over = holder;
+        if create_whole(&path, &mine)? {
+            return Ok(Take::Held(Held::new(path, mine, took_over, seams.clone())));
+        }
     }
     if let Some(last) = read_text(&path).as_deref().and_then(parse) {
         let own = own(&last);
