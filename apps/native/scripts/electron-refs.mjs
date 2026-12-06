@@ -258,6 +258,33 @@ const TURNS = {
       reply('reply-attach', 'The notes say herons gather by the lock.'),
       ['run.completed', {}]
     ]
+  },
+  // scenes.rs thread_end_scene: a finished Claude Code turn with 7 changed files (including new, deleted, and
+  // unreported counts), a turn-owned memory, and an adapter diagnostic.
+  end: {
+    at: '2026-11-29T12:00:00.000Z',
+    sourceAdapter: 'claude',
+    prompt: 'Update the receipt fixtures and summarize what changed.',
+    events: [
+      ['run.started', {}],
+      ['adapter.diagnostic', { level: 'info', code: 'claude.unknown_event', message: 'Claude Code kept its setup note with this turn.' }],
+      ['tool.started', { itemId: 'edit_0', name: 'Edit', command: 'src/receipt.ts', toolKind: 'file_change', phase: 'started' }],
+      ['tool.completed', { itemId: 'edit_0', name: 'Edit', command: 'src/receipt.ts', toolKind: 'file_change', phase: 'completed', patch: { text: 'diff --git a/src/receipt.ts b/src/receipt.ts\n--- a/src/receipt.ts\n+++ b/src/receipt.ts\n@@ -1 +1 @@\n-before\n+after\n', truncated: false, added: 1, removed: 1 } }],
+      ['tool.started', { itemId: 'edit_1', name: 'Edit', command: 'src/trace.ts', toolKind: 'file_change', phase: 'started' }],
+      ['tool.completed', { itemId: 'edit_1', name: 'Edit', command: 'src/trace.ts', toolKind: 'file_change', phase: 'completed', patch: { text: 'diff --git a/src/trace.ts b/src/trace.ts\n--- a/src/trace.ts\n+++ b/src/trace.ts\n@@ -1 +1 @@\n-before\n+after\n', truncated: false, added: 1, removed: 1 } }],
+      ['tool.started', { itemId: 'edit_2', name: 'Edit', command: 'src/rows.ts', toolKind: 'file_change', phase: 'started' }],
+      ['tool.completed', { itemId: 'edit_2', name: 'Edit', command: 'src/rows.ts', toolKind: 'file_change', phase: 'completed', patch: { text: 'diff --git a/src/rows.ts b/src/rows.ts\n--- a/src/rows.ts\n+++ b/src/rows.ts\n@@ -1 +1 @@\n-before\n+after\n', truncated: false, added: 1, removed: 1 } }],
+      ['tool.started', { itemId: 'edit_3', name: 'Edit', command: 'tests/receipt.test.ts', toolKind: 'file_change', phase: 'started' }],
+      ['tool.completed', { itemId: 'edit_3', name: 'Edit', command: 'tests/receipt.test.ts', toolKind: 'file_change', phase: 'completed', patch: { text: 'diff --git a/tests/receipt.test.ts b/tests/receipt.test.ts\n--- a/tests/receipt.test.ts\n+++ b/tests/receipt.test.ts\n@@ -1 +1 @@\n-before\n+after\n', truncated: false, added: 1, removed: 1 } }],
+      ['tool.started', { itemId: 'edit_4', name: 'Edit', command: 'fixtures/added.txt', toolKind: 'file_change', phase: 'started' }],
+      ['tool.completed', { itemId: 'edit_4', name: 'Edit', command: 'fixtures/added.txt', toolKind: 'file_change', phase: 'completed', patch: { text: 'diff --git a/fixtures/added.txt b/fixtures/added.txt\nnew file mode 100644\n--- /dev/null\n+++ b/fixtures/added.txt\n@@ -0,0 +1 @@\n+fixture added\n', truncated: false, added: 1, removed: 0 } }],
+      ['tool.started', { itemId: 'edit_5', name: 'Edit', command: 'fixtures/deleted.txt', toolKind: 'file_change', phase: 'started' }],
+      ['tool.completed', { itemId: 'edit_5', name: 'Edit', command: 'fixtures/deleted.txt', toolKind: 'file_change', phase: 'completed', patch: { text: 'diff --git a/fixtures/deleted.txt b/fixtures/deleted.txt\ndeleted file mode 100644\n--- a/fixtures/deleted.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-fixture retired\n', truncated: false, added: 0, removed: 1 } }],
+      ['tool.started', { itemId: 'edit_6', name: 'Edit', command: 'fixtures/counts-unknown.txt', toolKind: 'file_change', phase: 'started' }],
+      ['tool.completed', { itemId: 'edit_6', name: 'Edit', command: 'fixtures/counts-unknown.txt', toolKind: 'file_change', phase: 'completed' }],
+      ['message.delta', { itemId: 'reply-thread-end', operation: 'replace', text: 'The receipt fixtures are updated. One runtime edit did not report its line counts.', final: true }, '2026-11-29T12:07:41Z'],
+      ['run.completed', { process: { exitCode: 0 } }, '2026-11-29T12:07:41Z']
+    ]
   }
 }
 
@@ -293,7 +320,9 @@ const SCENES = {
   'thread-decision': { theme: 'dark', turn: 'decision', go: ['open-decision'] },
   'thread-decision-light': { theme: 'light', turn: 'decision', go: ['open-decision'] },
   // A finished turn sent with a .txt attachment (scenes.rs thread_attachment_scene).
-  'thread-attachment': { theme: 'dark', turn: 'attachment', go: ['open-attachment'] }
+  'thread-attachment': { theme: 'dark', turn: 'attachment', go: ['open-attachment'] },
+  // A finished turn that changed files and remembered a thing (scenes.rs thread_end_scene).
+  'thread-end': { theme: 'dark', turn: 'end', go: ['open-end'] }
 }
 if (settingsSections) {
   // Resolve each crop in the real app after navigating to its Settings page.
@@ -401,7 +430,7 @@ const hueFor = (id) => { const s = seedAvatar(id + '#hue'); return HUES[(s.headw
 const CREATED = '2026-11-01T09:00:00.000Z'
 const teammates = TEAM.map((t) => ({
   ...t, hue: hueFor(t.teammateId), avatar: seedAvatar(t.teammateId), createdAt: CREATED,
-  ...(scene.turn === 'context' && t.teammateId === 'codec' ? { route: { runtime: 'claude', model: 'sonnet', mode: 'ask' } } : {})
+  ...(scene.turn === 'context' || scene.turn === 'end' ? (t.teammateId === 'codec' ? { route: { runtime: 'claude', model: 'sonnet', mode: 'ask' } } : {}) : {})
 }))
 
 /* Errors the page logs, with their stacks, for REF_DEBUG='window.__refErrors.join("\\n")'. */
@@ -428,12 +457,12 @@ const ipc = {
 }
 /* The missions: team_scene's four Recent rows (sample-2 running), and thread_rich's live turn with Codec. */
 const WS = 'ws_electron_refs'
-const mission = (missionId, owner, prompt, phase, at, events) => ({
+const mission = (missionId, owner, prompt, phase, at, events, sourceAdapter = 'made-up') => ({
   missionId, runId: 'run_' + missionId, workspaceId: WS, prompt,
   runtime: teammates.find((t) => t.teammateId === owner).route.runtime,
   model: teammates.find((t) => t.teammateId === owner).route.model,
   requestedRouteId: 'made-up', resolvedRouteId: 'made-up', cliVersion: null, createdAt: at, lastUpdatedAt: at, phase,
-  events: events.map(([type, payload, minutesAgo], n) => ({ id: missionId + '_' + n, missionId, runId: 'run_' + missionId, sequence: n + 1, occurredAt: minutesAgo === undefined ? at : new Date(Date.now() - minutesAgo * 60000).toISOString(), sourceAdapter: 'made-up', type, payload: { runtimeThreadId: 'thread_' + missionId, evidence: { redacted: true }, ...payload } })),
+  events: events.map(([type, payload, minutesAgo], n) => ({ id: missionId + '_' + n, missionId, runId: 'run_' + missionId, sequence: n + 1, occurredAt: typeof minutesAgo === 'string' ? minutesAgo : minutesAgo === undefined ? at : new Date(Date.now() - minutesAgo * 60000).toISOString(), sourceAdapter, type, payload: { runtimeThreadId: 'thread_' + missionId, evidence: { redacted: true }, ...payload } })),
   eventCount: events.length, eventsTruncated: false, integrityIssueCount: 0, sandbox: 'read-only', mode: 'ask', checkpoints: [], peerMessages: []
 })
 const PHASE = { completed: 'completed', failed: 'failed', running: 'interrupted' }
@@ -448,7 +477,7 @@ if (scene.turn) {
   // A finished turn, the newest of Codec's conversations: opened by the scene's "open their conversation" click.
   const turn = TURNS[scene.turn]
   const began = turn.at ? new Date(turn.at) : turn.events[0][2] === undefined ? new Date() : new Date(Date.now() - turn.events[0][2] * 60000)
-  missions.unshift(mission('synthetic-ledger', 'codec', turn.prompt, turn.phase ?? (turn.live ? 'interrupted' : 'completed'), began.toISOString(), turn.events))
+  missions.unshift(mission('synthetic-ledger', 'codec', turn.prompt, turn.phase ?? (turn.live ? 'interrupted' : 'completed'), began.toISOString(), turn.events, turn.sourceAdapter ?? 'made-up'))
   if (turn.live) live.push('synthetic-ledger')
 }
 const owners = Object.fromEntries(missions.map((m) => [m.missionId, RECENT.find((r) => r[0] === m.missionId)?.[1] ?? 'codec']))
@@ -458,7 +487,12 @@ const READY = [...teammates.map((t) => t.route.runtime), ...(${settingsSections}
 const RUNTIMES = ['codex', 'claude', 'opencode', 'antigravity', 'cursor', 'copilot']
 const ok = (data) => ({ ok: true, data })
 Object.assign(window.__refAnswers, {
-  'app:info': { name: 'Locust', version: '0.883.0', packaged: true, platform: 'darwin', osRelease: '25.0.0', arch: 'arm64', workspaceName: '', workspacePath: '', workspaceMade: false },
+  'app:info': {
+    name: 'Locust', version: '0.883.0', packaged: true, platform: 'darwin', osRelease: '25.0.0', arch: 'arm64',
+    workspaceName: scene.turn === 'end' ? 'locust-thread-end-fixture' : '',
+    workspacePath: scene.turn === 'end' ? '/tmp/locust-thread-end-fixture' : '',
+    workspaceMade: false
+  },
   'teammates:list': ok({ teammates, missionOwners: owners, missionTitles: titles, missionPins: [] }),
   'mission-history:list': ok({ missions, liveMissionIds: live, currentWorkspaceId: WS, issueCount: 0, unreadableCount: 0, limitedRuntimes: {}, usageWindows: {} }),
   'mission-history:read': (id) => { const m = missions.find((one) => one.missionId === id); return m ? ok({ mission: m }) : { ok: false, error: { code: 'MISSION_UNAVAILABLE', message: 'made-up' } } },
@@ -471,10 +505,21 @@ Object.assign(window.__refAnswers, {
   'groups:list': ok({ groups: [], members: {}, left: {} }),
   'routines:list': ok({ routines: [] }),
   'rooms:list': ok({ rooms: [] }),
-  'memory:list': ok({ memories: [], forgotten: [], workspaceId: WS, workspaceName: '' }),
+  'memory:list': ok({
+    memories: scene.turn === 'end' ? [{
+      memoryId: 'mem_thread_end_fixture', missionId: 'synthetic-ledger',
+      text: 'Keep synthetic receipt fixtures separate from production.',
+      scope: 'global', status: 'kept',
+      by: { kind: 'teammate', id: 'codec', name: 'Codec' },
+      createdAt: '2026-11-29T12:07:41Z', updatedAt: '2026-11-29T12:07:41Z', tags: []
+    }] : [],
+    forgotten: [], workspaceId: WS, workspaceName: ''
+  }),
   'runtime:setup': ok({ runtimes: {}, workspaceBrief: null }),
   'worktrees:list': ok({ worktrees: [], reason: undefined }),
-  'folder:list': { folders: [], currentId: undefined },
+  'folder:list': scene.turn === 'end'
+    ? { folders: [{ id: WS, path: '/tmp/locust-thread-end-fixture', name: 'locust-thread-end-fixture' }], currentId: WS }
+    : { folders: [], currentId: undefined },
   'remote-mcp:get': { enabled: false, apps: [], asking: [] },
   'usage:read': { ok: false, message: 'made-up' },
   'agent-accounts:call': { ok: true, accounts: [] },
@@ -656,7 +701,8 @@ const STEPS = {
   'open-command': ['Build the release and run its tests.'],
   'open-stopped': ['Check the project and run its tests.'],
   'open-decision': ['Clean up the duplicate notes files.\\nneeds you'],
-  'open-attachment': ['Summarize it.']
+  'open-attachment': ['Summarize it.'],
+  'open-end': ['Update the receipt fixtures and summarize what changed.']
 }
 const NAMES = { codec: 'Codec' }
 const KEYED = ${JSON.stringify(KEYED)}

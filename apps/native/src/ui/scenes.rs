@@ -1778,6 +1778,10 @@ pub(super) fn thread_steps_scene(s: &mut State) {
 /// and unreported counts, with a turn-owned memory and an adapter diagnostic.
 pub(super) fn thread_end_scene(s: &mut State) {
     ledger_scene(s, false, false);
+    s.teammates[0].runtime = Some("claude".into());
+    s.teammates[0].model = Some("sonnet".into());
+    seed_picture_agents(s);
+    s.voice = crate::voice_panel::Panel::picture();
     let prompt = "Update the receipt fixtures and summarize what changed.";
     let events: Vec<serde_json::Value> = serde_json::from_str(r#"[
         {"event":{"id":"evt_thread_end_1","missionId":"synthetic-ledger","runId":"run_thread_end","sequence":1,"occurredAt":"2026-11-29T12:00:00Z","sourceAdapter":"claude","type":"run.started","payload":{"evidence":{"redacted":false}}}},
@@ -1817,6 +1821,8 @@ pub(super) fn thread_end_scene(s: &mut State) {
             mission_id: "synthetic-ledger".into(), prompt: prompt.into(), runtime: "claude".into(),
             model: "sonnet".into(), created_at: "2026-11-29T12:00:00Z".into(), ..Default::default()
         }];
+        pane.snapshot.started_label = Some("Nov 29, 7:00 AM".into());
+        pane.after_tip = None;
     }
     s.people_panel.memories = serde_json::json!({"schemaVersion":1,"memories":[{"memoryId":"mem_thread_end_fixture","missionId":"synthetic-ledger","text":"Keep synthetic receipt fixtures separate from production.","scope":"global","status":"kept","by":{"kind":"teammate","id":"codec","name":"Codec"},"createdAt":"2026-11-29T12:07:41Z","updatedAt":"2026-11-29T12:07:41Z","tags":[]}]});
     s.recent.insert(0, ConversationRow {
@@ -1824,6 +1830,7 @@ pub(super) fn thread_end_scene(s: &mut State) {
         started_by: "the person".into(), state: "completed".into(), updated: "2026-11-29T12:07:41Z".into(),
     });
     s.flight = None;
+    s.ledger_restored = true;
 }
 
 pub(super) fn thread_end_light_scene(s: &mut State) {
@@ -2110,3 +2117,7 @@ mod thread_next_ready_tests;
 #[cfg(test)]
 #[path = "picture_agents_ready_tests.rs"]
 mod picture_agents_ready_tests;
+
+#[cfg(test)]
+#[path = "scenes_thread_end_tests.rs"]
+mod scenes_thread_end_tests;
