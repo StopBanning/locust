@@ -104,12 +104,9 @@ fn copy_report(s: &mut State, tx: &mut Tx) {
     });
 }
 
-/// shell.css:25730–25736, the max width of a Settings note is 58 zero glyphs in its own face.
+/// A paragraph in the health fold: the 12px note still has a block's 1em margins. Electron shell.css:25744–25750.
 fn note(l: &Look, words: impl Into<String>) -> El {
-    let size = l.t.px("text-ask");
-    let style = rune::TextStyle { size, ..type_::LABEL }.lh(size * 1.42);
-    let ch = rune::text::measure("0", &[], style, None).0;
-    text(words.into()).font(style).color(l.c("text-secondary")).max_w(ch * 58.0).wrap()
+    crate::settings_panel::components::note(l, words).my(type_::LABEL.size)
 }
 
 fn separator(l: &Look) -> El {
@@ -161,6 +158,103 @@ fn connector_row(c: &Connector, l: &Look, now: i64) -> El {
     col().w_full().key(format!("connector-{}", c.name)).child(words).child(separator(l))
 }
 
+const ASK_LEDE: &str = "Asking. A Claude Code teammate stops and asks before every connector call.";
+const USE_LEDE: &str = "Not asking. A teammate may use any connector your Claude Code can reach, without asking.";
+const ASK_NOTE: &str = "On. Every connector call raises an approval card first.";
+const USE_NOTE: &str = "Off. Connectors you have are used without asking.";
+const ASK_LABEL: &str = "Ask before every connector call";
+const STOP_LABEL: &str = "Stop asking before connector calls";
+const FOLD_KEY: &str = "connectors";
+
+fn pane_open(s: &State) -> bool {
+    s.settings_panel.open
+        && crate::settings_panel::shown_page(s) == Some(crate::settings_pages::SettingsPageId::Connectors)
+}
+
+fn change_asking(s: &mut State, was_asking: bool, store_root: Option<&std::path::Path>) {
+    if !pane_open(s) || s.settings_panel.settings.ask_connectors != was_asking {
+        return;
+    }
+    let store = s.data.as_ref();
+    if store.map(|store| store.root()) != store_root {
+        return;
+    }
+    // App.tsx:9867–9872 writes only this preference, and a refused write keeps the prior state.
+    let changed = store.ok_or_else(|| "Native data folder could not be determined.".to_owned())
+        .and_then(|store| locust_core::workspace_settings::write_settings(
+            store, &serde_json::json!({ "askConnectors": !was_asking }),
+        ));
+    match changed {
+        Ok(saved) => {
+            s.settings_panel.settings.ask_connectors = saved.ask_connectors;
+            s.settings_panel.error.clear();
+        }
+        Err(e) => s.settings_panel.error = e,
+    }
+}
+
+fn explanation(s: &State, l: &Look) -> El {
+    // Screens.tsx:1395–1400,2654–2665; shell.css:12436–12469,13125–13131,25771–25778.
+    let open = s.settings_panel.folds.is_open(FOLD_KEY);
+    let summary = type_::LABEL;
+    let colour = l.c("text-muted");
+    let hover = l.c("text-secondary");
+    let symbol = text("›").font(summary).color(colour).group_color(hover).w(10.0)
+        .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 })
+        .rotate_motion(rune::Curve::tween(0.12, rune::Easing::EASE)).a11y_hidden();
+    let button = row().gap(6.0).center_y().hover_group()
+        .key("how-it-works-connectors").role("button").label("How it works").expanded(open)
+        .focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
+        .child(symbol).child(text("How it works").font(summary).color(colour).group_color(hover))
+        .on_press(move |s: &mut State| {
+            if pane_open(s) && s.settings_panel.folds.is_open(FOLD_KEY) == open {
+                s.settings_panel.folds.toggle(FOLD_KEY);
+            }
+        });
+    // CSS summary is inline-flex inside the details' normal 13px line; preserve its inherited baseline strut.
+    let line = row().key("settings-connectors-more-line").items_baseline()
+        .child(text("\u{200b}").font(type_::BODY).w(0.0).a11y_hidden()).child(button);
+    let mut disclosure = col().w_full().items_start().child(line);
+    if open {
+        let mut words = col().w_full().key("how-it-works-connectors-text").mt(l.t.px("space-3"))
+            .gap(l.t.px("space-3"));
+        for paragraph in [
+            "A connector is not on this machine: it acts on the service it reaches, so no permission mode governs it. By default a teammate may use whichever connectors your own Claude Code has, the way you can — the question was answered when you connected them.",
+            "Switch this on and every connector call stops the run and asks you first, with the exact input it would send. Approve once, allow that connector for the rest of the run, or deny with a reason the teammate reads. It is checked when a run starts, so the next run follows the switch without a restart. Auto never asks either way.",
+        ] {
+            words = words.child(text(paragraph).font(type_::BODY).color(colour).pretty_lines());
+        }
+        disclosure = disclosure.child(words);
+    }
+    disclosure
+}
+
+/// The permission row and existing health list in one Connectors section, Screens.tsx:2647–2689.
+pub(super) fn settings_section(s: &State, p: &Palette) -> El {
+    let l = Look::new(p.dark);
+    let asking = s.settings_panel.settings.ask_connectors;
+    let store_root = s.data.as_ref().map(|store| store.root().to_owned());
+    let knob = controls::switch(&l, asking, if asking { STOP_LABEL } else { ASK_LABEL }, false)
+        .key("settings-ask-connectors")
+        .on_press(move |s: &mut State| change_asking(s, asking, store_root.as_deref()));
+    // The ordinary section's setting row is bare. The 13px note grows and the switch stays 32px.
+    // shell.css:12584–12597,12945–12972,25789–25812. The lede margin of 10px absorbs the disclosure's 6px.
+    let words = text(if asking { ASK_NOTE } else { USE_NOTE }).key("settings-ask-connectors-note")
+        .font(type_::BODY.lh(type_::BODY.size * 1.42)).color(l.c("text-primary")).grow(1.0)
+        .min_w(0.0).shrink().wrap();
+    let line = row().key("settings-ask-connectors-row").w_full().min_h(44.0).py(11.0)
+        .gap(l.t.px("space-6")).center_y().child(words).child(knob);
+    let lede = crate::settings_panel::components::setting_lede(
+        &l, "settings-connectors-lede", if asking { ASK_LEDE } else { USE_LEDE },
+    ).pretty_lines();
+    // The pane overrides its ordinary heading to 13px/600 and 4px below (shell.css:25728–25733).
+    let heading = text("Connectors").role("heading").level(2)
+        .font(type_::TITLE.lh(type_::TITLE.size * 1.55)).color(l.c("text-primary"));
+    crate::settings_panel::components::settings_box(&l, "settings-connectors-box",
+        col().w_full().child(heading.mb(4.0)).child(lede.mb(10.0)).child(explanation(s, &l))
+            .child(line.mt(4.0)).child(section(s, p)))
+}
+
 pub(super) fn section(s: &State, p: &Palette) -> El {
     let card = &s.connectors;
     let l = Look::new(p.dark);
@@ -183,9 +277,9 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
     // ConnectorHealth.tsx:66–73 uses a disabled .lc-button for each action. Check again uses the same cached
     // read as opening the pane (main/index.ts:5075–5082), rather than forcing a new Claude Code command.
     let check_label = if card.reading { "Checking…" } else { "Check again" };
-    let check = controls::button(&l, check_label, Tone::Neutral, card.reading).key("connectors-check-again");
+    let check = controls::button(&l, check_label, Tone::Neutral, card.reading).border_layout().key("connectors-check-again");
     let can_copy = card.connectors.is_some();
-    let copy = controls::button(&l, "Copy report", Tone::Neutral, !can_copy).key("connectors-copy-report");
+    let copy = controls::button(&l, "Copy report", Tone::Neutral, !can_copy).border_layout().key("connectors-copy-report");
     body = body.child(
         row().gap(l.t.px("space-3"))
             .child(if card.reading { check } else { check.on_press(|s: &mut State| request_health(s, false)) })
@@ -200,3 +294,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
 #[cfg(test)]
 #[path = "connectors_section_port_tests.rs"]
 mod port_tests;
+
+#[cfg(test)]
+#[path = "connectors_permission_tests.rs"]
+mod permission_tests;

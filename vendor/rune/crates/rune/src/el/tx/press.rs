@@ -6,6 +6,10 @@ use std::time::Duration;
 use crate::Tx;
 
 impl Tx {
+    /// Like DOM click detail: the first pointer press is one, repeated clicks count up.
+    /// Non-pointer activations (keyboard, accessibility or a programmatic press) report zero.
+    pub fn press_clicks(&self) -> u32 { self.press_clicks }
+
     /// From a drag handler: while this press stays held, send the handler the pointer again as
     /// a [`Phase::Move`](crate::Phase::Move) after `delay`, moved or not. [`Tx::drag_repeat`]
     /// tells that move from the hand's. Ask again from the repeat, with the repeat interval, to

@@ -1,7 +1,7 @@
 //! Quit guard modal and Startup settings (`main/quit-guard.ts`, `main/login-item.ts`, `main/keep-running.ts`).
 
 use locust_core::keep_awake;
-use locust_core::login_item::LoginItem;
+use locust_core::login_item::{LoginItem, LoginItemWhy};
 use locust_core::quit_guard::{self, CLOSE_BUTTONS, CloseMoment};
 use rune::{El, Tx, col, el, row, text};
 
@@ -132,131 +132,107 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         )
 }
 
+/// Screens.tsx:23–28,3563–3631. Startup follows the platform of this window, not the login item's availability.
 pub(super) fn startup_section(s: &State, p: &Palette) -> El {
     let l = Look::new(p.dark);
+    let platform = s.settings_panel.voice.platform.unwrap_or_else(locust_core::machine_words::this_platform);
+    let mac = platform == "darwin";
     let login = &s.settings_panel.login_item;
-    // "Start Locust when you sign in to Windows." / "...log in to this Mac." (Screens.tsx, machineWords(...).signIn).
-    let words = locust_core::machine_words::this_machine();
-    let start_when = format!("Start Locust when you {}", words.log_in);
-    let switch_label = format!("Start Locust when you {}.", words.sign_in);
-    let login_note = login.note().map(str::to_owned).unwrap_or_else(|| format!("{start_when}, so routines and background work are ready."));
+    let start = format!("Start Locust when you {}.", locust_core::machine_words::machine_words(Some(platform)).sign_in);
+    let lede = if mac {
+        "Routines run while Locust is open. Logging in can open it."
+    } else {
+        "Routines run while Locust is open. Signing in can open it in the tray, with no window, until you ask for one."
+    };
+    let unsupported = (!login.available).then(|| match login.why {
+        Some(LoginItemWhy::Platform) => "Windows and Mac only for now.",
+        _ if mac => "Only the installed app can open when you log in. A development copy would register Electron.",
+        _ => "Only the installed app can sign in with Windows. A development copy would register Electron.",
+    });
+    let mut login_switch = switch(&l, login.open_at_login, &start, !login.available)
+        .key("settings-login-item").on_press(toggle_login_item);
+    if let Some(note) = unsupported {
+        login_switch = login_switch.help(note);
+    }
+    let rows = col().w_full().key("settings-startup-rows")
+        .child(startup_row(&l, "settings-startup-login-row", &start, true, login_switch))
+        .child(startup_row(&l, "settings-startup-background-row", KEEP_RUNNING, false,
+            switch(&l, s.settings_panel.keep_running, KEEP_RUNNING, false)
+                .key("settings-keep-running").on_press(toggle_keep_running)))
+        .child(startup_row(&l, "settings-startup-awake-row", STAY_AWAKE, false,
+            switch(&l, s.settings_panel.stay_awake, STAY_AWAKE, false)
+                .key("settings-stay-awake").on_press(toggle_stay_awake)));
+    col().w_full()
+        .child(text("Startup").role("heading").level(2).font(type_::TITLE.lh(type_::BODY.line_height))
+            .color(p.text).mb(4.0))
+        .child(crate::settings_panel::components::setting_lede(&l, "settings-startup-lede", lede).mb(10.0))
+        .child(rows)
+        // Paragraphs have no nested row or card; only the states that Electron shows are spoken.
+        .children(s.settings_panel.stay_awake.then(|| startup_note(&l, STAY_AWAKE_LEAVES)))
+        .children(unsupported.map(|note| startup_note(&l, note)))
+        .children(login.approval.then(|| startup_note(&l, LOGIN_APPROVAL)))
+}
 
-    col()
-        .w_full()
-        .gap(8.0)
-        .padding(10.0)
-        .child(text("Startup".to_owned()).role("heading").level(2).font(type_::TITLE).color(p.text))
-        .child(
-            row()
-                .w_full()
-                .gap(12.0)
-                .child(
-                    col()
-                        .grow(1.0)
-                        .gap(2.0)
-                        .child(
-                            text(start_when.clone())
-                                .font(type_::LABEL)
-                                .color(p.text),
-                        )
-                        .child(
-                            text(login_note)
-                                .font(type_::LABEL)
-                                .color(p.secondary)
-                                .wrap(),
-                        ),
-                )
-                .child(
-                    switch(&l, login.open_at_login, &switch_label, !login.available)
-                        .key("settings-login-item")
-                        .on_press(|s: &mut State| {
-                            if !s.settings_panel.login_item.available {
-                                return;
-                            }
-                            let next = !s.settings_panel.login_item.open_at_login;
-                            let mut item = LoginItem::new(
-                                crate::os_hosts::login_item(),
-                                crate::os_hosts::packaged(),
-                                std::env::current_exe()
-                                    .map(|p| p.display().to_string())
-                                    .unwrap_or_default(),
-                                match std::env::consts::OS {
-                                    "macos" => "darwin",
-                                    "windows" => "win32",
-                                    other => other,
-                                },
-                            );
-                            let updated = item.set(next);
-                            if updated.available {
-                                s.settings_panel.login_item = updated;
-                            }
-                        }),
-                ),
-        )
-        .child(
-            row()
-                .w_full()
-                .gap(12.0)
-                .child(
-                    col()
-                        .grow(1.0)
-                        .gap(2.0)
-                        .child(
-                            text("Keep Locust running in the background".to_owned())
-                                .font(type_::LABEL)
-                                .color(p.text),
-                        )
-                        .child(
-                            text("Closing the window keeps routines and running teammates alive in the tray.".to_owned())
-                                .font(type_::LABEL)
-                                .color(p.secondary)
-                                .wrap(),
-                        ),
-                )
-                .child(
-                    switch(
-                        &l,
-                        s.settings_panel.keep_running,
-                        "Keep Locust running in the background",
-                        false,
-                    )
-                    .key("settings-keep-running")
-                    .on_press(|s: &mut State| {
-                        let next = !s.settings_panel.keep_running;
-                        s.settings_panel.keep_running = next;
-                        if let Some(store) = &s.data {
-                            let _ = keep_awake::write_keep_running(
-                                &store.root().join(keep_awake::BACKGROUND_FILE),
-                                next,
-                            );
-                        }
-                    }),
-                ),
-        )
-        .child(
-            row()
-                .w_full()
-                .gap(12.0)
-                .center_y()
-                .child(text(STAY_AWAKE.to_owned()).font(type_::LABEL).color(p.text).wrap().grow(1.0))
-                .child(
-                    switch(&l, s.settings_panel.stay_awake, STAY_AWAKE, false)
-                        .key("settings-stay-awake")
-                        .on_press(|s: &mut State| {
-                            let next = !s.settings_panel.stay_awake;
-                            s.settings_panel.stay_awake = next;
-                            if let Some(store) = &s.data {
-                                let _ = keep_awake::write_stay_awake(&store.root().join(keep_awake::AWAKE_FILE), next);
-                            }
-                        }),
-                ),
-        )
-        // Said only once it is on: what staying awake leaves alone.
-        .children(
-            s.settings_panel
-                .stay_awake
-                .then(|| text(STAY_AWAKE_LEAVES.to_owned()).font(type_::LABEL).color(p.secondary).wrap()),
-        )
+const KEEP_RUNNING: &str = "Keep Locust running in the background when the window is closed.";
+const LOGIN_APPROVAL: &str = "macOS is waiting for you to allow Locust in System Settings, under General, then Login Items.";
+
+fn startup_note(l: &Look, note: &str) -> El {
+    crate::settings_panel::components::note(l, note)
+}
+
+fn startup_row(l: &Look, key: &str, label: &str, first: bool, control: El) -> El {
+    // shell.css:12584–12596,12851,12945–12952,25788–25812: rows sit inside the section's single box.
+    let mut view = col().w_full().key(key.to_owned());
+    if !first {
+        view = view.child(el().w_full().h(1.0).fill(l.c("text-primary").alpha(0.08)));
+    }
+    let font = type_::BODY;
+    let max = 58.0 * rune::text::advance("0", font);
+    view.child(row().w_full().min_h(44.0 - if first { 0.0 } else { 1.0 }).center_y().justify_between().py(11.0)
+        .gap(l.t.px("space-6"))
+        .child(text(label.to_owned()).font(font).color(l.c("text-primary")).grow(1.0).shrink().min_w(0.0).max_w(max).wrap())
+        .child(control))
+}
+
+fn toggle_login_item(s: &mut State) {
+    // A press captured while available cannot overwrite a later unavailable/managed reading.
+    if !s.settings_panel.login_item.available {
+        return;
+    }
+    let next = !s.settings_panel.login_item.open_at_login;
+    #[cfg(test)]
+    let updated = s.settings_panel.set_login_item_for_test.unwrap_or(set_system_login_item)(next);
+    #[cfg(not(test))]
+    let updated = set_system_login_item(next);
+    if updated.available {
+        s.settings_panel.login_item = updated;
+    }
+}
+
+fn set_system_login_item(next: bool) -> locust_core::login_item::LoginItemState {
+    let mut item = LoginItem::new(
+        crate::os_hosts::login_item(),
+        crate::os_hosts::packaged(),
+        std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default(),
+        locust_core::machine_words::this_platform(),
+    );
+    item.set(next)
+}
+
+fn toggle_keep_running(s: &mut State) {
+    let next = !s.settings_panel.keep_running;
+    s.settings_panel.keep_running = next;
+    if let Some(store) = &s.data {
+        let _ = keep_awake::write_keep_running(&store.root().join(keep_awake::BACKGROUND_FILE), next);
+    }
+}
+
+fn toggle_stay_awake(s: &mut State) {
+    let next = !s.settings_panel.stay_awake;
+    s.settings_panel.stay_awake = next;
+    if let Some(store) = &s.data {
+        let _ = keep_awake::write_stay_awake(&store.root().join(keep_awake::AWAKE_FILE), next);
+    }
 }
 
 /// Screens.tsx, the stay-awake row under Startup: the note and the switch's name are one sentence.
@@ -274,3 +250,7 @@ mod quit_guard_cases_tests;
 #[cfg(test)]
 #[path = "quit_guard_parity_sweep_tests.rs"]
 mod quit_guard_parity_sweep_tests;
+
+#[cfg(test)]
+#[path = "startup_settings_port_tests.rs"]
+mod startup_settings_port_tests;

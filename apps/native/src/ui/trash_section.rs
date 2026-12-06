@@ -25,7 +25,42 @@ pub(super) fn reload(s: &mut State) {
     s.settings_panel.privacy.trash.held = Some(result);
 }
 
-fn restore_one(s: &mut State, mission_id: &str) {
+fn privacy_open(s: &State) -> bool {
+    s.settings_panel.open && crate::settings_panel::shown_page(s) == Some(crate::settings_pages::SettingsPageId::Privacy)
+}
+
+#[derive(Clone)]
+struct HeldStamp {
+    id: String,
+    deleted_at: String,
+}
+
+impl HeldStamp {
+    fn new(entry: &TrashedMission) -> Self {
+        Self { id: entry.mission_id.clone(), deleted_at: entry.deleted_at.clone() }
+    }
+
+    fn matches(&self, entry: &TrashedMission) -> bool {
+        self.id == entry.mission_id && self.deleted_at == entry.deleted_at
+    }
+}
+
+fn current_trash(s: &State) -> Option<&[TrashedMission]> {
+    s.settings_panel.privacy.trash.held.as_ref()
+        .and_then(|held| held.as_ref().ok()).map(Vec::as_slice)
+}
+
+fn store_root(s: &State) -> Option<&std::path::Path> {
+    s.data.as_ref().map(|store| store.root())
+}
+
+fn restore_one(s: &mut State, shown: &HeldStamp, drawn_root: Option<&std::path::Path>) {
+    if !privacy_open(s) || store_root(s) != drawn_root
+        || !current_trash(s).is_some_and(|held| held.iter().any(|item| shown.matches(item)))
+    {
+        return;
+    }
+    let mission_id = &shown.id;
     s.settings_panel.privacy.trash.message = None;
     let Some(store) = s.data.clone() else {
         s.settings_panel.privacy.trash.message = Some(trash::ERR_RESTORE.into());
@@ -49,9 +84,26 @@ fn restore_one(s: &mut State, mission_id: &str) {
     }
 }
 
-fn empty_all(s: &mut State) {
-    if !s.settings_panel.privacy.trash.armed {
+fn empty_all(s: &mut State, clicks: u32, reviewed: &[HeldStamp], drawn_root: Option<&std::path::Path>, confirm: bool) {
+    if !privacy_open(s) || store_root(s) != drawn_root {
+        return;
+    }
+    if s.settings_panel.privacy.trash.armed != confirm {
+        return;
+    }
+    // A stale button may have the same count while its actual conversations have changed.
+    if !current_trash(s).is_some_and(|held| {
+        !held.is_empty() && held.len() == reviewed.len()
+            && reviewed.iter().zip(held).all(|(seen, item)| seen.matches(item))
+    }) {
+        return;
+    }
+    if !confirm {
         s.settings_panel.privacy.trash.armed = true;
+        return;
+    }
+    // Screens.tsx:1023–1030: a repeated pointer click is not a second decision.
+    if clicks > 1 {
         return;
     }
     s.settings_panel.privacy.trash.armed = false;
@@ -91,17 +143,20 @@ fn mission_label(entry: &TrashedMission) -> String {
 }
 
 pub(super) fn section(s: &State, p: &Palette) -> El {
-    let state = &s.settings_panel.privacy.trash;
-    let mut col_box = col()
-        .key("trash-section")
-        .w_full()
-        .gap(8.0)
-        .padding(10.0)
-        .child(text("Trash").role("heading").level(2).font(type_::TITLE).color(p.text));
+    use crate::look::controls::{Look, Tone, button};
+    use crate::settings_panel::components::{note, setting_lede, settings_box};
 
-    let note = match &state.held {
+    let l = Look::new(p.dark);
+    let state = &s.settings_panel.privacy.trash;
+    let drawn_root = store_root(s).map(std::path::Path::to_path_buf);
+    // Screens.tsx:3754–3761 and shell.css:25628–25636,25728–25754.
+    let mut trash = col().w_full()
+        .child(text("Trash").role("heading").level(2).font(type_::TITLE.lh(type_::BODY.line_height)).color(p.text).mb(4.0))
+        .child(setting_lede(&l, "trash-lede", "Deleting a conversation takes it out of every list at once. The record itself waits here, so a deletion you did not mean can be undone.").mb(10.0));
+
+    let explanation = match &state.held {
         None => "Reading the trash…".to_owned(),
-        Some(Err(err)) => err.clone(),
+        Some(Err(_)) => "Nothing deleted. A conversation you delete waits here until you empty it.".to_owned(),
         Some(Ok(list)) if list.is_empty() => {
             "Nothing deleted. A conversation you delete waits here until you empty it.".to_owned()
         }
@@ -111,84 +166,63 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
             format!("{count} deleted conversation{suffix}, kept until you empty this.")
         }
     };
-    col_box = col_box.child(text(note).font(type_::LABEL).color(p.secondary).wrap());
+    let mut body = col().gap(8.0).child(note(&l, explanation).my(12.0));
 
-    if let Some(Ok(list)) = &state.held
-        && !list.is_empty()
-    {
-        let mut rows = col().w_full().gap(6.0);
+    if let Some(Ok(list)) = &state.held && !list.is_empty() {
+        // shell.css:6116–6153: unboxed rows on a shared first baseline, ellipsis and quiet mono date.
+        let mut rows = col().key("trash-list").gap(8.0).mt(12.0).mb(12.0);
         for entry in list {
             let id = entry.mission_id.clone();
             let what = mission_label(entry);
             let when = format_deleted_at(&entry.deleted_at);
+            let pointer_restore = HeldStamp::new(entry);
+            let keyboard_restore = pointer_restore.clone();
+            let pointer_root = drawn_root.clone();
+            let keyboard_root = drawn_root.clone();
             rows = rows.child(
-                row()
-                    .key(format!("trash-row-{id}"))
-                    .w_full()
-                    .center_y()
-                    .gap(8.0)
-                    .padding(6.0)
-                    .fill(p.field)
-                    .radius(6.0)
-                    .child(
-                        text(what)
-                            .font(type_::LABEL)
-                            .color(p.text)
-                            .grow(1.0)
-                            .shrink()
-                            .wrap_anywhere(),
-                    )
-                    .child(text(when).font(type_::LABEL).color(p.muted))
-                    .child(
-                        text("Put back")
-                            .key(format!("trash-restore-{id}"))
-                            .font(type_::LABEL)
-                            .color(p.text)
-                            .px(10.0)
-                            .py(6.0)
-                            .fill(p.raised)
-                            .radius(6.0)
-                            .on_press(move |s: &mut State| restore_one(s, &id)),
-                    ),
+                row().key(format!("trash-row-{id}")).items_baseline().min_w(0.0).gap(12.0)
+                    .child(text(what).font(type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING)).color(p.text).shrink().min_w(0.0).truncate())
+                    .child(text(when).key(format!("trash-date-{id}")).font(type_::BODY.mono()).color(p.muted))
+                    .child(button(&l, "Put back", Tone::Neutral, false)
+                        .key(format!("trash-restore-{id}")).px(13.0)
+                        .on_press(move |s: &mut State| restore_one(s, &pointer_restore, pointer_root.as_deref()))
+                        .on_key(move |s: &mut State, key, tx| {
+                            if key.key != Key::Enter || key.mods != Default::default() { return false; }
+                            if !tx.key_repeat() { restore_one(s, &keyboard_restore, keyboard_root.as_deref()); }
+                            true
+                        })),
             );
         }
-        col_box = col_box.child(rows);
+        body = body.child(rows);
 
         let count = list.len();
-        let empty_label = if state.armed {
-            format!("Delete {count} for good?")
-        } else {
-            "Empty the trash".to_owned()
-        };
-        let empty_key = if state.armed {
-            "trash-empty-confirm"
-        } else {
-            "trash-empty"
-        };
-        col_box = col_box.child(
-            row().gap(8.0).child(
-                text(empty_label)
-                    .key(empty_key)
-                    .font(type_::LABEL)
-                    .color(p.red)
-                    .px(10.0)
-                    .py(6.0)
-                    .fill(p.field)
-                    .radius(6.0)
-                    .on_press(|s: &mut State| empty_all(s)),
-            ),
-        );
+        let reviewed: Vec<_> = list.iter().map(HeldStamp::new).collect();
+        let key_reviewed = reviewed.clone();
+        let key_root = drawn_root.clone();
+        let confirm = state.armed;
+        let label = if confirm { format!("Delete {count} for good?") } else { "Empty the trash".into() };
+        let label_key = if confirm { "trash-empty-confirm" } else { "trash-empty" };
+        // Keep one button identity as its child label changes: DOM click detail is counted
+        // against a single target for both halves. Existing window drives click the child keys.
+        body = body.child(row().key("trash-empty-action").role("button").label(label.clone())
+            .focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring")).center_y()
+            .h(30.0).px(13.0).radius(l.t.px("radius-control"))
+            .fill(l.c("red-tint")).border(1.0, l.c("red-border"))
+            .hover(l.c("hover-surface")).hover_border(l.c("hover-border")).press_scale(0.98)
+            .child(text(label).key(label_key).font(type_::BODY).color(l.c("red-text")))
+            .on_press_tx(move |s: &mut State, tx: &mut Tx| empty_all(s, tx.press_clicks(), &reviewed, drawn_root.as_deref(), confirm))
+            .on_key(move |s: &mut State, key, tx| {
+                if key.key != Key::Enter || key.mods != Default::default() { return false; }
+                if !tx.key_repeat() { empty_all(s, 0, &key_reviewed, key_root.as_deref(), confirm); }
+                true
+            }));
     }
 
-    if let Some(msg) = &state.message {
-        col_box = col_box.child(
-            text(msg.clone())
-                .key("trash-message")
-                .font(type_::LABEL)
-                .color(p.secondary)
-                .wrap(),
-        );
+    let error = state.held.as_ref().and_then(|list| list.as_ref().err());
+    if let Some(msg) = state.message.as_ref().or(error) {
+        body = body.child(setting_lede(&l, "trash-message", msg.clone()).my(12.0));
     }
 
-    col_box
+    trash = trash.child(body);
+    settings_box(&l, "trash-section", trash)
 }

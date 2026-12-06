@@ -9,6 +9,9 @@
 
 use super::*;
 
+#[path = "scrollbar_lane.rs"]
+mod scrollbar_lane;
+
 /// What tells a resize whether the last commit's tree still holds.
 #[derive(Default)]
 pub(super) struct Reuse {
@@ -217,6 +220,7 @@ impl<S: 'static> Measurement<'_, S> {
         };
         {
             let _layout_time = crate::frame::profile::Scope::new(crate::frame::profile::Phase::Layout);
+            let scrollbar_lanes = scrollbar_lane::clear(&mut taffy, &nodes);
             compute_layout(&mut taffy, root_id, room, &nodes, &mut self.text, scale);
             // `aspect_fit` elements laid out filling their room; fix each at the largest box
             // at its ratio inside it and lay out again, so siblings and alignment follow.
@@ -233,6 +237,9 @@ impl<S: 'static> Measurement<'_, S> {
                 }
             }
             if refit { compute_layout(&mut taffy, root_id, room, &nodes, &mut self.text, scale); }
+            while scrollbar_lanes && scrollbar_lane::reserve(&mut taffy, &nodes) {
+                compute_layout(&mut taffy, root_id, room, &nodes, &mut self.text, scale);
+            }
         }
         self.stats.layout_nodes = nodes.len();
         #[cfg(debug_assertions)]

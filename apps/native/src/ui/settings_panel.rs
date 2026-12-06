@@ -25,6 +25,8 @@ pub(super) fn app_section_mounted(s: &State) -> bool {
 #[derive(Default)]
 pub(super) struct Panel {
     pub open: bool,
+    /// Tracks the lifetime of Settings itself, even if search temporarily shows no section.
+    needs_unmount: bool,
     /// Which "How it works" folds are open, by key.
     pub folds: crate::how_it_works::Folds,
     /// "What a face says": which face the legend shows, and since when.
@@ -43,6 +45,8 @@ pub(super) struct Panel {
     pub keep_running: bool,
     pub stay_awake: bool,
     pub login_item: locust_core::login_item::LoginItemState,
+    #[cfg(test)]
+    pub(super) set_login_item_for_test: Option<fn(bool) -> locust_core::login_item::LoginItemState>,
     pub data_folder: String,
     pub error: String,
     /// Locust's door, as its switches stand (None when this window has no door).
@@ -142,10 +146,9 @@ pub(super) fn read_login_item(s: &mut State) {
 pub(super) fn open(s: &mut State) {
     crate::room_screen::close(s);
     s.settings_panel.open = true;
+    s.settings_panel.needs_unmount = true;
     s.settings_panel.select = Default::default();
-    s.agent_accounts.forget_forms();
-    own_agents_section::leave(s);
-    chat_apps_lifecycle::forget_forms(s);
+    forget_forms(s);
     // SettingsScreen mounts fresh each time it opens (App.tsx renders it only on the settings screen), so its
     // `useState('')` search starts empty (Screens.tsx:1946).
     s.settings_panel.search = TextEdit::default();
@@ -284,8 +287,31 @@ fn apply_code_font(font: &str, tx: &mut Tx) {
     tx.set_font_families(sans, mono);
 }
 
-/// Apply a new reading when the person looks at Settings again, or a paired browser writes it.
+fn forget_forms(s: &mut State) {
+    s.agent_accounts.forget_forms();
+    own_agents_section::leave(s);
+    chat_apps_lifecycle::forget_forms(s);
+}
+
+/// App.tsx:9761 unmounts Settings when the selected screen changes. Native's Escape and screen
+/// navigation already clear `open`; the next window tick forgets the local forms, not saved state.
+fn forget_closed_settings(s: &mut State) -> bool {
+    if s.settings_panel.open {
+        s.settings_panel.needs_unmount = true;
+        return false;
+    }
+    if !std::mem::take(&mut s.settings_panel.needs_unmount) {
+        return false;
+    }
+    s.settings_panel.landed = (None, None);
+    forget_forms(s);
+    s.settings_panel.select = Default::default();
+    true
+}
+
+/// Settings' window tick: unmount its local forms and apply a fresh code-font reading.
 pub(super) fn sync_code_font(s: &mut State, tx: &mut Tx) -> bool {
+    let unmounted = forget_closed_settings(s);
     crate::agent_accounts_card::schedule(s, tx);
     let mut refresh = std::mem::take(&mut s.settings_panel.code_font_refresh);
     if let Some(font) = crate::phone_section::take_desk_code_font(s) {
@@ -295,7 +321,7 @@ pub(super) fn sync_code_font(s: &mut State, tx: &mut Tx) -> bool {
     if refresh {
         apply_code_font(&s.settings_panel.settings.code_font, tx);
     }
-    refresh
+    refresh || unmounted
 }
 
 fn set_code_font(s: &mut State, font: &str, tx: &mut Tx) {
@@ -894,12 +920,56 @@ fn set_plan(s: &mut State, plan: Option<locust_core::carry_on::PlanRunsOut>) {
     }
 }
 
-/// "Without asking" (Screens.tsx:2779): one line of what it does (review change 6), what it used to say after "On." or
-/// "Off." under its More, and while no agent is picked, why it cannot be pressed.
-pub(super) const WITHOUT_ASKING_LINE: &str = "Carries the work on by itself instead of waiting for your press.";
-pub(super) const WITHOUT_ASKING_ON: &str = "Only for messages you send yourself, never a comparison, a routine or a reply between teammates.";
-pub(super) const WITHOUT_ASKING_OFF: &str = "The card waits for your press.";
+/// Screens.tsx:2771–2795: say the selected policy immediately beside its switch.
+pub(super) const WITHOUT_ASKING_ON: &str = "On. Only for messages you send yourself, never a comparison, a routine or a reply between teammates.";
+pub(super) const WITHOUT_ASKING_OFF: &str = "Off. The card waits for your press.";
 pub(super) const WITHOUT_ASKING_PICK_FIRST: &str = "Pick an agent above first: Locust never moves your work on its own to an agent you did not choose.";
+
+/// Keep the policy explanation in three rows; the late .lc-tag rule renders their capitalized first letter
+/// and its dot, not the uppercase spelling from JSX (shell.css:26156–26189).
+fn carry_policy_more(s: &State, l: &crate::look::controls::Look) -> El {
+    const KEY: &str = "plan-runs-out";
+    let open = s.settings_panel.folds.is_open(KEY);
+    // The CSS ::before supplies a 10px-wide › and rotates it in place when shown (12454–12461).
+    let marker = text("›").font(type_::LABEL).w(10.0).color(l.c("text-muted"))
+        .group_color(l.c("text-secondary")).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 })
+        .a11y_hidden();
+    let summary = row().key("how-it-works-plan-runs-out").role("button").label(crate::settings_pages::HOW_IT_WORKS)
+        .expanded(open).focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring")).center_y().gap(6.0).hover_group()
+        .child(marker)
+        .child(text(crate::settings_pages::HOW_IT_WORKS).font(type_::LABEL)
+            .color(l.c("text-muted")).group_color(l.c("text-secondary")))
+        .on_press(|s: &mut State| s.settings_panel.folds.toggle(KEY));
+    // The inline-flex summary sits on the inherited 13px line (shell.css:12435–12456,13126–13131,25771–25778).
+    // Keep that line's baseline strut without making the entire width of the details row a press target.
+    let summary_line = row().items_baseline()
+        .child(text("\u{200b}").font(type_::BODY).w(0.0).a11y_hidden())
+        .child(summary);
+    let mut fold = col().w_full().gap(6.0).mt(6.0).child(summary_line);
+    if open {
+        // Screens.tsx:2797–2828. The policy rows have no nested box; the CSS paints rules between rows.
+        // shell.css:12333–12337,12462–12470,12945–12968,25788–25807.
+        let notes = crate::how_it_works::words(KEY);
+        let mut policies = col().w_full().mt(4.0);
+        for (i, (key, title)) in [("hand-off", "Hand off"), ("continue-elsewhere", "Continue elsewhere"), ("carry-on", "Carry on")].into_iter().enumerate() {
+            let style = rune::TextStyle { weight: 500.0, ..type_::LABEL };
+            let words = notes[i + 1].split_once(" — ").map_or(notes[i + 1], |(_, text)| text);
+            let ink = l.c("text-muted");
+            let dot = el().pin(Some(0.0), Some(style.line_px() * 0.55 - 3.0), None, None).w(6.0).h(6.0).radius(3.0).fill(ink);
+            let tag = text(title).font(style).color(ink).pl(12.0).child(dot);
+            let mut policy = row().key(format!("carry-policy-{key}")).w_full().gap(12.0).py(11.0)
+                .child(tag).child(components::note(l, words).shrink().min_w(0.0));
+            if i != 0 {
+                policy = policy.pt(12.0).child(el().pin(Some(0.0), Some(0.0), Some(0.0), None).h(1.0).fill(l.c("text-primary").alpha(0.08)));
+            }
+            policies = policies.child(policy);
+        }
+        fold = fold.child(col().key("how-it-works-plan-runs-out-text").w_full().gap(6.0)
+            .child(text(notes[0]).font(type_::BODY).color(l.c("text-muted")).pretty_lines())
+            .child(policies));
+    }
+    fold
+}
 
 /// Screens.tsx "When an agent cannot go on": First one ready, or one agent; and Without asking once one is picked.
 fn plan_runs_out_section(s: &State, p: &Palette) -> El {
@@ -914,7 +984,8 @@ fn plan_runs_out_section(s: &State, p: &Palette) -> El {
     }
     let label = |runtime: &str| -> String {
         let named = match &plan {
-            Some(c) if c.runtime == runtime && c.model.is_some() => format!("{} · {}", display_name(runtime), c.model.clone().unwrap_or_default()),
+            Some(c) if c.runtime == runtime && c.model.is_some() => format!("{} · {}", display_name(runtime),
+                locust_core::teammate_tooltip::model_display_name(runtime, c.model.as_deref().unwrap_or_default())),
             _ => display_name(runtime).to_owned(),
         };
         if s.settings_panel.carry_choices.iter().any(|c| c == runtime) { named } else { format!("{named} (not ready)") }
@@ -924,51 +995,57 @@ fn plan_runs_out_section(s: &State, p: &Palette) -> El {
         Some(c) if c.automatic => format!("{} carries the work on by itself when another agent's plan runs out, or its provider fails before it does anything, told what was done.", label(&c.runtime)),
         Some(c) => format!("A run whose plan runs out, or whose provider fails before it does anything, stops where it is, and its card offers to carry the work on with {}.", label(&c.runtime)),
     };
-    let mut picks = row().gap(6.0).flex_wrap();
-    picks = picks.child(
-        crate::look::controls::button(&l, "First one ready", if plan.is_none() { crate::look::controls::Tone::Active } else { crate::look::controls::Tone::Neutral }, false)
-            .role("radio")
-            .on_press(|s: &mut State| set_plan(s, None)),
-    );
+    // .lc-carryon (shell.css:3653–3662): 26px controls with 6px plus the border inside and 4px between them.
+    let radio = |words: &str, on| {
+        let tone = if on { crate::look::controls::Tone::Active } else { crate::look::controls::Tone::Neutral };
+        crate::look::controls::button(&l, words, tone, false).h(26.0).px(7.0).role("radio").checked(on)
+    };
+    let mut picks = row().key("carry-on-choices").role("radiogroup").label("Carry on with").gap(4.0).flex_wrap();
+    picks = picks.child(radio("First one ready", plan.is_none()).key("carry-on-first").on_press(|s: &mut State| set_plan(s, None)));
     for runtime in choices {
         let on = plan.as_ref().is_some_and(|c| c.runtime == runtime);
-        let automatic = plan.as_ref().is_some_and(|c| c.automatic);
-        let keep = plan.clone();
         let words = label(&runtime);
         picks = picks.child(
-            crate::look::controls::button(&l, &words, if on { crate::look::controls::Tone::Active } else { crate::look::controls::Tone::Neutral }, false)
-                .role("radio")
+            radio(&words, on).key(format!("carry-on-choice-{runtime}"))
                 .on_press(move |s: &mut State| {
-                    let next = if on { keep.clone() } else { Some(PlanRunsOut { runtime: runtime.clone(), model: None, automatic }) };
+                    let current = &s.settings_panel.plan_runs_out;
+                    let same = current.as_ref().is_some_and(|c| c.runtime == runtime);
+                    if !same && !s.settings_panel.carry_choices.contains(&runtime) { return; }
+                    let automatic = current.as_ref().is_some_and(|c| c.automatic);
+                    let next = if same { current.clone() } else { Some(PlanRunsOut { runtime: runtime.clone(), model: None, automatic }) };
                     set_plan(s, next);
                 }),
         );
     }
-    let mut words = col()
-        .grow(1.0)
-        .gap(4.0)
-        .child(text("Without asking").font(l.ty.control).color(l.c("text-primary")))
-        .child(text(WITHOUT_ASKING_LINE).font(l.ty.body).color(l.c("text-secondary")).wrap());
-    words = match &plan {
-        // Why the switch cannot be pressed yet: said, not folded.
-        None => words.child(text(WITHOUT_ASKING_PICK_FIRST).font(l.ty.body).color(l.c("text-secondary")).wrap()),
-        Some(c) => words.child(switch_more(s, &l, "without-asking", &[if c.automatic { WITHOUT_ASKING_ON } else { WITHOUT_ASKING_OFF }])),
-    };
     let automatic = plan.as_ref().is_some_and(|c| c.automatic);
-    let toggle = crate::look::controls::switch(&l, automatic, "Carry on without asking", plan.is_none()).on_press(|s: &mut State| {
-        if let Some(mut c) = s.settings_panel.plan_runs_out.clone() {
-            c.automatic = !c.automatic;
-            set_plan(s, Some(c));
-        }
-    });
-    col()
-        .w_full()
-        .gap(10.0)
-        .padding(10.0)
-        .child(text("When an agent cannot go on").role("heading").level(2).font(l.ty.control).color(l.c("text-primary")))
-        .child(text(lede).font(l.ty.body).color(l.c("text-secondary")).wrap())
+    let inline = match &plan {
+        None => WITHOUT_ASKING_PICK_FIRST,
+        Some(c) if c.automatic => WITHOUT_ASKING_ON,
+        Some(_) => WITHOUT_ASKING_OFF,
+    };
+    let words = col().gap(1.0).grow(1.0).shrink().min_w(0.0)
+        .child(text("Without asking").role("heading").level(3)
+            .font(rune::TextStyle { weight: 500.0, ..type_::BODY }).color(l.c("text-primary")))
+        .child(components::note(&l, inline));
+    let toggle = crate::look::controls::switch(&l, automatic, "Carry on without asking", plan.is_none())
+        .key("carry-on-without-asking").on_press(move |s: &mut State| {
+            // The old frame cannot turn on automatic carry for a different choice.
+            if s.settings_panel.plan_runs_out != plan { return; }
+            if let Some(mut c) = plan.clone() {
+                c.automatic = !c.automatic;
+                set_plan(s, Some(c));
+            }
+        });
+    // The subrow's 14px gap and padding and its 1px inset painted rule (shell.css:25781–25786).
+    let sub = components::setting_row("carry-on-without-asking-row", words, toggle).mt(14.0).pt(14.0)
+        .child(el().pin(Some(0.0), Some(0.0), Some(0.0), None).h(1.0).fill(l.c("text-primary").alpha(0.08)));
+    let heading = type_::TITLE.lh(13.0 * type_::LEADING);
+    components::settings_box(&l, "carry-on-settings", col().w_full()
+        .child(text("When an agent cannot go on").role("heading").level(2).font(heading).color(l.c("text-primary")).mb(4.0))
+        .child(components::note(&l, lede).mb(10.0))
         .child(picks)
-        .child(row().w_full().gap(16.0).pl(24.0).center_y().child(words).child(toggle))
+        .child(sub)
+        .child(carry_policy_more(s, &l)))
 }
 
 fn org_policy_section(p: &Palette) -> Option<El> {
@@ -1618,10 +1695,6 @@ fn send_metal_card(s: &State, l: &crate::look::controls::Look) -> El {
 
 fn appearance_body(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
-    // shell.css:25696–25701 wants 22/650. Existing shared face is the nearest in both size and weight.
-    let title = text("Appearance").key("settings-appearance-title").role("heading").level(1)
-        .font(type_::IDLE_GREETING.lh(22.0 * type_::LEADING).tracking(-0.015 * type_::IDLE_GREETING.size))
-        .color(l.c("text-primary")).mt(2.0).mb(18.0);
     // The theme heads Appearance and Look sits under it (Screens.tsx:3067–3075): both drawn whatever was searched for,
     // as every section is; neither is a heading of the index (settingsPages.ts:128).
     let mut group = col().w_full().child(theme_row(s, &l));
@@ -1658,7 +1731,7 @@ fn appearance_body(s: &State, p: &Palette) -> El {
             _ => continue,
         }
     }
-    let mut page = col().key("settings-appearance-page").w_full().child(title)
+    let mut page = col().key("settings-appearance-page").w_full()
         // shell.css:25614–25645: the run of rows shares one rounded box, no boxes around individual settings.
         .child(components::settings_box(&l, "settings-theme", group).pt(l.t.px("space-2")).pb(0.0));
     if send_metal {
@@ -1671,17 +1744,188 @@ fn appearance_body(s: &State, p: &Palette) -> El {
     page
 }
 
+// Screens.tsx:153, 2295–2299, 2322–2324: a disabled control says why.
+const RELAY_FIRST: &str = "This applies once teammates reply to each other. Switch that on first.";
+
+enum RelayChange {
+    Replies(bool),
+    Interrupt(bool),
+    Limit(u32),
+}
+
+fn change_relay(s: &mut State, change: RelayChange, drawn_root: Option<&std::path::Path>) {
+    if !s.settings_panel.open || shown_page(s) != Some(SettingsPageId::Relay)
+        || s.data.as_ref().map(|store| store.root()) != drawn_root
+    {
+        return;
+    }
+    // A pointer can still release on the old frame after another action disabled its choices.
+    if !matches!(change, RelayChange::Replies(_)) && !s.settings_panel.settings.relay {
+        return;
+    }
+    let Some(store) = s.data.clone() else {
+        s.settings_panel.error = "Native data folder could not be determined.".into();
+        return;
+    };
+    let result = workspace_settings::load(&store).and_then(|stored| {
+        // A reading from a paired window may be newer than the one the current panel drew.
+        if !stored.relay && !matches!(change, RelayChange::Replies(_)) {
+            return Ok(stored);
+        }
+        // App.tsx:9899–9919: each action patches just its own setting and accepts the persisted reading.
+        let patch = match change {
+            RelayChange::Replies(next) => serde_json::json!({ "relay": next }),
+            RelayChange::Interrupt(next) => serde_json::json!({ "interrupt": next }),
+            RelayChange::Limit(next) => serde_json::json!({ "relayHopCap": next }),
+        };
+        workspace_settings::write_settings(&store, &patch)
+    });
+    match result {
+        Ok(reading) => {
+            s.settings_panel.settings.relay = reading.relay;
+            s.settings_panel.settings.interrupt = reading.interrupt;
+            s.settings_panel.settings.relay_hop_cap = reading.relay_hop_cap;
+            s.settings_panel.error.clear();
+        }
+        Err(error) => s.settings_panel.error = error,
+    }
+}
+
+fn between_teammates(s: &State, p: &Palette) -> El {
+    let l = crate::look::controls::Look::new(p.dark);
+    let relay = s.settings_panel.settings.relay;
+    let cap = s.settings_panel.settings.relay_hop_cap;
+    let interrupt = s.settings_panel.settings.interrupt;
+    let store_root = s.data.as_ref().map(|store| store.root().to_owned());
+    // Screens.tsx:2215–2226: the lede says what is true, including a previously saved non-picker cap.
+    let lede = if relay {
+        format!(
+            "Teammates answer each other on their own, each on its own route, and stop after {cap} automatic {}.",
+            if cap == 1 { "reply" } else { "replies" }
+        )
+    } else {
+        "Teammates do not answer each other on their own. A message waits until its recipient next runs.".to_owned()
+    };
+
+    let replies_root = store_root.clone();
+    let replies = crate::look::controls::switch(&l, relay, "Automatic replies", false)
+        .key("settings-relay-auto")
+        .on_press(move |s: &mut State| change_relay(s, RelayChange::Replies(!relay), replies_root.as_deref()));
+    let mut urgent = crate::look::controls::switch(&l, interrupt, "Urgent messages interrupt", !relay)
+        .key("settings-relay-interrupt");
+    urgent = if relay {
+        let urgent_root = store_root.clone();
+        urgent.on_press(move |s: &mut State| change_relay(s, RelayChange::Interrupt(!interrupt), urgent_root.as_deref()))
+    } else {
+        urgent.help(RELAY_FIRST)
+    };
+
+    let caps = components::segmented(
+        &l, "settings-relay-caps", "Automatic replies per exchange",
+        [2u32, 4, 8, 12, 16, 24].into_iter().map(|opt| {
+            // shell.css:3624–3649, 3679–3683; tokens.css:565. Only this control's numerals are mono.
+            let chosen = cap == opt;
+            let style = rune::TextStyle { weight: 500.0, ..type_::SIDEBAR_MONO_CAPTION.lh(11.5 * 1.55) };
+            let words = opt.to_string();
+            let mut button = row().key(format!("settings-relay-cap-{opt}")).role("radio").label(words.clone())
+                .checked(chosen).focusable(relay).disabled(!relay).focus_ring(1.0, 0.0, l.c("focus-ring"))
+                .min_w(34.0).h(24.0).px(l.t.px("space-5")).radius(7.0).center().hover_group()
+                .child(text(words).font(style).color(l.c(if chosen { "text-primary" } else { "text-muted" }))
+                    .group_color(l.c(if relay && !chosen { "text-secondary" } else if chosen { "text-primary" } else { "text-muted" })));
+            if chosen {
+                button = button.fill(l.c("segment-thumb"));
+                for shadow in l.t.shadows("segment-thumb-shadow") {
+                    button = button.box_shadow(shadow);
+                }
+            } else if relay {
+                button = button.hover(l.c("hover-surface"));
+            }
+            if relay {
+                let cap_root = store_root.clone();
+                button.on_press(move |s: &mut State| change_relay(s, RelayChange::Limit(opt), cap_root.as_deref()))
+            } else {
+                // shell.css:710–713.
+                button.opacity(0.5).help(RELAY_FIRST)
+            }
+        }),
+    );
+
+    let row_with = |key: &str, words: &str, control: El| {
+        // shell.css:12584–12594, 25744–25749, 25795–25812; tokens.css:578.
+        let style = type_::BODY.lh(13.0 * 1.42);
+        row().key(format!("settings-relay-row-{key}")).w_full().min_h(44.0).py(11.0)
+            .center_y().justify_between().gap(l.t.px("space-6"))
+            .child(text(words.to_owned()).key(format!("settings-relay-words-{key}"))
+                .font(style).color(l.c("text-primary")).min_w(0.0).grow(1.0).shrink()
+                .max_w(58.0 * rune::text::advance("0", style)).wrap())
+            .child(control)
+    };
+    let hairline = |key: &str| el().key(format!("settings-relay-rule-{key}")).w_full().h(1.0)
+        .fill(l.c("text-primary").alpha(0.08));
+    // shell.css:25620–25624, 25892–25911: three flat rows inside one page-name box.
+    let rows = col().key("settings-relay-box").w_full().px(16.0).py(2.0).radius(12.0)
+        .fill(l.c("text-primary").alpha(0.035))
+        .box_shadow(rune::Shadow { spread: 0.5, color: l.c("text-primary").alpha(0.07), inset: true, ..Default::default() })
+        .child(row_with("auto", if relay {
+            "Automatic replies: on. Teammates reply to each other until the work is done."
+        } else {
+            "Automatic replies: off. Messages wait for the recipient's next run."
+        }, replies))
+        .child(hairline("interrupt"))
+        .child(row_with("interrupt", if interrupt {
+            "Urgent messages interrupt: on. An urgent message stops the recipient part-way. Their unfinished work stays in their own conversation."
+        } else {
+            "Urgent messages interrupt: off. An urgent message still waits for the recipient to finish."
+        }, urgent))
+        .child(hairline("cap"))
+        .child(row_with("cap", "Automatic replies per exchange before they wait for you", caps));
+
+    // Screens.tsx:1395–1401,2227–2246; shell.css:12435–12469,13125–13131,25771–25778.
+    const FOLD: &str = "between-teammates";
+    let open = s.settings_panel.folds.is_open(FOLD);
+    let ink = l.c("text-muted");
+    let hover = l.c("text-secondary");
+    let mut explanation = col().w_full().child(
+        row().key("how-it-works-between-teammates").role("button").label(crate::settings_pages::HOW_IT_WORKS)
+            .expanded(open).focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring")).hover_group()
+            .gap(6.0).center_y()
+            .child(text("›").font(type_::LABEL).color(ink).group_color(hover).w(10.0)
+                .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).a11y_hidden())
+            .child(text(crate::settings_pages::HOW_IT_WORKS).font(type_::LABEL).color(ink).group_color(hover))
+            .on_press(move |s: &mut State| {
+                if s.settings_panel.open && shown_page(s) == Some(SettingsPageId::Relay)
+                    && s.settings_panel.folds.is_open(FOLD) == open
+                {
+                    s.settings_panel.folds.toggle(FOLD);
+                }
+            }),
+    );
+    if open {
+        explanation = explanation.child(col().key("how-it-works-between-teammates-text").w_full()
+            .gap(l.t.px("space-3")).mt(l.t.px("space-3")).children(
+                crate::how_it_works::words(FOLD).iter()
+                    .map(|words| text(*words).font(type_::BODY).color(ink).pretty_lines()),
+            ));
+    }
+    // shell.css:25628–25632,25719–25725: the first named section loses top/horizontal padding, not bottom.
+    // Its more specific first-section box rule (25894–25906) keeps the 10px margin before that padding (25909).
+    col().w_full().pb(14.0)
+        .child(first_section_heading("Between teammates", p))
+        .child(components::setting_lede(&l, "settings-relay-lede", lede).pretty_lines().mb(10.0))
+        // The summary's 6px top margin collapses with the lede's 10px bottom margin.
+        .child(explanation)
+        .child(rows.mb(10.0))
+}
+
+#[cfg(test)]
+#[path = "settings_between_teammates_tests.rs"]
+mod settings_between_teammates_tests;
+
 fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
     let meta = settings_pages::page_by_id(page);
     // A search does not hide a page's sections: the whole page is drawn, and the pane lands on the first that answers
     // (Screens.tsx:1964–1991; every section renders on `shownPage` alone, 2063–3475).
     let headings: Vec<&str> = meta.headings.to_vec();
-    let mut page_col = col().w_full().gap(8.0);
-    // A page whose name is also one of its section headings draws that heading itself (Electron's h2), so the name
-    // is not said twice.
-    if !meta.headings.contains(&meta.label) {
-        page_col = page_col.child(text(meta.label.to_owned()).font(type_::TITLE).color(p.text));
-    }
     let mut body = col().w_full().gap(8.0);
     // Whether the page's sections were drawn one heading at a time, each keyed as its own section.
     let mut looped = false;
@@ -1729,11 +1973,13 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
                 } else if heading == crate::voice_settings::HEADING {
                     section = section.child(crate::voice_settings::section(s, p, first));
                 } else if heading == "Startup" {
-                    section = section.child(crate::quit_guard_dialog::startup_section(s, p));
+                    let l = crate::look::controls::Look::new(p.dark);
+                    section = section.child(components::settings_box(&l, "settings-startup-box", crate::quit_guard_dialog::startup_section(s, p)));
                 } else if heading == "Updates" {
                     section = section.child(updates_section(s, p));
                 } else if heading == "Report a problem" {
-                    section = section.child(crate::feedback_dialog::settings_section(s, p)).child(more(s, p, "report-a-problem"));
+                    let l = crate::look::controls::Look::new(p.dark);
+                    section = section.child(components::settings_box(&l, "settings-problem-report-box", crate::feedback_dialog::settings_section(s, p)));
                 } else if heading == locust_core::scout::view::SCOUT_SETTING_HEADING {
                     section = section.child(crate::scout_setting::section(
                         s,
@@ -1754,17 +2000,7 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
                 let mut section = col().w_full().gap(8.0);
                 match heading {
                     "Privacy & local data" => {
-                        section = section
-                            .child(crate::backup_section::storage_and_retention_section(s, p))
-                            .child(
-                                text("A voice call you start with Talk, beside the microphone, connects this window to OpenAI's voice service. Codex places the call. Your microphone sends audio while the call is on.")
-                                    .key("settings-voice-call-disclosure")
-                                    .font(type_::LABEL)
-                                    .color(p.secondary)
-                                    .wrap()
-                                    .padding(10.0),
-                            )
-                            .child(more(s, p, "privacy"));
+                        section = section.child(crate::backup_section::storage_and_retention_section(s, p));
                     }
                     "Trash" => {
                         section = section.child(crate::trash_section::section(s, p));
@@ -1786,7 +2022,7 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
                 if heading == "GitHub" {
                     section = section.child(section_heading(heading, p)).child(crate::github_section::section(s, p)).child(more(s, p, "github"));
                 } else if heading == "Connectors" {
-                    section = section.child(section_heading(heading, p)).child(crate::connectors_section::section(s, p)).child(more(s, p, "connectors"));
+                    section = section.child(crate::connectors_section::settings_section(s, p));
                 } else if heading == "Add a connector" {
                     section = section.child(section_heading(heading, p)).child(crate::add_connector::section(s, p)).child(more(s, p, "add-connector"));
                 } else {
@@ -1800,7 +2036,7 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
             for heading in headings {
                 let mut section = col().w_full().gap(8.0);
                 if heading == "When an agent cannot go on" {
-                    section = section.child(plan_runs_out_section(s, p)).child(more(s, p, "plan-runs-out"));
+                    section = section.child(plan_runs_out_section(s, p));
                 } else if heading == crate::what_locust_can_stop_ui::HEADING {
                     section = section.child(crate::what_locust_can_stop_ui::section(s, p));
                 } else if heading == crate::agents_section::HEADING {
@@ -2064,117 +2300,7 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
             }
             body = body.child(crate::own_copies::section(s, p));
         }
-        SettingsPageId::Relay => {
-            let l = crate::look::controls::Look::new(p.dark);
-            let relay = s.settings_panel.settings.relay;
-            let cap = s.settings_panel.settings.relay_hop_cap;
-            let interrupt = s.settings_panel.settings.interrupt;
-            let lede = if relay {
-                format!(
-                    "Teammates answer each other on their own, each on its own route, and stop after {cap} automatic {}.",
-                    if cap == 1 { "reply" } else { "replies" }
-                )
-            } else {
-                "Teammates do not answer each other on their own. A message waits until its recipient next runs.".to_owned()
-            };
-            body = body.child(section_heading("Between teammates", p));
-            body = body
-                .child(
-                    text(lede)
-                        .font(type_::LABEL)
-                        .color(p.secondary)
-                        .wrap()
-                        .padding(10.0),
-                )
-                .child(more(s, p, "between-teammates"))
-                .child(
-                    col()
-                        .w_full()
-                        .gap(4.0)
-                        .padding(10.0)
-                        .child(
-                            text(if relay {
-                                "Automatic replies: on. Teammates reply to each other until the work is done."
-                            } else {
-                                "Automatic replies: off. Messages wait for the recipient's next run."
-                            })
-                            .font(type_::LABEL)
-                            .color(p.secondary)
-                            .wrap(),
-                        )
-                        .child(
-                            row().w_full().center_y().gap(10.0).child(
-                                crate::look::controls::switch(&l, relay, "Automatic replies", false)
-                                    .key("settings-relay-auto")
-                                    .on_press(|s: &mut State| {
-                                        s.settings_panel.settings.relay = !s.settings_panel.settings.relay;
-                                        persist(s);
-                                    }),
-                            ),
-                        ),
-                )
-                .child(
-                    col()
-                        .w_full()
-                        .gap(4.0)
-                        .padding(10.0)
-                        .child(
-                            text(if interrupt {
-                                "Urgent messages interrupt: on. An urgent message stops the recipient part-way. Their unfinished work stays in their own conversation."
-                            } else {
-                                "Urgent messages interrupt: off. An urgent message still waits for the recipient to finish."
-                            })
-                            .font(type_::LABEL)
-                            .color(p.secondary)
-                            .wrap(),
-                        )
-                        .child(
-                            row().w_full().center_y().gap(10.0).child({
-                                let mut sw = crate::look::controls::switch(
-                                    &l,
-                                    interrupt,
-                                    "Urgent messages interrupt",
-                                    !relay,
-                                )
-                                .key("settings-relay-interrupt");
-                                if relay {
-                                    sw = sw.on_press(|s: &mut State| {
-                                        s.settings_panel.settings.interrupt =
-                                            !s.settings_panel.settings.interrupt;
-                                        persist(s);
-                                    });
-                                }
-                                sw
-                            }),
-                        ),
-                );
-            let mut cap_row = row().w_full().center_y().gap(6.0);
-            for opt in [2u32, 4, 8, 12, 16, 24] {
-                let mut btn = active_button(opt.to_string(), p, cap == opt)
-                    .key(format!("settings-relay-cap-{opt}"))
-                    .disabled(!relay);
-                if relay {
-                    btn = btn.on_press(move |s: &mut State| {
-                        s.settings_panel.settings.relay_hop_cap = opt;
-                        persist(s);
-                    });
-                }
-                cap_row = cap_row.child(btn);
-            }
-            body = body.child(
-                col()
-                    .w_full()
-                    .gap(6.0)
-                    .padding(10.0)
-                    .child(
-                        text("Automatic replies per exchange before they wait for you")
-                            .font(type_::LABEL)
-                            .color(p.secondary)
-                            .wrap(),
-                    )
-                    .child(cap_row),
-            );
-        }
+        SettingsPageId::Relay => body = body.child(between_teammates(s, p)),
         SettingsPageId::WhatsNew => {
             // Screens.tsx: "Changelog", and which version is running.
             let version = if s.home.current_version.is_empty() { "the one running".to_owned() } else { s.home.current_version.clone() };
@@ -2218,7 +2344,7 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
     {
         body = body.key(section_key(only));
     }
-    page_col.child(body)
+    body
 }
 
 /// The version this window runs: the one Home was told, else the one it was built as.
@@ -2228,8 +2354,43 @@ fn running_version(s: &State) -> String {
 
 /// Beside "Settings" (Screens.tsx `ScreenHeader meta`): "Locust 0.882.0 · local only", with " · development build" in
 /// front of "local only" when it is not an installed build.
+/// Screens.tsx:2000 `build.packaged`: a debug build is a development one. A made-up scene draws an installed build,
+/// as Electron's reference capture does, so its picture compares like with like.
+fn development_build(s: &State) -> bool {
+    cfg!(debug_assertions) && !s.demo
+}
+
 pub(crate) fn settings_meta(version: &str, development: bool) -> String {
     format!("Locust {version}{} · local only", if development { " · development build" } else { "" })
+}
+
+/// Screens.tsx:2063–2065 lists exactly these pages. On the others the first section is its
+/// heading, even when the nav calls the page something shorter (e.g. “AI agents”).
+fn page_heading(page: SettingsPageId, l: &crate::look::controls::Look) -> Option<El> {
+    use SettingsPageId::*;
+    if !matches!(page, App | Teammates | Appearance | Chat | Memory | Connectors | WhatsNew) {
+        return None;
+    }
+    // Preserve the locked Appearance geometry test's element key.
+    let key = if page == Appearance { "settings-appearance-title" } else { "settings-page-heading" };
+    Some(col().key("settings-page-heading-box").w_full().max_w(720.0).mt(2.0).mb(18.0)
+        .child(text(settings_pages::page_by_id(page).label).key(key).role("paragraph").self_start()
+            .font(type_::SETTINGS_PAGE_HEADING).color(l.c("text-primary"))))
+}
+
+/// The first section can itself bear the pane heading (shell.css:25710–25725).
+pub(super) fn first_section_heading(words: &str, p: &Palette) -> El {
+    text(words.to_owned()).role("heading").level(2).font(type_::SETTINGS_PAGE_HEADING)
+        .self_start().color(p.text).self_start().mt(2.0).mb(18.0)
+}
+
+fn screen_header(s: &State, l: &crate::look::controls::Look) -> El {
+    // Screens.tsx:155–161, 1993–2003 passes no actions; shell.css:11529–11538,25979–25986,26140–26149.
+    row().key("settings-header").w_full().h(60.0).px(l.t.px("space-7")).gap(l.t.px("space-5")).center_y()
+        .fill(l.c("bg-chrome")).border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout()
+        .child(text(SETTINGS_TITLE).key("settings-title").font(type_::SCREEN_HEADING).color(l.c("text-primary")))
+        .child(text(settings_meta(&running_version(s), development_build(s))).key("settings-meta")
+            .font(type_::SCREEN_META).color(l.c("text-muted")))
 }
 
 pub(super) fn view(s: &State, p: &Palette) -> El {
@@ -2239,15 +2400,16 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
     let page = shown_page(s);
     // Screens.tsx:2004–2047 and shell.css:5917–6027 put the single search before the first nav group.
     let search = text_input(&s.settings_panel.search, type_::BODY)
-        .key("settings-search").label(SEARCH_PLACEHOLDER).single_line().w_full()
+        .key("settings-search").role("searchbox").label(SEARCH_PLACEHOLDER).single_line().w_full()
         .px(10.0).py(6.0).border_layout().border(1.0, l.c("border-control"))
         .radius(css.px("radius-control")).fill(l.c("bg-control")).color(l.c("text-primary"))
         .focus_ring(2.0, 1.0, l.c("border-hover")).mb(css.px("space-4"))
-        .placeholder(SEARCH_PLACEHOLDER, l.c("text-muted"))
+        // Screens.tsx:2005–2011 uses type=search; shell.css:5926–5935 leaves placeholder ink
+        // to Chromium. The referee computes #757575 in both themes.
+        .placeholder(SEARCH_PLACEHOLDER, rune::color::hex("#757575").unwrap())
         .on_edit(|s: &mut State| &mut s.settings_panel.search)
         .on_input_change(|s: &mut State, tx| land(s, tx));
-    let mut nav = col().key("settings-nav").role("navigation").label("Settings sections")
-        .w(208.0).gap(css.px("space-2")).pb(22.0).child(search);
+    let mut nav = col().w_full().gap(css.px("space-2")).pb(22.0).child(search);
     let mut last_group: Option<SettingsGroup> = None;
     for entry in SETTINGS_PAGES {
         if !query.is_empty() && !settings_pages::page_matches(entry, &query) {
@@ -2267,11 +2429,14 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         let label = if selected { "text-primary" } else { "text-secondary" };
         let icon = crate::look::controls::glyph(&l, entry.icon, 16.0, Some(l.c(if selected { "text-primary" } else { "text-muted" })))
             .key(format!("settings-navicon-{}", id.as_str())).group_color(l.c("text-primary"));
+        // shell.css:5974–5988 selects by weight and ground, retaining the same hit box.
+        let nav_font = rune::TextStyle { weight: if selected { 500.0 } else { 400.0 }, ..type_::BODY };
         let label_row = row().gap(10.0).center_y().child(icon)
-            .child(text(entry.label).font(type_::BODY).color(l.c(label)).group_color(l.c("text-primary")));
+            .child(text(entry.label).font(nav_font).color(l.c(label)).group_color(l.c("text-primary")));
         let mut item = col().key(format!("settings-nav-{}", id.as_str())).w_full().gap(2.0)
-            .px(11.0).py(7.0).radius(9.0).role("button").label(entry.label).focusable(true)
-            .hover_group().hover(l.c("bg-raised-2")).child(label_row)
+            .px(10.0).py(6.0).radius(9.0).border(1.0, rune::Color::TRANSPARENT).border_layout()
+            .role("button").label(entry.label).focusable(true)
+            .hover_group().hover(l.c(if selected { "bg-selected" } else { "bg-raised-2" })).child(label_row)
             .on_press_tx(move |s: &mut State, tx| {
                 let query = s.settings_panel.search.text.trim();
                 if s.settings_panel.open && (query.is_empty() || settings_pages::page_matches(settings_pages::page_by_id(id), query)) {
@@ -2284,47 +2449,32 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         if !query.is_empty() {
             let hits = settings_pages::matched_headings(entry, &query).join(" · ");
             if !hits.is_empty() {
-                item = item.child(text(hits).font(type_::SIDEBAR_CAPTION).color(l.c("text-muted")).truncate());
+                item = item.child(text(hits).font(type_::SIDEBAR_CAPTION.lh(type_::SIDEBAR_CAPTION.size * type_::LEADING))
+                    .color(l.c("text-muted")).truncate());
             }
         }
         nav = nav.child(item);
     }
     if last_group.is_none() {
-        nav = nav.child(text(SEARCH_EMPTY).font(type_::LABEL).color(l.c("text-muted")).wrap());
+        // Screens.tsx:2014 and shell.css:12872–12876: the nav's empty result is a normal
+        // paragraph, not the smaller note used inside a pane box. Its block margin is 1em.
+        nav = nav.child(text(SEARCH_EMPTY).key("settings-search-empty").role("paragraph")
+            .font(type_::BODY).color(l.c("text-secondary")).mt(type_::BODY.size).mb(type_::BODY.size)
+            .w_full().wrap().pretty_lines());
     }
 
-    // Screens.tsx's `pane` (`.lc-settings__pane`): the column a search lands on its heading.
-    let mut content = col().key("settings-pane").grow(1.0).min_h(0.0).min_w(0.0).scroll(ScrollSpec {
-        stick_bottom: false,
-    });
+    // shell.css:5916–5924,6029–6036,18077–18085: each column reserves the 10px scrollbar lane only
+    // when it overflows. The pane has its own right padding too, and both scroll past 22px of end space.
+    let nav = col().key("settings-nav").role("navigation").label("Settings sections")
+        .w(208.0).min_h(0.0).h_full().scroll(ScrollSpec { stick_bottom: false })
+        .auto_scrollbar_lane(10.0).child(nav);
+    let mut content = col().key("settings-pane").grow(1.0).min_h(0.0).min_w(0.0).h_full()
+        .pr(css.px("space-6")).scroll(ScrollSpec { stick_bottom: false }).auto_scrollbar_lane(10.0);
     if let Some(page) = page {
-        // as_str keeps the page id vocabulary tied to SETTINGS_PAGES.
-        let _page_id = page.as_str();
-        content = content.child(page_body(s, p, page));
+        content = content.child(col().w_full().children(page_heading(page, &l)).child(page_body(s, p, page)).pb(22.0));
     }
 
-    let title = text(SETTINGS_TITLE).color(l.c("text-primary"));
-    let meta = text(settings_meta(&running_version(s), cfg!(debug_assertions))).key("settings-meta").color(l.c("text-muted"));
-    let header = if page == Some(SettingsPageId::Appearance) {
-        // ScreenHeader has no Close action here (Screens.tsx:1995–2003); Escape still leaves Settings in main.rs.
-        // shell.css:26130–26135: shared Settings title target is 20/650; preserve the existing shared heading.
-        row().key("settings-header").w_full().h(60.0).px(css.px("space-7")).gap(css.px("space-5")).center_y()
-            .fill(l.c("bg-chrome")).border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
-            .child(title.font(type_::REPLY_HEADING_1.lh(20.0 * type_::LEADING).tracking(-0.015 * type_::REPLY_HEADING_1.size)))
-            // Electron's .lc-screen__meta is 13pt (shell.css:25967–25972). Keep the
-            // native picture's unlocked one-line build suffix within its existing 20px budget.
-            .child(meta.font(type_::BODY.lh(18.0)))
-    } else {
-        row().w_full().padding(12.0).gap(8.0).center_y()
-            .child(title.font(type_::TITLE)).child(meta.font(type_::LABEL).grow(1.0))
-            .child(button("Close", p).on_press(|s: &mut State| {
-                s.agent_accounts.forget_forms();
-                own_agents_section::leave(s);
-                chat_apps_lifecycle::forget_forms(s);
-                s.settings_panel.open = false;
-            }))
-    };
-    let mut shell = col().w_full().h_full().fill(p.bg).child(header);
+    let mut shell = col().key("settings-shell").w_full().h_full().fill(p.bg).child(screen_header(s, &l));
     if !s.settings_panel.error.is_empty() {
         shell = shell.child(
             text(s.settings_panel.error.clone())
@@ -2334,10 +2484,8 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                 .padding(12.0),
         );
     }
-    // Electron reserves the shell scrollbar’s 10px lane (shell.css:18082–18085).
-    let scroll_lane = if page == Some(SettingsPageId::Appearance) { 10.0 } else { 0.0 };
     let shell = shell.child(
-        row()
+        row().key("settings-columns")
             .w_full()
             .grow(1.0)
             .shrink()
@@ -2345,8 +2493,8 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             .gap(css.px("space-7"))
             .px(css.px("space-7"))
             .pt(14.0)
-            .child(nav.pr(scroll_lane).min_h(0.0).h_full().scroll(ScrollSpec { stick_bottom: false }))
-            .child(content.fill(p.bg).pr(css.px("space-6") + scroll_lane).pb(22.0).h_full()),
+            .child(nav)
+            .child(content.fill(p.bg)),
     );
     if page == Some(SettingsPageId::App)
         && let Some(menu) = crate::scout_setting::settings_select_menu(s, &l)
@@ -2414,6 +2562,10 @@ pub(super) fn light_scene(s: &mut State) {
     s.appearance = Some(false);
     s.settings_panel.theme = ThemeChoice::Light;
 }
+
+#[cfg(test)]
+#[path = "settings_shell_port_tests.rs"]
+mod settings_shell_port_tests;
 
 #[cfg(test)]
 #[path = "settings_door_tests.rs"]
@@ -2980,8 +3132,11 @@ mod voice_call_disclosure_tests {
         assert!(network.contains("| A voice call (Talk, beside the microphone) |"));
         assert!(network.contains("**A voice call.**"));
 
+        let mut state = State::default();
+        state.settings_panel.open = true;
+        state.settings_panel.page = Some(SettingsPageId::Privacy);
         let mut rt = Runtime::new(
-            State::default(),
+            state,
             |s, _| page_body(s, &Palette::new(true), SettingsPageId::Privacy),
             (960.0, 1600.0),
             Env::new(true, 1.0),
@@ -2989,6 +3144,11 @@ mod voice_call_disclosure_tests {
         for frame in 0..4 {
             rt.frame(f64::from(frame) * 0.05);
         }
+        // Screens.tsx:3727–3739: the disclosure is now read behind the network summary.
+        let (x, y) = rt.find("privacy-network-fold").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
         let words = rt
             .elements()
             .into_iter()
@@ -3013,6 +3173,10 @@ mod settings_general_tests;
 #[cfg(test)]
 #[path = "settings_switch_more_tests.rs"]
 mod settings_switch_more_tests;
+
+#[cfg(test)]
+#[path = "settings_carry_policy_tests.rs"]
+mod settings_carry_policy_tests;
 
 #[cfg(test)]
 #[path = "settings_install_update_state_tests.rs"]
@@ -3054,3 +3218,7 @@ mod settings_own_agents_heading_tests;
 #[cfg(test)]
 #[path = "locust_mcp_geometry_tests.rs"]
 mod locust_mcp_geometry_tests;
+
+#[cfg(test)]
+#[path = "settings_privacy_port_tests.rs"]
+mod settings_privacy_port_tests;

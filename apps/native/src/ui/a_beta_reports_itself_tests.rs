@@ -124,7 +124,17 @@ fn panics_are_kept_on_this_machine_as_settings_says() {
     assert!(log(store.root()).contains("panic: the window stopped: thread 'main' panicked at "), "kept in the data folder's own log");
     let mut s = State::default();
     s.data = Some(store.clone());
-    assert!(words(&section(s)).contains("Nothing is uploaded."));
+    // Screens.tsx:3692–3696 puts the "Nothing is uploaded" sentence in Privacy & local data.
+    s.settings_panel.open = true;
+    s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Privacy);
+    let mut privacy = Runtime::new(s, |s, _| crate::settings_panel::view(s, &Palette::new(true)),
+        (1215.0, 4000.0), Env::new(true, 1.0));
+    privacy.frame(0.0);
+    assert!(words(&privacy).contains("Nothing is uploaded."));
+    // Screens.tsx:1527–1534 gives the specific assurance about the log under Report a problem.
+    let mut report = section(privacy.state);
+    press(&mut report, "how-it-works-report-a-problem");
+    assert!(words(&report).contains("Nothing in it leaves this machine unless you send it."));
 }
 
 // case: starts it before the app is ready, since a startup crash is one worth catching
@@ -149,7 +159,11 @@ fn settings_has_report_a_problem_and_show_the_log() {
 // case: says what is in it, because sending a file is a decision
 #[test]
 fn settings_says_what_the_log_holds() {
-    assert!(words(&section(State::default())).contains("what happened, never what was said"));
+    // Screens.tsx:1527–1534 puts the same words in the initially closed More.
+    let mut rt = section(State::default());
+    assert!(!words(&rt).contains("what happened, never what was said"));
+    press(&mut rt, "how-it-works-report-a-problem");
+    assert!(words(&rt).contains("what happened, never what was said"));
 }
 
 // case: reveals rather than opens

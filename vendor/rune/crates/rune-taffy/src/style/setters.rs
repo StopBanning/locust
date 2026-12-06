@@ -53,6 +53,10 @@ impl CompactStyle {
         self.set_dim_slot(IDX_MAX_H, d.into_raw(), |s| s.max_size.height = d);
     }
 
+    pub fn set_scrollbar_width(&mut self, width: f32) {
+        self.modify_cold(|s| s.scrollbar_width = width);
+    }
+
     #[inline(always)]
     pub fn set_pad_left(&mut self, p: f32) {
         if self.extra.is_none() {

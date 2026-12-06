@@ -586,7 +586,10 @@ fn the_settings_header_leaves_out_only_its_meta_line() {
     let skip = render("settings").skip;
     assert_eq!(skip.len(), 1, "the meta line alone; the working title is compared: {skip:?}");
     let meta = skip.iter().find(|[_, top, _, _]| *top < 100).expect("the meta line is in the header");
-    assert!(meta[0] > 248 && meta[3] - meta[1] <= 20, "right of the sidebar, one line high: {meta:?}");
+    // One line of the meta's own type (13px UI at shell.css:25967-25972, on Locust's leading), rounded out to whole
+    // pixels at both edges: a fractional top makes it one row taller, never two.
+    let one_line = crate::look::type_::SCREEN_META.line_height.ceil() as u32 + 1;
+    assert!(meta[0] > 248 && meta[3] - meta[1] <= one_line, "right of the sidebar, one line high ({one_line}): {meta:?}");
 }
 
 
