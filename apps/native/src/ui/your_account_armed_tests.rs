@@ -148,3 +148,32 @@ fn clicking_out_and_back_before_a_frame_does_not_confirm_bring_it_here() {
     press_at(&mut rt, BRING, 1000);
     failure(&rt, Some(CHANGE_FAILED));
 }
+
+/// ArmedButton.tsx:40–69 keeps its first press in the button's own state, which React drops when the button
+/// unmounts: Settings closing (App.tsx:9761) or General giving way to another page. The window's own paths, not a
+/// click elsewhere, so no blur reaches the button first.
+#[test]
+fn closing_settings_forgets_an_armed_delete() {
+    let mut rt = draw(false);
+    press_at(&mut rt, DELETE, 0);
+    label(&rt, DELETE, "Delete it");
+    rt.update(|s, tx| {
+        crate::settings_panel::sync_code_font(s, tx); // Settings shown: marks it for the unmount.
+        crate::pages::show(s, crate::pages::Page::Conversation);
+        crate::settings_panel::sync_code_font(s, tx);
+    });
+    assert!(rt.state.settings_panel.account.arms.at.is_empty(), "the armed press went with the page");
+}
+
+#[test]
+fn leaving_general_for_another_settings_page_forgets_an_armed_delete() {
+    let mut rt = draw(false);
+    rt.update(|s, tx| crate::settings_panel::land(s, tx));
+    press_at(&mut rt, DELETE, 0);
+    label(&rt, DELETE, "Delete it");
+    rt.update(|s, tx| {
+        s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Teammates);
+        crate::settings_panel::land(s, tx);
+    });
+    assert!(rt.state.settings_panel.account.arms.at.is_empty(), "the armed press went with General");
+}

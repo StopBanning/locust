@@ -294,6 +294,7 @@ fn forget_forms(s: &mut State) {
     s.agent_accounts.forget_forms();
     own_agents_section::leave(s);
     chat_apps_lifecycle::forget_forms(s);
+    crate::your_account_section::reset_confirmations(s);
 }
 
 /// App.tsx:9761 unmounts Settings when the selected screen changes. Native's Escape and screen
@@ -1314,6 +1315,7 @@ pub(super) fn land(s: &mut State, tx: &mut Tx) {
     if before != now.0 {
         if before == Some(SettingsPageId::App) {
             chat_apps_lifecycle::forget_forms(s);
+            crate::your_account_section::reset_confirmations(s);
         }
         if now.0 == Some(SettingsPageId::App) {
             crate::chat_apps_section::reload(s);

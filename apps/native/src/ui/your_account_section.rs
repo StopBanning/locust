@@ -97,7 +97,7 @@ pub(crate) fn read(s: &mut State) {
     }
 }
 
-fn reset_confirmations(s: &mut State) {
+pub(super) fn reset_confirmations(s: &mut State) {
     s.settings_panel.account.arms.clear();
 }
 
