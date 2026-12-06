@@ -203,3 +203,6 @@ pub const SCREEN_HEADING: TextStyle =
     TextStyle::new(20.0, 650.0).lh(20.0 * LEADING).tracking(-0.015 * 20.0);
 /// The ScreenHeader metadata is rendered in UI type, not mono: shell.css:25979–25986.
 pub const SCREEN_META: TextStyle = BODY;
+
+/// Settings policy tags: shell.css:26156–26189 gives 12px/500 at the inherited UI leading.
+pub const SETTINGS_POLICY_TAG: TextStyle = TextStyle::new(12.0, 500.0).lh(12.0 * LEADING);
