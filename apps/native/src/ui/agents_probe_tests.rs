@@ -156,7 +156,9 @@ fn while_discovery_is_still_asking_the_head_says_checking_once() {
     let rt = window(vec![hung()]);
     let words = texts(&rt);
     assert!(words.contains("checking 1 on this machine"), "{words}");
-    assert!(words.contains("CHECKING"), "the row's state is its tag: {words}");
+    // shell.css:26156-26181 paints the tag in sentence case: the row's state is its tag, "Checking".
+    assert!(rt.elements().iter().any(|e| e.path.contains("/agents-status-opencode") && e.text.as_deref() == Some("Checking")),
+        "the row's state is its tag: {words}");
     assert!(rt.find("agents-row-check-again-opencode").is_none());
     assert!(!words.contains("did not answer its version check"), "{words}");
     // Words are for results: the row says nothing of its own while it is asked.

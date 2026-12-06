@@ -30,19 +30,25 @@ fn leaving_ai_agents_cancels_its_unsaved_account_forms_but_not_its_accounts() {
         let mut rt = window(SettingsPageId::Runtimes);
         rt.update(|s, _| {
             s.agent_accounts.accounts = vec![account.clone()];
-            s.agent_accounts.name = TextEdit::new("Not saved");
-            match action {
-                "add" => s.agent_accounts.adding = Some(Agent::Claude),
-                "rename" => s.agent_accounts.editing = Some(account.id.clone()),
-                _ => s.agent_accounts.removing = Some(account.clone()),
+            for agent in [Agent::Claude, Agent::Codex] {
+                let form = s.agent_accounts.form_mut(agent);
+                form.name = TextEdit::new("Not saved");
+                match action {
+                    "add" => form.adding = true,
+                    "rename" => form.editing = Some(account.id.clone()),
+                    _ => form.removing = Some(account.clone()),
+                }
             }
         });
         rt.frame(0.02);
         press(&mut rt, "settings-nav-appearance");
         assert_eq!(rt.state.settings_panel.page, Some(SettingsPageId::Appearance));
         let card = &rt.state.agent_accounts;
-        assert!(card.adding.is_none() && card.editing.is_none() && card.removing.is_none(), "the {action} form survived leaving");
-        assert!(card.name.text.is_empty(), "the old draft survived leaving");
+        for agent in [Agent::Claude, Agent::Codex] {
+            let form = card.form(agent);
+            assert!(!form.adding && form.editing.is_none() && form.removing.is_none(), "the {action} form survived leaving");
+            assert!(form.name.text.is_empty(), "the old draft survived leaving");
+        }
         assert_eq!(card.accounts, [account.clone()], "leaving does not remove accounts");
     }
 }

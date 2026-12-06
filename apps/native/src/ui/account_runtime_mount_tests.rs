@@ -3,7 +3,7 @@ use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use rune::{Env, Runtime};
 
-fn fixture() -> (Runtime<State>, Arc<Accounts>, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+pub(super) fn fixture() -> (Runtime<State>, Arc<Accounts>, Arc<AtomicUsize>, Arc<AtomicUsize>) {
     static SERIAL: AtomicUsize = AtomicUsize::new(0);
     let root = std::env::temp_dir().join(format!("settings-accounts-{}-{}", std::process::id(), SERIAL.fetch_add(1, Ordering::Relaxed)));
     let store = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
@@ -29,11 +29,13 @@ fn fixture() -> (Runtime<State>, Arc<Accounts>, Arc<AtomicUsize>, Arc<AtomicUsiz
     (rt, service, sign_ins, cancellations)
 }
 
-fn press(rt: &mut Runtime<State>, key: &str) {
+pub(super) fn press(rt: &mut Runtime<State>, key: &str) {
     held_press(rt, key, |_| {});
+    rt.update(|s, _| complete_in_test(s, Agent::Codex));
+    rt.frame(0.02);
 }
 
-fn held_press(rt: &mut Runtime<State>, key: &str, update: impl FnOnce(&mut State)) {
+pub(super) fn held_press(rt: &mut Runtime<State>, key: &str, update: impl FnOnce(&mut State)) {
     let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no {key} in the Settings pane"));
     rt.pointer_down(x, y);
     update(&mut rt.state);
@@ -79,13 +81,14 @@ fn adding_and_renaming_an_account_use_the_current_in_place_form() {
     assert_eq!(logins.load(Ordering::Relaxed), 0, "Add does not sign in");
     let rename = format!("account-rename-{}", &account.id[8..16]);
     press(&mut rt, &rename);
-    rt.update(|s, _| s.agent_accounts.name.replace_text("Work renamed"));
+    rt.update(|s, _| s.agent_accounts.form_mut(Agent::Codex).name.replace_text("Work renamed"));
     rt.frame(0.02);
-    held_press(&mut rt, "account-save-name", |s| s.agent_accounts.editing = None);
+    held_press(&mut rt, "account-save-name", |s| s.agent_accounts.form_mut(Agent::Codex).editing = None);
+    assert!(!rt.state.agent_accounts.busy(Agent::Codex), "the stale press must not queue a host operation");
     assert_eq!(service.list().unwrap()[0].name, "Work");
     rt.frame(0.1);
     press(&mut rt, &rename);
-    rt.update(|s, _| s.agent_accounts.name.replace_text("Work renamed"));
+    rt.update(|s, _| s.agent_accounts.form_mut(Agent::Codex).name.replace_text("Work renamed"));
     rt.frame(0.02);
     press(&mut rt, "account-save-name");
     assert_eq!(service.list().unwrap()[0].name, "Work renamed");
@@ -117,13 +120,14 @@ fn deletion_cannot_cross_to_another_account_confirmation() {
     rt.frame(0.02);
     let remove_first = format!("account-remove-{}", &first.id[8..16]);
     press(&mut rt, &remove_first);
-    held_press(&mut rt, "account-delete", |s| s.agent_accounts.removing = Some(second.clone()));
+    held_press(&mut rt, "account-delete", |s| s.agent_accounts.form_mut(Agent::Codex).removing = Some(second.clone()));
+    assert!(!rt.state.agent_accounts.busy(Agent::Codex), "the stale press must not queue a host operation");
     assert_eq!(service.list().unwrap(), [first.clone(), second.clone()]);
     rt.update(|_, _| {});
     for _ in 0..12 { rt.frame(0.02); }
     press(&mut rt, "account-keep");
     assert_eq!(service.list().unwrap(), [first, second]);
-    assert!(rt.state.agent_accounts.removing.is_none(), "Keep closes the current question only");
+    assert!(rt.state.agent_accounts.form(Agent::Codex).removing.is_none(), "Keep closes the current question only");
 
 }
 
@@ -136,10 +140,10 @@ fn delete_this_account_removes_just_the_account_it_named() {
     fresh.update(|s, _| reload(s));
     fresh.frame(0.02);
     press(&mut fresh, &format!("account-remove-{}", &only.id[8..16]));
-    assert_eq!(fresh.state.agent_accounts.removing.as_ref(), Some(&only));
+    assert_eq!(fresh.state.agent_accounts.form(Agent::Codex).removing.as_ref(), Some(&only));
     let (x, y) = fresh.find("account-delete").unwrap();
     fresh.pointer_move(x, y);
     fresh.frame(0.02);
     press(&mut fresh, "account-delete");
-    assert_eq!(store.list().unwrap(), [kept], "{:?}", fresh.state.agent_accounts.message);
+    assert_eq!(store.list().unwrap(), [kept], "{:?}", fresh.state.agent_accounts.form(Agent::Codex).message);
 }
