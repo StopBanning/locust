@@ -188,7 +188,7 @@ fn same_visual_cold(a: &crate::el::VisualCold, b: &crate::el::VisualCold) -> boo
         surface, surface_place, border_bottom, border_sides, border_layout, border_dash, border_dash_phase, shadows, blur_motion,
         clip, clip_radius, clip_corners, cutout, icon, icon_inked, icon_one_color, gradient, radial, outline, shape,
         live_shape, pixels, liquid, pixels_fit, effect, backdrop_blur, hover_motion, hover_within,
-        group_opacity, group_color, hover_border: _, hover_alone, hover_share, hover_focus, hover_pointer_focus, press_motion, icon_turn, cache_key, offset_motion, layout_motion, scale_motion,
+        group_opacity, group_color, hover_border: _, hover_alone, hover_share, hover_focus, hover_pointer_focus, press_motion, focus_motion, icon_turn, cache_key, offset_motion, layout_motion, scale_motion,
         origin, rotate_motion, child_exit, enter_delay, motion_intent, instant_motion, clip_to_content, flight_crop,
         hold_landing,
     } = b;
@@ -221,7 +221,7 @@ fn same_visual_cold(a: &crate::el::VisualCold, b: &crate::el::VisualCold) -> boo
         && a.liquid == *liquid && a.pixels_fit == *pixels_fit && a.effect == *effect && a.backdrop_blur == *backdrop_blur
         && opt_rc_eq(&a.hover_motion, hover_motion) && opt_rc_eq(&a.hover_within, hover_within)
         && a.group_opacity == *group_opacity && a.group_color == *group_color && a.hover_alone == *hover_alone && a.hover_share == *hover_share && a.hover_focus == *hover_focus
-        && a.hover_pointer_focus == *hover_pointer_focus && opt_box_eq(&a.press_motion, press_motion) && a.icon_turn == *icon_turn && a.cache_key == *cache_key
+        && a.hover_pointer_focus == *hover_pointer_focus && opt_box_eq(&a.press_motion, press_motion) && opt_box_eq(&a.focus_motion, focus_motion) && a.icon_turn == *icon_turn && a.cache_key == *cache_key
         && opt_box_eq(&a.layout_motion, layout_motion) && opt_box_eq(&a.offset_motion, offset_motion) && opt_box_eq(&a.scale_motion, scale_motion)
         && a.origin == *origin && opt_box_eq(&a.rotate_motion, rotate_motion)
         && opt_box_eq(&a.child_exit, child_exit) && a.enter_delay == *enter_delay

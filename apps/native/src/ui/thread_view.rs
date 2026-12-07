@@ -2395,6 +2395,22 @@ mod composer_box_layout_tests;
 #[cfg(test)]
 #[path = "composer_box_outline_tests.rs"]
 mod composer_box_outline_tests;
+
+#[cfg(test)]
+#[path = "the_message_box_rim_fades_tests.rs"]
+mod the_message_box_rim_fades_tests;
+
+#[cfg(test)]
+#[path = "the_header_icons_rest_alike_tests.rs"]
+mod the_header_icons_rest_alike_tests;
+
+#[cfg(test)]
+#[path = "the_stop_ring_fits_a_narrow_window_tests.rs"]
+mod the_stop_ring_fits_a_narrow_window_tests;
+
+#[cfg(test)]
+#[path = "each_motion_of_lane_4_ends_and_asks_for_no_frame_tests.rs"]
+mod each_motion_of_lane_4_ends_and_asks_for_no_frame_tests;
 #[cfg(test)]
 #[path = "model_chip_layout_tests.rs"]
 mod model_chip_layout_tests;

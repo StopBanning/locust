@@ -310,25 +310,46 @@ pub fn lockup(l: &Look, width: f32) -> El {
 }
 
 /// `.lc-headicon`: a toolbar's icon button, a quiet glyph in `--lc-text-muted` at rest (shell.css:15856-15879 at
-/// 3f8b2e0b2) whose `help` is its tooltip and whose `label` is its name for screen readers, as Electron's header and
-/// composer toolbars draw Activity, Browser and Terminal. Add `.on_press(..)` and `.build(l.k)`.
+/// 3f8b2e0b2) whose `help` is its tooltip and whose `label` is its name for screen readers, for the icon buttons beside
+/// panels and rows. The conversation header's row (Activity, Terminal, Browser, More) is [`head_glyph`]. Add
+/// `.on_press(..)` and `.build(l.k)`.
 pub fn head_icon(i: &'static Icon, label: &str, help: &str) -> rune_kit::IconButton {
     rune_kit::IconButton::new(i).variant(rune_kit::IconButtonVariant::GhostMuted).label(label).help(help)
 }
 
-/// A header icon that opens a panel beside the conversation (Electron's BrowserToggle and TerminalToggle): pressed
-/// while its panel is open (`aria-pressed`, `.is-active`), and, turned off by the organization, disabled, named
-/// "<name>, set by your organization" and saying the refusal where its tooltip was. Add `.on_press(..)`, then
-/// `.build(l.k)` and `.checked(open)`.
-pub fn head_toggle(i: &'static Icon, name: &str, help: &str, open: bool, refusal: Option<&str>) -> rune_kit::IconButton {
-    let label = match refusal {
-        Some(_) => format!("{name}, set by your organization"),
-        None => name.to_owned(),
-    };
-    let button = head_icon(i, &label, refusal.unwrap_or(help));
-    let button = if open && refusal.is_none() { button.state(rune_kit::State::Pressed) } else { button };
-    button.disabled(refusal.is_some())
+/// `.lc-headicon` (shell.css:15965-15997) as the conversation header draws its row of icons (Activity, Terminal,
+/// Browser, the folder, More): a 15-point glyph (App.tsx:10364, TerminalToggle.tsx:17, BrowserToggle.tsx:28) in a
+/// 30-point box, in `--lc-text-muted` at rest, `--lc-text-primary` under the pointer or while its panel is open
+/// (`.is-active`, over `--lc-hover-surface-strong`), and dimmed to 0.4 only when it cannot be used (`:disabled`: the
+/// organization turned it off). The glyph's ink rides the box's hover fade and press (`look::press`), so the four
+/// rest, light and press alike (Big Brother M3). Add `.key(..)`, then `.on_press(..)` unless `refused`.
+pub(crate) fn head_glyph(l: &Look, i: &'static Icon, label: String, help: String, open: bool, refused: bool) -> El {
+    let primary = l.c("text-primary");
+    let e = row()
+        .w(HEAD_ICON_BOX)
+        .h(HEAD_ICON_BOX)
+        .center()
+        .radius(l.t.px("radius-control"))
+        .child(glyph(l, i, HEAD_ICON_GLYPH, Some(if open { primary } else { l.c("text-muted") })).group_color(primary))
+        .role("button")
+        .label(label)
+        .help(help)
+        .focus_ring(2.0, 1.0, l.c("border-strong"))
+        .disabled(refused);
+    let e = if open { e.fill(l.c("hover-surface-strong")) } else { e };
+    if refused {
+        return e.opacity(HEAD_ICON_DISABLED_OPACITY).focusable(false);
+    }
+    let e = e.hover(l.c("hover-surface")).hover_group().cursor(rune::Cursor::Pointer).focusable(true);
+    super::press::pressed_wash(l, super::press::hover_fade(e, super::press::Fade::HEAD_ICON), l.c("hover-surface"))
 }
+
+/// `.lc-headicon`'s box (`width`/`height: 30px`, shell.css:15966-15967).
+pub(crate) const HEAD_ICON_BOX: f32 = 30.0;
+/// The header icons' glyph (`<Icon size={15}>`, App.tsx:10364).
+pub(crate) const HEAD_ICON_GLYPH: f32 = 15.0;
+/// `.lc-headicon:disabled { opacity: 0.4 }` (shell.css:15990-15993).
+pub(crate) const HEAD_ICON_DISABLED_OPACITY: f32 = 0.4;
 
 /// `.lc-brand__lockup`: the mark (24 high) beside the wordmark (13 high), 9 apart, as the sidebar's head draws them.
 pub fn brand_row(l: &Look) -> El {
@@ -531,6 +552,8 @@ pub fn composer_box(l: &Look) -> El {
         .hover_outline(1.0, l.c("border-hairline"))
         .focus_within_ring(1.0, 0.0, l.c("focus-edge-box"))
         .focus_within_glow(3.0, l.c("focus-glow"))
+        // M14: the rim fades as Electron's box-shadow does (shell.css:8714).
+        .focus_within_motion(super::press::ease(super::motion::COMPOSER_FOCUS_FADE_SECONDS))
 }
 
 /// `.lc-ghostbutton`: an outlined choice beside the primary one, 32 high, the strong border, secondary words at 14.
