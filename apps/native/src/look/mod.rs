@@ -24,6 +24,7 @@ pub mod type_;
 pub(crate) mod shape;
 pub(crate) mod motion;
 pub(crate) mod press;
+pub(crate) mod tooltip;
 
 use rune::{Color, Shadow, TextStyle};
 use rune_kit::{Kit, PaletteSeed, StateColors, Type, css};

@@ -95,6 +95,9 @@ pub const THINKING_THIRD_DOT_DELAY_SECONDS: f32 = 0.4;
 pub const TITLEBAR_WORKING_DOT_CYCLE_FPS: f32 = 30.0;
 /// shell.css:479.
 pub const TITLEBAR_WORKING_DOT_CYCLE_SECONDS: f32 = 1.6;
+/// A tooltip (`El::help`, look/tooltip.rs) fades in over this, on --lc-ease (tokens.css:588). Electron's one drawn
+/// tooltip, `.lc-promptrail__tip` (shell.css:822-835), has no transition, so this is Big Brother's (6 Dec, M6).
+pub const TOOLTIP_FADE_SECONDS: f32 = 0.1;
 pub const TOOLTIP_OPEN_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
 pub const WORKING_SHIMMER_FRAME_MS: u64 = 50;
 /// shell.css:20136 (.lc-conv__title.is-working).
