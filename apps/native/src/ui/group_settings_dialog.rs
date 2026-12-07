@@ -713,6 +713,32 @@ mod tests {
         }
     }
 
+    // case: shell.css .lc-groupsettings__claim (text-wrap: pretty): at no width does either claim end on one word alone,
+    // which plain wrapping leaves at some of these widths.
+    #[test]
+    fn neither_project_claim_leaves_one_word_on_its_last_line_at_any_width() {
+        for (key, words) in [("group-settings-instructions-claim", CLAIM), ("group-settings-route-claim", ROUTE_CLAIM)] {
+            let last_word = words.split_whitespace().last().unwrap().chars().filter(|c| !c.is_whitespace()).count();
+            for width in (330..=450).step_by(4) {
+                let (_dir, s, _) = trading();
+                let mut rt = rune::Runtime::new(s, |s, cx| {
+                    col().w_full().h_full().child(crate::dialog_scrim("group-settings")
+                        .child(view(s, &Palette::new(cx.system_dark()))))
+                }, (width as f32, 800.0), rune::Env::new(true, 1.0));
+                rt.frame(0.0);
+                let [x, y, w, h] = element(&rt, key).rect;
+                if h < type_::BODY.line_height * 1.5 {
+                    continue; // one line: nothing to balance
+                }
+                let on_last = rt.instances.iter().filter(|i| i.params[1] == rune::render::KIND_GLYPH
+                    && i.rect[0] >= x && i.rect[0] < x + w
+                    && i.rect[1] > y + h - type_::BODY.line_height - 1.0
+                    && i.rect[1] + i.rect[3] < y + h + 1.0).count();
+                assert!(on_last > last_word, "{key} at {width}pt ends on one word ({on_last} glyphs)");
+            }
+        }
+    }
+
     // case: shell.css:20597–20611: the smaller mono counter shares the label's baseline.
     #[test]
     fn the_instruction_count_sits_on_the_labels_baseline() {
@@ -765,6 +791,23 @@ mod tests {
         let input = element(&rt, "group-settings-instructions");
         let caret = input.caret.expect("the focused textarea has a caret");
         assert!((caret[0] - input.rect[0] - 12.0).abs() < 0.5);
+    }
+
+    // case: shell.css:10855–10871 (.lc-input:focus-visible): the focused box takes the focus edge and glow; blurred, it
+    // goes back to the card border of .lc-input (shell.css:10830–10835).
+    #[test]
+    fn the_instructions_box_wears_the_focus_edge_only_while_focused() {
+        let rule = CSS.split(".lc-input:focus-visible {").nth(1).unwrap().split('}').next().unwrap();
+        assert!(rule.contains("border-color: var(--lc-focus-edge)"));
+        let l = Look::new(true);
+        let (_dir, s, _) = trading();
+        assert!(s.group_settings.draft.focused, "the dialog opens with its box focused");
+        let rt = rendered(s, crate::view);
+        assert_eq!(element(&rt, "group-settings-instructions").border, l.c("focus-edge"));
+        let (_dir, mut s, _) = trading();
+        s.group_settings.draft.focused = false;
+        let rt = rendered(s, crate::view);
+        assert_eq!(element(&rt, "group-settings-instructions").border, l.c("border-card"));
     }
 
     // case: shell.css:20622–20628: vertical resizing follows the pointer without an animation.

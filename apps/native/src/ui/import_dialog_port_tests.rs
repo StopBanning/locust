@@ -69,6 +69,23 @@ fn the_import_search_centres_the_placeholder_in_its_34_point_field() {
     }
 }
 
+// case: shell.css:10821–10829 (.lc-input: 34px tall, border-box, 1px edge): the line box sits in the middle of the
+// 32 points inside the edge, so the caret's midpoint is the field's own, not a point below it.
+#[test]
+fn the_import_search_caret_sits_on_the_field_midline_inside_its_edge() {
+    let mut s=State::default();
+    s.import_dialog.open=true;
+    s.import_dialog.query.focused=true;
+    let mut rt=rune::Runtime::new(s, |s,cx| view_at(s,&Palette::new(cx.system_dark()),0),
+        (800.0,700.0),rune::Env::new(true,1.0));
+    rt.frame(0.0);
+    let search = info(&rt,"import-dialog-search");
+    let caret = search.caret.expect("the focused search draws a caret");
+    let [_,y,_,h] = search.rect;
+    assert!(((caret[1]+caret[3]/2.0) - (y+h/2.0)).abs() < 0.5,
+        "caret midpoint {}, field midpoint {}", caret[1]+caret[3]/2.0, y+h/2.0);
+}
+
 #[test]
 fn a_missing_folder_reported_after_the_frame_cannot_start_the_old_import() {
     let mut rt=runtime();
