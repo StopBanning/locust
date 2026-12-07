@@ -79,7 +79,7 @@ pub fn button(l: &Look, label: &str, tone: Tone, disabled: bool) -> El {
 
 /// The colour that, drawn over `under`, shows `want`: Rune's hover paints over the fill, where CSS's `:hover` replaces
 /// the background. Exact when the two share their hue and differ in alpha, as the switch's off and off-hover tracks do.
-fn over_to(under: Color, want: Color) -> Color {
+pub(crate) fn over_to(under: Color, want: Color) -> Color {
     if under.a >= 1.0 || want.a <= under.a {
         return want;
     }
@@ -379,10 +379,15 @@ pub(crate) fn composer_footer_ink(l: &Look, hovered: bool) -> Color {
     l.c(if hovered { "text-secondary" } else { "text-muted" })
 }
 
-fn composer_footer_row(l: &Look, lead: Option<El>, gap: f32, hovered: bool) -> El {
-    row().min_h(26.0).py(2.0).px(6.0).gap(gap).center_y().radius(crate::look::shape::CONTROLS_COMPOSER_FOOTER_ROW_CORNER)
-        .fill(if hovered { l.c("chip-bg-hover") } else { Color::TRANSPARENT })
-        .children(lead)
+// The wash is the window's hover, not the `hovered` the ink reads, so it can fade in and out (M2) and take the press
+// over it (M1), as `look::press` gives every quiet control. Electron changes the ink at once (`.lc-control` has no
+// transition), so the ink keeps reading `hovered`.
+fn composer_footer_row(l: &Look, lead: Option<El>, gap: f32) -> El {
+    let wash = l.c("chip-bg-hover");
+    let e = row().min_h(26.0).py(2.0).px(6.0).gap(gap).center_y().radius(crate::look::shape::CONTROLS_COMPOSER_FOOTER_ROW_CORNER)
+        .hover(wash)
+        .children(lead);
+    super::press::pressed_wash(l, super::press::hover_fade(e, super::press::Fade::COMPOSER_CHIP), wash)
 }
 
 fn composer_footer_chevron(l: &Look) -> El {
@@ -391,7 +396,7 @@ fn composer_footer_chevron(l: &Look) -> El {
 }
 
 pub(crate) fn composer_footer_chip(l: &Look, lead: Option<El>, words: &str, chevron: bool, gap: f32, hovered: bool) -> El {
-    let mut e = composer_footer_row(l, lead, gap, hovered);
+    let mut e = composer_footer_row(l, lead, gap);
     if !words.is_empty() {
         e = e.child(text(words.to_owned()).font(super::type_::COMPOSER_CHIP)
             .color(composer_footer_ink(l, hovered)).truncate().shrink());
@@ -407,7 +412,7 @@ pub(crate) fn composer_route_chip(
     l: &Look, lead: Option<El>, accessible: &str, runtime: Option<&str>, model: &str,
     free: bool, effort: Option<&str>, narrow: bool, hovered: bool, model_inherits_ink: bool,
 ) -> El {
-    let mut e = composer_footer_row(l, lead, 6.0, hovered);
+    let mut e = composer_footer_row(l, lead, 6.0);
     let writing = super::type_::COMPOSER_CHIP;
     if let Some(runtime) = runtime.filter(|_| !narrow) {
         e = e.child(text(runtime.to_owned()).font(writing).color(composer_footer_ink(l, hovered)))
@@ -502,7 +507,7 @@ pub fn send_circle(l: &Look, state: SendState, label: &str) -> El {
         // shell.css:8862-8865 dims the button as a whole, not MetalFx's opaque parent.
         e = e.opacity(0.40);
     } else {
-        e = e.press_scale(0.96);
+        e = super::press::pressed_scale(e, super::motion::SEND_PRESS_SCALE);
     }
     focusable(l, e.child(inner), label, state == SendState::Idle)
 }
