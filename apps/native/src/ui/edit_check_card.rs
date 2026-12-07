@@ -25,7 +25,7 @@ fn diagnostic_text(l: &Look) -> rune::TextStyle {
 fn command_line(l: &Look, before: &str, command: &str, after: &str, colour: rune::Color) -> El {
     let line = format!("{before}{command}{after}");
     let code = rune::Span::new(before.len(), before.len() + command.len()).mono();
-    rune::rich(line, vec![code]).font(diagnostic_text(l)).color(colour).wrap_anywhere().shrink().key("edit-check-words")
+    rune::rich(line, vec![code]).font(diagnostic_text(l)).color(colour).pretty_lines().shrink().key("edit-check-words")
 }
 
 fn shield(colour: rune::Color) -> El {

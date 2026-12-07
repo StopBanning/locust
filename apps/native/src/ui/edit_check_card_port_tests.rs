@@ -258,3 +258,60 @@ fn a_press_on_the_last_drawn_check_cannot_send_while_another_check_runs() {
     assert!(rt.state.composer_note.is_none());
     assert!(rt.find("edit-check-send-m1").is_none());
 }
+
+// case: EditCheckCard.tsx:70–86 and shell.css:10609–10617: the real diagnostic
+// inherits pretty wrapping, including when the sentence contains a mono command.
+#[test]
+fn the_check_uses_pretty_wrapping_for_its_mixed_font_sentence() {
+    const COMMAND: &str = "npm test";
+    const BEFORE: &str = "The check ";
+    const AFTER: &str = " ran past three minutes and was stopped, so it said nothing about this turn.";
+    fn painted_lines<S: 'static>(rt: &Runtime<S>) -> Vec<usize> {
+        let [x, y, w, h] = row_named(&rt.elements(), "edit-check-words").rect;
+        let line = diagnostic_text(&Look::new(true)).line_px();
+        let mut counts = vec![0; (h / line).round() as usize];
+        for glyph in rt.instances.iter().filter(|i| i.params[1] == rune::render::KIND_GLYPH
+            && i.rect[0] >= x - 1.0 && i.rect[0] < x + w && i.rect[1] >= y && i.rect[1] < y + h)
+        {
+            if let Some(count) = counts.get_mut(((glyph.rect[1] - y) / line).floor() as usize) {
+                *count += 1;
+            }
+        }
+        // A root text element can stretch beyond its last painted line.
+        while counts.last() == Some(&0) {
+            counts.pop();
+        }
+        counts
+    }
+
+    let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+    assert!(css.split(".lc-diagnostic {").nth(1).unwrap().split('}').next().unwrap().contains("text-wrap: pretty"));
+    let mut witnesses = 0;
+    for width in (150..=460).step_by(2) {
+        let mut actual = Runtime::new(State::default(), |s, _| {
+            card("m1", COMMAND, EditCheckOutcome::TimedOut, &[], false, false, None, false, None, &Palette::new(true), s)
+        }, (width as f32, 160.0), Env::new(true, 1.0));
+        actual.frame(0.0);
+        let used = row_named(&actual.elements(), "edit-check-words").rect[2];
+        let oracle = |pretty| {
+            let mut rt = Runtime::new(pretty, |&pretty, _| {
+                let l = Look::new(true);
+                let line = format!("{BEFORE}{COMMAND}{AFTER}");
+                let span = rune::Span::new(BEFORE.len(), BEFORE.len() + COMMAND.len()).mono();
+                let node = rune::rich(line, vec![span]).key("edit-check-words").font(diagnostic_text(&l))
+                    .color(l.c("amber-text")).wrap();
+                if pretty { node.pretty_lines() } else { node }
+            }, (used, 160.0), Env::new(true, 1.0));
+            rt.frame(0.0);
+            painted_lines(&rt)
+        };
+        let pretty = oracle(true);
+        let plain = oracle(false);
+        if plain != pretty {
+            witnesses += 1;
+            assert_eq!(painted_lines(&actual), pretty, "the real card uses a different break at {used}pt");
+            if witnesses == 3 { break; }
+        }
+    }
+    assert!(witnesses > 0, "the widths must distinguish plain and pretty wrapping");
+}
