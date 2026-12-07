@@ -6,6 +6,7 @@ use crate::look::controls::Look;
 use rune::{Color, ElementInfo, Env, Runtime};
 
 const SHELL: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+const TOKENS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
 const APP_TSX: &str = include_str!("../../../desktop/src/renderer/src/App.tsx");
 const PALETTE_TSX: &str = include_str!("../../../desktop/src/renderer/src/components/CommandPalette.tsx");
 
@@ -53,6 +54,16 @@ fn sides(l: &Look, selector: &str) -> [f32; 4] {
         [t, r, b, le] => [*t, *r, *b, *le],
         _ => panic!("{selector} padding"),
     }
+}
+
+fn palette_leading() -> f32 {
+    let inherited = SHELL.split("\nbody {").find_map(|section| {
+        section.split('}').next()?.lines().find_map(|line| line.trim().strip_prefix("line-height:"))
+    }).unwrap();
+    let inherited = token(inherited.trim().trim_end_matches(';'));
+    let name = format!("--lc-{inherited}:");
+    TOKENS.lines().find_map(|line| line.trim().strip_prefix(&name))
+        .unwrap().trim().trim_end_matches(';').parse().unwrap()
 }
 
 fn colour(l: &Look, selector: &str, prop: &str) -> Color {
@@ -250,8 +261,9 @@ fn a_groups_name_is_the_mono_caption_muted_padded_as_electrons() {
     let group = info(&rt, "palette-group-Go to");
     assert!(same(group.text_color.unwrap(), colour(&l, ".lc-palette__group", "color")));
     let [top, x, bottom, _] = sides(&l, ".lc-palette__group");
-    let style = rune::TextStyle { size: length(&l, decl(".lc-palette__group", "font-size")), weight: decl(".lc-palette__group", "font-weight").parse().unwrap(), line_height: 0.0, ..crate::look::type_::BODY };
-    assert!(near(group.rect[3], top + style.line_px() + bottom), "{top} above and {bottom} under: {:?}", group.rect);
+    // case: shell.css:24–36,13330–13335 — the Figtree heading inherits body leading.
+    let line = length(&l, decl(".lc-palette__group", "font-size")) * palette_leading();
+    assert!(near(group.rect[3], top + line + bottom), "{top} above and {bottom} under: {:?}", group.rect);
     assert!(near(group.rect[0] - list.rect[0], length(&l, decl(".lc-palette__list", "padding"))));
     let first = info(&rt, "palette-label-go-missions");
     assert!(near(first.rect[0] - group.rect[0], x), "its words line up with the rows' ({x} in)");
@@ -268,6 +280,9 @@ fn a_row_is_padded_9_10_radius_8_and_the_chosen_one_on_the_strong_hover() {
     let [py, px, _, _] = sides(&l, ".lc-palette__item");
     assert!(near(label.rect[0] - first.rect[0], px), "{px} in");
     assert!(near(label.rect[1] - first.rect[1], py), "{py} down");
+    // case: shell.css:24–36,13337–13360 — a row without a chord inherits the body line.
+    let line = length(&l, decl(".lc-palette__label", "font-size")) * palette_leading();
+    assert!(near(first.rect[3], line + 2.0 * py), "the row is {:?}; expected {line} plus two {py} insets", first.rect);
     assert!(near(first.radius, l.t.px(token(decl(".lc-palette__item", "border-radius")))));
     assert!(same(first.fill, colour(&l, ".lc-palette__item.is-active", "background")), "the chosen row");
     assert!(second.fill.a < 0.01, "the others clear until the pointer is on them");
@@ -286,8 +301,9 @@ fn nothing_matches_is_the_inspectors_empty_line_padded_10() {
     assert_eq!(empty.text.as_deref(), Some("Nothing matches that."));
     assert!(same(empty.text_color.unwrap(), colour(&l, ".lc-inspector__empty", "color")));
     let pad: f32 = PALETTE_TSX.split("style={{ padding: '").nth(1).unwrap().split("px").next().unwrap().parse().unwrap();
-    let style = rune::TextStyle { size: length(&l, decl(".lc-inspector__empty", "font-size")), weight: 400.0, line_height: 0.0, ..crate::look::type_::BODY };
-    assert!(near(empty.rect[3], 2.0 * pad + style.line_px()), "padded {pad}: {:?}", empty.rect);
+    // case: shell.css:24–29,9404–9409 — the empty paragraph inherits the same leading.
+    let line = length(&l, decl(".lc-inspector__empty", "font-size")) * palette_leading();
+    assert!(near(empty.rect[3], 2.0 * pad + line), "padded {pad}: {:?}", empty.rect);
 }
 
 #[test]
