@@ -9,6 +9,8 @@ pub(crate) const fn disc_radius(diameter: f32) -> f32 {
 pub(crate) const ACTIVITY_DRAWERS_ACTIVITY_ITEM_WITH_FILES_CARD: f32 = 7.0;
 pub(crate) const ACTIVITY_DRAWERS_ACTIVITY_ITEM_WITH_FILES_CORNER: f32 = 8.0;
 pub(crate) const ACTIVITY_DRAWERS_DOC_OPEN_PILL: f32 = 999.0;
+/// A disclosure's opening clip (activity_drawers.rs `opens_inside`): square, its own drawn rect.
+pub(crate) const ACTIVITY_DRAWERS_OPENING_CLIP: f32 = 0.0;
 pub(crate) const ACTIVITY_DRAWERS_FILE_BADGE_BADGE: f32 = 3.0;
 pub(crate) const ACTIVITY_DRAWERS_PLAN_CARD_MARK: f32 = 3.0;
 // Existing Electron reference: shell.css:21718-21723.
