@@ -190,3 +190,23 @@ fn no_frame_is_asked_for_once_the_step_has_opened_or_shut() {
 }
 
 
+
+// case: a step that is only a thought's headline (a static line, nothing to open) sits in the same clip as a step
+// that opens, so a live step that later gains a row opens in place inside its own rect instead of swapping shape.
+#[test]
+fn a_headline_only_step_is_drawn_inside_its_own_clip_too() {
+    let items = vec![ledger::Item::Thought { id: "th1".into(), text: "**Waiting for script output**".into(), duration_ms: None }];
+    let key = format!("conv/group/{}", activity_id(&items[0]));
+    let mut rt = rune::Runtime::new(
+        (State::default(), items),
+        |(s, items), _| activity_group(items, &Palette::new(true), s, "conv"),
+        (600.0, 200.0),
+        rune::Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    let all = rt.elements();
+    let clip = all.iter().find(|e| e.key.as_deref() == Some(format!("opens-inside/{key}").as_str())).expect("the static step has its clip");
+    let line = all.iter().find(|e| e.key.as_deref() == Some(format!("fold/{key}").as_str())).expect("the static line");
+    let (c, l) = (clip.rect, line.rect);
+    assert!(l[0] >= c[0] && l[1] >= c[1] && l[0] + l[2] <= c[0] + c[2] + 0.5 && l[1] + l[3] <= c[1] + c[3] + 0.5, "{l:?} inside {c:?}");
+}

@@ -68,6 +68,16 @@ fn ground(rt: &Runtime<State>) -> [f32; 4] {
         .expect("the tooltip draws its ground on its box")
 }
 
+/// The premultiplied edge drawn round the tooltip's box (the ground instance's border).
+fn edge(rt: &Runtime<State>) -> [f32; 4] {
+    let (_, b) = rt.help_tooltip().expect("a tooltip shows");
+    rt.instances
+        .iter()
+        .find(|i| (0..4).all(|k| (i.rect[k] - b[k]).abs() < 0.75) && i.fill[3] > 0.0)
+        .map(|i| i.border)
+        .expect("the tooltip draws its ground on its box")
+}
+
 /// How far below the tooltip's box its own shadow reaches: the shadow layers it paints just before its ground (Rune
 /// pushes a tooltip's shadows, then its ground, last of all), each a copy of the box moved by its offset and blurred.
 fn shadow_reach(rt: &Runtime<State>) -> f32 {
@@ -153,6 +163,9 @@ fn the_tooltip_waits_then_fades_in_over_100ms_in_electrons_look_and_words() {
         assert_eq!(rt.help_tooltip_opacity(), Some(1.0), "dark {dark}: whole by 100 ms");
         let fill = ground(&rt);
         assert!(painted_as(fill, l.c("bg-raised"), 1.0, 0.01), "dark {dark}: --lc-bg-raised: {fill:?}");
+        // shell.css:830 `border: 1px solid var(--lc-border-card)`, drawn by the window, not only named in the CSS.
+        let ring = edge(&rt);
+        assert!(painted_as(ring, l.c("border-card"), 1.0, 0.01), "dark {dark}: --lc-border-card edge: {ring:?}");
         // --lc-shadow-menu (tokens.css:575, :898), not a smaller one: its first layer drops 24 pt (dark) or 18 (light).
         let menu = l.t.shadows("shadow-menu")[0];
         let reach = shadow_reach(&rt);
