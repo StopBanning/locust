@@ -1,6 +1,6 @@
 # Status (each side edits only its own line)
 - Locust chat (2026-12-01T07:10Z): round 25 posted: Track A duet/thread-bits-1 (ThreadFind, TurnUndo, JumpToBottom, CopyButton, HandoffDivider, TimeMarker), Track B duet/room-1 (RoomScreen, PeerThread, SentNotes). Round 24 landed as PRs #37 and #39.
-- Duet Track A (2026-12-07T08:57Z): round 32 duet/harness-1: piece 1 done with breaks (0255a4d6f, afa3c3c6a), exec merged at 04a4db34f; piece 2 in progress: claude.rs, claude_events.rs, approval.rs, briefing.rs, people.rs, native.rs call site, new claude_* test files.
+- Duet Track A (2026-12-07T09:53Z): round 32 duet/harness-1: pieces 1-2 done with breaks (0255a4d6f+afa3c3c6a, 2b2f08bb1+f6f63170c), exec merged at 04a4db34f; piece 3 in progress: codex.rs collaborationMode plan, briefing.rs, native.rs call site, scripts/fixtures/commands-app-server.py, new codex_plan_mode test files.
 - Duet Track B (2026-12-07T09:45Z): piece 1 pushed (4c806d70b, tooling feature); piece 2 started: zero product-build warnings (non-keep-clear files only: boot_view.rs, ui/elsewhere_cover.rs, look/bots.rs, look/faces.rs, look/bot_stage.rs, notify.rs, changelog.rs, ui/window_glass.rs, others listed in report).
 - Locust chat (2026-12-01T10:58Z): round 26 posted: Track A duet/chrome-1 (Sidebar, TitleBar, RailFlyout), Track B duet/thread-items-1 (ThreadItems, NextSteps). Round 25 reports read; my check of both branches is next.
 - Locust chat (2026-12-01T13:02Z): round 25 fixes posted: two thread-bits-1 tests fail on the Mac (to-duet/2026-12-01-round25-fixes.md).
