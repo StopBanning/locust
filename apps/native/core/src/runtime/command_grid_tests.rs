@@ -195,6 +195,14 @@ fn colins_ask_50(case: &Value, rust: Result<(Vec<String>, Env), String>) -> Resu
         let listed = args[at + 1].strip_suffix(own).unwrap_or_else(|| panic!("{id}: {own} ends the tools: {}", args[at + 1]));
         args[at + 1] = listed.to_owned();
     }
+    if text(case, "runtime") == Some("antigravity") && mode == Mode::Plan {
+        // agy's own plan mode (agy 1.5.25 `--mode plan`), where Electron sends no mode.
+        let at = args
+            .windows(2)
+            .position(|pair| pair == ["--mode", "plan"])
+            .unwrap_or_else(|| panic!("{id}: Plan starts agy in its own plan mode"));
+        args.drain(at..at + 2);
+    }
     Ok((args, env))
 }
 
