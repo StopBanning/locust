@@ -55,6 +55,7 @@ impl Card {
     }
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn seed_testing_reference(s: &mut State, id: &str) {
     s.own_models.pending_kept.insert(id.into(), Probe::default());
     s.own_models.tested.insert(id.into(), (TESTING.into(), true));

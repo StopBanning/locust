@@ -10,7 +10,8 @@
 //       the same for base and head, so only the Rust side is drawn twice: each binary's --tree, compared to it.
 //
 // The Electron dumps come from `node scripts/electron-refs.mjs` (Mac, offscreen); BIN is a release build of each side
-// (`python3 scripts/gentle-cargo.py build --release`, one in a scratch checkout of the base).
+// with the test tooling (`python3 scripts/gentle-cargo.py build --release --features tooling`, one in a scratch
+// checkout of the base; a base from before round 32 has no such feature and needs none).
 //
 // A mismatch counts as the base's when the base has one of the same scene, region, kind, words (and place among repeats), and
 // HEAD's is no worse (noWorse, signed): a move or size within the region's tolerance of the base's own or of zero, a

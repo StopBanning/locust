@@ -841,6 +841,7 @@ mod tests {
     }
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// The rail with Scout's card pinned open beside it, over Home.
 pub(super) fn flyout_scene(s: &mut State) {
     home_panel::home_scene(s);
@@ -848,11 +849,13 @@ pub(super) fn flyout_scene(s: &mut State) {
     s.rail_pinned = true;
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn flyout_light_scene(s: &mut State) {
     flyout_scene(s);
     s.appearance = Some(false);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// Settings › Appearance with the Sidebar line, the rail chosen.
 pub(super) fn sidebar_setting_scene(s: &mut State) {
     settings_panel::scene(s);

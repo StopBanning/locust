@@ -46,6 +46,12 @@ rubato = "5.1"
 opus2 = { version = "0.4", default-features = false, features = ["backend-mousiki"] }
 webm-iterable = "0.7"
 
+[features]
+# The test tooling: named scenes (`--scene`, `--list-scenes`), Rune's headless renders and scripts (`--snap`, `--tree`,
+# `--strip`, `--script`, `--video`, `--out`) and the benchmarks (`--bench*`). On for tests, CI and the picture scripts
+# (electron-refs.mjs, picture-lock.sh: `--features tooling`); off in the build that ships, which refuses those flags.
+tooling = []
+
 [dev-dependencies]
 locust-core = { path = "core", features = ["test-hooks"] }
 

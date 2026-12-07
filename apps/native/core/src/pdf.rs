@@ -17,6 +17,7 @@ pub const MAX_PDF_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_PICTURES: usize = 30;
 
 /// Thumbnail long side in points (viewer card size).
+#[cfg(target_os = "macos")]
 const THUMB_SIDE: f64 = 720.0;
 
 #[derive(Clone, Debug, PartialEq)]

@@ -474,6 +474,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
     body
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// Settings › Connectors with the form open and filled in, three agents installed and one turned off.
 pub(super) fn scene(s: &mut State) {
     crate::settings_panel::scene(s);
@@ -487,6 +488,7 @@ pub(super) fn scene(s: &mut State) {
     form.left = vec!["gemini".into()];
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// What each agent said after an add, with Undo.
 pub(super) fn added_scene(s: &mut State) {
     scene(s);

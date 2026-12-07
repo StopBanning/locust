@@ -321,7 +321,7 @@ impl GitReads {
         let read = |pipe: Option<Box<dyn Read + Send>>| {
             std::thread::spawn(move || {
                 let mut bytes = Vec::new();
-                if let Some(mut p) = pipe {
+                if let Some(p) = pipe {
                     let _ = p.take(32 * 1024 * 1024).read_to_end(&mut bytes);
                 }
                 String::from_utf8_lossy(&bytes).into_owned()

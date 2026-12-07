@@ -135,12 +135,16 @@ pub fn node_platform() -> &'static str {
 }
 
 /// The icon's pixels for Rune's tray, at the picture's own size: never resized (`trayIcon`).
+// Off a Mac only: the Mac's menu bar item is drawn by its own host (below); tests check the picture everywhere.
+#[cfg(any(test, not(target_os = "macos")))]
 pub fn tray_icon(image: &crate::menu_bar::TrayImage) -> Result<rune::TrayIcon, String> {
     let rgba = image::load_from_memory_with_format(image.png, image::ImageFormat::Png).map_err(|e| e.to_string())?.to_rgba8();
     Ok(rune::TrayIcon::rgba(rgba.width(), rgba.height(), rgba.into_raw()))
 }
 
 /// The icon Rune's tray shows on this platform (`new Tray(trayIcon())` off a Mac): `trayIcon`'s picture, unresized.
+// Off a Mac only: the Mac's menu bar item is drawn by its own host (below); tests check the picture everywhere.
+#[cfg(any(test, not(target_os = "macos")))]
 pub fn menu_bar_icon(platform: &str) -> Result<rune::TrayIcon, String> {
     tray_icon(&crate::menu_bar::tray_image(platform))
 }

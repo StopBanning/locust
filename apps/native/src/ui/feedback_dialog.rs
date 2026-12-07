@@ -9,7 +9,7 @@ use locust_core::report_problem::{
 };
 use rune::{Color, Curve, Easing, El, FileDialogOptions, Key, KeyEvent, Shadow, TextEdit, Tx, col, el, row, text, text_input};
 
-use crate::look::controls::{Look, Tone, button, dialog, ghost_button, primary_button};
+use crate::look::controls::{Look, Tone, button, dialog, primary_button};
 use crate::{Palette, State, type_};
 
 #[derive(Clone, Debug, PartialEq, Eq)]

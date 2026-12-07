@@ -10,7 +10,7 @@
 //! - **Just received**: a handoff to them is held (`handoff_glances`, `RECEIVED_GLANCE_MS`).
 
 use super::*;
-use locust_core::bot_rig::{FaceActivity, LiveActivity};
+use locust_core::bot_rig::LiveActivity;
 use locust_core::face_status::{runtime_reach, teammate_status_view, RuntimeFacts, StatusInputs, StatusView, DONE_HOP_MS};
 use std::collections::HashMap;
 
@@ -183,6 +183,7 @@ pub(super) fn tone_color(l: &crate::look::controls::Look, tone: locust_core::fac
 #[cfg(test)]
 mod tests {
     use super::*;
+    use locust_core::bot_rig::FaceActivity;
     use std::io::Write as _;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;

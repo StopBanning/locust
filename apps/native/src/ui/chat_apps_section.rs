@@ -898,6 +898,7 @@ fn paired_steps(
     body
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn scene(s: &mut State) {
     s.demo = true;
     s.appearance = Some(true);

@@ -61,12 +61,14 @@ pub(super) fn compact_settings_possible(s: &State) -> bool {
     setting_scope(s).is_some()
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// The Rust-only context-menu-compact headless scene: seed the answer that a completed preference read would deliver.
 /// The demo skips polling; these paths are never read/written and must not point at a person's profile.
 pub(super) fn context_dropdown_picture(s: &mut State, reading: locust_core::context_usage::Reading) {
     seed_context_choice_picture(s, reading, true);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// Seed the Auto section in its closed state for the dark and light Context scenes.
 pub(super) fn context_auto_picture(s: &mut State) {
     let reading = s.ledger.as_ref().and_then(|pane| pane.snapshot.context.clone())
@@ -74,6 +76,7 @@ pub(super) fn context_auto_picture(s: &mut State) {
     seed_context_choice_picture(s, reading, false);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 fn seed_context_choice_picture(s: &mut State, reading: locust_core::context_usage::Reading, open: bool) {
     let fixture = std::env::temp_dir().join("locust-context-picture").join(std::process::id().to_string());
     s.data = Some(store::Store::new(fixture.join("native"), fixture.join("electron")).expect("distinct picture roots"));

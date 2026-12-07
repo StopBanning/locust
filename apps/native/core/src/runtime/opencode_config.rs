@@ -46,6 +46,11 @@ fn legacy_config_with_seal(mode: Mode, plugin: Option<&str>, sealed: bool) -> Va
         "deny"
     });
     let mut config = json!({"permission":p,"tools":{"question":false}});
+    // OpenCode's own plan agent runs a Plan turn (round 32, Colin's ask 50). Its permissions are set to the run's, so
+    // none of the agent's own defaults widens what a read-only run may do.
+    if mode == Mode::Plan {
+        config["agent"] = json!({"plan": {"permission": config["permission"].clone()}});
+    }
     if readonly {
         config["experimental"] = json!({"continue_loop_on_deny":true});
     }
@@ -150,6 +155,15 @@ pub fn for_run(config: Value, mode: Mode, sealed: bool, repository_root: Option<
         Some(command) if matches!(mode, Mode::Ask | Mode::Plan) => with_git_reads(config, command, folder),
         _ => config,
     }
+}
+
+/// A Plan run's plan agent asks what the run asks, once every addition to the run's permissions is made (references,
+/// the parent `.git`, skills, the browser): a copy taken earlier would refuse what the run was given since.
+pub fn plan_agent_as_run(mut config: Value) -> Value {
+    if config["agent"]["plan"].is_object() {
+        config["agent"]["plan"]["permission"] = config["permission"].clone();
+    }
+    config
 }
 
 /// A run's OpenCode 1 config, rewritten in place: only when it carries one whose permissions are an object.

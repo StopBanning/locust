@@ -6,7 +6,7 @@ use crate::usage::{
     self, USAGE_ACTIVITY, USAGE_ADDING, USAGE_COUNTED, USAGE_FOOT_TITLE, USAGE_LIMITS,
     USAGE_LIMITS_EMPTY, USAGE_LIMITS_NOTE, USAGE_MODELS, USAGE_MODELS_NOTE, USAGE_PERCENT_LEFT,
     USAGE_READ_FAIL, USAGE_RESET_SINCE, USAGE_SUBTITLE, USAGE_TITLE, UsageRange, UsageSummary,
-    UsageTurn, cached_text, paid_by, parse_plan_windows, range_phrase, share_of, spent_sentence,
+    cached_text, paid_by, parse_plan_windows, range_phrase, share_of, spent_sentence,
     streak_text, total_tokens, usage_line_facts, usage_summary,
 };
 use crate::usage_ledger;
@@ -454,6 +454,7 @@ fn stat_row(label: &str, value: &str, p: &Palette) -> El {
         .child(text(value.to_owned()).font(type_::LABEL).color(p.text))
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn scene(s: &mut State) {
     team_scene(s);
     s.appearance = Some(true);
@@ -468,12 +469,15 @@ pub(super) fn scene(s: &mut State) {
     };
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn light_scene(s: &mut State) {
     scene(s);
     s.appearance = Some(false);
 }
 
-fn demo_turns() -> Vec<UsageTurn> {
+#[cfg(any(test, feature = "tooling"))]
+fn demo_turns() -> Vec<crate::usage::UsageTurn> {
+    use crate::usage::UsageTurn;
     vec![
         UsageTurn {
             at: "2026-11-10T12:00:00.000Z".into(),

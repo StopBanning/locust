@@ -101,6 +101,7 @@ impl Panel {
         self.platform
     }
 
+    #[cfg(any(test, feature = "tooling"))]
     pub(super) fn picture() -> Self {
         let mut panel = Self::default();
         panel.platform = Some("darwin");
