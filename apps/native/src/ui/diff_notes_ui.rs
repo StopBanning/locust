@@ -140,15 +140,12 @@ pub(super) fn row_extras(
             let edit_text = n.text.clone();
             let remove = n.clone();
             let scope = active.map(|(teammate, conversation)| (teammate.id.clone(), conversation.conversation_id.clone()));
-            note_box(row().gap(look.t.px("space-3")).items_start(), &look)
+            note_box(row().gap(look.t.px("space-3")).items_baseline(), &look)
                 .key(format!("diff-note-{key}"))
-                .child(text(n.text).font(type_::BODY).color(p.text).wrap().shrink().grow(1.0))
+                .child(text(n.text).font(note_face(&look)).color(look.c("text-primary")).wrap().min_w(0.0).shrink().grow(1.0))
                 .child(
-                    text("Edit")
-                        .font(type_::BODY)
-                        .color(look.c("text-muted")).focusable(true)
+                    note_link("Edit", &look)
                         .key(format!("diff-note-edit-{key}"))
-                        .role("button")
                         .on_press(move |s: &mut State| {
                             s.diff_notes.draft = TextEdit::new(&edit_text);
                             s.diff_notes.draft.focused = true;
@@ -156,11 +153,8 @@ pub(super) fn row_extras(
                         }),
                 )
                 .child(
-                    text("Remove")
-                        .font(type_::BODY)
-                        .color(look.c("text-muted")).focusable(true)
+                    note_link("Remove", &look)
                         .key(format!("diff-note-remove-{key}"))
-                        .role("button")
                         .label(format!("Remove the note on {where_part}"))
                         .on_press(move |s: &mut State| {
                             let now = selected_conversation(s)
@@ -178,9 +172,25 @@ pub(super) fn row_extras(
 
 // shell.css:2542-2568. The note starts where the code starts (44 + 44 + 18).
 fn note_box(box_: El, l: &crate::look::controls::Look) -> El {
+    let control = l.t.px("radius-control");
     box_.ml(106.0).mt(2.0).mb(6.0).px(l.t.px("space-3")).pl(l.t.px("space-3") + 2.0)
+        .corners([0.0, control, control, 0.0])
         .py(l.t.px("space-2")).fill(l.c("bg-raised-2"))
         .border_sides([0.0, 0.0, 0.0, 2.0], l.c("lime"))
+}
+
+// The note restores the UI face inside the mono diff (shell.css:2551–2555).
+fn note_face(l: &crate::look::controls::Look) -> rune::TextStyle {
+    let size = l.t.px("text-description");
+    rune::TextStyle { size, line_height: size * 1.5, ..type_::BODY }
+}
+
+// DiffView.tsx:244–249, shell.css:4029–4037: these are unpadded lime text links.
+fn note_link(words: &'static str, l: &crate::look::controls::Look) -> El {
+    let ink = l.c("lime");
+    rune::rich(words, vec![rune::Span::new(0, words.len()).underline(ink)])
+        .font(note_face(l)).color(ink).focusable(true).role("button")
+        .focus_ring(1.0, 0.0, l.c("focus-ring"))
 }
 
 /// Append one diff line to `list`, adding its "+" button, "has-note" marker, and inline note/editor when allowed.
@@ -195,9 +205,11 @@ pub(super) fn append_noted_row(
     p: &Palette,
 ) -> El {
     let (add, under, has_note) = row_extras(s, folder, allowed, path, r, p);
-    let mut row_el = line.hover_group_focus();
+    let mut row_el = line;
     if let Some(add) = add {
-        row_el = row_el.child(col().pin(Some(4.0), Some(0.0), None, Some(0.0))
+        // `opacity var(--lc-motion-hover) var(--lc-ease)` (shell.css:2530).
+        let fade = crate::look::press::ease(crate::look::motion::CONTROL_HOVER_SECONDS);
+        row_el = row_el.hover_group_focus().hover_motion(fade, fade).child(col().pin(Some(4.0), Some(0.0), None, Some(0.0))
             .w(17.0).justify_center().child(add));
     }
     if has_note {
