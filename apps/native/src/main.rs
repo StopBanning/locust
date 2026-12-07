@@ -807,6 +807,8 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     } else {
                         f64::INFINITY
                     };
+                    // Just read: the record is first checked for changes on disk a second from now.
+                    s.ledger_disk_check_at = now + 1.0;
                     pane.worker = Some(worker);
                     pane.snapshot = snapshot;
                     pane.cold_tip = Some((pane.snapshot.tip.clone(), cold));
