@@ -118,6 +118,15 @@ fn a_replys_inline_code_is_a_quiet_hairline_chip_in_regular_mono() {
         let glyphs: Vec<_> = rt.instances.iter().filter(inside).collect();
         assert!(glyphs.len() >= 7, "main.rs drawn inside its chip, dark={dark}");
         assert!(glyphs.iter().all(|g| painted(ink).into_iter().any(|c| same(g.fill, c))), "code words in --lc-text-secondary, dark={dark}");
+        // Drawn the same in a paragraph that holds inline maths (its own path, prose_flex_items): the chip keeps its ring.
+        let rt = draw("Open `main.rs` when $c_1 = y$ holds.", dark, "standard");
+        let ringed = rt.instances.iter().any(|i| {
+            i.params[1] == rune::render::KIND_RECT
+                && painted(fill).into_iter().any(|f| same(i.fill, f))
+                && i.params[0] == ring_w
+                && painted(ring_c).into_iter().any(|c| same(i.border, c))
+        });
+        assert!(ringed, "the maths paragraph's code chip has its hairline ring, dark={dark}");
     }
 }
 
