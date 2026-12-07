@@ -103,3 +103,33 @@ fn diff_colors_at_the_electron_boundary_counting_surrogate_pairs_twice() {
         assert!(colour_hunk(Some("ts"), sides.0, sides.1).iter().all(|side| side.is_empty()));
     }
 }
+
+// case: codeColors.ts:26–27,140–143 and shell.css:1552: Shiki's TypeScript built-ins use constant ink
+#[test]
+fn diff_typescript_builtin_types_take_the_constant_ink_on_both_sides() {
+    let types = ["any", "bigint", "boolean", "never", "number", "object", "string", "symbol", "unknown"];
+    let names = types.join(" | ");
+    let patch = format!("--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-type Before = {names}\n+type After = {names}\n");
+    for dark in [true, false] {
+        let els = draw(&patch, dark, 820.0, false).elements();
+        for key in ["diff-row-0-0", "diff-row-0-1"] {
+            for word in types {
+                expect_paint(code(&els, key).filter(|el| el.text.as_deref() == Some(word))
+                    .filter_map(|el| el.text_color), ink("constant", dark));
+            }
+        }
+    }
+}
+
+// case: codeColors.ts:59–63,118–125: .mts and .cts use the same grammar as .ts
+#[test]
+fn diff_typescript_module_extensions_keep_the_constant_ink() {
+    for ext in ["mts", "cts"] {
+        let patch = EDIT.replace(".ts", &format!(".{ext}"));
+        for dark in [true, false] {
+            let els = draw(&patch, dark, 820.0, false).elements();
+            expect_paint(code(&els, "diff-row-0-2").filter(|el| el.text.as_deref() == Some("number"))
+                .filter_map(|el| el.text_color), ink("constant", dark));
+        }
+    }
+}

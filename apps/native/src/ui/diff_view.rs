@@ -118,7 +118,28 @@ fn colour_hunk(lang: Option<&str>, before: &str, after: &str) -> [std::rc::Rc<[r
     if !within_limit(before) || !within_limit(after) {
         return std::array::from_fn(|_| std::rc::Rc::from([]));
     }
-    [rune_kit::syntax::highlight(lang, before), rune_kit::syntax::highlight(lang, after)]
+    let paint = |code: &str| {
+        use rune_kit::syntax::{Paint, Syntax};
+        let highlighted = rune_kit::syntax::highlight(lang, code);
+        // The pinned TypeScript/TSX grammar scopes the built-in types as constants.
+        // codeColors.ts:26–27,59–63,140–143; shell.css:1552. Leave the scanner's
+        // other Type tokens alone rather than treating all names as constants.
+        if !matches!(lang, Some("ts" | "tsx" | "mts" | "cts" | "typescript")) {
+            return highlighted;
+        }
+        highlighted.iter().map(|(range, paint)| {
+            let paint = if *paint == Paint::Kind(Syntax::Type)
+                && matches!(&code[range.clone()],
+                    "any" | "bigint" | "boolean" | "never" | "number" | "object" | "string" | "symbol" | "unknown")
+            {
+                Paint::Kind(Syntax::Number)
+            } else {
+                *paint
+            };
+            (range.clone(), paint)
+        }).collect()
+    };
+    [paint(before), paint(after)]
 }
 
 /// The file's hunks and its foot. `notes` is the folder and whether a note can be written on a row (review notes);
