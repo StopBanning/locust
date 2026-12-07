@@ -1442,27 +1442,6 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
     if !live && let Some(cards) = crate::published_cards::cards(s, body, p) {
         out = out.child(cards);
     }
-    // Inline file spans are also available as explicit file controls: a span Electron treats as a path
-    // (`looksLikeFilePath`, shared/file-menu.ts: a slash, no whitespace, no scheme), never any dotted code. A reply
-    // quoting `1.0`, `s.frame_clock = now` or a git status line drew each as a file row (live look, 28 Nov).
-    let paths = crate::invariants::regex(r"`([^`\n]+)`");
-    let mut seen = std::collections::HashSet::new();
-    for cap in paths.captures_iter(body) {
-        if let Some(raw) = cap.get(1)
-            && crate::file_menu::looks_like_file_path(raw.as_str())
-            && let Some(target) = file_target(raw.as_str())
-            && seen.insert(raw.as_str())
-        {
-            out = out.child(
-                el().child(
-                    text(raw.as_str().to_owned())
-                        .font(type_::LABEL)
-                        .color(p.green),
-                )
-                .on_press(move |s: &mut State| open_file(s, target.clone())),
-            );
-        }
-    }
     if can_draft && let Some(change) = s.status_change.as_ref().filter(|c| c.reply == chip_reply) {
         out = out.child(status_strip(change, p));
     }
