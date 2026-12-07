@@ -59,6 +59,15 @@ pub fn notice_places<'a>(events: impl IntoIterator<Item = &'a Value>) -> Vec<Not
                 thinking_since = None;
             }
             "plan.updated" => work_began = true,
+            // missionView.ts:695, 736, Thread.tsx:1289: buildThread walks one turn's events, so a new run starts the
+            // walk over, as the thread's own `work_began` does (ledger.rs, `run.started`).
+            "run.started" => {
+                work_began = false;
+                thinking_since = None;
+                foot.clear();
+                thread.clear();
+                limits.clear();
+            }
             "route.limit_detected" => limits.extend(p["message"].as_str().map(str::to_owned)),
             "adapter.diagnostic" => {
                 let code = p["code"].as_str().unwrap_or("");

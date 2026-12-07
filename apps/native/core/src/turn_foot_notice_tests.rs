@@ -190,3 +190,44 @@ fn the_hosts_receipts_and_records_kept_are_never_remarks() {
     ]);
     assert_eq!(places, [NoticePlace::Nowhere; 3]);
 }
+
+// case: missionView.ts:695, 736 and Thread.tsx:1289 (`buildThread(turn.events, ...)`: one walk per turn, so
+// `workBegan` (3373) and the said-once keys start over with each turn): a remark made before the second turn's work is
+// that turn's foot notice, not a thread row because the first turn worked
+#[test]
+fn a_remark_made_before_a_later_turns_work_is_under_that_turns_foot() {
+    let mut all = vec![event(1, "run.started", json!({}))];
+    all.extend(read_tool(2, "t1"));
+    all.push(event(4, "run.completed", json!({})));
+    all.push(event(5, "run.started", json!({})));
+    all.push(notice(6, "warning", "copilot.session_warning", SKILLS_LIKE));
+    all.extend(read_tool(7, "t2"));
+    all.push(event(9, "run.completed", json!({})));
+    let mut t = Transcript::default();
+    t.apply(all.into_iter().map(|e| json!({"recordType": "mission.event", "event": e})).collect());
+    assert_eq!(rows(&t, SKILLS_LIKE), 0, "{:?}", t.items);
+    assert_eq!(foot(&t), [SKILLS_LIKE], "{:?}", t.items);
+}
+
+// case: missionView.ts:3877-3879 (`noticeKey` against the thread's rows): the walk itself places a sentence the thread
+// already said nowhere, so no later reader of the places draws it twice
+#[test]
+fn the_walk_places_a_sentence_the_thread_already_said_nowhere() {
+    let mut events = vec![event(1, "run.started", json!({}))];
+    events.extend(read_tool(2, "t1"));
+    events.push(notice(4, "info", "antigravity.unknown_step", "Unhandled Antigravity transcript line: X"));
+    events.push(notice(5, "info", "antigravity.unknown_step", "Unhandled Antigravity transcript line: X"));
+    let places = notice_places(&events);
+    assert_eq!(&places[3..], [NoticePlace::Thread, NoticePlace::Nowhere]);
+}
+
+// case: missionView.ts:3904-3908 (`limitSaid`): the walk places a sentence its limit card already says nowhere
+#[test]
+fn the_walk_places_a_sentence_its_limit_card_says_nowhere() {
+    let words = "You've hit your usage limit. Try again at 5pm.";
+    let mut events = vec![event(1, "run.started", json!({}))];
+    events.extend(read_tool(2, "t1"));
+    events.push(event(4, "route.limit_detected", json!({"kind": "quota-exhausted", "message": words})));
+    events.push(notice(5, "warning", "claude.notification", words));
+    assert_eq!(notice_places(&events)[4], NoticePlace::Nowhere);
+}
