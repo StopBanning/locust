@@ -2400,8 +2400,9 @@ fn memory_screen_parts(s: &State, p: &Palette) -> (El, El) {
                         memory_textarea(&l, &panel.note)
                             .key("about-you")
                             .label("About you")
-                            // `.lc-aboutyou__text` (shell.css:3898-3901): five lines and a half of the box's own size.
-                            .min_h(5.0 * 1.5 * l.t.px("text-control") + 2.0 * l.t.px("space-3"))
+                            // MemoryScreen.tsx:624–629 supplies rows={4}; the later .lc-input:where(textarea)
+                            // wins the equal-specificity min-height rule (shell.css:3898–3901,10838–10844).
+                            .min_h(textarea_rows(4))
                             .placeholder("For example: I read diffs, not long explanations. Keep answers short. Ask before deleting anything.", l.c("text-muted"))
                             .on_edit(|s: &mut State| {
                                 s.people_panel.about_said = None;
@@ -2710,6 +2711,8 @@ fn length_left(length: usize, l: &crate::look::controls::Look) -> Option<El> {
 fn segmented(l: &crate::look::controls::Look, name: &str, track_key: &str, key: &str, choices: &[(&'static str, &'static str)], chosen: &str, pick: fn(&mut State, &'static str)) -> El {
     let mut track = row()
         .key(track_key.to_owned())
+        // shell.css:3608–3615: the inline-flex track hugs its choices instead of filling the card.
+        .self_start()
         .role("radiogroup")
         .label(name.to_owned())
         .gap(2.0)
@@ -3780,6 +3783,39 @@ mod memory_proposal_tests {
                     && i.rect.iter().zip(rect).all(|(a, b)| (a - b).abs() < 1.51)), "missing {token}");
             }
         }
+    }
+
+    // case: MemoryScreen.tsx:624–629 and shell.css:10838–10844 — About you has four rows.
+    #[test]
+    fn about_you_shows_four_rows_at_the_textarea_rule_height() {
+        let rt = render(Vec::new(), "auto");
+        let field = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("about-you")).unwrap();
+        let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+        let area = css.split_once(".lc-input:where(textarea) {").unwrap().1.split_once('}').unwrap().0;
+        let value = |s: &str| area.split_once(s).unwrap().1.split_once("px").unwrap().0.trim().parse::<f32>().unwrap();
+        let line_height = value("line-height:");
+        let pad = value("padding:");
+        let rule = css.split_once("\n.lc-input {").unwrap().1.split_once('}').unwrap().0;
+        let edge: f32 = rule.split_once("border:").unwrap().1.split_once("px").unwrap().0.trim().parse().unwrap();
+        assert!((field.rect[3] - (4.0 * line_height + 2.0 * (pad + edge))).abs() < 0.5, "{:?}", field.rect);
+    }
+
+    // case: shell.css:3608–3615 — the track uses its choices' intrinsic width.
+    #[test]
+    fn the_memory_mode_track_hugs_its_choices_without_filling_the_card() {
+        let rt = render(Vec::new(), "auto");
+        let els = rt.elements();
+        let bounds = |key| els.iter().find(|e| e.key.as_deref() == Some(key)).unwrap().rect;
+        let card = bounds("memory-mode");
+        let track = bounds("memory-mode-choice");
+        let first = bounds("memory-mode-auto");
+        let last = bounds("memory-mode-off");
+        let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+        let rule = css.split_once("\n.lc-segmented {").unwrap().1.split_once('}').unwrap().0;
+        assert!(rule.contains("display: inline-flex"));
+        let padding: f32 = rule.split_once("padding:").unwrap().1.split_once("px").unwrap().0.trim().parse().unwrap();
+        assert!(track[2] < card[2] && (first[0] - track[0] - padding).abs() < 0.5);
+        assert!((track[0] + track[2] - last[0] - last[2] - padding).abs() < 0.5);
     }
 
     // a-proposed-change-says-what-it-changes.test.tsx
