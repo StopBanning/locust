@@ -399,6 +399,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const LEDGER_TARGET: &str = "@ledger";
 const CARRY_TARGET: &str = "@carry-models";
 
+mod ledger_warming;
+
 struct RecentBatch {
     rows: Vec<ConversationRow>,
     summaries: HashMap<String, ledger::Summary>,
@@ -501,8 +503,11 @@ fn begin_ledger(
         }
         other => {
             s.ledger = other;
+            // The pane we are opening may itself be the eviction candidate.
+            // Reserve it before parking the pane we are leaving.
+            let kept = unpark_ledger(s, &id, folder.as_deref());
             park_ledger(s);
-            match unpark_ledger(s, &id, folder.as_deref()) {
+            match kept {
                 Some(mut kept) => {
                     reopened = true;
                     // Kept as its reader left it: drawn at once. Changed since, or its reader lost to a poll in flight
@@ -581,7 +586,7 @@ fn begin_ledger(
 }
 
 /// How many left conversations stay in memory: each holds its drawn thread and its reader's place in the files.
-const PARKED_LEDGERS: usize = 8;
+const PARKED_LEDGERS: usize = ledger_warming::COUNT;
 
 /// Keep the shown conversation for a quick return (State::parked_ledgers). One with nothing read yet is dropped.
 fn park_ledger(s: &mut State) {
@@ -598,7 +603,11 @@ fn park_ledger(s: &mut State) {
         .retain(|kept| kept.conversation.conversation_id.as_deref() != Some(id.as_str()));
     s.parked_ledgers.push(pane);
     if s.parked_ledgers.len() > PARKED_LEDGERS {
-        s.parked_ledgers.remove(0);
+        let evicted = s.parked_ledgers.remove(0);
+        if let Some(id) = evicted.conversation.conversation_id {
+            // A warmed pane the cap pushed out is no longer the warmer's to keep track of.
+            s.recents.forgot_pane(&id);
+        }
     }
 }
 
@@ -609,6 +618,7 @@ fn unpark_ledger(s: &mut State, id: &str, folder: Option<&str>) -> Option<Ledger
         .iter()
         .position(|kept| kept.conversation.conversation_id.as_deref() == Some(id))?;
     let kept = s.parked_ledgers.remove(at);
+    s.recents.forgot_pane(id);
     (kept.header.folder.as_deref() == folder).then_some(kept)
 }
 
@@ -1748,6 +1758,7 @@ fn refresh_recent(s: &mut State) {
     // The model chip's usage (its amber dot and its spoken description) reads the same ledger the list does.
     agent_card_ui::request(s);
     let on_native = s.engine == Some(Kind::Native);
+    s.recents.cancel();
     s.recents.request((), move |()| {
         // Electron's folder (read-only) and native's own, merged newest first; native rows are marked.
         if let Some(listed) = native::list_recent(native::MAX_LISTED_MISSIONS, on_native) {
@@ -2008,6 +2019,24 @@ fn apply_team(s: &mut State, team: Vec<Teammate>) {
     }
 }
 
+/// Both a sidebar open and a history warm use the recorded owner's folder and the conversation's route.
+fn recent_header(s: &State, summary: &ledger::Summary, owner: Option<&str>) -> Teammate {
+    let runtime = (!summary.runtime.is_empty()).then(|| summary.runtime.clone());
+    let model = (!summary.model.is_empty()).then(|| summary.model.clone());
+    let owner = owner.and_then(|id| s.teammates.iter().find(|t| t.id == id).cloned());
+    match owner {
+        Some(t) => Teammate {
+            runtime: runtime.or(t.runtime.clone()), model: model.or(t.model.clone()), busy: summary.running, ..t
+        },
+        None => Teammate {
+            id: LEDGER_TARGET.into(),
+            name: engine::runtime_name(runtime.as_deref().unwrap_or("")).into(),
+            role: "Conversation".into(),
+            runtime, model, account: None, busy: summary.running, runs_in: String::new(), folder: None,
+        },
+    }
+}
+
 fn open_recent(s: &mut State, mut row: ConversationRow, tx: &mut Tx) {
     crate::pages::show(s, crate::pages::Page::Conversation);
     home_panel::opened(s, &row.id);
@@ -2023,30 +2052,8 @@ fn open_recent(s: &mut State, mut row: ConversationRow, tx: &mut Tx) {
         s.model_menu = None;
         // A mode picked in the conversation left behind is not this one's (App.tsx `followRouteOf` replaces it).
         s.composer_mode = None;
-        // The teammate the conversation belongs to, from the owners both apps record (missionOwners): its name, face,
-        // mode and folder, on the agent and model the conversation is on now. Never guessed from a model; with no
-        // owner on record it stays a conversation of that agent.
-        let runtime = (!summary.runtime.is_empty()).then_some(summary.runtime);
-        let model = (!summary.model.is_empty()).then_some(summary.model);
-        let owner = s
-            .data
-            .as_ref()
-            .and_then(|store| locust_core::people::owner_of(store, &row.id))
-            .and_then(|id| s.teammates.iter().find(|t| t.id == id).cloned());
-        let header = match owner {
-            Some(t) => Teammate { runtime: runtime.or(t.runtime.clone()), model: model.or(t.model.clone()), busy: summary.running, ..t },
-            None => Teammate {
-                id: LEDGER_TARGET.into(),
-                name: engine::runtime_name(runtime.as_deref().unwrap_or("")).into(),
-                role: "Conversation".into(),
-                runtime,
-                model,
-                account: None,
-                busy: summary.running,
-                runs_in: String::new(),
-                folder: None,
-            },
-        };
+        let owner = s.data.as_ref().and_then(|store| locust_core::people::owner_of(store, &row.id));
+        let header = recent_header(s, &summary, owner.as_deref());
         begin_ledger(s, row.id, row.title, header, None, tx);
         return;
     }
@@ -2626,6 +2633,63 @@ fn open_pressed_notification(s: &mut State, tx: &mut Tx, clicked: Option<String>
     false
 }
 
+fn land_recent(s: &mut State, tx: &mut Tx, now: f64) -> bool {
+    // The list shows the moment it is read; its newest records warm behind it (ledger_warming.rs).
+    let landed = match s.recents.take() {
+        Some(Ok(batch)) => Some(Ok(ledger_warming::stage(s, batch))),
+        Some(Err(words)) => Some(Err(words)),
+        None => None,
+    };
+    let warmed = ledger_warming::take(s);
+    if let Some(result) = landed {
+        match result {
+            Ok(batch) => {
+                home_panel::record_finishes(s, &batch.rows);
+                teammate_faces::note_finished(s, &batch.rows, &batch.mission_owners, now);
+                s.recent = batch.rows;
+                s.resolved_model_names = locust_core::model_alias::resolved_model_names(batch.summaries.values());
+                s.recent_route_keys = locust_core::recent_routes::recently_used_routes(&batch.summaries.values().cloned().collect::<Vec<_>>());
+                s.ledger_summaries = batch.summaries;
+                let model_runs: Vec<_> = s.ledger_summaries.values()
+                    .filter_map(locust_core::connectors_off::RetiredMission::from_summary)
+                    .collect();
+                s.models.update_retired(locust_core::connectors_off::retired_free_models(&model_runs));
+                s.workroom_messages = batch.workroom_messages;
+                s.handoff_glances.read(&s.workroom_messages, now);
+                for row in &mut s.recent {
+                    if let Some(title) = s.ledger_summaries.get(&row.id).and_then(|summary| locust_core::relay_title::history_title(summary, &s.workroom_messages)) {
+                        row.title = title.clone();
+                        if let Some(summary) = s.ledger_summaries.get_mut(&row.id) { summary.title = title; }
+                    }
+                }
+                s.mission_owners = batch.mission_owners;
+                s.relay_hop_cap = batch.relay_hop_cap;
+                s.ledger_available = batch.local;
+                s.recent_total = batch.total;
+                s.recent_damage = batch.damage;
+                s.recent_error = None;
+                if crate::pages::is(s, crate::pages::Page::Missions) {
+                    missions_screen::refresh_running(s);
+                }
+                if let Some(id) = s.import_dialog.open_after_import.take()
+                    && let Some(row) = s.recent.iter().find(|r| r.id == id).cloned()
+                {
+                    open_recent(s, row, tx);
+                }
+            }
+            Err(words) => {
+                s.ledger_available = false;
+                s.ledger_summaries.clear();
+                s.recent_route_keys.clear();
+                s.resolved_model_names.clear();
+                s.recent_error = Some(words);
+            }
+        }
+        return true;
+    }
+    warmed
+}
+
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if s.window_fallback.failed() {
         return false;
@@ -3019,52 +3083,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
 
-    if let Some(result) = s.recents.take() {
-        changed = true;
-        match result {
-            Ok(batch) => {
-                home_panel::record_finishes(s, &batch.rows);
-                teammate_faces::note_finished(s, &batch.rows, &batch.mission_owners, now);
-                s.recent = batch.rows;
-                s.resolved_model_names = locust_core::model_alias::resolved_model_names(batch.summaries.values());
-                s.recent_route_keys = locust_core::recent_routes::recently_used_routes(&batch.summaries.values().cloned().collect::<Vec<_>>());
-                s.ledger_summaries = batch.summaries;
-                let model_runs: Vec<_> = s.ledger_summaries.values()
-                    .filter_map(locust_core::connectors_off::RetiredMission::from_summary)
-                    .collect();
-                s.models.update_retired(locust_core::connectors_off::retired_free_models(&model_runs));
-                s.workroom_messages = batch.workroom_messages;
-                s.handoff_glances.read(&s.workroom_messages, now);
-                for row in &mut s.recent {
-                    if let Some(title) = s.ledger_summaries.get(&row.id).and_then(|summary| locust_core::relay_title::history_title(summary, &s.workroom_messages)) {
-                        row.title = title.clone();
-                        if let Some(summary) = s.ledger_summaries.get_mut(&row.id) { summary.title = title; }
-                    }
-                }
-                s.mission_owners = batch.mission_owners;
-                s.relay_hop_cap = batch.relay_hop_cap;
-                s.ledger_available = batch.local;
-                s.recent_total = batch.total;
-                s.recent_damage = batch.damage;
-                s.recent_error = None;
-                if crate::pages::is(s, crate::pages::Page::Missions) {
-                    missions_screen::refresh_running(s);
-                }
-                if let Some(id) = s.import_dialog.open_after_import.take()
-                    && let Some(row) = s.recent.iter().find(|r| r.id == id).cloned()
-                {
-                    open_recent(s, row, tx);
-                }
-            }
-            Err(words) => {
-                s.ledger_available = false;
-                s.ledger_summaries.clear();
-                s.recent_route_keys.clear();
-                s.resolved_model_names.clear();
-                s.recent_error = Some(words);
-            }
-        }
-    }
+    changed |= land_recent(s, tx, now);
 
     if let Some(result) = s.opening.take() {
         changed = true;
@@ -4000,6 +4019,8 @@ pub(crate) const SCENES: &[(&str, fn(&mut State))] = &[
     ("thread-decision", thread_decision_scene),
     ("thread-decision-light", thread_decision_light_scene),
     ("thread-attachment", thread_attachment_scene),
+    ("thread-end", thread_end_scene),
+    ("thread-folder", thread_folder_scene),
     ("context-menu", context_menu_scene),
     ("context-menu-light", context_menu_light_scene),
     ("context-menu-compact", context_menu_compact_scene),
@@ -4108,6 +4129,7 @@ pub(crate) const SCENES: &[(&str, fn(&mut State))] = &[
     ("org-beside", org_beside_scene),
     ("org-beside-light", org_beside_light_scene),
     ("home", home_panel::home_scene),
+    ("home-cover", home_cover_scene),
     ("home-reference", home_panel::home_reference_scene),
     ("rail-flyout", rail::flyout_scene),
     ("rail-flyout-light", rail::flyout_light_scene),

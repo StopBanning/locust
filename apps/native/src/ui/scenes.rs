@@ -1780,6 +1780,10 @@ pub(super) fn thread_steps_scene(s: &mut State) {
 /// and unreported counts, with a turn-owned memory and an adapter diagnostic.
 pub(super) fn thread_end_scene(s: &mut State) {
     ledger_scene(s, false, false);
+    s.teammates[0].runtime = Some("claude".into());
+    s.teammates[0].model = Some("sonnet".into());
+    seed_picture_agents(s);
+    s.voice = crate::voice_panel::Panel::picture();
     let prompt = "Update the receipt fixtures and summarize what changed.";
     let events: Vec<serde_json::Value> = serde_json::from_str(r#"[
         {"event":{"id":"evt_thread_end_1","missionId":"synthetic-ledger","runId":"run_thread_end","sequence":1,"occurredAt":"2026-11-29T12:00:00Z","sourceAdapter":"claude","type":"run.started","payload":{"evidence":{"redacted":false}}}},
@@ -1819,6 +1823,8 @@ pub(super) fn thread_end_scene(s: &mut State) {
             mission_id: "synthetic-ledger".into(), prompt: prompt.into(), runtime: "claude".into(),
             model: "sonnet".into(), created_at: "2026-11-29T12:00:00Z".into(), ..Default::default()
         }];
+        pane.snapshot.started_label = Some("Nov 29, 7:00 AM".into());
+        pane.after_tip = None;
     }
     s.people_panel.memories = serde_json::json!({"schemaVersion":1,"memories":[{"memoryId":"mem_thread_end_fixture","missionId":"synthetic-ledger","text":"Keep synthetic receipt fixtures separate from production.","scope":"global","status":"kept","by":{"kind":"teammate","id":"codec","name":"Codec"},"createdAt":"2026-11-29T12:07:41Z","updatedAt":"2026-11-29T12:07:41Z","tags":[]}]});
     s.recent.insert(0, ConversationRow {
@@ -1826,6 +1832,7 @@ pub(super) fn thread_end_scene(s: &mut State) {
         started_by: "the person".into(), state: "completed".into(), updated: "2026-11-29T12:07:41Z".into(),
     });
     s.flight = None;
+    s.ledger_restored = true;
 }
 
 pub(super) fn thread_end_light_scene(s: &mut State) {
@@ -2105,6 +2112,65 @@ pub(super) fn thread_attachment_scene(s: &mut State) {
     }
 }
 
+/// Row 12 (`thread-folder`): a finished turn that ran in another folder (`Codex`) than the window's open folder
+/// (`locust`), so both the window title bar and the composer's folder chip read `Codex` (native::run_folder_choice).
+pub(super) fn thread_folder_scene(s: &mut State) {
+    crate::thread_view::forget_run_folders();
+    ledger_scene(s, false, false);
+    seed_picture_agents(s);
+    s.voice = crate::voice_panel::Panel::picture();
+    let root = std::env::temp_dir().join(format!("locust-scene-folder-{}", std::process::id()));
+    let open = root.join("locust");
+    let ran = root.join("Codex");
+    let _ = std::fs::create_dir_all(&open);
+    let _ = std::fs::create_dir_all(&ran);
+    let _ = std::fs::create_dir_all(root.join("electron"));
+    let store = locust_core::store::Store::new(root.join("native"), root.join("electron"))
+        .expect("scene folder store");
+    let known = locust_core::folders::use_folder(&store, &ran, "2026-11-08T21:24:00.000Z")
+        .expect("register conversation folder");
+    let _ = native::set_open_folder(&store, &open);
+    let _ = std::fs::write(
+        root.join("electron").join("workspace.json"),
+        serde_json::json!({"schemaVersion": 1, "path": open.to_string_lossy()}).to_string(),
+    );
+    s.data = Some(store);
+    s.home.folder_path = Some(open.to_string_lossy().into_owned());
+    s.teammates[0].folder = None;
+    let prompt = "Check the build in Codex.";
+    let reply = "The Codex folder is ready.";
+    let at = "2026-11-08T21:24:00.000Z";
+    let items = vec![
+        ledger::Item::User(prompt.into()),
+        ledger::Item::Assistant { item_id: "reply-folder".into(), r#final: true, text: reply.into() },
+    ];
+    if let Some(pane) = s.ledger.as_mut() {
+        pane.header.folder = None;
+        pane.items = items.clone();
+        pane.snapshot.items = items;
+        pane.snapshot.running = false;
+        pane.snapshot.timings = vec![locust_core::time_marker::TurnTiming {
+            before_item: 0,
+            first_at: Some(at.into()),
+            last_at: Some(at.into()),
+        }];
+        pane.snapshot.turn_metas = vec![ledger::Metadata {
+            mission_id: "synthetic-ledger".into(),
+            workspace_id: Some(known.id),
+            prompt: prompt.into(),
+            runtime: pane.header.runtime.clone().unwrap_or_default(),
+            model: pane.header.model.clone().unwrap_or_default(),
+            created_at: at.into(),
+            ..Default::default()
+        }];
+        pane.snapshot.started_label = Some("Nov 8, 4:24 PM".into());
+        pane.after_tip = None;
+    }
+    s.flight = None;
+    s.ledger_restored = true;
+    list_restored_picture_turn(s);
+}
+
 #[cfg(test)]
 #[path = "thread_next_ready_tests.rs"]
 mod thread_next_ready_tests;
@@ -2112,3 +2178,37 @@ mod thread_next_ready_tests;
 #[cfg(test)]
 #[path = "picture_agents_ready_tests.rs"]
 mod picture_agents_ready_tests;
+
+#[cfg(test)]
+#[path = "scenes_thread_end_tests.rs"]
+mod scenes_thread_end_tests;
+
+/// Row 16 (`home-cover`): Home with its cover unobstructed (splash dismissed, agents ready, no teammate working),
+/// beside Electron's Home cover (`HomeCover.tsx`: claim line, lower-edge glass glow, shaded plastic bots).
+pub(super) fn home_cover_scene(s: &mut State) {
+    crate::home_panel::home_scene(s);
+    s.home.splash_open = false;
+    s.home.splash_entries.clear();
+    for row in &mut s.recent {
+        if row.state == "running" {
+            row.state = "completed".into();
+        }
+    }
+    for mate in &mut s.teammates {
+        mate.busy = false;
+    }
+    seed_picture_agents(s);
+    s.voice = crate::voice_panel::Panel::picture();
+}
+
+#[cfg(test)]
+#[path = "scenes_thread_folder_tests.rs"]
+mod scenes_thread_folder_tests;
+
+#[cfg(test)]
+#[path = "scenes_home_cover_tests.rs"]
+mod scenes_home_cover_tests;
+
+#[cfg(test)]
+#[path = "scenes_row21_menus_tests.rs"]
+mod scenes_row21_menus_tests;

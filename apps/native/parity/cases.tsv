@@ -2255,9 +2255,9 @@ apps/desktop/src/main/mission-history.test.ts	keeps a link whose message the wor
 apps/desktop/src/main/mission-history.test.ts	reads history even when the workroom itself cannot be read	yes
 apps/desktop/src/main/mission-history.test.ts	returns mapped missions and the store-wide issue count	no
 apps/desktop/src/main/mission-history.test.ts	converts a ledger failure into a generic response without leaking the error	no
-apps/desktop/src/main/mission-history.test.ts	stops adding missions once the response would exceed its budget	no
-apps/desktop/src/main/mission-history.test.ts	always returns the first mission even when it alone is over budget	no
-apps/desktop/src/main/mission-history.test.ts	keeps everything when the whole response fits	no
+apps/desktop/src/main/mission-history.test.ts	stops adding missions once the response would exceed its budget	yes
+apps/desktop/src/main/mission-history.test.ts	always returns the first mission even when it alone is over budget	yes
+apps/desktop/src/main/mission-history.test.ts	keeps everything when the whole response fits	yes
 apps/desktop/src/main/mission-history.test.ts	refuses to delete a mission that is still running, and names the remedy	yes
 apps/desktop/src/main/mission-history.test.ts	deletes a finished mission and says when there was nothing to delete	yes
 apps/desktop/src/main/mission-history.test.ts	refuses an id that could name any other file, before touching the store	yes

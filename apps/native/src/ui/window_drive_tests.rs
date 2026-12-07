@@ -7314,3 +7314,6 @@ fn escape_and_a_press_outside_put_the_model_picker_away() {
 
 #[path = "text_attachment_drive_tests.rs"]
 mod text_attachment_drive_tests;
+
+#[path = "window_drive_day_walk_tests.rs"]
+mod window_drive_day_walk_tests;

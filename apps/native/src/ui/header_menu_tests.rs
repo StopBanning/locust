@@ -354,7 +354,7 @@ fn header_more_and_folder_buttons_match_electron_headicon_in_dark_and_light() {
         let l = crate::look::controls::Look::new(dark);
         let elements = rt.elements();
         for (key, want_label, want_help) in [
-            ("thread-header-more", "More actions", "More actions for this conversation"),
+            ("thread-header-more", "More actions", "More actions"),
             ("thread-header-folder", "Open shop in the file manager", "Open the folder: /tmp/shop"),
         ] {
             let idx = elements.iter().position(|e| !e.exiting && e.key.as_deref() == Some(key))

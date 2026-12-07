@@ -17,7 +17,10 @@ impl Drop for Dirs {
 }
 
 fn window() -> (Dirs, native::hooks::Guard, State) {
-    let root = std::env::temp_dir().join(format!("locust-parked-{}-{}", std::process::id(), locust_core::invariants::unique_nanos()));
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let root = std::env::temp_dir().join(format!("locust-parked-{}-{}", std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)));
     std::fs::create_dir_all(root.join("electron/mission-ledger")).unwrap();
     let store = locust_core::store::Store::new(root.join("native"), root.join("electron")).unwrap();
     let hook = native::hooks::install(store.clone(), None);
@@ -80,15 +83,15 @@ fn leaving_for_home_keeps_the_conversation_and_its_reader_for_the_way_back() {
 }
 
 #[test]
-fn at_most_eight_conversations_are_kept_and_the_oldest_goes_first() {
+fn at_most_twenty_conversations_are_kept_and_the_oldest_goes_first() {
     let (_dirs, _hook, mut s) = window();
-    for n in 0..10 {
+    for n in 0..22 {
         open(&mut s, &format!("m_{n}"), None);
         read(&mut s, &format!("question {n}"));
     }
     open(&mut s, "m_last", None);
     let kept: Vec<_> = s.parked_ledgers.iter().filter_map(|p| p.conversation.conversation_id.clone()).collect();
-    assert_eq!(kept, (2..10).map(|n| format!("m_{n}")).collect::<Vec<_>>());
+    assert_eq!(kept, (2..22).map(|n| format!("m_{n}")).collect::<Vec<_>>());
     open(&mut s, "m_0", None);
     assert!(shown(&s).1, "a conversation no longer kept is read again");
 }

@@ -286,3 +286,25 @@ fn picking_the_folder_locust_is_installed_in_is_refused_and_changes_nothing() {
     assert!(rt.state.home.folder_path.is_none());
     assert!(!t.path().join("native/workspace.json").exists());
 }
+
+// case: App.tsx:7275–7280 — the Settings picker changes folders through the window's one switch,
+// so the last conversation's carry offer and mode menu do not follow into the new project.
+#[test]
+fn a_settings_folder_pick_goes_through_the_one_folder_switch() {
+    let (t, mut rt) = as_project(Some(OPEN.into()));
+    let project = t.path().join("next project");
+    std::fs::create_dir(&project).unwrap();
+    rt.update(|s, _| {
+        s.carry_offer = Some(("codex".into(), Some("gpt".into()), None));
+        s.mode_menu = true;
+    });
+    rt.frame(0.016);
+    press(&mut rt, "settings-project-choose");
+    rt.resolve_file_dialog(Some(project.clone())).unwrap();
+    rt.frame(0.016);
+    let expected = project.canonicalize().unwrap().display().to_string();
+    assert_eq!(rt.state.home.folder_path.as_deref(), Some(expected.as_str()));
+    assert!(rt.state.carry_offer.is_none(), "the old conversation's carry offer stayed after the switch");
+    assert!(!rt.state.mode_menu, "the old composer's mode menu stayed open after the switch");
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Settings), "the switch left Settings");
+}

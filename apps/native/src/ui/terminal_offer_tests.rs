@@ -112,7 +112,7 @@ fn heads_the_more_menu_and_is_no_longer_a_header_button_of_its_own() {
     let mut rt = window("claude", false);
     let header_words: Vec<String> = rt.elements().into_iter().flat_map(|e| [e.label, e.help]).flatten().collect();
     assert!(!header_words.iter().any(|w| w.starts_with("Open in") || w.contains("in a terminal")), "{header_words:?}");
-    assert!(header_words.iter().any(|w| w == "More actions for this conversation"), "{header_words:?}");
+    assert!(header_words.iter().any(|w| w == "More actions"), "{header_words:?}");
     let labels = open_menu(&mut rt);
     // Ask on the side follows it for a runtime that can copy its session (App.tsx `headerActions`).
     assert_eq!(labels, ["Verbose", "Open in terminal (Claude Code)", "Ask on the side", "Send feedback", "Delete conversation"]);

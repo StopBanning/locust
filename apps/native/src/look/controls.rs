@@ -309,11 +309,11 @@ pub fn lockup(l: &Look, width: f32) -> El {
         .label("Locust")
 }
 
-/// `.lc-headicon`: a toolbar's icon button, a quiet glyph whose `help` is its tooltip and whose `label` is its name
-/// for screen readers, as Electron's header and composer toolbars draw Browser, Terminal and Open in terminal.
-/// Add `.on_press(..)` and `.build(l.k)`.
+/// `.lc-headicon`: a toolbar's icon button, a quiet glyph in `--lc-text-muted` at rest (shell.css:15856-15879 at
+/// 3f8b2e0b2) whose `help` is its tooltip and whose `label` is its name for screen readers, as Electron's header and
+/// composer toolbars draw Activity, Browser and Terminal. Add `.on_press(..)` and `.build(l.k)`.
 pub fn head_icon(i: &'static Icon, label: &str, help: &str) -> rune_kit::IconButton {
-    rune_kit::IconButton::new(i).variant(rune_kit::IconButtonVariant::Ghost).label(label).help(help)
+    rune_kit::IconButton::new(i).variant(rune_kit::IconButtonVariant::GhostMuted).label(label).help(help)
 }
 
 /// A header icon that opens a panel beside the conversation (Electron's BrowserToggle and TerminalToggle): pressed
@@ -574,3 +574,7 @@ mod runtime_mark_colour_tests;
 #[cfg(test)]
 #[path = "control_hover_tests.rs"]
 mod control_hover_tests;
+
+#[cfg(test)]
+#[path = "controls_head_icon_tests.rs"]
+mod controls_head_icon_tests;

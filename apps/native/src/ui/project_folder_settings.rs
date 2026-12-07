@@ -51,11 +51,11 @@ fn choose(s: &mut State, tx: &mut Tx, folder: Option<String>, generation: u64) {
         directory: folder.as_deref().map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(PathBuf::from)),
         ..Default::default()
     }.accept_label("Work here");
-    tx.open_folder(options, move |s: &mut State, answer, _| {
+    tx.open_folder(options, move |s: &mut State, answer, tx| {
         if s.settings_panel.project_folder.generation != generation || !folder_is_current(s, folder.as_deref()) {
             return;
         }
-        let Some(store) = s.data.clone().filter(|store| store.root() == root.as_path()) else { return };
+        if !s.data.as_ref().is_some_and(|store| store.root() == root.as_path()) { return; }
         let path = match answer {
             Ok(Some(path)) => path,
             Ok(None) => return,
@@ -88,17 +88,14 @@ fn choose(s: &mut State, tx: &mut Tx, folder: Option<String>, generation: u64) {
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         #[cfg(test)]
         let now = "2026-11-08T16:24:00.000Z".to_owned();
-        match locust_core::folders::use_folder(&store, &real, &now)
-            .and_then(|entry| locust_core::native::set_open_folder(&store, Path::new(&entry.path)).map(|_| entry))
-        {
-            Ok(entry) => {
-                s.home.folder_path = Some(entry.path.clone());
-                s.home.folder_invented = false;
-                s.folder_question = None;
-                let ws = workspace_settings::workspace_id_for(Path::new(&entry.path));
+        // App.tsx:7275–7280: the one folder switch clears the shown conversation, its focus and carry.
+        match crate::pages::open_project_folder(s, &real, &now, tx) {
+            Ok(()) => {
+                let project = s.home.folder_path.clone().expect("successful workspace switch");
+                let ws = workspace_settings::workspace_id_for(Path::new(&project));
                 let command = s.settings_panel.settings.check_commands.get(&ws).cloned().unwrap_or_default();
                 s.settings_panel.check_command.replace_text(command);
-                crate::own_copies::reload(s, Some(entry.path));
+                crate::own_copies::reload(s, Some(project));
                 reload(s);
             }
             Err(_) => s.settings_panel.project_folder.notice = Some("The chosen folder could not be saved.".into()),
