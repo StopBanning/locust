@@ -2390,6 +2390,10 @@ mod renderer_newest_scroll_tests {
 mod turn_foot_tests;
 
 #[cfg(test)]
+#[path = "turn_foot_notice_tests.rs"]
+mod turn_foot_notice_tests;
+
+#[cfg(test)]
 #[path = "long_fold_tests.rs"]
 mod long_fold_tests;
 #[cfg(test)]

@@ -205,9 +205,14 @@ fn reads_as_a_wait_on_that_helper_at_the_length_agy_timed_with_what_its_list_sai
         open_words.contains("Its list says the helper is waiting for dependents, with no step since 7:18 AM."),
         "{open_words}"
     );
+    // Electron's `expect(JSON.stringify(thread)).toContain('press Stop and send')`: said, and once. Where Electron says
+    // it: the thought began the work (missionView.ts:3621, 3726), so the warning is a row of the thread where it stands
+    // (:3909), never under the foot (:3883; Colin's asks row 44, a real Antigravity lane report).
+    let rows = t.items.iter().filter(|i| matches!(i, Item::Note { level, text } if level == "warning" && text.contains("press Stop and send"))).count();
+    assert_eq!(rows, 1, "{:?}", t.items);
     let trace = activity_trace(&t.items, &waited, outcome(&waited, false));
     assert!(
-        trace.notices.iter().any(|n| n.message.contains("press Stop and send")),
+        !trace.notices.iter().any(|n| n.message.contains("press Stop and send")),
         "{:?}",
         trace.notices
     );
