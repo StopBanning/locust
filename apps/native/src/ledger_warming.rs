@@ -121,9 +121,7 @@ fn read(candidate: Candidate, dir: PathBuf) -> Option<Warm> {
     let Candidate { row, header, .. } = candidate;
     let anchor = FileStamp::read(native::find_ledger(&row.id)?)?;
     let mut worker = native::session_for(dir.clone(), row.id.clone(), header.folder.as_deref());
-    if let Some(replay) = BENCH_REPLAY.get().filter(|replay| replay.conversation == row.id) {
-        worker = worker.with_headless_replay(replay.now, replay.assume_live);
-    }
+    worker = bench_replay(worker, &row.id);
     let snapshot = worker.poll().ok()?;
     if snapshot.items.is_empty() || !anchor.holds() {
         return None;

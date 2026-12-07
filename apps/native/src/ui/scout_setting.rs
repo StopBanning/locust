@@ -21,10 +21,6 @@ use locust_core::scout::view::{
 };
 use rune_kit::Checkbox;
 
-/// Scout's switch in one line of what it does (review change 6); core's on or off words, after their "On." or "Off.",
-/// are under its More.
-pub(crate) const SCOUT_LINE: &str = "Scout watches your pull requests, their checks and reviews, and tells you on Home what needs you.";
-
 fn platform_name() -> &'static str {
     match std::env::consts::OS {
         "macos" => "darwin",

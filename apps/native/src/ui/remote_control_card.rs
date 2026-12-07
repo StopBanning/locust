@@ -4,7 +4,9 @@
 //! thread, since ending the server waits for it to close.
 
 use super::*;
-use locust_core::remote_control::{NEEDS_SIGN_IN, ONLY_THE_START, Phase, REMOTE_CONTROL_LABEL, RealLauncher, RemoteControl, RemoteControlState, says};
+use locust_core::remote_control::{NEEDS_SIGN_IN, ONLY_THE_START, Phase, REMOTE_CONTROL_LABEL, RealLauncher, RemoteControl, says};
+#[cfg(test)]
+use locust_core::remote_control::RemoteControlState;
 use std::{path::PathBuf, sync::{Arc, Mutex}};
 
 static SERVICE: Mutex<Option<RemoteControl>> = Mutex::new(None);

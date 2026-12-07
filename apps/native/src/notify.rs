@@ -33,6 +33,7 @@ pub fn show(title: &str, body: &str, conversation: Option<&str>) {
     let _ = (title, body, conversation);
 }
 
+#[cfg(any(target_os = "macos", test))]
 /// A notification was pressed: the window opens this conversation next.
 pub fn clicked(conversation: &str) {
     *crate::invariants::lock(&CLICKED) = Some(conversation.to_owned());

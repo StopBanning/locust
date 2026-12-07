@@ -166,7 +166,7 @@ module Bench
     raise 'BENCH_SECONDS must be a positive integer' unless seconds > 0
     target = File.expand_path(ENV.fetch('CARGO_TARGET_DIR', File.join(here, 'target')), here)
     binary = File.join(target, 'release/locust-native')
-    raise "release binary missing: #{binary}; build it first or set CARGO_TARGET_DIR" unless File.executable?(binary)
+    raise "release binary missing: #{binary}; build it first (cargo build --release --features tooling: --bench is test tooling) or set CARGO_TARGET_DIR" unless File.executable?(binary)
     FileUtils.mkdir_p(out)
     # Reject accidental reuse so prior raw samples remain inspectable.
     raise "output already contains a benchmark: #{out}" if File.exist?(File.join(out, 'samples.json'))
