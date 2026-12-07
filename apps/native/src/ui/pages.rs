@@ -26,6 +26,9 @@ pub(crate) fn show(s: &mut State, page: Page) {
     crate::missions_screen::close(s);
     s.compare.active_id = None;
     let previous_draft = conversation_draft_key(s);
+    if s.page != page {
+        s.page_visit = s.page_visit.wrapping_add(1);
+    }
     s.page = page;
     let next_draft = conversation_draft_key(s);
     if next_draft != previous_draft {
@@ -71,6 +74,42 @@ pub(crate) fn open_project_folder(s: &mut State, path: &std::path::Path, now: &s
     Ok(())
 }
 
+// Electron swaps the Settings branch directly (App.tsx:9670–9671); .lc-screen
+// (shell.css:11530–11536) has no entrance or exit. Motion review M9 retains the
+// Native window's ~130 ms, but separates it into a short exit and a longer entrance.
+const PAGE_CLEAR_AT: f32 = 0.040;
+// Rune springs take perceptual periods rather than exact durations. These settle
+// within the 40 ms and 90 ms windows respectively, including the invisible tail.
+const PAGE_EXIT: rune::Spring = rune::Spring::new(0.0135, 0.0);
+const PAGE_ENTER: rune::Spring = rune::Spring::new(0.0315, 0.0);
+
+pub(crate) fn pane(s: &State, pane: El, cx: &Cx<State>) -> El {
+    // With Reduce Motion on, keep the ordinary slot, including its layout identity.
+    // There is no entering or exiting subtree to wake the window after the swap.
+    if cx.is_reduced_motion() { return pane; }
+    // Include the visit so a quick return does not revive an old pane before
+    // its exit has finished: Rune intentionally skips the entrance delay on revive.
+    let key = format!("page-pane-{:?}-{}", s.page, s.page_visit);
+    // The pane owns the entrance: don't stack a separate implicit fade on every
+    // title, row and card. A layout read settles within the mounting commit; wait
+    // for the drawn frame before letting later edits animate normally.
+    let visit = s.page_visit;
+    let pane = if s.drawn_page_visit != visit {
+        pane.instant_changes().on_visible(move |s: &mut State, on, tx| {
+            if on && s.page_visit == visit && s.drawn_page_visit != visit {
+                s.drawn_page_visit = visit;
+            } else {
+                tx.live_only();
+            }
+        })
+    } else {
+        pane
+    };
+    pane.key(key)
+        .transition(rune::Transition::opacity().springs(rune::SpringPair::new(PAGE_ENTER, PAGE_EXIT)))
+        .enter_delay(PAGE_CLEAR_AT)
+}
+
 pub(crate) fn is(s: &State, page: Page) -> bool {
     s.page == page
 }
@@ -82,3 +121,7 @@ mod pages_tests;
 #[cfg(test)]
 #[path = "project_folder_switch_tests.rs"]
 mod project_folder_switch_tests;
+
+#[cfg(test)]
+#[path = "page_motion_tests.rs"]
+mod page_motion_tests;

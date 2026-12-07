@@ -3416,7 +3416,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if terminal_shown && s.layout_compact.get() {
         thread = thread.pr(terminal_panel::panel_width(window));
     }
-    let thread = thread;
+    let thread = pages::pane(s, thread, cx);
     let mut right = row().key("app-panes").grow(1.0).h_full().min_w(0.0).fill(window_glass::pane_ground(s, &p)).child(thread);
     if let Some(browser) = browser_panel::view(s, &p) { right = right.child(browser); }
     if terminal_shown {
