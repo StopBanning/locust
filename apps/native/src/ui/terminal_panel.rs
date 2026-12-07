@@ -178,37 +178,18 @@ pub(super) fn toggle(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let refusal = locust_core::org_policy::feature_refusal(Some(&locust_core::org_policy::current()), "terminal");
     let open = s.terminal.open && refusal.is_none();
-    let primary = l.c("text-primary");
-    let mut e = row()
+    let label = match refusal {
+        None => "Terminal".to_owned(),
+        Some(_) => "Terminal, set by your organization".to_owned(),
+    };
+    let help = refusal.clone().unwrap_or_else(|| "Terminal (Ctrl+`)".into());
+    // M1, M2 and M3: the header icons' one look, fade and press (look::controls::head_glyph).
+    let e = crate::look::controls::head_glyph(&l, &crate::look::icons::TERMINAL, label, help, open, refusal.is_some())
         .key("terminal-toggle")
-        .w(30.)
-        .h(30.)
-        .center()
-        .radius(l.t.px("radius-control"))
-        .child(crate::look::controls::glyph(&l, &crate::look::icons::TERMINAL, 15., Some(if open { primary } else { l.c("text-muted") })).group_color(primary))
-        .role("button")
-        .label(match refusal {
-            None => "Terminal".to_owned(),
-            Some(_) => "Terminal, set by your organization".to_owned(),
-        })
-        .help(refusal.clone().unwrap_or_else(|| "Terminal (Ctrl+`)".into()))
         // `aria-keyshortcuts="Control+`"` (TerminalToggle.tsx:12).
         .shortcut_hint("Control+`")
-        .checked(open)
-        .focus_ring(2., 1., l.c("border-strong"))
-        .disabled(refusal.is_some());
-    if open {
-        e = e.fill(l.c("hover-surface-strong"));
-    }
-    match refusal {
-        Some(_) => e.opacity(0.4).focusable(false),
-        None => {
-            let e = e.hover(l.c("hover-surface")).hover_group().cursor(rune::Cursor::Pointer).focusable(true).on_press(toggle_open);
-            // M1 and M2: the header icons' shared press and fade (look::press).
-            let e = crate::look::press::hover_fade(e, crate::look::press::Fade::HEAD_ICON);
-            crate::look::press::pressed_wash(&l, e, l.c("hover-surface"))
-        }
-    }
+        .checked(open);
+    if refusal.is_some() { e } else { e.on_press(toggle_open) }
 }
 /// The toggle's press, and Ctrl+` from anywhere in the window (App.tsx `toggleTerminal`): nothing while the
 /// organization has turned the terminal off.

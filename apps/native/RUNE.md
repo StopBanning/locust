@@ -77,6 +77,7 @@ Run Rune's tests in the copy with `cargo test -p rune --lib system_material` fro
 - Pass the pointer click count to press handlers (zero for key and accessibility activation). This lets a destructive confirmation ignore the second click of one double-click, as in Electron.
 - `El::flex_basis(points)` makes a growing, shrinkable child wrap at its CSS flex basis instead of at zero. Chat Apps uses it for the 220pt token and Telegram side columns. Tested by `tests/rune_flex_basis.rs`.
 - `Tx::copy_with_status` reports the clipboard worker’s write outcome without reading what was already there. Chat Apps says “Copied” only after this write succeeds. Tested by `tests/rune_clipboard_write_status.rs`.
+- `El::focus_within_motion(curve)` is the curve a `focus_within_ring` and `focus_within_glow` come in on when focus enters the box and go out on when it leaves (a `focus-within` track per element); without it, under Reduce Motion, and when focus arrives before the box has drawn (a field focused as it mounts, as CSS runs no transition on an element's first style), they land at once. `look::controls::composer_box` uses it so the message box's rim fades over `--lc-motion-hover` as Electron's box-shadow transition does (Big Brother M14). Tested by `tests/rune_focus_within_motion.rs`.
 - `El::press_motion(release)` is the curve the press overlay (`El::press`) and the press scale (`El::press_scale`) go back to rest on; the press still lands on the down, and without it Rune keeps its own springs. `look::press` uses it so the quiet controls' pressed state lets go over `--lc-motion-press` (Big Brother M1). A press whose colour is dropped while it is held (the model chip drops its press colour once the pointer leaves) still goes back to rest, on that curve when the element keeps it, rather than staying pressed. Tested by `tests/rune_press_motion.rs`.
 
 - `El::max_w_frac` caps a child by the parent’s content width without turning the child’s natural width into a fixed percentage. The conversation header uses it for Electron’s 60% title cap; `apps/native/tests/rune_fractional_max_width.rs` covers two widths.
@@ -154,6 +155,13 @@ Run Rune's tests in the copy with `cargo test -p rune --lib system_material` fro
 
 - A Settings receipt can now draw sentence case without changing its source text or accessible name. The Own copies
   tag uses it; `tests/rune_text_sentence_case.rs` checks both the rendered measure and the authored words.
+
+- rune-kit Markdown, reply type (7 Dec, Big Brother rows 43 and 46): `MarkdownStyle::inline_code_text` and
+  `inline_code_ring` give inline code its own ink and a border inside its chip (an `El::span_ring` per code span, as
+  `.lc-code--inline`'s `border: 1px solid` draws); `inline_code_span_drawn` and `inline_code_ring_drawn` read them back,
+  and the renderer draws code through the first, so a test can hold both to shell.css. `list_bullet_dot` draws a
+  bulleted list's marker as a round dot of a given size and lift above the item's baseline, as Chromium paints
+  `list-style: disc`, instead of the font's • glyph. All opt-in; held by `src/ui/reply_type_tests.rs`.
 
 The two notes below were written for the first
 two; the later ones are additive in the same way.

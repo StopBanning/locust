@@ -132,12 +132,39 @@ pub const REPLY_CODE_BADGE: TextStyle = TextStyle::new(10.5, 400.0).mono().lh(10
 
 /// Inline code in a reply, `.lc-code--inline`: `font-size: 0.92em` of the words around it.
 pub const REPLY_INLINE_CODE_SCALE: f32 = 0.92;
+/// Inline code's words keep the regular weight of the sentence they sit in: `.lc-code--inline` (shell.css:1858, :16422)
+/// sets no `font-weight`, and `body` is 400.
+pub const INLINE_CODE_WEIGHT: f32 = 400.0;
+/// Inline code's chip border: `border: 1px solid var(--lc-border-hairline)` (shell.css:1862; the later rule at :16422
+/// sets no border, so this one stands).
+pub const INLINE_CODE_BORDER: f32 = 1.0;
+/// Room between inline code's words and its chip's outer edge: `padding: 1px 5px` (shell.css:16423) plus the border, as
+/// Rune measures a chip's padding from its outer edge and CSS inside the border.
+pub const INLINE_CODE_PAD: f32 = 5.0 + INLINE_CODE_BORDER;
 
 /// A list item's words in a reply: an `li`'s text is not a `p`, so `.lc-agentline p` never reaches it and it keeps the
 /// body's `--lc-text-body` (13.5) on `--lc-leading-prose`, at every reply size.
 pub const REPLY_LIST: TextStyle = TextStyle::new(REPLY_BASE_PX, 400.0).lh(REPLY_BASE_PX * LEADING);
 /// An outside list marker uses the mono caption token on the item's own line.
 pub const REPLY_LIST_MARKER: TextStyle = TextStyle::new(11.5, 400.0).mono().lh(REPLY_LIST.line_height);
+
+/// Geist Mono's ascent: 1005 of its 1000 units (hhea and OS/2 typo, `assets/fonts/GeistMono-Variable.ttf`).
+pub const MONO_ASCENT_EM: f32 = 1.005;
+
+/// A reply list's bullet, `[diameter, lift]`: `.lc-list li::marker` (shell.css:16448) on the default `list-style: disc`.
+/// Chromium paints a disc marker as a round dot, not the font's • glyph (`ListMarker::RelativeSymbolMarkerRect`): in
+/// whole pixels, `(ascent * 2 / 3 + 1) / 2` across, its top `3 * (ascent - ascent * 2 / 3) / 2` below the marker font's
+/// ascent line. The marker font is `REPLY_LIST_MARKER`, Geist Mono at `--lc-text-mono-caption` (11.5px, an ascent of
+/// 12): a dot 4 across whose bottom is 2 above the baseline.
+pub const REPLY_LIST_BULLET: [f32; 2] = disc_marker(REPLY_LIST_MARKER.size * MONO_ASCENT_EM);
+
+/// Chromium's disc marker for a marker font whose ascent is `ascent` pixels: `[diameter, lift above the baseline]`.
+const fn disc_marker(ascent: f32) -> [f32; 2] {
+    let a = (ascent + 0.5) as i32;
+    let d = (a * 2 / 3 + 1) / 2;
+    let top = 3 * (a - a * 2 / 3) / 2;
+    [d as f32, (a - top - d) as f32]
+}
 
 /// Home's section names, `.lc-agenthead__label, .lc-hometeam__head` (shell.css:26060 at 3f8b2e0b2: 13px) over the 0.862
 /// group rule (shell.css:25913: the interface face at 600, sentence case, no tracking).

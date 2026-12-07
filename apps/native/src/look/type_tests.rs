@@ -177,3 +177,12 @@ fn the_list_holds_what_the_screens_hold_today_or_less() {
     let drawn: usize = own_sizes_by_file().iter().map(|(_, n)| n).sum();
     assert!(drawn <= listed, "{drawn} `TextStyle::new(` in src/ui against {listed} allowed");
 }
+
+// case: Chromium's disc marker (`ListMarker::RelativeSymbolMarkerRect`) in whole pixels: `(ascent * 2 / 3 + 1) / 2`
+// across, its top `3 * (ascent - ascent * 2 / 3) / 2` below the ascent line. At the reply's ascent of 12 the `+ 1`
+// changes nothing, so an ascent of 14 pins it: 5 across (not 4), 2 above the baseline; 12 gives 4 and 2.
+#[test]
+fn the_disc_marker_follows_chromiums_rounding() {
+    assert_eq!(disc_marker(14.0), [5.0, 2.0]);
+    assert_eq!(disc_marker(12.0), [4.0, 2.0]);
+}
