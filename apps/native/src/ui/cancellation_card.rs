@@ -39,7 +39,7 @@ pub(super) fn card(summary: &Summary, by_person: bool, stopped_at: Option<&str>,
                 .child(text(title).key("stopped-title").font(title_style).color(amber).grow(1.0).shrink().wrap())
                 // shell.css:26183–26189 paints the dot at x=3px, y=55% of the badge, with 12px before the words.
                 .child(row().pl(12.0).key("stopped-tag")
-                    .child(row().size(6.0, 6.0).radius(3.0).absolute(0.0, dot_y)
+                    .child(row().size(6.0, 6.0).radius(crate::look::shape::CANCELLATION_CARD_CARD_STOPPED_DOT).absolute(0.0, dot_y)
                         .fill(amber).key("stopped-dot").a11y_hidden())
                     .child(text("Stopped").font(tag_style).color(amber))),
         );

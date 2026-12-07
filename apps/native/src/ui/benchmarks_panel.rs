@@ -208,10 +208,10 @@ fn render_row(s: &State, entry: &BenchmarkEntry, now_ms: i64, first: bool, l: &c
         chip(l)
             .help(format!("{}: the best score, out of 100, averaged over the runs the judge scored", leader.names.join(", ")))
             .child(names)
-            .child(el().key("benchmark-meter").size(44.0, 4.0).radius(2.0).clip_rounded(2.0)
+            .child(el().key("benchmark-meter").size(44.0, 4.0).radius(crate::look::shape::BENCHMARKS_PANEL_RENDER_ROW_BENCHMARK_METER).clip_rounded(crate::look::shape::BENCHMARKS_PANEL_RENDER_ROW_BENCHMARK_METER)
                 .fill(l.c("border-card")).a11y_hidden()
                 .child(el().key("benchmark-meter-fill").size(44.0 * leader.score as f32 / 100.0, 4.0)
-                    .radius(2.0).fill(green)))
+                    .radius(crate::look::shape::BENCHMARKS_PANEL_RENDER_ROW_BENCHMARK_SCORE).fill(green)))
             .child(text(leader.score.to_string()).key("benchmark-score").font(score).color(green)
                 .min_w(ch(score, 3.0)).align(rune::Align::End).no_wrap())
     } else {

@@ -456,7 +456,7 @@ pub(super) fn selection_ask_chip(s: &State, p: &Palette) -> Option<El> {
             .pin(None, None, Some(22.0), Some(14.0))
             .px(12.0)
             .py(6.0)
-            .radius(999.0)
+            .radius(crate::look::shape::SIDE_CHAT_SELECTION_ASK_CHIP_SELECTION_ASK)
             .fill(l.c("bg-raised-2"))
             .border(1.0, l.c("border-strong"))
             .hover(l.c("bg-selected"))
@@ -514,7 +514,7 @@ fn render_panel(s: &State, side: &SideChatState, p: &Palette) -> El {
                 col()
                     .w_full()
                     .padding(10.0)
-                    .radius(8.0)
+                    .radius(crate::look::shape::SIDE_CHAT_RENDER_PANEL_CORNER)
                     .fill(p.your_bubble)
                     .child(
                         text(turn.prompt.clone())
@@ -588,7 +588,7 @@ fn render_panel(s: &State, side: &SideChatState, p: &Palette) -> El {
             .w_full()
             .gap(6.0)
             .padding(10.0)
-            .radius(8.0)
+            .radius(crate::look::shape::SIDE_CHAT_RENDER_PANEL_CARD)
             .fill(p.raised)
             .border(1.0, p.amber)
             .child(
@@ -622,7 +622,7 @@ fn render_panel(s: &State, side: &SideChatState, p: &Palette) -> El {
                     el().key(format!("side-approve-{}", req.approval_id))
                         .px(10.0)
                         .py(5.0)
-                        .radius(6.0)
+                        .radius(crate::look::shape::SIDE_CHAT_RENDER_PANEL_SIDE_APPROVE)
                         .fill(p.selected)
                         .child(
                             text("Allow once")
@@ -637,7 +637,7 @@ fn render_panel(s: &State, side: &SideChatState, p: &Palette) -> El {
                     el().key(format!("side-deny-{}", req.approval_id))
                         .px(10.0)
                         .py(5.0)
-                        .radius(6.0)
+                        .radius(crate::look::shape::SIDE_CHAT_RENDER_PANEL_SIDE_DENY)
                         .fill(p.field)
                         .child(text("Deny").font(type_::LABEL).color(p.secondary))
                         .role("button")
@@ -675,7 +675,7 @@ fn render_panel(s: &State, side: &SideChatState, p: &Palette) -> El {
         .color(l.c("text-primary"))
         .px(12.0).py(9.0)
         .min_h(40.0).h(59.2).max_h(160.0)
-        .radius(10.0)
+        .radius(crate::look::shape::SIDE_CHAT_RENDER_PANEL_CORNER_BG_RAISED)
         .fill(l.c("bg-raised"))
         .border(1.0, if side.draft.focused { l.c("border-strong") } else { l.c("border-card") })
         .grow(1.0).min_w(0.0)
@@ -691,16 +691,16 @@ fn render_panel(s: &State, side: &SideChatState, p: &Palette) -> El {
         let mission = latest.mission_id.clone();
         let stop_mount = side.mount.clone();
         let ring = |color| rune::Shadow { spread: 1.0, color, inset: true, ..Default::default() };
-        let disc = || el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(999.0).a11y_hidden();
+        let disc = || el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(crate::look::shape::SIDE_CHAT_RENDER_PANEL_BTN).a11y_hidden();
         let mut btn = row()
             .key("side-chat-stop")
             .size(30.0, 30.0).center()
-            .radius(999.0)
+            .radius(crate::look::shape::SIDE_CHAT_RENDER_PANEL_SIDE_CHAT_STOP)
             .child(disc().fill(l.c("bg-raised-2")).box_shadow(ring(l.c("border-card")))
                 .box_shadow(rune::Shadow { blur: 50.0, color: l.c("stop-glow"), inset: true, ..Default::default() })
                 .group_opacity(1.0, 0.0))
             .child(disc().fill(l.c("red-tint")).box_shadow(ring(l.c("red-border"))).group_opacity(0.0, 1.0))
-            .child(el().key("side-chat-stop-square").size(10.0, 10.0).radius(2.0)
+            .child(el().key("side-chat-stop-square").size(10.0, 10.0).radius(crate::look::shape::SIDE_CHAT_RENDER_PANEL_SIDE_CHAT_STOP_SQUARE)
                 .fill(l.c("text-secondary")).group_color(l.c("red-text")))
             .role("button").label("Stop this answer").help("Stop this answer")
             .disabled(cancelling);

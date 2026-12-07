@@ -110,7 +110,7 @@ fn action_button(label: &str, p: &Palette) -> El {
         .px(10.0)
         .py(6.0)
         .fill(p.field)
-        .radius(6.0)
+        .radius(crate::look::shape::BACKUP_SECTION_ACTION_BUTTON_CORNER)
 }
 
 fn danger_button(label: &str, p: &Palette) -> El {
@@ -120,7 +120,7 @@ fn danger_button(label: &str, p: &Palette) -> El {
         .px(10.0)
         .py(6.0)
         .fill(p.field)
-        .radius(6.0)
+        .radius(crate::look::shape::BACKUP_SECTION_DANGER_BUTTON_CORNER)
 }
 
 fn preview_retention(s: &mut State) {
@@ -347,7 +347,7 @@ fn network_receipt(s: &State, l: &crate::look::controls::Look) -> El {
         .child(text(NETWORK_LEDE).font(type_::BODY).color(l.c("text-secondary")).wrap())
         // shell.css:13177–13218: own summary (not a How it works row), 6px between the words
         // and the right-side chevron, with a separate 2px focus outline.
-        .child(row().key("privacy-network-fold").gap(6.0).center_y().radius(4.0).hover_group()
+        .child(row().key("privacy-network-fold").gap(6.0).center_y().radius(crate::look::shape::BACKUP_SECTION_NETWORK_RECEIPT_PRIVACY_NETWORK_FOLD).hover_group()
             .role("button").label("What reaches the network").expanded(open).focusable(true)
             .focus_ring(2.0, 2.0, l.c("focus-ring"))
             .child(text("What reaches the network").font(type_::BODY).color(l.c("text-secondary"))
@@ -569,7 +569,7 @@ pub(super) fn backup_section(s: &State, p: &Palette) -> El {
                     .gap(6.0)
                     .padding(10.0)
                     .fill(p.field)
-                    .radius(8.0)
+                    .radius(crate::look::shape::BACKUP_SECTION_BACKUP_PREVIEW)
                     .child(text(format!("Backup: {folder_label}")).font(type_::LABEL).color(p.text))
                     .child(text(format!("Made: {made_line}")).font(type_::LABEL).color(p.secondary))
                     .child(text(format!("Holds: {holds_line}")).font(type_::LABEL).color(p.secondary))

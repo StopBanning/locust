@@ -64,7 +64,7 @@ pub(super) fn card(s: &State, path: &str, p: &Palette) -> El {
         .w(22.0)
         .h(28.0)
         .center()
-        .radius(3.0)
+        .radius(crate::look::shape::PDF_PAGES_UI_CARD_PDF_CARD)
         .fill(p.sidebar)
         .border(1.0, p.hairline);
     page = if let Some(image) = thumb {

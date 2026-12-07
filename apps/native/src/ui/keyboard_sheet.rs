@@ -42,7 +42,7 @@ pub(super) fn caps(keys: &str, mac: bool, at: String, p: &Palette) -> El {
     // `.lc-keycaps kbd` (:25270-25285): the computer's own face (`system-ui, -apple-system, 'Segoe UI'`, then the
     // interface face), 11.5px at 500, `line-height: 1`.
     let cap_face = rune::TextStyle {
-        size: 11.5,
+        size: crate::look::type_::KEYBOARD_SHEET_CAP_PX,
         weight: 500.0,
         line_height: 11.5,
         family: rune::Family::Named("system-ui, -apple-system, Segoe UI"),
@@ -68,7 +68,7 @@ pub(super) fn caps(keys: &str, mac: bool, at: String, p: &Palette) -> El {
                     .h(h)
                     .px(pad_x)
                     .py((h - 2.0 * edge - cap_face.line_height) / 2.0)
-                    .radius(6.0)
+                    .radius(crate::look::shape::KEYBOARD_SHEET_CAPS_CORNER)
                     .fill(l.c("chip-bg"))
                     .border(edge, l.c("border-control"))
                     .border_layout()
@@ -153,8 +153,8 @@ pub(super) fn view_on(s: &State, p: &Palette, platform: &str) -> El {
         .max_w(540.0)
         .shrink()
         .min_h(0.0)
-        .radius(14.0)
-        .clip_rounded(14.0)
+        .radius(crate::look::shape::KEYBOARD_SHEET_VIEW_ON_CORNER)
+        .clip_rounded(crate::look::shape::KEYBOARD_SHEET_VIEW_ON_CORNER)
         .fill(l.c("bg-raised-2"))
         .border(1.0, l.c("dialog-edge"))
         .border_layout()

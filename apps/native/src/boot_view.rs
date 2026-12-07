@@ -3,10 +3,10 @@
 
 use crate::runtime::discovery;
 
-pub const SETTLE_DELAY_MS: u64 = 200;
-pub const SETTLE_MS: u64 = 420;
-pub const SETTLED_HOLD_MS: u64 = 350;
-pub const DISSOLVE_MS: u64 = 260;
+pub const SETTLE_DELAY_MS: u64 = crate::look::motion::BOOT_SETTLE_DELAY_MS;
+pub const SETTLE_MS: u64 = crate::look::motion::BOOT_SETTLE_MS;
+pub const SETTLED_HOLD_MS: u64 = crate::look::motion::BOOT_SETTLED_HOLD_MS;
+pub const DISSOLVE_MS: u64 = crate::look::motion::BOOT_DISSOLVE_MS;
 pub const STALLED_AFTER_MS: u64 = 6_000;
 
 pub const LOOKING_AGENTS: &str = "looking for the AI agents on this machine";

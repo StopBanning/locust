@@ -288,7 +288,7 @@ fn viewer_action(p: &Palette, icon: &'static rune::Icon, name: &'static str, act
         .focusable(true)
         .focus_ring(2.0, 2.0, l.c("focus-ring"))
         .padding(3.0)
-        .radius(7.0)
+        .radius(crate::look::shape::CHANGES_PANEL_VIEWER_ACTION_CORNER)
         .hover_group().hover(l.c("bg-control"))
         .child(crate::look::controls::glyph(&l, icon, 13.0, Some(l.c(if active { "text-primary" } else { "text-muted" })))
             .group_color(l.c("text-primary")))
@@ -341,7 +341,7 @@ fn head(s: &State, p: &Palette) -> El {
                 .center_y()
                 .py(3.0)
                 .px(9.0)
-                .radius(7.0)
+                .radius(crate::look::shape::CHANGES_PANEL_HEAD_SURFACE)
                 .border(1.0, l.c("border-control"))
                 .hover(l.c("bg-control"))
                 .child(crate::look::controls::glyph(&l, &crate::look::icons::MESSAGE, 12.0, Some(l.c("text-secondary"))))
@@ -381,7 +381,7 @@ fn more_menu(s: &State, p: &Palette) -> El {
             .w_full()
             .py(7.0)
             .px(10.0)
-            .radius(7.0)
+            .radius(crate::look::shape::CHANGES_PANEL_MORE_MENU_CORNER)
             .hover(l.c("bg-selected"))
             .child(text(words).font(l.ty.control).color(l.c("text-primary")))
             .role("menuitem")
@@ -397,7 +397,7 @@ fn more_menu(s: &State, p: &Palette) -> El {
             .key("changes-menu")
             .w(200.0)
             .padding(4.0)
-            .radius(11.0)
+            .radius(crate::look::shape::CHANGES_PANEL_MORE_MENU_CHANGES_MENU)
             .fill(l.c("bg-raised-2"))
             .border(1.0, l.c("border-strong"))
             .box_shadow(l.t.shadows("shadow-menu").first().copied().unwrap_or_default())
@@ -433,7 +433,7 @@ fn document_change_view(file_index: usize, f: &changes::File, reply_size: &str, 
     let prose_px = crate::look::type_::prose_px(reply_size);
     let prose = crate::look::type_::prose(reply_size).lh(prose_px * 1.6);
     // The final group rule overrides the earlier mono, wide tracked uppercase (shell.css:25942–25952).
-    let label = rune::TextStyle { size: 12.0, weight: 600.0, ..l.ty.body.lh(12.0 * 1.55) };
+    let label = rune::TextStyle { size: crate::look::type_::CHANGES_GROUP_LABEL_PX, weight: 600.0, ..l.ty.body.lh(crate::look::type_::CHANGES_GROUP_LABEL_PX * 1.55) };
     let card_gap = l.t.px("space-4");
     let word = |words: String| text(words).font(prose).color(l.c("text-primary")).wrap_anywhere();
     let marked = |words: String, idx: usize, removed: bool| {
@@ -446,7 +446,7 @@ fn document_change_view(file_index: usize, f: &changes::File, reply_size: &str, 
         let word = word(words)
             .fill(l.c(ground))
             .color(l.c(ink))
-            .radius(3.0)
+            .radius(crate::look::shape::CHANGES_PANEL_DOCUMENT_CHANGE_CORNER)
             .px(2.0)
             .key(format!("changes-doc-{file_index}-{kind}-{idx}"));
         if removed { word.strike(0, len, None) } else { word }
@@ -533,7 +533,7 @@ fn version_strip(
         .key(format!("changes-versions-{file_index}"))
         .child(
             text(label)
-                .font(rune::TextStyle::new(11.0, 500.0).mono())
+                .font(rune::TextStyle::new(crate::look::type_::CHANGE_VERSION_LABEL_PX, 500.0).mono())
                 .color(p.muted),
         )
         .child(rune::spacer());
@@ -554,7 +554,7 @@ fn version_strip(
                 }
             });
         strip = strip.child(if active {
-            chip.fill(l.c("bg-selected")).radius(6.0)
+            chip.fill(l.c("bg-selected")).radius(crate::look::shape::CHANGES_PANEL_VERSION_STRIP_CORNER)
         } else {
             chip
         });
@@ -571,7 +571,7 @@ fn version_strip(
             s.changes.file_turn_as_change.remove(&path_for_now);
         });
     strip.child(if now_active {
-        now_chip.fill(l.c("bg-selected")).radius(6.0)
+        now_chip.fill(l.c("bg-selected")).radius(crate::look::shape::CHANGES_PANEL_VERSION_STRIP_BUTTON)
     } else {
         now_chip
     })
@@ -665,7 +665,7 @@ fn changed_files(panel: &Panel, diff: &changes::Folder, p: &Palette) -> El {
                 .child(text(words).font(type_::BODY)
                     .color(l.c(if active { "text-primary" } else { "text-secondary" })).truncate());
             if let Some(meta) = meta {
-                commit = commit.child(text(meta).font(rune::TextStyle { size: 11.0, line_height: 11.0 * type_::LEADING, ..type_::LABEL.mono() }).color(l.c("text-muted")).truncate());
+                commit = commit.child(text(meta).font(rune::TextStyle { size: crate::look::type_::CHANGES_COMMIT_META_PX, line_height: crate::look::type_::CHANGES_COMMIT_META_PX * type_::LEADING, ..type_::LABEL.mono() }).color(l.c("text-muted")).truncate());
             }
             commit.on_press(move |s: &mut State| refresh(s, (sha != "all").then_some(sha.as_str())))
         };
@@ -808,7 +808,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                                     .w_full()
                                     .center_y()
                                     .child(text(format!("{teammate}\u{2019}s walkthrough"))
-                                        .font(rune::TextStyle { size: 10.5, ..type_::LABEL.mono() }.tracking(10.5 * 0.14))
+                                        .font(rune::TextStyle { size: crate::look::type_::CHANGES_PREVIEW_CODE_BADGE_PX, ..type_::LABEL.mono() }.tracking(crate::look::type_::CHANGES_PREVIEW_CODE_BADGE_PX * 0.14))
                                         .text_case(rune::TextCase::Uppercase).color(l.c("text-muted")))
                                     .child(rune::spacer())
                                     .child(
@@ -852,7 +852,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                     .child(text(name.to_owned()).font(type_::TITLE.lh(type_::BODY.line_height)).color(l.c("text-primary")).truncate());
                 if !folder.is_empty() {
                     file_head = file_head.child(
-                        text(folder.to_owned()).font(rune::TextStyle { size: 11.0, line_height: 11.0 * type_::LEADING, ..type_::LABEL.mono() }).color(l.c("text-muted")).shrink().truncate(),
+                        text(folder.to_owned()).font(rune::TextStyle { size: crate::look::type_::CHANGES_FOLDER_PATH_PX, line_height: crate::look::type_::CHANGES_FOLDER_PATH_PX * type_::LEADING, ..type_::LABEL.mono() }).color(l.c("text-muted")).shrink().truncate(),
                     );
                 }
                 let file_head = file_head
@@ -897,10 +897,10 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                             .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
                             .key(format!("changes-why-{i}"))
                             .child(
-                                row().w(18.0).h(18.0).center().radius(9.0).fill(l.c("bg-control"))
+                                row().w(18.0).h(18.0).center().radius(crate::look::shape::CHANGES_PANEL_CHANGES_ORDER).fill(l.c("bg-control"))
                                     .key(format!("changes-order-{i}"))
                                     .label(format!("Read it {order} of {}", walk.files.len()))
-                                    .child(text(order.to_string()).font(rune::TextStyle { size: 11.0, line_height: 11.0 * type_::LEADING, ..type_::LABEL.mono() }).color(l.c("text-secondary"))),
+                                    .child(text(order.to_string()).font(rune::TextStyle { size: crate::look::type_::CHANGES_FOLDER_ORDER_PX, line_height: crate::look::type_::CHANGES_FOLDER_ORDER_PX * type_::LEADING, ..type_::LABEL.mono() }).color(l.c("text-secondary"))),
                             )
                             .child(words),
                     );

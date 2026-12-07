@@ -6,13 +6,13 @@
 use rune::Color;
 
 /// One pass of the band (`animation: lc-shimmer 2s linear infinite`).
-pub(crate) const PASS_SECONDS: f64 = 2.0;
+pub(crate) const PASS_SECONDS: f64 = crate::look::motion::WORKING_SHIMMER_PASS_SECONDS;
 /// The grey is the theme's own text at a third (`color-mix(in srgb, var(--lc-text-primary) 34%, transparent)`),
 /// never the muted grey, which Liquid glass lifts to near white (0.861).
 pub(crate) const DIM: f32 = 0.34;
 /// The band crosses a title one and a half widths in two seconds, about twenty characters a second, so a frame every
 /// 50 ms moves it about one character: faster would redraw the window for nothing a person can see.
-pub(crate) const FRAME_MS: u64 = 50;
+pub(crate) const FRAME_MS: u64 = crate::look::motion::WORKING_SHIMMER_FRAME_MS;
 
 /// The band's and the sweep's steps a second: they stand on a grid of `FRAME_MS` steps of the window's clock, so a
 /// frame between two steps draws them where the last step put them, and only a new step moves them (speed-3 row 1).
@@ -138,7 +138,7 @@ fn element_ink(ink: Color, reduced: bool) -> Color {
 /// The overlay image is four widths of the word (`background-size: 400% 100%`).
 pub(crate) const SWEEP_IMAGE: f64 = 4.0;
 /// One pass (`animation: lc-sweep 2s linear infinite`).
-pub(crate) const SWEEP_SECONDS: f64 = 2.0;
+pub(crate) const SWEEP_SECONDS: f64 = crate::look::motion::LIVE_WORD_SWEEP_SECONDS;
 
 /// The overlay's gradient at `u` across its image (`transparent 0%, transparent 40%, name 50%, transparent 60%,
 /// transparent 100%`): 0 is none of the highlight, 1 all of it.
@@ -157,7 +157,7 @@ pub(crate) fn sweep_at(x: f64, seconds: f64) -> f32 {
 }
 
 /// The live word as a label rather than a machine string (`.lc-livestep__register`): 14px in the UI face at 500.
-pub(crate) const LIVE_WORD: rune::TextStyle = rune::TextStyle::new(14.0, 500.0);
+pub(crate) const LIVE_WORD: rune::TextStyle = rune::TextStyle::new(crate::look::type_::WORKING_SHIMMER_PX, 500.0);
 
 /// Solid word plus the 400% ::before highlight (shell.css:10273–10316), or just the base
 /// text with reduced motion. The highlight is clipped per fragment to the actual glyphs.

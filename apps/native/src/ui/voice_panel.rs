@@ -682,7 +682,7 @@ pub(super) fn notices(s: &State, p: &Palette) -> Vec<El> {
         use crate::look::controls::{button, Tone};
         notices.push(
             col().key("voice-consent").role("dialog").label("Allow OpenAI voice typing")
-                .gap(8.0).padding(10.0).radius(8.0).fill(p.raised)
+                .gap(8.0).padding(10.0).radius(crate::look::shape::VOICE_PANEL_NOTICES_VOICE_CONSENT).fill(p.raised)
                 .child(text(OPENAI_ASK).font(type_::LABEL).color(p.text).wrap())
                 .child(row().gap(8.0)
                     .child(button(&controls, "Allow", Tone::Active, false)
@@ -773,7 +773,7 @@ pub(super) fn connector_cards(s: &State, p: &Palette, name: Option<&str>) -> Vec
             .child(text(value.to_owned()).font(type_::LABEL).color(p.text).wrap());
         let mut card = col().key(format!("voice-question-{id}")).role("group")
             .label(format!("Allow {}?", question.what))
-            .gap(6.0).padding(10.0).radius(8.0).fill(p.raised)
+            .gap(6.0).padding(10.0).radius(crate::look::shape::VOICE_PANEL_CONNECTOR_CARDS_VOICE_QUESTION).fill(p.raised)
             .child(text("Approval required — exact action").font(type_::LABEL).color(p.amber));
         if let Some(name) = name {
             card = card.child(text(format!("On the call with {name}")).font(type_::LABEL).color(p.muted));

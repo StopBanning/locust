@@ -71,7 +71,7 @@ pub fn button(l: &Look, label: &str, tone: Tone, disabled: bool) -> El {
     } else {
         // `.lc-button:hover:not(:disabled)`: the hover surface and the border lifted to `--lc-hover-border`, both on
         // `transition: background var(--lc-motion-hover) var(--lc-ease), border-color …` (shell.css:698, 701-704), 140ms ease.
-        let ease = Curve::tween(0.14, Easing::EASE);
+        let ease = Curve::tween(crate::look::motion::CONTROL_HOVER_SECONDS, Easing::EASE);
         e = e.hover(l.c("hover-surface")).hover_border(l.c("hover-border")).hover_motion(ease, ease).press_scale(0.98);
     }
     focusable(l, e, label, disabled)
@@ -113,11 +113,11 @@ pub fn chip(l: &Look, label: &str, on: bool) -> El {
         .py(3.0)
         .px(10.0)
         .center_y()
-        .radius(999.0)
+        .radius(crate::look::shape::CONTROLS_CHIP_PILL)
         .fill(fill)
         .border(1.0, l.c(border))
         .hover(l.c("bg-selected"))
-        .child(text(label.to_owned()).font(TextStyle::new(11.0, 400.0).mono()).color(l.c(ink)));
+        .child(text(label.to_owned()).font(TextStyle::new(crate::look::type_::CONTROL_TAG_PX, 400.0).mono()).color(l.c(ink)));
     focusable(l, e, label, false)
 }
 
@@ -152,7 +152,7 @@ pub fn switch(l: &Look, on: bool, label: &str, disabled: bool) -> El {
     let knob = row()
         .w(14.0)
         .h(14.0)
-        .radius(7.0)
+        .radius(crate::look::shape::CONTROLS_SWITCH_KNOB)
         .fill(l.c(if on { "switch-knob-on" } else { "switch-knob" }))
         .box_shadow(l.t.shadows("switch-knob-shadow").first().copied().unwrap_or_default());
     let mut track = row()
@@ -160,7 +160,7 @@ pub fn switch(l: &Look, on: bool, label: &str, disabled: bool) -> El {
         .h(18.0)
         .padding(2.0)
         .center_y()
-        .radius(999.0)
+        .radius(crate::look::shape::CONTROLS_SWITCH_TRACK)
         .fill(l.c(if on { "switch-on" } else { "switch-off" }))
         .box_shadow(ring(0.5, l.c("border-hairline")));
     track = if on { track.justify_end() } else { track.justify_start() };
@@ -171,7 +171,7 @@ pub fn switch(l: &Look, on: bool, label: &str, disabled: bool) -> El {
         // `button.lc-switch:hover:not(:disabled):not(.is-on) { background: var(--lc-switch-off-hover) }`
         // (shell.css:18926-18928), on `transition: background 160ms var(--lc-ease-out)` (shell.css:18923; the curve is
         // tokens.css:770).
-        let ease = Curve::tween(0.16, Easing::cubic(0.22, 0.8, 0.24, 1.0));
+        let ease = Curve::tween(crate::look::motion::SWITCH_HOVER_SECONDS, Easing::cubic(0.22, 0.8, 0.24, 1.0));
         e = e.hover(over_to(l.c("switch-off"), l.c("switch-off-hover"))).hover_motion(ease, ease);
     }
     // Says on or off and whether it can be used, as Electron's `aria-checked` and `disabled` do: a switch that only
@@ -203,7 +203,7 @@ pub fn dialog(l: &Look, title: &str, subtitle: Option<El>, body: El, foot: El, c
     let mut shadows = l.t.shadows("shadow-palette");
     shadows.insert(0, Shadow { y: 1.0, color: l.c("dialog-highlight"), inset: true, ..Shadow::default() });
     // A dialog leaves 16 points per side in the centered scrim row even when it needs to shrink.
-    let mut e = col().w_full().ml(16.0).mr(16.0).max_w(560.0).min_h(0.0).shrink().radius(14.0).clip_rounded(14.0)
+    let mut e = col().w_full().ml(16.0).mr(16.0).max_w(560.0).min_h(0.0).shrink().radius(crate::look::shape::CONTROLS_DIALOG_SURFACE).clip_rounded(crate::look::shape::CONTROLS_DIALOG_SURFACE)
         .fill(l.c("bg-raised-2")).border(1.0, l.c("dialog-edge")).border_layout();
     for s in shadows {
         e = e.box_shadow(s);
@@ -220,7 +220,7 @@ pub fn dialog(l: &Look, title: &str, subtitle: Option<El>, body: El, foot: El, c
         .key("dialog-head").center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout()
         .child(text(title.to_owned()).key("dialog-title")
-            .font(TextStyle { size: 15.0, weight: 600.0, ..l.ty.body }.tracking(-0.15).lh(15.0 * 1.55))
+            .font(TextStyle { size: crate::look::type_::DIALOG_FRAME_TITLE_PX, weight: 600.0, ..l.ty.body }.tracking(-0.15).lh(crate::look::type_::DIALOG_FRAME_TITLE_PX * 1.55))
             .color(l.c("text-name")));
     if let Some(subtitle) = subtitle {
         head = head.child(subtitle);
@@ -360,7 +360,7 @@ pub fn brand_row(l: &Look) -> El {
 pub fn composer_chip(l: &Look, lead: Option<El>, words: &str, chevron: bool) -> El {
     let mut e = composer_chip_row(l, lead);
     if !words.is_empty() {
-        e = e.child(text(words.to_owned()).font(TextStyle::new(13.0, 400.0)).color(l.c("text-secondary")).truncate().shrink());
+        e = e.child(text(words.to_owned()).font(TextStyle::new(crate::look::type_::HOME_SHORTCUT_CHIP_LABEL_PX, 400.0)).color(l.c("text-secondary")).truncate().shrink());
     }
     if chevron {
         e = e.child(glyph(l, &super::icons::CHEVRON_DOWN, 13.0, Some(l.c("text-muted"))));
@@ -380,7 +380,7 @@ pub(crate) fn composer_footer_ink(l: &Look, hovered: bool) -> Color {
 }
 
 fn composer_footer_row(l: &Look, lead: Option<El>, gap: f32, hovered: bool) -> El {
-    row().min_h(26.0).py(2.0).px(6.0).gap(gap).center_y().radius(6.0)
+    row().min_h(26.0).py(2.0).px(6.0).gap(gap).center_y().radius(crate::look::shape::CONTROLS_COMPOSER_FOOTER_ROW_CORNER)
         .fill(if hovered { l.c("chip-bg-hover") } else { Color::TRANSPARENT })
         .children(lead)
 }
@@ -427,7 +427,7 @@ pub(crate) fn composer_route_chip(
                 .px(5.0)
                 .h(18.0)
                 .center_y()
-                .radius(4.0)
+                .radius(crate::look::shape::CONTROLS_COMPOSER_ROUTE_CHIP_MODEL_CHIP_FREE)
                 .border(1.0, l.c("border-control"))
                 .border_layout()
                 .child(text("Free").font(super::type_::COMPOSER_FREE).color(l.c("text-muted"))),
@@ -462,7 +462,7 @@ pub const SEND_SIZE: f32 = 40.0;
 pub const SEND_BORDER: f32 = 1.0;
 pub const SEND_ARROW_SIZE: f32 = 16.0;
 pub const STOP_SQUARE_SIZE: f32 = 14.0;
-pub const STOP_SQUARE_RADIUS: f32 = 3.0;
+pub const STOP_SQUARE_RADIUS: f32 = crate::look::shape::SEND_STOP_MARK;
 pub const STOP_GLOW_BLUR: f32 = 50.0;
 
 pub fn send_circle(l: &Look, state: SendState, label: &str) -> El {
@@ -483,20 +483,20 @@ pub fn send_circle(l: &Look, state: SendState, label: &str) -> El {
     if state != SendState::Queue { e = e.fill(fill); }
     e = match state {
         SendState::Stop => e
-            .radius(999.0)
+            .radius(crate::look::shape::CONTROLS_SEND_CIRCLE_PILL)
             .box_shadow(ring(1.0, l.c("border-card")))
             .box_shadow(Shadow { blur: STOP_GLOW_BLUR, color: l.c("stop-glow"), inset: true, ..Shadow::default() })
             .hover(l.c("red-tint")),
-        SendState::Ready => e.radius(SEND_SIZE / 2.0).border(SEND_BORDER, Color::TRANSPARENT),
+        SendState::Ready => e.radius(crate::look::shape::disc_radius(SEND_SIZE)).border(SEND_BORDER, Color::TRANSPARENT),
         SendState::Queue => {
             // CSS replaces the backdrop on hover; don't tint an opaque resting disc.
             let disc = |bg, border| row().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .radius(SEND_SIZE / 2.0).fill(bg).border(SEND_BORDER, border).a11y_hidden();
-            e.radius(SEND_SIZE / 2.0).hover_group()
+                .radius(crate::look::shape::disc_radius(SEND_SIZE)).fill(bg).border(SEND_BORDER, border).a11y_hidden();
+            e.radius(crate::look::shape::disc_radius(SEND_SIZE)).hover_group()
                 .child(disc(l.c("circle-bg"), l.c("circle-border")).group_opacity(1.0, 0.0))
                 .child(disc(l.c("lime-tint-strong"), l.c("lime-border-strong")).group_opacity(0.0, 1.0))
         }
-        _ => e.radius(SEND_SIZE / 2.0).border(SEND_BORDER, l.c("circle-border")),
+        _ => e.radius(crate::look::shape::disc_radius(SEND_SIZE)).border(SEND_BORDER, l.c("circle-border")),
     };
     if state == SendState::Idle {
         // shell.css:8862-8865 dims the button as a whole, not MetalFx's opaque parent.
@@ -516,7 +516,7 @@ pub fn composer_box(l: &Look) -> El {
         .items_end()
         .gap(12.0)
         .padding(8.0)
-        .radius(20.0)
+        .radius(crate::look::shape::CONTROLS_COMPOSER_BOX_CORNER)
         .fill(l.c("chat-bg"))
         .hover_outline(1.0, l.c("border-hairline"))
         .focus_within_ring(1.0, 0.0, l.c("focus-edge-box"))
@@ -563,7 +563,7 @@ pub fn header_button(l: &Look, i: &'static Icon, words: &str) -> El {
         .border(1.0, l.c("border-control"))
         .hover(l.c("hover-surface"))
         .child(glyph(l, i, 13.0, Some(l.c("text-secondary"))))
-        .child(text(words.to_owned()).font(TextStyle::new(13.0, 400.0)).color(l.c("text-secondary")));
+        .child(text(words.to_owned()).font(TextStyle::new(crate::look::type_::HEADER_BUTTON_LABEL_PX, 400.0)).color(l.c("text-secondary")));
     focusable(l, e, words, false)
 }
 

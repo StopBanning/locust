@@ -289,9 +289,9 @@ pub fn column_name(key: ConversationBoardKey) -> &'static str {
 
 /// A screen's title in its header, as Electron sets every page's since 0.862 (shell.css:26240 `.lc-screen__title`: 20,
 /// weight 650, tracked -0.015em): Rooms, Routines and the Board take it from here.
-pub const SCREEN_TITLE: TextStyle = TextStyle::new(20.0, 650.0).tracking(-0.3);
+pub const SCREEN_TITLE: TextStyle = TextStyle::new(crate::look::type_::BOARD_SCREEN_TITLE_PX, 650.0).tracking(-0.3);
 /// The count beside it (shell.css:26062 `.lc-screen__meta`: the interface's face at 13, muted).
-pub const SCREEN_META: TextStyle = TextStyle::new(13.0, 400.0);
+pub const SCREEN_META: TextStyle = TextStyle::new(crate::look::type_::BOARD_SCREEN_META_PX, 400.0);
 
 /// `.lc-screen__header` with BoardScreen.tsx:305-308: "Board", then its meta right beside it (shell.css:11538, the title
 /// 20/650 at 26240, the meta 13 at 26062). Nothing pushes the meta to the middle.
@@ -315,7 +315,7 @@ pub fn conv_card(l: &Look, column: ConversationBoardKey, mission_id: &str, face:
     let needs = column == ConversationBoardKey::NeedsYou;
     let mark = face.unwrap_or_else(|| {
         // `.lc-conv__nobody`: an empty ring where a face would be.
-        el().size(20.0, 20.0).radius(10.0).border(1.0, l.c("border-control")).a11y_hidden()
+        el().size(20.0, 20.0).radius(crate::look::shape::CONVERSATION_BOARD_CONV_CARD_TILE).border(1.0, l.c("border-control")).a11y_hidden()
     });
     row()
         .key(format!("board-card-{mission_id}"))
@@ -339,11 +339,11 @@ pub fn conv_card(l: &Look, column: ConversationBoardKey, mission_id: &str, face:
                 .shrink()
                 .min_w(0.0)
                 .gap(4.0)
-                .child(text(title.to_owned()).key(format!("board-card-title-{mission_id}")).font(TextStyle::new(13.0, 400.0)).color(l.c("text-primary")).truncate())
+                .child(text(title.to_owned()).key(format!("board-card-title-{mission_id}")).font(TextStyle::new(crate::look::type_::BOARD_CONVERSATION_TITLE_PX, 400.0)).color(l.c("text-primary")).truncate())
                 .child(
                     text(meta.to_owned())
                         .key(format!("board-card-meta-{mission_id}"))
-                        .font(TextStyle::new(12.0, 400.0))
+                        .font(TextStyle::new(crate::look::type_::BOARD_CONVERSATION_TEASER_PX, 400.0))
                         .color(if needs { l.c("amber-text") } else { l.c("text-muted") })
                         .truncate(),
                 ),
@@ -366,7 +366,7 @@ pub fn board_column(l: &Look, key: ConversationBoardKey, count: usize, cards: Ve
         .key(format!("board-column-title/{name}"))
         .gap(6.0)
         .center_y()
-        .child(el().size(7.0, 7.0).radius(3.5).fill(mark).a11y_hidden())
+        .child(el().size(7.0, 7.0).radius(crate::look::shape::CONVERSATION_BOARD_BOARD_COLUMN_TITLE).fill(mark).a11y_hidden())
         .child(text(key.title().to_uppercase()).font(l.ty.label).color(ink))
         .child(text(count.to_string()).key(format!("board-{name}-count")).font(l.ty.label).color(ink).opacity(0.7));
     let grid = if key == ConversationBoardKey::Done {

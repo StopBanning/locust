@@ -60,7 +60,7 @@ fn chip(word: &str, tone: Tone, l: &crate::look::controls::Look) -> El {
         Tone::Quiet => (l.c("text-muted"), l.c("chip-bg")),
         other => (l.c(&format!("{}-text", other.name())), l.c(&format!("{}-tint", other.name()))),
     };
-    el().px(6.0).py(1.0).radius(4.0).fill(tint).child(text(word.to_owned()).font(l.ty.label).color(ink))
+    el().px(6.0).py(1.0).radius(crate::look::shape::HANDED_OUT_CHIP_CORNER).fill(tint).child(text(word.to_owned()).font(l.ty.label).color(ink))
 }
 
 /// The card under the turn `mission_id`, or None when it handed nothing out.
@@ -73,7 +73,7 @@ pub(super) fn card(s: &State, mission_id: &str, messages: &[locust_core::peer_th
         .w_full()
         .gap(6.0)
         .padding(10.0)
-        .radius(8.0)
+        .radius(crate::look::shape::CARD_HANDED_OUT)
         .border(1.0, p.hairline)
         .fill(l.c("bg-raised"))
         .label(label.clone())

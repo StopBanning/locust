@@ -107,7 +107,7 @@ fn sheet_view(book: &Workbook, shown: usize, key: WorkbookKey, p: &Palette) -> E
                     .w(rune::text::advance(&one.name, type_::BODY) + 2.0 * (theme.px("space-4") + 1.0))
                     .px(theme.px("space-4"))
                     .py((26.0 - 2.0 - type_::BODY.size * type_::LEADING) / 2.0)
-                    .radius(999.0)
+                    .radius(crate::look::shape::SHEET_VIEW_SHEET_PILL)
                     .border(1.0, c(if picked { "border-strong" } else { "border-control" }))
                     .border_layout()
                     .fill(c("bg-control"))

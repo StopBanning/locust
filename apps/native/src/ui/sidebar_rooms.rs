@@ -116,7 +116,7 @@ pub(super) fn room_row(s: &State, p: &Palette, room: &PublicRoom, answers: &[&Si
         .px(super::ROW_END)
         .gap(super::ROW_GAP)
         .center_y()
-        .radius(8.0)
+        .radius(crate::look::shape::SIDEBAR_ROOMS_ROOM_ROW_CORNER)
         .fill(if here { l.c("bg-selected") } else { crate::window_glass::sidebar_row_ground(s, p) })
         .hover(l.c("hover-surface"))
         .role("button")
@@ -127,7 +127,7 @@ pub(super) fn room_row(s: &State, p: &Palette, room: &PublicRoom, answers: &[&Si
         .child(if running {
             el().size(super::ROW_DOT, super::ROW_DOT).a11y_hidden().key(format!("sidebar-room-working-{rid}"))
         } else {
-            el().size(super::ROW_DOT, super::ROW_DOT).radius(super::ROW_DOT / 2.0).fill(rune::Color::TRANSPARENT).a11y_hidden()
+            el().size(super::ROW_DOT, super::ROW_DOT).radius(crate::look::shape::disc_radius(super::ROW_DOT)).fill(rune::Color::TRANSPARENT).a11y_hidden()
                 .key(format!("sidebar-room-dot-{rid}"))
         })
         .child(
@@ -135,7 +135,7 @@ pub(super) fn room_row(s: &State, p: &Palette, room: &PublicRoom, answers: &[&Si
                 .child(crate::look::controls::glyph(&l, &crate::look::icons::USERS, 13.0, Some(l.c("text-muted")))),
         )
         .child(
-            name.font(rune::TextStyle::new(14.0, 400.0))
+            name.font(rune::TextStyle::new(crate::look::type_::SIDEBAR_ROOM_NAME_PX, 400.0))
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0)

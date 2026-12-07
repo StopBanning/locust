@@ -307,7 +307,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
             let on = form.kind == kind;
             let mut e = row().key(key.to_owned()).role("radio").label(label.to_owned()).checked(on)
                 .focusable(true).focus_ring(1.0, 0.0, l.c("focus-edge")).center()
-                .min_w(34.0).h(32.0).px(l.t.px("space-5")).radius(7.0)
+                .min_w(34.0).h(32.0).px(l.t.px("space-5")).radius(crate::look::shape::ADD_CONNECTOR_SECTION_CORNER)
                 .child(text(label.to_owned()).font(rune::TextStyle { weight: 500.0, ..type_::BODY })
                     .color(l.c(if on { "text-primary" } else { "text-muted" })))
                 .on_press(move |s: &mut State| s.connectors.add.kind = kind);
@@ -373,7 +373,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                         .child(input(&l, &form.name, "add-connector-name", "Name", "rea").on_edit(|s: &mut State| &mut s.connectors.add.name)))
                     .child(col().gap(l.t.px("space-2")).child(field_label(&l, "It runs as")).child(
                         row().key("add-connector-track").role("radiogroup").label("It runs as")
-                            .gap(2.0).padding(2.0).radius(9.0).border(1.0, l.c("border-hairline"))
+                            .gap(2.0).padding(2.0).radius(crate::look::shape::ADD_CONNECTOR_SECTION_ADD_CONNECTOR_TRACK).border(1.0, l.c("border-hairline"))
                             .fill(l.c("segment-track"))
                             .child(segment("A command", Kind::Command, "add-connector-command"))
                             .child(segment("A web address", Kind::Url, "add-connector-url")),
@@ -436,7 +436,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
             let mut words = col().gap(2.0).grow(1.0).min_w(0.0).shrink().child(
                 row().gap(7.0).center_y().key(format!("add-connector-who-{agent}"))
                     .children(crate::look::controls::agent_mark(&l, agent, 13.0, l.c("text-primary")))
-                    .child(text(who).font(rune::TextStyle { size: 13.5, line_height: 13.5 * type_::LEADING, ..type_::BODY })
+                    .child(text(who).font(rune::TextStyle { size: crate::look::type_::CONNECTOR_ACCOUNT_LABEL_PX, line_height: crate::look::type_::CONNECTOR_ACCOUNT_LABEL_PX * type_::LEADING, ..type_::BODY })
                         .color(l.c("text-primary"))),
             );
             if let Some(detail) = detail {
@@ -447,7 +447,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                     .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
                     .key(format!("add-connector-result-{agent}")).label(state)
                     .child(row().w(112.0).gap(6.0).center_y().key(format!("add-connector-state-{agent}"))
-                        .child(el().size(6.0, 6.0).radius(3.0).fill(color))
+                        .child(el().size(6.0, 6.0).radius(crate::look::shape::ADD_CONNECTOR_SECTION_ADD_CONNECTOR_STATE).fill(color))
                         .child(text(state).font(rune::TextStyle { weight: 500.0, ..type_::LABEL }).color(color)))
                     .child(words),
             );

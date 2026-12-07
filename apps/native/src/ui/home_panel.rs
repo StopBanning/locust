@@ -140,7 +140,7 @@ fn primary(label: impl Into<String>, p: &Palette) -> El {
         .color(p.text)
         .padding(7.0)
         .fill(p.selected)
-        .radius(6.0)
+        .radius(crate::look::shape::HOME_PANEL_PRIMARY_CORNER)
 }
 
 pub(super) fn open_home(s: &mut State) {
@@ -722,7 +722,7 @@ fn cover_pointer(s: &mut State, pointer: Option<rune::PointerEvent>, tx: &mut Tx
     }
     s.home.cover_sleeper = next;
     if next.away_since.is_some() && held.away_since.is_none() {
-        tx.wake_after(Duration::from_millis(DOZE_AFTER_MS + 20));
+        tx.wake_after(Duration::from_millis(DOZE_AFTER_MS + crate::look::motion::HOME_COVER_DOZE_WAKE_PAD_MS));
     }
 }
 
@@ -745,7 +745,7 @@ pub(super) fn poll_cover(s: &mut State, tx: &mut Tx) -> bool {
     s.home.cover_had_focus = s.window_focused;
     if let Some(since) = s.home.cover_sleeper.away_since {
         let remaining = DOZE_AFTER_MS.saturating_sub(now_ms.saturating_sub(since));
-        tx.wake_after(Duration::from_millis(remaining + 20));
+        tx.wake_after(Duration::from_millis(remaining + crate::look::motion::HOME_COVER_DOZE_WAKE_PAD_MS));
     }
 
     let plan = cover_lighting(s);
@@ -771,7 +771,7 @@ pub(super) fn poll_cover(s: &mut State, tx: &mut Tx) -> bool {
     // The lighting's next frame, once a frame at the faces' 30 a second on the cover's clock (speed-3 row 4): a wake
     // 36 ms on from every poll started a chain of its own at every frame something else drew.
     if frame.is_some()
-        && let Some(wake) = crate::working_shimmer::next_grid_wake(now, 30.0, &mut s.home.cover_frame_wake)
+        && let Some(wake) = crate::working_shimmer::next_grid_wake(now, crate::look::motion::HOME_COVER_LIGHTING_FRAME_FPS, &mut s.home.cover_frame_wake)
     {
         tx.wake_after(wake);
         #[cfg(test)]
@@ -802,7 +802,7 @@ fn step_zzz(s: &mut State, now: f64, tx: &mut Tx) {
         s.home.cover_zzz.offset[i].set([(z.dx * k) as f32, (z.dy * k) as f32]);
     }
     if cover_playing(s)
-        && let Some(wake) = crate::working_shimmer::next_grid_wake(elapsed, 30.0, &mut s.home.cover_zzz.wake)
+        && let Some(wake) = crate::working_shimmer::next_grid_wake(elapsed, crate::look::motion::HOME_COVER_SLEEP_FRAME_FPS, &mut s.home.cover_zzz.wake)
     {
         tx.wake_after(wake);
     }
@@ -993,7 +993,7 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
         .w_full()
         .h_full()
         .center()
-        .radius(10.0 * k)
+        .radius(crate::look::shape::HOME_PANEL_COVER_GLASS * k)
         .fill(l.c("boot-screen-mid"))
         .radial_gradient(
             [0.5, 0.4],
@@ -1003,7 +1003,7 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
         .border(1.0, l.c("boot-screen-cold"))
         .box_shadow(rune::Shadow { spread: 1.0, color: l.c("boot-glow-soft"), inset: true, ..rune::Shadow::default() })
         .box_shadow(rune::Shadow { y: 2.0, blur: 14.0, color: l.c("boot-screen-cold"), inset: true, ..rune::Shadow::default() })
-        .clip_rounded(10.0 * k)
+        .clip_rounded(crate::look::shape::HOME_PANEL_COVER_HOME_COVER_GLASS * k)
         .key("home-cover-glass")
         .on_press_tx(|s: &mut State, tx: &mut Tx| {
             let now = cover_now();
@@ -1025,7 +1025,7 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
         .w(m.width as f32)
         .h(m.height as f32)
         .padding(9.0 * k)
-        .radius(18.0 * k)
+        .radius(crate::look::shape::HOME_PANEL_COVER_MACHINE * k)
         // `.lc-cover__machine` (shell.css:5102 at 3f8b2e0b2): the bezel lit from the top, `linear-gradient(170deg,
         // --lc-boot-bezel-hi 8%, --lc-boot-bezel-lo 100%)`, standing off the page on `--lc-shadow-window`.
         .fill(l.c("boot-bezel-hi"))
@@ -1110,7 +1110,7 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
         if floating {
             // `.lc-bot.is-floating.is-resting` (shell.css:5505 at 3f8b2e0b2): a resting cover holds the float where it is.
             // A slide's offsets are fractions of the node's own size (rune-motion looping.rs): -0.06 is lcBotFloat's -6%.
-            bot = bot.looping(rune::LoopSpec::slide(3.8, [0.0, 0.0], [0.0, -0.06]).easing(rune::Easing::Piecewise(FLOAT_CURVE)))
+            bot = bot.looping(rune::LoopSpec::slide(crate::look::motion::HOME_COVER_BOT_FLOAT_SECONDS, [0.0, 0.0], [0.0, -0.06]).easing(rune::Easing::Piecewise(FLOAT_CURVE)))
                 .time_scale(if resting { 0.0 } else { 1.0 });
         }
         let asleep = ready && sleeper && !s.home.cover_sleeper.awake;
@@ -1149,7 +1149,7 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
                 s.home.cover_clock.set_playing(playing, now);
                 if playing {
                     let (_, _, left) = locust_core::cover_script::cover_beats(s.home.cover_clock.elapsed(now));
-                    tx.wake_after(std::time::Duration::from_secs_f64(left + 0.03));
+                    tx.wake_after(std::time::Duration::from_secs_f64(left + crate::look::motion::HOME_COVER_BEAT_WAKE_PAD_SECONDS));
                 }
             }),
     )
@@ -1176,7 +1176,7 @@ fn cover_beam(m: locust_core::home_cover::CoverBox, k: f32, active: bool) -> El 
             rune::canvas(beam_light(side))
                 .size(side, side)
                 .absolute((w - side) / 2.0, (h - side) / 2.0)
-                .looping(rune::LoopSpec::rotation(4.0))
+                .looping(rune::LoopSpec::rotation(crate::look::motion::HOME_COVER_SPINNER_TURN_SECONDS))
                 .key("home-cover-beam-light"),
         );
     }
@@ -1250,7 +1250,7 @@ fn lockup_tube(l: &crate::look::controls::Look, lit: crate::look::lockup::Lockup
 
 /// A Home section's head: its title, a count when it has one, and what sits at its right.
 fn section_head(l: &crate::look::controls::Look, title: &str, count: Option<usize>, right: Option<El>) -> El {
-    let mut head = row().w_full().center_y().gap(8.0).pt(10.0).child(text(title.to_owned()).font(rune::TextStyle::new(14.0, 500.0)).color(l.c("text-primary")));
+    let mut head = row().w_full().center_y().gap(8.0).pt(10.0).child(text(title.to_owned()).font(rune::TextStyle::new(crate::look::type_::HOME_SECTION_TITLE_PX, 500.0)).color(l.c("text-primary")));
     if let Some(n) = count {
         head = head.child(text(n.to_string()).font(l.ty.mono).color(l.c("text-muted")));
     }
@@ -1308,7 +1308,7 @@ pub(super) fn teammate_status_color(view: &locust_core::teammate_reach::StatusVi
 }
 pub(super) fn teammate_presence(view: &locust_core::teammate_reach::StatusView, p: &Palette) -> El {
     if view.presence == "none" { return el().w(6.0).h(6.0); }
-    el().w(6.0).h(6.0).radius(3.0).fill(teammate_status_color(view, p)).role("status").label(view.presence)
+    el().w(6.0).h(6.0).radius(crate::look::shape::HOME_PANEL_TEAMMATE_PRESENCE_CORNER).fill(teammate_status_color(view, p)).role("status").label(view.presence)
 }
 /// Use recorded owner ids, never matching a person's display name.
 pub(super) fn teammate_section(s: &State, id: &str, busy: bool, runtime: Option<&str>) -> crate::team_board::Section {
@@ -1398,7 +1398,7 @@ fn home_agents(s: &State, p: &Palette) -> El {
             .color(l.c("text-secondary"))
             .px(6.0)
             .py(2.0)
-            .radius(4.0)
+            .radius(crate::look::shape::HOME_PANEL_HOME_AGENTS_CORNER)
             .hover(l.c("hover-surface"))
             .role("button")
             .key("home-agents-show-all")
@@ -1485,7 +1485,7 @@ fn chip_button(l: &crate::look::controls::Look, words: &str) -> El {
         .pr(14.0)
         .gap(6.0)
         .center_y()
-        .radius(50.0)
+        .radius(crate::look::shape::HOME_PANEL_CHIP_BUTTON_PILL)
         .fill(l.c("chip-bg"))
         .box_shadow(ring)
         .box_shadow(highlight)
@@ -1590,8 +1590,13 @@ fn home_team_card(
     let hovered = s.home.hovered_card.as_deref() == Some(mate.id.as_str());
     let reduced = s.reduced_motion.get();
     // `transition: … var(--lc-motion-hover) var(--lc-ease)` (7353): 140ms ease.
-    let hover_ms: f32 = l.t.raw("motion-hover").trim_end_matches("ms").parse().unwrap_or(140.0);
-    let ease = rune::Curve::tween(hover_ms / 1000.0, rune::Easing::EASE);
+    let hover_ms = l
+        .t
+        .raw("motion-hover")
+        .trim_end_matches("ms")
+        .parse()
+        .unwrap_or(crate::look::motion::HOME_TEAM_HOVER_FALLBACK_MS);
+    let ease = rune::Curve::tween(crate::look::motion::seconds_from_millis(hover_ms), rune::Easing::EASE);
     // `.lc-hometeam__go`: a 13px chevron in muted, shown only where the pointer is -- opacity 0 to 1, from 3px left.
     let go = row()
         .center()
@@ -1664,7 +1669,7 @@ fn home_team_card(
         .w(22.0)
         .h(22.0)
         .center()
-        .radius(6.0)
+        .radius(crate::look::shape::HOME_PANEL_HOME_TEAM_CARD_EYE)
         .role("button")
         .label(format!("{}: look now", mate.name))
         .help(if looking { "Looking…" } else { "Look now" })
@@ -1687,9 +1692,9 @@ fn state_pill(l: &crate::look::controls::Look, st: &locust_core::home_team_state
         "amber" => (l.c("amber-text"), l.c("amber-text").alpha(l.c("amber-text").a * 0.14)),
         _ => (l.c("text-primary"), l.c("hover-surface-strong")),
     };
-    let mut pill = row().gap(5.0).center_y().px(8.0).py(1.0).radius(999.0).fill(ground).min_w(0.0).shrink();
+    let mut pill = row().gap(5.0).center_y().px(8.0).py(1.0).radius(crate::look::shape::HOME_PANEL_STATE_PILL_PILL).fill(ground).min_w(0.0).shrink();
     if st.tone == "live" {
-        pill = pill.child(row().w(6.0).h(6.0).radius(3.0).fill(l.c("green")).key("home-card-state-dot"));
+        pill = pill.child(row().w(6.0).h(6.0).radius(crate::look::shape::HOME_PANEL_STATE_PILL_HOME_CARD_STATE_DOT).fill(l.c("green")).key("home-card-state-dot"));
     }
     pill.child(text(st.word.clone()).font(type_::STATE_PILL).color(ink).truncate().label(st.spoken.clone()))
 }
@@ -1744,7 +1749,7 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
                 .padding(12.0)
                 .fill(l.c("bg-raised"))
                 .border(1.0, l.c("border-card"))
-                .radius(10.0)
+                .radius(crate::look::shape::HOME_PANEL_HOME_SURFACE)
                 .child(
                     row()
                         .gap(8.0)
@@ -1915,7 +1920,7 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
                     .gap(4.0)
                     .padding(10.0)
                     .fill(p.field)
-                    .radius(8.0)
+                    .radius(crate::look::shape::HOME_PANEL_HOME_CORNER)
                     .child(text(title.to_owned()).font(type_::BODY).color(p.text))
                     .child(
                         text(line.to_owned())
@@ -2011,7 +2016,7 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
                             .gap(12.0)
                             .center_y()
                             .child(crate::look::controls::glyph(&l, starter_icon(starter.label), 15.0, Some(l.c("text-muted"))))
-                            .child(text(starter.label.to_owned()).font(rune::TextStyle::new(13.5, 400.0)).color(l.c("text-primary")).grow(1.0))
+                            .child(text(starter.label.to_owned()).font(rune::TextStyle::new(crate::look::type_::HOME_STARTER_LABEL_PX, 400.0)).color(l.c("text-primary")).grow(1.0))
                             .role("button")
                             .label(starter.label.to_owned())
                             .on_press_tx(move |s: &mut State, tx| {
@@ -2514,7 +2519,7 @@ pub(super) fn splash_view(s: &State, p: &Palette) -> El {
     // The later .lc-dialog wins the width over .lc-whatsnew__splash at equal specificity
     // (shell.css:6112–6114,10705–10717). The 1px edge consumes layout space in CSS.
     let mut panel = col().key("whats-new-splash").role("dialog").label(changelog::SPLASH_TITLE)
-        .w(560.0).shrink().mx(16.0).my(16.0).padding(1.0).radius(14.0)
+        .w(560.0).shrink().mx(16.0).my(16.0).padding(1.0).radius(crate::look::shape::HOME_PANEL_SPLASH_WHATS_NEW_SPLASH)
         .fill(l.c("bg-raised-2")).border(1.0, l.c("dialog-edge"))
         .box_shadow(rune::Shadow { y: 1.0, color: l.c("dialog-highlight"), inset: true, ..Default::default() });
     for shadow in l.t.shadows("shadow-palette") {

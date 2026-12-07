@@ -142,7 +142,7 @@ fn line(l: &Look, key: &str, row: El) -> El {
 
 fn tag(l: &Look, words: &str) -> El {
     // shell.css:26156–26189; a 6px dot painted back at 3px, not a pill.
-    row().center_y().gap(6.0).child(el().w(6.0).h(6.0).radius(3.0).fill(l.c("text-muted")))
+    row().center_y().gap(6.0).child(el().w(6.0).h(6.0).radius(crate::look::shape::PROJECT_FOLDER_SETTINGS_TAG_CORNER).fill(l.c("text-muted")))
         .child(text(words.to_owned()).font(rune::TextStyle { weight: 500.0, ..type_::LABEL }).color(l.c("text-muted")))
 }
 
@@ -249,7 +249,7 @@ fn numeric_choice(l: &Look, key: String, n: u32, selected: bool) -> El {
     let ink = l.c(if selected { "text-primary" } else { "text-muted" });
     let mut cell = row().key(key).center().hover_group().role("radio").checked(selected)
         .focusable(true).focus_ring(1.0, 0.0, l.c("focus-ring")).min_w(34.0).h(24.0)
-        .px(l.t.px("space-5")).radius(7.0)
+        .px(l.t.px("space-5")).radius(crate::look::shape::PROJECT_FOLDER_SETTINGS_NUMERIC_CHOICE_CELL)
         .child(text(n.to_string()).font(style).color(ink).group_color(l.c(if selected { "text-primary" } else { "text-secondary" })));
     if selected {
         cell = cell.fill(l.c("segment-thumb"));

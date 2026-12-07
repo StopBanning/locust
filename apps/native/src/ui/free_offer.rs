@@ -51,7 +51,7 @@ fn offer_button(
     el().key(key)
         .px(10.0)
         .py(6.0)
-        .radius(6.0)
+        .radius(crate::look::shape::FREE_OFFER_OFFER_BUTTON_CORNER)
         .fill(p.raised)
         .border(1.0, p.hairline)
         .child(text(label.clone()).font(type_::LABEL).color(p.text))

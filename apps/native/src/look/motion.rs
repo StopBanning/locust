@@ -1,0 +1,128 @@
+//! Native animation timings and frame cadences, named by role. Equal timings
+//! are separate when the effects can change independently. Values are unchanged
+//! from the drawing code; durations use the units stated in each name.
+
+/// tokens.css:586 (--lc-motion-hover).
+pub const ACCOUNT_CONTROL_HOVER_SECONDS: f32 = 0.14;
+pub const BACKGROUND_RUNNING_DOT_BREATH_DELAY_SECONDS: f64 = 0.0;
+pub const BACKGROUND_RUNNING_DOT_BREATH_SECONDS: f64 = 1.8;
+/// shell.css:19851.
+pub const BOOT_CARET_BLINK_SECONDS: f32 = 1.0;
+pub const BOOT_CYCLE_FPS: f32 = 30.0;
+/// shell.css:19450.
+pub const BOOT_GLASS_FLICKER_SECONDS: f32 = 5.0;
+pub const BOOT_LINE_APPEAR_SECONDS: f32 = 0.18;
+/// shell.css:19489.
+pub const BOOT_SCAN_SWEEP_SECONDS: f64 = 7.0;
+/// shell.css:19801.
+pub const BOOT_WAIT_PULSE_SECONDS: f32 = 0.9;
+pub const BOT_STAGE_FULL_FRAME_MS: u64 = 33;
+pub const BOT_STAGE_HOVER_PEEK_SECONDS: f64 = 2.6;
+pub const BOT_STAGE_SUBTLE_FRAME_MS: u64 = 66;
+pub const CHAT_PAIR_COPY_RECEIPT_HOLD: std::time::Duration = std::time::Duration::from_millis(2_500);
+/// tokens.css:586 (--lc-motion-hover).
+pub const CLAUDE_CLOUD_CONTROL_HOVER_SECONDS: f32 = 0.14;
+pub const CLOUD_TASK_BREATH_DELAY_SECONDS: f64 = 0.0;
+/// shell.css:22701.
+pub const CLOUD_TASK_BREATH_SECONDS: f64 = 1.8;
+/// tokens.css:586 (--lc-motion-hover).
+pub const CLOUD_TURN_CONTROL_HOVER_SECONDS: f32 = 0.14;
+pub const COMPARE_COPY_RECEIPT_HOLD: std::time::Duration = std::time::Duration::from_millis(1_600);
+pub const CONNECTOR_DISCLOSURE_SECONDS: f32 = 0.12;
+/// tokens.css:586 (--lc-motion-hover).
+pub const CONTROL_HOVER_SECONDS: f32 = 0.14;
+pub const EFFORT_TRACK_SETTLE_SECONDS: f32 = 0.32;
+pub const FACE_FRAME_INTERVAL: std::time::Duration = std::time::Duration::from_millis(33);
+/// tokens.css:586 (--lc-motion-hover).
+pub const FEEDBACK_CONTROL_HOVER_SECONDS: f32 = 0.14;
+pub const FEEDBACK_DISCLOSURE_SECONDS: f32 = 0.12;
+pub const FETCHING_PET_CYCLE_FPS: f32 = 5.0;
+pub const FETCHING_PET_CYCLE_SECONDS: f32 = 2.4;
+pub const HOME_COVER_BEAT_WAKE_PAD_SECONDS: f64 = 0.03;
+/// shell.css:5393.
+pub const HOME_COVER_BOT_FLOAT_SECONDS: f64 = 3.8;
+pub const HOME_COVER_DOZE_WAKE_PAD_MS: u64 = 20;
+pub const HOME_COVER_LIGHTING_FRAME_FPS: f64 = 30.0;
+pub const HOME_COVER_SLEEP_FRAME_FPS: f64 = 30.0;
+/// shell.css:5084.
+pub const HOME_COVER_SPINNER_TURN_SECONDS: f64 = 4.0;
+/// shell.css:10309 (.lc-sweep).
+pub const LIVE_WORD_SWEEP_SECONDS: f64 = 2.0;
+/// shell.css:5683.
+pub const LOCKUP_POWER_SECONDS: f64 = 2.6;
+/// shell.css:5687.
+pub const LOCKUP_RELIGHT_SECONDS: f64 = 2.2;
+/// shell.css:5697.
+pub const LOCKUP_SWEEP_DELAY_SECONDS: f64 = 0.25;
+/// shell.css:5697.
+pub const LOCKUP_SWEEP_SECONDS: f64 = 1.2;
+/// shell.css:5692.
+pub const LOCKUP_TUBE_SECONDS: f64 = 2.4;
+/// Electron frameBeat.ts:41 and Orb.tsx:219.
+pub const ORB_FRAME_FPS: f64 = 30.0;
+pub const ORB_STILL_SAMPLE_SECONDS: f64 = 0.6;
+pub const PET_FACE_MIN_FRAME_SPACING_SECONDS: f64 = 0.016;
+pub const PLAN_DOT_CYCLE_FPS: f32 = 30.0;
+pub const PLAN_DOT_CYCLE_SECONDS: f32 = 1.6;
+pub const PROMPT_RAIL_HIT_FLASH_MS: u64 = 2400;
+/// tokens.css:586 (--lc-motion-hover).
+pub const PULL_REQUEST_CHIP_HOVER_SECONDS: f32 = 0.14;
+pub const PUPPET_FRAME_INTERVAL: std::time::Duration = std::time::Duration::from_millis(33);
+pub const RAIL_FLYOUT_CLOSE_MS: u128 = 160;
+/// tokens.css:586 (--lc-motion-hover).
+pub const RECOVERY_CONTROL_HOVER_SECONDS: f32 = 0.14;
+pub const REPLY_COPY_FAILURE_HOLD: std::time::Duration = std::time::Duration::from_millis(4_000);
+pub const REPLY_COPY_SUCCESS_HOLD: std::time::Duration = std::time::Duration::from_millis(1_600);
+/// tokens.css:586 (--lc-motion-hover).
+pub const ROUTINE_CONTROL_HOVER_SECONDS: f32 = 0.14;
+/// Electron MetalSend.tsx glowGain.
+pub const SEND_METAL_FADE_FRAMES: i64 = 4;
+/// metal-fx 2.0.10 capture.
+pub const SEND_METAL_FRAME_FPS: f64 = 15.0;
+/// shell.css:5435 (.lc-stopbeam).
+pub const STOP_BEAM_TURN_SECONDS: f64 = 1.96;
+/// shell.css:18923.
+pub const SWITCH_HOVER_SECONDS: f32 = 0.16;
+pub const THINKING_DOT_CYCLE_FPS: f32 = 30.0;
+/// shell.css:10450 (3f8b2e0b2).
+pub const THINKING_DOT_CYCLE_SECONDS: f32 = 1.2;
+/// shell.css:10453–10458 (3f8b2e0b2).
+pub const THINKING_FIRST_DOT_DELAY_SECONDS: f32 = 0.0;
+/// shell.css:10453–10458 (3f8b2e0b2).
+pub const THINKING_SECOND_DOT_DELAY_SECONDS: f32 = 0.2;
+/// shell.css:10453–10458 (3f8b2e0b2).
+pub const THINKING_THIRD_DOT_DELAY_SECONDS: f32 = 0.4;
+pub const TITLEBAR_WORKING_DOT_CYCLE_FPS: f32 = 30.0;
+/// shell.css:479.
+pub const TITLEBAR_WORKING_DOT_CYCLE_SECONDS: f32 = 1.6;
+pub const TOOLTIP_OPEN_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
+pub const WORKING_SHIMMER_FRAME_MS: u64 = 50;
+/// shell.css:20136 (.lc-conv__title.is-working).
+pub const WORKING_SHIMMER_PASS_SECONDS: f64 = 2.0;
+/// shell.css:21898 (.lc-spark).
+pub const WORKING_SPARK_CYCLE_SECONDS: f32 = 1.44;
+pub const WORKING_SPARK_FRAME_FPS: f32 = 25.0;
+
+/// Fallback only: Home still reads --lc-motion-hover (tokens.css:586).
+pub const HOME_TEAM_HOVER_FALLBACK_MS: f32 = 140.0;
+
+pub(crate) fn seconds_from_millis(ms: f32) -> f32 {
+    ms / 1000.0
+}
+
+/// Electron bootView.ts:25.
+pub const BOOT_SETTLE_DELAY_MS: u64 = 200;
+/// Electron bootView.ts:26.
+pub const BOOT_SETTLE_MS: u64 = 420;
+/// Electron bootView.ts:27.
+pub const BOOT_SETTLED_HOLD_MS: u64 = 350;
+/// Electron bootView.ts:28.
+pub const BOOT_DISSOLVE_MS: u64 = 260;
+
+/// Electron components/PoweredLockup.tsx:54–56 (the next relight is between 7 and 10 seconds away).
+pub const LOCKUP_RELIGHT_MIN_WAIT_MS: u64 = 7_000;
+pub const LOCKUP_RELIGHT_WAIT_SPREAD_MS: f64 = 3_000.0;
+
+#[cfg(test)]
+#[path = "motion_tests.rs"]
+mod motion_tests;

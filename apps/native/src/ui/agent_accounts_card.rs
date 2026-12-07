@@ -368,7 +368,7 @@ fn add_another(l: &crate::look::controls::Look, key: String, disabled: bool) -> 
     if disabled {
         e = e.opacity(0.5);
     } else {
-        let ease = rune::Curve::tween(0.14, rune::Easing::EASE);
+        let ease = rune::Curve::tween(crate::look::motion::ACCOUNT_CONTROL_HOVER_SECONDS, rune::Easing::EASE);
         e = e.hover(l.c("hover-surface")).hover_border(l.c("hover-border")).hover_motion(ease, ease).press_scale(0.98);
     }
     e.focusable(!disabled).focus_ring(2.0, 2.0, l.c("focus-ring")).role("button").label(WORDS).disabled(disabled).key(key).self_start().mt(l.t.px("space-4")) // shell.css .lc-agentaccounts__add margin-top
@@ -494,7 +494,7 @@ fn remove_confirmation(s: &State, l: &crate::look::controls::Look, removing: &Ac
         .w_full()
         .gap(6.0).mt(l.t.px("space-4"))
         .padding(12.0)
-        .radius(8.0)
+        .radius(crate::look::shape::AGENT_ACCOUNTS_CARD_REMOVE_CONFIRMATION_ASKED)
         .border(1.0, confirm_edge(l)).border_layout()
         .key("account-remove-confirm")
         .role("alertdialog")

@@ -278,7 +278,7 @@ fn icon_button(l: &Look, icon: &'static rune::Icon, label: &str, disabled: bool)
     if disabled {
         e = e.opacity(0.5);
     } else {
-        let ease = rune::Curve::tween(0.14, rune::Easing::EASE);
+        let ease = rune::Curve::tween(crate::look::motion::CLOUD_TURN_CONTROL_HOVER_SECONDS, rune::Easing::EASE);
         e = e.hover(l.c("hover-surface")).hover_border(l.c("hover-border")).hover_motion(ease, ease).press_scale(0.98);
     }
     e.focusable(!disabled).focus_ring(2.0, 2.0, l.c("focus-ring")).role("button").label(label.to_owned()).disabled(disabled)

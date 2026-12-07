@@ -64,7 +64,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
             .gap(12.0)
             .px(10.0)
             .py(8.0)
-            .radius(8.0)
+            .radius(crate::look::shape::UPDATE_BANNER_CORNER)
             .fill(p.raised)
             .border(1.0, p.hairline)
             .center_y()

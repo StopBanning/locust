@@ -341,7 +341,7 @@ pub(crate) fn tile_help(name: &str, here: bool) -> String {
 
 // shell.css:11092–11131. Step down six times in 1.2s, then step back up; no motion means 55%.
 const FETCHING: rune::Cycle = rune::Cycle {
-    period: 2.4, phase: 0.0, still: 0.55, fps: 5.0,
+    period: crate::look::motion::FETCHING_PET_CYCLE_SECONDS, phase: 0.0, still: 0.55, fps: crate::look::motion::FETCHING_PET_CYCLE_FPS,
     stops: &[
         (0.0, 1.0), (1.0 / 12.0, 1.0), (1.0 / 12.0, 0.891667),
         (2.0 / 12.0, 0.891667), (2.0 / 12.0, 0.783333),
@@ -360,7 +360,7 @@ const FETCHING: rune::Cycle = rune::Cycle {
 fn picture(s: &State, id: &str, l: &crate::look::controls::Look, busy: bool) -> El {
     let content = match s.pet_picks.pictures.get(id) {
         Some(Picture::Drawn(image)) => el().size(32.0, 34.0).pixels_fit(image.pixels(), rune::SurfaceFit::Fit),
-        _ => el().key(format!("team-pet-placeholder-{id}")).size(22.0, 22.0).radius(11.0).fill(l.c("hover-surface")),
+        _ => el().key(format!("team-pet-placeholder-{id}")).size(22.0, 22.0).radius(crate::look::shape::PET_PICKS_PICTURE_TEAM_PET_PLACEHOLDER).fill(l.c("hover-surface")),
     };
     let pic = row().key(format!("team-pet-picture-{id}")).size(32.0, 34.0).center().child(content).a11y_hidden();
     if busy { pic.cycle(FETCHING) } else { pic }
@@ -477,7 +477,7 @@ pub(crate) fn row_of_pets(s: &State, avatar: &AvatarSpec, l: &crate::look::contr
                 .help(if on { format!("{name} will be removed") } else { format!("Tick {name} to remove it") });
             if on {
                 t = t.child(row().key(format!("team-pet-tick-{id}"))
-                    .pin(None, Some(-4.0), Some(-4.0), None).size(16.0, 16.0).radius(8.0)
+                    .pin(None, Some(-4.0), Some(-4.0), None).size(16.0, 16.0).radius(crate::look::shape::PET_PICKS_ROW_OF_PETS_TEAM_PET_TICK)
                     .center().fill(l.c("red-text")).a11y_hidden()
                     .child(text("×").font(type_::GROUP_LABEL).color(l.c("bg-window"))));
             }
@@ -519,7 +519,7 @@ pub(crate) fn row_of_pets(s: &State, avatar: &AvatarSpec, l: &crate::look::contr
             let worn_ref = PetRef { source: pet.source, id: pet.id.clone(), screen: None };
             let slot = format!("look-pet-{}", pet.id);
             let inner = crate::pet_faces::pet_face(s, &slot, &worn_ref, locust_core::bot_rig::FaceActivity::Idle, 34.0, None, !l.k.dark)
-                .unwrap_or_else(|| row().w(34.0).h(34.0).radius(8.0).fill(l.c("bg-raised")));
+                .unwrap_or_else(|| row().w(34.0).h(34.0).radius(crate::look::shape::PET_PICKS_ROW_OF_PETS_CORNER).fill(l.c("bg-raised")));
             let said = format!("{}, {}", pet.display_name, pet_origin(pet.source));
             let (source, id) = (pet.source, pet.id.clone());
             grid = grid.child(
