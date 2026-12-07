@@ -31,11 +31,17 @@ fn px(selector: &str, property: &str) -> Vec<f32> {
         .collect()
 }
 
+/// tokens.css's px value for a `--lc-*` custom property.
+fn token_px(name: &str) -> f32 {
+    let needle = format!("{name}:");
+    let at = TOKENS_CSS.find(&needle).unwrap_or_else(|| panic!("tokens.css has no {name}"));
+    let rest = &TOKENS_CSS[at + needle.len()..];
+    rest[..rest.find("px").expect("px")].trim().parse().expect("a number")
+}
+
 /// tokens.css's `--lc-text-body`, the size the card's words inherit from the reply around them.
 fn text_body() -> f32 {
-    let at = TOKENS_CSS.find("--lc-text-body:").expect("tokens.css has --lc-text-body");
-    let rest = &TOKENS_CSS[at + "--lc-text-body:".len()..];
-    rest[..rest.find("px").expect("px")].trim().parse().expect("a number")
+    token_px("--lc-text-body")
 }
 
 const REPLY: &str = "Done.\n\n<locust-next>\nFirst one :: A single line.\nSecond one :: Another single line.\n</locust-next>";
@@ -176,4 +182,27 @@ fn the_cards_words_are_the_replys_inherited_size_and_the_title_is_weight_500() {
     near(with_text(&els, "A single line.").rect[3], body * 1.45, "the brief's line");
     assert_eq!(TITLE.weight, 500.0);
     assert_eq!(WORDS.size, body);
+}
+
+#[test]
+fn start_button_includes_its_two_pixel_border_and_draws_at_full_opacity_in_thread_next() {
+    // shell.css:686-699 at 3f8b2e0b2: `.lc-button` is `height: 30px; padding: 0 var(--lc-space-5); border: 1px solid`,
+    // so under `box-sizing: border-box` its outer width is text + 2*padding + 2*border, and in thread-next it renders
+    // enabled at opacity 1.0 as Electron does.
+    let btn_rule = rule(".lc-button");
+    assert!(btn_rule.contains("padding: 0 var(--lc-space-5);"), "{btn_rule}");
+    let pad_x = token_px("--lc-space-5");
+    let border = px(".lc-button", "border")[0];
+    let height = px(".lc-button", "height")[0];
+    let els = card(1200.0);
+    let start = keyed(&els, "next-step-start-", Some(0));
+    let start_text = with_text(&els, "Start");
+    near(start.rect[2], start_text.rect[2] + 2.0 * pad_x + 2.0 * border, "Start width with left and right borders");
+    near(start.rect[3], height, "Start height");
+    assert_eq!(start.opacity, 1.0, "Start renders enabled (full opacity) in thread-next");
+    let here = keyed(&els, "next-step-here-", Some(0));
+    let here_text = with_text(&els, "Do it here");
+    near(here.rect[2], here_text.rect[2] + 2.0 * pad_x + 2.0 * border, "Do it here width with transparent border");
+    near(here.rect[3], height, "Do it here height");
+    assert_eq!(here.opacity, 1.0, "Do it here renders enabled (full opacity) in thread-next");
 }
