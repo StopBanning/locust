@@ -176,7 +176,7 @@ pub fn plan_section() -> String {
 
 /// The runtimes Locust starts in their own plan mode, which are told nothing of planning (round 32, Colin's ask 50).
 pub fn runtime_has_own_plan_mode(runtime: &str) -> bool {
-    matches!(runtime, "claude" | "codex")
+    matches!(runtime, "claude" | "codex" | "antigravity")
 }
 
 /// What a run on `runtime` in `mode` is told about planning, last: `plan_section` for a Plan run, whose sandbox refuses
