@@ -3998,6 +3998,10 @@ mod claude_run_env;
 #[path = "claude_plan_mode_tests.rs"]
 mod claude_plan_mode;
 
+#[cfg(test)]
+#[path = "claude_own_ask_tests.rs"]
+mod claude_own_ask;
+
 #[path = "nobody_tests.rs"]
 mod nobody;
 #[path = "todo_setting_tests.rs"]

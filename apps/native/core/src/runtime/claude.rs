@@ -79,6 +79,13 @@ pub fn user_line(prompt: &str) -> Vec<u8> {
 
 /// The editing tool list, for every mode that may write.
 const EDIT_TOOLS: &str = "Read,Glob,Grep,Edit,Write,NotebookEdit,Bash,Task,Skill,WebSearch,WebFetch,mcp__*";
+/// Claude Code's own ask and plan tools (round 32, Colin's ask 50). Measured on 2.1.336: a headless run drops them,
+/// whatever `--tools` says, unless `--permission-prompt-tool` is set, so they are listed only beside the bridge, which
+/// answers them (approval.rs `ask_claude`).
+pub const OWN_ASK_TOOLS: &str = "AskUserQuestion,ExitPlanMode";
+/// Claude Code's own to-do tools, which replaced TodoWrite and stay in every mode; their steps are the turn's plan
+/// (claude_events.rs).
+pub const OWN_TASK_TOOLS: &str = "TaskCreate,TaskUpdate";
 /// The permission bridge's tool, as `permission_bridge` serves it.
 pub const BRIDGE_TOOL: &str = "mcp__locust__approve";
 
@@ -212,8 +219,14 @@ pub fn print_args(o: &PrintOptions) -> Result<Vec<String>, String> {
     // plan` starts in plan. The read-only tool list stays underneath it, so nothing it lists can write.
     let plan = o.mode == Mode::Plan;
     args.push(if auto { "bypassPermissions" } else if plan { "plan" } else if ask_each { "default" } else if editing { "acceptEdits" } else { "default" }.into());
+    let bridge = if auto { None } else { o.bridge };
     args.push("--tools".into());
-    args.push(if editing { EDIT_TOOLS } else { ASK_TOOLS }.into());
+    let mut listed = vec![if editing { EDIT_TOOLS } else { ASK_TOOLS }];
+    if bridge.is_some() {
+        listed.push(OWN_ASK_TOOLS);
+    }
+    listed.push(OWN_TASK_TOOLS);
+    args.push(listed.join(","));
     if !auto {
         args.extend(connector_rules(o.connectors, o.browser.is_some()));
     }
@@ -221,7 +234,6 @@ pub fn print_args(o: &PrintOptions) -> Result<Vec<String>, String> {
         args.extend(["--settings".into(), require_text(settings, "Command guard settings")?.to_owned()]);
     }
     // One --mcp-config naming every server file, so the bridge is never lost to a later one.
-    let bridge = if auto { None } else { o.bridge };
     let mut files: Vec<String> = Vec::new();
     if let Some(b) = bridge {
         files.push(require_text(b, "Permission bridge config")?.to_owned());
@@ -1159,6 +1171,10 @@ mod permission_bridge_argv_tests;
 #[cfg(test)]
 #[path = "claude_plan_mode_tests.rs"]
 mod claude_plan_mode_tests;
+
+#[cfg(test)]
+#[path = "claude_own_tools_tests.rs"]
+mod claude_own_tools_tests;
 
 #[cfg(test)]
 #[path = "connector_allow_rules_tests.rs"]

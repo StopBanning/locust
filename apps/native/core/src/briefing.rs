@@ -245,10 +245,21 @@ pub fn inbound_section(messages: &[Message], remaining: usize, roster: &[PeerEnt
     lines.join("\n")
 }
 
+/// Whether a run on `runtime` in `mode` asks the person with its own tool, so it is not taught the ask block (round 32,
+/// Colin's ask 50): Claude Code's AskUserQuestion wherever the bridge answers it, which is every mode but Auto.
+pub fn runtime_asks_for_itself(runtime: &str, mode: crate::approval::Mode) -> bool {
+    runtime == "claude" && mode != crate::approval::Mode::Auto
+}
+
 /// What goes after the workspace and memory sections for a run on `runtime`: the todo ask when the person keeps it on
 /// and the runtime has the tool (peer-exchange.ts: both halves), the narrate ask where the runtime answers it, then the
 /// four formats every run answers in.
 pub fn standing_formats(runtime: Option<&str>, keep_a_todo_list: bool) -> Vec<String> {
+    standing_formats_in(runtime, None, keep_a_todo_list)
+}
+
+/// `standing_formats` for a run whose mode is known: the ask block is left out where the runtime asks for itself.
+pub fn standing_formats_in(runtime: Option<&str>, mode: Option<crate::approval::Mode>, keep_a_todo_list: bool) -> Vec<String> {
     let mut out = Vec::new();
     if keep_a_todo_list && runtime.is_some_and(runtime_keeps_a_todo_list) {
         out.push(todo_section());
@@ -256,7 +267,10 @@ pub fn standing_formats(runtime: Option<&str>, keep_a_todo_list: bool) -> Vec<St
     if runtime.is_some_and(runtime_narrates_when_asked) {
         out.push(narrate_section());
     }
-    out.extend([ask_section(), files_section(), next_section(), answer_section()]);
+    if !runtime.zip(mode).is_some_and(|(runtime, mode)| runtime_asks_for_itself(runtime, mode)) {
+        out.push(ask_section());
+    }
+    out.extend([files_section(), next_section(), answer_section()]);
     out
 }
 

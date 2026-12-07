@@ -3471,7 +3471,7 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
             .and_then(|c| crate::brief_sessions::BriefSessions::for_store(&store).after(&c.mission_id));
         let plan = crate::brief_sessions::brief_plan(resumed.is_some(), resumed_compacted, earlier_brief.as_ref());
         clock.mark(crate::start_timing::Phase::Briefing);
-        let (brief, quoted, given) = crate::people::turn_brief_held(
+        let (brief, quoted, given) = crate::people::turn_brief_held_in(
             &store,
             &job.teammate.id,
             brief_folder,
@@ -3486,6 +3486,7 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
             origin.room_history.as_ref(),
             own_folder,
             plan.already_given.as_ref(),
+            Some(mode),
         )?;
         brief_record = Some(crate::brief_sessions::BriefRecord {
             given: crate::brief_sessions::brief_held(plan.already_given.as_ref(), &given),
