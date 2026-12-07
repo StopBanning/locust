@@ -830,7 +830,8 @@ pub(super) fn reply_links_scene(s: &mut State) {
     ledger_scene(s, false, false);
     let reply = "The link colour now follows the [design notes](https://example.com/design/quiet) and the \
         [issue on GitHub](https://github.com/example/app/issues/37).\n\nThe change is in `src/main.rs:3321` and \
-        `apps/native/src/ui/reply_actions.rs`; `cargo test` passes on `exec/native-engine`.\n\nNothing else moved."
+        `apps/native/src/ui/reply_actions.rs`; `cargo test` passes on `exec/native-engine`.\n\nThe width check is $w \\le 1215$, as the \
+        [window notes](https://example.com/window) say.\n\nNothing else moved."
         .to_string();
     let items = vec![
         ledger::Item::User("Fix the link colour and tell me where.".into()),

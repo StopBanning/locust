@@ -818,39 +818,41 @@ fn render_after(scene: &str, script: &str) -> Image {
 }
 
 // case: shell.css:16497 `.lc-link:hover` — under the pointer a reply link keeps its ink and its underline goes from 45%
-// to the full ink (COLIN-ASKS row 37). The pointer rests on "design notes" in reply-links; the pixels that change are
-// the underline's, and they are the reply's text colour, never green.
+// to the full ink (COLIN-ASKS row 37). The pointer rests on "design notes" (a Markdown paragraph) and on "window notes"
+// (a paragraph with inline maths, drawn by reply_actions::wire_inline_links); the pixels that change are the
+// underline's, and they are the reply's text colour, never green; at rest they are the ink at 45% over the page.
 #[test]
 fn a_reply_link_under_the_pointer_draws_its_underline_in_the_full_ink() {
     let rest = render_after("reply-links", r#"[{"t":0.2,"type":"move","x":40,"y":600}]"#);
-    let hover = render_after("reply-links", r#"[{"t":0.2,"type":"move","x":597,"y":191}]"#);
-    let px = |img: &Image, x: u32, y: u32| {
-        let i = ((y * img.width + x) * 3) as usize;
-        [img.rgb[i] as i32, img.rgb[i + 1] as i32, img.rgb[i + 2] as i32]
-    };
-    let ink = [0xf2, 0xef, 0xe9];
-    let (mut most, mut at) = (0, (0, 0));
-    for y in 180..215 {
-        for x in 556..640 {
-            let (a, b) = (px(&rest, x, y), px(&hover, x, y));
-            let d = (0..3).map(|c| (a[c] - b[c]).abs()).max().unwrap();
-            if d > most {
-                (most, at) = (d, (x, y));
+    for (name, (x, y), xs, ys) in [("design notes", (597, 191), 556..640, 180..215), ("window notes", (610, 286), 571..650, 276..302)] {
+        let hover = render_after("reply-links", &format!(r#"[{{"t":0.2,"type":"move","x":{x},"y":{y}}}]"#));
+        let px = |img: &Image, x: u32, y: u32| {
+            let i = ((y * img.width + x) * 3) as usize;
+            [img.rgb[i] as i32, img.rgb[i + 1] as i32, img.rgb[i + 2] as i32]
+        };
+        let ink = [0xf2, 0xef, 0xe9];
+        let (mut most, mut at) = (0, (0, 0));
+        for y in ys.clone() {
+            for x in xs.clone() {
+                let (a, b) = (px(&rest, x, y), px(&hover, x, y));
+                let d = (0..3).map(|c| (a[c] - b[c]).abs()).max().unwrap();
+                if d > most {
+                    (most, at) = (d, (x, y));
+                }
             }
         }
+        assert!(most > 40, "{name}: nothing under the link changed with the pointer on it (largest change {most})");
+        let seen = px(&hover, at.0, at.1);
+        assert!(
+            (0..3).all(|c| (seen[c] - ink[c]).abs() <= 40),
+            "{name}: the link under the pointer changed to {seen:?} at {at:?}, not the reply's ink {ink:?}"
+        );
+        let page = px(&rest, at.0, at.1 + 4);
+        let blend: Vec<i32> = (0..3).map(|c| page[c] + (ink[c] - page[c]) * 45 / 100).collect();
+        let resting = px(&rest, at.0, at.1);
+        assert!(
+            (0..3).all(|c| (resting[c] - blend[c]).abs() <= 24),
+            "{name}: the resting underline is {resting:?} at {at:?}, not the ink at 45% over the page ({blend:?})"
+        );
     }
-    assert!(most > 40, "nothing under the link changed with the pointer on it (largest change {most})");
-    let seen = px(&hover, at.0, at.1);
-    assert!(
-        (0..3).all(|c| (seen[c] - ink[c]).abs() <= 40),
-        "the link under the pointer changed to {seen:?} at {at:?}, not the reply's ink {ink:?}"
-    );
-    // At rest the same underline is the ink at 45% over the page beside it (shell.css:16484 `.lc-link`).
-    let page = px(&rest, at.0, at.1 + 4);
-    let blend: Vec<i32> = (0..3).map(|c| page[c] + (ink[c] - page[c]) * 45 / 100).collect();
-    let resting = px(&rest, at.0, at.1);
-    assert!(
-        (0..3).all(|c| (resting[c] - blend[c]).abs() <= 24),
-        "the resting underline is {resting:?} at {at:?}, not the ink at 45% over the page ({blend:?})"
-    );
 }
