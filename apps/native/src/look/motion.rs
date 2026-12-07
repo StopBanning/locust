@@ -27,6 +27,12 @@ pub const CLOUD_TASK_BREATH_DELAY_SECONDS: f64 = 0.0;
 pub const CLOUD_TASK_BREATH_SECONDS: f64 = 1.8;
 /// tokens.css:586 (--lc-motion-hover).
 pub const CLOUD_TURN_CONTROL_HOVER_SECONDS: f32 = 0.14;
+/// Big Brother M4 (2026-12-07): the command palette's height follows its list over about 120 ms while its top stays
+/// put. Electron's `.lc-palette` (shell.css:13285-13294) and `.lc-palette__list` (13333-13337) set no transition, so
+/// this time is Big Brother's.
+pub const COMMAND_PALETTE_HEIGHT_SECONDS: f32 = 0.12;
+/// tokens.css:770 (--lc-ease-out), the curve the palette already rises in on (shell.css:13293, `lcDialogIn`).
+pub const COMMAND_PALETTE_HEIGHT_EASE: rune::Easing = rune::Easing::cubic(0.22, 0.8, 0.24, 1.0);
 pub const COMPARE_COPY_RECEIPT_HOLD: std::time::Duration = std::time::Duration::from_millis(1_600);
 pub const CONNECTOR_DISCLOSURE_SECONDS: f32 = 0.12;
 /// tokens.css:586 (--lc-motion-hover).
