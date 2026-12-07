@@ -4217,15 +4217,11 @@ pub(crate) const SCENES: &[(&str, fn(&mut State))] = &[
 ];
 
 /// A build without the tooling (the one that ships) refuses `--scene` (refuse_tooling), so it needs no named scene. These
-/// few stay only because their scene functions live in files other work holds this round (browser_panel.rs,
-/// terminal_panel.rs, settings_panel.rs, home_panel.rs, keyboard_sheet.rs), which have not yet put them behind the
-/// feature; each leaves this table when its file does, and then the table is empty.
+/// few stay only because their scene functions live in files other work holds this round (settings_panel.rs,
+/// home_panel.rs, keyboard_sheet.rs), which have not yet put them behind the feature; each leaves this table when its
+/// file does, and then the table is empty.
 #[cfg(not(any(test, feature = "tooling")))]
 pub(crate) const SCENES: &[(&str, fn(&mut State))] = &[
-    ("browser", browser_panel::scene),
-    ("browser-light", browser_panel::light_scene),
-    ("terminal", terminal_panel::scene),
-    ("terminal-light", terminal_panel::light_scene),
     ("settings", settings_panel::scene),
     ("settings-door", settings_panel::door_scene),
     ("settings-carry", settings_panel::carry_settings_scene),

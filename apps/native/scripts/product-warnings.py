@@ -16,13 +16,11 @@ import sys
 LEFT = {
     # Keep-clear (dot job 85 and the Locust chat's lanes): their owners clear these.
     "src/keychain_note.rs": 10,
-    "src/look/stop_beam.rs": 6,
     "src/look/type_.rs": 5,
     "src/look/shape.rs": 3,
     "src/look/controls.rs": 1,
     "src/ui/sidebar.rs": 7,
     "src/ui/settings_panel.rs": 3,
-    "src/ui/terminal_panel.rs": 1,
     "src/ui/reply_actions.rs": 1,
     "src/ui/activity_drawers.rs": 1,
     "src/ui/app_state.rs": 1,
@@ -38,6 +36,8 @@ LEFT = {
 SHORT = re.compile(r"^(?P<path>[^\s:][^:]*):\d+:\d+: warning: (?P<what>.*)$")
 LONG_HEAD = re.compile(r"^warning: (?P<what>.*)$")
 LONG_AT = re.compile(r"^\s*--> (?P<path>[^:]+):\d+:\d+$")
+# Cargo's own tally ("warning: `rune` (lib) generated 2 warnings") names no file.
+TALLY = re.compile(r"^warning: `[^`]+` \(.*\) generated \d+ warnings?")
 
 
 def warnings(lines):
@@ -45,6 +45,9 @@ def warnings(lines):
     pending = None
     for line in lines:
         line = line.rstrip("\n")
+        if line.startswith("error") or TALLY.match(line):
+            pending = None
+            continue
         short = SHORT.match(line)
         if short:
             yield short["path"], short["what"]
@@ -69,9 +72,13 @@ def listed(path):
 
 def main():
     source = open(sys.argv[1], encoding="utf-8", errors="replace") if len(sys.argv) > 1 else sys.stdin
+    lines = source.readlines()
+    if any(line.startswith(("error:", "error[")) for line in lines):
+        print("product-warnings: the build failed, so its warnings are not all known", file=sys.stderr)
+        return 1
     seen = {}
     outside = []
-    for path, what in warnings(source):
+    for path, what in warnings(lines):
         name = listed(path)
         if name is None:
             outside.append(f"{path}: {what}")

@@ -258,6 +258,7 @@ pub(super) fn replay_light_scene(s: &mut State) {
     s.appearance = Some(false);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn composer_base_scene(s: &mut State, light: bool) {
     team_scene(s);
     s.appearance = Some(!light);

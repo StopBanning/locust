@@ -466,13 +466,6 @@ pub(super) fn commands(s: &State, p: &Palette) -> El {
     }
     row().w_full().justify_center().child(out.max_w(s.terminal.command_log_cap.get().unwrap_or(840.0)))
 }
-pub(super) fn mono() -> rune::TextStyle {
-    rune::TextStyle {
-        family: rune::Family::SystemMono,
-        line_height: 16.,
-        ..rune::TextStyle::new(crate::look::type_::TERMINAL_LOG_PX, 400.)
-    }
-}
 /// The words the end of a shell writes into its tab (TerminalPanel.tsx:146).
 pub(super) fn exit_line(code: u32) -> String {
     format!("\r\n[Shell exited: {code}]\r\n")
@@ -921,6 +914,7 @@ fn shell_menu(l: &crate::look::controls::Look, shells: &[Shell]) -> El {
     }
     menu
 }
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn scene(s: &mut State) {
     composer_base_scene(s, false);
     s.terminal.open = true;
@@ -930,6 +924,7 @@ pub(super) fn scene(s: &mut State) {
     seed_command_scene(s);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// Add a completed command without running a process, for the port's picture fixture.
 pub(super) fn seed_command_scene(s: &mut State) {
     s.terminal.commands.push(Entry {
@@ -946,6 +941,7 @@ pub(super) fn seed_command_scene(s: &mut State) {
         carried: false,
     });
 }
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn light_scene(s: &mut State) {
     scene(s);
     s.appearance = Some(false);

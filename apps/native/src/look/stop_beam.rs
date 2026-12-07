@@ -13,6 +13,7 @@ pub const PERIOD_SECS: f64 = crate::look::motion::STOP_BEAM_TURN_SECONDS;
 pub const STEPS: usize = 59;
 /// Step rate: 59 / 1.96 ≈ 30.1 a second, matching `BOT_FRAMES_PER_SECOND`.
 pub const FPS: f32 = STEPS as f32 / PERIOD_SECS as f32;
+#[cfg(test)]
 /// Seconds per step (`1.96 / 59 ≈ 0.03322 s`).
 pub const STEP_SECONDS: f64 = PERIOD_SECS / STEPS as f64;
 /// Outer rim width round the 40×40 Stop disc, matching `home_panel::cover_beam`'s 1.5 px rim.
@@ -27,9 +28,12 @@ pub const SLACK: f32 = 1.0;
 pub const CANVAS_SIZE: f32 = RING_SIZE + 2.0 * SLACK;
 /// Beam intensity (`Composer.tsx`: `<Beam size="sm" strength={1} ...>`).
 pub const STRENGTH: f32 = 1.0;
+#[cfg(test)]
 /// `.lc-stopbeam` per-layer opacity lifts past the package mono default (1.0): stroke 1.8, inner 1.5, bloom 1.5.
 pub const STROKE_OPACITY_LIFT: f32 = 1.8;
+#[cfg(test)]
 pub const INNER_OPACITY_LIFT: f32 = 1.5;
+#[cfg(test)]
 pub const BLOOM_OPACITY_LIFT: f32 = 1.5;
 /// Still step held under reduced motion.
 pub const STILL_STEP: usize = 0;
@@ -97,12 +101,14 @@ pub const fn profile_alpha(turn: f32) -> f32 {
     0.0
 }
 
+#[cfg(test)]
 /// Which of the 59 steps the beam stands on at `seconds` (`steps(59)` / `jump-end`: holds steady across each step).
 pub fn step_index(seconds: f64) -> usize {
     let phase = (seconds / PERIOD_SECS).rem_euclid(1.0);
     ((phase * STEPS as f64).floor() as usize) % STEPS
 }
 
+#[cfg(test)]
 /// Quantized clockwise turn in `[0, 1)` at `seconds` (`step_index(seconds) / 59`).
 pub fn step_turn(seconds: f64) -> f32 {
     step_index(seconds) as f32 / STEPS as f32
