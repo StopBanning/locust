@@ -1,7 +1,7 @@
 //! `El::press_motion`: the press overlay and the press scale land on the down and go back to rest on the curve given,
 //! as CSS's `transition: background 120ms ease` lets an `:active` background out. Without it Rune keeps its own
 //! springs, so nothing that does not ask changes.
-use rune::{Color, Curve, Easing, Env, Runtime, col, el};
+use rune::{col, el, Color, Curve, Easing, Env, Runtime};
 
 const STEP: f64 = 1.0 / 60.0;
 
@@ -120,5 +120,61 @@ fn without_a_release_curve_rune_keeps_its_own() {
     assert!(
         last.0 > 0.0 || (last.1 - 100.0).abs() > 0.01,
         "Rune's own springs, not a 120 ms tween: {last:?}"
+    );
+}
+
+#[test]
+fn a_press_colour_dropped_while_held_leaves_no_press_behind() {
+    // The app takes the press colour away mid-press (the pointer left), then gives it back: the press must not show.
+    #[derive(Clone, Copy)]
+    struct S {
+        colour: bool,
+    }
+    let mut rt = Runtime::new(
+        S { colour: true },
+        |s, _| {
+            let mut button = el()
+                .key("button")
+                .size(100.0, 40.0)
+                .on_press(|_: &mut S| {});
+            if s.colour {
+                button = button
+                    .press(Color::WHITE)
+                    .press_motion(Curve::tween(0.12, Easing::EASE));
+            }
+            col().padding(40.0).child(button)
+        },
+        (300.0, 200.0),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    let press = |rt: &Runtime<S>| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("button"))
+            .unwrap()
+            .press
+    };
+    rt.pointer_move(90.0, 60.0);
+    rt.pointer_down(90.0, 60.0);
+    rt.frame(STEP);
+    assert_eq!(press(&rt), 1.0);
+    rt.update(|s, _| s.colour = false);
+    rt.pointer_move(5.0, 5.0);
+    rt.pointer_up(5.0, 5.0);
+    for _ in 0..30 {
+        rt.frame(STEP);
+    }
+    assert_eq!(
+        press(&rt),
+        0.0,
+        "the press went back to rest without its colour"
+    );
+    rt.update(|s, _| s.colour = true);
+    rt.frame(STEP);
+    assert_eq!(
+        press(&rt),
+        0.0,
+        "and does not show when the colour comes back"
     );
 }

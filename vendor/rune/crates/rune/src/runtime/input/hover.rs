@@ -362,7 +362,10 @@ impl<S: 'static> Runtime<S> {
         for i in 0..self.nodes.len() {
             let n = &self.nodes[i];
             let press_scale = n.handlers.get().and_then(|h| h.press_scale);
-            if !n.vis.hover_track() && n.vis.press.a <= 0.0 && press_scale.is_none() { continue; }
+            // A press track whose colour was dropped while held still goes back to rest here, or it would stay
+            // pressed and show at once when a press colour comes back.
+            let press_left = n.vis.press.a <= 0.0 && self.scene.store().target(n.id, P_PRESS).is_some_and(|t| t > 0.0);
+            if !n.vis.hover_track() && n.vis.press.a <= 0.0 && press_scale.is_none() && !press_left { continue; }
             if self.is_exiting(n.id) { continue; }
             match self.hover_flip(i, captured, alone, &shared) {
                 Some(f) if f.changed => flips.push(f),
@@ -377,7 +380,7 @@ impl<S: 'static> Runtime<S> {
                 Some(_) => {}
                 None => {}
             }
-            if n.vis.press.a <= 0.0 && press_scale.is_none() { continue; }
+            if n.vis.press.a <= 0.0 && press_scale.is_none() && !press_left { continue; }
             let capture_inside = if self.secondary_capture.is_some() {
                 self.pointer.is_some_and(|(x, y)| self.node_contains(i, x, y))
             } else {
