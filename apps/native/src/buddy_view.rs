@@ -5,7 +5,7 @@ use crate::buddy::{self, Choice, Panel, Shown, State, ASK_LINES, CARD_BUTTON_H, 
 use crate::look::bot_stage::{FaceDrawing, LifeAsk, PresenceDot};
 use crate::look::bots::bot_body::lit_bot_placed;
 use crate::look::bots::{draw_bot_face_shape, draw_bot_shape, BotDrawSpec};
-use crate::look::type_;
+use crate::look::{shape, type_};
 use crate::Palette;
 use locust_core::bot_rig::{BotMotionLevel, FaceActivity};
 use locust_core::bot_spec::BotFace;
@@ -31,9 +31,9 @@ pub(crate) fn drawn_ghost() -> Option<(FaceDrawing, bool)> {
 }
 
 /// The bubble's words, as Larynx's pill sets them (14-point medium), the name a step bolder, and Open's label.
-const PILL_WORDS: TextStyle = TextStyle::new(14.0, 500.0);
-const PILL_NAME: TextStyle = TextStyle::new(14.0, 600.0);
-const PILL_OPEN: TextStyle = TextStyle::new(13.0, 600.0);
+const PILL_WORDS: TextStyle = type_::BUDDY_PILL_WORDS;
+const PILL_NAME: TextStyle = type_::BUDDY_PILL_NAME;
+const PILL_OPEN: TextStyle = type_::BUDDY_PILL_OPEN;
 
 /// The setup panel's block of exact lines.
 const MONO: TextStyle = type_::LABEL.family(rune::Family::Named("Geist Mono"));
@@ -158,7 +158,7 @@ fn row_open_button(ink: Color, key: Key) -> El {
         .h(28.0)
         .px(12.0)
         .center_y()
-        .radius(14.0)
+        .radius(shape::BUDDY_ROW_OPEN_CORNER)
         .fill(ink.alpha(0.14))
         .hover(ink.alpha(0.24))
         .child(text("Open").font(type_::LABEL).color(ink))
@@ -172,10 +172,10 @@ fn open_button(p: &Palette, dark: bool, key: Key) -> El {
     let ink = if dark { Color::WHITE } else { p.text };
     row()
         .key("buddy-open")
-        .h(BUBBLE_H - 12.0)
+        .h(BUBBLE_H - shape::BUDDY_OPEN_INSET)
         .px(14.0)
         .center_y()
-        .radius((BUBBLE_H - 12.0) / 2.0)
+        .radius(shape::disc_radius(BUBBLE_H - shape::BUDDY_OPEN_INSET))
         .fill(ink.alpha(0.16))
         .hover(ink.alpha(0.26))
         .child(text("Open").font(PILL_OPEN).color(ink))
@@ -205,7 +205,7 @@ fn bubble(shown: &Shown, p: &Palette, dark: bool) -> El {
         .pr(6.0)
         .gap(10.0)
         .center_y()
-        .radius(BUBBLE_H / 2.0)
+        .radius(shape::disc_radius(BUBBLE_H))
         .system_material(rune::SystemMaterial::Glass)
         .fill(ink.alpha(if dark { 0.10 } else { 0.18 }))
         .border(1.0, Color::WHITE.alpha(if dark { 0.22 } else { 0.5 }))
@@ -216,7 +216,7 @@ fn bubble(shown: &Shown, p: &Palette, dark: bool) -> El {
 }
 
 /// The command's words on the card: monospaced, as Claude Code shows it, so what is allowed is read exactly.
-const ASK_MONO: TextStyle = TextStyle::new(12.5, 450.0).mono();
+const ASK_MONO: TextStyle = type_::BUDDY_ASK_MONO;
 
 /// One of the card's buttons. `strong` is the one that lets Claude go on.
 fn card_button(key: String, label: &str, ink: Color, strong: bool, press: impl Fn(&mut State) + 'static) -> El {
@@ -225,7 +225,7 @@ fn card_button(key: String, label: &str, ink: Color, strong: bool, press: impl F
         .h(CARD_BUTTON_H)
         .px(14.0)
         .center_y()
-        .radius(CARD_BUTTON_H / 2.0)
+        .radius(shape::disc_radius(CARD_BUTTON_H))
         .fill(ink.alpha(if strong { 0.30 } else { 0.12 }))
         .hover(ink.alpha(if strong { 0.40 } else { 0.22 }))
         .child(text(label.to_owned()).font(PILL_OPEN).color(ink).single_line().truncate().shrink().min_w(0.0))
@@ -252,7 +252,7 @@ fn ask_card(shown: &Shown, held: &buddy::Held, p: &Palette, dark: bool) -> El {
         .w(PILL_W)
         .padding(14.0)
         .gap(10.0)
-        .radius(20.0)
+        .radius(shape::BUDDY_CARD_CORNER)
         .system_material(rune::SystemMaterial::Glass)
         .fill(ink.alpha(if dark { 0.10 } else { 0.18 }))
         .border(1.0, Color::WHITE.alpha(if dark { 0.22 } else { 0.5 }))
@@ -261,7 +261,7 @@ fn ask_card(shown: &Shown, held: &buddy::Held, p: &Palette, dark: bool) -> El {
         .child(head);
     match &held.buttons {
         Buttons::Approve => {
-            let what = col().key("buddy-card-what").padding(8.0).radius(8.0).fill(ink.alpha(0.08))
+            let what = col().key("buddy-card-what").padding(8.0).radius(shape::BUDDY_CARD_WHAT_CORNER).fill(ink.alpha(0.08))
                 .child(text(held.what()).font(ASK_MONO).color(ink).max_lines(ASK_LINES).truncate());
             let (deny_key, allow_key) = (key.clone(), key.clone());
             let buttons = row().key("buddy-card-buttons").gap(8.0).justify_end()
@@ -286,11 +286,11 @@ fn ask_card(shown: &Shown, held: &buddy::Held, p: &Palette, dark: bool) -> El {
 }
 
 fn panel(key: &str, p: &Palette) -> El {
-    col().key(key.to_owned()).w(BUBBLE_W).padding(PANEL_PAD).gap(2.0).radius(14.0).fill(p.raised).border(1.0, p.hairline).shadow(4.0, 16.0, Color::BLACK.alpha(0.18)).hit()
+    col().key(key.to_owned()).w(BUBBLE_W).padding(PANEL_PAD).gap(2.0).radius(shape::BUDDY_PANEL_CORNER).fill(p.raised).border(1.0, p.hairline).shadow(4.0, 16.0, Color::BLACK.alpha(0.18)).hit()
 }
 
 /// A list row's session name: the label size, a step bolder.
-const ROW_NAME: TextStyle = TextStyle::new(13.0, 600.0);
+const ROW_NAME: TextStyle = type_::BUDDY_ROW_NAME;
 
 /// The list as the bubble is: liquid glass (Colin, 2 Dec: "This part should be liquid glass").
 fn glass_panel(key: &str, ink: Color, dark: bool) -> El {
@@ -299,7 +299,7 @@ fn glass_panel(key: &str, ink: Color, dark: bool) -> El {
         .w(BUBBLE_W)
         .padding(PANEL_PAD)
         .gap(2.0)
-        .radius(18.0)
+        .radius(shape::BUDDY_GLASS_PANEL_CORNER)
         .system_material(rune::SystemMaterial::Glass)
         .fill(ink.alpha(if dark { 0.10 } else { 0.18 }))
         .border(1.0, Color::WHITE.alpha(if dark { 0.22 } else { 0.5 }))
@@ -316,7 +316,7 @@ fn list(s: &State, p: &Palette, dark: bool) -> El {
     }
     // The chat's own title (the Claude app's), so two sessions in one folder read apart; then what it is doing, quieter.
     for session in sessions {
-        let dot = el().size(8.0, 8.0).radius(4.0).fill(state_colour(session.state));
+        let dot = el().size(shape::BUDDY_STATE_DOT, shape::BUDDY_STATE_DOT).radius(shape::disc_radius(shape::BUDDY_STATE_DOT)).fill(state_colour(session.state));
         let words = row().gap(6.0).center_y().grow(1.0).shrink().min_w(0.0)
             .child(text(buddy::session_name(s, session)).font(ROW_NAME).color(ink).single_line().truncate().shrink().min_w(0.0))
             .child(text(row_state(session)).font(type_::LABEL).color(ink.alpha(0.62)).single_line().truncate().shrink().min_w(0.0));
@@ -333,7 +333,7 @@ fn list(s: &State, p: &Palette, dark: bool) -> El {
         .h(ROW_H)
         .px(8.0)
         .center_y()
-        .radius(8.0)
+        .radius(shape::BUDDY_SETUP_ROW_CORNER)
         .hover(ink.alpha(0.12))
         .child(text(setup_label).font(type_::LABEL).color(ink.alpha(0.72)))
         .on_press(buddy::setup_pressed);
@@ -341,7 +341,7 @@ fn list(s: &State, p: &Palette, dark: bool) -> El {
 }
 
 fn plain_button(p: &Palette, key: &str, label: &str) -> El {
-    row().key(key.to_owned()).h(28.0).px(12.0).center_y().radius(8.0).fill(p.selected).hover(p.hairline).child(text(label.to_owned()).font(type_::LABEL).color(p.text))
+    row().key(key.to_owned()).h(28.0).px(12.0).center_y().radius(shape::BUDDY_PLAIN_BUTTON_CORNER).fill(p.selected).hover(p.hairline).child(text(label.to_owned()).font(type_::LABEL).color(p.text))
 }
 
 /// The setup panel: exactly what would be added, where, and the one press that adds it. Mouse only; the overlay takes no
