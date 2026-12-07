@@ -88,7 +88,9 @@ pub(crate) fn segmented_choice_in_family(l: &Look, key: &str, words: &str, check
     } else {
         choice = choice.hover(l.c("hover-surface"));
     }
-    choice
+    // M1 and M2: a segment's fade, and the press it takes from `.lc-button:active` (look::press).
+    let choice = crate::look::press::hover_fade(choice, crate::look::press::Fade::SEGMENT);
+    crate::look::press::pressed_scale(choice, crate::look::motion::SEGMENT_PRESS_SCALE)
 }
 
 /// .lc-control and .lc-control--boxed (shell.css:9095–9156).
