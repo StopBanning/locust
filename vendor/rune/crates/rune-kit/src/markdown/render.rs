@@ -621,12 +621,23 @@ impl Renderer {
                         c = c.child(self.task_item((k, n), indent, item, imap, marker_offset, checked));
                         continue;
                     }
-                    let marker = match start {
-                        Some(n) => format!("{}.", n + k as u64),
-                        None => "•".into(),
+                    let marker = match (start, s.bullet_dot) {
+                        // Locust patch: a round dot (`list_bullet_dot`), its bottom `lift` above the item's first baseline.
+                        (None, Some([d, lift])) => {
+                            let base = rune::text::ink("H", item_font).map_or(item_font.line_px() * 0.78, |i| i.bounds[1] + i.bounds[3]);
+                            let dot = el().key("bullet").w(d).h(d).radius(d / 2.0).fill(s.muted);
+                            let m = row().w(indent).pt((base - lift - d).max(0.0)).child(dot);
+                            if s.list_outside { m.justify_end().pr(space) } else { m.justify_center() }
+                        }
+                        _ => {
+                            let marker = match start {
+                                Some(n) => format!("{}.", n + k as u64),
+                                None => "•".into(),
+                            };
+                            let marker = text(marker).font(marker_font).color(s.muted).exact_lines().w(indent);
+                            if s.list_outside { marker.align(Align::End).pr(space) } else { marker.align(Align::Center) }
+                        }
                     };
-                    let marker = text(marker).font(marker_font).color(s.muted).exact_lines().w(indent);
-                    let marker = if s.list_outside { marker.align(Align::End).pr(space) } else { marker.align(Align::Center) };
                     // The item's place in the list says what its marker shows.
                     c = c.child(
                         row()
