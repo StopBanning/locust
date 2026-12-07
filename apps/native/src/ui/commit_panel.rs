@@ -547,7 +547,12 @@ mod tests {
             .into_iter()
             .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("commit-action-")))
             .collect();
-        buttons.sort_by(|a, b| a.rect[0].total_cmp(&b.rect[0]));
+        // Electron shell.css:23615–23620 wraps the actions. Read row centers first (the
+        // primary is 32px and the others 30px), then left to right on each row.
+        buttons.sort_by(|a, b| {
+            let center = |e: &rune::ElementInfo| e.rect[1] + e.rect[3] * 0.5;
+            center(a).total_cmp(&center(b)).then_with(|| a.rect[0].total_cmp(&b.rect[0]))
+        });
         let words: Vec<_> = buttons.iter().map(|e| (e.role, e.label.clone().unwrap_or_default())).collect();
         assert_eq!(
             words,
