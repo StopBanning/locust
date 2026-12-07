@@ -201,3 +201,48 @@ fn a_press_on_the_way_down_goes_to_the_newest_message_and_the_way_down_goes() {
     rt.frame(1.0 / 60.0);
     assert!(!rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some("jump-to-bottom")), "the way down is gone");
 }
+
+// case: shell.css:10439–10471 — three staggered dots bob up 2px, then rest when the run ends.
+#[test]
+fn the_working_dots_bob_on_real_frames_and_the_finished_button_asks_for_no_more() {
+    let at = SHELL.find("@keyframes lcDots {").unwrap();
+    let block = &SHELL[at..at + SHELL[at..].find("\n}").unwrap()];
+    let lift = length(block.split_once("40% {").unwrap().1.split_once("translateY(").unwrap().1.split_once(')').unwrap().0);
+    for dark in [false, true] {
+        let mut rt = rune::Runtime::new(
+            (State::default(), true, dark),
+            |(_, working, dark), _| col().w_full().h_full().children(view(true, *working, false, &Palette::new(*dark))),
+            (400.0, 300.0),
+            rune::Env::new(dark, 1.0),
+        );
+        rt.frame(0.0);
+        let dots = |rt: &rune::Runtime<(State, bool, bool)>| {
+            let mut dots: Vec<[f32; 4]> = rt.instances.iter()
+                .filter(|i| i.params[1] == rune::render::KIND_RECT && i.rect[2] == 4.0 && i.rect[3] == 4.0)
+                .map(|i| i.rect).collect();
+            dots.sort_by(|a, b| a[0].total_cmp(&b[0]));
+            dots
+        };
+        let y = dots(&rt)[0][1];
+        let period = seconds(css(".lc-dots span", "animation").split_whitespace().nth(1).unwrap());
+        let delay2 = seconds(&css(".lc-dots span:nth-child(2)", "animation-delay"));
+        let delay3 = seconds(&css(".lc-dots span:nth-child(3)", "animation-delay"));
+        let mut elapsed = 0.0_f64;
+        for (i, delay) in [0.0, delay2, delay3].into_iter().enumerate() {
+            let peak = f64::from(period * 0.4 + delay);
+            while elapsed < peak - 1e-6 {
+                let step = (peak - elapsed).min(1.0 / 120.0);
+                rt.frame(step);
+                elapsed += step;
+            }
+            assert_eq!(dots(&rt)[i][1], y + lift, "dot {i} at its peak");
+            assert!(rt.wake_deadline().is_some());
+        }
+        rt.state.1 = false;
+        rt.invalidate();
+        for _ in 0..30 { rt.frame(1.0 / 60.0); }
+        assert!(dots(&rt).is_empty());
+        assert!(rt.wake_deadline().is_none());
+        assert!(!rt.frame(1.0));
+    }
+}
