@@ -192,3 +192,4 @@ Move it on purpose, in its own commit, never alongside a feature.
 5. Use the window for a few minutes: type in the composer (including an accented character), scroll a long thread,
    open a menu, resize the window.
 6. Write the old and new commit and what was checked in the commit message, and update the commit named above.
+- `thread-fonts` (feature, on through the window's `tooling` feature, so in test builds only): a thread that makes its own window measures with that window's fonts and families from then on (`text/measure.rs` `note_fonts`), as a `with_families` guard does for one test. A test process runs many windows on many threads at once, and without it one test's window switched what another measured: the Mac CI job's font race of 7 Dec. App builds are unchanged: every window shares the main thread, and one switch still moves every thread. Tested by `tests/rune_thread_fonts.rs`.
