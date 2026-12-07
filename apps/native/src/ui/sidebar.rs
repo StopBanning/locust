@@ -666,14 +666,21 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
         title = title.child(part.group_opacity(1.0, 0.0));
     }
     let mission = item.clone();
-    let open = move |s: &mut State, tx: &mut Tx| open_sidebar_mission(s, &mission, tx);
+    let open_key = format!("conversation-open-{id}");
+    let keep_open_row = open_key.clone();
+    let open = move |s: &mut State, tx: &mut Tx| {
+        // Sidebar.tsx:549–552,901–912: opening can take the previous, put-away row out of the
+        // list, but does not reveal or centre the one already under the pointer.
+        tx.keep_on_screen(keep_open_row.clone());
+        open_sidebar_mission(s, &mission, tx);
+    };
     let menu_id = id.clone();
     let show_actions = move |s: &mut State, _: &mut Tx| s.org_menu_id = Some(menu_id.clone());
     let row_key = compare.map_or_else(|| format!("recent-{id}"), |compare| format!("sidebar-compare-{}", compare.compare_id));
     let open_from_key = enter_on_conversation_button(open.clone());
     let actions_from_key = show_actions.clone();
     let title = title
-        .key(format!("conversation-open-{id}"))
+        .key(open_key)
         .role("button")
         .label(item.title.clone())
         .focusable(true)
