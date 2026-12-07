@@ -1215,6 +1215,45 @@ fn foot_icon(l: &crate::look::controls::Look, key: String, label: String, icon: 
         .child(crate::look::controls::glyph(l, icon, 13.0, Some(l.c("text-muted"))).group_color(l.c("text-secondary")))
 }
 
+/// ActivityCard.tsx:67 (`readWholeFile`): the words for a changed file this window cannot reach.
+const UNREACHABLE_FILE: &str = "Locust could not reach that file.";
+
+fn refuse_unreachable(s: &mut State, scope: &str) {
+    s.handed_file_refusal = Some((scope.to_owned(), UNREACHABLE_FILE.to_owned()));
+}
+
+/// A files-card row's Open (ActivityCard.tsx:609-622): the file as it is now, in the panel beside the conversation.
+fn foot_open(guard: &FilesPress, path: &str, scope: &str) -> impl Fn(&mut State) + Clone + 'static {
+    let (epoch, path, root, scope) = (guard.clone(), path.to_owned(), guard.workspace.clone(), scope.to_owned());
+    move |s: &mut State| {
+        if !epoch.row_current(s) { return; }
+        let reached = root.as_deref().and_then(|root| {
+            let file = foot_file(root, &path)?;
+            let in_folder = file.strip_prefix(Path::new(root).canonicalize().ok()?).ok()?.to_string_lossy().into_owned();
+            Some((root.to_owned(), in_folder))
+        });
+        let Some((root, in_folder)) = reached else { return refuse_unreachable(s, &scope) };
+        let target = super::reply_actions::FileTarget { path: in_folder, start: 0, end: 0 };
+        if selected_conversation(s).and_then(|(t, _)| t.folder.as_deref()) == Some(root.as_str()) {
+            super::reply_actions::open_file(s, target);
+        } else {
+            let body = super::reply_actions::read_file(Path::new(&root), &target);
+            s.file_view = Some((target, body));
+            s.viewer_image_view = None;
+        }
+    }
+}
+
+/// A files-card row's Show in the file manager (ActivityCard.tsx:636-646).
+fn foot_reveal(guard: &FilesPress, path: &str, scope: &str) -> impl Fn(&mut State) + Clone + 'static {
+    let (epoch, path, root, scope) = (guard.clone(), path.to_owned(), guard.workspace.clone(), scope.to_owned());
+    move |s: &mut State| {
+        if !epoch.row_current(s) { return; }
+        let Some(file) = root.as_deref().and_then(|root| foot_file(root, &path)) else { return refuse_unreachable(s, &scope) };
+        s.handed_file_refusal = reveal_finished_file(&file).err().map(|err| (scope.clone(), err));
+    }
+}
+
 fn finished_file_row(
     entry: &locust_core::activity_entries::FileEntry,
     default: Option<&str>,
@@ -1266,34 +1305,19 @@ fn finished_file_row(
     }
     expand = expand.child(files_chevron(&l, open, &key));
     let mut heading = row().key(format!("{key}/line")).w_full().center_y().hover(l.c("hover-surface")).child(expand);
-    if let Some(root) = guard.workspace.as_ref() {
+    // ActivityCard.tsx:609-646: Open, Copy and Show on every counted file, whatever the window knows of the folder; a
+    // file it cannot reach is refused in words (ActivityCard.tsx:67 `readWholeFile`), never a press that does nothing.
+    heading = heading.child(foot_icon(&l, format!("{key}/view"), format!("Open {shown}"), &icons::MAXIMIZE)
+        .on_press(foot_open(guard, path, &key)));
+    if entry.file.status != "DELETED" {
         let epoch = guard.clone();
         let path = path.to_owned();
-        let root = root.clone();
-        heading = heading.child(foot_icon(&l, format!("{key}/view"), format!("Open {shown}"), &icons::MAXIMIZE)
-            .on_press(move |s: &mut State| {
-                if !epoch.row_current(s) { return; }
-                let Some(file) = foot_file(&root, &path) else { return };
-                let Ok(canonical_root) = Path::new(&root).canonicalize() else { return };
-                let Ok(in_folder) = file.strip_prefix(canonical_root) else { return };
-                let target = super::reply_actions::FileTarget { path: in_folder.to_string_lossy().into_owned(), start: 0, end: 0 };
-                if selected_conversation(s).and_then(|(t, _)| t.folder.as_deref()) == Some(root.as_str()) {
-                    super::reply_actions::open_file(s, target);
-                } else {
-                    let body = super::reply_actions::read_file(Path::new(&root), &target);
-                    s.file_view = Some((target, body));
-                    s.viewer_image_view = None;
-                }
-            }));
-    }
-    if entry.file.status != "DELETED" && let Some(root) = guard.workspace.as_ref() {
-        let epoch = guard.clone();
-        let path = path.to_owned();
-        let root = root.clone();
+        let root = guard.workspace.clone();
+        let scope = key.clone();
         heading = heading.child(foot_icon(&l, format!("{key}/copy"), format!("Copy {shown}"), &icons::COPY)
             .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                 if !epoch.row_current(s) { return; }
-                let Some(file) = foot_file(&root, &path) else { return };
+                let Some(file) = root.as_deref().and_then(|root| foot_file(root, &path)) else { return refuse_unreachable(s, &scope) };
                 match locust_core::text_files::read_for_copy(&path, &file) {
                     Ok(words) => super::reply_actions::request_copy(tx, words),
                     Err(why) => {
@@ -1303,19 +1327,8 @@ fn finished_file_row(
                 }
             }));
     }
-    if let Some(root) = guard.workspace.as_ref() {
-        let epoch = guard.clone();
-        let path = path.to_owned();
-        let root = root.clone();
-        let scope = key.clone();
-        heading = heading.child(foot_icon(&l, format!("{key}/reveal"),
-            format!("Show {shown} in the file manager"), &icons::FOLDER).mr(l.t.px("space-4"))
-            .on_press(move |s: &mut State| {
-                if !epoch.row_current(s) { return; }
-                let Some(file) = foot_file(&root, &path) else { return };
-                s.handed_file_refusal = reveal_finished_file(&file).err().map(|err| (scope.clone(), err));
-            }));
-    }
+    heading = heading.child(foot_icon(&l, format!("{key}/reveal"), format!("Show {shown} in the file manager"), &icons::FOLDER)
+        .mr(l.t.px("space-4")).on_press(foot_reveal(guard, path, &key)));
     let mut card = col().w_full().child(heading);
     if open {
         // Same document and diff paths as the steps drawer, including Duet's DocPreview unchanged.
@@ -1354,7 +1367,9 @@ fn finished_unreported_row(item: &ledger::Item, path: &str, workspace: Option<&s
     let mut line = row().w_full().center_y().gap(l.t.px("space-5")).px(l.t.px("space-5")).py(l.t.px("space-4"))
         .child(crate::look::controls::glyph(&l, &crate::look::icons::FILE, 14.0, Some(l.c("text-muted"))))
         .child(text(shown).font(style).color(l.c("text-secondary")).help(path.to_owned()).shrink().truncate());
-    if !name.is_empty() {
+    // missionView.ts:556 (`tool: detail.tool === detail.name ? undefined : detail.tool`), ActivityCard.tsx:970: a call
+    // that named no file is its name alone, not its name and the same word again.
+    if !name.is_empty() && name != path {
         line = line.child(text(locust_core::activity_entries::file_tool_word(name).to_owned()).font(style).color(l.c("text-muted")));
     }
     line.child(text(outcome).font(style).color(l.c(ink)).shrink().truncate())
@@ -2235,3 +2250,7 @@ mod doc_preview_port_tests;
 #[cfg(test)]
 #[path = "disclosure_opens_inside_its_rect_tests.rs"]
 mod disclosure_opens_inside_its_rect_tests;
+
+#[cfg(test)]
+#[path = "files_card_rows_tests.rs"]
+mod files_card_rows_tests;

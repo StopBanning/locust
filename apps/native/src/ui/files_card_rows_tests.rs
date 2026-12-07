@@ -1,0 +1,101 @@
+//! The "Edited N files" card as Electron draws it (Colin's asks 45 and 40, 6 Dec), over scenes.rs `thread_files_turn`.
+//! Electron at 3f8b2e0b2 is the spec: ActivityCard.tsx (files variant) and shell.css.
+use super::*;
+use rune::{ElementInfo, FontSmoothing, Runtime};
+
+fn draw(s: State) -> Runtime<State> {
+    let mut fonts = rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono"));
+    fonts.set_font_smoothing(FontSmoothing::Off);
+    let mut rt = Runtime::with_text(s,
+        |s, _| crate::messages::message_column(&s.ledger.as_ref().unwrap().items, "Codec", &Palette::new(true), s),
+        (740.0, 1500.0), rune::Env::new(true, 1.0), fonts);
+    rt.frame(0.0);
+    rt.frame(0.02);
+    rt
+}
+
+fn scene(seen: bool) -> State {
+    let mut s = State::default();
+    crate::scenes::thread_files_turn(&mut s, seen);
+    s
+}
+
+fn shown(rt: &Runtime<State>) -> Vec<ElementInfo> {
+    rt.elements().into_iter().filter(|e| !e.exiting).collect()
+}
+
+fn said(rt: &Runtime<State>, words: &str) -> ElementInfo {
+    shown(rt).into_iter().find(|e| e.text.as_deref() == Some(words)).unwrap_or_else(|| panic!("{words:?} on the card"))
+}
+
+fn button(rt: &Runtime<State>, label: &str) -> Option<ElementInfo> {
+    shown(rt).into_iter().find(|e| e.role == "button" && e.label.as_deref() == Some(label))
+}
+
+fn press(rt: &mut Runtime<State>, e: &ElementInfo) {
+    let [x, y, w, h] = e.rect;
+    rt.pointer_down(x + w / 2.0, y + h / 2.0);
+    rt.pointer_up(x + w / 2.0, y + h / 2.0);
+    rt.frame(0.04);
+    rt.frame(0.20);
+}
+
+// missionView.ts:364-560 `activityEntries` keeps the turn's order and :599-639 `netFileEntries` only filters it;
+// ActivityCard.tsx:566 draws the list as it comes. The two calls that named no file came first, so they are drawn first.
+#[test]
+fn the_card_lists_its_rows_in_the_order_the_turn_made_them() {
+    let rt = draw(scene(false));
+    let tops: Vec<f32> = ["edit_file", "write_file", "receipt.ts", "plan.md", "rows.ts"].iter().map(|w| said(&rt, w).rect[1]).collect();
+    assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "{tops:?}");
+}
+
+// ActivityCard.tsx:609-646: every counted file row has Open, Copy and Show at its right edge whatever the folder; only a
+// turn whose files are elsewhere (FilesElsewhere, a cloud turn) withholds them. This window knows no folder for it.
+#[test]
+fn every_counted_file_has_open_copy_and_show_at_its_right_edge_without_a_known_folder() {
+    let rt = draw(scene(false));
+    for (name, path) in [("receipt.ts", "src/receipt.ts"), ("plan.md", "notes/plan.md"), ("rows.ts", "src/rows.ts")] {
+        let row = said(&rt, name);
+        let labels = [format!("Open {path}"), format!("Copy {path}"), format!("Show {path} in the file manager")];
+        let found: Vec<ElementInfo> = labels.iter().map(|l| button(&rt, l).unwrap_or_else(|| panic!("{l} on its row"))).collect();
+        for b in &found {
+            assert_eq!([b.rect[2], b.rect[3]], [26.0, 26.0], "shell.css:2168-2184, 26 by 26");
+            assert!(b.rect[1] <= row.rect[1] + row.rect[3] && row.rect[1] <= b.rect[1] + b.rect[3], "{name}: on the row's line");
+            assert!(b.rect[0] > row.rect[0]);
+        }
+        assert!(found[0].rect[0] < found[1].rect[0] && found[1].rect[0] < found[2].rect[0], "Open, Copy, Show in that order");
+    }
+}
+
+// ActivityCard.tsx:67 `readWholeFile`: a file Locust cannot reach is refused in words, never a press that does nothing.
+#[test]
+fn a_press_on_a_file_locust_cannot_reach_says_so_in_words() {
+    let mut rt = draw(scene(false));
+    let copy = button(&rt, "Copy src/receipt.ts").expect("Copy on the row");
+    press(&mut rt, &copy);
+    assert!(shown(&rt).iter().any(|e| e.text.as_deref() == Some("Locust could not reach that file.")));
+}
+
+// missionView.ts:556 `tool: detail.tool === detail.name ? undefined : detail.tool` and ActivityCard.tsx:970: a call that
+// named no file reads as its name alone, not its name and then the same word again.
+#[test]
+fn a_call_that_named_no_file_reads_its_name_once() {
+    let rt = draw(scene(false));
+    for name in ["edit_file", "write_file"] {
+        assert_eq!(shown(&rt).iter().filter(|e| e.text.as_deref() == Some(name)).count(), 1, "{name}");
+    }
+}
+
+// Invisible to the suite: run alone with LOCUST_FILES_CARD_REVIEW=<folder> to write the scenes' pictures, dark and light.
+#[test]
+fn render_files_card_for_review() {
+    let Some(path) = std::env::var_os("LOCUST_FILES_CARD_REVIEW") else { return };
+    let dir = std::path::PathBuf::from(path);
+    const SCENES: &[(&str, fn(&mut State))] = &[
+        ("thread-files", crate::scenes::thread_files_scene),
+        ("thread-files-light", crate::scenes::thread_files_light_scene),
+    ];
+    let name = std::env::var("LOCUST_FILES_CARD_SCENE").unwrap_or_else(|_| "thread-files".into());
+    crate::picture_render(SCENES, vec!["--scene".into(), name.clone(),
+        "--snap".into(), dir.join(format!("{name}.png")).to_string_lossy().into_owned(), "--at".into(), "2".into(), "--scale".into(), "1".into()]);
+}

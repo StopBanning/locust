@@ -1865,6 +1865,92 @@ pub(super) fn thread_end_light_scene(s: &mut State) {
     s.appearance = Some(false);
 }
 
+/// The words of the `thread-files` scenes' turn (scripts/electron-refs.mjs TURNS.files).
+pub(super) const THREAD_FILES_PROMPT: &str = "Tidy the receipt module and write down the plan.";
+
+/// A finished turn whose files card Colin compared beside Electron (ask 45, 6 Dec): two edit calls that named no file,
+/// then three counted files, in that order, and no folder known to the window. Electron lists the rows as recorded
+/// (missionView.ts:364 `activityEntries`, :599 `netFileEntries`) and gives each counted file Open, Copy and Show
+/// (ActivityCard.tsx:609-646). `seen`: the turn ends with a file the host saw change and could not diff (ask 40, the
+/// "changed · seen on disk" row, ActivityCard.tsx:906-943).
+pub(super) fn thread_files_turn(s: &mut State, seen: bool) {
+    ledger_scene(s, false, false);
+    s.teammates[0].runtime = Some("claude".into());
+    s.teammates[0].model = Some("sonnet".into());
+    s.teammates[0].folder = None;
+    seed_picture_agents(s);
+    s.voice = crate::voice_panel::Panel::picture();
+    let patch = |path: &str, added: bool| {
+        let text = if added {
+            format!("diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,2 @@\n+plan\n+steps\n")
+        } else {
+            format!("diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-before\n+after\n")
+        };
+        serde_json::json!({"text": text, "truncated": false, "added": if added { 2 } else { 1 }, "removed": if added { 0 } else { 1 }})
+    };
+    let mut rows: Vec<(&str, serde_json::Value)> = vec![("run.started", serde_json::json!({}))];
+    let call = |rows: &mut Vec<(&str, serde_json::Value)>, id: &str, kind: &str, name: &str, path: &str, status: Option<&str>, change: Option<serde_json::Value>| {
+        let mut p = serde_json::json!({"itemId": id, "name": name, "command": path, "toolKind": kind, "phase": "started"});
+        if let Some(status) = status {
+            p["status"] = serde_json::json!(status);
+        }
+        rows.push(("tool.started", p.clone()));
+        p["phase"] = serde_json::json!("completed");
+        if let Some(change) = change {
+            p["patch"] = change;
+        }
+        rows.push(("tool.completed", p));
+    };
+    call(&mut rows, "t1", "file_change", "edit_file", "", None, None);
+    call(&mut rows, "t2", "file_change", "write_file", "", None, None);
+    call(&mut rows, "f1", "file_change", "Edit", "src/receipt.ts", None, Some(patch("src/receipt.ts", false)));
+    call(&mut rows, "f2", "file_change", "Write", "notes/plan.md", None, Some(patch("notes/plan.md", true)));
+    call(&mut rows, "f3", "file_change", "Edit", "src/rows.ts", None, Some(patch("src/rows.ts", false)));
+    rows.push(("message.delta", serde_json::json!({"itemId": "reply-files", "operation": "replace", "text": "The receipt module is tidied and the plan is in notes/plan.md.", "final": true})));
+    rows.push(("run.completed", serde_json::json!({"process": {"exitCode": 0}})));
+    if seen {
+        call(&mut rows, "obs", "observed_edit", "edit", "fixtures/totals.bin", Some("observed on disk"), None);
+    }
+    let mut transcript = ledger::Transcript::default();
+    transcript.apply(
+        rows.into_iter()
+            .enumerate()
+            .map(|(n, (kind, payload))| {
+                let at = if matches!(kind, "message.delta" | "run.completed") { "2026-12-06T21:04:12Z" } else { "2026-12-06T21:00:00Z" };
+                serde_json::json!({"event": {"id": format!("evt_files_{n}"), "missionId": "synthetic-ledger", "runId": "run_files", "sequence": n + 1, "type": kind, "occurredAt": at, "sourceAdapter": "claude", "payload": payload}})
+            })
+            .collect(),
+    );
+    if let Some(pane) = s.ledger.as_mut() {
+        pane.header.runtime = Some("claude".into());
+        pane.header.folder = None;
+        pane.header.model = Some("sonnet".into());
+        pane.items = vec![ledger::Item::User(THREAD_FILES_PROMPT.into())];
+        pane.items.extend(transcript.items);
+        pane.snapshot.items = pane.items.clone();
+        pane.snapshot.running = false;
+        pane.snapshot.turn_metas = vec![ledger::Metadata {
+            mission_id: "synthetic-ledger".into(), prompt: THREAD_FILES_PROMPT.into(), runtime: "claude".into(),
+            model: "sonnet".into(), created_at: "2026-12-06T21:00:00Z".into(), ..Default::default()
+        }];
+        pane.snapshot.started_label = Some("Dec 6, 4:00 PM".into());
+        pane.after_tip = None;
+    }
+    s.home.folder_path = None;
+    s.flight = None;
+    s.ledger_restored = true;
+    list_restored_picture_turn(s);
+}
+
+pub(super) fn thread_files_scene(s: &mut State) {
+    thread_files_turn(s, false);
+}
+
+pub(super) fn thread_files_light_scene(s: &mut State) {
+    thread_files_turn(s, false);
+    s.appearance = Some(false);
+}
+
 /// The words of the `thread-failed` scene's turn: a step of two commands, one of them failing, then a lone command that
 /// fails with a description. scripts/electron-refs.mjs's `failed` turn carries the same events.
 pub(super) const THREAD_FAILED_PROMPT: &str = "Run the tests and the build.";
