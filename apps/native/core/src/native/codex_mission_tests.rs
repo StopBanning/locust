@@ -667,6 +667,10 @@ fn a_plan_run_is_told_to_plan_last_and_only_where_the_sandbox_refuses_writes() {
     let t = Temp::new();
     wren_and_atlas(&t);
     let _hook = hooks::install(t.store(), codex_commands_hook(&t));
+    // Colin's ask 50: a Codex Plan run is now Codex's own plan mode, untold to plan; today's brief is what an app server
+    // that refuses `collaborationMode` is sent instead, so that is the server this test plans against.
+    fs::create_dir_all(t.0.join("work")).unwrap();
+    fs::write(t.0.join("work/commands-reply.json"), json!({"refuse_field": "collaborationMode"}).to_string()).unwrap();
     let planned = wren_ran(&t, "plan", "Add retries to the fetch helper.");
     assert_eq!(header(&path_of(&t, &planned))["sandbox"], "read-only");
     assert_eq!(thread_request(&t)["params"]["sandbox"], "read-only");
