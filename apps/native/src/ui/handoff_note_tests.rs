@@ -67,3 +67,41 @@ fn the_thread_keeps_the_reason_and_the_exact_unfinished_action_note() {
         "Nothing left half-done.",
     ]);
 }
+
+// case: Thread.tsx:1737,1813 — a turn with a recorded runtime switch has a seam before its words.
+#[test]
+fn a_runtime_switch_from_turn_metadata_draws_one_seam_before_the_next_prompt() {
+    let mut s = State::default();
+    s.demo = true;
+    let recorded = |id: &str, runtime: &str| ledger::Metadata {
+        mission_id: id.into(),
+        runtime: runtime.into(),
+        model: "account-default".into(),
+        ..Default::default()
+    };
+    let first = recorded("before", "codex");
+    let mut second = recorded("after", "claude");
+    second.continues_reason = Some("route-switch".into());
+    let items = vec![
+        ledger::Item::User("Read the README.".into()),
+        ledger::Item::Assistant { item_id: "first-answer".into(), text: "I read it.".into(), r#final: true },
+        ledger::Item::User("Check the tests too.".into()),
+    ];
+    s.ledger = Some(LedgerPane {
+        cold_tip: None,
+        header: Teammate { id: "wren".into(), name: "Wren".into(), role: "Code".into(), runtime: None,
+            model: None, account: None, busy: false, runs_in: "ask".into(), folder: None },
+        conversation: Conversation { conversation_id: Some("before".into()), turns: vec![] },
+        items: items.clone(), dir: Default::default(), worker: None, due: 0.0, loading: false,
+        after_tip: None, after_tip_deadline: None, backoff: 0.0,
+        snapshot: ledger::Snapshot { turn_metas: vec![first, second], tip: "after".into(), ..Default::default() },
+    });
+    let mut rt = rune::Runtime::new(s, |s, _| message_column(&s.ledger.as_ref().unwrap().items, "Wren", &Palette::new(true), s),
+        (820.0, 600.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    let elements = rt.elements();
+    let seams: Vec<_> = elements.iter().filter(|el| el.label.as_deref() == Some("Handed off from Codex to Claude Code")).collect();
+    assert_eq!(seams.len(), 1, "the recorded switch has exactly one divider");
+    let next = elements.iter().find(|el| el.text.as_deref() == Some("Check the tests too.")).expect("the next prompt");
+    assert!(seams[0].rect[1] < next.rect[1], "the handoff precedes the turn it explains");
+}

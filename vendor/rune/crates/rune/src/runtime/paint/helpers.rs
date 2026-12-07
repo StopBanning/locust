@@ -220,7 +220,7 @@ pub(super) fn input_caret(n: &Node, r: [f32; 4], scale: f32, s: f32, gliding: bo
 
 /// Whether `looping`'s sampled value multiplies the element's opacity.
 pub(super) fn fades(looping: Option<rune_motion::LoopSpec>) -> bool {
-    matches!(looping.map(|l| l.kind), Some(rune_motion::LoopKind::Opacity { .. } | rune_motion::LoopKind::OpacityCycle(_) | rune_motion::LoopKind::Sequence(_)))
+    matches!(looping.map(|l| l.kind), Some(rune_motion::LoopKind::Opacity { .. } | rune_motion::LoopKind::OpacityCycle(_) | rune_motion::LoopKind::ShiftedCycle { .. } | rune_motion::LoopKind::Sequence(_)))
 }
 
 /// How many separate things node `n` paints itself (fill, border, gradient, shape, image,

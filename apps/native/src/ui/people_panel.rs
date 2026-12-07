@@ -29,6 +29,7 @@ pub(super) struct Panel {
     /// confirmClear), asking before it forgets.
     pub confirming_clear: Option<&'static str>,
     pub error: String,
+    memory_error: Option<String>,
     /// The edit form is open (a teammate's pencil, or New teammate); closed, the Team screen is the cards alone.
     pub form_open: bool,
     /// The teammate whose remove button was pressed once, asking before it removes (Electron's armed confirm).
@@ -109,6 +110,7 @@ pub(super) fn open_memory(s: &mut State) {
     open(s);
     s.people_panel.tab = 1;
     s.people_panel.memory_tab = true;
+    s.people_panel.memory_error = None;
 }
 
 pub(super) fn open_new(s: &mut State) {
@@ -640,7 +642,14 @@ fn action(s: &mut State, id: &str, action: &str) {
         .and_then(|store| {
             people::change_memory(store, id, action, Some(&s.people_panel.memory.text))
         });
-    done(s, result);
+    memory_done(s, result);
+}
+/// MemoryScreen.tsx:124–129: the last declined memory operation belongs to Memory, not Team's dialog.
+fn memory_done(s: &mut State, result: Result<(), String>) {
+    s.people_panel.memory_error = result.as_ref().err().cloned();
+    if result.is_ok() {
+        done(s, result);
+    }
 }
 /// A button of the team screen: one the keyboard reaches (Tab, then Space), so a dialog it opens can give focus back.
 fn button(label: &str, p: &Palette) -> El {
@@ -2155,7 +2164,7 @@ fn set_memory_mode(s: &mut State, mode: &str) {
         settings.memory_mode = mode.to_owned();
         crate::workspace_settings::save(&store, &settings)
     });
-    done(s, result);
+    memory_done(s, result);
 }
 
 // Electron offers its callback even for an empty roster, so the menu can explain
@@ -2327,6 +2336,13 @@ fn memory_screen_parts(s: &State, p: &Palette) -> (El, El) {
         );
     }
 
+    // MemoryScreen.tsx:124–129,373–381: show a declined memory operation in the scrolling body,
+    // after the dismissible notice and before Waiting for you. The box is absent without a refusal.
+    if let Some(error) = panel.memory_error.as_ref() {
+        out = out.child(text(error.clone()).key("memory-error").font(memory_was(&l))
+            .color(l.c("red-text")).w_full().wrap());
+    }
+
     let row_of = |memory: &Value| memory_row(s, memory, &id_texts, &l);
 
     // What needs an answer, first (MemoryScreen.tsx:391-412): the About-you suggestions, then the proposals.
@@ -2345,7 +2361,7 @@ fn memory_screen_parts(s: &State, p: &Palette) -> (El, El) {
                                 None => Ok(()),
                             },
                         };
-                        done(s, result);
+                        memory_done(s, result);
                     })),
             );
         }
@@ -2384,8 +2400,9 @@ fn memory_screen_parts(s: &State, p: &Palette) -> (El, El) {
                         memory_textarea(&l, &panel.note)
                             .key("about-you")
                             .label("About you")
-                            // `.lc-aboutyou__text` (shell.css:3898-3901): five lines and a half of the box's own size.
-                            .min_h(5.0 * 1.5 * l.t.px("text-control") + 2.0 * l.t.px("space-3"))
+                            // MemoryScreen.tsx:624–629 supplies rows={4}; the later .lc-input:where(textarea)
+                            // wins the equal-specificity min-height rule (shell.css:3898–3901,10838–10844).
+                            .min_h(textarea_rows(4))
                             .placeholder("For example: I read diffs, not long explanations. Keep answers short. Ask before deleting anything.", l.c("text-muted"))
                             .on_edit(|s: &mut State| {
                                 s.people_panel.about_said = None;
@@ -2404,7 +2421,11 @@ fn memory_screen_parts(s: &State, p: &Palette) -> (El, El) {
                                         Ok(()) if text_now.is_empty() => ("Removed. Teammates are no longer given a note about you.".into(), false),
                                         Ok(()) => ("Saved. Every teammate reads this from their next run.".into(), false),
                                     });
-                                    done(s, result);
+                                    // AboutYouCard carries its own refusal under the textarea (MemoryScreen.tsx:608–641),
+                                    // rather than setting the screen's error above Waiting for you.
+                                    if result.is_ok() {
+                                        done(s, result);
+                                    }
                                 }),
                             ),
                     ),
@@ -2538,7 +2559,7 @@ fn memory_screen_parts(s: &State, p: &Palette) -> (El, El) {
                 if result.is_ok() {
                     s.people_panel.memory = TextEdit::default();
                 }
-                done(s, result);
+                memory_done(s, result);
             })),
     );
     out = out.child(card("memory-remember-section").child(heading("Remember something".into())).child(form));
@@ -2570,7 +2591,7 @@ fn memory_screen_parts(s: &State, p: &Palette) -> (El, El) {
                                 return;
                             }
                             let result = s.data.as_ref().ok_or("No native data folder".into()).and_then(|store| people::clear_memories(store, folder.as_deref()).map(|_| ()));
-                            done(s, result);
+                            memory_done(s, result);
                         }))
                         .child(el().grow(1.0))
                         .child(crate::look::controls::ghost_button(&l, "Cancel").key("memory-forget-cancel").on_press(|s: &mut State| s.people_panel.confirming_clear = None)),
@@ -2628,6 +2649,9 @@ fn memory_textarea(l: &crate::look::controls::Look, edit: &TextEdit) -> El {
         .radius(l.t.px("radius-button"))
         .fill(l.c("bg-raised"))
         .border(1.0, l.c("border-card"))
+        // .lc-input:focus-visible (shell.css:10846–10860): a one-point inset edge and a three-point outer glow.
+        .focus_within_ring(1.0, -1.0, l.c("focus-edge"))
+        .focus_within_glow(3.0, l.c("focus-glow"))
         .color(l.c("text-primary"))
 }
 
@@ -2687,6 +2711,8 @@ fn length_left(length: usize, l: &crate::look::controls::Look) -> Option<El> {
 fn segmented(l: &crate::look::controls::Look, name: &str, track_key: &str, key: &str, choices: &[(&'static str, &'static str)], chosen: &str, pick: fn(&mut State, &'static str)) -> El {
     let mut track = row()
         .key(track_key.to_owned())
+        // shell.css:3608–3615: the inline-flex track hugs its choices instead of filling the card.
+        .self_start()
         .role("radiogroup")
         .label(name.to_owned())
         .gap(2.0)
@@ -2750,7 +2776,7 @@ fn suggestion_row(suggestion: &Value, l: &crate::look::controls::Look) -> El {
             let saved = s.people_panel.team["settings"]["aboutYou"].as_str().unwrap_or("").to_owned();
             let text_now = if !add { saved } else if saved.is_empty() { line } else { format!("{saved}\n{line}") };
             let result = s.data.as_ref().ok_or("No native data folder".into()).and_then(|store| people::settings(store, &text_now, Some(rest)));
-            done(s, result);
+            memory_done(s, result);
         }
     };
     memory_card(l, true)
@@ -2864,7 +2890,7 @@ fn memory_row(s: &State, memory: &Value, id_texts: &[(&str, &str)], l: &crate::l
                 .child(text(format!("Was: {previous}")).font(memory_was(l)).color(muted).shrink().min_w(0.0).wrap())
                 .child(link_words(l, format!("memory-put-back-{id}"), "Put it back", memory_was(l)).on_press(move |s: &mut State| {
                     let result = s.data.as_ref().ok_or("No native data folder".into()).and_then(|store| people::change_memory(store, &id_back, "edit", Some(&prev_owned)));
-                    done(s, result);
+                    memory_done(s, result);
                 })),
         );
     }
@@ -2964,7 +2990,7 @@ fn save_memory_edit(s: &mut State) {
     if result.is_ok() {
         s.people_panel.memory_editing = None;
     }
-    done(s, result);
+    memory_done(s, result);
 }
 
 /// MemoryScreen's line under a forgotten memory: who forgot it, the day, and where it applied.
@@ -3695,6 +3721,104 @@ mod memory_proposal_tests {
 
     fn texts(rt: &Runtime<State>) -> Vec<String> {
         rt.elements().into_iter().filter_map(|e| e.text).collect()
+    }
+
+    // case: MemoryScreen.tsx:124–129,373–391, shell.css:11256–11260 — a declined operation sits between the notice and Waiting for you.
+    #[test]
+    fn a_memory_refusal_draws_in_red_before_the_waiting_section() {
+        for dark in [false, true] {
+            let mut proposed = kept("mem_waiting", "Check the tests before committing.");
+            proposed["status"] = json!("proposed");
+            let mut s = memory_window_state(vec![proposed], "ask");
+            s.people_panel.memory_notice = Some("A teammate suggested a memory.".into());
+            s.people_panel.error = "An unrelated Team error.".into();
+            let mut rt = Runtime::new(s, |s, cx| view(s, &Palette::new(cx.system_dark())), (900.0, 1400.0), Env::new(dark, 1.0));
+            rt.frame(0.0);
+            assert!(rt.find("memory-error").is_none());
+            click_memory(&mut rt, "memory-keep-mem_waiting");
+            let elements = rt.elements();
+            let node = |key: &str| {
+                elements.iter().find(|el| el.key.as_deref() == Some(key) && !el.exiting).unwrap()
+            };
+            let error = node("memory-error");
+            let notice = node("memory-notice");
+            let waiting = node("memory-waiting");
+            assert_eq!(error.text.as_deref(), Some("Native data folder could not be determined."));
+            assert_eq!(error.text_color, Some(crate::look::tokens(dark).color("red-text")));
+            assert_eq!(error.parent, notice.parent);
+            assert_eq!(error.parent, waiting.parent);
+            assert!(notice.rect[1] < error.rect[1] && error.rect[1] < waiting.rect[1]);
+        }
+    }
+
+    // case: MemoryScreen.tsx:609–614,637–643 — a declined About you edit stays with the About you form.
+    #[test]
+    fn an_about_you_refusal_does_not_duplicate_itself_above_the_form() {
+        let mut rt = render(Vec::new(), "auto");
+        rt.update(|s, _| s.people_panel.note = field("Some context"));
+        click_memory(&mut rt, "about-you-save");
+        let words = texts(&rt);
+        assert_eq!(words.iter().filter(|w| w.as_str() == "No native data folder").count(), 1);
+        assert!(rt.find("memory-error").is_none());
+        assert!(rt.state.people_panel.error.is_empty(), "a Memory refusal must not leak to Team");
+        let e = rt.elements().into_iter().find(|el| el.key.as_deref() == Some("about-you-status")).unwrap();
+        assert_eq!(e.text.as_deref(), Some("No native data folder"));
+        assert_eq!(e.text_color, Some(crate::look::tokens(true).color("amber-text")));
+    }
+
+    // case: shell.css:10846–10860 — Memory's .lc-input has a soft focused edge and a separate outer glow.
+    #[test]
+    fn the_memory_textarea_paints_its_focus_edge_and_glow() {
+        for dark in [false, true] {
+            let s = memory_window_state(Vec::new(), "auto");
+            let mut rt = Runtime::new(s, |s, cx| view(s, &Palette::new(cx.system_dark())), (900.0, 1400.0), Env::new(dark, 1.0));
+            rt.frame(0.0);
+            click_memory(&mut rt, "about-you");
+            let box_ = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("about-you")).unwrap();
+            assert!(box_.focused);
+            let t = crate::look::tokens(dark);
+            for (token, width, spread) in [("focus-edge", 1.0, 0.0), ("focus-glow", 3.0, 3.0)] {
+                let ink = t.color(token).premul(1.0);
+                let [x, y, w, h] = box_.rect.map(f32::round);
+                let rect = [x - spread, y - spread, w + 2.0 * spread, h + 2.0 * spread];
+                assert!(rt.instances.iter().any(|i| (i.params[0] - width).abs() < 0.01
+                    && i.border.iter().zip(ink).all(|(a, b)| (a - b).abs() < 0.001)
+                    && i.rect.iter().zip(rect).all(|(a, b)| (a - b).abs() < 1.51)), "missing {token}");
+            }
+        }
+    }
+
+    // case: MemoryScreen.tsx:624–629 and shell.css:10838–10844 — About you has four rows.
+    #[test]
+    fn about_you_shows_four_rows_at_the_textarea_rule_height() {
+        let rt = render(Vec::new(), "auto");
+        let field = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("about-you")).unwrap();
+        let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+        let area = css.split_once(".lc-input:where(textarea) {").unwrap().1.split_once('}').unwrap().0;
+        let value = |s: &str| area.split_once(s).unwrap().1.split_once("px").unwrap().0.trim().parse::<f32>().unwrap();
+        let line_height = value("line-height:");
+        let pad = value("padding:");
+        let rule = css.split_once("\n.lc-input {").unwrap().1.split_once('}').unwrap().0;
+        let edge: f32 = rule.split_once("border:").unwrap().1.split_once("px").unwrap().0.trim().parse().unwrap();
+        assert!((field.rect[3] - (4.0 * line_height + 2.0 * (pad + edge))).abs() < 0.5, "{:?}", field.rect);
+    }
+
+    // case: shell.css:3608–3615 — the track uses its choices' intrinsic width.
+    #[test]
+    fn the_memory_mode_track_hugs_its_choices_without_filling_the_card() {
+        let rt = render(Vec::new(), "auto");
+        let els = rt.elements();
+        let bounds = |key| els.iter().find(|e| e.key.as_deref() == Some(key)).unwrap().rect;
+        let card = bounds("memory-mode");
+        let track = bounds("memory-mode-choice");
+        let first = bounds("memory-mode-auto");
+        let last = bounds("memory-mode-off");
+        let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+        let rule = css.split_once("\n.lc-segmented {").unwrap().1.split_once('}').unwrap().0;
+        assert!(rule.contains("display: inline-flex"));
+        let padding: f32 = rule.split_once("padding:").unwrap().1.split_once("px").unwrap().0.trim().parse().unwrap();
+        assert!(track[2] < card[2] && (first[0] - track[0] - padding).abs() < 0.5);
+        assert!((track[0] + track[2] - last[0] - last[2] - padding).abs() < 0.5);
     }
 
     // a-proposed-change-says-what-it-changes.test.tsx

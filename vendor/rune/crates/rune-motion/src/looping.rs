@@ -6,6 +6,8 @@ pub enum LoopKind {
     Opacity { low: f32, high: f32 },
     /// Piecewise-linear, wall-clock opacity with a bounded frame rate.
     OpacityCycle(Cycle),
+    /// An eased cycle with its offset measured in points, not fractions of the box.
+    ShiftedCycle { opacity: Cycle, y: Cycle, easing: Easing },
     /// Finite opacity/scale choreography; holds its last pose at rest.
     Sequence(Sequence),
     Rotation,
@@ -32,6 +34,13 @@ impl LoopSpec {
     }
     pub fn cycle(cycle: Cycle) -> Self {
         Self { period: f64::from(cycle.period), delay: 0.0, kind: LoopKind::OpacityCycle(cycle), max_fps: None }
+    }
+    /// Run an opacity and vertical-offset curve on the same clock, with easing between each pair of stops.
+    pub fn shifted_cycle(opacity: Cycle, y: &'static [(f32, f32)], easing: Easing) -> Self {
+        Self {
+            period: f64::from(opacity.period), delay: f64::from(opacity.period) * f64::from(opacity.phase), max_fps: None,
+            kind: LoopKind::ShiftedCycle { opacity: Cycle { phase: 0.0, ..opacity }, y: Cycle { phase: 0.0, stops: y, still: 0.0, ..opacity }, easing },
+        }
     }
     pub const fn opacity(period: f64, delay: f64, low: f32, high: f32) -> Self {
         Self { period, delay, kind: LoopKind::Opacity { low, high }, max_fps: None }
@@ -129,7 +138,7 @@ impl LoopTrack {
     /// Wall-clock cycles retain their cadence even when animation time is paused.
     pub fn frame_interval(&self) -> Option<f64> {
         match self.spec.kind {
-            LoopKind::OpacityCycle(c) => Some(f64::from(1.0 / c.fps.max(1.0))),
+            LoopKind::OpacityCycle(c) | LoopKind::ShiftedCycle { opacity: c, .. } => Some(f64::from(1.0 / c.fps.max(1.0))),
             _ => self.spec.max_fps.map(|f| f64::from(1.0 / f.max(1.0))),
         }
     }
@@ -142,6 +151,11 @@ impl LoopTrack {
         match self.spec.kind {
             LoopKind::Sequence(_) => self.pose(now, reduced).unwrap().opacity,
             LoopKind::OpacityCycle(c) => if reduced { c.still } else { c.sample(wall) },
+            LoopKind::ShiftedCycle { opacity, easing, .. } => {
+                if reduced { opacity.still }
+                else if now < self.epoch { 1.0 }
+                else { opacity.sample_eased(self.phase(now) * self.spec.period, easing) }
+            }
             LoopKind::Rotation => phase * core::f32::consts::TAU,
             LoopKind::Slide { .. } | LoopKind::SlideEased { .. } => 1.0,
             LoopKind::Opacity { low, high } => {
@@ -149,6 +163,11 @@ impl LoopTrack {
                 low + (high - low) * Easing::EASE_IN_OUT.eval(triangle) * self.amplitude.sample(now)
             }
         }
+    }
+    /// A shifted cycle's offset in points. Reduced motion holds its original position.
+    pub fn shift_y_at(&self, now: f64, reduced: bool) -> Option<f32> {
+        let LoopKind::ShiftedCycle { y, easing, .. } = self.spec.kind else { return None };
+        Some(if reduced || now < self.epoch { y.still } else { y.sample_eased(self.phase(now) * self.spec.period, easing) })
     }
     /// A `Slide`'s offset in fractions of the node's own size.
     pub fn offset(&self, now: f64, reduced: bool) -> Option<[f32; 2]> {
