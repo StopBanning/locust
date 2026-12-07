@@ -1,0 +1,12 @@
+{
+  "session_id": "f22ce08a-5aaf-4c30-9952-f2f62cc24206",
+  "transcript_path": "/Users/someone/.claude/projects/-Users-someone-now-coding/f22ce08a-5aaf-4c30-9952-f2f62cc24206.jsonl",
+  "cwd": "/Users/someone/now-coding",
+  "prompt_id": "5c342a12-2f05-4bfe-87f3-f8c7032eca73",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "StopFailure",
+  "error": "rate_limit",
+  "last_assistant_message": "You've hit your 5-hour limit \u00b7 resets 4am"
+}

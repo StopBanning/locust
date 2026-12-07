@@ -1122,9 +1122,51 @@ pub(crate) struct LitBody {
     pub rgba: Vec<u8>,
     /// The average colour of the body's edge, for the sides a turning head shows.
     pub edge: [f32; 3],
+    /// How far each pixel is from the nearest one with any alpha, in pixels (`clear_reach`), worked out on first use.
+    pub clear: std::sync::OnceLock<Vec<f32>>,
 }
 
+/// The most a chamfer distance overstates the true one.
+pub const CHAMFER_OVER: f32 = 1.09;
+
 impl LitBody {
+    /// Each pixel's distance to the nearest pixel the body covers at all (0 on the body), by a two-pass chamfer. It
+    /// never reads short of the true distance by more than ~8% over (1, √2 steps overstate a diagonal-ish run): a
+    /// caller that skips work by it divides by `CHAMFER_OVER` first.
+    pub fn clear_reach(&self) -> &[f32] {
+        self.clear.get_or_init(|| {
+            let n = self.side;
+            let mut d: Vec<f32> = (0..n * n).map(|i| if self.rgba[i * 4 + 3] > 0 { 0.0 } else { f32::INFINITY }).collect();
+            const D1: f32 = 1.0;
+            const D2: f32 = std::f32::consts::SQRT_2;
+            for y in 0..n {
+                for x in 0..n {
+                    let mut v = d[y * n + x];
+                    if x > 0 { v = v.min(d[y * n + x - 1] + D1); }
+                    if y > 0 {
+                        v = v.min(d[(y - 1) * n + x] + D1);
+                        if x > 0 { v = v.min(d[(y - 1) * n + x - 1] + D2); }
+                        if x + 1 < n { v = v.min(d[(y - 1) * n + x + 1] + D2); }
+                    }
+                    d[y * n + x] = v;
+                }
+            }
+            for y in (0..n).rev() {
+                for x in (0..n).rev() {
+                    let mut v = d[y * n + x];
+                    if x + 1 < n { v = v.min(d[y * n + x + 1] + D1); }
+                    if y + 1 < n {
+                        v = v.min(d[(y + 1) * n + x] + D1);
+                        if x + 1 < n { v = v.min(d[(y + 1) * n + x + 1] + D2); }
+                        if x > 0 { v = v.min(d[(y + 1) * n + x - 1] + D2); }
+                    }
+                    d[y * n + x] = v;
+                }
+            }
+            d
+        })
+    }
+
     /// Body units per pixel.
     pub fn unit(&self) -> f64 {
         FUR_SPAN / self.side as f64
@@ -1194,6 +1236,7 @@ impl Board {
             side: self.side,
             rgba,
             edge,
+            clear: std::sync::OnceLock::new(),
         }
     }
 }

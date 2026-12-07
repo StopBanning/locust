@@ -8,6 +8,11 @@ pub const PET_FRAME_HEIGHT: u32 = 208;
 /// A version 2 sheet is exactly this size, and transparent.
 pub const PET_V2_WIDTH: u32 = PET_COLUMNS * PET_FRAME_WIDTH;
 pub const PET_V2_HEIGHT: u32 = 11 * PET_FRAME_HEIGHT;
+/// A version 2 sheet may also be drawn with in-between frames: the same height, 2 to this many times as wide. Frame
+/// `c` of the 8-wide sheet is then column `c * tweens`, and the columns up to the next one are drawn between the two,
+/// so every movement plays that many drawings for each one at the same speed (Colin, 2 Dec, on a pet stepping 4-8
+/// drawings a movement: "too choppy ... can we fill them in?"). Locust's own reader: Electron and OpenPets read 8 wide.
+pub const PET_TWEENS_MAX: u32 = 4;
 /// How many bytes `webp_size` needs to read.
 pub const WEBP_HEADER_BYTES: usize = 30;
 
@@ -92,7 +97,7 @@ pub fn pet_rows_for(size: WebpSize, version: u8) -> Result<u8, String> {
         return Err("Its sheet has no transparency, so it would be drawn on a box.".into());
     }
     if version == 2 {
-        return if size.width == PET_V2_WIDTH && size.height == PET_V2_HEIGHT {
+        return if size.height == PET_V2_HEIGHT && size.width % PET_V2_WIDTH == 0 && (1..=PET_TWEENS_MAX).contains(&(size.width / PET_V2_WIDTH)) {
             Ok(11)
         } else {
             Err(format!(
@@ -114,6 +119,13 @@ pub fn pet_rows_for(size: WebpSize, version: u8) -> Result<u8, String> {
         return Err("Its frames are too small or too large to be a pet.".into());
     }
     Ok(9)
+}
+
+/// How many drawings a sheet `width` x `height` has for each one of the 8-wide format (`PET_TWEENS_MAX`): 2 to 4 for a
+/// version 2 sheet that many times as wide, otherwise 1.
+pub fn pet_tweens(width: u32, height: u32) -> u8 {
+    let times = width / PET_V2_WIDTH;
+    if height == PET_V2_HEIGHT && width % PET_V2_WIDTH == 0 && (1..=PET_TWEENS_MAX).contains(&times) { times as u8 } else { 1 }
 }
 
 /// What a pet can be doing, by the name of its sheet's row (OpenPets' own names).

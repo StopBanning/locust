@@ -1,0 +1,16 @@
+{
+  "session_id": "76ce2cf0-9b2b-40cb-9fb1-0f03f3f75242",
+  "transcript_path": "/Users/someone/.claude/projects/-Users-someone-now-coding/76ce2cf0-9b2b-40cb-9fb1-0f03f3f75242.jsonl",
+  "cwd": "/Users/someone/now-coding",
+  "scratchpad_dir": "/private/tmp/claude-501/-Users-someone-now-coding/76ce2cf0-9b2b-40cb-9fb1-0f03f3f75242/scratchpad",
+  "prompt_id": "8141714a-8991-47f3-af3b-6293bf0d173f",
+  "permission_mode": "default",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "Stop",
+  "stop_hook_active": false,
+  "last_assistant_message": "I ran `touch made-allow.txt` in `/Users/someone/now-coding`. It completed with no output, so the file should now exist there as an empty file.",
+  "background_tasks": [],
+  "session_crons": []
+}
