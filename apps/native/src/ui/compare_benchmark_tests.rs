@@ -262,3 +262,32 @@ fn benchmark_use_press_saves_the_model_and_keeps_the_existing_mode() {
     assert_eq!(held["instructions"], "Keep these words");
     let _ = std::fs::remove_dir_all(here);
 }
+
+// case: CompareBenchmark.tsx:147, `/-free$/i.test(row.model) && (row.cost?.usd ?? 0) === 0`: a model named -free that
+// did cost something shows its dollars, not "free".
+#[test]
+fn a_free_named_model_that_cost_dollars_shows_them_not_free() {
+    let row = |model: &str, usd: Option<f64>| BenchmarkRow {
+        key: format!("codex:{model}"), runtime: "codex".into(), model: model.into(), effort: None, name: model.into(),
+        runs: 1, scored: 1, score: Some(1), every_point: 1, span_ms: None,
+        cost: usd.map(|usd| locust_core::benchmark::RunCost { usd: Some(usd), ..Default::default() }),
+        checked: 0, check_passed: 0, slot: None,
+    };
+    assert_eq!(cost(&row("model-FREE", None)), "free");
+    assert_eq!(cost(&row("model-free", Some(0.0))), "free");
+    let paid = row("model-free", Some(0.25));
+    assert_ne!(cost(&paid), "free", "dollars reported: the cost cell, not free");
+    assert_eq!(cost(&paid), cost_cell(paid.cost.as_ref(), &paid.model));
+}
+
+// case: App.tsx:5331-5332 (benchmarkOf: `origin.judge === undefined` returns undefined): a comparison with runs
+// again but no judge has no benchmark.
+#[test]
+fn a_comparison_no_judge_scored_has_no_benchmark_even_with_runs_again() {
+    let shown = draw(fixture(true), true);
+    assert!(shown.find("compare-benchmark").is_some(), "judged: the benchmark shows");
+    let mut s = fixture(true);
+    s.compare.compares[0].judge = None;
+    let rt = draw(s, true);
+    assert!(rt.find("compare-benchmark").is_none(), "no judge, no benchmark");
+}
