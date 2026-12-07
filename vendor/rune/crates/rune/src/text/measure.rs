@@ -76,6 +76,25 @@ fn apply_fonts(slot: &mut Option<Fonts>, fonts: &[&'static [u8]], families: (&st
 
 /// Called by every [`TextSystem::new`]; the next measurement uses these fonts.
 pub(super) fn note_fonts(fonts: &[&'static [u8]], families: (&str, &str)) {
+    // `thread-fonts` (Locust's test builds): a thread that makes its own window measures with that window's fonts and
+    // families from then on, as if under a `with_families` guard that lasts as long as the thread. A test process runs
+    // many windows on many threads at once; without this one test's window switched what another test measured with
+    // (7 Dec: the Mac CI job's model chip and picker tests drew 37pt and measured 38pt+). Outside test builds every
+    // window shares the main thread, and one switch still moves every thread.
+    #[cfg(feature = "thread-fonts")]
+    if OVERRIDE.with_borrow(Option::is_none) {
+        let mut own = None;
+        apply_fonts(&mut own, fonts, families);
+        if let Some(f) = own.as_mut() {
+            f.scope = SCOPES.fetch_add(1, Ordering::Relaxed);
+        }
+        OVERRIDE.with_borrow_mut(|o| *o = own);
+        // A thread with no window of its own (a helper a test spawns) still measures with the last window's fonts.
+        if let Ok(mut slot) = FONTS.lock() {
+            apply_fonts(&mut slot, fonts, families);
+        }
+        return;
+    }
     with_state(|slot| apply_fonts(slot, fonts, families));
 }
 

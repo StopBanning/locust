@@ -353,3 +353,84 @@ fn a_late_decision_press_cannot_answer_an_older_ledger_tip() {
     });
     assert!(rt.find("decision-option-1").is_some());
 }
+
+// case: shell.css:1697–1710,9461–9466 — the title and standing align on their first baseline.
+#[test]
+fn the_drawn_decision_header_aligns_title_and_standing_on_the_baseline() {
+    const STYLE: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+    assert!(STYLE.split(".lc-decision__head {").nth(1).unwrap().split('}').next().unwrap()
+        .contains("align-items: baseline"));
+    let standing = decision_standing(&asked());
+    for dark in [true, false] {
+        for smoothing in [rune::FontSmoothing::On, rune::FontSmoothing::Off] {
+            let mut rt = window(asked(), dark);
+            rt.set_font_smoothing(smoothing);
+            rt.frame(0.0);
+            let drawn = rt.elements();
+            let actual_offset = said(&drawn, standing).rect[1] - keyed(&drawn, "decision-title-group").rect[1];
+            let fonts = rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono"));
+            let mut reference = Runtime::with_text(standing, |standing, _| {
+                let title = TextStyle { weight: 600.0, ..type_::said(px("var(--lc-text-body)")) };
+                let meta = type_::said(px("var(--lc-text-mono-caption)")).mono();
+                row().w_full().items_baseline()
+                    .child(row().center_y().key("title").child(el().h(13.0))
+                        .child(text("Wren needs a decision to continue").font(title)))
+                    .child(text(*standing).key("standing").font(meta))
+            }, (800.0, 600.0), Env::new(dark, 1.0), fonts);
+            reference.set_font_smoothing(smoothing);
+            reference.frame(0.0);
+            let expected = reference.elements();
+            close(actual_offset, keyed(&expected, "standing").rect[1] - keyed(&expected, "title").rect[1]);
+        }
+    }
+}
+
+// case: shell.css:1713–1718 — a question uses pretty breaks instead of leaving a word alone on the last line.
+#[test]
+fn a_long_decision_question_uses_the_referees_pretty_paragraph_rule() {
+    const QUESTION: &str = "Do we keep the newer notes and put the old copy in the archive?";
+    assert_eq!(declaration(".lc-decision__question", "text-wrap"), "pretty");
+    let ask_size = px(declaration(".lc-decision__question", "font-size"));
+    let mut s = asked();
+    s.conversations.get_mut("tm").unwrap().turns.last_mut().unwrap().1 =
+        ASK.replace("Which file is right?", QUESTION);
+    let mut rt = Runtime::with_text((s, ask_size), |(s, ask_size), cx| {
+        let dark = cx.system_dark();
+        let l = crate::look::controls::Look::new(dark);
+        let face = type_::said(*ask_size);
+        let inset = l.t.px("space-5") + 1.0;
+        col().w_full().gap(12.0)
+            .child(card(s, &Palette::new(dark)).expect("the fixture has a decision"))
+            .child(col().w_full().px(inset).child(text(QUESTION).key("css-pretty").font(face).w_full().pretty_lines()))
+            .child(col().w_full().px(inset).child(text(QUESTION).key("css-plain").font(face).w_full().wrap()))
+    }, (400.0, 800.0), Env::new(true, 1.0),
+        rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono")));
+    let glyph_rows = |rt: &Runtime<(State, f32)>, key: &str| {
+        let elements = rt.elements();
+        let [x, y, w, h] = keyed(&elements, key).rect;
+        let mut result = vec![0; (h / type_::said(ask_size).line_px()).round() as usize];
+        let line = type_::said(ask_size).line_px();
+        for glyph in rt.instances.iter().filter(|i| i.params[1] == rune::render::KIND_GLYPH
+            && i.rect[0] >= x - 1.0 && i.rect[0] < x + w && i.rect[1] >= y && i.rect[1] < y + h)
+        {
+            let index = ((glyph.rect[1] - y) / line).floor() as usize;
+            result[index] += 1;
+        }
+        result
+    };
+    for smoothing in [rune::FontSmoothing::On, rune::FontSmoothing::Off] {
+        rt.set_font_smoothing(smoothing);
+        let mut distinct = 0;
+        for width in 170..=440 {
+            rt.set_viewport((width as f32, 800.0), 1.0);
+            rt.frame(0.0);
+            let pretty = glyph_rows(&rt, "css-pretty");
+            if pretty == glyph_rows(&rt, "css-plain") {
+                continue;
+            }
+            distinct += 1;
+            assert_eq!(glyph_rows(&rt, "decision-question"), pretty, "at {width} points");
+        }
+        assert!(distinct > 0, "the fixture must distinguish pretty and plain wrapping");
+    }
+}

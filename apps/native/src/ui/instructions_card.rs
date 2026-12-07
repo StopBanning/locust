@@ -107,6 +107,7 @@ fn prepare_draft(s: &mut State, key: InterviewKey) {
     if s.instructions_card.key.as_ref() != Some(&key) {
         let current = current_teammate_instructions(s, &key.teammate_id);
         s.instructions_card.draft.replace_text(key.written.clone());
+        s.instructions_card.draft.begin_textarea_resize();
         s.instructions_card.problem = None;
         s.instructions_card.saved = current.as_deref().is_some_and(|c| c.trim() == key.written.trim());
         s.instructions_card.key = Some(key);
@@ -162,6 +163,52 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
     // The later .lc-input and .lc-input:where(textarea) rules override .lc-interview__text's font and line height.
     let input_line = 18.0;
     // InstructionsCard.tsx:42–48 and shell.css:10572–10577,10596–10599,10821–10845.
+    let textarea_key = key.clone();
+    let field = rune::resize_textarea_vertical(
+        text_input(draft, l.ty.control.lh(input_line))
+            .key("instructions-card-input")
+            .label(format!("{name}’s instructions"))
+            .w_full().px(11.0).py(7.0)
+            // shell.css:10846–10861, the soft edge and three-point glow of .lc-input:focus-visible.
+            .border(1.0, l.c(if draft.focused { "focus-edge" } else { "border-card" }))
+            .focus_within_glow(3.0, l.c("focus-glow"))
+            .border_layout().radius(l.t.px("radius-button"))
+            .fill(l.c("bg-raised")).color(l.c("text-primary"))
+            .on_edit(|s: &mut State| {
+                sync_state(s);
+                &mut s.instructions_card.draft
+            })
+            .on_submit(|s: &mut State, _| {
+                s.instructions_card.draft.insert("\n");
+                s.instructions_card.problem = None;
+                limit_draft(s);
+            })
+            // Reading the edit slot on blur also calls on_edit. Only a change clears a refusal
+            // (InstructionsCard.tsx:45), so Save’s message survives that blur.
+            .on_input_change(|s: &mut State, _| {
+                s.instructions_card.problem = None;
+                limit_draft(s);
+            }),
+        draft,
+        rune::VerticalTextarea {
+            initial_height: input_line * 6.0 + 16.0,
+            // .lc-input:where(textarea) follows .lc-interview__text and wins the min-height.
+            min_height: 34.0, // shell.css:10838–10844
+            handle_key: "instructions-card-resize".into(),
+        },
+        move |s: &mut State| {
+            (s.instructions_card.key.as_ref() == Some(&textarea_key)
+                && !s.instructions_card.saved
+                && active_interview_instructions(s).is_some_and(|(active, _)| active == textarea_key))
+                .then_some(&mut s.instructions_card.draft)
+        },
+    );
+    let mut field = col().w_full().max_w(640.0).child(field);
+    if !state_matches {
+        // The first paint can precede the first edit. Initialise this offer’s session at
+        // layout so its grip works without first typing, and never reuse a previous height.
+        field = field.on_layout(|s: &mut State, _| sync_state(s));
+    }
     let mut body = col()
         .key("instructions-card-body")
         .grow(1.0)
@@ -176,39 +223,7 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
             .color(l.c("text-muted"))
             .wrap(),
         )
-        .child(
-            text_input(draft, l.ty.control.lh(input_line))
-                .key("instructions-card-input")
-                .label(format!("{name}’s instructions"))
-                .w_full()
-                .max_w(640.0)
-                .h(input_line * 6.0 + 16.0)
-                .min_h(120.0)
-                .px(11.0)
-                .py(7.0)
-                // shell.css:10846–10861, the soft edge and three-point glow of .lc-input:focus-visible.
-                .border(1.0, l.c(if draft.focused { "focus-edge" } else { "border-card" }))
-                .focus_within_glow(3.0, l.c("focus-glow"))
-                .border_layout()
-                .radius(l.t.px("radius-button"))
-                .fill(l.c("bg-raised"))
-                .color(l.c("text-primary"))
-                .on_edit(|s: &mut State| {
-                    sync_state(s);
-                    &mut s.instructions_card.draft
-                })
-                .on_submit(|s: &mut State, _| {
-                    s.instructions_card.draft.insert("\n");
-                    s.instructions_card.problem = None;
-                    limit_draft(s);
-                })
-                // Reading the edit slot on blur also calls on_edit. Only a change clears a refusal
-                // (InstructionsCard.tsx:45), so Save's message survives that blur.
-                .on_input_change(|s: &mut State, _| {
-                    s.instructions_card.problem = None;
-                    limit_draft(s);
-                }),
-        );
+        .child(field);
     if current.is_some() {
         body = body.child(
             text(format!("They take the place of the instructions {name} has now."))
