@@ -667,6 +667,10 @@ fn a_plan_run_is_told_to_plan_last_and_only_where_the_sandbox_refuses_writes() {
     let t = Temp::new();
     wren_and_atlas(&t);
     let _hook = hooks::install(t.store(), codex_commands_hook(&t));
+    // Colin's ask 50: a Codex Plan run is now Codex's own plan mode, untold to plan; today's brief is what an app server
+    // that refuses `collaborationMode` is sent instead, so that is the server this test plans against.
+    fs::create_dir_all(t.0.join("work")).unwrap();
+    fs::write(t.0.join("work/commands-reply.json"), json!({"refuse_field": "collaborationMode"}).to_string()).unwrap();
     let planned = wren_ran(&t, "plan", "Add retries to the fetch helper.");
     assert_eq!(header(&path_of(&t, &planned))["sandbox"], "read-only");
     assert_eq!(thread_request(&t)["params"]["sandbox"], "read-only");
@@ -698,10 +702,12 @@ fn a_read_only_opencode_run_is_told_it_has_no_shell_and_no_other_run_is() {
     let _hook = hooks::install(t.store(), opencode_hook("success"));
     let no_shell = crate::briefing::opencode_read_only_section();
     assert!(opencode_sent("ask").contains(&no_shell));
-    // Plan too, and the plan instruction still comes last.
+    // Plan too. Colin's ask 50: a Plan run is OpenCode's own plan agent and is no longer told to plan, so the no-shell
+    // paragraph is now what comes last.
     let planned = opencode_sent("plan");
     assert!(planned.contains(&no_shell), "{planned}");
-    assert!(planned.ends_with(&crate::briefing::plan_section()), "{planned}");
+    assert!(planned.ends_with(&no_shell), "{planned}");
+    assert!(!planned.contains("PLAN FIRST"), "{planned}");
     // A run that may edit has its shell, and a read-only Codex run runs read-only commands in its sandbox.
     assert!(!opencode_sent("accept-edits").contains(&no_shell));
     *crate::invariants::lock(&hooks::STATE) = (Some(t.store()), codex_commands_hook(&t));
@@ -2223,3 +2229,19 @@ fn a_file_the_runtime_named_but_the_host_could_not_read_is_still_said_to_have_ch
 
 #[path = "first_send_checkpoint_tests.rs"]
 mod first_send_checkpoint_tests;
+
+#[cfg(test)]
+#[path = "codex_plan_mode_tests.rs"]
+mod codex_plan_mode;
+
+#[cfg(test)]
+#[path = "opencode_plan_agent_tests.rs"]
+mod opencode_plan_agent;
+
+#[cfg(test)]
+#[path = "acp_own_modes_tests.rs"]
+mod acp_own_modes;
+
+#[cfg(test)]
+#[path = "cursor_plan_tests.rs"]
+mod cursor_plan;

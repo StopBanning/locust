@@ -703,3 +703,7 @@ fn retains_the_v1_serve_route_and_its_original_hook_when_the_serve_bridge_is_ava
     let events = drive(&mut rt, &mut writer, &Channel::new(), "oc1_serve");
     assert_eq!(events.last().unwrap().kind, "run.completed");
 }
+
+#[cfg(test)]
+#[path = "opencode_2_plan_tests.rs"]
+mod opencode_2_plan;

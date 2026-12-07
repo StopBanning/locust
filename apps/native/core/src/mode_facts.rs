@@ -186,6 +186,38 @@ pub const RUNTIME_CAPABILITIES: &[RuntimeCapabilities] = &[
     },
 ];
 
+/// A mode "Your own agent" offers, as the mode menu shows it (round 32, Colin's ask 50): in the agent's own words, in
+/// place of the single Approve each, and read-only where its words say it plans or asks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnMode {
+    pub id: String,
+    pub label: String,
+    pub description: Option<String>,
+    pub read_only: bool,
+}
+
+/// The menu's rows for the modes an agent offered, in its order.
+pub fn own_modes_from(offered: &[crate::runtime::acp_modes::AgentMode]) -> Vec<OwnMode> {
+    offered
+        .iter()
+        .map(|mode| OwnMode {
+            id: mode.id.clone(),
+            label: mode.name.clone(),
+            description: mode.description.clone(),
+            read_only: crate::runtime::acp_modes::reads_only(mode),
+        })
+        .collect()
+}
+
+/// The modes "Your own agent" offered at its last session, for the mode menu; none until it has run once, when the
+/// menu keeps Approve each.
+pub fn own_agent_modes(runtime: &str) -> Vec<OwnMode> {
+    if runtime != "acp" {
+        return Vec::new();
+    }
+    own_modes_from(&crate::runtime::acp_modes::offered_for("acp"))
+}
+
 /// Look up a runtime's declared capability row.
 pub fn runtime_capabilities(runtime: &str) -> Option<&'static RuntimeCapabilities> {
     RUNTIME_CAPABILITIES.iter().find(|entry| entry.runtime == runtime)

@@ -2003,6 +2003,27 @@ pub fn turn_brief_held(
     own_folder: Option<&Path>,
     already_given: Option<&std::collections::HashSet<String>>,
 ) -> Result<(String, Vec<crate::workroom::Message>, Vec<String>), String> {
+    turn_brief_held_in(store, who, folder, prompt, instructions_override, group, runtime, inbound, remaining, room_history, own_folder, already_given, None)
+}
+
+/// `turn_brief_held` for a turn whose mode is known, so a runtime that asks with its own tool there is not taught the
+/// ask block (briefing::standing_formats_in).
+#[allow(clippy::too_many_arguments)]
+pub fn turn_brief_held_in(
+    store: &Store,
+    who: &str,
+    folder: &Path,
+    prompt: &str,
+    instructions_override: Option<&str>,
+    group: Option<(&str, &str)>,
+    runtime: Option<&str>,
+    inbound: &[crate::workroom::Message],
+    remaining: usize,
+    room_history: Option<&crate::room_history::RoomHistory>,
+    own_folder: Option<&Path>,
+    already_given: Option<&std::collections::HashSet<String>>,
+    mode: Option<crate::approval::Mode>,
+) -> Result<(String, Vec<crate::workroom::Message>, Vec<String>), String> {
     let file = team(store)?;
     let roster: Vec<crate::briefing::PeerEntry> = file["teammates"].as_array().into_iter().flatten().filter_map(peer_entry).collect();
     let mut standing = Vec::new();
@@ -2035,7 +2056,7 @@ pub fn turn_brief_held(
     }
     // The person's "keep a todo list" switch (todo-list-is-opt-in): a setting that cannot be read reads as off.
     let todos = crate::workspace_settings::load(store).is_ok_and(|s| s.keep_a_todo_list);
-    standing.extend(crate::briefing::standing_formats(runtime, todos));
+    standing.extend(crate::briefing::standing_formats_in(runtime, mode, todos));
     let me = roster.iter().find(|e| e.teammate_id == who);
     let others: Vec<crate::briefing::PeerEntry> = roster.iter().filter(|e| e.teammate_id != who).cloned().collect();
     let (composed, kept, given) = crate::briefing::assemble_held(

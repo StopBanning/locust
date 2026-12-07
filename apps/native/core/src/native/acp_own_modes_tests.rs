@@ -1,0 +1,71 @@
+//! "Your own agent"'s own modes through the engine (round 32 piece 6, Colin's ask 50, 7 Dec 2026): the modes it listed
+//! at its last session are kept for the mode menu in its own words, and the next turn runs in the one chosen from them
+//! (`session/set_mode` before `session/prompt`).
+use super::*;
+
+const AGENT: &str = r#"import json, sys
+log = open(sys.argv[1], 'a', encoding='utf-8')
+def send(v):
+    print(json.dumps(dict(jsonrpc='2.0', **v)), flush=True)
+for line in sys.stdin:
+    log.write(line); log.flush()
+    v = json.loads(line)
+    method = v.get('method')
+    if method == 'initialize':
+        send(dict(id=v['id'], result=dict(protocolVersion=1, agentCapabilities=dict(loadSession=False))))
+    elif method == 'session/new':
+        send(dict(id=v['id'], result=dict(sessionId='s1', modes=dict(currentModeId='code', availableModes=[
+            dict(id='code', name='Code', description='Writes and runs what the task needs'),
+            dict(id='architect', name='Plan first', description='Plans the change and edits nothing')]))))
+    elif method == 'session/set_mode':
+        send(dict(id=v['id'], result={}))
+    elif method == 'session/prompt':
+        send(dict(method='session/update', params=dict(sessionId='s1', update=dict(sessionUpdate='agent_message_chunk', content=dict(type='text', text='Done.')))))
+        send(dict(id=v['id'], result=dict(stopReason='end_turn')))
+"#;
+
+fn told(log: &Path) -> Vec<String> {
+    fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter_map(|m| m["method"].as_str().map(|s| match s {
+            "session/set_mode" => format!("session/set_mode {}", m["params"]["modeId"].as_str().unwrap_or_default()),
+            other => other.to_owned(),
+        }))
+        .collect()
+}
+
+#[test]
+fn your_own_agent_runs_in_the_mode_chosen_from_its_own_and_offers_them_in_its_own_words() {
+    let t = Temp::new();
+    let script = t.0.join("own_agent_modes.py");
+    let log = t.0.join("own_agent_modes.jsonl");
+    fs::write(&script, AGENT).unwrap();
+    let _hook = hooks::install(t.store(), Some((PathBuf::from("python3"), vec![script.to_string_lossy().into_owned(), log.to_string_lossy().into_owned()])));
+    // The modes and the choice live in one store for the whole process: put it back, however this test ends, or every
+    // later ACP test in this process runs in "architect", which its agent never offered (acp_teammate_uses_native_driver).
+    struct Forget;
+    impl Drop for Forget {
+        fn drop(&mut self) {
+            crate::runtime::acp_modes::remember_offered("acp", &[]);
+        }
+    }
+    let _forget = Forget;
+    let own = Teammate { id: "own_agent".into(), name: "Own".into(), runtime: Some("acp".into()), model: None, runs_in: "approve-each".into(), ..codex(&t) };
+    // Before it has run, the menu has none of its modes.
+    assert!(crate::mode_facts::own_agent_modes("acp").is_empty());
+    let first = send(Send { teammate: own.clone(), model: None, ..job(&t, None, "Look around.") }).unwrap();
+    finished(&first.conversation_id);
+    assert!(!told(&log).iter().any(|m| m.starts_with("session/set_mode")), "{:?}", told(&log));
+    let menu: Vec<(String, bool)> = crate::mode_facts::own_agent_modes("acp").into_iter().map(|m| (m.label, m.read_only)).collect();
+    assert_eq!(menu, [("Code".to_owned(), false), ("Plan first".to_owned(), true)]);
+    assert!(!crate::runtime::acp_modes::choose_for("acp", Some("orchestrator")), "a mode it never offered");
+    assert!(crate::runtime::acp_modes::choose_for("acp", Some("architect")));
+    let second = send(Send { teammate: own, model: None, ..job(&t, None, "Plan the retry change.") }).unwrap();
+    finished(&second.conversation_id);
+    let order = told(&log);
+    let set = order.iter().position(|m| m == "session/set_mode architect").unwrap_or_else(|| panic!("{order:?}"));
+    let prompt = order.iter().rposition(|m| m == "session/prompt").unwrap();
+    assert!(set < prompt, "{order:?}");
+}
