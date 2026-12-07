@@ -83,7 +83,20 @@ function tree(roots) {
     for (const row of rows) if (!keep.has(row.pid) && keep.has(row.ppid)) { keep.add(row.pid); grew = true }
   }
   const mine = rows.filter((row) => keep.has(row.pid) && row.rss > 0)
-  return { rssKiB: mine.reduce((sum, row) => sum + row.rss, 0), cpuSeconds: mine.reduce((sum, row) => sum + row.cpu, 0), processes: mine.length }
+  return { rssKiB: mine.reduce((sum, row) => sum + row.rss, 0), cpuSeconds: mine.reduce((sum, row) => sum + row.cpu, 0), processes: mine.length, pids: mine.map((row) => row.pid) }
+}
+
+/** What macOS charges the processes (`footprint`, phys_footprint, KiB): unlike resident memory it does not drop when
+ * the system compresses or swaps a quiet app's pages (7 Dec: RSS swung 15-89 MiB under memory pressure). */
+function footprintKiB(pids) {
+  if (pids.length === 0) return 0
+  try {
+    const text = execFileSync('/usr/bin/footprint', [...pids.flatMap((pid) => ['-p', String(pid)]), '-f', 'bytes']).toString()
+    // One line per process (`name [pid]: 64-bit    Footprint: N B`), not the "Summary Footprint" of all of them.
+    return Math.round([...text.matchAll(/\]: \S+ +Footprint: (\d+) B/g)].reduce((sum, m) => sum + Number(m[1]), 0) / 1024)
+  } catch {
+    return 0
+  }
 }
 
 /** One sample a second for `seconds`: median and peak memory, and CPU over the whole interval. */
@@ -91,16 +104,23 @@ async function measure(root, seconds) {
   const first = tree(root)
   const started = Date.now()
   const rss = []
+  const footprint = []
   for (let i = 0; i < seconds; i += 1) {
     await sleep(1000)
-    rss.push(tree(root).rssKiB)
+    const now = tree(root)
+    rss.push(now.rssKiB)
+    // Every fifth second: `footprint` takes a while per process, longer than a sample's second for Electron's four.
+    if (i % 5 === 0) footprint.push(footprintKiB(now.pids))
   }
   const last = tree(root)
   const wall = (Date.now() - started) / 1000
   rss.sort((a, b) => a - b)
+  footprint.sort((a, b) => a - b)
   return {
     medianMiB: Math.round(rss[Math.floor(rss.length / 2)] / 1024),
     peakMiB: Math.round(rss[rss.length - 1] / 1024),
+    footprintMedianMiB: Math.round(footprint[Math.floor(footprint.length / 2)] / 1024),
+    footprintPeakMiB: Math.round(footprint[footprint.length - 1] / 1024),
     cpuPercent: Number((((last.cpuSeconds - first.cpuSeconds) / wall) * 100).toFixed(2)),
     processes: last.processes
   }
