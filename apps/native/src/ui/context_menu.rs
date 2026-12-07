@@ -354,9 +354,13 @@ thread_local! {
     pub(super) static SUB_EDGE: std::cell::Cell<Option<(f32, rune::Color)>> = const { std::cell::Cell::new(None) };
 }
 
+/// A row of the menu or of a list. Its pressed flash is `look::press`'s wash over its hover, let go over
+/// `--lc-motion-press`: Electron's `.lc-context__item` has no `:active` rule (shell.css:16020-16085), so the chosen row
+/// flashes as the quiet controls press (Big Brother, 6 Dec, M12), and the menu fades out with it.
 fn item_row(l: &crate::look::controls::Look, key: &str, label: &str, danger: bool) -> El {
     let ink = if danger { l.c("red-text") } else { l.c("text-primary") };
-    row()
+    let hover = if danger { l.c("red-tint") } else { l.c("bg-selected") };
+    let row = row()
         .key(key.to_owned())
         .role("menuitem")
         .label(label.to_owned())
@@ -370,8 +374,9 @@ fn item_row(l: &crate::look::controls::Look, key: &str, label: &str, danger: boo
         // The label's whole width counts toward the menu's (`.lc-context__label`, shell.css:16046-16052, cut with "…"
         // only past `max-width`), and the key or arrow sits at the row's end. A growing label would count for nothing.
         .justify_between()
-        .hover(if danger { l.c("red-tint") } else { l.c("bg-selected") })
-        .child(text(label.to_owned()).key(format!("{key}-label")).font(l.ty.control).color(ink).shrink().truncate())
+        .hover(hover)
+        .child(text(label.to_owned()).key(format!("{key}-label")).font(l.ty.control).color(ink).shrink().truncate());
+    crate::look::press::pressed_wash(l, row, hover)
 }
 
 /// The open menu, drawn over the whole window: a press anywhere else closes it, Escape closes it, and it sits where
@@ -473,3 +478,6 @@ mod tests;
 #[cfg(test)]
 #[path = "context_menu_look_tests.rs"]
 mod look_tests;
+#[cfg(test)]
+#[path = "the_chosen_menu_row_flashes_tests.rs"]
+mod the_chosen_menu_row_flashes_tests;

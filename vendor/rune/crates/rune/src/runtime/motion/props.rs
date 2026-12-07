@@ -14,6 +14,8 @@ pub(super) const P_SHADOWS: [Prop<Color>; 4] = [
 ];
 pub(super) const P_HOVER: Prop<f32> = Prop::custom(73, PropClass::Opacity);
 pub(super) const P_PRESS: Prop<f32> = Prop::custom(74, PropClass::Opacity);
+/// `El::focus_within_motion`: how much of the focus-within ring and glow is drawn, 0 to 1.
+pub(super) const P_FOCUS_WITHIN: Prop<f32> = Prop::custom(96, PropClass::Opacity);
 pub(super) const P_GRADIENT: [Prop<Color>; 2] = [Prop::custom(75, PropClass::Color), Prop::custom(76, PropClass::Color)];
 pub(super) const P_OUTLINE: Prop<Color> = Prop::custom(77, PropClass::Color);
 pub(super) const P_BORDER_BOTTOM: Prop<Color> = Prop::custom(78, PropClass::Color);
@@ -52,6 +54,7 @@ pub(super) fn prop_name(id: u16) -> &'static str {
         90..=93 => "shadow",
         94 => "group-rest",
         95 => "trim",
+        96 => "focus-within",
         _ => "custom",
     }
 }

@@ -213,6 +213,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     .grow(1.0)
                     .min_h(0.0)
                     .scroll(ScrollSpec { stick_bottom: true })
+                    .wheel_soft_stop()
                     .on_at_bottom(|s: &mut State, at| {
                         s.thread_away = !at;
                     })
@@ -235,7 +236,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                         ),
                     ),
                 // shell.css:18185–18211 at 3f8b2e0b2 ("The scroller, everywhere"): 4px thumb in --lc-scroll-thumb.
-                crate::sidebar::list_scroll_bar(&crate::look::controls::Look::new(p.dark)),
+                crate::look::content_scrollbar(p.dark),
             )
         };
         let mut transcript_box = col()
@@ -287,6 +288,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         };
         let field = text_input(&s.draft, type_::COMPOSER_INPUT)
             .key("composer")
+            .tab_index(1)
             .disabled(composer_running(s) && queue_front(s).is_some())
             .placeholder(placeholder, p.muted)
             .color(p.text)
@@ -2393,6 +2395,22 @@ mod composer_box_layout_tests;
 #[cfg(test)]
 #[path = "composer_box_outline_tests.rs"]
 mod composer_box_outline_tests;
+
+#[cfg(test)]
+#[path = "the_message_box_rim_fades_tests.rs"]
+mod the_message_box_rim_fades_tests;
+
+#[cfg(test)]
+#[path = "the_header_icons_rest_alike_tests.rs"]
+mod the_header_icons_rest_alike_tests;
+
+#[cfg(test)]
+#[path = "the_stop_ring_fits_a_narrow_window_tests.rs"]
+mod the_stop_ring_fits_a_narrow_window_tests;
+
+#[cfg(test)]
+#[path = "each_motion_of_lane_4_ends_and_asks_for_no_frame_tests.rs"]
+mod each_motion_of_lane_4_ends_and_asks_for_no_frame_tests;
 #[cfg(test)]
 #[path = "model_chip_layout_tests.rs"]
 mod model_chip_layout_tests;

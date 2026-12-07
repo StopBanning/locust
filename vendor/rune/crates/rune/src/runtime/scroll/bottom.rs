@@ -77,6 +77,8 @@ impl<S: 'static> Runtime<S> {
         let mut targets = Vec::new();
         for (key, animated) in requests {
             let Some(i) = self.scroll_viewport(&key) else { continue };
+            let path = &self.nodes[i].path;
+            self.keeps.retain(|hold| &hold.viewport != path);
             let (id, sticky, view_h) = (self.nodes[i].id, self.nodes[i].scroll.is_some_and(|s| s.stick_bottom), f64::from(self.nodes[i].local.h));
             let Some(st) = self.scrolls.get_mut(&id) else { continue };
             targets.push((id, animated, sticky, view_h, st.offset, st.glide));

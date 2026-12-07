@@ -130,6 +130,28 @@ impl<S: 'static> Runtime<S> {
         }
         None
     }
+    fn arrow_list(&self, i: usize) -> Option<usize> {
+        let mut parent = self.nodes[i].parent;
+        while let Some(j) = parent {
+            if self.nodes[j].focus.arrow_list { return Some(j); }
+            parent = self.nodes[j].parent;
+        }
+        None
+    }
+    fn arrow_list_key(&mut self, i: usize, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if !self.nodes[i].focus.arrow_item || ev.mods != crate::Mods::default() { return false; }
+        let previous = match ev.key { Key::Up => true, Key::Down => false, _ => return false };
+        let Some(list) = self.arrow_list(i) else { return false };
+        let item = |j: usize| self.nodes[j].focus.arrow_item && self.can_focus(j) && self.arrow_list(j) == Some(list);
+        let next = if previous { (0..i).rev().find(|&j| item(j)) }
+            else { (i + 1..self.nodes.len()).find(|&j| item(j)) };
+        if let Some(j) = next {
+            let path = self.nodes[j].path.clone();
+            self.set_focus(Some(path.clone()), true);
+            tx.scroll_to.push(crate::runtime::ScrollReveal::into_view(None, path));
+        }
+        true
+    }
     /// The `focus_highlight` row that `i` (a pointer target) belongs to.
     pub(super) fn highlight_row(&self, mut i: usize) -> Option<usize> {
         loop {
@@ -140,6 +162,47 @@ impl<S: 'static> Runtime<S> {
     }
     pub(super) fn highlight_visible(&self, i: usize) -> bool {
         (self.keyboard_focus || self.hover_focus) && self.focused.as_deref() == Some(&self.nodes[i].path)
+    }
+    /// `El::focus_within_motion`: each fading focus-within ring moves toward shown (focus is on it or
+    /// inside it) or hidden on its curve, from where it is drawn now. `before` is the path focus had.
+    /// A ring with no value of its own is drawn as its focus stands (`focus_within_edge`), so it
+    /// only starts one when focus truly enters or leaves a box that has drawn: one focused before
+    /// it has ever drawn (a field focused as it mounts) shows at once, as CSS runs no transition
+    /// on an element's first style. Under Reduce Motion it lands.
+    fn retarget_focus_fades(&mut self, before: Option<&str>) -> bool {
+        let inside = |f: Option<&str>, p: &str| f.and_then(|f| f.strip_prefix(p)).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+        let mut changed = false;
+        for i in 0..self.nodes.len() {
+            let n = &self.nodes[i];
+            let Some(&anim) = n.vis.focus_motion.as_deref() else { continue };
+            if !n.focus.within || self.is_exiting(n.id) { continue; }
+            let (id, on) = (n.id, self.focus_within(i) as u8 as f32);
+            let store = self.scene.store();
+            let from = match store.target(id, P_FOCUS_WITHIN) {
+                Some(t) if t == on => continue,
+                Some(_) => None,
+                None => {
+                    let was = inside(before, &n.path) as u8 as f32;
+                    if was == on || !self.scene.contains(id) || !self.built_ids.contains(&id) { continue; }
+                    Some(was)
+                }
+            };
+            if let Some(was) = from { self.scene.set(id, P_FOCUS_WITHIN, was); }
+            if self.reduced_motion { self.scene.set(id, P_FOCUS_WITHIN, on); } else { self.scene.animate(id, P_FOCUS_WITHIN, on, anim); }
+            changed = true;
+        }
+        changed
+    }
+    pub(super) fn focus_within_edge(&self, i: usize, edge: Option<crate::el::Outline>) -> Option<crate::el::Outline> {
+        let mut edge = edge?;
+        let n = &self.nodes[i];
+        let shown = match n.vis.focus_motion.as_ref().and_then(|_| self.scene.get(n.id, P_FOCUS_WITHIN)) {
+            Some(v) => v.clamp(0.0, 1.0),
+            None => self.focus_within(i) as u8 as f32,
+        };
+        if shown <= 0.0 { return None; }
+        edge.color = edge.color.alpha(edge.color.a * shown);
+        Some(edge)
     }
     /// Focus is on node `i` or inside it (CSS `:focus-within`), however it got there.
     pub(super) fn focus_within(&self, i: usize) -> bool {
@@ -207,12 +270,13 @@ impl<S: 'static> Runtime<S> {
                 .collect();
             for (p, now, ordered) in flips { self.queue.push(Action::FocusChange(p, now, ordered)); }
         }
-        self.focused = path;
+        let before = std::mem::replace(&mut self.focused, path);
         if self.focused.is_some() {
             self.last_focused = self.focused.clone();
         }
         self.keyboard_focus = keyboard;
         self.sync_side_focus();
+        changed |= self.retarget_focus_fades(before.as_deref());
         // `El::hover_group_focus`: a group keyboard focus enters or leaves hovers or rests now.
         if self.nodes.iter().any(|n| n.vis.hover_focus) {
             changed |= self.update_interaction(None);
@@ -395,6 +459,7 @@ impl<S: 'static> Runtime<S> {
                 return true;
             }
         }
+        if self.arrow_list_key(i, ev, tx) { return true; }
         // A focused field inside a list row (an inline rename) keeps its letters and arrows.
         if self.nodes[i].input.is_none() && let Some(g) = self.group(i) {
             let vertical = VERTICAL_ROLES.contains(&self.nodes[g].role);
@@ -461,10 +526,21 @@ impl<S: 'static> Runtime<S> {
         }
         let Some(i) = self.active_modal() else { return };
         let path = self.nodes[i].path.clone();
-        if !self.modal_stack.iter().any(|(p, _)| p == &path) {
+        let within = |f: &str| f.strip_prefix(path.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+        let opening = !self.modal_stack.iter().any(|(p, _)| p == &path);
+        let focused = self.focused_index();
+        let allowed = focused.is_some_and(|j| self.allowed(j));
+        let focused_inside = focused.is_some_and(|j| within(&self.nodes[j].path));
+        // Honor a field the opening commit explicitly focused (including a portal).
+        // Otherwise prefer a control in the modal to a later paint layer with positive Tab order.
+        let requested = allowed && self.focus_before_commit != self.focused;
+        let prefer_own = opening && !focused_inside && !requested;
+        let order = if !allowed || prefer_own { self.tab_order() } else { Vec::new() };
+        let own = order.iter().copied().find(|&j| within(&self.nodes[j].path));
+        let inside = allowed && (!prefer_own || own.is_none());
+        if opening {
             // A field in the modal that asked for focus took it earlier in this commit; closing
             // returns to what had focus before.
-            let inside = self.focused_index().is_some_and(|j| self.allowed(j));
             let restore = if inside { self.focus_before_commit.clone() } else { self.focused.clone() };
             self.modal_stack.push((path.clone(), restore));
             // Cancel any gesture captured before the modal opened.
@@ -472,8 +548,8 @@ impl<S: 'static> Runtime<S> {
             self.secondary_capture = None;
             self.hovered = None;
         }
-        if !self.focused_index().is_some_and(|j| self.allowed(j)) {
-            let target = self.tab_order().first().map(|&j| self.nodes[j].path.clone()).unwrap_or(path);
+        if !inside {
+            let target = own.or_else(|| order.first().copied()).map(|j| self.nodes[j].path.clone()).unwrap_or(path);
             self.set_focus(Some(target), self.keyboard_focus);
         }
     }

@@ -206,23 +206,25 @@ fn got_it_is_the_ghost_button_and_takes_the_list_away() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+// case: shell.css:5776–5781 — the higher-specificity .lc-empty paragraph rule overrides Away’s base waiting rule.
 #[test]
-fn the_waiting_line_is_body_size_in_primary() {
+fn the_waiting_line_in_home_uses_the_muted_description_rule() {
     let rt = home_with(summary(2), |_| {});
     let l = Look::new(true);
-    // shell.css:7165 `.lc-away__waiting`: `--lc-text-body` (13.5px) in `--lc-text-primary`.
-    let size = px(&l, &decl(".lc-away__waiting", "font-size"));
+    // shell.css:5776–5781 wins over :7165–7169 on Home. Both styles use the same face.
+    let size = px(&l, &decl(".lc-empty p", "font-size"));
     let line = info(&rt, "home-away-waiting");
     let said = line.text.clone().unwrap();
     assert_eq!(said, "2 conversations are waiting on you -- the sidebar marks them.");
-    // The line wraps, so its box is the column's; its glyphs as painted span the words' advance at 13.5, not at 13.
+    // The line wraps, so its box is the column's; its glyphs span Home’s description size, not the standalone Away body size.
     let advance = rune::text::advance(&said, TextStyle { size, ..crate::look::type_::BODY });
-    let smaller = rune::text::advance(&said, TextStyle { size: size - 0.5, ..crate::look::type_::BODY });
+    let standalone = px(&l, &decl(".lc-away__waiting", "font-size"));
+    let larger = rune::text::advance(&said, TextStyle { size: standalone, ..crate::look::type_::BODY });
     let r = line.rect;
     let glyphs: Vec<[f32; 4]> = rt.instances.iter().filter(|i| i.params[1] == rune::render::KIND_GLYPH).map(|i| i.rect).filter(|g| g[1] + g[3] / 2.0 > r[1] && g[1] + g[3] / 2.0 < r[1] + r[3]).collect();
     let span = glyphs.iter().map(|g| g[0] + g[2]).fold(f32::MIN, f32::max) - glyphs.iter().map(|g| g[0]).fold(f32::MAX, f32::min);
-    assert!((span - advance).abs() < 4.0 && (span - smaller).abs() > 8.0, "{size}px: glyphs span {span} against {advance} ({smaller} at {})", size - 0.5);
-    assert!(same(line.text_color.unwrap(), l.c(token(&decl(".lc-away__waiting", "color")))), "primary, not amber");
+    assert!((span - advance).abs() < 4.0 && (span - larger).abs() > 8.0, "{size}px: glyphs span {span} against {advance} ({larger} at {standalone})");
+    assert!(same(line.text_color.unwrap(), l.c(token(&decl(".lc-empty p", "color")))), "Home uses muted description ink");
 }
 
 fn board() -> Runtime<State> {
@@ -260,4 +262,119 @@ fn under_the_pointer_a_board_card_lifts_only_its_edge() {
     assert!(!lit_ground.is_empty(), "the card is painted");
     assert_eq!(lit_ground, rest_ground, "the ground stays bg-raised under the pointer");
     assert!(same(lit.fill, rest.fill));
+}
+
+// case: AwayList.tsx:63–85 and shell.css:7171–7264 — a coloured mark, title/said and a right-hand time for each row.
+#[test]
+fn away_rows_keep_their_dots_words_and_times_in_three_columns() {
+    let mut rt = home_with(summary(1), |s| {
+        s.home.away_said.insert("m3".into(), "A nightly check stopped.".into());
+    });
+    let l = Look::new(true);
+    let gap = px(&l, &decl(".lc-away__row", "gap"));
+    let missed = "rt_2-2026-10-04T07:00:00.000Z";
+    for (id, key, kind, expected_title, prefix) in [
+        ("m3", "away-row-m3", "failed", "Run the nightly tests", "failed "),
+        (missed, "away-missed-rt_2-2026-10-04T07:00:00.000Z", "missed", "Morning digest", "missed, due "),
+        ("m1", "away-row-m1", "ran", "Tidy the build folder", "finished "),
+    ] {
+        let row = info(&rt, key);
+        let dot = info(&rt, &format!("away-dot-{id}"));
+        let title = info(&rt, &format!("away-title-{id}"));
+        let when = info(&rt, &format!("away-when-{id}"));
+        let size = px(&l, &decl(".lc-away__mark", "width"));
+        assert!(near(dot.rect[2], size) && near(dot.rect[3], size) && near(dot.radius, size / 2.0));
+        assert!(same(dot.fill, l.c(token(&decl(&format!(".lc-away__mark--{kind}"), "background")))));
+        assert_eq!(title.text.as_deref(), Some(expected_title));
+        assert!(when.text.as_deref().unwrap().starts_with(prefix));
+        assert!(near(title.rect[0], dot.rect[0] + dot.rect[2] + gap), "{dot:?} is left of {title:?}");
+        assert!(near(when.rect[0] + when.rect[2], row.rect[0] + row.rect[2] - l.t.px("space-2")), "{when:?} at right of {row:?}");
+        assert!(same(when.text_color.unwrap(), l.c(token(&decl(".lc-away__when", "color")))));
+    }
+    let title = info(&rt, "away-title-m3");
+    let said = info(&rt, "away-said-m3");
+    assert!(near(title.rect[0], said.rect[0]) && near(said.rect[1] - title.rect[1] - title.rect[3], px(&l, &decl(".lc-away__text", "gap"))));
+    assert!(same(said.text_color.unwrap(), l.c(token(&decl(".lc-away__said", "color")))));
+    // AwayList.tsx:63: the same wide row is the button that opens the recorded run.
+    let (x, y) = rt.find("away-row-m3").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    assert_eq!(rt.state.opening_conversation.as_deref(), Some("m3"));
+}
+
+// case: AwayList.tsx:77–78 — a missed routine's row is the button that opens Routines (onOpenRoutines), not a run.
+#[test]
+fn a_missed_routines_row_opens_routines() {
+    let mut rt = home_with(summary(1), |_| {});
+    let (x, y) = rt.find("away-missed-rt_2-2026-10-04T07:00:00.000Z").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Routines), "the press opened Routines");
+    assert_eq!(rt.state.opening_conversation, None, "a missed slot has no run to open");
+}
+
+// case: shell.css:7196–7200 — just the pointed-to row takes the selected ground.
+#[test]
+fn away_row_hover_paints_selected_without_leaving_a_frame_loop() {
+    let l = Look::new(true);
+    let mut rt = Runtime::new(State::default(), |s, _| {
+        away_rows(s, &summary(0), &Look::new(true), 1_791_104_400_000)
+    }, (800.0, 400.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let target = info(&rt, "away-row-m3");
+    assert!(target.fill.a < 0.01);
+    let (x, y) = rt.find("away-row-m3").unwrap();
+    rt.pointer_move(x, y);
+    for _ in 0..20 { rt.frame(0.05); }
+    let hover = rule(".lc-away__row:hover,\n.lc-away__row:focus-visible");
+    let ground = hover.split_once("background:").unwrap().1.split(';').next().unwrap().trim();
+    let lit = info(&rt, "away-row-m3");
+    let expected = l.c(token(ground)).premul(1.0);
+    let selected_ground = |r: [f32; 4]| {
+        rt.instances.iter().any(|i| i.rect.iter().zip(r).all(|(a,b)| (*a-b).abs() < 0.75)
+            && i.fill.iter().zip(expected).all(|(a,b)| (*a-b).abs() < 0.003))
+    };
+    assert!(selected_ground(lit.rect), "the selected wash is actually painted");
+    assert_eq!(lit.rect, target.rect);
+    assert!(!selected_ground(info(&rt, "away-row-m1").rect));
+    assert!(!rt.frame(0.016), "the hover is at rest");
+}
+
+// case: BoardScreen.tsx:289–294 and shell.css:25930–25952 — section labels read in sentence case and secondary ink.
+#[test]
+fn board_column_heading_uses_the_group_label_not_the_mono_caps() {
+    let rt = board();
+    let l = Look::new(true);
+    let label = info(&rt, "board-column-name/done");
+    let group = SHELL.find(".lc-away__heading,\n.lc-hometeam__head,").expect("the group rule");
+    let group = &SHELL[group..group + SHELL[group..].find('}').unwrap()];
+    let value = |name: &str| group.split_once(name).unwrap().1.split(';').next().unwrap().trim();
+    let size = px(&l, value("font-size:"));
+    let weight = value("font-weight:").parse().unwrap();
+    let style = TextStyle { size, weight, ..crate::look::type_::BODY };
+    assert_eq!(label.text.as_deref(), Some("Done"));
+    assert!(wide(label.rect[2], rune::text::advance("Done", style)), "{:?}", label.rect);
+    assert!(same(label.text_color.unwrap(), l.c(token(value("color:")))));
+    assert_eq!(info(&rt, "board-done-count").text.as_deref(), Some("1"));
+}
+
+// case: BoardScreen.tsx:198–202; shell.css:12011–12038 and 26110–26116 — separate interface-font facts.
+#[test]
+fn board_window_lays_out_the_owner_and_state_separately() {
+    let rt = board();
+    let l = Look::new(true);
+    let who = info(&rt, "board-card-meta-who-ended");
+    let state = info(&rt, "board-card-meta-state-ended");
+    assert_eq!(who.text.as_deref(), Some("Wren"));
+    assert!(state.text.as_deref().unwrap().starts_with("done · "));
+    assert!(same(who.text_color.unwrap(), l.c(token(&decl(".lc-convcard__who", "color")))));
+    assert!(same(state.text_color.unwrap(), l.c(token(&decl(".lc-convcard__meta", "color")))));
+    let sep_gap = px(&l, &decl(".lc-convcard__meta", "gap"));
+    assert!(state.rect[0] > who.rect[0] + who.rect[2] + sep_gap, "the separator has space around it");
+    assert!(near(state.rect[1], who.rect[1]), "the facts share one line");
+    let meta = info(&rt, "board-card-meta-ended");
+    assert!(within(&rt, "board-card-meta-ended").iter().any(|e| e.text.as_deref() == Some("·")));
+    assert!(state.rect[0] + state.rect[2] <= meta.rect[0] + meta.rect[2] + 0.5);
 }

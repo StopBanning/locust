@@ -101,6 +101,9 @@ pub const THINKING_THIRD_DOT_DELAY_SECONDS: f32 = 0.4;
 pub const TITLEBAR_WORKING_DOT_CYCLE_FPS: f32 = 30.0;
 /// shell.css:479.
 pub const TITLEBAR_WORKING_DOT_CYCLE_SECONDS: f32 = 1.6;
+/// A tooltip (`El::help`, look/tooltip.rs) fades in over this, on --lc-ease (tokens.css:588). Electron's one drawn
+/// tooltip, `.lc-promptrail__tip` (shell.css:822-835), has no transition, so this is Big Brother's (6 Dec, M6).
+pub const TOOLTIP_FADE_SECONDS: f32 = 0.1;
 pub const TOOLTIP_OPEN_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
 pub const WORKING_SHIMMER_FRAME_MS: u64 = 50;
 /// shell.css:20136 (.lc-conv__title.is-working).
@@ -140,6 +143,13 @@ pub const CONVERSATION_ROW_HOVER_SECONDS: f32 = 0.14;
 pub const HEAD_ICON_HOVER_SECONDS: f32 = 0.14;
 /// tokens.css:586 (--lc-motion-hover) on `.lc-segmented > .lc-button`'s `transition: background …` (shell.css:3624).
 pub const SEGMENT_HOVER_SECONDS: f32 = 0.14;
+/// tokens.css:586 (--lc-motion-hover) on the same rule's `background` and `box-shadow` (shell.css:3624): Electron moves
+/// the chosen segment's raised look (shell.css:3630-3635) from one segment to the next over it, so the thumb slides over
+/// it (Big Brother M10 asked for ~150 ms only where Electron had none).
+pub const SEGMENT_THUMB_SLIDE_SECONDS: f32 = 0.14;
+/// tokens.css:586 (--lc-motion-hover) on `.lc-composer__box`'s `transition: box-shadow …` (shell.css:8714): the focus
+/// glow is that box-shadow (`:focus-within`, shell.css:8723-8741), so the message box's rim fades in and out over it.
+pub const COMPOSER_FOCUS_FADE_SECONDS: f32 = 0.14;
 /// Big Brother M2: the under-box chips (`.lc-composer__under .lc-control--boxed`, shell.css:25234-25254, over
 /// `.lc-control`, shell.css:9104-9121) name no transition, so the review's fade in, on Electron's `--lc-ease`.
 pub const COMPOSER_CHIP_HOVER_IN_SECONDS: f32 = 0.08;

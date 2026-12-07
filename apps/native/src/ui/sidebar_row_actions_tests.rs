@@ -1,5 +1,5 @@
 //! The real window's conversation row and Actions button. The Electron referee uses two sibling buttons
-//! (Sidebar.tsx:876,911–923,1044–1056); its CSS controls their visibility rather than mounting or tabbing.
+//! (Sidebar.tsx:901–913,1024–1036); its CSS controls visibility. The motion review keeps a single Tab stop.
 use super::*;
 use rune::{Env, FontSmoothing, Runtime};
 
@@ -75,8 +75,8 @@ fn tab_to_row(rt: &mut Runtime<State>) {
     panic!("the real Tab order did not reach the conversation");
 }
 
-fn ring(rt: &Runtime<State>, dark: bool) -> bool {
-    let row = part(rt, ROW).rect;
+fn ring_for(rt: &Runtime<State>, key: &str, dark: bool) -> bool {
+    let row = part(rt, key).rect;
     let bounds = [row[0].round() - 4.0, row[1].round() - 4.0, row[2].round() + 8.0, row[3].round() + 8.0];
     let ink = crate::look::tokens(dark).color("focus-ring").premul(1.0);
     rt.instances.iter().any(|i| (i.params[0] - 2.0).abs() < 0.01
@@ -95,7 +95,7 @@ fn a_selected_conversation_at_rest_shows_its_age_not_its_actions() {
     });
 }
 
-// CSS-only case: shell.css:20081–20089, with the age still taking its usual space.
+// CSS-only case: shell.css:20190–20198, with the age still taking its usual space.
 #[test]
 fn pointer_hover_swaps_the_age_for_actions_without_moving_the_title() {
     assert!(SHELL.contains(".lc-convrow:hover .lc-conv__age,\n.lc-convrow:focus-within .lc-conv__age {\n  visibility: hidden;"));
@@ -120,26 +120,25 @@ fn pointer_hover_swaps_the_age_for_actions_without_moving_the_title() {
     });
 }
 
-// CSS-only case: Sidebar.tsx:911–923,1044–1056; shell.css:20081–20089; tokens.css:1007–1015.
+// case: M8 single Tab stop, retaining sibling buttons and the focus ring (Sidebar.tsx:901–913,1024–1036; shell.css:20190–20198).
 #[test]
-fn tab_reaches_the_row_then_its_actions_keeps_them_visible_and_leaves_them_again() {
+fn tab_visits_each_conversation_only_once_and_the_row_still_shows_actions() {
     assert!(TOKENS.contains("outline: 2px solid var(--lc-focus-ring);\n  outline-offset: 2px;"));
     every_window(true, true, |rt, dark| {
         tab_to_row(rt);
         let row = part(rt, ROW);
         assert_eq!(row.role, "button");
-        assert!(row.focus_visible && ring(rt, dark), "keyboard focus paints the row's 2px outline");
+        assert!(row.focus_visible && ring_for(rt, ROW, dark), "keyboard focus paints the row's 2px outline");
         shown(rt, ACTION, true);
         shown(rt, AGE, false);
-        press_key(rt, Key::Tab);
         let action = part(rt, ACTION);
-        assert!(action.focused && action.focus_visible, "Actions is the very next tab stop");
         assert_eq!(action.label.as_deref(), Some("Actions for Check the folder"));
         assert_eq!(action.parent, row.parent, "two sibling buttons, not nested controls");
         shown(rt, ACTION, true);
         shown(rt, AGE, false);
         press_key(rt, Key::Tab);
-        assert!(!part(rt, ACTION).focused);
+        assert!(!part(rt, ACTION).focused, "Tab bypasses the Actions button while leaving the row");
+        assert!(!part(rt, ROW).focused);
         shown(rt, ACTION, false);
         shown(rt, AGE, true);
     });
@@ -157,22 +156,26 @@ fn clicking_a_conversation_leaves_focus_on_the_row_not_the_composer() {
         rt.pointer_leave();
         settle(rt);
         let row = part(rt, ROW);
-        assert!(row.focused && !row.focus_visible && !ring(rt, dark));
+        assert!(row.focused && !row.focus_visible && !ring_for(rt, ROW, dark));
         assert!(!part(rt, "composer").focused, "the row's click never moves focus into the draft");
         shown(rt, ACTION, true);
     });
 }
 
-// Code-only case: the native HTML button at Sidebar.tsx:1044–1056.
+// case: M8 reaches the same Actions through Shift+F10 or Menu (Sidebar.tsx:1024–1036).
 #[test]
-fn enter_on_the_actions_button_opens_its_menu_without_reopening_the_thread() {
+fn keyboard_reaches_actions_without_reopening_the_thread() {
     every_window(false, false, |rt, _| {
         tab_to_row(rt);
-        press_key(rt, Key::Tab);
-        assert!(part(rt, ACTION).focused);
-        press_key(rt, Key::Enter);
+        rt.key(KeyEvent { key: Key::Function(10), mods: rune::Mods { shift: true, ..Default::default() } });
+        settle(rt);
         assert_eq!(rt.state.org_menu_id.as_deref(), Some("row-actions"));
         assert!(rt.state.conversations.get("tm_row").is_none_or(|c| c.conversation_id.is_none()));
+        press_key(rt, Key::Escape);
+        assert!(rt.state.org_menu_id.is_none());
+        assert!(part(rt, ROW).focused);
+        press_key(rt, Key::ContextMenu);
+        assert_eq!(rt.state.org_menu_id.as_deref(), Some("row-actions"));
     });
 }
 
@@ -223,5 +226,66 @@ fn the_row_button_reads_as_its_conversation_title() {
     every_window(false, false, |rt, _| {
         let row = part(rt, ROW);
         assert_eq!(row.label.as_deref(), Some(TITLE));
+    });
+}
+
+
+// case: M8 puts the first Tab in the message box (Composer.tsx:2240–2251) and skips the logo.
+#[test]
+fn first_tab_starts_in_the_message_box_and_the_logo_is_not_a_tab_stop() {
+    every_window(false, false, |rt, dark| {
+        rt.update(|s, _| crate::scenes::empty_scene(s));
+        rt.set_full_keyboard_access(true);
+        settle(rt);
+        press_key(rt, Key::Tab);
+        assert!(part(rt, "composer").focused, "the first Tab is the message box, not the title bar");
+        // The textarea has no outline (shell.css:8781); composer_box_outline_tests
+        // cover the surrounding box's focus edge and glow (shell.css:8723–8742).
+        assert!(!ring_for(rt, "composer", dark), "no second outline on the text field");
+        let mut add_before_search = false;
+        for _ in 0..70 {
+            press_key(rt, Key::Tab);
+            assert!(!part(rt, "sidebar-home-button").focused, "the Home logo is not a Tab stop");
+            if part(rt, "sidebar-add-button").focused { add_before_search = true; }
+            if part(rt, "sidebar-search").focused {
+                assert!(add_before_search, "Add stays immediately before search in the sidebar order");
+            }
+            if part(rt, "composer").focused {
+                assert!(add_before_search, "Add remains reachable from the keyboard");
+                return;
+            }
+        }
+        panic!("the focus cycle did not return to the message box");
+    });
+}
+
+// case: M8 arrows move within the drawn conversation list without opening a conversation.
+#[test]
+fn conversation_arrows_follow_drawn_order_and_stop_at_the_ends() {
+    every_window(false, false, |rt, _| {
+        rt.update(|s, _| s.recent.push(ConversationRow {
+            id: "other-row".into(), title: "Another thread".into(), teammate: "Row".into(),
+            started_by: "native".into(), state: "completed".into(), updated: "2026-11-07T21:24:00Z".into(),
+        }));
+        settle(rt);
+        let other = "conversation-open-other-row";
+        let [first, second] = if part(rt, ROW).rect[1] < part(rt, other).rect[1] { [ROW, other] } else { [other, ROW] };
+        let bounds = part(rt, second).rect;
+        for _ in 0..35 {
+            if part(rt, first).focused { break; }
+            press_key(rt, Key::Tab);
+        }
+        assert!(part(rt, first).focused);
+        press_key(rt, Key::Up);
+        assert!(part(rt, first).focused, "Up must not wrap at the first row");
+        press_key(rt, Key::Down);
+        assert!(part(rt, second).focused, "Down reaches the next conversation, not Actions");
+        assert_eq!(part(rt, second).rect, bounds, "a visible row never shifts under focus");
+        assert!(rt.state.conversations.get("tm_row").is_none_or(|c| c.conversation_id.is_none()));
+        press_key(rt, Key::Down);
+        assert!(part(rt, second).focused, "Down must not wrap at the last row");
+        press_key(rt, Key::Up);
+        assert!(part(rt, first).focused);
+        assert!(!rt.frame(1.0 / 60.0), "the settled keyboard focus shouldn't request frames");
     });
 }

@@ -507,7 +507,7 @@ impl<S: 'static> Runtime<S> {
 
             // A slide may sweep wholly outside its clip; judge visibility at its resting place.
             let home = match n.looping.as_ref().map(|l| l.kind) {
-                Some(rune_motion::LoopKind::Slide { .. } | rune_motion::LoopKind::SlideEased { .. }) => {
+                Some(rune_motion::LoopKind::Slide { .. } | rune_motion::LoopKind::SlideEased { .. } | rune_motion::LoopKind::ShiftedCycle { .. }) => {
                     let o = self.scene.get(n.id, prop::OFFSET).unwrap_or(rune_motion::Vec2::ZERO);
                     [r[0] - o.x * s, r[1] - o.y * s, r[2] - o.x * s, r[3] - o.y * s]
                 }
@@ -1099,9 +1099,9 @@ impl<S: 'static> Runtime<S> {
                     faded_slot = paint_slots::push_effect(&mut self.instances, (effect, mark), ([r[0], r[1], w, h], radii, clip, fade), k_px, o);
                 }
                 let focus_ring = if default_ring == Some(i) { Some(self.default_focus_ring()) }
-                    else if n.focus.within { n.focus.ring.filter(|_| self.focus_within(i)) }
+                    else if n.focus.within { self.focus_within_edge(i, n.focus.ring) }
                     else { self.focus_ring_visible(i).then_some(n.focus.ring).flatten() };
-                let glow = n.focus.within_glow.filter(|_| self.focus_within(i));
+                let glow = self.focus_within_edge(i, n.focus.within_glow);
                 let hover_ring = n.focus.hover_ring.filter(|_| focus_ring.is_none() && glow.is_none())
                     .and_then(|mut edge| {
                         let hover = self.scene.get(n.id, P_HOVER).unwrap_or(0.0).clamp(0.0, 1.0);
@@ -1263,7 +1263,7 @@ impl<S: 'static> Runtime<S> {
         // follow the hold this decides.
         let queued = self.queue.len();
         let held = self.pointer.map(|(x, y)| self.refresh_hover(x, y));
-        self.update_help();
+        let tip_fading = self.update_help();
         self.layer_scratch = layers;
         self.built = true;
         self.land_unseen_entrances();
@@ -1283,6 +1283,6 @@ impl<S: 'static> Runtime<S> {
         // commit that moved the indices left keyboard focus hover (`El::hover_group_focus`) to
         // this pass too.
         let interaction = (self.pointer.is_some() || self.keyboard_focus) && self.update_interaction(held);
-        self.queue.len() > queued || interaction
+        self.queue.len() > queued || interaction || tip_fading
     }
 }

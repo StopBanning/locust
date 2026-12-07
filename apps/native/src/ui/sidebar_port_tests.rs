@@ -711,3 +711,89 @@ fn the_footer_ready_count_centres_in_its_track_with_electrons_leading() {
     let want_left = track_left + (track_right - track_left - ready[2]) / 2.0;
     close(ready[0], want_left, "ready count centred in spare footer track");
 }
+
+fn list_during_conversation_open(
+    dark: bool, smoothing: rune::FontSmoothing, size: (f32, f32), scrolled: bool, put_away: bool,
+) -> Runtime<State> {
+    let mut s = State::default();
+    s.demo = true;
+    s.appearance = Some(dark);
+    s.teammates.push(Teammate {
+        id: "tm_still".into(), name: "Still".into(), role: "Custom".into(), runtime: None, model: None,
+        account: None, busy: false, runs_in: "ask".into(), folder: None,
+    });
+    for i in 0..60 {
+        s.recent.push(ConversationRow {
+            id: format!("still-{i:02}"), title: format!("Conversation {i:02}"), teammate: "Still".into(),
+            started_by: "native".into(), state: "completed".into(), updated: AT.into(),
+        });
+    }
+    s.conversations.insert("tm_still".into(), Conversation {
+        conversation_id: Some("still-00".into()), turns: vec![("You".into(), "Conversation 00".into())],
+    });
+    if put_away {
+        s.org.settled.insert("still-00".into(), crate::settled::SettledEntry {
+            at: "2026-11-29T00:00:00Z".into(), until: None,
+        });
+    }
+    let mut text_system = fonts();
+    text_system.set_font_smoothing(smoothing);
+    let mut rt = Runtime::with_text(s, |s, _| sidebar(s, &Palette::new(s.appearance.unwrap_or(true))), size, Env::new(dark, 1.0), text_system);
+    if scrolled {
+        rt.frame(0.0);
+        // A fractional starting offset so the anchor row at the top straddles the viewport edge.
+        rt.update(|_, tx| tx.scroll_to_instant("team-list", 0.0, 135.0));
+    }
+    settle(&mut rt);
+    rt
+}
+
+fn click_and_watch_sidebar(
+    rt: &mut Runtime<State>, target: &str, witness: &str,
+) {
+    let row_at = info(rt, &format!("conversation-open-{target}")).rect;
+    assert!(inside(row_at, info(rt, "team-list").rect), "the clicked row starts wholly visible");
+    let first_at = info(rt, &format!("recent-{witness}")).rect;
+    let (x, y) = (row_at[0] + row_at[2] * 0.4, row_at[1] + row_at[3] * 0.5);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    for _ in 0..20 {
+        rt.frame(1.0 / 60.0);
+        assert_eq!(info(rt, &format!("conversation-open-{target}")).rect, row_at, "the selected row stayed still");
+        assert_eq!(info(rt, &format!("recent-{witness}")).rect, first_at, "the first visible row stayed still");
+    }
+    assert_eq!(rt.state.conversations["tm_still"].conversation_id.as_deref(), Some(target), "the real press opened it");
+    rt.pointer_leave();
+    settle(rt);
+    assert!(!rt.frame(1.0 / 60.0), "a still sidebar asks for no more frames");
+}
+
+// case: Sidebar.tsx:901–912; opening a visible conversation does not move the list.
+#[test]
+fn opening_a_visible_sidebar_row_keeps_its_position_and_the_row_at_the_top() {
+    for dark in [true, false] {
+        for smoothing in [rune::FontSmoothing::On, rune::FontSmoothing::Off] {
+            for size in [(1215.0, 800.0), (1900.0, 1000.0)] {
+                let mut rt = list_during_conversation_open(dark, smoothing, size, false, false);
+                click_and_watch_sidebar(&mut rt, "still-08", "still-00");
+                let mut rt = list_during_conversation_open(dark, smoothing, size, true, false);
+                click_and_watch_sidebar(&mut rt, "still-08", "still-04");
+            }
+        }
+    }
+}
+
+// case: Sidebar.tsx:549–552 and shell.css:333–341; an open put-away row disappears above the reader without a jump.
+#[test]
+fn opening_a_visible_sidebar_row_anchors_the_list_when_a_put_away_row_above_it_disappears() {
+    for dark in [true, false] {
+        for smoothing in [rune::FontSmoothing::On, rune::FontSmoothing::Off] {
+            for size in [(1215.0, 800.0), (1900.0, 1000.0)] {
+                let mut rt = list_during_conversation_open(dark, smoothing, size, true, true);
+                assert!(rt.find("recent-still-00").is_some(), "the currently open row is still listed before the click");
+                click_and_watch_sidebar(&mut rt, "still-08", "still-04");
+                assert!(rt.find("recent-still-00").is_none(), "the old conversation returns to Put away");
+            }
+        }
+    }
+}

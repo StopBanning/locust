@@ -9,6 +9,8 @@ pub(crate) const fn disc_radius(diameter: f32) -> f32 {
 pub(crate) const ACTIVITY_DRAWERS_ACTIVITY_ITEM_WITH_FILES_CARD: f32 = 7.0;
 pub(crate) const ACTIVITY_DRAWERS_ACTIVITY_ITEM_WITH_FILES_CORNER: f32 = 8.0;
 pub(crate) const ACTIVITY_DRAWERS_DOC_OPEN_PILL: f32 = 999.0;
+/// A disclosure's opening clip (activity_drawers.rs `opens_inside`): square, its own drawn rect.
+pub(crate) const ACTIVITY_DRAWERS_OPENING_CLIP: f32 = 0.0;
 pub(crate) const ACTIVITY_DRAWERS_FILE_BADGE_BADGE: f32 = 3.0;
 pub(crate) const ACTIVITY_DRAWERS_PLAN_CARD_MARK: f32 = 3.0;
 // Existing Electron reference: shell.css:21718-21723.
@@ -365,3 +367,12 @@ pub(crate) const BUDDY_GLASS_PANEL_CORNER: f32 = 18.0;
 pub(crate) const BUDDY_STATE_DOT: f32 = 8.0;
 pub(crate) const BUDDY_SETUP_ROW_CORNER: f32 = 8.0;
 pub(crate) const BUDDY_PLAIN_BUTTON_CORNER: f32 = 8.0;
+
+/// CompareBenchmark run pills: Electron shell.css:14844–14856 at 3f8b2e0b2.
+pub const BENCHMARK_RUN_PILL: f32 = 999.0;
+
+// shell.css:15110–15115: the fixed comparison feet clip the sideways-moving tracks.
+pub(crate) const COMPARE_FEET_CLIP: f32 = 0.0;
+
+/// A scorecard vote dot is a disc (Electron shell.css:14650–14655).
+pub(crate) const COMPARE_VOTE_DOT: f32 = 3.0;

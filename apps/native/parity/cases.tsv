@@ -3650,11 +3650,11 @@ apps/desktop/src/renderer/src/a-benchmark-reads-every-run.test.tsx	keeps each ru
 apps/desktop/src/renderer/src/a-benchmark-reads-every-run.test.tsx	charts score against cost when at least two models were priced in dollars, a free one at $0	no
 apps/desktop/src/renderer/src/a-benchmark-reads-every-run.test.tsx	charts score against time when too few were priced, and draws no chart for fewer than two scored	no
 apps/desktop/src/renderer/src/a-benchmark-reads-every-run.test.tsx	charts two free models against time: on cost they would stand on one line	no
-apps/desktop/src/renderer/src/a-benchmark-reads-every-run.test.tsx	asks to run it again before it has been, saying it starts from the same commit	no
+apps/desktop/src/renderer/src/a-benchmark-reads-every-run.test.tsx	asks to run it again before it has been, saying it starts from the same commit	yes
 apps/desktop/src/renderer/src/a-benchmark-reads-every-run.test.tsx	says why, in place of the buttons, when it cannot be run again	no
-apps/desktop/src/renderer/src/a-benchmark-reads-every-run.test.tsx	reads every run as one table, the best score marked, and sets a teammate on a row	no
-apps/desktop/src/renderer/src/a-benchmark-reads-every-run.test.tsx	says how many runs a model answered, when its answer failed in one	no
-apps/desktop/src/renderer/src/a-benchmark-reads-every-run.test.tsx	says which run it is on, and what that run is doing, with a way to stop	no
+apps/desktop/src/renderer/src/a-benchmark-reads-every-run.test.tsx	reads every run as one table, the best score marked, and sets a teammate on a row	yes
+apps/desktop/src/renderer/src/a-benchmark-reads-every-run.test.tsx	says how many runs a model answered, when its answer failed in one	yes
+apps/desktop/src/renderer/src/a-benchmark-reads-every-run.test.tsx	says which run it is on, and what that run is doing, with a way to stop	yes
 apps/desktop/src/renderer/src/a-blank-line-does-not-end-a-list.test.tsx	keeps numbered steps with blank lines between them as ONE list	yes
 apps/desktop/src/renderer/src/a-blank-line-does-not-end-a-list.test.tsx	draws them 1, 2, 3 -- not 1, 1, 1	yes
 apps/desktop/src/renderer/src/a-blank-line-does-not-end-a-list.test.tsx	keeps an indented second paragraph inside its item	yes
