@@ -256,11 +256,16 @@ pub(super) fn line_count_marks(added: usize, removed: usize, p: &Palette) -> El 
     line_count_marks_at(added, removed, p, size, type_::LEADING)
 }
 
+// LineCounts.tsx:17–19 and shell.css:2650–2655. Keep the same marks in the
+// inline diff receipt and in headings, irrespective of the host text style.
+pub(super) fn line_count_ink(p: &Palette, added: bool) -> Color {
+    crate::look::tokens(p.dark).color(if added { "diff-add-mark" } else { "diff-del-mark" })
+}
+
 pub(super) fn line_count_marks_at(added: usize, removed: usize, p: &Palette, size: f32, leading: f32) -> El {
     let style = rune::TextStyle { size, line_height: size * leading, ..type_::SIDEBAR_MONO_CAPTION };
-    let t = crate::look::tokens(p.dark);
-    let added_ink = t.color("diff-add-mark");
-    let removed_ink = t.color("diff-del-mark");
+    let added_ink = line_count_ink(p, true);
+    let removed_ink = line_count_ink(p, false);
     if added > 0 && removed == 0 {
         return text(changes::line_counts(added, 0)).font(style).color(added_ink);
     }
