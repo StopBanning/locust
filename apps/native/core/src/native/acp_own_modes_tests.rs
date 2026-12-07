@@ -43,6 +43,15 @@ fn your_own_agent_runs_in_the_mode_chosen_from_its_own_and_offers_them_in_its_ow
     let log = t.0.join("own_agent_modes.jsonl");
     fs::write(&script, AGENT).unwrap();
     let _hook = hooks::install(t.store(), Some((PathBuf::from("python3"), vec![script.to_string_lossy().into_owned(), log.to_string_lossy().into_owned()])));
+    // The modes and the choice live in one store for the whole process: put it back, however this test ends, or every
+    // later ACP test in this process runs in "architect", which its agent never offered (acp_teammate_uses_native_driver).
+    struct Forget;
+    impl Drop for Forget {
+        fn drop(&mut self) {
+            crate::runtime::acp_modes::remember_offered("acp", &[]);
+        }
+    }
+    let _forget = Forget;
     let own = Teammate { id: "own_agent".into(), name: "Own".into(), runtime: Some("acp".into()), model: None, runs_in: "approve-each".into(), ..codex(&t) };
     // Before it has run, the menu has none of its modes.
     assert!(crate::mode_facts::own_agent_modes("acp").is_empty());
