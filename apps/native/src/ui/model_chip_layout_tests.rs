@@ -77,6 +77,8 @@ fn free_in_a_name_is_not_a_separate_free_badge() {
 #[test]
 fn a_long_model_gives_way_at_twenty_four_then_nine_zeros_but_the_effort_stays_whole() {
     // No Electron layout test. The two caps and Free's narrow visibility come from shell.css.
+    // Measure in the window's own families: another test's window may change the process-wide ones mid-test.
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
     let mut rt = window("opencode/example-contributor-free", "Mystic Nova Workshop Special Contributor Release Free");
     let token = TOKENS.lines().find(|line| line.trim().starts_with("--lc-text-control:")).unwrap();
     let style = rune::TextStyle { size: size(token, "--lc-text-control"), weight: 400.0, line_height: 0.0, ..type_::BODY };
