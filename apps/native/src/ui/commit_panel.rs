@@ -421,6 +421,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     Some(place(card))
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// Synthetic: four changed files on main of a GitHub repository with gh signed in, so every button shows.
 pub(super) fn scene(s: &mut State) {
     use crate::folder_commit::{ChangeStatus, ChangedFile, Remote};
@@ -447,10 +448,12 @@ pub(super) fn scene(s: &mut State) {
         ..Panel::default()
     };
 }
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn light_scene(s: &mut State) {
     scene(s);
     s.appearance = Some(false);
 }
+#[cfg(any(test, feature = "tooling"))]
 /// After a commit and pull request: what the panel says.
 pub(super) fn done_scene(s: &mut State) {
     scene(s);

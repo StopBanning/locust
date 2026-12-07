@@ -113,6 +113,7 @@ pub(super) fn team_scene(s: &mut State) {
     s.status_tone = StatusTone::Muted;
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn empty_scene(s: &mut State) {
     team_scene(s);
     seed_picture_agents(s);
@@ -128,14 +129,17 @@ pub(super) fn empty_scene(s: &mut State) {
  * that file headless (`--snap shot.png --scene replay`), so a real answer is seen without opening a window that would
  * take the screen from whoever is working.
  */
+#[cfg(any(test, feature = "tooling"))]
 pub(super) const REPLAY_FILE: &str = "locust-native-replay.json";
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn replay_path() -> std::path::PathBuf {
     std::env::var_os("LOCUST_NATIVE_REPLAY")
         .map(Into::into)
         .unwrap_or_else(|| std::env::temp_dir().join(REPLAY_FILE))
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn ask_cli(who: &str, message: &str) -> Result<(), String> {
     // The Locust Quick Ask would ask: Electron's door, the native window's, or the native engine in this process.
     let (engine, _, team) = crate::quick::reach()?;
@@ -182,6 +186,7 @@ pub(super) fn ask_cli(who: &str, message: &str) -> Result<(), String> {
     std::fs::write(replay_path(), saved.to_string()).map_err(|e| e.to_string())
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn replay_scene(s: &mut State) {
     s.demo = true;
     s.appearance = Some(true);
@@ -235,16 +240,19 @@ pub(super) fn replay_scene(s: &mut State) {
     s.status_tone = StatusTone::Muted;
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn team_light_scene(s: &mut State) {
     team_scene(s);
     s.appearance = Some(false);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn empty_light_scene(s: &mut State) {
     empty_scene(s);
     s.appearance = Some(false);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn replay_light_scene(s: &mut State) {
     replay_scene(s);
     s.appearance = Some(false);
@@ -270,6 +278,7 @@ pub(super) fn composer_base_scene(s: &mut State, light: bool) {
     s.status_tone = StatusTone::Muted;
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn composer_scene(s: &mut State) {
     composer_base_scene(s, false);
     s.draft
@@ -277,6 +286,7 @@ pub(super) fn composer_scene(s: &mut State) {
     s.scene_popup = ComposerScenePopup::None;
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// The model picker open on the native engine, with Codex's list as the door gives it.
 pub(super) fn models_scene(s: &mut State) {
     composer_base_scene(s, false);
@@ -290,6 +300,7 @@ pub(super) fn models_scene(s: &mut State) {
     s.picks.insert("codec".into(), TurnPick { model: "gpt-6.1-sol".into(), effort: Some("high".into()), runtime: None, account: None });
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// The model picker open with Codex's list and, under it, Apple's on-device model (runtime::apple) as this Mac offers it.
 pub(super) fn models_apple_scene(s: &mut State) {
     models_scene(s);
@@ -300,11 +311,13 @@ pub(super) fn models_apple_scene(s: &mut State) {
     s.models.insert("codec".into(), engine::parse_models(listed).unwrap_or_default());
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn models_light_scene(s: &mut State) {
     models_scene(s);
     s.appearance = Some(false);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// Two reference folders on the conversation and the picker open.
 pub(super) fn references_scene(s: &mut State) {
     composer_base_scene(s, false);
@@ -316,11 +329,13 @@ pub(super) fn references_scene(s: &mut State) {
     s.references_key = "scene".into();
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn references_light_scene(s: &mut State) {
     references_scene(s);
     s.appearance = Some(false);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn composer_light_scene(s: &mut State) {
     composer_base_scene(s, true);
     s.draft
@@ -328,6 +343,7 @@ pub(super) fn composer_light_scene(s: &mut State) {
     s.scene_popup = ComposerScenePopup::None;
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn composer_slash_scene(s: &mut State) {
     composer_base_scene(s, false);
     s.draft.replace_text("/");
@@ -335,6 +351,7 @@ pub(super) fn composer_slash_scene(s: &mut State) {
     s.scene_popup = ComposerScenePopup::Slash;
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn composer_slash_light_scene(s: &mut State) {
     composer_base_scene(s, true);
     s.draft.replace_text("/");
@@ -342,6 +359,7 @@ pub(super) fn composer_slash_light_scene(s: &mut State) {
     s.scene_popup = ComposerScenePopup::Slash;
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn composer_mention_scene(s: &mut State) {
     composer_base_scene(s, false);
     s.draft.replace_text("Please read @re");
@@ -349,6 +367,7 @@ pub(super) fn composer_mention_scene(s: &mut State) {
     s.scene_popup = ComposerScenePopup::Mention;
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn composer_mention_light_scene(s: &mut State) {
     composer_base_scene(s, true);
     s.draft.replace_text("Please read @re");
@@ -356,6 +375,7 @@ pub(super) fn composer_mention_light_scene(s: &mut State) {
     s.scene_popup = ComposerScenePopup::Mention;
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn composer_queue_scene(s: &mut State) {
     composer_base_scene(s, false);
     s.scene_popup = ComposerScenePopup::Queue;
@@ -390,11 +410,13 @@ pub(super) fn composer_queue_scene(s: &mut State) {
     s.status = "Codec: Working…".into();
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn composer_queue_light_scene(s: &mut State) {
     composer_queue_scene(s);
     s.appearance = Some(false);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn composer_blocked_scene(s: &mut State) {
     composer_base_scene(s, false);
     s.nothing_installed = true;
@@ -403,11 +425,13 @@ pub(super) fn composer_blocked_scene(s: &mut State) {
     s.scene_popup = ComposerScenePopup::Blocked;
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn composer_blocked_light_scene(s: &mut State) {
     composer_blocked_scene(s);
     s.appearance = Some(false);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn approval_scene(s: &mut State, light: bool) {
     team_scene(s);
     s.appearance = Some(!light);
@@ -476,13 +500,16 @@ pub(super) fn approval_scene(s: &mut State, light: bool) {
     s.status_tone = StatusTone::Amber;
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn approval_scene_dark(s: &mut State) {
     approval_scene(s, false);
 }
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn approval_scene_light(s: &mut State) {
     approval_scene(s, true);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn approval_reach_scene(s: &mut State, light: bool) {
     approval_scene(s, light);
     if let Some(card) = &mut s.pending_approval {
@@ -492,13 +519,16 @@ pub(super) fn approval_reach_scene(s: &mut State, light: bool) {
         card.always_key = None;
     }
 }
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn approval_reach_scene_dark(s: &mut State) {
     approval_reach_scene(s, false);
 }
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn approval_reach_scene_light(s: &mut State) {
     approval_reach_scene(s, true);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn approval_rules_scene(s: &mut State, light: bool) {
     team_scene(s);
     s.appearance = Some(!light);
@@ -530,13 +560,16 @@ pub(super) fn approval_rules_scene(s: &mut State, light: bool) {
         },
     ];
 }
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn approval_rules_scene_dark(s: &mut State) {
     approval_rules_scene(s, false);
 }
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn approval_rules_scene_light(s: &mut State) {
     approval_rules_scene(s, true);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn ledger_scene(s: &mut State, live: bool, light: bool) {
     team_scene(s);
     s.appearance = Some(!light);
@@ -618,6 +651,7 @@ pub(super) fn ledger_scene(s: &mut State, live: bool, light: bool) {
     };
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// A conversation no teammate owns, started from another app, with one finished reply: what Colin looked at on 28 Nov
 /// 2026 (docs/LIVE-ROWS-2026-11-28.md rows 31, 32, 47 and 48), in synthetic words. Its header is what main.rs makes
 /// for such a conversation: named after its agent.
@@ -695,6 +729,7 @@ pub(super) fn seed_picture_agents(s: &mut State) {
     }).collect());
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn thread_rich_scene(s: &mut State) {
     ledger_scene(s, true, false);
     seed_picture_agents(s);
@@ -771,6 +806,7 @@ pub(super) fn thread_rich_scene(s: &mut State) {
         before: None,
     });
 }
+#[cfg(any(test, feature = "tooling"))]
 /// A turn shaped like Claude's own app: words, a step that took two screenshots, words, a step with a failed command
 /// and one more screenshot, words. Its pictures are whatever PNGs sit in `<temp>/locust-scene-pictures` as `a.png`,
 /// `b.png` and `c.png`; without them the steps draw as they always did.
@@ -803,6 +839,7 @@ pub(super) fn thread_pictures_scene(s: &mut State) {
         pane.snapshot.items = items;
     }
 }
+#[cfg(any(test, feature = "tooling"))]
 /// A finished reply that links its renders (1 Dec 2026, step_pictures::reply_link_strip): `a.png` by a file URL, `b.png`
 /// and `c.png` by relative paths, and `gone.png`, which is not there and stays a link. The pictures are whatever PNGs
 /// sit in `<temp>/locust-scene-pictures`, as for `thread-pictures`.
@@ -823,6 +860,7 @@ pub(super) fn reply_link_pictures_scene(s: &mut State) {
         pane.snapshot.items = items;
     }
 }
+#[cfg(any(test, feature = "tooling"))]
 /// A finished reply with links (COLIN-ASKS row 37, 6 Dec 2026): a web link, a GitHub link and a link in an inline-maths
 /// paragraph, drawn in the reply's ink with a hairline underline. No inline code spans: Linux CI (lavapipe) places their
 /// mono glyphs a subpixel away from the Mac's, 0.22% of this picture on 7 Dec. That paths stay in their sentence with
@@ -842,10 +880,12 @@ pub(super) fn reply_links_scene(s: &mut State) {
         pane.snapshot.items = items;
     }
 }
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn reply_links_light_scene(s: &mut State) {
     reply_links_scene(s);
     s.appearance = Some(false);
 }
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn thread_rich_open_scene(s: &mut State) {
     thread_rich_scene(s);
     for key in [
@@ -857,10 +897,12 @@ pub(super) fn thread_rich_open_scene(s: &mut State) {
         s.activity_open.insert(key.into(), true);
     }
 }
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn thread_rich_open_light_scene(s: &mut State) {
     thread_rich_open_scene(s);
     s.appearance = Some(false);
 }
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn thread_rich_light_scene(s: &mut State) {
     thread_rich_scene(s);
     s.appearance = Some(false);
@@ -868,6 +910,7 @@ pub(super) fn thread_rich_light_scene(s: &mut State) {
 
 // The native engine, synthetic: a native-run Codex conversation streaming, a teammate that runs in Locust for now, and
 // a native-marked row in Recent. No data folder is read.
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn native_scene(s: &mut State, live: bool) {
     ledger_scene(s, live, false);
     s.engine = Some(Kind::Native);
@@ -890,36 +933,44 @@ pub(super) fn native_scene(s: &mut State, live: bool) {
     }
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn native_scene_idle(s: &mut State) {
     native_scene(s, false);
 }
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn native_scene_live(s: &mut State) {
     native_scene(s, true);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn ledger_transcript_scene(s: &mut State) {
     ledger_scene(s, false, false);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn ledger_live_scene(s: &mut State) {
     ledger_scene(s, true, false);
     live_streaming(s);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn ledger_transcript_light_scene(s: &mut State) {
     ledger_scene(s, false, true);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn ledger_live_light_scene(s: &mut State) {
     ledger_scene(s, true, true);
     live_streaming(s);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// One runtime event as the ledger records it, for a scene's live line.
 pub(super) fn live_event(kind: &str, payload: serde_json::Value) -> serde_json::Value {
     serde_json::json!({ "type": kind, "occurredAt": "2026-11-26T12:00:00.000Z", "payload": payload })
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// The live line a running turn shows, read from the runtime's own events by the same projection the real reader
 /// uses (`thread_view::live_line_in`, ledger.rs), the turn started `ago` seconds back so its clock reads as a turn's
 /// does. A scene that set `running` without this draws no live line, so no orb: the gap Big Brother's audit found in
@@ -931,6 +982,7 @@ pub(super) fn live_from(s: &mut State, events: &[serde_json::Value], ago: i64) {
     }
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// `ledger_scene`'s live turn as the runtime reported it: the plan on its second step and the answer still arriving.
 fn live_streaming(s: &mut State) {
     live_from(s, &[
@@ -945,6 +997,7 @@ fn live_streaming(s: &mut State) {
 
 // --- P4 conversation organization scenes ---
 
+#[cfg(any(test, feature = "tooling"))]
 fn org_base(s: &mut State, light: bool) {
     team_scene(s);
     s.appearance = Some(!light);
@@ -975,24 +1028,29 @@ fn org_base(s: &mut State, light: bool) {
     );
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn org_sidebar_scene(s: &mut State) {
     org_base(s, false);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn org_sidebar_light_scene(s: &mut State) {
     org_base(s, true);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn org_search_scene(s: &mut State) {
     org_base(s, false);
     s.sidebar_query.replace_text("deploy");
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn org_search_light_scene(s: &mut State) {
     org_search_scene(s);
     s.appearance = Some(false);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn org_find_scene(s: &mut State) {
     team_scene(s);
     s.appearance = Some(true);
@@ -1002,11 +1060,13 @@ pub(super) fn org_find_scene(s: &mut State) {
     refresh_find_hits(s);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn org_find_light_scene(s: &mut State) {
     org_find_scene(s);
     s.appearance = Some(false);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn org_palette_scene(s: &mut State) {
     team_scene(s);
     s.appearance = Some(true);
@@ -1016,11 +1076,13 @@ pub(super) fn org_palette_scene(s: &mut State) {
     s.palette_query.replace_text("");
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn org_palette_light_scene(s: &mut State) {
     org_palette_scene(s);
     s.appearance = Some(false);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn org_beside_scene(s: &mut State) {
     team_scene(s);
     s.appearance = Some(true);
@@ -1033,11 +1095,13 @@ pub(super) fn org_beside_scene(s: &mut State) {
     });
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn org_beside_light_scene(s: &mut State) {
     org_beside_scene(s);
     s.appearance = Some(false);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn diagram_scene(s: &mut State) {
     ledger_scene(s, false, false);
     if let Some(pane) = &mut s.ledger {
@@ -1052,11 +1116,13 @@ pub(super) fn diagram_scene(s: &mut State) {
     }
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn diagram_light_scene(s: &mut State) {
     diagram_scene(s);
     s.appearance = Some(false);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn math_scene(s: &mut State) {
     ledger_scene(s, false, false);
     if let Some(pane) = &mut s.ledger {
@@ -1071,11 +1137,13 @@ pub(super) fn math_scene(s: &mut State) {
     }
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn math_light_scene(s: &mut State) {
     math_scene(s);
     s.appearance = Some(false);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn documents_scene(s: &mut State) {
     file_viewer_scene(s);
     if let Some(pane) = &mut s.ledger {
@@ -1087,11 +1155,13 @@ pub(super) fn documents_scene(s: &mut State) {
     }
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn documents_light_scene(s: &mut State) {
     documents_scene(s);
     s.appearance = Some(false);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn reply_code_scene(s: &mut State) {
     ledger_scene(s, false, false);
     if let Some(pane) = &mut s.ledger {
@@ -1105,10 +1175,12 @@ pub(super) fn reply_code_scene(s: &mut State) {
         });
     }
 }
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn reply_code_light_scene(s: &mut State) {
     reply_code_scene(s);
     s.appearance = Some(false);
 }
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn file_viewer_scene(s: &mut State) {
     reply_code_scene(s);
     s.file_view = Some((
@@ -1123,10 +1195,12 @@ pub(super) fn file_viewer_scene(s: &mut State) {
             .join("\n")),
     ));
 }
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn file_viewer_light_scene(s: &mut State) {
     file_viewer_scene(s);
     s.appearance = Some(false);
 }
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn recovery_scene(s: &mut State) {
     reply_code_scene(s);
     if let Some(pane) = &mut s.ledger {
@@ -1134,11 +1208,13 @@ pub(super) fn recovery_scene(s: &mut State) {
         pane.snapshot.recovery = Some(recovery::Offer::Resume {epoch:3,note:"One action started and never reported an outcome, so whether it took effect is unknown.".into(),unverified:vec!["command: npm publish".into()]});
     }
 }
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn recovery_light_scene(s: &mut State) {
     recovery_scene(s);
     s.appearance = Some(false);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// A turn whose plan ran out: the warning, Locust's note, and the card that carries it on.
 pub(super) fn carry_on_scene(s: &mut State) {
     reply_code_scene(s);
@@ -1152,11 +1228,13 @@ pub(super) fn carry_on_scene(s: &mut State) {
     s.flight = None;
     s.carry_offer = Some(("claude".into(), None, None));
 }
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn carry_on_light_scene(s: &mut State) {
     carry_on_scene(s);
     s.appearance = Some(false);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn people_scene(s: &mut State) {
     team_scene(s);
     seed_picture_agents(s);
@@ -1191,6 +1269,7 @@ pub(super) fn people_scene(s: &mut State) {
     })
     .collect();
 }
+#[cfg(any(test, feature = "tooling"))]
 /// The teammate editor open on Codec, with the look picker: a violet ghost with a mouth, its screen turned off,
 /// Terminal faces on (notes/LOOK-NOTES.md).
 pub(super) fn team_look_scene(s: &mut State) {
@@ -1204,14 +1283,17 @@ pub(super) fn team_look_scene(s: &mut State) {
     crate::people_panel::edit(s, Some("codec"));
     s.people_panel.editing = Some("codec".into());
 }
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn team_look_light_scene(s: &mut State) {
     team_look_scene(s);
     s.appearance = Some(false);
 }
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn people_light_scene(s: &mut State) {
     people_scene(s);
     s.appearance = Some(false);
 }
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn memory_scene(s: &mut State) {
     team_scene(s);
     crate::pages::show(s, crate::pages::Page::Team);
@@ -1222,6 +1304,7 @@ pub(super) fn memory_scene(s: &mut State) {
     s.people_panel.team = serde_json::json!({"settings":{"aboutYouSuggestions":[{"id":"ays_demo","text":"Keep verification explicit.","by":"Codec","at":"2026-11-10T12:00:00Z"}]}});
     s.people_panel.memories = serde_json::json!({"schemaVersion":1,"memories":[{"memoryId":"mem_example","text":"The native suite passes 338 tests.","name":"native-suite","previousText":"The native suite passes 324 tests.","by":{"name":"Codec"},"scope":"workspace","status":"kept","enabled":true}],"forgotten":[{"memory":{"memoryId":"mem_old","text":"Use the previous build folder.","scope":"workspace","workspaceName":"locust","status":"kept"},"forgottenAt":"2026-11-20T15:00:00.000Z","forgottenBy":{"name":"Codec","teammateId":"codec"}}]});
 }
+#[cfg(any(test, feature = "tooling"))]
 /// The bottom of the Memory screen: Recently forgotten with who, when and where, and the Forget card (A1.8).
 pub(super) fn memory_forget_scene(s: &mut State) {
     memory_scene(s);
@@ -1230,11 +1313,13 @@ pub(super) fn memory_forget_scene(s: &mut State) {
     s.people_panel.memories["memories"] = serde_json::json!([{"memoryId":"mem_example","text":"The native suite passes 338 tests.","by":{"name":"Codec"},"scope":"global","status":"kept","enabled":true}]);
     s.people_panel.confirming_clear = Some("workspace");
 }
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn memory_light_scene(s: &mut State) {
     memory_scene(s);
     s.appearance = Some(false);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn keychain_note_scene_dark(s: &mut State) {
     team_scene(s);
     s.appearance = Some(true);
@@ -1243,11 +1328,13 @@ pub(super) fn keychain_note_scene_dark(s: &mut State) {
     s.keychain_asking = true;
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn keychain_note_scene_light(s: &mut State) {
     keychain_note_scene_dark(s);
     s.appearance = Some(false);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// Every control of Locust's kit (look::gallery), the exit test of round C1.
 pub(super) fn kit_scene(s: &mut State) {
     s.demo = true;
@@ -1255,12 +1342,14 @@ pub(super) fn kit_scene(s: &mut State) {
     s.appearance = Some(true);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn kit_light_scene(s: &mut State) {
     s.demo = true;
     s.gallery = true;
     s.appearance = Some(false);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// Every icon and agent mark, and the Locust lockup (look::gallery::icons_view), the exit test of round C2.
 pub(super) fn icons_scene(s: &mut State) {
     s.demo = true;
@@ -1268,34 +1357,40 @@ pub(super) fn icons_scene(s: &mut State) {
     s.appearance = Some(true);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn icons_light_scene(s: &mut State) {
     s.demo = true;
     s.icon_gallery = true;
     s.appearance = Some(false);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// The message box's mode menu, open over the composer.
 pub(super) fn mode_menu_scene(s: &mut State) {
     composer_base_scene(s, false);
     s.mode_menu = true;
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn mode_menu_light_scene(s: &mut State) {
     mode_menu_scene(s);
     s.appearance = Some(false);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// The message box's + menu, open.
 pub(super) fn plus_menu_scene(s: &mut State) {
     composer_base_scene(s, false);
     s.plus_menu = true;
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn plus_menu_light_scene(s: &mut State) {
     plus_menu_scene(s);
     s.appearance = Some(false);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// The Conversations screen (Ctrl 1): a three-turn conversation, one running, one failed, two picked for deleting.
 pub(super) fn missions_scene(s: &mut State) {
     team_scene(s);
@@ -1345,6 +1440,7 @@ pub(super) fn missions_scene(s: &mut State) {
     s.missions.picked = ["m_crm".to_owned(), "m_fail".to_owned()].into_iter().collect();
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// The sidebar with one conversation another app started (a plug before its title, the Conversation source menu) and
 /// one waiting on the person (first, under Needs you, amber).
 pub(super) fn sidebar_sources_scene(s: &mut State) {
@@ -1356,12 +1452,14 @@ pub(super) fn sidebar_sources_scene(s: &mut State) {
     s.home.waiting_for.insert("sample-4".into(), "A decision".into());
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// The same, its source list open over the window.
 pub(super) fn sidebar_sources_open_scene(s: &mut State) {
     sidebar_sources_scene(s);
     s.sidebar_source_open = true;
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// Memories learned on the first and newest turns, with the first disclosure open.
 pub(super) fn thread_memories_scene(s: &mut State) {
     team_scene(s);
@@ -1375,6 +1473,7 @@ pub(super) fn thread_memories_scene(s: &mut State) {
     s.activity_open.insert("turn-memory-memory-first".into(),true);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn picker_names_scene(s: &mut State) {
     models_scene(s);
     s.models.insert("codec".into(), vec![engine::Models {runtime:"opencode".into(),teammate:None,model:None,effort:None,models:vec![
@@ -1384,6 +1483,7 @@ pub(super) fn picker_names_scene(s: &mut State) {
     ]}]);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// The finished conversation's Save entrance and the asks it handed out, without reading a real ledger.
 pub(super) fn reviews_handed_scene(s: &mut State) {
     ledger_scene(s, false, false);
@@ -1404,11 +1504,13 @@ pub(super) fn reviews_handed_scene(s: &mut State) {
     }
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn reviews_save_scene(s: &mut State) {
     reviews_handed_scene(s);
     s.row_menu = Some(crate::context_menu::MenuState { x: 850.0, y: 100.0, title: "Conversation actions".into(), target: "synthetic-ledger".into(), anchor: None, items: crate::header_menu::items(s), armed: None, open_sub: None });
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn reviews_live_scene(s: &mut State) {
     ledger_scene(s, true, false);
     live_from(s, &[], 0);
@@ -1420,6 +1522,7 @@ pub(super) fn reviews_live_scene(s: &mut State) {
 // come from the ledger's own reader (`Transcript::apply`) and the live line from the live projection
 // (`thread_view::live_line_in`), so a scene draws what the app would draw for that turn, not a hand-made picture.
 
+#[cfg(any(test, feature = "tooling"))]
 /// A turn running `events` after the person said `prompt`, read the way a ledger of them is read.
 fn live_turn(s: &mut State, prompt: &str, events: &[serde_json::Value], ago: i64) {
     ledger_scene(s, true, false);
@@ -1437,6 +1540,7 @@ fn live_turn(s: &mut State, prompt: &str, events: &[serde_json::Value], ago: i64
     live_from(s, events, ago);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// Thinking, with nothing open yet: the model reasoning before its first call.
 pub(super) fn live_thinking_scene(s: &mut State) {
     live_turn(s, "Why does total() return the wrong amount?", &[
@@ -1445,6 +1549,7 @@ pub(super) fn live_thinking_scene(s: &mut State) {
     ], 4);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// A shell command open: the tests running.
 pub(super) fn live_shell_scene(s: &mut State) {
     live_turn(s, "Run the tests and tell me what fails.", &[
@@ -1453,6 +1558,7 @@ pub(super) fn live_shell_scene(s: &mut State) {
     ], 9);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// A read open: a file being read.
 pub(super) fn live_read_scene(s: &mut State) {
     live_turn(s, "Read the cart and explain total().", &[
@@ -1461,6 +1567,7 @@ pub(super) fn live_read_scene(s: &mut State) {
     ], 6);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// A subagent out: a helper sent off to review.
 pub(super) fn live_subagent_scene(s: &mut State) {
     live_turn(s, "Have a helper review the migration.", &[
@@ -1469,6 +1576,7 @@ pub(super) fn live_subagent_scene(s: &mut State) {
     ], 31);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// Stopping: the person pressed Stop on a running command and the stop has not landed yet (Composer.tsx
 /// `cancelling`: the square stays, its beam still).
 pub(super) fn live_stopping_scene(s: &mut State) {
@@ -1481,6 +1589,7 @@ pub(super) fn live_stopping_scene(s: &mut State) {
     });
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// A turn that hit its usage limit: what the runtime said, then the limit, and nothing running.
 pub(super) fn live_limit_scene(s: &mut State) {
     ledger_scene(s, false, false);
@@ -1500,6 +1609,7 @@ pub(super) fn live_limit_scene(s: &mut State) {
     s.status_tone = StatusTone::Muted;
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// The first moment after Send in a conversation whose record does not exist yet: the older thread, with this
 /// window's send in flight (REVIEW finding 4).
 pub(super) fn live_after_send_scene(s: &mut State) {
@@ -1536,15 +1646,18 @@ mod thread_rich_running_tests;
 #[path = "thread_next_details_tests.rs"]
 mod thread_next_details_tests;
 
+#[cfg(any(test, feature = "tooling"))]
 /// The words of the `thread-next` scene's reply: a finished answer that ends in two suggested tasks, the second with a
 /// brief long enough to be cut at two lines. scripts/electron-refs.mjs's `thread-next` turn carries the same words.
 pub(super) const THREAD_NEXT_PROMPT: &str = "Clean up the update images.";
+#[cfg(any(test, feature = "tooling"))]
 pub(super) const THREAD_NEXT_REPLY: &str = "Done: the update images are cleaned up after an install.\n\n<locust-next>\n\
 Clean the Linux cache too :: Do the same for the AppImage cache, keeping the one waiting to install.\n\
 Tell people in What's new :: Add a line to the next changelog saying old updates no longer pile up after an install, \
 which folders were touched, how much space each one gave back, and that the one waiting to install is always kept.\n\
 </locust-next>";
 
+#[cfg(any(test, feature = "tooling"))]
 /// A finished turn whose reply suggests two tasks (NextSteps.tsx's cards), dark: the suggested-task card's scene.
 pub(super) fn thread_next_scene(s: &mut State) {
     ledger_scene(s, false, false);
@@ -1577,6 +1690,7 @@ pub(super) fn thread_next_scene(s: &mut State) {
 }
 
 // electron-refs.mjs:394–409 gives history the synthetic turn before it is opened.
+#[cfg(any(test, feature = "tooling"))]
 fn list_restored_picture_turn(s: &mut State) {
     let Some(pane) = &s.ledger else { return };
     let Some(turn) = pane.snapshot.turn_metas.first() else { return };
@@ -1591,6 +1705,7 @@ fn list_restored_picture_turn(s: &mut State) {
 }
 
 // The context-menu twins in electron-refs.mjs use this completed Claude turn and its /context estimate.
+#[cfg(any(test, feature = "tooling"))]
 fn context_menu_picture(s: &mut State, light: bool, dropdown: bool) {
     use locust_core::claude_context::{ClaudeContextBreakdown, ContextCategory};
     use locust_core::context_usage::Reading;
@@ -1645,28 +1760,34 @@ fn context_menu_picture(s: &mut State, light: bool, dropdown: bool) {
     }
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn context_menu_scene(s: &mut State) {
     context_menu_picture(s, false, false);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn context_menu_light_scene(s: &mut State) {
     context_menu_picture(s, true, false);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn context_menu_compact_scene(s: &mut State) {
     context_menu_picture(s, false, true);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn context_menu_auto_scene(s: &mut State) {
     context_menu_picture(s, false, false);
     crate::runtime_commands_ui::context_auto_picture(s);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn context_menu_auto_light_scene(s: &mut State) {
     context_menu_picture(s, true, false);
     crate::runtime_commands_ui::context_auto_picture(s);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// The composer's footer menus, each open over thread-next's finished turn: scripts/electron-refs.mjs `menu-*` opens
 /// Electron's by a click on its chip in the same state.
 pub(super) fn menu_model_scene(s: &mut State) {
@@ -1683,21 +1804,25 @@ pub(super) fn menu_model_scene(s: &mut State) {
     s.model_menu = Some(id);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn menu_mode_scene(s: &mut State) {
     thread_next_scene(s);
     s.mode_menu = true;
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn menu_folder_scene(s: &mut State) {
     thread_next_scene(s);
     s.reference_menu = true;
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn menu_plus_scene(s: &mut State) {
     thread_next_scene(s);
     s.plus_menu = true;
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// Electron's quiet-turn case (a-turn-that-goes-quiet-says-so.test.tsx), dark: a running turn that began 10 minutes ago
 /// and last said anything ("ONE") 7 minutes ago, so its live line reads "Working… · 10m … · no word for 7 min Stop".
 /// scripts/electron-refs.mjs's `quiet` turn carries the same events at the same ages.
@@ -1731,6 +1856,7 @@ pub(super) fn thread_quiet_scene(s: &mut State) {
     }
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// The quiet turn as this window runs it: the same thread, with the turn this window sent, so `can_stop` offers Stop
 /// (no demo, a flight from ledger_scene, and an own turn on the pane's conversation at its tip). electron-refs.mjs's
 /// `thread-stop` opens the same `quiet` turn, whose run Electron holds live, so its composer shows `.lc-send.is-stop`.
@@ -1743,6 +1869,7 @@ pub(super) fn thread_stop_scene(s: &mut State) {
     s.own_turn = Some(OwnTurn { conversation: "synthetic-ledger".into(), tip: Some("synthetic-ledger".into()), before: None });
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// A finished turn of words, steps and words, then its receipt, dark: the thread's left edges (electron-refs.mjs's
 /// `steps` turn carries the same events). The items come from the events by the reader's own Transcript.
 pub(super) fn thread_steps_scene(s: &mut State) {
@@ -1799,6 +1926,7 @@ pub(super) fn thread_steps_scene(s: &mut State) {
     list_restored_picture_turn(s);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// Finished Claude Code turn shared with the electron-refs thread-end fixture. Seven paths include new, deleted,
 /// and unreported counts, with a turn-owned memory and an adapter diagnostic.
 pub(super) fn thread_end_scene(s: &mut State) {
@@ -1858,15 +1986,18 @@ pub(super) fn thread_end_scene(s: &mut State) {
     s.ledger_restored = true;
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn thread_end_light_scene(s: &mut State) {
     thread_end_scene(s);
     s.appearance = Some(false);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// The words of the `thread-failed` scene's turn: a step of two commands, one of them failing, then a lone command that
 /// fails with a description. scripts/electron-refs.mjs's `failed` turn carries the same events.
 pub(super) const THREAD_FAILED_PROMPT: &str = "Run the tests and the build.";
 
+#[cfg(any(test, feature = "tooling"))]
 /// A finished turn whose steps failed, dark: the step lines' outcomes ("1 failed") and a lone failure's "Failed to …"
 /// (ActivityCard.tsx `.lc-steps__extra`, `.lc-steps__text.is-amber`), beside electron-refs.mjs's `failed` turn.
 pub(super) fn thread_failed_scene(s: &mut State) {
@@ -1917,6 +2048,7 @@ pub(super) fn thread_failed_scene(s: &mut State) {
     list_restored_picture_turn(s);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// The rich turn with its live line up, dark: a planned step running ("Check the result · step 2 of 3", missionView.ts
 /// `planAction`/`planAside`) and the plan card's head underway (its orb, PLAN, the count). Electron's `thread-rich`
 /// turn is live, so electron-refs.mjs's `thread-plan` is that turn. The line is read from the turn's opening events:
@@ -1941,12 +2073,15 @@ pub(super) fn thread_plan_scene(s: &mut State) {
     }
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// The words of the `thread-command` scene's turn: a live turn whose one command has run for 7m 54s (Colin, 29 Nov
 /// 22:33, item 4: "Running export CARGO_TARGET_DIR=… · 7m 53s"). scripts/electron-refs.mjs's `command` turn carries the
 /// same events at the same ages.
 pub(super) const THREAD_COMMAND_PROMPT: &str = "Build the release and run its tests.";
+#[cfg(any(test, feature = "tooling"))]
 pub(super) const THREAD_COMMAND_LINE: &str = "export CARGO_TARGET_DIR=/tmp/locust-target && cargo test --release";
 
+#[cfg(any(test, feature = "tooling"))]
 /// The command is Codex's own shape (runtime/events.rs: `toolKind` commandExecution, name `shell`), as Colin's Codex turn.
 /// A live turn with a command running, dark: the running-tool row and the live line under it (ThreadItems.tsx's
 /// `.lc-livestep` with a tool open, missionView.ts `liveActionLine`), beside electron-refs.mjs's `command` turn.
@@ -1979,6 +2114,7 @@ pub(super) fn thread_command_scene(s: &mut State) {
     }
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// A stopped turn with a plan, one settled command and one cut-off command, beside electron-refs.mjs's `stopped` turn.
 pub(super) fn thread_stopped_scene(s: &mut State) {
     ledger_scene(s, false, false);
@@ -2031,6 +2167,7 @@ pub(super) fn thread_stopped_scene(s: &mut State) {
     list_restored_picture_turn(s);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// A finished turn that ended with a `<locust-ask>` decision card, dark or light, beside electron-refs.mjs's `decision` turn.
 fn thread_decision_scene_in(s: &mut State, light: bool) {
     ledger_scene(s, false, light);
@@ -2078,14 +2215,17 @@ fn thread_decision_scene_in(s: &mut State, light: bool) {
     list_restored_picture_turn(s);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn thread_decision_scene(s: &mut State) {
     thread_decision_scene_in(s, false);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn thread_decision_light_scene(s: &mut State) {
     thread_decision_scene_in(s, true);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// A finished turn sent with a `.txt` attachment, beside electron-refs.mjs's `attachment` turn.
 pub(super) fn thread_attachment_scene(s: &mut State) {
     ledger_scene(s, false, false);
@@ -2135,6 +2275,7 @@ pub(super) fn thread_attachment_scene(s: &mut State) {
     }
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// Row 12 (`thread-folder`): a finished turn that ran in another folder (`Codex`) than the window's open folder
 /// (`locust`), so both the window title bar and the composer's folder chip read `Codex` (native::run_folder_choice).
 pub(super) fn thread_folder_scene(s: &mut State) {
@@ -2206,6 +2347,7 @@ mod picture_agents_ready_tests;
 #[path = "scenes_thread_end_tests.rs"]
 mod scenes_thread_end_tests;
 
+#[cfg(any(test, feature = "tooling"))]
 /// Row 16 (`home-cover`): Home with its cover unobstructed (splash dismissed, agents ready, no teammate working),
 /// beside Electron's Home cover (`HomeCover.tsx`: claim line, lower-edge glass glow, shaded plastic bots).
 pub(super) fn home_cover_scene(s: &mut State) {

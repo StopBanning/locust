@@ -1752,6 +1752,7 @@ fn phone_help(s: &State, l: &crate::look::controls::Look, after_paragraph: bool)
     help
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// General with the phone on: the link a phone on this Wi-Fi opens, and New code.
 pub(super) fn scene(s: &mut State) {
     crate::settings_panel::scene(s);
@@ -1764,6 +1765,7 @@ pub(super) fn scene(s: &mut State) {
     });
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn light_scene(s: &mut State) {
     scene(s);
     s.appearance = Some(false);

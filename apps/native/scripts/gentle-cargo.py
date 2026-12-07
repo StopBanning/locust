@@ -9,10 +9,12 @@ so at most two run at once (since 18 Nov), each in its own target folder; the ot
     python3 scripts/gentle-cargo.py nextest run --workspace     # every day (cargo-nextest: both test binaries at once)
     python3 scripts/gentle-cargo.py test -p locust-core         # every break check (debug: fast rebuilds)
     python3 scripts/gentle-cargo.py test --release --workspace  # once before a merge is pushed
-    python3 scripts/gentle-cargo.py build --release
+    python3 scripts/gentle-cargo.py build --release                     # the build that ships: no test tooling
+    python3 scripts/gentle-cargo.py build --release --features tooling  # for picture-lock.sh and electron-refs.mjs
 
 It sets what every run here needs unless already set: the shared target folder, four jobs, the TypeScript reader the
-ledger tests use, and nice 10. A timeout in seconds can come first: `gentle-cargo.py --timeout 590 test ...`.
+ledger tests use, and nice 10; a test run also gets the window's test tooling (`--features locust-native/tooling`) unless
+it chooses features itself. A timeout in seconds can come first: `gentle-cargo.py --timeout 590 test ...`.
 """
 import fcntl
 import os
@@ -81,6 +83,24 @@ def _take_a_slot():
             print(f"gentle-cargo: waiting for {' and '.join(holders)} to finish", file=sys.stderr, flush=True)
             said = True
         time.sleep(3)
+
+def _with_tooling(args):
+    """A test run builds the window with its test tooling (the `tooling` feature, round 32): the window does not compile
+    as a test build without it (main.rs). Added to `test` and `nextest run` when they build the window (no `-p`, or
+    `-p locust-native`, or `--workspace`) and choose no features themselves."""
+    if not (args[:2] == ["nextest", "run"] or args[:1] == ["test"]):
+        return args
+    if any(a.startswith("--features") or a.startswith("-F") or a == "--all-features" for a in args):
+        return args
+    cut = args.index("--") if "--" in args else len(args)
+    head = args[:cut]
+    packages = [head[i + 1] for i, a in enumerate(head[:-1]) if a in ("-p", "--package")]
+    packages += [a.split("=", 1)[1] for a in head if a.startswith("--package=")]
+    if packages and "locust-native" not in packages and not ({"--workspace", "--all"} & set(head)):
+        return args
+    return head + ["--features", "locust-native/tooling"] + args[cut:]
+
+args = _with_tooling(args)
 
 with _take_a_slot() as lock:
     lock.seek(0)

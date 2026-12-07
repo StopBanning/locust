@@ -77,10 +77,15 @@ jobs:
           cargo build --release
           size=$(stat -f %z "$CARGO_TARGET_DIR/release/locust-native")
           echo "Release binary: $((size / 1048576)) MiB" | tee -a "$GITHUB_STEP_SUMMARY"
+      # The build that ships has no test tooling (round 32): it refuses --scene, --snap, --bench and the rest, and holds
+      # no named scene. Checked on the binary just built, before the tests build their own.
+      - name: The release build carries only the product
+        run: sh scripts/product-check.sh "$CARGO_TARGET_DIR/release/locust-native"
+      # Tests build the window with its test tooling (the `tooling` feature): scenes, pictures and the headless replay.
       - name: Tests
         env:
           LOCUST_TEST_TS_READER: ${{ github.workspace }}/packages/mission-store/dist/index.js
-        run: cargo test --release --workspace
+        run: cargo test --release --workspace --features locust-native/tooling
       - name: The engine does not depend on the UI toolkit
         run: |
           if cargo tree -p locust-core -e normal,build,dev | grep -i rune; then
@@ -140,7 +145,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          cargo check --workspace --all-targets --message-format short 2> check.log
+          cargo check --workspace --all-targets --features locust-native/tooling --message-format short 2> check.log
           status=$?
           {
             echo "### ${{ matrix.os }}: cargo check exit $status"

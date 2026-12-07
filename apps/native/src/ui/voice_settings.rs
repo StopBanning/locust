@@ -31,6 +31,7 @@ pub(super) struct Line {
     talk_error: String,
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn seed_talk_reference(s: &mut State) {
     s.settings_panel.voice.reference_talk = true;
     s.settings_panel.voice.talk_choice = Some(DEFAULT_TALK_VOICE.into());

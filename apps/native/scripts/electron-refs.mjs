@@ -17,7 +17,8 @@
 //  2. opens it in an Electron BrowserWindow with show:false (never on screen), 1215x800 at scale 1 as the Rust
 //     pictures are, puts the window where the scene is (a click or two, as a person would) and captures the page into
 //     pictures/electron/NAME.png;
-//  3. renders the Rust side with the release binary's headless scene mode (`--scene NAME --snap out.png --at 1
+//  3. renders the Rust side with the release binary's headless scene mode, which only a build with the test tooling
+//     has (`gentle-cargo.py build --release --features tooling`) (`--scene NAME --snap out.png --at 1
 //     --scale 1`, through scripts/isolated-test-runner.py, as scripts/picture-lock.sh does) and writes one sheet per
 //     scene, Rust | Electron | difference, into --sheets (default ~/work/scratch/evidence/electron-refs), with the
 //     share of pixels that differ by more than picture_tests.rs's tolerance (8 levels): pictures for eyes only;

@@ -165,6 +165,7 @@ mod scout_setting;
 mod settings_pages;
 #[path = "ui/settings_panel.rs"]
 mod settings_panel;
+#[cfg(any(test, feature = "tooling"))]
 #[path = "ui/settings_reference_scenes.rs"]
 mod settings_reference_scenes;
 #[path = "ui/how_it_works.rs"]
@@ -538,9 +539,7 @@ fn begin_ledger(
             }
         }
     };
-    if let Some(replay) = BENCH_REPLAY.get().filter(|replay| replay.conversation == id) {
-        worker = worker.with_headless_replay(replay.now, replay.assume_live);
-    }
+    worker = bench_replay(worker, &id);
     if after_tip.is_some() {
         items.retain(|item| !matches!(item, ledger::Item::CarryOn { .. }));
     }
@@ -3617,13 +3616,16 @@ fn model_chip_name<'a>(id: &'a str, current: Option<&'a engine::Models>) -> &'a 
         .unwrap_or(id)
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// `--bench-conversation <id>`: the real app over the data `HOME` and `LOCUST_NATIVE_DATA` name, opening that
 /// conversation, for a fair measurement beside Electron showing the same one (scripts/bench-pair.mjs).
 static BENCH_CONVERSATION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+#[cfg(any(test, feature = "tooling"))]
 /// Where the bench says the conversation opened (`<out>.opened`): proof the measured window showed it.
 static BENCH_OPENED: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
 /// Writes the bench's proof once the conversation it was asked to open is on screen, with how many items it shows.
+#[cfg(any(test, feature = "tooling"))]
 fn bench_opened(s: &State) {
     let (Some(id), Some(path)) = (BENCH_CONVERSATION.get(), BENCH_OPENED.get()) else { return };
     if path.exists() {
@@ -3634,6 +3636,11 @@ fn bench_opened(s: &State) {
     }
 }
 
+/// A build without the tooling runs no bench: nothing to prove.
+#[cfg(not(any(test, feature = "tooling")))]
+fn bench_opened(_: &State) {}
+
+#[cfg(any(test, feature = "tooling"))]
 #[derive(Default)]
 struct BenchOptions {
     conversation: String,
@@ -3643,12 +3650,36 @@ struct BenchOptions {
     assume_live: bool,
 }
 
+#[cfg(any(test, feature = "tooling"))]
 static BENCH_REPLAY: std::sync::OnceLock<BenchOptions> = std::sync::OnceLock::new();
 
+#[cfg(any(test, feature = "tooling"))]
 fn bench_now() -> Option<chrono::DateTime<chrono::Utc>> {
     BENCH_REPLAY.get().and_then(|replay| replay.now)
 }
 
+/// The conversation `--bench-headless` replays reads at the replay's clock, and as live when it says so.
+#[cfg(any(test, feature = "tooling"))]
+fn bench_replay(worker: locust_core::ledger::Session, id: &str) -> locust_core::ledger::Session {
+    match BENCH_REPLAY.get().filter(|replay| replay.conversation == id) {
+        Some(replay) => worker.with_headless_replay(replay.now, replay.assume_live),
+        None => worker,
+    }
+}
+
+/// A build without the tooling replays nothing: the reader as it is.
+#[cfg(not(any(test, feature = "tooling")))]
+fn bench_replay(worker: locust_core::ledger::Session, _: &str) -> locust_core::ledger::Session {
+    worker
+}
+
+/// A build without the tooling has no replay clock: always the wall clock.
+#[cfg(not(any(test, feature = "tooling")))]
+fn bench_now() -> Option<chrono::DateTime<chrono::Utc>> {
+    None
+}
+
+#[cfg(any(test, feature = "tooling"))]
 fn parse_bench(
     args: &[String],
     headless: bool,
@@ -3692,6 +3723,7 @@ fn parse_bench(
     Ok((out.ok_or("benchmark output path is required")?, Duration::from_secs(seconds), options))
 }
 
+#[cfg(any(test, feature = "tooling"))]
 fn bench_options(args: &[String]) -> Result<(std::path::PathBuf, Duration), String> {
     let (out, duration, options) = parse_bench(args, false)?;
     if !options.conversation.is_empty() {
@@ -3700,10 +3732,12 @@ fn bench_options(args: &[String]) -> Result<(std::path::PathBuf, Duration), Stri
     Ok((out, duration))
 }
 
+#[cfg(any(test, feature = "tooling"))]
 fn benchmark_app(spec: AppSpec<State>) -> App<State> {
     App::new(spec).chrome(WINDOW_CHROME)
 }
 
+#[cfg(any(test, feature = "tooling"))]
 fn run_bench(args: &[String], process_start: std::time::Instant) {
     let (out, duration) = bench_options(args).unwrap_or_else(|error| {
         eprintln!("{error}");
@@ -3777,6 +3811,7 @@ fn run_bench(args: &[String], process_start: std::time::Instant) {
     .run();
 }
 
+#[cfg(any(test, feature = "tooling"))]
 fn bench_headless_state() -> State {
     let mut state = State::default();
     if let Some(id) = BENCH_CONVERSATION.get() {
@@ -3785,6 +3820,7 @@ fn bench_headless_state() -> State {
     state
 }
 
+#[cfg(any(test, feature = "tooling"))]
 fn bench_capture_ready(s: &State) -> bool {
     static OPENED_AT: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     let opened = matches!((BENCH_CONVERSATION.get(), s.ledger.as_ref()), (Some(id), Some(pane))
@@ -3794,6 +3830,7 @@ fn bench_capture_ready(s: &State) -> bool {
     opened && OPENED_AT.get_or_init(std::time::Instant::now).elapsed() >= Duration::from_secs(1)
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// `--bench-headless <out.json> --bench-conversation <id> [--bench-seconds n]`: the real app's setup, poll and view
 /// over the data the environment names, opening that conversation as `--bench-conversation` does, with no window at
 /// all (speed-2: measured while the Mac is in use, nothing on its screen). A `rune::Runtime` is stepped on the wall
@@ -4002,6 +4039,7 @@ fn seed_from_electron(out: &mut dyn std::io::Write) -> i32 {
 
 /// Every named scene `--scene` can start from (picture-lock.sh and electron-refs.mjs render through these). The
 /// picture tests hold LOCKED to this table, so a name can never draw a different scene than the one its test locks.
+#[cfg(any(test, feature = "tooling"))]
 pub(crate) const SCENES: &[(&str, fn(&mut State))] = &[
     ("kit", kit_scene),
     ("kit-light", kit_light_scene),
@@ -4178,6 +4216,61 @@ pub(crate) const SCENES: &[(&str, fn(&mut State))] = &[
     ("whatsnew-light", home_panel::whatsnew_light_scene),
 ];
 
+/// A build without the tooling (the one that ships) refuses `--scene` (refuse_tooling), so it needs no named scene. These
+/// few stay only because their scene functions live in files other work holds this round (browser_panel.rs,
+/// terminal_panel.rs, settings_panel.rs, home_panel.rs, keyboard_sheet.rs), which have not yet put them behind the
+/// feature; each leaves this table when its file does, and then the table is empty.
+#[cfg(not(any(test, feature = "tooling")))]
+pub(crate) const SCENES: &[(&str, fn(&mut State))] = &[
+    ("browser", browser_panel::scene),
+    ("browser-light", browser_panel::light_scene),
+    ("terminal", terminal_panel::scene),
+    ("terminal-light", terminal_panel::light_scene),
+    ("settings", settings_panel::scene),
+    ("settings-door", settings_panel::door_scene),
+    ("settings-carry", settings_panel::carry_settings_scene),
+    ("settings-carry-light", settings_panel::carry_settings_light_scene),
+    ("settings-door-light", settings_panel::door_light_scene),
+    ("settings-light", settings_panel::light_scene),
+    ("keyboard", keyboard_sheet::scene),
+    ("keyboard-light", keyboard_sheet::light_scene),
+    ("home", home_panel::home_scene),
+    ("home-reference", home_panel::home_reference_scene),
+    ("home-light", home_panel::home_light_scene),
+    ("board", home_panel::board_scene),
+    ("board-light", home_panel::board_light_scene),
+    ("boot", home_panel::boot_scene),
+    ("boot-light", home_panel::boot_light_scene),
+    ("away", home_panel::away_scene),
+    ("away-light", home_panel::away_light_scene),
+    ("whatsnew", home_panel::whatsnew_scene),
+    ("whatsnew-light", home_panel::whatsnew_light_scene),
+];
+
+/// The test tooling's flags: named scenes, Rune's headless renders, scripts and recordings, and the benchmarks. Only a
+/// build with the `tooling` feature (tests, CI, scripts/electron-refs.mjs and the picture locks) takes them.
+const TOOLING_FLAGS: &[&str] = &[
+    "--scene", "--list-scenes", "--snap", "--tree", "--strip", "--script", "--video", "--out", "--now", "--assume-live",
+    // `--ask`: one real exchange saved for the `replay` scene to draw headless (scenes.rs).
+    "--ask",
+    // Rune's other flags that make a run headless (rune::tooling::Args::headless).
+    "--html", "--trace", "--frames", "--duration", "--first-pixels", "--list-windows", "--desktop", "--playground",
+];
+
+/// The first tooling flag among `args` (the program name left off), if any: `--bench` and every `--bench-` option too.
+fn tooling_flag(args: &[String]) -> Option<&str> {
+    args.iter().map(String::as_str).find(|arg| TOOLING_FLAGS.contains(arg) || arg.starts_with("--bench"))
+}
+
+/// A tooling flag given to the build that ships: said, and refused with exit status 2, before any window or engine.
+#[cfg(not(any(test, feature = "tooling")))]
+fn refuse_tooling(args: &[String]) {
+    if let Some(flag) = tooling_flag(args) {
+        eprintln!("{flag} is test tooling, which this build of Locust does not have (build with --features tooling)");
+        std::process::exit(2);
+    }
+}
+
 fn main() {
     // The command guard hook runs before every shell command a Claude Code turn makes: answer at once, before anything
     // else this binary does at start.
@@ -4289,12 +4382,15 @@ fn main() {
         };
         std::process::exit(code);
     }
+    #[cfg(any(test, feature = "tooling"))]
     let process_start = std::time::Instant::now();
     let args: Vec<String> = std::env::args().collect();
+    #[cfg(any(test, feature = "tooling"))]
     if args.iter().any(|arg| arg == "--bench-headless") {
         run_bench_headless(&args[1..], process_start);
         return;
     }
+    #[cfg(any(test, feature = "tooling"))]
     if args
         .iter()
         .any(|arg| arg == "--bench" || arg == "--bench-seconds")
@@ -4302,10 +4398,14 @@ fn main() {
         run_bench(&args[1..], process_start);
         return;
     }
+    #[cfg(any(test, feature = "tooling"))]
     if args.get(1).is_some_and(|arg| matches!(arg.as_str(), "--now" | "--assume-live")) {
         eprintln!("--now and --assume-live require --bench-headless");
         std::process::exit(2);
     }
+    #[cfg(not(any(test, feature = "tooling")))]
+    refuse_tooling(&args[1..]);
+    #[cfg(any(test, feature = "tooling"))]
     if args.get(1).map(String::as_str) == Some("--ask") {
         let (who, message) = (
             args.get(2).cloned().unwrap_or_default(),
@@ -4323,6 +4423,7 @@ fn main() {
         quick::run();
         return;
     }
+    #[cfg(any(test, feature = "tooling"))]
     if args.windows(2).any(
         |pair| matches!(pair, [flag, scene] if flag == "--scene" && scene.starts_with("quick-")),
     ) {
@@ -4335,12 +4436,14 @@ fn main() {
         buddy::run();
         return;
     }
+    #[cfg(any(test, feature = "tooling"))]
     if args.windows(2).any(
         |pair| matches!(pair, [flag, scene] if flag == "--scene" && scene.starts_with("buddy-")),
     ) {
         rune::run(buddy::scenes());
         return;
     }
+    #[cfg(any(test, feature = "tooling"))]
     if args.iter().any(|arg| arg == "--list-scenes") {
         let names = quick::scenes().scenes.iter().map(|(name, _)| *name).chain(buddy::scenes().scenes.iter().map(|(name, _)| *name));
         for name in names {
@@ -4350,7 +4453,7 @@ fn main() {
 
     // A real window opens the door when the person left it on; a snapshot, a video or a script never does. It opens
     // once the window knows its engine (open_door): served by the shared engine, else by this window.
-    let headless = args.iter().any(|a| matches!(a.as_str(), "--snap" | "--video" | "--out" | "--script" | "--strip" | "--scene" | "--list-scenes"));
+    let headless = tooling_flag(&args[1..]).is_some();
     if headless {
         locust_core::own_models::keep_away_from_the_keychain();
     }
@@ -4567,6 +4670,8 @@ mod window_placement_tests;
 
 #[cfg(test)]
 mod bench_replay_tests;
+#[cfg(test)]
+mod tooling_flags_tests;
 #[cfg(test)]
 mod main_headless_replay_tests;
 #[cfg(test)]
