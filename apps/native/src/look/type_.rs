@@ -424,3 +424,9 @@ pub const BENCHMARK_RUN_STATE: TextStyle = SIDEBAR_MONO_CAPTION.lh(11.5 * LEADIN
 
 /// Benchmark invitation: description at line-height 1.5 (Electron shell.css:14733–14738).
 pub const BENCHMARK_LEAD: TextStyle = BODY.lh(13.0 * 1.5);
+
+/// The reason below a judge's verdict (Electron shell.css:14686–14692).
+pub const COMPARE_VERDICT_WHY: TextStyle = LABEL.lh(12.0 * 1.4);
+
+/// The kept status at the comparison's foot (shell.css:15149–15155; tokens.css:565,570).
+pub const COMPARE_KEPT_NOTE: TextStyle = SIDEBAR_MONO_CAPTION.lh(11.5 * LEADING);
