@@ -3594,7 +3594,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if s.palette_open {
         app.child(
-            dialog_scrim("palette").child(command_palette(s, &p).modal(true, |s: &mut State| s.palette_open = false)),
+            palette_scrim(&p).child(command_palette(s, &p).modal(true, |s: &mut State| s.palette_open = false)),
         )
     } else {
         app
