@@ -218,10 +218,10 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
     let foot_face = TextStyle { size: foot_size, ..type_::BODY }.lh(foot_size * type_::LEADING).mono();
     let foot = |key, words| text(words).key(key).font(foot_face).color(l.c("text-muted")).wrap();
     let claim_width = rune::text::advance("0", type_::BODY) * 62.0;
-    let claim = |key, words| text(words).key(key).font(type_::BODY).color(l.c("text-muted")).max_w(claim_width).wrap();
+    let claim = |key, words| text(words).key(key).font(type_::BODY).color(l.c("text-muted")).max_w(claim_width).pretty_lines();
     let small_gap = l.t.px("space-2");
     let section_gap = l.t.px("space-3");
-    let mut inst_head = row().w_full().center_y().gap(small_gap)
+    let mut inst_head = row().w_full().items_baseline().gap(small_gap)
         .child(label("group-settings-instructions-label", "Standing instructions"));
     if utf16_len > WARN_AT {
         inst_head = inst_head.child(el().grow(1.0)).child(
@@ -241,7 +241,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         .h(panel.draft_height.unwrap_or(initial_height))
         .px(11.0).py(7.0)
         .fill(l.c("bg-raised"))
-        .border(1.0, l.c(if focused { "focus-edge" } else { "border-card" }))
+        .border(1.0, l.c(if focused { "focus-edge" } else { "border-card" })).border_layout()
         .radius(l.t.px("radius-button"))
         .color(l.c("text-primary"))
         .placeholder(PLACEHOLDER, l.c("text-faint"))
@@ -274,7 +274,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             row().center_y().gap(small_gap)
                 .child(
                     button(&l, "Use current", Tone::Neutral, composer_route.is_none())
-                        .key("group-settings-use-current").h(26.0).px(10.0)
+                        .key("group-settings-use-current").h(26.0).px(10.0).border_layout()
                         .on_press(move |s: &mut State| {
                             if shown_group(s, &use_id, generation) && let Some(cur) = current_composer_route(s) {
                                 s.group_settings.route = Some(cur);
@@ -284,7 +284,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                 )
                 .child(
                     button(&l, "Clear", Tone::Neutral, !has_route)
-                        .key("group-settings-clear-route").h(26.0).px(10.0)
+                        .key("group-settings-clear-route").h(26.0).px(10.0).border_layout()
                         .on_press(move |s: &mut State| {
                             if shown_group(s, &clear_id, generation) {
                                 s.group_settings.route = None;
@@ -315,18 +315,21 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             .font(type_::BODY).color(l.c("red-text")).wrap());
     }
 
+    // shell.css:11317–11341; the transparent primary edge still occupies one point.
     let keep = if clearing {
         // shell.css:20690–20694 overrides the primary face only for Clear instructions.
         row().h(32.0).px(16.0).center_y().radius(l.t.px("radius-button"))
-            .fill(l.c("red-tint")).border(1.0, l.c("red-border"))
+            .fill(l.c("red-tint")).border(1.0, l.c("red-border")).border_layout()
             .focusable(changed).disabled(!changed).role("button").label(save_label)
             .focus_ring(2.0, 2.0, l.c("focus-ring"))
             .child(text(save_label).font(TextStyle { weight: 600.0, ..l.ty.control }).color(l.c("red-text")))
     } else {
         primary_button(&l, save_label, !changed)
+            .border(1.0, rune::Color::TRANSPARENT).border_layout()
+            .opacity(if changed { 1.0 } else { 0.38 })
     }.key("group-settings-save");
     let actions = row().w_full().center_y().gap(10.0)
-        .child(button(&l, "Cancel", Tone::Neutral, false).key("group-settings-cancel")
+        .child(button(&l, "Cancel", Tone::Neutral, false).key("group-settings-cancel").border_layout()
             .on_press(move |s: &mut State| {
                 if shown_group(s, &cancel_id, generation) { close(s); }
             }))
@@ -639,6 +642,7 @@ mod tests {
             .unwrap_or_else(|| panic!("missing {key}"))
     }
 
+    // case: shell.css:20614–20620: the claims use muted ink and fit inside 62ch.
     #[test]
     fn project_settings_real_dialog_draws_its_groups_input_and_route() {
         let (_dir, s, _) = trading();
@@ -656,7 +660,12 @@ mod tests {
         assert!(label.rect[1] < claim.rect[1] && claim.rect[1] < input.rect[1] && input.rect[1] < foot.rect[1]);
         assert_eq!(label.text_color, Some(l.c("text-name")), "shell.css:20603–20606");
         assert_eq!(claim.text_color, Some(l.c("text-muted")), "shell.css:20614–20620");
-        assert!(claim.rect[2] <= rune::text::advance("0", type_::BODY) * 62.0 + 0.5);
+        let claim_rule = CSS.split(".lc-groupsettings__claim {").nth(1).unwrap().split('}').next().unwrap();
+        assert!(claim_rule.contains("max-width: 62ch") && claim_rule.contains("text-wrap: pretty"));
+        let route_claim = element(&rt, "group-settings-route-claim");
+        for claim in [claim, route_claim] {
+            assert!(claim.rect[2] <= rune::text::advance("0", type_::BODY) * 62.0 + 0.5);
+        }
         assert_eq!(input.rect[3], 128.0, "five lines at 14 × 1.6, two 7px insets and two 1px edges");
         assert_eq!(input.fill, l.c("bg-raised"));
         assert_eq!(input.border_width, 1.0);
@@ -668,8 +677,160 @@ mod tests {
         // GroupSettingsDialog.tsx:140–152; shell.css:11262–11270 has no auto margin here.
         assert_eq!(cancel.rect[0] - actions.rect[0], 20.0);
         assert_eq!(save.rect[0] - (cancel.rect[0] + cancel.rect[2]), 10.0);
+        assert_eq!(save.border_width, 1.0, "the primary button has a transparent edge, shell.css:11317–11327");
+        assert!((save.opacity - 0.38).abs() < 0.01, "shell.css:11338–11341");
         let close = element(&rt, "group-settings-close");
         assert_eq!(&close.rect[2..], &[28.0, 28.0]);
+    }
+
+    const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+
+    // case: GroupSettingsDialog.tsx:79 and shell.css:20614–20620 — at the pinned
+    // Chromium measure (380px), the final line reads "not briefed.", not "briefed.".
+    #[test]
+    fn the_project_claim_does_not_strand_briefed() {
+        let claim_rule = CSS.split(".lc-groupsettings__claim {").nth(1).unwrap().split('}').next().unwrap();
+        assert!(claim_rule.contains("text-wrap: pretty"));
+        for dark in [true, false] {
+            for smoothing in [rune::FontSmoothing::On, rune::FontSmoothing::Off] {
+                let (_dir, s, _) = trading();
+                // 380px of text inside the 18px insets, 1px edge and 16px outer margins on both sides.
+                let mut rt = rune::Runtime::new(s, |s, cx| {
+                    col().w_full().h_full().child(crate::dialog_scrim("group-settings")
+                        .child(view(s, &Palette::new(cx.system_dark()))))
+                },
+                    (450.0, 800.0), rune::Env::new(dark, 1.0));
+                rt.set_font_smoothing(smoothing);
+                rt.frame(0.0);
+                let [x,y,w,h] = element(&rt, "group-settings-instructions-claim").rect;
+                assert!((w - 380.0).abs() < 1.0, "the claim is {w}pt wide");
+                let last_line = rt.instances.iter().filter(|i| i.params[1] == rune::render::KIND_GLYPH
+                    && i.rect[0] >= x && i.rect[0] < x+w
+                    && i.rect[1] > y + type_::BODY.line_height - 1.0
+                    && i.rect[1] + i.rect[3] < y+h+1.0).count();
+                assert_eq!(last_line, "not briefed.".split_whitespace().map(str::len).sum::<usize>());
+            }
+        }
+    }
+
+    // case: shell.css .lc-groupsettings__claim (text-wrap: pretty): at no width does either claim end on one word alone,
+    // which plain wrapping leaves at some of these widths.
+    #[test]
+    fn neither_project_claim_leaves_one_word_on_its_last_line_at_any_width() {
+        for (key, words) in [("group-settings-instructions-claim", CLAIM), ("group-settings-route-claim", ROUTE_CLAIM)] {
+            let last_word = words.split_whitespace().last().unwrap().chars().filter(|c| !c.is_whitespace()).count();
+            for width in (330..=450).step_by(4) {
+                let (_dir, s, _) = trading();
+                let mut rt = rune::Runtime::new(s, |s, cx| {
+                    col().w_full().h_full().child(crate::dialog_scrim("group-settings")
+                        .child(view(s, &Palette::new(cx.system_dark()))))
+                }, (width as f32, 800.0), rune::Env::new(true, 1.0));
+                rt.frame(0.0);
+                let [x, y, w, h] = element(&rt, key).rect;
+                if h < type_::BODY.line_height * 1.5 {
+                    continue; // one line: nothing to balance
+                }
+                let on_last = rt.instances.iter().filter(|i| i.params[1] == rune::render::KIND_GLYPH
+                    && i.rect[0] >= x && i.rect[0] < x + w
+                    && i.rect[1] > y + h - type_::BODY.line_height - 1.0
+                    && i.rect[1] + i.rect[3] < y + h + 1.0).count();
+                assert!(on_last > last_word, "{key} at {width}pt ends on one word ({on_last} glyphs)");
+            }
+        }
+    }
+
+    // case: shell.css:20597–20611: the smaller mono counter shares the label's baseline.
+    #[test]
+    fn the_instruction_count_sits_on_the_labels_baseline() {
+        assert!(CSS.split(".lc-groupsettings__labelrow {").nth(1).unwrap()
+            .split('}').next().unwrap().contains("align-items: baseline"));
+        let (_dir, mut s, _) = trading();
+        s.group_settings.draft.replace_text(&"a".repeat(3601));
+        let rt = rendered(s, crate::view);
+        let measure = |rt: &rune::Runtime<State>| {
+            element(rt, "group-settings-count").rect[1] - element(rt, "group-settings-instructions-label").rect[1]
+        };
+        let reference = rendered(State::default(), |_, _| {
+            let mono_size = Look::new(true).t.px("text-mono-label");
+            row().w_full().items_baseline()
+                .child(text("Standing instructions").key("group-settings-instructions-label").font(type_::BODY))
+                .child(text("3601 / 4000").key("group-settings-count")
+                    .font(TextStyle { size: mono_size, ..type_::BODY }.lh(mono_size * type_::LEADING).mono()))
+        });
+        assert!((measure(&rt) - measure(&reference)).abs() < 0.5);
+    }
+
+    // case: shell.css:20635–20687: route controls keep both hairlines inside the 26px row's geometry.
+    #[test]
+    fn the_route_actions_include_the_border_in_their_padding() {
+        assert!(CSS.split(".lc-groupsettings__clear {").nth(1).unwrap()
+            .split('}').next().unwrap().contains("padding: 0 10px"));
+        let (_dir, s, _) = trading();
+        let rt = rendered(s, crate::view);
+        let elements = rt.elements();
+        for (key, words) in [("group-settings-use-current", "Use current"), ("group-settings-clear-route", "Clear")] {
+            let index = elements.iter().position(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap();
+            let control = &elements[index];
+            let label = elements.iter().find(|e| e.parent == Some(index) && e.text.as_deref() == Some(words)).unwrap();
+            assert_eq!(control.rect[3], 26.0);
+            assert_eq!(control.border_width, 1.0);
+            assert_eq!(label.rect[0] - control.rect[0], 11.0, "{words}");
+            assert!((control.rect[0] + control.rect[2] - label.rect[0] - label.rect[2] - 11.0).abs() < 0.6);
+        }
+    }
+
+    // case: shell.css:10821–10829,10838–10843: the typed text starts inside the hairline and padding.
+    #[test]
+    fn the_instruction_caret_starts_after_the_border_and_padding() {
+        let rule = CSS.split(".lc-input:where(textarea) {").nth(1).unwrap().split('}').next().unwrap();
+        assert!(rule.contains("padding: 7px 11px"));
+        let (_dir, mut s, _) = trading();
+        s.group_settings.draft.replace_text("Draft");
+        s.group_settings.draft.set_caret(0);
+        let rt = rendered(s, crate::view);
+        let input = element(&rt, "group-settings-instructions");
+        let caret = input.caret.expect("the focused textarea has a caret");
+        assert!((caret[0] - input.rect[0] - 12.0).abs() < 0.5);
+    }
+
+    // case: shell.css:10855–10871 (.lc-input:focus-visible): the focused box takes the focus edge and glow; blurred, it
+    // goes back to the card border of .lc-input (shell.css:10830–10835).
+    #[test]
+    fn the_instructions_box_wears_the_focus_edge_only_while_focused() {
+        let rule = CSS.split(".lc-input:focus-visible {").nth(1).unwrap().split('}').next().unwrap();
+        assert!(rule.contains("border-color: var(--lc-focus-edge)"));
+        let l = Look::new(true);
+        let (_dir, s, _) = trading();
+        assert!(s.group_settings.draft.focused, "the dialog opens with its box focused");
+        let rt = rendered(s, crate::view);
+        assert_eq!(element(&rt, "group-settings-instructions").border, l.c("focus-edge"));
+        let (_dir, mut s, _) = trading();
+        s.group_settings.draft.focused = false;
+        let rt = rendered(s, crate::view);
+        assert_eq!(element(&rt, "group-settings-instructions").border, l.c("border-card"));
+    }
+
+    // case: shell.css:20622–20628: vertical resizing follows the pointer without an animation.
+    #[test]
+    fn the_instruction_grip_tracks_each_drag_frame_then_stops() {
+        assert!(CSS.split(".lc-groupsettings__text {").nth(1).unwrap()
+            .split('}').next().unwrap().contains("resize: vertical"));
+        let (_dir, s, _) = trading();
+        let mut rt = rendered(s, |s, _| view(s, &Palette::new(true)));
+        let input = "group-settings-instructions";
+        let before = element(&rt, input).rect[3];
+        let (x, y) = rt.find("group-settings-resize-instructions").unwrap();
+        rt.pointer_down(x, y);
+        rt.frame(0.016);
+        for dy in [15.0, 28.0] {
+            rt.pointer_move(x, y + dy);
+            assert!(rt.frame(0.016));
+            assert_eq!(element(&rt, input).rect[3], before + dy);
+        }
+        rt.pointer_up(x, y + 28.0);
+        rt.frame(0.016);
+        assert!(!element(&rt, input).moving);
+        assert!(!rt.frame(0.016), "no more frames after the drag");
     }
 
     #[test]

@@ -320,3 +320,42 @@ fn feedback_resizes_vertically_without_opening_a_destination() {
     assert_eq!(keyed(&rt, "feedback-description").rect[3], 120.0);
     assert!(rt.state.feedback_dialog.last_sent.is_none());
 }
+
+// case: FeedbackDialog.tsx:166 and shell.css:20572–20578, the refusal uses the
+// same pretty wrapping as the other report claims. No renderer test pins this CSS.
+// Chromium's Range rects at 244px put "this order." on the second line.
+#[test]
+fn feedback_the_drawn_claim_avoids_a_one_word_last_line() {
+    const FIXTURE: &str = "What Ada is given on every turn, in this order.";
+    let expected = ["What Ada is given on every turn, in", "this order."]
+        .map(|line| line.chars().filter(|ch| !ch.is_whitespace()).count());
+    for dark in [true, false] {
+        for smoothing in [rune::FontSmoothing::On, rune::FontSmoothing::Off] {
+            let mut s = State::default();
+            open(&mut s, None);
+            s.feedback_dialog.error = Some(FIXTURE.into());
+            let mut fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+            fonts.set_font_smoothing(smoothing);
+            // 244px of prose, plus the shared frame's 32px gutter, 2px edge and 36px
+            // inner padding (shell.css:10707–10713,10758–10773).
+            let mut rt = Runtime::with_text(s, |s, cx| {
+                row().w_full().h_full().center().child(view(s, &Palette::new(cx.system_dark())))
+            }, (314.0, 690.0), Env::new(dark, 1.0), fonts);
+            settle(&mut rt);
+            let [x, y, w, h] = keyed(&rt, "feedback-error").rect;
+            let leading = Look::new(dark).t.px("text-description") * type_::LEADING;
+            assert!((w - 244.0).abs() < 0.5, "claim is {w}px at {dark}/{smoothing:?}");
+            assert!((h - 2.0 * leading).abs() < 0.5);
+            let mut glyphs = [0; 2];
+            for glyph in rt.instances.iter().filter(|i| i.params[1] == rune::render::KIND_GLYPH) {
+                let [gx, gy, gw, gh] = glyph.rect;
+                let gx = gx + gw * 0.5;
+                let gy = gy + gh * 0.5;
+                if gx >= x && gx < x + w && gy >= y && gy < y + h {
+                    glyphs[((gy - y) / leading).floor() as usize] += 1;
+                }
+            }
+            assert_eq!(glyphs, expected, "painted glyphs per line at {dark}/{smoothing:?}");
+        }
+    }
+}
