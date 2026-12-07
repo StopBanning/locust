@@ -72,6 +72,7 @@ pub(crate) fn ledger_lines_with(path: &Path, words: &[&str]) -> Option<Vec<Value
     )
 }
 
+#[cfg(test)]
 /// `ledger_lines_with` the usage-window words.
 pub(crate) fn usage_window_lines(path: &Path) -> Option<Vec<Value>> {
     ledger_lines_with(path, USAGE_WINDOW_WORDS)

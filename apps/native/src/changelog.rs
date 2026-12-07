@@ -190,6 +190,7 @@ pub fn changelog_date(raw: &str) -> Option<String> {
     Some(format!("{name} {day}, {}", &raw[0..4]))
 }
 
+#[cfg(test)]
 pub fn version_heading(entry: &ChangelogEntry) -> String {
     match entry.date.as_deref().and_then(changelog_date) {
         Some(date) => format!("{} · {date}", entry.version),

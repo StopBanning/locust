@@ -9,21 +9,25 @@ pub const SETTLED_HOLD_MS: u64 = crate::look::motion::BOOT_SETTLED_HOLD_MS;
 pub const DISSOLVE_MS: u64 = crate::look::motion::BOOT_DISSOLVE_MS;
 pub const STALLED_AFTER_MS: u64 = 6_000;
 
+#[cfg(test)]
 pub const LOOKING_AGENTS: &str = "looking for the AI agents on this machine";
 pub const LOOKING_BOOT: &str = "looking for AI agents on this machine ";
+#[cfg(test)]
 pub const DISCOVERY_ERROR: &str =
     "Locust could not look for AI agents — nothing of yours was read";
 pub const INTRO_WITH_FREE: &str =
     "Your AI agents, on your own accounts. OpenCode works without one.";
 pub const INTRO: &str = "Your AI agents, on your own accounts.";
+#[cfg(test)]
 pub const USE_FREE: &str = "Use a free model";
+#[cfg(test)]
 pub const CONNECTED_ACCOUNTS: &str = "Connected accounts";
+#[cfg(test)]
 pub const SHOW_ALL: &str = "Show all";
 pub const READY_TO_INSTALL: &str = "ready to install";
 pub const SIGN_IN_REQUIRED: &str = "sign-in required";
 pub const DID_NOT_ANSWER: &str = "did not answer";
 pub const READY: &str = "ready";
-pub const COVER_CLAIM: &str = "Autonomous teammates on your own machine";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BootPhase {

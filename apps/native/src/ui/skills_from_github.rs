@@ -33,6 +33,7 @@ pub(super) struct Shelf {
     #[cfg(test)]
     remove_clock: Option<std::time::Instant>,
     /// Pages a tile opened, kept instead of opened in tests.
+    #[cfg(test)]
     pub opened: Vec<String>,
     /// The box under the shelf: a repository of the person's own (`owner/repo` or its github.com link).
     pub link: TextEdit,
@@ -50,7 +51,9 @@ impl Default for Shelf {
     fn default() -> Self {
         Self {
             kept: Vec::new(), preview: None, picked: Vec::new(), busy: None, said: None, arming: None, over_link: None,
-            opened: Vec::new(), link: repo_edit(""),
+            link: repo_edit(""),
+            #[cfg(test)]
+            opened: Vec::new(),
             #[cfg(test)]
             remove_clock: None,
             #[cfg(test)]

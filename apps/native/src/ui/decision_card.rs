@@ -344,12 +344,6 @@ fn decision_text(size: f32) -> rune::TextStyle {
     type_::said(size)
 }
 
-/// A style at another size, its line height kept in proportion.
-pub(super) fn sized(style: rune::TextStyle, size: f32) -> rune::TextStyle {
-    let line_height = if style.line_height > 0.0 { style.line_height * size / style.size } else { 0.0 };
-    rune::TextStyle { size, line_height, ..style }
-}
-
 fn decision_title(teammate_name: Option<&str>) -> String {
     match teammate_name {
         Some(name) => format!("{name} needs a decision to continue"),

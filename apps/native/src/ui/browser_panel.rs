@@ -857,6 +857,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     }
     Some(out.child(viewport))
 }
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn scene(s: &mut State) {
     team_scene(s);
     s.browser.host = Arc::new(Mutex::new(Host::default()));
@@ -871,6 +872,7 @@ pub(super) fn scene(s: &mut State) {
     }
     s.browser.address.text = "https://example.com/".into();
 }
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn light_scene(s: &mut State) {
     scene(s);
     s.appearance = Some(false);

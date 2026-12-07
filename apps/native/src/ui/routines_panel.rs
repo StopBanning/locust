@@ -1315,11 +1315,13 @@ fn empty_shelf(s: &State, p: &Palette) -> El {
     }
     shelf
 }
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn scene(s: &mut State) {
     crate::scenes::team_scene(s);
     crate::pages::show(s, crate::pages::Page::Routines);
     s.routines.file = json!({"schemaVersion":1,"routines":[{"routineId":"rt_review","name":"Review the weekly changes","teammateId":"codec","steps":["Review changes"],"schedule":{"kind":"weekly","days":[1,2,3,4,5],"at":"09:00"},"runs":3,"paused":true,"history":[{"kind":"missed","dueAt":"2026-11-09T14:00:00Z"}]}]});
 }
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn light_scene(s: &mut State) {
     scene(s);
     s.appearance = Some(false);

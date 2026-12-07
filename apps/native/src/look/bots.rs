@@ -13,10 +13,10 @@ use locust_core::bot_rig::{
     eye_openness, glyph_motion, BotAvatarPose, PowerOnLight, SCREEN_RESTING_EYES,
 };
 use locust_core::bot_spec::{
-    anchors_of, auto_ink, body_color_of, draw_size_for, glyph_shape, hue_hex, is_locust_bot,
+    anchors_of, body_color_of, draw_size_for, glyph_shape, hue_hex, is_locust_bot,
     mix_phosphor_rgba, outline_of, parse_css_rgb, part_pieces, parse_svg_subpaths, phosphor_rgba, same_hue_rgba,
     shade_css, visor_of, visor_outline, BodyBox, BotFace, ChestMarkKind, Phosphor, BOT_SHAPES,
-    screen_eye_layout, CLAUDE_MARK_RAYS, DERIVED_SHAPES, HUES as CORE_HUES,
+    screen_eye_layout, CLAUDE_MARK_RAYS,
     SUPERSAMPLE_AT_OR_BELOW, VisorBox,
 };
 use locust_core::buddy_moves::{glass_units, pet_window, screen_face_for, CODEX_BUDDY};
@@ -42,10 +42,8 @@ pub(crate) mod bot_material;
 #[path = "bot_body.rs"]
 pub mod bot_body;
 
-pub const SHAPES: &[&str] = &DERIVED_SHAPES;
-pub const ALL_SHAPES: &[&str] = &BOT_SHAPES;
-pub const HUES: &[&str] = &CORE_HUES;
-pub const CELL: u32 = 112;
+#[cfg(test)]
+pub const SHAPES: &[&str] = &locust_core::bot_spec::DERIVED_SHAPES;
 pub const PLUSH_SHORT_BELOW: f32 = 40.0;
 const PET_FRAME_HEIGHT: f64 = 200.0;
 
@@ -871,10 +869,8 @@ fn draw_bot_shape_with(spec: &BotDrawSpec<'_>, body_lit: bool) -> Shape {
     let hex_opt = hue_hex(spec.hue, spec.light_theme);
     let body_css = body_color_of(shape_key, hex_opt);
     let shade_css_str = shade_css(&body_css, -0.22, -0.05);
-    let ink_css = auto_ink(&body_css);
     let body_col = color_from_css(&body_css, 1.0);
     let shade_col = color_from_css(&shade_css_str, 1.0);
-    let eye_col = color_from_css(ink_css, 0.96);
 
     let subpaths = parse_svg_subpaths(&outline.body);
     let bounds = bounds_of_subpaths(&subpaths);

@@ -1109,6 +1109,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             body.key("changes-diffs").grow(1.0).min_w(0.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }),
         ))
 }
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn scene(s: &mut State) {
     team_scene(s);
     crate::pages::show(s, crate::pages::Page::Changes);
@@ -1125,11 +1126,13 @@ pub(super) fn scene(s: &mut State) {
         ..Panel::default()
     };
 }
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn light_scene(s: &mut State) {
     scene(s);
     s.appearance = Some(false);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn undo_scene(s: &mut State) {
     scene(s);
     s.changes.records = vec![(
@@ -1138,6 +1141,7 @@ pub(super) fn undo_scene(s: &mut State) {
     )];
     s.changes.asking = Some("mission_example".into());
 }
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn undo_light_scene(s: &mut State) {
     undo_scene(s);
     s.appearance = Some(false);

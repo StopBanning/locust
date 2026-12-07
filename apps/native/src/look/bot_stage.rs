@@ -787,6 +787,7 @@ impl BotStage {
         }
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn snapshot_bot(
         &self,
@@ -1258,6 +1259,7 @@ impl BotStage {
         redrawn
     }
 
+    #[cfg(test)]
     pub fn wake_count(&self) -> u64 {
         self.inner.borrow().wake_count
     }
@@ -1327,6 +1329,7 @@ impl BotStage {
         self.inner.borrow().bots.get(key).map(|slot| slot.life.face.key.clone())
     }
 
+    #[cfg(test)]
     pub fn slot_count(&self) -> usize {
         let inner = self.inner.borrow();
         inner.bots.len() + inner.buddies.len()

@@ -25,6 +25,7 @@ const SECONDS = Number(arg('--seconds') ?? '60')
 const WARM = 10
 const SIZE = [1100, 780]
 const CONVERSATION = 'mission_polish_second'
+// A release build with the test tooling (`cargo build --release --features tooling`): the build that ships refuses --bench.
 const BINARY = process.env.LOCUST_NATIVE_BINARY ?? join(process.env.HOME, 'work/scratch/native-target/release/locust-native')
 await mkdir(OUT, { recursive: true })
 

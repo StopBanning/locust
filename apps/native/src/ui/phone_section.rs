@@ -291,6 +291,7 @@ pub(crate) fn routine_host(
 }
 
 impl PhoneAnywhereLink {
+    #[cfg(test)]
     pub(crate) fn is_live(&self) -> bool {
         self.live.is_some()
     }
@@ -1440,11 +1441,6 @@ pub(crate) fn device_state(device: &PairedDeviceView, now: chrono::DateTime<chro
     }
 }
 
-/// The code as rows of dark runs on white, with PhoneSettings.tsx's four-square margin.
-pub(crate) fn qr_with_label(url: &str, label: &str) -> Option<El> {
-    qr(url, label, None)
-}
-
 fn qr(url: &str, label: &str, size: Option<f32>) -> Option<El> {
     let code = locust_core::qr::qr_code(url)?;
     let square = size.map_or(SQUARE, |px| px / (code.size + 8) as f32);
@@ -1752,6 +1748,7 @@ fn phone_help(s: &State, l: &crate::look::controls::Look, after_paragraph: bool)
     help
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// General with the phone on: the link a phone on this Wi-Fi opens, and New code.
 pub(super) fn scene(s: &mut State) {
     crate::settings_panel::scene(s);
@@ -1764,6 +1761,7 @@ pub(super) fn scene(s: &mut State) {
     });
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn light_scene(s: &mut State) {
     scene(s);
     s.appearance = Some(false);

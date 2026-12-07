@@ -6,7 +6,8 @@
 #   scripts/picture-lock.sh settings people-light      approve two scenes
 #   LOCUST_NATIVE_BIN=path/to/locust-native scripts/picture-lock.sh empty
 #
-# It renders with the release binary (build it first: python3 scripts/gentle-cargo.py build --release), at the time
+# It renders with the release binary built with the test tooling (build it first: python3 scripts/gentle-cargo.py
+# build --release --features tooling; the build that ships refuses --scene), at the time
 # and scale the tests use, through scripts/isolated-test-runner.py: the empty HOME and data folders every test gets,
 # so nothing of this Mac's own Locust reaches the picture (26 Nov: with the real HOME the Electron settings seeded a
 # code font of Paper Mono into the render). Only scenes the tests lock are accepted: add a new one to LOCKED in
@@ -28,7 +29,7 @@ done
 
 bin=${LOCUST_NATIVE_BIN:-${CARGO_TARGET_DIR:-$HOME/work/scratch/native-target}/release/locust-native}
 if [ ! -x "$bin" ]; then
-    echo "no release binary at $bin: build it (python3 scripts/gentle-cargo.py build --release) or set LOCUST_NATIVE_BIN" >&2
+    echo "no release binary at $bin: build it (python3 scripts/gentle-cargo.py build --release --features tooling) or set LOCUST_NATIVE_BIN" >&2
     exit 1
 fi
 mkdir -p pictures

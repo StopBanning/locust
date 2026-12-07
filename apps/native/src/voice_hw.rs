@@ -5,9 +5,11 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use locust_core::{
     voice_audio::{Audio, AudioPeer, Playback, Recording},
-    voice_capture::{CANCELLED, Capture, Graph, Level, pcm},
+    voice_capture::{Capture, Graph, Level, pcm},
     voice_typing::{MAX_PCM_SAMPLES, SAMPLE_RATE},
 };
+#[cfg(any(target_os = "macos", test))]
+use locust_core::voice_capture::CANCELLED;
 use rubato::{
     Async, FixedAsync, Indexing, PolynomialDegree, Resampler,
     audioadapter_buffers::direct::InterleavedSlice,
@@ -175,8 +177,10 @@ fn map_cpal_error(_err: &cpal::Error) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
     Allowed,
+    #[cfg(any(target_os = "macos", test))]
     Denied,
     /// The person pressed Escape while the system was still asking.
+    #[cfg(any(target_os = "macos", test))]
     Cancelled,
 }
 
@@ -423,7 +427,9 @@ impl Audio for NativeAudio {
     fn record(&self, cancel: &AtomicBool) -> Result<Box<dyn Recording>, String> {
         match (self.access)(cancel) {
             Access::Allowed => {}
+            #[cfg(any(target_os = "macos", test))]
             Access::Denied => return Err(MIC_REFUSED.into()),
+            #[cfg(any(target_os = "macos", test))]
             Access::Cancelled => return Err(CANCELLED.into()),
         }
         let collector = Collector::default();
@@ -442,7 +448,9 @@ impl Audio for NativeAudio {
         let factory = self.peer.as_ref().ok_or(peer::UNAVAILABLE)?;
         match (self.access)(cancel) {
             Access::Allowed => {}
+            #[cfg(any(target_os = "macos", test))]
             Access::Denied => return Err(peer::CANNOT_START.into()),
+            #[cfg(any(target_os = "macos", test))]
             Access::Cancelled => return Err(peer::CANCELLED.into()),
         }
         peer::check_cancel(cancel)?;

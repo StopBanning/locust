@@ -1176,6 +1176,7 @@ fn settings_runtime_tag(l: &crate::look::controls::Look, id: &str, tag: &str) ->
         .child(text(word).font(ty).color(ink))
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// Settings › AI agents with made-up discovery results, one of each kind of row: for `--snap` frames.
 pub(super) fn scene(s: &mut State) {
     use locust_core::agents::{Auth, Probe};
@@ -1206,6 +1207,7 @@ pub(super) fn scene(s: &mut State) {
     ]);
 }
 
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn light_scene(s: &mut State) {
     scene(s);
     s.appearance = Some(false);

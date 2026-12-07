@@ -115,6 +115,7 @@ fn accounts(s: &State) -> Option<Arc<Accounts>> {
     }
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// Keeps `accounts` as the ones this window reads: the shared slot in the app, the test's own in a test.
 fn hold_accounts(accounts: Arc<Accounts>) {
     #[cfg(test)]
@@ -732,6 +733,7 @@ pub(super) fn for_runtime(s: &State, p: &Palette, runtime: &str) -> Option<El> {
     Some(agent_block(s, &crate::look::controls::Look::new(p.dark), agent))
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// `--scene settings-accounts`: Settings › AI agents with each state an added account can be in -- signed in and taking
 /// new conversations with its plan read, a sign-in waiting on the browser, one that did not finish -- under the two
 /// agents that take accounts. The accounts are a folder of the scene's own under the temp folder; nothing signs in.
@@ -776,6 +778,7 @@ pub(super) fn scene(s: &mut State) {
     }
 }
 
+#[cfg(any(test, feature = "tooling"))]
 /// `--scene settings-accounts-light`: the same, in the light theme.
 pub(super) fn light_scene(s: &mut State) {
     scene(s);

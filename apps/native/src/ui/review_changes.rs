@@ -482,6 +482,7 @@ fn land_card(s: &State, r: &Review, l: &Look) -> Option<El> {
     Some(card)
 }
 
+#[cfg(test)]
 /// The diff of one file, drawn as DiffView.tsx draws it (diff_view.rs): the first two hunks with the rest behind a
 /// button, unchanged lines folded, what changed within a line marked, review-note controls when `may_note` holds for
 /// the teammate on screen, and Copy and the closing statement at the foot: all of it shown, or, when the recorded text
