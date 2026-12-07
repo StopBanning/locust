@@ -3,7 +3,7 @@
 //! person's pick goes back as the tool's answer: allowed, with `updatedInput` carrying the questions and `answers` keyed
 //! by each question's text (the shape the buddy's hook answer already sends, buddy/answer.rs). ExitPlanMode is denied
 //! with no card, so nothing runs: its plan is shown as the turn's steps instead.
-use crate::approval::{Answer, Channel, Decision, Kind, Request};
+use crate::approval::{Answer, Channel, Kind, Request};
 use crate::store::Store;
 use serde_json::{Value, json};
 use std::path::PathBuf;
