@@ -68,6 +68,8 @@ fn release(rt: &mut Runtime<Option<f32>>, frames: usize) -> Vec<(f32, f32)> {
         .collect()
 }
 
+// case: CSS `transition: background 120ms` letting an `:active` background out (tokens.css:585): the press overlay
+// and press scale are gone 120 ms after release, and the window asks for no frame after.
 #[test]
 fn a_press_with_a_release_curve_lets_go_on_it_and_then_asks_for_no_frame() {
     let mut rt = window(Some(0.12));
@@ -84,6 +86,7 @@ fn a_press_with_a_release_curve_lets_go_on_it_and_then_asks_for_no_frame() {
     assert!(!rt.frame(STEP), "at rest once it has let go");
 }
 
+// case: the release follows the curve it is given, not a fixed one.
 #[test]
 fn a_longer_release_curve_lets_go_more_slowly() {
     let mut quick = window(Some(0.12));
@@ -97,6 +100,7 @@ fn a_longer_release_curve_lets_go_more_slowly() {
     );
 }
 
+// case: an element with no press_motion keeps Rune's own springs (no change for every other control).
 #[test]
 fn without_a_release_curve_rune_keeps_its_own() {
     // Rune's quick spring in, as before the patch: not there in one frame.
@@ -123,6 +127,8 @@ fn without_a_release_curve_rune_keeps_its_own() {
     );
 }
 
+// case: a press whose colour is dropped while held (the model chip, pointer left) goes back to rest and does not
+// show at once when the colour comes back.
 #[test]
 fn a_press_colour_dropped_while_held_leaves_no_press_behind() {
     // The app takes the press colour away mid-press (the pointer left), then gives it back: the press must not show.
