@@ -167,14 +167,19 @@ fn view_at(s: &State, p: &Palette, now_ms: i64) -> El {
     let l = Look::new(p.dark);
     let query = s.import_dialog.query.text.trim().to_lowercase();
 
-    // ImportDialog.tsx:83–92; shell.css:10821,22432,22521.
+    // ImportDialog.tsx:83–92; shell.css:10821–10829,22521–22523.
+    // Chromium centers the inherited line box inside a single-line input.
+    // Rune starts it at the top padding, so reserve the same room above and below.
+    const SEARCH_HEIGHT: f32 = 34.0;
+    let search_face = l.ty.control.lh(l.t.px("text-control") * type_::LEADING);
+    let search_inset = (SEARCH_HEIGHT - search_face.line_height) / 2.0 - 1.0; // inside the card edge
     let mut card = col().w_full().gap(10.0).child(
-        text_input(&s.import_dialog.query, type_::COMPOSER_CHIP)
+        text_input(&s.import_dialog.query, search_face)
             .key("import-dialog-search")
             .label("Search sessions")
             .placeholder("Search by title or folder", l.c("text-muted"))
             .color(l.c("text-primary"))
-            .w_full().h(34.0).px(11.0).single_line()
+            .w_full().h(SEARCH_HEIGHT).px(11.0).py(search_inset).single_line()
             .fill(l.c("bg-raised")).border(1.0, l.c("border-card")).border_layout()
             .radius(l.t.px("radius-button"))
             .focus_within_ring(1.0, 0.0, l.c("focus-edge"))
@@ -197,7 +202,7 @@ fn view_at(s: &State, p: &Palette, now_ms: i64) -> El {
                 text("Looking for your Claude Code, Codex, OpenCode and Cursor Agent sessions…")
                     .key("import-dialog-loading")
                     .font(type_::BODY)
-                    .color(p.muted),
+                    .color(l.c("text-muted")).wrap(),
             );
         }
         Some(sessions) => {
@@ -215,13 +220,18 @@ fn view_at(s: &State, p: &Palette, now_ms: i64) -> El {
                     text(empty_msg)
                         .key("import-dialog-empty")
                         .font(type_::BODY)
-                        .color(p.muted),
+                        .color(l.c("text-muted")).wrap(),
                 );
             } else {
+                // shell.css:22442: min(420px, 55vh). The app's Import scrim
+                // (main.rs, dialog_scrim("import")) fills the viewport independently of the dialog.
+                let list_max = rune::memo::window_layout_with("dialog-scrim-import", |r| {
+                    (r[3] * 0.55).min(420.0)
+                }).unwrap_or(420.0);
                 let mut list = col()
                     .key("import-dialog-list")
                     .w_full()
-                    .max_h(420.0)
+                    .max_h(list_max)
                     .border(1.0, l.c("border-hairline")).border_layout().radius(crate::look::shape::IMPORT_DIALOG_VIEW_AT_IMPORT_DIALOG_LIST).clip_rounded(crate::look::shape::IMPORT_DIALOG_VIEW_AT_IMPORT_DIALOG_LIST)
                     .role("list")
                     .scroll(ScrollSpec {
@@ -260,6 +270,7 @@ fn view_at(s: &State, p: &Palette, now_ms: i64) -> El {
                     let btn_key = format!("import-session-{}", sess.session_id);
                     let generation = s.import_dialog.generation;
                     let mut btn = controls::button(&l, btn_label, Tone::Neutral, disabled)
+                        .border_layout()
                         .key(btn_key)
                         .help(tip);
                     if !disabled {
@@ -272,13 +283,13 @@ fn view_at(s: &State, p: &Palette, now_ms: i64) -> El {
                     if index > 0 {
                         item = item.border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout();
                     }
-                    if let Some(mark) = controls::agent_mark(&l, sess.runtime.as_str(), 14.0, l.c("text-muted")) {
+                    if let Some(mark) = controls::agent_mark(&l, sess.runtime.as_str(), 14.0, l.c("text-primary")) {
                         item = item.child(mark.key(format!("import-dialog-mark-{index}")));
                     }
                     item = item.child(col().grow(1.0).min_w(0.0).gap(2.0)
-                        .child(text(&sess.title).font(type_::COMPOSER_CHIP.lh(14.0 * 1.55))
+                        .child(text(&sess.title).font(type_::COMPOSER_CHIP.lh(type_::COMPOSER_CHIP.size * type_::LEADING))
                             .color(l.c("text-primary")).truncate())
-                        .child(text(meta).font(type_::REPLY_CODE_BADGE.tracking(0.0).lh(10.5 * 1.55))
+                        .child(text(meta).font(type_::REPLY_CODE_BADGE.tracking(0.0).lh(type_::REPLY_CODE_BADGE.size * type_::LEADING))
                             .color(l.c("text-muted")).help(&sess.cwd).truncate()))
                         .child(btn);
                     list = list.child(item);
@@ -292,7 +303,7 @@ fn view_at(s: &State, p: &Palette, now_ms: i64) -> El {
     let foot = row().w_full().center_y().gap(22.0)
         .child(text("Only the words come in; the steps it took stay in the session. Your next message continues it in its own folder.")
             .key("import-dialog-note").font(type_::BODY).color(l.c("text-muted")).grow(1.0).min_w(0.0).wrap())
-        .child(controls::button(&l, "Close", Tone::Neutral, false).key("import-dialog-close").on_press(close));
+        .child(controls::button(&l, "Close", Tone::Neutral, false).border_layout().key("import-dialog-close").on_press(close));
     controls::dialog(&l, "Import a conversation",
         Some(text("the last 30 days").font(type_::BODY).color(l.c("text-muted")).shrink().truncate()),
         card, foot, |x| x.key("import-dialog-x").on_press(close))
