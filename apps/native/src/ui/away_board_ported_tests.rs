@@ -206,23 +206,25 @@ fn got_it_is_the_ghost_button_and_takes_the_list_away() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+// case: shell.css:5776–5781 — the higher-specificity .lc-empty paragraph rule overrides Away’s base waiting rule.
 #[test]
-fn the_waiting_line_is_body_size_in_primary() {
+fn the_waiting_line_in_home_uses_the_muted_description_rule() {
     let rt = home_with(summary(2), |_| {});
     let l = Look::new(true);
-    // shell.css:7165 `.lc-away__waiting`: `--lc-text-body` (13.5px) in `--lc-text-primary`.
-    let size = px(&l, &decl(".lc-away__waiting", "font-size"));
+    // shell.css:5776–5781 wins over :7165–7169 on Home. Both styles use the same face.
+    let size = px(&l, &decl(".lc-empty p", "font-size"));
     let line = info(&rt, "home-away-waiting");
     let said = line.text.clone().unwrap();
     assert_eq!(said, "2 conversations are waiting on you -- the sidebar marks them.");
-    // The line wraps, so its box is the column's; its glyphs as painted span the words' advance at 13.5, not at 13.
+    // The line wraps, so its box is the column's; its glyphs span Home’s description size, not the standalone Away body size.
     let advance = rune::text::advance(&said, TextStyle { size, ..crate::look::type_::BODY });
-    let smaller = rune::text::advance(&said, TextStyle { size: size - 0.5, ..crate::look::type_::BODY });
+    let standalone = px(&l, &decl(".lc-away__waiting", "font-size"));
+    let larger = rune::text::advance(&said, TextStyle { size: standalone, ..crate::look::type_::BODY });
     let r = line.rect;
     let glyphs: Vec<[f32; 4]> = rt.instances.iter().filter(|i| i.params[1] == rune::render::KIND_GLYPH).map(|i| i.rect).filter(|g| g[1] + g[3] / 2.0 > r[1] && g[1] + g[3] / 2.0 < r[1] + r[3]).collect();
     let span = glyphs.iter().map(|g| g[0] + g[2]).fold(f32::MIN, f32::max) - glyphs.iter().map(|g| g[0]).fold(f32::MAX, f32::min);
-    assert!((span - advance).abs() < 4.0 && (span - smaller).abs() > 8.0, "{size}px: glyphs span {span} against {advance} ({smaller} at {})", size - 0.5);
-    assert!(same(line.text_color.unwrap(), l.c(token(&decl(".lc-away__waiting", "color")))), "primary, not amber");
+    assert!((span - advance).abs() < 4.0 && (span - larger).abs() > 8.0, "{size}px: glyphs span {span} against {advance} ({larger} at {standalone})");
+    assert!(same(line.text_color.unwrap(), l.c(token(&decl(".lc-empty p", "color")))), "Home uses muted description ink");
 }
 
 fn board() -> Runtime<State> {
