@@ -1872,7 +1872,8 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
             );
         // AwayList.tsx:106-112: waiting, the optional list, and the optional overflow are siblings.
         if let Some(blurb) = away::waiting_blurb(counts.waiting) {
-            card = card.child(text(blurb).key("home-away-waiting").font(type_::AWAY_WAITING).color(l.c("text-primary")).wrap());
+            // Home nests this paragraph in .lc-empty: shell.css:5776–5781 wins over :7165–7169.
+            card = card.child(text(blurb).key("home-away-waiting").font(type_::BODY).color(l.c("text-muted")).pretty_lines());
         }
         let now_ms = chrono::Utc::now().timestamp_millis();
         let rows = away_rows(s, summary, &l, now_ms);
