@@ -73,7 +73,7 @@ fn choose(s: &mut State, tx: &mut Tx, folder: Option<String>, generation: u64) {
             return;
         };
         let exe = std::env::current_exe().ok();
-        let install = locust_core::workspace_launch::startup_install_directory(exe.as_deref());
+        let install = real_install_folder(exe.as_deref());
         if locust_core::workspace_launch::is_inside_directory(path_text, install.as_deref(), cfg!(windows)) {
             s.settings_panel.project_folder.notice = Some("That is where Locust itself is installed. Pick a project folder instead.".into());
             return;
@@ -158,6 +158,14 @@ fn brief_row(l: &Look, brief: Option<&locust_core::teammate_setup::LocustMdSetup
     line(l, "settings-project-brief",
         row().w_full().items_baseline().gap(l.t.px("space-5")).child(tag(l, "Locust.md"))
             .child(components::note(l, words).grow(1.0).shrink()))
+}
+
+/// The folder Locust is installed in, as its real path. The pick is held against it as a real path
+/// (`canonicalize` above), so a link anywhere in the install folder's path (an app run from a linked
+/// folder) must not let the install folder through.
+fn real_install_folder(exe: Option<&Path>) -> Option<String> {
+    let dir = locust_core::workspace_launch::startup_install_directory(exe)?;
+    Some(std::fs::canonicalize(&dir).ok().and_then(|real| real.to_str().map(str::to_owned)).unwrap_or(dir))
 }
 
 // Write just one workspace entry. workspace_settings::save fills absent keys from the old

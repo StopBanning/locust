@@ -807,6 +807,8 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     } else {
                         f64::INFINITY
                     };
+                    // Just read: the record is first checked for changes on disk a second from now.
+                    s.ledger_disk_check_at = now + 1.0;
                     pane.worker = Some(worker);
                     pane.snapshot = snapshot;
                     pane.cold_tip = Some((pane.snapshot.tip.clone(), cold));
@@ -971,6 +973,18 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 }
             } else if pane.worker.is_some() {
                 tx.wake_after(Duration::from_secs_f64((pane.due - now).max(0.0)));
+            }
+        } else if now >= s.ledger_disk_check_at
+            && let Some(worker) = pane.worker.as_ref()
+        {
+            // A finished conversation is read again when its record changes on disk, as Electron's ledger reader
+            // re-reads a watched file: a relayed turn that started and ended between two polls, or a relay note
+            // written after the last run let go, would otherwise never reach the open thread (CI 6 Dec 2026,
+            // relay_stops_at_hop_cap: the pane still showed only the first share). A stat of its files, once a second.
+            s.ledger_disk_check_at = now + 1.0;
+            if worker.changed_on_disk() {
+                pane.due = now;
+                tx.wake_after(Duration::ZERO);
             }
         }
     }
@@ -3318,11 +3332,18 @@ fn mode_word(mode: &str) -> &str {
     }
 }
 
+/// A reply link's ink and underline: the reply's own text colour, underlined at Electron's 45% (shell.css:16484
+/// `.lc-link`, whose blue design Quiet does not have: KNOWN-DIFFERENCES, 6 Dec 2026; COLIN-ASKS row 37).
+fn reply_link_ink(p: &Palette) -> (Color, Color) {
+    (p.text, p.text.alpha(0.45))
+}
+
 fn markdown_style(p: &Palette) -> MarkdownStyle {
     MarkdownStyle::neutral(p.dark)
         .text(p.text)
         .muted(p.muted)
-        .link(p.green)
+        .link(reply_link_ink(p).0)
+        .link_underline(reply_link_ink(p).1)
         .inline_code_bg(p.raised)
         .code_block(p.raised, p.hairline)
         .rule(p.hairline)
@@ -4005,6 +4026,8 @@ pub(crate) const SCENES: &[(&str, fn(&mut State))] = &[
     ("thread-rich", thread_rich_scene),
     ("thread-pictures", thread_pictures_scene),
     ("reply-link-pictures", reply_link_pictures_scene),
+    ("reply-links", reply_links_scene),
+    ("reply-links-light", reply_links_light_scene),
     ("thread-rich-open", thread_rich_open_scene),
     ("thread-rich-open-light", thread_rich_open_light_scene),
     ("thread-rich-light", thread_rich_light_scene),

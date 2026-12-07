@@ -128,3 +128,7 @@ pub const BOOT_DISSOLVE_MS: u64 = 260;
 /// Electron components/PoweredLockup.tsx:54–56 (the next relight is between 7 and 10 seconds away).
 pub const LOCKUP_RELIGHT_MIN_WAIT_MS: u64 = 7_000;
 pub const LOCKUP_RELIGHT_WAIT_SPREAD_MS: f64 = 3_000.0;
+
+#[cfg(test)]
+#[path = "motion_tests.rs"]
+mod motion_tests;
