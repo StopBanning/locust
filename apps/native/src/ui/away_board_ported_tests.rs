@@ -322,3 +322,40 @@ fn away_row_hover_paints_selected_without_leaving_a_frame_loop() {
     assert!(info(&rt, "away-row-m1").fill.a < 0.01);
     assert!(!rt.frame(0.016), "the hover is at rest");
 }
+
+// case: BoardScreen.tsx:289–294 and shell.css:25930–25952 — section labels read in sentence case and secondary ink.
+#[test]
+fn board_column_heading_uses_the_group_label_not_the_mono_caps() {
+    let rt = board();
+    let l = Look::new(true);
+    let label = info(&rt, "board-column-name/done");
+    let group = SHELL.find(".lc-away__heading,\n.lc-hometeam__head,").expect("the group rule");
+    let group = &SHELL[group..group + SHELL[group..].find('}').unwrap()];
+    let value = |name: &str| group.split_once(name).unwrap().1.split(';').next().unwrap().trim();
+    let size = px(&l, value("font-size:"));
+    let weight = value("font-weight:").parse().unwrap();
+    let style = TextStyle { size, weight, ..crate::look::type_::BODY };
+    assert_eq!(label.text.as_deref(), Some("Done"));
+    assert!(wide(label.rect[2], rune::text::advance("Done", style)), "{:?}", label.rect);
+    assert!(same(label.text_color.unwrap(), l.c(token(value("color:")))));
+    assert_eq!(info(&rt, "board-done-count").text.as_deref(), Some("1"));
+}
+
+// case: BoardScreen.tsx:198–202; shell.css:12011–12038 and 26110–26116 — separate interface-font facts.
+#[test]
+fn board_window_lays_out_the_owner_and_state_separately() {
+    let rt = board();
+    let l = Look::new(true);
+    let who = info(&rt, "board-card-meta-who-ended");
+    let state = info(&rt, "board-card-meta-state-ended");
+    assert_eq!(who.text.as_deref(), Some("Wren"));
+    assert!(state.text.as_deref().unwrap().starts_with("done · "));
+    assert!(same(who.text_color.unwrap(), l.c(token(&decl(".lc-convcard__who", "color")))));
+    assert!(same(state.text_color.unwrap(), l.c(token(&decl(".lc-convcard__meta", "color")))));
+    let sep_gap = px(&l, &decl(".lc-convcard__meta", "gap"));
+    assert!(state.rect[0] > who.rect[0] + who.rect[2] + sep_gap, "the separator has space around it");
+    assert!(near(state.rect[1], who.rect[1]), "the facts share one line");
+    let meta = info(&rt, "board-card-meta-ended");
+    assert!(within(&rt, "board-card-meta-ended").iter().any(|e| e.text.as_deref() == Some("·")));
+    assert!(state.rect[0] + state.rect[2] <= meta.rect[0] + meta.rect[2] + 0.5);
+}

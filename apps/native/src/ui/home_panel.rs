@@ -2301,9 +2301,9 @@ fn board_card(
                 .role("img").label(locust_core::inspector::runtime_display_name(runtime))
         })
     });
-    let meta = conversation_board::card_meta_line(who.as_deref(), under.as_deref(), &state_line);
+    let meta = (who.as_deref(), under.as_deref(), state_line.as_str());
     let open_id = mission_id.clone();
-    let conv = conversation_board::conv_card(l, column, &mission_id, face, &card.row.title, &meta).on_press(move |s: &mut State| {
+    let conv = conversation_board::conv_card(l, column, &mission_id, face, &card.row.title, meta).on_press(move |s: &mut State| {
         s.opening_conversation = Some(open_id.clone());
         load_unseen(s);
         if s.home.to_look_at.remove(&open_id) {
