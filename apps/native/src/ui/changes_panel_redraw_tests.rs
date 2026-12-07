@@ -224,3 +224,16 @@ fn a_second_file_starts_after_one_full_width_hairline() {
         }
     }
 }
+
+// case: ChangesPanel.tsx:238–256 — a file head belongs to the diff it was drawn in: the same path, once the panel shows
+// another range, is a different section.
+#[test]
+fn a_press_on_a_file_head_drawn_for_another_range_cannot_fold_it() {
+    let mut rt = drawn(scene_state(), true, FontSmoothing::Off);
+    let diff = rt.state.changes.diff.as_mut().unwrap().as_mut().unwrap();
+    diff.showing = format!("{} (another range)", diff.showing);
+    press(&mut rt, "changes-file-0");
+    assert!(rt.state.changes.folded.is_empty(), "the press drawn for the old range may not fold the new one");
+    press(&mut rt, "changes-file-0");
+    assert!(rt.state.changes.folded.contains(&0), "the head drawn for the range shown still folds");
+}

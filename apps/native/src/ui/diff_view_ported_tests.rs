@@ -356,3 +356,29 @@ fn changes_diff_unchanged_lines_hover_is_an_instant_whole_row() {
         assert!(!rt.frame(0.01), "the fold hover has no tail");
     }
 }
+
+// case: shell.css:2532–2545 — a note box rounds only its right corners; the lime rule runs straight down its left.
+#[test]
+fn a_diff_note_rounds_only_its_right_corners() {
+    let shared = CSS.split_once("\n.lc-diff__note,\n.lc-diff__noteedit {").unwrap().1.split_once('}').unwrap().0;
+    assert!(shared.contains("border-radius: 0 var(--lc-radius-control) var(--lc-radius-control) 0;"));
+    for dark in [true, false] {
+        let mut rt = draw(DIFF, dark, 820.0, true);
+        let change = changes::parse(DIFF).remove(0);
+        let added = change.hunks[0].rows.iter().find(|r| r.kind == '+').unwrap();
+        rt.update(|s, _| {
+            s.diff_notes.waiting = vec![locust_core::diff_notes::diff_note_for(&change.path, added, "Read this.")];
+        });
+        rt.frame(0.016);
+        let control = crate::look::controls::Look::new(dark).t.px("radius-control");
+        let els = rt.elements();
+        let note = keyed(&els, "diff-note-src/app.ts:add::11");
+        assert_eq!(note.radius, 0.0, "the top-left corner is square");
+        let drawn = rt.instances.iter()
+            .find(|i| (0..4).all(|k| (i.rect[k] - note.rect[k]).abs() <= 1.0) && i.radii.iter().any(|r| *r > 0.0))
+            .expect("the note's rounded box is drawn");
+        let mut radii = drawn.radii;
+        radii.sort_by(f32::total_cmp);
+        assert_eq!(radii, [0.0, 0.0, control, control], "two square corners and two of radius-control");
+    }
+}
