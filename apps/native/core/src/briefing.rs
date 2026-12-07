@@ -20,8 +20,13 @@ const NEXT_PLACEHOLDERS: [&str; 2] = ["<short title>", "<what to do, and what do
 
 /// The runtimes whose own todo tool the person watches (RUNTIMES_THAT_KEEP_A_TODO_LIST).
 pub fn runtime_keeps_a_todo_list(runtime: &str) -> bool {
-    matches!(runtime, "codex" | "cursor" | "opencode")
+    TOLD_TO_KEEP_A_TODO_LIST.contains(&runtime)
 }
+
+/// The runtimes still told to keep a todo list: none since round 32 (Colin's ask 50). Codex, Cursor and OpenCode each
+/// fill the steps from their own plan events (`turn/plan/updated`, `updateTodosToolCall`, `todowrite`;
+/// own_plan_events_fill_the_steps_tests), so telling them was only words.
+const TOLD_TO_KEEP_A_TODO_LIST: &[&str] = &[];
 
 /// The runtimes that say what they are doing only when asked (RUNTIMES_THAT_NARRATE_WHEN_ASKED).
 pub fn runtime_narrates_when_asked(runtime: &str) -> bool {
@@ -141,13 +146,9 @@ pub fn next_section() -> String {
     .join("\n")
 }
 
+/// One line (round 32, Colin's ask 50): the answer first, plainly, in complete sentences.
 pub fn answer_section() -> String {
-    [
-        "Your last message is what the person reads if they read nothing else: in complete sentences, lead with the answer to what they asked, then what was done and what came of it, and say plainly what is blocked or unverified rather than implying it is done.",
-        "If the person said what shape the answer should take -- a single digit, one word, a list, a number -- that shape wins over the sentence above; give it in that shape and stop.",
-        "Sending it ends your run, and nothing wakes you when background work finishes: wait for any command whose result you need before you answer.",
-    ]
-    .join(" ")
+    "Your last message is what the person reads if they read nothing else: in complete sentences, lead with the answer to what they asked, then what was done and what came of it, and say plainly what is blocked or unverified rather than implying it is done.".to_owned()
 }
 
 pub fn narrate_section() -> String {
