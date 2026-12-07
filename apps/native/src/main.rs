@@ -3338,13 +3338,21 @@ fn reply_link_ink(p: &Palette) -> (Color, Color) {
     (p.text, p.text.alpha(0.45))
 }
 
+/// Inline code as `.lc-code--inline` draws it (shell.css:1858, and the later rule at :16422 wherever both set one): a
+/// `--lc-diff-surface` chip with 4px corners (Rune's chip radius) inside a 1px `--lc-border-hairline` border (:1862), 5px
+/// of room each side (`type_::INLINE_CODE_PAD`), its words in regular-weight mono at 0.92em in `--lc-text-secondary`.
 fn markdown_style(p: &Palette) -> MarkdownStyle {
+    let t = look::tokens(p.dark);
     MarkdownStyle::neutral(p.dark)
         .text(p.text)
         .muted(p.muted)
         .link(reply_link_ink(p).0)
         .link_underline(reply_link_ink(p).1)
-        .inline_code_bg(p.raised)
+        .inline_code_bg(t.color("diff-surface"))
+        .inline_code_ring(t.color("border-hairline"), type_::INLINE_CODE_BORDER)
+        .inline_code_text(t.color("text-secondary"))
+        .inline_code_pad(type_::INLINE_CODE_PAD)
+        .inline_code_font(type_::REPLY_INLINE_CODE_SCALE, type_::INLINE_CODE_WEIGHT)
         .code_block(p.raised, p.hairline)
         .rule(p.hairline)
         .body_font(type_::BODY)
