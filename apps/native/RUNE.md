@@ -68,6 +68,7 @@ too (`cargo tree -i rune` shows one `rune`). The copy is in two commits, so the 
 Run Rune's tests in the copy with `cargo test -p rune --lib system_material` from `vendor/rune` (its own workspace).
 
 **Later changes to the copy** (each in its own commit, with its tests; `git log -- vendor/rune` lists them):
+- `LoopSpec::shifted_cycle` shares an eased keyframe curve between opacity and a vertical shift in points, with optional delay and a still pose under reduced motion. Jump to Bottom uses it for Electron's bobbing dots. Tested by `tests/rune_shifted_cycle.rs`.
 - Consent that a focus loss withdraws can opt into `El::on_focus_change_before_next_input`. It delivers that
   focus notification before another queued input is sent, without moving other controls' focus notifications.
   Your account uses it; `tests/rune_focus_before_next_input.rs` covers two presses in one frame.
