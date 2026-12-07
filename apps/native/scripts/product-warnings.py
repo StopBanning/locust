@@ -25,6 +25,7 @@ LEFT = {
     "src/ui/activity_drawers.rs": 1,
     "src/ui/app_state.rs": 1,
     "vendor/rune/crates/rune/src/popup_menu/mod.rs": 2,
+    "vendor/rune/crates/rune/src/tooling/perf_warn/commits.rs": 1,  # the release build only
     # BotSnapshot's `blinking` and `hovered` are set by home_panel.rs and settings_panel.rs (keep-clear);
     # BuddySnapshot's `plush` and `hovered` are carried to a drawing that reads neither (a decision, not dead code).
     "src/look/bot_stage.rs": 2,
