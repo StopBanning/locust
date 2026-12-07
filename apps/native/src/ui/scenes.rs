@@ -1998,7 +1998,7 @@ pub(super) fn thread_end_scene(s: &mut State) {
     s.ledger_restored = true;
 }
 
-#[cfg(any(test, feature = "tooling"))]
+#[cfg(test)]
 pub(super) fn thread_end_light_scene(s: &mut State) {
     thread_end_scene(s);
     s.appearance = Some(false);
