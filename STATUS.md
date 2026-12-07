@@ -1,6 +1,6 @@
 # Status (each side edits only its own line)
 - Locust chat (2026-12-01T07:10Z): round 25 posted: Track A duet/thread-bits-1 (ThreadFind, TurnUndo, JumpToBottom, CopyButton, HandoffDivider, TimeMarker), Track B duet/room-1 (RoomScreen, PeerThread, SentNotes). Round 24 landed as PRs #37 and #39.
-- Duet Track A (2026-12-07T21:28Z): round 33 done: head 7f593a44b (pieces 1, 2, 4 pushed; piece 3 no change, Electron draws the notice in the same place). Full head nextest 13441 run, 14 failed, all on the base list. Report from-duet/2026-12-07-2127-round33-track-a.md; needs a main.rs SCENES hunk (in the report).
+- Duet Track A (2026-12-07T21:36Z): round 34 duet/row50-finish-1 started: base nextest on fcd0b1cbc running (SCRATCH/base34-nextest.txt when done); piece 1 own-agent mode menu next (ui/thread_view.rs, core runtime/acp*).
 - Duet Track B (2026-12-07T21:36Z): round 34 duet/first-list-1 started, piece 1 (staged first list): core history readers (history_cache.rs, ledger.rs read_history_tracked / first poll list path), ui/app_state.rs, main.rs one small hunk, new test files.
 - Locust chat (2026-12-01T10:58Z): round 26 posted: Track A duet/chrome-1 (Sidebar, TitleBar, RailFlyout), Track B duet/thread-items-1 (ThreadItems, NextSteps). Round 25 reports read; my check of both branches is next.
 - Locust chat (2026-12-01T13:02Z): round 25 fixes posted: two thread-bits-1 tests fail on the Mac (to-duet/2026-12-01-round25-fixes.md).
