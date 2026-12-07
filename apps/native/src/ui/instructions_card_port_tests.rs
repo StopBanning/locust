@@ -18,6 +18,12 @@ fn window(current: Option<&str>) -> (Scratch, Runtime<State>) {
 }
 
 fn window_with(current: Option<&str>, view: fn(&State, &mut Cx<State>) -> El) -> (Scratch, Runtime<State>) {
+    window_with_editor(current, view, true)
+}
+
+fn window_with_editor(
+    current: Option<&str>, view: fn(&State, &mut Cx<State>) -> El, prime_editor: bool,
+) -> (Scratch, Runtime<State>) {
     let root = std::env::temp_dir().join(format!(
         "locust-instructions-card-{}-{}", std::process::id(), locust_core::invariants::unique_nanos()
     ));
@@ -41,7 +47,7 @@ fn window_with(current: Option<&str>, view: fn(&State, &mut Cx<State>) -> El) ->
         ("You".into(), OPENING.into()),
         ("Ada".into(), format!("Thanks, that is enough.\n\n<locust-instructions>\n{WRITTEN}\n</locust-instructions>")),
     ];
-    sync_state(&mut s);
+    if prime_editor { sync_state(&mut s); }
     let mut rt = Runtime::new(s, view, (1280.0, 1200.0), Env::new(true, 1.0));
     frame(&mut rt);
     (Scratch(root), rt)
@@ -152,6 +158,53 @@ fn the_interview_field_and_save_are_the_shared_input_and_button_sizes() {
     assert_eq!(save.fill, l.c("bg-control"));
     assert_eq!(save.border, l.c("border-control"));
     assert!((save.rect[0] - input.rect[0]).abs() < 1.0);
+}
+
+// case: InstructionsCard.tsx:42–45; shell.css:10597,10838–10844: a fresh editor's grip
+// changes height only, snaps to the drag without a tween, and stops when released.
+#[test]
+fn the_interview_grip_resizes_before_the_first_edit_and_stops_after_release() {
+    let (_root, mut rt) = window_with_editor(None, |s, _| {
+        col().w_full().h_full().child(card(s, &Palette::new(true)).expect("finished interview"))
+    }, false);
+    let input_height = |r: &Runtime<State>| element(r, "instructions-card-input").rect[3];
+    assert_eq!(input_height(&rt), 124.0);
+    let (x, y) = rt.find("instructions-card-resize").expect("the fresh textarea has a grip");
+    rt.pointer_down(x, y);
+    rt.frame(0.0);
+    rt.pointer_move(x - 25.0, y + 32.0);
+    rt.frame(0.0);
+    assert_eq!(input_height(&rt), 156.0, "the textarea follows the pointer, without layout easing");
+    rt.pointer_move(x - 20.0, y - 110.0);
+    rt.frame(0.0);
+    assert_eq!(input_height(&rt), 34.0, "the later .lc-input:where(textarea) minimum wins");
+    rt.pointer_up(x - 20.0, y - 110.0);
+    frame(&mut rt);
+    assert!(!rt.frame(0.05), "the released grip requests no animation frame");
+    assert!(!rt.has_pending_input());
+    assert_eq!(input_height(&rt), 34.0);
+    assert_eq!(rt.state.instructions_card.draft.text, WRITTEN);
+    assert!(!rt.state.instructions_card.saved);
+}
+
+// case: InstructionsCard.tsx:44 and Thread.tsx:1872–1878: textarea layout belongs to the mounted offer.
+#[test]
+fn the_interview_grip_does_not_resize_the_replacement_offer() {
+    let (_root, mut rt) = window_with_editor(None, |s, _| {
+        col().w_full().h_full().child(card(s, &Palette::new(true)).expect("finished interview"))
+    }, false);
+    let (x, y) = rt.find("instructions-card-resize").expect("textarea grip");
+    rt.pointer_down(x, y);
+    rt.frame(0.0);
+    rt.update(|s, _| {
+        s.conversations.get_mut("tm_ada").unwrap().conversation_id = Some("a-second-interview".into());
+    });
+    rt.pointer_move(x, y + 55.0);
+    rt.pointer_up(x, y + 55.0);
+    frame(&mut rt);
+    assert_eq!(element(&rt, "instructions-card-input").rect[3], 124.0);
+    assert_eq!(rt.state.instructions_card.draft.text, WRITTEN);
+    assert!(rt.find("instructions-card-resize").is_some());
 }
 
 /// InstructionsCard.tsx:48–56; no Electron test presses this control.
