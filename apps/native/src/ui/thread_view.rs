@@ -288,6 +288,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         };
         let field = text_input(&s.draft, type_::COMPOSER_INPUT)
             .key("composer")
+            .tab_index(1)
             .disabled(composer_running(s) && queue_front(s).is_some())
             .placeholder(placeholder, p.muted)
             .color(p.text)

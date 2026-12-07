@@ -659,9 +659,9 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
         .chain(from_routine.clone())
         .collect::<Vec<_>>()
         .join(" · ");
-    // Sidebar.tsx:911–922,1044–1055: the row and its Actions button are two tab stops,
-    // not a button inside a button. Shell.css:20081–20089 swaps Actions for the age
-    // on hover or focus within, never just because the conversation is open.
+    // Sidebar.tsx renders sibling buttons, not a button inside a button. The motion review keeps
+    // one Tab stop per row; Shift+F10 or Menu opens the same Actions. Shell.css:20190–20198
+    // swaps Actions for the age on hover or focus within, never just because the conversation is open.
     for part in tail {
         title = title.child(part.group_opacity(1.0, 0.0));
     }
@@ -670,14 +670,26 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
     let menu_id = id.clone();
     let show_actions = move |s: &mut State, _: &mut Tx| s.org_menu_id = Some(menu_id.clone());
     let row_key = compare.map_or_else(|| format!("recent-{id}"), |compare| format!("sidebar-compare-{}", compare.compare_id));
+    let open_from_key = enter_on_conversation_button(open.clone());
+    let actions_from_key = show_actions.clone();
     let title = title
         .key(format!("conversation-open-{id}"))
         .role("button")
         .label(item.title.clone())
         .focusable(true)
         .radius(ROW_RADIUS)
-        .focus_ring(2.0, 2.0, l.c("focus-ring")) // tokens.css:1007–1023, keyboard only
-        .on_key(enter_on_conversation_button(open.clone()))
+        .focus_ring(2.0, 2.0, l.c("focus-ring")) // tokens.css:727,984–992, keyboard only
+        .arrow_list_item()
+        .on_key(move |s: &mut State, key, tx| {
+            let actions_key = (key.key == rune::Key::ContextMenu && key.mods == rune::Mods::default())
+                || (key.key == rune::Key::Function(10) && key.mods == rune::Mods { shift: true, ..Default::default() });
+            if actions_key {
+                if !tx.key_repeat() { actions_from_key(s, tx); }
+                true
+            } else {
+                open_from_key(s, key, tx)
+            }
+        })
         .on_press_tx(open);
     let actions =
         crate::look::controls::head_icon(&crate::look::icons::DOTS, &format!("Actions for {}", item.title), ROW_MENU_HOVER)
@@ -685,6 +697,7 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
             .on_press_tx(show_actions.clone())
             .build(l.k)
             .on_key(enter_on_conversation_button(show_actions))
+            .tab_index(-1)
             .key(format!("org-menu-open-{id}"))
             .size(ROW_MENU, ROW_MENU)
             .pin(None, Some((CONVERSATION_ROW_HEIGHT - ROW_MENU) / 2.0), Some(ROW_MENU_RIGHT), None)
@@ -714,8 +727,8 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
     row_el
 }
 
-// HTML buttons take Enter as well as Space. The local key handlers also keep these two
-// browser-style Tab stops reachable without enabling full keyboard access for the entire app.
+// HTML buttons take Enter as well as Space. A local key handler also keeps the
+// control reachable without enabling full keyboard access for the entire app.
 fn enter_on_conversation_button(
     action: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> impl Fn(&mut State, &rune::KeyEvent, &mut Tx) -> bool {
@@ -1492,7 +1505,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
     // `.lc-sidebar__scroll { padding: 0 var(--lc-space-4) }` and `.lc-convlist { padding: … var(--lc-space-3) }`: the
     // list, its rows and its notes stand 14 in from the column's sides; .lc-convlist starts with 4px top
     // padding (shell.css:19900–19904), distinct from the roster padding above it.
-    let mut recent = col().w_full().px(LIST_INSET).pt(4.0).pb(16.0).gap(2.0);
+    let mut recent = col().arrow_list().w_full().px(LIST_INSET).pt(4.0).pb(16.0).gap(2.0);
 
     // A source narrowing says which, before the rest of the line or the count (Sidebar.tsx `narrowing`): one sentence
     // for the face and the search together, with the count, and one Clear for both.
@@ -2062,12 +2075,16 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
 /// Sidebar.tsx:1062–1094 and shell.css:204–241,248–269,17683–17699.
 fn sidebar_head(s: &State, l: &crate::look::controls::Look) -> El {
     let open = crate::context_menu::is_anchored_to(s, "sidebar-add-button");
+    let add = |s: &mut State, _: &mut Tx| {
+        crate::context_menu::toggle_add_menu(s, "sidebar-add-button", s.add_menu_at);
+    };
     row().key("sidebar-head").w_full().center_y().justify_between().gap(12.0)
         // The CSS padding sits inside the nav's right hairline (shell.css:198–209).
         .pt(18.0).pl(16.0).pr(16.0 + 1.0).pb(12.0)
         .child(
             crate::look::controls::brand_row(l)
                 .key("sidebar-home-button")
+                .tab_index(-1)
                 .role("button")
                 .label("Home")
                 .help("Home")
@@ -2095,9 +2112,8 @@ fn sidebar_head(s: &State, l: &crate::look::controls::Look) -> El {
                 .focusable(true)
                 .focus_ring(2.0, 2.0, l.c("focus-ring"))
                 .expanded(open)
-                .on_press(|s: &mut State| {
-                    crate::context_menu::toggle_add_menu(s, "sidebar-add-button", s.add_menu_at);
-                }),
+                .on_key(enter_on_conversation_button(add))
+                .on_press_tx(add),
         )
 }
 
