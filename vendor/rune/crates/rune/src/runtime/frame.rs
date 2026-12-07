@@ -602,9 +602,11 @@ impl<S: 'static> Runtime<S> {
         self.watch_frame(commits0, scroll_offsets.iter().find(|r| r.glide.is_none()).map(|r| r.key.as_str()));
         let follow = std::mem::take(&mut self.caret_follow);
         let destination = !scroll_bottom.is_empty() || !scroll_pages.is_empty() || !scroll_offsets.is_empty();
-        if !scroll_to.is_empty() || destination || follow {
+        if !scroll_to.is_empty() || !scroll_pages.is_empty() || !scroll_offsets.is_empty() || follow {
             self.drop_scroll_holds();
         }
+        // A scroll to the bottom releases the keep in its own viewport, not a
+        // different pane's keep captured by the same press (scroll/bottom.rs).
         for r in &scroll_to { self.reveal_row(r, tx.instant); }
         if destination || follow {
             self.step_scroll(0.0);
