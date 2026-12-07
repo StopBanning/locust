@@ -272,9 +272,27 @@ pub fn recover_on_startup(store_root: &std::path::Path) {
         guard.recover();
     }
     shared_connector_keeper(store_root).recover();
-    if crate::runtime::discovery::find_named("cursor-agent").is_ok() {
-        shared_connector_cache().warm();
-    }
+    warm_aside(|| crate::runtime::discovery::find_named("cursor-agent").is_ok(), || shared_connector_cache().warm());
+}
+
+/// Whether this computer has Cursor's CLI and, when it has, its connector list warmed, on a thread of their own: the
+/// window's setup calls `recover_on_startup` before the window exists, and the lookup can wait on npm (a PATH miss asks
+/// `npm config get prefix` for npm's bin folder, as long as npm takes to start), so the first frame waited with it
+/// (round 33, Colin's ask 49: a one-second npm put a second on `--startup-times`' setup). The first Cursor turn needs
+/// neither done: its connector list is read then if it is not held yet. None when no thread could be started, and then
+/// nothing is warmed.
+fn warm_aside(
+    installed: impl FnOnce() -> bool + Send + 'static,
+    warm: impl FnOnce() + Send + 'static,
+) -> Option<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name("cursor-warm".into())
+        .spawn(move || {
+            if installed() {
+                warm();
+            }
+        })
+        .ok()
 }
 
 /// Per-run guard for Cursor turns: saves/restores `~/.cursor/cli-config.json`'s default model and merges/releases
