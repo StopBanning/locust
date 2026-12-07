@@ -141,6 +141,47 @@ impl<S: 'static> Runtime<S> {
     pub(super) fn highlight_visible(&self, i: usize) -> bool {
         (self.keyboard_focus || self.hover_focus) && self.focused.as_deref() == Some(&self.nodes[i].path)
     }
+    /// `El::focus_within_motion`: each fading focus-within ring moves toward shown (focus is on it or
+    /// inside it) or hidden on its curve, from where it is drawn now. `before` is the path focus had.
+    /// A ring with no value of its own is drawn as its focus stands (`focus_within_edge`), so it
+    /// only starts one when focus truly enters or leaves a box that has drawn: one focused before
+    /// it has ever drawn (a field focused as it mounts) shows at once, as CSS runs no transition
+    /// on an element's first style. Under Reduce Motion it lands.
+    fn retarget_focus_fades(&mut self, before: Option<&str>) -> bool {
+        let inside = |f: Option<&str>, p: &str| f.and_then(|f| f.strip_prefix(p)).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+        let mut changed = false;
+        for i in 0..self.nodes.len() {
+            let n = &self.nodes[i];
+            let Some(&anim) = n.vis.focus_motion.as_deref() else { continue };
+            if !n.focus.within || self.is_exiting(n.id) { continue; }
+            let (id, on) = (n.id, self.focus_within(i) as u8 as f32);
+            let store = self.scene.store();
+            let from = match store.target(id, P_FOCUS_WITHIN) {
+                Some(t) if t == on => continue,
+                Some(_) => None,
+                None => {
+                    let was = inside(before, &n.path) as u8 as f32;
+                    if was == on || !self.scene.contains(id) || !self.built_ids.contains(&id) { continue; }
+                    Some(was)
+                }
+            };
+            if let Some(was) = from { self.scene.set(id, P_FOCUS_WITHIN, was); }
+            if self.reduced_motion { self.scene.set(id, P_FOCUS_WITHIN, on); } else { self.scene.animate(id, P_FOCUS_WITHIN, on, anim); }
+            changed = true;
+        }
+        changed
+    }
+    pub(super) fn focus_within_edge(&self, i: usize, edge: Option<crate::el::Outline>) -> Option<crate::el::Outline> {
+        let mut edge = edge?;
+        let n = &self.nodes[i];
+        let shown = match n.vis.focus_motion.as_ref().and_then(|_| self.scene.get(n.id, P_FOCUS_WITHIN)) {
+            Some(v) => v.clamp(0.0, 1.0),
+            None => self.focus_within(i) as u8 as f32,
+        };
+        if shown <= 0.0 { return None; }
+        edge.color = edge.color.alpha(edge.color.a * shown);
+        Some(edge)
+    }
     /// Focus is on node `i` or inside it (CSS `:focus-within`), however it got there.
     pub(super) fn focus_within(&self, i: usize) -> bool {
         let path = self.nodes[i].path.as_str();
@@ -207,12 +248,13 @@ impl<S: 'static> Runtime<S> {
                 .collect();
             for (p, now, ordered) in flips { self.queue.push(Action::FocusChange(p, now, ordered)); }
         }
-        self.focused = path;
+        let before = std::mem::replace(&mut self.focused, path);
         if self.focused.is_some() {
             self.last_focused = self.focused.clone();
         }
         self.keyboard_focus = keyboard;
         self.sync_side_focus();
+        changed |= self.retarget_focus_fades(before.as_deref());
         // `El::hover_group_focus`: a group keyboard focus enters or leaves hovers or rests now.
         if self.nodes.iter().any(|n| n.vis.hover_focus) {
             changed |= self.update_interaction(None);
