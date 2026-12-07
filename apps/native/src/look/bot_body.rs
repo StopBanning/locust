@@ -9,14 +9,58 @@ use super::{BotDrawSpec, ViewTransform, draw_size_for, still_snapshot};
 use locust_core::bot_spec::{
     BOT_SHAPES, BotFace, body_color_of, hue_hex, outline_of, parse_svg_subpaths, part_pieces,
 };
+use crate::look::bot_stage::BotSnapshot;
 use std::sync::Arc;
 
+/// `ViewTransform::unmap` with its turn worked out once for a frame: the pose is the same for every pixel, so the
+/// sines and cosines are too, and a pixel costs a few multiplies.
+struct Unmap {
+    cos_r: f64,
+    sin_r: f64,
+    /// `1 / (yaw_scale * sx)` and `1 / (pitch_scale * sy)`.
+    kx: f64,
+    ky: f64,
+    /// Where the body's centre lands, in view units.
+    ox: f64,
+    oy: f64,
+    /// How far one unit of depth shifts a layer (`yaw.sin()`, `pitch.sin()`).
+    dx: f64,
+    dy: f64,
+}
+
+impl Unmap {
+    fn at(&self, nx: f64, ny: f64, depth_z: f64) -> (f64, f64) {
+        let rx = nx - self.ox - self.dx * depth_z;
+        let ry = ny - self.oy - self.dy * depth_z;
+        (50.0 + (rx * self.cos_r + ry * self.sin_r) * self.kx, 50.0 + (-rx * self.sin_r + ry * self.cos_r) * self.ky)
+    }
+}
+
 impl ViewTransform {
+    fn unmapper(&self) -> Unmap {
+        let yaw_scale = self.pose.yaw.cos().clamp(0.45, 1.0);
+        let pitch_scale = self.pose.pitch.cos().clamp(0.55, 1.0);
+        let (sin_r, cos_r) = self.pose.roll.sin_cos();
+        let sx = if self.pose.sx.abs() < 1e-6 { 1e-6 } else { self.pose.sx };
+        let sy = if self.pose.sy.abs() < 1e-6 { 1e-6 } else { self.pose.sy };
+        Unmap {
+            cos_r,
+            sin_r,
+            kx: 1.0 / (yaw_scale * sx),
+            ky: 1.0 / (pitch_scale * sy),
+            ox: 50.0 + self.pose.x * 1.1,
+            oy: 50.0 + self.pose.y * 1.1 + self.y_shift_100,
+            dx: self.pose.yaw.sin(),
+            dy: self.pose.pitch.sin(),
+        }
+    }
+
     /// The body point that `map` puts at view point `(nx, ny)` (in 0..100 view units) for a layer `depth_z` deep.
+    #[cfg(test)]
     fn unmap(&self, nx: f64, ny: f64, depth_z: f64) -> (f64, f64) {
         let yaw_scale = self.pose.yaw.cos().clamp(0.45, 1.0);
         let pitch_scale = self.pose.pitch.cos().clamp(0.55, 1.0);
-        let (sin_r, cos_r) = (self.pose.roll + self.pose.whirl_angle).sin_cos();
+        let (sin_r, cos_r) = self.pose.roll.sin_cos();
         let rx = nx - 50.0 - self.pose.x * 1.1 - self.pose.yaw.sin() * depth_z;
         let ry = ny - 50.0 - self.pose.y * 1.1 - self.y_shift_100 - self.pose.pitch.sin() * depth_z;
         let x0 = rx * cos_r + ry * sin_r;
@@ -107,8 +151,61 @@ fn lit_body_for(spec: &BotDrawSpec<'_>, scale: f32) -> Arc<LitBody> {
     bot_material::lit_body(&key, outlines)
 }
 
+// How many lit samples have been taken, for the tests that count the work a body costs.
+#[cfg(test)]
+thread_local! {
+    /// Samples taken on this thread: per thread, so tests drawing bodies at the same time do not add to another's count.
+    pub(crate) static SAMPLES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// `sample_lit` for a whole frame: the same taps, weights and sums in the same order (so the same bits), with the
+/// texture's scale worked out once and the four bounds checks done once for a tap square wholly inside.
+struct LitSampler<'a> {
+    lit: &'a LitBody,
+    k: f64,
+    side: f64,
+}
+
+impl<'a> LitSampler<'a> {
+    fn new(lit: &'a LitBody) -> Self {
+        Self { lit, k: 1.0 / lit.unit(), side: lit.side as f64 }
+    }
+
+    #[inline]
+    fn at(&self, x: f64, y: f64) -> [f32; 4] {
+        #[cfg(test)]
+        SAMPLES.with(|n| n.set(n.get() + 1));
+        let fx = (x + bot_material::MARGIN + bot_material::FUR_PAD) * self.k - 0.5;
+        let fy = (y + bot_material::MARGIN + bot_material::FUR_PAD) * self.k - 0.5;
+        let (x0, y0) = (fx.floor(), fy.floor());
+        if !(x0 >= 0.0 && y0 >= 0.0 && x0 + 1.0 < self.side && y0 + 1.0 < self.side) {
+            #[cfg(test)]
+            SAMPLES.with(|n| n.set(n.get() - 1));
+            return sample_lit(self.lit, x, y);
+        }
+        let (tx, ty) = ((fx - x0) as f32, (fy - y0) as f32);
+        let n = self.lit.side;
+        let at = (y0 as usize * n + x0 as usize) * 4;
+        let rgba = &self.lit.rgba[at..at + n * 4 + 8];
+        let mut acc = [0.0_f32; 4];
+        for (o, w) in [(0, (1.0 - tx) * (1.0 - ty)), (4, tx * (1.0 - ty)), (n * 4, (1.0 - tx) * ty), (n * 4 + 4, tx * ty)] {
+            if w <= 0.0 {
+                continue;
+            }
+            let a = f32::from(rgba[o + 3]) / 255.0 * w;
+            acc[0] += f32::from(rgba[o]) * a;
+            acc[1] += f32::from(rgba[o + 1]) * a;
+            acc[2] += f32::from(rgba[o + 2]) * a;
+            acc[3] += a;
+        }
+        acc
+    }
+}
+
 /// A premultiplied bilinear read of a lit body at body coordinates.
 fn sample_lit(lit: &LitBody, x: f64, y: f64) -> [f32; 4] {
+    #[cfg(test)]
+    SAMPLES.with(|n| n.set(n.get() + 1));
     let k = 1.0 / lit.unit();
     let fx = (x + bot_material::MARGIN + bot_material::FUR_PAD) * k - 0.5;
     let fy = (y + bot_material::MARGIN + bot_material::FUR_PAD) * k - 0.5;
@@ -174,23 +271,78 @@ pub(super) fn warp_front_only_for_tests(
 }
 
 fn warp_body(lit: &LitBody, vt: &ViewTransform, scale: f32, sides: bool) -> BodyFrame {
+    warp_body_within(lit, vt, scale, sides, true)
+}
+
+/// How far apart the coarse pass looks for the body, in device pixels, and how far past what it finds the fine pass
+/// reaches: the body is one round blob, so nothing it has lies more than a step past a point the coarse pass saw.
+const FIND_STEP: usize = 4;
+
+fn warp_body_within(lit: &LitBody, vt: &ViewTransform, scale: f32, sides: bool, only_the_body: bool) -> BodyFrame {
     let side = (vt.draw_size * scale.max(0.5) * BODY_OVERSCAN).ceil() as usize;
     let k = f64::from(vt.draw_size * scale.max(0.5)) / 100.0;
     let origin = -50.0 * f64::from(BODY_OVERSCAN - 1.0);
     let turned =
         sides && vt.pose.yaw.sin().abs().max(vt.pose.pitch.sin().abs()) * SIDE_DEPTH > 0.05;
+    let um = vt.unmapper();
+    let fast = LitSampler::new(lit);
+    let sample = |bx: f64, by: f64| if only_the_body { fast.at(bx, by) } else { sample_lit(lit, bx, by) };
+    // A layer `frac` deep samples the lit front `frac` of the way along one fixed offset from where the front layer
+    // does: a pixel further from the body than that offset (and a pixel's worth for the bilinear taps) has no side.
+    let depth_shift = [
+        SIDE_DEPTH * um.kx * (um.dx * um.cos_r + um.dy * um.sin_r),
+        SIDE_DEPTH * um.ky * (-um.dx * um.sin_r + um.dy * um.cos_r),
+    ];
+    let side_reach = (depth_shift[0].hypot(depth_shift[1]) / lit.unit()) as f32 + 2.0;
+    let clear = if turned && only_the_body { lit.clear_reach() } else { &[] };
+    let lit_k = 1.0 / lit.unit();
+    let lit_at = |bx: f64, by: f64| -> f32 {
+        let fx = ((bx + bot_material::MARGIN + bot_material::FUR_PAD) * lit_k).round();
+        let fy = ((by + bot_material::MARGIN + bot_material::FUR_PAD) * lit_k).round();
+        if fx < 0.0 || fy < 0.0 || fx >= lit.side as f64 || fy >= lit.side as f64 {
+            return f32::INFINITY;
+        }
+        clear[fy as usize * lit.side + fx as usize] / bot_material::CHAMFER_OVER
+    };
     let mut rgba = vec![0u8; side * side * 4];
-    for oy in 0..side {
+    // Most of the overscanned square is empty ground: a coarse pass finds where the body (and its sides, turned) can
+    // land, and only that box is sampled. Every pixel it skips is one the full pass leaves transparent too.
+    let (mut x0, mut y0, mut x1, mut y1) = (0, 0, side, side);
+    if only_the_body {
+        let seen = |ox: usize, oy: usize| {
+            let (nx, ny) = ((ox as f64 + 0.5) / k + origin, (oy as f64 + 0.5) / k + origin);
+            let (bx, by) = um.at(nx, ny, 0.0);
+            sample(bx, by)[3] > 0.0
+                || (turned && {
+                    let (sx, sy) = um.at(nx, ny, -SIDE_DEPTH);
+                    sample(sx, sy)[3] > 0.0
+                })
+        };
+        let (mut lo_x, mut lo_y, mut hi_x, mut hi_y) = (usize::MAX, usize::MAX, 0, 0);
+        for oy in (0..side).step_by(FIND_STEP) {
+            for ox in (0..side).step_by(FIND_STEP) {
+                if seen(ox, oy) {
+                    (lo_x, lo_y, hi_x, hi_y) = (lo_x.min(ox), lo_y.min(oy), hi_x.max(ox), hi_y.max(oy));
+                }
+            }
+        }
+        if lo_x == usize::MAX {
+            return BodyFrame { side: side as u32, rgba };
+        }
+        let reach = FIND_STEP * 2;
+        (x0, y0, x1, y1) = (lo_x.saturating_sub(reach), lo_y.saturating_sub(reach), (hi_x + reach + 1).min(side), (hi_y + reach + 1).min(side));
+    }
+    for oy in y0..y1 {
         let ny = (oy as f64 + 0.5) / k + origin;
-        for ox in 0..side {
+        for ox in x0..x1 {
             let nx = (ox as f64 + 0.5) / k + origin;
-            let (bx, by) = vt.unmap(nx, ny, 0.0);
-            let mut acc = sample_lit(lit, bx, by);
-            if turned && acc[3] < 0.999 {
+            let (bx, by) = um.at(nx, ny, 0.0);
+            let mut acc = sample(bx, by);
+            if turned && acc[3] < 0.999 && (acc[3] > 0.0 || !only_the_body || lit_at(bx, by) <= side_reach) {
                 for layer in 1..=SIDE_LAYERS {
                     let frac = layer as f64 / SIDE_LAYERS as f64;
-                    let (sx, sy) = vt.unmap(nx, ny, -frac * SIDE_DEPTH);
-                    let a = sample_lit(lit, sx, sy)[3];
+                    let (sx, sy) = um.at(nx, ny, -frac * SIDE_DEPTH);
+                    let a = sample(sx, sy)[3];
                     if a <= 0.0 {
                         continue;
                     }
@@ -274,7 +426,7 @@ pub fn static_bot_body(
 pub fn posed_bot_body(spec: &BotDrawSpec<'_>, scale: f32) -> rune::Pixels {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
-    static POSED: OnceLock<Mutex<HashMap<(BodyKey, [u64; 10]), rune::Pixels>>> = OnceLock::new();
+    static POSED: OnceLock<Mutex<HashMap<(BodyKey, [u64; 9]), rune::Pixels>>> = OnceLock::new();
     let key = (body_key(spec, scale).0, body_pose_key(spec));
     let mut posed = POSED
         .get_or_init(|| Mutex::new(HashMap::new()))
@@ -298,7 +450,7 @@ pub const BODY_SCALE: f32 = 2.0;
 
 /// What a body's picture is warped for (`view_of`): the pose's place, turn, squash and breath, and a hop. A face whose
 /// eyes alone moved (a blink, a glance) keeps the picture it has.
-pub fn body_pose_key(spec: &BotDrawSpec<'_>) -> [u64; 10] {
+pub fn body_pose_key(spec: &BotDrawSpec<'_>) -> [u64; 9] {
     let p = spec.snap.pose;
     [
         p.x,
@@ -306,13 +458,85 @@ pub fn body_pose_key(spec: &BotDrawSpec<'_>) -> [u64; 10] {
         p.yaw,
         p.pitch,
         p.roll,
-        p.whirl_angle,
         p.sx,
         p.sy,
         p.breath,
         f64::from(u8::from(spec.snap.hop)),
     ]
     .map(f64::to_bits)
+}
+
+/// Where a placed body's picture goes this frame (`turned_body`): it is painted for the head's turn alone, and its
+/// place, squash and tilt are the GPU's (`lit_bot_placed`), exactly as `ViewTransform::map` lays a body out.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BodyPlace {
+    /// The shift of the body's centre, in points.
+    pub dx: f32,
+    pub dy: f32,
+    /// The pose's own stretch (the turn's foreshortening is in the picture).
+    pub sx: f32,
+    pub sy: f32,
+    /// The tilt, in radians, about the body's centre.
+    pub roll: f32,
+}
+
+/// How far the head may turn (yaw or pitch, radians) before its body is painted again: the picture's foreshortening
+/// and the sides it shows are off by at most half this, under a tenth of a point at the buddy's size.
+pub const TURN_STEP: f64 = 0.03;
+
+/// The turn a placed body's picture is painted for, in `TURN_STEP`s, and its finish.
+pub fn turn_key(spec: &BotDrawSpec<'_>) -> (i64, i64, bool) {
+    let p = spec.snap.pose;
+    ((p.yaw / TURN_STEP).round() as i64, (p.pitch / TURN_STEP).round() as i64, spec.snap.plush)
+}
+
+/// `spec`'s pose with nothing but the head's turn: what a placed body's picture is painted at.
+pub fn turn_only(spec: &BotDrawSpec<'_>) -> BotSnapshot {
+    let p = spec.snap.pose;
+    let mut snap = spec.snap.clone();
+    snap.pose = locust_core::bot_rig::BotAvatarPose {
+        yaw: p.yaw,
+        pitch: p.pitch,
+        ..locust_core::bot_rig::rest_pose(locust_core::bot_rig::BotAvatarState::Default)
+    };
+    snap.pose.w = p.w;
+    snap.hop = false;
+    snap
+}
+
+/// Where `spec`'s body lands this frame, for a picture painted at `turn_only` (`ViewTransform::map`: stretch, turn,
+/// tilt, then shift; a view unit is a hundredth of the face's size).
+pub fn body_place(spec: &BotDrawSpec<'_>) -> BodyPlace {
+    let vt = view_of(spec);
+    let p = vt.pose;
+    let unit = spec.size / 100.0;
+    BodyPlace {
+        dx: (p.x * 1.1) as f32 * unit,
+        dy: (p.y * 1.1 + vt.y_shift_100) as f32 * unit,
+        sx: p.sx as f32,
+        sy: p.sy as f32,
+        roll: p.roll as f32,
+    }
+}
+
+/// `lit_bot` with the body's picture placed by the GPU (`body_place`): shifted, stretched about its centre and tilted,
+/// at once each frame, so a moving body costs no repaint.
+pub fn lit_bot_placed(body: &rune::Pixels, place: BodyPlace, face: rune::El, size: f32) -> rune::El {
+    let wide = size * BODY_OVERSCAN;
+    let (w, h) = (wide * place.sx, wide * place.sy);
+    rune::el()
+        .size(size, size)
+        .child(
+            rune::el()
+                .key("lit-body")
+                .absolute((size - w) * 0.5 + place.dx, (size - h) * 0.5 + place.dy)
+                .size(w, h)
+                .pixels(body)
+                .rotate(place.roll)
+                .instant_changes()
+                .a11y_hidden(),
+        )
+        .child(face.absolute(0.0, 0.0))
 }
 
 /// A face drawn over its lit body: the body's picture behind, `BODY_OVERSCAN` times the face's `size`, centred; the
@@ -331,3 +555,7 @@ pub fn lit_bot(body: &rune::Pixels, face: rune::El, size: f32) -> rune::El {
         )
         .child(face.absolute(0.0, 0.0))
 }
+
+#[cfg(test)]
+#[path = "the_body_is_sampled_only_where_it_lands_tests.rs"]
+mod the_body_is_sampled_only_where_it_lands_tests;

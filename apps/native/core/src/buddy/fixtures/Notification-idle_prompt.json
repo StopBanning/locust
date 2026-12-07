@@ -1,0 +1,10 @@
+{
+  "session_id": "8cbd1cac-b913-44a4-b55f-0de980888b12",
+  "transcript_path": "/Users/someone/.claude/projects/-Users-someone-now-coding/8cbd1cac-b913-44a4-b55f-0de980888b12.jsonl",
+  "cwd": "/Users/someone/now-coding",
+  "scratchpad_dir": "/private/tmp/claude-501/-Users-someone-now-coding/8cbd1cac-b913-44a4-b55f-0de980888b12/scratchpad",
+  "prompt_id": "c9894503-7b0d-4746-93d5-0f724a2c437f",
+  "hook_event_name": "Notification",
+  "message": "Claude is waiting for your input",
+  "notification_type": "idle_prompt"
+}
