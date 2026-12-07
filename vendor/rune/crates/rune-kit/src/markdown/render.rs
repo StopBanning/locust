@@ -222,10 +222,12 @@ impl Renderer {
             match st {
                 Style::Code => {
                     let link_base = in_link.and_then(|l| l.size).unwrap_or(base);
-                    sp.mono = true;
-                    sp.weight = Some(s.inline_code_weight);
-                    sp.size = Some(link_base * s.inline_code_scale);
+                    let own = s.inline_code_span_drawn(a, b, link_base);
+                    (sp.mono, sp.weight, sp.size) = (own.mono, own.weight, own.size);
                     sp.underline = no_line;
+                    if in_link.is_none() {
+                        sp.color = own.color;
+                    }
                     if in_link.is_none_or(|l| l.bg.is_none()) {
                         sp = sp.bg(s.code_bg, s.inline_code_pad);
                     }
@@ -282,6 +284,17 @@ impl Renderer {
         for &(a, b, st) in &inl.spans {
             if matches!(st, Style::Strike) {
                 e = e.strike(a, b, None);
+            }
+        }
+        // The ring goes on the chips `spans` draws: not on code in a link with a chip of its own.
+        if let Some((c, w)) = self.s.inline_code_ring {
+            let link_chip = |a: usize, b: usize| {
+                inl.links.iter().any(|&(la, lb, _)| la <= a && b <= lb && self.link_span(la, lb, inl).bg.is_some())
+            };
+            for &(a, b, st) in &inl.spans {
+                if matches!(st, Style::Code) && !link_chip(a, b) {
+                    e = e.span_ring(a, b, c, w);
+                }
             }
         }
         e = e.text_highlights(self.text_highlights_for(&inl.text, map));
@@ -608,12 +621,23 @@ impl Renderer {
                         c = c.child(self.task_item((k, n), indent, item, imap, marker_offset, checked));
                         continue;
                     }
-                    let marker = match start {
-                        Some(n) => format!("{}.", n + k as u64),
-                        None => "•".into(),
+                    let marker = match (start, s.bullet_dot) {
+                        // Locust patch: a round dot (`list_bullet_dot`), its bottom `lift` above the item's first baseline.
+                        (None, Some([d, lift])) => {
+                            let base = rune::text::ink("H", item_font).map_or(item_font.line_px() * 0.78, |i| i.bounds[1] + i.bounds[3]);
+                            let dot = el().key("bullet").w(d).h(d).radius(d / 2.0).fill(s.muted);
+                            let m = row().w(indent).pt((base - lift - d).max(0.0)).child(dot);
+                            if s.list_outside { m.justify_end().pr(space) } else { m.justify_center() }
+                        }
+                        _ => {
+                            let marker = match start {
+                                Some(n) => format!("{}.", n + k as u64),
+                                None => "•".into(),
+                            };
+                            let marker = text(marker).font(marker_font).color(s.muted).exact_lines().w(indent);
+                            if s.list_outside { marker.align(Align::End).pr(space) } else { marker.align(Align::Center) }
+                        }
                     };
-                    let marker = text(marker).font(marker_font).color(s.muted).exact_lines().w(indent);
-                    let marker = if s.list_outside { marker.align(Align::End).pr(space) } else { marker.align(Align::Center) };
                     // The item's place in the list says what its marker shows.
                     c = c.child(
                         row()

@@ -213,6 +213,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     .grow(1.0)
                     .min_h(0.0)
                     .scroll(ScrollSpec { stick_bottom: true })
+                    .wheel_soft_stop()
                     .on_at_bottom(|s: &mut State, at| {
                         s.thread_away = !at;
                     })
@@ -235,7 +236,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                         ),
                     ),
                 // shell.css:18185–18211 at 3f8b2e0b2 ("The scroller, everywhere"): 4px thumb in --lc-scroll-thumb.
-                crate::sidebar::list_scroll_bar(&crate::look::controls::Look::new(p.dark)),
+                crate::look::content_scrollbar(p.dark),
             )
         };
         let mut transcript_box = col()
@@ -287,6 +288,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         };
         let field = text_input(&s.draft, type_::COMPOSER_INPUT)
             .key("composer")
+            .tab_index(1)
             .disabled(composer_running(s) && queue_front(s).is_some())
             .placeholder(placeholder, p.muted)
             .color(p.text)

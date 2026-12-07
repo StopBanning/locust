@@ -135,10 +135,10 @@ fn table(checks: [Option<JudgedCheck>; 2]) -> Vec<(String, Option<rune::Color>)>
         ]),
         weights: None,
     };
-    drawn(State::default(), move |_| {
+    drawn(State::default(), move |state| {
         let p = Palette::new(true);
         let names = vec!["Claude Haiku 5.5".to_owned(), "Sonnet at work".to_owned()];
-        render_scorecard(&card, &compare().slots, &names, &[None, None], &[None, None], &checks, false, &p, &crate::look::controls::Look::new(true))
+        compare_scorecard::view(state, &card, &compare().slots, &names, &[None, None], &[None, None], &checks, false, &p, &crate::look::controls::Look::new(true))
     })
 }
 fn after<'a>(seen: &'a [(String, Option<rune::Color>)], head: &str) -> Option<&'a [(String, Option<rune::Color>)]> {

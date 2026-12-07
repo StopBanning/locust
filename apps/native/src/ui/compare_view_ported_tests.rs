@@ -129,7 +129,7 @@ fn screen(change: impl FnOnce(&mut State)) -> Runtime<State> {
     s.compare.active_id = Some("cmp_1".into());
     s.compare.loaded = true;
     change(&mut s);
-    let mut rt = Runtime::new(s, |s: &State, _: &mut Cx<State>| view(s, &Palette::new(true)), (1400.0, 1600.0), Env::new(true, 1.0));
+    let mut rt = Runtime::new(s, |s: &State, _: &mut Cx<State>| col().w_full().h_full().child(view(s, &Palette::new(true))), (1400.0, 1600.0), Env::new(true, 1.0));
     for _ in 0..6 {
         rt.frame(0.05);
     }
@@ -397,4 +397,202 @@ fn keep_is_the_primary_button() {
     let keep = info(&rt, "compare-keep-a");
     assert!(same(keep.fill, colour(&l, ".lc-primarybutton", "background")), "the primary fill, not lime");
     assert_eq!(text_in(&rt, "compare-keep-a"), vec!["Keep this one".to_owned()]);
+}
+
+// case: CompareView.tsx:386–399 gives the focus button the width, and :349–358 lets a rail take it next.
+#[test]
+fn the_focus_tool_rails_other_answers_and_can_show_each_answer_again() {
+    let l = look();
+    let rail_width = length(&l, decl(".lc-compare", "--lc-compare-rail"));
+    let mut rt = screen(|_| {});
+    for _ in 0..20 { rt.frame(0.05); }
+    let a = info(&rt, "compare-col-a").rect;
+    let b = info(&rt, "compare-col-b").rect;
+    assert!(near(a[2], b[2]), "the unselected answers share the width: {a:?}, {b:?}");
+    press(&mut rt, "compare-focus-a");
+    assert!(near(info(&rt, "compare-rail-b").rect[2], rail_width));
+    assert!(info(&rt, "compare-col-a").rect[2] > a[2]);
+    assert!(!has(&rt, "compare-body-b") && !has(&rt, "compare-retry-b"));
+    assert_eq!(info(&rt, "compare-focus-a").label.as_deref(), Some(said(VIEW_TSX, "aria-label={focused === column.slot ? '", "'").as_str()));
+    press(&mut rt, "compare-rail-b");
+    assert!(has(&rt, "compare-rail-a") && has(&rt, "compare-body-b") && !has(&rt, "compare-body-a"));
+    press(&mut rt, "compare-focus-b");
+    // Width is animated by the window's existing layout spring. Compare the settled track, not an in-flight sample.
+    for _ in 0..20 { rt.frame(0.05); }
+    assert!(near(info(&rt, "compare-col-a").rect[2], a[2]), "restored track {:?}, starting {a:?}", info(&rt, "compare-col-a").rect);
+    assert!(!rt.frame(0.05), "no extra paint after the focus layout settles");
+    assert!(has(&rt, "compare-body-b") && has(&rt, "compare-retry-b"));
+}
+
+// case: shell.css:14501–14509,14869–14892 use one unboxed grid with one rule between columns.
+#[test]
+fn compare_columns_are_divided_unboxed_and_scroll_when_their_minimum_exceeds_the_window() {
+    let l = look();
+    let min = length(&l, decl(".lc-compare", "--lc-compare-min"));
+    let mut rt = screen(|_| {});
+    let heads = info(&rt, "compare-heads").rect;
+    let a = info(&rt, "compare-col-a");
+    let b = info(&rt, "compare-col-b");
+    assert!(a.fill.a < 0.01 && b.fill.a < 0.01);
+    assert!(near(a.rect[0] + a.rect[2], b.rect[0]), "adjacent columns have a rule, not a gap");
+    assert!(same(b.border, edge(&l, ".lc-compare__cell + .lc-compare__cell", "border-left")));
+    assert!(same(info(&rt, "compare-head-a").fill, colour(&l, ".lc-compare__head", "background")));
+    assert!(near(info(&rt, "compare-head-a").rect[1], heads[1]));
+    rt.set_viewport((480.0, 700.0), 1.0);
+    for _ in 0..16 { rt.frame(0.05); }
+    assert!(near(info(&rt, "compare-col-a").rect[2], min), "A: {:?}; port {:?}", info(&rt, "compare-col-a").rect, info(&rt, "compare-scroll").rect);
+    assert!(near(info(&rt, "compare-col-b").rect[2], min));
+    let previous = info(&rt, "compare-col-b").rect[0];
+    rt.update(|_, tx| tx.scroll_to_instant("compare-scroll", 134.0, 0.0));
+    for _ in 0..16 { rt.frame(0.05); }
+    assert!(info(&rt, "compare-col-b").rect[0] < previous);
+}
+
+// case: shell.css:15105–15124 keeps the feet under the scroll and horizontally aligned with their heads.
+#[test]
+fn the_compare_feet_stay_below_the_scroll_and_follow_its_horizontal_offset() {
+    let mut rt = screen(|s| {
+        let snapshot = s.compare.snapshots.get_mut("m_a").unwrap();
+        if let ledger::Item::Assistant { text, .. } = &mut snapshot.items[0] {
+            *text = "A substantial answer.\n".repeat(120);
+        }
+    });
+    rt.set_viewport((490.0, 700.0), 1.0);
+    for _ in 0..16 { rt.frame(0.05); }
+    let port = info(&rt, "compare-scroll").rect;
+    let feet = info(&rt, "compare-feet").rect;
+    let foot = info(&rt, "compare-foot-b").rect;
+    assert!(near(feet[1], port[1] + port[3]), "{feet:?} after {port:?}");
+    assert!(near(foot[0], info(&rt, "compare-col-b").rect[0]));
+    rt.update(|_, tx| tx.scroll_to_instant("compare-scroll", 87.0, 400.0));
+    for _ in 0..16 { rt.frame(0.05); }
+    let moved = info(&rt, "compare-foot-b").rect;
+    assert!(near(moved[0], foot[0] - 87.0) && near(moved[1], foot[1]), "{moved:?} from {foot:?}");
+    assert!(near(moved[0], info(&rt, "compare-col-b").rect[0]));
+}
+
+// case: CompareView.tsx:404–408 and shell.css:14999–15018 show the common question across both columns.
+#[test]
+fn the_comparison_question_is_one_centered_bubble_below_the_heads() {
+    let l = look();
+    let rt = screen(|_| {});
+    let question = info(&rt, "compare-question");
+    let head = info(&rt, "compare-head-a").rect;
+    let column = info(&rt, "compare-col-a").rect;
+    let grid = info(&rt, "compare-turn-grid").rect;
+    assert!(head[1] + head[3] <= question.rect[1] && question.rect[1] + question.rect[3] <= column[1]);
+    assert!(near(question.rect[0] + question.rect[2] / 2.0, grid[0] + grid[2] / 2.0));
+    assert!(same(question.fill, colour(&l, ".lc-compare__ask", "background")));
+    assert!(near(question.radius, length(&l, decl(".lc-compare__ask", "border-radius"))));
+}
+
+// case: CompareView.tsx:544–575 shows the model's across-comparison record only once a reply is kept.
+#[test]
+fn keeping_one_brings_up_the_comparison_record_with_unreported_cells_blank() {
+    let rt = screen(|_| {});
+    assert!(!has(&rt, "compare-record"));
+    let rt = screen(|s| {
+        cmp(s).kept = Some(CompareKept { slot: CompareSlotId::A, at: "2026-09-28T12:05:00.000Z".into(), brought: None });
+    });
+    let words = text_in(&rt, "compare-record");
+    for expected in ["YOUR RECORD", "Model", "Kept", "Typical time", "Typical tokens", "1 of 1", "0 of 1"] {
+        assert!(words.iter().any(|w| w == expected), "{expected}: {words:?}");
+    }
+    assert_eq!(words.iter().filter(|w| *w == "—").count(), 4);
+}
+
+// case: App.tsx:5603–5606 takes each ask once from the longest column; CompareView.tsx:404–426 places its own cells under it.
+#[test]
+fn the_followup_has_its_own_bubble_and_does_not_erase_an_earlier_answer() {
+    let rt = screen(|s| {
+        cmp(s).slots[0].mission_ids.push("m_a2".into());
+        s.compare.snapshots.insert("m_a2".into(), ledger::Snapshot {
+            tip: "m_a2".into(),
+            items: vec![
+                ledger::Item::User("What does a git worktree let you do?".into()),
+                ledger::Item::Assistant { item_id: "m_a_1".into(), text: "Earlier words must not repeat.".into(), r#final: true },
+                ledger::Item::User("Which branch changed?".into()),
+                ledger::Item::Assistant { item_id: "m_a_2".into(), text: "The docs branch.".into(), r#final: true },
+            ],
+            timings: vec![
+                locust_core::time_marker::TurnTiming { before_item: 0, ..Default::default() },
+                locust_core::time_marker::TurnTiming { before_item: 2, ..Default::default() },
+            ],
+            turn_metas: vec![ledger::Metadata { mission_id: "m_a2".into(), prompt: "Which branch changed?".into(), ..Default::default() }],
+            ..Default::default()
+        });
+    });
+    let question = info(&rt, "compare-question");
+    let first = info(&rt, "compare-said-a-0");
+    let second_question = info(&rt, "compare-question-1");
+    let second = info(&rt, "compare-said-a");
+    assert!(question.rect[1] < first.rect[1] && first.rect[1] < second_question.rect[1] && second_question.rect[1] < second.rect[1]);
+    assert_eq!(first.text.as_deref(), Some("It lets you check out a second branch in its own folder."));
+    assert_eq!(second_question.text.as_deref(), Some("Which branch changed?"));
+    assert_eq!(second.text.as_deref(), Some("The docs branch."));
+    assert_eq!(info(&rt, "compare-said-b").text.as_deref(), Some("Not asked this."));
+}
+
+fn scored_panel() -> Runtime<State> {
+    use locust_core::compare::JudgePanelMember;
+    screen(|s| {
+        let route = CompareRoute::new("opencode", "judge");
+        cmp(s).judge = Some(CompareJudge {
+            route: route.clone(),
+            mission_ids: vec!["judge-1".into()],
+            criteria: Some("Names a stable sort ×2".into()),
+            panel: vec![
+                JudgePanelMember { route: route.clone(), mission_id: "judge-2".into() },
+                JudgePanelMember { route, mission_id: "judge-3".into() },
+            ],
+            panel_mission_ids: vec![],
+        });
+        for i in 1..=3 {
+            let id = format!("judge-{i}");
+            let text = format!("SCORE A 1: {} — Names merge sort.\nSCORE B 1: not met — No example.",
+                if i < 3 { "met" } else { "not met" });
+            s.compare.snapshots.insert(id.clone(), ledger::Snapshot {
+                tip: id, items: vec![ledger::Item::Assistant { item_id: format!("said-{i}"), text, r#final: true }],
+                ..Default::default()
+            });
+        }
+    })
+}
+
+// case: CompareView.tsx:487–499 and shell.css:14540–14548, the judgement sits in an unboxed band under the answers.
+#[test]
+fn the_judges_view_is_an_unboxed_720_wide_band() {
+    let mut rt = scored_panel();
+    for _ in 0..20 { rt.frame(0.05); }
+    let l = look();
+    let view = info(&rt, "compare-judge-view");
+    assert_eq!(view.fill, Color::TRANSPARENT);
+    assert_eq!(view.border_width, 0.0);
+    assert!(near(view.rect[2], length(&l, decl(".lc-compare__checkacross", "max-width"))), "{:?}", view.rect);
+    let table = info(&rt, "compare-scorecard").rect;
+    assert!(near(table[0] - view.rect[0], l.t.px("space-5") * 2.0));
+}
+
+// case: CompareView.tsx:847–935 and shell.css:14603–14709, the table shows verdicts, counted dots and a sole best.
+#[test]
+fn the_scorecard_has_weighted_votes_and_a_table_instead_of_a_filled_card() {
+    let rt = scored_panel();
+    let l = look();
+    let shell = info(&rt, "compare-scorecard");
+    let table = info(&rt, "compare-scorecard-table");
+    assert_eq!(shell.fill, Color::TRANSPARENT);
+    assert_eq!(table.role, "table");
+    let met = info(&rt, "compare-verdict-a-0");
+    let missed = info(&rt, "compare-verdict-b-0");
+    assert_eq!(met.text_color, Some(colour(&l, ".lc-compare__verdict.is-met", "color")));
+    assert_eq!(missed.text_color, Some(colour(&l, ".lc-compare__verdict.is-missed", "color")));
+    let dot = info(&rt, "compare-verdict-a-0-vote-1");
+    assert!(near(dot.rect[2], length(&l, decl(".lc-compare__vote", "width"))));
+    assert_eq!(dot.fill, colour(&l, ".lc-compare__vote.is-met", "background"));
+    assert_eq!(info(&rt, "compare-verdict-a-0-vote-2").fill, Color::TRANSPARENT);
+    let all = rt.elements();
+    assert!(all.iter().any(|e| e.label.as_deref() == Some("2 of 3 judges said met") && e.role == "img"));
+    assert!(all.iter().any(|e| e.text.as_deref() == Some("×2") && e.help.as_deref() == Some("Counts 2 times in the score")));
+    assert!(all.iter().any(|e| e.text.as_deref() == Some("2 of 2") && e.text_color == met.text_color));
+    assert!(!text_in(&rt, "compare-scorecard").iter().any(|word| word.contains("(2 of 3 judges said met)")));
 }

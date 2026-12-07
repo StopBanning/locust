@@ -65,6 +65,14 @@ impl El {
         self
     }
 
+    /// Ease a wheel delta that crosses either vertical end onto that edge, without exposing
+    /// space beyond the content. A reversal, or a regular in-range delta, moves immediately.
+    /// It does not affect programmatic jumps, touch panning or reduced motion.
+    pub fn wheel_soft_stop(mut self) -> Self {
+        self.scroll_edges.wheel_soft_stop = true;
+        self
+    }
+
     /// On a scroll viewport, called with whether it shows its bottom (within a point): once
     /// after its first layout, then only when that changes, never per frame. Pair with
     /// [`Tx::scroll_to_bottom`] for a "jump to latest" button.

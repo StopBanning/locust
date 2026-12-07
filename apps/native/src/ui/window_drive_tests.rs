@@ -7199,11 +7199,12 @@ fn an_away_row_says_what_the_run_came_to_under_its_title() {
         ("m_polish", "Fixed 6 checks that had gone stale and found one real bug; the fixes wait in a copy for you to keep."),
         ("m_tests", "OpenCode's service refused the free model, so OpenCode stopped."),
     ] {
-        let row = text_in(&rt, &format!("away-row-{id}"));
+        // AwayList.tsx:65–72: title and said share one column; the timestamp is a sibling.
+        let row = text_in(&rt, &format!("away-words-{id}"));
         assert_eq!(row.len(), 2, "{row:?}");
         assert!(row[0].starts_with(if id == "m_polish" { "Polish overnight" } else { "Run the nightly tests" }), "the title first: {row:?}");
         assert_eq!(row[1], said);
-        let (title, line) = (rect_of(&rt, &format!("away-row-{id}")), rect_of(&rt, &format!("away-said-{id}")));
+        let (title, line) = (rect_of(&rt, &format!("away-title-{id}")), rect_of(&rt, &format!("away-said-{id}")));
         assert!(line[1] > title[1], "under the title");
     }
 }
