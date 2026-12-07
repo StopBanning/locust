@@ -657,7 +657,7 @@ fn nodejs_missing_note(l: &crate::look::controls::Look) -> El {
                 .color(l.c("text-primary"))
                 .px(6.0)
                 .py(2.0)
-                .radius(4.0)
+                .radius(crate::look::shape::AGENTS_SECTION_NODEJS_MISSING_NOTE_CORNER)
                 .hover(l.c("hover-surface"))
                 .key("agents-get-nodejs")
                 .role("button")
@@ -786,7 +786,7 @@ fn copy_line(l: &crate::look::controls::Look, key: String, line: String) -> El {
                 .color(l.c("text-secondary"))
                 .px(6.0)
                 .py(2.0)
-                .radius(4.0)
+                .radius(crate::look::shape::AGENTS_SECTION_COPY_LINE_CORNER)
                 .hover(l.c("hover-surface"))
                 .key(key)
                 .role("button")
@@ -992,7 +992,7 @@ fn section_inner(s: &State, p: &Palette, for_home: bool) -> El {
     } else {
         // Screens.tsx:2371; shell.css:25890–25906. The Settings list has an inset shell,
         // not the raised card used on Home.
-        col().key("agents-settings-list").w_full().px(16.0).py(2.0).radius(12.0)
+        col().key("agents-settings-list").w_full().px(16.0).py(2.0).radius(crate::look::shape::AGENTS_SECTION_SECTION_INNER_AGENTS_SETTINGS_LIST)
             .fill(l.c("text-primary").alpha(0.035)).box_shadow(rune::Shadow {
                 inset: true, spread: 0.5, color: l.c("text-primary").alpha(0.07), ..Default::default()
             })
@@ -1098,7 +1098,7 @@ fn section_inner(s: &State, p: &Palette, for_home: bool) -> El {
                 .color(if status.selectable { l.c("text-primary") } else { l.c("text-secondary") })
                 .px(8.0)
                 .py(2.0)
-                .radius(999.0)
+                .radius(crate::look::shape::AGENTS_SECTION_SECTION_INNER_PILL)
                 .border(1.0, l.c("border-card"))
                 .self_start()
         } else {
@@ -1129,7 +1129,7 @@ fn section_inner(s: &State, p: &Palette, for_home: bool) -> El {
                 .color(l.c("text-secondary"))
                 .px(8.0)
                 .py(4.0)
-                .radius(6.0)
+                .radius(crate::look::shape::AGENTS_SECTION_SECTION_INNER_CORNER)
                 .hover(l.c("hover-surface"))
                 .key("home-agents-others")
                 .role("button")
@@ -1148,7 +1148,7 @@ fn section_inner(s: &State, p: &Palette, for_home: bool) -> El {
             .color(l.c("text-secondary"))
             .px(6.0)
             .py(2.0)
-            .radius(4.0)
+            .radius(crate::look::shape::AGENTS_SECTION_SECTION_INNER_CORNER_DETAIL)
             .hover(l.c("hover-surface"))
             .key("agents-check-again")
             .role("button")

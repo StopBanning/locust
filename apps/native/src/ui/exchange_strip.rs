@@ -156,7 +156,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
         cell = cell
             .child(
                 el().size(6.0, 6.0)
-                    .radius(3.0)
+                    .radius(crate::look::shape::EXCHANGE_STRIP_MARK)
                     .fill(if part.live { p.green } else { l.c("text-muted") }),
             )
             .child(text(part.name.clone()).font(l.ty.label).color(l.c("text-primary")))

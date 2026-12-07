@@ -88,7 +88,7 @@ pub(super) fn swatches(s: &State, l: &crate::look::controls::Look) -> El {
         let inner = if avatar.pet.is_none() {
             faces::face(None, &format!("look-hue-{hue}"), label, Some(&face_look(hue, &avatar)), 24.0, terminal, l)
         } else {
-            row().w(24.0).h(24.0).radius(12.0).fill(l.c(&format!("hue-{hue}"))).border(1.0, l.c("border-button"))
+            row().w(24.0).h(24.0).radius(crate::look::shape::LOOK_PICKER_SWATCHES_TEAM_HUES).fill(l.c(&format!("hue-{hue}"))).border(1.0, l.c("border-button"))
         };
         let tile = row()
             .padding(3.0)
@@ -123,7 +123,7 @@ pub(super) fn section(s: &State, l: &crate::look::controls::Look) -> El {
                 .label("Face")
                 .gap(2.0)
                 .padding(2.0)
-                .radius(9.0)
+                .radius(crate::look::shape::SEGMENTED_CONTROL_TRACK)
                 .fill(l.c("segment-track"))
                 .border(1.0, l.c("border-hairline"));
             for choice in FaceChoice::ALL {
@@ -146,7 +146,7 @@ pub(super) fn section(s: &State, l: &crate::look::controls::Look) -> El {
                 .label("Face")
                 .gap(2.0)
                 .padding(2.0)
-                .radius(9.0)
+                .radius(crate::look::shape::SEGMENTED_CONTROL_TRACK)
                 .fill(l.c("segment-track"))
                 .border(1.0, l.c("border-hairline"));
             for (screen, label, title) in [(false, "As drawn", "As its maker drew it."), (true, "Screen", "A screen whose eyes say what it is doing.")] {
@@ -216,8 +216,8 @@ fn segment(
         .h(24.0)
         .px(10.0)
         .center()
-        .radius(7.0)
-        .child(text(label.to_owned()).font(rune::TextStyle::new(12.0, 500.0)).color(ink))
+        .radius(crate::look::shape::LOOK_PICKER_SEGMENT_EL)
+        .child(text(label.to_owned()).font(rune::TextStyle::new(crate::look::type_::LOOK_PICKER_OPTION_PX, 500.0)).color(ink))
         .key(key)
         .role("radio")
         .label(label.to_owned())

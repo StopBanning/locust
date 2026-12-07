@@ -332,7 +332,7 @@ pub(super) fn approval_card(s: &State, p: &Palette) -> El {
     let patch = if let Some(patch) = &card.patch {
         let who = runtime_display_name(&card.runtime);
         // shell.css:3945–3964; LineCounts.tsx:14–20: one divider, no inset box, no zero counts.
-        let patch_caption = rune::TextStyle { size: 11.0, ..l.ty.mono }.lh(11.0 * type_::LEADING);
+        let patch_caption = rune::TextStyle { size: crate::look::type_::APPROVAL_PATCH_CAPTION_PX, ..l.ty.mono }.lh(crate::look::type_::APPROVAL_PATCH_CAPTION_PX * type_::LEADING);
         let count_face = type_::SIDEBAR_MONO_CAPTION;
         let mut counts = row().key("approval-patch-counts").gap(l.t.px("space-4")).shrink();
         if patch.added > 0 {
@@ -372,7 +372,7 @@ pub(super) fn approval_card(s: &State, p: &Palette) -> El {
                         .child(text(file.path.clone()).font(count_face).color(l.c("text-secondary"))
                             .min_w(0.0).shrink().truncate())
                         .child(text(file.status.to_string())
-                            .font(rune::TextStyle { size: 10.5, ..l.ty.mono }.tracking(10.5 * 0.14))
+                            .font(rune::TextStyle { size: crate::look::type_::APPROVAL_PATCH_LANGUAGE_PX, ..l.ty.mono }.tracking(crate::look::type_::APPROVAL_PATCH_LANGUAGE_PX * 0.14))
                             .color(l.c("text-muted"))),
                 );
                 // DiffView.tsx draws the change (diff_view.rs): the first two hunks, the unchanged lines folded, what

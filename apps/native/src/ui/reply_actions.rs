@@ -71,9 +71,9 @@ pub(crate) fn language_of_path(path: &str) -> Option<String> {
 /// Words and settle times from `CopyButton.tsx` (1_600 ms copied, 4_000 ms refused).
 pub fn copy_said(ok: bool) -> (&'static str, Duration) {
     if ok {
-        ("Copied", Duration::from_millis(1_600))
+        ("Copied", crate::look::motion::REPLY_COPY_SUCCESS_HOLD)
     } else {
-        ("Not copied", Duration::from_millis(4_000))
+        ("Not copied", crate::look::motion::REPLY_COPY_FAILURE_HOLD)
     }
 }
 
@@ -527,7 +527,7 @@ fn status_strip(change: &StatusChange, p: &Palette) -> El {
     for (label, tone) in crate::markdown_prep::STATUS_CHOICES.iter().filter(|(_, tone)| *tone != change.tone) {
         let ask = crate::markdown_prep::status_ask(&change.item, label);
         let look = crate::markdown_prep::reply_link_look(&crate::markdown_prep::status_link(tone, &change.item), p.dark);
-        let mut chip = text((*label).to_owned()).font(type_::LABEL).padding(4.0).radius(3.0);
+        let mut chip = text((*label).to_owned()).font(type_::LABEL).padding(4.0).radius(crate::look::shape::REPLY_ACTIONS_STATUS_STRIP_CORNER);
         if let Some((span, _)) = look {
             if let Some(ink) = span.color {
                 chip = chip.color(ink);
@@ -843,8 +843,9 @@ pub(super) fn inline_markdown_spans(
                         ..own
                     };
                 } else {
-                    sp.color = Some(p.green);
-                    sp.underline = Some(p.green);
+                    let (ink, line) = crate::reply_link_ink(p);
+                    sp.color = Some(ink);
+                    sp.underline = Some(line);
                 }
             }
             rune_kit::markdown::Style::CodePad | rune_kit::markdown::Style::Strike => continue,
@@ -878,6 +879,12 @@ fn handle_reply_link(s: &mut State, url: &str, can_draft: bool, chip_reply: u64)
     }
 }
 
+/// A reply link under the pointer: its ink kept, the underline drawn full (shell.css:16497 `.lc-link:hover`).
+pub(super) fn reply_link_hover(p: &Palette) -> rune::LinkPaint {
+    let ink = crate::reply_link_ink(p).0;
+    rune::LinkPaint::new().color(ink).underline(ink)
+}
+
 fn wire_inline_links(
     mut item: El,
     links: &[(usize, usize, String)],
@@ -885,7 +892,8 @@ fn wire_inline_links(
     can_draft: bool,
     chip_reply: u64,
 ) -> El {
-    let default_hover = rune::LinkPaint::new().color(p.green).underline(p.green);
+    // Hover keeps the ink and draws the underline full (shell.css:16497 `.lc-link:hover`).
+    let default_hover = reply_link_hover(p);
     for (a, b, url) in links {
         let hover = crate::markdown_prep::reply_link_look(url, p.dark)
             .map_or(default_hover, |(_, h)| h);
@@ -1160,7 +1168,7 @@ pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
         .code_block_text(p.secondary)
         .wide_fade(0.0)
         .code_card(rune_kit::markdown::CodeCard {
-            radius: 8.0,
+            radius: crate::look::shape::REPLY_ACTIONS_REPLY_STYLE_OVERLAY,
             stroke: 1.0,
             badge_font: type_::REPLY_CODE_BADGE,
             badge_text: p.muted,
@@ -1290,7 +1298,7 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
                         .focusable(true)
                         .focus_selected(!code_on)
                         .padding(6.0)
-                        .radius(4.0)
+                        .radius(crate::look::shape::REPLY_ACTIONS_REPLY_MARKDOWN_DIAGRAM_MODE_TAB)
                         .fill(if !code_on { p.selected } else { p.raised })
                         .child(
                             text(crate::diagram::TAB_DIAGRAM)
@@ -1307,7 +1315,7 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
                         .focusable(true)
                         .focus_selected(code_on)
                         .padding(6.0)
-                        .radius(4.0)
+                        .radius(crate::look::shape::REPLY_ACTIONS_REPLY_MARKDOWN_DIAGRAM_MODE_TAB)
                         .fill(if code_on { p.selected } else { p.raised })
                         .child(
                             text(crate::diagram::TAB_CODE)
@@ -1442,27 +1450,6 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
     if !live && let Some(cards) = crate::published_cards::cards(s, body, p) {
         out = out.child(cards);
     }
-    // Inline file spans are also available as explicit file controls: a span Electron treats as a path
-    // (`looksLikeFilePath`, shared/file-menu.ts: a slash, no whitespace, no scheme), never any dotted code. A reply
-    // quoting `1.0`, `s.frame_clock = now` or a git status line drew each as a file row (live look, 28 Nov).
-    let paths = crate::invariants::regex(r"`([^`\n]+)`");
-    let mut seen = std::collections::HashSet::new();
-    for cap in paths.captures_iter(body) {
-        if let Some(raw) = cap.get(1)
-            && crate::file_menu::looks_like_file_path(raw.as_str())
-            && let Some(target) = file_target(raw.as_str())
-            && seen.insert(raw.as_str())
-        {
-            out = out.child(
-                el().child(
-                    text(raw.as_str().to_owned())
-                        .font(type_::LABEL)
-                        .color(p.green),
-                )
-                .on_press(move |s: &mut State| open_file(s, target.clone())),
-            );
-        }
-    }
     if can_draft && let Some(change) = s.status_change.as_ref().filter(|c| c.reply == chip_reply) {
         out = out.child(status_strip(change, p));
     }
@@ -1505,7 +1492,7 @@ pub(super) fn viewer_on(s: &State, p: &Palette, platform: &'static str, editor_i
         let folder = folder.clone();
         menu_row = menu_row.child(
             el().padding(4.0)
-                .radius(4.0)
+                .radius(crate::look::shape::REPLY_ACTIONS_VIEWER_ON_CORNER)
                 .fill(p.raised)
                 .key(format!("file-reader/menu/{id:?}"))
                 .role("button")
@@ -1784,6 +1771,9 @@ mod live2_math_scene_tests;
 #[cfg(test)]
 #[path = "inline_math_tests.rs"]
 mod inline_math_tests;
+#[cfg(test)]
+#[path = "reply_link_ink_tests.rs"]
+mod reply_link_ink_tests;
 
 #[cfg(test)]
 #[path = "settled_text_tests.rs"]

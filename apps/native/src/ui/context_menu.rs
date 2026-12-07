@@ -25,9 +25,9 @@ const PAD: f32 = 4.0;
 /// `.lc-context__item` (shell.css:16020-16037): `padding: 4px 8px`, `border-radius: 5px`.
 const ROW_PAD_Y: f32 = 4.0;
 const ROW_PAD_X: f32 = 8.0;
-const ROW_RADIUS: f32 = 5.0;
+const ROW_RADIUS: f32 = crate::look::shape::CONTEXT_MENU_ROW;
 /// `.lc-context` and `.lc-context__sub` (:16007, :20893): `border-radius: 8px`.
-const RADIUS: f32 = 8.0;
+const RADIUS: f32 = crate::look::shape::CONTEXT_MENU_SURFACE;
 const ROW_H: f32 = 28.0;
 const WHY_H: f32 = 17.0;
 const SEP_H: f32 = 9.0;

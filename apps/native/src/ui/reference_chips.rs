@@ -206,7 +206,7 @@ pub(super) fn folder_menu(s: &State, l: &crate::look::controls::Look) -> Option<
 fn picker_button(l: &crate::look::controls::Look, words: &str, with_folder: bool, disabled: bool) -> El {
     let ring = rune::Shadow { spread: 1.0, color: l.c("chip-ring"), inset: true, ..rune::Shadow::default() };
     let top = rune::Shadow { y: 1.0, color: l.c("chip-highlight"), inset: true, ..rune::Shadow::default() };
-    let pill = row().h(36.0).pl(11.0).pr(14.0).center_y().gap(6.0).radius(50.0)
+    let pill = row().h(36.0).pl(11.0).pr(14.0).center_y().gap(6.0).radius(crate::look::shape::REFERENCE_CHIPS_PICKER_BUTTON_PILL)
         .fill(l.c("chip-bg")).box_shadow(ring).box_shadow(top)
         .focusable(!disabled).disabled(disabled).role("button")
         .focus_ring(2.0, 2.0, l.c("lime-border-strong")).label(words.to_owned());

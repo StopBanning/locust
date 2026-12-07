@@ -130,7 +130,7 @@ fn active_button(label: impl Into<String>, p: &Palette, on: bool) -> El {
         .color(if on { p.text } else { p.secondary })
         .padding(7.0)
         .fill(if on { p.selected } else { p.field })
-        .radius(6.0)
+        .radius(crate::look::shape::SETTINGS_PANEL_ACTIVE_BUTTON_CORNER)
 }
 
 /// Reads whether Locust starts when the person logs in (the Startup switch), for Settings and the routines screen.
@@ -870,7 +870,7 @@ fn by_hand_fold(s: &State, l: &crate::look::controls::Look, door: &locust_core::
         .expanded(open)
         .focusable(true)
         .focus_ring(2.0, 2.0, l.c("focus-ring"))
-        .radius(4.0).gap(6.0).center_y().self_start().hover_group()
+        .radius(crate::look::shape::SETTINGS_PANEL_BY_HAND_FOLD_BUTTON).gap(6.0).center_y().self_start().hover_group()
         .child(text(BY_HAND).font(l.ty.body).color(l.c("text-secondary")).group_color(l.c("text-primary")))
         .child(text("›").font(l.ty.body).color(l.c("text-secondary")).group_color(l.c("text-primary"))
             .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).a11y_hidden())
@@ -960,7 +960,7 @@ fn carry_policy_more(s: &State, l: &crate::look::controls::Look) -> El {
             let style = rune::TextStyle { weight: 500.0, ..type_::LABEL };
             let words = notes[i + 1].split_once(" — ").map_or(notes[i + 1], |(_, text)| text);
             let ink = l.c("text-muted");
-            let dot = el().pin(Some(0.0), Some(style.line_px() * 0.55 - 3.0), None, None).w(6.0).h(6.0).radius(3.0).fill(ink);
+            let dot = el().pin(Some(0.0), Some(style.line_px() * 0.55 - 3.0), None, None).w(6.0).h(6.0).radius(crate::look::shape::SETTINGS_PANEL_CARRY_POLICY_MORE_POLICIES).fill(ink);
             let tag = text(title).font(style).color(ink).pl(12.0).child(dot);
             let mut policy = row().key(format!("carry-policy-{key}")).w_full().gap(12.0).py(11.0)
                 .child(tag).child(components::note(l, words).shrink().min_w(0.0));
@@ -1066,7 +1066,7 @@ fn org_policy_section(p: &Palette) -> Option<El> {
                 .w_full()
                 .gap(4.0)
                 .padding(10.0)
-                .radius(6.0)
+                .radius(crate::look::shape::SETTINGS_PANEL_ORG_POLICY_SECTION_ORG_POLICY_ALERT)
                 .fill(p.raised)
                 .border(1.0, p.red)
                 .child(text("Managed by your organization").role("heading").level(2).font(type_::LABEL).color(p.red))
@@ -1406,7 +1406,7 @@ fn face_legend(s: &State, l: &crate::look::controls::Look, first: bool) -> El {
         .px(6.0)
         .py(2.0)
         .min_w(112.0)
-        .radius(8.0)
+        .radius(crate::look::shape::SETTINGS_PANEL_FACE_LEGEND_BUTTON)
         .on_press(|s: &mut State| {
             if appearance_row_active(s, "What a face says") { s.settings_panel.face_legend.press(); }
         })
@@ -1816,7 +1816,7 @@ fn between_teammates(s: &State, p: &Palette) -> El {
             let words = opt.to_string();
             let mut button = row().key(format!("settings-relay-cap-{opt}")).role("radio").label(words.clone())
                 .checked(chosen).focusable(relay).disabled(!relay).focus_ring(1.0, 0.0, l.c("focus-ring"))
-                .min_w(34.0).h(24.0).px(l.t.px("space-5")).radius(7.0).center().hover_group()
+                .min_w(34.0).h(24.0).px(l.t.px("space-5")).radius(crate::look::shape::SETTINGS_PANEL_BETWEEN_TEAMMATES_SETTINGS_RELAY_CAP).center().hover_group()
                 .child(text(words).font(style).color(l.c(if chosen { "text-primary" } else { "text-muted" }))
                     .group_color(l.c(if relay && !chosen { "text-secondary" } else if chosen { "text-primary" } else { "text-muted" })));
             if chosen {
@@ -1850,7 +1850,7 @@ fn between_teammates(s: &State, p: &Palette) -> El {
     let hairline = |key: &str| el().key(format!("settings-relay-rule-{key}")).w_full().h(1.0)
         .fill(l.c("text-primary").alpha(0.08));
     // shell.css:25620–25624, 25892–25911: three flat rows inside one page-name box.
-    let rows = col().key("settings-relay-box").w_full().px(16.0).py(2.0).radius(12.0)
+    let rows = col().key("settings-relay-box").w_full().px(16.0).py(2.0).radius(crate::look::shape::SETTINGS_PANEL_BETWEEN_TEAMMATES_SETTINGS_RELAY_BOX)
         .fill(l.c("text-primary").alpha(0.035))
         .box_shadow(rune::Shadow { spread: 0.5, color: l.c("text-primary").alpha(0.07), inset: true, ..Default::default() })
         .child(row_with("auto", if relay {
@@ -2199,7 +2199,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         let label_row = row().gap(10.0).center_y().child(icon)
             .child(text(entry.label).font(nav_font).color(l.c(label)).group_color(l.c("text-primary")));
         let mut item = col().key(format!("settings-nav-{}", id.as_str())).w_full().gap(2.0)
-            .px(10.0).py(6.0).radius(9.0).border(1.0, rune::Color::TRANSPARENT).border_layout()
+            .px(10.0).py(6.0).radius(crate::look::shape::SETTINGS_PANEL_SETTINGS_NAV).border(1.0, rune::Color::TRANSPARENT).border_layout()
             .role("button").label(entry.label).focusable(true)
             .hover_group().hover(l.c(if selected { "bg-selected" } else { "bg-raised-2" })).child(label_row)
             .on_press_tx(move |s: &mut State, tx| {

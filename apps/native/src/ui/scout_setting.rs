@@ -333,13 +333,13 @@ fn scout_saw_section(s: &State, p: &Palette, l: &Look, tz: FixedOffset) -> El {
                     .w_full()
                     .gap(3.0)
                     .padding(8.0)
-                    .radius(6.0)
+                    .radius(crate::look::shape::SCOUT_SETTING_SCOUT_SAW_SECTION_ITEM)
                     .fill(l.c("bg-raised"))
                     .border(1.0, l.c("border-card"))
                     .key(format!("scout-saw-entry-{idx}"))
                     .child(
                         text(look_name(entry, tz))
-                            .font(rune::TextStyle::new(12.0, 600.0))
+                            .font(rune::TextStyle::new(crate::look::type_::SCOUT_SETTINGS_NOTE_LABEL_PX, 600.0))
                             .color(l.c("text-primary")),
                     );
                 for line in look_lines(entry, &snap.held) {

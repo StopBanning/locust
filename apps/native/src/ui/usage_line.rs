@@ -29,7 +29,7 @@ pub(super) fn line(s: &State, l: &crate::look::controls::Look) -> Option<El> {
     for bar in spark_bars(&summary.days, &summary.today) {
         let h = if bar.turns == 0 { 1.5 } else { (bar.height as f32 * tall).max(2.0) };
         let colour = if bar.today { l.c("text-primary") } else if bar.turns == 0 { l.c("border-hairline") } else { l.c("text-muted") };
-        spark = spark.child(el().w(3.0).h(h).radius(1.0).fill(colour).label(format!("{}: {}", day_label(&bar.date), plural(bar.turns, "turn"))));
+        spark = spark.child(el().w(3.0).h(h).radius(crate::look::shape::USAGE_LINE_LINE_SPARK).fill(colour).label(format!("{}: {}", day_label(&bar.date), plural(bar.turns, "turn"))));
     }
     Some(
         row()

@@ -239,7 +239,7 @@ pub(super) fn in_door_box(s: &State, p: &Palette, local_apps: El) -> El {
     let Some(remote) = section(s, p) else { return local_apps };
     let look = crate::look::controls::Look::new(p.dark);
     // shell.css:25607–25622. The remote subrow belongs to this same group (Screens.tsx:3479–3488).
-    col().key("remote-mcp-door-box").w_full().max_w(680.0).px(16.0).py(14.0).mb(20.0).radius(12.0)
+    col().key("remote-mcp-door-box").w_full().max_w(680.0).px(16.0).py(14.0).mb(20.0).radius(crate::look::shape::REMOTE_MCP_CARD_IN_DOOR_BOX_REMOTE_MCP_DOOR_BOX)
         .fill(look.c("text-primary").alpha(0.035)).border(0.5, look.c("text-primary").alpha(0.07))
         .child(local_apps)
         .child(remote)

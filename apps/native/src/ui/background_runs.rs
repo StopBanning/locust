@@ -435,11 +435,11 @@ fn run_row(s: &State, l: &Look, run: &BackgroundRun, now: chrono::DateTime<chron
     });
     let mut state_line = row().key(format!("bg-status-{}", run.id)).gap(gap).center_y();
     if live {
-        let dot = el().key(format!("bg-dot-{}", run.id)).size(7.0, 7.0).radius(3.5).fill(l.c("amber"));
+        let dot = el().key(format!("bg-dot-{}", run.id)).size(7.0, 7.0).radius(crate::look::shape::BACKGROUND_RUNS_RUN_ROW_BG_DOT).fill(l.c("amber"));
         let dot = if s.reduced_motion.get() {
             dot
         } else {
-            dot.looping(rune::LoopSpec::opacity(1.8, 0.0, 0.35, 1.0))
+            dot.looping(rune::LoopSpec::opacity(crate::look::motion::BACKGROUND_RUNNING_DOT_BREATH_SECONDS, crate::look::motion::BACKGROUND_RUNNING_DOT_BREATH_DELAY_SECONDS, 0.35, 1.0))
         };
         state_line = state_line.child(dot);
     }

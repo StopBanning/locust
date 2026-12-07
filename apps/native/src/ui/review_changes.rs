@@ -326,7 +326,7 @@ fn note(words: String, tone: NoteTone, l: &Look) -> El {
     };
     let note = text(words).font(description(l)).color(l.c(ink)).wrap();
     match tone {
-        NoteTone::Warn => note.px(l.t.px("space-4")).py(l.t.px("space-3")).radius(8.0)
+        NoteTone::Warn => note.px(l.t.px("space-4")).py(l.t.px("space-3")).radius(crate::look::shape::REVIEW_CHANGES_NOTE_SURFACE)
             .fill(l.c("amber-tint")).border(1.0, l.c("amber-border")).border_layout().role("status"),
         NoteTone::Done => note.role("status"),
         NoteTone::Muted => note,
@@ -389,7 +389,7 @@ fn land_card(s: &State, r: &Review, l: &Look) -> Option<El> {
     let onto = preview.onto.clone().unwrap_or_else(|| "your branch".into());
     // shell.css:20978–20998; ReviewChanges.tsx:354–398 uses the two shared button styles.
     let actions = || row().gap(l.t.px("space-3")).center_y().flex_wrap();
-    let mut card = col().w_full().gap(l.t.px("space-3")).padding(l.t.px("space-4")).radius(8.0)
+    let mut card = col().w_full().gap(l.t.px("space-3")).padding(l.t.px("space-4")).radius(crate::look::shape::REVIEW_CHANGES_LAND_CARD_CARD)
         .fill(l.c("bg-raised")).border(1.0, l.c("border-card")).border_layout()
         .key("review-land").role("group").label("Land it");
     if let Some(sentence) = block_sentence(preview.block.as_ref(), busy, &r.name, preview.onto.as_deref()) {
@@ -526,7 +526,7 @@ fn diff_card(
         }
     } else {
         head = head.gap(8.0)
-            .child(text(f.path.clone()).font(rune::TextStyle::new(12.0, 500.0).mono()).color(p.text).shrink().truncate());
+            .child(text(f.path.clone()).font(rune::TextStyle::new(crate::look::type_::REVIEW_FILE_PATH_PX, 500.0).mono()).color(p.text).shrink().truncate());
         if f.status != "MODIFIED" {
             head = head.child(text(f.status.to_lowercase()).font(type_::LABEL).color(p.muted));
         }
@@ -668,7 +668,7 @@ pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
             let tab_ink = |active| l.c(if active { "text-primary" } else { "text-secondary" });
             let tab = |key: String, label: El, meta: String, active: bool| {
                 let el = row().w_full().gap(l.t.px("space-3")).center_y().px(10.0).py(6.0)
-                    .radius(6.0)
+                    .radius(crate::look::shape::REVIEW_CHANGES_EL)
                     .child(label.grow(1.0).min_w(0.0).shrink())
                     .child(text(meta).font(caption(&l)).color(l.c("text-muted")))
                     .key(key).role("tab").focus_selected(active).focusable(true)

@@ -1450,7 +1450,7 @@ fn qr(url: &str, label: &str, size: Option<f32>) -> Option<El> {
     let square = size.map_or(SQUARE, |px| px / (code.size + 8) as f32);
     let mut rows = col().fill(Color::WHITE).padding(4.0 * square).role("img").label(label.to_owned()).key("phone-code");
     if let Some(px) = size {
-        rows = rows.w(px).h(px).radius(10.0).clip_rounded(10.0);
+        rows = rows.w(px).h(px).radius(crate::look::shape::PHONE_SECTION_QR_PHONE_CODE).clip_rounded(crate::look::shape::PHONE_SECTION_QR_PHONE_CODE);
     }
     for r in 0..code.size {
         let mut line = row().h(square);
@@ -1514,7 +1514,7 @@ pub(crate) fn section(s: &State, p: &Palette) -> El {
     };
     let mut words = col().grow(1.0).shrink().min_w(0.0).gap(1.0)
         .child(text(HEADING).key("phone-heading").role("heading").level(2)
-            .font(TextStyle { size: 13.0, weight: 500.0, line_height: 13.0 * 1.55, ..l.ty.body })
+            .font(TextStyle { size: crate::look::type_::PHONE_SETTINGS_LABEL_PX, weight: 500.0, line_height: crate::look::type_::PHONE_SETTINGS_LABEL_PX * 1.55, ..l.ty.body })
             .color(l.c("text-primary")));
     if managed {
         words = words.child(note(&l, "Set by your organization").key("phone-managed"));
@@ -1732,7 +1732,7 @@ fn phone_help(s: &State, l: &crate::look::controls::Look, after_paragraph: bool)
     let open = s.settings_panel.folds.is_open("phone");
     let muted = l.c("text-muted");
     let secondary = l.c("text-secondary");
-    let style = TextStyle { size: 12.0, line_height: 12.0 * 1.55, ..l.ty.body };
+    let style = TextStyle { size: crate::look::type_::PHONE_SETTINGS_NOTE_PX, line_height: crate::look::type_::PHONE_SETTINGS_NOTE_PX * 1.55, ..l.ty.body };
     // The paragraph's 12px bottom margin collapses with details' 6px top margin on Electron.
     let top = if after_paragraph { 0.0 } else { l.t.px("space-3") };
     let mut help = col().w_full().pt(top).gap(l.t.px("space-3")).items_start().child(

@@ -5,7 +5,7 @@ use rune::TextStyle;
 
 pub(crate) fn setting_lede(l: &Look, key: &str, words: impl Into<String>) -> El {
     // shell.css:25730–25736: a 58ch measure and explicitly quieter secondary ink.
-    let style = TextStyle { size: 12.0, line_height: 12.0 * 1.42, ..l.ty.body };
+    let style = TextStyle { size: crate::look::type_::SETTINGS_NOTE_PX, line_height: crate::look::type_::SETTINGS_NOTE_PX * 1.42, ..l.ty.body };
     let max = 58.0 * rune::text::advance("0", style);
     let words = text(words.into()).font(style).max_w(max).color(l.c("text-secondary")).wrap();
     if key.is_empty() { words } else { words.key(key.to_owned()) }
@@ -18,7 +18,7 @@ pub(crate) fn note(l: &Look, words: impl Into<String>) -> El {
 pub(crate) fn line_words(l: &Look, heading: &str, lede: &str) -> El {
     col().gap(1.0).grow(1.0).shrink().min_w(0.0)
         .child(text(heading.to_owned()).role("heading").level(2).font(TextStyle {
-            size: 13.0, weight: 500.0, tracking: 0.0, line_height: 13.0 * 1.55, ..l.ty.body
+            size: crate::look::type_::SETTINGS_BOX_HEADING_PX, weight: 500.0, tracking: 0.0, line_height: crate::look::type_::SETTINGS_BOX_HEADING_PX * 1.55, ..l.ty.body
         }).color(l.c("text-primary")).wrap())
         .child(note(l, lede))
 }
@@ -30,7 +30,7 @@ pub(crate) fn setting_row(key: &str, words: El, control: El) -> El {
 
 pub(crate) fn settings_box(l: &Look, key: &str, content: El) -> El {
     // shell.css:25606–25623. The inset edge does not take space in the line.
-    col().key(key.to_owned()).w_full().max_w(680.0).px(16.0).py(14.0).radius(12.0)
+    col().key(key.to_owned()).w_full().max_w(680.0).px(16.0).py(14.0).radius(crate::look::shape::SETTINGS_COMPONENTS_SETTINGS_BOX_CORNER)
         .fill(l.c("text-primary").alpha(0.035)).box_shadow(rune::Shadow {
             spread: 0.5, color: l.c("text-primary").alpha(0.07), inset: true, ..Default::default()
         }).child(content)
@@ -56,7 +56,7 @@ pub(crate) fn joined_box(l: &Look, key: &str, first: bool, top_pad: f32, content
 pub(crate) fn segmented(l: &Look, key: &str, label: &str, choices: impl IntoIterator<Item = El>) -> El {
     // shell.css:3608–3618. A track, not three separately boxed buttons.
     row().key(key.to_owned()).role("radiogroup").label(label.to_owned()).center_y()
-        .gap(2.0).padding(2.0).radius(9.0).clip_rounded(9.0).fill(l.c("segment-track"))
+        .gap(2.0).padding(2.0).radius(crate::look::shape::SEGMENTED_CONTROL_TRACK).clip_rounded(crate::look::shape::SEGMENTED_CONTROL_TRACK).fill(l.c("segment-track"))
         .box_shadow(rune::Shadow { spread: 1.0, inset: true, color: l.c("border-hairline"), ..Default::default() })
         .children(choices)
 }
@@ -79,7 +79,7 @@ pub(crate) fn segmented_choice_in_family(l: &Look, key: &str, words: &str, check
     };
     choice = choice.key(key.to_owned()).role("radio").label(words.to_owned()).checked(checked)
         .focusable(true).focus_ring(1.0, 0.0, l.c("focus-ring")).min_w(34.0).h(24.0).px(l.t.px("space-5"))
-        .radius(7.0);
+        .radius(crate::look::shape::SEGMENTED_CONTROL_CHOICE);
     if checked {
         choice = choice.fill(l.c("segment-thumb"));
         for shadow in l.t.shadows("segment-thumb-shadow") {
@@ -240,7 +240,7 @@ pub(crate) fn select_menu(l: &Look, s: &State, spec: Select<'_>) -> Option<El> {
         }
         list = list.child(e);
     }
-    let mut surface = col().key(format!("{key}-menu")).radius(11.0).clip_rounded(11.0)
+    let mut surface = col().key(format!("{key}-menu")).radius(crate::look::shape::SETTINGS_COMPONENTS_SELECT_MENU_SURFACE).clip_rounded(crate::look::shape::SETTINGS_COMPONENTS_SELECT_MENU_SURFACE)
         .fill(l.c("bg-raised-2")).border(1.0, l.c("border-strong")).child(list)
         .anchored_fit(key, rune::Side::Bottom, rune::Align::Start, 4.0);
     for shadow in l.t.shadows("shadow-menu") { surface = surface.box_shadow(shadow); }

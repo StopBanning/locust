@@ -12,7 +12,7 @@ use std::time::Duration;
 
 /// How long the pointer rests before a tip shows. Electron's `title` leaves it to the system; this is the system
 /// tooltip delay Rune's own `.help` stands in with (`Runtime::help_delay`, 0.5 s).
-pub(crate) const HOVER_DELAY: Duration = Duration::from_millis(500);
+pub(crate) const HOVER_DELAY: Duration = crate::look::motion::TOOLTIP_OPEN_DELAY;
 
 /// Where the tip sits against its trigger: above it, clear of the row below.
 const TIP_PLACEMENT: Placement = Placement::Top;

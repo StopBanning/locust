@@ -1062,7 +1062,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .gap(10.0)
         .child(
             el().size(22.0, 22.0)
-                .radius(11.0)
+                .radius(crate::look::shape::QUICK_TILE)
                 .center()
                 .fill(p.raised)
                 .child(text(initial).font(type_::LABEL).color(p.secondary)),
@@ -1084,7 +1084,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .min_h(48.0)
                 .max_h(112.0)
                 .padding(12.0)
-                .radius(10.0)
+                .radius(crate::look::shape::QUICK_CORNER)
                 .fill(p.field)
                 .border(1.0, p.hairline)
                 .on_edit(|s: &mut State| &mut s.draft)
@@ -1098,7 +1098,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .max_h(MAX_HEIGHT)
         .padding(16.0)
         .gap(12.0)
-        .radius(16.0)
+        .radius(crate::look::shape::QUICK_PANEL)
         .fill(p.bg)
         .border(1.0, p.hairline)
         .child(header);
@@ -1313,7 +1313,7 @@ pub fn run() {
             .fit_content_height()
             .configured_options(
                 WindowOptions::launcher_panel()
-                    .macos(|native| native.corner_radius(16.0).shadow(true)),
+                    .macos(|native| native.corner_radius(crate::look::shape::QUICK_ASK_NATIVE_WINDOW).shadow(true)),
             )
             // This replaces only portable limits, retaining the preset's native launcher.
             .window_options(WindowOptions {

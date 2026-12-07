@@ -190,11 +190,11 @@ fn shell_heading(key: String, label: String, result: &str, badge: ShellBadge, ba
     };
     // The command starts at the row's edge, where the paths above it do; the arrow, when there is anything behind the
     // row, comes after its words, as on every folded line (`disclosure`).
-    let mut line = row().w_full().gap(6.0).py(4.0).radius(5.0).label(label);
+    let mut line = row().w_full().gap(6.0).py(4.0).radius(crate::look::shape::ACTIVITY_DRAWERS_SHELL_HEADING_COMMAND_HEAD).label(label);
     line = line
         .child(text(title).font(type_::LABEL.mono()).color(l.c("text-secondary")).shrink().wrap_anywhere())
         .child(
-            el().key(format!("{key}/badge")).px(6.0).radius(5.0).fill(bg)
+            el().key(format!("{key}/badge")).px(6.0).radius(crate::look::shape::ACTIVITY_DRAWERS_SHELL_HEADING_COMMAND_RESULT_BADGE).fill(bg)
                 .child(text(result.to_owned()).font(type_::LABEL.mono()).color(fg)),
         );
     for said in badges {
@@ -231,7 +231,7 @@ fn reach_badge(s: &State, key: &str, d: &ledger::ToolDetail, p: &Palette) -> Opt
         .key(badge_key.clone())
         .label(reach.said.clone())
         .px(6.0)
-        .radius(5.0)
+        .radius(crate::look::shape::ACTIVITY_DRAWERS_REACH_BADGE_BADGE)
         .fill(l.c("amber-tint"))
         .child(text(reach.short.clone()).font(type_::LABEL.mono()).color(l.c("amber-text")));
     Some(super::hover::tip(s, &l, &badge_key, &reach.said, badge))
@@ -254,7 +254,7 @@ fn sandbox_badge(s: &State, key: &str, status: ledger::Status, d: &ledger::ToolD
         .key(badge_key.clone())
         .label(said)
         .px(6.0)
-        .radius(5.0)
+        .radius(crate::look::shape::ACTIVITY_DRAWERS_SANDBOX_BADGE_BADGE)
         .fill(l.c("amber-tint"))
         .child(text("sandbox did not start").font(type_::LABEL.mono()).color(l.c("amber-text")));
     Some(super::hover::tip(s, &l, &badge_key, said, badge))
@@ -481,7 +481,7 @@ fn plan_card(s: &State, id: &str, steps: &[ledger::PlanStep], finished: bool, st
     let done = steps.iter().filter(|r| r.state == "done").count();
     let unreached = steps.len() - done;
     let mono = |size: f32| rune::TextStyle::new(size, 400.0).mono();
-    let mut counts = row().gap(6.0).center_y().child(text(format!("{done} of {} done", steps.len())).font(mono(11.5)).color(l.c("text-muted")));
+    let mut counts = row().gap(6.0).center_y().child(text(format!("{done} of {} done", steps.len())).font(mono(crate::look::type_::PLAN_DONE_COUNT_PX)).color(l.c("text-muted")));
     // AMBER ONLY WHEN THE RUN STOPPED SHORT (0.368): after a run that completed, the count is said in the header's own
     // voice; amber says interrupted.
     if finished && unreached > 0 {
@@ -490,9 +490,9 @@ fn plan_card(s: &State, id: &str, steps: &[ledger::PlanStep], finished: bool, st
         } else {
             (l.c("text-muted"), UNTICKED_ENDED, format!("{id}/plan-unreached"))
         };
-        let count = el().key(key.clone()).label(why).child(text(format!("{unreached} not checked off")).font(mono(11.5)).color(ink));
+        let count = el().key(key.clone()).label(why).child(text(format!("{unreached} not checked off")).font(mono(crate::look::type_::PLAN_UNREACHED_COUNT_PX)).color(ink));
         counts = counts
-            .child(text("·").font(mono(11.5)).color(l.c("text-muted")))
+            .child(text("·").font(mono(crate::look::type_::PLAN_COUNT_SEPARATOR_PX)).color(l.c("text-muted")))
             .child(super::hover::tip(s, &l, &key, why, count));
     }
     use crate::look::orb::{Surface, view as orb};
@@ -509,7 +509,7 @@ fn plan_card(s: &State, id: &str, steps: &[ledger::PlanStep], finished: bool, st
         .gap(8.0)
         .children(head_orb)
         .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
-        .child(text("PLAN").font(mono(11.5).tracking(0.9)).color(l.c("text-muted")).key(format!("{id}/plan-head-word")))
+        .child(text("PLAN").font(mono(crate::look::type_::PLAN_CARD_TITLE_PX).tracking(0.9)).color(l.c("text-muted")).key(format!("{id}/plan-head-word")))
         .child(counts.key(format!("{id}/plan-head-counts")));
     let mut list = col().w_full().gap(8.0).pt(12.0).px(12.0).pb(12.0);
     for (index, step) in steps.iter().enumerate() {
@@ -535,26 +535,26 @@ fn plan_card(s: &State, id: &str, steps: &[ledger::PlanStep], finished: bool, st
             let mut dot = if is_done {
                 crate::look::controls::glyph(&l, &crate::look::icons::CHECK, 11.0, Some(ink)).key(format!("{id}/plan-check/{index}"))
             } else {
-                el().size(6.0, 6.0).radius(3.0).fill(ink)
+                el().size(6.0, 6.0).radius(crate::look::shape::ACTIVITY_DRAWERS_PLAN_CARD_MARK).fill(ink)
             };
             if running {
-                dot = dot.cycle(Cycle { period: 1.6, phase: 0.0, stops: &[(0.0, 0.35), (0.5, 1.0), (1.0, 0.35)], still: 1.0, fps: 30.0 }).key(format!("{id}/plan-dot/{index}/is-pulsing"));
+                dot = dot.cycle(Cycle { period: crate::look::motion::PLAN_DOT_CYCLE_SECONDS, phase: 0.0, stops: &[(0.0, 0.35), (0.5, 1.0), (1.0, 0.35)], still: 1.0, fps: crate::look::motion::PLAN_DOT_CYCLE_FPS }).key(format!("{id}/plan-dot/{index}/is-pulsing"));
             }
             // `.lc-plan__step.is-running .lc-plan__marker` (shell.css:21718-21723, after :10036): the running step's
             // marker is the orb's 20 box with its ring gone, whether the orb is in it or its lime dot is.
             if is_running {
                 return dot;
             }
-            let mut marker = row().size(16.0, 16.0).center().radius(8.0).border(1.0, edge).child(dot);
+            let mut marker = row().size(16.0, 16.0).center().radius(crate::look::shape::ACTIVITY_DRAWERS_PLAN_CARD_MARKER).border(1.0, edge).child(dot);
             if let Some(fill) = fill {
                 marker = marker.fill(fill);
             }
             marker
         }));
         let words = if is_running {
-            rune::TextStyle::new(13.0, 500.0).mono()
+            rune::TextStyle::new(crate::look::type_::PLAN_STEP_WORDS_PX, 500.0).mono()
         } else {
-            mono(13.0)
+            mono(crate::look::type_::PLAN_STEP_WORDS_PX)
         };
         let ink_words = if is_running { l.c("text-primary") } else if is_done { l.c("text-secondary") } else { l.c("text-muted") };
         let mut line = row().w_full().gap(8.0).child(marker).child(text(step.text.clone()).font(words).color(ink_words).grow(1.0).shrink().wrap());
@@ -565,10 +565,10 @@ fn plan_card(s: &State, id: &str, steps: &[ledger::PlanStep], finished: bool, st
     }
     col()
         .w_full()
-        .radius(10.0)
+        .radius(crate::look::shape::ACTIVITY_DRAWERS_PLAN_CARD_SURFACE)
         .border(1.0, l.c("border-card"))
         .fill(l.c("bg-raised"))
-        .clip_rounded(10.0)
+        .clip_rounded(crate::look::shape::ACTIVITY_DRAWERS_PLAN_CARD_SURFACE)
         .child(head)
         .child(list)
 }
@@ -837,13 +837,13 @@ fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: 
     };
     let mut card = col().w_full().gap(4.0);
     if matches!(item, ledger::Item::Plan { .. }) {
-        card = card.radius(7.0).border(1.0, p.hairline);
+        card = card.radius(crate::look::shape::ACTIVITY_DRAWERS_ACTIVITY_ITEM_WITH_FILES_CARD).border(1.0, p.hairline);
     }
     card = card.child(heading);
     if open {
         // Under the chevron, not flush with it; a command and its output in the code face on a quiet well.
         let l = crate::look::controls::Look::new(p.dark);
-        let code = rune::TextStyle::new(11.5, 400.0).mono().lh(17.0);
+        let code = rune::TextStyle::new(crate::look::type_::ACTIVITY_COMMAND_PREVIEW_PX, 400.0).mono().lh(17.0);
         let mut body = col().w_full().pl(20.0).pr(4.0).pb(6.0).gap(8.0);
         match item {
             ledger::Item::Tool { name, summary, detail: d, status, .. } => {
@@ -852,7 +852,7 @@ fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: 
                 let command_shown = is_shell_tool(name) && !d.helper && !shell_command_folded(summary, &d.arguments);
                 if !d.arguments.is_empty() && !command_shown {
                     body = body.child(
-                        el().w_full().padding(10.0).radius(8.0).fill(l.c("hover-surface")).child(text(d.arguments.clone()).font(code).color(l.c("text-secondary")).w_full().wrap_anywhere().selectable(true)),
+                        el().w_full().padding(10.0).radius(crate::look::shape::ACTIVITY_DRAWERS_ACTIVITY_ITEM_WITH_FILES_CORNER).fill(l.c("hover-surface")).child(text(d.arguments.clone()).font(code).color(l.c("text-secondary")).w_full().wrap_anywhere().selectable(true)),
                     );
                 }
                 // Opened, the sandbox's sentence is said above what Codex printed (`lc-shellwhy`).
@@ -980,7 +980,7 @@ fn doc_open(l: &crate::look::controls::Look, key: &str, name: &str, path: String
         .px(t.px("space-4"))
         .gap(6.0)
         .center_y()
-        .radius(999.0)
+        .radius(crate::look::shape::ACTIVITY_DRAWERS_DOC_OPEN_PILL)
         .border(1.0, l.c("border-control"))
         .border_layout()
         .fill(l.c("bg-control"))
@@ -1182,7 +1182,7 @@ fn file_badge(path: &str, l: &crate::look::controls::Look) -> El {
         }
         _ => return crate::look::controls::glyph(l, &icons::FILE, 14.0, Some(l.c("text-muted"))),
     };
-    let badge = row().size(16.0, 14.0).radius(3.0).center().child(
+    let badge = row().size(16.0, 14.0).radius(crate::look::shape::ACTIVITY_DRAWERS_FILE_BADGE_BADGE).center().child(
         text(word).font(rune::TextStyle { weight: 700.0, ..type_::REPLY_CODE_BADGE }).color(l.c(ink)),
     );
     if tone.is_empty() { badge.border(1.0, l.c("border-hairline")) } else { badge.fill(l.c(&format!("filetype-{tone}"))) }

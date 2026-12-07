@@ -231,7 +231,7 @@ pub(super) fn cards_for_mission(
             .w_full()
             .gap(6.0)
             .padding(10.0)
-            .radius(8.0)
+            .radius(crate::look::shape::CARDS_FOR_MISSION_PEER_THREAD)
             .border(1.0, p.hairline)
             .fill(l.c("bg-raised"))
             .child(header_bar);

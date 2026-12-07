@@ -41,7 +41,7 @@ pub(crate) fn chip_mark_el(l: &crate::look::controls::Look, runtime: &str, mark:
             row()
                 .w(7.0)
                 .h(7.0)
-                .radius(3.5)
+                .radius(crate::look::shape::CHIP_MARK_EL_CHIP_MARK)
                 .fill(if *ready { l.c("green") } else { l.c("text-muted") })
                 .key("chip-dot")
                 .a11y_hidden(),

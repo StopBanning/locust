@@ -2352,7 +2352,7 @@ pub(super) fn composer_mode_menu(s: &State, l: &crate::look::controls::Look) -> 
         .key("compare-mode-menu")
         .w(280.0)
         .padding(4.0)
-        .radius(11.0)
+        .radius(crate::look::shape::COMPARE_VIEW_COMPOSER_MODE_MENU_COMPARE_MODE_MENU)
         .fill(l.c("bg-raised-2"))
         .border(1.0, l.c("border-strong"))
         .role("menu")
@@ -2560,7 +2560,7 @@ pub(super) fn composer_picks_row(s: &State, l: &crate::look::controls::Look) -> 
 
 /// `.lc-compare__judgebadge` (shell.css): 11 on 16 in the interface face.
 pub(super) fn judge_badge_style(l: &crate::look::controls::Look) -> rune::TextStyle {
-    rune::TextStyle { size: 11.0, line_height: 16.0, ..l.ty.body }
+    rune::TextStyle { size: crate::look::type_::COMPARE_JUDGE_BADGE_PX, line_height: 16.0, ..l.ty.body }
 }
 
 pub(super) fn view(s: &State, p: &Palette) -> El {
@@ -2763,7 +2763,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
     let mut scroll_body = col().w_full().gap(16.0).padding(20.0);
     scroll_body = scroll_body.child(
         text(cmp.prompt.clone())
-            .font(rune::TextStyle::new(14.0, 600.0))
+            .font(rune::TextStyle::new(crate::look::type_::COMPARE_PROMPT_PX, 600.0))
             .color(p.text)
             .wrap(),
     );
@@ -2790,7 +2790,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         let name_hover = if veiled { name.clone() } else { format!("{name} · {}", runtime_display_name(&slot.route.runtime)) };
         let name_text = text(name.clone())
             .key(format!("compare-name-text-{letter}"))
-            .font(rune::TextStyle::new(13.5, 600.0))
+            .font(rune::TextStyle::new(crate::look::type_::COMPARE_COLUMN_NAME_PX, 600.0))
             .description(name_hover.clone())
             .color(p.text)
             .grow(1.0)
@@ -2839,7 +2839,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                     .help(badge_title)
                     .px(7.0)
                     .py(1.0)
-                    .radius(999.0)
+                    .radius(crate::look::shape::COMPARE_VIEW_COMPARE_JUDGEBADGE)
                     .border(1.0, l.c("border-control"))
                     .border_layout()
                     .child(text(badge_label).font(judge_badge_style(&l)).color(l.c("text-muted"))),
@@ -2880,7 +2880,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                 .center_y()
                 .px(8.0)
                 .py(1.0)
-                .radius(999.0)
+                .radius(crate::look::shape::COMPARE_VIEW_COMPARE_STATE)
                 .border(1.0, l.c("border-card"))
                 .border_layout()
                 .children(running.then(|| crate::working_spark::working_spark(&l, format!("compare-state-{letter}-spark"))))
@@ -2888,7 +2888,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         );
         // The Copy tool (CompareView.tsx:378-388; `.lc-compare__tool`, shell.css): 24 square, radius 6, a 14px glyph in
         // muted, the hover surface; dimmed to 0.4 with nothing to copy.
-        let copied_now = s.compare.copied.is_some_and(|(c, at)| c == slot.slot && at.elapsed() < Duration::from_millis(1_600));
+        let copied_now = s.compare.copied.is_some_and(|(c, at)| c == slot.slot && at.elapsed() < crate::look::motion::COMPARE_COPY_RECEIPT_HOLD);
         let nothing = ans.is_empty();
         let mut copy_tool = row()
             .key(format!("compare-copy-{letter}"))
@@ -2898,7 +2898,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             .w(24.0)
             .h(24.0)
             .center()
-            .radius(6.0)
+            .radius(crate::look::shape::COMPARE_VIEW_COPY_ANSWER_BUTTON)
             .disabled(nothing)
             .child(crate::look::controls::glyph(
                 &l,
@@ -2914,7 +2914,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             copy_tool = copy_tool.focusable(true).hover(l.c("hover-surface")).on_press_tx(move |s: &mut State, tx: &mut Tx| {
                 tx.copy(answer.clone());
                 s.compare.copied = Some((slot_id, std::time::Instant::now()));
-                tx.wake_after(Duration::from_millis(1_600));
+                tx.wake_after(crate::look::motion::COMPARE_COPY_RECEIPT_HOLD);
             });
         }
         head = head.child(copy_tool);
@@ -2938,7 +2938,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             .grow(1.0)
             .shrink()
             .padding(COLUMN_PADDING)
-            .radius(8.0)
+            .radius(crate::look::shape::COMPARE_VIEW_CORNER)
             .fill(p.raised)
             .border(1.0, if is_kept { l.c("lime-border") } else { p.hairline })
             .on_layout_tx(move |s: &mut State, rect, tx| {
@@ -3064,7 +3064,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                         .key(format!("compare-kept-{letter}"))
                         .px(8.0)
                         .py(2.0)
-                        .radius(6.0)
+                        .radius(crate::look::shape::COMPARE_VIEW_COMPARE_KEPT)
                         .border(1.0, l.c("lime-border"))
                         .border_layout()
                         .child(text("Kept").font(l.ty.mono).color(l.c("text-primary"))),
@@ -3105,7 +3105,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             .w_full()
             .padding(14.0)
             .gap(10.0)
-            .radius(8.0)
+            .radius(crate::look::shape::COMPARE_VIEW_COMPARE_JUDGE_VIEW)
             .fill(p.raised)
             .border(1.0, p.hairline)
             .child(
@@ -3162,7 +3162,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             .w_full()
             .padding(14.0)
             .gap(8.0)
-            .radius(8.0)
+            .radius(crate::look::shape::COMPARE_VIEW_COMPARE_JUDGE_ASK)
             .fill(p.raised)
             .border(1.0, p.hairline)
             .child(text("ASK A JUDGE").font(l.ty.label).color(p.muted));
@@ -3178,7 +3178,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                 .w_full()
                 .min_h(60.0)
                 .padding(8.0)
-                .radius(6.0)
+                .radius(crate::look::shape::COMPARE_VIEW_CRITERION_INPUT)
                 .fill(p.field)
                 .color(p.text)
                 .on_edit(move |s: &mut State| s.compare.criteria.entry(criteria_id.clone()).or_default()),
@@ -3252,7 +3252,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             .w_full()
             .padding(14.0)
             .gap(8.0)
-            .radius(8.0)
+            .radius(crate::look::shape::COMPARE_VIEW_COMPARE_FOLLOWUP_BOX)
             .fill(p.raised)
             .border(1.0, p.hairline)
             .child(
@@ -3376,7 +3376,7 @@ fn render_scorecard(
         .w_full()
         .gap(6.0)
         .padding(10.0)
-        .radius(6.0)
+        .radius(crate::look::shape::COMPARE_VIEW_RENDER_SCORECARD_COMPARE_SCORECARD)
         .fill(p.bg)
         .border(1.0, p.hairline);
 
@@ -3591,7 +3591,7 @@ fn render_benchmark_section(
         .w_full()
         .padding(14.0)
         .gap(10.0)
-        .radius(8.0)
+        .radius(crate::look::shape::COMPARE_VIEW_RENDER_BENCHMARK_SECTION_COMPARE_BENCHMARK)
         .fill(p.raised)
         .border(1.0, p.hairline);
 
@@ -3641,7 +3641,7 @@ fn render_benchmark_section(
         .w_full()
         .gap(6.0)
         .padding(10.0)
-        .radius(6.0)
+        .radius(crate::look::shape::COMPARE_VIEW_RENDER_BENCHMARK_SECTION_BENCHMARK_TABLE)
         .fill(p.bg)
         .border(1.0, p.hairline);
 

@@ -104,7 +104,7 @@ pub(super) fn section(s: &State, p: &Palette) -> Option<El> {
     ).key("remote-control-switch").on_press(toggle);
     // Screens.tsx:2337–2345 is the first, titled section of the AI agents pane. The first section gets a box of its own
     // around its setting rows (shell.css:25876–25892), not the older nested raised box.
-    let mut out = col().w_full().px(16.0).py(2.0).radius(12.0).key("remote-control")
+    let mut out = col().w_full().px(16.0).py(2.0).radius(crate::look::shape::REMOTE_CONTROL_CARD_SECTION_REMOTE_CONTROL).key("remote-control")
         .fill(l.c("text-primary").alpha(0.035)).border(0.5, l.c("text-primary").alpha(0.07))
         .child(row().key("remote-control-row").w_full().gap(l.t.px("space-6")).min_h(44.0).py(11.0).center_y()
             .child(col().grow(1.0).shrink().min_w(0.0).gap(1.0)

@@ -1,0 +1,8 @@
+# file	kind	expression	count	reason
+ui/agent_accounts_card.rs	motion	wake_after: Duration::from_millis(16)	1	Pending host action poll, not an animation.
+ui/agent_accounts_card.rs	motion	wake_after: Duration::from_secs(1)	1	Account sign-in discovery poll, not an animation.
+ui/pull_request_chip.rs	motion	wake_after: Duration::from_millis(50)	1	Watch persistence worker poll, not an animation.
+ui/settings_chat_commands.rs	motion	wake_after: Duration::from_millis(16)	2	Folder listing and opening worker polls, not animations.
+ui/settings_updates_job.rs	motion	wake_after: Duration::from_millis(16)	3	Settings updater worker polls, not animations.
+ui/settings_updates_job.rs	motion	wake_after: Duration::from_millis(100)	1	Download progress poll, not an animation.
+ui/voice_panel.rs	motion	wake_after: Duration::from_millis(25)	4	Microphone/call and audio worker polls, not animations.

@@ -21,7 +21,7 @@ pub(super) const RAIL_WIDTH: f32 = 64.0;
 /// `--lc-titlebar-height`.
 pub(super) const TITLEBAR_HEIGHT: f32 = 38.0;
 /// How long the card waits after the pointer leaves before it closes (Sidebar.tsx railLeave).
-const CLOSE_AFTER_MS: u128 = 160;
+const CLOSE_AFTER_MS: u128 = crate::look::motion::RAIL_FLYOUT_CLOSE_MS;
 
 /// resolveLayout: a chosen preference wins at every width; `auto` asks the width.
 pub(super) fn compact_for(preference: &str, width: f32) -> bool {
@@ -131,7 +131,7 @@ fn place(l: &crate::look::controls::Look, icon: &'static rune::Icon, words: &str
         .w_full()
         .py(8.0)
         .center()
-        .radius(7.0)
+        .radius(crate::look::shape::RAIL_PLACE_CORNER)
         .hover(l.c("hover-surface"))
         .child(crate::look::controls::glyph(l, icon, 14.0, Some(l.c("text-secondary"))))
         .role("button")
@@ -170,7 +170,7 @@ pub(super) fn rail(s: &State, p: &Palette) -> El {
                 .w(40.0)
                 .h(24.0)
                 .center()
-                .radius(7.0)
+                .radius(crate::look::shape::RAIL_HOME_BUTTON)
                 .hover(l.c("hover-surface"))
                 .child(
                     rune::icon(&crate::look::icons::LOCUST_MARK, mark_w)
@@ -238,14 +238,14 @@ pub(super) fn rail(s: &State, p: &Palette) -> El {
                     .w(RAIL_WIDTH - 16.0)
                     .h(48.0)
                     .center()
-                    .radius(9.0)
+                    .radius(crate::look::shape::RAIL_CORNER)
                     .fill(if open { l.c("bg-selected") } else { crate::window_glass::sidebar_row_ground(s, p) })
                     .hover(l.c("hover-surface"))
                     .child(crate::sidebar::roster_face(s, "rail", teammate, views.get(&teammate.id), glances.get(&teammate.id).copied(), 32.0, &l)),
             );
         // The selected teammate: a 2-point lime bar on the rail's left edge.
         if selected {
-            slot = slot.child(el().absolute(0.0, 12.0).size(2.0, 36.0).radius(1.0).fill(l.c("lime")));
+            slot = slot.child(el().absolute(0.0, 12.0).size(2.0, 36.0).radius(crate::look::shape::RAIL_MARK).fill(l.c("lime")));
         }
         if let Some(badge) = count_badge(owned) {
             slot = slot.child(
@@ -255,10 +255,10 @@ pub(super) fn rail(s: &State, p: &Palette) -> El {
                     .h(14.0)
                     .px(3.0)
                     .center()
-                    .radius(7.0)
+                    .radius(crate::look::shape::RAIL_CORNER_BG_RAISED_2)
                     .fill(l.c("bg-raised-2"))
                     .border(1.0, l.c("border-strong"))
-                    .child(text(badge).font(rune::TextStyle::new(9.5, 400.0).mono().lh(12.0)).color(l.c("text-muted")))
+                    .child(text(badge).font(rune::TextStyle::new(crate::look::type_::RAIL_FACE_BADGE_PX, 400.0).mono().lh(12.0)).color(l.c("text-muted")))
                     .a11y_hidden(),
             );
         }
@@ -337,7 +337,7 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
     if let Some(mark) = crate::look::controls::agent_mark(&l, teammate.runtime.as_deref().unwrap_or("codex"), 11.0, l.c("text-muted")) {
         route_row = route_row.child(mark);
     }
-    route_row = route_row.child(text(route).font(rune::TextStyle::new(10.5, 400.0).mono()).color(l.c("text-muted")).shrink().truncate());
+    route_row = route_row.child(text(route).font(rune::TextStyle::new(crate::look::type_::RAIL_FLYOUT_ROUTE_PX, 400.0).mono()).color(l.c("text-muted")).shrink().truncate());
     let head = row()
         .w_full()
         .gap(10.0)
@@ -349,8 +349,8 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
             col()
                 .grow(1.0)
                 .min_w(0.0)
-                .child(text(teammate.name.clone()).font(rune::TextStyle::new(14.5, 500.0)).color(l.c("text-name")))
-                .child(text(status).font(rune::TextStyle::new(13.0, 400.0)).color(status_tone).w_full().truncate())
+                .child(text(teammate.name.clone()).font(rune::TextStyle::new(crate::look::type_::RAIL_FLYOUT_NAME_PX, 500.0)).color(l.c("text-name")))
+                .child(text(status).font(rune::TextStyle::new(crate::look::type_::RAIL_FLYOUT_STATUS_PX, 400.0)).color(status_tone).w_full().truncate())
                 .child(route_row),
         );
     let rule = || el().w_full().h(1.0).fill(l.c("border-hairline"));
@@ -360,12 +360,12 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
         .w(268.0)
         .fill(l.c("bg-raised-2"))
         .border(1.0, l.c("border-strong"))
-        .radius(12.0)
+        .radius(crate::look::shape::RAIL_FLYOUT_RAIL_FLYOUT)
         .shadow(if p.dark { 24.0 } else { 18.0 }, if p.dark { 60.0 } else { 48.0 }, Color::BLACK.alpha(if p.dark { 0.6 } else { 0.16 }))
         .child(head)
         .child(rule());
     if owned.is_empty() {
-        card = card.child(text(empty_line(&teammate.name)).font(rune::TextStyle::new(13.0, 400.0)).color(l.c("text-muted")).w_full().px(12.0).py(10.0).wrap());
+        card = card.child(text(empty_line(&teammate.name)).font(rune::TextStyle::new(crate::look::type_::RAIL_FLYOUT_EMPTY_PX, 400.0)).color(l.c("text-muted")).w_full().px(12.0).py(10.0).wrap());
     } else {
         let (shown, count) = rail_rows(&owned);
         card = card.child(
@@ -377,7 +377,7 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
                 .pb(5.0)
                 .center_y()
                 .child(crate::look::controls::label(&l, "Conversations").grow(1.0))
-                .child(text(count).font(rune::TextStyle::new(10.5, 400.0).mono()).color(l.c("text-muted"))),
+                .child(text(count).font(rune::TextStyle::new(crate::look::type_::RAIL_FLYOUT_COUNT_PX, 400.0).mono()).color(l.c("text-muted"))),
         );
         let now = chrono::Utc::now().timestamp_millis();
         let open_id = s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.clone());
@@ -398,16 +398,16 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
                 .px(8.0)
                 .gap(8.0)
                 .center_y()
-                .radius(7.0)
+                .radius(crate::look::shape::RAIL_FLYOUT_CONVERSATION_ROW)
                 .fill(if live || active { l.c("bg-selected") } else { l.c("bg-raised-2") })
                 .hover(l.c("hover-surface"))
-                .child(el().size(6.0, 6.0).radius(3.0).fill(dot));
+                .child(el().size(6.0, 6.0).radius(crate::look::shape::RAIL_FLYOUT_MARK).fill(dot));
             if mission.app_started {
                 line = line.child(sidebar::app_origin_mark(s, &l, format!("rail-app-{}", mission.mission_id)));
             }
             line = line.child(
                 text(mission.title.clone()).key(format!("rail-title-{}", mission.mission_id))
-                    .font(rune::TextStyle::new(13.0, 400.0))
+                    .font(rune::TextStyle::new(crate::look::type_::RAIL_FLYOUT_CONVERSATION_PX, 400.0))
                     .color(if live || active { l.c("text-name") } else { l.c("text-secondary") })
                     .grow(1.0)
                     .shrink()
@@ -416,15 +416,15 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
             if mission.member_ids.len() > 1 {
                 line = line.child(
                     text(mission.member_ids.len().to_string())
-                        .font(rune::TextStyle::new(10.5, 400.0).mono())
+                        .font(rune::TextStyle::new(crate::look::type_::RAIL_FLYOUT_CONVERSATION_BADGE_PX, 400.0).mono())
                         .color(l.c("text-muted"))
                         .px(4.0)
-                        .radius(4.0)
+                        .radius(crate::look::shape::RAIL_FLYOUT_CORNER)
                         .fill(l.c("hover-surface")),
                 );
             }
             if let Some(age) = short_ago(mission.last_at.as_deref(), now) {
-                line = line.child(text(age).font(rune::TextStyle::new(10.5, 400.0).mono()).color(l.c("text-muted")));
+                line = line.child(text(age).font(rune::TextStyle::new(crate::look::type_::RAIL_FLYOUT_CONVERSATION_AGE_PX, 400.0).mono()).color(l.c("text-muted")));
             }
             list = list.child(line.role("button").label(mission.title.clone()).on_press_tx(move |s: &mut State, tx| {
                 close(s);
@@ -440,10 +440,10 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
             .px(8.0)
             .gap(9.0)
             .center_y()
-            .radius(7.0)
+            .radius(crate::look::shape::RAIL_FLYOUT_DESTINATION_ROW)
             .hover(l.c("hover-surface"))
             .child(crate::look::controls::glyph(&l, icon, 14.0, Some(l.c("text-faint"))))
-            .child(text(words.clone()).font(rune::TextStyle::new(13.0, 400.0)).color(l.c("text-secondary")).grow(1.0).shrink().truncate())
+            .child(text(words.clone()).font(rune::TextStyle::new(crate::look::type_::RAIL_FLYOUT_NOTICE_PX, 400.0)).color(l.c("text-secondary")).grow(1.0).shrink().truncate())
             .role("button")
             .label(words)
     };
@@ -658,12 +658,12 @@ pub(super) fn run_needs_you_action(s: &mut State, action: &str, tx: &mut Tx) -> 
 
 /// `.lc-runstate` and `.lc-needsyou`: `gap: var(--lc-space-3)` (6), `--lc-text-mono-caption` (11.5); `.lc-dot` 6.
 pub(super) const TITLE_STATE_GAP: f32 = 6.0;
-pub(super) const TITLE_STATE_SIZE: f32 = 11.5;
+pub(super) const TITLE_STATE_SIZE: f32 = crate::look::type_::TITLE_RUN_STATE_PX;
 pub(super) const TITLE_DOT: f32 = 6.0;
 /// `.lc-needsyou`: `padding: 3px var(--lc-space-2)`, `border-radius: var(--lc-radius-control)`.
 pub(super) const NEEDS_YOU_PAD_X: f32 = 4.0;
 pub(super) const NEEDS_YOU_PAD_Y: f32 = 3.0;
-pub(super) const NEEDS_YOU_RADIUS: f32 = 7.0;
+pub(super) const NEEDS_YOU_RADIUS: f32 = crate::look::shape::RAIL_NEEDS_YOU_ROW;
 /// `border: 1px solid transparent`: Rune draws the edge inside the box, so its room is added to the padding.
 pub(super) const NEEDS_YOU_EDGE: f32 = 1.0;
 
@@ -712,7 +712,7 @@ pub(super) fn title_bar_with_needs_you(
                 .border(NEEDS_YOU_EDGE, Color::TRANSPARENT)
                 .hover_border(l.c("border-strong"))
                 .center_y()
-                .child(el().key("titlebar-needs-you-dot").size(TITLE_DOT, TITLE_DOT).radius(TITLE_DOT / 2.0).fill(l.c("amber-text")))
+                .child(el().key("titlebar-needs-you-dot").size(TITLE_DOT, TITLE_DOT).radius(crate::look::shape::disc_radius(TITLE_DOT)).fill(l.c("amber-text")))
                 .child(text(chip.clone()).font(rune::TextStyle::new(TITLE_STATE_SIZE, 400.0).mono()).color(l.c("amber-text"))
                     .key("titlebar-needs-you-words"))
                 .role("button")
@@ -730,12 +730,12 @@ pub(super) fn title_bar_with_needs_you(
                 .gap(TITLE_STATE_GAP)
                 .center_y()
                 .child(
-                    el().key("titlebar-working-dot").size(TITLE_DOT, TITLE_DOT).radius(TITLE_DOT / 2.0).fill(l.c("text-primary")).cycle(Cycle {
-                        period: 1.6,
+                    el().key("titlebar-working-dot").size(TITLE_DOT, TITLE_DOT).radius(crate::look::shape::disc_radius(TITLE_DOT)).fill(l.c("text-primary")).cycle(Cycle {
+                        period: crate::look::motion::TITLEBAR_WORKING_DOT_CYCLE_SECONDS,
                         phase: 0.0,
                         stops: &[(0.0, 1.0), (0.5, 0.28), (1.0, 1.0)],
                         still: 1.0,
-                        fps: 30.0,
+                        fps: crate::look::motion::TITLEBAR_WORKING_DOT_CYCLE_FPS,
                     }),
                 )
                 .child(text(format!("{running} running")).font(rune::TextStyle::new(TITLE_STATE_SIZE, 400.0).mono()).color(l.c("text-muted"))
@@ -752,7 +752,7 @@ pub(super) fn title_bar_with_needs_you(
         .border_sides([0.0, 0.0, 1.0, 0.0], crate::window_glass::edge(s, l.c("border-hairline")))
         .window_drag()
         .child(el().w(0.0).grow(1.0))
-        .child(text(name).font(rune::TextStyle::new(13.0, 600.0)).color(l.c("text-muted")).truncate())
+        .child(text(name).font(rune::TextStyle::new(crate::look::type_::RAIL_WINDOW_MENU_LABEL_PX, 600.0)).color(l.c("text-muted")).truncate())
         .child(row().w(0.0).grow(1.0).justify_end().child(right.no_window_drag()))
 }
 

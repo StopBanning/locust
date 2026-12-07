@@ -216,7 +216,7 @@ fn account_paragraph(content: El) -> El {
 
 fn code_text(words: &str, l: &crate::look::controls::Look) -> El {
     // Electron shell.css:25330 .lc-account__codetext.
-    text(words.to_owned()).font(TextStyle { size: 15.0, line_height: 15.0 * 1.55, tracking: 15.0 * 0.06, ..l.ty.mono })
+    text(words.to_owned()).font(TextStyle { size: crate::look::type_::ACCOUNT_RECEIPT_CODE_PX, line_height: crate::look::type_::ACCOUNT_RECEIPT_CODE_PX * 1.55, tracking: crate::look::type_::ACCOUNT_RECEIPT_CODE_PX * 0.06, ..l.ty.mono })
         .py(l.t.px("space-2")).color(l.c("text-primary")).wrap_anywhere().selectable(true)
 }
 

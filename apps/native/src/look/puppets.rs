@@ -14,7 +14,6 @@ use locust_core::bot_rig::{BotAvatarPose, FaceActivity, BOT_AVATAR_OVERSCAN, BOT
 use locust_core::buddy_moves::ScreenRectF;
 use locust_core::pet_puppets::{motion_of, puppet_body, puppet_drawing, puppet_feet, puppet_pose, puppet_rect, puppet_transform, PetPuppet};
 use rune::{canvas, el, El, Tx};
-use std::time::Duration;
 
 /// The resting drawing cut from its sheet: where in the sheet (x, y, w, h, whole pixels), and its pixels.
 pub(crate) fn rest_crop(puppet: &PetPuppet) -> [u32; 4] {
@@ -114,13 +113,13 @@ pub(crate) fn puppet_face(
         .on_hover_change(move |st: &mut crate::State, over: bool, tx: &mut Tx| {
             st.bot_stage.set_hover(&hover_key, over);
             if !st.reduced_motion.get() {
-                tx.wake_after(Duration::from_millis(33));
+                tx.wake_after(crate::look::motion::PUPPET_FRAME_INTERVAL);
             }
         })
         .on_pointer_move_local(move |st: &mut crate::State, at: rune::PointerEvent, tx: &mut Tx| {
             st.bot_stage.point_at(&pointer_key, f64::from(at.x), f64::from(at.y), f64::from(size));
             if !st.reduced_motion.get() {
-                tx.wake_after(Duration::from_millis(33));
+                tx.wake_after(crate::look::motion::PUPPET_FRAME_INTERVAL);
             }
         });
     match opts.a11y_label {
