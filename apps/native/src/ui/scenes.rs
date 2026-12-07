@@ -2094,6 +2094,17 @@ pub(super) fn thread_files_light_scene(s: &mut State) {
     s.appearance = Some(false);
 }
 
+#[cfg(test)]
+pub(super) fn thread_files_seen_scene(s: &mut State) {
+    thread_files_turn(s, true);
+}
+
+#[cfg(test)]
+pub(super) fn thread_files_seen_light_scene(s: &mut State) {
+    thread_files_turn(s, true);
+    s.appearance = Some(false);
+}
+
 #[cfg(any(test, feature = "tooling"))]
 /// The words of the `thread-failed` scene's turn: a step of two commands, one of them failing, then a lone command that
 /// fails with a description. scripts/electron-refs.mjs's `failed` turn carries the same events.

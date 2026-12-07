@@ -375,6 +375,10 @@ const SCENES = {
   // A finished turn's files card in the order made, Open/Copy/Show on each counted file (scenes.rs thread_files_scene).
   'thread-files': { theme: 'dark', turn: 'files', go: ['open-files'] },
   'thread-files-light': { theme: 'light', turn: 'files', go: ['open-files'] },
+  // The same card ending with a file the host saw change and could not diff, inset like the rows above it (ask 40;
+  // scenes.rs thread_files_seen_scene).
+  'thread-files-seen': { theme: 'dark', turn: 'files-seen', go: ['open-files'] },
+  'thread-files-seen-light': { theme: 'light', turn: 'files-seen', go: ['open-files'] },
   // A finished turn run in another folder than the window's open folder (scenes.rs thread_folder_scene).
   'thread-folder': { theme: 'dark', turn: 'folder', go: ['open-folder'] },
   // Home cover unobstructed with agents ready and no teammate running (scenes.rs home_cover_scene).

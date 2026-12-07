@@ -86,6 +86,60 @@ fn a_call_that_named_no_file_reads_its_name_once() {
     }
 }
 
+fn card(rt: &Runtime<State>) -> ElementInfo {
+    shown(rt).into_iter().find(|e| e.key.as_deref().is_some_and(|k| k.ends_with("/turn-foot"))).expect("the files card")
+}
+
+// ask 40: ActivityCard.tsx:906-943 draws the host's row as `.lc-filerow` like every other, and shell.css:2127-2140 pads
+// each `.lc-filerow` `var(--lc-space-4) var(--lc-space-5)` (tokens.css:576-577: 8px 12px). It is the card's last row, so
+// its words end 8px above the card's bottom edge, not on it.
+#[test]
+fn the_seen_on_disk_row_is_inset_from_the_cards_bottom_edge_like_the_other_rows() {
+    let rt = draw(scene(true));
+    let words = said(&rt, "changed · seen on disk");
+    let card = card(&rt);
+    let (bottom, edge) = (words.rect[1] + words.rect[3], card.rect[1] + card.rect[3]);
+    assert!(edge - bottom >= 8.0, "words end at {bottom}, the card at {edge}");
+    assert!(words.rect[0] - card.rect[0] >= 12.0, "{:?} in {:?}", words.rect, card.rect);
+}
+
+// ActivityCard.tsx:916-917: the host's row names the file by its name (`fileName`), in `.lc-filerow__name`, after its
+// FileTypeIcon, as the counted rows do (:566-580). A .bin and a .md both take a 14px icon (shell.css:2293-2296 svg,
+// :2322-2326 `is-plain`; a lettered badge is 16, :2264-2271), so their names start at the same x.
+#[test]
+fn the_seen_row_names_its_file_where_the_counted_rows_name_theirs() {
+    let rt = draw(scene(true));
+    let name = said(&rt, "totals.bin");
+    assert_eq!(name.rect[0], said(&rt, "plan.md").rect[0], "the names line up");
+    assert!(!shown(&rt).iter().any(|e| e.text.as_deref() == Some("fixtures/totals.bin")), "a name, not the path");
+}
+
+// ActivityCard.tsx:922-942: Open (`lc-filerow__view`) and Show (`lc-filerow__reveal`) at the row's right edge, 26 by 26
+// (shell.css:2168-2184), and no Copy: the host's row has no text it read.
+#[test]
+fn the_seen_row_has_open_and_show_at_its_right_edge_and_no_copy() {
+    let rt = draw(scene(true));
+    let words = said(&rt, "changed · seen on disk");
+    let open = button(&rt, "Open fixtures/totals.bin").expect("Open on the seen row");
+    let show = button(&rt, "Show fixtures/totals.bin in the file manager").expect("Show on the seen row");
+    for b in [&open, &show] {
+        assert_eq!([b.rect[2], b.rect[3]], [26.0, 26.0]);
+        assert!(b.rect[1] <= words.rect[1] + words.rect[3] && words.rect[1] <= b.rect[1] + b.rect[3], "on the row's line");
+        assert!(b.rect[0] > words.rect[0] + words.rect[2]);
+    }
+    assert!(open.rect[0] < show.rect[0], "Open, then Show");
+    assert!(button(&rt, "Copy fixtures/totals.bin").is_none());
+}
+
+// ActivityCard.tsx:67: as on the counted rows, a file this window cannot reach is refused in words.
+#[test]
+fn open_on_a_seen_file_locust_cannot_reach_says_so_in_words() {
+    let mut rt = draw(scene(true));
+    let open = button(&rt, "Open fixtures/totals.bin").expect("Open on the seen row");
+    press(&mut rt, &open);
+    assert!(shown(&rt).iter().any(|e| e.text.as_deref() == Some("Locust could not reach that file.")));
+}
+
 // Invisible to the suite: run alone with LOCUST_FILES_CARD_REVIEW=<folder> to write the scenes' pictures, dark and light.
 #[test]
 fn render_files_card_for_review() {
@@ -94,6 +148,8 @@ fn render_files_card_for_review() {
     const SCENES: &[(&str, fn(&mut State))] = &[
         ("thread-files", crate::scenes::thread_files_scene),
         ("thread-files-light", crate::scenes::thread_files_light_scene),
+        ("thread-files-seen", crate::scenes::thread_files_seen_scene),
+        ("thread-files-seen-light", crate::scenes::thread_files_seen_light_scene),
     ];
     let name = std::env::var("LOCUST_FILES_CARD_SCENE").unwrap_or_else(|_| "thread-files".into());
     crate::picture_render(SCENES, vec!["--scene".into(), name.clone(),

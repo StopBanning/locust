@@ -1226,21 +1226,24 @@ fn refuse_unreachable(s: &mut State, scope: &str) {
 fn foot_open(guard: &FilesPress, path: &str, scope: &str) -> impl Fn(&mut State) + Clone + 'static {
     let (epoch, path, root, scope) = (guard.clone(), path.to_owned(), guard.workspace.clone(), scope.to_owned());
     move |s: &mut State| {
-        if !epoch.row_current(s) { return; }
-        let reached = root.as_deref().and_then(|root| {
-            let file = foot_file(root, &path)?;
-            let in_folder = file.strip_prefix(Path::new(root).canonicalize().ok()?).ok()?.to_string_lossy().into_owned();
-            Some((root.to_owned(), in_folder))
-        });
-        let Some((root, in_folder)) = reached else { return refuse_unreachable(s, &scope) };
-        let target = super::reply_actions::FileTarget { path: in_folder, start: 0, end: 0 };
-        if selected_conversation(s).and_then(|(t, _)| t.folder.as_deref()) == Some(root.as_str()) {
-            super::reply_actions::open_file(s, target);
-        } else {
-            let body = super::reply_actions::read_file(Path::new(&root), &target);
-            s.file_view = Some((target, body));
-            s.viewer_image_view = None;
-        }
+        if epoch.row_current(s) { open_in_folder(s, root.as_deref(), &path, &scope) }
+    }
+}
+
+fn open_in_folder(s: &mut State, root: Option<&str>, path: &str, scope: &str) {
+    let reached = root.and_then(|root| {
+        let file = foot_file(root, path)?;
+        let in_folder = file.strip_prefix(Path::new(root).canonicalize().ok()?).ok()?.to_string_lossy().into_owned();
+        Some((root.to_owned(), in_folder))
+    });
+    let Some((root, in_folder)) = reached else { return refuse_unreachable(s, scope) };
+    let target = super::reply_actions::FileTarget { path: in_folder, start: 0, end: 0 };
+    if selected_conversation(s).and_then(|(t, _)| t.folder.as_deref()) == Some(root.as_str()) {
+        super::reply_actions::open_file(s, target);
+    } else {
+        let body = super::reply_actions::read_file(Path::new(&root), &target);
+        s.file_view = Some((target, body));
+        s.viewer_image_view = None;
     }
 }
 
@@ -1248,10 +1251,13 @@ fn foot_open(guard: &FilesPress, path: &str, scope: &str) -> impl Fn(&mut State)
 fn foot_reveal(guard: &FilesPress, path: &str, scope: &str) -> impl Fn(&mut State) + Clone + 'static {
     let (epoch, path, root, scope) = (guard.clone(), path.to_owned(), guard.workspace.clone(), scope.to_owned());
     move |s: &mut State| {
-        if !epoch.row_current(s) { return; }
-        let Some(file) = root.as_deref().and_then(|root| foot_file(root, &path)) else { return refuse_unreachable(s, &scope) };
-        s.handed_file_refusal = reveal_finished_file(&file).err().map(|err| (scope.clone(), err));
+        if epoch.row_current(s) { reveal_in_folder(s, root.as_deref(), &path, &scope) }
     }
+}
+
+fn reveal_in_folder(s: &mut State, root: Option<&str>, path: &str, scope: &str) {
+    let Some(file) = root.and_then(|root| foot_file(root, path)) else { return refuse_unreachable(s, scope) };
+    s.handed_file_refusal = reveal_finished_file(&file).err().map(|err| (scope.to_owned(), err));
 }
 
 fn finished_file_row(
@@ -1375,6 +1381,43 @@ fn finished_unreported_row(item: &ledger::Item, path: &str, workspace: Option<&s
     line.child(text(outcome).font(style).color(l.c(ink)).shrink().truncate())
 }
 
+/// ActivityCard.tsx:906-943: a file the host saw change and could not diff is a file row like the counted ones, padded
+/// as `.lc-filerow` (shell.css:2127-2140), named by its name after its FileTypeIcon, the runtime's own word unless it is
+/// "changed", then "changed · seen on disk"; Open and Show at the right edge, and no Copy (it has no text it read).
+fn finished_seen_row(item: &ledger::Item, path: &str, duplicate: bool, guard: &FilesPress, p: &Palette, scope: &str) -> El {
+    use crate::look::icons;
+    let ledger::Item::Tool { name: tool, .. } = item else { return el() };
+    let l = crate::look::controls::Look::new(p.dark);
+    let key = format!("{scope}/seen/{path}");
+    let shown = locust_core::path_words::relative_path(path, guard.workspace.as_deref());
+    let tooltip = locust_core::path_words::display_path(path, guard.workspace.as_deref());
+    let caption = type_::SIDEBAR_MONO_CAPTION.lh(type_::SIDEBAR_MONO_CAPTION.size * type_::LEADING);
+    let mut line = row().grow(1.0).min_w(0.0).center_y().gap(l.t.px("space-5")).px(l.t.px("space-5")).py(l.t.px("space-4"))
+        .child(file_badge(path, &l).a11y_hidden())
+        .child(text(crate::file_menu::file_base_name(path))
+            .font(rune::TextStyle { weight: 500.0, ..type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING) })
+            .color(l.c("text-primary")).shrink().truncate().help(tooltip));
+    if duplicate {
+        if let Some(dir) = shown.rsplit(|c| c == '/' || c == '\\').filter(|part| !part.is_empty()).nth(1) {
+            line = line.child(text(dir.to_owned()).font(type_::BODY).color(l.c("text-muted")).shrink().truncate());
+        }
+    }
+    // missionView.ts:521 (`tool: detail.tool === detail.name ? undefined : detail.tool`), ActivityCard.tsx:919.
+    let word = locust_core::activity_entries::file_tool_word(tool);
+    if !tool.is_empty() && tool != path && word != "changed" {
+        line = line.child(text(word.to_owned()).font(type_::BODY).color(l.c("text-muted")));
+    }
+    line = line.child(text("changed · seen on disk").font(caption).color(l.c("text-muted")));
+    // The file as it is now, so nothing on the row can go stale: its presses are not held to the turn as the counted
+    // rows' are (`FilesPress`), as the host's row never was.
+    let (open_root, open_path, open_key) = (guard.workspace.clone(), path.to_owned(), key.clone());
+    let (root, file, scope_key) = (guard.workspace.clone(), path.to_owned(), key.clone());
+    row().key(key.clone()).w_full().center_y().hover(l.c("hover-surface")).child(line)
+        .child(foot_icon(&l, format!("{key}/view"), format!("Open {shown}"), &icons::MAXIMIZE).on_press(move |s: &mut State| open_in_folder(s, open_root.as_deref(), &open_path, &open_key)))
+        .child(foot_icon(&l, format!("{key}/reveal"), format!("Show {shown} in the file manager"), &icons::FOLDER)
+            .mr(l.t.px("space-4")).on_press(move |s: &mut State| reveal_in_folder(s, root.as_deref(), &file, &scope_key)))
+}
+
 /// Thread.tsx:668 mounts ActivityCard's files variant before the trace, then Undo below the trace.
 pub(super) fn turn_foot_card(turn: &[ledger::Item], p: &Palette, s: &State, scope: &str, mission: Option<&str>) -> Option<El> {
     use locust_core::turn_foot::Row;
@@ -1433,7 +1476,10 @@ pub(super) fn turn_foot_card(turn: &[ledger::Item], p: &Palette, s: &State, scop
                     finished_file_row(entry, page.as_deref(), dup, &guard, p, s, scope)
                 }
                 Row::Unreported { at, path, observed } if !observed => finished_unreported_row(&turn[*at], path, guard.workspace.as_deref(), p, s),
-                Row::Unreported { at, path, observed } => file_without_diff(&turn[*at], path, *observed, s, p, scope),
+                Row::Unreported { at, path, .. } => {
+                    let dup = named[&crate::file_menu::file_base_name(path).to_lowercase()] > 1;
+                    finished_seen_row(&turn[*at], path, dup, &guard, p, scope)
+                }
             });
         }
         if capped {
@@ -1448,7 +1494,8 @@ pub(super) fn turn_foot_card(turn: &[ledger::Item], p: &Palette, s: &State, scop
                 }));
         }
         if let Some((owned, err)) = &s.handed_file_refusal
-            && entries.iter().any(|entry| *owned == format!("{scope}/{}", entry.key))
+            && (entries.iter().any(|entry| *owned == format!("{scope}/{}", entry.key))
+                || foot.rows.iter().any(|r| matches!(r, Row::Unreported { observed: true, path, .. } if *owned == format!("{scope}/seen/{path}"))))
         {
             list = list.child(text(err.clone()).font(type_::BODY).color(l.c("text-muted")).w_full().wrap()
                 .px(l.t.px("space-5")).py(l.t.px("space-4")));
