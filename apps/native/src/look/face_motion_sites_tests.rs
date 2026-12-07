@@ -49,7 +49,7 @@ fn the_window_asks_for_full_motion_in_the_look_pickers_preview_and_the_default_a
         .filter(|(_, n)| *n > 0)
         .collect();
     asking.sort();
-    assert_eq!(asking, vec![("look/faces.rs".to_owned(), 1), ("ui/look_picker.rs".to_owned(), 1)]);
+    assert_eq!(asking, vec![("buddy_view.rs".to_owned(), 1), ("look/faces.rs".to_owned(), 1), ("ui/look_picker.rs".to_owned(), 1)]);
 }
 
 // case: is never computed, so the list above is the whole list

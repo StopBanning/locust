@@ -355,3 +355,15 @@ pub(crate) const WINDOW_GLASS_PANE: f32 = 16.0;
 
 // Native macOS Quick Ask window chrome.
 pub(crate) const QUICK_ASK_NATIVE_WINDOW: f32 = 16.0;
+
+// Code Buddy, the floating companion (buddy_view.rs). Rust-only: no Electron surface, so these keep its drawn values.
+pub(crate) const BUDDY_ROW_OPEN_CORNER: f32 = 14.0;
+/// The bubble's Open capsule sits this much shorter than the bubble.
+pub(crate) const BUDDY_OPEN_INSET: f32 = 12.0;
+pub(crate) const BUDDY_CARD_CORNER: f32 = 20.0;
+pub(crate) const BUDDY_CARD_WHAT_CORNER: f32 = 8.0;
+pub(crate) const BUDDY_PANEL_CORNER: f32 = 14.0;
+pub(crate) const BUDDY_GLASS_PANEL_CORNER: f32 = 18.0;
+pub(crate) const BUDDY_STATE_DOT: f32 = 8.0;
+pub(crate) const BUDDY_SETUP_ROW_CORNER: f32 = 8.0;
+pub(crate) const BUDDY_PLAIN_BUTTON_CORNER: f32 = 8.0;

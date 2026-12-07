@@ -21,24 +21,27 @@ pub struct LoopSpec {
     pub period: f64,
     pub delay: f64,
     pub kind: LoopKind,
+    /// Draw this loop at most this many times a second (CSS `steps()` pacing), waking for each
+    /// step instead of asking for every display frame. `None` follows the display.
+    pub max_fps: Option<f32>,
 }
 
 impl LoopSpec {
     pub fn sequence(frames: Sequence) -> Self {
-        Self { period: frames.duration(), delay: frames.delay, kind: LoopKind::Sequence(frames) }
+        Self { period: frames.duration(), delay: frames.delay, kind: LoopKind::Sequence(frames), max_fps: None }
     }
     pub fn cycle(cycle: Cycle) -> Self {
-        Self { period: f64::from(cycle.period), delay: 0.0, kind: LoopKind::OpacityCycle(cycle) }
+        Self { period: f64::from(cycle.period), delay: 0.0, kind: LoopKind::OpacityCycle(cycle), max_fps: None }
     }
     pub const fn opacity(period: f64, delay: f64, low: f32, high: f32) -> Self {
-        Self { period, delay, kind: LoopKind::Opacity { low, high } }
+        Self { period, delay, kind: LoopKind::Opacity { low, high }, max_fps: None }
     }
     pub const fn rotation(period: f64) -> Self {
-        Self { period, delay: 0.0, kind: LoopKind::Rotation }
+        Self { period, delay: 0.0, kind: LoopKind::Rotation, max_fps: None }
     }
     /// Reduced motion holds the sweep's midpoint; removal cools it back to no offset.
     pub const fn slide(period: f64, from: [f32; 2], to: [f32; 2]) -> Self {
-        Self { period, delay: 0.0, kind: LoopKind::Slide { from, to } }
+        Self { period, delay: 0.0, kind: LoopKind::Slide { from, to }, max_fps: None }
     }
     /// The curve a slide sweeps along each period, ease-in-out by default; `Easing::LINEAR`
     /// sweeps at a constant speed (a shimmer). Only slides take a curve; other kinds keep theirs.
@@ -46,6 +49,11 @@ impl LoopSpec {
         if let LoopKind::Slide { from, to } | LoopKind::SlideEased { from, to, .. } = self.kind {
             self.kind = LoopKind::SlideEased { from, to, easing };
         }
+        self
+    }
+    /// Caps how often the loop draws (a slow ambient float needs ~30 a second, not 120).
+    pub const fn max_fps(mut self, fps: f32) -> Self {
+        self.max_fps = Some(fps);
         self
     }
 }
@@ -122,7 +130,7 @@ impl LoopTrack {
     pub fn frame_interval(&self) -> Option<f64> {
         match self.spec.kind {
             LoopKind::OpacityCycle(c) => Some(f64::from(1.0 / c.fps.max(1.0))),
-            _ => None,
+            _ => self.spec.max_fps.map(|f| f64::from(1.0 / f.max(1.0))),
         }
     }
     /// Opacity multiplier or clockwise radians. Reduced motion uses the calm first pose.
@@ -286,5 +294,14 @@ mod tests {
         assert!((t.sample(clock.now(), false) - reference).abs() < 1e-6);
         clock.seek(0.45);
         assert!((t.sample(clock.now(), false) - core::f32::consts::PI).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_capped_slide_wakes_at_its_own_pace_and_an_uncapped_one_follows_the_display() {
+        let slide = LoopSpec::slide(3.8, [0.0, 0.0], [0.0, -10.0]).easing(Easing::EASE_IN_OUT);
+        assert_eq!(LoopTrack::new(slide, 0.0).frame_interval(), None);
+        let capped = LoopTrack::new(slide.max_fps(30.0), 0.0);
+        assert!((capped.frame_interval().unwrap() - 1.0 / 30.0).abs() < 1e-6);
+        assert_eq!(capped.offset(1.0, false), LoopTrack::new(slide, 0.0).offset(1.0, false));
     }
 }

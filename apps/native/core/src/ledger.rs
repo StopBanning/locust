@@ -1310,6 +1310,9 @@ impl Transcript {
         let mut receipts: Vec<Item> = Vec::new();
         let message_end = &self.message_end;
         let last_piece = |id: &str| message_end.get(id).copied().unwrap_or(0);
+        // Where Electron's buildThread puts each runtime remark: the foot's notices are read from the same walk.
+        let places: HashMap<u64, crate::activity_trace::NoticePlace> =
+            self.events.keys().copied().zip(crate::activity_trace::notice_places(self.events.values())).collect();
         for (sequence, event) in &self.events {
             let kind = string(event, "type");
             let p = event.get("payload").unwrap_or(&Value::Null);
@@ -1601,8 +1604,10 @@ impl Transcript {
                             level: if level == "info" { String::new() } else { level },
                             text: scrub(&string(p, "message")),
                         });
-                    } else if (level == "warning" || level == "error")
-                        && (work_began || run_trouble(&code))
+                    } else if ((level == "warning" || level == "error") && (work_began || run_trouble(&code)))
+                        // missionView.ts:3909: a remark made once the work is under way is a row where it stands, a
+                        // note as much as a warning; it is never also under the foot (`notice_places`).
+                        || (!code.starts_with("host.") && places.get(sequence) == Some(&crate::activity_trace::NoticePlace::Thread))
                     {
                         // A provider's JSON is said as a sentence; the recorded event keeps its evidence (buildThread).
                         let runtime = string(event, "sourceAdapter");
