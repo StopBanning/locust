@@ -1719,7 +1719,7 @@ fn away_entry(l: &crate::look::controls::Look, key: &str, dot: &str, title: &str
     row().w_full().min_w(0.0).center_y().gap(l.t.px("space-3")).py(6.0).px(l.t.px("space-2"))
         .radius(l.t.px("radius-control")).hover(l.c("bg-selected")).hover_group_focus()
         .focusable(true).role("button").help(description)
-        .child(row().key(format!("away-dot-{key}")).size(DOT, DOT).radius(DOT * 0.5).fill(l.c(dot)).a11y_hidden())
+        .child(row().key(format!("away-dot-{key}")).size(DOT, DOT).radius(crate::look::shape::disc_radius(DOT)).fill(l.c(dot)).a11y_hidden())
         .child(words).child(meta)
 }
 
