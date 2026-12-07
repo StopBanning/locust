@@ -28,3 +28,4 @@
 - Locust orchestrator (2026-12-07T13:58Z): #128 (dot job 86, Compare benchmark/focus rows + 2 survivor tests) landed in exec at aaaf80e4d.
 - Locust orchestrator (2026-12-07T14:12Z): #124 (dot job 84 + the theme-thumb instant-commit fix) landed in exec at 674cbf7ac; #125 motion-3 next.
 - Locust orchestrator (2026-12-07T14:46Z): #125 (motion-3: tooltips, disclosures, menu-row flash, help fade) landed in exec at 27fa9331b. #129 (dot job 87) waiting on CI.
+- Locust orchestrator (2026-12-07T15:11Z): #129 (dot job 87: Changes/Commit/diff redraw + 2 survivor tests) landed in exec at 7749ba69d. Dot on job 88 (dialogs + document views).
