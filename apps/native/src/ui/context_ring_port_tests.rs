@@ -203,3 +203,91 @@ fn compact_refuses_a_press_when_a_message_beats_it_to_the_queue() {
     assert_eq!(rt.state.queue_rows.len(), 1);
     assert_eq!(rt.state.queue_rows[0].text, "Already waiting");
 }
+
+fn token_px(token: &str) -> f32 {
+    let name = format!("--lc-{token}:");
+    px(TOKENS.lines().find_map(|line| line.trim().strip_prefix(&name)).unwrap()
+        .trim().trim_end_matches(';'))
+}
+
+fn context_scene(dark: bool, smoothing: rune::FontSmoothing) -> rune::Runtime<State> {
+    let mut s = State::default();
+    if dark {
+        crate::scenes::context_menu_scene(&mut s);
+    } else {
+        crate::scenes::context_menu_light_scene(&mut s);
+    }
+    s.browser.initialized = true;
+    let _families = rune::text::with_families("Figtree", "Geist Mono");
+    let mut fonts = rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono"));
+    fonts.set_font_smoothing(smoothing);
+    let mut rt = rune::Runtime::with_text(s, crate::view, (1215.0, 800.0), rune::Env::new(dark, 1.0), fonts);
+    settle(&mut rt);
+    rt
+}
+
+fn same_measure(actual: f32, expected: f32, what: &str) {
+    assert!((actual - expected).abs() < 0.5, "{what}: {actual}, CSS: {expected}");
+}
+
+// case: shell.css:25024–25031 at 3f8b2e0b2 lays out the estimate's list and its tracks
+#[test]
+fn the_mounted_breakdown_reserves_the_same_room_as_electrons_list() {
+    let section = rule(".lc-contextbreakdown");
+    let list = rule(".lc-contextbreakdown ul");
+    let track = rule(".lc-contextbreakdown__track");
+    assert_eq!(declaration(section, "padding"), "var(--lc-space-3) var(--lc-space-5)");
+    assert_eq!(declaration(list, "margin"), "var(--lc-space-3) 0");
+    assert_eq!(declaration(list, "gap"), "var(--lc-space-3)");
+    assert_eq!(declaration(track, "margin-top"), "var(--lc-space-2)");
+    let inset = token_px("space-5");
+    let outer_gap = token_px("space-3");
+    let track_gap = token_px("space-2");
+    for dark in [true, false] {
+        for smoothing in [rune::FontSmoothing::On, rune::FontSmoothing::Off] {
+            let rt = context_scene(dark, smoothing);
+            let group = part(&rt, "context-breakdown");
+            let estimate = part(&rt, "context-estimate");
+            let name = part(&rt, "context-category-0");
+            let count = part(&rt, "context-count-0");
+            let first_track = part(&rt, "context-track-0");
+            let next = part(&rt, "context-category-1");
+            let fill = part(&rt, "context-fill-0");
+            same_measure(estimate.rect[1] - group.rect[1], outer_gap, "top inset");
+            same_measure(name.rect[0] - group.rect[0], inset, "left inset");
+            let group_right = group.rect[0] + group.rect[2];
+            same_measure(group_right - count.rect[0] - count.rect[2], inset, "right inset");
+            same_measure(name.rect[1] - estimate.rect[1] - estimate.rect[3], outer_gap, "margin before the list");
+            same_measure(first_track.rect[1] - name.rect[1] - name.rect[3], track_gap, "gap before the track");
+            same_measure(next.rect[1] - first_track.rect[1] - first_track.rect[3], outer_gap, "between categories");
+            assert_eq!(first_track.rect[3], px(declaration(track, "height")));
+            assert_eq!(name.text.as_deref(), Some("Messages"));
+            assert_eq!(count.text.as_deref(), Some("75k"));
+            same_measure(fill.rect[2], first_track.rect[2] * (75_000.0 / 400_000.0), "share of the track");
+        }
+    }
+}
+
+// case: ContextRing.tsx:119–125 and shell.css:9214,25032 at 3f8b2e0b2 give the two notes different type
+#[test]
+fn the_estimate_and_the_advice_keep_their_own_line_heights() {
+    let note = rule(".lc-menu__headnote");
+    let advice = rule(".lc-contextbreakdown__advice");
+    assert_eq!(declaration(note, "font-size"), "var(--lc-text-description)");
+    assert_eq!(declaration(advice, "font-size"), "var(--lc-text-mono-label)");
+    let leading = TOKENS.lines().find_map(|line| line.trim().strip_prefix("--lc-leading-prose:")).unwrap()
+        .trim().trim_end_matches(';').parse::<f32>().unwrap();
+    let advice_step = token_px("text-mono-label") * declaration(advice, "line-height").parse::<f32>().unwrap();
+    for dark in [true, false] {
+        for smoothing in [rune::FontSmoothing::On, rune::FontSmoothing::Off] {
+            let rt = context_scene(dark, smoothing);
+            let estimate = part(&rt, "context-estimate");
+            let advice = part(&rt, "context-breakdown-advice");
+            assert_eq!(estimate.text.as_deref(), Some("Estimated by Claude Code"));
+            same_measure(estimate.rect[3], token_px("text-description") * leading, "estimate line height");
+            let lines = (advice.rect[3] / advice_step).round();
+            assert!(lines >= 1.0);
+            same_measure(advice.rect[3], lines * advice_step, "advice line height");
+        }
+    }
+}
