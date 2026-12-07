@@ -3729,7 +3729,7 @@ mod memory_proposal_tests {
             let mut s = memory_window_state(vec![proposed], "ask");
             s.people_panel.memory_notice = Some("A teammate suggested a memory.".into());
             s.people_panel.error = "An unrelated Team error.".into();
-            let mut rt = Runtime::new(s, move |s, _| view(s, &Palette::new(dark)), (900.0, 1400.0), Env::new(dark, 1.0));
+            let mut rt = Runtime::new(s, |s, cx| view(s, &Palette::new(cx.system_dark())), (900.0, 1400.0), Env::new(dark, 1.0));
             rt.frame(0.0);
             assert!(rt.find("memory-error").is_none());
             click_memory(&mut rt, "memory-keep-mem_waiting");
@@ -3768,7 +3768,7 @@ mod memory_proposal_tests {
     fn the_memory_textarea_paints_its_focus_edge_and_glow() {
         for dark in [false, true] {
             let s = memory_window_state(Vec::new(), "auto");
-            let mut rt = Runtime::new(s, move |s, _| view(s, &Palette::new(dark)), (900.0, 1400.0), Env::new(dark, 1.0));
+            let mut rt = Runtime::new(s, |s, cx| view(s, &Palette::new(cx.system_dark())), (900.0, 1400.0), Env::new(dark, 1.0));
             rt.frame(0.0);
             click_memory(&mut rt, "about-you");
             let box_ = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("about-you")).unwrap();
