@@ -122,7 +122,7 @@ fn a_replys_inline_code_is_a_quiet_hairline_chip_in_regular_mono() {
 }
 
 // case: apps/desktop/src/renderer/src/shell.css:16448 `.lc-list li::marker` on `.lc-list`'s default `list-style: disc`
-// (shell.css:16440) — Chromium paints a disc as a round dot, `(ascent * 2 / 3 + 1) / 2` px across with its top
+// (shell.css:16436) — Chromium paints a disc as a round dot, `(ascent * 2 / 3 + 1) / 2` px across with its top
 // `3 * (ascent - ascent * 2 / 3) / 2` below the marker font's ascent line (ListMarker::RelativeSymbolMarkerRect), in the
 // marker's `--lc-text-muted`: not the mono font's • glyph, a pinpoint (Big Brother row 46, 7 Dec 2026).
 #[test]
