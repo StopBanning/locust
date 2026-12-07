@@ -802,31 +802,39 @@ pub(super) fn split_inline_math_segments(
     segments
 }
 
-/// Resolved single-line height and baseline (in points from box top) for `type_::BODY`.
-pub(super) fn body_text_metrics() -> (f32, f32) {
-    let (_, h) = rune::text::measure("H", &[], type_::BODY, None);
-    let lh = if h > 0.0 { h } else { type_::BODY.line_px() };
-    let base = rune::text::ink("H", type_::BODY)
+/// Resolved single-line height and baseline (in points from box top) for `font`, the paragraph's.
+pub(super) fn body_text_metrics(font: rune::TextStyle) -> (f32, f32) {
+    let (_, h) = rune::text::measure("H", &[], font, None);
+    let lh = if h > 0.0 { h } else { font.line_px() };
+    let base = rune::text::ink("H", font)
         .map(|i| i.bounds[1] + i.bounds[3])
         .unwrap_or(lh * 0.78);
     (lh, base)
 }
 
+/// The spans of a paragraph set in `font` beside inline maths, as `markdown_style` draws the same Markdown: inline code
+/// is its `.lc-code--inline` span (shell.css:1858 and :16422), its border `inline_code_rings`.
 pub(super) fn inline_markdown_spans(
     inl: &rune_kit::markdown::Inline,
     p: &Palette,
+    font: rune::TextStyle,
 ) -> Vec<rune::Span> {
+    let style = markdown_style(p);
     let mut spans = Vec::new();
     for &(a, b, st) in &inl.spans {
         let mut sp = rune::Span::new(a, b);
         match st {
             rune_kit::markdown::Style::Strong => sp.weight = Some(600.0),
             rune_kit::markdown::Style::Em => sp.italic = true,
-            rune_kit::markdown::Style::Code => {
-                sp.mono = true;
-                sp.weight = Some(400.0);
-                sp.size = Some(type_::BODY.size * 0.9);
-                sp = sp.bg(p.raised, 4.0);
+            rune_kit::markdown::Style::Code => sp = style.inline_code_span_drawn(a, b, font.size),
+            // The spaces either side of the code, as wide as its chip's room, as rune-kit sizes them.
+            rune_kit::markdown::Style::CodePad => {
+                let pad = &inl.text[a..b];
+                let wide = rune::text::measure(pad, &[], font, None).0;
+                if wide <= 0.0 {
+                    continue;
+                }
+                sp.size = Some(font.size * type_::INLINE_CODE_PAD / wide);
             }
             rune_kit::markdown::Style::Link => {
                 let url = inl
@@ -848,11 +856,22 @@ pub(super) fn inline_markdown_spans(
                     sp.underline = Some(line);
                 }
             }
-            rune_kit::markdown::Style::CodePad | rune_kit::markdown::Style::Strike => continue,
+            rune_kit::markdown::Style::Strike => continue,
         }
         spans.push(sp);
     }
     spans
+}
+
+/// Inline code's border in a paragraph beside inline maths, as `markdown_style` rings its chips (shell.css:1862
+/// `border: 1px solid var(--lc-border-hairline)`), by byte range of `inl.text`.
+pub(super) fn inline_code_rings(inl: &rune_kit::markdown::Inline, p: &Palette) -> Vec<(usize, usize, rune::Color, f32)> {
+    let Some((ring, width)) = markdown_style(p).inline_code_ring_drawn() else { return Vec::new() };
+    inl.spans
+        .iter()
+        .filter(|s| matches!(s.2, rune_kit::markdown::Style::Code))
+        .map(|&(a, b, _)| (a, b, ring, width))
+        .collect()
 }
 
 /// Byte ranges of strikethrough runs in `inl`, matching `rune_kit::markdown::Renderer::select_inline`.
@@ -909,6 +928,7 @@ fn wire_inline_links(
 fn prose_flex_items(
     raw: &str,
     p: &Palette,
+    font: rune::TextStyle,
     space_w: f32,
     trail_space: bool,
     can_draft: bool,
@@ -923,13 +943,14 @@ fn prose_flex_items(
         rune_kit::markdown::Block::Para(i) => Some(i),
         _ => None,
     });
-    let (plain, spans, strikes, links) = match inl {
+    let (plain, spans, strikes, links, rings) = match inl {
         Some(i) => {
-            let sp = inline_markdown_spans(&i, p);
+            let sp = inline_markdown_spans(&i, p, font);
             let st = inline_strike_ranges(&i);
-            (i.text, sp, st, i.links)
+            let rg = inline_code_rings(&i, p);
+            (i.text, sp, st, i.links, rg)
         }
-        None => (trimmed.to_owned(), Vec::new(), Vec::new(), Vec::new()),
+        None => (trimmed.to_owned(), Vec::new(), Vec::new(), Vec::new(), Vec::new()),
     };
     if plain.is_empty() {
         return Vec::new();
@@ -938,9 +959,10 @@ fn prose_flex_items(
     // runs into words so wrapping flows smoothly around inline equations.
     if plain.chars().count() <= 40 {
         let mut item = rune::rich(plain, spans)
-            .font(type_::BODY)
+            .font(font)
             .color(p.text)
-            .exact_lines();
+            .exact_lines()
+            .span_rings(rings);
         for (a, b) in strikes {
             item = item.strike(a, b, None);
         }
@@ -987,9 +1009,15 @@ fn prose_flex_items(
                 })
                 .collect();
             let mut item = rune::rich(word, word_spans)
-                .font(type_::BODY)
+                .font(font)
                 .color(p.text)
                 .exact_lines();
+            for &(ra, rb, c, w) in &rings {
+                let (a, b) = (ra.max(start), rb.min(end));
+                if a < b {
+                    item = item.span_ring(a - start, b - start, c, w);
+                }
+            }
             for &(sa, sb) in &strikes {
                 let a = sa.max(start);
                 let b = sb.min(end);
@@ -1016,18 +1044,21 @@ fn prose_flex_items(
         .collect()
 }
 
+/// A paragraph with inline maths, its words in `font`: the reply's paragraph type (`reply_style`'s body font), as
+/// Electron sets the same `p` (`.lc-agentline p`) whether or not it holds maths.
 fn render_inline_math_para(
     pieces: &[InlinePiece],
     math_pngs: &std::collections::HashMap<String, std::sync::Arc<[u8]>>,
     image_cache: Option<&std::sync::Arc<rune::ImageCache>>,
     p: &Palette,
+    font: rune::TextStyle,
     can_draft: bool,
     chip_reply: u64,
 ) -> El {
-    let space_w = (rune::text::measure("x x", &[], type_::BODY, None).0
-        - rune::text::measure("xx", &[], type_::BODY, None).0)
+    let space_w = (rune::text::measure("x x", &[], font, None).0
+        - rune::text::measure("xx", &[], font, None).0)
     .max(3.0);
-    let (lh, text_base) = body_text_metrics();
+    let (lh, text_base) = body_text_metrics(font);
     let mut items: Vec<El> = Vec::new();
     let mut i = 0usize;
     let mut pending_prefix: Option<String> = None;
@@ -1043,14 +1074,14 @@ fn render_inline_math_para(
                     if let Some(ws) = slice.rfind(char::is_whitespace) {
                         let body = &slice[..ws];
                         let attach = &slice[ws..].trim_start();
-                        items.extend(prose_flex_items(body, p, space_w, true, can_draft, chip_reply));
+                        items.extend(prose_flex_items(body, p, font, space_w, true, can_draft, chip_reply));
                         pending_prefix = Some((*attach).to_owned());
                     } else {
                         pending_prefix = Some(slice.to_owned());
                     }
                 } else {
                     let trail = slice.ends_with(char::is_whitespace) || next_is_math;
-                    items.extend(prose_flex_items(slice, p, space_w, trail, can_draft, chip_reply));
+                    items.extend(prose_flex_items(slice, p, font, space_w, trail, can_draft, chip_reply));
                 }
             }
             InlinePiece::Math { alt, src, baseline } => {
@@ -1095,17 +1126,17 @@ fn render_inline_math_para(
                     })
                     .unwrap_or_else(|| {
                         text(crate::math_tex::fallback_tex(alt, false))
-                            .font(type_::BODY)
+                            .font(font)
                             .color(p.text)
                             .exact_lines()
                     });
                 let mut unit = row().items_center();
                 if let Some(pre) = pending_prefix.take() {
-                    unit = unit.child(text(pre).font(type_::BODY).color(p.text).exact_lines());
+                    unit = unit.child(text(pre).font(font).color(p.text).exact_lines());
                 }
                 unit = unit.child(img_el);
                 if let Some(suf) = suffix {
-                    unit = unit.child(text(suf).font(type_::BODY).color(p.text).exact_lines());
+                    unit = unit.child(text(suf).font(font).color(p.text).exact_lines());
                 }
                 if after_space {
                     unit = unit.mr(space_w);
@@ -1142,7 +1173,7 @@ fn without_bare_header(body: &str) -> &str {
 /// - paragraphs and list items at `--lc-text-prose` on a 1.7 line (`.lc-agentline p`), by the person's reply size;
 /// - headings 1.15em, 1.05em and 1em of 13.5 at 600 on a 1.3 line (`.lc-heading--1/2/3`);
 /// - fenced code in mono 11.5 on a 1.6 line, 12 by 10 inside its frame (`.lc-code`), inline code 0.92em of its words
-///   (`.lc-code--inline`);
+///   (`.lc-code--inline`, set in `markdown_style`);
 /// - lists 20 in with their markers outside, 4 between items, a nested list 12 in (`.lc-list`, `.lc-list--nested`);
 /// - quotes behind a 2-point hairline rule, 6 before their words, in the secondary colour (`.lc-quote`);
 /// - a list item's own words at 13.5 on a 1.55 line (`li` text inherits the body, not `.lc-agentline p`);
@@ -1177,13 +1208,13 @@ pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
         })
         // `.lc-code`'s 10 by 12 plus its 1px border: Rune measures the padding from the card's outer edge, CSS inside the border.
         .code_block_padding(13.0, 11.0)
-        .inline_code_font(type_::REPLY_INLINE_CODE_SCALE, 400.0)
         .list(20.0, 4.0)
         .list_markers_outside(true)
         .list_nested_indent(12.0, 12.0)
         .quote(p.hairline, 2.0, 6.0, p.secondary)
         .list_font(type_::REPLY_LIST)
         .list_marker_font(type_::REPLY_LIST_MARKER)
+        .list_bullet_dot(type_::REPLY_LIST_BULLET[0], type_::REPLY_LIST_BULLET[1])
         .small_heading(p.secondary)
         .rule_width(1.0)
         .block_flow(REPLY_FLOW)
@@ -1433,6 +1464,7 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
                         &math_pngs,
                         image_cache.as_ref(),
                         p,
+                        type_::prose(&s.settings_panel.settings.reply_size),
                         can_draft,
                         chip_reply,
                     ));
@@ -1774,6 +1806,9 @@ mod inline_math_tests;
 #[cfg(test)]
 #[path = "reply_link_ink_tests.rs"]
 mod reply_link_ink_tests;
+#[cfg(test)]
+#[path = "reply_type_tests.rs"]
+mod reply_type_tests;
 
 #[cfg(test)]
 #[path = "settled_text_tests.rs"]

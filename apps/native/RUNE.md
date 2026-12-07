@@ -73,6 +73,7 @@ Run Rune's tests in the copy with `cargo test -p rune --lib system_material` fro
 - `ScrollBarStyle::scroll_overlay` paints a transparent track and an inset thumb, shown by scrolling and held by hover over the visible thumb. Settings and the conversation use it; `tests/rune_content_scrollbar.rs` checks the virtual-clock hold and fade.
 - `El::wheel_soft_stop` lets a vertical reading pane glide onto the edge when a wheel delta crosses it. It leaves in-range wheel deltas, programmatic scroll, touch and reduced motion alone. Tested by `tests/rune_content_scrollbar.rs`.
 - A bottom scroll releases only the scroll anchor in its own pane. A press can keep its sidebar row in place while sending the conversation to the end. Covered in `tests/rune_scroll_keep.rs`.
+- `LoopSpec::shifted_cycle` shares an eased keyframe curve between opacity and a vertical shift in points, with optional delay and a still pose under reduced motion. Jump to Bottom uses it for Electron's bobbing dots. Tested by `tests/rune_shifted_cycle.rs`.
 - Consent that a focus loss withdraws can opt into `El::on_focus_change_before_next_input`. It delivers that
   focus notification before another queued input is sent, without moving other controls' focus notifications.
   Your account uses it; `tests/rune_focus_before_next_input.rs` covers two presses in one frame.
@@ -159,6 +160,13 @@ Run Rune's tests in the copy with `cargo test -p rune --lib system_material` fro
 
 - A Settings receipt can now draw sentence case without changing its source text or accessible name. The Own copies
   tag uses it; `tests/rune_text_sentence_case.rs` checks both the rendered measure and the authored words.
+
+- rune-kit Markdown, reply type (7 Dec, Big Brother rows 43 and 46): `MarkdownStyle::inline_code_text` and
+  `inline_code_ring` give inline code its own ink and a border inside its chip (an `El::span_ring` per code span, as
+  `.lc-code--inline`'s `border: 1px solid` draws); `inline_code_span_drawn` and `inline_code_ring_drawn` read them back,
+  and the renderer draws code through the first, so a test can hold both to shell.css. `list_bullet_dot` draws a
+  bulleted list's marker as a round dot of a given size and lift above the item's baseline, as Chromium paints
+  `list-style: disc`, instead of the font's • glyph. All opt-in; held by `src/ui/reply_type_tests.rs`.
 
 The two notes below were written for the first
 two; the later ones are additive in the same way.

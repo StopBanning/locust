@@ -40,6 +40,9 @@ pub struct MarkdownStyle {
     pub(super) inline_code_scale: f32,
     pub(super) inline_code_weight: f32,
     pub(super) inline_code_pad: f32,
+    // Locust patch: inline code's own ink and a ring inside its chip (`inline_code_text`, `inline_code_ring`).
+    pub(super) inline_code_text: Option<Color>,
+    pub(super) inline_code_ring: Option<(Color, f32)>,
     pub(super) code_block_pad: [f32; 2],
     pub(super) list_indent: f32,
     pub(super) list_gap: f32,
@@ -47,6 +50,8 @@ pub struct MarkdownStyle {
     pub(super) flow: Option<BlockFlow>,
     pub(super) list_body: Option<TextStyle>,
     pub(super) marker_font: Option<TextStyle>,
+    /// Locust patch: a bulleted list's marker drawn as a round dot, `[diameter, lift]` (see `list_bullet_dot`).
+    pub(super) bullet_dot: Option<[f32; 2]>,
     pub(super) small_heading_ink: Option<Color>,
     pub(super) strong_weight: f32,
     pub(super) table_outline: Option<Color>,
@@ -229,12 +234,15 @@ impl MarkdownStyle {
             inline_code_scale: 0.9,
             inline_code_weight: 400.0,
             inline_code_pad: 3.5,
+            inline_code_text: None,
+            inline_code_ring: None,
             code_block_pad: [12.0, 12.0],
             list_indent: 32.0,
             list_gap: 4.0,
             flow: None,
             list_body: None,
             marker_font: None,
+            bullet_dot: None,
             small_heading_ink: None,
             strong_weight: 670.0,
             table_outline: Some(c.border_muted),
@@ -447,6 +455,14 @@ impl MarkdownStyle {
         self
     }
 
+    /// A bulleted list's marker as a round dot `diameter` points across in the marker colour, its bottom `lift` points
+    /// above the item's first baseline, as a browser paints `list-style: disc`, rather than the font's • glyph.
+    /// Numbered lists keep their numbers. (Locust patch.)
+    pub fn list_bullet_dot(mut self, diameter: f32, lift: f32) -> Self {
+        self.bullet_dot = Some([diameter.max(0.0), lift]);
+        self
+    }
+
     /// Use secondary ink and balanced lines for the third heading.
     pub fn small_heading(mut self, ink: Color) -> Self {
         self.small_heading_ink = Some(ink);
@@ -488,6 +504,30 @@ impl MarkdownStyle {
     pub fn inline_code_pad(mut self, pad: f32) -> Self {
         self.inline_code_pad = pad;
         self
+    }
+    /// Inline code's words in `c` rather than the text around them's colour. Code in a link keeps
+    /// the link's. (Locust patch.)
+    pub fn inline_code_text(mut self, c: Color) -> Self {
+        self.inline_code_text = Some(c);
+        self
+    }
+    /// A `width`-point `c` border inside inline code's chip, as a CSS `border` on it draws (see
+    /// [`rune::El::span_ring`]); its padding then counts the border, as the chip's outer edge is
+    /// where both are measured from. Code in a link with its own chip takes the link's look. (Locust patch.)
+    pub fn inline_code_ring(mut self, c: Color, width: f32) -> Self {
+        self.inline_code_ring = Some((c, width));
+        self
+    }
+    /// The span inline code outside a link is drawn with, in text of `size` points: the mono slot at
+    /// [`Self::inline_code_font`]'s scale and weight, [`Self::inline_code_text`]'s ink, on its chip.
+    /// [`Markdown`] draws code through this. (Locust patch: lets an app's test hold it to its stylesheet.)
+    pub fn inline_code_span_drawn(&self, start: usize, end: usize, size: f32) -> Span {
+        let sp = Span { mono: true, weight: Some(self.inline_code_weight), size: Some(size * self.inline_code_scale), color: self.inline_code_text, ..Span::new(start, end) };
+        sp.bg(self.code_bg, self.inline_code_pad)
+    }
+    /// [`Self::inline_code_ring`]'s colour and width, if set. (Locust patch, as [`Self::inline_code_span_drawn`].)
+    pub fn inline_code_ring_drawn(&self) -> Option<(Color, f32)> {
+        self.inline_code_ring
     }
     pub fn strong_weight(mut self, w: f32) -> Self {
         self.strong_weight = w;
@@ -670,12 +710,15 @@ impl std::hash::Hash for MarkdownStyle {
             inline_code_scale,
             inline_code_weight,
             inline_code_pad,
+            inline_code_text,
+            inline_code_ring,
             code_block_pad,
             list_indent,
             list_gap,
             flow,
             list_body,
             marker_font,
+            bullet_dot,
             small_heading_ink,
             strong_weight,
             table_outline,
@@ -725,6 +768,7 @@ impl std::hash::Hash for MarkdownStyle {
         flow.map(|BlockFlow { gap, para, heading, code, list, quote, table, rule, media }|
             (f32_bits(gap), [para, heading, code, list, quote, table, rule, media].map(|m| m.map(f32_bits)))).hash(state);
         (list_body, marker_font, small_heading_ink).hash(state);
+        (inline_code_text, inline_code_ring.map(|(c, w)| (c, f32_bits(w))), bullet_dot.map(|b| b.map(f32_bits))).hash(state);
         [inline_code_scale, inline_code_weight, inline_code_pad, code_block_pad[0], code_block_pad[1], list_indent, list_gap, strong_weight, table_min_column]
             .map(f32_bits)
             .hash(state);
