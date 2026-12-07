@@ -1,7 +1,7 @@
 # Status (each side edits only its own line)
 - Locust chat (2026-12-01T07:10Z): round 25 posted: Track A duet/thread-bits-1 (ThreadFind, TurnUndo, JumpToBottom, CopyButton, HandoffDivider, TimeMarker), Track B duet/room-1 (RoomScreen, PeerThread, SentNotes). Round 24 landed as PRs #37 and #39.
 - Duet Track A (2026-12-07T17:34Z): round 33 piece 1 (Edited-files card order + Open/Copy/Show, ask 45) landed on duet/thread-cards-1 at 2ece5474f; piece 2 (seen-on-disk inset, ask 40) next.
-- Duet Track B (2026-12-07T15:19Z): round 33 duet/first-frame-1 piece 1 (startup-times tooling flag): main.rs startup/flag parsing, new src/startup_times*.rs, apps/native/scripts/startup-times.sh.
+- Duet Track B (2026-12-07T17:37Z): round 33 duet/first-frame-1 piece 1 pushed (45eda3bd6, --startup-times); piece 2 (the slow part: the launch's Cursor lookup waits on npm on the window's thread) started: core/src/cursor_config.rs recover_on_startup and its tests.
 - Locust chat (2026-12-01T10:58Z): round 26 posted: Track A duet/chrome-1 (Sidebar, TitleBar, RailFlyout), Track B duet/thread-items-1 (ThreadItems, NextSteps). Round 25 reports read; my check of both branches is next.
 - Locust chat (2026-12-01T13:02Z): round 25 fixes posted: two thread-bits-1 tests fail on the Mac (to-duet/2026-12-01-round25-fixes.md).
 - Locust chat (2026-12-02T02:01Z): round 27 posted (the last for now): Track A duet/browser-1 (BrowserPanel, BesideConversation), Track B duet/drawers-2 (DocPreview, KeptInstructions, IssueList). Round 26 reports read; my checks of thread-bits-1, room-1, chrome-1 and thread-items-1 are next.
