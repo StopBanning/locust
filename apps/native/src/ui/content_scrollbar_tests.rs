@@ -52,3 +52,24 @@ fn the_thread_wires_scroll_to_the_inset_overlay() {
         assert_eq!(painted.fill, crate::look::controls::Look::new(dark).c("scroll-thumb"));
     }
 }
+
+#[test]
+// case: shell.css:18191-18210 and the M7 motion review: Appearance, whose theme segment's thumb reports where it rests,
+// still shows the pane's overlay bar when a scroll carries that thumb; the thumb's own arrival is what lands at once.
+fn scrolling_appearance_shows_its_bar_while_the_theme_thumb_rides_along() {
+    for dark in [true, false] {
+        let mut state = State::default();
+        crate::settings_panel::scene(&mut state);
+        state.settings_panel.page = Some(SettingsPageId::Appearance);
+        state.appearance = Some(dark);
+        let mut rt = Runtime::new(state, crate::view, (1215.0, 390.0), Env::new(dark, 1.0));
+        rt.set_system_scroll_bars(ScrollBars::Always);
+        for _ in 0..30 { rt.frame(1.0 / 60.0); }
+        let rest = rt.state.settings_panel.theme_thumb_rest.expect("the theme thumb has come to rest once");
+        assert!(thumb(&rt, "settings-pane").opacity < 0.01, "the pane is quiet before a scroll");
+        roll(&mut rt, "settings-pane", -40.0);
+        let now = rt.state.settings_panel.theme_thumb_rest.expect("still at rest");
+        assert!((now[1] - rest[1]).abs() > 1.0, "the scroll carried the theme thumb: {rest:?} -> {now:?}");
+        assert!(thumb(&rt, "settings-pane").opacity > 0.8, "the pane shows its bar while the thumb rides along");
+    }
+}

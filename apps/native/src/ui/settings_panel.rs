@@ -1467,6 +1467,7 @@ fn theme_row(s: &State, l: &crate::look::controls::Look) -> El {
         THEME_TRACK,
         "Which theme Locust is drawn in",
         chosen,
+        rest,
         |s: &mut State, at| s.settings_panel.theme_thumb_rest = Some(at),
         choices,
     );

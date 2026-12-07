@@ -26,7 +26,7 @@ fn view(s: &S, _: &mut rune::Cx<S>) -> El {
     col()
         .padding(40.0)
         .gap(30.0)
-        .child(sliding_segmented(&l, "track", "Theme", SEGMENTS[s.chosen].0, |s: &mut S, at| s.rest = Some(at), choices))
+        .child(sliding_segmented(&l, "track", "Theme", SEGMENTS[s.chosen].0, s.rest, |s: &mut S, at| s.rest = Some(at), choices))
         .child(composer_box(&l).key("box").child(rune::text_input(&s.field, l.ty.body).key("field").w(300.0).on_edit(|s: &mut S| &mut s.field)))
         .child(
             head_glyph(&l, &crate::look::icons::ACTIVITY, "Activity".into(), "Activity".into(), false, false)
@@ -121,4 +121,26 @@ fn no_frame_is_asked_for_after_each_motion() {
     assert!(rt.frame(STEP), "the rim's fade out asks for frames");
     run(&mut rt, 0.3);
     assert!(!rt.frame(STEP), "and none once the rim is gone");
+}
+
+// case: shell.css:3630-3635 (`.lc-segmented > .lc-button.is-active` is raised itself) and the sliding thumb's own
+// promise (settings_components::sliding_segmented): the frame the thumb lands under the new choice, that segment is
+// raised itself at once, not fading its raised look in after the thumb has already arrived.
+#[test]
+fn the_new_choice_is_raised_in_the_frame_the_thumb_lands() {
+    let mut rt = window();
+    let raised = Look::new(true).c("segment-thumb");
+    click(&mut rt, "seg-light");
+    let (x, y) = centre(&rt, "away");
+    rt.pointer_move(x, y);
+    let target = info(&rt, "seg-light").rect;
+    let mut landed = false;
+    for _ in 0..60 {
+        rt.frame(STEP);
+        if (0..4).all(|k| (info(&rt, "track-thumb").rect[k] - target[k]).abs() < 0.01) { landed = true; break; }
+    }
+    assert!(landed, "the thumb lands under Light");
+    rt.frame(STEP);
+    rt.frame(STEP);
+    assert_eq!(info(&rt, "seg-light").fill, raised, "Light is raised itself two frames after the thumb lands");
 }

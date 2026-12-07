@@ -87,7 +87,8 @@ fn raised_over_thumb(l: &Look, e: El) -> El {
 /// (`look::motion::SEGMENT_THUMB_SLIDE_SECONDS`), where Electron's segments trade their raised look over the same time
 /// (Big Brother M10). `chosen` is the key of the chosen segment; build the segments with [`segmented_choice_on_thumb`]
 /// and the same `key` and `rest`. A thumb in the raised look under the segments follows the chosen one on that curve.
-/// It tells `on_rest` where it came to rest (window points), and that commit lands at once: the segment it rests
+/// It tells `on_rest` where it came to rest (window points; pass the last one as `rest`), and when that is a new
+/// place, that commit lands at once: the segment it rests
 /// under is raised itself again, as Electron's is, in the frame it arrives. While it travels the new choice is not
 /// raised ahead of it; the old one's look goes over Electron's `background` transition, the colour's own fade.
 pub(crate) fn sliding_segmented<S: 'static>(
@@ -95,6 +96,7 @@ pub(crate) fn sliding_segmented<S: 'static>(
     key: &str,
     label: &str,
     chosen: &str,
+    rest: Option<[f32; 4]>,
     on_rest: impl Fn(&mut S, [f32; 4]) + 'static,
     choices: impl IntoIterator<Item = El>,
 ) -> El {
@@ -105,7 +107,12 @@ pub(crate) fn sliding_segmented<S: 'static>(
             .transition(rune::Transition::none())
             .on_drawn_layout_tx(move |s: &mut S, at, tx| {
                 on_rest(s, at);
-                tx.instant();
+                // Only a new place lands at once. Its first rest changes nothing drawn (with no rest yet the chosen
+                // segment is raised already), and an instant commit lands everything else in that frame too: the
+                // first rest often falls in the frame of a first scroll, whose scroll-bar fade-in it would land.
+                if rest.is_some_and(|r| r != at) {
+                    tx.instant();
+                }
             })
             .a11y_hidden()
     });
