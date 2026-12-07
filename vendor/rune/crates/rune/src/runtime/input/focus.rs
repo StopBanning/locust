@@ -484,10 +484,21 @@ impl<S: 'static> Runtime<S> {
         }
         let Some(i) = self.active_modal() else { return };
         let path = self.nodes[i].path.clone();
-        if !self.modal_stack.iter().any(|(p, _)| p == &path) {
+        let within = |f: &str| f.strip_prefix(path.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+        let opening = !self.modal_stack.iter().any(|(p, _)| p == &path);
+        let focused = self.focused_index();
+        let allowed = focused.is_some_and(|j| self.allowed(j));
+        let focused_inside = focused.is_some_and(|j| within(&self.nodes[j].path));
+        // Honor a field the opening commit explicitly focused (including a portal).
+        // Otherwise prefer a control in the modal to a later paint layer with positive Tab order.
+        let requested = allowed && self.focus_before_commit != self.focused;
+        let prefer_own = opening && !focused_inside && !requested;
+        let order = if !allowed || prefer_own { self.tab_order() } else { Vec::new() };
+        let own = order.iter().copied().find(|&j| within(&self.nodes[j].path));
+        let inside = allowed && (!prefer_own || own.is_none());
+        if opening {
             // A field in the modal that asked for focus took it earlier in this commit; closing
             // returns to what had focus before.
-            let inside = self.focused_index().is_some_and(|j| self.allowed(j));
             let restore = if inside { self.focus_before_commit.clone() } else { self.focused.clone() };
             self.modal_stack.push((path.clone(), restore));
             // Cancel any gesture captured before the modal opened.
@@ -495,8 +506,8 @@ impl<S: 'static> Runtime<S> {
             self.secondary_capture = None;
             self.hovered = None;
         }
-        if !self.focused_index().is_some_and(|j| self.allowed(j)) {
-            let target = self.tab_order().first().map(|&j| self.nodes[j].path.clone()).unwrap_or(path);
+        if !inside {
+            let target = own.or_else(|| order.first().copied()).map(|j| self.nodes[j].path.clone()).unwrap_or(path);
             self.set_focus(Some(target), self.keyboard_focus);
         }
     }
