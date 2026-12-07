@@ -3749,7 +3749,7 @@ mod memory_proposal_tests {
     #[test]
     fn an_about_you_refusal_does_not_duplicate_itself_above_the_form() {
         let mut rt = render(Vec::new(), "auto");
-        rt.state.people_panel.note = field("Some context");
+        rt.update(|s, _| s.people_panel.note = field("Some context"));
         click_memory(&mut rt, "about-you-save");
         let words = texts(&rt);
         assert_eq!(words.iter().filter(|w| w.as_str() == "No native data folder").count(), 1);

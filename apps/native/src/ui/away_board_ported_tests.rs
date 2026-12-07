@@ -317,9 +317,14 @@ fn away_row_hover_paints_selected_without_leaving_a_frame_loop() {
     let hover = rule(".lc-away__row:hover,\n.lc-away__row:focus-visible");
     let ground = hover.split_once("background:").unwrap().1.split(';').next().unwrap().trim();
     let lit = info(&rt, "away-row-m3");
-    assert!(same(lit.fill, l.c(token(ground))));
+    let expected = l.c(token(ground)).premul(1.0);
+    let selected_ground = |r: [f32; 4]| {
+        rt.instances.iter().any(|i| i.rect.iter().zip(r).all(|(a,b)| (*a-b).abs() < 0.75)
+            && i.fill.iter().zip(expected).all(|(a,b)| (*a-b).abs() < 0.003))
+    };
+    assert!(selected_ground(lit.rect), "the selected wash is actually painted");
     assert_eq!(lit.rect, target.rect);
-    assert!(info(&rt, "away-row-m1").fill.a < 0.01);
+    assert!(!selected_ground(info(&rt, "away-row-m1").rect));
     assert!(!rt.frame(0.016), "the hover is at rest");
 }
 
