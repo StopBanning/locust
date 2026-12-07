@@ -509,6 +509,8 @@ pub(crate) struct ScrollEdges {
     pub(crate) anchor: bool,
     /// Space taken out of the inline box when this vertical viewport overflows.
     pub(crate) scrollbar_lane: f32,
+    /// Wheel deltas that overshoot a vertical end glide to it instead of cutting off.
+    pub(crate) wheel_soft_stop: bool,
 }
 
 /// The axes a scroll viewport moves on: `El::scroll` (vertical), `El::scroll_x`, `El::scroll_xy`.
@@ -1110,6 +1112,16 @@ impl El {
     /// menus, popups and segments wrap.
     pub fn focus_group(mut self) -> Self {
         self.focus.group = true;
+        self
+    }
+    /// Up and Down move between this list's marked items without collapsing their Tab stops.
+    pub fn arrow_list(mut self) -> Self {
+        self.focus.arrow_list = true;
+        self
+    }
+    /// A focusable member of the nearest arrow list; unmarked controls retain their own keys.
+    pub fn arrow_list_item(mut self) -> Self {
+        self.focus.arrow_item = true;
         self
     }
     pub fn focus_selected(mut self, selected: bool) -> Self {

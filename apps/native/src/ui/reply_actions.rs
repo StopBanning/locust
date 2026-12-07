@@ -1841,3 +1841,7 @@ mod document_view_port_tests;
 #[cfg(test)]
 #[path = "copy_button_port_tests.rs"]
 mod copy_button_port_tests;
+
+#[cfg(test)]
+#[path = "markdown_reply_selection_tests.rs"]
+mod markdown_reply_selection_tests;

@@ -194,6 +194,8 @@ impl ModelCatalogues {
 
 pub(super) struct State {
     pub(super) page: crate::pages::Page,
+    pub(super) page_visit: u64,
+    pub(super) drawn_page_visit: u64,
     pub(super) window_fallback: crate::window_fallback::Boundary,
     pub(super) scout: crate::scout_cards::Panel,
     pub(super) background_runs: crate::background_runs::Panel,
@@ -640,6 +642,8 @@ impl Default for State {
             window_fallback: Default::default(),
             engine: None,
             page: crate::pages::Page::Conversation,
+            page_visit: 0,
+            drawn_page_visit: 0,
             routines: crate::routines_panel::Panel::default(),
             people_panel: crate::people_panel::Panel::default(),
             missions: crate::missions_screen::Screen::default(),
