@@ -56,7 +56,7 @@ fn inline_math_stays_on_one_line_with_its_sentence_in_math_scene() {
         .expect("display math image");
 
     // Formula baseline aligns with the surrounding words' baseline within 1 px.
-    let (_, text_base) = body_text_metrics();
+    let (_, text_base) = body_text_metrics(type_::PROSE);
     let (_, math_base) =
         crate::math_tex::render_png_with_baseline("c_1 = y", false, true).expect("math baseline");
     let prose_baseline_y = before.rect[1] + text_base;
@@ -187,7 +187,7 @@ fn inline_math_paragraph_draws_bold_at_weight_600() {
     let Some(rune_kit::markdown::Block::Para(inl)) = parsed.first() else {
         panic!("expected para, got {parsed:?}");
     };
-    let spans = inline_markdown_spans(inl, &p);
+    let spans = inline_markdown_spans(inl, &p, type_::PROSE);
     let strong = spans
         .iter()
         .find(|sp| &inl.text[sp.start as usize..sp.end as usize] == "important coefficient")
@@ -221,7 +221,7 @@ fn inline_math_paragraph_styles_and_opens_links() {
     let Some(rune_kit::markdown::Block::Para(inl)) = parsed.first() else {
         panic!("expected para, got {parsed:?}");
     };
-    let spans = inline_markdown_spans(inl, &p);
+    let spans = inline_markdown_spans(inl, &p, type_::PROSE);
     let link_span = spans
         .iter()
         .find(|sp| &inl.text[sp.start as usize..sp.end as usize] == "src/main.rs:1-5")
