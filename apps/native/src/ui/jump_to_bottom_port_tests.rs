@@ -121,20 +121,25 @@ fn the_working_dots_brighten_and_fade_on_lcdots_cycle_each_a_fifth_of_a_second_b
     let period = seconds(words[1]);
     let delays = [0.0, seconds(&css(".lc-dots span:nth-child(2)", "animation-delay")), seconds(&css(".lc-dots span:nth-child(3)", "animation-delay"))];
     let stops = dots_keyframes();
+    // CSS animations do not apply any keyframe during a positive delay unless fill-mode includes backwards.
+    // Unlike the old linear sampler, the stylesheet explicitly asks for ease-in-out on *each* keyframe interval.
+    assert_eq!(words[2], "ease-in-out");
     let electron = |t: f32| {
+        if t < -1e-4 { return 1.0; }
+        let t = t.max(0.0);
         let t = t.rem_euclid(period) / period;
         let after = stops.iter().position(|s| s.0 >= t).unwrap();
         if after == 0 {
             return stops[0].1;
         }
         let (a, b) = (stops[after - 1], stops[after]);
-        a.1 + (b.1 - a.1) * (t - a.0) / (b.0 - a.0)
+        a.1 + (b.1 - a.1) * rune::Easing::EASE_IN_OUT.eval((t - a.0) / (b.0 - a.0))
     };
     let mut rt = drawn(true, false);
     let muted = crate::look::tokens(true).color("text-muted");
     let mut clock = 0.0_f32;
-    // The keyframes' turning points and a point between, per dot: a linear reading of Electron's stops.
-    for at in [0.0_f32, 0.24, 0.48, 0.6, 0.96, 1.1] {
+    // The keyframes' turning points and points between, per dot: the stylesheet's ease-in-out between stops.
+    for at in [0.0_f32, 0.12, 0.24, 0.48, 0.6, 0.96, 1.1] {
         while clock + 1e-4 < at {
             let step = (at - clock).min(1.0 / 60.0);
             rt.frame(f64::from(step));
