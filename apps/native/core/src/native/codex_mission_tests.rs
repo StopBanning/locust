@@ -2231,3 +2231,7 @@ mod first_send_checkpoint_tests;
 #[cfg(test)]
 #[path = "codex_plan_mode_tests.rs"]
 mod codex_plan_mode;
+
+#[cfg(test)]
+#[path = "opencode_plan_agent_tests.rs"]
+mod opencode_plan_agent;

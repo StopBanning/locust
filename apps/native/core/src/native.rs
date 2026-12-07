@@ -3520,8 +3520,10 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
         }
         told
     };
-    // Codex's own plan mode, with today's brief kept for a server that refuses it (round 32, Colin's ask 50).
-    let plan_fallback = (runtime_name == "codex" && mode == Mode::Plan && !typed_command).then(|| crate::briefing::told_to_plan(&runtime_prompt));
+    // Codex's own plan mode, with today's brief kept for a server that refuses it, and OpenCode's plan agent, with
+    // today's brief kept for OpenCode 2, which runs Locust's own agent instead (round 32, Colin's ask 50).
+    let plan_fallback = (matches!(runtime_name, "codex" | "opencode") && mode == Mode::Plan && !typed_command)
+        .then(|| crate::briefing::told_to_plan(&runtime_prompt));
     let id = new_id();
     // Best effort: a record that is not written costs the next turn a full brief, and nothing else.
     if let Some(record) = &brief_record
@@ -4603,7 +4605,7 @@ fn run_turn(
     }
     if runtime_name == "opencode" {
         let mut runtime = match OpenCode::spawn(&mut command) {
-            Ok(r) => r.with_cancel(flag.clone()).with_fork(fork).with_command(slash.clone()),
+            Ok(r) => r.with_cancel(flag.clone()).with_fork(fork).with_command(slash.clone()).with_plan_fallback(plan_fallback.clone()),
             Err(e) => {
                 record_failure(&mut writer, false, &e);
                 return finish(&mut writer, &mut registered, &channel, &mission_id);

@@ -176,7 +176,7 @@ pub fn plan_section() -> String {
 
 /// The runtimes Locust starts in their own plan mode, which are told nothing of planning (round 32, Colin's ask 50).
 pub fn runtime_has_own_plan_mode(runtime: &str) -> bool {
-    matches!(runtime, "claude" | "codex" | "antigravity")
+    matches!(runtime, "claude" | "codex" | "antigravity" | "opencode")
 }
 
 /// What a run on `runtime` in `mode` is told about planning, last: `plan_section` for a Plan run, whose sandbox refuses
@@ -253,7 +253,8 @@ pub fn runtime_asks_for_itself(runtime: &str, mode: crate::approval::Mode) -> bo
 }
 
 /// A brief as it would read without the runtime's own plan mode: taught the ask block, in its place before the file
-/// block, and told to plan, last (codex-mission.ts). For a Codex app server that refuses `collaborationMode`.
+/// block, and told to plan, last (codex-mission.ts). For a Codex app server that refuses `collaborationMode`, and for
+/// OpenCode 2, which runs Locust's own agent over ACP rather than OpenCode's plan agent.
 pub fn told_to_plan(brief: &str) -> String {
     let ask = ask_section();
     let asked = if brief.contains(&ask) {

@@ -524,6 +524,11 @@ impl Serve {
         if let Some(e) = &t.effort {
             body["variant"] = json!(validate_effort(e)?);
         }
+        // Plan is OpenCode's own `plan` agent (round 32, Colin's ask 50), named on the message as OpenCode's SDK names
+        // it (`SessionPromptData.body.agent`). Its permissions are the run's read-only ones (opencode_config).
+        if t.mode == Mode::Plan {
+            body["agent"] = json!("plan");
+        }
         self.prompted = true;
         let (api, receipt, path) = (api.clone(), self.receipt.clone(), format!("/session/{}/prompt_async", encoded(&self.session)));
         std::thread::spawn(move || {
