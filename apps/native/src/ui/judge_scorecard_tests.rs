@@ -64,8 +64,9 @@ fn follows(seen: &[&str], run: &[&str]) -> bool {
     seen.windows(run.len()).any(|w| w == run)
 }
 fn green(seen: &[(String, Option<rune::Color>)], word: &str) -> bool {
-    let p = Palette::new(true);
-    seen.iter().any(|(t, c)| t == word && *c == Some(p.green))
+    // CompareView's sole-best rule reads shell.css:14708–14709, not the older status palette.
+    let green = crate::look::controls::Look::new(true).c("green-text");
+    seen.iter().any(|(t, c)| t == word && *c == Some(green))
 }
 
 /// The compare screen of a judged comparison, as the window draws it: the judge's answer carries its scorecard.
