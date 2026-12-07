@@ -1,5 +1,14 @@
 use super::*;
 
+// The build that ships has no test tooling and no core test hooks (round 32). `cargo test` turns on locust-core's
+// `test-hooks` for every binary of the run (the dev-dependency in Cargo.toml), so a run without the tooling would
+// build a window that looks like the product but carries test hooks; it is refused here instead.
+#[cfg(not(any(test, feature = "tooling")))]
+const _: () = assert!(
+    !locust_core::build_info::TEST_HOOKS,
+    "this window would have core's test hooks without its test tooling: build tests with --features locust-native/tooling"
+);
+
 pub(super) fn team_scene(s: &mut State) {
     s.demo = true;
     s.appearance = Some(true);

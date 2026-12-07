@@ -86,7 +86,7 @@ def _take_a_slot():
 
 def _with_tooling(args):
     """A test run builds the window with its test tooling (the `tooling` feature, round 32): the window does not compile
-    as a test build without it (main.rs). Added to `test` and `nextest run` when they build the window (no `-p`, or
+    as a test build without it (src/ui/scenes.rs refuses core's test hooks without the tooling). Added to `test` and `nextest run` when they build the window (no `-p`, or
     `-p locust-native`, or `--workspace`) and choose no features themselves."""
     if not (args[:2] == ["nextest", "run"] or args[:1] == ["test"]):
         return args
