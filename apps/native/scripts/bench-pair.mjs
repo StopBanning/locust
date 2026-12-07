@@ -199,7 +199,9 @@ const enginePids = () => {
 // Room to spare: a sample under build load can take well over its second, and a window that quit mid-measure dropped
 // out of the sum (27 Nov: negative CPU and one process in 8 of 21 runs). The window is closed once measured.
 const child = spawn(BINARY, ['--bench', frame, '--bench-seconds', String(WARM + SECONDS + 120), '--bench-conversation', CONVERSATION], {
-  env: { ...process.env, HOME: home, LOCUST_NATIVE_DATA: nativeData },
+  // A copy on its own data reads Electron's only from LOCUST_ELECTRON_DATA (else <native data>/electron), never HOME's
+  // usual folder (core/src/store.rs `local_folders`, 29 Nov): without it the seeded conversation is never listed.
+  env: { ...process.env, HOME: home, LOCUST_NATIVE_DATA: nativeData, LOCUST_ELECTRON_DATA: electronData },
   stdio: 'ignore'
 })
 const exited = new Promise((done) => child.once('exit', done))
