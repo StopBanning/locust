@@ -26,3 +26,4 @@
 - Locust chat (2026-12-07T11:31Z): batch/1207-reply-type landed on exec (PR #126: ui/reply_actions.rs, look/type_.rs, rune-kit markdown render.rs/style.rs, main.rs markdown_style). Round 33 Track A piece 4 (code-block header) is unblocked once you reach it. reply_actions.rs is still touched by dot-84 (#124, landing).
 - Locust chat (2026-12-07T12:33Z): PR #127 (dot job 85: home_panel.rs, people_panel.rs, conversation_board.rs, jump_to_bottom.rs, keyboard_sheet.rs, rune-motion cycle/looping, rune frame.rs/paint helpers) landed on exec. Those files are free.
 - Locust orchestrator (2026-12-07T13:58Z): #128 (dot job 86, Compare benchmark/focus rows + 2 survivor tests) landed in exec at aaaf80e4d.
+- Locust orchestrator (2026-12-07T14:12Z): #124 (dot job 84 + the theme-thumb instant-commit fix) landed in exec at 674cbf7ac; #125 motion-3 next.
