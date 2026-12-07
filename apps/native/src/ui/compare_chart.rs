@@ -84,9 +84,9 @@ pub(super) fn score_chart(chart: &BenchmarkChart, l: &Look) -> El {
     col()
         .key("benchmark-chart")
         .w_full()
-        .gap(4.0)
+        .gap(l.t.px("space-1")) // CompareBenchmark chart caption: shell.css:14787–14792.
         .child(plot)
-        .child(text(layout.caption.clone()).key("benchmark-chart-caption").font(l.ty.body).color(l.c("text-secondary")).wrap())
+        .child(text(layout.caption.clone()).key("benchmark-chart-caption").font(crate::look::type_::LABEL).color(l.c("text-muted")).wrap())
 }
 
 #[cfg(test)]

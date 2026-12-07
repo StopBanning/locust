@@ -365,3 +365,6 @@ pub(crate) const BUDDY_GLASS_PANEL_CORNER: f32 = 18.0;
 pub(crate) const BUDDY_STATE_DOT: f32 = 8.0;
 pub(crate) const BUDDY_SETUP_ROW_CORNER: f32 = 8.0;
 pub(crate) const BUDDY_PLAIN_BUTTON_CORNER: f32 = 8.0;
+
+/// CompareBenchmark run pills: Electron shell.css:14844–14856 at 3f8b2e0b2.
+pub const BENCHMARK_RUN_PILL: f32 = 999.0;

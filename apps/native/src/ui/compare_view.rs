@@ -1,15 +1,18 @@
 //! COMPARE & BLIND, AND THE JUDGES (Electron `CompareView.tsx` + `main/index.ts` compare handlers).
 
+#[path = "compare_benchmark.rs"]
+mod compare_benchmark;
+
 use super::*;
 use locust_core::benchmark::{
     BenchmarkAnswer, BenchmarkCheck, BenchmarkEntry, BenchmarkRow, BenchmarkRunInput,
-    RunCost, benchmark_chart, benchmark_note, benchmark_rows, cost_cell, cost_line, step_words,
+    RunCost, benchmark_rows, cost_line,
 };
 use locust_core::compare::{
     ChangesIn, Compare, CompareRoute, CompareSlotId, CreateCompareInput, JudgePanelMember,
     MAX_COMPARE_SLOTS, MIN_COMPARE_SLOTS, RerunProgress, blind_name, changes_line,
     compare_refusal_of, compare_route_name, compare_slot_key, has_column_instructions, judge_pick_of,
-    newest_judge_mission_ids, rerun_refusal_of, shuffled_columns,
+    newest_judge_mission_ids, shuffled_columns,
 };
 use locust_core::compare_copies::{
     bring_in_compare_worktree, bring_in_copy, compare_root, compare_worktree_changes, copy_diff, copy_line_changes,
@@ -162,6 +165,8 @@ pub(super) struct CompareState {
     pub(super) tune_note_error: Option<String>,
     pub(super) tune_combine_mission_id: Option<String>,
     pub(super) tune_combine_compare_id: Option<String>,
+    benchmark_problem: Option<(String, String)>,
+    benchmark_using: Option<compare_benchmark::SettingModel>,
     pub(super) tune_combine_instructions: Option<String>,
     pub(super) tune_combine_note: Option<String>,
     pub(super) tune_combine_error: Option<String>,
@@ -1856,21 +1861,17 @@ fn ensure_reruns(s: &mut State) -> Option<Arc<CompareReruns>> {
 pub(super) fn start_benchmark_rerun(s: &mut State, times: usize) {
     let Some(cmp_id) = s.compare.active_id.clone() else { return };
     if active_folder(s).is_none() {
-        s.compare.problem = Some("No conversation folder.".into());
+        s.compare.benchmark_problem = Some((cmp_id, "No conversation folder.".into()));
         return;
     }
     let Some(runner) = ensure_reruns(s) else { return };
     match runner.start(&cmp_id, times, false) {
-        Ok(_) => {
-            s.compare.problem = None;
-            reload_compares(s);
-        }
-        Err(why) => {
-            s.compare.problem = Some(why);
-        }
+        Ok(_) => reload_compares(s),
+        Err(why) => s.compare.benchmark_problem = Some((cmp_id, why)),
     }
 }
 
+    s.compare.benchmark_problem = None;
 pub(super) fn stop_benchmark_rerun(s: &mut State) {
     let Some(cmp_id) = s.compare.active_id.as_deref() else { return };
     if let Some(runner) = &s.compare.reruns {
@@ -1878,26 +1879,9 @@ pub(super) fn stop_benchmark_rerun(s: &mut State) {
     }
 }
 
-pub(super) fn use_model_for_teammate(s: &mut State, runtime: &str, model: &str) {
-    let Some(cmp_id) = s.compare.active_id.as_deref() else { return };
-    let Some(tm_id) = s
-        .compare
-        .compares
-        .iter()
-        .find(|c| c.compare_id == cmp_id)
-        .and_then(|c| c.teammate_id.clone())
-    else {
-        return;
-    };
-    if let Some(tm) = s.teammates.iter_mut().find(|t| t.id == tm_id) {
-        tm.runtime = Some(runtime.to_owned());
-        tm.model = Some(model.to_owned());
-    }
-}
-
 pub(super) fn poll(s: &mut State) -> bool {
     let Some(store) = s.data.clone() else { return false };
-    let mut changed = false;
+    let mut changed = compare_benchmark::poll_use_model(s);
     if !s.compare.loaded || s.compare.rerun_dirty.swap(false, Ordering::AcqRel) {
         reload_compares(s);
         changed = true;
@@ -2143,6 +2127,10 @@ pub(super) fn benchmark_runs_for(s: &State, origin: &Compare) -> Vec<BenchmarkRu
                     weighted(parse_scorecard(&first_text, &slot_strs, &points), &weights)
                 } else {
                     let mut cards: Vec<Option<Scorecard>> = Vec::new();
+                // App.tsx:5371–5372 uses no scorecard until all judges have finished.
+                if newest_judge_mission_ids(Some(j)).iter().any(|id| s.compare.snapshots.get(id).is_some_and(|sn| sn.running)) {
+                    return None;
+                }
                     let mut all_ids: Vec<Option<&str>> = vec![j.mission_ids.last().map(String::as_str)];
                     for m in &j.panel {
                         all_ids.push(Some(m.mission_id.as_str()));
@@ -2166,7 +2154,12 @@ pub(super) fn benchmark_runs_for(s: &State, origin: &Compare) -> Vec<BenchmarkRu
                 .iter()
                 .map(|col| {
                     let snap = col.mission_ids.last().and_then(|id| s.compare.snapshots.get(id));
-                    let answered = snap.is_some_and(|sn| !sn.running && !sn.failed);
+                    // App.tsx:5387 and :5593–5613: completed answers only; a stopped turn
+                    // is not an answer even when its transcript contains some words.
+                    let answered = snap.is_some_and(|sn| {
+                        !sn.running && !sn.failed && !sn.interrupted
+                            && !matches!(sn.run_end, Some(ledger::RunEnd::Cancelled))
+                    }) && !col.mission_ids.iter().any(|id| s.compare.snapshots.get(id).is_some_and(|sn| sn.running));
                     let (met, of) = scorecard
                         .as_ref()
                         .map(|sc| {
@@ -3098,6 +3091,10 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
     let folder_command = folder_check_command(s);
     let judge_check_note = check_note(in_copies, &check_said, folder_command.as_deref());
 
+    // App.tsx:5355–5358: a benchmark belongs to its scored origin, not to an unjudged comparison.
+    let benchmark_ready = cmp.rerun_of.is_none() && cmp.judge.is_some()
+        && (!cmp.reruns.is_empty()
+            || judge_view.as_ref().is_some_and(|(_, running, card, ..)| !*running && card.is_some()));
     // Judge's view & Scorecard
     if let Some((judge_title, any_running, scorecard_opt, _pick, prose, is_single, panel_names, silent_names, words_of)) = judge_view {
         let mut jbox = col()
@@ -3336,7 +3333,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         scroll_body = scroll_body.child(follow_box);
     }
 
-    if cmp.rerun_of.is_none() {
+    if benchmark_ready {
         scroll_body = scroll_body.child(render_benchmark_section(s, cmp, p, &l));
     }
 
@@ -3506,270 +3503,8 @@ pub(super) fn check_passed_cell(r: &BenchmarkRow, p: &Palette) -> (String, rune:
     }
 }
 
-fn render_benchmark_section(
-    s: &State,
-    origin: &Compare,
-    p: &Palette,
-    l: &crate::look::controls::Look,
-) -> El {
-    let prog = s
-        .compare
-        .rerun_progress
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .find(|pr| pr.origin_id == origin.compare_id)
-        .cloned();
-    let refusal = rerun_refusal_of(origin);
-    let three_judges = origin.judge.as_ref().is_some_and(|j| !j.panel.is_empty());
-    let setups = has_column_instructions(origin);
-    let same_start = origin
-        .base
-        .as_deref()
-        .map(|b| format!(", from commit {}", &b[..b.len().min(7)]))
-        .unwrap_or_default();
-
-    let runs_input = benchmark_runs_for(s, origin);
-    let rows: Vec<BenchmarkRow> = benchmark_rows(&runs_input);
-    let reran = runs_input.len() > 1;
-
-    let actions = if let Some(why) = refusal {
-        text(why).font(l.ty.label).color(p.muted).wrap()
-    } else if let Some(pr) = &prog {
-        row()
-            .gap(8.0)
-            .center_y()
-            // CompareBenchmark.tsx: `<WorkingSpark />` before the step's words.
-            .child(crate::working_spark::working_spark(l, "benchmark-progress-spark"))
-            .child(
-                text(step_words(pr, three_judges))
-                    .font(l.ty.body)
-                    .color(p.text),
-            )
-            .child(
-                crate::look::controls::button(
-                    l,
-                    "Stop",
-                    crate::look::controls::Tone::Neutral,
-                    false,
-                )
-                .key("benchmark-stop")
-                .on_press(|s: &mut State| stop_benchmark_rerun(s)),
-            )
-    } else {
-        row()
-            .gap(8.0)
-            .center_y()
-            .child(
-                crate::look::controls::button(
-                    l,
-                    "Run 3 more times",
-                    if reran {
-                        crate::look::controls::Tone::Neutral
-                    } else {
-                        crate::look::controls::Tone::Active
-                    },
-                    false,
-                )
-                .key("benchmark-run-3")
-                .on_press(|s: &mut State| start_benchmark_rerun(s, 3)),
-            )
-            .child(
-                crate::look::controls::button(
-                    l,
-                    "Run once more",
-                    crate::look::controls::Tone::Neutral,
-                    false,
-                )
-                .key("benchmark-run-1")
-                .on_press(|s: &mut State| start_benchmark_rerun(s, 1)),
-            )
-    };
-
-    let mut box_col = col()
-        .key("compare-benchmark")
-        .w_full()
-        .padding(14.0)
-        .gap(10.0)
-        .radius(crate::look::shape::COMPARE_VIEW_RENDER_BENCHMARK_SECTION_COMPARE_BENCHMARK)
-        .fill(p.raised)
-        .border(1.0, p.hairline);
-
-    if !reran {
-        let lead = if setups {
-            format!(
-                "One run can be luck. Run the three setups again and keep the one whose scores hold: the same model and the same question{same_start}, each setup with its own instructions, scored by {} on the same points.",
-                if three_judges { "the same three judges" } else { "the same judge" }
-            )
-        } else {
-            format!(
-                "One run can be luck. Run this comparison again and see whether the scores hold: the same models, the same question{same_start}, scored by {} on the same points.",
-                if three_judges { "the same three judges" } else { "the same judge" }
-            )
-        };
-        return box_col
-            .child(text("YOUR BENCHMARK").font(l.ty.label).color(p.muted))
-            .child(text(lead).font(l.ty.body).color(p.text).wrap())
-            .child(actions);
-    }
-
-    box_col = box_col.child(
-        row()
-            .w_full()
-            .gap(8.0)
-            .center_y()
-            .child(
-                text(format!("YOUR BENCHMARK · {} RUNS", runs_input.len()))
-                    .font(l.ty.label)
-                    .color(p.muted)
-                    .grow(1.0),
-            )
-            .child(actions),
-    );
-
-    let best = rows.iter().filter_map(|r| r.score).max();
-    let alone = best.is_some_and(|b| rows.iter().filter(|r| r.score == Some(b)).count() == 1);
-    let checked = rows.iter().any(|r| r.checked > 0);
-    let tm = origin
-        .teammate_id
-        .as_deref()
-        .and_then(|id| s.teammates.iter().find(|t| t.id == id));
-    let tm_key = tm.and_then(|t| Some(format!("{}:{}", t.runtime.as_deref()?, t.model.as_deref()?)));
-
-    let mut table = col()
-        .key("benchmark-table")
-        .w_full()
-        .gap(6.0)
-        .padding(10.0)
-        .radius(crate::look::shape::COMPARE_VIEW_RENDER_BENCHMARK_SECTION_BENCHMARK_TABLE)
-        .fill(p.bg)
-        .border(1.0, p.hairline);
-
-    let mut hdr = row()
-        .w_full()
-        .gap(8.0)
-        .pb(4.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], p.hairline)
-        .child(
-            text(if setups { "Setup" } else { "Model" })
-                .font(l.ty.label)
-                .color(p.muted)
-                .grow(2.0),
-        )
-        .child(text("Score").font(l.ty.label).color(p.muted).grow(1.0))
-        .child(text("Met every point").font(l.ty.label).color(p.muted).grow(1.0));
-    if checked {
-        hdr = hdr.child(text("Check passed").font(l.ty.label).color(p.muted).grow(1.0));
-    }
-    hdr = hdr
-        .child(text("Time a task").font(l.ty.label).color(p.muted).grow(1.0))
-        .child(text("Cost a task").font(l.ty.label).color(p.muted).grow(1.0));
-    if tm.is_some() {
-        hdr = hdr.child(text("").grow(1.0));
-    }
-    table = table.child(hdr);
-
-    for r in &rows {
-        let is_best = alone && best.is_some() && r.score == best;
-        let score_txt = r
-            .score
-            .map_or_else(|| "not scored".to_owned(), |v| v.to_string());
-        let every_txt = if r.scored == 0 {
-            "—".to_owned()
-        } else {
-            format!("{} of {}", r.every_point, r.scored)
-        };
-        let time_txt = r
-            .span_ms
-            .map_or_else(|| "—".to_owned(), ledger::duration_text);
-        let cost_txt = cost_cell(r.cost.as_ref(), &r.model);
-        let mut tr = row()
-            .key(format!("benchmark-row-{}", r.key))
-            .w_full()
-            .gap(8.0)
-            .center_y()
-            .child(text(r.name.clone()).font(l.ty.body).color(p.text).grow(2.0))
-            .child(
-                text(score_txt)
-                    .font(l.ty.body)
-                    .color(if is_best { p.green } else { p.text })
-                    .grow(1.0),
-            )
-            .child(text(every_txt).font(l.ty.body).color(p.text).grow(1.0));
-        if checked {
-            let (chk_txt, tone) = check_passed_cell(r, p);
-            tr = tr.child(text(chk_txt).font(l.ty.body).color(tone).grow(1.0));
-        }
-        tr = tr
-            .child(text(time_txt).font(l.ty.body).color(p.text).grow(1.0))
-            .child(text(cost_txt).font(l.ty.body).color(p.text).grow(1.0));
-        if !setups && let Some(t) = tm {
-            if tm_key.as_deref() == Some(r.key.as_str()) {
-                tr = tr.child(
-                    text(format!("{}'s model", t.name))
-                        .font(l.ty.label)
-                        .color(p.muted)
-                        .grow(1.0),
-                );
-            } else {
-                let rt = r.runtime.clone();
-                let mdl = r.model.clone();
-                tr = tr.child(
-                    crate::look::controls::button(
-                        l,
-                        &format!("Use for {}", t.name),
-                        crate::look::controls::Tone::Neutral,
-                        false,
-                    )
-                    .key(format!("benchmark-use-{}", r.key))
-                    .on_press(move |s: &mut State| use_model_for_teammate(s, &rt, &mdl)),
-                );
-            }
-        }
-        table = table.child(tr);
-    }
-    box_col = box_col.child(table);
-    let scored_runs = runs_input.iter().filter(|r| r.answers.iter().any(|a| a.of.is_some())).count();
-    box_col = box_col.child(
-        text(if setups {
-            "Each run asks the same model the same question under each setup’s instructions. ".to_owned()
-                + &benchmark_note(scored_runs, checked)
-        } else {
-            benchmark_note(scored_runs, checked)
-        })
-            .key("benchmark-note")
-            .font(l.ty.label)
-            .color(p.muted)
-            .wrap(),
-    );
-
-    // SCORE AGAINST COST A TASK (0.763): Electron's ScoreChart, its labels a line apart with a leader to each one moved.
-    if let Some(chart) = benchmark_chart(&rows) {
-        box_col = box_col.child(crate::compare_chart::score_chart(&chart, l));
-    }
-
-    let mut chips = row().w_full().gap(6.0).wrap();
-    for (idx, run) in runs_input.iter().enumerate() {
-        let cid = run.compare_id.clone();
-        let lbl = if idx == 0 {
-            "Run 1 · this one".to_owned()
-        } else {
-            format!("Run {}", idx + 1)
-        };
-        chips = chips.child(
-            crate::look::controls::button(
-                l,
-                &lbl,
-                crate::look::controls::Tone::Neutral,
-                false,
-            )
-            .key(format!("benchmark-open-run-{cid}"))
-            .on_press(move |s: &mut State| {
-                s.compare.active_id = Some(cid.clone());
-            }),
-        );
-    }
-    box_col.child(chips)
+fn render_benchmark_section(s: &State, origin: &Compare, p: &Palette, l: &crate::look::controls::Look) -> El {
+    compare_benchmark::section(s, origin, p, l)
 }
 
 // ---- Kept tune strip (KeptInstructions.tsx) -------------------------------------------------------------------------
