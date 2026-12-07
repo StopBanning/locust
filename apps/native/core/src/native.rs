@@ -3520,6 +3520,8 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
         }
         told
     };
+    // Codex's own plan mode, with today's brief kept for a server that refuses it (round 32, Colin's ask 50).
+    let plan_fallback = (runtime_name == "codex" && mode == Mode::Plan && !typed_command).then(|| crate::briefing::told_to_plan(&runtime_prompt));
     let id = new_id();
     // Best effort: a record that is not written costs the next turn a full brief, and nothing else.
     if let Some(record) = &brief_record
@@ -4057,6 +4059,7 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
                 sealed,
                 codex_home,
                 slash_command,
+                plan_fallback,
             );
             drop(first_setup);
             cursor_guard.end();
@@ -4466,6 +4469,7 @@ pub fn run_once(teammate: &Teammate, folder: &Path, prompt: &str) -> Result<Stri
         false,
         codex_home,
         None,
+        None,
     );
     done.store(true, Ordering::Relaxed);
     if flag.load(Ordering::Relaxed) {
@@ -4562,6 +4566,7 @@ fn run_turn(
     sealed: bool,
     codex_home: Option<PathBuf>,
     slash: Option<String>,
+    plan_fallback: Option<String>,
 ) {
     let mut registered = Some(registered);
     let mission_id = turn.mission_id.clone();
@@ -4822,7 +4827,8 @@ fn run_turn(
             .with_thread_config(guard)
             .with_fork(fork)
             .with_sealed(sealed)
-            .with_command(slash.clone()),
+            .with_command(slash.clone())
+            .with_plan_fallback(plan_fallback),
         Err(e) => {
             record_failure(&mut writer, false, &e);
             return finish(&mut writer, &mut registered, &channel, &mission_id);

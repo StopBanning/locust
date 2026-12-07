@@ -37,6 +37,7 @@ fn a_claude_turn_stopped_before_its_launch_is_never_started_and_is_recorded_as_s
         false,
         None,
         None,
+        None,
     );
     std::thread::sleep(Duration::from_millis(300));
     assert!(!mark.exists(), "a stopped turn's Claude was launched");

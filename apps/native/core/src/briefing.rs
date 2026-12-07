@@ -176,7 +176,7 @@ pub fn plan_section() -> String {
 
 /// The runtimes Locust starts in their own plan mode, which are told nothing of planning (round 32, Colin's ask 50).
 pub fn runtime_has_own_plan_mode(runtime: &str) -> bool {
-    matches!(runtime, "claude")
+    matches!(runtime, "claude" | "codex")
 }
 
 /// What a run on `runtime` in `mode` is told about planning, last: `plan_section` for a Plan run, whose sandbox refuses
@@ -246,9 +246,26 @@ pub fn inbound_section(messages: &[Message], remaining: usize, roster: &[PeerEnt
 }
 
 /// Whether a run on `runtime` in `mode` asks the person with its own tool, so it is not taught the ask block (round 32,
-/// Colin's ask 50): Claude Code's AskUserQuestion wherever the bridge answers it, which is every mode but Auto.
+/// Colin's ask 50): Claude Code's AskUserQuestion wherever the bridge answers it, which is every mode but Auto, and
+/// Codex's `item/tool/requestUserInput` in its own plan mode.
 pub fn runtime_asks_for_itself(runtime: &str, mode: crate::approval::Mode) -> bool {
-    runtime == "claude" && mode != crate::approval::Mode::Auto
+    (runtime == "claude" && mode != crate::approval::Mode::Auto) || (runtime == "codex" && mode == crate::approval::Mode::Plan)
+}
+
+/// A brief as it would read without the runtime's own plan mode: taught the ask block, in its place before the file
+/// block, and told to plan, last (codex-mission.ts). For a Codex app server that refuses `collaborationMode`.
+pub fn told_to_plan(brief: &str) -> String {
+    let ask = ask_section();
+    let asked = if brief.contains(&ask) {
+        brief.to_owned()
+    } else {
+        let files = files_section();
+        match brief.find(&files) {
+            Some(at) => format!("{}{ask}{SECTION_GAP}{}", &brief[..at], &brief[at..]),
+            None => format!("{brief}{SECTION_GAP}{ask}"),
+        }
+    };
+    format!("{asked}{SECTION_GAP}{}", plan_section())
 }
 
 /// What goes after the workspace and memory sections for a run on `runtime`: the todo ask when the person keeps it on

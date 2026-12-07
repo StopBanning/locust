@@ -2223,3 +2223,7 @@ fn a_file_the_runtime_named_but_the_host_could_not_read_is_still_said_to_have_ch
 
 #[path = "first_send_checkpoint_tests.rs"]
 mod first_send_checkpoint_tests;
+
+#[cfg(test)]
+#[path = "codex_plan_mode_tests.rs"]
+mod codex_plan_mode;
