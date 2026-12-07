@@ -336,6 +336,55 @@ fn claude_file_patch(result: &Value) -> Option<Value> {
     super::cursor_events::tool_patch_from(&unified)
 }
 
+/// One task of Claude Code's to-do list.
+#[derive(Debug, Clone)]
+struct ClaudeTask {
+    id: String,
+    subject: String,
+    status: String,
+}
+
+/// Claude Code's own plan and to-do tools, whose calls are the turn's steps (round 32, Colin's ask 50).
+fn is_own_step_tool(name: &str) -> bool {
+    matches!(name, "ExitPlanMode" | "TaskCreate" | "TaskUpdate")
+}
+
+/// The steps of a plan Claude Code wrote for ExitPlanMode: its numbered items, else its top-level bullets, else each
+/// line that is not a heading. Markers are taken off; the words are kept as written.
+pub fn plan_steps(plan: &str) -> Vec<String> {
+    let indent = |l: &str| l.len() - l.trim_start().len();
+    let numbered = |l: &str| -> Option<String> {
+        if indent(l) > 3 {
+            return None;
+        }
+        let t = l.trim_start();
+        let digits = t.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 || digits > 3 {
+            return None;
+        }
+        let rest = &t[digits..];
+        let rest = rest.strip_prefix('.').or_else(|| rest.strip_prefix(')'))?;
+        rest.starts_with(' ').then(|| rest.trim().to_owned())
+    };
+    let bullet = |l: &str| -> Option<String> {
+        if indent(l) > 1 {
+            return None;
+        }
+        let t = l.trim_start();
+        ["- ", "* ", "+ "].iter().find_map(|m| t.strip_prefix(m)).map(|r| r.trim().to_owned())
+    };
+    let pick = |f: &dyn Fn(&str) -> Option<String>| plan.lines().filter_map(f).filter(|s| !s.is_empty()).take(100).collect::<Vec<_>>();
+    let steps = pick(&numbered);
+    if !steps.is_empty() {
+        return steps;
+    }
+    let steps = pick(&bullet);
+    if !steps.is_empty() {
+        return steps;
+    }
+    plan.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).take(100).map(str::to_owned).collect()
+}
+
 #[derive(Default)]
 pub struct ClaudeNormalizer {
     pub thread: Option<String>,
@@ -372,6 +421,16 @@ pub struct ClaudeNormalizer {
     /// command, for the result's denials to say as the guard's, not the mode's.
     guarded_calls: HashMap<String, String>,
     guarded_commands: HashMap<String, String>,
+    /// Calls of Claude Code's own plan and to-do tools (ExitPlanMode, TaskCreate, TaskUpdate), by id: they are the
+    /// turn's steps, never tool rows, so their results close nothing (round 32, Colin's ask 50).
+    own_step_calls: HashMap<String, String>,
+    own_steps_shown: HashSet<String>,
+    /// Claude Code's to-do list as TaskCreate / TaskUpdate keep it, in the order the tasks were made.
+    tasks: Vec<ClaudeTask>,
+    /// The next number Claude Code gives a task, and which task each TaskCreate call made, so the number its result
+    /// names is the one an update uses.
+    next_task: usize,
+    task_made_by: HashMap<String, usize>,
     /// The teammate's latest model call: its message id, prompt tokens and output tokens (claude-events.ts lastCall),
     /// so the run can say how full the conversation is.
     last_call: Option<(Option<String>, f64, f64)>,
@@ -421,6 +480,78 @@ fn output_tokens_of(usage: &Value) -> Option<f64> {
 }
 
 impl ClaudeNormalizer {
+    /// Claude Code's own plan and to-do calls in a complete message, as `plan.updated` (Codex's `turn/plan/updated`):
+    /// ExitPlanMode's plan as its steps, TaskCreate / TaskUpdate as the to-do list they keep. Each call once.
+    fn own_steps(&mut self, content: &[Value], evidence: &Value) -> Vec<Event> {
+        let mut out = Vec::new();
+        for block in content {
+            let name = s(block, "name");
+            if s(block, "type") != "tool_use" || !is_own_step_tool(name) {
+                continue;
+            }
+            let item_id = identity(block, "id");
+            if item_id.is_empty() || !self.own_steps_shown.insert(item_id.clone()) {
+                continue;
+            }
+            self.own_step_calls.insert(item_id.clone(), name.to_owned());
+            let input = &block["input"];
+            let plan: Vec<Value> = match name {
+                "ExitPlanMode" => plan_steps(s(input, "plan")).iter().map(|step| json!({"step": text(step, 16384), "status": "pending"})).collect(),
+                _ => {
+                    if name == "TaskCreate" {
+                        let subject = s(input, "subject").trim();
+                        if subject.is_empty() {
+                            continue;
+                        }
+                        self.next_task = self.next_task.max(1);
+                        self.tasks.push(ClaudeTask { id: self.next_task.to_string(), subject: subject.to_owned(), status: "pending".into() });
+                        self.task_made_by.insert(item_id.clone(), self.tasks.len() - 1);
+                        self.next_task += 1;
+                    } else {
+                        let id = match &input["taskId"] {
+                            Value::String(id) => id.trim().to_owned(),
+                            Value::Number(n) => n.to_string(),
+                            _ => continue,
+                        };
+                        let Some(at) = self.tasks.iter().position(|t| t.id == id) else { continue };
+                        match s(input, "status") {
+                            "deleted" => {
+                                self.tasks.remove(at);
+                                self.task_made_by.retain(|_, i| *i != at);
+                                self.task_made_by.values_mut().for_each(|i| if *i > at { *i -= 1 });
+                            }
+                            "" => {}
+                            status => self.tasks[at].status = status.to_owned(),
+                        }
+                        if let Some(task) = self.tasks.get_mut(at).filter(|_| s(input, "status") != "deleted")
+                            && !s(input, "subject").trim().is_empty()
+                        {
+                            task.subject = s(input, "subject").trim().to_owned();
+                        }
+                    }
+                    self.tasks.iter().take(100).map(|t| json!({"step": text(&t.subject, 16384), "status": text(&t.status, 512)})).collect()
+                }
+            };
+            if name == "ExitPlanMode" && plan.is_empty() {
+                continue;
+            }
+            out.push(self.event("plan.updated", json!({"itemId": item_id, "plan": plan, "final": false, "evidence": evidence})));
+        }
+        out
+    }
+
+    /// The number Claude Code gave the task a TaskCreate call made, from its result ("Task #N created successfully").
+    fn number_task(&mut self, call: &str, said: &str) {
+        let Some(&at) = self.task_made_by.get(call) else { return };
+        let number = said.split('#').nth(1).map(|rest| rest.chars().take_while(char::is_ascii_digit).collect::<String>());
+        if let Some(n) = number.and_then(|n| n.parse::<usize>().ok())
+            && let Some(task) = self.tasks.get_mut(at)
+        {
+            task.id = n.to_string();
+            self.next_task = self.next_task.max(n + 1);
+        }
+    }
+
     /// The commands Claude Code announced since this was last asked, for the host's `/` menu.
     pub fn take_commands(&mut self) -> Option<Vec<crate::runtime_commands::CommandInfo>> {
         self.learned_commands.take()
@@ -861,6 +992,10 @@ impl ClaudeNormalizer {
                         let n = identity(block, "name");
                         if n.is_empty() { "tool".into() } else { n }
                     };
+                    if !from_subagent(parsed) && is_own_step_tool(&name) {
+                        self.own_step_calls.insert(item_id, name);
+                        return vec![];
+                    }
                     let parent = if from_subagent(parsed) {
                         Some(identity(parsed, "parent_tool_use_id"))
                     } else {
@@ -1026,7 +1161,7 @@ impl ClaudeNormalizer {
                 }
                 return opened;
             }
-            let mut restated = Vec::new();
+            let mut restated = self.own_steps(&content, &evidence);
             for (index, block) in content.iter().enumerate() {
                 let kind = s(block, "type");
                 if kind != "thinking" && kind != "redacted_thinking" {
@@ -1242,6 +1377,12 @@ impl ClaudeNormalizer {
                 if item_id.is_empty() {
                     continue;
                 }
+                if let Some(name) = self.own_step_calls.remove(&item_id) {
+                    if name == "TaskCreate" {
+                        self.number_task(&item_id, claude_tool_result_text(block).as_deref().unwrap_or(""));
+                    }
+                    continue;
+                }
                 let open = self.open_tools.remove(&item_id);
                 if open.is_none() && from_subagent(parsed) {
                     continue;
@@ -1409,7 +1550,8 @@ impl ClaudeNormalizer {
             // Each refusal as said, and whether it was Locust's guard that stopped it: by its call, else its command.
             let listed: Vec<(String, Option<String>, String)> = denials
                 .iter()
-                .filter(|d| obj(d))
+                // ExitPlanMode is denied so nothing runs, and a question the person dismissed was theirs to dismiss.
+                .filter(|d| obj(d) && !matches!(s(d, "tool_name"), "ExitPlanMode" | "AskUserQuestion"))
                 .map(|d| {
                     let tool = s(d, "tool_name");
                     let tool = if tool.is_empty() { "a tool" } else { tool };
@@ -1550,6 +1692,10 @@ fn regex_replace_ctrl(text_v: &str) -> String {
 #[cfg(test)]
 #[path = "tool_title_tests.rs"]
 mod tool_title_tests;
+
+#[cfg(test)]
+#[path = "claude_own_tools_events_tests.rs"]
+mod claude_own_tools_events_tests;
 
 #[cfg(test)]
 mod tests {

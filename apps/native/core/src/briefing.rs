@@ -20,8 +20,13 @@ const NEXT_PLACEHOLDERS: [&str; 2] = ["<short title>", "<what to do, and what do
 
 /// The runtimes whose own todo tool the person watches (RUNTIMES_THAT_KEEP_A_TODO_LIST).
 pub fn runtime_keeps_a_todo_list(runtime: &str) -> bool {
-    matches!(runtime, "codex" | "cursor" | "opencode")
+    TOLD_TO_KEEP_A_TODO_LIST.contains(&runtime)
 }
+
+/// The runtimes still told to keep a todo list: none since round 32 (Colin's ask 50). Codex, Cursor and OpenCode each
+/// fill the steps from their own plan events (`turn/plan/updated`, `updateTodosToolCall`, `todowrite`;
+/// own_plan_events_fill_the_steps_tests), so telling them was only words.
+const TOLD_TO_KEEP_A_TODO_LIST: &[&str] = &[];
 
 /// The runtimes that say what they are doing only when asked (RUNTIMES_THAT_NARRATE_WHEN_ASKED).
 pub fn runtime_narrates_when_asked(runtime: &str) -> bool {
@@ -141,13 +146,9 @@ pub fn next_section() -> String {
     .join("\n")
 }
 
+/// One line (round 32, Colin's ask 50): the answer first, plainly, in complete sentences.
 pub fn answer_section() -> String {
-    [
-        "Your last message is what the person reads if they read nothing else: in complete sentences, lead with the answer to what they asked, then what was done and what came of it, and say plainly what is blocked or unverified rather than implying it is done.",
-        "If the person said what shape the answer should take -- a single digit, one word, a list, a number -- that shape wins over the sentence above; give it in that shape and stop.",
-        "Sending it ends your run, and nothing wakes you when background work finishes: wait for any command whose result you need before you answer.",
-    ]
-    .join(" ")
+    "Your last message is what the person reads if they read nothing else: in complete sentences, lead with the answer to what they asked, then what was done and what came of it, and say plainly what is blocked or unverified rather than implying it is done.".to_owned()
 }
 
 pub fn narrate_section() -> String {
@@ -172,6 +173,21 @@ pub fn plan_section() -> String {
         "The person reads this and decides whether to have you carry it out; you are not being asked to start.",
     ]
     .join("\n")
+}
+
+/// The runtimes Locust starts in their own plan mode, which are told nothing of planning (round 32, Colin's ask 50):
+/// Claude Code (`--permission-mode plan`), Codex (`collaborationMode` plan), Antigravity (`--mode plan`) and OpenCode
+/// (its `plan` agent). Every other runtime keeps `plan_section` in Plan: Apple, Muse, Kilo and Cursor have no plan mode
+/// (Cursor until it is re-read), and Copilot, Gemini and "Your own agent" are started in none of theirs yet. Codex and
+/// OpenCode 2 are still handed it where their own plan mode is not there (`told_to_plan`).
+pub fn runtime_has_own_plan_mode(runtime: &str) -> bool {
+    matches!(runtime, "claude" | "codex" | "antigravity" | "opencode")
+}
+
+/// What a run on `runtime` in `mode` is told about planning, last: `plan_section` for a Plan run, whose sandbox refuses
+/// writes (codex-mission.ts), on a runtime with no plan mode of its own.
+pub fn plan_section_for(runtime: &str, mode: crate::approval::Mode) -> Option<String> {
+    (mode == crate::approval::Mode::Plan && mode.sandbox() == "read-only" && !runtime_has_own_plan_mode(runtime)).then(plan_section)
 }
 
 pub fn todo_section() -> String {
@@ -234,10 +250,39 @@ pub fn inbound_section(messages: &[Message], remaining: usize, roster: &[PeerEnt
     lines.join("\n")
 }
 
+/// Whether a run on `runtime` in `mode` asks the person with its own tool, so it is not taught the ask block (round 32,
+/// Colin's ask 50): Claude Code's AskUserQuestion wherever the bridge answers it, which is every mode but Auto, and
+/// Codex's `item/tool/requestUserInput` in its own plan mode.
+pub fn runtime_asks_for_itself(runtime: &str, mode: crate::approval::Mode) -> bool {
+    (runtime == "claude" && mode != crate::approval::Mode::Auto) || (runtime == "codex" && mode == crate::approval::Mode::Plan)
+}
+
+/// A brief as it would read without the runtime's own plan mode: taught the ask block, in its place before the file
+/// block, and told to plan, last (codex-mission.ts). For a Codex app server that refuses `collaborationMode`, and for
+/// OpenCode 2, which runs Locust's own agent over ACP rather than OpenCode's plan agent.
+pub fn told_to_plan(brief: &str) -> String {
+    let ask = ask_section();
+    let asked = if brief.contains(&ask) {
+        brief.to_owned()
+    } else {
+        let files = files_section();
+        match brief.find(&files) {
+            Some(at) => format!("{}{ask}{SECTION_GAP}{}", &brief[..at], &brief[at..]),
+            None => format!("{brief}{SECTION_GAP}{ask}"),
+        }
+    };
+    format!("{asked}{SECTION_GAP}{}", plan_section())
+}
+
 /// What goes after the workspace and memory sections for a run on `runtime`: the todo ask when the person keeps it on
 /// and the runtime has the tool (peer-exchange.ts: both halves), the narrate ask where the runtime answers it, then the
 /// four formats every run answers in.
 pub fn standing_formats(runtime: Option<&str>, keep_a_todo_list: bool) -> Vec<String> {
+    standing_formats_in(runtime, None, keep_a_todo_list)
+}
+
+/// `standing_formats` for a run whose mode is known: the ask block is left out where the runtime asks for itself.
+pub fn standing_formats_in(runtime: Option<&str>, mode: Option<crate::approval::Mode>, keep_a_todo_list: bool) -> Vec<String> {
     let mut out = Vec::new();
     if keep_a_todo_list && runtime.is_some_and(runtime_keeps_a_todo_list) {
         out.push(todo_section());
@@ -245,7 +290,10 @@ pub fn standing_formats(runtime: Option<&str>, keep_a_todo_list: bool) -> Vec<St
     if runtime.is_some_and(runtime_narrates_when_asked) {
         out.push(narrate_section());
     }
-    out.extend([ask_section(), files_section(), next_section(), answer_section()]);
+    if !runtime.zip(mode).is_some_and(|(runtime, mode)| runtime_asks_for_itself(runtime, mode)) {
+        out.push(ask_section());
+    }
+    out.extend([files_section(), next_section(), answer_section()]);
     out
 }
 
@@ -384,6 +432,10 @@ mod role_brief_tests;
 #[cfg(test)]
 #[path = "teammate_knows_its_connectors_tests.rs"]
 mod teammate_knows_its_connectors_tests;
+
+#[cfg(test)]
+#[path = "plan_section_only_without_a_plan_mode_tests.rs"]
+mod plan_section_only_without_a_plan_mode_tests;
 
 #[cfg(test)]
 #[path = "todo_list_opt_in_case_tests.rs"]

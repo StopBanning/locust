@@ -83,6 +83,9 @@ pub struct Codex {
     fired: HashSet<u64>,
     /// How long a request may go unanswered before the run gives up on it.
     answer_within: Duration,
+    /// A Plan turn's brief as it was before Codex's own plan mode (round 32, Colin's ask 50): told to plan and taught
+    /// the ask block, for an app server that refuses `collaborationMode`.
+    plan_fallback: Option<String>,
 }
 
 fn err(message: impl ToString) -> io::Error {
@@ -211,7 +214,13 @@ impl Codex {
             steer_ids: HashSet::new(),
             fired: HashSet::new(),
             answer_within: ANSWER_WITHIN,
+            plan_fallback: None,
         })
+    }
+    /// What a Plan turn is told instead when the app server refuses its collaboration mode.
+    pub fn with_plan_fallback(mut self, told: Option<String>) -> Self {
+        self.plan_fallback = told;
+        self
     }
     pub fn with_thread_config(mut self, config: Option<Value>) -> Self {
         self.thread_config = config;
@@ -723,6 +732,8 @@ impl Runtime for Codex {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| err("Codex did not return a thread ID"))?
             .to_owned();
+        // The model Codex started or reopened the thread on, for a plan mode's settings when the turn names none.
+        let thread_model = result["model"].as_str().filter(|m| !m.trim().is_empty()).map(str::to_owned);
         self.normal.thread = Some(thread.clone());
         if let Some((_, _, id)) = crate::invariants::lock(&self.approval_lifecycle).as_mut() {
             *id = Some(thread.clone());
@@ -760,7 +771,32 @@ impl Runtime for Codex {
         {
             params["effort"] = json!(effort);
         }
-        let result = self.request("turn/start", params)?;
+        // Plan is Codex's own collaboration mode (round 32, Colin's ask 50): measured on 0.174.0, `turn/start` takes
+        // `collaborationMode` (ModeKind `plan` | `default`, EXPERIMENTAL) with its settings' model. The sandbox stays
+        // read-only. A server that refuses it, or a turn with no model to name, is sent today's turn: the same request
+        // without it, carrying the brief that tells it to plan.
+        let fallback = self.plan_fallback.clone().unwrap_or_else(|| turn.prompt.clone());
+        let result = if turn.mode == Mode::Plan && self.slash.is_none() {
+            match turn.model.clone().filter(|m| !m.trim().is_empty()).or(thread_model) {
+                Some(model) => {
+                    let mut planned = params.clone();
+                    planned["collaborationMode"] = json!({"mode": "plan", "settings": {"model": model, "reasoning_effort": params.get("effort").cloned().unwrap_or(Value::Null), "developer_instructions": null}});
+                    match self.answer_within_or_refusal("turn/start", planned, self.answer_within)? {
+                        Ok(result) => result,
+                        Err(_refused) => {
+                            params["input"] = json!([{"type": "text", "text": fallback}]);
+                            self.request("turn/start", params)?
+                        }
+                    }
+                }
+                None => {
+                    params["input"] = json!([{"type": "text", "text": fallback}]);
+                    self.request("turn/start", params)?
+                }
+            }
+        } else {
+            self.request("turn/start", params)?
+        };
         self.normal.turn = result["turn"]["id"]
             .as_str()
             .map(str::to_owned)
@@ -1085,6 +1121,10 @@ mod codex_read_only_tests;
 #[cfg(all(test, unix))]
 #[path = "codex_stand_in.rs"]
 mod codex_stand_in;
+
+#[cfg(test)]
+#[path = "codex_plan_mode_tests.rs"]
+mod codex_plan_mode_tests;
 
 #[cfg(all(test, unix))]
 #[path = "codex_app_server_run_case_tests.rs"]

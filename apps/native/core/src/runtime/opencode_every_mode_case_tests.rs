@@ -168,13 +168,11 @@ fn read_only_is_read_only_loads_no_plugins_workspace_write_stays_in_the_folder_a
         "experimental": {"continue_loop_on_deny": true},
         "tools": {"question": false},
     });
-    for mode in [Mode::Ask, Mode::Plan] {
-        assert_eq!(
-            Value::Object(told(mode)),
-            json!({"OPENCODE_CONFIG_CONTENT": read_only, "OPENCODE_PURE": "1"}),
-            "{mode:?}"
-        );
-    }
+    assert_eq!(Value::Object(told(Mode::Ask)), json!({"OPENCODE_CONFIG_CONTENT": read_only, "OPENCODE_PURE": "1"}), "Ask");
+    // Colin's ask 50: Plan is OpenCode's own plan agent, which asks exactly what the read-only run asks.
+    let mut planned = read_only.clone();
+    planned["agent"] = json!({"plan": {"permission": read_only["permission"].clone()}});
+    assert_eq!(Value::Object(told(Mode::Plan)), json!({"OPENCODE_CONFIG_CONTENT": planned, "OPENCODE_PURE": "1"}), "Plan");
     assert_eq!(
         Value::Object(told(Mode::AcceptEdits)),
         json!({"OPENCODE_CONFIG_CONTENT": {"permission": {"external_directory": "deny"}, "tools": {"question": false}}})

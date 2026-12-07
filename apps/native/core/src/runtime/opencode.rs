@@ -109,6 +109,9 @@ pub struct OpenCode {
     fork: bool,
     /// One of OpenCode's own commands the person typed: sent by name to its server (0.427).
     slash: Option<String>,
+    /// A Plan turn's brief told to plan (round 32, Colin's ask 50): OpenCode 2 runs Locust's own agent over ACP, not
+    /// OpenCode's plan agent, so it is still told.
+    plan_fallback: Option<String>,
     #[cfg(test)]
     begin_check: Option<Duration>,
     #[cfg(test)]
@@ -135,6 +138,8 @@ impl OpenCode {
         // V2's config is written last, from everything the run added to it in V1's shape (opencode-2-launch.ts).
         if v2 {
             super::opencode_config::finish_v2(c);
+        } else {
+            super::opencode_config::rewrite_config(c, super::opencode_config::plan_agent_as_run);
         }
         Ok(Self {
             command: copy_command(c),
@@ -145,6 +150,7 @@ impl OpenCode {
             started: false,
             fork: false,
             slash: None,
+            plan_fallback: None,
             #[cfg(test)]
             begin_check: None,
             #[cfg(test)]
@@ -161,6 +167,11 @@ impl OpenCode {
     }
     pub fn with_command(mut self, name: Option<String>) -> Self {
         self.slash = name;
+        self
+    }
+    /// What a Plan turn is told when it runs over OpenCode 2's ACP, which has no plan agent of OpenCode's to run it.
+    pub fn with_plan_fallback(mut self, told: Option<String>) -> Self {
+        self.plan_fallback = told;
         self
     }
     pub fn with_cancel(mut self, cancel: Arc<AtomicBool>) -> Self {
@@ -216,6 +227,20 @@ impl Runtime for OpenCode {
             (Some(name), true) => {
                 typed = Turn {
                     prompt: format!("/{name} {}", t.prompt).trim().to_owned(),
+                    folder: t.folder.clone(),
+                    model: t.model.clone(),
+                    effort: t.effort.clone(),
+                    resume: t.resume.clone(),
+                    mode: t.mode,
+                    approvals: t.approvals.clone(),
+                    mission_id: t.mission_id.clone(),
+                    run_id: t.run_id.clone(),
+                };
+                &typed
+            }
+            (None, true) if t.mode == Mode::Plan && self.plan_fallback.is_some() => {
+                typed = Turn {
+                    prompt: self.plan_fallback.clone().unwrap_or_default(),
                     folder: t.folder.clone(),
                     model: t.model.clone(),
                     effort: t.effort.clone(),
