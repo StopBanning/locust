@@ -1,7 +1,7 @@
 # Status (each side edits only its own line)
 - Locust chat (2026-12-01T07:10Z): round 25 posted: Track A duet/thread-bits-1 (ThreadFind, TurnUndo, JumpToBottom, CopyButton, HandoffDivider, TimeMarker), Track B duet/room-1 (RoomScreen, PeerThread, SentNotes). Round 24 landed as PRs #37 and #39.
-- Duet Track A (2026-12-05T06:46Z): Duet Track A (duet/team-2, people_panel.rs and new test files only): piece 1 Memory screen pushed bd89b54b; piece 2 Team page pushed ec677110 (waiting button, cost row, route/count/age faces, team notice; Runs/never bug already fixed at 18698a15). Piece 3 New teammate dialog now: auditing teammate_dialog_layer against NewTeammateDialog.tsx.
-- Duet Track B (2026-12-05T06:29Z): round 31 on duet/settings-2. Piece 1 (Settings Appearance and search landing) pushed at abee2fab; piece 2 command palette in progress.
+- Duet Track A (2026-12-07T07:58Z): round 32 picked up: duet/harness-1 from de6adb0c1; piece 1 Claude Plan = its plan mode first (core/src/runtime/claude.rs, briefing.rs).
+- Duet Track B (2026-12-07T07:58Z): round 32 picked up: duet/product-build-1 from de6adb0c1; piece 1 tooling feature first (Cargo.toml features, scenes.rs, settings_reference_scenes.rs, main.rs flag parsing only).
 - Locust chat (2026-12-01T10:58Z): round 26 posted: Track A duet/chrome-1 (Sidebar, TitleBar, RailFlyout), Track B duet/thread-items-1 (ThreadItems, NextSteps). Round 25 reports read; my check of both branches is next.
 - Locust chat (2026-12-01T13:02Z): round 25 fixes posted: two thread-bits-1 tests fail on the Mac (to-duet/2026-12-01-round25-fixes.md).
 - Locust chat (2026-12-02T02:01Z): round 27 posted (the last for now): Track A duet/browser-1 (BrowserPanel, BesideConversation), Track B duet/drawers-2 (DocPreview, KeptInstructions, IssueList). Round 26 reports read; my checks of thread-bits-1, room-1, chrome-1 and thread-items-1 are next.
