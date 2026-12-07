@@ -18,10 +18,12 @@ fn every_window(mut check: impl FnMut(&mut Runtime<State>, bool)) {
     let _families = rune::text::with_families("Figtree", "Geist Mono");
     for size in [(1215.0, 800.0), (1900.0, 1000.0)] {
         for dark in [true, false] {
-            let mut s = State::default();
-            s.demo = true;
-            s.appearance = Some(dark);
-            s.layout_pref = "wide".into();
+            let mut s = State {
+                demo: true,
+                appearance: Some(dark),
+                layout_pref: "wide".into(),
+                ..State::default()
+            };
             s.browser.initialized = true;
             s.teammates.push(Teammate {
                 id: "tm_row".into(),
