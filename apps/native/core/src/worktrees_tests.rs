@@ -202,6 +202,29 @@ fn removes_it_only_for_the_exact_changes_agreed_to_one_made_since_is_refused_aga
     assert!(git(&["branch", "--list", "locust/wren"], &root.0).contains("locust/wren"));
 }
 
+// case: CI run 47743622995 (7 Dec 2026): on Linux a stand-in git written a moment before it ran failed to start with
+// "Text file busy" while another thread's fork still held the file open for writing, and the probe said "git was not
+// found on this machine.". A git that is busy for a moment starts once it is let go.
+#[cfg(unix)]
+#[test]
+fn a_git_still_held_open_for_writing_starts_once_it_is_let_go() {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    let tools = temp("locust-busy-git");
+    let script = tools.0.join("busy-git");
+    let mut held = std::fs::File::create(&script).unwrap();
+    held.write_all(b"#!/bin/sh\necho 'git version 2.99.0'\n").unwrap();
+    held.flush().unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let let_go = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(150));
+        drop(held);
+    });
+    let said = run_git_with(&script.to_string_lossy(), &["--version"], &tools.0, Duration::from_secs(10));
+    let_go.join().unwrap();
+    assert_eq!(said.map_err(|e| e.message).unwrap().trim(), "git version 2.99.0");
+}
+
 // case: C1: removes a clean copy at once, with git’s own unforced remove
 #[test]
 fn removes_a_clean_copy_at_once() {

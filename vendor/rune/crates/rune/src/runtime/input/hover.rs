@@ -362,7 +362,10 @@ impl<S: 'static> Runtime<S> {
         for i in 0..self.nodes.len() {
             let n = &self.nodes[i];
             let press_scale = n.handlers.get().and_then(|h| h.press_scale);
-            if !n.vis.hover_track() && n.vis.press.a <= 0.0 && press_scale.is_none() { continue; }
+            // A press track whose colour was dropped while held still goes back to rest here, or it would stay
+            // pressed and show at once when a press colour comes back.
+            let press_left = n.vis.press.a <= 0.0 && self.scene.store().target(n.id, P_PRESS).is_some_and(|t| t > 0.0);
+            if !n.vis.hover_track() && n.vis.press.a <= 0.0 && press_scale.is_none() && !press_left { continue; }
             if self.is_exiting(n.id) { continue; }
             match self.hover_flip(i, captured, alone, &shared) {
                 Some(f) if f.changed => flips.push(f),
@@ -377,7 +380,7 @@ impl<S: 'static> Runtime<S> {
                 Some(_) => {}
                 None => {}
             }
-            if n.vis.press.a <= 0.0 && press_scale.is_none() { continue; }
+            if n.vis.press.a <= 0.0 && press_scale.is_none() && !press_left { continue; }
             let capture_inside = if self.secondary_capture.is_some() {
                 self.pointer.is_some_and(|(x, y)| self.node_contains(i, x, y))
             } else {
@@ -386,15 +389,23 @@ impl<S: 'static> Runtime<S> {
             let down = self.allowed(i) && captured == Some(n.path.as_str()) && capture_inside;
             let pressed = down && n.vis.press.a > 0.0;
             let id = n.id;
+            // `El::press_motion`: both land on the down and let go on the app's curve. Without it, Rune's own
+            // springs: a quick one in, a snappy one (overlay) or a pop (scale) out.
+            let (land, release) = match n.vis.press_motion.as_deref() {
+                Some(&out) => (Anim::INSTANT, Some(out)),
+                None => (motion::INSTANT.into(), None),
+            };
             changed |= self.scene.store().target(id, P_PRESS).unwrap_or(0.0) != pressed as u8 as f32;
             if paint_tracks::ready_from_rest(&mut self.scene, id, P_PRESS, 0.0, pressed as u8 as f32) {
-                self.scene.animate(id, P_PRESS, pressed as u8 as f32, if pressed { motion::INSTANT } else { motion::SNAPPY });
+                let out = release.unwrap_or_else(|| motion::SNAPPY.into());
+                self.scene.animate(id, P_PRESS, pressed as u8 as f32, if pressed { land } else { out });
             }
             if let Some(k) = press_scale {
                 // Down follows the hand; the release springs back with a little life.
                 let down = down && !self.reduced_motion;
                 if paint_tracks::ready_from_rest(&mut self.scene, id, P_PRESS_SCALE, 1.0, if down { k } else { 1.0 }) {
-                    self.scene.animate(id, P_PRESS_SCALE, if down { k } else { 1.0 }, if down { motion::INSTANT } else { motion::POP });
+                    let out = release.unwrap_or_else(|| motion::POP.into());
+                    self.scene.animate(id, P_PRESS_SCALE, if down { k } else { 1.0 }, if down { land } else { out });
                 }
             }
         }

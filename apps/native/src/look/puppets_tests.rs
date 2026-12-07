@@ -32,7 +32,7 @@ fn with_bitty(measured: bool, terminal: bool) -> State {
         .map(|(at, w, h, px)| (at, cache.rgba(w, h, px)))
         .collect();
     let puppet = measured.then(|| (puppet_for("bitty").unwrap(), cache.rgba(2, 2, vec![200u8; 16])));
-    s.pet_faces.sheets.borrow_mut().insert("gallery/bitty".into(), Sheet::Ready { cells, rows: 9, puppet });
+    s.pet_faces.sheets.borrow_mut().insert("gallery/bitty".into(), Sheet::Ready { cells, rows: 9, tweens: 1, puppet });
     s
 }
 

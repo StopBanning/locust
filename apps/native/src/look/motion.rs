@@ -129,6 +129,28 @@ pub const BOOT_DISSOLVE_MS: u64 = 260;
 pub const LOCKUP_RELIGHT_MIN_WAIT_MS: u64 = 7_000;
 pub const LOCKUP_RELIGHT_WAIT_SPREAD_MS: f64 = 3_000.0;
 
+/// tokens.css:585 (--lc-motion-press), the time Electron gives a press to let go (`.lc-primarybutton`'s `transform
+/// var(--lc-motion-press) var(--lc-ease)`, shell.css:11336). The quiet controls' own rules name no release, so Big
+/// Brother's ~120 ms (M1) rides on this token: the pressed wash and the pressed scale go out over it (`look::press`).
+pub const PRESS_RELEASE_SECONDS: f32 = 0.12;
+/// tokens.css:586 (--lc-motion-hover) on `.lc-conv`'s `transition: background … var(--lc-ease)` (shell.css:20039),
+/// in and out. Its `⋯` fades on the same 140 ms (`.lc-teammate__missionmenu`, shell.css:11402).
+pub const CONVERSATION_ROW_HOVER_SECONDS: f32 = 0.14;
+/// tokens.css:586 (--lc-motion-hover) on `.lc-headicon`'s `transition: background …` (shell.css:15976), in and out.
+pub const HEAD_ICON_HOVER_SECONDS: f32 = 0.14;
+/// tokens.css:586 (--lc-motion-hover) on `.lc-segmented > .lc-button`'s `transition: background …` (shell.css:3624).
+pub const SEGMENT_HOVER_SECONDS: f32 = 0.14;
+/// Big Brother M2: the under-box chips (`.lc-composer__under .lc-control--boxed`, shell.css:25234-25254, over
+/// `.lc-control`, shell.css:9104-9121) name no transition, so the review's fade in, on Electron's `--lc-ease`.
+pub const COMPOSER_CHIP_HOVER_IN_SECONDS: f32 = 0.08;
+/// Big Brother M2: the same chips' fade out.
+pub const COMPOSER_CHIP_HOVER_OUT_SECONDS: f32 = 0.15;
+/// shell.css:8867-8869 (`.lc-send:not(:disabled):active { transform: scale(0.94) }`).
+pub const SEND_PRESS_SCALE: f32 = 0.94;
+/// shell.css:706-708 (`.lc-button:active:not(:disabled) { transform: scale(0.98) }`), which a segment inherits
+/// (`.lc-segmented > .lc-button`, shell.css:3614).
+pub const SEGMENT_PRESS_SCALE: f32 = 0.98;
+
 #[cfg(test)]
 #[path = "motion_tests.rs"]
 mod motion_tests;

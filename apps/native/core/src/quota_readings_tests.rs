@@ -130,6 +130,23 @@ fn leaving_the_readings_out_takes_no_other_remark_with_them() {
         event(11, "adapter.diagnostic", json!({"code": "claude.notification", "level": "info", "terminal": false, "message": remark})),
         reading(12, WEEK_43),
     ]);
+    // Said once, where Electron says it: a remark made once the work began is a row of the thread where it stands
+    // (missionView.ts:3883, 3909), not the foot's; the readings around it still nowhere.
+    assert_eq!(notices(&t), Vec::<String>::new());
+    let rows = t.items.iter().filter(|i| matches!(i, Item::Note { text, .. } if text == remark)).count();
+    assert_eq!(rows, 1, "{}", drawn(&t));
+    assert!(!drawn(&t).contains("window"), "{}", drawn(&t));
+    // And made before the work, it reaches the foot, the readings still left out.
+    let mut t = Transcript::default();
+    t.apply(vec![
+        event(1, "run.started", json!({})),
+        reading(2, WEEK_43),
+        event(3, "adapter.diagnostic", json!({"code": "claude.session_warning", "level": "info", "terminal": false, "message": remark})),
+        reading(4, WEEK_43),
+        event(5, "tool.started", json!({"itemId": "a", "toolKind": "read", "name": "Read", "command": "README.md"})),
+        event(6, "tool.completed", json!({"itemId": "a", "toolKind": "read", "name": "Read", "command": "README.md", "output": "kept"})),
+        event(7, "run.completed", json!({})),
+    ]);
     assert_eq!(notices(&t), vec![remark.to_owned()]);
 }
 

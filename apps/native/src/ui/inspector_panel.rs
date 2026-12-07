@@ -61,7 +61,7 @@ pub(super) fn control(s: &State, p: &Palette) -> Option<El> {
     if s.inspector_open {
         icon = icon.state(rune_kit::State::Pressed);
     }
-    Some(icon.build(l.k).key("inspector-open"))
+    Some(crate::look::press::head_icon(&l, icon).key("inspector-open"))
 }
 
 fn reports_for_state(s: &State) -> Vec<RunReport> {

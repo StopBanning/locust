@@ -51,7 +51,7 @@ pub(super) fn toggle(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let refusal = locust_core::org_policy::feature_refusal(Some(&locust_core::org_policy::current()), "browser");
     let open = crate::invariants::lock(&s.browser.host).open && refusal.is_none();
-    crate::look::controls::head_toggle(&crate::look::icons::GLOBE, "Browser", "Browser", open, refusal.as_deref())
+    let button = crate::look::controls::head_toggle(&crate::look::icons::GLOBE, "Browser", "Browser", open, refusal.as_deref())
         .on_press(|s: &mut State| {
             {
                 let mut h = crate::invariants::lock(&s.browser.host);
@@ -64,8 +64,8 @@ pub(super) fn toggle(s: &State, p: &Palette) -> El {
             if need {
                 add(s, Profile(None));
             }
-        })
-        .build(l.k)
+        });
+    crate::look::press::head_icon(&l, button)
         .key("browser-toggle")
         .checked(open)
 }

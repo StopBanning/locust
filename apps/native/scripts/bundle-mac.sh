@@ -6,6 +6,9 @@
 #                                        microphone, screen and folder permissions stay with the same app), packed into
 #                                        Locust-<version>-mac-<arm64|x64>.dmg with Locust.app at its root: the shape
 #                                        Electron's Mac updater installs (apps/desktop/src/main/mac-self-update.ts).
+#   scripts/bundle-mac.sh --buddy        "Locust Buddy.app", bundle id lol.locust.buddy.preview: the same build, copied to
+#                                        Contents/MacOS/locust-buddy (the name that makes it the buddy, src/buddy.rs
+#                                        `wanted`), an accessory with no Dock icon and no microphone string.
 #   --out <folder>                       where the app (and the disk image) go; this crate's target folder by default.
 #
 # In every mode CFBundleShortVersionString is this crate's version (Cargo.toml), and LOCUST_BUILD_COMMIT, when set, is
@@ -16,17 +19,20 @@ HERE="$(cd "$(dirname "$0")/.." && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 TARGET="${CARGO_TARGET_DIR:-$HERE/target}"
 MODE=preview
+BUDDY=
 OUT="$TARGET"
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --release) MODE=release ;;
+    --buddy) BUDDY=1 ;;
     --out)
       [ -n "${2:-}" ] || { echo "bundle-mac.sh: --out needs a folder" >&2; exit 2; }
       OUT="$2"; shift ;;
-    *) echo "bundle-mac.sh: unknown argument $1 (it takes --release and --out <folder>)" >&2; exit 2 ;;
+    *) echo "bundle-mac.sh: unknown argument $1 (it takes --release, --buddy and --out <folder>)" >&2; exit 2 ;;
   esac
   shift
 done
+[ -z "$BUDDY" ] || [ "$MODE" != release ] || { echo "bundle-mac.sh: --buddy and --release do not go together: the buddy is a preview app of its own" >&2; exit 2; }
 VERSION="$(sed -n '/^\[package\]/,/^\[/s/^version *= *"\([^"]*\)".*/\1/p' "$HERE/Cargo.toml" | head -n 1)"
 [ -n "$VERSION" ] || { echo "bundle-mac.sh: no [package] version in $HERE/Cargo.toml" >&2; exit 1; }
 
@@ -36,7 +42,15 @@ if [ -n "${LOCUST_BUILD_COMMIT:-}" ]; then
 fi
 (cd "$HERE" && cargo build --release)
 
-if [ "$MODE" = release ]; then
+EXE=locust-native
+MIC="<key>NSMicrophoneUsageDescription</key><string>Locust uses the microphone only while you use voice typing or a voice call.</string>"
+ACCESSORY=""
+if [ -n "$BUDDY" ]; then
+  # The buddy listens for Claude Code's hooks and speaks alerts aloud; it never records, and it has no Dock icon.
+  NAME="Locust Buddy"; ID="lol.locust.buddy.preview"; EXE=locust-buddy
+  MIC=""; ACCESSORY="<key>LSUIElement</key><true/>"
+  LINKS=""
+elif [ "$MODE" = release ]; then
   NAME="Locust"; ID="com.automatedworkflow.locust"
   # Electron's Locust claims locust:// links (electron-builder.yml protocols); the copy that takes its place does too.
   LINKS=1
@@ -49,7 +63,7 @@ fi
 mkdir -p "$OUT" && OUT="$(cd "$OUT" && pwd)"
 APP="$OUT/$NAME.app"
 rm -rf "$APP" && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$TARGET/release/locust-native" "$APP/Contents/MacOS/locust-native"
+cp "$TARGET/release/locust-native" "$APP/Contents/MacOS/$EXE"
 # The icon comes from the desktop app's own art, turned into an .icns with the system's sips and iconutil.
 ICONS="$(mktemp -d)"
 SET="$ICONS/icon.iconset" && mkdir -p "$SET"
@@ -71,15 +85,15 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>CFBundleName</key><string>$NAME</string>
 <key>CFBundleDisplayName</key><string>$NAME</string>
 <key>CFBundleIdentifier</key><string>$ID</string>
-<key>CFBundleExecutable</key><string>locust-native</string>
+<key>CFBundleExecutable</key><string>$EXE</string>
 <key>CFBundleIconFile</key><string>icon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$VERSION</string>
 <key>CFBundleVersion</key><string>$VERSION</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSHighResolutionCapable</key><true/>
-<key>NSMicrophoneUsageDescription</key><string>Locust uses the microphone only while you use voice typing or a voice call.</string>
-$URLS
+$MIC
+$URLS$ACCESSORY
 </dict></plist>
 PLIST
 codesign --force --sign - "$APP" >/dev/null 2>&1

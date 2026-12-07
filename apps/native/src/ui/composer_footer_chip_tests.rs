@@ -52,6 +52,7 @@ fn secondary(dark: bool) -> &'static str { if dark { "#c7c3bcff" } else { "#3a3e
 fn quiet(rt: &rune::Runtime<State>, key: &str, dark: bool) {
     let chip = item(rt, key);
     assert_eq!(chip.fill, rune::Color::TRANSPARENT, "{key} has no resting fill");
+    assert_eq!(chip.hover, 0.0, "{key} shows no hover wash at rest");
     assert_eq!(chip.border_width, 0.0, "{key} has no border");
     assert_eq!(chip.radius, 6.0, "{key} has the 6px radius");
     assert!((chip.rect[3] - 26.0).abs() < 0.5, "{key} is at least as tall as the 26px footer control");
@@ -71,7 +72,15 @@ fn the_footer_chips_are_quiet_at_rest_and_lift_on_hover() {
             // shell.css:9158–9161 and :25210: a named model stays muted when its button is hovered.
             let ink = if key == "model-chip" { muted(dark) } else { secondary(dark) };
             assert_eq!(lettering(rt, key).text_color.unwrap().hex(), ink, "{key} uses Electron hover ink");
-            assert_eq!(item(rt, key).fill.hex(), if dark { "#ffffff12" } else { "#1c1e1d12" }, "{key} uses the chip hover fill");
+            // The wash is the window's hover over the transparent fill, so it can fade (look::press, Big Brother M2):
+            // read what it paints, at the precision of the hex it was pinned at.
+            let chip = item(rt, key);
+            assert!(chip.hover > 0.999, "{key} is fully hovered");
+            let want = rune::color::hex(if dark { "#ffffff12" } else { "#1c1e1d12" }).unwrap().premul(1.0);
+            let drawn = rt.instances.iter()
+                .find(|i| (0..4).all(|k| (i.rect[k] - chip.rect[k]).abs() < 0.75) && i.fill[3] > 0.0)
+                .unwrap_or_else(|| panic!("{key} paints its hover wash")).fill;
+            assert!(drawn.iter().zip(want).all(|(a, b)| (a - b).abs() < 0.5 / 255.0), "{key} uses the chip hover fill: {drawn:?}");
             rt.pointer_move(1.0, 1.0);
             settle(rt);
             quiet(rt, key, dark);
