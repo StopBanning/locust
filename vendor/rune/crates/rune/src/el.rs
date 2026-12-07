@@ -1114,6 +1114,16 @@ impl El {
         self.focus.group = true;
         self
     }
+    /// Up and Down move between this list's marked items without collapsing their Tab stops.
+    pub fn arrow_list(mut self) -> Self {
+        self.focus.arrow_list = true;
+        self
+    }
+    /// A focusable member of the nearest arrow list; unmarked controls retain their own keys.
+    pub fn arrow_list_item(mut self) -> Self {
+        self.focus.arrow_item = true;
+        self
+    }
     pub fn focus_selected(mut self, selected: bool) -> Self {
         self.focus.selected = selected;
         self

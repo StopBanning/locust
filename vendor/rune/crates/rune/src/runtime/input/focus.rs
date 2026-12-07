@@ -130,6 +130,28 @@ impl<S: 'static> Runtime<S> {
         }
         None
     }
+    fn arrow_list(&self, i: usize) -> Option<usize> {
+        let mut parent = self.nodes[i].parent;
+        while let Some(j) = parent {
+            if self.nodes[j].focus.arrow_list { return Some(j); }
+            parent = self.nodes[j].parent;
+        }
+        None
+    }
+    fn arrow_list_key(&mut self, i: usize, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if !self.nodes[i].focus.arrow_item || ev.mods != crate::Mods::default() { return false; }
+        let previous = match ev.key { Key::Up => true, Key::Down => false, _ => return false };
+        let Some(list) = self.arrow_list(i) else { return false };
+        let item = |j: usize| self.nodes[j].focus.arrow_item && self.can_focus(j) && self.arrow_list(j) == Some(list);
+        let next = if previous { (0..i).rev().find(|&j| item(j)) }
+            else { (i + 1..self.nodes.len()).find(|&j| item(j)) };
+        if let Some(j) = next {
+            let path = self.nodes[j].path.clone();
+            self.set_focus(Some(path.clone()), true);
+            tx.scroll_to.push(crate::runtime::ScrollReveal::into_view(None, path));
+        }
+        true
+    }
     /// The `focus_highlight` row that `i` (a pointer target) belongs to.
     pub(super) fn highlight_row(&self, mut i: usize) -> Option<usize> {
         loop {
@@ -395,6 +417,7 @@ impl<S: 'static> Runtime<S> {
                 return true;
             }
         }
+        if self.arrow_list_key(i, ev, tx) { return true; }
         // A focused field inside a list row (an inline rename) keeps its letters and arrows.
         if self.nodes[i].input.is_none() && let Some(g) = self.group(i) {
             let vertical = VERTICAL_ROLES.contains(&self.nodes[g].role);
