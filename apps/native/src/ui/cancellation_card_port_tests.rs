@@ -136,3 +136,121 @@ fn render_cancellation_card_for_job47() {
         ["--snap", &out, "--crop", "stopped-card", "--scale", "1", "--at", "0"].map(str::to_owned).into()
     ));
 }
+
+const SHELL: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+const SMOOTHINGS: [rune::FontSmoothing; 2] = [rune::FontSmoothing::On, rune::FontSmoothing::Off];
+
+fn css_block(selector: &str) -> &'static str {
+    SHELL.split_once(selector).unwrap().1.split_once('}').unwrap().0
+}
+
+fn fonts(smoothing: rune::FontSmoothing) -> rune::text::TextSystem {
+    let mut fonts = rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono"));
+    fonts.set_font_smoothing(smoothing);
+    fonts
+}
+
+// case: CancellationCard.tsx:47–52, shell.css:26142–26175, the status uses the fixed interface tag style.
+#[test]
+fn stopped_is_a_fixed_size_interface_status_tag_in_both_themes() {
+    let badge = css_block(".lc-tag,\n.lc-connectorhealth__state {");
+    assert!(badge.contains("font-family: var(--lc-font-ui)"));
+    assert!(badge.contains("font-size: 12px"));
+    assert!(badge.contains("font-weight: 500"));
+    assert!(badge.contains("border: 0"));
+    let _font = rune::text::with_families("Figtree", "Geist Mono");
+    for dark in [false, true] {
+        for smoothing in SMOOTHINGS {
+            let mut rt = Runtime::with_text(
+                (Summary::default(), dark),
+                |(summary, dark), _| col().w_full().child(card(summary, true, None, &Palette::new(*dark))),
+                (800.0, 500.0),
+                Env::new(dark, 1.0),
+                fonts(smoothing),
+            );
+            rt.frame(0.0);
+            let items = rt.elements();
+            let tag = node(&items, "stopped-tag");
+            assert_eq!(tag.border_width, 0.0);
+            assert_eq!(tag.fill, rune::Color::TRANSPARENT);
+            let stopped = words(&items, "Stopped");
+            let expected = rune::TextStyle {
+                size: 12.0, weight: 500.0, line_height: 12.0 * type_::LEADING, ..type_::BODY
+            };
+            // Measure with the actual app face and smoothing, not Rune's global fallback font.
+            let mut typesetter = fonts(smoothing);
+            let (width, _) = typesetter.measure("Stopped", expected, 1.0);
+            near(stopped.target[2], width);
+            near(stopped.target[3], expected.line_height);
+        }
+    }
+}
+
+fn glyph_counts<S: 'static>(rt: &Runtime<S>, bounds: [f32; 4]) -> Vec<usize> {
+    let [x, y, w, h] = bounds;
+    let line = type_::BODY.line_px();
+    let mut counts = vec![0; (h / line).round() as usize];
+    for glyph in rt.instances.iter().filter(|i| i.params[1] == rune::render::KIND_GLYPH
+        && i.rect[0] >= x - 1.0 && i.rect[0] < x + w && i.rect[1] >= y && i.rect[1] < y + h)
+    {
+        if let Some(count) = counts.get_mut(((glyph.rect[1] - y) / line).floor() as usize) {
+            *count += 1;
+        }
+    }
+    while counts.last() == Some(&0) {
+        counts.pop();
+    }
+    counts
+}
+
+// case: CancellationCard.tsx:136–139,160–188 and shell.css:15317–15323,15339–15345;
+// both notes pretty-wrap, including at widths that otherwise strand the last word.
+#[test]
+fn the_unknown_effect_and_record_notes_use_pretty_wrapping() {
+    assert!(css_block(".lc-cancel__note {").contains("text-wrap: pretty"));
+    assert!(css_block(".lc-approval__note {").contains("text-wrap: pretty"));
+    let _font = rune::text::with_families("Figtree", "Geist Mono");
+    let names = [cancellation::UNKNOWN_EFFECT, cancellation::IN_THE_RECORD];
+    for smoothing in SMOOTHINGS {
+        let mut actual = Runtime::with_text(
+            Summary { interrupted: vec!["pnpm test".into()], ..Default::default() },
+            |summary, _| col().w_full().child(card(summary, true, None, &Palette::new(true))),
+            (250.0, 460.0),
+            Env::new(true, 1.0),
+            fonts(smoothing),
+        );
+        let oracle = |name: &'static str, pretty| Runtime::with_text(
+            (name, pretty),
+            |&(name, pretty), _| {
+                let text = text(name).font(type_::BODY).wrap();
+                if pretty { text.pretty_lines() } else { text }
+            },
+            (250.0, 300.0),
+            Env::new(true, 1.0),
+            fonts(smoothing),
+        );
+        let mut probes = names.map(|name| [oracle(name, true), oracle(name, false)]);
+        let mut witnessed = [false; 2];
+        for width in (250..=710).step_by(2) {
+            actual.set_viewport((width as f32, 460.0), 1.0);
+            actual.frame(0.0);
+            let items = actual.elements();
+            for (i, name) in names.into_iter().enumerate() {
+                if witnessed[i] { continue; }
+                let bounds = words(&items, name).rect;
+                let content_width = bounds[2] - if i == 0 { 0.0 } else { 24.0 };
+                let [pretty, plain] = probes[i].each_mut().map(|rt| {
+                    rt.set_viewport((content_width, 300.0), 1.0);
+                    rt.frame(0.0);
+                    glyph_counts(rt, words(&rt.elements(), name).rect)
+                });
+                if pretty != plain {
+                    assert_eq!(glyph_counts(&actual, bounds), pretty, "the drawn note breaks differently at {width}px");
+                    witnessed[i] = true;
+                }
+            }
+            if witnessed == [true; 2] { break; }
+        }
+        assert_eq!(witnessed, [true; 2], "the widths must distinguish plain and pretty wrapping for both notes");
+    }
+}
