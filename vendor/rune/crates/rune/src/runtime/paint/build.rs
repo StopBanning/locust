@@ -1263,7 +1263,7 @@ impl<S: 'static> Runtime<S> {
         // follow the hold this decides.
         let queued = self.queue.len();
         let held = self.pointer.map(|(x, y)| self.refresh_hover(x, y));
-        self.update_help();
+        let tip_fading = self.update_help();
         self.layer_scratch = layers;
         self.built = true;
         self.land_unseen_entrances();
@@ -1283,6 +1283,6 @@ impl<S: 'static> Runtime<S> {
         // commit that moved the indices left keyboard focus hover (`El::hover_group_focus`) to
         // this pass too.
         let interaction = (self.pointer.is_some() || self.keyboard_focus) && self.update_interaction(held);
-        self.queue.len() > queued || interaction
+        self.queue.len() > queued || interaction || tip_fading
     }
 }

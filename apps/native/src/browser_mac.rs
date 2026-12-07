@@ -253,9 +253,7 @@ pub(crate) fn hide_for_window_failure() {
     NATIVE.with(|n| {
         if let Ok(n) = n.try_borrow() {
             for p in n.pages.values() {
-                unsafe {
-                    p.view.setHidden(true);
-                }
+                p.view.setHidden(true);
             }
         }
     });

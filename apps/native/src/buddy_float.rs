@@ -4,8 +4,10 @@
 //! second at rest (Colin, 2 Dec: "5% is still too much"). With the bubble or a panel showing, the whole layer would bob
 //! with it, so the app floats the ghost itself (`State::float_offset`), on the same clock, so the hand-over never jumps.
 
+#[cfg(any(target_os = "macos", test))]
 use crate::buddy::{FLOAT_RISE, PET};
 
+#[cfg(any(target_os = "macos", test))]
 /// The float's keyframes for Core Animation: (fraction of the period, points up), from `lcBotFloat`'s curve.
 pub(crate) fn keyframes() -> Vec<(f64, f64)> {
     crate::buddy_view::FLOAT_CURVE.iter().map(|[t, v]| (f64::from(*t), f64::from(v * FLOAT_RISE * PET))).collect()

@@ -9,6 +9,8 @@ pub(crate) const fn disc_radius(diameter: f32) -> f32 {
 pub(crate) const ACTIVITY_DRAWERS_ACTIVITY_ITEM_WITH_FILES_CARD: f32 = 7.0;
 pub(crate) const ACTIVITY_DRAWERS_ACTIVITY_ITEM_WITH_FILES_CORNER: f32 = 8.0;
 pub(crate) const ACTIVITY_DRAWERS_DOC_OPEN_PILL: f32 = 999.0;
+/// A disclosure's opening clip (activity_drawers.rs `opens_inside`): square, its own drawn rect.
+pub(crate) const ACTIVITY_DRAWERS_OPENING_CLIP: f32 = 0.0;
 pub(crate) const ACTIVITY_DRAWERS_FILE_BADGE_BADGE: f32 = 3.0;
 pub(crate) const ACTIVITY_DRAWERS_PLAN_CARD_MARK: f32 = 3.0;
 // Existing Electron reference: shell.css:21718-21723.
@@ -74,17 +76,11 @@ pub(crate) const COMMIT_PANEL_CARD: f32 = 11.0;
 pub(crate) const COMPARE_CHART_SCORE_CHART_BENCHMARK_POINT: f32 = 5.0;
 pub(crate) const COMPARE_VIEW_COMPARE_FOLLOWUP_BOX: f32 = 8.0;
 pub(crate) const COMPARE_VIEW_COMPARE_JUDGEBADGE: f32 = 999.0;
-pub(crate) const COMPARE_VIEW_COMPARE_JUDGE_ASK: f32 = 8.0;
-pub(crate) const COMPARE_VIEW_COMPARE_JUDGE_VIEW: f32 = 8.0;
 pub(crate) const COMPARE_VIEW_COMPARE_KEPT: f32 = 6.0;
 pub(crate) const COMPARE_VIEW_COMPARE_STATE: f32 = 999.0;
 pub(crate) const COMPARE_VIEW_COMPOSER_MODE_MENU_COMPARE_MODE_MENU: f32 = 11.0;
 pub(crate) const COMPARE_VIEW_COPY_ANSWER_BUTTON: f32 = 6.0;
-pub(crate) const COMPARE_VIEW_CORNER: f32 = 8.0;
 pub(crate) const COMPARE_VIEW_CRITERION_INPUT: f32 = 6.0;
-pub(crate) const COMPARE_VIEW_RENDER_BENCHMARK_SECTION_BENCHMARK_TABLE: f32 = 6.0;
-pub(crate) const COMPARE_VIEW_RENDER_BENCHMARK_SECTION_COMPARE_BENCHMARK: f32 = 8.0;
-pub(crate) const COMPARE_VIEW_RENDER_SCORECARD_COMPARE_SCORECARD: f32 = 6.0;
 // Existing Electron reference: shell.css:18270-18275.
 pub(crate) const COMPOSER_POPUP_MENU: f32 = 11.0;
 // Existing Electron reference: shell.css:26143–26175.
@@ -119,7 +115,6 @@ pub(crate) const EFFORT_SLIDER_EFFORT_PANEL_EFFORT_WHAT: f32 = 8.0;
 pub(crate) const EFFORT_SLIDER_EFFORT_PANEL_MARK: f32 = 1.0;
 pub(crate) const ELSEWHERE_COVER_ELSEWHERE_BOX: f32 = 12.0;
 pub(crate) const EXCHANGE_STRIP_MARK: f32 = 3.0;
-pub(crate) const FACES_BOT_TILE_CORNER: f32 = 10.0;
 pub(crate) const FACES_TILE_CORNER: f32 = 10.0;
 // Existing Electron reference: shell.css:20560–20570.
 pub(crate) const FEEDBACK_DIALOG_CONVERSATION_CHECKBOX_BOX: f32 = 2.0;

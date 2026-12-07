@@ -1,6 +1,7 @@
 //! Runtime orchestration has no window or Electron dependency.
 pub mod acp;
 pub mod acp_events;
+pub mod acp_modes;
 pub mod agy_events;
 pub mod antigravity;
 pub mod apple;
@@ -134,6 +135,10 @@ mod cursor_tests;
 mod muse_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "own_plan_events_fill_the_steps_tests.rs"]
+mod own_plan_events_fill_the_steps_tests;
 #[cfg(test)]
 mod command_grid_tests;
 #[cfg(test)]

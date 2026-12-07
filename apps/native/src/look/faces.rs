@@ -208,28 +208,6 @@ pub fn tile(
         .child(face(None, id, name, look, 34.0, terminal_faces, l))
 }
 
-/// Animated teammate tile for Home (`46` square, `34` inner rig-drawn bot).
-pub fn bot_tile(
-    s: &crate::State,
-    slot_key: &str,
-    id: &str,
-    name: &str,
-    opts: BotFaceOpts<'_>,
-    l: &super::controls::Look,
-) -> El {
-    let look = s.looks.get(id);
-    let (_, _, hue) = bot_of(id, look);
-    let tint = l.t.color(&format!("hue-{hue}"));
-    row()
-        .w(46.0)
-        .h(46.0)
-        .center()
-        .radius(crate::look::shape::FACES_BOT_TILE_CORNER)
-        .fill(l.c("bg-raised").mix(tint, 0.11))
-        .border(1.0, tint.alpha(0.2))
-        .child(bot_face(s, slot_key, id, name, 34.0, opts, l))
-}
-
 /// Static vector rig face at `size` points (draws all 23 shapes and Codex Buddy).
 pub fn face(
     cache: Option<&ImageCache>,

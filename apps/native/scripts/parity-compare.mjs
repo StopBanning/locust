@@ -726,7 +726,7 @@ export function compareFolder (sheets, scenes, registerPath = REGISTER_PATH) {
 
 /**
  * One Rust scene's tree, drawn as electron-refs.mjs and picture-lock.sh draw it: the release binary's headless scene
- * mode at one second and 1x, under the isolated runner (empty HOME: never this Mac's own fonts or teammates).
+ * mode (a build with `--features tooling`) at one second and 1x, under the isolated runner (empty HOME: never this Mac's own fonts or teammates).
  */
 export function renderRustTree (bin, scene, dir) {
   if (!existsSync(bin)) throw new Error('no locust-native binary at ' + bin)

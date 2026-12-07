@@ -11,6 +11,11 @@
 /// What `build.rs` gave: the value of `LOCUST_BUILD_COMMIT` at build time, or `dev` when it was not set.
 const GIVEN_COMMIT: &str = env!("LOCUST_BUILD_COMMIT");
 
+/// Whether this build has the test helpers (`test-hooks`, core/Cargo.toml). Only the window's dev-dependency turns them
+/// on, so a binary built by `cargo test` has them; the window refuses to compile with them unless its own test tooling
+/// is on too (src/ui/scenes.rs), and a build with the tooling refuses to start as the product.
+pub const TEST_HOOKS: bool = cfg!(feature = "test-hooks");
+
 /// Said when a build was given no commit, or one that is not commit-shaped.
 pub const NO_COMMIT: &str = "dev";
 

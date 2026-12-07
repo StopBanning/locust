@@ -738,6 +738,68 @@ pub struct DeniedSaying {
     pub reason: String,
 }
 
+/// What Claude Code is told when Locust denies its ExitPlanMode: planSection's own sentence (workroom-briefing.ts).
+pub const PLAN_IS_SHOWN: &str = "The person reads this and decides whether to have you carry it out; you are not being asked to start.";
+
+/// AskUserQuestion's `questions` as a question card's: each known by its place, since its answer goes back keyed by
+/// its text. Claude Code always lets the person write their own answer ("Other"). Malformed entries are dropped.
+pub fn claude_questions(input: &Value) -> Vec<Question> {
+    let bounded = |v: &Value| v.as_str().map(whole_detail).unwrap_or_default();
+    input["questions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(MAX_QUESTIONS)
+        .enumerate()
+        .filter_map(|(at, entry)| {
+            let question = bounded(&entry["question"]);
+            if question.is_empty() {
+                return None;
+            }
+            let options = entry["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .take(MAX_OPTIONS)
+                .filter_map(|o| {
+                    let label = bounded(&o["label"]);
+                    (!label.is_empty()).then(|| QuestionOption { label, description: o["description"].as_str().map(whole_detail) })
+                })
+                .collect();
+            Some(Question { id: at.to_string(), header: entry["header"].as_str().map(whole_detail), question, options, is_other: true, is_secret: false })
+        })
+        .collect()
+}
+
+/// The permission answer for an AskUserQuestion card: the person's answers, keyed by each question's own text, ride
+/// `updatedInput` beside the questions (the shape buddy/answer.rs sends from a hook); anything but answers is a denial.
+pub fn claude_question_answer(answer: &Answer, input: &Value) -> Value {
+    match answer {
+        Answer::Answers { answers, .. } => {
+            let asked = input["questions"].as_array().cloned().unwrap_or_default();
+            let mut said = serde_json::Map::new();
+            for (id, given) in answers {
+                let Some(question) = id.parse::<usize>().ok().and_then(|at| asked.get(at)).and_then(|q| q["question"].as_str()) else { continue };
+                let given: Vec<&str> = given.iter().map(String::as_str).filter(|g| !g.trim().is_empty()).collect();
+                if !given.is_empty() {
+                    said.insert(question.to_owned(), json!(given.join(", ")));
+                }
+            }
+            if said.is_empty() {
+                return json!({"behavior": "deny", "message": "The person did not answer."});
+            }
+            json!({"behavior": "allow", "updatedInput": {"questions": input["questions"].clone(), "answers": said}})
+        }
+        Answer::Decision { reason, .. } => {
+            let message = match reason.as_deref().filter(|s| !s.is_empty()) {
+                Some(why) => format!("The person did not answer. {}", why),
+                None => "The person did not answer.".to_owned(),
+            };
+            json!({"behavior": "deny", "message": message})
+        }
+    }
+}
+
 /// Claude control_response body for one answer.
 /// `persons` is whether the answer is the person's (a card, or a rule they saved): only then is a reason their words.
 pub fn claude_behavior_for(answer: &Answer, input: Option<&Value>, persons: bool) -> Value {
@@ -1163,6 +1225,38 @@ impl Channel {
         cwd: &str,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Value, String> {
+        // Claude Code's own plan (round 32, Colin's ask 50): its `plan` input is shown as the turn's steps
+        // (claude_events.rs), and the call is denied with no card, so nothing runs and the person decides.
+        if tool_name == "ExitPlanMode" {
+            return Ok(json!({"behavior": "deny", "message": PLAN_IS_SHOWN}));
+        }
+        // Claude Code's own question: the question card Codex's requestUserInput raises, answered as the tool's input.
+        if tool_name == "AskUserQuestion" {
+            let questions = claude_questions(input);
+            if questions.is_empty() {
+                return Ok(json!({"behavior": "deny", "message": "Locust could not show this question: it had no question with an answer to choose."}));
+            }
+            let request = Request {
+                approval_id: new_id(),
+                mission_id: mission_id.into(),
+                runtime: "claude".into(),
+                kind: Kind::Question,
+                summary: if questions.len() > 1 { format!("Answer {} questions", questions.len()) } else { "Answer a question".into() },
+                detail: questions[0].question.clone(),
+                cwd: (!cwd.is_empty()).then(|| cwd.to_owned()),
+                requested_at: now_iso(),
+                always_covers: None,
+                always_key: None,
+                data_sent_says: None,
+                reversible_says: None,
+                patch: None,
+                skippable: false,
+                answer_in: None,
+                claude_input: Some(input.clone()),
+                questions,
+            };
+            return self.ask_by(request, cancel).map(|(answer, _)| claude_question_answer(&answer, input));
+        }
         let (kind, summary, detail, data_sent, reversible) =
             describe_claude_tool(tool_name, input, cwd);
         let request = Request {
@@ -2896,6 +2990,10 @@ mod one_path_tests;
 #[cfg(test)]
 #[path = "approval_record_bounds_tests.rs"]
 mod approval_record_bounds_tests;
+
+#[cfg(test)]
+#[path = "claude_asks_on_the_card_tests.rs"]
+mod claude_asks_on_the_card_tests;
 
 #[cfg(test)]
 mod codex_refusal_table_tests {

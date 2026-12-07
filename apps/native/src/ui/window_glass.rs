@@ -105,6 +105,7 @@ pub(crate) const SIDEBAR_WIDTH: f32 = 268.0;
 pub(crate) const GLASS_INSET: f32 = 8.0;
 pub(crate) const GLASS_RADIUS: f32 = crate::look::shape::WINDOW_GLASS_PANE;
 
+#[cfg(test)]
 /// Where the sidebar's glass panel goes, in points from the window's top left.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct GlassPanel {
@@ -115,6 +116,7 @@ pub(crate) struct GlassPanel {
     pub radius: f32,
 }
 
+#[cfg(test)]
 /// The panel for a sidebar `sidebar_width` wide in a window `window_height` tall (glassPanelFor): from the window's top
 /// inset to its bottom inset, as wide as the sidebar less the inset, or none when there is no room for one.
 pub(crate) fn glass_panel_for(sidebar_width: Option<f32>, window_height: f32) -> Option<GlassPanel> {

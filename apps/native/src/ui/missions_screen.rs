@@ -183,6 +183,7 @@ pub(crate) fn open(s: &mut State) {
     refresh_running(s);
 }
 
+#[cfg(test)]
 /// Only this teammate's conversations (`missionsOwner`), as a teammate's card asks for.
 pub(crate) fn open_for(s: &mut State, teammate_id: &str) {
     open(s);

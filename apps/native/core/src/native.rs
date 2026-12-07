@@ -3471,7 +3471,7 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
             .and_then(|c| crate::brief_sessions::BriefSessions::for_store(&store).after(&c.mission_id));
         let plan = crate::brief_sessions::brief_plan(resumed.is_some(), resumed_compacted, earlier_brief.as_ref());
         clock.mark(crate::start_timing::Phase::Briefing);
-        let (brief, quoted, given) = crate::people::turn_brief_held(
+        let (brief, quoted, given) = crate::people::turn_brief_held_in(
             &store,
             &job.teammate.id,
             brief_folder,
@@ -3486,6 +3486,7 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
             origin.room_history.as_ref(),
             own_folder,
             plan.already_given.as_ref(),
+            Some(mode),
         )?;
         brief_record = Some(crate::brief_sessions::BriefRecord {
             given: crate::brief_sessions::brief_held(plan.already_given.as_ref(), &given),
@@ -3514,11 +3515,15 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
         if runtime_name == "opencode" && mode.sandbox() == "read-only" {
             told = format!("{told}\n\n{}", crate::briefing::opencode_read_only_section());
         }
-        if mode == Mode::Plan && mode.sandbox() == "read-only" {
-            told = format!("{told}\n\n{}", crate::briefing::plan_section());
+        if let Some(plan) = crate::briefing::plan_section_for(runtime_name, mode) {
+            told = format!("{told}\n\n{plan}");
         }
         told
     };
+    // Codex's own plan mode, with today's brief kept for a server that refuses it, and OpenCode's plan agent, with
+    // today's brief kept for OpenCode 2, which runs Locust's own agent instead (round 32, Colin's ask 50).
+    let plan_fallback = (matches!(runtime_name, "codex" | "opencode") && mode == Mode::Plan && !typed_command)
+        .then(|| crate::briefing::told_to_plan(&runtime_prompt));
     let id = new_id();
     // Best effort: a record that is not written costs the next turn a full brief, and nothing else.
     if let Some(record) = &brief_record
@@ -4056,6 +4061,7 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
                 sealed,
                 codex_home,
                 slash_command,
+                plan_fallback,
             );
             drop(first_setup);
             cursor_guard.end();
@@ -4465,6 +4471,7 @@ pub fn run_once(teammate: &Teammate, folder: &Path, prompt: &str) -> Result<Stri
         false,
         codex_home,
         None,
+        None,
     );
     done.store(true, Ordering::Relaxed);
     if flag.load(Ordering::Relaxed) {
@@ -4561,6 +4568,7 @@ fn run_turn(
     sealed: bool,
     codex_home: Option<PathBuf>,
     slash: Option<String>,
+    plan_fallback: Option<String>,
 ) {
     let mut registered = Some(registered);
     let mission_id = turn.mission_id.clone();
@@ -4574,13 +4582,16 @@ fn run_turn(
     };
     if runtime_name == "acp" {
         let mut runtime = match crate::runtime::acp::Acp::spawn(&mut command) {
-            Ok(r) => r.with_cancel(flag.clone()),
+            Ok(r) => r.with_cancel(flag.clone()).with_agent_mode(crate::runtime::acp_modes::chosen_for("acp")),
             Err(e) => {
                 record_failure(&mut writer, false, &e);
                 return finish(&mut writer, &mut registered, &channel, &mission_id);
             }
         };
-        if let Err(e) = runtime.start(&turn) {
+        let started = runtime.start(&turn);
+        // What the agent offered is kept for the mode menu, whether or not the turn could start in the chosen mode.
+        crate::runtime::acp_modes::remember_offered("acp", runtime.modes_offered());
+        if let Err(e) = started {
             record_failure(&mut writer, flag.load(Ordering::Relaxed), &e);
             return finish(&mut writer, &mut registered, &channel, &mission_id);
         }
@@ -4597,7 +4608,7 @@ fn run_turn(
     }
     if runtime_name == "opencode" {
         let mut runtime = match OpenCode::spawn(&mut command) {
-            Ok(r) => r.with_cancel(flag.clone()).with_fork(fork).with_command(slash.clone()),
+            Ok(r) => r.with_cancel(flag.clone()).with_fork(fork).with_command(slash.clone()).with_plan_fallback(plan_fallback.clone()),
             Err(e) => {
                 record_failure(&mut writer, false, &e);
                 return finish(&mut writer, &mut registered, &channel, &mission_id);
@@ -4821,7 +4832,8 @@ fn run_turn(
             .with_thread_config(guard)
             .with_fork(fork)
             .with_sealed(sealed)
-            .with_command(slash.clone()),
+            .with_command(slash.clone())
+            .with_plan_fallback(plan_fallback),
         Err(e) => {
             record_failure(&mut writer, false, &e);
             return finish(&mut writer, &mut registered, &channel, &mission_id);

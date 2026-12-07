@@ -546,3 +546,7 @@ mod every_mode;
 
 #[path = "opencode_commands_run_case_tests.rs"]
 mod commands_run;
+
+#[cfg(test)]
+#[path = "opencode_plan_agent_tests.rs"]
+mod plan_agent;

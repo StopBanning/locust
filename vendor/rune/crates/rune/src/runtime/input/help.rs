@@ -24,6 +24,8 @@ pub(super) struct HelpState {
     scheduled: Option<f64>,
     /// The tooltip showing this frame: its text and box in points.
     tip: Option<(String, [f32; 4])>,
+    /// How far the showing tooltip has faded in, 0 to 1.
+    opacity: f32,
     /// The host shows system tooltips from `help_regions`.
     native: bool,
     regions: Vec<([f32; 4], String)>,
@@ -65,6 +67,11 @@ impl<S: 'static> Runtime<S> {
     /// The tooltip Rune shows now: its text and box (window points, x y w h).
     pub fn help_tooltip(&self) -> Option<(&str, [f32; 4])> {
         self.help.tip.as_ref().map(|(t, r)| (t.as_str(), *r))
+    }
+
+    /// How far the tooltip Rune shows now has faded in (`HelpLook::fade_in`), 0 to 1.
+    pub fn help_tooltip_opacity(&self) -> Option<f32> {
+        self.help.tip.as_ref().map(|_| self.help.opacity)
     }
 
     /// A tooltip waits for a frame at or after its delay to draw.
@@ -150,8 +157,9 @@ impl<S: 'static> Runtime<S> {
         parts
     }
 
-    /// After `build`'s hits: track the rest, show or hide the tooltip and draw it.
-    pub(super) fn update_help(&mut self) {
+    /// After `build`'s hits: track the rest, show or hide the tooltip and draw it. Returns
+    /// whether a shown tooltip is still fading in, so it takes another frame.
+    pub(super) fn update_help(&mut self) -> bool {
         self.help.regions.clear();
         if self.native_help() {
             // Nothing behind a modal, and only where nothing else is drawn over the element.
@@ -165,7 +173,7 @@ impl<S: 'static> Runtime<S> {
             }
             self.help.regions = regions;
             self.help.tip = None;
-            return;
+            return false;
         }
         let pointer = self.pointer.filter(|&(x, y)| self.in_viewport(x, y) && self.capture.is_none() && self.secondary_capture.is_none());
         // While moving layout holds hover, the tooltip keeps its element, and nothing sliding
@@ -189,28 +197,34 @@ impl<S: 'static> Runtime<S> {
             self.help.scheduled = None;
         }
         self.help.tip = None;
-        let (Some((i, link)), Some((_, _, since))) = (under, self.help.target.clone()) else { return };
-        if self.help.dismissed { return; }
+        let (Some((i, link)), Some((_, _, since))) = (under, self.help.target.clone()) else { return false };
+        if self.help.dismissed { return false; }
         let due = since + delay;
         if self.clock + 1e-6 < due {
             if self.help.scheduled != Some(due) {
                 self.help.scheduled = Some(due);
                 self.schedule_wakes([std::time::Duration::from_secs_f64(due - self.clock)]);
             }
-            return;
+            return false;
         }
-        let Some(text) = self.help_text(i, link).cloned() else { return };
+        let Some(text) = self.help_text(i, link).cloned() else { return false };
+        // Faded in from the moment it was due, so a frame that comes late shows it as far in as it should be.
+        let opacity = look.fade.map_or(1.0, |(secs, easing)| {
+            let t = ((self.clock - due) / f64::from(secs)).clamp(0.0, 1.0) as f32;
+            if t >= 1.0 { 1.0 } else { easing.eval(t).clamp(0.0, 1.0) }
+        });
         let e = self.drawn_box(i);
         let anchor = link.and_then(|k| self.link_boxes(i, e).into_iter().filter(|(j, _)| *j == k).map(|(_, r)| r)
             .reduce(|u, r| [u[0].min(r[0]), u[1].min(r[1]), u[2].max(r[2]), u[3].max(r[3])]));
         let above = link.is_none() && self.nodes[i].cold.get().is_some_and(|c| c.help_above);
-        self.draw_tooltip(anchor.unwrap_or(e), text, above);
+        self.draw_tooltip(anchor.unwrap_or(e), text, above, opacity);
+        opacity < 1.0
     }
 
     /// Draws `text` (and its keycaps) in a tooltip in the current look under box `e` (window
     /// points, x0 y0 x1 y1; above it when there's no room below), or `above` it (under it when
-    /// there's no room above), kept inside the window.
-    fn draw_tooltip(&mut self, e: [f32; 4], text: String, above: bool) {
+    /// there's no room above), kept inside the window, at `opacity`.
+    fn draw_tooltip(&mut self, e: [f32; 4], text: String, above: bool, opacity: f32) {
         let s = self.env.scale;
         let look = self.help_look();
         let key = look.key;
@@ -246,7 +260,7 @@ impl<S: 'static> Runtime<S> {
         let srgb = self.srgb_blend;
         let radii = [look.radius * s; 4];
         let cast = super::shadow_paint::Caster {
-            rect: r, radii, shape: radii, k_px: s, scale: s, opacity: 1.0, srgb, clip: NO_CLIP, fade: [0.0; 4], hole: None,
+            rect: r, radii, shape: radii, k_px: s, scale: s, opacity, srgb, clip: NO_CLIP, fade: [0.0; 4], hole: None,
             opaque: look.fill.a >= 1.0,
         };
         for sh in look.shadows.iter().flatten().filter(|sh| sh.color.a > 0.0) {
@@ -256,8 +270,8 @@ impl<S: 'static> Runtime<S> {
         self.instances.push(Instance {
             rect: r,
             radii,
-            fill: premul(look.fill, 1.0, srgb),
-            border: premul(ring, 1.0, srgb),
+            fill: premul(look.fill, opacity, srgb),
+            border: premul(ring, opacity, srgb),
             params: [ring_w, KIND_RECT, 0.0, 1.0],
             uv: [0.0; 4],
             clip: NO_CLIP,
@@ -266,7 +280,7 @@ impl<S: 'static> Runtime<S> {
         let top = r[1] + pad_y * s;
         let mut at = r[0] + pad_x * s;
         if !words.is_empty() {
-            self.draw_tip_text(&layout, [at, top + ((ch - th) * 0.5 * s).round()], look.ink);
+            self.draw_tip_text(&layout, [at, top + ((ch - th) * 0.5 * s).round()], look.ink, opacity);
             at += (tw + key.lead) * s;
         }
         for (l, cw) in &caps {
@@ -274,7 +288,7 @@ impl<S: 'static> Runtime<S> {
             self.instances.push(Instance {
                 rect: cap,
                 radii: [key.radius * s; 4],
-                fill: premul(key.fill, 1.0, srgb),
+                fill: premul(key.fill, opacity, srgb),
                 border: [0.0; 4],
                 params: [0.0, KIND_RECT, 0.0, 1.0],
                 uv: [0.0; 4],
@@ -283,20 +297,21 @@ impl<S: 'static> Runtime<S> {
             });
             let lw = l.full_width();
             let origin = [cap[0] + ((cap[2] - lw) * 0.5).round(), cap[1] + ((cap[3] - l.height()) * 0.5).round()];
-            self.draw_tip_text(l, origin, key.ink);
+            self.draw_tip_text(l, origin, key.ink, opacity);
             at += (cw + key.gap) * s;
         }
         self.help.tip = Some((crate::el::help_words(&text).into_owned(), [x, y, w, h]));
+        self.help.opacity = opacity;
     }
 
-    /// Draws a tooltip's shaped text with its top left at `origin` (device pixels).
-    fn draw_tip_text(&mut self, layout: &parley::Layout<crate::text::Ink>, origin: [f32; 2], ink: Color) {
+    /// Draws a tooltip's shaped text with its top left at `origin` (device pixels), at `opacity`.
+    fn draw_tip_text(&mut self, layout: &parley::Layout<crate::text::Ink>, origin: [f32; 2], ink: Color, opacity: f32) {
         let srgb = self.srgb_blend;
         self.glyph_scratch.clear();
         self.text.set_glyph_inks(ink, &[]);
         self.text.glyphs_for_layout_scaled(layout, origin, 1.0, false, &mut self.glyph_scratch);
         for q in &self.glyph_scratch {
-            self.instances.extend(glyph_or_image(q, &self.text, &mut self.images, premul(ink, 1.0, srgb), NO_CLIP, [0.0; 4]));
+            self.instances.extend(glyph_or_image(q, &self.text, &mut self.images, premul(ink, opacity, srgb), NO_CLIP, [0.0; 4]));
         }
     }
 }

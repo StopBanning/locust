@@ -66,9 +66,14 @@ for line in sys.stdin:
     elif method == 'config/read':
         send(dict(id=msg['id'], result={'config': chosen().get('config', {})}))
     elif method in ('thread/start', 'thread/resume'):
-        send(dict(id=msg['id'], result={'thread': {'id': 'thread_fake'}}))
+        send(dict(id=msg['id'], result={'thread': {'id': 'thread_fake'}, **({'model': chosen()['thread_model']} if chosen().get('thread_model') else {})}))
     elif method in ('turn/start', 'review/start'):
-        done(msg)
+        # `refuse_field`: a request field this server does not know, refused as an older app server would.
+        refused = chosen().get('refuse_field')
+        if refused and refused in p:
+            send(dict(id=msg['id'], error={'code': -32602, 'message': 'unknown field `%s`' % refused}))
+        else:
+            done(msg)
     elif method == 'thread/goal/get':
         # `goal`: the standing goal the thread holds; none without it.
         send(dict(id=msg['id'], result={'goal': chosen().get('goal')}))

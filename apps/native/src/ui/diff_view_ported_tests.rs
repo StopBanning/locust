@@ -225,3 +225,160 @@ fn changes_diff_syntax_colors_known_code_and_leaves_an_unknown_file_plain() {
     assert!(plain.iter().filter(|e| e.text.as_deref().is_some_and(|t| t.contains("const")))
         .all(|e| e.text_color == Some(color("#e7e3dc"))));
 }
+
+// case: DiffView.tsx:74–82 draws LineCounts inside the muted footer sentence (shell.css:2650–2656).
+#[test]
+fn diff_footer_colors_only_nonzero_counts_in_the_receipt() {
+    assert!(rule(".lc-diff__addmark").contains("var(--lc-diff-add-mark)"));
+    assert!(rule(".lc-diff__delmark").contains("var(--lc-diff-del-mark)"));
+    for (dark, adds, dels) in [(true, "#7fc97f", "#e4685d"), (false, "#2e8540", "#c9443a")] {
+        let p = Palette::new(dark);
+        for (counts, suffix, expected) in [
+            ((120, 7), "+120 −7", vec![("+120", adds), ("−7", dels)]),
+            ((0, 7), "−7", vec![("−7", dels)]),
+            ((120, 0), "+120", vec![("+120", adds)]),
+            ((0, 0), "", vec![]),
+        ] {
+            let (said, spans) = reported_counts(&p, "Cut".into(), Some(counts));
+            assert_eq!(said, format!("Cut · the runtime counted {suffix} in all"));
+            let paint: Vec<_> = spans.iter().map(|span| {
+                (&said[span.start as usize..span.end as usize], span.color.unwrap())
+            }).collect();
+            assert_eq!(paint, expected.into_iter().map(|(words, ink)| (words, color(ink))).collect::<Vec<_>>());
+        }
+        assert_eq!(reported_counts(&p, "Whole".into(), None), ("Whole".into(), Vec::new()));
+    }
+}
+
+// case: DiffView.tsx:241–250 draws the note and its lime action links on one baseline
+// (shell.css:2542–2568,4029–4037).
+#[test]
+fn changes_diff_shows_written_note_at_the_code_indent_with_lime_links() {
+    assert!(rule(".lc-diff__note").contains("align-items: baseline"));
+    assert!(rule(".lc-linkbutton").contains("color: var(--lc-lime)"));
+    assert!(rule(".lc-linkbutton").contains("text-decoration: underline"));
+    for (dark, ink) in [(true, "#f2efe9"), (false, "#1c1e1d")] {
+        let mut rt = draw(DIFF, dark, 820.0, true);
+        let change = changes::parse(DIFF).remove(0);
+        let added = change.hunks[0].rows.iter().find(|r| r.kind == '+').unwrap();
+        rt.update(|s, _| {
+            s.diff_notes.waiting = vec![locust_core::diff_notes::diff_note_for(&change.path, added, "Read this.")];
+        });
+        rt.frame(0.016);
+        let els = rt.elements();
+        let line = keyed(&els, "has-note-src/app.ts:add::11");
+        let note = keyed(&els, "diff-note-src/app.ts:add::11");
+        let copy = els.iter().find(|e| e.text.as_deref() == Some("Read this.")).unwrap();
+        let edit = keyed(&els, "diff-note-edit-src/app.ts:add::11");
+        let remove = keyed(&els, "diff-note-remove-src/app.ts:add::11");
+        close(note.rect[0] - line.rect[0], 106.0);
+        close(note.rect[1] - line.rect[1] - line.rect[3], 2.0);
+        for (action, words) in [(edit, "Edit"), (remove, "Remove")] {
+            assert_eq!(action.text.as_deref(), Some(words));
+            assert_eq!(action.text_color, Some(color(ink)));
+            assert!(action.focusable);
+            close(action.rect[1], copy.rect[1]);
+            close(action.rect[3], 13.0 * 1.5);
+        }
+    }
+}
+
+// case: DiffView.tsx:222–237 keeps the note button out of the code grid (shell.css:2513–2536).
+#[test]
+fn changes_diff_note_add_fades_in_and_out_without_reflow_and_settles() {
+    const TOKENS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
+    const STEP: f64 = 0.01;
+    assert!(rule(".lc-diff__noteadd").contains("opacity var(--lc-motion-hover) var(--lc-ease)"));
+    assert!(TOKENS.contains("--lc-motion-hover: 140ms;"));
+    for dark in [true, false] {
+        let mut rt = draw(DIFF, dark, 820.0, true);
+        let opacity = |rt: &Runtime<State>| {
+            let els = rt.elements();
+            let index = els.iter().position(|e| e.key.as_deref() == Some(ADD)).unwrap();
+            els.iter().find(|e| e.parent == Some(index) && e.fill != Color::TRANSPARENT).unwrap().opacity
+        };
+        let rect = |rt: &Runtime<State>| keyed(&rt.elements(), "diff-row-0-2").rect;
+        let before = rect(&rt);
+        assert_eq!(opacity(&rt), 0.0);
+        let (x, y) = rt.find("diff-row-0-2").unwrap();
+        rt.pointer_move(x, y);
+        let into: Vec<_> = (0..17).map(|_| {
+            rt.frame(STEP);
+            opacity(&rt)
+        }).collect();
+        assert!(into.iter().any(|&o| o > 0.0 && o < 0.95), "{into:?}");
+        assert!(into[5] < 0.8 && into[13] > 0.9 && into[16] > 0.99, "{into:?}");
+        assert_eq!(rect(&rt), before);
+        assert!(!rt.frame(STEP), "nothing moves after the reveal");
+        rt.pointer_move(0.0, 0.0);
+        let out: Vec<_> = (0..17).map(|_| {
+            rt.frame(STEP);
+            opacity(&rt)
+        }).collect();
+        assert!(out[5] > 0.2 && out[13] < 0.1 && out[16] < 0.01, "{out:?}");
+        assert_eq!(rect(&rt), before);
+        assert!(!rt.frame(STEP), "nothing moves after the button fades away");
+    }
+}
+
+// case: DiffView.tsx:174–187, shell.css:2658–2684 — the fold mark has its
+// own column and its hover changes ink and wash without a fade.
+#[test]
+fn changes_diff_unchanged_lines_hover_is_an_instant_whole_row() {
+    assert!(rule(".lc-diff__foldmark").contains("width: 82px"));
+    assert!(rule(".lc-diff__foldmark").contains("letter-spacing: 0.1em"));
+    let mut diff = DIFF.replace("-10,3 +10,3", "-10,13 +10,13");
+    for i in 0..10 {
+        diff.push_str(&format!(" folded {i}\n"));
+    }
+    for dark in [true, false] {
+        let mut rt = draw(&diff, dark, 820.0, false);
+        let els = rt.elements();
+        let (index, fold) = els.iter().enumerate()
+            .find(|(_, e)| e.key.as_deref().is_some_and(|k| k.starts_with("diff-fold-"))).unwrap();
+        let key = fold.key.as_deref().unwrap();
+        let label = els.iter().find(|e| e.parent == Some(index) && e.text.as_deref() == fold.label.as_deref()).unwrap();
+        // padding-left + mark slot + gap (tokens.css space-5/space-4).
+        close(label.rect[0] - fold.rect[0], 12.0 + 82.0 + 8.0);
+        let (x, y) = rt.find(key).unwrap();
+        assert_eq!(rt.painted_fill(key), Some(Color::TRANSPARENT));
+        rt.pointer_move(x, y);
+        rt.frame(0.01);
+        let got = rt.painted_fill(key).unwrap();
+        let expected = Look::new(dark).c("hover-surface");
+        for (a, b) in [(got.r, expected.r), (got.g, expected.g), (got.b, expected.b), (got.a, expected.a)] {
+            assert!((a - b).abs() < 0.001, "{got:?} vs {expected:?}");
+        }
+        assert!(!rt.frame(0.01), "the fold hover is immediate");
+        rt.pointer_move(0.0, 0.0);
+        rt.frame(0.01);
+        assert_eq!(rt.painted_fill(key), Some(Color::TRANSPARENT));
+        assert!(!rt.frame(0.01), "the fold hover has no tail");
+    }
+}
+
+// case: shell.css:2532–2545 — a note box rounds only its right corners; the lime rule runs straight down its left.
+#[test]
+fn a_diff_note_rounds_only_its_right_corners() {
+    let shared = CSS.split_once("\n.lc-diff__note,\n.lc-diff__noteedit {").unwrap().1.split_once('}').unwrap().0;
+    assert!(shared.contains("border-radius: 0 var(--lc-radius-control) var(--lc-radius-control) 0;"));
+    for dark in [true, false] {
+        let mut rt = draw(DIFF, dark, 820.0, true);
+        let change = changes::parse(DIFF).remove(0);
+        let added = change.hunks[0].rows.iter().find(|r| r.kind == '+').unwrap();
+        rt.update(|s, _| {
+            s.diff_notes.waiting = vec![locust_core::diff_notes::diff_note_for(&change.path, added, "Read this.")];
+        });
+        rt.frame(0.016);
+        let control = crate::look::controls::Look::new(dark).t.px("radius-control");
+        let els = rt.elements();
+        let note = keyed(&els, "diff-note-src/app.ts:add::11");
+        assert_eq!(note.radius, 0.0, "the top-left corner is square");
+        let drawn = rt.instances.iter()
+            .find(|i| (0..4).all(|k| (i.rect[k] - note.rect[k]).abs() <= 1.0) && i.radii.iter().any(|r| *r > 0.0))
+            .expect("the note's rounded box is drawn");
+        let mut radii = drawn.radii;
+        radii.sort_by(f32::total_cmp);
+        assert_eq!(radii, [0.0, 0.0, control, control], "two square corners and two of radius-control");
+    }
+}

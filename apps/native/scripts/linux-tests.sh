@@ -35,12 +35,14 @@ while IFS= read -r line || [ -n "$line" ]; do
 done < "$list"
 echo "linux-tests: $list names ${#names[@]} tests, which are not run"
 
-cargo test --workspace --no-run
+# Tests build the window with its test tooling (the `tooling` feature, round 32).
+features=(--features locust-native/tooling)
+cargo test --workspace "${features[@]}" --no-run
 
 # Every name on the list must still be a test.
 all="$(mktemp)"
 trap 'rm -f "$all"' EXIT
-cargo test --workspace -q -- --list --format terse 2> /dev/null | sed -n 's/: test$//p' | sort -u > "$all"
+cargo test --workspace "${features[@]}" -q -- --list --format terse 2> /dev/null | sed -n 's/: test$//p' | sort -u > "$all"
 if [ ! -s "$all" ]; then
   echo "linux-tests: cargo test -- --list listed no tests"
   exit 1
@@ -62,7 +64,7 @@ done
 
 # --exact makes each --skip match one whole test name, not every name containing it.
 set +e
-cargo test --workspace --no-fail-fast -- --exact "${skips[@]}"
+cargo test --workspace "${features[@]}" --no-fail-fast -- --exact "${skips[@]}"
 status=$?
 set -e
 if [ "$status" -ne 0 ]; then

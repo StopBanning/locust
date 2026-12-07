@@ -1,7 +1,7 @@
 //! How Rune draws [`El::help`](crate::El::help) tooltips: the system look by default, or an
 //! app's own ([`Cx::help_look`](crate::Cx::help_look)), as a web page styles its tooltips.
 use crate::el::Shadow;
-use crate::{Color, TextStyle};
+use crate::{Color, Easing, TextStyle};
 
 /// The most box shadows a tooltip draws.
 const SHADOWS: usize = 4;
@@ -25,6 +25,8 @@ pub struct HelpLook {
     /// `None`: the runtime's `help_delay`.
     pub(crate) delay: Option<f64>,
     pub(crate) skip: f64,
+    /// Seconds and curve a shown tooltip fades in over; `None` shows it whole at once.
+    pub(crate) fade: Option<(f32, Easing)>,
     pub(crate) shadows: [Option<Shadow>; SHADOWS],
     /// [`El::help_keys`](crate::El::help_keys)' keycaps.
     pub(crate) key: KeyCap,
@@ -69,6 +71,7 @@ impl HelpLook {
             margin: 4.0,
             delay: None,
             skip: 0.0,
+            fade: None,
             shadows: [None; SHADOWS],
             key: KeyCap {
                 fill: ink.alpha(0.08),
@@ -147,6 +150,12 @@ impl HelpLook {
     /// a web tooltip's `skipDelayDuration` does when the pointer moves along a toolbar.
     pub fn skip_delay(mut self, secs: f64) -> Self {
         self.skip = secs.max(0.0);
+        self
+    }
+    /// A shown tooltip fades in over `secs` seconds on `easing`, as a web tooltip's `opacity`
+    /// transition does; the window draws frames only while it fades. 0 shows it whole at once.
+    pub fn fade_in(mut self, secs: f32, easing: Easing) -> Self {
+        self.fade = (secs > 0.0 && secs.is_finite()).then_some((secs, easing));
         self
     }
     /// Box-shadow layers, painted in order (the first four); empty for none. Inset shadows

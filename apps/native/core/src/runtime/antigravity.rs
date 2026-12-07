@@ -130,6 +130,12 @@ pub fn print_args(
         args.push("--mode".into());
         args.push("accept-edits".into());
     }
+    // Plan is agy's own plan mode (round 32, Colin's ask 50): measured on agy 1.5.25, `--mode (accept-edits, auto,
+    // plan)`. It stays read-only below: its reference folders are added as read-only roots, as Ask's are.
+    if mode == Mode::Plan {
+        args.push("--mode".into());
+        args.push("plan".into());
+    }
     if sandbox == "full-access" {
         args.push("--dangerously-skip-permissions".into());
     }
@@ -464,3 +470,7 @@ mod agy_events_case_tests;
 #[cfg(test)]
 #[path = "agy_waiting_case_tests.rs"]
 mod agy_waiting_case_tests;
+
+#[cfg(test)]
+#[path = "antigravity_plan_mode_tests.rs"]
+mod antigravity_plan_mode_tests;

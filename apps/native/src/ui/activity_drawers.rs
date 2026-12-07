@@ -5,6 +5,26 @@ use std::path::{Path, PathBuf};
 /// `.lc-steps__line { padding: 2px 0 }` (shell.css:2018): a step line's padding, static or a button.
 pub(super) const STEP_LINE_PAD_Y: f32 = 2.0;
 
+/// Room `opens_inside` leaves past a disclosure's edges for what it draws just outside them at rest: Rune's keyboard
+/// focus ring is 3 pt outside its row (`default_focus_ring`), and a ring set by hand 2 pt out and 2 wide.
+const OPENING_CLIP_ROOM: f32 = 4.0;
+
+/// A disclosure that opens and shuts inside its own drawn rect (Big Brother, 6 Dec, M5). Its rows land in their places
+/// at once while its height, and the row under it, glide there; clipped to the height it has reached, the opened rows
+/// push the row below instead of drawing across it. The clip is the disclosure's box let out by `OPENING_CLIP_ROOM` on
+/// every side (padding, taken back by as much negative margin, so nothing moves), so a focus ring keeps its room.
+/// Electron's `.lc-steps` opens in one frame, with no height to clip; the glide is Rune's.
+fn opens_inside(key: &str, e: El) -> El {
+    col()
+        .key(format!("opens-inside/{key}"))
+        .self_stretch()
+        .padding(OPENING_CLIP_ROOM)
+        .mx(-OPENING_CLIP_ROOM)
+        .my(-OPENING_CLIP_ROOM)
+        .clip_rounded(crate::look::shape::ACTIVITY_DRAWERS_OPENING_CLIP)
+        .child(e)
+}
+
 pub(super) fn disclosure(key: String, label: String, open: bool, p: &Palette) -> El {
     steps_disclosure(key, label, None, Vec::new(), open, p)
 }
@@ -892,7 +912,7 @@ fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: 
         }
         card = card.child(body);
     }
-    card
+    opens_inside(&key, card)
 }
 
 pub(super) fn is_activity(item: &ledger::Item) -> bool {
@@ -1306,7 +1326,7 @@ fn finished_file_row(
             _ => super::review_changes::file_diff_reported(s, None, false, &entry.file, entry.truncated, entry.reported, p),
         });
     }
-    card
+    opens_inside(&key, card)
 }
 
 fn reveal_finished_file(file: &Path) -> Result<(), String> {
@@ -1425,6 +1445,7 @@ pub(super) fn turn_foot_card(turn: &[ledger::Item], p: &Palette, s: &State, scop
 
 pub(super) fn activity_group(items: &[ledger::Item], p: &Palette, s: &State, scope: &str) -> El {
     let key = format!("{scope}/group/{}", activity_id(&items[0]));
+    let clip_key = key.clone();
     let open = s.activity_open.get(&key).copied().unwrap_or(verbose(s));
     let finished = items.iter().filter_map(|i| if let ledger::Item::Tool { detail, .. } = i { Some(detail.finished) } else { None }).all(|f| f);
     let workspace = selected_conversation(s).and_then(|(t,_)| t.folder.as_deref());
@@ -1470,7 +1491,7 @@ pub(super) fn activity_group(items: &[ledger::Item], p: &Palette, s: &State, sco
         group = group.child(strip);
     }
     if listed.is_empty() {
-        return group;
+        return opens_inside(&clip_key, group);
     }
     if open {
         if let [ledger::Item::Thought { text: words, .. }] = listed.as_slice() {
@@ -1519,7 +1540,7 @@ pub(super) fn activity_group(items: &[ledger::Item], p: &Palette, s: &State, sco
             }
         }
     }
-    group
+    opens_inside(&clip_key, group)
 }
 
 #[cfg(test)]
@@ -2210,3 +2231,7 @@ mod step_extras_tests;
 #[cfg(test)]
 #[path = "doc_preview_port_tests.rs"]
 mod doc_preview_port_tests;
+
+#[cfg(test)]
+#[path = "disclosure_opens_inside_its_rect_tests.rs"]
+mod disclosure_opens_inside_its_rect_tests;
