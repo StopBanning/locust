@@ -68,6 +68,8 @@ too (`cargo tree -i rune` shows one `rune`). The copy is in two commits, so the 
 Run Rune's tests in the copy with `cargo test -p rune --lib system_material` from `vendor/rune` (its own workspace).
 
 **Later changes to the copy** (each in its own commit, with its tests; `git log -- vendor/rune` lists them):
+- `ScrollBarStyle::scroll_overlay` paints a transparent track and an inset thumb, shown by scrolling and held by hover over the visible thumb. Settings and the conversation use it; `tests/rune_content_scrollbar.rs` checks the virtual-clock hold and fade.
+- `El::wheel_soft_stop` lets a vertical reading pane glide onto the edge when a wheel delta crosses it. It leaves in-range wheel deltas, programmatic scroll, touch and reduced motion alone. Tested by `tests/rune_content_scrollbar.rs`.
 - Consent that a focus loss withdraws can opt into `El::on_focus_change_before_next_input`. It delivers that
   focus notification before another queued input is sent, without moving other controls' focus notifications.
   Your account uses it; `tests/rune_focus_before_next_input.rs` covers two presses in one frame.

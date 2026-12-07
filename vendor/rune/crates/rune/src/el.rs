@@ -509,6 +509,8 @@ pub(crate) struct ScrollEdges {
     pub(crate) anchor: bool,
     /// Space taken out of the inline box when this vertical viewport overflows.
     pub(crate) scrollbar_lane: f32,
+    /// Wheel deltas that overshoot a vertical end glide to it instead of cutting off.
+    pub(crate) wheel_soft_stop: bool,
 }
 
 /// The axes a scroll viewport moves on: `El::scroll` (vertical), `El::scroll_x`, `El::scroll_xy`.
