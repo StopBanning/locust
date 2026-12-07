@@ -207,6 +207,27 @@ fn the_interview_grip_does_not_resize_the_replacement_offer() {
     assert!(rt.find("instructions-card-resize").is_some());
 }
 
+// case: InstructionsCard.tsx:31–43: once saved the card is the saved note, with no textarea left to resize, so a
+// drag still under way when Save lands changes nothing.
+#[test]
+fn a_drag_still_going_when_the_instructions_save_never_resizes_the_saved_card() {
+    let (_root, mut rt) = window_with_editor(None, |s, _| {
+        col().w_full().h_full().child(card(s, &Palette::new(true)).expect("finished interview"))
+    }, false);
+    let (x, y) = rt.find("instructions-card-resize").expect("textarea grip");
+    rt.pointer_down(x, y);
+    rt.frame(0.0);
+    rt.update(|s, _| s.instructions_card.saved = true);
+    rt.pointer_move(x, y + 55.0);
+    rt.frame(0.0);
+    rt.pointer_up(x, y + 55.0);
+    frame(&mut rt);
+    assert!(rt.find("instructions-card-saved").is_some(), "the saved note");
+    rt.update(|s, _| s.instructions_card.saved = false);
+    frame(&mut rt);
+    assert_eq!(element(&rt, "instructions-card-input").rect[3], 124.0, "the drag after Save did not land");
+}
+
 /// InstructionsCard.tsx:48–56; no Electron test presses this control.
 #[test]
 fn blank_cannot_save_but_an_explicit_press_keeps_the_trimmed_edit() {
