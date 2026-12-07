@@ -76,6 +76,8 @@ fn a_markdown_reply_can_be_selected_and_copied_including_its_code() {
             frame(&mut rt);
             let copied = board.text().expect("the selected blocks were copied");
             assert_eq!(copied.lines().filter(|line| !line.is_empty()).collect::<Vec<_>>(), [PROSE, CODE]);
+            for _ in 0..60 { frame(&mut rt); }
+            assert!(!rt.frame(1.0 / 60.0), "a released selection doesn't request another animation frame");
         }
     }
 }

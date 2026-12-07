@@ -286,5 +286,6 @@ fn conversation_arrows_follow_drawn_order_and_stop_at_the_ends() {
         assert!(part(rt, second).focused, "Down must not wrap at the last row");
         press_key(rt, Key::Up);
         assert!(part(rt, first).focused);
+        assert!(!rt.frame(1.0 / 60.0), "the settled keyboard focus shouldn't request frames");
     });
 }
