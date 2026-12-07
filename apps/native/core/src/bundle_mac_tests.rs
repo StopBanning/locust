@@ -214,3 +214,68 @@ fn a_disk_image_that_cannot_be_made_stops_it_saying_why_and_leaves_no_image() {
     assert!(!out.join(format!("Locust-{}-mac-{}.dmg", crate_version(), arch())).exists());
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn the_buddy_bundle_is_its_own_app() {
+    let root = temp_root("buddy");
+    let made = bundle(&root, &["--buddy", "--out", root.join("out").to_str().unwrap()], None);
+
+    // Its own small app, beside nothing else: no Locust Native, no disk image.
+    assert_eq!(visible_names(&made.out), vec!["Locust Buddy.app".to_owned()]);
+    let app = made.out.join("Locust Buddy.app");
+    let plist = app.join("Contents/Info.plist");
+    assert_eq!(plist_value(&plist, "CFBundleIdentifier"), "lol.locust.buddy.preview");
+    assert_eq!(plist_value(&plist, "CFBundleName"), "Locust Buddy");
+    assert_eq!(plist_value(&plist, "CFBundleExecutable"), "locust-buddy");
+    assert_eq!(plist_value(&plist, "CFBundleShortVersionString"), crate_version());
+    // An accessory: no Dock icon.
+    assert_eq!(plist_value(&plist, "LSUIElement"), "true");
+    // The build's binary, copied under the name that selects the buddy, and signed.
+    assert!(app.join("Contents/MacOS/locust-buddy").is_file());
+    assert!(!app.join("Contents/MacOS/locust-native").exists());
+    assert!(app.join("Contents/Resources/icon.icns").is_file());
+    let signed = Command::new("/usr/bin/codesign").args(["--verify", "--deep"]).arg(&app).output().unwrap();
+    assert!(signed.status.success(), "{}", String::from_utf8_lossy(&signed.stderr));
+    // It listens and speaks aloud, but never records: no microphone string, and no locust:// links.
+    for key in ["NSMicrophoneUsageDescription", "CFBundleURLTypes"] {
+        let read = Command::new("/usr/bin/plutil").args(["-extract", key, "raw", "-o", "-"]).arg(&plist).output().unwrap();
+        assert!(!read.status.success(), "{key} should be absent");
+    }
+    // One build, the same one as the others'.
+    assert!(made.cargo_log.contains("args=build --release"), "{}", made.cargo_log);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_ordinary_bundle_is_unchanged() {
+    // Control: without --buddy the app is the one it always was, an executable of its own name, no LSUIElement, the
+    // microphone string, and nothing of the buddy beside it.
+    let root = temp_root("ordinary");
+    let made = bundle(&root, &["--out", root.join("out").to_str().unwrap()], None);
+    assert_eq!(visible_names(&made.out), vec!["Locust Native.app".to_owned()]);
+    let app = made.out.join("Locust Native.app");
+    let plist = app.join("Contents/Info.plist");
+    assert_eq!(plist_value(&plist, "CFBundleExecutable"), "locust-native");
+    assert_eq!(plist_value(&plist, "CFBundleIdentifier"), "lol.locust.native.preview");
+    assert!(plist_value(&plist, "NSMicrophoneUsageDescription").contains("microphone"));
+    assert!(app.join("Contents/MacOS/locust-native").is_file());
+    assert!(!app.join("Contents/MacOS/locust-buddy").exists());
+    let read = Command::new("/usr/bin/plutil").args(["-extract", "LSUIElement", "raw", "-o", "-"]).arg(&plist).output().unwrap();
+    assert!(!read.status.success(), "LSUIElement should be absent");
+    let plain = std::fs::read_to_string(&plist).unwrap();
+    assert!(!plain.contains("buddy") && !plain.contains("Buddy"), "{plain}");
+    // The whole Info.plist, byte for byte as it was before --buddy existed.
+    let version = crate_version();
+    let was = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n\
+<key>CFBundleName</key><string>Locust Native</string>\n<key>CFBundleDisplayName</key><string>Locust Native</string>\n\
+<key>CFBundleIdentifier</key><string>lol.locust.native.preview</string>\n<key>CFBundleExecutable</key><string>locust-native</string>\n\
+<key>CFBundleIconFile</key><string>icon</string>\n<key>CFBundlePackageType</key><string>APPL</string>\n\
+<key>CFBundleShortVersionString</key><string>{version}</string>\n<key>CFBundleVersion</key><string>{version}</string>\n\
+<key>LSMinimumSystemVersion</key><string>13.0</string>\n<key>NSHighResolutionCapable</key><true/>\n\
+<key>NSMicrophoneUsageDescription</key><string>Locust uses the microphone only while you use voice typing or a voice call.</string>\n\n\
+</dict></plist>\n"
+    );
+    assert_eq!(plain, was);
+    let _ = std::fs::remove_dir_all(&root);
+}

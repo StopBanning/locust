@@ -400,3 +400,19 @@ fn the_pets_added_in_the_other_app_are_copied_in_checked_and_the_other_folder_is
     assert_eq!(lib.import_from(&electron), 0, "a second time copies nothing");
     assert_eq!(lib.import_from(&root.join("not-there")), 0);
 }
+
+// Colin, 2 Dec, on a pet stepping 4-8 drawings a movement: "too choppy ... can we fill them in?" A version 2 sheet may
+// be 2-4 times as wide, with in-between drawings; anything else stays refused.
+#[test]
+fn a_version_2_sheet_may_be_two_to_four_times_as_wide_with_in_betweens() {
+    for (width, tweens) in [(1536, 1), (3072, 2), (4608, 3), (6144, 4)] {
+        assert_eq!(pet_rows_for(size(width, 2288, true, false), 2), Ok(11), "{width}");
+        assert_eq!(pet_tweens(width, 2288), tweens, "{width}");
+    }
+    for width in [7680, 2000, 768] {
+        assert!(pet_rows_for(size(width, 2288, true, false), 2).unwrap_err().contains("1536 x 2288"), "{width}");
+        assert_eq!(pet_tweens(width, 2288), 1, "{width}");
+    }
+    // Only a version 2 sheet's height reads as in-betweens: a version 1 sheet twice as wide is still 8 across.
+    assert_eq!(pet_tweens(3072, 1872), 1);
+}

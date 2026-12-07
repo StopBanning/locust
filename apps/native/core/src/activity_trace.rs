@@ -15,6 +15,99 @@ impl Trace { pub fn text(&self) -> String { self.segments.iter().map(|s|s.text.a
 pub fn kept_for_the_record(code: &str) -> bool {
     code.ends_with(".usage_window") || code == "host.start-timing"
 }
+/// Where missionView's `buildThread` puts one of a turn's events, if it is a runtime's diagnostic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoticePlace {
+    /// Not a diagnostic, or one said nowhere in the turn: a setup note, a record kept, a receipt, a repeat.
+    Nowhere,
+    /// Under the turn's foot line (`foldNotices`, Thread.tsx:692-705 `lc-shellnotice`).
+    Foot,
+    /// A row of the thread where it stands (`items.push({type: 'diagnostic'})`, missionView.ts:3909).
+    Thread,
+}
+/// missionView.ts `buildThread`'s walk, its `adapter.diagnostic` case (3838-3917) and the `workBegan` it reads: one
+/// place for each event, in order. Only a remark made before the work began, or a record the adapter does not know,
+/// goes under the foot; anything said once the work is under way, or the run itself in trouble, is a row of the
+/// thread, never the foot. A sentence the turn already said, at its foot or in its thread, is said nowhere again.
+pub fn notice_places<'a>(events: impl IntoIterator<Item = &'a Value>) -> Vec<NoticePlace> {
+    let mut places = Vec::new();
+    // missionView.ts:3372: set by work (3406, 3621, 3726, 3795), never unset within a turn.
+    let mut work_began = false;
+    let mut thinking_since: Option<i64> = None;
+    let mut foot: Vec<String> = Vec::new();
+    let mut thread: Vec<String> = Vec::new();
+    let mut limits: Vec<String> = Vec::new();
+    for e in events {
+        let p = &e["payload"];
+        let mut place = NoticePlace::Nowhere;
+        let item_type = p["itemType"].as_str();
+        let reasoning = p["stepKind"] == "reasoning" || item_type.is_some_and(|t| t.to_lowercase().contains("reasoning"));
+        match e["type"].as_str().unwrap_or("") {
+            // missionView.ts:3386-3406: a helper's call is not the teammate's work.
+            "tool.started" if p["parentItemId"].as_str().is_none_or(str::is_empty) => work_began = true,
+            "step.started" if item_type != Some("background") => {
+                if reasoning { thinking_since = stamp(e); }
+                // missionView.ts:3618-3621: a turn opening is not work yet.
+                if p["stepKind"] != "turn" { work_began = true; }
+            }
+            // missionView.ts:3700-3726: a thought with words, or of a second or more, is a row of the work.
+            "step.completed" | "step.failed" if item_type != Some("background") && reasoning => {
+                let said = p["message"].as_str().is_some_and(|m| !m.trim().is_empty());
+                let timed = p["durationMs"].as_f64().filter(|d| d.is_finite() && *d >= 0.0)
+                    .or_else(|| Some((stamp(e)? - thinking_since?).max(0) as f64));
+                if said || timed.is_some_and(|d| d >= 1000.0) { work_began = true; }
+                thinking_since = None;
+            }
+            "plan.updated" => work_began = true,
+            // missionView.ts:695, 736, Thread.tsx:1289: buildThread walks one turn's events, so a new run starts the
+            // walk over, as the thread's own `work_began` does (ledger.rs, `run.started`).
+            "run.started" => {
+                work_began = false;
+                thinking_since = None;
+                foot.clear();
+                thread.clear();
+                limits.clear();
+            }
+            "route.limit_detected" => limits.extend(p["message"].as_str().map(str::to_owned)),
+            "adapter.diagnostic" => {
+                let code = p["code"].as_str().unwrap_or("");
+                let message = p["message"].as_str().unwrap_or("");
+                let key = crate::ledger::notice_key(message);
+                let receipt = matches!(code, "host.turn_checkpoint" | "host.carry_on" | "host.check_fix");
+                // missionView.ts:3840, 3856, 3863: a setup note, a record kept, a receipt; 3879: said once a turn.
+                if crate::setup_notes::is_setup_note(message) || kept_for_the_record(code) || receipt
+                    || foot.contains(&key) || thread.contains(&key) {
+                    // Said nowhere.
+                } else if code.ends_with(".unknown_event") || code.ends_with(".background_tasks_changed")
+                    || (!work_began && !(code.ends_with(".runtime_error") || code.ends_with(".notification") || code.ends_with(".context_compacted"))) {
+                    // missionView.ts:3883-3902.
+                    place = NoticePlace::Foot;
+                    foot.push(key);
+                } else if !limits.iter().any(|l| crate::failure_words::same_sentence(l, message)) {
+                    // missionView.ts:3908: a limit card that already names it is enough.
+                    place = NoticePlace::Thread;
+                    thread.push(key);
+                }
+            }
+            _ => {}
+        }
+        places.push(place);
+    }
+    places
+}
+/// The notices drawn under a finished turn's foot line (missionView.ts:4162 `notices: foldNotices`). The host's own
+/// notes stay out (Rust says them as cards and rows of their own), and an empty sentence says nothing.
+pub fn foot_notices(events: &[Value]) -> Vec<Notice> {
+    events.iter().zip(notice_places(events)).filter(|(_, place)| *place == NoticePlace::Foot).filter_map(|(e, _)| {
+        let p = &e["payload"];
+        let message = p["message"].as_str().filter(|m| !m.is_empty())?;
+        (!p["code"].as_str().unwrap_or("").starts_with("host.")).then(|| Notice {
+            level: p["level"].as_str().unwrap_or("info").into(),
+            message: crate::ledger::scrub(message),
+            source: e["sourceAdapter"].as_str().unwrap_or("").into(),
+        })
+    }).collect()
+}
 pub fn outcome(events: &[Value], running: bool) -> &'static str {
     if events.iter().any(|e|e["type"]=="run.failed") {"failed"} else if events.iter().any(|e|e["type"]=="run.cancelled") {"cancelled"} else if running {"running"} else {"completed"}
 }
@@ -66,7 +159,7 @@ pub fn activity_trace_of(items:&[Item],events:&[Value],outcome:&str,may_edit:Opt
         push("files","no files changed".into(),false);
     }
     for state in ["refused","declined"] {let count=items.iter().filter(|i|matches!(i,Item::Tool{detail,..} if detail.runtime_status==state)).count();if count>0 {push(state,format!("{count} {state}"),true);}}
-    out.notices=events.iter().filter(|e|e["type"]=="adapter.diagnostic" && !e["payload"]["code"].as_str().unwrap_or("").starts_with("host.") && !e["payload"]["code"].as_str().unwrap_or("").ends_with(".context_compacted") && !kept_for_the_record(e["payload"]["code"].as_str().unwrap_or(""))).filter_map(|e| {let p=&e["payload"];let message=p["message"].as_str()?;(!message.is_empty() && !crate::setup_notes::is_setup_note(message)).then(||Notice{level:p["level"].as_str().unwrap_or("info").into(),message:crate::ledger::scrub(message),source:e["sourceAdapter"].as_str().unwrap_or("").into()})}).collect();
+    out.notices=foot_notices(events);
     out
 }
 #[cfg(test)] #[path="activity_trace_tests.rs"] mod tests;
@@ -81,3 +174,7 @@ mod a_refused_command_never_ran_tests;
 #[cfg(test)]
 #[path = "quota_readings_tests.rs"]
 mod quota_readings_tests;
+
+#[cfg(test)]
+#[path = "turn_foot_notice_tests.rs"]
+mod turn_foot_notice_tests;

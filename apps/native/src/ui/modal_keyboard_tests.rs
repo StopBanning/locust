@@ -78,13 +78,21 @@ fn main_window_a_modal_dialog_is_found_where_this_test_looks() {
     // case: is found where this test looks
     // Every dialog `view` draws over a scrim is in this test's list, so a new one cannot skip the keyboard checks below.
     let source = include_str!("../main.rs");
-    let drawn: Vec<String> = source
+    let mut drawn: Vec<String> = source
         .split("dialog_scrim(\"")
         .skip(1)
         .filter_map(|rest| rest.split('"').next())
         .filter(|name| !name.is_empty() && !name.contains('{'))
         .map(|name| format!("dialog-scrim-{name}"))
         .collect();
+    // The command palette sits on its own scrim, held at the window's top (command_palette.rs `palette_scrim`).
+    if source.contains("palette_scrim(&p).child(command_palette(") {
+        assert!(
+            include_str!("command_palette.rs").contains(".key(\"dialog-scrim-palette\")"),
+            "the palette's scrim key"
+        );
+        drawn.push("dialog-scrim-palette".into());
+    }
     let listed: Vec<&str> = dialogs().iter().map(|d| d.within).collect();
     assert!(drawn.len() >= 11, "the dialogs drawn over the window: {drawn:?}");
     for name in &drawn {

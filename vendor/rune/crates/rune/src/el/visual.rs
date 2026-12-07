@@ -81,6 +81,10 @@ pub struct VisualCold {
     /// `El::hover_group_focus`: keyboard focus on it or inside it hovers it too.
     pub(crate) hover_focus: bool,
     pub(crate) hover_pointer_focus: bool,
+    /// `El::press_motion`: the curve the press overlay and press scale go back to rest on.
+    pub(crate) press_motion: Option<Box<Anim>>,
+    /// `El::focus_within_motion`: the curve the focus-within ring and glow come and go on.
+    pub(crate) focus_motion: Option<Box<Anim>>,
     /// `El::icon_rotation`: the icon's turn in radians, clockwise.
     pub(crate) icon_turn: f32,
     /// Optional app-supplied key mixed into the cached subtree's signature (`El::cache_key`).
@@ -147,6 +151,8 @@ impl Empty for VisualCold {
         hover_alone: false,
         hover_focus: false,
         hover_pointer_focus: false,
+        press_motion: None,
+        focus_motion: None,
         hover_share: None,
         icon_turn: 0.0,
         cache_key: None,

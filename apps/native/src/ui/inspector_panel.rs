@@ -43,11 +43,17 @@ impl Tab {
 pub(super) fn control(s: &State, p: &Palette) -> Option<El> {
     selected_conversation(s)?;
     let l = crate::look::controls::Look::new(p.dark);
-    let mut icon = crate::look::controls::head_icon(
+    // M3: the header icons' one look, fade and press (look::controls::head_glyph), `aria-pressed` while open.
+    let icon = crate::look::controls::head_glyph(
+        &l,
         &crate::look::icons::ACTIVITY,
-        "Activity",
-        "Activity: what this conversation's runs did",
+        "Activity".to_owned(),
+        "Activity: what this conversation's runs did".to_owned(),
+        s.inspector_open,
+        false,
     )
+    .key("inspector-open")
+    .checked(s.inspector_open)
     .on_press(|s: &mut State| {
         s.inspector_open = !s.inspector_open;
         if s.inspector_open {
@@ -58,10 +64,7 @@ pub(super) fn control(s: &State, p: &Palette) -> Option<El> {
             s.terminal.open = false;
         }
     });
-    if s.inspector_open {
-        icon = icon.state(rune_kit::State::Pressed);
-    }
-    Some(icon.build(l.k).key("inspector-open"))
+    Some(icon)
 }
 
 fn reports_for_state(s: &State) -> Vec<RunReport> {

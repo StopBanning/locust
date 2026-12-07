@@ -257,13 +257,12 @@ fn every_way_a_pose_moves_the_body_warps_it_again() {
         .live_face(slot, with, rune::Shape::new())
         .expect("the stage holds the face");
     stage.live_body(slot, &spec(&snap)).expect("a lit body");
-    let moves: [Move; 10] = [
+    let moves: [Move; 9] = [
         ("a step across", |s| s.pose.x += 1.0),
         ("a step down", |s| s.pose.y += 1.0),
         ("a turn", |s| s.pose.yaw += 0.2),
         ("a nod", |s| s.pose.pitch += 0.2),
         ("a tilt", |s| s.pose.roll += 0.2),
-        ("a whirl", |s| s.pose.whirl_angle += 0.2),
         ("a stretch", |s| s.pose.sx += 0.05),
         ("a squash", |s| s.pose.sy += 0.05),
         ("a breath", |s| s.pose.breath += 0.3),
@@ -278,7 +277,10 @@ fn every_way_a_pose_moves_the_body_warps_it_again() {
             "{what} warps the body"
         );
     }
-    // Control: the same pose again warps nothing.
+    // Control: the same pose again warps nothing, and nor does a whirl's angle: bot-avatars spends it on the whirl's
+    // streaks round the face (`Qa`), never on the body, which would spin the whole ghost round.
+    stage.live_body(slot, &spec(&snap)).expect("a lit body");
+    snap.pose.whirl_angle += 2.0;
     stage.live_body(slot, &spec(&snap)).expect("a lit body");
     assert_eq!(stage.body_warps(slot), moves.len() as u64 + 1);
 }

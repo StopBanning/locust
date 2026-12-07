@@ -17,7 +17,7 @@
 //! instead.
 
 use crate::bot_rig::{FaceActivity, GlanceSide};
-use crate::pets::{PET_NEUTRAL, PetState, pet_gaze_cell, pet_row};
+use crate::pets::{PET_NEUTRAL, PET_TWEENS_MAX, PetRow, PetState, pet_gaze_cell, pet_row};
 
 /// The row a pet plays for what its teammate is doing (`petStateFor`).
 pub fn pet_state_for(activity: FaceActivity) -> PetState {
@@ -44,8 +44,14 @@ pub struct PetCell {
 
 /// The resting pose: version 2's own (row 0, column 6), version 1's first idle frame. `rows` is 11 or 9.
 pub fn resting_cell(rows: u8) -> PetCell {
+    resting_cell_on(rows, 1)
+}
+
+/// [`resting_cell`] on a sheet with `tweens` drawings for each of the 8-wide format's (`PET_TWEENS_MAX`): the same
+/// drawing, `tweens` times as far along its row.
+pub fn resting_cell_on(rows: u8, tweens: u8) -> PetCell {
     if rows == 11 {
-        PetCell { row: PET_NEUTRAL.0, column: PET_NEUTRAL.1, shown: PetState::Idle, settled: true }
+        PetCell { row: PET_NEUTRAL.0, column: PET_NEUTRAL.1 * times(tweens), shown: PetState::Idle, settled: true }
     } else {
         PetCell { row: pet_row(PetState::Idle).row, column: 0, shown: PetState::Idle, settled: true }
     }
@@ -53,28 +59,48 @@ pub fn resting_cell(rows: u8) -> PetCell {
 
 /// The failure's lowest moment, held while a teammate stays stuck: the middle of its row.
 pub fn held_failure_cell() -> PetCell {
+    held_failure_cell_on(1)
+}
+
+fn held_failure_cell_on(tweens: u8) -> PetCell {
     let failed = pet_row(PetState::Failed);
-    PetCell { row: failed.row, column: failed.frames / 2, shown: PetState::Failed, settled: true }
+    PetCell { row: failed.row, column: failed.frames / 2 * times(tweens), shown: PetState::Failed, settled: true }
+}
+
+/// How many drawings a sheet has for each of the 8-wide format's: 1 to `PET_TWEENS_MAX`.
+fn times(tweens: u8) -> u32 {
+    u32::from(tweens).clamp(1, PET_TWEENS_MAX)
+}
+
+/// One drawing of `spec`'s row on a sheet with `tweens` drawings for each of the format's, ms: the row's own pace,
+/// whatever the count, so a fuller sheet moves at the same speed in smaller steps.
+fn frame_ms(spec: &PetRow, tweens: u8) -> f64 {
+    spec.ms / f64::from(spec.frames * times(tweens))
 }
 
 /// The cell to draw `elapsed` ms after the state began. Still (reduced motion, or a face that keeps still): the resting
 /// pose, the held failure, or the state's first frame.
 pub fn pet_cell_at(state: PetState, elapsed: f64, rows: u8, still: bool) -> PetCell {
+    pet_cell_on(state, elapsed, rows, 1, still)
+}
+
+/// [`pet_cell_at`] on a sheet with `tweens` drawings for each of the 8-wide format's (`PET_TWEENS_MAX`).
+pub fn pet_cell_on(state: PetState, elapsed: f64, rows: u8, tweens: u8, still: bool) -> PetCell {
     if state == PetState::Idle {
-        return resting_cell(rows);
+        return resting_cell_on(rows, tweens);
     }
     let spec = pet_row(state);
     if still {
-        return if state == PetState::Failed { held_failure_cell() } else { PetCell { row: spec.row, column: 0, shown: state, settled: true } };
+        return if state == PetState::Failed { held_failure_cell_on(tweens) } else { PetCell { row: spec.row, column: 0, shown: state, settled: true } };
     }
-    let frame_ms = spec.ms / f64::from(spec.frames);
     let time = elapsed.max(0.0);
     if let Some(plays) = spec.plays
         && time >= spec.ms * f64::from(plays)
     {
-        return if state == PetState::Failed { held_failure_cell() } else { resting_cell(rows) };
+        return if state == PetState::Failed { held_failure_cell_on(tweens) } else { resting_cell_on(rows, tweens) };
     }
-    PetCell { row: spec.row, column: ((time / frame_ms).floor() as u32) % spec.frames, shown: state, settled: false }
+    let columns = spec.frames * times(tweens);
+    PetCell { row: spec.row, column: ((time / frame_ms(&spec, tweens)).floor() as u32) % columns, shown: state, settled: false }
 }
 
 /// How long one drawing melts into the next, at most (0.564): a pet's rows step 6-8 drawings a movement, bots move at 30 a
@@ -83,27 +109,36 @@ pub const PET_FADE_MAX_MS: u32 = 80;
 
 /// How long the drawing before this one fades off it: half a frame, at most `PET_FADE_MAX_MS`. None at rest or when still.
 pub fn pet_fade_ms(state: PetState, still: bool) -> u32 {
+    pet_fade_ms_on(state, 1, still)
+}
+
+/// [`pet_fade_ms`] on a sheet with `tweens` drawings for each of the 8-wide format's: half its shorter frame.
+pub fn pet_fade_ms_on(state: PetState, tweens: u8, still: bool) -> u32 {
     if still || state == PetState::Idle {
         return 0;
     }
-    let spec = pet_row(state);
-    PET_FADE_MAX_MS.min((spec.ms / f64::from(spec.frames) / 2.0).round() as u32)
+    PET_FADE_MAX_MS.min((frame_ms(&pet_row(state), tweens) / 2.0).round() as u32)
 }
 
 /// How long until the next cell, or None once nothing more will change.
 pub fn pet_next_change_in(state: PetState, elapsed: f64, still: bool) -> Option<f64> {
+    pet_next_change_on(state, elapsed, 1, still)
+}
+
+/// [`pet_next_change_in`] on a sheet with `tweens` drawings for each of the 8-wide format's.
+pub fn pet_next_change_on(state: PetState, elapsed: f64, tweens: u8, still: bool) -> Option<f64> {
     if state == PetState::Idle || still {
         return None;
     }
     let spec = pet_row(state);
-    let frame_ms = spec.ms / f64::from(spec.frames);
+    let frame = frame_ms(&spec, tweens);
     let time = elapsed.max(0.0);
     if let Some(plays) = spec.plays
         && time >= spec.ms * f64::from(plays)
     {
         return None;
     }
-    Some(frame_ms - (time % frame_ms))
+    Some(frame - (time % frame))
 }
 
 /// A pet looking toward a teammate it just handed a message to: a version 2 sheet's head turned that way -- right 4, left
