@@ -2230,11 +2230,12 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
 
     // shell.css:5916–5924,6029–6036,18077–18085: each column reserves the 10px scrollbar lane only
     // when it overflows. The pane has its own right padding too, and both scroll past 22px of end space.
+    let scrollbar = crate::look::content_scrollbar(p.dark);
     let nav = col().key("settings-nav").role("navigation").label("Settings sections")
         .w(208.0).min_h(0.0).h_full().scroll(ScrollSpec { stick_bottom: false })
-        .auto_scrollbar_lane(10.0).child(nav);
+        .wheel_soft_stop().auto_scrollbar_lane(scrollbar.strip()).child(nav);
     let mut content = col().key("settings-pane").grow(1.0).min_h(0.0).min_w(0.0).h_full()
-        .pr(css.px("space-6")).scroll(ScrollSpec { stick_bottom: false }).auto_scrollbar_lane(10.0);
+        .pr(css.px("space-6")).scroll(ScrollSpec { stick_bottom: false }).wheel_soft_stop().auto_scrollbar_lane(scrollbar.strip());
     if let Some(page) = page {
         content = content.child(col().w_full().children(page_heading(page, &l)).child(page_body(s, p, page)).pb(22.0));
     }
@@ -2258,8 +2259,8 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             .gap(css.px("space-7"))
             .px(css.px("space-7"))
             .pt(14.0)
-            .child(nav)
-            .child(content.fill(p.bg)),
+            .child(rune_kit::ScrollBar::scroll_bar_styled(nav, scrollbar))
+            .child(rune_kit::ScrollBar::scroll_bar_styled(content.fill(p.bg), scrollbar)),
     );
     if page == Some(SettingsPageId::App)
         && let Some(menu) = crate::scout_setting::settings_select_menu(s, &l)
@@ -2988,3 +2989,7 @@ mod locust_mcp_geometry_tests;
 #[cfg(test)]
 #[path = "settings_privacy_port_tests.rs"]
 mod settings_privacy_port_tests;
+
+#[cfg(test)]
+#[path = "content_scrollbar_tests.rs"]
+mod content_scrollbar_tests;
