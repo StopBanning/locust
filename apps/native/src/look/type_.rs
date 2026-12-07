@@ -243,8 +243,6 @@ pub const ACTIVITY_COMMAND_PREVIEW_PX: f32 = 11.5;
 pub const APPROVAL_PATCH_CAPTION_PX: f32 = 11.0;
 /// Approval patch language.
 pub const APPROVAL_PATCH_LANGUAGE_PX: f32 = 10.5;
-/// Board conversation teaser.
-pub const BOARD_CONVERSATION_TEASER_PX: f32 = 12.0;
 /// Board conversation title.
 pub const BOARD_CONVERSATION_TITLE_PX: f32 = 13.0;
 /// Board screen meta.
@@ -259,8 +257,6 @@ pub const CHANGES_FOLDER_ORDER_PX: f32 = 11.0;
 pub const CHANGES_FOLDER_PATH_PX: f32 = 11.0;
 /// Changes group label.
 pub const CHANGES_GROUP_LABEL_PX: f32 = 12.0;
-/// Changes preview code badge.
-pub const CHANGES_PREVIEW_CODE_BADGE_PX: f32 = 10.5;
 /// Change version label.
 pub const CHANGE_VERSION_LABEL_PX: f32 = 11.0;
 /// Chat pairing code. See Electron shell.css:24760 (c39072cb9).
@@ -279,8 +275,6 @@ pub const COMPARE_CHART_TICK_PX: f32 = 11.0;
 pub const COMPARE_COLUMN_NAME_PX: f32 = 13.5;
 /// Compare judge badge.
 pub const COMPARE_JUDGE_BADGE_PX: f32 = 11.0;
-/// Compare prompt.
-pub const COMPARE_PROMPT_PX: f32 = 14.0;
 /// Connector account label.
 pub const CONNECTOR_ACCOUNT_LABEL_PX: f32 = 13.5;
 /// Control tag. See Electron shell.css:16142–16150 (c39072cb9).
@@ -425,8 +419,6 @@ pub const SIDEBAR_NEEDS_YOU_PX: f32 = 11.5;
 pub const SIDEBAR_ROOM_NAME_PX: f32 = 14.0;
 /// Sidebar search.
 pub const SIDEBAR_SEARCH_PX: f32 = 13.0;
-/// Terminal log.
-pub const TERMINAL_LOG_PX: f32 = 12.0;
 /// Working shimmer.
 pub const WORKING_SHIMMER_PX: f32 = 14.0;
 /// Working spark glyph.
