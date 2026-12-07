@@ -879,6 +879,12 @@ fn handle_reply_link(s: &mut State, url: &str, can_draft: bool, chip_reply: u64)
     }
 }
 
+/// A reply link under the pointer: its ink kept, the underline drawn full (shell.css:16497 `.lc-link:hover`).
+pub(super) fn reply_link_hover(p: &Palette) -> rune::LinkPaint {
+    let ink = crate::reply_link_ink(p).0;
+    rune::LinkPaint::new().color(ink).underline(ink)
+}
+
 fn wire_inline_links(
     mut item: El,
     links: &[(usize, usize, String)],
@@ -887,8 +893,7 @@ fn wire_inline_links(
     chip_reply: u64,
 ) -> El {
     // Hover keeps the ink and draws the underline full (shell.css:16497 `.lc-link:hover`).
-    let ink = crate::reply_link_ink(p).0;
-    let default_hover = rune::LinkPaint::new().color(ink).underline(ink);
+    let default_hover = reply_link_hover(p);
     for (a, b, url) in links {
         let hover = crate::markdown_prep::reply_link_look(url, p.dark)
             .map_or(default_hover, |(_, h)| h);
@@ -1766,6 +1771,9 @@ mod live2_math_scene_tests;
 #[cfg(test)]
 #[path = "inline_math_tests.rs"]
 mod inline_math_tests;
+#[cfg(test)]
+#[path = "reply_link_ink_tests.rs"]
+mod reply_link_ink_tests;
 
 #[cfg(test)]
 #[path = "settled_text_tests.rs"]
