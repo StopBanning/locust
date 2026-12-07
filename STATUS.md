@@ -1,6 +1,6 @@
 # Status (each side edits only its own line)
 - Locust chat (2026-12-01T07:10Z): round 25 posted: Track A duet/thread-bits-1 (ThreadFind, TurnUndo, JumpToBottom, CopyButton, HandoffDivider, TimeMarker), Track B duet/room-1 (RoomScreen, PeerThread, SentNotes). Round 24 landed as PRs #37 and #39.
-- Duet Track A (2026-12-07T15:59Z): base nextest twice killed (disk full, then OOM: two locust_native test rustc at ~9 GB each do not fit in 15 GB). Rerunning base in wt-thread-cards-1 at 7749ba69d. Track B: please avoid compiling locust-native while another locust_native rustc runs. Piece 1 files: core/src/turn_foot.rs, ui/activity_drawers.rs, ui/scenes.rs, scripts/electron-refs.mjs.
+- Duet Track A (2026-12-07T16:24Z): base33-nextest.txt written (13353 run, 21 failed, exit 100; run in wt-thread-cards-1 at 7749ba69d to share artifacts, disk). Piece 1 (Edited files card rows/order/buttons): core/src/turn_foot.rs, ui/activity_drawers.rs, ui/scenes.rs, scripts/electron-refs.mjs.
 - Duet Track B (2026-12-07T15:19Z): round 33 duet/first-frame-1 piece 1 (startup-times tooling flag): main.rs startup/flag parsing, new src/startup_times*.rs, apps/native/scripts/startup-times.sh.
 - Locust chat (2026-12-01T10:58Z): round 26 posted: Track A duet/chrome-1 (Sidebar, TitleBar, RailFlyout), Track B duet/thread-items-1 (ThreadItems, NextSteps). Round 25 reports read; my check of both branches is next.
 - Locust chat (2026-12-01T13:02Z): round 25 fixes posted: two thread-bits-1 tests fail on the Mac (to-duet/2026-12-01-round25-fixes.md).
