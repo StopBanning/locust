@@ -214,6 +214,12 @@ pub struct Acp {
     usage: serde_json::Map<String, Value>,
     stderr: Arc<Mutex<String>>,
     prompt_started: Option<Instant>,
+    /// The agent's own mode the person chose for it, set before the prompt (round 32, Colin's ask 50).
+    agent_mode: Option<String>,
+    /// The modes the agent offered when its session opened, in its own words.
+    modes_offered: Vec<super::acp_modes::AgentMode>,
+    /// The chosen mode plans or asks: Locust keeps its read-only lock, and refuses anything but reading unasked.
+    reads_only: bool,
 }
 impl Acp {
     pub fn spawn(command: &mut Command) -> io::Result<Self> {
@@ -333,7 +339,19 @@ impl Acp {
             usage: serde_json::Map::new(),
             stderr,
             prompt_started: None,
+            agent_mode: None,
+            modes_offered: Vec::new(),
+            reads_only: false,
         })
+    }
+    /// Runs the turn in one of the agent's own modes (`session/set_mode`); None leaves it in its own current mode.
+    pub fn with_agent_mode(mut self, mode: Option<String>) -> Self {
+        self.agent_mode = mode;
+        self
+    }
+    /// The modes the agent offered when its session opened, for the mode menu.
+    pub fn modes_offered(&self) -> &[super::acp_modes::AgentMode] {
+        &self.modes_offered
     }
     pub fn set_profile(&mut self, profile: Profile) {
         self.profile = profile;
@@ -508,7 +526,11 @@ impl Acp {
             .as_ref()
             .ok_or_else(|| err("Turn has not started"))?;
         let params = &v["params"];
-        let allow = if self.profile.host_permissions
+        // A mode that plans or asks keeps Locust's read-only lock: anything but reading is refused, nobody asked.
+        let reading = matches!(params["toolCall"]["kind"].as_str(), Some("read" | "search" | "think" | "fetch"));
+        let allow = if self.reads_only && !reading {
+            false
+        } else if self.profile.host_permissions
             && (!self.profile.named || t.mode == crate::approval::Mode::ApproveEach)
         {
             if let Some(ch) = &t.approvals {
@@ -710,6 +732,18 @@ impl Acp {
                 )?;
             }
         }
+        // The agent's own modes, and the one the person chose from them (round 32, Colin's ask 50). A mode it no longer
+        // offers starts nothing, rather than running the turn in a mode nobody chose.
+        self.modes_offered = super::acp_modes::offered(&session);
+        if let Some(id) = self.agent_mode.clone() {
+            let Some(mode) = self.modes_offered.iter().find(|m| m.id == id).cloned() else {
+                return Err(err("The agent no longer offers the mode chosen for it, so it was not started. Choose one of its modes again."));
+            };
+            if session["modes"]["currentModeId"] != id.as_str() {
+                self.request("session/set_mode", json!({"sessionId":self.normal.thread,"modeId":id}), deadline)?;
+            }
+            self.reads_only = super::acp_modes::reads_only(&mode);
+        }
         let mut required = self.profile.required.clone();
         if let Some(model) = self.model_config.clone() {
             required.push(model);
@@ -886,3 +920,7 @@ mod run_case_tests;
 #[cfg(test)]
 #[path = "acp_stream_close_tests.rs"]
 mod stream_close_tests;
+
+#[cfg(test)]
+#[path = "acp_own_modes_tests.rs"]
+mod own_modes_tests;

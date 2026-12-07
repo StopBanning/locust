@@ -4582,13 +4582,16 @@ fn run_turn(
     };
     if runtime_name == "acp" {
         let mut runtime = match crate::runtime::acp::Acp::spawn(&mut command) {
-            Ok(r) => r.with_cancel(flag.clone()),
+            Ok(r) => r.with_cancel(flag.clone()).with_agent_mode(crate::runtime::acp_modes::chosen_for("acp")),
             Err(e) => {
                 record_failure(&mut writer, false, &e);
                 return finish(&mut writer, &mut registered, &channel, &mission_id);
             }
         };
-        if let Err(e) = runtime.start(&turn) {
+        let started = runtime.start(&turn);
+        // What the agent offered is kept for the mode menu, whether or not the turn could start in the chosen mode.
+        crate::runtime::acp_modes::remember_offered("acp", runtime.modes_offered());
+        if let Err(e) = started {
             record_failure(&mut writer, flag.load(Ordering::Relaxed), &e);
             return finish(&mut writer, &mut registered, &channel, &mission_id);
         }

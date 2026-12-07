@@ -2237,3 +2237,7 @@ mod codex_plan_mode;
 #[cfg(test)]
 #[path = "opencode_plan_agent_tests.rs"]
 mod opencode_plan_agent;
+
+#[cfg(test)]
+#[path = "acp_own_modes_tests.rs"]
+mod acp_own_modes;
