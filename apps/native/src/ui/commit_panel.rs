@@ -126,9 +126,9 @@ pub(super) fn poll(s: &mut State) -> bool {
 }
 
 // CommitChanges.tsx:155–185; shell.css:23521–23636.
-const FILE_CAPTION: rune::TextStyle = type_::SIDEBAR_MONO_CAPTION.lh(11.5 * type_::LEADING);
-const MESSAGE_FACE: rune::TextStyle = type_::SIDEBAR_MONO_CAPTION.lh(11.5 * 1.5);
-const MESSAGE_LABEL: rune::TextStyle = type_::SIDEBAR_CAPTION.lh(11.5 * type_::LEADING);
+const FILE_CAPTION: rune::TextStyle = type_::SIDEBAR_MONO_CAPTION.lh(type_::SIDEBAR_MONO_CAPTION.size * type_::LEADING);
+const MESSAGE_FACE: rune::TextStyle = type_::SIDEBAR_MONO_CAPTION.lh(type_::SIDEBAR_MONO_CAPTION.size * 1.5);
+const MESSAGE_LABEL: rune::TextStyle = type_::SIDEBAR_CAPTION.lh(type_::SIDEBAR_CAPTION.size * type_::LEADING);
 
 fn link(l: &crate::look::controls::Look, word: String, disabled: bool) -> El {
     let ink = l.c(if disabled { "text-muted" } else { "lime-text" });
@@ -181,15 +181,19 @@ pub(super) fn control(s: &State, p: &Palette) -> El {
     };
     let l = crate::look::controls::Look::new(p.dark);
     let ink = l.c(if s.commit.open { "lime-text" } else { "text-secondary" });
-    row().h(30.0).px(12.0).gap(7.0).center_y().radius(l.t.px("radius-control"))
+    // CommitChanges.tsx:116–136; the 30px .lc-button includes its border (shell.css:686–698).
+    row().h(30.0).px(l.t.px("space-5")).gap(7.0).center_y().radius(l.t.px("radius-control"))
         .fill(l.c(if s.commit.open { "lime-tint" } else { "bg-control" }))
         .border(1.0, l.c(if s.commit.open { "lime-border" } else { "border-control" }))
+        .border_layout()
         .hover(l.c("hover-surface"))
         .hover_border(l.c("hover-border"))
+        .focusable(true)
         .focus_ring(2.0, 2.0, l.c("focus-ring"))
         .role("button")
         .label("Commit")
-        .description(title)
+        .description(title.clone())
+        .help(title)
         .expanded(s.commit.open)
         .key("commit-header")
         .child(crate::look::controls::glyph(&l, &crate::look::icons::COMMIT, 13.0, Some(ink)))
@@ -278,17 +282,21 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     let l = crate::look::controls::Look::new(p.dark);
     // The conversation host places this card below its header; do not change the protected thread host here.
     let place = |card| row().w_full().justify_end().child(card);
-    let mut card = col().w_full().max_w(380.0).gap(6.0).padding(8.0)
+    let gap = l.t.px("space-3"); // shell.css:23488,23501,23535,23573,23619
+    let mut card = col().w_full().max_w(380.0).gap(gap).padding(l.t.px("space-4"))
         .fill(l.c("bg-raised-2")).radius(crate::look::shape::COMMIT_PANEL_CARD).border(1.0, l.c("border-strong")).border_layout()
         .box_shadow(l.t.shadows("shadow-menu").first().copied().unwrap_or_default())
         .key("commit-form").role("dialog").label("Commit");
     let said = |words: &str, tone: Color| {
-        text(words.to_owned()).font(type_::BODY.lh(13.0 * 1.5)).color(tone).w_full().wrap_anywhere()
+        text(words.to_owned()).font(type_::BODY.lh(type_::BODY.size * 1.5)).color(tone).w_full().wrap_anywhere()
     };
     if let Some(result) = &s.commit.result {
         let refused = matches!(result, CommitResult::Refused(_));
-        for (i, line) in folder_commit::outcome_words(result).into_iter().enumerate() {
-            let failed_after = i > 0 && (line.starts_with("The push") || line.starts_with("GitHub did not"));
+        let lines = folder_commit::outcome_words(result);
+        let last = lines.len().saturating_sub(1);
+        for (i, line) in lines.into_iter().enumerate() {
+            // CommitChanges.tsx:260 colours the after receipt from its state, regardless of its words.
+            let failed_after = i == last && matches!(result, CommitResult::Done { after: Some(_), .. });
             let tone = l.c(if refused || failed_after { "amber-text" } else { "text-secondary" });
             card = card.child(said(&line, tone));
         }
@@ -300,7 +308,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
         };
         let l = crate::look::controls::Look::new(p.dark);
         let button = crate::look::controls::button(&l, word, crate::look::controls::Tone::Neutral, false).key(key).on_press(back);
-        return Some(place(card.child(row().gap(6.0).child(button))));
+        return Some(place(card.child(row().gap(gap).child(button.border_layout()))));
     }
     match s.commit.changes.as_ref().filter(|(f, _)| f == &s.commit.folder).map(|(_, c)| c) {
         None | Some(FolderChanges::None(Nothing::NotARepository)) => {
@@ -316,7 +324,8 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
             let n = files.len();
             card = card.child(
                 row()
-                    .gap(6.0)
+                    .items_baseline()
+                    .gap(gap)
                     .child(text(format!("Commit {n} {}", if n == 1 { "file" } else { "files" }))
                         .font(rune::TextStyle { size: crate::look::type_::COMMIT_TARGET_LABEL_PX, weight: 500.0, line_height: crate::look::type_::COMMIT_TARGET_LABEL_PX * type_::LEADING, ..type_::BODY }).color(l.c("text-primary")))
                     .child(text(format!("on {branch}")).font(type_::BODY).color(l.c("text-muted"))),
@@ -327,22 +336,27 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
                 .scroll(ScrollSpec { stick_bottom: false });
             for (i, file) in files[..listed].iter().enumerate() {
                 list = list.child(
-                    row().w_full().gap(6.0)
+                    row().w_full().items_baseline().gap(gap)
+                        // One intrinsic monospaced character, shell.css:23542–23545.
                         .child(text(file.status.letter()).font(FILE_CAPTION).color(l.c(file_tone(file.status)))
-                            .label(file.status.word()).key(format!("commit-status-{i}")))
+                            .label(file.status.word()).help(file.status.word()).key(format!("commit-status-{i}")))
                         .child(text(file.path.clone()).font(FILE_CAPTION).color(l.c("text-secondary"))
-                            .description(file.path.clone()).shrink().truncate()),
+                            .description(file.path.clone()).help(file.path.clone()).key(format!("commit-path-{i}"))
+                            .min_w(0.0).shrink().truncate()),
                 );
             }
             if !s.commit.all_shown && n > SHOWN_FILES {
                 list = list.child(
                     row().w_full().child(link(&l, format!("and {} more", n - SHOWN_FILES), false)
-                        .key("commit-more").on_press(|s: &mut State| s.commit.all_shown = true)),
+                        .key("commit-more").on_press_tx(|s: &mut State, tx| {
+                            s.commit.all_shown = true;
+                            tx.instant(); // React expands the list without a layout transition (shell.css:23521–23530).
+                        })),
                 );
             }
             card = card.child(list);
             let busy = s.commit.working.is_some() || s.commit.drafting || turn_running(s);
-            let mut label_row = row().w_full().gap(6.0).center_y()
+            let mut label_row = row().w_full().gap(gap).items_baseline()
                 .child(text("Message").font(MESSAGE_LABEL).color(l.c("text-muted")))
                 .child(rune::spacer());
             if let Some((teammate, _)) = selected_conversation(s) {
@@ -386,11 +400,14 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
                 let shown_word = if s.commit.working == Some(then) { working } else { word };
                 let disabled = busy || empty;
                 let b = if primary {
-                    crate::look::controls::primary_button(&l, shown_word, disabled)
+                    let b = crate::look::controls::primary_button(&l, shown_word, disabled)
+                        .border(1.0, Color::TRANSPARENT);
+                    // .lc-primarybutton:disabled (shell.css:11338–11340), distinct from .lc-button.
+                    if disabled { b.opacity(0.38) } else { b }
                 } else {
                     crate::look::controls::button(&l, shown_word, crate::look::controls::Tone::Neutral, disabled)
                 }
-                .key(action_key(then));
+                .border_layout().key(action_key(then));
                 let shown_folder = s.commit.folder.clone();
                 let shown_files = shown_files.clone();
                 if disabled {
@@ -403,7 +420,9 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
                     })
                 }
             };
-            let mut actions = row().gap(6.0).center_y().child(action("Commit", "Committing…", Then::Commit, true));
+            // The rightmost action wraps to the next line rather than bleeding through the card.
+            let mut actions = row().w_full().gap(gap).center_y().flex_wrap()
+                .child(action("Commit", "Committing…", Then::Commit, true));
             if remote.is_some() {
                 actions = actions.child(action("Commit and push", "Pushing…", Then::Push, false));
             }
@@ -531,7 +550,12 @@ mod tests {
             .into_iter()
             .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("commit-action-")))
             .collect();
-        buttons.sort_by(|a, b| a.rect[0].total_cmp(&b.rect[0]));
+        // Electron shell.css:23615–23620 wraps the actions. Read row centers first (the
+        // primary is 32px and the others 30px), then left to right on each row.
+        buttons.sort_by(|a, b| {
+            let center = |e: &rune::ElementInfo| e.rect[1] + e.rect[3] * 0.5;
+            center(a).total_cmp(&center(b)).then_with(|| a.rect[0].total_cmp(&b.rect[0]))
+        });
         let words: Vec<_> = buttons.iter().map(|e| (e.role, e.label.clone().unwrap_or_default())).collect();
         assert_eq!(
             words,

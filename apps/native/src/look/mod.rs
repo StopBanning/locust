@@ -24,11 +24,19 @@ pub mod type_;
 pub(crate) mod shape;
 pub(crate) mod motion;
 pub(crate) mod press;
+pub(crate) mod tooltip;
 
 use rune::{Color, Shadow, TextStyle};
 use rune_kit::{Kit, PaletteSeed, StateColors, Type, css};
 use std::collections::HashMap;
 use std::sync::OnceLock;
+
+/// The transparent track and inset thumb shared by Settings and the thread.
+pub(crate) fn content_scrollbar(dark: bool) -> rune_kit::ScrollBarStyle {
+    let look = controls::Look::new(dark);
+    // shell.css:18191–18210: the 10px track's clear 3px border leaves a 4px painted thumb.
+    rune_kit::ScrollBarStyle::scroll_overlay(look.c("scroll-thumb"), look.c("scroll-thumb-hover"), 10.0, 3.0)
+}
 
 /// Electron's token file, compiled in.
 pub const TOKENS_CSS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");

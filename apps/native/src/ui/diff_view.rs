@@ -75,7 +75,9 @@ fn diff_font(l: &Look) -> rune::TextStyle {
 fn control(l: &Look, key: &str, words: &str) -> El {
     row().w_full().center_y().key(key).label(words.to_owned()).role("button")
         .focusable(true).focus_ring(1.0, -1.0, l.c("focus-ring"))
-        .hover_group().hover(l.c("hover-surface")).px(l.t.px("space-5"))
+        .hover_group().hover(l.c("hover-surface"))
+        // Unlike the note affordance, the diff's fold/expand has no CSS hover transition (shell.css:2658–2677).
+        .hover_motion(rune::Curve::Instant, rune::Curve::Instant).px(l.t.px("space-5"))
 }
 
 fn control_ink(l: &Look, words: impl Into<String>) -> El {
@@ -84,8 +86,11 @@ fn control_ink(l: &Look, words: impl Into<String>) -> El {
 
 fn fold_button(l: &Look, key: &str, hidden: usize) -> El {
     let words = unchanged(hidden);
+    // One 82px mark with 0.1em tracking (shell.css:2679–2684).
+    let style = diff_font(l);
+    let mark = control_ink(l, "⋯").font(style.tracking(style.size * 0.1));
     control(l, key, &words).py(l.t.px("space-1")).gap(l.t.px("space-4"))
-        .child(row().w(82.0).justify_center().child(control_ink(l, "⋯")))
+        .child(row().w(82.0).justify_center().child(mark))
         .child(control_ink(l, words))
 }
 
@@ -113,7 +118,28 @@ fn colour_hunk(lang: Option<&str>, before: &str, after: &str) -> [std::rc::Rc<[r
     if !within_limit(before) || !within_limit(after) {
         return std::array::from_fn(|_| std::rc::Rc::from([]));
     }
-    [rune_kit::syntax::highlight(lang, before), rune_kit::syntax::highlight(lang, after)]
+    let paint = |code: &str| {
+        use rune_kit::syntax::{Paint, Syntax};
+        let highlighted = rune_kit::syntax::highlight(lang, code);
+        // The pinned TypeScript/TSX grammar scopes the built-in types as constants.
+        // codeColors.ts:26–27,59–63,140–143; shell.css:1552. Leave the scanner's
+        // other Type tokens alone rather than treating all names as constants.
+        if !matches!(lang, Some("ts" | "tsx" | "mts" | "cts" | "typescript")) {
+            return highlighted;
+        }
+        highlighted.iter().map(|(range, paint)| {
+            let paint = if *paint == Paint::Kind(Syntax::Type)
+                && matches!(&code[range.clone()],
+                    "any" | "bigint" | "boolean" | "never" | "number" | "object" | "string" | "symbol" | "unknown")
+            {
+                Paint::Kind(Syntax::Number)
+            } else {
+                *paint
+            };
+            (range.clone(), paint)
+        }).collect()
+    };
+    [paint(before), paint(after)]
 }
 
 /// The file's hunks and its foot. `notes` is the folder and whether a note can be written on a row (review notes);
@@ -194,12 +220,9 @@ pub(super) fn diff_view(
             .py(l.t.px("space-4")).justify_center().child(control_ink(&l, statement).wrap().shrink())
             .on_press(move |s: &mut State| at.expand(s)));
     } else {
-        let mut said = statement;
-        if let (true, Some((added, removed))) = (truncated, reported) {
-            said = format!("{said} · the runtime counted {} in all", changes::line_counts(added, removed));
-        }
+        let (said, marks) = reported_counts(p, statement, reported.filter(|_| truncated));
         foot = foot.child(row().w_full().px(pad).py(l.t.px("space-4")).justify_center()
-            .child(text(said).font(diff_font(&l)).color(l.c("text-muted")).wrap().shrink()));
+            .child(rune::rich(said, marks).font(diff_font(&l)).color(l.c("text-muted")).shrink()));
     }
     if let Some(copy) = copy {
         foot = foot.child(row().key("diff-copy-slot").pin(None, Some(0.0), Some(l.t.px("space-3")), Some(0.0))
@@ -207,6 +230,29 @@ pub(super) fn diff_view(
                 .focusable(true).label(format!("Copy the new code in {}", f.path))));
     }
     out.child(foot)
+}
+
+// DiffView.tsx:74–82 keeps the muted sentence together for wrapping, with LineCounts' own
+// inks inside it (shell.css:2650–2656), not one muted string for the entire receipt.
+fn reported_counts(p: &Palette, mut statement: String, reported: Option<(usize, usize)>) -> (String, Vec<rune::Span>) {
+    let mut marks = Vec::new();
+    if let Some((added, removed)) = reported {
+        statement.push_str(" · the runtime counted ");
+        for (count, sign, added) in [(added, '+', true), (removed, '−', false)] {
+            if count == 0 {
+                continue;
+            }
+            if !marks.is_empty() {
+                statement.push(' ');
+            }
+            let start = statement.len();
+            statement.push(sign);
+            statement.push_str(&count.to_string());
+            marks.push(rune::Span::new(start, statement.len()).color(crate::changes_panel::line_count_ink(p, added)));
+        }
+        statement.push_str(" in all");
+    }
+    (statement, marks)
 }
 
 pub(super) fn code_row(

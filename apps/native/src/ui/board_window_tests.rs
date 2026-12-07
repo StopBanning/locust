@@ -97,8 +97,13 @@ fn a_card_is_two_lines_beside_a_face_of_twenty_who_and_state_on_the_second() {
     let all = elements(&runtime(busy_board(), 1400.0));
     let card = rect(&all, "board-card-ended");
     assert_eq!(words(&all, "board-card-title-ended").as_deref(), Some("Write the brief"));
-    let meta = words(&all, "board-card-meta-ended").unwrap();
-    assert!(meta.starts_with("Wren \u{b7} finished \u{b7} "), "{meta}");
+    // BoardScreen.tsx:198–202: separate owner and state spans, on one line.
+    assert_eq!(words(&all, "board-card-meta-who-ended").as_deref(), Some("Wren"));
+    let state = words(&all, "board-card-meta-state-ended").unwrap();
+    assert!(state.starts_with("finished · "), "{state}");
+    let owner = rect(&all, "board-card-meta-who-ended");
+    let fact = rect(&all, "board-card-meta-state-ended");
+    assert!(owner[0] < fact[0] && (owner[1] - fact[1]).abs() < 1.0);
     assert!(card[3] <= 72.0 && card[2] <= 260.0, "a two-line card in a column, not a full-width row: {card:?}");
     let face = all.iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("bot") && k.contains("tm_wren")) && e.rect[1] >= card[1] && e.rect[1] <= card[1] + card[3]).expect("Wren's face on her card");
     assert!((face.rect[2] - 20.0).abs() < 1.0, "a face of 20: {:?}", face.rect);

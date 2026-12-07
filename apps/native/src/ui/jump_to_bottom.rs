@@ -16,11 +16,15 @@ pub(super) fn aria_label(working: bool) -> &'static str {
 pub(super) const DOTS: Cycle = Cycle { period: crate::look::motion::THINKING_DOT_CYCLE_SECONDS, phase: 0.0, stops: &[(0.0, 0.35), (0.4, 1.0), (0.8, 0.35), (1.0, 0.35)], still: 0.7, fps: crate::look::motion::THINKING_DOT_CYCLE_FPS };
 
 fn thinking_dots(color: Color) -> El {
+    // The transform stops share the opacity stops (shell.css:10461–10464).
+    const BOB: &[(f32, f32)] = &[(0.0, 0.0), (0.4, -2.0), (0.8, 0.0), (1.0, 0.0)];
     let dot = |delay: f32| {
         el().size(4.0, 4.0)
             .radius(crate::look::shape::JUMP_TO_BOTTOM_THINKING_DOTS_MARK)
             .fill(color)
-            .cycle(Cycle { phase: delay / DOTS.period, ..DOTS })
+            .looping(rune::LoopSpec::shifted_cycle(
+                Cycle { phase: delay / DOTS.period, ..DOTS }, BOB, rune::Easing::EASE_IN_OUT,
+            ))
     };
     row()
         .key("jump-to-bottom-dots")
