@@ -311,3 +311,24 @@ fn a_finished_open_conversation_is_read_again_when_its_record_is_written_after_i
     window_polls(&mut s, 20.0);
     assert!(s.ledger_job.is_pending(), "the record changed on disk after its last read, so the open thread reads it again");
 }
+
+// case: the idle check costs a stat of the record's files at most once a second (locust-cpu-budget: a window at rest
+// does next to nothing): a change made just after a check is read at the next check, not on every poll before it.
+#[test]
+fn an_idle_open_conversation_checks_its_record_at_most_once_a_second() {
+    let (dirs, _hook, mut s) = window();
+    record(&ledger_folder(&dirs), "m_a", None, true);
+    open(&mut s, "m_a", None);
+    poll(&mut s);
+    s.ledger.as_mut().unwrap().due = f64::INFINITY;
+    super::poll(&mut s, 10.0, &mut Tx::default());
+    let path = ledger_folder(&dirs).join("m_a.jsonl");
+    locust_core::ledger_write::append_note_with_level(&path, "info", "host.relay_ended", "Stopped after 2 automatic replies.")
+        .unwrap();
+    for now in [10.3, 10.6, 10.9] {
+        super::poll(&mut s, now, &mut Tx::default());
+        assert!(!s.ledger_job.is_pending(), "checked again {:.1} s after the last check", now - 10.0);
+    }
+    window_polls(&mut s, 11.0);
+    assert!(s.ledger_job.is_pending(), "the next check, a second on, sees the change and reads it");
+}
