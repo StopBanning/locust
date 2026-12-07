@@ -1,5 +1,5 @@
 //! Electron's `a-judge-scorecard-sits-under-the-answers.test.tsx`, case by case with its values and words, on
-//! `compare_view.rs`'s `render_scorecard`, drawn headless, and where the compare screen puts it. Electron's table cells
+//! `compare_view.rs`'s `compare_scorecard::view`, drawn headless, and where the compare screen puts it. Electron's table cells
 //! are read as Rust's rows of words: a verdict and then its why, each its own words (Electron's two spans), and the
 //! best score drawn green (Electron's `is-best`).
 use super::*;
@@ -49,9 +49,9 @@ fn drawn(card: Scorecard, names: [&str; 2], spans: [Option<&str>; 2], costs: [Op
     let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
     let spans: Vec<Option<String>> = spans.iter().map(|s| s.map(Into::into)).collect();
     let costs: Vec<Option<String>> = costs.iter().map(|s| s.map(Into::into)).collect();
-    let build = move |_: &State| {
+    let build = move |state: &State| {
         let p = Palette::new(true);
-        render_scorecard(&card, &slots(), &names, &spans, &costs, &[None, None], veiled, &p, &crate::look::controls::Look::new(true))
+        compare_scorecard::view(state, &card, &slots(), &names, &spans, &costs, &[None, None], veiled, &p, &crate::look::controls::Look::new(true))
     };
     let mut rt = Runtime::new(Harness { state: State::default(), build: Box::new(build) }, view, (900.0, 600.0), Env::new(true, 1.0));
     rt.frame(0.0);
@@ -64,8 +64,9 @@ fn follows(seen: &[&str], run: &[&str]) -> bool {
     seen.windows(run.len()).any(|w| w == run)
 }
 fn green(seen: &[(String, Option<rune::Color>)], word: &str) -> bool {
-    let p = Palette::new(true);
-    seen.iter().any(|(t, c)| t == word && *c == Some(p.green))
+    // CompareView's sole-best rule reads shell.css:14708–14709, not the older status palette.
+    let green = crate::look::controls::Look::new(true).c("green-text");
+    seen.iter().any(|(t, c)| t == word && *c == Some(green))
 }
 
 /// The compare screen of a judged comparison, as the window draws it: the judge's answer carries its scorecard.

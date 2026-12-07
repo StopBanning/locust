@@ -10,7 +10,7 @@ fn item(mission_id: &str, title: &str, at: &str, owner: Option<&str>) -> AwayIte
 }
 
 /// The away list's words top to bottom, and the ids of its run rows, as Home draws them.
-fn home_with(summary: AwaySummary) -> (Vec<String>, Vec<String>) {
+fn home_with(summary: AwaySummary) -> (Vec<String>, Vec<String>, Vec<rune::ElementInfo>) {
     let mut s = State::default();
     home_scene(&mut s);
     s.home.splash_open = false;
@@ -38,13 +38,13 @@ fn home_with(summary: AwaySummary) -> (Vec<String>, Vec<String>) {
     let mut rows: Vec<(f32, String)> = all.iter().filter(|e| !e.exiting).filter_map(|e| e.key.as_deref().and_then(|k| k.strip_prefix("away-row-")).map(|id| (e.rect[1], id.to_owned()))).collect();
     rows.sort_by(|a, b| a.0.total_cmp(&b.0));
     rows.dedup_by(|a, b| a.1 == b.1);
-    (said.into_iter().map(|(_, _, t)| t).collect(), rows.into_iter().map(|(_, id)| id).collect())
+    (said.into_iter().map(|(_, _, t)| t).collect(), rows.into_iter().map(|(_, id)| id).collect(), all)
 }
 
 #[test]
 fn heads_with_the_counts_and_got_it_then_failed_missed_and_ran_in_that_order_each_naming_who_and_when() {
     // case: heads with the counts and Got it, then failed, missed and ran, in that order, each naming who and when
-    let (said, rows) = home_with(AwaySummary {
+    let (said, rows, all_elements) = home_with(AwaySummary {
         since: "2026-10-03T22:00:00.000Z".into(),
         ran: vec![item("m1", "Tidy the build folder", "2026-10-04T05:00:00.000Z", Some("tm_wren")), item("m2", "Write the digest", "2026-10-04T06:00:00.000Z", None)],
         failed: vec![item("m3", "Run the nightly tests", "2026-10-04T02:00:00.000Z", Some("tm_wren"))],
@@ -61,11 +61,16 @@ fn heads_with_the_counts_and_got_it_then_failed_missed_and_ran_in_that_order_eac
     let order = [at("Run the nightly tests"), at("Morning digest"), at("Tidy the build folder"), at("Write the digest")];
     assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}: {all}");
     assert_eq!(rows, ["m3", "m1", "m2"]);
-    assert!(said[order[0]].contains("failed"), "{all}");
-    assert!(said[order[1]].contains("missed, due"), "{all}");
-    assert!(said[order[2]].contains("finished") && said[order[3]].contains("finished"), "{all}");
-    assert!(said[order[0]].contains("Wren") && said[order[2]].contains("Wren"), "{all}");
-    assert!(!said[order[3]].contains("Wren"), "nobody is named for a run nobody owns: {all}");
+    // AwayList.tsx:65–84: the metadata is in separate sibling spans, not concatenated into the title.
+    let text_at = |key: &str| all_elements.iter().find(|e| e.key.as_deref() == Some(key)).and_then(|e| e.text.as_deref());
+    assert!(text_at("away-when-m3").unwrap().starts_with("failed "), "{all}");
+    assert!(text_at("away-when-rt_2-2026-10-04T07:00:00.000Z").unwrap().starts_with("missed, due "), "{all}");
+    for id in ["m1", "m2"] {
+        assert!(text_at(&format!("away-when-{id}")).unwrap().starts_with("finished "), "{all}");
+    }
+    assert_eq!(text_at("away-who-m3"), Some("Wren"), "{all}");
+    assert_eq!(text_at("away-who-m1"), Some("Wren"), "{all}");
+    assert!(text_at("away-who-m2").is_none(), "nobody is named for a run nobody owns: {all}");
     assert!(!all.contains("and "), "{all}");
 }
 
@@ -73,7 +78,7 @@ fn heads_with_the_counts_and_got_it_then_failed_missed_and_ran_in_that_order_eac
 fn shows_six_of_a_kind_and_counts_the_rest_and_says_nothing_about_waiting_when_nobody_is_control() {
     // case: shows six of a kind and counts the rest, and says nothing about waiting when nobody is (control)
     let ran = (0..9).map(|i| item(&format!("m{i}"), &format!("Turn {i}"), &format!("2026-10-04T0{i}:00:00.000Z"), None)).collect();
-    let (said, rows) = home_with(AwaySummary { since: "2026-10-03T22:00:00.000Z".into(), ran, failed: vec![], missed: vec![], waiting: 0 });
+    let (said, rows, _) = home_with(AwaySummary { since: "2026-10-03T22:00:00.000Z".into(), ran, failed: vec![], missed: vec![], waiting: 0 });
     let all = said.join("\n");
     assert!(all.contains("and 3 more in the sidebar"), "{all}");
     assert!(!all.contains("waiting on you"), "{all}");

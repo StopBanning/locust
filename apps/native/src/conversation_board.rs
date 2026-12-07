@@ -311,7 +311,7 @@ pub fn board_header(l: &Look, meta: &str) -> El {
 
 /// `.lc-convcard` (shell.css:11983-12056): the face spanning two lines, the title on the first, the meta line on the
 /// second; hairline border (amber-tinted in Needs you), raised ground, the whole card pressed to open.
-pub fn conv_card(l: &Look, column: ConversationBoardKey, mission_id: &str, face: Option<El>, title: &str, meta: &str) -> El {
+pub fn conv_card(l: &Look, column: ConversationBoardKey, mission_id: &str, face: Option<El>, title: &str, meta: (Option<&str>, Option<&str>, &str)) -> El {
     let needs = column == ConversationBoardKey::NeedsYou;
     let mark = face.unwrap_or_else(|| {
         // `.lc-conv__nobody`: an empty ring where a face would be.
@@ -340,14 +340,34 @@ pub fn conv_card(l: &Look, column: ConversationBoardKey, mission_id: &str, face:
                 .min_w(0.0)
                 .gap(4.0)
                 .child(text(title.to_owned()).key(format!("board-card-title-{mission_id}")).font(TextStyle::new(crate::look::type_::BOARD_CONVERSATION_TITLE_PX, 400.0)).color(l.c("text-primary")).truncate())
-                .child(
-                    text(meta.to_owned())
-                        .key(format!("board-card-meta-{mission_id}"))
-                        .font(TextStyle::new(crate::look::type_::BOARD_CONVERSATION_TEASER_PX, 400.0))
-                        .color(if needs { l.c("amber-text") } else { l.c("text-muted") })
-                        .truncate(),
-                ),
+                .child(card_meta(l, needs, mission_id, meta)),
         )
+}
+
+/// BoardScreen.tsx:198–202 and shell.css:12011–12045, 26110–26116: separate ellipses,
+/// a brighter owner and a more readily shrinking parent line.
+fn card_meta(l: &Look, needs: bool, mission_id: &str, (who, under, state): (Option<&str>, Option<&str>, &str)) -> El {
+    let mut meta = row().key(format!("board-card-meta-{mission_id}")).w_full().min_w(0.0)
+        .gap(l.t.px("space-3")).label(card_meta_line(who, under, state));
+    let parts = [
+        ("who", who, "text-secondary", 1.0),
+        ("under", under, "text-muted", 2.0),
+        ("state", Some(state), if needs { "amber-text" } else { "text-muted" }, 1.0),
+    ];
+    let mut follows = false;
+    for (kind, value, ink, shrink) in parts {
+        let Some(value) = value.filter(|value| !value.is_empty()) else { continue };
+        let mut part = row().center_y().gap(l.t.px("space-3")).min_w(0.0).shrink_weight(shrink);
+        if follows {
+            part = part.child(text("·").font(crate::look::type_::LABEL).color(l.c(ink)));
+        }
+        let part = part.child(text(value.to_owned())
+            .key(format!("board-card-meta-{kind}-{mission_id}"))
+            .color(l.c(ink)).font(crate::look::type_::LABEL).min_w(0.0).shrink().truncate());
+        meta = meta.child(part);
+        follows = true;
+    }
+    meta
 }
 
 /// `.lc-boardsection` with its title (BoardScreen.tsx:270-297): the coloured mark, the column's name in the section-label
@@ -361,14 +381,14 @@ pub fn board_column(l: &Look, key: ConversationBoardKey, count: usize, cards: Ve
         ConversationBoardKey::ToLookAt => l.c("green"),
         ConversationBoardKey::Done => l.c("text-muted"),
     };
-    let ink = if key == ConversationBoardKey::NeedsYou { l.c("amber-text") } else { l.c("text-muted") };
+    let ink = if key == ConversationBoardKey::NeedsYou { l.c("amber-text") } else { l.c("text-secondary") };
     let title = row()
         .key(format!("board-column-title/{name}"))
-        .gap(6.0)
+        .gap(l.t.px("space-3"))
         .center_y()
         .child(el().size(7.0, 7.0).radius(crate::look::shape::CONVERSATION_BOARD_BOARD_COLUMN_TITLE).fill(mark).a11y_hidden())
-        .child(text(key.title().to_uppercase()).font(l.ty.label).color(ink))
-        .child(text(count.to_string()).key(format!("board-{name}-count")).font(l.ty.label).color(ink).opacity(0.7));
+        .child(text(key.title()).key(format!("board-column-name/{name}")).font(crate::look::type_::GROUP_LABEL).color(ink))
+        .child(text(count.to_string()).key(format!("board-{name}-count")).font(crate::look::type_::GROUP_LABEL.mono()).color(ink).opacity(0.7));
     let grid = if key == ConversationBoardKey::Done {
         cards.into_iter().fold(row().w_full().gap(8.0).flex_wrap(), |grid, card| grid.child(el().min_w(240.0).grow(1.0).w(240.0).child(card)))
     } else {

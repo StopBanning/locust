@@ -68,6 +68,12 @@ too (`cargo tree -i rune` shows one `rune`). The copy is in two commits, so the 
 Run Rune's tests in the copy with `cargo test -p rune --lib system_material` from `vendor/rune` (its own workspace).
 
 **Later changes to the copy** (each in its own commit, with its tests; `git log -- vendor/rune` lists them):
+- `El::arrow_list` moves keyboard focus up and down among marked rows without collapsing their individual Tab stops. Covered in `tests/rune_arrow_list.rs`.
+- An inline modal starts on one of its own controls, even when a separate pane has a positive Tab order. Covered in `tests/rune_modal_focus.rs` and by the app’s live-plan Escape check.
+- `ScrollBarStyle::scroll_overlay` paints a transparent track and an inset thumb, shown by scrolling and held by hover over the visible thumb. Settings and the conversation use it; `tests/rune_content_scrollbar.rs` checks the virtual-clock hold and fade.
+- `El::wheel_soft_stop` lets a vertical reading pane glide onto the edge when a wheel delta crosses it. It leaves in-range wheel deltas, programmatic scroll, touch and reduced motion alone. Tested by `tests/rune_content_scrollbar.rs`.
+- A bottom scroll releases only the scroll anchor in its own pane. A press can keep its sidebar row in place while sending the conversation to the end. Covered in `tests/rune_scroll_keep.rs`.
+- `LoopSpec::shifted_cycle` shares an eased keyframe curve between opacity and a vertical shift in points, with optional delay and a still pose under reduced motion. Jump to Bottom uses it for Electron's bobbing dots. Tested by `tests/rune_shifted_cycle.rs`.
 - Consent that a focus loss withdraws can opt into `El::on_focus_change_before_next_input`. It delivers that
   focus notification before another queued input is sent, without moving other controls' focus notifications.
   Your account uses it; `tests/rune_focus_before_next_input.rs` covers two presses in one frame.
@@ -76,6 +82,7 @@ Run Rune's tests in the copy with `cargo test -p rune --lib system_material` fro
 - Pass the pointer click count to press handlers (zero for key and accessibility activation). This lets a destructive confirmation ignore the second click of one double-click, as in Electron.
 - `El::flex_basis(points)` makes a growing, shrinkable child wrap at its CSS flex basis instead of at zero. Chat Apps uses it for the 220pt token and Telegram side columns. Tested by `tests/rune_flex_basis.rs`.
 - `Tx::copy_with_status` reports the clipboard worker’s write outcome without reading what was already there. Chat Apps says “Copied” only after this write succeeds. Tested by `tests/rune_clipboard_write_status.rs`.
+- `El::focus_within_motion(curve)` is the curve a `focus_within_ring` and `focus_within_glow` come in on when focus enters the box and go out on when it leaves (a `focus-within` track per element); without it, under Reduce Motion, and when focus arrives before the box has drawn (a field focused as it mounts, as CSS runs no transition on an element's first style), they land at once. `look::controls::composer_box` uses it so the message box's rim fades over `--lc-motion-hover` as Electron's box-shadow transition does (Big Brother M14). Tested by `tests/rune_focus_within_motion.rs`.
 - `El::press_motion(release)` is the curve the press overlay (`El::press`) and the press scale (`El::press_scale`) go back to rest on; the press still lands on the down, and without it Rune keeps its own springs. `look::press` uses it so the quiet controls' pressed state lets go over `--lc-motion-press` (Big Brother M1). A press whose colour is dropped while it is held (the model chip drops its press colour once the pointer leaves) still goes back to rest, on that curve when the element keeps it, rather than staying pressed. Tested by `tests/rune_press_motion.rs`.
 - `HelpLook::fade_in(seconds, easing)` fades a tooltip the view draws in its own look (`Cx::help_look`) in from the moment its delay is due, as a web tooltip's `opacity` transition does; `build` asks for frames only while it fades, and `Runtime::help_tooltip_opacity` reads how far in it is. Without it a tooltip shows whole at once, as before. `look::tooltip` uses it for the window's 100 ms fade (Big Brother M6). Tested by `tests/rune_help_fade.rs`.
 
@@ -154,6 +161,13 @@ Run Rune's tests in the copy with `cargo test -p rune --lib system_material` fro
 
 - A Settings receipt can now draw sentence case without changing its source text or accessible name. The Own copies
   tag uses it; `tests/rune_text_sentence_case.rs` checks both the rendered measure and the authored words.
+
+- rune-kit Markdown, reply type (7 Dec, Big Brother rows 43 and 46): `MarkdownStyle::inline_code_text` and
+  `inline_code_ring` give inline code its own ink and a border inside its chip (an `El::span_ring` per code span, as
+  `.lc-code--inline`'s `border: 1px solid` draws); `inline_code_span_drawn` and `inline_code_ring_drawn` read them back,
+  and the renderer draws code through the first, so a test can hold both to shell.css. `list_bullet_dot` draws a
+  bulleted list's marker as a round dot of a given size and lift above the item's baseline, as Chromium paints
+  `list-style: disc`, instead of the font's • glyph. All opt-in; held by `src/ui/reply_type_tests.rs`.
 
 The two notes below were written for the first
 two; the later ones are additive in the same way.

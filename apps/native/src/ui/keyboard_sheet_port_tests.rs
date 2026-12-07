@@ -130,3 +130,42 @@ fn a_close_already_under_the_pointer_does_not_close_a_reopened_sheet() {
     assert!(rt.state.keyboard_sheet.open, "the old press cannot close the new opening");
     assert!(rt.find("keyboard-sheet").is_some());
 }
+
+// case: shell.css:25173–25185 at 3f8b2e0b2 — a wide shortcut wraps at 60% of its row, right-aligned.
+#[test]
+fn a_wide_shortcut_wraps_inside_sixty_percent_of_its_row() {
+    const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let at = CSS.find(".lc-keycaps { flex: none;").unwrap();
+    let wanted: f32 = CSS[at..].split_once("max-width: ").unwrap().1.split_once('%').unwrap().0.parse().unwrap();
+    let chord = "Cmd+Shift+M / Cmd+Shift+M / Cmd+Shift+M";
+    for dark in [false, true] {
+        let mut rt = Runtime::new((chord, dark), |(chord, dark), _|
+            row().key("keys-fixture").w_full().h_full().justify_end()
+                .child(caps(chord, true, "keys".to_owned(), &Palette::new(*dark))),
+            (240.0, 300.0), Env::new(dark, 1.0));
+        rt.frame(0.0);
+        let items = rt.elements();
+        let bounds = |key: &str| items.iter().find(|i| i.key.as_deref() == Some(key)).unwrap().rect;
+        let parent = bounds("keys-fixture");
+        let keys = bounds("keys");
+        assert!(keys[2] <= parent[2] * wanted / 100.0 + 0.01, "keycaps occupy {keys:?} in {parent:?}");
+        near(keys[0] + keys[2], parent[0] + parent[2], "keycaps aligned at the right");
+        let caps: Vec<_> = items.iter().filter(|i| i.role == "kbd").collect();
+        assert_eq!(caps.len(), 9);
+        near(caps[1].rect[0] - (caps[0].rect[0] + caps[0].rect[2]), 3.0, "gap within a chord");
+        assert!(caps[6].rect[1] > caps[0].rect[1], "alternative chord wraps");
+        let n = &caps[0];
+        near(n.rect[3], 21.0, "key height");
+        near(n.radius, 6.0, "key corner");
+        assert!(n.rect[2] >= 22.0);
+        assert_eq!(n.fill, crate::look::tokens(dark).color("chip-bg"));
+        assert_eq!(n.border, crate::look::tokens(dark).color("border-control"));
+    }
+}
+
+// case: Keycaps.tsx:20–24 — a lone plus key is a single cap, never a delimiter.
+#[test]
+fn a_plus_key_keeps_its_single_cap() {
+    assert_eq!(keycaps("+", true), vec![vec!["+".to_owned()]]);
+    assert_eq!(keycaps("+", false), vec![vec!["+".to_owned()]]);
+}

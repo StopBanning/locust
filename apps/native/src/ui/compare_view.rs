@@ -1,15 +1,20 @@
 //! COMPARE & BLIND, AND THE JUDGES (Electron `CompareView.tsx` + `main/index.ts` compare handlers).
 
+#[path = "compare_benchmark.rs"]
+mod compare_benchmark;
+#[path = "compare_scorecard.rs"]
+mod compare_scorecard;
+
 use super::*;
 use locust_core::benchmark::{
     BenchmarkAnswer, BenchmarkCheck, BenchmarkEntry, BenchmarkRow, BenchmarkRunInput,
-    RunCost, benchmark_chart, benchmark_note, benchmark_rows, cost_cell, cost_line, step_words,
+    RunCost, benchmark_rows, cost_line,
 };
 use locust_core::compare::{
     ChangesIn, Compare, CompareRoute, CompareSlotId, CreateCompareInput, JudgePanelMember,
     MAX_COMPARE_SLOTS, MIN_COMPARE_SLOTS, RerunProgress, blind_name, changes_line,
     compare_refusal_of, compare_route_name, compare_slot_key, has_column_instructions, judge_pick_of,
-    newest_judge_mission_ids, rerun_refusal_of, shuffled_columns,
+    newest_judge_mission_ids, shuffled_columns,
 };
 use locust_core::compare_copies::{
     bring_in_compare_worktree, bring_in_copy, compare_root, compare_worktree_changes, copy_diff, copy_line_changes,
@@ -72,7 +77,12 @@ pub(super) struct ModelChoice {
 }
 
 const COLUMN_PADDING: f32 = 12.0;
-const COLUMN_HEAD_HEIGHT: f32 = 32.0;
+// shell.css:14451–14457, 14882–14892 and 14918–14941.
+const COLUMN_MIN: f32 = 300.0;
+// shell.css:15105–15110 and 18082–18085 reserve a 10px scrollbar gutter.
+const COMPARE_GUTTER: f32 = 10.0;
+const COLUMN_RAIL: f32 = 168.0;
+const COLUMN_HEAD_HEIGHT: f32 = 12.0 + 24.0 + 10.0 + 1.0;
 const COLUMN_GAP: f32 = 10.0;
 
 pub(super) fn column_stick_at(head: f32, port: f32, body: f32) -> f32 {
@@ -109,7 +119,9 @@ impl ColumnLayout {
         };
         (
             offset(head_y, port[1], COLUMN_HEAD_HEIGHT),
-            offset(self.body[1], port[1] + column_stick_at(COLUMN_HEAD_HEIGHT, port[3], self.body[3]), self.body[3]),
+            if head_y <= port[1] {
+                offset(self.body[1], port[1] + column_stick_at(COLUMN_HEAD_HEIGHT, port[3], self.body[3]), self.body[3])
+            } else { 0.0 },
         )
     }
 
@@ -120,10 +132,16 @@ impl ColumnLayout {
     }
 }
 
-#[derive(Default)]
 struct CompareScroll {
     port: [f32; 4],
     columns: [ColumnLayout; MAX_COMPARE_SLOTS],
+    feet_shift: rune::Live<[f32; 2]>,
+}
+
+impl Default for CompareScroll {
+    fn default() -> Self {
+        Self { port: [0.0; 4], columns: Default::default(), feet_shift: rune::Live::new([0.0; 2]) }
+    }
 }
 
 #[derive(Default)]
@@ -138,19 +156,24 @@ pub(super) struct CompareState {
     pub(super) loaded: bool,
     pub(super) active_id: Option<String>,
     scroll: CompareScroll,
+    focused: Option<(String, CompareSlotId)>,
     pub(super) problem: Option<String>,
     pub(super) snapshots: HashMap<String, ledger::Snapshot>,
     criteria: HashMap<String, TextEdit>,
     pub(super) followup: TextEdit,
     pub(super) three_judges: bool,
     pub(super) judge_picks: [Option<String>; 3],
+    judge_picks_for: Option<String>,
+    judge_menu: Option<JudgeMenu>,
     pub(super) drafting: bool,
     pub(super) draft_mission_id: Option<String>,
     draft_compare_id: Option<String>,
     pub(super) reruns: Option<Arc<CompareReruns>>,
     pub(super) rerun_progress: Arc<Mutex<Vec<RerunProgress>>>,
     pub(super) rerun_dirty: Arc<AtomicBool>,
-    pub(super) add_model_menu: bool,
+    benchmark_problem: Option<(String, String)>,
+    benchmark_using: Option<compare_benchmark::SettingModel>,
+    add_model_pick: Option<(String, String)>,
     /// Each column's "+12 -3 in 2 files", counted when the comparison loads and when a column's turn ends, never
     /// while drawing (it asks git).
     pub(super) changes_lines: HashMap<(String, CompareSlotId), String>,
@@ -1020,7 +1043,7 @@ pub(super) fn ask_judge(s: &mut State) {
     }
 
     let wanted_count = if s.compare.three_judges { 3 } else { 1 };
-    let picked_keys = three_judges(&choices, &s.compare.judge_picks, wanted_count);
+    let picked_keys = three_judges(&choices, judge_picks_for(s), wanted_count);
     let judge_routes: Vec<CompareRoute> = picked_keys
         .iter()
         .filter_map(|k| choices.iter().find(|c| &c.key == k))
@@ -1226,7 +1249,7 @@ pub(super) fn draft_points(s: &mut State) {
     let Ok(cmp_store) = locust_core::compare::CompareStore::from_store(&store) else { return };
     let Ok(Some(cmp)) = cmp_store.get(&cmp_id) else { return };
     let choices = judge_choices(s);
-    let key = s.compare.judge_picks[0].clone().or_else(|| choices.first().map(|c| c.key.clone()));
+    let key = three_judges(&choices, judge_picks_for(s), 1).into_iter().next();
     let Some(choice) = key.and_then(|k| choices.into_iter().find(|c| c.key == k)) else {
         return;
     };
@@ -1526,7 +1549,7 @@ pub(super) fn add_compare_column(s: &mut State, choice: ModelChoice) {
             }
         }
     }
-    s.compare.add_model_menu = false;
+    s.compare.add_model_pick = None;
     s.compare.problem = None;
     reload_compares(s);
 }
@@ -1856,18 +1879,14 @@ fn ensure_reruns(s: &mut State) -> Option<Arc<CompareReruns>> {
 pub(super) fn start_benchmark_rerun(s: &mut State, times: usize) {
     let Some(cmp_id) = s.compare.active_id.clone() else { return };
     if active_folder(s).is_none() {
-        s.compare.problem = Some("No conversation folder.".into());
+        s.compare.benchmark_problem = Some((cmp_id, "No conversation folder.".into()));
         return;
     }
+    s.compare.benchmark_problem = None;
     let Some(runner) = ensure_reruns(s) else { return };
     match runner.start(&cmp_id, times, false) {
-        Ok(_) => {
-            s.compare.problem = None;
-            reload_compares(s);
-        }
-        Err(why) => {
-            s.compare.problem = Some(why);
-        }
+        Ok(_) => reload_compares(s),
+        Err(why) => s.compare.benchmark_problem = Some((cmp_id, why)),
     }
 }
 
@@ -1878,26 +1897,9 @@ pub(super) fn stop_benchmark_rerun(s: &mut State) {
     }
 }
 
-pub(super) fn use_model_for_teammate(s: &mut State, runtime: &str, model: &str) {
-    let Some(cmp_id) = s.compare.active_id.as_deref() else { return };
-    let Some(tm_id) = s
-        .compare
-        .compares
-        .iter()
-        .find(|c| c.compare_id == cmp_id)
-        .and_then(|c| c.teammate_id.clone())
-    else {
-        return;
-    };
-    if let Some(tm) = s.teammates.iter_mut().find(|t| t.id == tm_id) {
-        tm.runtime = Some(runtime.to_owned());
-        tm.model = Some(model.to_owned());
-    }
-}
-
 pub(super) fn poll(s: &mut State) -> bool {
     let Some(store) = s.data.clone() else { return false };
-    let mut changed = false;
+    let mut changed = compare_benchmark::poll_use_model(s);
     if !s.compare.loaded || s.compare.rerun_dirty.swap(false, Ordering::AcqRel) {
         reload_compares(s);
         changed = true;
@@ -2131,6 +2133,10 @@ pub(super) fn benchmark_runs_for(s: &State, origin: &Compare) -> Vec<BenchmarkRu
             let slot_ids: Vec<CompareSlotId> = cmp.slots.iter().map(|c| c.slot).collect();
             let slot_strs: Vec<&str> = slot_ids.iter().map(|sl| sl.as_str()).collect();
             let scorecard = cmp.judge.as_ref().and_then(|j| {
+                // App.tsx:5371–5372 uses no scorecard until all judges have finished.
+                if newest_judge_mission_ids(Some(j)).iter().any(|id| s.compare.snapshots.get(id).is_some_and(|sn| sn.running)) {
+                    return None;
+                }
                 let points = criteria_lines(j.criteria.as_deref());
                 let weights = criteria_weights(j.criteria.as_deref());
                 let first_text = j
@@ -2166,7 +2172,12 @@ pub(super) fn benchmark_runs_for(s: &State, origin: &Compare) -> Vec<BenchmarkRu
                 .iter()
                 .map(|col| {
                     let snap = col.mission_ids.last().and_then(|id| s.compare.snapshots.get(id));
-                    let answered = snap.is_some_and(|sn| !sn.running && !sn.failed);
+                    // App.tsx:5387 and :5593–5613: completed answers only; a stopped turn
+                    // is not an answer even when its transcript contains some words.
+                    let answered = snap.is_some_and(|sn| {
+                        !sn.running && !sn.failed && !sn.interrupted
+                            && !matches!(sn.run_end, Some(ledger::RunEnd::Cancelled))
+                    }) && !col.mission_ids.iter().any(|id| s.compare.snapshots.get(id).is_some_and(|sn| sn.running));
                     let (met, of) = scorecard
                         .as_ref()
                         .map(|sc| {
@@ -2601,7 +2612,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         let running = newest.is_some_and(|snap| snap.running);
         let failed = newest.is_some_and(|snap| snap.failed);
         let interrupted = newest.is_some_and(|snap| snap.interrupted);
-        let ans = newest.map(snapshot_final_text).unwrap_or_default();
+        let ans = newest.map(compare_turn_answer).unwrap_or_default();
         let span = newest.and_then(format_span);
         let cost = if veiled { None } else { newest.and_then(format_cost) };
         let check = newest.and_then(|snap| snapshot_check(snap, &s.running_checks));
@@ -2729,8 +2740,8 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         .py(10.0)
         .gap(l.t.px("space-4"))
         .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], p.hairline)
-        .child(text(bar_sentence).key("compare-bar-said").font(l.ty.body).color(l.c("text-muted")).grow(1.0).wrap());
+        .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout()
+        .child(text(bar_sentence).key("compare-bar-said").font(type_::BODY).color(l.c("text-muted")).grow(1.0).wrap());
     if let Some(prob) = &s.compare.problem {
         bar = bar.child(text(prob.clone()).key("compare-problem").font(l.ty.body).color(l.c("amber-text")));
     }
@@ -2759,17 +2770,24 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         root_col = root_col.child(render_kept_tune_strip(s, cmp, p, &l));
     }
 
-    // Scrollable body: columns + judge
-    let mut scroll_body = col().w_full().gap(16.0).padding(20.0);
-    scroll_body = scroll_body.child(
-        text(cmp.prompt.clone())
-            .font(rune::TextStyle::new(crate::look::type_::COMPARE_PROMPT_PX, 600.0))
-            .color(p.text)
-            .wrap(),
-    );
-
-    // Side-by-side columns
-    let mut cols_row = row().w_full().gap(12.0).items_stretch();
+    // CSS grid minmax(300px, 1fr) or one flex track with the other heads railed to 168px.
+    // The feet use exactly those tracks and follow the horizontal scrollbar in the same frame.
+    let focused = s.compare.focused.as_ref().filter(|(id, slot)|
+        id == active_id && cmp.slots.iter().any(|column| column.slot == *slot)).map(|(_, slot)| *slot);
+    let grid_padding = l.t.px("space-5");
+    let rails = if focused.is_some() { cmp.slots.len().saturating_sub(1) } else { 0 };
+    let wide_columns = cmp.slots.len().saturating_sub(rails).max(1) as f32;
+    let available = s.compare.scroll.port[2] - COMPARE_GUTTER - 2.0 * grid_padding - rails as f32 * COLUMN_RAIL;
+    let main_width = (available / wide_columns).max(COLUMN_MIN);
+    let grid_width = rails as f32 * COLUMN_RAIL + wide_columns * main_width;
+    let outer_width = grid_width + 2.0 * grid_padding;
+    let prompts = compare_questions(cmp, &s.compare.snapshots);
+    let newest_index = prompts.len() - 1;
+    let mut scroll_body = col().w(outer_width).pb(l.t.px("space-6"));
+    let mut headings = row().key("compare-heads").w_full().px(grid_padding).items_stretch();
+    let mut cols_row = row().key("compare-columns").w_full().px(grid_padding).items_stretch();
+    let mut feet = row().key("compare-feet-tracks").w(outer_width).px(grid_padding).py(10.0)
+        .items_stretch().live_offset(&s.compare.scroll.feet_shift);
     for (idx, slot) in cmp.slots.iter().enumerate() {
         let name = &col_names[idx];
         let ans = &col_answers[idx];
@@ -2782,6 +2800,10 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         let cost = col_costs[idx].as_deref();
         let check = col_checks[idx].as_ref();
         let is_kept = kept_slot == Some(slot.slot);
+        let railed = focused.is_some_and(|one| one != slot.slot);
+        let column_width = if railed { COLUMN_RAIL } else { main_width };
+        let left_rule = if idx == 0 { 0.0 } else { 1.0 };
+        let column_edge = l.c("border-card");
         let is_pick = judge_view.as_ref().and_then(|jv| jv.3) == Some(slot.slot);
 
         let layout = &s.compare.scroll.columns[idx];
@@ -2793,7 +2815,6 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             .font(rune::TextStyle::new(crate::look::type_::COMPARE_COLUMN_NAME_PX, 600.0))
             .description(name_hover.clone())
             .color(p.text)
-            .grow(1.0)
             .truncate();
         let hover_key = format!("compare-name-{letter}");
         let mut tooltip = Vec::new();
@@ -2803,10 +2824,10 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             .open(s.hover.is_open(&hover_key))
             .build(&l.k, &mut tooltip);
         // Keep the hover target in place when its tooltip opens inside the scrolling header.
-        let name = row().grow(1.0).shrink()
+        let name = row().shrink().min_w(0.0)
             .hover_delays(crate::hover::HOVER_DELAY, Duration::ZERO)
             .on_hover_change(move |s: &mut State, over, _| s.hover.set(&hover_key, over))
-            .child(anchor.grow(1.0).shrink())
+            .child(anchor.shrink())
             .children(tooltip);
         // `.lc-compare__head` (shell.css): space-3 apart, a card-coloured rule under it, lime under the kept one; its
         // 13px runtime mark first (CompareView.tsx:360-362).
@@ -2816,17 +2837,39 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             .map(|m| m.key(format!("compare-mark-{letter}")));
         let mut head = row()
             .key(format!("compare-head-{letter}"))
-            .pin(Some(COLUMN_PADDING), Some(COLUMN_PADDING), Some(COLUMN_PADDING), None)
+            .w(column_width).shrink_weight(0.0)
             .h(COLUMN_HEAD_HEIGHT)
             .live_offset(&layout.head_shift)
-            .fill(p.raised)
+            .fill(l.c("bg-window"))
             .gap(l.t.px("space-3"))
             .center_y()
-            .pb(8.0)
+            .px(grid_padding).pl(grid_padding + left_rule)
+            .pt(12.0).pb(10.0)
             .border_sides([0.0, 0.0, 1.0, 0.0], l.c(if is_kept { "lime-border" } else { "border-card" }))
+            .children((left_rule > 0.0).then(|| el().pin(Some(0.0), Some(0.0), None, Some(0.0)).w(left_rule).fill(column_edge)))
             .children(mark)
             .child(name);
-        if is_pick {
+        if railed {
+            let title = format!("{}: {}. Focus on it.", col_names[idx], compare_cell_state(slot, running, failed, interrupted, ans));
+            let id = cmp.compare_id.clone();
+            let slot_id = slot.slot;
+            let mut rail = row().key(format!("compare-rail-{letter}")).role("button").label(col_names[idx].clone())
+                .help(title).focusable(true).w(column_width).shrink_weight(0.0)
+                .h(COLUMN_HEAD_HEIGHT).live_offset(&layout.head_shift).px(grid_padding).pl(grid_padding + left_rule).pt(12.0).pb(10.0)
+                .gap(l.t.px("space-3")).center_y().fill(l.c("bg-window"))
+                .border_sides([0.0, 0.0, 1.0, 0.0], l.c(if is_kept { "lime-border" } else { "border-card" }))
+                .children((left_rule > 0.0).then(|| el().pin(Some(0.0), Some(0.0), None, Some(0.0)).w(left_rule).fill(column_edge)));
+            if !veiled {
+                rail = rail.children(crate::look::controls::runtime_mark(&l, &slot.route.runtime, 13.0, l.c("text-primary"), None, false));
+            }
+            head = rail.child(
+                text(col_names[idx].clone())
+                    .font(rune::TextStyle { weight: 500.0, size: type_::COMPARE_COLUMN_NAME_PX, ..l.ty.body })
+                    .grow(1.0).truncate().color(l.c("text-muted")),
+            ).children(running.then(|| crate::working_spark::working_spark(&l, format!("compare-state-{letter}-spark"))))
+                .on_press(move |s: &mut State| focus_column(s, &id, slot_id));
+        }
+        if !railed && is_pick {
             // `.lc-compare__judgebadge` (shell.css): a pill, 1 by 7, the control edge, 11 on 16 in muted.
             let (badge_label, badge_title) = if judge_view.as_ref().is_some_and(|jv| !jv.5) {
                 ("Judges' pick", "Most of the judges would keep this answer. Their view, not a decision.")
@@ -2845,7 +2888,8 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                     .child(text(badge_label).font(judge_badge_style(&l)).color(l.c("text-muted"))),
             );
         }
-        if !veiled {
+        // shell.css:14972–14984: the query measures the sticky head's inner content.
+        if !railed && !veiled && column_width - 2.0 * grid_padding - left_rule > 380.0 {
             // `.lc-compare__runtime`: the mono caption, muted, cut short before the name is.
             head = head.child(
                 text(runtime_display_name(&slot.route.runtime))
@@ -2857,23 +2901,12 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                     .truncate(),
             );
         }
-        // App.tsx:5567-5573: no run yet, refused, reads "could not start".
-        let state_word = if slot.refused.is_some() {
-            "could not start"
-        } else if running {
-            "working"
-        } else if failed {
-            "failed"
-        } else if interrupted {
-            "interrupted"
-        } else if !ans.is_empty() {
-            "done"
-        } else {
-            "waiting"
-        };
+        let state_word = compare_cell_state(slot, running, failed, interrupted, ans);
+        if !railed {
         // CompareView.tsx `{column.running && <WorkingSpark />}{column.state}`, in `.lc-compare__state`: a pill, 1 by 8,
         // the card edge, the mono caption in muted, 6 apart.
-        head = head.child(
+        // .lc-compare__state's auto margin (shell.css:14986–14998) leaves the runtime beside the name.
+        head = head.child(el().grow(1.0)).child(
             row()
                 .key(format!("compare-state-{letter}"))
                 .gap(6.0)
@@ -2918,32 +2951,25 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             });
         }
         head = head.child(copy_tool);
+        if cmp.slots.len() > 1 {
+            head = head.child(column_focus_tool(&l, cmp, slot.slot, &col_names[idx], focused == Some(slot.slot)));
+        }
+        }
 
-        let quiet = ans.is_empty();
-        let body_text = if !quiet {
-            ans.clone()
-        } else if slot.mission_ids.is_empty() {
-            slot.refused.clone().unwrap_or_else(|| "Not asked this.".to_owned())
-        } else if running {
-            "Starting…".to_owned()
-        } else {
-            "No answer was recorded.".to_owned()
-        };
+        let (body_text, quiet) = column_cell_words(slot, &s.compare.snapshots, newest_index);
 
         let cell = col()
             .key(format!("compare-col-{letter}"))
             .role("group")
             .label(answer_label)
-            .w(0.0)
-            .grow(1.0)
-            .shrink()
-            .padding(COLUMN_PADDING)
-            .radius(crate::look::shape::COMPARE_VIEW_CORNER)
-            .fill(p.raised)
-            .border(1.0, if is_kept { l.c("lime-border") } else { p.hairline })
+            .w(column_width)
+            .shrink_weight(0.0)
+            .px(grid_padding).pl(grid_padding + left_rule)
+            .pb(l.t.px("space-4"))
+            .border_sides([0.0, 0.0, 0.0, left_rule], column_edge)
             .on_layout_tx(move |s: &mut State, rect, tx| {
                 let scroll = &mut s.compare.scroll;
-                scroll.columns[idx].cell_y = rect[1];
+                scroll.columns[idx].foot_y = rect[1] + rect[3] + COLUMN_GAP;
                 scroll.columns[idx].place(scroll.port);
                 tx.live_only();
             });
@@ -2962,12 +2988,12 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
 
         // What your check said in its copy after that turn (0.810): its judges read the same.
         if let Some(chk) = check
-            && !running
+            && !running && slot.mission_ids.len() == prompts.len()
         {
             body = body.child(column_check_card(slot.slot, chk, p, s));
         }
 
-        for page in pages {
+        for page in pages.iter().filter(|_| slot.mission_ids.len() == prompts.len()) {
             let slot_id = slot.slot;
             let req = page.clone();
             let short = page.rsplit(['/', '\\']).next().unwrap_or(page.as_str()).to_owned();
@@ -2998,46 +3024,39 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         }
 
         let count = parts.len();
-        let numbers = row().w_full().gap(6.0).flex_wrap().children(parts.into_iter().enumerate().map(|(index, number)| {
+        let numbers = row().grow(1.0).min_w(0.0).gap(l.t.px("space-3")).flex_wrap().children(parts.into_iter().enumerate().map(|(index, number)| {
             let separator = if index + 1 < count { "\u{a0}·" } else { "" };
             text(format!("{number}{separator}"))
                 .key(format!("compare-number-{letter}-{index}"))
-                .font(l.ty.mono)
-                .color(p.muted)
+                .font(l.ty.mono.lh(l.ty.mono.size * 1.5))
+                .color(l.c("text-muted"))
         }));
-        let mut foot = col()
+        let mut foot = row()
             .key(format!("compare-foot-{letter}"))
-            .w_full()
-            .mt(COLUMN_GAP)
-            .pt(8.0)
-            .gap(8.0)
-            .border_sides([1.0, 0.0, 0.0, 0.0], p.hairline)
-            .on_layout_tx(move |s: &mut State, rect, tx| {
-                let scroll = &mut s.compare.scroll;
-                scroll.columns[idx].foot_y = rect[1];
-                scroll.columns[idx].place(scroll.port);
-                tx.live_only();
-            })
-            .child(numbers);
+            .w(column_width)
+            .shrink_weight(0.0)
+            .px(grid_padding).pl(grid_padding + left_rule)
+            .gap(l.t.px("space-3"))
+            .center_y()
+            .border_sides([0.0, 0.0, 0.0, left_rule], column_edge)
+            .children((!railed).then_some(numbers));
 
         // App.tsx:5591: asked again when its newest turn did not finish, or it was refused (not for a folder too big
         // to copy: asking again gives the same answer).
         let too_big = slot.refused.as_deref().is_some_and(|r| r.contains("too big to copy"));
         let retryable = !running && !too_big && if slot.mission_ids.is_empty() { slot.refused.is_some() } else { failed || interrupted };
-        if cmp.kept.is_none() && cmp.rerun_of.is_none() && retryable {
+        if !railed && cmp.kept.is_none() && cmp.rerun_of.is_none() && retryable {
             // CompareView.tsx:595-605: a `.lc-button` in Keep's place.
             let slot_id = slot.slot;
             foot = foot.child(
-                row().w_full().gap(8.0).flex_wrap().child(
-                    crate::look::controls::button(&l, "Try again", crate::look::controls::Tone::Neutral, false)
-                        .key(format!("compare-retry-{}", slot.slot.as_str()))
-                        .help("Ask it again, on the same model. The answer it gives takes this one's place.")
-                        .on_press(move |s: &mut State| retry_column(s, slot_id)),
-                ),
+                crate::look::controls::button(&l, "Try again", crate::look::controls::Tone::Neutral, false)
+                    .key(format!("compare-retry-{}", slot.slot.as_str()))
+                    .help("Ask it again, on the same model. The answer it gives takes this one's place.")
+                    .shrink_weight(0.0)
+                    .on_press(move |s: &mut State| retry_column(s, slot_id)),
             );
-        } else if cmp.kept.is_none() && cmp.rerun_of.is_none() {
+        } else if !railed && cmp.kept.is_none() && cmp.rerun_of.is_none() {
             let slot_id = slot.slot;
-            let actions = row().w_full().gap(8.0).flex_wrap();
             // CompareView.tsx:606-623: `.lc-primarybutton`.
             let mut keep_btn = crate::look::controls::primary_button(&l, "Keep this one", !keepable)
             .key(format!("compare-keep-{}", slot.slot.as_str()))
@@ -3054,8 +3073,8 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             if keepable {
                 keep_btn = keep_btn.on_press(move |s: &mut State| keep_column(s, slot_id));
             }
-            foot = foot.child(actions.child(keep_btn));
-        } else if cmp.rerun_of.is_none() && is_kept {
+            foot = foot.child(keep_btn.shrink_weight(0.0));
+        } else if !railed && cmp.rerun_of.is_none() && is_kept {
             // CompareView.tsx:624-626, `.lc-compare__kept` (shell.css): the mono caption in primary, a lime edge, radius
             // 6, 2 by 8.
             foot = foot.child(
@@ -3067,19 +3086,48 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                         .radius(crate::look::shape::COMPARE_VIEW_COMPARE_KEPT)
                         .border(1.0, l.c("lime-border"))
                         .border_layout()
-                        .child(text("Kept").font(l.ty.mono).color(l.c("text-primary"))),
+                        .child(text("Kept").font(type_::COMPARE_KEPT_NOTE).color(l.c("text-primary"))),
                 ),
             );
         }
-        cols_row = cols_row.child(cell
-            .child(el().h(COLUMN_HEAD_HEIGHT + COLUMN_GAP))
-            .child(body)
-            .child(el().grow(1.0))
-            .child(foot)
-            .child(head));
+        headings = headings.child(head.on_layout_tx(move |s: &mut State, rect, tx| {
+            let scroll = &mut s.compare.scroll;
+            scroll.columns[idx].cell_y = rect[1] - COLUMN_PADDING;
+            scroll.columns[idx].place(scroll.port);
+            tx.live_only();
+        }));
+        cols_row = cols_row.child(cell.children((!railed).then_some(body)));
+        feet = feet.child(foot);
 
     }
-    scroll_body = scroll_body.child(cols_row);
+    // The common ask appears below the sticky column headings, above all answers.
+    let mut turn_grid = col().key("compare-turn-grid").w_full().child(el().h(COLUMN_HEAD_HEIGHT));
+    for (index, prompt) in prompts.iter().take(newest_index).enumerate() {
+        let mut earlier = row().key(format!("compare-columns-{index}")).w_full().px(grid_padding).items_stretch();
+        for (at, slot) in cmp.slots.iter().enumerate() {
+            let rail = focused.is_some_and(|one| one != slot.slot);
+            let width = if rail { COLUMN_RAIL } else { main_width };
+            let mut cell = col().key(format!("compare-col-{}-{index}", slot.slot.as_str()))
+                .w(width).shrink_weight(0.0).px(grid_padding).pb(l.t.px("space-4"))
+                .border_sides([0.0, 0.0, 0.0, if at == 0 { 0.0 } else { 1.0 }], l.c("border-card"));
+            if !rail {
+                let (words, quiet) = column_cell_words(slot, &s.compare.snapshots, index);
+                let colour = l.c(if quiet { "text-muted" } else { "text-primary" });
+                cell = cell.role("group").label(format!("{}'s answer", col_names[at]))
+                    .child(text(words).key(format!("compare-said-{}-{index}", slot.slot.as_str()))
+                        .font(l.ty.body).color(colour).w_full().wrap());
+                if slot.mission_ids.len().saturating_sub(1) == index && !col_running[at]
+                    && let Some(check) = &col_checks[at] {
+                    cell = cell.child(column_check_card(slot.slot, check, p, s));
+                }
+            }
+            earlier = earlier.child(cell);
+        }
+        turn_grid = turn_grid.child(cols_row_with_question(&l, outer_width, index, prompt.clone(), earlier));
+    }
+    let turn_grid = turn_grid.child(cols_row_with_question(&l, outer_width, newest_index, prompts[newest_index].clone(), cols_row))
+        .child(headings.pin(Some(0.0), Some(0.0), Some(0.0), None));
+    scroll_body = scroll_body.child(turn_grid);
 
     // JUDGES SEE THE CHECK (0.810): in copies, each column ran your check after its turn, and every judge reads it.
     let in_copies = cmp.changes && cmp.changes_in != Some(ChangesIn::Folder);
@@ -3098,24 +3146,23 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
     let folder_command = folder_check_command(s);
     let judge_check_note = check_note(in_copies, &check_said, folder_command.as_deref());
 
+    // App.tsx:5355–5358: a benchmark belongs to its scored origin, not to an unjudged comparison.
+    let benchmark_ready = cmp.rerun_of.is_none() && cmp.judge.is_some()
+        && (!cmp.reruns.is_empty()
+            || judge_view.as_ref().is_some_and(|(_, running, card, ..)| !*running && card.is_some()));
     // Judge's view & Scorecard
     if let Some((judge_title, any_running, scorecard_opt, _pick, prose, is_single, panel_names, silent_names, words_of)) = judge_view {
-        let mut jbox = col()
-            .key("compare-judge-view")
-            .w_full()
-            .padding(14.0)
-            .gap(10.0)
-            .radius(crate::look::shape::COMPARE_VIEW_COMPARE_JUDGE_VIEW)
-            .fill(p.raised)
-            .border(1.0, p.hairline)
+        let mut jbox = compare_margin_note(&l, "compare-judge-view").role("group").label("The judge's view")
             .child(
-                row().gap(6.0).center_y()
+                row().gap(l.t.px("space-3")).center_y()
                     .children(any_running.then(|| crate::working_spark::working_spark(&l, "compare-judge-spark")))
-                    .child(text(judge_title).font(l.ty.label).color(p.muted)),
+                    .child(text(judge_title).font(type_::COMPARE_RECORD_LABEL).color(p.muted)),
             );
 
         if let Some(sc) = scorecard_opt {
-            jbox = jbox.child(render_scorecard(&sc, &cmp.slots, &col_names, &col_spans, &col_costs, &judged_checks, veiled, p, &l));
+            jbox = jbox.child(compare_scorecard::view(
+                s, &sc, &cmp.slots, &col_names, &col_spans, &col_costs, &judged_checks, veiled, p, &l,
+            ));
         }
 
         if !is_single && !any_running {
@@ -3134,7 +3181,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                     words_of
                 )
             };
-            jbox = jbox.child(text(intro).font(l.ty.label).color(p.muted).wrap());
+            jbox = jbox.child(text(intro).font(type_::LABEL).color(p.muted).wrap());
         }
 
         if !prose.is_empty() {
@@ -3149,84 +3196,71 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         } else {
             format!("They read the answers as Answer A, Answer B and so on, not by {subject}. Their view, not a decision: you keep the answer.")
         };
-        jbox = jbox.child(text(note).font(l.ty.label).color(p.muted).wrap());
+        jbox = jbox.child(text(note).font(type_::LABEL).color(p.muted).wrap());
         scroll_body = scroll_body.child(jbox);
     }
 
+    let mut judge_menus = Vec::new();
     // Ask a judge form (when >= 2 keepable and none running)
     let finished_count = col_keepable.iter().filter(|&&k| k).count();
     let any_col_running = col_running.iter().any(|&r| r);
     if finished_count >= 2 && !any_col_running {
-        let mut ask_box = col()
-            .key("compare-judge-ask")
-            .w_full()
-            .padding(14.0)
-            .gap(8.0)
-            .radius(crate::look::shape::COMPARE_VIEW_COMPARE_JUDGE_ASK)
-            .fill(p.raised)
-            .border(1.0, p.hairline)
-            .child(text("ASK A JUDGE").font(l.ty.label).color(p.muted));
+        let mut ask_box = compare_margin_note(&l, "compare-judge-ask")
+            .child(compare_note_heading(&l, match (s.compare.three_judges, cmp.judge.is_some()) {
+                (false, false) => "ASK A JUDGE",
+                (false, true) => "ASK ANOTHER JUDGE",
+                (true, false) => "ASK THREE JUDGES",
+                (true, true) => "ASK THREE OTHER JUDGES",
+            }));
+        let (choices, judges) = visible_judges(s);
+        let mut judge_row = row().w_full().gap(l.t.px("space-2")).center_y().flex_wrap();
+        if let Some(picker) = compare_model_picker(s, &l, &choices, &judges, 0, &mut judge_menus) {
+            judge_row = judge_row.child(picker);
+        }
 
-        let empty = TextEdit::default();
+        let empty = TextEdit::default().max_utf16(1000);
         let criteria = s.compare.criteria.get(&cmp.compare_id).unwrap_or(&empty);
         let criteria_id = cmp.compare_id.clone();
-        ask_box = ask_box.child(
-            text_input(criteria, type_::BODY)
+        judge_row = judge_row.child(
+            text_input(criteria, type_::BODY.lh(18.0))
                 .key("compare-judge-criteria")
                 .label("What a good answer does, one point a line")
                 .placeholder("What a good answer does, one point a line (optional)", p.muted)
-                .w_full()
-                .min_h(60.0)
-                .padding(8.0)
+                // shell.css:14583–14601: 220px basis, at least one 34px line, seven lines at most.
+                .grow(1.0).flex_basis(220.0).min_w(0.0)
+                .min_h(34.0).max_h(7.0 * 18.0 + 16.0)
+                .px(11.0).py(7.0)
                 .radius(crate::look::shape::COMPARE_VIEW_CRITERION_INPUT)
+                .border(1.0, l.c("border-control"))
                 .fill(p.field)
                 .color(p.text)
-                .on_edit(move |s: &mut State| s.compare.criteria.entry(criteria_id.clone()).or_default()),
+                .on_edit(move |s: &mut State| s.compare.criteria.entry(criteria_id.clone()).or_insert_with(|| TextEdit::default().max_utf16(1000))),
         );
-        if criteria.text.trim().is_empty() {
-            ask_box = ask_box.child(
-                crate::look::controls::button(&l, "Draft the points", crate::look::controls::Tone::Neutral, false)
-                    .key("compare-draft-points")
-                    .on_press(|s: &mut State| draft_points(s)),
-            );
-        }
-
-        let mut btn_row = row().gap(8.0).center_y();
-        let three_label = if s.compare.three_judges {
-            "Three judges (voting)"
-        } else {
-            "One judge"
-        };
-        btn_row = btn_row.child(
-            crate::look::controls::button(
-                &l,
-                three_label,
-                if s.compare.three_judges {
-                    crate::look::controls::Tone::Active
-                } else {
-                    crate::look::controls::Tone::Neutral
-                },
-                false,
-            )
-            .key("compare-judge-three-toggle")
-            .on_press(|s: &mut State| s.compare.three_judges = !s.compare.three_judges),
-        );
-        // Waiting on a copy's check, a judge asked says so (0.811): "Asking…", as Electron's button does.
         let waiting = s.compare.judge_waiting.as_deref() == Some(cmp.compare_id.as_str());
-        let ask_label = if waiting {
-            "Asking…"
-        } else if s.compare.three_judges {
-            "Ask three judges"
-        } else {
-            "Ask a judge"
-        };
-        let mut ask_btn = crate::look::controls::button(&l, ask_label, crate::look::controls::Tone::Active, waiting)
+        let busy = waiting || judge_view_running(cmp, &s.compare.snapshots);
+        let mut ask_btn = crate::look::controls::button(&l, if busy { "Asking…" } else { "Judge" },
+                crate::look::controls::Tone::Neutral, busy)
             .key("compare-ask-judge");
-        if !waiting {
+        if !busy {
             ask_btn = ask_btn.on_press(|s: &mut State| ask_judge(s));
         }
-        btn_row = btn_row.child(ask_btn);
-        ask_box = ask_box.child(btn_row);
+        ask_box = ask_box.child(judge_row.child(ask_btn));
+        if s.compare.three_judges {
+            let mut others = row().w_full().gap(l.t.px("space-2")).center_y().flex_wrap()
+                .child(text("with").font(type_::LABEL).color(l.c("text-muted")));
+            for index in 1..3 {
+                if let Some(picker) = compare_model_picker(s, &l, &choices, &judges, index, &mut judge_menus) {
+                    others = others.child(picker);
+                }
+            }
+            let owner = cmp.compare_id.clone();
+            ask_box = ask_box.child(others.child(compare_note_link(&l, "compare-judge-three-toggle", "One judge", true)
+                .on_press(move |s: &mut State| {
+                    if s.compare.active_id.as_deref() == Some(owner.as_str()) {
+                        s.compare.three_judges = false;
+                    }
+                })));
+        }
         let blind_setups = setups && cmp.kept.is_none();
         let subject = if blind_setups { "setups’" } else { "models’" };
         let explain = if s.compare.three_judges {
@@ -3234,7 +3268,47 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         } else {
             format!("It reads the answers without the {subject} names, scores each on every point, and says which it would keep. With no points written, it sets three from your request. It keeps nothing itself.")
         };
-        ask_box = ask_box.child(text(explain).font(l.ty.label).color(p.muted).wrap());
+        let point_note = if criteria.text.trim().is_empty() { "" } else { " End a point with ×2 to count it twice." };
+        let owner = cmp.compare_id.clone();
+        // CompareView.tsx:763–795; the short actions are links, not a second row of filled buttons.
+        if !s.compare.three_judges && choices.len() >= 3 {
+            let owner = owner.clone();
+            // Keep the proven hit target until Rune can wrap an interactive link in the note's last line.
+            ask_box = ask_box.child(crate::look::controls::button(
+                &l, "Ask three judges to vote", crate::look::controls::Tone::Neutral, false,
+            ).key("compare-judge-three-toggle").on_press(move |s: &mut State| {
+                if s.compare.active_id.as_deref() == Some(owner.as_str()) && judge_choices(s).len() >= 3 {
+                    s.compare.three_judges = true;
+                }
+            }));
+        }
+        ask_box = ask_box.child(text(format!("{explain}{point_note}")).font(type_::LABEL).color(l.c("text-muted")).wrap());
+        if criteria.text.trim().is_empty() {
+            let drafter = judges.first().and_then(|key| choices.iter().find(|choice| &choice.key == key));
+            let name = drafter.map_or("", |model| {
+                if model.model == "account-default" { runtime_display_name(&model.runtime) } else { model.label.as_str() }
+            });
+            let mut draft = row().key("compare-draft-line").w_full().wrap().center_y().gap(l.t.px("space-1"));
+            if s.compare.drafting && s.compare.draft_compare_id.as_deref() == Some(owner.as_str()) {
+                draft = draft.role("status")
+                    .child(crate::working_spark::working_spark(&l, "compare-draft-spark"))
+                    .child(text(format!("{name} is drafting the points from your question…")).font(type_::LABEL).color(l.c("text-muted")));
+            } else {
+                let mut link = compare_note_link(&l, "compare-draft-points", "Draft the points", drafter.is_some() && !s.compare.drafting);
+                if drafter.is_some() && !s.compare.drafting {
+                    link = link.on_press(move |s: &mut State| {
+                        if s.compare.active_id.as_deref() == Some(owner.as_str()) && !s.compare.drafting
+                            && s.compare.criteria.get(&owner).is_none_or(|edit| edit.text.trim().is_empty())
+                        {
+                            draft_points(s);
+                        }
+                    });
+                }
+                draft = draft.child(link).child(text(format!("from your question with {name}, then edit them."))
+                    .font(type_::LABEL).color(l.c("text-muted")).wrap());
+            }
+            ask_box = ask_box.child(draft);
+        }
         if blind_setups {
             ask_box = ask_box.child(text("One run of each setup can be luck. Once the judge has scored them, run the three again, and keep the setup whose scores hold up.")
                 .font(l.ty.label).color(p.muted).wrap());
@@ -3245,9 +3319,9 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         scroll_body = scroll_body.child(ask_box);
     }
 
-    // Follow-up / build on answers & add another model
+    // Keep the existing follow-up field until the main composer can send to this comparison.
     if cmp.kept.is_none() && cmp.rerun_of.is_none() && !any_col_running {
-        let mut follow_box = col()
+        let follow_box = col()
             .key("compare-followup-box")
             .w_full()
             .padding(14.0)
@@ -3280,218 +3354,454 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                     ),
             );
 
-        if !cmp.changes && cmp.slots.len() < MAX_COMPARE_SLOTS {
-            if cmp.slots.iter().all(|c| c.mission_ids.len() <= 1) {
-                let choices: Vec<ModelChoice> = available_choices(s)
-                    .into_iter()
-                    .filter(|c| {
-                        !cmp.slots.iter().any(|sl| {
-                            sl.route.runtime == c.runtime
-                                && sl.route.model == c.model
-                                && sl.route.account == c.account
-                        })
-                    })
-                    .collect();
-                if !choices.is_empty() {
-                    follow_box = follow_box.child(
-                        crate::look::controls::button(
-                            &l,
-                            "Add another model",
-                            crate::look::controls::Tone::Neutral,
-                            false,
-                        )
-                        .key("compare-add-model")
-                        .on_press(|s: &mut State| {
-                            s.compare.add_model_menu = !s.compare.add_model_menu;
-                        }),
-                    );
-                    if s.compare.add_model_menu {
-                        let mut menu = row().w_full().gap(6.0).wrap();
-                        for choice in choices.into_iter().take(6) {
-                            let label = choice.label.clone();
-                            let ch = choice.clone();
-                            menu = menu.child(
-                                crate::look::controls::button(
-                                    &l,
-                                    &label,
-                                    crate::look::controls::Tone::Neutral,
-                                    false,
-                                )
-                                .key(format!("compare-add-choice-{}", choice.key))
-                                .on_press(move |s: &mut State| add_compare_column(s, ch.clone())),
-                            );
-                        }
-                        follow_box = follow_box.child(menu);
-                    }
-                }
-            } else {
-                follow_box = follow_box.child(
-                    text("Another model can join only before the first follow-up: it would be asked the first question and miss the turns since. Start a new comparison to add one.")
-                        .font(l.ty.label)
-                        .color(p.muted)
-                        .wrap(),
-                );
-            }
-        }
         scroll_body = scroll_body.child(follow_box);
     }
+    // CompareView.tsx:528–541,943–962. Another model gets the same original question, never a follow-up.
+    if cmp.rerun_of.is_none() && !cmp.changes && !any_col_running && cmp.slots.len() < MAX_COMPARE_SLOTS {
+        let choices = add_column_choices(s, cmp);
+        if !choices.is_empty() && cmp.slots.iter().all(|c| c.mission_ids.len() <= 1) {
+            let chosen = add_column_pick(s, cmp, &choices);
+            let selections = [String::new(), String::new(), String::new(), chosen.map_or_else(String::new, |c| c.key.clone())];
+            let mut r = row().w_full().gap(l.t.px("space-2")).center_y().flex_wrap();
+            if let Some(picker) = compare_model_picker(s, &l, &choices, &selections, ADD_MODEL_PICKER, &mut judge_menus) {
+                r = r.child(picker);
+            }
+            let mut button = crate::look::controls::button(&l, "Ask it too", crate::look::controls::Tone::Neutral, chosen.is_none())
+                .key("compare-add-model");
+            if let Some(chosen) = chosen {
+                let id = cmp.compare_id.clone();
+                let key = chosen.key.clone();
+                button = button.on_press(move |s: &mut State| add_chosen_model(s, &id, &key));
+            }
+            scroll_body = scroll_body.child(compare_margin_note(&l, "compare-ask-another")
+                .child(compare_note_heading(&l, "ASK ANOTHER MODEL"))
+                .child(r.child(button))
+                .child(text("It is asked the same question, as a new column. What you kept stays kept.")
+                    .font(type_::LABEL).color(l.c("text-muted")).wrap()));
+        } else if !choices.is_empty() {
+            scroll_body = scroll_body.child(compare_margin_note(&l, "compare-add-after-followup")
+                .child(text("Another model can join only before the first follow-up: it would be asked the first question and miss the turns since. Start a new comparison to add one.")
+                    .font(type_::LABEL).color(l.c("text-muted")).wrap()));
+        }
+    }
 
-    if cmp.rerun_of.is_none() {
+    if cmp.kept.is_some() && let Some(record) = render_compare_record(s, &l) {
+        scroll_body = scroll_body.child(record);
+    }
+    if benchmark_ready {
         scroll_body = scroll_body.child(render_benchmark_section(s, cmp, p, &l));
     }
 
+    let feet_shift = s.compare.scroll.feet_shift.clone();
     root_col.child(
         col()
             .key("compare-scroll")
             .grow(1.0)
             .min_h(0.0)
             .w_full()
-            .scroll(ScrollSpec { stick_bottom: false })
+            .scroll_xy()
+            .on_scroll_offset(move |at| { feet_shift.set([-at.offset[0], 0.0]); })
             .on_layout_tx(|s: &mut State, rect, tx| {
                 let scroll = &mut s.compare.scroll;
+                let resized = (scroll.port[2] - rect[2]).abs() > 0.5;
                 scroll.port = rect;
                 for column in &scroll.columns {
                     column.place(rect);
                 }
-                tx.live_only();
+                if !resized { tx.live_only(); }
             })
             .child(scroll_body),
-    )
+    ).child(
+        col().key("compare-feet").w_full().min_w(0.0).clip_rounded(crate::look::shape::COMPARE_FEET_CLIP)
+            .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout()
+            .child(feet),
+    ).children(judge_menus)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_scorecard(
-    sc: &Scorecard,
-    slots: &[locust_core::compare::CompareSlot],
-    col_names: &[String],
-    col_spans: &[Option<String>],
-    col_costs: &[Option<String>],
-    col_checks: &[Option<JudgedCheck>],
-    veiled: bool,
-    p: &Palette,
-    l: &crate::look::controls::Look,
-) -> El {
-    let mut table = col()
-        .key("compare-scorecard")
-        .w_full()
-        .gap(6.0)
-        .padding(10.0)
-        .radius(crate::look::shape::COMPARE_VIEW_RENDER_SCORECARD_COMPARE_SCORECARD)
-        .fill(p.bg)
-        .border(1.0, p.hairline);
+/// A pane is stitched with its parent; these are just this recorded turn's items.
+fn compare_own_turn(snap: &ledger::Snapshot) -> &[ledger::Item] {
+    let start = snap.timings.last().map(|turn| turn.before_item)
+        .filter(|&at| at <= snap.items.len())
+        .or_else(|| snap.items.iter().rposition(|item| matches!(item, ledger::Item::User(_))))
+        .unwrap_or(0);
+    &snap.items[start..]
+}
 
-    let first_col_header = if sc.by_judge {
-        "The judge’s points"
-    } else {
-        "What a good answer does"
-    };
-    let mut hdr = row()
-        .w_full()
-        .gap(8.0)
-        .pb(4.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], p.hairline)
-        .child(text(first_col_header).font(l.ty.label).color(p.muted).grow(1.0));
-    for name in col_names {
-        hdr = hdr.child(text(name.clone()).font(l.ty.label).color(p.text).grow(1.0));
+fn compare_turn_answer(snap: &ledger::Snapshot) -> String {
+    // App.tsx:5592–5594: Copy joins everything it said on this recorded turn, not its earlier conversation.
+    compare_own_turn(snap).iter().filter_map(|item| {
+        let ledger::Item::Assistant { text, .. } = item else { return None };
+        (!text.trim().is_empty()).then_some(text.trim())
+    }).collect::<Vec<_>>().join("\n\n")
+}
+
+fn compare_questions(cmp: &Compare, snapshots: &HashMap<String, ledger::Snapshot>) -> Vec<String> {
+    // App.tsx:5603–5605: the longest column supplies the prompts, with the stored first ask replacing the first.
+    let longest = cmp.slots.iter().fold(&[][..], |best: &[String], col| {
+        if col.mission_ids.len() > best.len() { &col.mission_ids } else { best }
+    });
+    std::iter::once(cmp.prompt.clone()).chain(longest.iter().skip(1).map(|id| {
+        let Some(snap) = snapshots.get(id) else { return String::new(); };
+        let prompt = snap.turn_metas.iter().find(|turn| &turn.mission_id == id).map(|turn| turn.prompt.as_str())
+            .or_else(|| compare_own_turn(snap).iter().find_map(|item| {
+                if let ledger::Item::User(words) = item { Some(words.as_str()) } else { None }
+            }));
+        locust_core::attachments::split_attachments(prompt.unwrap_or_default()).0
+    })).collect()
+}
+
+fn column_cell_words(slot: &locust_core::compare::CompareSlot, snapshots: &HashMap<String, ledger::Snapshot>, at: usize) -> (String, bool) {
+    match slot.mission_ids.get(at) {
+        None => (
+            if at == 0 { slot.refused.clone() } else { None }.unwrap_or_else(|| "Not asked this.".to_owned()),
+            true,
+        ),
+        Some(id) => {
+            let snapshot = snapshots.get(id);
+            let said = snapshot.map(compare_turn_answer).unwrap_or_default();
+            if said.is_empty() {
+                let words = if snapshot.is_some_and(|sn| sn.running) { "Starting…" } else { "No answer was recorded." };
+                (words.to_owned(), true)
+            } else { (said, false) }
+        }
     }
-    table = table.child(hdr);
+}
 
-    for (idx, point) in sc.points.iter().enumerate() {
-        let weight = sc.weights.as_ref().and_then(|w| w.get(idx).copied()).unwrap_or(1);
-        let point_label = if weight > 1 {
-            format!("{point} ×{weight}")
+fn cols_row_with_question(l: &crate::look::controls::Look, grid_width: f32, index: usize, prompt: String, columns: El) -> El {
+    // CompareView.tsx:404–406; shell.css:14999–15018.
+    col().w_full().pt(l.t.px("space-6")).gap(l.t.px("space-4"))
+        .child(row().w_full().justify_center().child(
+            text(prompt).key(if index == 0 { "compare-question".to_owned() } else { format!("compare-question-{index}") })
+                .max_w(720.0f32.min(grid_width * 0.9))
+                .font(type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING))
+                .color(l.c("text-primary")).pretty_lines().px(l.t.px("space-5")).py(l.t.px("space-4"))
+                .fill(l.c("bg-bubble-user")).radius(l.t.px("radius-card")),
+        ))
+        .child(columns)
+}
+
+fn judge_view_running(cmp: &Compare, snapshots: &HashMap<String, ledger::Snapshot>) -> bool {
+    newest_judge_mission_ids(cmp.judge.as_ref()).iter().any(|id| snapshots.get(id).is_some_and(|sn| sn.running))
+}
+
+fn visible_judges(s: &State) -> (Vec<ModelChoice>, Vec<String>) {
+    let offered = judge_choices(s);
+    let chosen = three_judges(&offered, judge_picks_for(s), if s.compare.three_judges { 3 } else { 1 });
+    (offered, chosen)
+}
+
+fn judge_picks_for(s: &State) -> &[Option<String>; 3] {
+    const NONE: &[Option<String>; 3] = &[None, None, None];
+    if s.compare.judge_picks_for.is_some() && s.compare.judge_picks_for != s.compare.active_id { NONE }
+    else { &s.compare.judge_picks }
+}
+
+#[derive(Clone)]
+struct JudgeMenu {
+    compare: String,
+    picker: usize,
+    active: Option<String>,
+    query: String,
+    typed: Option<std::time::Instant>,
+}
+
+impl JudgeMenu {
+    fn new(compare: &str, picker: usize, active: Option<&String>) -> Self {
+        Self { compare: compare.to_owned(), picker, active: active.cloned(), query: String::new(), typed: None }
+    }
+
+    fn is_for(&self, compare: &str, picker: usize) -> bool {
+        self.compare == compare && self.picker == picker
+    }
+}
+
+/// CompareView.tsx:640–671: the first offered model is ungrouped, then every other choice under its agent.
+fn judge_menu_groups(choices: &[ModelChoice], judges: &[String], index: usize) -> Vec<(String, Vec<ModelChoice>)> {
+    let mut by_group: Vec<(String, Vec<ModelChoice>)> = Vec::new();
+    for choice in choices.iter().filter(|c| judges.get(index) == Some(&c.key) || !judges.contains(&c.key)) {
+        let group = if by_group.is_empty() { "" }
+            else if locust_core::own_models::is_own_route_model(&choice.model) { locust_core::route_rows::OWN_MODELS_GROUP }
+            else { runtime_display_name(&choice.runtime) };
+        if let Some((_, members)) = by_group.iter_mut().find(|(g, _)| g == group) {
+            members.push(choice.clone());
         } else {
-            point.clone()
-        };
-        let mut r = row().w_full().gap(8.0).child(
-            text(point_label).font(l.ty.body).color(p.text).grow(1.0).wrap(),
-        );
-        for slot in slots {
-            // CompareView's cell: the verdict, then its why as words of their own (`lc-compare__verdict`, `__why`).
-            let (cell_text, why) = match sc.verdicts.get(slot.slot.as_str()).and_then(|v| v.get(idx)).and_then(|v| v.as_ref()) {
-                None => ("not scored".to_owned(), None),
-                Some(v) => {
-                    let status = if v.met { "met" } else { "not met" };
-                    let votes = match v.votes {
-                        Some((m, of)) if of > 1 => format!(" ({m} of {of} judges said met)"),
-                        _ => String::new(),
-                    };
-                    (format!("{status}{votes}"), (!v.why.is_empty()).then(|| v.why.clone()))
-                }
-            };
-            let mut cell = col().grow(1.0).gap(2.0).child(text(cell_text).font(l.ty.body).color(p.muted).wrap());
-            if let Some(why) = why {
-                cell = cell.child(text(why).font(l.ty.label).color(p.muted).wrap());
+            by_group.push((group.to_owned(), vec![choice.clone()]));
+        }
+    }
+    by_group
+}
+
+/// A frame can outlive a closed comparison or a refreshed catalogue. The handler captures the route's identity,
+/// not its index in an old menu: if it is no longer offered to this judge, it does nothing.
+fn choose_compare_model(s: &mut State, compare: &str, index: usize, key: &str) {
+    if !crate::pages::is(s, crate::pages::Page::Compare) || s.compare.active_id.as_deref() != Some(compare) {
+        return;
+    }
+    if index == ADD_MODEL_PICKER {
+        if let Some(cmp) = s.compare.compares.iter().find(|c| c.compare_id == compare)
+            && may_add_column(s, cmp) && add_column_choices(s, cmp).iter().any(|choice| choice.key == key) {
+            s.compare.add_model_pick = Some((compare.to_owned(), key.to_owned()));
+        }
+        return;
+    }
+    if index > 0 && !s.compare.three_judges { return; }
+    let (choices, judges) = visible_judges(s);
+    let offered = choices.iter().any(|choice| choice.key == key)
+        && (judges.get(index).is_some_and(|this| this == key) || !judges.iter().any(|other| other == key));
+    if !offered { return; }
+    if s.compare.judge_picks_for.as_deref() != Some(compare) {
+        s.compare.judge_picks = Default::default();
+        s.compare.judge_picks_for = Some(compare.to_owned());
+    }
+    s.compare.judge_picks[index] = Some(key.to_owned());
+}
+
+fn compare_model_picker(s: &State, l: &crate::look::controls::Look, choices: &[ModelChoice], judges: &[String], index: usize, menus: &mut Vec<El>) -> Option<El> {
+    use crate::look::select_keys::{SelectKeyInput, TYPEAHEAD_SECONDS, apply_select_key, dom_key};
+    use crate::settings_panel::components::select_face;
+    let compare = s.compare.active_id.as_deref()?;
+    let key = ["compare-judge-model", "compare-judge-model-2", "compare-judge-model-3", "compare-add-model-picker"][index];
+    let label = match (index, s.compare.three_judges) {
+        (0, false) => "The model that judges",
+        (0, true) => "The first judge",
+        (1, _) => "The second judge",
+        (2, _) => "The third judge",
+        _ => "The model to ask too",
+    };
+    let groups = judge_menu_groups(choices, judges, index);
+    let options: Vec<(&ModelChoice, &str)> = groups.iter().flat_map(|(group, members)| {
+        members.iter().map(|choice| (choice, group.as_str()))
+    }).collect();
+    let active = judges.get(index);
+    let seen = s.compare.judge_menu.as_ref().filter(|m| m.is_for(compare, index));
+    let words = active.and_then(|k| choices.iter().find(|one| &one.key == k))
+        .map_or("No options", |one| one.label.as_str());
+    let mut face = select_face(l, key, label, words, seen.is_some(), options.is_empty(), 0.0)
+        .max_w(340.0).border(1.0, l.c("border-control")).fill(l.c("bg-control"));
+    if options.is_empty() { return Some(face); }
+
+    let compare_id = compare.to_owned();
+    let current = active.cloned();
+    face = face.hover(l.c("hover-surface")).on_press(move |s: &mut State| {
+        if !crate::pages::is(s, crate::pages::Page::Compare) || s.compare.active_id.as_deref() != Some(compare_id.as_str()) {
+            return;
+        }
+        if s.compare.judge_menu.as_ref().is_some_and(|m| m.is_for(&compare_id, index)) {
+            s.compare.judge_menu = None;
+        } else {
+            s.compare.judge_menu = Some(JudgeMenu::new(&compare_id, index, current.as_ref()));
+        }
+    });
+    let compare_id = compare.to_owned();
+    let current = active.cloned();
+    let options_for_key: Vec<(String, String)> = options.iter().map(|(choice, _)| (choice.key.clone(), choice.label.clone())).collect();
+    face = face.on_key(move |s: &mut State, event, _| {
+        if !crate::pages::is(s, crate::pages::Page::Compare) || s.compare.active_id.as_deref() != Some(compare_id.as_str()) {
+            return false;
+        }
+        let Some(dom) = dom_key(&event.key) else { return false };
+        let mut menu = s.compare.judge_menu.as_ref().filter(|m| m.is_for(&compare_id, index)).cloned();
+        let open = menu.is_some();
+        let now = std::time::Instant::now();
+        let menu = menu.get_or_insert_with(|| JudgeMenu::new(&compare_id, index, current.as_ref()));
+        let labels: Vec<_> = options_for_key.iter().map(|(_, label)| label.as_str()).collect();
+        let enabled: Vec<i64> = (0..labels.len() as i64).collect();
+        let position = |choice: Option<&String>| options_for_key.iter().position(|(key, _)| Some(key) == choice).map_or(-1, |i| i as i64);
+        let outcome = apply_select_key(&SelectKeyInput {
+            open, active: position(menu.active.as_ref()), selected: position(current.as_ref()), enabled: &enabled,
+            labels: &labels, key: &dom, alt: event.mods.alt, ctrl: event.mods.ctrl, meta: event.mods.cmd,
+            query: &menu.query, query_live: menu.typed.is_some_and(|when| now.saturating_duration_since(when).as_secs_f64() < TYPEAHEAD_SECONDS),
+        });
+        if outcome.prevent {
+            let picked = usize::try_from(outcome.active).ok().and_then(|i| options_for_key.get(i)).map(|(k, _)| k);
+            if outcome.choose && let Some(picked) = picked {
+                choose_compare_model(s, &compare_id, index, picked);
             }
-            r = r.child(cell);
+            menu.active = picked.cloned();
+            menu.query = outcome.query;
+            menu.typed = Some(now);
+            s.compare.judge_menu = outcome.open.then(|| menu.clone());
         }
-        table = table.child(r);
-    }
-
-    // Score footer
-    let scores: Vec<(usize, usize)> = slots
-        .iter()
-        .map(|s| score_of(sc.verdicts.get(s.slot.as_str()).map(Vec::as_slice), sc.weights.as_deref()))
-        .collect();
-    let best = scores.iter().map(|s| s.0).max().unwrap_or(0);
-    let alone = scores.iter().filter(|s| s.0 == best).count() == 1;
-    let mut score_row = row()
-        .w_full()
-        .gap(8.0)
-        .pt(4.0)
-        .border_sides([1.0, 0.0, 0.0, 0.0], p.hairline)
-        .child(text("Score").font(l.ty.label).color(p.muted).grow(1.0));
-    for (met, of) in &scores {
-        let is_best = alone && *met == best;
-        score_row = score_row.child(
-            text(format!("{met} of {of}"))
-                .font(l.ty.label)
-                .color(if is_best { p.green } else { p.text })
-                .grow(1.0),
-        );
-    }
-    table = table.child(score_row);
-
-    if col_checks.iter().any(|c| c.is_some()) {
-        let mut chk_row = row().w_full().gap(8.0).child(text("Your check").font(l.ty.label).color(p.muted).grow(1.0));
-        // Your check in each copy (0.810), beside their score: green for passed, amber for not, no colour running.
-        for c in col_checks {
-            let tone = match c.as_ref().map(|chk| chk.outcome) {
-                None | Some(JudgedCheckOutcome::Running) => p.text,
-                Some(JudgedCheckOutcome::Passed) => p.green,
-                Some(_) => p.amber,
-            };
-            chk_row = chk_row.child(text(check_word(c.as_ref())).font(l.ty.label).color(tone).grow(1.0));
+        outcome.prevent
+    });
+    if let Some(menu) = seen {
+        let select_tiny = type_::LABEL;
+        let mut list = col().role("listbox").label(label).min_w(192.0).max_w(360.0).max_h(320.0)
+            .min_h(0.0).shrink().scroll(ScrollSpec { stick_bottom: false });
+        for (group, choices) in groups {
+            if !group.is_empty() {
+                list = list.child(text(group.clone()).font(select_tiny).color(l.c("text-muted")).px(12.0).py(5.0));
+            }
+            for choice in choices {
+                let checked = active == Some(&choice.key);
+                let focused = menu.active.as_ref() == Some(&choice.key);
+                let words = if group.is_empty() { format!("{} / {}", runtime_display_name(&choice.runtime), choice.label) } else { choice.label };
+                let id = compare.to_owned();
+                let choice_key = choice.key;
+                let mut item = row().key(format!("compare-judge-option-{index}-{choice_key}"))
+                    .role("option").label(words.clone()).checked(checked).focus_selected(checked)
+                    .w_full().px(12.0).py(10.0).gap(8.0).center_y()
+                    .hover(l.c("hover-surface-strong"))
+                    .child(text(words).font(l.ty.control).color(l.c("text-secondary")).a11y_hidden());
+                if checked { item = item.child(rune::icon(&crate::look::icons::CHECK, 13.0).color(l.c("text-secondary")).a11y_hidden()); }
+                if focused { item = item.fill(l.c("hover-surface-strong")); }
+                list = list.child(item.on_press(move |s: &mut State| {
+                    if s.compare.judge_menu.as_ref().is_some_and(|menu| menu.is_for(&id, index)) {
+                        s.compare.judge_menu = None;
+                        choose_compare_model(s, &id, index, &choice_key);
+                    }
+                }));
+            }
         }
-        table = table.child(chk_row);
+        let radius = crate::look::shape::SETTINGS_COMPONENTS_SELECT_MENU_SURFACE;
+        let mut surface = col().key(format!("{key}-menu")).radius(radius).clip_rounded(radius).focus_return(key)
+            .fill(l.c("bg-raised-2")).border(1.0, l.c("border-strong")).child(list)
+            .anchored_fit(key, rune::Side::Bottom, rune::Align::Start, 4.0);
+        for shadow in l.t.shadows("shadow-menu") { surface = surface.box_shadow(shadow); }
+        menus.push(col().key("compare-judge-menu-layer").absolute(0.0, 0.0).w_full().h_full()
+            .child(el().key("compare-judge-menu-scrim").absolute(0.0, 0.0).w_full().h_full()
+                .role("presentation").on_press(|s: &mut State| s.compare.judge_menu = None))
+            .child(surface));
     }
+    Some(face)
+}
 
-    if col_spans.iter().any(|s| s.is_some()) {
-        let mut time_row = row().w_full().gap(8.0).child(text("Time").font(l.ty.label).color(p.muted).grow(1.0));
-        for sp in col_spans {
-            time_row = time_row.child(text(sp.as_deref().unwrap_or("—")).font(l.ty.label).color(p.text).grow(1.0));
+const ADD_MODEL_PICKER: usize = 3;
+
+fn add_column_choices(s: &State, cmp: &Compare) -> Vec<ModelChoice> {
+    available_choices(s).into_iter().filter(|c| !cmp.slots.iter().any(|slot| {
+        slot.route.runtime == c.runtime && slot.route.model == c.model && slot.route.account == c.account
+    })).collect()
+}
+
+fn add_column_pick<'a>(s: &State, cmp: &Compare, choices: &'a [ModelChoice]) -> Option<&'a ModelChoice> {
+    s.compare.add_model_pick.as_ref().filter(|(id, _)| id == &cmp.compare_id)
+        .and_then(|(_, key)| choices.iter().find(|choice| choice.key == *key)).or_else(|| choices.first())
+}
+
+fn may_add_column(s: &State, cmp: &Compare) -> bool {
+    cmp.rerun_of.is_none() && !cmp.changes && cmp.slots.len() < MAX_COMPARE_SLOTS
+        && cmp.slots.iter().all(|col| col.mission_ids.len() <= 1 && !col.mission_ids.iter()
+            .any(|id| s.compare.snapshots.get(id).is_some_and(|snap| snap.running)))
+}
+
+fn add_chosen_model(s: &mut State, id: &str, key: &str) {
+    if !crate::pages::is(s, crate::pages::Page::Compare) || s.compare.active_id.as_deref() != Some(id) { return; }
+    let Some(cmp) = s.compare.compares.iter().find(|c| c.compare_id == id) else { return; };
+    if !may_add_column(s, cmp) { return; }
+    let choices = add_column_choices(s, cmp);
+    if let Some(choice) = add_column_pick(s, cmp, &choices).filter(|choice| choice.key == key).cloned() {
+        add_compare_column(s, choice);
+    }
+}
+
+fn compare_margin_note(l: &crate::look::controls::Look, key: &'static str) -> El {
+    // shell.css:14540–14558: top zero, twice space-5 at the sides, and space-5 under the note.
+    col().key(key).w_full().max_w(720.0).gap(l.t.px("space-2"))
+        .px(l.t.px("space-5") * 2.0).pb(l.t.px("space-5"))
+}
+
+// shell.css:4029–4037, 14555–14559 and 14668–14674: an underlined, unpadded button on the note's baseline.
+fn compare_note_link(l: &crate::look::controls::Look, key: &'static str, words: &'static str, enabled: bool) -> El {
+    let ink = l.c(if enabled { "lime" } else { "text-muted" });
+    row().key(key).role("button").label(words).shrink_weight(0.0)
+        .focusable(enabled).disabled(!enabled).focus_ring(2.0, 2.0, l.c("focus-ring"))
+        .child(text(words).font(type_::LABEL).color(ink)
+            .spans(vec![rune::Span::new(0, words.len()).underline(ink)]).a11y_hidden())
+}
+
+fn compare_note_heading(l: &crate::look::controls::Look, words: &'static str) -> El {
+    // shell.css:14524–14530: mono label, .06em tracking.
+    let mono = type_::COMPARE_RECORD_LABEL;
+    text(words).font(mono).color(l.c("text-muted"))
+}
+
+fn render_compare_record(s: &State, l: &crate::look::controls::Look) -> Option<El> {
+    use locust_core::benchmark::{ColumnTook, compare_record_rows};
+    let rows = compare_record_rows(&s.compare.compares, |cmp, slot| {
+        let column = cmp.slots.iter().find(|c| c.slot == slot)?;
+        let snap = column.mission_ids.last().and_then(|id| s.compare.snapshots.get(id));
+        // The latest stitched pane contains the timings of its earlier turns too. Costs for old columns, which
+        // may not have a pane open, come from the lightweight ledger summaries if already recorded there.
+        Some(ColumnTook {
+            ms: snap.and_then(snapshot_span_ms),
+            cost: locust_core::relay::sum_costs(column.mission_ids.iter().map(|id| {
+                s.ledger_summaries.get(id).and_then(|sum| sum.cost.clone())
+                    .or_else(|| s.compare.snapshots.get(id).filter(|sn| sn.timings.len() <= 1).and_then(snapshot_cost))
+            })),
+        })
+    }, compare_route_name);
+    if rows.is_empty() { return None; }
+
+    let headings = ["Model", "Kept", "Typical time", "Typical tokens"].map(str::to_owned);
+    let lines: Vec<[String; 4]> = std::iter::once(headings).chain(rows.into_iter().map(|row| [
+        row.name, format!("{} of {}", row.kept, row.compared), row.time.unwrap_or_else(|| "—".into()),
+        row.cost.unwrap_or_else(|| "—".into()),
+    ])).collect();
+    let size = s.settings_panel.settings.reply_size.as_str();
+    let font = type_::reply_table(size).features("'tnum' 1");
+    let px = l.t.px("space-3");
+    let py = l.t.px("space-2");
+    let mut widths = [0.0f32; 4];
+    for (i, line) in lines.iter().enumerate() {
+        let style = if i == 0 { rune::TextStyle { weight: 500.0, ..font } } else { font };
+        for (words, width) in line.iter().zip(&mut widths) {
+            *width = width.max(rune::text::measure(words, &[], style, None).0 + 2.0 * px);
         }
-        table = table.child(time_row);
     }
-
-    if !veiled && col_costs.iter().any(|c| c.is_some()) {
-        let mut spent_row = row().w_full().gap(8.0).child(text("Spent").font(l.ty.label).color(p.muted).grow(1.0));
-        for cs in col_costs {
-            spent_row = spent_row.child(text(cs.as_deref().unwrap_or("—")).font(l.ty.label).color(p.text).grow(1.0));
+    let tail = lines.len() - 1;
+    let mut table = col().key("compare-record-table").role("table").w(widths.iter().sum());
+    for (i, line) in lines.into_iter().enumerate() {
+        let mut row = row().role("row").key(format!("compare-record-row-{i}"));
+        let style = if i == 0 { rune::TextStyle { weight: 500.0, ..font } } else { font };
+        let ink = l.c(if i == 0 { "text-secondary" } else { "text-primary" });
+        for (j, (words, width)) in line.into_iter().zip(widths).enumerate() {
+            row = row.child(text(words).key(format!("compare-record-{i}-{j}"))
+                .role(if i == 0 { "columnheader" } else { "cell" })
+                .font(style).color(ink).w(width).px(px).py(py).no_wrap());
         }
-        table = table.child(spent_row);
+        table = table.child(row);
+        if i < tail { table = table.child(el().w_full().h(1.0).fill(l.c("border-hairline"))); }
     }
+    Some(compare_margin_note(l, "compare-record").pb(l.t.px("space-6"))
+        .child(compare_note_heading(l, "YOUR RECORD"))
+        .child(col().w_full().min_w(0.0).py(py).scroll_x().child(table)))
+}
 
-    if sc.by_judge {
-        table = table.child(
-            text("No points were written, so the judge set these from your request.")
-                .font(l.ty.label)
-                .color(p.muted)
-                .wrap(),
-        );
+fn compare_cell_state(slot: &locust_core::compare::CompareSlot, running: bool, failed: bool, interrupted: bool, answer: &str) -> &'static str {
+    // App.tsx:5500–5508 sends the actual run's state to CompareView.
+    if slot.refused.is_some() { "could not start" }
+    else if running { "working" }
+    else if failed { "failed" }
+    else if interrupted { "interrupted" }
+    else if !answer.is_empty() { "done" }
+    else { "waiting" }
+}
+
+fn focus_column(s: &mut State, id: &str, slot: CompareSlotId) {
+    if s.compare.active_id.as_deref() != Some(id)
+        || !s.compare.compares.iter().any(|cmp| cmp.compare_id == id && cmp.slots.iter().any(|c| c.slot == slot))
+    {
+        return;
     }
+    let set = s.compare.focused.as_ref().is_some_and(|(focused_id, column)| focused_id == id && *column == slot);
+    s.compare.focused = (!set).then(|| (id.to_owned(), slot));
+}
 
-    table
+fn column_focus_tool(l: &crate::look::controls::Look, cmp: &Compare, slot: CompareSlotId, name: &str, focused: bool) -> El {
+    // CompareView.tsx:386–399 and .lc-compare__tool (shell.css:14918–14941).
+    let id = cmp.compare_id.clone();
+    row().key(format!("compare-focus-{}", slot.as_str()))
+        .role("button")
+        .label(if focused { "Show every answer".to_owned() } else { format!("Focus on {name}") })
+        .help(if focused { "Show every answer side by side." } else { "Give this answer the width. The others stay at the side." })
+        .checked(focused).focusable(true)
+        .w(24.0).h(24.0).center()
+        .radius(crate::look::shape::COMPARE_VIEW_COPY_ANSWER_BUTTON)
+        .hover(l.c("hover-surface"))
+        .child(crate::look::controls::glyph(l,
+            if focused { &crate::look::icons::COLLAPSE } else { &crate::look::icons::EXPAND }, 14.0, Some(l.c("text-muted"))))
+        .on_press(move |s: &mut State| focus_column(s, &id, slot))
 }
 
 /// A benchmark row's Check passed cell (0.810): "2 of 2" green when every checked run passed, amber otherwise, a dash
@@ -3506,270 +3816,8 @@ pub(super) fn check_passed_cell(r: &BenchmarkRow, p: &Palette) -> (String, rune:
     }
 }
 
-fn render_benchmark_section(
-    s: &State,
-    origin: &Compare,
-    p: &Palette,
-    l: &crate::look::controls::Look,
-) -> El {
-    let prog = s
-        .compare
-        .rerun_progress
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .find(|pr| pr.origin_id == origin.compare_id)
-        .cloned();
-    let refusal = rerun_refusal_of(origin);
-    let three_judges = origin.judge.as_ref().is_some_and(|j| !j.panel.is_empty());
-    let setups = has_column_instructions(origin);
-    let same_start = origin
-        .base
-        .as_deref()
-        .map(|b| format!(", from commit {}", &b[..b.len().min(7)]))
-        .unwrap_or_default();
-
-    let runs_input = benchmark_runs_for(s, origin);
-    let rows: Vec<BenchmarkRow> = benchmark_rows(&runs_input);
-    let reran = runs_input.len() > 1;
-
-    let actions = if let Some(why) = refusal {
-        text(why).font(l.ty.label).color(p.muted).wrap()
-    } else if let Some(pr) = &prog {
-        row()
-            .gap(8.0)
-            .center_y()
-            // CompareBenchmark.tsx: `<WorkingSpark />` before the step's words.
-            .child(crate::working_spark::working_spark(l, "benchmark-progress-spark"))
-            .child(
-                text(step_words(pr, three_judges))
-                    .font(l.ty.body)
-                    .color(p.text),
-            )
-            .child(
-                crate::look::controls::button(
-                    l,
-                    "Stop",
-                    crate::look::controls::Tone::Neutral,
-                    false,
-                )
-                .key("benchmark-stop")
-                .on_press(|s: &mut State| stop_benchmark_rerun(s)),
-            )
-    } else {
-        row()
-            .gap(8.0)
-            .center_y()
-            .child(
-                crate::look::controls::button(
-                    l,
-                    "Run 3 more times",
-                    if reran {
-                        crate::look::controls::Tone::Neutral
-                    } else {
-                        crate::look::controls::Tone::Active
-                    },
-                    false,
-                )
-                .key("benchmark-run-3")
-                .on_press(|s: &mut State| start_benchmark_rerun(s, 3)),
-            )
-            .child(
-                crate::look::controls::button(
-                    l,
-                    "Run once more",
-                    crate::look::controls::Tone::Neutral,
-                    false,
-                )
-                .key("benchmark-run-1")
-                .on_press(|s: &mut State| start_benchmark_rerun(s, 1)),
-            )
-    };
-
-    let mut box_col = col()
-        .key("compare-benchmark")
-        .w_full()
-        .padding(14.0)
-        .gap(10.0)
-        .radius(crate::look::shape::COMPARE_VIEW_RENDER_BENCHMARK_SECTION_COMPARE_BENCHMARK)
-        .fill(p.raised)
-        .border(1.0, p.hairline);
-
-    if !reran {
-        let lead = if setups {
-            format!(
-                "One run can be luck. Run the three setups again and keep the one whose scores hold: the same model and the same question{same_start}, each setup with its own instructions, scored by {} on the same points.",
-                if three_judges { "the same three judges" } else { "the same judge" }
-            )
-        } else {
-            format!(
-                "One run can be luck. Run this comparison again and see whether the scores hold: the same models, the same question{same_start}, scored by {} on the same points.",
-                if three_judges { "the same three judges" } else { "the same judge" }
-            )
-        };
-        return box_col
-            .child(text("YOUR BENCHMARK").font(l.ty.label).color(p.muted))
-            .child(text(lead).font(l.ty.body).color(p.text).wrap())
-            .child(actions);
-    }
-
-    box_col = box_col.child(
-        row()
-            .w_full()
-            .gap(8.0)
-            .center_y()
-            .child(
-                text(format!("YOUR BENCHMARK · {} RUNS", runs_input.len()))
-                    .font(l.ty.label)
-                    .color(p.muted)
-                    .grow(1.0),
-            )
-            .child(actions),
-    );
-
-    let best = rows.iter().filter_map(|r| r.score).max();
-    let alone = best.is_some_and(|b| rows.iter().filter(|r| r.score == Some(b)).count() == 1);
-    let checked = rows.iter().any(|r| r.checked > 0);
-    let tm = origin
-        .teammate_id
-        .as_deref()
-        .and_then(|id| s.teammates.iter().find(|t| t.id == id));
-    let tm_key = tm.and_then(|t| Some(format!("{}:{}", t.runtime.as_deref()?, t.model.as_deref()?)));
-
-    let mut table = col()
-        .key("benchmark-table")
-        .w_full()
-        .gap(6.0)
-        .padding(10.0)
-        .radius(crate::look::shape::COMPARE_VIEW_RENDER_BENCHMARK_SECTION_BENCHMARK_TABLE)
-        .fill(p.bg)
-        .border(1.0, p.hairline);
-
-    let mut hdr = row()
-        .w_full()
-        .gap(8.0)
-        .pb(4.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], p.hairline)
-        .child(
-            text(if setups { "Setup" } else { "Model" })
-                .font(l.ty.label)
-                .color(p.muted)
-                .grow(2.0),
-        )
-        .child(text("Score").font(l.ty.label).color(p.muted).grow(1.0))
-        .child(text("Met every point").font(l.ty.label).color(p.muted).grow(1.0));
-    if checked {
-        hdr = hdr.child(text("Check passed").font(l.ty.label).color(p.muted).grow(1.0));
-    }
-    hdr = hdr
-        .child(text("Time a task").font(l.ty.label).color(p.muted).grow(1.0))
-        .child(text("Cost a task").font(l.ty.label).color(p.muted).grow(1.0));
-    if tm.is_some() {
-        hdr = hdr.child(text("").grow(1.0));
-    }
-    table = table.child(hdr);
-
-    for r in &rows {
-        let is_best = alone && best.is_some() && r.score == best;
-        let score_txt = r
-            .score
-            .map_or_else(|| "not scored".to_owned(), |v| v.to_string());
-        let every_txt = if r.scored == 0 {
-            "—".to_owned()
-        } else {
-            format!("{} of {}", r.every_point, r.scored)
-        };
-        let time_txt = r
-            .span_ms
-            .map_or_else(|| "—".to_owned(), ledger::duration_text);
-        let cost_txt = cost_cell(r.cost.as_ref(), &r.model);
-        let mut tr = row()
-            .key(format!("benchmark-row-{}", r.key))
-            .w_full()
-            .gap(8.0)
-            .center_y()
-            .child(text(r.name.clone()).font(l.ty.body).color(p.text).grow(2.0))
-            .child(
-                text(score_txt)
-                    .font(l.ty.body)
-                    .color(if is_best { p.green } else { p.text })
-                    .grow(1.0),
-            )
-            .child(text(every_txt).font(l.ty.body).color(p.text).grow(1.0));
-        if checked {
-            let (chk_txt, tone) = check_passed_cell(r, p);
-            tr = tr.child(text(chk_txt).font(l.ty.body).color(tone).grow(1.0));
-        }
-        tr = tr
-            .child(text(time_txt).font(l.ty.body).color(p.text).grow(1.0))
-            .child(text(cost_txt).font(l.ty.body).color(p.text).grow(1.0));
-        if !setups && let Some(t) = tm {
-            if tm_key.as_deref() == Some(r.key.as_str()) {
-                tr = tr.child(
-                    text(format!("{}'s model", t.name))
-                        .font(l.ty.label)
-                        .color(p.muted)
-                        .grow(1.0),
-                );
-            } else {
-                let rt = r.runtime.clone();
-                let mdl = r.model.clone();
-                tr = tr.child(
-                    crate::look::controls::button(
-                        l,
-                        &format!("Use for {}", t.name),
-                        crate::look::controls::Tone::Neutral,
-                        false,
-                    )
-                    .key(format!("benchmark-use-{}", r.key))
-                    .on_press(move |s: &mut State| use_model_for_teammate(s, &rt, &mdl)),
-                );
-            }
-        }
-        table = table.child(tr);
-    }
-    box_col = box_col.child(table);
-    let scored_runs = runs_input.iter().filter(|r| r.answers.iter().any(|a| a.of.is_some())).count();
-    box_col = box_col.child(
-        text(if setups {
-            "Each run asks the same model the same question under each setup’s instructions. ".to_owned()
-                + &benchmark_note(scored_runs, checked)
-        } else {
-            benchmark_note(scored_runs, checked)
-        })
-            .key("benchmark-note")
-            .font(l.ty.label)
-            .color(p.muted)
-            .wrap(),
-    );
-
-    // SCORE AGAINST COST A TASK (0.763): Electron's ScoreChart, its labels a line apart with a leader to each one moved.
-    if let Some(chart) = benchmark_chart(&rows) {
-        box_col = box_col.child(crate::compare_chart::score_chart(&chart, l));
-    }
-
-    let mut chips = row().w_full().gap(6.0).wrap();
-    for (idx, run) in runs_input.iter().enumerate() {
-        let cid = run.compare_id.clone();
-        let lbl = if idx == 0 {
-            "Run 1 · this one".to_owned()
-        } else {
-            format!("Run {}", idx + 1)
-        };
-        chips = chips.child(
-            crate::look::controls::button(
-                l,
-                &lbl,
-                crate::look::controls::Tone::Neutral,
-                false,
-            )
-            .key(format!("benchmark-open-run-{cid}"))
-            .on_press(move |s: &mut State| {
-                s.compare.active_id = Some(cid.clone());
-            }),
-        );
-    }
-    box_col.child(chips)
+fn render_benchmark_section(s: &State, origin: &Compare, p: &Palette, l: &crate::look::controls::Look) -> El {
+    compare_benchmark::section(s, origin, p, l)
 }
 
 // ---- Kept tune strip (KeptInstructions.tsx) -------------------------------------------------------------------------

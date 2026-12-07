@@ -41,12 +41,12 @@ fn words(all: &[ElementInfo], key: &str) -> Option<String> {
 
 fn three_columns(_: &(), _: &mut rune::Cx<()>) -> El {
     let l = &Look::new(true);
-    let card = |column, id: &str, meta: &str| conv_card(l, column, id, None, &format!("Title of {id}"), meta);
+    let card = |column, id: &str, meta: &str| conv_card(l, column, id, None, &format!("Title of {id}"), (Some(if id == "old2" { "Argon" } else { "Codec" }), None, meta));
     col().w_full().child(board_header(l, "1 waiting on you · 1 working")).child(board_columns(vec![
-        board_column(l, ConversationBoardKey::NeedsYou, 1, vec![card(ConversationBoardKey::NeedsYou, "ask", "Codec · waiting on you")]),
-        board_column(l, ConversationBoardKey::Working, 1, vec![card(ConversationBoardKey::Working, "busy", "Codec · working")]),
-        board_column(l, ConversationBoardKey::ToLookAt, 1, vec![card(ConversationBoardKey::ToLookAt, "done1", "Codec · finished · 2 weeks ago")]),
-        board_column(l, ConversationBoardKey::Done, 2, vec![card(ConversationBoardKey::Done, "old1", "Codec · done · 3 weeks ago"), card(ConversationBoardKey::Done, "old2", "Argon · done · 3 weeks ago")]),
+        board_column(l, ConversationBoardKey::NeedsYou, 1, vec![card(ConversationBoardKey::NeedsYou, "ask", "waiting on you")]),
+        board_column(l, ConversationBoardKey::Working, 1, vec![card(ConversationBoardKey::Working, "busy", "working")]),
+        board_column(l, ConversationBoardKey::ToLookAt, 1, vec![card(ConversationBoardKey::ToLookAt, "done1", "finished · 2 weeks ago")]),
+        board_column(l, ConversationBoardKey::Done, 2, vec![card(ConversationBoardKey::Done, "old1", "done · 3 weeks ago"), card(ConversationBoardKey::Done, "old2", "done · 3 weeks ago")]),
     ]))
 }
 
@@ -80,11 +80,12 @@ fn the_columns_stand_side_by_side_tops_aligned() {
 #[test]
 fn a_column_is_titled_with_its_name_and_count() {
     // BoardScreen.tsx:286-290: the mark, the title, the count.
+    // shell.css:25930–25952 overrides the original uppercase, so assert the sentence-case title.
     let all = draw(three_columns, 1400.0);
     assert_eq!(words(&all, "board-done-count").as_deref(), Some("2"));
     assert_eq!(words(&all, "board-needs-you-count").as_deref(), Some("1"));
     let title = rect(&all, "board-column-title/to-look-at");
-    assert!(all.iter().any(|e| e.text.as_deref() == Some("READY TO LOOK AT") && e.rect[1] >= title[1] - 1.0 && e.rect[1] <= title[1] + title[3]));
+    assert!(all.iter().any(|e| e.text.as_deref() == Some("Ready to look at") && e.rect[1] >= title[1] - 1.0 && e.rect[1] <= title[1] + title[3]));
 }
 
 #[test]
@@ -93,7 +94,9 @@ fn a_card_is_two_lines_its_title_then_who_and_state_on_one_line() {
     // in one line, joined by a dot (BoardScreen.tsx:196-202).
     let all = draw(three_columns, 1400.0);
     let (card, title, meta) = (rect(&all, "board-card-done1"), rect(&all, "board-card-title-done1"), rect(&all, "board-card-meta-done1"));
-    assert_eq!(words(&all, "board-card-meta-done1").as_deref(), Some("Codec · finished · 2 weeks ago"));
+    assert_eq!(words(&all, "board-card-meta-who-done1").as_deref(), Some("Codec"));
+    assert_eq!(words(&all, "board-card-meta-state-done1").as_deref(), Some("finished · 2 weeks ago"));
+    assert!(rect(&all, "board-card-meta-who-done1")[0] < rect(&all, "board-card-meta-state-done1")[0]);
     assert!(meta[1] >= title[1] + title[3] - 1.0, "the meta is under the title");
     assert!(card[3] <= 72.0, "two lines, not three: {card:?}");
     assert!(card[2] <= 260.0, "a card is as wide as its column, not the window: {card:?}");

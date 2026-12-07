@@ -19,6 +19,12 @@ pub const STEP_SECONDS: f64 = PERIOD_SECS / STEPS as f64;
 pub const RIM: f32 = 1.5;
 /// Diameter of the beam ring wrapping the 40×40 Stop disc (`43.0` pt).
 pub const RING_SIZE: f32 = SEND_SIZE + 2.0 * RIM;
+/// Room round the ring's outer edge inside the canvas that draws each wedge. The arc ends at the ring's own 21.5 pt
+/// and the canvas a point further out, so neither the canvas's edge nor a box snapped to whole pixels cuts it (Big
+/// Brother M15: at 760 wide the ring stood at a half point and its clip shaved the lit right edge).
+pub const SLACK: f32 = 1.0;
+/// The side of each wedge's canvas: the ring and its slack on both sides.
+pub const CANVAS_SIZE: f32 = RING_SIZE + 2.0 * SLACK;
 /// Beam intensity (`Composer.tsx`: `<Beam size="sm" strength={1} ...>`).
 pub const STRENGTH: f32 = 1.0;
 /// `.lc-stopbeam` per-layer opacity lifts past the package mono default (1.0): stroke 1.8, inner 1.5, bloom 1.5.
@@ -147,23 +153,28 @@ pub fn wedge_cycle(wedge: usize) -> Cycle {
     }
 }
 
-/// Annular wedge `wedge` (`0..STEPS`) around the circular Stop disc: inner radius sits 1 pt inside the 20 pt button
-/// edge (hidden behind the disc) and outer radius reaches past the clipped 21.5 pt rim so `clip_rounded` cuts a crisp arc.
+/// Annular wedge `wedge` (`0..STEPS`) around the circular Stop disc, centred in a canvas `size` wide: inner radius sits
+/// 1 pt inside the 20 pt button edge (hidden behind the disc) and the outer radius is the ring's own 21.5 pt rim, the
+/// shape's own edge, so no clip has to cut it.
 pub fn wedge_shape(size: f32, wedge: usize, colour: Color) -> Shape {
+    Shape::new().view_box(size, size).fill(wedge_points(size, wedge).to_vec(), colour)
+}
+
+/// The four corners of [`wedge_shape`]'s wedge `wedge` in its canvas `size` wide: inner edge, then outer.
+pub fn wedge_points(size: f32, wedge: usize) -> [[f32; 2]; 4] {
     let c = size / 2.0;
     let r_in = (SEND_SIZE / 2.0 - 1.0).max(0.0);
-    let r_out = c + 0.5;
+    let r_out = RING_SIZE / 2.0;
     let a0 = wedge as f32 / STEPS as f32 * std::f32::consts::TAU;
     let a1 = (wedge + 1) as f32 / STEPS as f32 * std::f32::consts::TAU;
     // 0 is straight up, clockwise, matching CSS `conic-gradient(from 0deg, ...)` and `home_panel::beam_light`.
     let pt = |r: f32, a: f32| [c + r * a.sin(), c - r * a.cos()];
-    Shape::new()
-        .view_box(size, size)
-        .fill(vec![pt(r_in, a0), pt(r_out, a0), pt(r_out, a1), pt(r_in, a1)], colour)
+    [pt(r_in, a0), pt(r_out, a0), pt(r_out, a1), pt(r_in, a1)]
 }
 
 /// Wraps the composer's 40×40 Stop button in its mono beam without changing its layout footprint.
 /// Draws the light behind the button (1.5 px outside on every side), so the button receives all input unobstructed.
+/// Nothing clips the light: each wedge ends at the rim itself.
 pub fn wrap(button: El, mode: Mode, dark: bool) -> El {
     let mut wrapper = col().w(SEND_SIZE).h(SEND_SIZE).key("stop-beam");
     if mode != Mode::Off {
@@ -173,13 +184,12 @@ pub fn wrap(button: El, mode: Mode, dark: bool) -> El {
             .absolute(-RIM, -RIM)
             .size(RING_SIZE, RING_SIZE)
             .radius(radius)
-            .clip_rounded(radius)
             .key("stop-beam-light")
             .a11y_hidden();
         for k in 0..STEPS {
-            let mut wedge = rune::canvas(wedge_shape(RING_SIZE, k, colour))
-                .size(RING_SIZE, RING_SIZE)
-                .absolute(0.0, 0.0)
+            let mut wedge = rune::canvas(wedge_shape(CANVAS_SIZE, k, colour))
+                .size(CANVAS_SIZE, CANVAS_SIZE)
+                .absolute(-SLACK, -SLACK)
                 .key(format!("stop-beam-wedge-{k}"))
                 .a11y_hidden();
             wedge = match mode {

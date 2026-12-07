@@ -21,17 +21,21 @@ fn routes(tune: bool) -> Vec<CompareRoute> {
 }
 
 fn add_compare(store: &locust_core::compare::CompareStore, s: &mut State, tune: bool) -> String {
+    add_compare_of_count(store, s, tune, 3)
+}
+
+fn add_compare_of_count(store: &locust_core::compare::CompareStore, s: &mut State, tune: bool, count: usize) -> String {
     let cmp = store.create(CreateCompareInput {
         teammate_id: tune.then(|| "tm_wren".into()),
         prompt: "Explain the cause.".into(),
-        routes: routes(tune),
+        routes: routes(tune).into_iter().take(count).collect(),
         changes: false,
         changes_in: None,
         blind: true,
         base: None,
         rerun_of: None,
     }).unwrap();
-    for (slot, suffix) in [(CompareSlotId::A, "a"), (CompareSlotId::B, "b"), (CompareSlotId::C, "c")] {
+    for (slot, suffix) in [(CompareSlotId::A, "a"), (CompareSlotId::B, "b"), (CompareSlotId::C, "c")].into_iter().take(count) {
         let id = format!("{}_{}", cmp.compare_id, suffix);
         store.add_turn(&cmp.compare_id, slot, &id).unwrap();
         s.compare.snapshots.insert(id.clone(), ledger::Snapshot {
@@ -204,4 +208,67 @@ fn compare_judges_use_the_points_typed_in_this_comparison() {
     });
     assert_eq!(rt.state.compare.criteria.get(&id).map(|e| e.text.as_str()), Some(points));
     assert_eq!(rt.state.compare.criteria.get(&other).map(|e| e.text.as_str()), Some("Explains the cause."), "drafted points belong to the comparison that asked");
+}
+
+// case: CompareView.tsx:704–724 sends the explicitly chosen model to Judge.
+#[test]
+fn the_compare_judge_picker_writes_the_selected_route_and_uses_it() {
+    const CHILD: &str = "LOCUST_COMPARE_JUDGE_PICK_FIXTURE";
+    if std::env::var_os(CHILD).is_none() {
+        let test = concat!(module_path!(), "::the_compare_judge_picker_writes_the_selected_route_and_uses_it");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test.split_once("::").unwrap().1, "--nocapture"])
+            .env(CHILD, "1").output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    let engine = Arc::new(FakeEngine::default());
+    locust_core::engine_api::install(engine.clone()).unwrap();
+    let (_dir, _, mut rt) = window(false);
+    press(&mut rt, "compare-judge-model");
+    press(&mut rt, "compare-judge-option-0-opencode:opencode/judge-two");
+    assert_eq!(rt.state.compare.judge_picks[0].as_deref(), Some("opencode:opencode/judge-two"));
+    assert!(engine.0.lock().unwrap().is_empty(), "picking a model does not ask it");
+    press(&mut rt, "compare-ask-judge");
+    let captured = engine.0.lock().unwrap();
+    assert_eq!(captured.len(), 1);
+    assert_eq!(captured[0].0.model.as_deref(), Some("opencode/judge-two"));
+}
+
+// case: CompareView.tsx:528–539,943–962 asks a third model the same question without changing the kept one.
+#[test]
+fn asking_another_model_after_keeping_preserves_the_kept_slot() {
+    const CHILD: &str = "LOCUST_COMPARE_ADD_MODEL_FIXTURE";
+    if std::env::var_os(CHILD).is_none() {
+        let test = concat!(module_path!(), "::asking_another_model_after_keeping_preserves_the_kept_slot");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test.split_once("::").unwrap().1, "--nocapture"])
+            .env(CHILD, "1").output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    let engine = Arc::new(FakeEngine::default());
+    locust_core::engine_api::install(engine.clone()).unwrap();
+    let (_dir, store, mut rt) = window(false);
+    let mut id = String::new();
+    rt.update(|s, _| {
+        id = add_compare_of_count(&store, s, false, 2);
+        store.keep(&id, CompareSlotId::A, None).unwrap();
+        s.compare.active_id = Some(id.clone());
+        reload_compares(s);
+    });
+    settle(&mut rt);
+    assert!(words(&rt).contains("ASK ANOTHER MODEL"));
+    press(&mut rt, "compare-add-model-picker");
+    press(&mut rt, "compare-judge-option-3-opencode:opencode/judge-two");
+    assert!(engine.0.lock().unwrap().is_empty(), "selecting never sends");
+    press(&mut rt, "compare-add-model");
+    let saved = store.get(&id).unwrap().unwrap();
+    assert_eq!(saved.kept.unwrap().slot, CompareSlotId::A);
+    assert_eq!(saved.slots[2].route.model, "opencode/judge-two");
+    let calls = engine.0.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0.prompt, "Explain the cause.");
 }

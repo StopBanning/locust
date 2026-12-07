@@ -425,16 +425,31 @@ impl<S: 'static> Runtime<S> {
         self.drop_scroll_holds();
         self.dismiss_help();
         let Some(id) = self.scroll_at(x, y) else { return };
-        let stick = self.node_index.get(&id).and_then(|&i| self.nodes[i].scroll).is_some_and(|s| s.stick_bottom);
+        let node = self.node_index.get(&id).map(|&i| &self.nodes[i]);
+        let stick = node.and_then(|n| n.scroll).is_some_and(|s| s.stick_bottom);
+        let soft_stop = node.is_some_and(|n| n.scroll_edges.wheel_soft_stop) && !self.reduced_motion && !self.settled;
         if let Some(st) = self.scrolls.get_mut(&id) {
             let before = st.offset;
-            st.offset = (st.offset - f64::from(dy)).clamp(0.0, st.max);
+            let aim = before - f64::from(dy);
+            let edge = aim.clamp(0.0, st.max);
+            let ease = soft_stop && aim != edge && (edge - before).abs() > 0.5;
+            if ease {
+                if st.glide_to != Some(edge) {
+                    st.glide = Some(0.0);
+                    st.glide_to = Some(edge);
+                    st.spring = None;
+                }
+                st.shrink_glide = false;
+            } else {
+                st.offset = edge;
+                st.glide = None;
+                st.glide_to = None;
+            }
             st.v = 0.0;
-            st.glide = None;
             st.direct = true;
-            st.pinned = stick && st.offset >= st.max - 0.5;
+            st.pinned = !ease && stick && st.offset >= st.max - 0.5;
             log_event!(self, "wheel {dy:.1}");
-            if st.offset != before { self.scroll_cancels_press(id); }
+            if ease || st.offset != before { self.scroll_cancels_press(id); }
         }
     }
 

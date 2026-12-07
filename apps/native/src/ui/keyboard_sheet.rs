@@ -51,7 +51,8 @@ pub(super) fn caps(keys: &str, mac: bool, at: String, p: &Palette) -> El {
     // `min-width: 22px; height: 21px; padding: 0 6px`, a 1px `--lc-border-control` edge inside them (border-box), the
     // words centred; corners of 6 on `--lc-chip-bg`, and the key's lip, `inset 0 -1px 0 var(--lc-border-control)`.
     let (min_w, h, pad_x, edge) = (22.0, 21.0, 6.0, 1.0);
-    let mut line = row().key(at).flex_wrap().justify_end().center_y().gaps(4.0, 8.0);
+    // `.lc-keycaps` (shell.css:25173 at 3f8b2e0b2) caps the group at 60% of its row.
+    let mut line = row().key(at).max_w_frac(0.6).flex_wrap().justify_end().center_y().gaps(4.0, 8.0);
     for (n, chord) in keycaps(keys, mac).into_iter().enumerate() {
         let mut keys_row = row().center_y().gap(3.0);
         if n > 0 {
@@ -128,7 +129,7 @@ pub(super) fn view_on(s: &State, p: &Palette, platform: &str) -> El {
             let line = row().key(format!("keyboard-row-{}-{i}", group.label()))
                 .w_full().min_h(26.0).gap(16.0).center_y().justify_between()
                 .child(action)
-                .child(caps(&keys, platform == "darwin", at, p).shrink());
+                .child(caps(&keys, platform == "darwin", at, p));
             // The native reference already promises to distinguish shortcuts not bound here
             // (PARITY.md; keyboard_sheet_tests::groups_them_for_a_person_and_every_row_is_a_key_the_code_actually_handles).
             let entry = if let Some(note) = lacking_note(shortcut.native) {

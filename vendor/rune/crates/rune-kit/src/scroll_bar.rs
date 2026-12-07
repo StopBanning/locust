@@ -237,6 +237,22 @@ impl ScrollBarStyle {
         Self { thumb, thumb_hover, width: 4.0, hover_width: 4.0, track: MENU_SCROLL_TRACK }
     }
 
+    /// A transparent track overlay with a thumb inset equally on all sides. Only scrolling
+    /// reveals it; once visible the pointer can hold it up on the thumb. The hold and fade
+    /// are the same as the kit's normal overlay, regardless of the OS default.
+    pub fn scroll_overlay(thumb: Color, thumb_hover: Color, strip: f32, border: f32) -> Self {
+        let border = border.max(0.0);
+        let width = (strip - 2.0 * border).max(1.0);
+        Self {
+            thumb, thumb_hover, width, hover_width: width,
+            track: Track {
+                strip, edge: border, inset: 0.0, border,
+                overlay: true, area_reveals: true, scroll_only: true,
+                ..KIT_TRACK
+            },
+        }
+    }
+
     /// A [`Self::native`] bar over the viewport's own end edge, in room its content leaves there,
     /// rather than beside it: a plain `overflow-y: auto` box (a sidebar's list) whose styled
     /// scroll bar takes its 8 point gutter from the box while the content overflows. Give the
