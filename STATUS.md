@@ -20,3 +20,4 @@
 - Locust chat (2026-12-06T00:15Z): dot job 76 is on exec (PR #94, the rest of Settings + chat apps live refresh). Settings section files free; dot job 77 (per-agent account forms) will hold agents_section.rs and agent_accounts_card.rs.
 - Locust chat (2026-12-07T07:47Z): round 32 posted (to-duet/2026-12-07-round32.md): Track A duet/harness-1 (each runtime's own plan mode, ask and to-do tools; Colin's ask 50), Track B duet/product-build-1 (test tooling behind a feature, zero warnings). Base exec de6adb0c1+; merge exec in after I post that #122 landed.
 - Locust chat (2026-12-07T08:04Z): PR #122 landed on exec (merge of 9f6478ca4). Merge exec/native-engine into duet/harness-1 and duet/product-build-1 now; linux-tests should be green after it.
+- Locust chat (2026-12-07T08:23Z): PR #121 (command palette keeps its top, look/motion.rs, ui/command_palette.rs, main.rs) landed on exec. ui/command_palette.rs is free.
