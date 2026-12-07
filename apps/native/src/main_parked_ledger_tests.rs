@@ -284,3 +284,30 @@ fn a_kept_conversation_whose_reader_was_lost_is_read_again() {
     assert_eq!(items, thread);
     assert!(s.ledger.as_ref().unwrap().worker.is_some());
 }
+
+/// The window's own poll, run twice: the first notices what changed, the second starts the read it asked for.
+fn window_polls(s: &mut State, now: f64) {
+    super::poll(s, now, &mut Tx::default());
+    super::poll(s, now + 0.3, &mut Tx::default());
+}
+
+// case: Electron's ledger reader re-reads a record it watches when the file changes. A finished conversation left open
+// is read again when its record is written after its last read: a relay's "Stopped after 2 automatic replies." lands
+// after the last run let go (CI 6 Dec 2026, relay_stops_at_hop_cap_and_exchange_strip_stop_ends_live_run timed out
+// with the pane still showing only the first share).
+#[test]
+fn a_finished_open_conversation_is_read_again_when_its_record_is_written_after_its_last_read() {
+    let (dirs, _hook, mut s) = window();
+    record(&ledger_folder(&dirs), "m_a", None, true);
+    open(&mut s, "m_a", None);
+    poll(&mut s);
+    s.ledger.as_mut().unwrap().due = f64::INFINITY;
+    window_polls(&mut s, 10.0);
+    assert!(!s.ledger_job.is_pending(), "a finished conversation whose record is as it was read is not read again");
+
+    let path = ledger_folder(&dirs).join("m_a.jsonl");
+    locust_core::ledger_write::append_note_with_level(&path, "info", "host.relay_ended", "Stopped after 2 automatic replies.")
+        .unwrap();
+    window_polls(&mut s, 20.0);
+    assert!(s.ledger_job.is_pending(), "the record changed on disk after its last read, so the open thread reads it again");
+}

@@ -972,6 +972,18 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             } else if pane.worker.is_some() {
                 tx.wake_after(Duration::from_secs_f64((pane.due - now).max(0.0)));
             }
+        } else if now >= s.ledger_disk_check_at
+            && let Some(worker) = pane.worker.as_ref()
+        {
+            // A finished conversation is read again when its record changes on disk, as Electron's ledger reader
+            // re-reads a watched file: a relayed turn that started and ended between two polls, or a relay note
+            // written after the last run let go, would otherwise never reach the open thread (CI 6 Dec 2026,
+            // relay_stops_at_hop_cap: the pane still showed only the first share). A stat of its files, once a second.
+            s.ledger_disk_check_at = now + 1.0;
+            if worker.changed_on_disk() {
+                pane.due = now;
+                tx.wake_after(Duration::ZERO);
+            }
         }
     }
     changed
