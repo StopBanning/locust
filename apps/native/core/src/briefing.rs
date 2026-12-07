@@ -175,7 +175,11 @@ pub fn plan_section() -> String {
     .join("\n")
 }
 
-/// The runtimes Locust starts in their own plan mode, which are told nothing of planning (round 32, Colin's ask 50).
+/// The runtimes Locust starts in their own plan mode, which are told nothing of planning (round 32, Colin's ask 50):
+/// Claude Code (`--permission-mode plan`), Codex (`collaborationMode` plan), Antigravity (`--mode plan`) and OpenCode
+/// (its `plan` agent). Every other runtime keeps `plan_section` in Plan: Apple, Muse, Kilo and Cursor have no plan mode
+/// (Cursor until it is re-read), and Copilot, Gemini and "Your own agent" are started in none of theirs yet. Codex and
+/// OpenCode 2 are still handed it where their own plan mode is not there (`told_to_plan`).
 pub fn runtime_has_own_plan_mode(runtime: &str) -> bool {
     matches!(runtime, "claude" | "codex" | "antigravity" | "opencode")
 }
@@ -428,6 +432,10 @@ mod role_brief_tests;
 #[cfg(test)]
 #[path = "teammate_knows_its_connectors_tests.rs"]
 mod teammate_knows_its_connectors_tests;
+
+#[cfg(test)]
+#[path = "plan_section_only_without_a_plan_mode_tests.rs"]
+mod plan_section_only_without_a_plan_mode_tests;
 
 #[cfg(test)]
 #[path = "todo_list_opt_in_case_tests.rs"]

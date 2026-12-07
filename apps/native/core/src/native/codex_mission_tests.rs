@@ -2241,3 +2241,7 @@ mod opencode_plan_agent;
 #[cfg(test)]
 #[path = "acp_own_modes_tests.rs"]
 mod acp_own_modes;
+
+#[cfg(test)]
+#[path = "cursor_plan_tests.rs"]
+mod cursor_plan;
