@@ -145,9 +145,9 @@ pub(crate) fn usage_meters<'a>(
                     .font(if inline { l.ty.body } else { figure_font })
                     .color(if inline { colour } else { l.c("text-secondary") });
                 let fraction = (*fill).min(100) as f32 / 100.0;
-                let bar = el().key(format!("{meter_key}-track")).h(4.0).radius(2.0)
+                let bar = el().key(format!("{meter_key}-track")).h(4.0).radius(crate::look::shape::USAGE_METER_TRACK)
                     .fill(l.c(if inline { "border-hairline" } else { "border-card" })).a11y_hidden()
-                    .child(el().key(format!("{meter_key}-fill")).w_frac(fraction).h(4.0).radius(2.0).fill(colour));
+                    .child(el().key(format!("{meter_key}-fill")).w_frac(fraction).h(4.0).radius(crate::look::shape::USAGE_METER_FILL).fill(colour));
                 meter = if inline {
                     meter.child(name).child(bar.w(48.0)).child(figure)
                 } else {

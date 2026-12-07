@@ -1,0 +1,9 @@
+{
+  "session_id": "76ce2cf0-9b2b-40cb-9fb1-0f03f3f75242",
+  "transcript_path": "/Users/someone/.claude/projects/-Users-someone-now-coding/76ce2cf0-9b2b-40cb-9fb1-0f03f3f75242.jsonl",
+  "cwd": "/Users/someone/now-coding",
+  "scratchpad_dir": "/private/tmp/claude-501/-Users-someone-now-coding/76ce2cf0-9b2b-40cb-9fb1-0f03f3f75242/scratchpad",
+  "hook_event_name": "SessionStart",
+  "source": "startup",
+  "model": "claude-haiku-5-5"
+}

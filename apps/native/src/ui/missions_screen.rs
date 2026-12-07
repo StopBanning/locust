@@ -465,10 +465,10 @@ pub(crate) fn view(s: &State, p: &Palette, narrow: bool) -> El {
         let mut rows = col()
             .key("missions-rows")
             .w_full()
-            .radius(12.0)
+            .radius(crate::look::shape::MISSIONS_SCREEN_MISSIONS_ROWS)
             .fill(l.c("bg-raised"))
             .border(1.0, l.c("border-hairline"))
-            .clip_rounded(12.0);
+            .clip_rounded(crate::look::shape::MISSIONS_SCREEN_MISSIONS_ROWS);
         for (i, entry) in shown.iter().enumerate() {
             rows = rows.child(mission_row(s, &l, entry, running, can_delete, now_ms, i > 0, narrow));
         }
@@ -530,7 +530,7 @@ fn mission_row(
             .h(14.0)
             
             .center()
-            .radius(3.0)
+            .radius(crate::look::shape::MISSIONS_SCREEN_MISSION_ROW_MISSIONS_PICK)
             .border(1.0, if is_picked { l.c("lime") } else { l.c("border-control") })
             .fill(if is_picked { l.c("lime") } else { Color::TRANSPARENT })
             .role("checkbox")
@@ -551,7 +551,7 @@ fn mission_row(
     let cell = |words: String, k: &str, width: f32| {
         text(words).key(format!("missions-{k}-{key}")).font(l.ty.mono).color(l.c("text-muted")).w(width).truncate()
     };
-    let dot = row().w(8.0).h(8.0).radius(4.0).fill(l.c(ink));
+    let dot = row().w(8.0).h(8.0).radius(crate::look::shape::MISSIONS_SCREEN_MISSION_ROW_MISSIONS).fill(l.c(ink));
     let title = text(entry.title.clone())
         .key(format!("missions-title-{key}"))
         .font(l.ty.body)

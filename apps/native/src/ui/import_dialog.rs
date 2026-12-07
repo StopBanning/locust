@@ -222,7 +222,7 @@ fn view_at(s: &State, p: &Palette, now_ms: i64) -> El {
                     .key("import-dialog-list")
                     .w_full()
                     .max_h(420.0)
-                    .border(1.0, l.c("border-hairline")).border_layout().radius(8.0).clip_rounded(8.0)
+                    .border(1.0, l.c("border-hairline")).border_layout().radius(crate::look::shape::IMPORT_DIALOG_VIEW_AT_IMPORT_DIALOG_LIST).clip_rounded(crate::look::shape::IMPORT_DIALOG_VIEW_AT_IMPORT_DIALOG_LIST)
                     .role("list")
                     .scroll(ScrollSpec {
                         stick_bottom: false,

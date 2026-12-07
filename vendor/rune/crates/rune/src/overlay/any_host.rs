@@ -74,7 +74,7 @@ impl<T: 'static> AnyHost for Overlay<T> {
         if let WindowEvent::Focused(focused) = &event {
             #[cfg(target_os = "macos")]
             if self.panel.as_ref().is_some_and(|p| p.is_key() != *focused) { return; }
-            self.rt.window_focus(*focused);
+            self.focus_changed(*focused);
             self.rt.ignore_minimize("an overlay");
             match self.rt.shell_request.take() {
                 Some(crate::el::Shell::Close) => self.hide(),

@@ -241,16 +241,16 @@ pub fn run_git_with(program: &str, args: &[&str], cwd: &Path, limit: Duration) -
     let first = args.first().copied().unwrap_or("");
     let fail = |message: String| GitError { message, stdout: String::new(), stderr: String::new(), exit: None };
     let (lock_key, lock_value) = crate::git_quiet::NO_OPTIONAL_LOCKS;
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .args(OWN_GIT_CONFIG)
         .args(args)
         .env(lock_key, lock_value)
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| fail(format!("git {first}: {e}")))?;
+        .stderr(Stdio::piped());
+    let mut child = spawn_when_free(&mut command).map_err(|e| fail(format!("git {first}: {e}")))?;
     let (mut out, mut err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -275,6 +275,26 @@ pub fn run_git_with(program: &str, args: &[&str], cwd: &Path, limit: Duration) -
             let _ = child.kill();
             let _ = child.wait();
             Err(fail(format!("git {first}: took longer than {} s and was stopped.", limit.as_secs())))
+        }
+    }
+}
+
+/// How long `spawn_when_free` waits out a busy program: 50 tries, 20 ms apart, one second in all.
+const BUSY_TRIES: u32 = 50;
+const BUSY_PAUSE: Duration = Duration::from_millis(20);
+
+/// Starts `command`, waiting out "Text file busy". On Linux a program file that a fork in another thread still holds open
+/// for writing (it inherits the handle until it runs its own program) cannot start for a moment; that is not a missing
+/// git. Any other error, or a program still busy after a second, comes back as it is.
+fn spawn_when_free(command: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+    let mut tries = 0;
+    loop {
+        match command.spawn() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < BUSY_TRIES => {
+                tries += 1;
+                std::thread::sleep(BUSY_PAUSE);
+            }
+            started => return started,
         }
     }
 }

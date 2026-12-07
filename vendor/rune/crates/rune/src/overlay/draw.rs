@@ -317,6 +317,15 @@ impl<T: 'static> Overlay<T> {
         false
     }
 
+    /// A native focus change. An overlay that never takes key focus (`KeyPolicy::None`) is never "behind another app's"
+    /// window, so it reports no focus at all and its loops keep running: it was never in front to fall behind. A covered
+    /// or hidden one still stops them, through `occluded`.
+    pub(super) fn focus_changed(&mut self, focused: bool) {
+        if self.options.keys != KeyPolicy::None {
+            self.rt.window_focus(focused);
+        }
+    }
+
     /// Records whether the shown panel is on screen. Occluded, it stops its display link,
     /// ambient loops and live values; uncovered, it redraws once and resumes them.
     #[cfg(target_os = "macos")]

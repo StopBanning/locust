@@ -55,7 +55,7 @@ pub(super) fn control(s: &State, p: &Palette) -> Option<El> {
         return Some(ring.role("img").label(sentence.clone()).help(sentence).child(disc.a11y_hidden()));
     }
     // shell.css:25141–25161: an interactive ring wears the same quiet seat as the under-box chips.
-    Some(ring.role("button").min_h(26.0).px(6.0).py(2.0).radius(6.0).hover(l.c("chip-bg-hover"))
+    Some(ring.role("button").min_h(26.0).px(6.0).py(2.0).radius(crate::look::shape::CONTEXT_RING_CONTROL_CONTEXT_RING_DISC).hover(l.c("chip-bg-hover"))
         .child(disc.key("context-ring-disc").role("img").label(sentence.clone()).help(sentence))
         .focusable(true).focus_ring(2.0, 1.0, l.c("border-strong"))
         .expanded(s.runtime_commands.ring_open)

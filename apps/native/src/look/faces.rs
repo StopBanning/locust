@@ -17,7 +17,6 @@ use locust_core::bot_spec::{fallback_hue_for, screen_suits, BotFace, PetSource, 
 use locust_core::buddy_moves::CODEX_BUDDY;
 use locust_core::native::FaceLook;
 use rune::{El, ImageCache, Tx, canvas, canvas_live, row};
-use std::time::Duration;
 
 #[cfg(test)]
 thread_local! {
@@ -203,7 +202,7 @@ pub fn tile(
         .w(46.0)
         .h(46.0)
         .center()
-        .radius(10.0)
+        .radius(crate::look::shape::FACES_TILE_CORNER)
         .fill(l.c("bg-raised").mix(tint, 0.11))
         .border(1.0, tint.alpha(0.2))
         .child(face(None, id, name, look, 34.0, terminal_faces, l))
@@ -225,7 +224,7 @@ pub fn bot_tile(
         .w(46.0)
         .h(46.0)
         .center()
-        .radius(10.0)
+        .radius(crate::look::shape::FACES_BOT_TILE_CORNER)
         .fill(l.c("bg-raised").mix(tint, 0.11))
         .border(1.0, tint.alpha(0.2))
         .child(bot_face(s, slot_key, id, name, 34.0, opts, l))
@@ -356,7 +355,7 @@ pub fn bot_face_with_look(
             screen,
             plush,
             reduced,
-            super::bot_stage::LifeAsk { size, hears: opts.hears },
+            super::bot_stage::LifeAsk { size, hears: opts.hears, live: false, moments_every: None },
         );
         let ring = opts.activity == FaceActivity::Waiting;
         let drawn = draw_bot_face_shape(&BotDrawSpec {
@@ -405,14 +404,14 @@ pub fn bot_face_with_look(
         .on_hover_change(move |st: &mut crate::State, over: bool, tx: &mut Tx| {
             st.bot_stage.set_hover(&hover_slot, over);
             if !st.reduced_motion.get() {
-                tx.wake_after(Duration::from_millis(33));
+                tx.wake_after(crate::look::motion::FACE_FRAME_INTERVAL);
             }
         })
         // Bot.tsx `watchPointer`: where the pointer is, so a face that has noticed it looks toward it (`pointerPull`).
         .on_pointer_move_local(move |st: &mut crate::State, at: rune::PointerEvent, tx: &mut Tx| {
             st.bot_stage.point_at(&pointer_slot, f64::from(at.x), f64::from(at.y), f64::from(size));
             if !st.reduced_motion.get() {
-                tx.wake_after(Duration::from_millis(33));
+                tx.wake_after(crate::look::motion::FACE_FRAME_INTERVAL);
             }
         });
     el = match opts.a11y_label {
@@ -444,7 +443,7 @@ pub fn bot_face_with_look(
                     .w(disc)
                     .h(disc)
                     .center()
-                    .radius(disc / 2.0)
+                    .radius(crate::look::shape::disc_radius(disc))
                     .fill(l.c("bg-raised"))
                     .border(1.0, l.c("border-hairline"))
                     .child(icon)

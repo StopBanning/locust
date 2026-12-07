@@ -287,7 +287,7 @@ pub(super) fn line(s: &State, p: &Palette) -> Option<El> {
         .w_full()
         .gap(6.0)
         .padding(10.0)
-        .radius(9.0)
+        .radius(crate::look::shape::EDIT_MESSAGE_LINE_EDIT_LINE)
         .fill(p.raised)
         .border(1.0, p.hairline)
         .child(text(edit_earlier::editing_line(total, cannot)).font(type_::LABEL).color(p.muted).w_full().wrap());

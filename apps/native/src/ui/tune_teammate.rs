@@ -605,7 +605,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
 
     // .lc-dialog, .lc-tune (shell.css:10705–10735,25036).
     let mut modal = col().key("tune-modal").w(1040.0).mx(24.0).shrink()
-        .radius(14.0).role("dialog").label(format!("Tune {}", card.teammate_name))
+        .radius(crate::look::shape::TUNE_TEAMMATE_TUNE_MODAL).role("dialog").label(format!("Tune {}", card.teammate_name))
         .fill(l.c("bg-raised-2")).border(1.0, l.c("dialog-edge")).border_layout()
         .box_shadow(rune::Shadow { y: 1.0, color: l.c("dialog-highlight"), inset: true, ..Default::default() });
     for shadow in l.t.shadows("shadow-palette") { modal = modal.box_shadow(shadow); }
@@ -614,7 +614,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
         .child(text("Tune this teammate")
             .font(type_::HEADING_1.lh(23.25).tracking(-0.15)).color(l.c("text-name")))
         .child(text(card.teammate_name.clone()).font(l.ty.body.lh(20.15)).color(p.secondary).grow(1.0))
-        .child(row().key("tune-close").size(28.0, 28.0).center().radius(8.0).role("button").label("Close")
+        .child(row().key("tune-close").size(28.0, 28.0).center().radius(crate::look::shape::TUNE_TEAMMATE_TUNE_CLOSE).role("button").label("Close")
             .focusable(true).hover(l.c("hover-surface-strong"))
             .child(crate::look::controls::glyph(&l, &crate::look::icons::CLOSE, 14.0, Some(p.muted)))
             .on_press(move |s| cancel_tune(s, opening)));
@@ -628,7 +628,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
                 .key("tune-ask")
                 .label("Ask to run again")
                 .w_full()
-                .min_h(52.0).px(11.0).py(7.0).radius(8.0)
+                .min_h(52.0).px(11.0).py(7.0).radius(crate::look::shape::TUNE_TEAMMATE_TUNE_ASK)
                 .border(1.0, l.c("border-card")).fill(p.raised)
                 .color(p.text)
                 .on_edit(|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").ask),
@@ -667,7 +667,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
                     .key("tune-current-input")
                     .label("Current instructions")
                     .w_full()
-                    .min_h(184.0).px(11.0).py(7.0).radius(8.0)
+                    .min_h(184.0).px(11.0).py(7.0).radius(crate::look::shape::TUNE_TEAMMATE_TUNE_CURRENT_INPUT)
                     .border(1.0, l.c("border-card")).fill(p.raised)
                     .color(p.text)
                     .on_edit(|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").current_instructions)
@@ -707,7 +707,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
             .label("How it works instructions")
             .disabled(card.drafting)
             .w_full()
-            .min_h(184.0).px(11.0).py(7.0).radius(8.0)
+            .min_h(184.0).px(11.0).py(7.0).radius(crate::look::shape::TUNE_TEAMMATE_TUNE_WORK_INPUT)
             .border(1.0, l.c("border-card")).fill(p.raised)
             .color(p.text)
             .on_edit(|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").work_inst)
@@ -778,7 +778,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
                 .label("What it knows instructions")
                 .disabled(card.drafting)
                 .w_full()
-                .min_h(184.0).px(11.0).py(7.0).radius(8.0)
+                .min_h(184.0).px(11.0).py(7.0).radius(crate::look::shape::TUNE_TEAMMATE_TUNE_KNOW_INPUT)
                 .border(1.0, l.c("border-card")).fill(p.raised)
                 .color(p.text)
                 .on_edit(|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").know_inst)

@@ -81,7 +81,7 @@ fn resume_button(l: &Look, label: &str, disabled: bool) -> El {
     if disabled {
         e.opacity(0.5)
     } else {
-        let ease = rune::Curve::tween(0.14, rune::Easing::EASE);
+        let ease = rune::Curve::tween(crate::look::motion::RECOVERY_CONTROL_HOVER_SECONDS, rune::Easing::EASE);
         e.cursor(rune::Cursor::Pointer).hover(l.c("hover-surface")).hover_border(l.c("hover-border")).hover_motion(ease, ease).press_scale(0.98)
     }
 }

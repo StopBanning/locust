@@ -24,6 +24,8 @@ pub(crate) const LOCKED: &[(&str, fn(&mut State))] = &[
     ("empty-light", empty_light_scene),
     ("context-menu", context_menu_scene),
     ("context-menu-light", context_menu_light_scene),
+    ("reply-links", reply_links_scene),
+    ("reply-links-light", reply_links_light_scene),
 ];
 
 /// Whole scenes deliberately not in LOCKED, as distinct from UNLOCKED element masks below.
@@ -328,6 +330,16 @@ fn the_light_context_menu_keeps_its_approved_look() {
 
 #[path = "ui/context_menu_picture_tests.rs"]
 mod context_menu_picture_tests;
+
+#[test]
+fn a_reply_with_links_keeps_its_approved_look() {
+    holds("reply-links");
+}
+
+#[test]
+fn a_light_reply_with_links_keeps_its_approved_look() {
+    holds("reply-links-light");
+}
 
 #[test]
 fn the_empty_window_keeps_its_approved_look() {
@@ -790,5 +802,57 @@ fn every_locked_name_draws_the_same_scene_through_the_headless_table() {
     for (name, locked) in LOCKED {
         let headless = crate::SCENES.iter().find(|(n, _)| n == name).unwrap_or_else(|| panic!("{name} has no --scene"));
         assert!(std::ptr::fn_addr_eq(headless.1, *locked), "--scene {name} draws a different scene than its picture test locks");
+    }
+}
+
+/// `scene` drawn at the locked time after `script` (rune's script: pointer moves, clicks, keys), as `--snap` does.
+fn render_after(scene: &str, script: &str) -> Image {
+    let base = std::env::temp_dir().join(format!("locust-picture-{}-scripted-{scene}", std::process::id()));
+    let (out, steps) = (base.with_extension("png"), base.with_extension("script.json"));
+    std::fs::write(&steps, script).unwrap();
+    let args = ["--scene", scene, "--script", &steps.to_string_lossy(), "--snap", &out.to_string_lossy(), "--at", AT, "--scale", SCALE];
+    crate::picture_render(LOCKED, args.iter().map(|a| a.to_string()).collect());
+    let image = Image::read_png(&out).unwrap_or_else(|e| panic!("{scene}: the render was not written: {e}"));
+    let _ = (std::fs::remove_file(&out), std::fs::remove_file(&steps));
+    image
+}
+
+// case: shell.css:16497 `.lc-link:hover` — under the pointer a reply link keeps its ink and its underline goes from 45%
+// to the full ink (COLIN-ASKS row 37). The pointer rests on "design notes" (a Markdown paragraph) and on "window notes"
+// (a paragraph with inline maths, drawn by reply_actions::wire_inline_links); the pixels that change are the
+// underline's, and they are the reply's text colour, never green; at rest they are the ink at 45% over the page.
+#[test]
+fn a_reply_link_under_the_pointer_draws_its_underline_in_the_full_ink() {
+    let rest = render_after("reply-links", r#"[{"t":0.2,"type":"move","x":40,"y":600}]"#);
+    for (name, (x, y), xs, ys) in [("design notes", (597, 191), 556..640, 180..215), ("window notes", (610, 227), 571..650, 217..243)] {
+        let hover = render_after("reply-links", &format!(r#"[{{"t":0.2,"type":"move","x":{x},"y":{y}}}]"#));
+        let px = |img: &Image, x: u32, y: u32| {
+            let i = ((y * img.width + x) * 3) as usize;
+            [img.rgb[i] as i32, img.rgb[i + 1] as i32, img.rgb[i + 2] as i32]
+        };
+        let ink = [0xf2, 0xef, 0xe9];
+        let (mut most, mut at) = (0, (0, 0));
+        for y in ys.clone() {
+            for x in xs.clone() {
+                let (a, b) = (px(&rest, x, y), px(&hover, x, y));
+                let d = (0..3).map(|c| (a[c] - b[c]).abs()).max().unwrap();
+                if d > most {
+                    (most, at) = (d, (x, y));
+                }
+            }
+        }
+        assert!(most > 40, "{name}: nothing under the link changed with the pointer on it (largest change {most})");
+        let seen = px(&hover, at.0, at.1);
+        assert!(
+            (0..3).all(|c| (seen[c] - ink[c]).abs() <= 40),
+            "{name}: the link under the pointer changed to {seen:?} at {at:?}, not the reply's ink {ink:?}"
+        );
+        let page = px(&rest, at.0, at.1 + 4);
+        let blend: Vec<i32> = (0..3).map(|c| page[c] + (ink[c] - page[c]) * 45 / 100).collect();
+        let resting = px(&rest, at.0, at.1);
+        assert!(
+            (0..3).all(|c| (resting[c] - blend[c]).abs() <= 24),
+            "{name}: the resting underline is {resting:?} at {at:?}, not the ink at 45% over the page ({blend:?})"
+        );
     }
 }

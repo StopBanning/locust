@@ -382,6 +382,11 @@ mod composer;
 mod conversation_board;
 mod team_board;
 mod quick;
+mod buddy;
+mod buddy_dot;
+mod buddy_float;
+mod buddy_open;
+mod buddy_view;
 mod starters;
 
 use engine::{ConversationRow, Engine, Reply, Started, Teammate};
@@ -3332,11 +3337,18 @@ fn mode_word(mode: &str) -> &str {
     }
 }
 
+/// A reply link's ink and underline: the reply's own text colour, underlined at Electron's 45% (shell.css:16484
+/// `.lc-link`, whose blue design Quiet does not have: KNOWN-DIFFERENCES, 6 Dec 2026; COLIN-ASKS row 37).
+fn reply_link_ink(p: &Palette) -> (Color, Color) {
+    (p.text, p.text.alpha(0.45))
+}
+
 fn markdown_style(p: &Palette) -> MarkdownStyle {
     MarkdownStyle::neutral(p.dark)
         .text(p.text)
         .muted(p.muted)
-        .link(p.green)
+        .link(reply_link_ink(p).0)
+        .link_underline(reply_link_ink(p).1)
         .inline_code_bg(p.raised)
         .code_block(p.raised, p.hairline)
         .rule(p.hairline)
@@ -4019,6 +4031,8 @@ pub(crate) const SCENES: &[(&str, fn(&mut State))] = &[
     ("thread-rich", thread_rich_scene),
     ("thread-pictures", thread_pictures_scene),
     ("reply-link-pictures", reply_link_pictures_scene),
+    ("reply-links", reply_links_scene),
+    ("reply-links-light", reply_links_light_scene),
     ("thread-rich-open", thread_rich_open_scene),
     ("thread-rich-open-light", thread_rich_open_light_scene),
     ("thread-rich-light", thread_rich_light_scene),
@@ -4315,8 +4329,21 @@ fn main() {
         rune::run(quick::scenes());
         return;
     }
+    // Locust Buddy: the corner helper that says when a Claude Code session needs the person.
+    let exe_name = args.first().and_then(|arg0| std::path::Path::new(arg0).file_stem()).and_then(|stem| stem.to_str());
+    if buddy::wanted(&args, exe_name) {
+        buddy::run();
+        return;
+    }
+    if args.windows(2).any(
+        |pair| matches!(pair, [flag, scene] if flag == "--scene" && scene.starts_with("buddy-")),
+    ) {
+        rune::run(buddy::scenes());
+        return;
+    }
     if args.iter().any(|arg| arg == "--list-scenes") {
-        for (name, _) in quick::scenes().scenes {
+        let names = quick::scenes().scenes.iter().map(|(name, _)| *name).chain(buddy::scenes().scenes.iter().map(|(name, _)| *name));
+        for name in names {
             println!("{name}");
         }
     }

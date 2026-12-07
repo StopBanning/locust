@@ -15,9 +15,9 @@ fn top_for(y: f32, size: f32) -> f32 {
 
 pub(super) fn score_chart(chart: &BenchmarkChart, l: &Look) -> El {
     let layout = chart_layout(chart);
-    let tick = rune::TextStyle::new(11.0, 400.0).mono();
-    let words = rune::TextStyle::new(12.0, 400.0);
-    let corner = rune::TextStyle::new(11.0, 400.0).tracking(0.44);
+    let tick = rune::TextStyle::new(crate::look::type_::COMPARE_CHART_TICK_PX, 400.0).mono();
+    let words = rune::TextStyle::new(crate::look::type_::COMPARE_CHART_LABEL_PX, 400.0);
+    let corner = rune::TextStyle::new(crate::look::type_::COMPARE_CHART_ANNOTATION_PX, 400.0).tracking(0.44);
     let muted = l.c("text-muted");
     let line = |from: [f32; 2], to: [f32; 2], color: Color, shape: rune::Shape| shape.line(from, to, 1.0, rune::LineCap::Butt, color);
     let layer = |shape: rune::Shape| rune::canvas(shape.view_box(cc::WIDTH, cc::HEIGHT)).absolute(0.0, 0.0).size(cc::WIDTH, cc::HEIGHT);
@@ -70,7 +70,7 @@ pub(super) fn score_chart(chart: &BenchmarkChart, l: &Look) -> El {
                 el().key(format!("benchmark-point-{}", label.key))
                     .absolute(label.x - 5.0, label.point_y - 5.0)
                     .size(10.0, 10.0)
-                    .radius(5.0)
+                    .radius(crate::look::shape::COMPARE_CHART_SCORE_CHART_BENCHMARK_POINT)
                     .fill(l.c("text-primary")),
             )
             .child(

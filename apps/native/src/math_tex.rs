@@ -84,7 +84,11 @@ fn render_in_ink(tex: &str, display: bool, ink: MathInk) -> Option<(Arc<[u8]>, f
     let laid = layout(&nodes, &opts);
     validate_layout(&laid).ok()?;
     let list = to_display_list(&laid);
-    let font_size = if display { 22.0 } else { 16.0 };
+    let font_size = if display {
+        crate::look::type_::DISPLAY_MATH_PX
+    } else {
+        crate::look::type_::INLINE_MATH_PX
+    };
     let padding = if display { 6.0 } else { 2.0 };
     let baseline = padding + list.height as f32 * font_size;
     let png = render_to_png(

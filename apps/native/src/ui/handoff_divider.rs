@@ -256,7 +256,7 @@ pub(super) fn composer_omissions(s: &State, teammate: &Teammate, p: &Palette) ->
         .gap(4.0)
         .px(10.0)
         .py(6.0)
-        .radius(6.0)
+        .radius(crate::look::shape::HANDOFF_DIVIDER_COMPOSER_OMISSIONS_HANDOFF_OMISSIONS)
         .fill(l.c("bg-raised"))
         .child(carried)
         .child(parts_row);

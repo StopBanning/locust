@@ -151,7 +151,7 @@ fn open(s: &mut State, url: &str) {
 }
 
 fn button(label: &str, key: &str, primary: bool, p: &Palette) -> El {
-    let b = text(label.to_owned()).font(type_::LABEL).px(12.0).py(6.0).radius(6.0).key(key.to_owned()).role("button");
+    let b = text(label.to_owned()).font(type_::LABEL).px(12.0).py(6.0).radius(crate::look::shape::GITHUB_SECTION_BUTTON).key(key.to_owned()).role("button");
     if primary { b.color(p.bg).fill(p.text) } else { b.color(p.secondary).border(1.0, p.hairline) }
 }
 
@@ -186,7 +186,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                 .center_y()
                 .px(12.0)
                 .py(6.0)
-                .radius(6.0)
+                .radius(crate::look::shape::GITHUB_SECTION_SECTION_CORNER)
                 .fill(p.text)
                 .child(crate::look::controls::glyph(&l, &GITHUB_MARK, 14.0, Some(p.bg)))
                 .child(text("Sign in with GitHub").font(type_::LABEL).color(p.bg))
@@ -223,7 +223,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                 .child(text(line).font(type_::BODY).color(p.secondary).wrap()),
         )
         .child(actions);
-    let mut body = col().w_full().gap(10.0).padding(12.0).radius(8.0).border(1.0, p.hairline).key("github-card").child(head);
+    let mut body = col().w_full().gap(10.0).padding(12.0).radius(crate::look::shape::GITHUB_SECTION_SECTION_GITHUB_CARD).border(1.0, p.hairline).key("github-card").child(head);
     let behind = card.account.as_ref().is_some_and(|a| *a != GithubAccount::NoCli) && cli_is_behind(card.versions.as_ref());
     if behind && !busy && let Some(CliVersions { installed: Some(installed), latest: Some(latest) }) = &card.versions {
         body = body.child(
@@ -243,7 +243,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                     .gap(10.0)
                     .center_y()
                     .child(text("Enter this code on GitHub\u{2019}s page, then come back. It lasts fifteen minutes.").font(type_::BODY).color(p.secondary).wrap().shrink())
-                    .child(text(code.code.clone()).font(rune::TextStyle::new(16.0, 600.0).mono()).color(p.text).key("github-code"))
+                    .child(text(code.code.clone()).font(rune::TextStyle::new(crate::look::type_::GITHUB_PAIRING_CODE_PX, 600.0).mono()).color(p.text).key("github-code"))
                     .child(
                         button(if card.copied { "Copied. Open GitHub again" } else { "Copy code and open GitHub" }, "github-copy-code", true, p).on_press_tx(move |s: &mut State, tx| {
                             crate::reply_actions::request_copy(tx, shown.clone());

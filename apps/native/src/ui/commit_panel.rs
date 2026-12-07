@@ -279,7 +279,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     // The conversation host places this card below its header; do not change the protected thread host here.
     let place = |card| row().w_full().justify_end().child(card);
     let mut card = col().w_full().max_w(380.0).gap(6.0).padding(8.0)
-        .fill(l.c("bg-raised-2")).radius(11.0).border(1.0, l.c("border-strong")).border_layout()
+        .fill(l.c("bg-raised-2")).radius(crate::look::shape::COMMIT_PANEL_CARD).border(1.0, l.c("border-strong")).border_layout()
         .box_shadow(l.t.shadows("shadow-menu").first().copied().unwrap_or_default())
         .key("commit-form").role("dialog").label("Commit");
     let said = |words: &str, tone: Color| {
@@ -318,7 +318,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
                 row()
                     .gap(6.0)
                     .child(text(format!("Commit {n} {}", if n == 1 { "file" } else { "files" }))
-                        .font(rune::TextStyle { size: 14.0, weight: 500.0, line_height: 14.0 * type_::LEADING, ..type_::BODY }).color(l.c("text-primary")))
+                        .font(rune::TextStyle { size: crate::look::type_::COMMIT_TARGET_LABEL_PX, weight: 500.0, line_height: crate::look::type_::COMMIT_TARGET_LABEL_PX * type_::LEADING, ..type_::BODY }).color(l.c("text-primary")))
                     .child(text(format!("on {branch}")).font(type_::BODY).color(l.c("text-muted"))),
             );
             let listed = if s.commit.all_shown { n } else { n.min(SHOWN_FILES) };

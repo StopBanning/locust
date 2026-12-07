@@ -114,7 +114,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     .h(40.0)
                     .px(18.0)
                     .center()
-                    .radius(8.0)
+                    .radius(crate::look::shape::THREAD_VIEW_THREAD_VIEW_WITH_LAYOUT_RETRY)
                     .fill(p.raised)
                     .border(1.0, p.hairline)
                     .child(text("Try again").font(type_::LABEL).color(p.text))
@@ -476,7 +476,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         let chip_reading = s.usage_readings.get(&locust_core::agent_accounts::usage_key(runtime, chip_account)).map(String::as_str);
         let now = chrono::Utc::now();
         if locust_core::agent_card::chip_is_pressing(chip_reading, now) {
-            chip = chip.child(el().key("model-chip-dot").size(5.0, 5.0).radius(2.5).fill(l.c("amber")).a11y_hidden());
+            chip = chip.child(el().key("model-chip-dot").size(5.0, 5.0).radius(crate::look::shape::THREAD_VIEW_THREAD_VIEW_WITH_LAYOUT_MODEL_CHIP_DOT).fill(l.c("amber")).a11y_hidden());
         }
         if let Some(said) = locust_core::agent_card::chip_usage_sentence(chip_reading, now) {
             chip = chip.description(said);
@@ -539,7 +539,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 })
                 .gap(2.0)
                 .padding(8.0)
-                .radius(9.0)
+                .radius(crate::look::shape::THREAD_VIEW_COMPLETION_MENU)
                 .fill(p.raised)
                 .border(1.0, p.hairline);
             for (index, command) in slash.iter().enumerate() {
@@ -563,7 +563,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 menu = menu.child(
                     el().w_full()
                         .padding(6.0)
-                        .radius(6.0)
+                        .radius(crate::look::shape::THREAD_VIEW_COMPLETION_ITEM)
                         .fill(if active { p.selected } else { p.raised })
                         .child(
                             col()
@@ -600,7 +600,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 })
                 .gap(2.0)
                 .padding(8.0)
-                .radius(9.0)
+                .radius(crate::look::shape::THREAD_VIEW_COMPLETION_MENU)
                 .fill(p.raised)
                 .border(1.0, p.hairline);
             let mut saw_file = false;
@@ -640,7 +640,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                         menu = menu.child(
                             el().w_full()
                                 .padding(6.0)
-                                .radius(6.0)
+                                .radius(crate::look::shape::THREAD_VIEW_COMPLETION_ITEM)
                                 .fill(if active { p.selected } else { p.raised })
                                 .child(
                                     col()
@@ -682,7 +682,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                         menu = menu.child(
                             el().w_full()
                                 .padding(6.0)
-                                .radius(6.0)
+                                .radius(crate::look::shape::THREAD_VIEW_COMPLETION_ITEM)
                                 .fill(if active { p.selected } else { p.raised })
                                 .child(
                                     col()
@@ -715,7 +715,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 .w_full()
                 .gap(6.0)
                 .padding(10.0)
-                .radius(9.0)
+                .radius(crate::look::shape::THREAD_VIEW_THREAD_VIEW_WITH_LAYOUT_QUEUED)
                 .fill(p.raised)
                 .border(1.0, p.hairline)
                 .child(
@@ -805,7 +805,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     .w_full()
                     .gap(6.0)
                     .padding(10.0)
-                    .radius(9.0)
+                    .radius(crate::look::shape::THREAD_VIEW_THREAD_VIEW_WITH_LAYOUT_APP_QUEUED)
                     .fill(p.raised)
                     .border(1.0, p.hairline)
                     .child(text(queued.text.clone()).font(type_::BODY).color(p.text).w_full().wrap())
@@ -837,7 +837,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             composer_stack = composer_stack.child(
                 el().w_full()
                     .padding(8.0)
-                    .radius(9.0)
+                    .radius(crate::look::shape::THREAD_VIEW_COMPOSER_NOTE)
                     .fill(p.raised)
                     .child(text(note).font(type_::LABEL).color(p.muted)),
             );
@@ -949,7 +949,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                             .font(type_::LABEL)
                             .color(p.text)
                             .padding(6.0)
-                            .radius(6.0)
+                            .radius(crate::look::shape::THREAD_VIEW_REPLACEMENT_MODEL_BUTTON)
                             .fill(p.raised)
                             .border(1.0, p.hairline)
                             .key("model-dropped-switch")
@@ -1036,7 +1036,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 let face = if crate::pdf::is_pdf_path(path) { crate::pdf_pages_ui::card(s, path, p) } else { text(name).font(type_::LABEL).color(p.text) };
                 chips = chips.child(
                     el().padding(4.0)
-                        .radius(4.0)
+                        .radius(crate::look::shape::THREAD_VIEW_ATTACHMENT_CHIP)
                         .fill(p.raised)
                         .border(1.0, p.hairline)
                         .child(face)
@@ -1061,7 +1061,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 let tid = id.clone();
                 tags = tags.child(
                     el().padding(4.0)
-                        .radius(4.0)
+                        .radius(crate::look::shape::THREAD_VIEW_MENTION_CHIP)
                         .fill(p.raised)
                         .child(text(format!("@{name}")).font(type_::LABEL).color(p.text))
                         .on_press(move |s: &mut State| {
@@ -1263,7 +1263,7 @@ pub(super) fn model_picker(
         return picker_card(l, list.child(text("Reading the models…").font(l.ty.body).color(l.c("text-muted")).padding(10.0)), None);
     };
     let row_of = |label: String, detail: String, active: bool| -> El {
-        let dot = row().w(7.0).h(7.0).radius(4.0).fill(l.c(if active { "lime-text" } else { "green-text" }));
+        let dot = row().w(7.0).h(7.0).radius(crate::look::shape::THREAD_VIEW_MODEL_PICKER_MODEL_MENU).fill(l.c(if active { "lime-text" } else { "green-text" }));
         let mut r = row()
             .w_full()
             .gap(10.0)
@@ -1711,7 +1711,7 @@ mod picker_tests {
 /// `.lc-menu { bottom: calc(100% + var(--lc-space-4)); left: 0; width: 306px; border-radius: 11px; overflow: hidden }`
 /// (shell.css:13389): over its chip by space-4, from the chip's left edge, on the raised fill with a strong edge.
 pub(crate) const MENU_W: f32 = 306.0;
-pub(crate) const MENU_RADIUS: f32 = 11.0;
+pub(crate) const MENU_RADIUS: f32 = crate::look::shape::COMPOSER_POPUP_MENU;
 /// `.lc-menu--folders { width: 360px }` (shell.css:20452): the folder chip's menu, wider for its paths.
 pub(crate) const FOLDER_MENU_W: f32 = 360.0;
 /// `.lc-menu__item { gap: var(--lc-space-4); padding: 10px 12px }` (shell.css:13402).
@@ -1999,7 +1999,7 @@ const FOLDER_WORDS_AT: (f32, f32) = (98.0, -16.0);
 /// on `line-height: 1.35` (22063).
 const WORDS_PAD_Y: f32 = 5.0;
 const WORDS_PAD_X: f32 = 11.0;
-const WORDS_RADIUS: f32 = 9.0;
+const WORDS_RADIUS: f32 = crate::look::shape::ATTACHMENT_SATELLITE_LABEL;
 /// 13: type_::BODY's size, which the words take.
 const WORDS_SIZE: f32 = type_::BODY.size;
 const WORDS_WEIGHT: f32 = 500.0;
@@ -2015,7 +2015,7 @@ static PLUS_GLYPH: rune::Icon = rune::Icon { name: "plusmenu-plus", view: 24.0, 
 
 /// One droplet of the liquid: `--lc-plusmenu-fill` under `--lc-plusmenu-shadow`, round.
 fn droplet(l: &crate::look::controls::Look) -> El {
-    let mut drop = row().size(DROPLET, DROPLET).radius(DROPLET / 2.0).center().fill(l.c("plusmenu-fill"));
+    let mut drop = row().size(DROPLET, DROPLET).radius(crate::look::shape::disc_radius(DROPLET)).center().fill(l.c("plusmenu-fill"));
     for shadow in l.t.shadows("plusmenu-shadow") {
         drop = drop.box_shadow(shadow);
     }
@@ -2458,7 +2458,7 @@ fn with_send_metal(s: &State, button: El, ready: bool, dark: bool) -> El {
     // metal-fx 2.0.10's circle ground under the transparent button (dist/index.es.js:2392-2405; shell.css:26182-26189):
     // the baked frame covers it pixel for pixel, but it is the layer Electron's tree has there.
     let ground = if dark { rune::color::hex("#272727").expect("metal-fx dark ground") } else { rune::Color::WHITE };
-    row().key("send-metal-host").w(size).h(size).radius(size / 2.0).fill(ground)
+    row().key("send-metal-host").w(size).h(size).radius(crate::look::shape::disc_radius(size)).fill(ground)
         .on_hover_change(|s: &mut State, inside: bool, _tx: &mut Tx| s.send_metal_awake = inside)
         .on_focus_change(|s: &mut State, within: bool, _tx: &mut Tx| s.send_metal_focused = within)
         .child(metal)

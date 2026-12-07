@@ -8,21 +8,26 @@
 use super::*;
 use locust_core::bot_rig::FaceActivity;
 use locust_core::bot_spec::{PetRef, PetSource};
-use locust_core::pet_motion::{pet_cell_at, pet_next_change_in, pet_state_for};
+use locust_core::pet_motion::{pet_cell_on, pet_next_change_on, pet_state_for};
 use locust_core::pet_puppets::{measured_puppet, wears_puppet, PetPuppet};
 use locust_core::pets::PetState;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::mpsc::{channel, Receiver, Sender};
 
-/// A sheet cut into cells: (row, column) to its pixels, how many rows it has, and, for one of the pets Colin kept on
+/// A sheet cut into cells: (row, column) to its pixels, how many rows it has, its in-betweens (`sheet_tweens`), and, for one of the pets Colin kept on
 /// the sheet measured, its puppet and its resting drawing's pixels (`locust_core::pet_puppets::measured_puppet`).
-type Cells = (Vec<((u32, u32), u32, u32, Vec<u8>)>, u8, Option<PuppetCut>);
+type Cells = (Vec<((u32, u32), u32, u32, Vec<u8>)>, u8, u8, Option<PuppetCut>);
 type PuppetCut = (&'static PetPuppet, u32, u32, Vec<u8>);
 
 pub(crate) enum Sheet {
     Asked,
-    Ready { cells: HashMap<(u32, u32), rune::Image>, rows: u8, puppet: Option<(&'static PetPuppet, rune::Image)> },
+    Ready {
+        cells: HashMap<(u32, u32), rune::Image>,
+        rows: u8,
+        /// Drawings for each one of the 8-wide format (`PET_TWEENS_MAX`): 1, or 2-4 on a wider sheet.
+        tweens: u8,
+        puppet: Option<(&'static PetPuppet, rune::Image)> },
     Missing,
 }
 
@@ -68,12 +73,20 @@ fn now() -> f64 {
     START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64()
 }
 
-/// A sheet's pixels cut into cells, eight across and `rows` down.
+/// How many drawings a sheet of `rows` rows has for each one of the 8-wide format (`PET_TWEENS_MAX`).
+pub(crate) fn sheet_tweens(width: u32, height: u32, rows: u8) -> u8 {
+    if rows == 11 { locust_core::pets::pet_tweens(width, height) } else { 1 }
+}
+
+/// A sheet's pixels cut into cells, eight across (times its in-betweens, `sheet_tweens`) and `rows` down. Rows nothing
+/// plays through (a version 2 sheet's head turns and its walks) keep only the format's own 8 drawings.
 pub(crate) fn cut_sheet(width: u32, height: u32, rgba: &[u8], rows: u8) -> Vec<((u32, u32), u32, u32, Vec<u8>)> {
-    let (cell_w, cell_h) = (width / 8, height / u32::from(rows));
+    let tweens = u32::from(sheet_tweens(width, height, rows));
+    let (cell_w, cell_h) = (width / (8 * tweens), height / u32::from(rows));
     let mut out = Vec::new();
     for row in 0..u32::from(rows) {
-        for col in 0..8 {
+        let played = !(tweens > 1 && matches!(row, 1 | 2 | 9 | 10));
+        for col in (0..8 * tweens).filter(|col| played || col % tweens == 0) {
             let mut cell = Vec::with_capacity((cell_w * cell_h * 4) as usize);
             for y in 0..cell_h {
                 let start = (((row * cell_h + y) * width + col * cell_w) * 4) as usize;
@@ -107,7 +120,7 @@ pub(crate) fn pet_face(
         }
         return None;
     };
-    let Sheet::Ready { cells, rows, .. } = sheet else { return None };
+    let Sheet::Ready { cells, rows, tweens, .. } = sheet else { return None };
     let state = pet_state_for(activity);
     let still = s.reduced_motion.get();
     let at = now();
@@ -120,8 +133,8 @@ pub(crate) fn pet_face(
         entry.1
     };
     let elapsed = (at - started) * 1000.0;
-    let cell = pet_cell_at(state, elapsed, *rows, still);
-    if let Some(ms) = pet_next_change_in(state, elapsed, still) {
+    let cell = pet_cell_on(state, elapsed, *rows, *tweens, still);
+    if let Some(ms) = pet_next_change_on(state, elapsed, *tweens, still) {
         let seconds = ms / 1000.0;
         faces.next_change.set(Some(faces.next_change.get().map_or(seconds, |n| n.min(seconds))));
     }
@@ -171,7 +184,7 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
                         let (cw, ch, px) = crate::look::puppets::cut_rest(p, w, &rgba);
                         (p, cw, ch, px)
                     });
-                    Some((cut_sheet(w, h, &rgba, rows), rows, puppet))
+                    Some((cut_sheet(w, h, &rgba, rows), rows, sheet_tweens(w, h, rows), puppet))
                 });
                 let _ = send.send((key, cut));
                 if let Some(wake) = waker {
@@ -182,9 +195,10 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     }
     while let Ok((key, cut)) = s.pet_faces.rx.try_recv() {
         let sheet = match (cut, s.image_cache.as_ref()) {
-            (Some((cells, rows, puppet)), Some(cache)) => Sheet::Ready {
+            (Some((cells, rows, tweens, puppet)), Some(cache)) => Sheet::Ready {
                 cells: cells.into_iter().map(|(at, w, h, rgba)| (at, cache.rgba(w, h, rgba))).collect(),
                 rows,
+                tweens,
                 puppet: puppet.map(|(p, w, h, rgba)| (p, cache.rgba(w, h, rgba))),
             },
             _ => Sheet::Missing,
@@ -193,7 +207,7 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         changed = true;
     }
     if let Some(seconds) = s.pet_faces.next_change.take() {
-        tx.wake_after(Duration::from_secs_f64(seconds.max(0.016)));
+        tx.wake_after(Duration::from_secs_f64(seconds.max(crate::look::motion::PET_FACE_MIN_FRAME_SPACING_SECONDS)));
     }
     changed
 }

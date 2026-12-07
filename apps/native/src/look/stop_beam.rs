@@ -8,7 +8,7 @@ use super::controls::SEND_SIZE;
 use rune::{Color, Cycle, El, Shape, col};
 
 /// One full turn of the stop beam (`shell.css` `.lc-stopbeam`: 59 steps a turn of the package's 1.96 s).
-pub const PERIOD_SECS: f64 = 1.96;
+pub const PERIOD_SECS: f64 = crate::look::motion::STOP_BEAM_TURN_SECONDS;
 /// Linear steps per turn (`animation-timing-function: steps(59), ease`).
 pub const STEPS: usize = 59;
 /// Step rate: 59 / 1.96 ≈ 30.1 a second, matching `BOT_FRAMES_PER_SECOND`.

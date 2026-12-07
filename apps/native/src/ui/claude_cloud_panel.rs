@@ -919,15 +919,15 @@ pub(super) fn task_prompt(l: &Look, words: String) -> El {
 pub(super) fn task_state(l: &Look, words: String, tone: &str, pending: bool) -> El {
     let mut out = row().w_full().center_y().gap(l.t.px("space-3"));
     if pending {
-        out = out.child(el().key("cloud-task-pending-dot").size(7.0, 7.0).radius(3.5).fill(l.c("amber")).a11y_hidden()
-            .looping(rune::LoopSpec::opacity(1.8, 0.0, 0.35, 1.0)));
+        out = out.child(el().key("cloud-task-pending-dot").size(7.0, 7.0).radius(crate::look::shape::CLAUDE_CLOUD_PANEL_TASK_STATE_CLOUD_TASK_PENDING_DOT).fill(l.c("amber")).a11y_hidden()
+            .looping(rune::LoopSpec::opacity(crate::look::motion::CLOUD_TASK_BREATH_SECONDS, crate::look::motion::CLOUD_TASK_BREATH_DELAY_SECONDS, 0.35, 1.0)));
     }
     out.child(text(words).font(description(l)).color(l.c(tone)).shrink().wrap())
 }
 
 pub(super) fn icon_action(l: &Look, icon: &'static rune::Icon, name: &str) -> El {
     // .lc-button with a leading icon: shell.css:686–708.
-    let ease = rune::Curve::tween(0.14, rune::Easing::EASE);
+    let ease = rune::Curve::tween(crate::look::motion::CLAUDE_CLOUD_CONTROL_HOVER_SECONDS, rune::Easing::EASE);
     row().h(30.0).px(l.t.px("space-5")).gap(7.0).center_y().role("button").focusable(true)
         .label(name.to_owned()).radius(l.t.px("radius-control")).fill(l.c("bg-control"))
         .border(1.0, l.c("border-control")).hover(l.c("hover-surface"))

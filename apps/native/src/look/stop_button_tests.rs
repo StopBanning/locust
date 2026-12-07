@@ -42,7 +42,11 @@ fn is_a_disc_with_no_border_its_ring_and_glow_drawn_inside_the_edge() {
     let stop_arm = body.split("SendState::Stop =>").nth(3).expect("stop styling arm");
     let stop_arm = stop_arm.split("SendState::Ready =>").next().expect("stop arm before fallback");
     assert!(!stop_arm.contains(".border("), "the stop disc draws no border: {stop_arm}");
-    assert!(stop_arm.contains(".radius(999.0)"), "a pill/disc radius: {stop_arm}");
+    assert!(
+        stop_arm.contains(".radius(crate::look::shape::CONTROLS_SEND_CIRCLE_PILL)"),
+        "the stop disc uses its named radius: {stop_arm}"
+    );
+    assert_eq!(crate::look::shape::CONTROLS_SEND_CIRCLE_PILL, 999.0);
     assert!(stop_arm.contains(r#"ring(1.0, l.c("border-card"))"#), "inset 1px card ring: {stop_arm}");
     assert!(
         stop_arm.contains(r#"Shadow { blur: STOP_GLOW_BLUR, color: l.c("stop-glow"), inset: true"#),

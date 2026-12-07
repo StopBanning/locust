@@ -21,6 +21,8 @@ pub mod select_keys;
 pub mod send_metal;
 pub mod stop_beam;
 pub mod type_;
+pub(crate) mod shape;
+pub(crate) mod motion;
 
 use rune::{Color, Shadow, TextStyle};
 use rune_kit::{Kit, PaletteSeed, StateColors, Type, css};
@@ -300,8 +302,8 @@ fn build(dark: bool) -> Kit {
         ui: body,
         ui_medium: TextStyle { weight: 500.0, ..body },
         ui_compact: body.lh(16.0),
-        small: TextStyle::new(11.5, 400.0).lh(14.0),
-        small_medium: TextStyle::new(11.5, 500.0).lh(14.0),
+        small: TextStyle::new(crate::look::type_::LOOK_SMALL_PX, 400.0).lh(14.0),
+        small_medium: TextStyle::new(crate::look::type_::LOOK_SMALL_STRONG_PX, 500.0).lh(14.0),
         body: lt.control,
         body_medium: TextStyle { weight: 500.0, ..lt.control },
         text_small: body,
@@ -456,3 +458,6 @@ mod ui_face_tests;
 #[cfg(test)]
 #[path = "stop_button_tests.rs"]
 mod controls_stop_button_tests;
+
+#[cfg(test)]
+mod design_values_tests;

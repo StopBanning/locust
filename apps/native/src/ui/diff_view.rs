@@ -244,7 +244,7 @@ pub(super) fn code_row(
                 continue;
             }
             let t = text(line[x..y].to_owned()).font(style).color(c).wrap_anywhere().shrink().selectable(true);
-            spans = spans.child(if w == 1 { t.fill(word).radius(2.0) } else { t });
+            spans = spans.child(if w == 1 { t.fill(word).radius(crate::look::shape::DIFF_VIEW_CODE_ROW_CORNER) } else { t });
         }
         spans
     };

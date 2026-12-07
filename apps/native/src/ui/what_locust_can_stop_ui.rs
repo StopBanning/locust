@@ -42,7 +42,7 @@ fn details(s: &State, l: &Look, r: &StopRow, first: bool) -> El {
     let ink = l.c(if green { "green-text" } else { "text-muted" });
     // The late badge-system rule replaces the old outlined mono pills in all panes (shell.css:26142–26175).
     let tag = row().gap(l.t.px("space-3")).center_y().key(format!("{key}/reach"))
-        .child(el().size(6.0, 6.0).radius(3.0).mt(1.86).fill(ink).a11y_hidden().key(format!("{key}/dot")))
+        .child(el().size(6.0, 6.0).radius(crate::look::shape::WHAT_LOCUST_CAN_STOP_UI_DETAILS_STOPS).mt(1.86).fill(ink).a11y_hidden().key(format!("{key}/dot")))
         .child(text(r.reach.label()).key(format!("stops-{}-reach", r.runtime))
             .font(type_::STATE_PILL.lh(type_::STATE_PILL.size * type_::LEADING)).color(ink));
 
