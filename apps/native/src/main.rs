@@ -4321,11 +4321,21 @@ fn startup_times_watch(app: App<State>) -> App<State> {
     });
     let mut said = false;
     app.on_frame_drawn(move |_| {
-        if !said && startup_times::frame_drawn() {
-            said = true;
+        if first_frame_completes(&mut said) {
             handle.quit();
         }
     })
+}
+
+/// A drawn frame under `--startup-times`: notes the first frame, and is true once, on the frame that brings in the last
+/// of the three times (then the window quits and the line is said).
+#[cfg(any(test, feature = "tooling"))]
+fn first_frame_completes(said: &mut bool) -> bool {
+    if !*said && startup_times::frame_drawn() {
+        *said = true;
+        return true;
+    }
+    false
 }
 
 /// A tooling flag given to the build that ships: said, and refused with exit status 2, before any window or engine.

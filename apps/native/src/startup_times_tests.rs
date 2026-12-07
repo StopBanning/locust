@@ -127,3 +127,19 @@ fn the_first_conversation_list_to_land_is_the_first_poll() {
     assert!(!before.iter().any(|(name, _)| *name == startup_times::FIRST_POLL));
     assert!(after.iter().any(|(name, _)| *name == startup_times::FIRST_POLL), "landing the list is the first poll: {after:?}");
 }
+
+// case: the round's third time, "first frame drawn": the window's frame hook notes the first frame itself, and its
+// quit comes once, on the frame that completes the three times, never on a later one.
+#[test]
+fn the_windows_drawn_frame_notes_the_first_frame_and_quits_once() {
+    startup_times::begin(ticks());
+    let mut said = false;
+    startup_times::mark(startup_times::SETUP);
+    assert!(!first_frame_completes(&mut said), "no first poll yet");
+    assert!(startup_times::marks().iter().any(|(name, _)| *name == startup_times::FIRST_FRAME), "the drawn frame is noted");
+    startup_times::mark(startup_times::FIRST_POLL);
+    assert!(first_frame_completes(&mut said), "the frame after the first poll completes the three");
+    assert!(!first_frame_completes(&mut said), "and only once");
+    startup_times::end();
+}
+
