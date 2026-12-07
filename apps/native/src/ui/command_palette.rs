@@ -165,7 +165,12 @@ pub(super) fn command_palette_on(s: &State, p: &Palette, platform: &str) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let head_edge = palette_head_edge(s.palette_query.focused, &l);
     let actions = palette_matches(&s.palette_actions, &s.palette_query.text);
-    let mut list = col().key("palette-list").w_full().padding(l.t.px("space-3"));
+    // The rows land at once as the words change; only the box around them moves (`palette_height_follows`).
+    let mut list = col()
+        .key("palette-list")
+        .w_full()
+        .padding(l.t.px("space-3"))
+        .instant_changes();
     if actions.is_empty() {
         // `.lc-inspector__empty` with `padding: 10px` (CommandPalette.tsx:147, shell.css:9404-9409).
         list = list.child(
@@ -282,7 +287,11 @@ pub(super) fn command_palette_on(s: &State, p: &Palette, platform: &str) -> El {
                                 // `on_edit` is how the field reaches its text, asked on any event, so the first row is
                                 // chosen again only when the words change (CommandPalette.tsx:78-80, `[query]`).
                                 .on_edit(|s: &mut State| &mut s.palette_query)
-                                .on_input_change(|s: &mut State, _| s.palette_index = 0),
+                                .animate_edit_layout()
+                                .on_input_change(|s: &mut State, tx| {
+                                    s.palette_index = 0;
+                                    palette_height_follows(tx);
+                                }),
                         )
                         .child(close),
                 )
@@ -297,6 +306,16 @@ pub(super) fn command_palette_on(s: &State, p: &Palette, platform: &str) -> El {
                 })
                 .child(list),
         )
+}
+
+/// Big Brother M4: as typing shrinks or grows the list, the palette's height follows it on
+/// `COMMAND_PALETTE_HEIGHT_SECONDS` and its `--lc-ease-out`, and nothing else moves: the scrim holds the top edge
+/// (`palette_scrim`), the rows land at once (`instant_changes` on the list) and so does the newly chosen row's
+/// highlight, as it did when typing was an instant commit. The text typed is never held back.
+fn palette_height_follows(tx: &mut Tx) {
+    use crate::look::motion::{COMMAND_PALETTE_HEIGHT_EASE, COMMAND_PALETTE_HEIGHT_SECONDS};
+    tx.motion_curve(rune::Curve::tween(COMMAND_PALETTE_HEIGHT_SECONDS, COMMAND_PALETTE_HEIGHT_EASE));
+    tx.color_motion(rune::Spring::NONE);
 }
 
 /// `.lc-scrim.lc-scrim--top` (shell.css:10670-10680, 13277-13283): the dim starts under the title bar
@@ -358,6 +377,10 @@ mod command_palette_ported_tests;
 #[cfg(test)]
 #[path = "palette_hints_tests.rs"]
 mod palette_hints_tests;
+
+#[cfg(test)]
+#[path = "palette_keeps_its_top_tests.rs"]
+mod palette_keeps_its_top_tests;
 
 #[cfg(test)]
 #[path = "search_every_turn_tests.rs"]
