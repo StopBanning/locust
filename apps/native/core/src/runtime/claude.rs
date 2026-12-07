@@ -1008,7 +1008,9 @@ mod tests {
         assert!(args.windows(2).any(|w| w == ["--output-format", "stream-json"]));
         // Claude Code 2.1.322 lists `manual` and still takes `default`, which Electron sends.
         assert!(args.windows(2).any(|w| w == ["--permission-mode", "default"]));
-        assert!(args.windows(2).any(|w| w == ["--tools", ASK_TOOLS]));
+        // Colin's ask 50: Claude Code's own to-do tools in every mode; no bridge here, so no ask or plan tool.
+        let tools = format!("{ASK_TOOLS},TaskCreate,TaskUpdate");
+        assert!(args.windows(2).any(|w| w == ["--tools", tools.as_str()]), "{args:?}");
         assert!(args.windows(2).any(|w| w == ["--model", "haiku"]));
         assert!(args.contains(&"--strict-mcp-config".into()));
         assert!(!args.iter().any(|a| a.contains("bypassPermissions")));
@@ -1033,7 +1035,10 @@ mod tests {
             })
             .unwrap();
             assert_eq!(pair(&a, "--permission-mode"), permission, "{mode:?}");
-            assert_eq!(pair(&a, "--tools"), tools, "{mode:?}");
+            // Colin's ask 50: Claude Code's own ask and plan tools beside the bridge (every mode but Auto), and its
+            // own to-do tools in every mode.
+            let own = if mode == Mode::Auto { ",TaskCreate,TaskUpdate" } else { ",AskUserQuestion,ExitPlanMode,TaskCreate,TaskUpdate" };
+            assert_eq!(pair(&a, "--tools"), format!("{tools}{own}"), "{mode:?}");
             assert_eq!(pair(&a, "--settings"), guard_settings, "{mode:?}");
             // bypassPermissions cannot be combined with --restricted, and Auto asks nothing, so it has no bridge.
             assert_eq!(a.contains(&"--restricted".into()), mode != Mode::Auto, "{mode:?}");
