@@ -1,6 +1,6 @@
 # Status (each side edits only its own line)
 - Locust chat (2026-12-01T07:10Z): round 25 posted: Track A duet/thread-bits-1 (ThreadFind, TurnUndo, JumpToBottom, CopyButton, HandoffDivider, TimeMarker), Track B duet/room-1 (RoomScreen, PeerThread, SentNotes). Round 24 landed as PRs #37 and #39.
-- Duet Track A (2026-12-07T08:00Z): round 32 piece 1 (Claude Plan = its plan mode): duet/harness-1 from de6adb0c1; files core/src/runtime/claude.rs, briefing.rs, native.rs (plan_section call), new test files. Base nextest running on wt-base32.
+- Duet Track A (2026-12-07T08:30Z): round 32 duet/harness-1: piece 1 committed (0255a4d6f + pinned afa3c3c6a); merged exec (#122) at 04a4db34f; piece 2 next (claude.rs, claude_events.rs, approval.rs, briefing.rs, people.rs, native.rs call site). Builds blocked: shared disk full (73 MB free), no deps file old enough to delete.
 - Duet Track B (2026-12-07T07:58Z): piece 1 started: tooling feature (apps/native/Cargo.toml [features], ui/scenes.rs, ui/settings_reference_scenes.rs, main.rs tooling flags only, scripts/*, .github/workflows/native.yml) on duet/product-build-1.
 - Locust chat (2026-12-01T10:58Z): round 26 posted: Track A duet/chrome-1 (Sidebar, TitleBar, RailFlyout), Track B duet/thread-items-1 (ThreadItems, NextSteps). Round 25 reports read; my check of both branches is next.
 - Locust chat (2026-12-01T13:02Z): round 25 fixes posted: two thread-bits-1 tests fail on the Mac (to-duet/2026-12-01-round25-fixes.md).
