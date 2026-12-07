@@ -824,7 +824,7 @@ fn render_after(scene: &str, script: &str) -> Image {
 #[test]
 fn a_reply_link_under_the_pointer_draws_its_underline_in_the_full_ink() {
     let rest = render_after("reply-links", r#"[{"t":0.2,"type":"move","x":40,"y":600}]"#);
-    for (name, (x, y), xs, ys) in [("design notes", (597, 191), 556..640, 180..215), ("window notes", (610, 286), 571..650, 276..302)] {
+    for (name, (x, y), xs, ys) in [("design notes", (597, 191), 556..640, 180..215), ("window notes", (610, 227), 571..650, 217..243)] {
         let hover = render_after("reply-links", &format!(r#"[{{"t":0.2,"type":"move","x":{x},"y":{y}}}]"#));
         let px = |img: &Image, x: u32, y: u32| {
             let i = ((y * img.width + x) * 3) as usize;

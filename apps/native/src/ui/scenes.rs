@@ -823,14 +823,14 @@ pub(super) fn reply_link_pictures_scene(s: &mut State) {
         pane.snapshot.items = items;
     }
 }
-/// A finished reply with links and inline paths (COLIN-ASKS rows 37-38, 6 Dec 2026): a web link and a GitHub link drawn
-/// in the reply's ink with a hairline underline, and code spans naming paths that stay in their sentence with nothing
-/// listed under the reply (Electron ThreadItems.tsx:283).
+/// A finished reply with links (COLIN-ASKS row 37, 6 Dec 2026): a web link, a GitHub link and a link in an inline-maths
+/// paragraph, drawn in the reply's ink with a hairline underline. No inline code spans: Linux CI (lavapipe) places their
+/// mono glyphs a subpixel away from the Mac's, 0.22% of this picture on 7 Dec. That paths stay in their sentence with
+/// nothing listed under the reply (row 38) is held by reply_file_rows_tests on the element tree instead.
 pub(super) fn reply_links_scene(s: &mut State) {
     ledger_scene(s, false, false);
     let reply = "The link colour now follows the [design notes](https://example.com/design/quiet) and the \
-        [issue on GitHub](https://github.com/example/app/issues/37).\n\nThe change is in `src/main.rs:3321` and \
-        `apps/native/src/ui/reply_actions.rs`; `cargo test` passes on `exec/native-engine`.\n\nThe width check is $w \\le 1215$, as the \
+        [issue on GitHub](https://github.com/example/app/issues/37).\n\nThe width check is $w \\le 1215$, as the \
         [window notes](https://example.com/window) say.\n\nNothing else moved."
         .to_string();
     let items = vec![
