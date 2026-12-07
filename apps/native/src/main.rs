@@ -34,6 +34,18 @@ use locust_core::{
 };
 #[cfg(test)]
 use locust_core::ledger_write;
+/// `startup_mark!("part")`: that step of the startup path is done, on `--startup-times`' clock (startup_times.rs).
+/// Nothing at all in the build that ships.
+macro_rules! startup_mark {
+    ($name:expr) => {
+        #[cfg(any(test, feature = "tooling"))]
+        crate::startup_times::mark($name);
+    };
+}
+#[cfg(any(test, feature = "tooling"))]
+mod startup_times;
+#[cfg(test)]
+mod startup_times_tests;
 mod look;
 #[path = "ui/folder_confirmation.rs"]
 mod folder_confirmation;
@@ -1058,9 +1070,11 @@ fn load_team_for(s: &mut State, held_engine: Option<Kind>) {
 }
 
 fn setup(s: &mut State, waker: Waker) {
+    startup_mark!("state");
     // The shared engine's client wakes the window when a card or a running turn changes (speed-1).
     locust_core::engine_api::on_change(waker.clone());
     setup_presentation(s, waker, true);
+    startup_mark!(startup_times::SETUP);
 }
 
 /// Wire jobs and reread the profile. Recovering only the view must not repeat startup-only host work.
@@ -1122,10 +1136,13 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
         s.session_places = locust_core::session_import::SessionPlaces::from_env();
         s.import_dialog.opencode_enabled = true;
     }
+    startup_mark!("wakers");
     load_composer_store(s);
+    startup_mark!("composer_store");
     if !s.demo {
         s.connector_names = read_claude_connector_names();
     }
+    startup_mark!("connector_names");
     let mut look_for_folders = false;
     if !s.demo
         && let Some(store) = &s.data
@@ -1133,25 +1150,31 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
         if let Ok(settings) = locust_core::workspace_settings::load(store) {
             s.settings_panel.settings = settings;
         }
+        startup_mark!("workspace_settings");
         if startup && s.last_restore.is_none() {
             s.last_restore = locust_core::profile_backup::take_last_restore(store.root());
             // After a restore, the folders it named that are not on this computer are looked for (App.tsx).
             look_for_folders = s.last_restore.is_some();
         }
+        startup_mark!("last_restore");
         if startup {
             locust_core::cursor_config::recover_on_startup(store.root());
         }
+        startup_mark!("cursor_config");
         background_runs::setup(s);
     }
+    startup_mark!("settings");
     if look_for_folders {
         restored_folders_card::show(s);
     }
     let held_engine = if startup { None } else { s.engine };
     load_team_for(s, held_engine);
+    startup_mark!("team_asked");
     // Discovery feeds the sidebar from launch, even before opening Home or Settings.
     if !s.demo && !HEADLESS.load(std::sync::atomic::Ordering::Relaxed) && s.settings_panel.agents.is_none() {
         agents_section::request(s);
     }
+    startup_mark!("discovery_asked");
     sync_draft_key(s);
     // Home shows the folder Locust has open: --workspace, launch folder (unless unsafe), else remembered/default.
     // A `--scene` render draws only the scene's own made-up state: it never takes the shell's folder.
@@ -1164,6 +1187,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
             }
         });
     }
+    startup_mark!("startup_folder");
     // No secrets stored in native yet → keeps_key false → note stays down. Never reads the keychain.
     // Scenes may force the note on for snaps; do not clear that.
     if !s.keychain_asking {
@@ -2660,6 +2684,8 @@ fn land_recent(s: &mut State, tx: &mut Tx, now: f64) -> bool {
     };
     let warmed = ledger_warming::take(s);
     if let Some(result) = landed {
+        // The core's first read of the data folder has reached the window (`--startup-times`' first poll).
+        startup_mark!(startup_times::FIRST_POLL);
         match result {
             Ok(batch) => {
                 home_panel::record_finishes(s, &batch.rows);
@@ -2928,6 +2954,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 
     if let Some(result) = s.team.take() {
         changed = true;
+        startup_mark!("team");
         match result {
             Ok((kind, team)) => {
                 let changed_engine = s.engine != Some(kind);
@@ -3368,6 +3395,7 @@ fn page_shown(s: &State) -> pages::Page {
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
+    startup_mark!("first_view");
     #[cfg(test)]
     s.window_fallback.throw_if_asked();
     s.reduced_motion.set(cx.is_reduced_motion());
@@ -4255,10 +4283,15 @@ pub(crate) const SCENES: &[(&str, fn(&mut State))] = &[
 
 /// The test tooling's flags: named scenes, Rune's headless renders, scripts and recordings, and the benchmarks. Only a
 /// build with the `tooling` feature (tests, CI, scripts/electron-refs.mjs and the picture locks) takes them.
+/// `--startup-times`, named in the build that ships too, which refuses it.
+const STARTUP_TIMES: &str = "--startup-times";
+
 const TOOLING_FLAGS: &[&str] = &[
     "--scene", "--list-scenes", "--snap", "--tree", "--strip", "--script", "--video", "--out", "--now", "--assume-live",
     // `--ask`: one real exchange saved for the `replay` scene to draw headless (scenes.rs).
     "--ask",
+    // Times the real window's first seconds and quits (startup_times.rs); the one flag here that keeps the window.
+    STARTUP_TIMES,
     // Rune's other flags that make a run headless (rune::tooling::Args::headless).
     "--html", "--trace", "--frames", "--duration", "--first-pixels", "--list-windows", "--desktop", "--playground",
 ];
@@ -4266,6 +4299,33 @@ const TOOLING_FLAGS: &[&str] = &[
 /// The first tooling flag among `args` (the program name left off), if any: `--bench` and every `--bench-` option too.
 fn tooling_flag(args: &[String]) -> Option<&str> {
     args.iter().map(String::as_str).find(|arg| TOOLING_FLAGS.contains(arg) || arg.starts_with("--bench"))
+}
+
+/// Whether a run is headless: any tooling flag but `--startup-times`, which times the person's own window.
+fn headless_run(args: &[String]) -> bool {
+    args.iter().any(|arg| arg != STARTUP_TIMES && tooling_flag(std::slice::from_ref(arg)).is_some())
+}
+
+/// `--startup-times` (startup_times.rs): the main window says its times on stdout once all three are in, and quits;
+/// after `startup_times::LIMIT` it quits with what it has.
+#[cfg(any(test, feature = "tooling"))]
+fn startup_times_watch(app: App<State>) -> App<State> {
+    if !startup_times::running() {
+        return app;
+    }
+    let handle = app.handle();
+    let limit = handle.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(startup_times::LIMIT);
+        limit.quit();
+    });
+    let mut said = false;
+    app.on_frame_drawn(move |_| {
+        if !said && startup_times::frame_drawn() {
+            said = true;
+            handle.quit();
+        }
+    })
 }
 
 /// A tooling flag given to the build that ships: said, and refused with exit status 2, before any window or engine.
@@ -4278,6 +4338,14 @@ fn refuse_tooling(args: &[String]) {
 }
 
 fn main() {
+    // `--startup-times` counts from here, the first thing this process does (startup_times.rs).
+    #[cfg(any(test, feature = "tooling"))]
+    {
+        let main_start = std::time::Instant::now();
+        if std::env::args().any(|arg| arg == startup_times::FLAG) {
+            startup_times::begin(move || main_start.elapsed());
+        }
+    }
     // The command guard hook runs before every shell command a Claude Code turn makes: answer at once, before anything
     // else this binary does at start.
     if std::env::args().nth(1).as_deref() == Some("--command-guard") {
@@ -4317,6 +4385,7 @@ fn main() {
     }
     // First, before any thread: the PATH a terminal has, or an app opened from Finder finds no agent (shell_path.rs).
     shell_path::adopt_terminal_path();
+    startup_mark!("shell_path");
     // The model list this computer's agents give, as JSON: a scripted check of what the picker and the door offer.
     if std::env::args().nth(1).as_deref() == Some("--models") {
         println!("{}", serde_json::Value::Array(locust_core::models::local()));
@@ -4459,7 +4528,7 @@ fn main() {
 
     // A real window opens the door when the person left it on; a snapshot, a video or a script never does. It opens
     // once the window knows its engine (open_door): served by the shared engine, else by this window.
-    let headless = tooling_flag(&args[1..]).is_some();
+    let headless = headless_run(&args[1..]);
     if headless {
         locust_core::own_models::keep_away_from_the_keychain();
     }
@@ -4475,12 +4544,14 @@ fn main() {
             std::time::Duration::from_secs(5),
         );
     }
+    startup_mark!("restore");
 
     // The record a tester can send back (diagnostic_log.rs): the panic hook, the run's first line and the watch on a
     // window that stops answering, all before the window opens, since a crash at startup is one worth catching.
     if !headless && let Some(store) = locust_core::native::store() {
         locust_core::diagnostic_log::begin(store.root(), locust_core::build_info::version(), !cfg!(debug_assertions));
     }
+    startup_mark!("diagnostic_log");
     let placement = if headless {
         locust_core::window_bounds::OpeningPlacement {
             width: 1215,
@@ -4497,8 +4568,9 @@ fn main() {
         });
         launch_placement(saved.as_ref(), &screen_work_areas())
     };
+    startup_mark!("placement");
 
-    main_window_look(App::new(AppSpec {
+    let app = main_window_look(App::new(AppSpec {
         min_size: Some((placement.min_width as f32, placement.min_height as f32)),
         scenes: SCENES,
         fonts: look::FONTS,
@@ -4512,6 +4584,7 @@ fn main() {
     .on_open_url(link_open::opened)
     .on_quit(on_quit)
     .on_window(move |window| {
+        startup_mark!("window");
         let _ = WINDOW_HANDLE.set(window.clone());
         if !headless && let (Some(x), Some(y)) = (placement.x, placement.y) {
             // The placement is in points; set_position takes the window's pixels.
@@ -4520,8 +4593,17 @@ fn main() {
         }
         #[cfg(target_os = "macos")]
         browser_mac::attach(window);
-    })
-    .run();
+    });
+    startup_mark!("app");
+    #[cfg(any(test, feature = "tooling"))]
+    let app = startup_times_watch(app);
+    app.run();
+    #[cfg(any(test, feature = "tooling"))]
+    if startup_times::running() {
+        let marks = startup_times::marks();
+        startup_times::end();
+        println!("{}", startup_times::line(&marks));
+    }
     // The door closes with the window: its connection file goes, so no app reaches a Locust that is not there.
     if let Some(door) = DOOR.get() {
         door.dispose();
