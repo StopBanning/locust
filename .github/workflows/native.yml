@@ -81,6 +81,12 @@ jobs:
       # no named scene. Checked on the binary just built, before the tests build their own.
       - name: The release build carries only the product
         run: sh scripts/product-check.sh "$CARGO_TARGET_DIR/release/locust-native"
+      # ...and no warning outside the files scripts/product-warnings.py lists (keep-clear files other lanes own). Cargo
+      # replays the warnings of the build just made, so this compiles nothing new.
+      - name: The release build has no new warnings
+        run: |
+          set -o pipefail
+          cargo build --release -p locust-native --message-format=short 2>&1 | python3 scripts/product-warnings.py
       # Tests build the window with its test tooling (the `tooling` feature): scenes, pictures and the headless replay.
       - name: Tests
         env:

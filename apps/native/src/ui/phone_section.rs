@@ -291,6 +291,7 @@ pub(crate) fn routine_host(
 }
 
 impl PhoneAnywhereLink {
+    #[cfg(test)]
     pub(crate) fn is_live(&self) -> bool {
         self.live.is_some()
     }
@@ -1438,11 +1439,6 @@ pub(crate) fn device_state(device: &PairedDeviceView, now: chrono::DateTime<chro
     } else {
         how
     }
-}
-
-/// The code as rows of dark runs on white, with PhoneSettings.tsx's four-square margin.
-pub(crate) fn qr_with_label(url: &str, label: &str) -> Option<El> {
-    qr(url, label, None)
 }
 
 fn qr(url: &str, label: &str, size: Option<f32>) -> Option<El> {
