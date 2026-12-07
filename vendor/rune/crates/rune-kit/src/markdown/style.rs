@@ -40,6 +40,9 @@ pub struct MarkdownStyle {
     pub(super) inline_code_scale: f32,
     pub(super) inline_code_weight: f32,
     pub(super) inline_code_pad: f32,
+    // Locust patch: inline code's own ink and a ring inside its chip (`inline_code_text`, `inline_code_ring`).
+    pub(super) inline_code_text: Option<Color>,
+    pub(super) inline_code_ring: Option<(Color, f32)>,
     pub(super) code_block_pad: [f32; 2],
     pub(super) list_indent: f32,
     pub(super) list_gap: f32,
@@ -229,6 +232,8 @@ impl MarkdownStyle {
             inline_code_scale: 0.9,
             inline_code_weight: 400.0,
             inline_code_pad: 3.5,
+            inline_code_text: None,
+            inline_code_ring: None,
             code_block_pad: [12.0, 12.0],
             list_indent: 32.0,
             list_gap: 4.0,
@@ -489,6 +494,30 @@ impl MarkdownStyle {
         self.inline_code_pad = pad;
         self
     }
+    /// Inline code's words in `c` rather than the text around them's colour. Code in a link keeps
+    /// the link's. (Locust patch.)
+    pub fn inline_code_text(mut self, c: Color) -> Self {
+        self.inline_code_text = Some(c);
+        self
+    }
+    /// A `width`-point `c` border inside inline code's chip, as a CSS `border` on it draws (see
+    /// [`rune::El::span_ring`]); its padding then counts the border, as the chip's outer edge is
+    /// where both are measured from. Code in a link with its own chip takes the link's look. (Locust patch.)
+    pub fn inline_code_ring(mut self, c: Color, width: f32) -> Self {
+        self.inline_code_ring = Some((c, width));
+        self
+    }
+    /// The span inline code outside a link is drawn with, in text of `size` points: the mono slot at
+    /// [`Self::inline_code_font`]'s scale and weight, [`Self::inline_code_text`]'s ink, on its chip.
+    /// [`Markdown`] draws code through this. (Locust patch: lets an app's test hold it to its stylesheet.)
+    pub fn inline_code_span_drawn(&self, start: usize, end: usize, size: f32) -> Span {
+        let sp = Span { mono: true, weight: Some(self.inline_code_weight), size: Some(size * self.inline_code_scale), color: self.inline_code_text, ..Span::new(start, end) };
+        sp.bg(self.code_bg, self.inline_code_pad)
+    }
+    /// [`Self::inline_code_ring`]'s colour and width, if set. (Locust patch, as [`Self::inline_code_span_drawn`].)
+    pub fn inline_code_ring_drawn(&self) -> Option<(Color, f32)> {
+        self.inline_code_ring
+    }
     pub fn strong_weight(mut self, w: f32) -> Self {
         self.strong_weight = w;
         self
@@ -670,6 +699,8 @@ impl std::hash::Hash for MarkdownStyle {
             inline_code_scale,
             inline_code_weight,
             inline_code_pad,
+            inline_code_text,
+            inline_code_ring,
             code_block_pad,
             list_indent,
             list_gap,
@@ -725,6 +756,7 @@ impl std::hash::Hash for MarkdownStyle {
         flow.map(|BlockFlow { gap, para, heading, code, list, quote, table, rule, media }|
             (f32_bits(gap), [para, heading, code, list, quote, table, rule, media].map(|m| m.map(f32_bits)))).hash(state);
         (list_body, marker_font, small_heading_ink).hash(state);
+        (inline_code_text, inline_code_ring.map(|(c, w)| (c, f32_bits(w)))).hash(state);
         [inline_code_scale, inline_code_weight, inline_code_pad, code_block_pad[0], code_block_pad[1], list_indent, list_gap, strong_weight, table_min_column]
             .map(f32_bits)
             .hash(state);

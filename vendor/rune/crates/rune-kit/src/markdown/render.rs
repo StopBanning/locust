@@ -222,10 +222,12 @@ impl Renderer {
             match st {
                 Style::Code => {
                     let link_base = in_link.and_then(|l| l.size).unwrap_or(base);
-                    sp.mono = true;
-                    sp.weight = Some(s.inline_code_weight);
-                    sp.size = Some(link_base * s.inline_code_scale);
+                    let own = s.inline_code_span_drawn(a, b, link_base);
+                    (sp.mono, sp.weight, sp.size) = (own.mono, own.weight, own.size);
                     sp.underline = no_line;
+                    if in_link.is_none() {
+                        sp.color = own.color;
+                    }
                     if in_link.is_none_or(|l| l.bg.is_none()) {
                         sp = sp.bg(s.code_bg, s.inline_code_pad);
                     }
@@ -282,6 +284,17 @@ impl Renderer {
         for &(a, b, st) in &inl.spans {
             if matches!(st, Style::Strike) {
                 e = e.strike(a, b, None);
+            }
+        }
+        // The ring goes on the chips `spans` draws: not on code in a link with a chip of its own.
+        if let Some((c, w)) = self.s.inline_code_ring {
+            let link_chip = |a: usize, b: usize| {
+                inl.links.iter().any(|&(la, lb, _)| la <= a && b <= lb && self.link_span(la, lb, inl).bg.is_some())
+            };
+            for &(a, b, st) in &inl.spans {
+                if matches!(st, Style::Code) && !link_chip(a, b) {
+                    e = e.span_ring(a, b, c, w);
+                }
             }
         }
         e = e.text_highlights(self.text_highlights_for(&inl.text, map));
