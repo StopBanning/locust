@@ -3994,6 +3994,10 @@ mod plan_carry_on;
 #[path = "claude_run_env_tests.rs"]
 mod claude_run_env;
 
+#[cfg(test)]
+#[path = "claude_plan_mode_tests.rs"]
+mod claude_plan_mode;
+
 #[path = "nobody_tests.rs"]
 mod nobody;
 #[path = "todo_setting_tests.rs"]

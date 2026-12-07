@@ -174,6 +174,17 @@ pub fn plan_section() -> String {
     .join("\n")
 }
 
+/// The runtimes Locust starts in their own plan mode, which are told nothing of planning (round 32, Colin's ask 50).
+pub fn runtime_has_own_plan_mode(runtime: &str) -> bool {
+    matches!(runtime, "claude")
+}
+
+/// What a run on `runtime` in `mode` is told about planning, last: `plan_section` for a Plan run, whose sandbox refuses
+/// writes (codex-mission.ts), on a runtime with no plan mode of its own.
+pub fn plan_section_for(runtime: &str, mode: crate::approval::Mode) -> Option<String> {
+    (mode == crate::approval::Mode::Plan && mode.sandbox() == "read-only" && !runtime_has_own_plan_mode(runtime)).then(plan_section)
+}
+
 pub fn todo_section() -> String {
     [
         "KEEP A TODO LIST for this work, using your own todo tool, and keep it current.",

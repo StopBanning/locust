@@ -208,7 +208,10 @@ pub fn print_args(o: &PrintOptions) -> Result<Vec<String>, String> {
         ["--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-mode"]
             .map(String::from),
     );
-    args.push(if auto { "bypassPermissions" } else if ask_each { "default" } else if editing { "acceptEdits" } else { "default" }.into());
+    // Plan is Claude Code's own plan mode (round 32, Colin's ask 50): measured on 2.1.336, `--print --permission-mode
+    // plan` starts in plan. The read-only tool list stays underneath it, so nothing it lists can write.
+    let plan = o.mode == Mode::Plan;
+    args.push(if auto { "bypassPermissions" } else if plan { "plan" } else if ask_each { "default" } else if editing { "acceptEdits" } else { "default" }.into());
     args.push("--tools".into());
     args.push(if editing { EDIT_TOOLS } else { ASK_TOOLS }.into());
     if !auto {
@@ -1152,6 +1155,10 @@ mod a_context_inspection_tests;
 #[cfg(test)]
 #[path = "permission_bridge_argv_tests.rs"]
 mod permission_bridge_argv_tests;
+
+#[cfg(test)]
+#[path = "claude_plan_mode_tests.rs"]
+mod claude_plan_mode_tests;
 
 #[cfg(test)]
 #[path = "connector_allow_rules_tests.rs"]

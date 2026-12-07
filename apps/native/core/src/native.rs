@@ -3514,8 +3514,8 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
         if runtime_name == "opencode" && mode.sandbox() == "read-only" {
             told = format!("{told}\n\n{}", crate::briefing::opencode_read_only_section());
         }
-        if mode == Mode::Plan && mode.sandbox() == "read-only" {
-            told = format!("{told}\n\n{}", crate::briefing::plan_section());
+        if let Some(plan) = crate::briefing::plan_section_for(runtime_name, mode) {
+            told = format!("{told}\n\n{plan}");
         }
         told
     };
