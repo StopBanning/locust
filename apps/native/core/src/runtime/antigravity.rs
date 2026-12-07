@@ -130,12 +130,10 @@ pub fn print_args(
         args.push("--mode".into());
         args.push("accept-edits".into());
     }
-    // Plan is agy's own plan mode (round 32, Colin's ask 50): measured on agy 1.5.25, `--mode (accept-edits, auto,
-    // plan)`. It stays read-only below: its reference folders are added as read-only roots, as Ask's are.
-    if mode == Mode::Plan {
-        args.push("--mode".into());
-        args.push("plan".into());
-    }
+    // Plan sends no `--mode plan` and is told PLAN FIRST instead (briefing::plan_section_for), as in Electron
+    // (commands.ts:1326): on agy 1.5.25 its own plan mode answered in print mode with one sentence and no plan, 2 of 2
+    // runs, where the paragraph gave a full plan (the Locust chat, 7 Dec). Back to agy's plan mode once a live turn
+    // shows it plans in print mode. Plan stays read-only below, as Ask does.
     if sandbox == "full-access" {
         args.push("--dangerously-skip-permissions".into());
     }
@@ -474,3 +472,7 @@ mod agy_waiting_case_tests;
 #[cfg(test)]
 #[path = "antigravity_plan_mode_tests.rs"]
 mod antigravity_plan_mode_tests;
+
+#[cfg(test)]
+#[path = "antigravity_plan_paragraph_tests.rs"]
+mod antigravity_plan_paragraph_tests;
