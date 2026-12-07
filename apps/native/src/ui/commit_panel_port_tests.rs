@@ -140,3 +140,133 @@ fn changes_read_from_another_folder_cannot_be_committed_after_the_teammate_moves
     assert_eq!(rt.state.commit.working, None, "files read from the old folder were committed");
     assert!(!rt.state.commit_job.is_pending());
 }
+
+fn at_width(s: State, width: f32) -> rune::Runtime<State> {
+    let mut rt = rune::Runtime::new(
+        s,
+        |s, _| {
+            let p = Palette::new(true);
+            col().w_full().child(row().child(control(s, &p)))
+                .children(view(s, &p))
+        },
+        (width, 600.0),
+        rune::Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    rt
+}
+
+fn element(rt: &rune::Runtime<State>, key: &str) -> rune::ElementInfo {
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no {key}"))
+}
+
+// case: CommitChanges.tsx:116–136; shell.css:686–698,715–719 — the named trigger shows its active state and closes the form.
+#[test]
+fn the_commit_trigger_has_electrons_open_tone_and_toggles_the_form() {
+    let mut rt = at_width(fixture(), 640.0);
+    let l = crate::look::controls::Look::new(true);
+    let open = element(&rt, "commit-header");
+    assert_eq!((open.rect[3], open.role, open.expanded), (30.0, "button", Some(true)));
+    assert!(open.focusable);
+    assert_eq!(open.help.as_deref(), Some("4 files changed in this folder and not committed"));
+    assert_eq!((open.fill, open.border), (l.c("lime-tint"), l.c("lime-border")));
+    press(&mut rt, "commit-header");
+    assert!(rt.find("commit-form").is_none(), "the Commit trigger did not close its open form");
+    // The paint tracks still show the old tone in the zero-time press frame.
+    rt.pointer_move(639.0, 599.0);
+    for _ in 0..50 { rt.frame(0.02); }
+    let closed = element(&rt, "commit-header");
+    assert_eq!(closed.expanded, Some(false));
+    assert_eq!((closed.fill, closed.border), (l.c("bg-control"), l.c("border-control")));
+}
+
+// case: CommitChanges.tsx:155–170; shell.css:23521–23560 — full path in the hover title, with a bounded file list.
+#[test]
+fn the_commit_preview_exposes_the_ellipsed_path_and_more_scrolls_in_its_own_list() {
+    let mut s = fixture();
+    let long = "src/a-very-long-folder/another-very-long-directory/a-file-with-a-long-name-and-an-extension.rs";
+    if let Some((_, FolderChanges::Changes { files, .. })) = &mut s.commit.changes {
+        files[0].path = long.to_owned();
+        files.extend((0..30).map(|i| folder_commit::ChangedFile {
+            path: format!("src/other-{i}.rs"),
+            status: folder_commit::ChangeStatus::Added,
+        }));
+    }
+    let mut rt = at_width(s, 640.0);
+    let path = element(&rt, "commit-path-0");
+    let card = element(&rt, "commit-form");
+    assert_eq!(path.help.as_deref(), Some(long));
+    assert!(path.rect[0] + path.rect[2] <= card.rect[0] + card.rect[2], "{path:?} extends outside the card");
+    assert_eq!(element(&rt, "commit-status-0").help.as_deref(), Some("modified"));
+    assert!(rt.find("commit-path-6").is_none(), "more than six paths initially shown");
+    press(&mut rt, "commit-more");
+    assert!(rt.state.commit.all_shown, "and N more did not reveal the rest");
+    // Opening the list changes its viewport on the click's first frame, with no size glide.
+    assert_eq!(element(&rt, "commit-files").rect[3], 220.0);
+    assert!(rt.find("commit-more").is_none());
+}
+
+// case: CommitChanges.tsx:189–202; shell.css:710–713,11338–11341,23615–23620 — distinct disabled primary and wrapping actions.
+#[test]
+fn commit_actions_wrap_inside_a_narrow_form_and_disable_with_their_own_opacity() {
+    let mut s = fixture();
+    s.commit.message = TextEdit::new("");
+    let rt = at_width(s, 285.0);
+    let primary = element(&rt, "commit-action-commit");
+    let push = element(&rt, "commit-action-push");
+    let pr = element(&rt, "commit-action-pull-request");
+    let card = element(&rt, "commit-form");
+    assert_eq!((primary.opacity, push.opacity, pr.opacity), (0.38, 0.5, 0.5));
+    assert!(pr.rect[1] > primary.rect[1], "the last button must wrap rather than leave the form");
+    for button in [primary, push, pr] {
+        assert!(button.rect[0] + button.rect[2] <= card.rect[0] + card.rect[2], "{button:?} extends outside the card");
+    }
+}
+
+// case: CommitChanges.tsx:234–260; shell.css:23622–23632 — an after-commit refusal is amber regardless of its wording.
+#[test]
+fn the_failure_after_a_commit_uses_electrons_refusal_ink_not_a_word_prefix() {
+    let mut s = fixture();
+    let refusal = "The pull request service is unavailable.";
+    s.commit.result = Some(CommitResult::Done {
+        sha: "4f2c9a1".into(),
+        branch: "main".into(),
+        files: 4,
+        left_out: Vec::new(),
+        new_branch: None,
+        pushed: None,
+        pull_request_url: None,
+        after: Some(refusal.to_owned()),
+    });
+    let rt = at_width(s, 640.0);
+    let l = crate::look::controls::Look::new(true);
+    let rows = rt.elements();
+    let first = rows.iter().find(|e| e.text.as_deref().is_some_and(|t| t.starts_with("Committed 4 files"))).unwrap();
+    let last = rows.iter().find(|e| e.text.as_deref() == Some(refusal)).unwrap();
+    assert_eq!(first.text_color, Some(l.c("text-secondary")));
+    assert_eq!(last.text_color, Some(l.c("amber-text")));
+}
+
+// case: CommitChanges.tsx:148–153; shell.css:23498–23515 — the smaller branch begins lower on the title's baseline.
+#[test]
+fn the_commit_branch_sits_on_the_title_baseline_not_at_its_top() {
+    let rt = at_width(fixture(), 640.0);
+    let elements = rt.elements();
+    let title = elements.iter().find(|e| e.text.as_deref() == Some("Commit 4 files")).unwrap();
+    let branch = elements.iter().find(|e| e.text.as_deref() == Some("on main")).unwrap();
+    assert!(branch.rect[1] > title.rect[1], "{title:?} and {branch:?} are top-aligned");
+    assert!((branch.rect[0] - (title.rect[0] + title.rect[2]) - 6.0).abs() < 0.1, "title/branch gap");
+}
+
+// case: CommitChanges.tsx:171–177; shell.css:23569–23583 — the smaller Message caption sits on the draft link's baseline.
+#[test]
+fn the_message_label_uses_the_draft_links_baseline() {
+    let rt = at_width(fixture(), 640.0);
+    let elems = rt.elements();
+    let label = elems.iter().find(|e| e.text.as_deref() == Some("Message")).unwrap();
+    let draft = element(&rt, "commit-write-it");
+    let l = crate::look::controls::Look::new(true);
+    assert!(label.rect[1] > draft.rect[1], "the caption and the larger draft link are top-aligned");
+    assert_eq!(label.text_color, Some(l.c("text-muted")));
+    assert_eq!(draft.text_color, Some(l.c("lime-text")));
+}

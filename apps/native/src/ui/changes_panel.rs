@@ -40,9 +40,19 @@ pub(super) enum Walk {
 /// The walk's answer: the folder it was asked in, and the walkthrough or why not.
 pub(super) type WalkAnswer = (PathBuf, Result<locust_core::walkthrough::Walkthrough, String>);
 
+/// App.tsx:11371–11378 supplies walkWith only for a recorded conversation; ChangesPanel.tsx:131
+/// requires read files and no active or displayed walk. Recheck those conditions on the press, too.
+fn walk_target(s: &State) -> Option<(&Teammate, &str)> {
+    let (teammate, conversation) = selected_conversation(s)?;
+    let id = conversation.conversation_id.as_deref()?;
+    (matches!(&s.changes.diff, Some(Ok(diff)) if !diff.files.is_empty())
+        && matches!(s.changes.walk, None | Some(Walk::Failed(_))))
+        .then_some((teammate, id))
+}
+
 /// The conversation on screen's teammate goes through the change shown, read-only, off the window's thread.
 fn walk_through(s: &mut State) {
-    let Some((teammate, _)) = selected_conversation(s) else { return };
+    let Some((teammate, _)) = walk_target(s) else { return };
     let teammate = teammate.clone();
     let items = s.ledger.as_ref().map(|pane| pane.items.as_slice()).unwrap_or(&[]);
     let asks = crate::commit_panel::draft_asks_from(items);
@@ -256,11 +266,16 @@ pub(super) fn line_count_marks(added: usize, removed: usize, p: &Palette) -> El 
     line_count_marks_at(added, removed, p, size, type_::LEADING)
 }
 
+// LineCounts.tsx:17–19 and shell.css:2650–2655. Keep the same marks in the
+// inline diff receipt and in headings, irrespective of the host text style.
+pub(super) fn line_count_ink(p: &Palette, added: bool) -> Color {
+    crate::look::tokens(p.dark).color(if added { "diff-add-mark" } else { "diff-del-mark" })
+}
+
 pub(super) fn line_count_marks_at(added: usize, removed: usize, p: &Palette, size: f32, leading: f32) -> El {
     let style = rune::TextStyle { size, line_height: size * leading, ..type_::SIDEBAR_MONO_CAPTION };
-    let t = crate::look::tokens(p.dark);
-    let added_ink = t.color("diff-add-mark");
-    let removed_ink = t.color("diff-del-mark");
+    let added_ink = line_count_ink(p, true);
+    let removed_ink = line_count_ink(p, false);
     if added > 0 && removed == 0 {
         return text(changes::line_counts(added, 0)).font(style).color(added_ink);
     }
@@ -278,7 +293,7 @@ pub(super) fn line_count_marks_at(added: usize, removed: usize, p: &Palette, siz
     row()
 }
 /// .lc-viewer__action and .lc-viewer__close (shell.css:21167–21193).
-fn viewer_action(p: &Palette, icon: &'static rune::Icon, name: &'static str, active: bool) -> El {
+fn viewer_action(p: &Palette, icon: &'static rune::Icon, name: &'static str, active: bool, icon_size: f32) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     row()
         .key(format!("changes-action-{name}"))
@@ -290,7 +305,7 @@ fn viewer_action(p: &Palette, icon: &'static rune::Icon, name: &'static str, act
         .padding(3.0)
         .radius(crate::look::shape::CHANGES_PANEL_VIEWER_ACTION_CORNER)
         .hover_group().hover(l.c("bg-control"))
-        .child(crate::look::controls::glyph(&l, icon, 13.0, Some(l.c(if active { "text-primary" } else { "text-muted" })))
+        .child(crate::look::controls::glyph(&l, icon, icon_size, Some(l.c(if active { "text-primary" } else { "text-muted" })))
             .group_color(l.c("text-primary")))
 }
 
@@ -300,7 +315,7 @@ fn head(s: &State, p: &Palette) -> El {
     let panel = &s.changes;
     let l = crate::look::controls::Look::new(p.dark);
     let shortcut = if cfg!(target_os = "macos") { "Cmd+Shift+Y" } else { "Ctrl+Shift+Y" };
-    let files = viewer_action(p, &crate::look::icons::COLUMNS, "Show files", panel.files)
+    let files = viewer_action(p, &crate::look::icons::COLUMNS, "Show files", panel.files, 13.0)
         .help(format!("Show the files ({shortcut})"))
         .on_press(|s: &mut State| s.changes.files = !s.changes.files)
         .checked(panel.files)
@@ -313,13 +328,12 @@ fn head(s: &State, p: &Palette) -> El {
     let mut row_ = row()
         .w_full()
         .center_y()
-        // The later .lc-viewer__head (shell.css:21152) wins over .lc-changes__head (7900).
-        .gap(6.0)
-        .px(12.0)
-        .py(8.0)
+        // The later .lc-viewer__head (shell.css:21152–21159) wins over .lc-changes__head (7900).
+        .gap(l.t.px("space-3"))
+        .px(l.t.px("space-5"))
+        .py(l.t.px("space-4"))
         .key("changes-head")
         .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout()
-        .border_layout()
         .child(files)
         .child(text(branch).key("changes-branch").font(type_::BODY.mono()).color(l.c("text-secondary")).shrink().truncate());
     if let Some(Ok(diff)) = &panel.diff
@@ -330,11 +344,13 @@ fn head(s: &State, p: &Palette) -> El {
         row_ = row_.child(line_count_marks_at(a, d, p, l.t.px("text-description"), type_::LEADING));
     }
     // Walk me through it: for the conversation on screen, when there is a change, and no walk shown or under way.
-    if let Some((teammate, _)) = selected_conversation(s)
-        && matches!(&panel.diff, Some(Ok(diff)) if !diff.files.is_empty())
-        && matches!(panel.walk, None | Some(Walk::Failed(_)))
-    {
+    if let Some((teammate, mission)) = walk_target(s) {
         let tip = format!("{} goes through the change as its author would in a review", teammate.name);
+        let mission = mission.to_owned();
+        let folder = panel.folder.clone();
+        let ease = rune::Curve::tween(crate::look::motion::CONTROL_HOVER_SECONDS, rune::Easing::EASE);
+        // .lc-changes__walk, shell.css:8065–8091.
+        let hover_ink = l.c("text-primary");
         row_ = row_.child(rune::spacer()).child(
             row()
                 .gap(6.0)
@@ -343,26 +359,36 @@ fn head(s: &State, p: &Palette) -> El {
                 .px(9.0)
                 .radius(crate::look::shape::CHANGES_PANEL_HEAD_SURFACE)
                 .border(1.0, l.c("border-control"))
-                .hover(l.c("bg-control"))
-                .child(crate::look::controls::glyph(&l, &crate::look::icons::MESSAGE, 12.0, Some(l.c("text-secondary"))))
-                .child(text("Walk me through it").font(type_::BODY).color(l.c("text-secondary")))
+                .border_layout()
+                .hover_group().hover(l.c("bg-control")).hover_motion(ease, ease)
+                .child(crate::look::controls::glyph(&l, &crate::look::icons::MESSAGE, 12.0, Some(l.c("text-secondary")))
+                    .group_color(hover_ink))
+                .child(text("Walk me through it").font(type_::BODY).color(l.c("text-secondary")).group_color(hover_ink))
                 .key("changes-walk")
                 .role("button")
                 .label("Walk me through it")
-                .description(tip)
-                .on_press(walk_through),
+                .help(tip)
+                .focusable(true)
+                .focus_ring(2.0, 1.0, l.c("text-secondary"))
+                .on_press(move |s: &mut State| {
+                    if crate::pages::is(s, crate::pages::Page::Changes) && s.changes.folder == folder
+                        && walk_target(s).is_some_and(|(_, id)| id == mission)
+                    {
+                        walk_through(s);
+                    }
+                }),
         );
     } else {
         row_ = row_.child(rune::spacer());
     }
     row_
         .child(
-            viewer_action(p, &crate::look::icons::DOTS, "More", false)
+            viewer_action(p, &crate::look::icons::DOTS, "More", false, 13.0)
                 .on_press(|s: &mut State| s.changes.menu = !s.changes.menu)
                 .key("changes-more"),
         )
         .child(
-            viewer_action(p, &crate::look::icons::CLOSE, "Close", false)
+            viewer_action(p, &crate::look::icons::CLOSE, "Close", false, 13.0)
                 .on_press(|s: &mut State| {
                     if crate::pages::is(s, crate::pages::Page::Changes) {
                         crate::pages::show(s, crate::pages::Page::Conversation);
@@ -652,14 +678,15 @@ fn changed_files(panel: &Panel, diff: &changes::Folder, p: &Palette) -> El {
     let mut files = col().w(190.0).h_full().min_h(0.0)
         .key("changes-side")
         .label("Changed files")
-        .border_sides([0.0, 1.0, 0.0, 0.0], l.c("border-hairline"))
-        .child(col().w_full().grow(1.0).min_h(0.0).py(4.0).key("changes-tree")
+        .border_sides([0.0, 1.0, 0.0, 0.0], l.c("border-hairline")).border_layout()
+        .child(col().w_full().grow(1.0).min_h(0.0).py(l.t.px("space-2")).key("changes-tree")
             .scroll(ScrollSpec { stick_bottom: false }).children(rows));
     if !diff.commits.is_empty() {
         let commit_row = |words: String, sha: String, meta: Option<String>| {
             let active = diff.showing == sha;
             let mut commit = col().w_full().gap(1.0).py(5.0).px(10.0).role("button")
                 .label(words.clone()).key(format!("changes-commit-{sha}"))
+                .focusable(true).focus_ring(2.0, 1.0, l.c("focus-ring"))
                 .fill(if active { l.c("bg-control") } else { Color::TRANSPARENT })
                 .hover(l.c(if active { "bg-control" } else { "hover-surface" }))
                 .child(text(words).font(type_::BODY)
@@ -669,7 +696,7 @@ fn changed_files(panel: &Panel, diff: &changes::Folder, p: &Palette) -> El {
             }
             commit.on_press(move |s: &mut State| refresh(s, (sha != "all").then_some(sha.as_str())))
         };
-        let mut commits = col().w_full().pb(4.0).key("changes-commits")
+        let mut commits = col().w_full().pb(l.t.px("space-2")).key("changes-commits")
             .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline"))
             .child(row().w_full().py(6.0).px(10.0)
                 .child(text("Commits").font(type_::BODY).color(l.c("text-muted")))
@@ -694,6 +721,36 @@ fn changed_files(panel: &Panel, diff: &changes::Folder, p: &Palette) -> El {
 fn changes_note(words: impl Into<String>, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     text(words.into()).font(type_::BODY).color(l.c("text-muted")).padding(l.t.px("space-5")).wrap()
+}
+
+/// The same card owns the reading, refusal and summary. ChangesPanel.tsx:216–233 / shell.css:8093–8126.
+fn walkthrough_box(walk: &Walk, teammate: &str, p: &Palette) -> El {
+    let l = crate::look::controls::Look::new(p.dark);
+    let mut card = col().w_full().gap(6.0).px(14.0).py(12.0)
+        .radius(l.t.px("radius-card")).border(1.0, l.c("border-card")).border_layout()
+        .fill(l.c("bg-raised")).key("changes-walkthrough").role("status").label("Walkthrough");
+    let said = |words: String| {
+        text(words).key("changes-walk-said").font(type_::BODY).color(l.c("text-muted")).wrap()
+    };
+    match walk {
+        Walk::Asking => card = card.child(said(format!("{teammate} is walking through the change…"))),
+        Walk::Failed(why) => card = card.child(said(why.clone())),
+        Walk::Shown(walk) => {
+            // The later group-label rule wins over .lc-changes__walkwho's mono
+            // capitals (shell.css:25929,25946–25953).
+            let label = type_::GROUP_LABEL.lh(type_::LABEL.line_height);
+            let close = viewer_action(p, &crate::look::icons::CLOSE, "Close the walkthrough", false, 12.0)
+                .on_press(|s: &mut State| s.changes.walk = None)
+                .key("changes-walk-close");
+            card = card.child(row().w_full().center_y().gap(8.0)
+                .child(text(format!("{teammate}’s walkthrough")).font(label)
+                    .key("changes-walk-who").color(l.c("text-secondary")))
+                .child(rune::spacer()).child(close))
+                .child(text(walk.summary.clone()).key("changes-walk-summary")
+                    .font(type_::REPLY_LIST).color(l.c("text-primary")).pretty_lines());
+        }
+    }
+    col().w_full().padding(12.0).child(card)
 }
 
 pub(super) fn view(s: &State, p: &Palette) -> El {
@@ -780,49 +837,8 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                 side = Some(changed_files(panel, diff, p));
             }
             let teammate = selected_conversation(s).map_or_else(|| "Your teammate".to_owned(), |(t, _)| t.name.clone());
-            match &panel.walk {
-                None => {}
-                Some(Walk::Asking) => {
-                    body = body.child(text(format!("{teammate} is walking through the change\u{2026}")).color(p.muted).wrap().key("changes-walkthrough").role("status"));
-                }
-                Some(Walk::Failed(why)) => {
-                    body = body.child(text(why.clone()).color(p.muted).wrap().key("changes-walkthrough").role("status"));
-                }
-                Some(Walk::Shown(walk)) => {
-                    let l = crate::look::controls::Look::new(p.dark);
-                    body = body.child(
-                        col().w_full().padding(12.0).child(col()
-                            .w_full()
-                            .gap(6.0)
-                            .px(14.0)
-                            .py(12.0)
-                            .radius(l.t.px("radius-card"))
-                            .border(1.0, l.c("border-card"))
-                            .border_layout()
-                            .fill(l.c("bg-raised"))
-                            .key("changes-walkthrough")
-                            .role("status")
-                            .label("Walkthrough")
-                            .child(
-                                row()
-                                    .w_full()
-                                    .center_y()
-                                    .child(text(format!("{teammate}\u{2019}s walkthrough"))
-                                        .font(rune::TextStyle { size: crate::look::type_::CHANGES_PREVIEW_CODE_BADGE_PX, ..type_::LABEL.mono() }.tracking(crate::look::type_::CHANGES_PREVIEW_CODE_BADGE_PX * 0.14))
-                                        .text_case(rune::TextCase::Uppercase).color(l.c("text-muted")))
-                                    .child(rune::spacer())
-                                    .child(
-                                        crate::look::controls::head_icon(&crate::look::icons::CLOSE, "Close the walkthrough", "Close the walkthrough")
-                                            .control_size(rune_kit::ControlSize::Small)
-                                            .on_press(|s: &mut State| s.changes.walk = None)
-                                            .build(l.k)
-                                            .key("changes-walk-close"),
-                                    ),
-                            )
-                            .child(text(walk.summary.clone()).font(type_::REPLY_LIST).color(l.c("text-primary")).wrap()),
-                        ),
-                    );
-                }
+            if let Some(walk) = &panel.walk {
+                body = body.child(walkthrough_box(walk, &teammate, p));
             }
             let shown = match &panel.walk {
                 Some(Walk::Shown(walk)) => Some(walk),
@@ -855,6 +871,9 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                         text(folder.to_owned()).font(rune::TextStyle { size: crate::look::type_::CHANGES_FOLDER_PATH_PX, line_height: crate::look::type_::CHANGES_FOLDER_PATH_PX * type_::LEADING, ..type_::LABEL.mono() }).color(l.c("text-muted")).shrink().truncate(),
                     );
                 }
+                let path = f.path.clone();
+                let folder_at_draw = panel.folder.clone();
+                let showing_at_draw = diff.showing.clone();
                 let file_head = file_head
                     .child(rune::spacer())
                     .child(line_count_marks_at(a, d, p, 11.0, type_::LEADING))
@@ -862,29 +881,40 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                     .expanded(open)
                     .role("button")
                     .label(format!("{} · {}", f.path, f.status))
+                    .focusable(true)
+                    .focus_ring(2.0, 1.0, l.c("focus-ring"))
                     .on_press(move |s: &mut State| {
+                        if !crate::pages::is(s, crate::pages::Page::Changes) || s.changes.folder != folder_at_draw
+                            || !matches!(&s.changes.diff, Some(Ok(d))
+                                if d.showing == showing_at_draw && d.files.get(i).is_some_and(|f| f.path == path))
+                        {
+                            return;
+                        }
                         if !s.changes.folded.remove(&i) {
                             s.changes.folded.insert(i);
                         }
                     });
-                let mut file = col().w_full().child(file_head);
+                let mut file = col().w_full().key(format!("changes-section-{i}")).child(file_head);
                 if position > 0 {
-                    file = file.border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline"));
+                    file = file.border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout();
                 }
                 // Walked through: its place in the reading and its note, with what to check there.
                 if let Some(walk) = shown
                     && let Some((order, note)) = locust_core::walkthrough::note_on(walk, &f.path)
                 {
                     let l = crate::look::controls::Look::new(p.dark);
+                    // .lc-changes__whytext p (shell.css:8153–8166): 1.5 leading and pretty wrapping.
+                    let why_style = type_::BODY.lh(type_::BODY.size * 1.5);
                     let mut words = col().gap(4.0).shrink().child(
-                        text(note.why.clone()).font(type_::BODY).color(l.c("text-secondary")).wrap(),
+                        text(note.why.clone()).key(format!("changes-why-text-{i}"))
+                            .font(why_style).color(l.c("text-secondary")).pretty_lines(),
                     );
                     if let Some(check) = &note.check {
                         words = words.child(
                             row()
                                 .gap(6.0)
-                                .child(text("Check").font(rune::TextStyle { weight: 500.0, ..type_::BODY }).color(l.c("amber-text")))
-                                .child(text(check.clone()).font(type_::BODY).color(l.c("text-muted")).wrap().shrink()),
+                                .child(text("Check").font(rune::TextStyle { weight: 500.0, ..why_style }).color(l.c("amber-text")))
+                                .child(text(check.clone()).font(why_style).color(l.c("text-muted")).pretty_lines().shrink()),
                         );
                     }
                     file = file.child(
@@ -897,7 +927,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                             .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
                             .key(format!("changes-why-{i}"))
                             .child(
-                                row().w(18.0).h(18.0).center().radius(crate::look::shape::CHANGES_PANEL_CHANGES_ORDER).fill(l.c("bg-control"))
+                                row().w(18.0).h(18.0).mt(1.0).center().radius(crate::look::shape::CHANGES_PANEL_CHANGES_ORDER).fill(l.c("bg-control"))
                                     .key(format!("changes-order-{i}"))
                                     .label(format!("Read it {order} of {}", walk.files.len()))
                                     .child(text(order.to_string()).font(rune::TextStyle { size: crate::look::type_::CHANGES_FOLDER_ORDER_PX, line_height: crate::look::type_::CHANGES_FOLDER_ORDER_PX * type_::LEADING, ..type_::LABEL.mono() }).color(l.c("text-secondary"))),
@@ -1257,3 +1287,7 @@ mod document_change_port_tests;
 #[cfg(test)]
 #[path = "changes_tree_file_ported_tests.rs"]
 mod changes_tree_file_ported_tests;
+
+#[cfg(test)]
+#[path = "changes_panel_redraw_tests.rs"]
+mod redraw_tests;
