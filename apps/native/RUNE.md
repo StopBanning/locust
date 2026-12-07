@@ -68,6 +68,7 @@ too (`cargo tree -i rune` shows one `rune`). The copy is in two commits, so the 
 Run Rune's tests in the copy with `cargo test -p rune --lib system_material` from `vendor/rune` (its own workspace).
 
 **Later changes to the copy** (each in its own commit, with its tests; `git log -- vendor/rune` lists them):
+- `LoopSpec::shifted_cycle` shares an eased keyframe curve between opacity and a vertical shift in points, with optional delay and a still pose under reduced motion. Jump to Bottom uses it for Electron's bobbing dots. Tested by `tests/rune_shifted_cycle.rs`.
 - Consent that a focus loss withdraws can opt into `El::on_focus_change_before_next_input`. It delivers that
   focus notification before another queued input is sent, without moving other controls' focus notifications.
   Your account uses it; `tests/rune_focus_before_next_input.rs` covers two presses in one frame.
@@ -154,6 +155,13 @@ Run Rune's tests in the copy with `cargo test -p rune --lib system_material` fro
 
 - A Settings receipt can now draw sentence case without changing its source text or accessible name. The Own copies
   tag uses it; `tests/rune_text_sentence_case.rs` checks both the rendered measure and the authored words.
+
+- rune-kit Markdown, reply type (7 Dec, Big Brother rows 43 and 46): `MarkdownStyle::inline_code_text` and
+  `inline_code_ring` give inline code its own ink and a border inside its chip (an `El::span_ring` per code span, as
+  `.lc-code--inline`'s `border: 1px solid` draws); `inline_code_span_drawn` and `inline_code_ring_drawn` read them back,
+  and the renderer draws code through the first, so a test can hold both to shell.css. `list_bullet_dot` draws a
+  bulleted list's marker as a round dot of a given size and lift above the item's baseline, as Chromium paints
+  `list-style: disc`, instead of the font's • glyph. All opt-in; held by `src/ui/reply_type_tests.rs`.
 
 The two notes below were written for the first
 two; the later ones are additive in the same way.

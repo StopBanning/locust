@@ -682,10 +682,13 @@ impl<S: 'static> Runtime<S> {
             }
         }
         for (id, track) in &self.loops {
-            if let Some([x, y]) = track.offset(self.scene.store().node_time(*id), self.reduced_motion)
-                && let Some(n) = self.node_index.get(id).map(|&i| &self.nodes[i])
-            {
-                let offset = rune_motion::Vec2::new(x * n.local.w, y * n.local.h);
+            let offset = track.shift_y_at(self.scene.store().node_time(*id), self.reduced_motion).map(|y| rune_motion::Vec2::new(0.0, y))
+                .or_else(|| {
+                    let [x, y] = track.offset(self.scene.store().node_time(*id), self.reduced_motion)?;
+                    let n = self.node_index.get(id).map(|&i| &self.nodes[i])?;
+                    Some(rune_motion::Vec2::new(x * n.local.w, y * n.local.h))
+                });
+            if let Some(offset) = offset {
                 if self.scene.get(*id, prop::OFFSET) != Some(offset) {
                     self.scene.set(*id, prop::OFFSET, offset);
                 }
