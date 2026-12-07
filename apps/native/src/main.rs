@@ -807,6 +807,8 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     } else {
                         f64::INFINITY
                     };
+                    // Just read: the record is first checked for changes on disk a second from now.
+                    s.ledger_disk_check_at = now + 1.0;
                     pane.worker = Some(worker);
                     pane.snapshot = snapshot;
                     pane.cold_tip = Some((pane.snapshot.tip.clone(), cold));
@@ -971,6 +973,18 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 }
             } else if pane.worker.is_some() {
                 tx.wake_after(Duration::from_secs_f64((pane.due - now).max(0.0)));
+            }
+        } else if now >= s.ledger_disk_check_at
+            && let Some(worker) = pane.worker.as_ref()
+        {
+            // A finished conversation is read again when its record changes on disk, as Electron's ledger reader
+            // re-reads a watched file: a relayed turn that started and ended between two polls, or a relay note
+            // written after the last run let go, would otherwise never reach the open thread (CI 6 Dec 2026,
+            // relay_stops_at_hop_cap: the pane still showed only the first share). A stat of its files, once a second.
+            s.ledger_disk_check_at = now + 1.0;
+            if worker.changed_on_disk() {
+                pane.due = now;
+                tx.wake_after(Duration::ZERO);
             }
         }
     }
@@ -4019,6 +4033,8 @@ pub(crate) const SCENES: &[(&str, fn(&mut State))] = &[
     ("thread-decision", thread_decision_scene),
     ("thread-decision-light", thread_decision_light_scene),
     ("thread-attachment", thread_attachment_scene),
+    ("thread-end", thread_end_scene),
+    ("thread-folder", thread_folder_scene),
     ("context-menu", context_menu_scene),
     ("context-menu-light", context_menu_light_scene),
     ("context-menu-compact", context_menu_compact_scene),
@@ -4127,6 +4143,7 @@ pub(crate) const SCENES: &[(&str, fn(&mut State))] = &[
     ("org-beside", org_beside_scene),
     ("org-beside-light", org_beside_light_scene),
     ("home", home_panel::home_scene),
+    ("home-cover", home_cover_scene),
     ("home-reference", home_panel::home_reference_scene),
     ("rail-flyout", rail::flyout_scene),
     ("rail-flyout-light", rail::flyout_light_scene),

@@ -153,9 +153,9 @@ pub(super) fn control(s: &State, p: &Palette) -> Option<El> {
         return None;
     }
     let l = crate::look::controls::Look::new(p.dark);
-    // App.tsx:10431-10450 at 3f8b2e0b2: aria-label="More actions", title="More actions", 15px dots glyph in .lc-headicon.
+    // App.tsx:10431-10453 at 3f8b2e0b2: aria-label="More actions", title="More actions", 15px dots glyph in .lc-headicon.
     Some(
-        header_icon_button(&l, "thread-header-more", &crate::look::icons::DOTS, "More actions".into(), "More actions for this conversation".into())
+        header_icon_button(&l, "thread-header-more", &crate::look::icons::DOTS, "More actions".into(), "More actions".into())
             .on_press(|s: &mut State| {
                 let r = s.header_menu_at;
                 let target = latest_turn(s).unwrap_or_default();
