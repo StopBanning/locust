@@ -79,7 +79,7 @@ pub fn button(l: &Look, label: &str, tone: Tone, disabled: bool) -> El {
 
 /// The colour that, drawn over `under`, shows `want`: Rune's hover paints over the fill, where CSS's `:hover` replaces
 /// the background. Exact when the two share their hue and differ in alpha, as the switch's off and off-hover tracks do.
-fn over_to(under: Color, want: Color) -> Color {
+pub(crate) fn over_to(under: Color, want: Color) -> Color {
     if under.a >= 1.0 || want.a <= under.a {
         return want;
     }
@@ -379,10 +379,20 @@ pub(crate) fn composer_footer_ink(l: &Look, hovered: bool) -> Color {
     l.c(if hovered { "text-secondary" } else { "text-muted" })
 }
 
+// The wash fades in and out with the row's hover (M2) and takes the press over it (M1), as `look::press` gives every
+// quiet control; Electron changes the ink at once (`.lc-control` has no transition), so the ink keeps reading `hovered`.
+// The wash is a layer under the words, not the row's own hover colour: a row with a hover or press colour is framed and
+// set on whole pixels (rune `pixel_snap::frames`), which moved its words and marks a fraction of a pixel at rest and
+// changed the locked pictures. The press colour goes on only while the row is hovered, when the old hover fill framed it.
+// Its colours (that press colour, and the ink) land at once, as `.lc-control` changes them with no transition: a press
+// just after the pointer arrives shows its whole wash, and nothing springs on after the hover is in.
 fn composer_footer_row(l: &Look, lead: Option<El>, gap: f32, hovered: bool) -> El {
-    row().min_h(26.0).py(2.0).px(6.0).gap(gap).center_y().radius(crate::look::shape::CONTROLS_COMPOSER_FOOTER_ROW_CORNER)
-        .fill(if hovered { l.c("chip-bg-hover") } else { Color::TRANSPARENT })
-        .children(lead)
+    let wash = l.c("chip-bg-hover");
+    let corner = crate::look::shape::CONTROLS_COMPOSER_FOOTER_ROW_CORNER;
+    let under = row().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(corner).fill(wash).group_opacity(0.0, 1.0).a11y_hidden();
+    let e = row().min_h(26.0).py(2.0).px(6.0).gap(gap).center_y().radius(corner).hover_group().motion(rune::Spring::NONE).child(under).children(lead);
+    let e = super::press::hover_fade(e, super::press::Fade::COMPOSER_CHIP);
+    if hovered { super::press::pressed_wash(l, e, wash) } else { super::press::let_go(e) }
 }
 
 fn composer_footer_chevron(l: &Look) -> El {
@@ -502,7 +512,7 @@ pub fn send_circle(l: &Look, state: SendState, label: &str) -> El {
         // shell.css:8862-8865 dims the button as a whole, not MetalFx's opaque parent.
         e = e.opacity(0.40);
     } else {
-        e = e.press_scale(0.96);
+        e = super::press::pressed_scale(e, super::motion::SEND_PRESS_SCALE);
     }
     focusable(l, e.child(inner), label, state == SendState::Idle)
 }

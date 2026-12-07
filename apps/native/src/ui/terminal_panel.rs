@@ -202,7 +202,12 @@ pub(super) fn toggle(s: &State, p: &Palette) -> El {
     }
     match refusal {
         Some(_) => e.opacity(0.4).focusable(false),
-        None => e.hover(l.c("hover-surface")).hover_group().cursor(rune::Cursor::Pointer).focusable(true).on_press(toggle_open),
+        None => {
+            let e = e.hover(l.c("hover-surface")).hover_group().cursor(rune::Cursor::Pointer).focusable(true).on_press(toggle_open);
+            // M1 and M2: the header icons' shared press and fade (look::press).
+            let e = crate::look::press::hover_fade(e, crate::look::press::Fade::HEAD_ICON);
+            crate::look::press::pressed_wash(&l, e, l.c("hover-surface"))
+        }
     }
 }
 /// The toggle's press, and Ctrl+` from anywhere in the window (App.tsx `toggleTerminal`): nothing while the

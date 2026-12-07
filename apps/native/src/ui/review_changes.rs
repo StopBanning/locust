@@ -79,7 +79,7 @@ pub(super) fn control(s: &State, p: &Palette) -> Option<El> {
     if open {
         icon = icon.state(rune_kit::State::Pressed);
     }
-    Some(icon.build(l.k).key("review-changes-open"))
+    Some(crate::look::press::head_icon(&l, icon).key("review-changes-open"))
 }
 
 fn toggle(s: &mut State, target: &(String, String, PathBuf)) {

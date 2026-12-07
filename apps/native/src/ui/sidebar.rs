@@ -679,7 +679,8 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
     let row_key = compare.map_or_else(|| format!("recent-{id}"), |compare| format!("sidebar-compare-{}", compare.compare_id));
     let open_from_key = enter_on_conversation_button(open.clone());
     let actions_from_key = show_actions.clone();
-    let title = title
+    // M1: the row takes the press, so its wash goes on the title, over the row's own hover (look::press).
+    let title = crate::look::press::pressed_wash(&l, title, l.c("hover-surface"))
         .key(open_key)
         .role("button")
         .label(item.title.clone())
@@ -701,8 +702,8 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
     let actions =
         crate::look::controls::head_icon(&crate::look::icons::DOTS, &format!("Actions for {}", item.title), ROW_MENU_HOVER)
             .control_size(rune_kit::ControlSize::Small)
-            .on_press_tx(show_actions.clone())
-            .build(l.k)
+            .on_press_tx(show_actions.clone());
+    let actions = crate::look::press::head_icon(&l, actions)
             .on_key(enter_on_conversation_button(show_actions))
             .tab_index(-1)
             .key(format!("org-menu-open-{id}"))
@@ -716,7 +717,6 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
         .fill(if picked { l.c("bg-selected") } else { crate::window_glass::sidebar_row_ground(s, p) })
         .hover(l.c("hover-surface"))
         .hover_group_focus_within()
-        .hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
         .help(hover)
         .child(title)
         .child(actions)
@@ -731,7 +731,8 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
     if s.org_menu_id.as_deref() == Some(item.mission_id.as_str()) {
         row_el = row_el.child(org_menu(s, p, &item.mission_id));
     }
-    row_el
+    // M2: the wash, and the `⋯` and the age riding on its track, fade as `.lc-conv`'s background does.
+    crate::look::press::hover_fade(row_el, crate::look::press::Fade::CONVERSATION_ROW)
 }
 
 // HTML buttons take Enter as well as Space. A local key handler also keeps the
@@ -2938,6 +2939,10 @@ mod sidebar_head_agent_tests;
 #[cfg(test)]
 #[path = "sidebar_row_actions_tests.rs"]
 mod sidebar_row_actions_tests;
+
+#[cfg(test)]
+#[path = "pressed_and_faded_window_tests.rs"]
+mod pressed_and_faded_window_tests;
 
 #[cfg(test)]
 #[path = "sidebar_first_send_refresh_tests.rs"]
