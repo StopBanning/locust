@@ -1699,6 +1699,71 @@ fn state_pill(l: &crate::look::controls::Look, st: &locust_core::home_team_state
     pill.child(text(st.word.clone()).font(type_::STATE_PILL).color(ink).truncate().label(st.spoken.clone()))
 }
 
+/// AwayList.tsx:58-92 and shell.css:7171-7264: each row has its own dot, a flexible
+/// title/said column, and a right-aligned, nonwrapping timestamp column.
+fn away_entry(l: &crate::look::controls::Look, key: &str, dot: &str, title: &str, said: Option<&str>, who: Option<&str>, when: String) -> El {
+    const DOT: f32 = 8.0; // Electron shell.css:7206–7210, including the 50% radius.
+    let description = said.map_or_else(|| title.to_owned(), |said| format!("{title}\n{said}"));
+    // shell.css:7234–7239 at the referee: the two text lines truncate independently.
+    let mut words = col().key(format!("away-words-{key}")).grow(1.0).shrink().min_w(0.0).gap(2.0)
+        .child(text(title.to_owned()).key(format!("away-title-{key}")).font(type_::AWAY_WAITING).color(l.c("text-primary")).truncate());
+    if let Some(said) = said {
+        words = words.child(text(said.to_owned()).key(format!("away-said-{key}")).font(type_::BODY).color(l.c("text-secondary")).truncate());
+    }
+    let mut meta = row().center_y().gap(l.t.px("space-3"));
+    if let Some(who) = who {
+        meta = meta.child(text(who.to_owned()).key(format!("away-who-{key}")).font(type_::AWAY_LINE).color(l.c("text-primary")));
+    }
+    let meta = meta.child(text(when).key(format!("away-when-{key}")).font(type_::AWAY_LINE).color(l.c("text-muted")));
+    // shell.css:7180–7223: 8px circular mark (radius 4); 6px block padding; a selected-surface hover / keyboard focus wash.
+    row().w_full().min_w(0.0).center_y().gap(l.t.px("space-3")).py(6.0).px(l.t.px("space-2"))
+        .radius(l.t.px("radius-control")).hover(l.c("bg-selected")).hover_group_focus()
+        .focusable(true).role("button").help(description)
+        .child(row().key(format!("away-dot-{key}")).size(DOT, DOT).radius(DOT * 0.5).fill(l.c(dot)).a11y_hidden())
+        .child(words).child(meta)
+}
+
+fn away_rows(s: &State, summary: &AwaySummary, l: &crate::look::controls::Look, now_ms: i64) -> El {
+    // shell.css:7171–7178: rows are separated by 2px, not the card's outer gap.
+    let mut list = col().key("home-away-list").w_full().gap(2.0);
+    let run_row = |item: &away::AwayItem, kind: &str, dot: &str| -> El {
+        let mission_id = item.mission_id.clone();
+        let when = away::when_label(&item.at, now_ms);
+        let who = item.owner_id.as_deref().and_then(|id| s.teammates.iter().find(|mate| mate.id == id)).map(|mate| mate.name.as_str());
+        let said = s.home.away_said.get(&mission_id).map(String::as_str);
+        away_entry(l, &mission_id, dot, &item.title, said, who, format!("{kind} {when}"))
+            .key(format!("away-row-{mission_id}"))
+            .on_press(move |s: &mut State| {
+                s.opening_conversation = Some(mission_id.clone());
+                if crate::pages::is(s, crate::pages::Page::Home) {
+                    crate::pages::show(s, crate::pages::Page::Conversation);
+                }
+            })
+    };
+    for item in summary.failed.iter().take(AWAY_SHOWN) {
+        list = list.child(run_row(item, "failed", "red"));
+    }
+    for item in summary.missed.iter().take(AWAY_SHOWN) {
+        let when = away::when_label(&item.due_at, now_ms);
+        let key = format!("{}-{}", item.routine_id, item.due_at);
+        list = list.child(
+            away_entry(l, &key, "amber", &item.name, None, None, format!("missed, due {when}"))
+                .key(format!("away-missed-{key}"))
+                .help(format!("{}: due {when}, Locust was closed", item.name))
+                .on_press(|s: &mut State| {
+                    crate::routines_panel::open(s);
+                    if crate::pages::is(s, crate::pages::Page::Home) {
+                        crate::pages::show(s, crate::pages::Page::Conversation);
+                    }
+                }),
+        );
+    }
+    for item in summary.ran.iter().take(AWAY_SHOWN) {
+        list = list.child(run_row(item, "finished", "green"));
+    }
+    list
+}
+
 pub(super) fn home_view(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     // Home's spacing: normal, or tight when even the smallest cover does not fit (FirstLaunch.tsx `homeIsShort`).
@@ -1783,93 +1848,44 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
             // AwayList.tsx:111 `<Icon name="clock" size={13} />` before the words, in the heading's own colour.
             .child(crate::look::controls::glyph(&l, &crate::look::icons::CLOCK, 13.0, Some(heading_ink)).key("home-away-clock"))
             .child(text(away::HEADING.to_owned()).font(type_::GROUP_LABEL).color(heading_ink));
-        body = body.child(
-            col()
-                .key("home-away")
-                .w_full()
-                .gap(l.t.px("space-2"))
-                .py(l.t.px("space-3"))
-                .px(l.t.px("space-4"))
-                .border(1.0, l.c("border-hairline"))
-                .border_layout()
-                .radius(l.t.px("radius-card"))
-                .fill(l.c("bg-raised"))
-                .child(
-                    row()
-                        .w_full()
-                        .min_w(0.0)
-                        .center_y()
-                        .gap(l.t.px("space-3"))
-                        .child(heading)
-                        // `.lc-away__line.lc-mono` (7151): mono at `--lc-text-mono-label`, muted, one line with an ellipsis.
-                        .child(text(line).key("home-away-line").font(type_::AWAY_LINE).color(l.c("text-muted")).truncate().grow(1.0).shrink().min_w(0.0))
-                        // AwayList.tsx:113 `lc-ghostbutton lc-away__seen`.
-                        .child(crate::look::controls::ghost_button(&l, away::GOT_IT).key("home-away-seen").on_press(|s: &mut State| mark_away_seen(s))),
-                )
-                .child({
-                    let mut list = col().w_full().gap(4.0);
-                    if let Some(blurb) = away::waiting_blurb(counts.waiting) {
-                        // `.lc-away__waiting` (7165): `--lc-text-body` in `--lc-text-primary`.
-                        list = list.child(text(blurb).key("home-away-waiting").font(type_::AWAY_WAITING).color(l.c("text-primary")).wrap());
-                    }
-                    // AwayList: failed first, then the routine slots missed, then what ran, six of each at most.
-                    let now_ms = chrono::Utc::now().timestamp_millis();
-                    let run_row = |list: El, item: &away::AwayItem, kind: &str| -> El {
-                        let mission_id = item.mission_id.clone();
-                        let when = away::when_label(&item.at, now_ms);
-                        // Who ran it, by the name the team knows them by, before when it ended.
-                        let who = item.owner_id.as_deref().and_then(|id| s.teammates.iter().find(|mate| mate.id == id)).map(|mate| mate.name.as_str());
-                        let line = match who {
-                            Some(who) => format!("{} · {who} · {kind} {when}", item.title),
-                            None => format!("{} · {kind} {when}", item.title),
-                        };
-                        // Under the title, what the run came to: what it did, or why it failed (AwayList).
-                        let mut entry = col()
-                            .w_full()
-                            .gap(2.0)
-                            .key(format!("away-row-{mission_id}"))
-                            .child(text(line).font(type_::LABEL).color(p.secondary).wrap());
-                        if let Some(said) = s.home.away_said.get(&item.mission_id) {
-                            entry = entry.child(text(said.clone()).key(format!("away-said-{mission_id}")).font(type_::LABEL).color(p.muted).wrap());
-                        }
-                        list.child(entry.on_press(move |s: &mut State| {
-                            s.opening_conversation = Some(mission_id.clone());
-                            if crate::pages::is(s, crate::pages::Page::Home) {
-                                crate::pages::show(s, crate::pages::Page::Conversation);
-                            }
-                        }))
-                    };
-                    for item in summary.failed.iter().take(AWAY_SHOWN) {
-                        list = run_row(list, item, "failed");
-                    }
-                    for item in summary.missed.iter().take(AWAY_SHOWN) {
-                        // A missed slot names its routine and when it was due; it opens Routines.
-                        list = list.child(
-                            text(format!("{} · missed, due {}", item.name, away::when_label(&item.due_at, now_ms)))
-                                .key(format!("away-missed-{}-{}", item.routine_id, item.due_at))
-                                .font(type_::LABEL)
-                                .color(p.secondary)
-                                .wrap()
-                                .help(format!("{}: due {}, Locust was closed", item.name, away::when_label(&item.due_at, now_ms)))
-                                .on_press(|s: &mut State| {
-                                    crate::routines_panel::open(s);
-                                    if crate::pages::is(s, crate::pages::Page::Home) {
-                                        crate::pages::show(s, crate::pages::Page::Conversation);
-                                    }
-                                }),
-                        );
-                    }
-                    for item in summary.ran.iter().take(AWAY_SHOWN) {
-                        list = run_row(list, item, "finished");
-                    }
-                    let shown = summary.failed.len().min(AWAY_SHOWN) + summary.missed.len().min(AWAY_SHOWN) + summary.ran.len().min(AWAY_SHOWN);
-                    let more = summary.failed.len() + summary.missed.len() + summary.ran.len() - shown;
-                    if more > 0 {
-                        list = list.child(text(format!("and {more} more in the sidebar")).key("away-more").font(type_::LABEL.mono()).color(p.muted));
-                    }
-                    list
-                }),
-        );
+        let mut card = col()
+            .key("home-away")
+            .w_full()
+            .gap(l.t.px("space-2"))
+            .py(l.t.px("space-3"))
+            .px(l.t.px("space-4"))
+            .border(1.0, l.c("border-hairline"))
+            .border_layout()
+            .radius(l.t.px("radius-card"))
+            .fill(l.c("bg-raised"))
+            .child(
+                row()
+                    .w_full()
+                    .min_w(0.0)
+                    .center_y()
+                    .gap(l.t.px("space-3"))
+                    .child(heading)
+                    // shell.css:7151 .lc-away__line: one muted mono line with ellipsis.
+                    .child(text(line).key("home-away-line").font(type_::AWAY_LINE).color(l.c("text-muted")).truncate().grow(1.0).shrink().min_w(0.0))
+                    // AwayList.tsx:102 .lc-ghostbutton lc-away__seen.
+                    .child(crate::look::controls::ghost_button(&l, away::GOT_IT).key("home-away-seen").on_press(|s: &mut State| mark_away_seen(s))),
+            );
+        // AwayList.tsx:106-112: waiting, the optional list, and the optional overflow are siblings.
+        if let Some(blurb) = away::waiting_blurb(counts.waiting) {
+            card = card.child(text(blurb).key("home-away-waiting").font(type_::AWAY_WAITING).color(l.c("text-primary")).wrap());
+        }
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let rows = away_rows(s, summary, &l, now_ms);
+        let shown = summary.failed.len().min(AWAY_SHOWN) + summary.missed.len().min(AWAY_SHOWN) + summary.ran.len().min(AWAY_SHOWN);
+        if shown > 0 {
+            card = card.child(rows);
+        }
+        let more = summary.failed.len() + summary.missed.len() + summary.ran.len() - shown;
+        if more > 0 {
+            // shell.css:7266-7270: the note uses the same mono-label voice as the count.
+            card = card.child(text(format!("and {more} more in the sidebar")).key("away-more").font(type_::AWAY_LINE).color(l.c("text-muted")));
+        }
+        body = body.child(card);
     }
 
     // Team / templates

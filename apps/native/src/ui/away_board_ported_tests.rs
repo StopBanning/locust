@@ -261,3 +261,64 @@ fn under_the_pointer_a_board_card_lifts_only_its_edge() {
     assert_eq!(lit_ground, rest_ground, "the ground stays bg-raised under the pointer");
     assert!(same(lit.fill, rest.fill));
 }
+
+// case: AwayList.tsx:63–85 and shell.css:7171–7264 — a coloured mark, title/said and a right-hand time for each row.
+#[test]
+fn away_rows_keep_their_dots_words_and_times_in_three_columns() {
+    let mut rt = home_with(summary(1), |s| {
+        s.home.away_said.insert("m3".into(), "A nightly check stopped.".into());
+    });
+    let l = Look::new(true);
+    let gap = px(&l, &decl(".lc-away__row", "gap"));
+    let missed = "rt_2-2026-10-04T07:00:00.000Z";
+    for (id, key, kind, expected_title, prefix) in [
+        ("m3", "away-row-m3", "failed", "Run the nightly tests", "failed "),
+        (missed, "away-missed-rt_2-2026-10-04T07:00:00.000Z", "missed", "Morning digest", "missed, due "),
+        ("m1", "away-row-m1", "ran", "Tidy the build folder", "finished "),
+    ] {
+        let row = info(&rt, key);
+        let dot = info(&rt, &format!("away-dot-{id}"));
+        let title = info(&rt, &format!("away-title-{id}"));
+        let when = info(&rt, &format!("away-when-{id}"));
+        let size = px(&l, &decl(".lc-away__mark", "width"));
+        assert!(near(dot.rect[2], size) && near(dot.rect[3], size) && near(dot.radius, size / 2.0));
+        assert!(same(dot.fill, l.c(token(&decl(&format!(".lc-away__mark--{kind}"), "background")))));
+        assert_eq!(title.text.as_deref(), Some(expected_title));
+        assert!(when.text.as_deref().unwrap().starts_with(prefix));
+        assert!(near(title.rect[0], dot.rect[0] + dot.rect[2] + gap), "{dot:?} is left of {title:?}");
+        assert!(near(when.rect[0] + when.rect[2], row.rect[0] + row.rect[2] - l.t.px("space-2")), "{when:?} at right of {row:?}");
+        assert!(same(when.text_color.unwrap(), l.c(token(&decl(".lc-away__when", "color")))));
+    }
+    let title = info(&rt, "away-title-m3");
+    let said = info(&rt, "away-said-m3");
+    assert!(near(title.rect[0], said.rect[0]) && near(said.rect[1] - title.rect[1] - title.rect[3], px(&l, &decl(".lc-away__text", "gap"))));
+    assert!(same(said.text_color.unwrap(), l.c(token(&decl(".lc-away__said", "color")))));
+    // AwayList.tsx:63: the same wide row is the button that opens the recorded run.
+    let (x, y) = rt.find("away-row-m3").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    assert_eq!(rt.state.opening_conversation.as_deref(), Some("m3"));
+}
+
+// case: shell.css:7196–7200 — just the pointed-to row takes the selected ground.
+#[test]
+fn away_row_hover_paints_selected_without_leaving_a_frame_loop() {
+    let l = Look::new(true);
+    let mut rt = Runtime::new(State::default(), |s, _| {
+        away_rows(s, &summary(0), &Look::new(true), 1_791_104_400_000)
+    }, (800.0, 400.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let target = info(&rt, "away-row-m3");
+    assert!(target.fill.a < 0.01);
+    let (x, y) = rt.find("away-row-m3").unwrap();
+    rt.pointer_move(x, y);
+    for _ in 0..20 { rt.frame(0.05); }
+    let hover = rule(".lc-away__row:hover,\n.lc-away__row:focus-visible");
+    let ground = hover.split_once("background:").unwrap().1.split(';').next().unwrap().trim();
+    let lit = info(&rt, "away-row-m3");
+    assert!(same(lit.fill, l.c(token(ground))));
+    assert_eq!(lit.rect, target.rect);
+    assert!(info(&rt, "away-row-m1").fill.a < 0.01);
+    assert!(!rt.frame(0.016), "the hover is at rest");
+}
