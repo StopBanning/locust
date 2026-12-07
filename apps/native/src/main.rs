@@ -3380,6 +3380,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         return look::gallery::view(s.appearance.unwrap_or_else(|| cx.system_dark()));
     }
     let p = Palette::new(s.appearance.unwrap_or_else(|| cx.system_dark()));
+    // Every `.help` tooltip in Electron's drawn tooltip's look, fading in (look/tooltip.rs).
+    cx.help_look(look::tooltip::look(p.dark));
     // The rail at 1199 points or less unless the person chose (layout.ts resolveLayout).
     // Read only which side of the line the window is on, so resizing re-runs this only when it crosses it.
     let width = match s.layout_pref.as_str() {
