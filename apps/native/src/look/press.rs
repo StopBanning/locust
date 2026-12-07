@@ -18,7 +18,7 @@ use rune::{Color, Curve, Easing, El};
 const PRESSED_WASH: &str = "lime-tint-strong";
 
 /// `--lc-ease` (tokens.css:588), the curve every transition here runs on.
-fn ease(seconds: f32) -> Curve {
+pub(crate) fn ease(seconds: f32) -> Curve {
     Curve::tween(seconds, Easing::EASE)
 }
 
@@ -76,7 +76,8 @@ pub(crate) fn let_go(e: El) -> El {
     e.press_motion(ease(motion::PRESS_RELEASE_SECONDS))
 }
 
-/// A header icon from `controls::head_icon` or `head_toggle`, built with its fade and its press.
+/// An icon button from `controls::head_icon`, built with its fade and its press. The conversation header's own icons
+/// are `controls::head_glyph`.
 pub(crate) fn head_icon(l: &Look, button: rune_kit::IconButton) -> El {
     let hover = l.k.c.hover;
     pressed_wash(l, hover_fade(button.build(l.k), Fade::HEAD_ICON), hover)

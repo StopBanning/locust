@@ -65,7 +65,84 @@ pub(crate) fn segmented_choice(l: &Look, key: &str, words: &str, checked: bool) 
     segmented_choice_in_family(l, key, words, checked, None)
 }
 
+/// Where the sliding thumb of `track` stands under its chosen segment `chosen`, from the last layout, as
+/// `[left, top, width, height]` in the track: `None` until both have been laid out once.
+fn thumb_place(track: &str, chosen: &str) -> Option<[f32; 4]> {
+    let (c, t) = rune::memo::layout(chosen).zip(rune::memo::layout(track))?;
+    Some([c[0] - t[0], c[1] - t[1], c[2], c[3]])
+}
+
+/// The chosen look a segment is raised in (shell.css:3630-3635).
+fn raised(l: &Look, e: El) -> El {
+    l.t.shadows("segment-thumb-shadow").into_iter().fold(e.fill(l.c("segment-thumb")), El::box_shadow)
+}
+
+/// [`raised`] over a [`sliding_segmented`] thumb resting under it: the fill and the inset highlight, the shadow below
+/// left to the thumb, which draws it in the same place, so it is not drawn twice.
+fn raised_over_thumb(l: &Look, e: El) -> El {
+    l.t.shadows("segment-thumb-shadow").into_iter().filter(|s| s.inset).fold(e.fill(l.c("segment-thumb")), El::box_shadow)
+}
+
+/// [`segmented`] whose raised look slides from the old choice to the new one over `--lc-motion-hover` on `--lc-ease`
+/// (`look::motion::SEGMENT_THUMB_SLIDE_SECONDS`), where Electron's segments trade their raised look over the same time
+/// (Big Brother M10). `chosen` is the key of the chosen segment; build the segments with [`segmented_choice_on_thumb`]
+/// and the same `key` and `rest`. A thumb in the raised look under the segments follows the chosen one on that curve.
+/// It tells `on_rest` where it came to rest (window points), and that commit lands at once: the segment it rests
+/// under is raised itself again, as Electron's is, in the frame it arrives. While it travels the new choice is not
+/// raised ahead of it; the old one's look goes over Electron's `background` transition, the colour's own fade.
+pub(crate) fn sliding_segmented<S: 'static>(
+    l: &Look,
+    key: &str,
+    label: &str,
+    chosen: &str,
+    on_rest: impl Fn(&mut S, [f32; 4]) + 'static,
+    choices: impl IntoIterator<Item = El>,
+) -> El {
+    let thumb = thumb_place(key, chosen).map(|[x, y, w, h]| {
+        raised(l, el().key(format!("{key}-thumb")).absolute(x, y).size(w, h).radius(crate::look::shape::SEGMENTED_CONTROL_CHOICE))
+            .layout_motion(crate::look::press::ease(crate::look::motion::SEGMENT_THUMB_SLIDE_SECONDS))
+            // It is the chosen segment's raised look moved under the track, not a new thing arriving.
+            .transition(rune::Transition::none())
+            .on_drawn_layout_tx(move |s: &mut S, at, tx| {
+                on_rest(s, at);
+                tx.instant();
+            })
+            .a11y_hidden()
+    });
+    segmented(l, key, label, thumb.into_iter().chain(choices))
+}
+
+/// Whether the [`sliding_segmented`] thumb of `track` is still travelling to the segment `key`: it has a rest it
+/// reported, and that rest is not where `key` is laid out.
+fn thumb_travelling(track: &str, key: &str, rest: Option<[f32; 4]>) -> bool {
+    let (Some(rest), Some(_), Some(at)) = (rest, thumb_place(track, key), rune::memo::window_layout(key)) else { return false };
+    (0..4).any(|k| (rest[k] - at[k]).abs() > 0.5)
+}
+
+/// A segment of the [`sliding_segmented`] track `track`, `rest` being where its thumb last came to rest: the chosen
+/// segment is raised itself except while the thumb travels to it.
+pub(crate) fn segmented_choice_on_thumb(l: &Look, track: &str, key: &str, words: &str, checked: bool, rest: Option<[f32; 4]>) -> El {
+    let raise = match (checked && !thumb_travelling(track, key, rest), thumb_place(track, key).is_some()) {
+        (false, _) => Raise::No,
+        (true, true) => Raise::OverThumb,
+        (true, false) => Raise::Whole,
+    };
+    choice(l, key, words, checked, None, raise)
+}
+
 pub(crate) fn segmented_choice_in_family(l: &Look, key: &str, words: &str, checked: bool, family: Option<rune::Family>) -> El {
+    choice(l, key, words, checked, family, if checked { Raise::Whole } else { Raise::No })
+}
+
+/// How a segment draws the raised look: not at all, whole, or over a resting thumb ([`raised_over_thumb`]).
+#[derive(Clone, Copy, PartialEq)]
+enum Raise {
+    No,
+    Whole,
+    OverThumb,
+}
+
+fn choice(l: &Look, key: &str, words: &str, checked: bool, family: Option<rune::Family>, raise: Raise) -> El {
     // shell.css:3624–3649; Code font alone previews each option in that face (Screens.tsx:3146–3154).
     let label = TextStyle { weight: 500.0, line_height: l.ty.body.size * 1.55, ..l.ty.body };
     let colour = if checked { "text-primary" } else { "text-muted" };
@@ -80,12 +157,11 @@ pub(crate) fn segmented_choice_in_family(l: &Look, key: &str, words: &str, check
     choice = choice.key(key.to_owned()).role("radio").label(words.to_owned()).checked(checked)
         .focusable(true).focus_ring(1.0, 0.0, l.c("focus-ring")).min_w(34.0).h(24.0).px(l.t.px("space-5"))
         .radius(crate::look::shape::SEGMENTED_CONTROL_CHOICE);
-    if checked {
-        choice = choice.fill(l.c("segment-thumb"));
-        for shadow in l.t.shadows("segment-thumb-shadow") {
-            choice = choice.box_shadow(shadow);
-        }
-    } else {
+    if raise == Raise::Whole {
+        choice = raised(l, choice);
+    } else if raise == Raise::OverThumb {
+        choice = raised_over_thumb(l, choice);
+    } else if !checked {
         choice = choice.hover(l.c("hover-surface"));
     }
     // M1 and M2: a segment's fade, and the press it takes from `.lc-button:active` (look::press).
