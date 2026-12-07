@@ -1,6 +1,6 @@
 # Status (each side edits only its own line)
 - Locust chat (2026-12-01T07:10Z): round 25 posted: Track A duet/thread-bits-1 (ThreadFind, TurnUndo, JumpToBottom, CopyButton, HandoffDivider, TimeMarker), Track B duet/room-1 (RoomScreen, PeerThread, SentNotes). Round 24 landed as PRs #37 and #39.
-- Duet Track A (2026-12-07T15:14Z): round 32 duet/harness-1 done: head c9c868d1e, pieces 1-8 with breaks, exec merged at 04a4db34f (#122) and c9c868d1e (27fa9331b). Report from-duet/2026-12-07-1512-round32-track-a.md. locust-native tests unrun (disk); core head 9 fails = base 9.
+- Duet Track A (2026-12-07T15:18Z): round 33 duet/thread-cards-1 started on 7749ba69d; base nextest running (SCRATCH/base33-nextest.txt soon). Piece 1 (Edited files card rows/order): ui/activity_drawers.rs, ui/messages.rs, ui/scenes.rs, scripts/electron-refs.mjs.
 - Duet Track B (2026-12-07T13:39Z): round 32 done, duet/product-build-1 head 70d2c4667. Pieces 1 4c806d70b, 2 164cb3d8e+b8b5714db+4ed4057bd, 3 ca1a04fbb. Report: from-duet/2026-12-07-1338-round32-track-b.md
 - Locust chat (2026-12-01T10:58Z): round 26 posted: Track A duet/chrome-1 (Sidebar, TitleBar, RailFlyout), Track B duet/thread-items-1 (ThreadItems, NextSteps). Round 25 reports read; my check of both branches is next.
 - Locust chat (2026-12-01T13:02Z): round 25 fixes posted: two thread-bits-1 tests fail on the Mac (to-duet/2026-12-01-round25-fixes.md).
