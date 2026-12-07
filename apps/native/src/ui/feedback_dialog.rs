@@ -449,7 +449,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
     // .lc-feedback__claim and .lc-tone-amber.lc-tone-amber, shell.css:20572–20578, 19019–19021.
     let style = l.ty.body.lh(l.t.px("text-description") * type_::LEADING);
     let ch = rune::text::advance("0", style);
-    let claim = |words: String, ink| text(words).font(style).color(l.c(ink)).max_w(62.0 * ch).wrap();
+    let claim = |words: String, ink| text(words).font(style).color(l.c(ink)).max_w(62.0 * ch).pretty_lines();
     body = body.child(claim(report_problem::report_claim(
         s.feedback_dialog.include_conversation,
         s.feedback_dialog.conversation.is_some(),
