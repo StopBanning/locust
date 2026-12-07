@@ -197,6 +197,7 @@ pub(super) fn command_palette_on(s: &State, p: &Palette, platform: &str) -> El {
                 list = list.child(
                     text(action.group.clone())
                         .key(format!("palette-group-{}", action.group))
+                        // shell.css:13330–13335 sets the mono-caption size, not the font family.
                         .font(face(l.t.px("text-mono-caption"), 600.0))
                         .color(l.c("text-muted"))
                         .w_full()
@@ -218,6 +219,8 @@ pub(super) fn command_palette_on(s: &State, p: &Palette, platform: &str) -> El {
                 .radius(l.t.px("radius-button"))
                 .role("button")
                 .label(label.clone())
+                .focusable(true)
+                .focus_ring(2.0, 2.0, l.c("focus-ring")) // tokens.css:1007–1015
                 .child(text(label).key(format!("palette-label-{id}")).font(face(l.t.px("text-body"), 400.0)).color(l.c("text-primary")).grow(1.0).truncate());
             if let Some(hint) = &action.hint {
                 // CommandPalette.tsx:167-169: a chord is keycaps (a Mac's marks only on a Mac), anything else the muted
@@ -250,6 +253,7 @@ pub(super) fn command_palette_on(s: &State, p: &Palette, platform: &str) -> El {
         .role("button")
         .label("Close palette")
         .focusable(true)
+        .focus_ring(2.0, 2.0, l.c("focus-ring")) // tokens.css:1007–1015
         .child(crate::look::controls::glyph(&l, &crate::look::icons::CLOSE, 14.0, Some(l.c("text-muted"))).group_color(l.c("text-primary")))
         .on_press(|s: &mut State| s.palette_open = false);
     let mut palette = col()
@@ -257,6 +261,7 @@ pub(super) fn command_palette_on(s: &State, p: &Palette, platform: &str) -> El {
         .role("dialog")
         .label("Command palette")
         .w(620.0)
+        .max_w_frac(1.0) // .lc-palette max-width, shell.css:13276–13278; scrim supplies the 32px clearance.
         .radius(crate::look::shape::COMMAND_PALETTE_ON_COMMAND_PALETTE)
         .clip_rounded(crate::look::shape::COMMAND_PALETTE_ON_COMMAND_PALETTE)
         .fill(l.c("bg-raised-2"))
@@ -339,6 +344,7 @@ pub(super) fn palette_scrim(p: &Palette) -> El {
         .backdrop_blur(l.t.px("scrim-blur"))
         .items_center()
         .justify_start()
+        .px(l.t.px("space-8") / 2.0) // shell.css:13278; tokens.css:580
         .pt(120.0 - bar)
 }
 

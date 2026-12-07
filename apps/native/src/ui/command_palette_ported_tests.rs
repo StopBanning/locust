@@ -394,3 +394,70 @@ fn a_conversation_is_found_by_its_words_and_teammate_not_by_its_id() {
     assert!(found("wren"), "by its teammate");
     assert!(!found("zq7"), "not by its id, which Electron never searches");
 }
+
+// case: shell.css:13268–13278 and tokens.css:580 — the palette keeps its outer
+// clearance without narrowing the 620px surface when the window is wide enough.
+#[test]
+fn the_palette_caps_its_width_without_losing_its_side_clearance() {
+    for dark in [true, false] {
+        let l = Look::new(dark);
+        let clearance = decl(".lc-palette", "max-width")
+            .strip_prefix("calc(100% - ").unwrap().strip_suffix(')').unwrap();
+        let wide = length(&l, decl(".lc-palette", "width"));
+        for width in [640.0_f32, 900.0] {
+            let mut rt = Runtime::new(palette_state(actions()), crate::view, (width, 800.0), Env::new(dark, 1.0));
+            for _ in 0..12 {
+                rt.frame(0.05);
+            }
+            let [x, y, w, _] = info(&rt, "command-palette").rect;
+            assert!(near(w, wide.min(width - length(&l, clearance))), "{width}pt window: palette at {x} and {w} wide");
+            assert!(near(x + w / 2.0, width / 2.0), "still centered across the window");
+            assert!(near(y, 120.0), "the width cap does not move the top");
+        }
+    }
+}
+
+// case: CommandPalette.tsx:129–145,155–170 and tokens.css:1007–1015 — the Close
+// and action buttons are keyboard-focusable; Space on the row runs that action.
+#[test]
+fn tab_moves_from_search_to_close_then_reaches_the_action_buttons() {
+    for dark in [true, false] {
+        let mut rt = Runtime::new(palette_state(actions()), crate::view, (900.0, 800.0), Env::new(dark, 1.0));
+        rt.set_full_keyboard_access(true);
+        for _ in 0..10 {
+            rt.frame(0.05);
+        }
+        assert!(info(&rt, "palette-query").focused, "the search is initially focused");
+        for k in ["palette-close", "palette-back", "palette-keyboard"] {
+            rt.key(rune::Key::Tab.into());
+            rt.frame(0.05);
+            let button = info(&rt, k);
+            assert!(button.focused && button.focus_visible, "{k} has keyboard-visible focus");
+        }
+        rt.key(rune::Key::Text(" ".into()).into());
+        for _ in 0..10 {
+            rt.frame(0.05);
+        }
+        assert!(!rt.state.palette_open, "the selected button closed the palette");
+        assert!(rt.find("keyboard-sheet").is_some(), "Space ran the actual shortcut action");
+    }
+}
+
+// case: CommandPalette.tsx:82–97 — Escape works after focus leaves the input.
+#[test]
+fn escape_closes_after_the_palette_close_button_takes_focus() {
+    let mut rt = Runtime::new(palette_state(actions()), crate::view, (900.0, 800.0), Env::new(true, 1.0));
+    rt.set_full_keyboard_access(true);
+    for _ in 0..10 {
+        rt.frame(0.05);
+    }
+    rt.key(rune::Key::Tab.into());
+    rt.frame(0.05);
+    assert!(info(&rt, "palette-close").focused);
+    rt.key(rune::Key::Escape.into());
+    for _ in 0..10 {
+        rt.frame(0.05);
+    }
+    assert!(!rt.state.palette_open);
+    assert!(!has(&rt, "command-palette"));
+}
