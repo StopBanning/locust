@@ -303,6 +303,18 @@ fn away_rows_keep_their_dots_words_and_times_in_three_columns() {
     assert_eq!(rt.state.opening_conversation.as_deref(), Some("m3"));
 }
 
+// case: AwayList.tsx:77–78 — a missed routine's row is the button that opens Routines (onOpenRoutines), not a run.
+#[test]
+fn a_missed_routines_row_opens_routines() {
+    let mut rt = home_with(summary(1), |_| {});
+    let (x, y) = rt.find("away-missed-rt_2-2026-10-04T07:00:00.000Z").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Routines), "the press opened Routines");
+    assert_eq!(rt.state.opening_conversation, None, "a missed slot has no run to open");
+}
+
 // case: shell.css:7196–7200 — just the pointed-to row takes the selected ground.
 #[test]
 fn away_row_hover_paints_selected_without_leaving_a_frame_loop() {
