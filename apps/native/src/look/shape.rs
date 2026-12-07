@@ -365,3 +365,12 @@ pub(crate) const BUDDY_GLASS_PANEL_CORNER: f32 = 18.0;
 pub(crate) const BUDDY_STATE_DOT: f32 = 8.0;
 pub(crate) const BUDDY_SETUP_ROW_CORNER: f32 = 8.0;
 pub(crate) const BUDDY_PLAIN_BUTTON_CORNER: f32 = 8.0;
+
+/// CompareBenchmark run pills: Electron shell.css:14844–14856 at 3f8b2e0b2.
+pub const BENCHMARK_RUN_PILL: f32 = 999.0;
+
+// shell.css:15110–15115: the fixed comparison feet clip the sideways-moving tracks.
+pub(crate) const COMPARE_FEET_CLIP: f32 = 0.0;
+
+/// A scorecard vote dot is a disc (Electron shell.css:14650–14655).
+pub(crate) const COMPARE_VOTE_DOT: f32 = 3.0;

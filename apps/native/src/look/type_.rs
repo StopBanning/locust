@@ -443,3 +443,17 @@ pub const BUDDY_PILL_NAME: TextStyle = TextStyle::new(14.0, 600.0);
 pub const BUDDY_PILL_OPEN: TextStyle = TextStyle::new(13.0, 600.0);
 pub const BUDDY_ASK_MONO: TextStyle = TextStyle::new(12.5, 450.0).mono();
 pub const BUDDY_ROW_NAME: TextStyle = TextStyle::new(13.0, 600.0);
+
+/// Compare's mono record label: shell.css:14524–14530 and tokens.css:566 at Electron 3f8b2e0b2.
+pub const COMPARE_RECORD_LABEL: TextStyle = TextStyle::new(10.5, 400.0).mono().lh(10.5 * LEADING).tracking(10.5 * 0.06);
+/// Benchmark's state alongside a run: shell.css:14864–14866 and tokens.css:565.
+pub const BENCHMARK_RUN_STATE: TextStyle = SIDEBAR_MONO_CAPTION.lh(11.5 * LEADING);
+
+/// Benchmark invitation: description at line-height 1.5 (Electron shell.css:14733–14738).
+pub const BENCHMARK_LEAD: TextStyle = BODY.lh(13.0 * 1.5);
+
+/// The reason below a judge's verdict (Electron shell.css:14686–14692).
+pub const COMPARE_VERDICT_WHY: TextStyle = LABEL.lh(12.0 * 1.4);
+
+/// The kept status at the comparison's foot (shell.css:15149–15155; tokens.css:565,570).
+pub const COMPARE_KEPT_NOTE: TextStyle = SIDEBAR_MONO_CAPTION.lh(11.5 * LEADING);

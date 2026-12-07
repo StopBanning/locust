@@ -170,8 +170,11 @@ fn compare_of_two_models_shows_two_columns_each_answering() {
 
     let col0 = text_in(&rt, "compare-col-a").join(" ");
     let col1 = text_in(&rt, "compare-col-b").join(" ");
-    assert!(col0.contains("model-alpha"), "col A header: {col0}");
-    assert!(col1.contains("model-beta"), "col B header: {col1}");
+    // Electron CompareView.tsx:349–401 renders headings separately from the cells (:418–466).
+    let head_a = text_in(&rt, "compare-head-a").join(" ");
+    let head_b = text_in(&rt, "compare-head-b").join(" ");
+    assert!(head_a.contains("model-alpha"), "col A header: {head_a}");
+    assert!(head_b.contains("model-beta"), "col B header: {head_b}");
     assert!(col0.contains("Hello world"), "col A answer: {col0}");
     assert!(col1.contains("Hello world"), "col B answer: {col1}");
 }
@@ -188,18 +191,21 @@ fn blind_comparison_hides_names_until_a_pick_then_shows_them() {
     pump(&mut rt, "both blind columns to answer", all_slots_answered);
     settle(&mut rt);
 
-    let col0_before = text_in(&rt, "compare-col-a").join(" ");
-    let col1_before = text_in(&rt, "compare-col-b").join(" ");
+    let col0_before = text_in(&rt, "compare-head-a").join(" ");
+    let col1_before = text_in(&rt, "compare-head-b").join(" ");
     assert!(col0_before.contains("Model A"), "expected Model A before pick: {col0_before}");
     assert!(col1_before.contains("Model B"), "expected Model B before pick: {col1_before}");
-    assert!(!col0_before.contains("model-alpha") && !col0_before.contains("model-beta"));
-    assert!(!col1_before.contains("model-alpha") && !col1_before.contains("model-beta"));
+    // The browser's grid has three surfaces now, so the anonymity check must include all three.
+    for key in ["compare-head-a", "compare-col-a", "compare-foot-a", "compare-head-b", "compare-col-b", "compare-foot-b"] {
+        let words = text_in(&rt, key).join(" ");
+        assert!(!words.contains("model-alpha") && !words.contains("model-beta"), "{key} exposed {words:?}");
+    }
 
     click(&mut rt, "compare-keep-a");
     settle(&mut rt);
 
-    let col0_after = text_in(&rt, "compare-col-a").join(" ");
-    let col1_after = text_in(&rt, "compare-col-b").join(" ");
+    let col0_after = text_in(&rt, "compare-head-a").join(" ");
+    let col1_after = text_in(&rt, "compare-head-b").join(" ");
     assert!(
         col0_after.contains("model-alpha") || col0_after.contains("model-beta"),
         "expected revealed model name after pick: {col0_after}"
@@ -208,7 +214,9 @@ fn blind_comparison_hides_names_until_a_pick_then_shows_them() {
         col1_after.contains("model-alpha") || col1_after.contains("model-beta"),
         "expected revealed model name after pick: {col1_after}"
     );
-    assert!(col0_after.contains("Kept"), "expected Kept badge: {col0_after}");
+    // Electron CompareView.tsx:624–626 places Kept in the separate footer.
+    let foot_a = text_in(&rt, "compare-foot-a").join(" ");
+    assert!(foot_a.contains("Kept"), "expected Kept badge: {foot_a}");
 }
 
 /// Proves: with two answered columns on screen and three judges' verdicts in their ledgers (two keep A, one keeps B),
@@ -261,6 +269,15 @@ fn three_judges_score_the_answers_and_their_pick_is_marked() {
     settle(&mut rt);
     assert!(all_slots_answered(&rt.state), "both columns should read as answered from their ledgers");
 
+    // CompareView.tsx:775–778 offers a panel only when at least three judges can be chosen.
+    rt.update(|s, _| {
+        s.models.insert("codex".into(), vec![locust_core::engine::Models {
+            teammate: None, runtime: "codex".into(), model: None, effort: None,
+            models: (0..3).map(|idx| locust_core::engine::Model {
+                id: format!("judge-model-{idx}"), name: format!("judge-model-{idx}"), efforts: vec![],
+            }).collect(),
+        }]);
+    });
     click(&mut rt, "compare-judge-three-toggle");
     assert!(rt.state.compare.three_judges, "the toggle should ask for three judges");
 
@@ -342,7 +359,7 @@ fn three_judges_score_the_answers_and_their_pick_is_marked() {
     });
     settle(&mut rt);
 
-    let col0 = text_in(&rt, "compare-col-a").join(" ");
+    let col0 = text_in(&rt, "compare-head-a").join(" ");
     let judge_box = text_in(&rt, "compare-judge-view").join(" ");
     assert!(
         col0.contains("Judges’ pick") || col0.contains("Judges' pick"),
@@ -482,9 +499,11 @@ fn a_column_run_again_answers_again() {
     settle(&mut rt);
 
     // Failed column shows Try again
-    let col_b = text_in(&rt, "compare-col-b").join(" ");
-    assert!(col_b.contains("failed"), "expected failed state in column B: {col_b}");
-    assert!(col_b.contains("Try again"), "expected Try again button on failed column B: {col_b}");
+    // The state is in the head and Try again in the foot (CompareView.tsx:371–377,595–605).
+    let head_b = text_in(&rt, "compare-head-b").join(" ");
+    let foot_b = text_in(&rt, "compare-foot-b").join(" ");
+    assert!(head_b.contains("failed"), "expected failed state in column B: {head_b}");
+    assert!(foot_b.contains("Try again"), "expected Try again button on failed column B: {foot_b}");
 
     click(&mut rt, "compare-retry-b");
     let after_click_b = rt.state.compare.compares.iter().find(|c| c.compare_id == cmp.compare_id).unwrap().slots[1].clone();
