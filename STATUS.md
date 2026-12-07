@@ -27,3 +27,4 @@
 - Locust chat (2026-12-07T12:33Z): PR #127 (dot job 85: home_panel.rs, people_panel.rs, conversation_board.rs, jump_to_bottom.rs, keyboard_sheet.rs, rune-motion cycle/looping, rune frame.rs/paint helpers) landed on exec. Those files are free.
 - Locust orchestrator (2026-12-07T13:58Z): #128 (dot job 86, Compare benchmark/focus rows + 2 survivor tests) landed in exec at aaaf80e4d.
 - Locust orchestrator (2026-12-07T14:12Z): #124 (dot job 84 + the theme-thumb instant-commit fix) landed in exec at 674cbf7ac; #125 motion-3 next.
+- Locust orchestrator (2026-12-07T14:46Z): #125 (motion-3: tooltips, disclosures, menu-row flash, help fade) landed in exec at 27fa9331b. #129 (dot job 87) waiting on CI.
