@@ -43,6 +43,8 @@ pub(super) struct Panel {
     pub settings: workspace_settings::WorkspaceSettings,
     code_font_refresh: bool,
     pub theme: ThemeChoice,
+    /// Where the theme segment's sliding thumb last came to rest, in window points (`components::sliding_segmented`).
+    pub theme_thumb_rest: Option<[f32; 4]>,
     pub look: LookChoice,
     pub glass_ground: GlassGround,
     pub liquid_offered: bool,
@@ -1437,20 +1439,37 @@ fn appearance_line(l: &crate::look::controls::Look, key: &str, first: bool, word
         .child(components::setting_row(&format!("{key}-row"), words, control)))
 }
 
+/// The theme's segmented track.
+const THEME_TRACK: &str = "settings-theme-choice";
+
 fn theme_row(s: &State, l: &crate::look::controls::Look) -> El {
     let theme = s.settings_panel.theme;
+    let rest = s.settings_panel.theme_thumb_rest;
     let words = components::line_words(l, THEME_HEADING, &workspace_settings::theme_lede(theme, Some(l.k.dark)));
     let choices = [
         (ThemeChoice::Dark, "settings-theme-dark"),
         (ThemeChoice::Light, "settings-theme-light"),
         (ThemeChoice::System, "settings-theme-system"),
     ].into_iter().map(|(option, key)| {
-        components::segmented_choice(l, key, option.label(), option == theme)
+        components::segmented_choice_on_thumb(l, THEME_TRACK, key, option.label(), option == theme, rest)
             .on_press(move |s: &mut State| {
                 if appearance_row_active(s, THEME_HEADING) { set_theme(s, option); }
             })
     });
-    let control = components::segmented(l, "settings-theme-choice", "Which theme Locust is drawn in", choices);
+    // M10: the thumb slides to the new choice while the window crossfades to the new theme.
+    let chosen = match theme {
+        ThemeChoice::Dark => "settings-theme-dark",
+        ThemeChoice::Light => "settings-theme-light",
+        ThemeChoice::System => "settings-theme-system",
+    };
+    let control = components::sliding_segmented(
+        l,
+        THEME_TRACK,
+        "Which theme Locust is drawn in",
+        chosen,
+        |s: &mut State, at| s.settings_panel.theme_thumb_rest = Some(at),
+        choices,
+    );
     components::setting_row("settings-theme-row", words, control).mb(14.0)
 }
 
@@ -2955,6 +2974,10 @@ mod code_font_tests;
 #[cfg(test)]
 #[path = "settings_theme_port_tests.rs"]
 mod settings_theme_port_tests;
+
+#[cfg(test)]
+#[path = "the_theme_thumb_slides_tests.rs"]
+mod the_theme_thumb_slides_tests;
 
 #[cfg(test)]
 #[path = "settings_appearance_port_tests.rs"]

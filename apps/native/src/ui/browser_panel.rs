@@ -51,23 +51,31 @@ pub(super) fn toggle(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let refusal = locust_core::org_policy::feature_refusal(Some(&locust_core::org_policy::current()), "browser");
     let open = crate::invariants::lock(&s.browser.host).open && refusal.is_none();
-    let button = crate::look::controls::head_toggle(&crate::look::icons::GLOBE, "Browser", "Browser", open, refusal.as_deref())
-        .on_press(|s: &mut State| {
-            {
-                let mut h = crate::invariants::lock(&s.browser.host);
-                h.open = !h.open;
-            }
-            let need = {
-                let h = crate::invariants::lock(&s.browser.host);
-                h.open && h.tabs.is_empty()
-            };
-            if need {
-                add(s, Profile(None));
-            }
-        });
-    crate::look::press::head_icon(&l, button)
+    let label = match refusal {
+        Some(_) => "Browser, set by your organization".to_owned(),
+        None => "Browser".to_owned(),
+    };
+    let help = refusal.clone().unwrap_or_else(|| "Browser".to_owned());
+    // M3: the header icons' one look, fade and press (look::controls::head_glyph), as the terminal's beside it.
+    let button = crate::look::controls::head_glyph(&l, &crate::look::icons::GLOBE, label, help, open, refusal.is_some())
         .key("browser-toggle")
-        .checked(open)
+        .checked(open);
+    if refusal.is_some() {
+        return button;
+    }
+    button.on_press(|s: &mut State| {
+        {
+            let mut h = crate::invariants::lock(&s.browser.host);
+            h.open = !h.open;
+        }
+        let need = {
+            let h = crate::invariants::lock(&s.browser.host);
+            h.open && h.tabs.is_empty()
+        };
+        if need {
+            add(s, Profile(None));
+        }
+    })
 }
 /// Go, or Enter in the address (BrowserPanel.tsx:169-187): the address as typed, trimmed, in the tab shown; nothing
 /// when it is empty. Only this press sends an address to a site.

@@ -48,15 +48,17 @@ fn header_activity_and_browser_icons_rest_in_muted_ink_and_lift_when_open() {
             rt.frame(0.05);
         }
         let active = rt.elements();
+        // shell.css:15878 at 3f8b2e0b2 is `color: var(--lc-text-primary)`: the primary ink this file's header names (this
+        // asked for the kit's `icon_base`, `--lc-text-control-fg`, before the header icons shared one builder, M3).
         assert_eq!(
             icon_color(&active, "inspector-open"),
-            l.k.c.icon_base,
-            "open Activity lifts to active ink (dark={dark}, shell.css:15878)"
+            l.c("text-primary"),
+            "open Activity lifts to primary ink (dark={dark}, shell.css:15878)"
         );
         assert_eq!(
             icon_color(&active, "browser-toggle"),
-            l.k.c.icon_base,
-            "open Browser lifts to active ink (dark={dark}, shell.css:15878)"
+            l.c("text-primary"),
+            "open Browser lifts to primary ink (dark={dark}, shell.css:15878)"
         );
     }
 }

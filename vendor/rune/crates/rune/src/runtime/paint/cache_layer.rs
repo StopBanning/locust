@@ -120,10 +120,12 @@ impl<S: 'static> Runtime<S> {
                 // Hover, press and link paint land without a commit (an instant track or a
                 // pointer move inside one text), so hash what this frame samples.
                 let links = n.text.as_ref().is_some_and(|t| !t.links.is_empty());
-                if n.vis.hover_track() || n.vis.press.a > 0.0 || n.handlers.get().is_some_and(|h| h.press_scale.is_some()) || links {
+                if n.vis.hover_track() || n.vis.press.a > 0.0 || n.handlers.get().is_some_and(|h| h.press_scale.is_some()) || links
+                    || n.vis.focus_motion.is_some()
+                {
                     let mut ph = rune_motion::Fx::default();
                     ph.write_u64(n.id.0);
-                    for prop in [P_HOVER, P_PRESS, P_PRESS_SCALE] {
+                    for prop in [P_HOVER, P_PRESS, P_PRESS_SCALE, P_FOCUS_WITHIN] {
                         ph.write_u32(self.scene.get(n.id, prop).unwrap_or(0.0).to_bits());
                     }
                     if links { self.link_states(i).hash(&mut ph); }
