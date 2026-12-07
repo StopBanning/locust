@@ -9,9 +9,9 @@
 //! Electron (`:9104-9121`, `:25234-25254`): their 80 and 150 ms are Big Brother's (M2).
 use super::*;
 use crate::look::controls::{
-    Look, SendState, composer_route_chip, head_icon as head_icon_button, send_circle,
+    composer_route_chip, head_icon as head_icon_button, send_circle, Look, SendState,
 };
-use rune::{ElementInfo, Env, Runtime, col};
+use rune::{col, ElementInfo, Env, Runtime};
 
 const TOKENS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
 const SHELL: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
@@ -20,6 +20,8 @@ const STEP: f64 = 1.0 / 60.0;
 #[derive(Clone, Copy)]
 struct S {
     dark: bool,
+    /// What the window's `on_hover_change` keeps for the chip, as `State::chip_hover` (thread_view.rs).
+    chip_hover: bool,
 }
 
 fn view(s: &S, _: &mut rune::Cx<S>) -> El {
@@ -33,9 +35,19 @@ fn view(s: &S, _: &mut rune::Cx<S>) -> El {
     )
     .key("head-icon");
     let chip = composer_route_chip(
-        &l, None, "Model", None, "gpt-6", false, None, false, false, false,
+        &l,
+        None,
+        "Model",
+        None,
+        "gpt-6",
+        false,
+        None,
+        false,
+        s.chip_hover,
+        false,
     )
     .key("chip")
+    .on_hover_change(|s: &mut S, over, _| s.chip_hover = over)
     .on_press(|_: &mut S| {});
     col()
         .padding(40.0)
@@ -52,7 +64,15 @@ fn view(s: &S, _: &mut rune::Cx<S>) -> El {
 }
 
 fn window(dark: bool) -> Runtime<S> {
-    let mut rt = Runtime::new(S { dark }, view, (400.0, 500.0), Env::new(dark, 1.0));
+    let mut rt = Runtime::new(
+        S {
+            dark,
+            chip_hover: false,
+        },
+        view,
+        (400.0, 500.0),
+        Env::new(dark, 1.0),
+    );
     rt.frame(0.0);
     for _ in 0..10 {
         rt.frame(STEP);
@@ -79,13 +99,15 @@ fn run(rt: &mut Runtime<S>, seconds: f64) {
     }
 }
 
-/// The premultiplied fill of the element's own instance, or nothing when it draws none.
+/// The premultiplied fills drawn on the element's rect, composited back to front (the chip's wash is a layer of its
+/// own over the row), or nothing when none draws.
 fn painted(rt: &Runtime<S>, key: &str) -> Option<[f32; 4]> {
     let r = info(rt, key).rect;
     rt.instances
         .iter()
-        .find(|i| (0..4).all(|k| (i.rect[k] - r[k]).abs() < 0.75) && i.fill[3] > 0.0)
+        .filter(|i| (0..4).all(|k| (i.rect[k] - r[k]).abs() < 0.75) && i.fill[3] > 0.0)
         .map(|i| i.fill)
+        .reduce(|under, over| std::array::from_fn(|k| over[k] + under[k] * (1.0 - over[3])))
 }
 
 /// The width the element's own instance draws at.
@@ -155,9 +177,7 @@ fn the_shared_times_and_scales_are_electrons() {
     assert_eq!(motion::SEND_PRESS_SCALE, 0.94);
     assert!(SHELL.contains(".lc-button:active:not(:disabled) {\n  transform: scale(0.98);"));
     assert_eq!(motion::SEGMENT_PRESS_SCALE, 0.98);
-    assert!(
-        SHELL.contains(".lc-dialog__close:active {\n  background: var(--lc-lime-tint-strong);")
-    );
+    assert!(SHELL.contains(".lc-dialog__close:active {\n  background: var(--lc-lime-tint-strong);"));
 }
 
 // case: shell.css:10790-10792 (`.lc-dialog__close:active`, Electron's one pressed wash) beside tokens.css:684/725 and

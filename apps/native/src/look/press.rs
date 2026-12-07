@@ -10,7 +10,7 @@
 //!   colour, `--lc-hover-surface-strong`, is a hundredth over the hover surface and drew nothing anyone could see.
 //! - A hover wash, and every `group_*` style riding on its track (the row's `⋯`), fades on the control's own curve.
 
-use super::controls::{Look, over_to};
+use super::controls::{over_to, Look};
 use super::motion;
 use rune::{Color, Curve, Easing, El};
 
@@ -60,15 +60,20 @@ pub(crate) fn hover_fade(e: El, fade: Fade) -> El {
 /// The pressed wash on `e`, drawn over a hover wash of `hover`: the two together show `--lc-lime-tint-strong`. Put it
 /// on the element that takes the press (`on_press`).
 pub(crate) fn pressed_wash(l: &Look, e: El, hover: Color) -> El {
-    e.press(over_to(hover, l.c(PRESSED_WASH)))
-        .press_motion(ease(motion::PRESS_RELEASE_SECONDS))
+    let_go(e.press(over_to(hover, l.c(PRESSED_WASH))))
 }
 
 /// The pressed shrink on `e` to `scale` of its size, as Electron's `:active { transform: scale(…) }`. Put it on the
 /// element that takes the press.
 pub(crate) fn pressed_scale(e: El, scale: f32) -> El {
-    e.press_scale(scale)
-        .press_motion(ease(motion::PRESS_RELEASE_SECONDS))
+    let_go(e.press_scale(scale))
+}
+
+/// The press on `e` lands on the down and lets go over `--lc-motion-press`. `pressed_wash` and `pressed_scale` give
+/// it; a control that gives its wash only some of the time keeps it all the time, so a press let go after the wash
+/// went still lets go on it.
+pub(crate) fn let_go(e: El) -> El {
+    e.press_motion(ease(motion::PRESS_RELEASE_SECONDS))
 }
 
 /// A header icon from `controls::head_icon` or `head_toggle`, built with its fade and its press.

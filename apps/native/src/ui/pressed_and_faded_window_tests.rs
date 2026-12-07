@@ -327,7 +327,11 @@ fn the_model_chip_under_the_box_fades_and_presses() {
             "dark {dark}: lands its press on the down"
         );
         let want = crate::look::controls::Look::new(dark).c("lime-tint-strong");
-        let wash = painted(rt, "model-chip").expect("the chip draws its press");
+        // The chip's wash is a layer over its row: what the two draw together.
+        let wash = fills_on(rt, "model-chip")
+            .into_iter()
+            .reduce(|under, over| std::array::from_fn(|k| over[k] + under[k] * (1.0 - over[3])))
+            .expect("the chip draws its press");
         assert!(
             (wash[3] - want.a).abs() < 2e-3,
             "dark {dark}: shows lime-tint-strong, drew {wash:?}"

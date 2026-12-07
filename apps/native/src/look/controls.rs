@@ -379,15 +379,20 @@ pub(crate) fn composer_footer_ink(l: &Look, hovered: bool) -> Color {
     l.c(if hovered { "text-secondary" } else { "text-muted" })
 }
 
-// The wash is the window's hover, not the `hovered` the ink reads, so it can fade in and out (M2) and take the press
-// over it (M1), as `look::press` gives every quiet control. Electron changes the ink at once (`.lc-control` has no
-// transition), so the ink keeps reading `hovered`.
-fn composer_footer_row(l: &Look, lead: Option<El>, gap: f32) -> El {
+// The wash fades in and out with the row's hover (M2) and takes the press over it (M1), as `look::press` gives every
+// quiet control; Electron changes the ink at once (`.lc-control` has no transition), so the ink keeps reading `hovered`.
+// The wash is a layer under the words, not the row's own hover colour: a row with a hover or press colour is framed and
+// set on whole pixels (rune `pixel_snap::frames`), which moved its words and marks a fraction of a pixel at rest and
+// changed the locked pictures. The press colour goes on only while the row is hovered, when the old hover fill framed it.
+// Its colours (that press colour, and the ink) land at once, as `.lc-control` changes them with no transition: a press
+// just after the pointer arrives shows its whole wash, and nothing springs on after the hover is in.
+fn composer_footer_row(l: &Look, lead: Option<El>, gap: f32, hovered: bool) -> El {
     let wash = l.c("chip-bg-hover");
-    let e = row().min_h(26.0).py(2.0).px(6.0).gap(gap).center_y().radius(crate::look::shape::CONTROLS_COMPOSER_FOOTER_ROW_CORNER)
-        .hover(wash)
-        .children(lead);
-    super::press::pressed_wash(l, super::press::hover_fade(e, super::press::Fade::COMPOSER_CHIP), wash)
+    let corner = crate::look::shape::CONTROLS_COMPOSER_FOOTER_ROW_CORNER;
+    let under = row().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(corner).fill(wash).group_opacity(0.0, 1.0).a11y_hidden();
+    let e = row().min_h(26.0).py(2.0).px(6.0).gap(gap).center_y().radius(corner).hover_group().motion(rune::Spring::NONE).child(under).children(lead);
+    let e = super::press::hover_fade(e, super::press::Fade::COMPOSER_CHIP);
+    if hovered { super::press::pressed_wash(l, e, wash) } else { super::press::let_go(e) }
 }
 
 fn composer_footer_chevron(l: &Look) -> El {
@@ -396,7 +401,7 @@ fn composer_footer_chevron(l: &Look) -> El {
 }
 
 pub(crate) fn composer_footer_chip(l: &Look, lead: Option<El>, words: &str, chevron: bool, gap: f32, hovered: bool) -> El {
-    let mut e = composer_footer_row(l, lead, gap);
+    let mut e = composer_footer_row(l, lead, gap, hovered);
     if !words.is_empty() {
         e = e.child(text(words.to_owned()).font(super::type_::COMPOSER_CHIP)
             .color(composer_footer_ink(l, hovered)).truncate().shrink());
@@ -412,7 +417,7 @@ pub(crate) fn composer_route_chip(
     l: &Look, lead: Option<El>, accessible: &str, runtime: Option<&str>, model: &str,
     free: bool, effort: Option<&str>, narrow: bool, hovered: bool, model_inherits_ink: bool,
 ) -> El {
-    let mut e = composer_footer_row(l, lead, 6.0);
+    let mut e = composer_footer_row(l, lead, 6.0, hovered);
     let writing = super::type_::COMPOSER_CHIP;
     if let Some(runtime) = runtime.filter(|_| !narrow) {
         e = e.child(text(runtime.to_owned()).font(writing).color(composer_footer_ink(l, hovered)))
