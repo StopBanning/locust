@@ -60,6 +60,17 @@ locust-core = { path = "core", features = ["test-hooks"] }
 [profile.release]
 codegen-units = 16
 
+# The build that ships (scripts/bundle-mac.sh --release): smallest and fastest to its first frame. Paired runs on
+# 7 Dec (Big Brother, asks row 48): first frame median 399 ms against 776 ms for lto + opt-level 3, the same 84 MiB
+# and 0.10% idle CPU, 47.0 MB stripped against 56.8 MB. `release` above stays the quick one for tests and CI.
+# panic stays "unwind": door.rs, door_tools.rs, agents.rs, discovery_service.rs and edit_check.rs catch panics.
+[profile.product]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+opt-level = "s"
+strip = "symbols"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # The browser's WKWebView, through the maintained objc2 bindings (Electron used its own Chromium and
 # sandboxed pdf.js).
