@@ -323,6 +323,18 @@ const TURNS = {
     prompt: 'Tidy the receipt module and write down the plan.',
     events: filesTurn(true)
   },
+  // scenes.rs thread_code_path_scene: a finished Claude Code turn whose reply holds a code block named by a file path
+  // (Colin's ask 41): Electron labels it in the corner like any named block and draws nothing more.
+  'code-path': {
+    at: '2026-12-06T21:00:00.000Z',
+    sourceAdapter: 'claude',
+    prompt: 'Show me the receipt total change.',
+    events: [
+      ['run.started', {}],
+      [...reply('reply-code', 'Here is the change:\n\n```src/receipt.ts\nexport const total = (rows: number[]) => rows.reduce((a, b) => a + b, 0)\n```\n\nNothing else moved.'), '2026-12-06T21:04:12Z'],
+      ['run.completed', { process: { exitCode: 0 } }, '2026-12-06T21:04:12Z']
+    ]
+  },
   // scenes.rs thread_folder_scene: a finished turn run in another folder (Codex) than the window's open folder (locust).
   folder: {
     at: '2026-11-08T21:24:00.000Z',
@@ -379,6 +391,9 @@ const SCENES = {
   // scenes.rs thread_files_seen_scene).
   'thread-files-seen': { theme: 'dark', turn: 'files-seen', go: ['open-files'] },
   'thread-files-seen-light': { theme: 'light', turn: 'files-seen', go: ['open-files'] },
+  // A reply's code block named by a file path, labelled in its corner and nothing more (scenes.rs thread_code_path_scene).
+  'thread-code-path': { theme: 'dark', turn: 'code-path', go: ['open-code-path'] },
+  'thread-code-path-light': { theme: 'light', turn: 'code-path', go: ['open-code-path'] },
   // A finished turn run in another folder than the window's open folder (scenes.rs thread_folder_scene).
   'thread-folder': { theme: 'dark', turn: 'folder', go: ['open-folder'] },
   // Home cover unobstructed with agents ready and no teammate running (scenes.rs home_cover_scene).
@@ -794,6 +809,7 @@ const STEPS = {
   'open-end': ['Update the receipt fixtures and summarize what changed.'],
   'open-folder': ['Check the build in Codex.'],
   'open-files': ['Tidy the receipt module and write down the plan.'],
+  'open-code-path': ['Show me the receipt total change.'],
   home: ['Home'],
   'open-menu-model': ['GPT-6.1 Sol'],
   'open-menu-mode': ['Permission mode'],

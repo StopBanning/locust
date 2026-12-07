@@ -2052,13 +2052,20 @@ pub(super) fn thread_files_turn(s: &mut State, seen: bool) {
     if seen {
         call(&mut rows, "obs", "observed_edit", "edit", "fixtures/totals.bin", Some("observed on disk"), None);
     }
+    finished_picture_turn(s, THREAD_FILES_PROMPT, rows);
+}
+
+#[cfg(test)]
+/// A finished Claude Code turn on Dec 6, no folder open, from these events (the thread-files and thread-code-path
+/// scenes; electron-refs.mjs TURNS reads the same events).
+fn finished_picture_turn(s: &mut State, prompt: &str, rows: Vec<(&str, serde_json::Value)>) {
     let mut transcript = ledger::Transcript::default();
     transcript.apply(
         rows.into_iter()
             .enumerate()
             .map(|(n, (kind, payload))| {
                 let at = if matches!(kind, "message.delta" | "run.completed") { "2026-12-06T21:04:12Z" } else { "2026-12-06T21:00:00Z" };
-                serde_json::json!({"event": {"id": format!("evt_files_{n}"), "missionId": "synthetic-ledger", "runId": "run_files", "sequence": n + 1, "type": kind, "occurredAt": at, "sourceAdapter": "claude", "payload": payload}})
+                serde_json::json!({"event": {"id": format!("evt_picture_{n}"), "missionId": "synthetic-ledger", "runId": "run_picture", "sequence": n + 1, "type": kind, "occurredAt": at, "sourceAdapter": "claude", "payload": payload}})
             })
             .collect(),
     );
@@ -2066,12 +2073,12 @@ pub(super) fn thread_files_turn(s: &mut State, seen: bool) {
         pane.header.runtime = Some("claude".into());
         pane.header.folder = None;
         pane.header.model = Some("sonnet".into());
-        pane.items = vec![ledger::Item::User(THREAD_FILES_PROMPT.into())];
+        pane.items = vec![ledger::Item::User(prompt.into())];
         pane.items.extend(transcript.items);
         pane.snapshot.items = pane.items.clone();
         pane.snapshot.running = false;
         pane.snapshot.turn_metas = vec![ledger::Metadata {
-            mission_id: "synthetic-ledger".into(), prompt: THREAD_FILES_PROMPT.into(), runtime: "claude".into(),
+            mission_id: "synthetic-ledger".into(), prompt: prompt.into(), runtime: "claude".into(),
             model: "sonnet".into(), created_at: "2026-12-06T21:00:00Z".into(), ..Default::default()
         }];
         pane.snapshot.started_label = Some("Dec 6, 4:00 PM".into());
@@ -2081,6 +2088,35 @@ pub(super) fn thread_files_turn(s: &mut State, seen: bool) {
     s.flight = None;
     s.ledger_restored = true;
     list_restored_picture_turn(s);
+}
+
+#[cfg(test)]
+/// The words of the `thread-code-path` scenes' turn (scripts/electron-refs.mjs TURNS['code-path']).
+pub(super) const THREAD_CODE_PATH_PROMPT: &str = "Show me the receipt total change.";
+
+#[cfg(test)]
+/// A finished turn whose reply holds a code block named by a file path (Colin's ask 41, 6 Dec): Electron draws it as
+/// any named block, the path its label in the corner (ThreadItems.tsx:462-466, shell.css:16284-16303).
+pub(super) fn thread_code_path_scene(s: &mut State) {
+    ledger_scene(s, false, false);
+    s.teammates[0].runtime = Some("claude".into());
+    s.teammates[0].model = Some("sonnet".into());
+    s.teammates[0].folder = None;
+    seed_picture_agents(s);
+    s.voice = crate::voice_panel::Panel::picture();
+    let reply = "Here is the change:\n\n```src/receipt.ts\nexport const total = (rows: number[]) => rows.reduce((a, b) => a + b, 0)\n```\n\nNothing else moved.";
+    let rows = vec![
+        ("run.started", serde_json::json!({})),
+        ("message.delta", serde_json::json!({"itemId": "reply-code", "operation": "replace", "text": reply, "final": true})),
+        ("run.completed", serde_json::json!({"process": {"exitCode": 0}})),
+    ];
+    finished_picture_turn(s, THREAD_CODE_PATH_PROMPT, rows);
+}
+
+#[cfg(test)]
+pub(super) fn thread_code_path_light_scene(s: &mut State) {
+    thread_code_path_scene(s);
+    s.appearance = Some(false);
 }
 
 #[cfg(test)]
