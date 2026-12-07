@@ -445,6 +445,8 @@ pub(super) struct State {
     /// catches up: Electron keeps every run it has drawn in `runs` (App.tsx openMission), never reading it again.
     pub(super) parked_ledgers: Vec<LedgerPane>,
     pub(super) ledger_job: Latest<LedgerAnswer>,
+    /// When an idle open conversation's record is next checked for changes on disk (`poll`).
+    pub(super) ledger_disk_check_at: f64,
     pub(super) calls: crate::call_words::ThreadCalls,
     pub(super) voice: crate::voice_panel::Panel,
     pub(super) opening: Latest<Result<Reply, String>>,
@@ -810,6 +812,7 @@ impl Default for State {
             ledger: None,
             parked_ledgers: Vec::new(),
             ledger_job: Latest::default(),
+            ledger_disk_check_at: 0.0,
             calls: crate::call_words::ThreadCalls::default(),
             voice: crate::voice_panel::Panel::live(),
             opening: Latest::default(),

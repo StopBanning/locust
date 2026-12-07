@@ -228,12 +228,12 @@ fn inline_math_paragraph_styles_and_opens_links() {
         .expect("link span");
     assert_eq!(
         link_span.color,
-        Some(p.green),
+        Some(p.text),
         "link in an inline-math paragraph must use link colour"
     );
     assert_eq!(
         link_span.underline,
-        Some(p.green),
+        Some(p.text.alpha(0.45)),
         "link in an inline-math paragraph must be underlined"
     );
 

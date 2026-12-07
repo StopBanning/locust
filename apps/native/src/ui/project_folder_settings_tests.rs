@@ -287,6 +287,23 @@ fn picking_the_folder_locust_is_installed_in_is_refused_and_changes_nothing() {
     assert!(!t.path().join("native/workspace.json").exists());
 }
 
+#[cfg(unix)] // a folder link made with std::os::unix::fs::symlink
+#[test]
+fn an_install_folder_reached_through_a_link_is_held_as_its_real_path() {
+    // The Mac CI runner's build folder is a link (~/work/gh-runner/_work/native-target -> /Volumes/...):
+    // the picked folder comes back as its real path, so the install folder must be compared as one too.
+    let (t, _store) = settings_store();
+    let real = t.path().join("real/bin");
+    std::fs::create_dir_all(&real).unwrap();
+    let link = t.path().join("linked");
+    std::os::unix::fs::symlink(t.path().join("real"), &link).unwrap();
+    let exe = link.join("bin/locust-native");
+    let held = real_install_folder(Some(&exe)).unwrap();
+    assert_eq!(held, real.canonicalize().unwrap().to_str().unwrap());
+    let picked = real.canonicalize().unwrap();
+    assert!(locust_core::workspace_launch::is_inside_directory(picked.to_str().unwrap(), Some(&held), false));
+}
+
 // case: App.tsx:7275–7280 — the Settings picker changes folders through the window's one switch,
 // so the last conversation's carry offer and mode menu do not follow into the new project.
 #[test]

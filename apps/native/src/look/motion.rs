@@ -144,3 +144,7 @@ pub const SEND_PRESS_SCALE: f32 = 0.94;
 /// shell.css:706-708 (`.lc-button:active:not(:disabled) { transform: scale(0.98) }`), which a segment inherits
 /// (`.lc-segmented > .lc-button`, shell.css:3614).
 pub const SEGMENT_PRESS_SCALE: f32 = 0.98;
+
+#[cfg(test)]
+#[path = "motion_tests.rs"]
+mod motion_tests;
