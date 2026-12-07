@@ -22,6 +22,7 @@ for line in sys.stdin:
         send(dict(id=v['id'], result=dict(sessionId='s1', modes=dict(currentModeId='code', availableModes=[
             dict(id='code', name='Code', description='Writes and runs what the task needs'),
             dict(id='architect', name='Plan  first', description='Plans the change and edits nothing'),
+            dict(id='code', name='Code again'),
             dict(id='', name='No id'),
             dict(id='nameless')]))))
     elif method == 'session/set_mode':
@@ -118,6 +119,19 @@ fn the_chosen_mode_is_set_before_the_prompt_and_a_planning_mode_reads_only() {
     let (agent, rt) = Agent::new("edit");
     let mut rt = rt.with_agent_mode(Some("architect".into()));
     let channel = Channel::new();
+    // A card here is a failure, not a wait: one shown is denied at once and remembered.
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    let (carded, done) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let (ch, seen, stop) = (channel.clone(), carded.clone(), done.clone());
+    let watcher = std::thread::spawn(move || {
+        while !stop.load(Relaxed) {
+            if let Some(card) = ch.waiting().first().cloned() {
+                seen.store(true, Relaxed);
+                let _ = ch.decide(crate::approval::Answer::Decision { approval_id: card.approval_id, decision: crate::approval::Decision::Deny, reason: None });
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    });
     rt.start(&turn(&agent.dir, &channel)).unwrap();
     let set = agent.asked("session/set_mode");
     assert_eq!(set.len(), 1, "{set:?}");
@@ -127,6 +141,9 @@ fn the_chosen_mode_is_set_before_the_prompt_and_a_planning_mode_reads_only() {
     let at = |m: &str| order.iter().position(|o| o == m).unwrap_or_else(|| panic!("no {m} in {order:?}"));
     assert!(at("session/set_mode") < at("session/prompt"), "{order:?}");
     // An edit, in a mode that plans: refused without a card.
+    done.store(true, Relaxed);
+    watcher.join().unwrap();
+    assert!(!carded.load(Relaxed), "a planning mode showed a card for an edit");
     assert!(channel.waiting().is_empty());
     assert_eq!(agent.answer()["outcome"], json!({"outcome": "selected", "optionId": "no"}), "{:?}", events.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>());
 }
