@@ -31,7 +31,11 @@ fn window(model: &str, name: &str) -> rune::Runtime<State> {
         teammate: Some("Wren".into()), runtime: "opencode".into(), model: None, effort: Some("high".into()),
         models: vec![engine::Model { id: model.into(), name: name.into(), efforts: vec!["high".into()] }],
     }]);
-    let mut rt = rune::Runtime::new(s, crate::view, (1150.0, 900.0), rune::Env::new(true, 1.0));
+    // The app's own fonts, as the window draws with them. A runtime with rune's default fonts measured
+    // its chip in one face while `rune::text::advance` below took whichever fonts another test in the same
+    // process had registered last (cargo test runs them in one process on the Mac job).
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let mut rt = rune::Runtime::with_text(s, crate::view, (1150.0, 900.0), rune::Env::new(true, 1.0), fonts);
     rt.frame(0.0);
     rt.frame(0.05);
     rt
