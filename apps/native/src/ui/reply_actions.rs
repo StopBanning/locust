@@ -71,9 +71,9 @@ pub(crate) fn language_of_path(path: &str) -> Option<String> {
 /// Words and settle times from `CopyButton.tsx` (1_600 ms copied, 4_000 ms refused).
 pub fn copy_said(ok: bool) -> (&'static str, Duration) {
     if ok {
-        ("Copied", Duration::from_millis(1_600))
+        ("Copied", crate::look::motion::REPLY_COPY_SUCCESS_HOLD)
     } else {
-        ("Not copied", Duration::from_millis(4_000))
+        ("Not copied", crate::look::motion::REPLY_COPY_FAILURE_HOLD)
     }
 }
 
@@ -527,7 +527,7 @@ fn status_strip(change: &StatusChange, p: &Palette) -> El {
     for (label, tone) in crate::markdown_prep::STATUS_CHOICES.iter().filter(|(_, tone)| *tone != change.tone) {
         let ask = crate::markdown_prep::status_ask(&change.item, label);
         let look = crate::markdown_prep::reply_link_look(&crate::markdown_prep::status_link(tone, &change.item), p.dark);
-        let mut chip = text((*label).to_owned()).font(type_::LABEL).padding(4.0).radius(3.0);
+        let mut chip = text((*label).to_owned()).font(type_::LABEL).padding(4.0).radius(crate::look::shape::REPLY_ACTIONS_STATUS_STRIP_CORNER);
         if let Some((span, _)) = look {
             if let Some(ink) = span.color {
                 chip = chip.color(ink);
@@ -1199,7 +1199,7 @@ pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
         .code_block_text(p.secondary)
         .wide_fade(0.0)
         .code_card(rune_kit::markdown::CodeCard {
-            radius: 8.0,
+            radius: crate::look::shape::REPLY_ACTIONS_REPLY_STYLE_OVERLAY,
             stroke: 1.0,
             badge_font: type_::REPLY_CODE_BADGE,
             badge_text: p.muted,
@@ -1329,7 +1329,7 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
                         .focusable(true)
                         .focus_selected(!code_on)
                         .padding(6.0)
-                        .radius(4.0)
+                        .radius(crate::look::shape::REPLY_ACTIONS_REPLY_MARKDOWN_DIAGRAM_MODE_TAB)
                         .fill(if !code_on { p.selected } else { p.raised })
                         .child(
                             text(crate::diagram::TAB_DIAGRAM)
@@ -1346,7 +1346,7 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
                         .focusable(true)
                         .focus_selected(code_on)
                         .padding(6.0)
-                        .radius(4.0)
+                        .radius(crate::look::shape::REPLY_ACTIONS_REPLY_MARKDOWN_DIAGRAM_MODE_TAB)
                         .fill(if code_on { p.selected } else { p.raised })
                         .child(
                             text(crate::diagram::TAB_CODE)
@@ -1524,7 +1524,7 @@ pub(super) fn viewer_on(s: &State, p: &Palette, platform: &'static str, editor_i
         let folder = folder.clone();
         menu_row = menu_row.child(
             el().padding(4.0)
-                .radius(4.0)
+                .radius(crate::look::shape::REPLY_ACTIONS_VIEWER_ON_CORNER)
                 .fill(p.raised)
                 .key(format!("file-reader/menu/{id:?}"))
                 .role("button")

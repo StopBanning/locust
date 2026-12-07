@@ -55,7 +55,7 @@ pub(crate) fn effort_panel(
         .key("effort-what")
         .size(16.0, 16.0)
         .center()
-        .radius(8.0)
+        .radius(crate::look::shape::EFFORT_SLIDER_EFFORT_PANEL_EFFORT_WHAT)
         .border(1.0, l.c("border-button"))
         .child(text("?").key("effort-question-mark")
             .font(type_::SIDEBAR_VS.family(rune::Family::Sans).lh(type_::SIDEBAR_VS.size))
@@ -91,7 +91,7 @@ pub(crate) fn effort_panel(
     // pointer; only the liquid follows on its own spring. Release and keys ease
     // the target and the fill before the spring sees those poses.
     let track_curve = if held.is_some() { rune::Curve::Instant }
-        else { rune::Curve::tween(0.32, rune::Easing::cubic(0.22, 1.0, 0.36, 1.0)) };
+        else { rune::Curve::tween(crate::look::motion::EFFORT_TRACK_SETTLE_SECONDS, rune::Easing::cubic(0.22, 1.0, 0.36, 1.0)) };
     let track_motion = rune::Anim::new(track_curve);
     let track_motion = rune::Anim { blend: rune::Blend::Merge, ..track_motion };
     // The track, the fill up to the thumb, a dot at every stop, the thumb.
@@ -99,15 +99,15 @@ pub(crate) fn effort_panel(
         .key("effort-scale")
         .w(EFFORT_TRACK_WIDTH)
         .h(TRACK_HEIGHT)
-        .child(el().key("effort-track").absolute(0.0, 0.0).w(EFFORT_TRACK_WIDTH).h(TRACK_HEIGHT).radius(TRACK_HEIGHT / 2.0).fill(l.c("effort-track")))
-        .child(el().key("effort-fill").absolute(0.0, 0.0).w(x).h(TRACK_HEIGHT).layout_motion(track_motion).radius(TRACK_HEIGHT / 2.0).fill(l.c("effort-fill")));
+        .child(el().key("effort-track").absolute(0.0, 0.0).w(EFFORT_TRACK_WIDTH).h(TRACK_HEIGHT).radius(crate::look::shape::disc_radius(TRACK_HEIGHT)).fill(l.c("effort-track")))
+        .child(el().key("effort-fill").absolute(0.0, 0.0).w(x).h(TRACK_HEIGHT).layout_motion(track_motion).radius(crate::look::shape::disc_radius(TRACK_HEIGHT)).fill(l.c("effort-fill")));
     for stop in 0..count {
         let passed = stop <= shown;
         scale_el = scale_el.child(
             el().key(if passed { format!("effort-notch-passed-{stop}") } else { format!("effort-notch-{stop}") })
                 .absolute(stop_position(stop, count) - 1.0, TRACK_HEIGHT / 2.0 - 1.0)
                 .size(2.0, 2.0)
-                .radius(1.0)
+                .radius(crate::look::shape::EFFORT_SLIDER_EFFORT_PANEL_MARK)
                 .fill(l.c(if passed { "effort-dot-passed" } else { "effort-dot" }))
                 .a11y_hidden(),
         );

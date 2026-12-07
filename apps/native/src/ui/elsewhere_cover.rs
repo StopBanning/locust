@@ -96,7 +96,7 @@ pub(crate) fn view(s: &State, p: &Palette) -> El {
                 .gap(12.0)
                 .padding(24.0)
                 .fill(p.raised)
-                .radius(12.0)
+                .radius(crate::look::shape::ELSEWHERE_COVER_ELSEWHERE_BOX)
                 .child(
                     text(COVER_TITLE.to_owned())
                         .role("heading")

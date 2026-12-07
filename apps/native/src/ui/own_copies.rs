@@ -161,7 +161,7 @@ fn own_copies_tag(l: &crate::look::controls::Look) -> El {
     let ty = type_::SETTINGS_POLICY_TAG;
     let dot = 6.0;
     row().key("own-copies-tag").gap(6.0).center_y()
-        .child(el().key("own-copies-tag-dot").w(dot).h(dot).radius(dot / 2.0).fill(ink)
+        .child(el().key("own-copies-tag-dot").w(dot).h(dot).radius(crate::look::shape::disc_radius(dot)).fill(ink)
             .offset(0.0, 0.05 * ty.line_px()).a11y_hidden())
         .child(text("OWN COPIES").key("own-copies-tag-words").label("OWN COPIES")
             .text_case(rune::TextCase::Sentence).font(ty).color(ink))

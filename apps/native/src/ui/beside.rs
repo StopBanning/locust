@@ -66,7 +66,7 @@ pub(super) fn beside_panel(s: &State, p: &Palette) -> Option<El> {
             col()
                 .w_full()
                 .padding(12.0)
-                .radius(8.0)
+                .radius(crate::look::shape::BESIDE_BESIDE_PANEL_CORNER)
                 .fill(p.your_bubble)
                 .child(
                     text(beside.prompt.clone())

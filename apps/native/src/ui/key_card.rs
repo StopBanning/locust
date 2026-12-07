@@ -124,7 +124,7 @@ fn masked(l: &crate::look::controls::Look, edit: &TextEdit, key: String, label: 
         .grow(1.0)
         .h(30.0)
         .padding(6.0)
-        .radius(6.0)
+        .radius(crate::look::shape::KEY_CARD_MASKED_CORNER)
         .fill(l.c("bg-control"))
         .color(l.c("text-primary"))
         .on_edit(pick)
@@ -135,7 +135,7 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
     let (teammate, requests) = asked(s)?;
     let l = crate::look::controls::Look::new(p.dark);
     let name = teammate.name.clone();
-    let mut body = col().key("key-card").label(format!("Keys {name} asked for")).w_full().gap(8.0).padding(12.0).radius(8.0).fill(l.c("bg-raised")).border(1.0, l.c("border-hairline"));
+    let mut body = col().key("key-card").label(format!("Keys {name} asked for")).w_full().gap(8.0).padding(12.0).radius(crate::look::shape::CARD_KEY_CARD).fill(l.c("bg-raised")).border(1.0, l.c("border-hairline"));
     if !teammate.runtime.as_deref().is_some_and(teammate_keys::reaches) {
         return Some(body.child(note(&l, format!("{name} asked for a key, but Locust does not give keys to its agent yet, so it could not use one. Keys reach {KEYS_REACH_SAID} teammates for now: give {name} one of those in its settings to use a key."))));
     }
@@ -211,7 +211,7 @@ pub(super) fn field(s: &State, p: &Palette, teammate: &str, name: &str) -> El {
                     .w(160.0)
                     .h(30.0)
                     .padding(6.0)
-                    .radius(6.0)
+                    .radius(crate::look::shape::KEY_CARD_FIELD_CORNER)
                     .fill(l.c("bg-control"))
                     .color(l.c("text-primary"))
                     .on_edit(|s: &mut State| &mut s.keys.new_name),

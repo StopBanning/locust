@@ -869,7 +869,7 @@ pub(super) fn saved_approvals(s: &State, p: &Palette) -> El {
     let panel = &s.people_panel;
     let l = Look::new(p.dark);
     let mut body = col().key("saved-approvals").w_full().max_w(680.0).mb(20.0).px(16.0).py(14.0)
-        .radius(12.0).fill(l.c("text-primary").alpha(0.035))
+        .radius(crate::look::shape::PEOPLE_PANEL_SAVED_APPROVALS).fill(l.c("text-primary").alpha(0.035))
         .box_shadow(rune::Shadow { inset: true, spread: 0.5, color: l.c("text-primary").alpha(0.07), ..Default::default() })
         .child(text(rules::SAVED_APPROVALS_HEADING).role("heading").level(2).font(type_::TITLE).color(p.text).mb(4.0))
         .child(saved_rule_note(&l, rules::SAVED_APPROVALS_LEDE).mb(12.0))
@@ -906,7 +906,7 @@ pub(super) fn saved_approvals(s: &State, p: &Palette) -> El {
             .unwrap_or_default();
         // .lc-tag draws the dot three points in from the left, then leaves six points to the type.
         let tag = row().key(format!("rule-tag-{id}")).gap(6.0).center_y()
-            .child(el().key("dot").size(6.0, 6.0).radius(3.0).fill(class_ink).a11y_hidden())
+            .child(el().key("dot").size(6.0, 6.0).radius(crate::look::shape::PEOPLE_PANEL_SAVED_APPROVALS_DOT).fill(class_ink).a11y_hidden())
             .child(text(class_words).font(rune::TextStyle { weight: 500.0, ..type_::LABEL }).color(class_ink));
         card = card.child(saved_rule_row(&l, idx == 0)
             .child(tag)
@@ -1062,7 +1062,7 @@ pub(super) fn field_label_style(l: &crate::look::controls::Look) -> rune::TextSt
 
 /// `.lc-dialog__title` (shell.css:10729-10735): 15 at 600.
 pub(super) fn dialog_title_style(l: &crate::look::controls::Look) -> rune::TextStyle {
-    rune::TextStyle { size: 15.0, weight: 600.0, line_height: 0.0, ..l.ty.body }
+    rune::TextStyle { size: crate::look::type_::PEOPLE_DIALOG_TITLE_PX, weight: 600.0, line_height: 0.0, ..l.ty.body }
 }
 
 /// `.lc-summarycard__label` (shell.css:11241-11245): the mono label size.
@@ -1403,7 +1403,7 @@ pub(super) fn edit_form(s: &State, p: &Palette) -> El {
             .gap(9.0)
             .py(11.0)
             .px(13.0)
-            .radius(9.0)
+            .radius(crate::look::shape::PEOPLE_PANEL_EDIT_FORM_SURFACE)
             .border(1.0, l.c("border-card"))
             .border_layout()
             .fill(l.c("bg-raised"))
@@ -1441,8 +1441,8 @@ pub(super) fn edit_form(s: &State, p: &Palette) -> El {
         .w(560.0)
         .shrink()
         .min_h(0.0)
-        .radius(14.0)
-        .clip_rounded(14.0)
+        .radius(crate::look::shape::PEOPLE_PANEL_EDIT_FORM_DIALOG)
+        .clip_rounded(crate::look::shape::PEOPLE_PANEL_EDIT_FORM_DIALOG)
         .fill(l.c("bg-raised-2"))
         .border(1.0, l.c("dialog-edge"))
         .border_layout()
@@ -1482,7 +1482,7 @@ fn role_section(s: &State, l: &crate::look::controls::Look) -> El {
             .min_w(0.0)
             .py(10.0)
             .px(12.0)
-            .radius(9.0)
+            .radius(crate::look::shape::PEOPLE_PANEL_ROLE_SECTION_TEAM_ROLE)
             .border(1.0, l.c(if on { "lime-border" } else { "border-card" }))
             .fill(l.c(if on { "lime-tint" } else { "bg-raised" }))
             .hover_border(if on { l.c("lime-border") } else { l.c("hover-border") })
@@ -1735,7 +1735,7 @@ fn account_row(s: &State, p: &Palette) -> Option<El> {
             .child(text(title).font(type_::LABEL).color(if selected { p.text } else { p.secondary }))
             .padding(6.0)
             .fill(if selected { p.selected } else { p.field })
-            .radius(6.0)
+            .radius(crate::look::shape::PEOPLE_PANEL_ACCOUNT_ROW_CORNER)
             .key(key)
     };
     let mut choices = row().w_full().gap(6.0).center_y();
@@ -1811,7 +1811,7 @@ fn team_grid(s: &State, p: &Palette) -> El {
         let dot = match section { Section::NeedsYou => "amber", Section::Working => "lime", Section::Finished => "green", Section::Ready => "text-muted" };
         line = line.child(col().key(format!("team-section-{}", section.title())).w(section_width).gap(l.t.px("space-4"))
             .child(row().role("heading").level(2).label(section.title()).gap(l.t.px("space-3")).center_y()
-                .child(el().size(7.0, 7.0).radius(3.5).fill(l.c(dot)).a11y_hidden())
+                .child(el().size(7.0, 7.0).radius(crate::look::shape::PEOPLE_PANEL_TEAM_GRID_TEAM_SECTION).fill(l.c(dot)).a11y_hidden())
                 .child(text(section.title()).font(type_::GROUP_LABEL.lh(12.0 * type_::LEADING)).color(ink))
                 .child(text(members.len().to_string()).key(format!("team-section-count-{}", section.title())).font(type_::ROSTER_COUNT).color(ink).opacity(0.7)))
             .child(grid));
@@ -1998,7 +1998,7 @@ fn team_card(s: &State, p: &Palette, l: &crate::look::controls::Look, t: &Value,
             mapped
         }).collect();
         card = card.child(col().w_full().gap(l.t.px("space-1")).child(words)
-            .child(row().self_start().mt(4.0).px(7.0).py(1.0).radius(999.0).fill(l.c("chip-bg"))
+            .child(row().self_start().mt(4.0).px(7.0).py(1.0).radius(crate::look::shape::PEOPLE_PANEL_TEAM_CARD_TEAM_MODE).fill(l.c("chip-bg"))
                 .child(text(mode).key(format!("team-mode-{id}")).font(type_::COMMAND_NOTE).color(l.c("text-secondary")).wrap())));
     }
     if let Some((mission, question)) = waiting.iter().find_map(|item| match item {
@@ -2088,7 +2088,7 @@ fn roster_month_spend(s: &State, id: &str, owners: &std::collections::HashMap<St
 
 fn team_mission_button(l: &crate::look::controls::Look, words: String, tail: String, tone: &str, key: String, mission: String, phase: Option<&str>) -> El {
     // Screens.tsx:827–841; shell.css:15908–15934,16927–16936.
-    let dot = el().size(6.0, 6.0).radius(3.0).fill(l.c(tone));
+    let dot = el().size(6.0, 6.0).radius(crate::look::shape::PEOPLE_PANEL_TEAM_MISSION_BUTTON_DOT).fill(l.c(tone));
     let dot = match phase {
         // Screens.tsx:837: a bare `.lc-dot` span, saying nothing of its own; the row's title and age are what is read.
         Some(_) => dot.key(format!("team-recent-{mission}")).a11y_hidden(),
@@ -2141,7 +2141,7 @@ fn team_new(l: &crate::look::controls::Look) -> El {
         .gap(14.0).padding(l.t.px("space-6")).radius(l.t.px("radius-card"))
         .border(1.0, l.c("border-hairline")).border_dash(4.0, 3.0).border_layout()
         .hover(l.c("hover-surface")).hover_border(l.c("hover-border"))
-        .child(row().key("team-new-plus").size(32.0, 32.0).radius(9.0).fill(l.c("chip-bg")).center()
+        .child(row().key("team-new-plus").size(32.0, 32.0).radius(crate::look::shape::PEOPLE_PANEL_TEAM_NEW_PLUS).fill(l.c("chip-bg")).center()
             .border(1.0, l.c("border-hairline")).child(text("+").font(type_::REPLY_HEADING_1).color(l.c("text-muted"))))
         .child(text("New teammate").key("team-new-name").font(type_::TEAMMATE_NAME).color(l.c("text-name")))
         .child(text("Name, role and avatar. Their conversations group under them.").font(type_::BODY).color(l.c("text-muted")).wrap())
@@ -2250,8 +2250,8 @@ fn memory_screen_parts(s: &State, p: &Palette) -> (El, El) {
             .border(0.5, ink.alpha(ink.a * 0.07))
     };
     // The heading 13/600, 4 above what follows (shell.css:26096-26100); lede and notes 12.5/1.45 secondary (26102-26107).
-    let heading = |words: String| text(words).font(rune::TextStyle { size: 13.0, weight: 600.0, line_height: 0.0, ..l.ty.body }).color(l.c("text-primary")).mb(4.0);
-    let small = rune::TextStyle { size: 12.5, weight: 400.0, line_height: 0.0, ..l.ty.body }.lh(12.5 * 1.45);
+    let heading = |words: String| text(words).font(rune::TextStyle { size: crate::look::type_::PEOPLE_DIALOG_BLOCK_TITLE_PX, weight: 600.0, line_height: 0.0, ..l.ty.body }).color(l.c("text-primary")).mb(4.0);
+    let small = rune::TextStyle { size: crate::look::type_::PEOPLE_DIALOG_BLOCK_NOTE_PX, weight: 400.0, line_height: 0.0, ..l.ty.body }.lh(crate::look::type_::PEOPLE_DIALOG_BLOCK_NOTE_PX * 1.45);
     // `.lc-settings__lede` (shell.css:12325-12331) keeps its 62ch measure inside the section.
     let lede = |words: &str| text(words.to_owned()).font(small).color(l.c("text-secondary")).w_full().max_w(LEDE_MEASURE_CH * rune::text::advance("0", small)).wrap().mb(l.t.px("space-4"));
     let note = |words: &str| text(words.to_owned()).font(small).color(l.c("text-secondary")).w_full().wrap();
@@ -2442,7 +2442,7 @@ fn memory_screen_parts(s: &State, p: &Palette) -> (El, El) {
                 ),
         );
         if panel.tidy_menu_open {
-            let mut menu = col().key("memory-tidy-menu").gap(4.0).padding(8.0).radius(8.0).border(1.0, l.c("border-hairline")).child(heading("Tidy up with".into()));
+            let mut menu = col().key("memory-tidy-menu").gap(4.0).padding(8.0).radius(crate::look::shape::PEOPLE_PANEL_MEMORY_SCREEN_PARTS_MEMORY_TIDY_MENU).border(1.0, l.c("border-hairline")).child(heading("Tidy up with".into()));
             let mut teammates = tidy_teammates(s).peekable();
             if teammates.peek().is_none() {
                 menu = menu.child(button("Add a teammate first", p).disabled(true)).child(note("A tidy pass is a teammate reading the memories."));
@@ -2584,9 +2584,9 @@ fn memory_screen_parts(s: &State, p: &Palette) -> (El, El) {
 
 
 /// The memory section's box: (max width, gap under, padding down, padding across, radius), shell.css:26086-26094.
-const MEMORY_SECTION: (f32, f32, f32, f32, f32) = (680.0, 20.0, 14.0, 16.0, 12.0);
+const MEMORY_SECTION: (f32, f32, f32, f32, f32) = (680.0, 20.0, 14.0, 16.0, crate::look::shape::MEMORY_SECTION_CARD);
 /// `.lc-memory__meta` as the later rule draws it (shell.css:26111-26116): the interface face at 12.
-const MEMORY_META: rune::TextStyle = rune::TextStyle { size: 12.0, weight: 400.0, line_height: 0.0, ..type_::BODY };
+const MEMORY_META: rune::TextStyle = rune::TextStyle { size: crate::look::type_::PEOPLE_MEMORY_META_PX, weight: 400.0, line_height: 0.0, ..type_::BODY };
 /// `MAX_ABOUT_YOU` (shared/about-you.ts).
 const ABOUT_YOU_MAX: usize = 2000;
 /// A memory box's `maxLength={300}` (MemoryScreen.tsx:199, 515).
@@ -2691,7 +2691,7 @@ fn segmented(l: &crate::look::controls::Look, name: &str, track_key: &str, key: 
         .label(name.to_owned())
         .gap(2.0)
         .padding(2.0)
-        .radius(9.0)
+        .radius(crate::look::shape::SEGMENTED_CONTROL_TRACK)
         .fill(l.c("segment-track"))
         .box_shadow(rune::Shadow { spread: 1.0, inset: true, color: l.c("border-hairline"), ..rune::Shadow::default() })
         .center_y();
@@ -2707,7 +2707,7 @@ fn segmented(l: &crate::look::controls::Look, name: &str, track_key: &str, key: 
             .h(24.0)
             .px(l.t.px("space-5"))
             .center()
-            .radius(7.0)
+            .radius(crate::look::shape::SEGMENTED_CONTROL_CHOICE)
             .child(text(label.to_owned()).font(rune::TextStyle { size: l.t.px("text-description"), weight: 500.0, line_height: 0.0, ..l.ty.body }).color(if on { l.c("text-primary") } else { l.c("text-muted") }));
         segment = if on { l.t.shadows("segment-thumb-shadow").into_iter().fold(segment.fill(l.c("segment-thumb")), El::box_shadow) } else { segment.hover(l.c("hover-surface")) };
         track = track.child(segment.on_press(move |s: &mut State| pick(s, value)));
@@ -3020,7 +3020,7 @@ fn share_card_view(s: &State, p: &Palette) -> El {
         .padding(14.0)
         .gap(8.0)
         .fill(p.field)
-        .radius(10.0)
+        .radius(crate::look::shape::PEOPLE_PANEL_SHARE_CARD_BOX_EL)
         .child(
             row()
                 .w_full()

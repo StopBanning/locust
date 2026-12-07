@@ -13,12 +13,12 @@ pub(super) fn aria_label(working: bool) -> &'static str {
 /// `@keyframes lcDots` (shell.css:10461-10464 at 3f8b2e0b2): 0.35 at the start, whole at 40%, back to 0.35 by 80%,
 /// over `1.2s` (`.lc-dots span`, :10450), each dot 0.2 s after the one before (:10453-10458); 0.7 and still under
 /// reduced motion (:10466-10470).
-pub(super) const DOTS: Cycle = Cycle { period: 1.2, phase: 0.0, stops: &[(0.0, 0.35), (0.4, 1.0), (0.8, 0.35), (1.0, 0.35)], still: 0.7, fps: 30.0 };
+pub(super) const DOTS: Cycle = Cycle { period: crate::look::motion::THINKING_DOT_CYCLE_SECONDS, phase: 0.0, stops: &[(0.0, 0.35), (0.4, 1.0), (0.8, 0.35), (1.0, 0.35)], still: 0.7, fps: crate::look::motion::THINKING_DOT_CYCLE_FPS };
 
 fn thinking_dots(color: Color) -> El {
     let dot = |delay: f32| {
         el().size(4.0, 4.0)
-            .radius(2.0)
+            .radius(crate::look::shape::JUMP_TO_BOTTOM_THINKING_DOTS_MARK)
             .fill(color)
             .cycle(Cycle { phase: delay / DOTS.period, ..DOTS })
     };
@@ -26,9 +26,9 @@ fn thinking_dots(color: Color) -> El {
         .key("jump-to-bottom-dots")
         .gap(3.0)
         .center()
-        .child(dot(0.0))
-        .child(dot(0.2))
-        .child(dot(0.4))
+        .child(dot(crate::look::motion::THINKING_FIRST_DOT_DELAY_SECONDS))
+        .child(dot(crate::look::motion::THINKING_SECOND_DOT_DELAY_SECONDS))
+        .child(dot(crate::look::motion::THINKING_THIRD_DOT_DELAY_SECONDS))
 }
 
 pub(super) fn view(shown: bool, working: bool, hovered: bool, p: &Palette) -> Option<El> {
@@ -61,7 +61,7 @@ pub(super) fn view(shown: bool, working: bool, hovered: bool, p: &Palette) -> Op
     Some(
         jump
             .size(30.0, 30.0)
-            .radius(15.0)
+            .radius(crate::look::shape::JUMP_TO_BOTTOM_TILE)
             .center()
             .fill(l.c("bg-raised-2"))
             .border(1.0, border_color)

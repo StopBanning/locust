@@ -206,7 +206,7 @@ pub(super) fn row_view(notice: &Notice<'_>, focused: bool, now_ms: i64, l: &Look
         .center_y()
         .py(8.0)
         .px(12.0)
-        .radius(8.0)
+        .radius(crate::look::shape::NOTICED_ROWS_ROW_CORNER)
         .fill(l.c("bg-raised"))
         .border(if focused { 1.5 } else { 1.0 }, if focused { l.c("amber-border") } else { l.c("border-card") })
         .child(text(notice.title()).key(format!("scout-row-title-{}", card.card_id)).font(l.ty.control).color(l.c("text-primary")).grow(1.0).shrink().min_w(0.0).wrap());

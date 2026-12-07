@@ -73,7 +73,7 @@ fn choose(s: &mut State, tx: &mut Tx, folder: Option<String>, generation: u64) {
             return;
         };
         let exe = std::env::current_exe().ok();
-        let install = locust_core::workspace_launch::startup_install_directory(exe.as_deref());
+        let install = real_install_folder(exe.as_deref());
         if locust_core::workspace_launch::is_inside_directory(path_text, install.as_deref(), cfg!(windows)) {
             s.settings_panel.project_folder.notice = Some("That is where Locust itself is installed. Pick a project folder instead.".into());
             return;
@@ -142,7 +142,7 @@ fn line(l: &Look, key: &str, row: El) -> El {
 
 fn tag(l: &Look, words: &str) -> El {
     // shell.css:26156–26189; a 6px dot painted back at 3px, not a pill.
-    row().center_y().gap(6.0).child(el().w(6.0).h(6.0).radius(3.0).fill(l.c("text-muted")))
+    row().center_y().gap(6.0).child(el().w(6.0).h(6.0).radius(crate::look::shape::PROJECT_FOLDER_SETTINGS_TAG_CORNER).fill(l.c("text-muted")))
         .child(text(words.to_owned()).font(rune::TextStyle { weight: 500.0, ..type_::LABEL }).color(l.c("text-muted")))
 }
 
@@ -158,6 +158,14 @@ fn brief_row(l: &Look, brief: Option<&locust_core::teammate_setup::LocustMdSetup
     line(l, "settings-project-brief",
         row().w_full().items_baseline().gap(l.t.px("space-5")).child(tag(l, "Locust.md"))
             .child(components::note(l, words).grow(1.0).shrink()))
+}
+
+/// The folder Locust is installed in, as its real path. The pick is held against it as a real path
+/// (`canonicalize` above), so a link anywhere in the install folder's path (an app run from a linked
+/// folder) must not let the install folder through.
+fn real_install_folder(exe: Option<&Path>) -> Option<String> {
+    let dir = locust_core::workspace_launch::startup_install_directory(exe)?;
+    Some(std::fs::canonicalize(&dir).ok().and_then(|real| real.to_str().map(str::to_owned)).unwrap_or(dir))
 }
 
 // Write just one workspace entry. workspace_settings::save fills absent keys from the old
@@ -241,7 +249,7 @@ fn numeric_choice(l: &Look, key: String, n: u32, selected: bool) -> El {
     let ink = l.c(if selected { "text-primary" } else { "text-muted" });
     let mut cell = row().key(key).center().hover_group().role("radio").checked(selected)
         .focusable(true).focus_ring(1.0, 0.0, l.c("focus-ring")).min_w(34.0).h(24.0)
-        .px(l.t.px("space-5")).radius(7.0)
+        .px(l.t.px("space-5")).radius(crate::look::shape::PROJECT_FOLDER_SETTINGS_NUMERIC_CHOICE_CELL)
         .child(text(n.to_string()).font(style).color(ink).group_color(l.c(if selected { "text-primary" } else { "text-secondary" })));
     if selected {
         cell = cell.fill(l.c("segment-thumb"));

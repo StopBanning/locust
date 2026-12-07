@@ -193,7 +193,7 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         changed = true;
     }
     if let Some(seconds) = s.pet_faces.next_change.take() {
-        tx.wake_after(Duration::from_secs_f64(seconds.max(0.016)));
+        tx.wake_after(Duration::from_secs_f64(seconds.max(crate::look::motion::PET_FACE_MIN_FRAME_SPACING_SECONDS)));
     }
     changed
 }

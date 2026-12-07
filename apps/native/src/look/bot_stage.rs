@@ -25,9 +25,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::Duration;
 
-const FULL_STEP_MS: u64 = 33;
-const SUBTLE_STEP_MS: u64 = 66;
-const HOVER_PEEK_S: f64 = 2.6;
+const FULL_STEP_MS: u64 = crate::look::motion::BOT_STAGE_FULL_FRAME_MS;
+const SUBTLE_STEP_MS: u64 = crate::look::motion::BOT_STAGE_SUBTLE_FRAME_MS;
+const HOVER_PEEK_S: f64 = crate::look::motion::BOT_STAGE_HOVER_PEEK_SECONDS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PresenceDot {

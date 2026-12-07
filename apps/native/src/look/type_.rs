@@ -233,3 +233,207 @@ pub const SCREEN_META: TextStyle = BODY;
 
 /// Settings policy tags: shell.css:26156–26189 gives 12px/500 at the inherited UI leading.
 pub const SETTINGS_POLICY_TAG: TextStyle = TextStyle::new(12.0, 500.0).lh(12.0 * LEADING);
+
+// User-interface text sizes, grouped by the role of each drawn element.
+/// Account receipt code. See Electron shell.css:25424 (c39072cb9).
+pub const ACCOUNT_RECEIPT_CODE_PX: f32 = 15.0;
+/// Activity command preview.
+pub const ACTIVITY_COMMAND_PREVIEW_PX: f32 = 11.5;
+/// Approval patch caption.
+pub const APPROVAL_PATCH_CAPTION_PX: f32 = 11.0;
+/// Approval patch language.
+pub const APPROVAL_PATCH_LANGUAGE_PX: f32 = 10.5;
+/// Board conversation teaser.
+pub const BOARD_CONVERSATION_TEASER_PX: f32 = 12.0;
+/// Board conversation title.
+pub const BOARD_CONVERSATION_TITLE_PX: f32 = 13.0;
+/// Board screen meta.
+pub const BOARD_SCREEN_META_PX: f32 = 13.0;
+/// Board screen title.
+pub const BOARD_SCREEN_TITLE_PX: f32 = 20.0;
+/// Changes commit meta.
+pub const CHANGES_COMMIT_META_PX: f32 = 11.0;
+/// Changes folder order.
+pub const CHANGES_FOLDER_ORDER_PX: f32 = 11.0;
+/// Changes folder path.
+pub const CHANGES_FOLDER_PATH_PX: f32 = 11.0;
+/// Changes group label.
+pub const CHANGES_GROUP_LABEL_PX: f32 = 12.0;
+/// Changes preview code badge.
+pub const CHANGES_PREVIEW_CODE_BADGE_PX: f32 = 10.5;
+/// Change version label.
+pub const CHANGE_VERSION_LABEL_PX: f32 = 11.0;
+/// Chat pairing code. See Electron shell.css:24760 (c39072cb9).
+pub const CHAT_PAIRING_CODE_PX: f32 = 22.0;
+/// Command palette search.
+pub const COMMAND_PALETTE_SEARCH_PX: f32 = 14.0;
+/// Commit target label.
+pub const COMMIT_TARGET_LABEL_PX: f32 = 14.0;
+/// Compare chart annotation.
+pub const COMPARE_CHART_ANNOTATION_PX: f32 = 11.0;
+/// Compare chart label.
+pub const COMPARE_CHART_LABEL_PX: f32 = 12.0;
+/// Compare chart tick.
+pub const COMPARE_CHART_TICK_PX: f32 = 11.0;
+/// Compare column name.
+pub const COMPARE_COLUMN_NAME_PX: f32 = 13.5;
+/// Compare judge badge.
+pub const COMPARE_JUDGE_BADGE_PX: f32 = 11.0;
+/// Compare prompt.
+pub const COMPARE_PROMPT_PX: f32 = 14.0;
+/// Connector account label.
+pub const CONNECTOR_ACCOUNT_LABEL_PX: f32 = 13.5;
+/// Control tag. See Electron shell.css:16142–16150 (c39072cb9).
+pub const CONTROL_TAG_PX: f32 = 11.0;
+/// Dialog frame title. See Electron shell.css:10738–10744 (c39072cb9).
+pub const DIALOG_FRAME_TITLE_PX: f32 = 15.0;
+/// Github pairing code.
+pub const GITHUB_PAIRING_CODE_PX: f32 = 16.0;
+/// Header button label.
+pub const HEADER_BUTTON_LABEL_PX: f32 = 13.0;
+/// Home section title.
+pub const HOME_SECTION_TITLE_PX: f32 = 14.0;
+/// Home shortcut chip label.
+pub const HOME_SHORTCUT_CHIP_LABEL_PX: f32 = 13.0;
+/// Home starter label.
+pub const HOME_STARTER_LABEL_PX: f32 = 13.5;
+/// Keyboard sheet cap. See Electron shell.css:25270–25285 (c39072cb9).
+pub const KEYBOARD_SHEET_CAP_PX: f32 = 11.5;
+/// Look picker option.
+pub const LOOK_PICKER_OPTION_PX: f32 = 12.0;
+/// Look small.
+pub const LOOK_SMALL_PX: f32 = 11.5;
+/// Look small strong.
+pub const LOOK_SMALL_STRONG_PX: f32 = 11.5;
+/// People dialog block note.
+pub const PEOPLE_DIALOG_BLOCK_NOTE_PX: f32 = 12.5;
+/// People dialog block title.
+pub const PEOPLE_DIALOG_BLOCK_TITLE_PX: f32 = 13.0;
+/// People dialog title.
+pub const PEOPLE_DIALOG_TITLE_PX: f32 = 15.0;
+/// People memory meta.
+pub const PEOPLE_MEMORY_META_PX: f32 = 12.0;
+/// Phone settings label.
+pub const PHONE_SETTINGS_LABEL_PX: f32 = 13.0;
+/// Phone settings note.
+pub const PHONE_SETTINGS_NOTE_PX: f32 = 12.0;
+/// Plan card title. See Electron shell.css:9888–9898 (c39072cb9).
+pub const PLAN_CARD_TITLE_PX: f32 = 11.5;
+/// Plan count separator. See Electron shell.css:9888–9898 (c39072cb9).
+pub const PLAN_COUNT_SEPARATOR_PX: f32 = 11.5;
+/// Plan done count. See Electron shell.css:9888–9898 (c39072cb9).
+pub const PLAN_DONE_COUNT_PX: f32 = 11.5;
+/// Plan step words. See Electron shell.css:9923–9930 (c39072cb9).
+pub const PLAN_STEP_WORDS_PX: f32 = 13.0;
+/// Plan unreached count. See Electron shell.css:9888–9898 (c39072cb9).
+pub const PLAN_UNREACHED_COUNT_PX: f32 = 11.5;
+/// Rail face badge.
+pub const RAIL_FACE_BADGE_PX: f32 = 9.5;
+/// Rail flyout conversation age.
+pub const RAIL_FLYOUT_CONVERSATION_AGE_PX: f32 = 10.5;
+/// Rail flyout conversation badge.
+pub const RAIL_FLYOUT_CONVERSATION_BADGE_PX: f32 = 10.5;
+/// Rail flyout conversation.
+pub const RAIL_FLYOUT_CONVERSATION_PX: f32 = 13.0;
+/// Rail flyout count.
+pub const RAIL_FLYOUT_COUNT_PX: f32 = 10.5;
+/// Rail flyout empty.
+pub const RAIL_FLYOUT_EMPTY_PX: f32 = 13.0;
+/// Rail flyout name.
+pub const RAIL_FLYOUT_NAME_PX: f32 = 14.5;
+/// Rail flyout notice.
+pub const RAIL_FLYOUT_NOTICE_PX: f32 = 13.0;
+/// Rail flyout route.
+pub const RAIL_FLYOUT_ROUTE_PX: f32 = 10.5;
+/// Rail flyout status.
+pub const RAIL_FLYOUT_STATUS_PX: f32 = 13.0;
+/// Rail window menu label.
+pub const RAIL_WINDOW_MENU_LABEL_PX: f32 = 13.0;
+/// Review file path.
+pub const REVIEW_FILE_PATH_PX: f32 = 12.0;
+/// Room title.
+pub const ROOM_TITLE_PX: f32 = 16.0;
+/// Scout card chip.
+pub const SCOUT_CARD_CHIP_PX: f32 = 11.5;
+/// Scout card detail.
+pub const SCOUT_CARD_DETAIL_PX: f32 = 12.5;
+/// Scout card error.
+pub const SCOUT_CARD_ERROR_PX: f32 = 12.0;
+/// Scout card evidence.
+pub const SCOUT_CARD_EVIDENCE_PX: f32 = 12.5;
+/// Scout card kind.
+pub const SCOUT_CARD_KIND_PX: f32 = 11.5;
+/// Scout card quote.
+pub const SCOUT_CARD_QUOTE_PX: f32 = 12.0;
+/// Scout card reading.
+pub const SCOUT_CARD_READING_PX: f32 = 12.0;
+/// Scout card review.
+pub const SCOUT_CARD_REVIEW_PX: f32 = 12.5;
+/// Scout card stamp.
+pub const SCOUT_CARD_STAMP_PX: f32 = 11.5;
+/// Scout card title.
+pub const SCOUT_CARD_TITLE_PX: f32 = 14.0;
+/// Scout draft editor.
+pub const SCOUT_DRAFT_EDITOR_PX: f32 = 12.5;
+/// Scout draft text.
+pub const SCOUT_DRAFT_TEXT_PX: f32 = 12.5;
+/// Scout draft title.
+pub const SCOUT_DRAFT_TITLE_PX: f32 = 11.5;
+/// Scout fix files.
+pub const SCOUT_FIX_FILES_PX: f32 = 11.5;
+/// Scout fix title.
+pub const SCOUT_FIX_TITLE_PX: f32 = 12.5;
+/// Scout inbox heading.
+pub const SCOUT_INBOX_HEADING_PX: f32 = 12.0;
+/// Scout invite error.
+pub const SCOUT_INVITE_ERROR_PX: f32 = 12.5;
+/// Scout invite lede.
+pub const SCOUT_INVITE_LEDE_PX: f32 = 13.0;
+/// Scout invite model.
+pub const SCOUT_INVITE_MODEL_PX: f32 = 12.5;
+/// Scout invite name.
+pub const SCOUT_INVITE_NAME_PX: f32 = 14.0;
+/// Scout invite role.
+pub const SCOUT_INVITE_ROLE_PX: f32 = 12.5;
+/// Scout invite route.
+pub const SCOUT_INVITE_ROUTE_PX: f32 = 11.5;
+/// Scout invite title.
+pub const SCOUT_INVITE_TITLE_PX: f32 = 16.0;
+/// Scout model note.
+pub const SCOUT_MODEL_NOTE_PX: f32 = 12.5;
+/// Scout post error.
+pub const SCOUT_POST_ERROR_PX: f32 = 12.0;
+/// Scout post receipt.
+pub const SCOUT_POST_RECEIPT_PX: f32 = 12.0;
+/// Scout post text.
+pub const SCOUT_POST_TEXT_PX: f32 = 12.5;
+/// Scout settings note label.
+pub const SCOUT_SETTINGS_NOTE_LABEL_PX: f32 = 12.0;
+/// Scout watch status.
+pub const SCOUT_WATCH_STATUS_PX: f32 = 12.5;
+/// Settings box heading. See Electron shell.css:25816–25821 (c39072cb9).
+pub const SETTINGS_BOX_HEADING_PX: f32 = 13.0;
+/// Settings note. See Electron shell.css:25824–25831 (c39072cb9).
+pub const SETTINGS_NOTE_PX: f32 = 12.0;
+/// Sidebar conversation name. See Electron shell.css:20107–20115 (c39072cb9).
+pub const SIDEBAR_CONVERSATION_NAME_PX: f32 = 14.0;
+/// Sidebar list more.
+pub const SIDEBAR_LIST_MORE_PX: f32 = 11.5;
+/// Sidebar needs you.
+pub const SIDEBAR_NEEDS_YOU_PX: f32 = 11.5;
+/// Sidebar room name.
+pub const SIDEBAR_ROOM_NAME_PX: f32 = 14.0;
+/// Sidebar search.
+pub const SIDEBAR_SEARCH_PX: f32 = 13.0;
+/// Terminal log.
+pub const TERMINAL_LOG_PX: f32 = 12.0;
+/// Working shimmer.
+pub const WORKING_SHIMMER_PX: f32 = 14.0;
+/// Working spark glyph.
+pub const WORKING_SPARK_GLYPH_PX: f32 = 13.0;
+
+/// Native math renderer sizes, retained for display and inline layout respectively.
+pub const DISPLAY_MATH_PX: f32 = 22.0;
+pub const INLINE_MATH_PX: f32 = 16.0;
+/// Electron shell.css:92–117 (.lc-runstate / .lc-needsyou), tokens.css:551 (--lc-text-mono-caption).
+pub const TITLE_RUN_STATE_PX: f32 = 11.5;

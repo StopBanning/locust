@@ -15,7 +15,7 @@ pub(super) const PROMPT_RAIL_ROOM: f32 = 18.0;
 pub(super) const PROMPT_RAIL_KEYS: &str = "Ctrl+Alt+Up and Ctrl+Alt+Down";
 
 const HOVER_LIMIT: usize = 72;
-const HIT_FLASH_MS: u64 = 2400;
+const HIT_FLASH_MS: u64 = crate::look::motion::PROMPT_RAIL_HIT_FLASH_MS;
 
 fn strip_heading_prefix(s: &str) -> &str {
     let hashes = s.bytes().take_while(|&b| b == b'#').count();
@@ -348,11 +348,11 @@ pub(super) fn view(s: &State, items: &[ledger::Item], p: &Palette) -> Option<El>
             .key(format!("prompt-rail-mark-{index}"))
             .pin(Some(0.0), Some(y), None, None)
             .size(14.0, 14.0)
-            .radius(7.0)
+            .radius(crate::look::shape::PROMPT_RAIL_MARK)
             .center()
             .role("button")
             .label(line.clone())
-            .child(el().size(dot_size, dot_size).radius(dot_size / 2.0).fill(dot_color))
+            .child(el().size(dot_size, dot_size).radius(crate::look::shape::disc_radius(dot_size)).fill(dot_color))
             .on_hover_change(move |s: &mut State, over, _| {
                 if over {
                     s.prompt_rail.hovered = Some(index);

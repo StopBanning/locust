@@ -42,8 +42,8 @@ fn preset(state: &str, surface: Surface) -> Option<Preset> {
 
 /// How often a turning orb is redrawn: Electron's frame beat (frameBeat.ts:41, Orb.tsx:219), 30 a second, on a grid of
 /// the window's own clock.
-const FPS: f64 = 30.0;
-const STILL_TIME: f64 = 0.6;
+const FPS: f64 = crate::look::motion::ORB_FRAME_FPS;
+const STILL_TIME: f64 = crate::look::motion::ORB_STILL_SAMPLE_SECONDS;
 const PAINT_DOWN_FACTOR: usize = 4;
 const PIXELS_PER_POINT: usize = 2;
 

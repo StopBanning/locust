@@ -741,13 +741,13 @@ fn render_fix_line(card_id: &str, fix: &ScoutFix, l: &Look) -> El {
         .w_full()
         .gap(6.0)
         .padding(8.0)
-        .radius(6.0)
+        .radius(crate::look::shape::SCOUT_CARDS_RENDER_FIX_LINE_BOX_EL)
         .fill(l.c("bg-window"))
         .border(1.0, l.c("border-hairline"))
         .key(format!("scout-fix-{card_id}"))
         .child(
             text(view::fix_said(fix))
-                .font(rune::TextStyle::new(12.5, 500.0))
+                .font(rune::TextStyle::new(crate::look::type_::SCOUT_FIX_TITLE_PX, 500.0))
                 .color(l.c("text-primary"))
                 .wrap(),
         );
@@ -761,7 +761,7 @@ fn render_fix_line(card_id: &str, fix: &ScoutFix, l: &Look) -> El {
     if let Some(files_line) = files.and_then(view::fix_files_line) {
         box_el = box_el.child(
             text(files_line)
-                .font(rune::TextStyle::new(11.5, 400.0))
+                .font(rune::TextStyle::new(crate::look::type_::SCOUT_FIX_FILES_PX, 400.0))
                 .color(l.c("text-muted"))
                 .wrap(),
         );
@@ -868,7 +868,7 @@ fn render_card(
         .w_full()
         .gap(8.0)
         .padding(14.0)
-        .radius(10.0)
+        .radius(crate::look::shape::SCOUT_CARDS_RENDER_CARD_BOX_EL)
         .fill(fill)
         .border(if focused { 1.5 } else { 1.0 }, border)
         .key(format!("scout-card-{}", card.card_id))
@@ -878,19 +878,19 @@ fn render_card(
                 .center_y()
                 .child(
                     text(view::card_kind(card).to_owned())
-                        .font(rune::TextStyle::new(11.5, 600.0))
+                        .font(rune::TextStyle::new(crate::look::type_::SCOUT_CARD_KIND_PX, 600.0))
                         .color(kind_color)
                         .grow(1.0),
                 )
                 .child(
                     text(stamp)
-                        .font(rune::TextStyle::new(11.5, 400.0))
+                        .font(rune::TextStyle::new(crate::look::type_::SCOUT_CARD_STAMP_PX, 400.0))
                         .color(l.c("text-muted")),
                 ),
         )
         .child(
             text(card.fact.said.clone())
-                .font(rune::TextStyle::new(14.0, 600.0))
+                .font(rune::TextStyle::new(crate::look::type_::SCOUT_CARD_TITLE_PX, 600.0))
                 .color(l.c("text-primary"))
                 .wrap(),
         );
@@ -904,7 +904,7 @@ fn render_card(
     {
         box_el = box_el.child(
             text(detail.to_owned())
-                .font(rune::TextStyle::new(12.5, 400.0))
+                .font(rune::TextStyle::new(crate::look::type_::SCOUT_CARD_DETAIL_PX, 400.0))
                 .color(l.c("text-secondary"))
                 .wrap(),
         );
@@ -917,7 +917,7 @@ fn render_card(
         for line in lines {
             lines_col = lines_col.child(
                 text(line.clone())
-                    .font(rune::TextStyle::new(12.5, 400.0))
+                    .font(rune::TextStyle::new(crate::look::type_::SCOUT_CARD_EVIDENCE_PX, 400.0))
                     .color(l.c("text-secondary"))
                     .wrap(),
             );
@@ -936,12 +936,12 @@ fn render_card(
             col()
                 .w_full()
                 .padding(8.0)
-                .radius(6.0)
+                .radius(crate::look::shape::SCOUT_CARDS_RENDER_CARD_QUOTATION)
                 .fill(l.c("bg-window"))
                 .border(1.0, l.c("border-hairline"))
                 .child(
                     text(quote.to_owned())
-                        .font(rune::TextStyle::new(12.0, 400.0))
+                        .font(rune::TextStyle::new(crate::look::type_::SCOUT_CARD_QUOTE_PX, 400.0))
                         .color(l.c("text-secondary"))
                         .wrap(),
                 ),
@@ -957,12 +957,12 @@ fn render_card(
             chips_row = chips_row.child(
                 row()
                     .padding(6.0)
-                    .radius(6.0)
+                    .radius(crate::look::shape::SCOUT_CARDS_RENDER_CARD_ACTION_CHIP)
                     .fill(bg)
                     .border(1.0, brd)
                     .child(
                         text(chip.text.clone())
-                            .font(rune::TextStyle::new(11.5, 500.0))
+                            .font(rune::TextStyle::new(crate::look::type_::SCOUT_CARD_CHIP_PX, 500.0))
                             .color(fg),
                     ),
             );
@@ -978,14 +978,14 @@ fn render_card(
     {
         box_el = box_el.child(
             text(format!("Scout: {take}"))
-                .font(rune::TextStyle::new(12.5, 400.0))
+                .font(rune::TextStyle::new(crate::look::type_::SCOUT_CARD_REVIEW_PX, 400.0))
                 .color(l.c("text-primary"))
                 .wrap(),
         );
     } else if card.reading {
         box_el = box_el.child(
             text("Scout is reading it…")
-                .font(rune::TextStyle::new(12.0, 400.0))
+                .font(rune::TextStyle::new(crate::look::type_::SCOUT_CARD_READING_PX, 400.0))
                 .color(l.c("text-muted"))
                 .wrap(),
         );
@@ -1003,17 +1003,17 @@ fn render_card(
                 .w_full()
                 .gap(4.0)
                 .padding(10.0)
-                .radius(8.0)
+                .radius(crate::look::shape::SCOUT_CARDS_RENDER_CARD_CORNER)
                 .fill(l.c("bg-window"))
                 .border(1.0, l.c("border-hairline"))
                 .child(
                     text(format!("Drafted for {}", draft.name))
-                        .font(rune::TextStyle::new(11.5, 600.0))
+                        .font(rune::TextStyle::new(crate::look::type_::SCOUT_DRAFT_TITLE_PX, 600.0))
                         .color(l.c("text-muted")),
                 )
                 .child(
                     text(draft.message.clone())
-                        .font(rune::TextStyle::new(12.5, 400.0))
+                        .font(rune::TextStyle::new(crate::look::type_::SCOUT_DRAFT_TEXT_PX, 400.0))
                         .color(l.c("text-primary"))
                         .wrap(),
                 ),
@@ -1026,7 +1026,7 @@ fn render_card(
             .w_full()
             .gap(6.0)
             .padding(10.0)
-            .radius(8.0)
+            .radius(crate::look::shape::SCOUT_CARDS_RENDER_CARD_POST_BOX)
             .fill(l.c("bg-window"))
             .border(1.0, l.c("border-hairline"));
         if let Some(edit) = editing_post {
@@ -1036,11 +1036,11 @@ fn render_card(
             let keep_msg = edit.text.clone();
             post_box = post_box
                 .child(
-                    text_input(edit, rune::TextStyle::new(12.5, 400.0))
+                    text_input(edit, rune::TextStyle::new(crate::look::type_::SCOUT_DRAFT_EDITOR_PX, 400.0))
                         .key(format!("scout-post-input-{}", card.card_id))
                         .w_full()
                         .padding(8.0)
-                        .radius(6.0)
+                        .radius(crate::look::shape::SCOUT_CARDS_RENDER_CARD_SCOUT_POST_INPUT)
                         .fill(l.c("bg-raised"))
                         .color(l.c("text-primary"))
                         .placeholder("Comment to post", l.c("text-muted"))
@@ -1074,7 +1074,7 @@ fn render_card(
         } else {
             post_box = post_box.child(
                 text(post.message.clone())
-                    .font(rune::TextStyle::new(12.5, 400.0))
+                    .font(rune::TextStyle::new(crate::look::type_::SCOUT_POST_TEXT_PX, 400.0))
                     .color(l.c("text-primary"))
                     .wrap(),
             );
@@ -1087,7 +1087,7 @@ fn render_card(
             post_box = post_box
                 .child(
                     text("Posted on GitHub.".to_owned())
-                        .font(rune::TextStyle::new(12.0, 500.0))
+                        .font(rune::TextStyle::new(crate::look::type_::SCOUT_POST_RECEIPT_PX, 500.0))
                         .color(l.c("text-secondary")),
                 )
                 .child(
@@ -1103,7 +1103,7 @@ fn render_card(
         if let Some(failed) = &post.failed {
             post_box = post_box.child(
                 text(failed.clone())
-                    .font(rune::TextStyle::new(12.0, 400.0))
+                    .font(rune::TextStyle::new(crate::look::type_::SCOUT_POST_ERROR_PX, 400.0))
                     .color(l.c("amber-text"))
                     .wrap(),
             );
@@ -1111,7 +1111,7 @@ fn render_card(
         if let Some(err) = panel.post_errors.get(&card.card_id) {
             post_box = post_box.child(
                 text(err.clone())
-                    .font(rune::TextStyle::new(12.0, 400.0))
+                    .font(rune::TextStyle::new(crate::look::type_::SCOUT_CARD_ERROR_PX, 400.0))
                     .color(l.c("amber-text"))
                     .wrap(),
             );
@@ -1254,13 +1254,13 @@ pub(super) fn home_section(s: &State, l: &Look) -> Option<El> {
                 .center_y()
                 .gap(8.0)
                 .padding(10.0)
-                .radius(8.0)
+                .radius(crate::look::shape::SCOUT_CARDS_HOME_SECTION_WATCHING_RECEIPT)
                 .fill(l.c("bg-raised"))
                 .border(1.0, l.c("border-card"))
                 .key("scout-watching")
                 .child(
                     text(format!("Scout is watching · {line}"))
-                        .font(rune::TextStyle::new(12.5, 400.0))
+                        .font(rune::TextStyle::new(crate::look::type_::SCOUT_WATCH_STATUS_PX, 400.0))
                         .color(l.c("text-secondary"))
                         .grow(1.0)
                         .wrap(),
@@ -1280,7 +1280,7 @@ pub(super) fn home_section(s: &State, l: &Look) -> Option<El> {
         .gap(8.0)
         .child(
             text(view::cards_heading(total))
-                .font(rune::TextStyle::new(12.0, 600.0))
+                .font(rune::TextStyle::new(crate::look::type_::SCOUT_INBOX_HEADING_PX, 600.0))
                 .color(l.c("text-muted"))
                 .grow(1.0),
         );
@@ -1313,13 +1313,13 @@ pub(super) fn home_section(s: &State, l: &Look) -> Option<El> {
             row()
                 .w_full()
                 .padding(10.0)
-                .radius(8.0)
+                .radius(crate::look::shape::SCOUT_CARDS_HOME_SECTION_MODEL_NOTICE)
                 .fill(l.c("amber-tint"))
                 .border(1.0, l.c("amber-border"))
                 .key("scout-model-said")
                 .child(
                     text(view::model_said_banner(why))
-                        .font(rune::TextStyle::new(12.5, 400.0))
+                        .font(rune::TextStyle::new(crate::look::type_::SCOUT_MODEL_NOTE_PX, 400.0))
                         .color(l.c("amber-text"))
                         .wrap(),
                 ),
@@ -1449,7 +1449,7 @@ pub(super) fn board_wait_card(s: &State, card: &ScoutCard, l: &Look) -> El {
         .w_full()
         .gap(12.0)
         .padding(10.0)
-        .radius(8.0)
+        .radius(crate::look::shape::SCOUT_CARDS_BOARD_WAIT_CARD_CORNER)
         .fill(l.c("amber-tint"))
         .border(1.0, l.c("amber-border"))
         .key(format!("board-scout-{}", card.card_id))
@@ -1472,7 +1472,7 @@ pub(super) fn invite_team_tile(l: &Look) -> El {
         .gap(12.0)
         .padding(12.0)
         .center_y()
-        .radius(10.0)
+        .radius(crate::look::shape::SCOUT_CARDS_INVITE_TEAM_TILE_CORNER)
         .fill(l.c("bg-raised"))
         .border(1.0, l.c("border-card"))
         .hover(l.c("hover-surface"))
@@ -1491,19 +1491,19 @@ pub(super) fn invite_team_tile(l: &Look) -> El {
                 .shrink()
                 .child(
                     text(SCOUT_INVITE_NAME)
-                        .font(rune::TextStyle::new(14.0, 500.0))
+                        .font(rune::TextStyle::new(crate::look::type_::SCOUT_INVITE_NAME_PX, 500.0))
                         .color(l.c("text-name"))
                         .truncate(),
                 )
                 .child(
                     text(SCOUT_INVITE_ROLE)
-                        .font(rune::TextStyle::new(12.5, 400.0))
+                        .font(rune::TextStyle::new(crate::look::type_::SCOUT_INVITE_ROLE_PX, 400.0))
                         .color(l.c("text-secondary"))
                         .truncate(),
                 )
                 .child(
                     text(SCOUT_INVITE_ROUTE)
-                        .font(rune::TextStyle::new(11.5, 400.0))
+                        .font(rune::TextStyle::new(crate::look::type_::SCOUT_INVITE_ROUTE_PX, 400.0))
                         .color(l.c("text-muted"))
                         .truncate(),
                 ),
@@ -1511,7 +1511,7 @@ pub(super) fn invite_team_tile(l: &Look) -> El {
 
     let dismiss_btn = row()
         .padding(6.0)
-        .radius(6.0)
+        .radius(crate::look::shape::SCOUT_CARDS_INVITE_TEAM_TILE_DISMISS_BTN)
         .hover(l.c("hover-surface"))
         .role("button")
         .label(SCOUT_NOT_NOW_LABEL)
@@ -1538,14 +1538,14 @@ pub(super) fn invite_dialog(s: &State, p: &Palette) -> El {
         .gap(10.0)
         .child(
             text(SCOUT_INVITE_LEDE)
-                .font(rune::TextStyle::new(13.0, 400.0))
+                .font(rune::TextStyle::new(crate::look::type_::SCOUT_INVITE_LEDE_PX, 400.0))
                 .color(l.c("text-secondary"))
                 .wrap(),
         );
     if let Some((_, model_name)) = default_scout_route(s) {
         body = body.child(
             text(view::invite_sends_line(&model_name))
-                .font(rune::TextStyle::new(12.5, 400.0))
+                .font(rune::TextStyle::new(crate::look::type_::SCOUT_INVITE_MODEL_PX, 400.0))
                 .color(l.c("text-muted"))
                 .wrap(),
         );
@@ -1553,7 +1553,7 @@ pub(super) fn invite_dialog(s: &State, p: &Palette) -> El {
     if let Some(msg) = &s.scout.invite_message {
         body = body.child(
             text(msg.clone())
-                .font(rune::TextStyle::new(12.5, 400.0))
+                .font(rune::TextStyle::new(crate::look::type_::SCOUT_INVITE_ERROR_PX, 400.0))
                 .color(l.c("red-text"))
                 .wrap(),
         );
@@ -1596,13 +1596,13 @@ pub(super) fn invite_dialog(s: &State, p: &Palette) -> El {
         .w(440.0)
         .padding(20.0)
         .gap(14.0)
-        .radius(12.0)
+        .radius(crate::look::shape::SCOUT_CARDS_INVITE_DIALOG_CORNER)
         .fill(l.c("bg-raised"))
         .border(1.0, l.c("dialog-edge"))
         .key("scout-invite-dialog")
         .child(
             text(SCOUT_INVITE_TITLE)
-                .font(rune::TextStyle::new(16.0, 600.0))
+                .font(rune::TextStyle::new(crate::look::type_::SCOUT_INVITE_TITLE_PX, 600.0))
                 .color(l.c("text-primary"))
                 .wrap(),
         )

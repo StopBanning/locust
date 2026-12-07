@@ -21,7 +21,7 @@ use rune::{El, Pixels, el};
 use super::controls::SEND_SIZE;
 
 /// metal-fx composites at 15 frames a second.
-pub const FPS: f64 = 15.0;
+pub const FPS: f64 = crate::look::motion::SEND_METAL_FRAME_FPS;
 /// Frames in each hover loop (6 s at 15 fps, the join crossfaded).
 pub const LOOP_FRAMES: usize = 90;
 /// A frame's side in points; 192 pixels at 2x.
@@ -30,7 +30,7 @@ pub const FRAME_PT: f32 = 96.0;
 pub const REACH_PT: f32 = (FRAME_PT - SEND_SIZE) / 2.0;
 /// Frames the halo takes to fade back to the still frame when the metal falls asleep: Electron eases the glow out over
 /// ~240 ms, then freezes (MetalSend.tsx, `glowGain` to 0).
-pub const FADE_FRAMES: i64 = 4;
+pub const FADE_FRAMES: i64 = crate::look::motion::SEND_METAL_FADE_FRAMES;
 const CELL: usize = 192;
 const COLUMNS: usize = 10;
 

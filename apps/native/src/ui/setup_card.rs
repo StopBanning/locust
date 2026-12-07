@@ -287,7 +287,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
             .key("setup-edit").border(1.0, rune::Color::TRANSPARENT).border_layout()
             .on_press(move |s: &mut State| edit_from_setup(s, &edit_opening)));
     let mut frame = col().key("setup-card").w(380.0).h_full()
-        .fill(l.c("bg-raised-2")).radius(14.0).clip_rounded(14.0)
+        .fill(l.c("bg-raised-2")).radius(crate::look::shape::SETUP_CARD).clip_rounded(crate::look::shape::SETUP_CARD)
         .border(1.0, l.c("dialog-edge")).border_layout()
         .box_shadow(rune::Shadow { y: 1.0, color: l.c("dialog-highlight"), inset: true, ..Default::default() });
     for shadow in l.t.shadows("shadow-palette") {

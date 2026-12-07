@@ -13,8 +13,8 @@ impl Lighting {
     /// How long it plays: its own animation's length, the one whose end clears the class (`LIGHTINGS`).
     pub fn seconds(self) -> f64 {
         match self {
-            Lighting::Power => 2.6,
-            Lighting::Relight => 2.2,
+            Lighting::Power => crate::look::motion::LOCKUP_POWER_SECONDS,
+            Lighting::Relight => crate::look::motion::LOCKUP_RELIGHT_SECONDS,
         }
     }
 }
@@ -39,9 +39,9 @@ const POWER: &[(f64, f64)] = &[(0.0, 0.0), (0.05, 1.0), (0.08, 0.3), (0.11, 1.0)
 const RELIGHT: &[(f64, f64)] = &[(0.0, 1.0), (0.10, 0.8), (0.14, 1.0), (1.0, 1.0)];
 const GLOW: &[(f64, f64)] = &[(0.0, 0.0), (0.08, 0.0), (0.19, 1.0), (0.50, 1.0), (1.0, 0.0)];
 const TUBE: &[(f64, f64)] = &[(0.0, 0.0), (0.06, 1.0), (0.58, 1.0), (1.0, 0.0)];
-const TUBE_SECONDS: f64 = 2.4;
-const SWEEP_DELAY: f64 = 0.25;
-const SWEEP_SECONDS: f64 = 1.2;
+const TUBE_SECONDS: f64 = crate::look::motion::LOCKUP_TUBE_SECONDS;
+const SWEEP_DELAY: f64 = crate::look::motion::LOCKUP_SWEEP_DELAY_SECONDS;
+const SWEEP_SECONDS: f64 = crate::look::motion::LOCKUP_SWEEP_SECONDS;
 
 /// CSS `ease-out`, cubic-bezier(0, 0, 0.58, 1), applied within each keyframe's own span as CSS applies it.
 fn ease_out(x: f64) -> f64 {
@@ -88,7 +88,8 @@ pub fn lockup_frame(kind: Lighting, age: f64) -> Option<LockupFrame> {
 /// The wait before the next relight, in milliseconds: 7 to 10 seconds after the last one ended (`nextLightingDelay`).
 /// `random` is a draw in 0..1; one out of range still lands inside the window.
 pub fn next_lighting_delay(random: f64) -> u64 {
-    7_000 + (random.clamp(0.0, 1.0) * 3_000.0).round() as u64
+    crate::look::motion::LOCKUP_RELIGHT_MIN_WAIT_MS
+        + (random.clamp(0.0, 1.0) * crate::look::motion::LOCKUP_RELIGHT_WAIT_SPREAD_MS).round() as u64
 }
 
 /// A draw in 0..1 for `next_lighting_delay`, from the clock's nanoseconds: enough that two waits differ.

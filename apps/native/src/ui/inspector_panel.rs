@@ -205,7 +205,7 @@ fn signal_rail(report: &RunReport, l: &Look) -> El {
         rail = rail.child(
             row().key(format!("rail-{}", event.key)).w_full().gap(10.0)
                 .child(col().w(7.0).items_center()
-                    .child(el().size(7.0, 7.0).radius(3.5).fill(tone_color(event.tone, l)).key("inspector-event-dot"))
+                    .child(el().size(7.0, 7.0).radius(crate::look::shape::INSPECTOR_PANEL_SIGNAL_RAIL_INSPECTOR_EVENT_LINE).fill(tone_color(event.tone, l)).key("inspector-event-dot"))
                     .child(el().w(1.0).grow(1.0).fill(l.c("border-strong")).key("inspector-event-line")))
                 .child(col().grow(1.0).shrink().min_w(0.0).pb(l.t.px("space-5"))
                     .child(text(event.name.clone()).font(prose(l, "text-description", 400.0))
@@ -261,7 +261,7 @@ pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
                         .px(8.0)
                         .py(4.0)
                         .fill(if on { p.selected } else { p.field })
-                        .radius(6.0)
+                        .radius(crate::look::shape::INSPECTOR_PANEL_BUTTON)
                         .on_press(move |s: &mut State| {
                             s.inspector_turn = Some(idx);
                         }),
@@ -288,7 +288,7 @@ pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
                             .gap(4.0)
                             .padding(8.0)
                             .fill(p.field)
-                            .radius(6.0)
+                            .radius(crate::look::shape::INSPECTOR_PANEL_INSPECTOR_RECOVERY)
                             .child(text("Recovery").font(type_::LABEL).color(p.amber))
                             .child(
                                 text(note.clone())
@@ -312,7 +312,7 @@ pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
                             .child(text(row_item.text.clone()).font(verdict_type).color(l.c("text-secondary")).grow(1.0).shrink().wrap()));
                     }
                     body = body.child(col().key("inspector-permissions").w_full().mt(l.t.px("space-3"))
-                        .padding(l.t.px("space-5")).fill(l.c("bg-raised")).radius(9.0).border(1.0, l.c("border-card")).border_layout()
+                        .padding(l.t.px("space-5")).fill(l.c("bg-raised")).radius(crate::look::shape::INSPECTOR_PANEL_INSPECTOR_PERMISSIONS).border(1.0, l.c("border-card")).border_layout()
                         .child(row().w_full().center_y().gap(l.t.px("space-4")).mb(9.0)
                             .child(field_label(&l, "What it may do", false).grow(1.0).shrink())
                             .child(text(report.sandbox_label).font(prose(&l, "text-mono-caption", 400.0).mono())
@@ -358,7 +358,7 @@ pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
                                 .gap(6.0)
                                 .padding(6.0)
                                 .fill(p.field)
-                                .radius(6.0)
+                                .radius(crate::look::shape::INSPECTOR_PANEL_CORNER)
                                 .child(
                                     text(art.shown.clone())
                                         .font(type_::LABEL)

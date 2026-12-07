@@ -256,7 +256,7 @@ pub(super) fn menu(s: &State, p: &Palette) -> Option<El> {
     }
     // The later .lc-menu--right rule at shell.css:18270–18275 wins over the earlier 300px declaration.
     let mut menu = col().key("context-ring-menu").w(268.0).max_h(420.0)
-        .radius(11.0).clip_rounded(11.0).fill(l.c("bg-raised-2"))
+        .radius(crate::look::shape::RUNTIME_COMMANDS_UI_MENU_CONTEXT_RING_MENU).clip_rounded(crate::look::shape::RUNTIME_COMMANDS_UI_MENU_CONTEXT_RING_MENU).fill(l.c("bg-raised-2"))
         .border(1.0, l.c("border-strong")).border_layout()
         .role("menu").label("Context")
         .child(col().w_full().shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false })
@@ -415,7 +415,7 @@ fn auto_compact_section(s: &State, l: &crate::look::controls::Look) -> Option<El
             }
             if level == Level::Auto {
                 option = option.child(text("Recommended").key("auto-compact-recommended").font(type_::BODY).color(l.c("text-muted"))
-                    .px(l.t.px("space-2")).radius(999.0).fill(l.c("hover-surface")));
+                    .px(l.t.px("space-2")).radius(crate::look::shape::RUNTIME_COMMANDS_UI_AUTO_COMPACT_SECTION_AUTO_COMPACT_RECOMMENDED).fill(l.c("hover-surface")));
             }
             if checked {
                 option = option.child(crate::look::controls::glyph(l, &crate::look::icons::CHECK, 13.0,
