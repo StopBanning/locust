@@ -178,7 +178,7 @@ fn rust_command(case: &Value) -> Result<(Vec<String>, Env), String> {
 fn colins_ask_50(case: &Value, rust: Result<(Vec<String>, Env), String>) -> Result<(Vec<String>, Env), String> {
     let id = text(case, "id").unwrap();
     let mode = Mode::parse(text(case, "mode").unwrap()).unwrap();
-    let Ok((mut args, env)) = rust else { return rust };
+    let Ok((mut args, mut env)) = rust else { return rust };
     if text(case, "runtime") == Some("claude") && mode == Mode::Plan {
         // Claude Code's own plan mode, where Electron sends `default` (commands.ts:1005 at 3f8b2e0b2).
         let at = args
@@ -202,6 +202,15 @@ fn colins_ask_50(case: &Value, rust: Result<(Vec<String>, Env), String>) -> Resu
             .position(|pair| pair == ["--mode", "plan"])
             .unwrap_or_else(|| panic!("{id}: Plan starts agy in its own plan mode"));
         args.drain(at..at + 2);
+    }
+    if text(case, "runtime") == Some("opencode") && mode == Mode::Plan {
+        // OpenCode's own plan agent, asking what the run asks once the process is spawned (opencode.rs), where
+        // Electron configures no agent.
+        let config = env.get_mut("OPENCODE_CONFIG_CONTENT").unwrap_or_else(|| panic!("{id}: no OpenCode config"));
+        let mut parsed = super::opencode_config::plan_agent_as_run(serde_json::from_str(config).unwrap());
+        let agent = parsed.as_object_mut().unwrap().remove("agent");
+        assert_eq!(agent, Some(serde_json::json!({"plan": {"permission": parsed["permission"].clone()}})), "{id}: Plan configures OpenCode's plan agent");
+        *config = parsed.to_string();
     }
     Ok((args, env))
 }

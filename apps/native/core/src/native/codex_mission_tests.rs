@@ -702,10 +702,12 @@ fn a_read_only_opencode_run_is_told_it_has_no_shell_and_no_other_run_is() {
     let _hook = hooks::install(t.store(), opencode_hook("success"));
     let no_shell = crate::briefing::opencode_read_only_section();
     assert!(opencode_sent("ask").contains(&no_shell));
-    // Plan too, and the plan instruction still comes last.
+    // Plan too. Colin's ask 50: a Plan run is OpenCode's own plan agent and is no longer told to plan, so the no-shell
+    // paragraph is now what comes last.
     let planned = opencode_sent("plan");
     assert!(planned.contains(&no_shell), "{planned}");
-    assert!(planned.ends_with(&crate::briefing::plan_section()), "{planned}");
+    assert!(planned.ends_with(&no_shell), "{planned}");
+    assert!(!planned.contains("PLAN FIRST"), "{planned}");
     // A run that may edit has its shell, and a read-only Codex run runs read-only commands in its sandbox.
     assert!(!opencode_sent("accept-edits").contains(&no_shell));
     *crate::invariants::lock(&hooks::STATE) = (Some(t.store()), codex_commands_hook(&t));
