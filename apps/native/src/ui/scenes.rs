@@ -823,6 +823,28 @@ pub(super) fn reply_link_pictures_scene(s: &mut State) {
         pane.snapshot.items = items;
     }
 }
+/// A finished reply with links and inline paths (COLIN-ASKS rows 37-38, 6 Dec 2026): a web link and a GitHub link drawn
+/// in the reply's ink with a hairline underline, and code spans naming paths that stay in their sentence with nothing
+/// listed under the reply (Electron ThreadItems.tsx:283).
+pub(super) fn reply_links_scene(s: &mut State) {
+    ledger_scene(s, false, false);
+    let reply = "The link colour now follows the [design notes](https://example.com/design/quiet) and the \
+        [issue on GitHub](https://github.com/example/app/issues/37).\n\nThe change is in `src/main.rs:3321` and \
+        `apps/native/src/ui/reply_actions.rs`; `cargo test` passes on `exec/native-engine`.\n\nNothing else moved."
+        .to_string();
+    let items = vec![
+        ledger::Item::User("Fix the link colour and tell me where.".into()),
+        ledger::Item::Assistant { item_id: "a1".into(), text: reply, r#final: true },
+    ];
+    if let Some(pane) = s.ledger.as_mut() {
+        pane.items = items.clone();
+        pane.snapshot.items = items;
+    }
+}
+pub(super) fn reply_links_light_scene(s: &mut State) {
+    reply_links_scene(s);
+    s.appearance = Some(false);
+}
 pub(super) fn thread_rich_open_scene(s: &mut State) {
     thread_rich_scene(s);
     for key in [

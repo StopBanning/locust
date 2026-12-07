@@ -843,8 +843,9 @@ pub(super) fn inline_markdown_spans(
                         ..own
                     };
                 } else {
-                    sp.color = Some(p.green);
-                    sp.underline = Some(p.green);
+                    let (ink, line) = crate::reply_link_ink(p);
+                    sp.color = Some(ink);
+                    sp.underline = Some(line);
                 }
             }
             rune_kit::markdown::Style::CodePad | rune_kit::markdown::Style::Strike => continue,
@@ -885,7 +886,9 @@ fn wire_inline_links(
     can_draft: bool,
     chip_reply: u64,
 ) -> El {
-    let default_hover = rune::LinkPaint::new().color(p.green).underline(p.green);
+    // Hover keeps the ink and draws the underline full (shell.css:16497 `.lc-link:hover`).
+    let ink = crate::reply_link_ink(p).0;
+    let default_hover = rune::LinkPaint::new().color(ink).underline(ink);
     for (a, b, url) in links {
         let hover = crate::markdown_prep::reply_link_look(url, p.dark)
             .map_or(default_hover, |(_, h)| h);

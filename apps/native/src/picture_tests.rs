@@ -24,6 +24,8 @@ pub(crate) const LOCKED: &[(&str, fn(&mut State))] = &[
     ("empty-light", empty_light_scene),
     ("context-menu", context_menu_scene),
     ("context-menu-light", context_menu_light_scene),
+    ("reply-links", reply_links_scene),
+    ("reply-links-light", reply_links_light_scene),
 ];
 
 /// Whole scenes deliberately not in LOCKED, as distinct from UNLOCKED element masks below.
@@ -328,6 +330,16 @@ fn the_light_context_menu_keeps_its_approved_look() {
 
 #[path = "ui/context_menu_picture_tests.rs"]
 mod context_menu_picture_tests;
+
+#[test]
+fn a_reply_with_links_keeps_its_approved_look() {
+    holds("reply-links");
+}
+
+#[test]
+fn a_light_reply_with_links_keeps_its_approved_look() {
+    holds("reply-links-light");
+}
 
 #[test]
 fn the_empty_window_keeps_its_approved_look() {
