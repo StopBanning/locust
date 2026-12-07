@@ -320,6 +320,15 @@ impl El {
         self.vis.press = c;
         self
     }
+    /// The curve the [`Self::press`] overlay and the [`Self::press_scale`] shrink go back to rest
+    /// on once the press ends, as CSS `transition: background 120ms ease` lets an `:active`
+    /// background out. With it the press also lands at once on the down, as `:active` does,
+    /// rather than on Rune's quick spring. Without it the press springs in, the overlay springs
+    /// out snappily and the scale pops back.
+    pub fn press_motion(mut self, release: impl Into<Anim>) -> Self {
+        self.vis.cold_mut().press_motion = Some(Box::new(release.into()));
+        self
+    }
     /// Shrink to `scale` about the centre while a press on this element is held, as iOS tiles
     /// and buttons do (0.96 to 0.97), springing back on release or when the pointer leaves.
     /// Put it on the element with `on_press`. Layout and hit testing keep the resting size, and

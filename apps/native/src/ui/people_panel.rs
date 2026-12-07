@@ -2736,6 +2736,9 @@ fn segmented(l: &crate::look::controls::Look, name: &str, track_key: &str, key: 
             .radius(crate::look::shape::SEGMENTED_CONTROL_CHOICE)
             .child(text(label.to_owned()).font(rune::TextStyle { size: l.t.px("text-description"), weight: 500.0, line_height: 0.0, ..l.ty.body }).color(if on { l.c("text-primary") } else { l.c("text-muted") }));
         segment = if on { l.t.shadows("segment-thumb-shadow").into_iter().fold(segment.fill(l.c("segment-thumb")), El::box_shadow) } else { segment.hover(l.c("hover-surface")) };
+        // M1 and M2: the segments' shared fade and press (look::press, as settings_components::segmented_choice).
+        segment = crate::look::press::hover_fade(segment, crate::look::press::Fade::SEGMENT);
+        segment = crate::look::press::pressed_scale(segment, crate::look::motion::SEGMENT_PRESS_SCALE);
         track = track.child(segment.on_press(move |s: &mut State| pick(s, value)));
     }
     track

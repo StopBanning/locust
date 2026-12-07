@@ -83,17 +83,17 @@ pub(super) fn controls(s: &State, p: &Palette) -> El {
                 .as_ref()
                 .is_some_and(|(p, yes)| p == &folder && *yes)
         {
-            out = out.child(
+            out = out.child(crate::look::press::head_icon(
+                &l,
                 crate::look::controls::head_icon(&crate::look::icons::DIFF, "Changes", "Changes in this folder")
-                    .on_press(|s: &mut State| open(s))
-                    .build(l.k),
-            )
+                    .on_press(|s: &mut State| open(s)),
+            ))
         }
-        out = out.child(
+        out = out.child(crate::look::press::head_icon(
+            &l,
             crate::look::controls::head_icon(&crate::look::icons::ARROW_LEFT, "Undo", "Undo a turn's changes")
-                .on_press(|s: &mut State| open(s))
-                .build(l.k),
-        );
+                .on_press(|s: &mut State| open(s)),
+        ));
     }
     out
 }
