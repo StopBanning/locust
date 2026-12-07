@@ -129,25 +129,8 @@ fn header_icon_button(
     label: String,
     help: String,
 ) -> El {
-    let primary = l.c("text-primary");
-    let e = row()
-        .key(key)
-        .w(30.0)
-        .h(30.0)
-        .center()
-        .radius(l.t.px("radius-control"))
-        .child(crate::look::controls::glyph(l, icon, 15.0, Some(l.c("text-muted"))).group_color(primary))
-        .role("button")
-        .label(label)
-        .help(help)
-        .hover(l.c("hover-surface"))
-        .hover_group()
-        .cursor(rune::Cursor::Pointer)
-        .focusable(true)
-        .focus_ring(2.0, 1.0, l.c("border-strong"));
-    // M1 and M2: the header icons' shared press and fade (look::press).
-    let e = crate::look::press::hover_fade(e, crate::look::press::Fade::HEAD_ICON);
-    crate::look::press::pressed_wash(l, e, l.c("hover-surface"))
+    // M1, M2 and M3: the header icons' one look, fade and press (look::controls::head_glyph).
+    crate::look::controls::head_glyph(l, icon, label, help, false, false).key(key)
 }
 
 /// The `⋯` button, at the end of the header's actions; it opens the menu under itself. No entries, no button.
