@@ -1008,7 +1008,7 @@ mod tests {
         let pair = |a: &[String], flag: &str| a[a.iter().position(|s| s == flag).unwrap() + 1].clone();
         for (mode, permission, tools) in [
             (Mode::Ask, "default", ASK_TOOLS),
-            (Mode::Plan, "default", ASK_TOOLS),
+            (Mode::Plan, "plan", ASK_TOOLS),
             (Mode::AcceptEdits, "acceptEdits", EDIT_TOOLS),
             (Mode::ApproveEach, "default", EDIT_TOOLS),
             (Mode::Auto, "bypassPermissions", EDIT_TOOLS),

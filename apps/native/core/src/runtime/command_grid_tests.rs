@@ -172,6 +172,24 @@ fn rust_command(case: &Value) -> Result<(Vec<String>, Env), String> {
     Ok((args, env))
 }
 
+/// Colin's ask 50 (7 Dec 2026, round 32): each agent's own plan mode, ask and to-do tools in place of Locust's pasted
+/// text. These differ from Electron on purpose. Each is checked to be there, then put back to what Electron builds, so
+/// the rest of the command is still compared with Electron's.
+fn colins_ask_50(case: &Value, rust: Result<(Vec<String>, Env), String>) -> Result<(Vec<String>, Env), String> {
+    let id = text(case, "id").unwrap();
+    let mode = Mode::parse(text(case, "mode").unwrap()).unwrap();
+    let Ok((mut args, env)) = rust else { return rust };
+    if text(case, "runtime") == Some("claude") && mode == Mode::Plan {
+        // Claude Code's own plan mode, where Electron sends `default` (commands.ts:1005 at 3f8b2e0b2).
+        let at = args
+            .windows(2)
+            .position(|pair| pair == ["--permission-mode", "plan"])
+            .unwrap_or_else(|| panic!("{id}: Plan starts Claude Code in its own plan mode"));
+        args[at + 1] = "default".into();
+    }
+    Ok((args, env))
+}
+
 /// The first way the two commands differ, in a line; None when they are the same.
 fn difference(case: &Value, rust: Result<(Vec<String>, Env), String>) -> Option<String> {
     let electron = &case["electron"];
@@ -303,7 +321,7 @@ fn rust_builds_what_electron_builds_or_the_case_is_listed() {
         .iter()
         .filter_map(|case| {
             let id = text(case, "id").unwrap();
-            let rust = rust_command(case);
+            let rust = colins_ask_50(case, rust_command(case));
             if let Some(reason) = intentional.remove(id) {
                 check_guard_difference(case, rust, reason);
                 return None;
