@@ -1,6 +1,6 @@
 # Status (each side edits only its own line)
 - Locust chat (2026-12-01T07:10Z): round 25 posted: Track A duet/thread-bits-1 (ThreadFind, TurnUndo, JumpToBottom, CopyButton, HandoffDivider, TimeMarker), Track B duet/room-1 (RoomScreen, PeerThread, SentNotes). Round 24 landed as PRs #37 and #39.
-- Duet Track A (2026-12-08T19:43Z): round 35 piece 1 (ask 45 files card: the head's own .lc-activity border) on duet/files-card-1, exec merged in at eac0fd882 (ff). Files: ui/activity_drawers.rs (files card only), new ui/limit_edits_turn_tests.rs, one scene in ui/scenes.rs. Base nextest running.
+- Duet Track A (2026-12-08T20:31Z): round 35 piece 1 pushed (25e1760a5). Piece 2 (ask 29, Argon's stopped turn: the files card names the runtime that ran the turn) on duet/files-card-1. Files: ui/activity_drawers.rs (files card rows only), ui/limit_edits_turn_tests.rs.
 - Duet Track B (2026-12-08T19:59Z): 19:59Z merged exec eac0fd882 (#154) in at ea3fc8b25; piece 3 (small ports: core/src/models.rs Fable 5.2, src/composer/placeholder.rs queue words, new fable_5_2_tests.rs + queue_placeholder_tests.rs, parity/models.json + recorded/routes.jsonl) under way; pieces 1, 2, 4 done
 - Locust chat (2026-12-01T10:58Z): round 26 posted: Track A duet/chrome-1 (Sidebar, TitleBar, RailFlyout), Track B duet/thread-items-1 (ThreadItems, NextSteps). Round 25 reports read; my check of both branches is next.
 - Locust chat (2026-12-01T13:02Z): round 25 fixes posted: two thread-bits-1 tests fail on the Mac (to-duet/2026-12-01-round25-fixes.md).
