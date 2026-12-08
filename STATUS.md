@@ -48,3 +48,4 @@
 - 8 Dec 17:40Z (orchestrator): dot job 96 landed as #152 (exec 7d51e1812). Dot 97 (keyboard_sheet, inspector_panel, benchmarks_panel, compare_view kept strip) lands next; dot 98 owns home_panel.rs, people_panel.rs, look_picker.rs, core/src/home_cover.rs; dot 99 owns the composer in thread_view.rs, compare_view.rs mode menu, reference_chips.rs, elsewhere_cover.rs. Keep clear of those.
 
 - 2026-12-08 18:28Z: #153 (dot job 97: KeyboardSheet, Inspector, Benchmarks, kept instructions) merged into exec/native-engine as 8577062ea. Its files are free again.
+- 2026-12-08 19:06Z: dot job 100 sent (base 8577062ea). Keep clear: ui/jump_to_bottom.rs, ui/edit_check_card.rs (check_fix_line), ui/agent_card_ui.rs, the organization policy section of ui/settings_panel.rs, the list-more button/paging in ui/sidebar.rs, the head toggle in ui/browser_panel.rs.
