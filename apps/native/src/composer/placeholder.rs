@@ -23,10 +23,8 @@ pub fn placeholder(input: PlaceholderInput<'_>) -> String {
         return if input.queued {
             "Edit the queued message to change it…".into()
         } else {
-            format!(
-                "Say what is next — it goes to {} when this finishes…",
-                input.working_name
-            )
+            // Composer.tsx:1166 since Electron 51dfe35d4: the old sentence wrapped to two lines.
+            format!("Queue a message for {}…", input.working_name)
         };
     }
     if !input.route_can_run {

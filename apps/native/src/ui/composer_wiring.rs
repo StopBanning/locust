@@ -1088,6 +1088,10 @@ pub(super) fn discard_app_queued(s: &mut State, id: &str) -> bool {
 mod a_message_sent_while_it_works_tests;
 
 #[cfg(test)]
+#[path = "queue_placeholder_tests.rs"]
+mod queue_placeholder_tests;
+
+#[cfg(test)]
 mod page_draft_tests {
     use super::*;
 

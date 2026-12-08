@@ -15,10 +15,12 @@ Files are under `apps/desktop/src`; test files are counted, not named.
 - **missing, file kept clear**: missing, and the Rust file is another lane's this round.
 - **does not apply**: nothing a person sees changed in a way Rust must follow; the reason is given.
 
-- has it: 43
-- missing: 2
+- has it: 45
+- missing: 0
 - missing, file kept clear: 0
 - does not apply: 14
+
+Two of the has-it rows were missing when this list was made and were ported in round 35 (marked *ported*).
 
 ## The commits
 
@@ -66,7 +68,7 @@ Files are under `apps/desktop/src`; test files are counted, not named.
 | 40 | 2026-11-30 | 69fa27d7c | Locust stays connected in Claude when Locust closes or freezes | `main/remote-mcp.ts`; 1 test file | Claude stays connected to Locust when Locust closes or freezes: access keys last 30 days, a lost renewal can be retried. | has it | core/src/remote_mcp.rs:35 ACCESS_MS, :41 BEFORE_MS, :666 |
 | 41 | 2026-11-30 | 828408bd0 | Relay stands in only for Locust's listed keys, sooner, and says so in the docs | `main/index.ts`, `main/phone-anywhere.ts`, `main/remote-mcp.ts`; 1 test file | While the computer is off the relay answers only Locust's listed live keys, told after every change. | has it | core/src/remote_mcp.rs:841 share_keys |
 | 42 | 2026-11-30 | c88ba2f06 | Test the relay room's stand-in end to end, and tie the app and key caps | (tests only); 1 test file | Nothing on screen (a test of the relay's stand-in). | does not apply | test only |
-| 43 | 2026-11-30 | 51dfe35d4 | Composer: a running turn's placeholder is 'Queue a message for <name>…' | `renderer/src/components/Composer.tsx`, `renderer/src/shell.css` | While a turn works, the message box says "Queue a message for <name>…" instead of "Say what is next — it goes to <name> when this finishes…". | missing | src/composer/placeholder.rs:27 still has the old words |
+| 43 | 2026-11-30 | 51dfe35d4 | Composer: a running turn's placeholder is 'Queue a message for <name>…' | `renderer/src/components/Composer.tsx`, `renderer/src/shell.css` | While a turn works, the message box says "Queue a message for <name>…" instead of "Say what is next — it goes to <name> when this finishes…". | has it (*ported*) | was missing (src/composer/placeholder.rs:27 still has the old words); ported in round 35: src/composer/placeholder.rs (`placeholder`); src/ui/queue_placeholder_tests.rs (via `composer_wiring::composer_placeholder`) |
 | 44 | 2026-12-01 | 175570c16 | An app's message while a turn works is given to the turn, or waits for it | `main/app-message-queue.ts`, `main/codex-mission.ts`, `main/index.ts`, `main/locust-mcp-tools.ts`, `main/mid-turn.ts`, `main/remote-mcp.ts`, `renderer/src/App.tsx`, `shared/ipc.ts`; 2 test files | An app's message while a turn works is given to the running turn where its agent can take one, or waits for it. | has it | core/src/an_app_message_while_it_works_tests.rs (ledger: carried) |
 | 45 | 2026-12-01 | 1bc1b12a1 | An app's queued message waits through a busy start and a late queue | `main/locust-mcp-tools.ts`; 1 test file | An app's queued message waits through a busy start and a late queue. | has it | core/src/an_app_message_while_it_works_tests.rs (ledger: carried) |
 | 46 | 2026-12-01 | 7a86fd91f | A reply's links to local pictures show the pictures under it | `main/workspace-image.ts`, `renderer/src/components/ReplyPictures.tsx`, `renderer/src/components/Thread.tsx`, `renderer/src/components/ThreadItems.tsx`, `renderer/src/replyPictures.ts`, `renderer/src/shell.css`, `shared/local-image-link.ts`; 2 test files | A reply's links to local pictures show the pictures under the reply. | has it | core/src/reply_pictures_tests.rs; src/ui/step_pictures_tests.rs (ledger: carried) |
@@ -81,12 +83,12 @@ Files are under `apps/desktop/src`; test files are counted, not named.
 | 55 | 2026-12-03 | 3c47b8a69 | Merge pull request #56 from StopBanning/feat/reply-pictures | `main/workspace-image.ts`, `renderer/src/components/ReplyPictures.tsx`, `renderer/src/components/Thread.tsx`, `renderer/src/components/ThreadItems.tsx`, `renderer/src/replyPictures.ts`, `renderer/src/shell.css`, `shared/local-image-link.ts`; 2 test files | (Merge of PR #56, reply pictures.) | does not apply | a merge: its change is 7a86fd91f |
 | 56 | 2026-12-01 | 01b656b4e | The chat box gives a message to the running turn, and shows it there | `main/index.ts`, `renderer/src/App.tsx`, `renderer/src/components/Composer.tsx`, `renderer/src/components/Thread.tsx`, `renderer/src/missionView.ts`, `renderer/src/shell.css`, `shared/desk-calls.ts`, `shared/desktop-api.ts`, `shared/ipc.ts`, `shared/queued-messages.ts`; 1 test file | The chat box gives a queued message to the running turn (Send now), shows it in the thread as "Sent while it was working", and shows an app's queued message under the box. | has it | src/composer/mod.rs:54-68; src/ui/messages.rs:2591; src/ui/a_message_sent_while_it_works_tests.rs |
 | 57 | 2026-12-03 | 3cea7b129 | A message given mid-turn uses the person's own bubble class | `renderer/src/components/Thread.tsx` | Nothing visible: a modifier class with no style left the mid-turn bubble. | does not apply | the class drew nothing; Rust's mid-turn bubble is the person's own bubble (src/ui/messages.rs) |
-| 58 | 2026-12-04 | bec1f38aa | The picker names Fable 5.2 as the newest Fable | `shared/claude-models.ts`; 4 test files | The model picker names Fable 5.2 as the newest Fable; Fable 5.1 moves to the older versions. | missing | core/src/models.rs:204 still maps fable to claude-fable-5-1, and the older list has no Fable 5.1 |
+| 58 | 2026-12-04 | bec1f38aa | The picker names Fable 5.2 as the newest Fable | `shared/claude-models.ts`; 4 test files | The model picker names Fable 5.2 as the newest Fable; Fable 5.1 moves to the older versions. | has it (*ported*) | was missing (core/src/models.rs:204 still maps fable to claude-fable-5-1, and the older list has no Fable 5.1); ported in round 35: core/src/models.rs (`CLAUDE_ALIAS_DEFAULTS`, `CLAUDE_OLDER_MODELS`); core/src/fable_5_2_tests.rs; parity/models.json and parity/recorded/routes.jsonl carry the change |
 | 59 | 2026-12-06 | 902dda8eb | Only one app can replace a stale session lock at a time | `main/session-lock.ts`; 1 test file | Nothing on screen: only one app can replace a stale session lock at a time. | has it | core/src/session_lock.rs:199-224 TAKE_TRIES, the .takeover claim |
 
 ## Bigger missing changes
 
-None: both missing changes are small (words, and a model table).
+None. Both missing changes were small (words, and a model table) and are ported in round 35.
 
 ## Notes for the ledger
 

@@ -199,17 +199,20 @@ pub fn parse_codex_models(result: &Value) -> Vec<Value> {
     out
 }
 
-/// claude-models.ts: the version each alias means, and the fixed versions offered under them.
+/// claude-models.ts: the version each alias means, and the fixed versions offered under them. Fable 5.2 since
+/// Electron bec1f38aa (claude-models.ts:40-45): Claude Code 2.1.334's registry maps `fable` to it, and 5.1 moved to
+/// the older versions.
 pub const CLAUDE_ALIAS_DEFAULTS: [(&str, &str); 4] =
-    [("fable", "claude-fable-5-1"), ("opus", "claude-opus-5-5"), ("sonnet", "claude-sonnet-5-5"), ("haiku", "claude-haiku-5-5")];
+    [("fable", "claude-fable-5-2"), ("opus", "claude-opus-5-5"), ("sonnet", "claude-sonnet-5-5"), ("haiku", "claude-haiku-5-5")];
 const FIVE: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 const FOUR: &[&str] = &["low", "medium", "high", "max"];
-const CLAUDE_OLDER_MODELS: [(&str, &[&str]); 10] = [
+const CLAUDE_OLDER_MODELS: [(&str, &[&str]); 11] = [
     ("claude-opus-5", FIVE),
     ("claude-opus-4-8", FIVE),
     ("claude-opus-4-7", FIVE),
     ("claude-opus-4-6", FOUR),
     ("claude-opus-4-5", &[]),
+    ("claude-fable-5-1", FIVE),
     ("claude-fable-5", FIVE),
     ("claude-sonnet-5", FIVE),
     ("claude-sonnet-4-6", FOUR),
@@ -1229,3 +1232,7 @@ mod model_catalog_probe_tests;
 #[cfg(all(test, unix))]
 #[path = "antigravity_usage_catalog_tests.rs"]
 mod antigravity_usage_catalog_tests;
+
+#[cfg(test)]
+#[path = "fable_5_2_tests.rs"]
+mod fable_5_2_tests;

@@ -60,7 +60,7 @@
 {"fn":"routeModelName","args":["claude","claude-opus-4-7"],"out":"Opus 4.7"}
 {"fn":"routeModelName","args":["claude","claude-opus-4-8"],"out":"Opus 4.8"}
 {"fn":"routeModelName","args":["claude","haiku"],"out":"Haiku 5.5"}
-{"fn":"routeModelName","args":["claude","fable"],"out":"Fable 5.1"}
+{"fn":"routeModelName","args":["claude","fable"],"out":"Fable 5.2"}
 {"fn":"routeModelName","args":["claude","claude-opus-5-5-20260901"],"out":"Opus 5.5"}
 {"fn":"routeModelName","args":["claude","authenticated"],"out":"Authenticated"}
 {"fn":"routeModelName","args":["claude","ready"],"out":"Ready"}

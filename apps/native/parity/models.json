@@ -1,5 +1,5 @@
 {
- "electronCommit": "3f8b2e0b2",
+ "electronCommit": "bec1f38aa",
  "generatedBy": "scripts/model-goldens.mjs",
  "hints": {
   "claude": {
@@ -1775,7 +1775,7 @@
     {
      "id": "fable",
      "runtime": "claude",
-     "displayName": "Fable 5.1",
+     "displayName": "Fable 5.2",
      "description": "Always the newest Fable",
      "supportedEfforts": [
       "low",
@@ -1885,6 +1885,20 @@
      "displayName": "Opus 4.5",
      "description": "This version, always",
      "supportedEfforts": [],
+     "older": true
+    },
+    {
+     "id": "claude-fable-5-1",
+     "runtime": "claude",
+     "displayName": "Fable 5.1",
+     "description": "This version, always",
+     "supportedEfforts": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+     ],
      "older": true
     },
     {
@@ -3289,7 +3303,7 @@
     {
      "id": "fable",
      "runtime": "claude",
-     "displayName": "Fable 5.1",
+     "displayName": "Fable 5.2",
      "description": "Always the newest Fable",
      "supportedEfforts": [
       "low",
@@ -3399,6 +3413,20 @@
      "displayName": "Opus 4.5",
      "description": "This version, always",
      "supportedEfforts": [],
+     "older": true
+    },
+    {
+     "id": "claude-fable-5-1",
+     "runtime": "claude",
+     "displayName": "Fable 5.1",
+     "description": "This version, always",
+     "supportedEfforts": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+     ],
      "older": true
     },
     {
