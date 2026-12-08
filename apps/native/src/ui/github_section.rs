@@ -22,6 +22,8 @@ pub(super) struct Card {
     pub versions: Option<CliVersions>,
     pub signing_in: bool,
     pub code: Option<SignInCode>,
+    /// The code belongs to the same card as the submitted sign-in, not another open window.
+    code_inbox: Arc<Mutex<Option<SignInCode>>>,
     pub copied: bool,
     pub said: Option<String>,
     pub installing: bool,
@@ -29,24 +31,31 @@ pub(super) struct Card {
     /// Pages the card opened, kept instead of opened while `record_opened` is on (tests).
     pub record_opened: bool,
     pub opened: Vec<String>,
+    #[cfg(test)]
+    test_account: Option<Arc<Account>>,
+    #[cfg(test)]
+    test_open_refused: bool,
 }
 
 pub(super) enum Answer {
     Read(GithubAccount, CliVersions),
     SignedIn(SignInResult),
     Installed(InstallResult),
+    ActionFailed(&'static str),
 }
 
 static ACCOUNT: Mutex<Option<Arc<Account>>> = Mutex::new(None);
-/// The code a sign-in printed, from its job's thread to the card.
-static CODE: Mutex<Option<SignInCode>> = Mutex::new(None);
 
-fn account() -> Arc<Account> {
+fn account(_s: &State) -> Arc<Account> {
+    #[cfg(test)]
+    if let Some(account) = &_s.github.test_account { return account.clone(); }
     ACCOUNT.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(|| Arc::new(Account::new(Arc::new(RealGh)))).clone()
 }
 
 /// Tests never run the real gh: without a fake of their own, the card asks nothing.
-fn may_ask() -> bool {
+fn may_ask(_s: &State) -> bool {
+    #[cfg(test)]
+    if _s.github.test_account.is_some() { return true; }
     !cfg!(test) || ACCOUNT.lock().unwrap_or_else(|e| e.into_inner()).is_some()
 }
 
@@ -58,19 +67,28 @@ pub(super) fn use_gh(gh: Arc<dyn locust_core::github_account::Gh>) {
 
 /// Ask the GitHub CLI who is signed in, and which version it is, off the window's thread.
 pub(super) fn request(s: &mut State) {
-    if s.github_job.is_pending() || !may_ask() {
+    if s.github_job.is_pending() || !may_ask(s) {
         return;
     }
-    s.github_job.request((), |()| {
-        let account = account();
-        Answer::Read(account.read(), account.versions())
+    let account = account(s);
+    s.github_job.request(account, |account| {
+        // GitHubAccount.tsx:47–53 asks for versions only if it found gh, and keeps the account
+        // even when the version request cannot answer.
+        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| account.read()))
+            .unwrap_or_else(|_| GithubAccount::Unknown {
+                message: "The GitHub CLI could not be asked. Nothing was changed; Check again asks it once more.".into()
+            });
+        let versions = if read == GithubAccount::NoCli { CliVersions::default() } else {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| account.versions())).unwrap_or_default()
+        };
+        Answer::Read(read, versions)
     });
 }
 
 pub(super) fn poll(s: &mut State) -> bool {
     let mut changed = false;
     if s.github.signing_in && s.github.code.is_none() {
-        let code = CODE.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let code = s.github.code_inbox.lock().unwrap_or_else(|e| e.into_inner()).take();
         if code.is_some() {
             s.github.code = code;
             changed = true;
@@ -96,6 +114,14 @@ pub(super) fn poll(s: &mut State) -> bool {
                     SignInResult::Refused(message) => card.said = Some(message),
                 }
             }
+            Answer::ActionFailed(words) => {
+                card.signing_in = false;
+                card.installing = false;
+                card.updating = false;
+                card.code = None;
+                card.copied = false;
+                card.said = Some(words.to_owned());
+            }
             Answer::Installed(result) => {
                 card.installing = false;
                 card.updating = false;
@@ -114,14 +140,24 @@ pub(super) fn poll(s: &mut State) -> bool {
     changed
 }
 
+fn github_action(failed: &'static str, work: impl FnOnce() -> Answer) -> Answer {
+    // A host task that cannot answer must still land a receipt. Latest itself settles a panicked
+    // task silently; the real UI needs one final answer to clear the busy controls.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or(Answer::ActionFailed(failed))
+}
+
 fn sign_in(s: &mut State) {
-    *CODE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    let code_inbox = Arc::new(Mutex::new(None));
+    s.github.code_inbox = code_inbox.clone();
     s.github.signing_in = true;
     s.github.code = None;
     s.github.copied = false;
     s.github.said = None;
-    s.github_job.request((), |()| {
-        Answer::SignedIn(account().sign_in(|code| *CODE.lock().unwrap_or_else(|e| e.into_inner()) = Some(code)))
+    let account = account(s);
+    s.github_job.request((account, code_inbox), |(account, code_inbox)| {
+        github_action("The sign-in could not be started. Nothing was signed in or changed.", || {
+            Answer::SignedIn(account.sign_in(|code| *code_inbox.lock().unwrap_or_else(|e| e.into_inner()) = Some(code)))
+        })
     });
 }
 
@@ -132,7 +168,15 @@ fn install(s: &mut State, update: bool) {
         s.github.installing = true;
     }
     s.github.said = None;
-    s.github_job.request(update, |update| Answer::Installed(if update { account().update() } else { account().install() }));
+    let account = account(s);
+    s.github_job.request((account, update), |(account, update)| {
+        let failed = if update {
+            "The update could not be started. Nothing was changed."
+        } else {
+            "The install could not be started. Nothing was installed."
+        };
+        github_action(failed, || Answer::Installed(if update { account.update() } else { account.install() }))
+    });
 }
 
 /// Open one of GitHub's own pages in the person's browser: only github.com and cli.github.com.
@@ -140,19 +184,59 @@ fn open(s: &mut State, url: &str) {
     if !(url.starts_with("https://github.com/") || url == GITHUB_CLI_PAGE) {
         return;
     }
+    #[cfg(test)]
+    if s.github.test_open_refused {
+        open_browser(s, Err(std::io::ErrorKind::NotFound.into()));
+        return;
+    }
     if s.github.record_opened || cfg!(test) {
         s.github.opened.push(url.to_owned());
         return;
     }
     #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("/usr/bin/open").arg(url).spawn();
+    open_browser(s, std::process::Command::new("/usr/bin/open").arg(url).spawn());
     #[cfg(target_os = "linux")]
-    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    open_browser(s, std::process::Command::new("xdg-open").arg(url).spawn());
 }
 
-fn button(label: &str, key: &str, primary: bool, p: &Palette) -> El {
-    let b = text(label.to_owned()).font(type_::LABEL).px(12.0).py(6.0).radius(crate::look::shape::GITHUB_SECTION_BUTTON).key(key.to_owned()).role("button");
-    if primary { b.color(p.bg).fill(p.text) } else { b.color(p.secondary).border(1.0, p.hairline) }
+// GitHubAccount.tsx:113–120: report a browser launch refusal without changing the account.
+#[cfg(any(test, target_os = "macos", target_os = "linux"))]
+fn open_browser(s: &mut State, opened: std::io::Result<std::process::Child>) {
+    if opened.is_err() {
+        s.github.said = Some("Your browser could not be opened. Nothing on this machine changed.".to_owned());
+    }
+}
+
+fn button(l: &crate::look::controls::Look, label: &str, key: &str, primary: bool, icon: bool) -> El {
+    // shell.css:686–712 (ordinary button), :11317–11335 (primary button).
+    let e = if primary {
+        if icon {
+            row().h(32.0).px(l.t.px("space-6")).gap(6.0).center_y()
+                .radius(l.t.px("radius-button")).fill(l.c("primary-bg"))
+                .child(crate::look::controls::glyph(l, &GITHUB_MARK, 14.0, Some(l.c("primary-fg"))))
+                .child(text(label.to_owned()).font(rune::TextStyle { weight: 600.0, ..l.ty.control }).color(l.c("primary-fg")))
+                .hover(l.c("primary-bg-hover")).press_scale(crate::look::motion::SEGMENT_PRESS_SCALE)
+                .role("button").label(label.to_owned()).focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
+        } else {
+            crate::look::controls::primary_button(l, label, false)
+        }
+    } else {
+        crate::look::controls::button(l, label, crate::look::controls::Tone::Neutral, false)
+    };
+    let e = if primary { e.border(1.0, rune::Color::TRANSPARENT) } else { e };
+    let hover = rune::Curve::tween(crate::look::motion::CONTROL_HOVER_SECONDS, rune::Easing::EASE);
+    crate::look::press::let_go(e.border_layout().hover_motion(hover, hover)).key(key.to_owned())
+}
+
+fn rule(l: &crate::look::controls::Look, key: &str) -> El {
+    el().w_full().h(1.0).fill(l.c("border-hairline")).key(key.to_owned()).a11y_hidden()
+}
+
+fn code_block(l: &crate::look::controls::Look, children: El) -> El {
+    // shell.css:8446–8457: a rule, then 8px of inset before the note, which takes its own row.
+    col().w_full().gap(l.t.px("space-4")).key("github-code-block")
+        .child(rule(l, "github-code-rule"))
+        .child(children)
 }
 
 pub(super) fn section(s: &State, p: &Palette) -> El {
@@ -173,91 +257,82 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
     } else {
         card.account.as_ref().map(account_line).unwrap_or_else(|| "Asking the GitHub CLI.".to_owned())
     };
-    let mut actions = row().gap(8.0).center_y();
+    // shell.css:8433–8438: the actions stay at the end, wrapping at the smaller pane widths.
+    let mut actions = row().gap(l.t.px("space-2")).center_y().flex_wrap().justify_end().shrink().min_w(0.0).key("github-actions");
     if !busy && card.account == Some(GithubAccount::NoCli) {
         actions = actions
-            .child(button("Install the GitHub CLI", "github-install", true, p).on_press(|s: &mut State| install(s, false)))
-            .child(button("Get it from GitHub", "github-get-it", false, p).on_press(|s: &mut State| open(s, GITHUB_CLI_PAGE)));
+            .child(button(&l, "Install the GitHub CLI", "github-install", true, false).on_press(|s: &mut State| install(s, false)))
+            .child(button(&l, "Get it from GitHub", "github-get-it", false, false).on_press(|s: &mut State| open(s, GITHUB_CLI_PAGE)));
     }
     if !busy && matches!(card.account, Some(GithubAccount::SignedOut | GithubAccount::Expired { .. } | GithubAccount::Unknown { .. })) {
-        actions = actions.child(
-            row()
-                .gap(6.0)
-                .center_y()
-                .px(12.0)
-                .py(6.0)
-                .radius(crate::look::shape::GITHUB_SECTION_SECTION_CORNER)
-                .fill(p.text)
-                .child(crate::look::controls::glyph(&l, &GITHUB_MARK, 14.0, Some(p.bg)))
-                .child(text("Sign in with GitHub").font(type_::LABEL).color(p.bg))
-                .key("github-sign-in")
-                .role("button")
-                .label("Sign in with GitHub")
-                .on_press(sign_in),
-        );
+        actions = actions.child(button(&l, "Sign in with GitHub", "github-sign-in", true, true).on_press(sign_in));
     }
     if !busy && let Some(GithubAccount::SignedIn { login, .. }) = &card.account {
         let page = format!("https://github.com/{login}");
-        actions = actions.child(button("Open on GitHub", "github-open", false, p).on_press(move |s: &mut State| open(s, &page)));
+        actions = actions.child(button(&l, "Open on GitHub", "github-open", false, false).on_press(move |s: &mut State| open(s, &page)));
     }
     if !busy && card.account.is_some() {
-        actions = actions.child(button("Check again", "github-check-again", false, p).on_press(|s: &mut State| {
-            s.github.versions = None;
-            request(s)
+        actions = actions.child(button(&l, "Check again", "github-check-again", false, false).on_press(|s: &mut State| {
+            if !s.github_job.is_pending() && may_ask(s) {
+                s.github.account = None;
+                s.github.versions = None;
+                request(s)
+            }
         }));
     }
     if card.signing_in {
-        actions = actions.child(button("Stop", "github-stop", false, p).on_press(|_s: &mut State| account().cancel()));
+        actions = actions.child(button(&l, "Stop", "github-stop", false, false).on_press(|s: &mut State| account(s).cancel()));
     }
-    let head = row()
-        .w_full()
-        .gap(12.0)
-        .center_y()
-        .child(crate::look::controls::glyph(&l, &GITHUB_MARK, 20.0, Some(if signed_in { p.text } else { p.muted })))
-        .child(
-            col()
-                .gap(2.0)
-                .grow(1.0)
-                .shrink()
-                .child(text(name).font(type_::LABEL).color(p.text))
-                .child(text(line).font(type_::BODY).color(p.secondary).wrap()),
-        )
+    let body_font = rune::TextStyle {
+        weight: 600.0, ..type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING)
+    };
+    let head = row().w_full().gap(l.t.px("space-4")).center_y().key("github-head")
+        .child(crate::look::controls::glyph(&l, &GITHUB_MARK, 20.0, Some(l.c(if signed_in { "text-primary" } else { "text-secondary" }))).key("github-mark"))
+        .child(col().gap(2.0).grow(1.0).shrink().min_w(0.0).key("github-who")
+            // shell.css:8419–8431: a one-line semibold name, with the quieter state beneath it.
+            .child(text(name).font(body_font).color(l.c("text-primary")).truncate().key("github-name"))
+            .child(text(line).font(type_::BODY).color(l.c("text-muted")).wrap().key("github-line")))
         .child(actions);
-    let mut body = col().w_full().gap(10.0).padding(12.0).radius(crate::look::shape::GITHUB_SECTION_SECTION_GITHUB_CARD).border(1.0, p.hairline).key("github-card").child(head);
+    // shell.css:8385–8392,13234–13241: the pane overrides the box; only its top and bottom rules remain.
+    let mut body = col().w_full().gap(l.t.px("space-4")).py(12.0).key("github-body").child(head);
     let behind = card.account.as_ref().is_some_and(|a| *a != GithubAccount::NoCli) && cli_is_behind(card.versions.as_ref());
     if behind && !busy && let Some(CliVersions { installed: Some(installed), latest: Some(latest) }) = &card.versions {
-        body = body.child(
-            row()
-                .gap(10.0)
-                .center_y()
-                .child(text(format!("GitHub CLI {latest} is out. This computer has {installed}.")).font(type_::BODY).color(p.secondary).wrap())
-                .child(button("Update the GitHub CLI", "github-update", false, p).on_press(|s: &mut State| install(s, true))),
-        );
+        body = body.child(code_block(&l, row().w_full().flex_wrap().center_y().gap(l.t.px("space-4"))
+            .child(crate::settings_panel::components::setting_lede(&l, "github-update-note",
+                format!("GitHub CLI {latest} is out. This computer has {installed}.")).w_full())
+            .child(button(&l, "Update the GitHub CLI", "github-update", false, false).self_start().on_press(|s: &mut State| install(s, true)))));
     }
     if card.signing_in {
-        body = body.child(match &card.code {
-            None => row().child(text("Asking GitHub for a code.").font(type_::BODY).color(p.secondary)),
+        let signing = match &card.code {
+            None => crate::settings_panel::components::setting_lede(&l, "github-wait-note", "Asking GitHub for a code."),
             Some(code) => {
                 let (shown, url) = (code.code.clone(), code.url.clone());
-                row()
-                    .gap(10.0)
-                    .center_y()
-                    .child(text("Enter this code on GitHub\u{2019}s page, then come back. It lasts fifteen minutes.").font(type_::BODY).color(p.secondary).wrap().shrink())
-                    .child(text(code.code.clone()).font(rune::TextStyle::new(crate::look::type_::GITHUB_PAIRING_CODE_PX, 600.0).mono()).color(p.text).key("github-code"))
-                    .child(
-                        button(if card.copied { "Copied. Open GitHub again" } else { "Copy code and open GitHub" }, "github-copy-code", true, p).on_press_tx(move |s: &mut State, tx| {
+                let size = type_::GITHUB_PAIRING_CODE_PX;
+                // shell.css:8459–8464, tokens.css:498: the code is regular, spaced mono and selectable as a unit.
+                let digits = rune::TextStyle { size, ..type_::BODY }.mono().lh(size * type_::LEADING).tracking(0.12 * size);
+                // CSS gives the note a 100% basis but caps it at 58ch in Settings. At a wide
+                // pane the code fits in what remains; the primary button wraps to the next line.
+                row().w_full().flex_wrap().center_y().gap(l.t.px("space-4"))
+                    .child(crate::settings_panel::components::setting_lede(&l, "github-wait-note",
+                        "Enter this code on GitHub’s page, then come back. It lasts fifteen minutes.").w_full())
+                    .child(text(code.code.clone()).font(digits).color(l.c("text-primary")).key("github-code")
+                        .selectable(true).on_press_tx(|_: &mut State, tx| tx.select_all_text("github-code")))
+                    .child(button(&l, if card.copied { "Copied. Open GitHub again" } else { "Copy code and open GitHub" },
+                        "github-copy-code", true, false).on_press_tx(move |s: &mut State, tx| {
+                        if s.github.signing_in && s.github.code.as_ref().is_some_and(|c| c.code == shown && c.url == url) {
                             crate::reply_actions::request_copy(tx, shown.clone());
                             s.github.copied = true;
                             open(s, &url);
-                        }),
-                    )
+                        }
+                    }))
             }
-        });
+        };
+        body = body.child(code_block(&l, signing).live_region(rune::LiveRegion::Polite));
     }
     if let Some(said) = &card.said {
-        body = body.child(text(said.clone()).font(type_::BODY).color(p.amber).wrap().key("github-said"));
+        body = body.child(text(said.clone()).font(type_::BODY).color(l.c("amber-text")).wrap().key("github-said"));
     }
-    body
+    col().w_full().key("github-card").child(rule(&l, "github-card-top")).child(body).child(rule(&l, "github-card-bottom"))
 }
 
 #[cfg(test)]
@@ -277,6 +352,7 @@ mod tests {
         GithubAccount::SignedIn { login: "octo-cat".into(), scopes: vec![] }
     }
 
+    // case: your-github-shows-on-connectors.test.tsx:31
     #[test]
     fn wears_githubs_mark_and_names_who_it_is_signed_in_as() {
         let text = shown(Card { account: Some(signed_in()), ..Card::default() });
@@ -285,6 +361,7 @@ mod tests {
         assert_eq!(GITHUB_MARK.view, 16.0);
     }
 
+    // case: your-github-shows-on-connectors.test.tsx:40
     #[test]
     fn offers_a_sign_in_when_nobody_is_signed_in_and_the_cli_when_it_is_missing() {
         assert!(shown(Card { account: Some(GithubAccount::SignedOut), ..Card::default() }).contains("Sign in with GitHub"));
@@ -297,6 +374,7 @@ mod tests {
         assert!(shown(Card::default()).contains("Asking the GitHub CLI."));
     }
 
+    // case: your-github-shows-on-connectors.test.tsx:55
     #[test]
     fn says_when_github_has_a_newer_github_cli_with_the_update_a_press_away() {
         let v = |i: &str, l: Option<&str>| Some(CliVersions { installed: Some(i.into()), latest: l.map(str::to_owned) });
@@ -308,6 +386,7 @@ mod tests {
         assert!(updating.contains("Updating the GitHub CLI.") && !updating.split(" | ").any(|t| t == "Update the GitHub CLI"), "{updating}");
     }
 
+    // case: your-github-shows-on-connectors.test.tsx:67
     #[test]
     fn shows_the_one_time_code_while_the_sign_in_waits_with_a_way_to_stop() {
         let asking = shown(Card { account: Some(GithubAccount::SignedOut), signing_in: true, ..Card::default() });
@@ -318,6 +397,7 @@ mod tests {
         assert!(shown(Card { account: Some(GithubAccount::SignedOut), signing_in: true, copied: true, code, ..Card::default() }).contains("Copied. Open GitHub again"));
     }
 
+    // case: your-github-shows-on-connectors.test.tsx:80
     #[test]
     fn is_found_by_the_words_a_person_types_for_it() {
         let connectors = crate::settings_pages::SETTINGS_PAGES.iter().find(|p| p.id == crate::settings_pages::SettingsPageId::Connectors).unwrap();
@@ -334,5 +414,279 @@ mod tests {
         open(&mut s, GITHUB_CLI_PAGE);
         open(&mut s, "https://evil.example/login/device");
         assert_eq!(s.github.opened, vec!["https://github.com/octo-cat".to_owned(), GITHUB_CLI_PAGE.to_owned()]);
+    }
+}
+
+#[cfg(test)]
+mod parity_geometry {
+    use super::*;
+    use rune::{ElementInfo, Env, Runtime};
+
+    // Prepare the real component's text system before asking it to lay anything out.
+    fn draw(card: Card, dark: bool, width: f32) -> Runtime<State> {
+        let mut s = State::default();
+        s.github = card;
+        let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+        let mut rt = Runtime::with_text(s, |s, cx| section(s, &Palette::new(cx.system_dark())),
+            (width, 500.0), Env::new(dark, 1.0), fonts);
+        rt.frame(0.0);
+        rt
+    }
+
+    fn node(rt: &Runtime<State>, key: &str) -> ElementInfo {
+        rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("{key} must be present"))
+    }
+
+    fn press(rt: &mut Runtime<State>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} must take its press"));
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+    }
+
+    fn end(rect: [f32; 4], axis: usize) -> f32 { rect[axis] + rect[axis + 2] }
+
+    const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+
+    // case: shell.css:13235–13241,8385–8392 — no card fill or side borders, only two rules and 12px block inset.
+    #[test]
+    fn the_settings_github_surface_has_two_rules_not_a_card() {
+        let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+        assert!(CSS.contains(".lc-settings__pane .lc-github {\n  padding: 12px 0;"));
+        for dark in [true, false] {
+            let rt = draw(Card::default(), dark, 590.0);
+            let l = crate::look::controls::Look::new(dark);
+            let card = node(&rt, "github-card");
+            let top = node(&rt, "github-card-top");
+            let bottom = node(&rt, "github-card-bottom");
+            let head = node(&rt, "github-head");
+            assert_eq!((card.radius, card.border_width, card.fill.a), (0.0, 0.0, 0.0));
+            for rule in [&top, &bottom] {
+                assert_eq!((rule.rect[0], rule.rect[2], rule.rect[3], rule.fill),
+                    (card.rect[0], card.rect[2], 1.0, l.c("border-hairline")));
+            }
+            assert_eq!([head.rect[0] - card.rect[0], head.rect[1] - end(top.rect, 1), bottom.rect[1] - end(head.rect, 1)],
+                [0.0, 12.0, 12.0]);
+        }
+    }
+
+    // case: shell.css:8419–8426 — the user's name is semibold at the body size, elided on one line.
+    #[test]
+    fn the_github_name_keeps_the_body_size_and_one_line_for_a_long_login() {
+        let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+        let login = "github-login-".repeat(8);
+        for dark in [true, false] {
+            let rt = draw(Card { account: Some(GithubAccount::SignedIn { login: login.clone(), scopes: vec![] }), ..Card::default() },
+                dark, 360.0);
+            let name = node(&rt, "github-name");
+            let who = node(&rt, "github-who");
+            assert!((name.rect[3] - 13.5 * 1.55).abs() < 0.05, "one line at the body size: {name:?}");
+            assert!(end(name.rect, 0) <= end(who.rect, 0) + 0.05, "the long title stays in its column");
+            let style = rune::TextStyle { size: 13.5, weight: 600.0, ..type_::BODY };
+            assert!(rune::text::advance(&login, style) > name.rect[2], "the fixture needs an ellipsis");
+        }
+    }
+
+    // case: shell.css:8428–8431 — the line below the login is muted instead of secondary.
+    #[test]
+    fn github_keeps_its_sign_in_state_quiet() {
+        let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+        for dark in [true, false] {
+            let rt = draw(Card { account: Some(GithubAccount::SignedOut), ..Card::default() }, dark, 590.0);
+            let line = node(&rt, "github-line");
+            assert_eq!(line.text_color, Some(crate::look::controls::Look::new(dark).c("text-muted")));
+            // The unconnected-state explanation spans two lines at this width.
+            assert!((line.rect[3] - 2.0 * 13.0 * 1.55).abs() < 0.05, "{line:?}");
+        }
+    }
+
+    // case: GitHubAccount.tsx:172–176, shell.css:8394–8409 — the 20px mark stands 8px before the identity.
+    #[test]
+    fn the_mark_leaves_space_4_before_the_name_in_both_account_states() {
+        let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+        for dark in [true, false] {
+            for account in [GithubAccount::SignedOut, GithubAccount::SignedIn { login: "octo-cat".into(), scopes: vec![] }] {
+                let rt = draw(Card { account: Some(account), ..Card::default() }, dark, 590.0);
+                let mark = node(&rt, "github-mark");
+                let who = node(&rt, "github-who");
+                assert_eq!([mark.rect[2], mark.rect[3], who.rect[0] - end(mark.rect, 0)], [20.0, 20.0, 8.0]);
+            }
+        }
+    }
+
+    // case: shell.css:686–715,11317–11335 — normal and primary controls, including mid-hover and rest.
+    #[test]
+    fn github_controls_take_the_right_primary_and_neutral_looks_and_settle() {
+        let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+        for dark in [true, false] {
+            let mut rt = draw(Card { account: Some(GithubAccount::SignedOut), ..Card::default() }, dark, 590.0);
+            let l = crate::look::controls::Look::new(dark);
+            let primary = node(&rt, "github-sign-in"); let neutral = node(&rt, "github-check-again");
+            assert_eq!((primary.rect[3], primary.radius, primary.fill), (32.0, l.t.px("radius-button"), l.c("primary-bg")));
+            assert_eq!((neutral.rect[3], neutral.radius, neutral.fill, neutral.border),
+                (30.0, l.t.px("radius-control"), l.c("bg-control"), l.c("border-control")));
+            let (x, y) = rt.find("github-sign-in").unwrap();
+            assert!(!rt.frame(0.0), "rest before hover");
+            rt.pointer_move(x, y);
+            rt.frame(0.0);
+            assert!(rt.frame(0.04), "primary hover asks for its intermediate frame");
+            let amount = node(&rt, "github-sign-in").hover;
+            assert!((0.0..1.0).contains(&amount) && amount > 0.0, "hover interpolation: {amount}");
+            rt.frame(0.15);
+            assert_eq!(node(&rt, "github-sign-in").hover, 1.0);
+            assert!(!rt.frame(0.0), "hover at rest");
+            rt.pointer_down(x, y);
+            rt.frame(0.0);
+            assert!(node(&rt, "github-sign-in").scale < 1.0, "press shrinks");
+            rt.pointer_up(x + 1000.0, y + 1000.0);
+            rt.frame(0.2);
+            assert_eq!(node(&rt, "github-sign-in").scale, 1.0);
+            assert!(!rt.frame(0.0), "no frame once the press and hover settle");
+        }
+    }
+
+    // case: GitHubAccount.tsx:189–221; shell.css:8433–8438 — a compact right-aligned, wrapping action group.
+    #[test]
+    fn github_actions_stay_four_apart_at_the_end_even_when_the_pane_gets_narrow() {
+        let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+        for dark in [true, false] {
+            let rt = draw(Card { account: Some(GithubAccount::NoCli), ..Card::default() }, dark, 640.0);
+            let get = node(&rt, "github-get-it"); let check = node(&rt, "github-check-again");
+            assert!((check.rect[0] - end(get.rect, 0) - 4.0).abs() < 0.05);
+            assert!((end(check.rect, 0) - end(node(&rt, "github-head").rect, 0)).abs() < 0.05);
+            let narrow = draw(Card { account: Some(GithubAccount::NoCli), ..Card::default() }, dark, 340.0);
+            let check = node(&narrow, "github-check-again");
+            assert!(check.rect[1] > node(&narrow, "github-install").rect[1], "last action wraps");
+            assert!((end(check.rect, 0) - end(node(&narrow, "github-head").rect, 0)).abs() < 0.05);
+        }
+    }
+
+    // case: GitHubAccount.tsx:223–255; shell.css:8446–8457,25731–25736 — flex notes before controls, after a ruled gap.
+    #[test]
+    fn update_and_sign_in_steps_mount_the_own_line_notes_below_a_rule() {
+        let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+        for dark in [true, false] {
+            for signing_in in [true, false] {
+                let card = Card {
+                    account: Some(GithubAccount::SignedOut), signing_in,
+                    versions: Some(CliVersions { installed: Some("2.96.0".into()), latest: Some("2.102.0".into()) }),
+                    code: signing_in.then(fixture_code),
+                    ..Card::default()
+                };
+                let rt = draw(card, dark, 590.0);
+                let l = crate::look::controls::Look::new(dark);
+                let line = node(&rt, "github-code-rule");
+                let note = node(&rt, if signing_in { "github-wait-note" } else { "github-update-note" });
+                let button = node(&rt, if signing_in { "github-copy-code" } else { "github-update" });
+                let head = node(&rt, "github-head");
+                assert!((line.rect[1] - end(head.rect, 1) - 8.0).abs() < 0.05);
+                let row_top = if signing_in {
+                    let code = node(&rt, "github-code");
+                    assert!((code.rect[0] - end(note.rect, 0) - 8.0).abs() < 0.05,
+                        "58ch note leaves room for digits at 590px");
+                    assert!(button.rect[1] >= end(code.rect, 1) + 8.0, "primary action wraps after note and digits");
+                    code.rect[1]
+                } else {
+                    assert!(button.rect[1] >= end(note.rect, 1) + 8.0, "update action wraps after the note");
+                    note.rect[1]
+                };
+                assert!((row_top - end(line.rect, 1) - 8.0).abs() < 0.05);
+                assert_eq!(line.fill, l.c("border-hairline"));
+                assert_eq!(note.text_color, Some(l.c("text-secondary")));
+                assert!((note.rect[3] - 12.0 * 1.42).abs() < 0.05);
+            }
+        }
+    }
+
+    fn fixture_code() -> SignInCode {
+        SignInCode { code: "AB12-CD34".into(), url: "https://github.com/login/device".into() }
+    }
+
+    // case: GitHubAccount.tsx:243–251; shell.css:8459–8464 — spaced mono, whole code selected, and the Copy press.
+    #[test]
+    fn the_code_has_its_tracking_and_the_copy_press_opens_its_own_page() {
+        let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+        for dark in [true, false] {
+            let mut rt = draw(Card { signing_in: true, code: Some(fixture_code()), ..Card::default() }, dark, 590.0);
+            let code = node(&rt, "github-code");
+            assert_eq!(code.text.as_deref(), Some("AB12-CD34"));
+            // The 590px Electron fixture measures 103.6875px; Rune's glyph advances round to
+            // a 104px line. Measuring the full box catches removal of the 0.12em spacing.
+            assert!((code.rect[2] - 103.6875).abs() < 0.5, "spaced code: {code:?}");
+            // A click in the middle still selects the whole code (CSS user-select: all).
+            press(&mut rt, "github-code");
+            assert_eq!(node(&rt, "github-code").selected.as_deref(), Some("AB12-CD34"));
+            press(&mut rt, "github-copy-code");
+            assert!(rt.state.github.copied);
+            assert_eq!(rt.state.github.opened, ["https://github.com/login/device"]);
+        }
+    }
+
+    struct BrokenHost;
+
+    impl locust_core::github_account::Gh for BrokenHost {
+        fn run_gh(&self, _: &[&str]) -> locust_core::github_account::GhAnswer { panic!("test host read fails") }
+        fn start_login(&self, _: &[&str]) -> Box<dyn locust_core::github_account::Login> { panic!("test host login fails") }
+        fn run_installer(&self, _: &str, _: &[&str]) -> locust_core::github_account::GhAnswer { panic!("test host installer fails") }
+        fn exists(&self, _: &str) -> bool { true }
+        fn platform(&self) -> &'static str { "darwin" }
+    }
+
+    // case: GitHubAccount.tsx:74–78,92–93,109–110 — a rejected request clears busy and shows its own failure.
+    #[test]
+    fn github_shows_the_failed_operation_not_a_busy_banner_when_its_host_cannot_answer() {
+        let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+        for (action, initial, said) in [
+            ("github-sign-in", GithubAccount::SignedOut, "The sign-in could not be started. Nothing was signed in or changed."),
+            ("github-install", GithubAccount::NoCli, "The install could not be started. Nothing was installed."),
+            ("github-update", GithubAccount::SignedOut, "The update could not be started. Nothing was changed."),
+        ] {
+            let mut rt = draw(Card { account: Some(initial.clone()),
+                versions: Some(CliVersions { installed: Some("2.96.0".into()), latest: Some("2.102.0".into()) }),
+                test_account: Some(Arc::new(Account::new(Arc::new(BrokenHost)))), ..Card::default() }, true, 590.0);
+            let (send, wake) = std::sync::mpsc::channel();
+            rt.state.github_job.set_waker(Arc::new(move || { let _ = send.send(()); }));
+            press(&mut rt, action);
+            wake.recv_timeout(std::time::Duration::from_secs(60))
+                .unwrap_or_else(|_| panic!("{action} did not wake the GitHub card with an answer"));
+            rt.update(|s, _| assert!(poll(s), "the normal poll reads the answer"));
+            rt.frame(0.0);
+            let receipt = node(&rt, "github-said");
+            assert_eq!(receipt.text.as_deref(), Some(said));
+            assert_eq!(rt.state.github.account.as_ref(), Some(&initial));
+            assert!(!rt.state.github.signing_in && !rt.state.github.installing && !rt.state.github.updating);
+        }
+    }
+
+    // case: GitHubAccount.tsx:47–53,211–214 — Check again reads, and a rejected host says nothing changed.
+    #[test]
+    fn a_failed_github_check_again_says_github_could_not_be_asked() {
+        let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+        let mut rt = draw(Card { account: Some(GithubAccount::SignedOut),
+            test_account: Some(Arc::new(Account::new(Arc::new(BrokenHost)))), ..Card::default() }, true, 590.0);
+        let (send, wake) = std::sync::mpsc::channel();
+        rt.state.github_job.set_waker(Arc::new(move || { let _ = send.send(()); }));
+        press(&mut rt, "github-check-again");
+        assert_eq!(node(&rt, "github-line").text.as_deref(), Some("Asking the GitHub CLI."));
+        wake.recv_timeout(std::time::Duration::from_secs(60))
+            .expect("Check again did not wake the GitHub card with a read answer");
+        rt.update(|s, _| assert!(poll(s)));
+        rt.frame(0.0);
+        assert_eq!(node(&rt, "github-line").text.as_deref(),
+            Some("The GitHub CLI could not be asked. Nothing was changed; Check again asks it once more."));
+    }
+
+    // case: GitHubAccount.tsx:113–120,207–209 — the visible receipt for a browser that could not open.
+    #[test]
+    fn failing_to_open_github_does_not_change_the_account() {
+        let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+        let signed_in = GithubAccount::SignedIn { login: "octo-cat".into(), scopes: vec![] };
+        let mut rt = draw(Card { account: Some(signed_in.clone()), test_open_refused: true, ..Card::default() }, true, 590.0);
+        press(&mut rt, "github-open");
+        assert_eq!(rt.state.github.account.as_ref(), Some(&signed_in));
+        assert!(rt.state.github.opened.is_empty());
+        assert_eq!(node(&rt, "github-said").text.as_deref(), Some("Your browser could not be opened. Nothing on this machine changed."));
     }
 }
