@@ -190,3 +190,25 @@ fn mcp_subsettings_use_the_same_left_edge_and_a_fourteen_point_inset_under_the_r
         }
     }
 }
+
+#[test]
+fn the_settings_copy_shows_the_shared_receipt_beside_the_copy_glyph() {
+    // case: LocustMcpSettings.tsx:129–144, CopyButton.tsx:48–50 and shell.css:23117–23120.
+    for dark in [true, false] {
+        let mut rt = window(state(dark), rune::FontSmoothing::Off, false);
+        let summary = keyed(&rt, BY_HAND_KEY);
+        press(&mut rt, summary);
+        let memory = rune::clipboard::memory();
+        rt.use_clipboard(&memory);
+        let copy = labelled(&rt, "Copy the Claude Code command");
+        press(&mut rt, copy);
+        rt.frame(0.02);
+        let copy = labelled(&rt, "Copied the Claude Code command");
+        let prefix = format!("{}/", copy.path);
+        let receipt = rt.elements().into_iter().find(|e| {
+            !e.exiting && e.text.as_deref() == Some("Copied") && e.path.starts_with(prefix.as_str())
+        }).expect("the Settings CopyButton draws its shared receipt");
+        assert_eq!(receipt.text_color, Some(crate::look::tokens(dark).color("text-muted")));
+        assert_eq!(copy.help.as_deref(), Some("Copied"));
+    }
+}

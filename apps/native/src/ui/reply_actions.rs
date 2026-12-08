@@ -17,6 +17,7 @@ pub struct CopyFeedback {
     pub key: u64,
     pub ok: bool,
     pub until: Instant,
+    pub(super) refusal: Option<String>,
 }
 
 fn body_key(body: &str) -> u64 {
@@ -108,16 +109,23 @@ pub fn settle_copy_feedback(body: &str, ok: bool, now: Instant) -> CopyFeedback 
         key: body_key(body),
         ok,
         until: now + hold,
+        refusal: None,
     }
 }
 
 pub(super) fn request_copy(tx: &mut Tx, body: String) {
+    let key = body.clone();
+    request_copy_for(tx, body, key);
+}
+
+/// The receipt can belong to a control whose source text is only read on press.
+pub(super) fn request_copy_for(tx: &mut Tx, body: String, key: String) {
     let expected = body.clone();
     tx.copy(body);
     // Write is flushed before reads in Rune's clipboard worker; confirm what landed.
     tx.read_clipboard(move |s: &mut State, content, tx| {
         let ok = content.text() == expected;
-        s.copy_feedback = Some(settle_copy_feedback(&expected, ok, Instant::now()));
+        s.copy_feedback = Some(settle_copy_feedback(&key, ok, Instant::now()));
         let hold = copy_said(ok).1;
         tx.wake_after(hold);
     });
@@ -222,6 +230,18 @@ pub(super) fn copy_button(feedback: Option<&CopyFeedback>, body: String, p: &Pal
     copy_button_after_reading_label(label, body, p)
 }
 
+/// CopyButton.tsx:44: the state changes the verb, not what is being copied.
+pub(super) fn copy_accessible_name(word: &str, subject: &str) -> String {
+    format!("{} {subject}", if word == "Copied" { "Copied" } else { "Copy" })
+}
+
+/// .lc-copy__said (shell.css:23117–23120); the containing button supplies its own ink.
+pub(super) fn copy_receipt(l: &crate::look::controls::Look, word: &str, hover_ink: rune::Color) -> El {
+    text(word.to_owned())
+        .font(rune::TextStyle { size: l.t.px("text-description"), ..type_::BODY })
+        .color(l.c("text-muted")).group_color(hover_ink).ml(l.t.px("space-1"))
+}
+
 fn copy_button_after_reading_label(label: &'static str, body: String, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let (glyph, said, help) = match label {
@@ -230,24 +250,22 @@ fn copy_button_after_reading_label(label: &'static str, body: String, p: &Palett
         _ => (&crate::look::icons::COPY, None, "Copy"),
     };
     let tone = l.c("text-muted");
+    let ease = crate::look::press::ease(crate::look::motion::CONTROL_HOVER_SECONDS);
     let mut e = row()
         .gap(l.t.px("space-1"))
-        .py(4.0)
+        .py(3.0) // shell.css:23087, padding: 3px 6px.
         .px(6.0)
         .center_y()
         .radius(l.t.px("radius-control"))
-        .hover(l.c("hover-surface"))
-        .child(crate::look::controls::glyph(&l, glyph, 12.0, Some(tone)));
+        .hover(l.c("bg-control")).hover_group().hover_motion(ease, ease)
+        .child(crate::look::controls::glyph(&l, glyph, 12.0, Some(tone)).group_color(l.c("text-primary")));
     if let Some(said) = said {
         e = e.child(
-            text(said)
-                .font(rune::TextStyle { size: l.t.px("text-description"), ..type_::BODY })
-                .color(tone)
-                .ml(l.t.px("space-1")),
+            copy_receipt(&l, said, l.c("text-primary")),
         );
     }
     e.role("button")
-        .label(if said == Some("Copied") { "Copied reply" } else { "Copy reply" })
+        .label(copy_accessible_name(label, "this reply"))
         .help(help)
         .on_press_tx(move |_s: &mut State, tx| request_copy(tx, body.clone()))
 }
@@ -497,7 +515,6 @@ pub(super) fn thread_copy_button(s: &State, body: String, p: &Palette) -> El {
     let label = copy_label(s.copy_feedback.as_ref(), &body, Instant::now());
     let l = crate::look::controls::Look::new(p.dark);
     let button = copy_button_after_reading_label(label, body, p)
-        .label(if label == "Copied" { "Copied this reply" } else { "Copy this reply" })
         .focusable(true).focus_ring(2.0, 1.0, l.c("focus-ring"));
     // shell.css:23083–23115, including the exception for completed Copy feedback. Group opacity does not
     // remove the control from the accessibility tree or the Tab order.
