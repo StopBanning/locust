@@ -10,7 +10,8 @@ fn mode_flag(mode: Mode) -> Option<String> {
 
 #[test]
 fn plan_starts_agy_in_its_own_plan_mode() {
-    assert_eq!(mode_flag(Mode::Plan).as_deref(), Some("plan"));
+    // Round 34 piece 0: agy 1.5.25 --mode plan gave no plan in print mode, so Plan is told PLAN FIRST again with no mode.
+    assert_eq!(mode_flag(Mode::Plan).as_deref(), None);
 }
 
 #[test]
@@ -26,9 +27,11 @@ fn no_other_mode_sends_plan_and_ask_still_sends_no_mode() {
 
 #[test]
 fn the_brief_tells_agy_nothing_about_planning() {
-    for mode in [Mode::Ask, Mode::Plan, Mode::AcceptEdits, Mode::Auto] {
+    // Round 34 piece 0: agy 1.5.25 --mode plan gave no plan in print mode, so Plan is told PLAN FIRST again with no mode.
+    for mode in [Mode::Ask, Mode::AcceptEdits, Mode::Auto] {
         assert_eq!(crate::briefing::plan_section_for("antigravity", mode), None, "{mode:?}");
     }
+    assert_eq!(crate::briefing::plan_section_for("antigravity", Mode::Plan), Some(crate::briefing::plan_section()));
 }
 
 #[test]
@@ -36,7 +39,8 @@ fn the_command_agy_is_started_with_carries_its_plan_mode() {
     let at = std::path::Path::new("/opt/agy/bin/agy");
     let plan = super::command_at(at, std::path::Path::new("/work"), Mode::Plan, None, None, None, &[], None).unwrap();
     let args: Vec<String> = plan.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
-    assert!(args.windows(2).any(|w| w == ["--mode", "plan"]), "{args:?}");
+    // Round 34 piece 0: agy 1.5.25 --mode plan gave no plan in print mode, so Plan is told PLAN FIRST again with no mode.
+    assert!(!args.windows(2).any(|w| w == ["--mode", "plan"]), "{args:?}");
     let ask = super::command_at(at, std::path::Path::new("/work"), Mode::Ask, None, None, None, &[], None).unwrap();
     assert!(!ask.get_args().any(|a| a == "plan"), "{:?}", ask.get_args().collect::<Vec<_>>());
 }

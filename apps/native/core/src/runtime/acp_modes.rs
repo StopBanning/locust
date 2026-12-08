@@ -137,28 +137,50 @@ fn shared() -> Option<&'static Mutex<AcpModesStore>> {
         .as_ref()
 }
 
+#[cfg(any(test, feature = "test-hooks"))]
+thread_local! {
+    static OWN: std::cell::RefCell<Option<AcpModesStore>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Tests run side by side in one process, and this store is the process's: one test's offered modes showed in
+/// another's menu (round 34 check). A test that writes it calls this first; this thread then reads and writes a
+/// store of its own, in a fresh folder, and every other thread keeps the shared one.
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn own_store_for_this_thread() {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let root = std::env::temp_dir().join(format!("locust-acp-modes-{}-{n}", std::process::id()));
+    let _ = std::fs::create_dir_all(&root);
+    OWN.with_borrow_mut(|own| *own = Some(AcpModesStore::new(&root)));
+}
+
+fn with_store<R>(f: impl FnOnce(&mut AcpModesStore) -> R) -> Option<R> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    if OWN.with_borrow(Option::is_some) {
+        return OWN.with_borrow_mut(|own| own.as_mut().map(f));
+    }
+    let mut store = shared()?.lock().ok()?;
+    Some(f(&mut store))
+}
+
 /// Keeps the modes `agent` offered at a session it just opened; never fails a turn.
 pub fn remember_offered(agent: &str, modes: &[AgentMode]) {
-    if let Some(store) = shared()
-        && let Ok(mut store) = store.lock()
-    {
-        store.remember(agent, modes);
-    }
+    with_store(|store| store.remember(agent, modes));
 }
 
 /// The mode the person chose for `agent`, if it still offers it.
 pub fn chosen_for(agent: &str) -> Option<String> {
-    shared()?.lock().ok()?.chosen(agent)
+    with_store(|store| store.chosen(agent)).flatten()
 }
 
 /// The person's choice from the mode menu (None: the agent's own default); false for a mode the agent never offered.
 pub fn choose_for(agent: &str, id: Option<&str>) -> bool {
-    shared().and_then(|s| s.lock().ok()).is_some_and(|mut s| s.choose(agent, id))
+    with_store(|store| store.choose(agent, id)).unwrap_or(false)
 }
 
 /// The modes `agent` offered at its last session, for the mode menu.
 pub fn offered_for(agent: &str) -> Vec<AgentMode> {
-    shared().and_then(|s| s.lock().ok()).map(|s| s.offered_by(agent)).unwrap_or_default()
+    with_store(|store| store.offered_by(agent)).unwrap_or_default()
 }
 
 #[cfg(test)]

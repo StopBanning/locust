@@ -196,12 +196,8 @@ fn colins_ask_50(case: &Value, rust: Result<(Vec<String>, Env), String>) -> Resu
         args[at + 1] = listed.to_owned();
     }
     if text(case, "runtime") == Some("antigravity") && mode == Mode::Plan {
-        // agy's own plan mode (agy 1.5.25 `--mode plan`), where Electron sends no mode.
-        let at = args
-            .windows(2)
-            .position(|pair| pair == ["--mode", "plan"])
-            .unwrap_or_else(|| panic!("{id}: Plan starts agy in its own plan mode"));
-        args.drain(at..at + 2);
+        // Round 34 piece 0: agy 1.5.25 --mode plan gave no plan in print mode, so Plan is told PLAN FIRST again with no mode. Electron sends no mode either, so the rest is compared as it is.
+        assert!(!args.windows(2).any(|pair| pair == ["--mode", "plan"]), "{id}: Plan sends agy no --mode plan");
     }
     if text(case, "runtime") == Some("opencode") && mode == Mode::Plan {
         // OpenCode's own plan agent, asking what the run asks once the process is spawned (opencode.rs), where
