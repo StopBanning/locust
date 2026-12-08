@@ -788,7 +788,7 @@ pub(super) fn activity_item(item: &ledger::Item, p: &Palette, s: &State, scope: 
 }
 fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: &str, files: Vec<locust_core::activity_entries::FileEntry>) -> El {
     let finished = s.ledger.as_ref().is_some_and(|pane| !pane.snapshot.running);
-    if let ledger::Item::Plan { id, steps, finished: ended, stopped } = item
+    if let ledger::Item::Plan { id, steps, finished: ended, stopped, .. } = item
         && !steps.is_empty()
     {
         // Thread.tsx `underway={runningOrb !== undefined}`: whether the live line is up, and nothing about it.

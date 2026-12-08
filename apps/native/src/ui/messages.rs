@@ -225,7 +225,12 @@ pub(super) fn turn_gap_above(first_in_column: bool, after_note: bool) -> f32 {
     if first_in_column || after_note { 0.0 } else { TURN_GAP - COLUMN_GAP }
 }
 
+/// A plan is the turn's answer when nothing ran (Thread.tsx:408 `touchedNothing`), or when Claude Code proposed it with
+/// ExitPlanMode: its plan mode reads files before it proposes, and the proposal is still the answer (round 34, row 50).
 fn plan_is_the_answer(items: &[ledger::Item], at: usize) -> bool {
+    if matches!(items[at], ledger::Item::Plan { proposed: true, .. }) {
+        return true;
+    }
     let from = items[..at].iter().rposition(|item| matches!(item, ledger::Item::User(_))).map_or(0, |i| i + 1);
     let to = items[at..].iter().position(|item| matches!(item, ledger::Item::User(_))).map_or(items.len(), |i| at + i);
     locust_core::steps_fold::touched_nothing(&items[from..to])
@@ -1898,7 +1903,7 @@ mod tests {
 
     fn plan_of(count: usize, state: &str) -> ledger::Item {
         let steps = (0..count).map(|i| ledger::PlanStep { text: format!("step {}", i + 1), state: state.into() }).collect();
-        ledger::Item::Plan { id: "plan".into(), steps, finished: true, stopped: false }
+        ledger::Item::Plan { id: "plan".into(), steps, finished: true, stopped: false, proposed: false }
     }
     /// The thread's texts and keys for these items.
     fn thread_drawn(items: &[ledger::Item]) -> (Vec<String>, Vec<String>) {
@@ -2399,6 +2404,10 @@ mod long_fold_tests;
 #[cfg(test)]
 #[path = "a_page_runs_tests.rs"]
 mod a_page_runs_tests;
+
+#[cfg(test)]
+#[path = "proposed_plan_answer_tests.rs"]
+mod proposed_plan_answer_tests;
 
 #[cfg(test)]
 #[path = "terminal_thread_tests.rs"]

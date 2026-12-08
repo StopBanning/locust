@@ -8,7 +8,7 @@ const STEPS: [(&str, &str); 2] = [("Ask five questions about the business", "run
 
 fn card(finished: bool, stopped: bool) -> Vec<rune::ElementInfo> {
     let steps = STEPS.iter().map(|(text, state)| ledger::PlanStep { text: (*text).into(), state: (*state).into() }).collect();
-    let item = ledger::Item::Plan { id: "plan".into(), steps, finished, stopped };
+    let item = ledger::Item::Plan { id: "plan".into(), steps, finished, stopped, proposed: false };
     let mut rt = rune::Runtime::new((State::default(), item), |(s, item), _| activity_item(item, &Palette::new(true), s, "conv"), (700.0, 400.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     rt.elements()

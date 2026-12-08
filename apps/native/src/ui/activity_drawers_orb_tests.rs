@@ -21,6 +21,7 @@ fn thread(running: bool) -> rune::Runtime<State> {
             ],
             finished: !running,
             stopped: false,
+            proposed: false,
         },
         ledger::Item::Tool {
             name: "shell".into(),
