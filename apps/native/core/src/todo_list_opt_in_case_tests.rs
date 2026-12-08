@@ -31,11 +31,11 @@ fn a_brief_says_nothing_about_todo_lists_unless_the_person_asked() {
 // case: asks once, and asks for the list to be kept current
 #[test]
 fn a_brief_asks_once_for_a_todo_list_kept_current() {
-    // Colin's ask 50: not even once now; Codex fills the steps from its own plan events.
+    // Round 34 row 50: Electron 3f8b2e0b2 still asks codex, cursor and opencode while the switch is on (workroom-briefing.ts:631, peer-exchange.ts:266).
     let prompt = on("codex");
-    assert_eq!(prompt.matches(ASK).count(), 0, "{prompt}");
-    assert!(!prompt.contains("keep it current"), "{prompt}");
-    assert!(!prompt.contains("stale list is worse than no list"), "{prompt}");
+    assert_eq!(prompt.matches(ASK).count(), 1, "{prompt}");
+    assert!(prompt.contains("keep it current"), "{prompt}");
+    assert!(prompt.contains("stale list is worse than no list"), "{prompt}");
 }
 
 // case: leaves the person words last, so the ask still reads closest to the asking
@@ -47,10 +47,10 @@ fn a_todo_brief_leaves_the_persons_words_last() {
 // case: offers it only to runtimes that have the tool
 #[test]
 fn the_todo_ask_goes_only_to_runtimes_with_the_tool() {
-    // Colin's ask 50: the runtimes with the tool fill the steps from their own plan events, so none is asked.
+    // Round 34 row 50: Electron 3f8b2e0b2 still asks codex, cursor and opencode while the switch is on (workroom-briefing.ts:631, peer-exchange.ts:266).
     for runtime in ["codex", "cursor", "opencode"] {
-        assert!(!runtime_keeps_a_todo_list(runtime), "{runtime}");
-        assert!(!on(runtime).contains(ASK), "{runtime}");
+        assert!(runtime_keeps_a_todo_list(runtime), "{runtime}");
+        assert!(on(runtime).contains(ASK), "{runtime}");
     }
 }
 
@@ -66,9 +66,10 @@ fn the_todo_ask_never_goes_to_claude_code() {
 // case: describes a tool rather than a format, so it cannot compete with the real one
 #[test]
 fn the_todo_ask_names_a_tool_not_a_format() {
-    // Colin's ask 50: no brief carries it now; the paragraph itself still names a tool, not a format.
-    assert!(!on("opencode").contains(ASK));
-    let section = todo_section();
+    // Round 34 row 50: Electron 3f8b2e0b2 still asks codex, cursor and opencode while the switch is on (workroom-briefing.ts:631, peer-exchange.ts:266).
+    let prompt = on("opencode");
+    let at = prompt.find(ASK).unwrap();
+    let section = &prompt[at..at + todo_section().len()];
     assert!(section.contains("your own todo tool"), "{section}");
     assert!(!section.contains('<'), "{section}");
 }

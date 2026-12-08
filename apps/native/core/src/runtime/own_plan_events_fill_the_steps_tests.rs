@@ -64,12 +64,14 @@ fn opencodes_own_todos_fill_the_steps() {
 }
 
 #[test]
-fn no_runtime_is_told_to_keep_a_todo_list() {
+fn only_the_switch_tells_a_runtime_with_a_todo_tool_to_keep_a_todo_list() {
+    // Round 34 row 50: Electron 3f8b2e0b2 still asks codex, cursor and opencode while the switch is on (workroom-briefing.ts:631, peer-exchange.ts:266).
     for runtime in ["codex", "cursor", "opencode", "claude"] {
         for keep in [true, false] {
             let told = crate::briefing::standing_formats(Some(runtime), keep).join("\n\n");
-            assert!(!told.contains("KEEP A TODO LIST"), "{runtime} {keep}: {told}");
-            assert!(!told.contains("using your own todo tool"), "{runtime} {keep}");
+            let asked = keep && runtime != "claude";
+            assert_eq!(told.contains("KEEP A TODO LIST"), asked, "{runtime} {keep}: {told}");
+            assert_eq!(told.contains("using your own todo tool"), asked, "{runtime} {keep}");
         }
     }
 }
