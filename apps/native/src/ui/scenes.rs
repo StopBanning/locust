@@ -2141,6 +2141,81 @@ pub(super) fn thread_files_seen_light_scene(s: &mut State) {
     s.appearance = Some(false);
 }
 
+#[cfg(test)]
+/// The words of the `thread-limit-edits` scenes' turn (scripts/electron-refs.mjs TURNS['limit-edits']).
+pub(super) const THREAD_LIMIT_EDITS_PROMPT: &str = "Tidy the receipt rows.";
+
+#[cfg(test)]
+/// Argon's stopped turn (Colin's ask 29, 6 Dec): an Antigravity run that made two `edit_file` calls naming no file and
+/// sending no diff, then stopped at its quota: the CLI's stream-json in scripts/fixtures/agy (the parser's fixture format),
+/// read by the Antigravity normalizer (runtime/agy_events.rs) as a live run is. Its quota line names no reset, so nothing
+/// reads the clock.
+pub(super) fn thread_limit_edits_turn(s: &mut State, light: bool) {
+    ledger_scene(s, false, light);
+    s.teammates[0].runtime = Some("antigravity".into());
+    s.teammates[0].model = Some("Gemini 3.8 Flash".into());
+    s.teammates[0].folder = None;
+    seed_picture_agents(s);
+    s.voice = crate::voice_panel::Panel::picture();
+    // scripts/fixtures/agy/limit-after-two-edits.jsonl: the CLI's own stream-json lines, read as a live run reads them.
+    let mut agy = locust_core::runtime::agy_events::AgyNormalizer::default();
+    let mut events = Vec::new();
+    for line in include_str!("../../scripts/fixtures/agy/limit-after-two-edits.jsonl").lines().filter(|l| !l.trim().is_empty()) {
+        events.extend(agy.accept(&serde_json::from_str(line).expect("a fixture line")));
+    }
+    events.extend(agy.finish(false, Some(1)));
+    // Stamped as the turn ran: the first call at 20 s, the second at 1 min 40 s, the quota at 3 min 10 s (electron-refs.mjs
+    // carries the same).
+    let mut calls: Vec<String> = Vec::new();
+    let mut at = |e: &locust_core::runtime::Event| match e.kind.as_str() {
+        "tool.started" | "tool.completed" => {
+            let id = e.payload["itemId"].as_str().unwrap_or_default().to_owned();
+            if !calls.contains(&id) { calls.push(id.clone()); }
+            if calls[0] == id { "2026-12-06T21:00:20Z" } else { "2026-12-06T21:01:40Z" }
+        }
+        "route.limit_detected" | "run.failed" => "2026-12-06T21:03:10Z",
+        _ => "2026-12-06T21:00:00Z",
+    };
+    let mut transcript = ledger::Transcript::default();
+    transcript.apply(
+        events.into_iter()
+            .enumerate()
+            .map(|(n, e)| serde_json::json!({"event": {"id": format!("evt_limit_{n}"), "missionId": "synthetic-ledger",
+                "runId": "run_limit", "sequence": n + 1, "occurredAt": at(&e), "type": e.kind, "sourceAdapter": "antigravity",
+                "payload": e.payload}}))
+            .collect(),
+    );
+    if let Some(pane) = s.ledger.as_mut() {
+        pane.header.runtime = Some("antigravity".into());
+        pane.header.folder = None;
+        pane.header.model = Some("Gemini 3.8 Flash".into());
+        pane.items = vec![ledger::Item::User(THREAD_LIMIT_EDITS_PROMPT.into())];
+        pane.items.extend(transcript.items);
+        pane.snapshot.items = pane.items.clone();
+        pane.snapshot.running = false;
+        pane.snapshot.turn_metas = vec![ledger::Metadata {
+            mission_id: "synthetic-ledger".into(), prompt: THREAD_LIMIT_EDITS_PROMPT.into(), runtime: "antigravity".into(),
+            model: "Gemini 3.8 Flash".into(), created_at: "2026-12-06T21:00:00Z".into(), ..Default::default()
+        }];
+        pane.snapshot.started_label = Some("Dec 6, 4:00 PM".into());
+        pane.after_tip = None;
+    }
+    s.home.folder_path = None;
+    s.flight = None;
+    s.ledger_restored = true;
+    list_restored_picture_turn(s);
+}
+
+#[cfg(test)]
+pub(super) fn thread_limit_edits_scene(s: &mut State) {
+    thread_limit_edits_turn(s, false);
+}
+
+#[cfg(test)]
+pub(super) fn thread_limit_edits_light_scene(s: &mut State) {
+    thread_limit_edits_turn(s, true);
+}
+
 #[cfg(any(test, feature = "tooling"))]
 /// The words of the `thread-failed` scene's turn: a step of two commands, one of them failing, then a lone command that
 /// fails with a description. scripts/electron-refs.mjs's `failed` turn carries the same events.

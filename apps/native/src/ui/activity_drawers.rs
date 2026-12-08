@@ -1475,7 +1475,11 @@ pub(super) fn turn_foot_card(turn: &[ledger::Item], p: &Palette, s: &State, scop
     });
     let epoch = guard.clone();
     let toggle = key.clone();
+    let radius = l.t.px("radius-card");
+    // ActivityCard.tsx:520 `button.lc-activity` inside the `.lc-card` (:492): shell.css:1958-1972 gives the head a box of
+    // its own, its border and radius the card's, its padding inside that border.
     let mut header = row().key(format!("fold/{key}")).w_full().center_y().gap(l.t.px("space-5"))
+        .radius(radius).border(1.0, l.c("border-card")).border_layout()
         .px(l.t.px("space-5")).py(l.t.px("space-4")).hover(l.c("hover-surface"))
         .role("button").label(heading.clone()).focusable(true).expanded(open)
         .on_press(move |s: &mut State| {
@@ -1488,7 +1492,6 @@ pub(super) fn turn_foot_card(turn: &[ledger::Item], p: &Palette, s: &State, scop
     if let Some((a, d)) = counts {
         header = header.child(row().key(format!("{key}/totals")).child(super::changes_panel::line_count_marks(a, d, p)));
     }
-    let radius = l.t.px("radius-card");
     let mut card = col().w_full().key(format!("{scope}/turn-foot")).radius(radius).border(1.0, l.c("border-card"))
         .border_layout().fill(l.c("bg-raised")).clip_rounded(radius).child(header.child(files_chevron(&l, open, &key)));
     if open {
@@ -2339,3 +2342,7 @@ mod disclosure_opens_inside_its_rect_tests;
 #[cfg(test)]
 #[path = "files_card_rows_tests.rs"]
 mod files_card_rows_tests;
+
+#[cfg(test)]
+#[path = "limit_edits_turn_tests.rs"]
+mod limit_edits_turn_tests;
