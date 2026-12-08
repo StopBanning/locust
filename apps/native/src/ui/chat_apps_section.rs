@@ -335,12 +335,10 @@ fn app_row(s: &State, p: &Palette, l: &crate::look::controls::Look, app: ChatApp
         .py(l.t.px("space-3")).pb(l.t.px("space-3") + 1.0).border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
         .child(head);
     if let Some(msg) = &state.message {
-        card = card.child(text(msg.clone()).font(type_::LABEL.lh(12.0 * 1.42)).color(l.c("text-secondary"))
-            .role("status").wrap());
+        card = card.child(chat_note(p, msg.clone()).key(format!("chat-app-message-{id}")).role("status"));
     }
     if let Some(failure) = s.chat_apps.failures.get(&app) {
-        card = card.child(text(*failure).key(format!("chat-app-failure-{id}"))
-            .font(type_::LABEL.lh(12.0 * 1.42)).color(l.c("text-secondary")).role("status").wrap());
+        card = card.child(chat_note(p, *failure).key(format!("chat-app-failure-{id}")).role("status"));
     }
     if set || open {
         card = card.child(col().key(format!("chat-app-body-{id}")).w_full().gap(l.t.px("space-2"))

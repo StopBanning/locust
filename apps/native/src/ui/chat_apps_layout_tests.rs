@@ -168,3 +168,33 @@ fn chat_apps_how_it_works_rejects_a_press_from_a_frame_that_was_left() {
     assert_eq!(element(&rt, SUMMARY).expanded, Some(false));
     assert!(rt.find(SUMMARY_TEXT).is_none());
 }
+
+#[test]
+fn chat_app_status_notes_use_electrons_reading_width() {
+    // case: ChatAppRow.tsx:76–77; shell.css:24643,25729–25736 use a 58ch note, not the whole row.
+    let notes = CSS.split_once("/* What a setting is doing, said one size down").unwrap().1;
+    assert_eq!(declaration(notes, ".lc-settings__pane .lc-settings__note", "max-width"), "58ch");
+    let message = "Check that the app is connected on this computer. ".repeat(6);
+    for dark in [true, false] {
+        for smoothing in [FontSmoothing::Off, FontSmoothing::On] {
+            let mut rt = window(dark, smoothing);
+            rt.update(|s, _| {
+                s.chat_apps.discord.message = Some(message.clone());
+                s.chat_apps.read_for_test = Some(|app| {
+                    (app != ChatAppId::Discord).then(ChatAppSettings::default)
+                });
+                reload(s);
+            });
+            rt.frame(0.0);
+            let row = element(&rt, "chat-app-discord");
+            let note = element(&rt, "chat-app-message-discord");
+            let failure = element(&rt, "chat-app-failure-discord");
+            assert!(row.rect[2] > CHAT_NOTE_CAP + 30.0, "the row is wide enough to exercise the note cap");
+            near(note.rect[2], CHAT_NOTE_CAP);
+            near(failure.rect[2], CHAT_NOTE_CAP);
+            assert_eq!(note.text.as_deref(), Some(message.as_str()));
+            assert_eq!(failure.role, "status");
+            assert_eq!(failure.text.as_deref(), Some("This setting could not be read. It is unchanged."));
+        }
+    }
+}
