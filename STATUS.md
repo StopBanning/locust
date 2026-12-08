@@ -50,3 +50,4 @@
 - 2026-12-08 18:28Z: #153 (dot job 97: KeyboardSheet, Inspector, Benchmarks, kept instructions) merged into exec/native-engine as 8577062ea. Its files are free again.
 - 2026-12-08 19:06Z: dot job 100 sent (base 8577062ea). Keep clear: ui/jump_to_bottom.rs, ui/edit_check_card.rs (check_fix_line), ui/agent_card_ui.rs, the organization policy section of ui/settings_panel.rs, the list-more button/paging in ui/sidebar.rs, the head toggle in ui/browser_panel.rs.
 - 2026-12-08 19:34Z: #154 (dot job 98: HomeCover sleeper, Home first launch, teammate dialog) merged into exec/native-engine as eac0fd882. home_panel.rs, people_panel.rs and their files are free again.
+- 2026-12-08 20:06Z: dot job 101 sent (base eac0fd882). Keep clear: the away list and board_view/board_card in ui/home_panel.rs, src/conversation_board.rs, memory_screen in ui/people_panel.rs.
