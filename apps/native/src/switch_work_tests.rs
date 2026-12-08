@@ -62,7 +62,8 @@ fn seeded(listed: &[&str]) -> Seeded {
 fn land_read(f: &mut Seeded, now: f64) {
     let mut tx = Tx::default();
     ledger_tick(&mut f.state, now, &mut tx);
-    assert!(f.state.ledger_job.is_pending(), "the open conversation is being read");
+    // Not `is_pending()` here: a release build reads these small files before the next line runs, and a landed answer
+    // is no longer pending (Linux CI, 8 Dec). The waker fires only for a read this tick asked, so it proves the ask.
     f.read.recv_timeout(Duration::from_secs(60)).expect("the conversation was read");
     ledger_tick(&mut f.state, now, &mut tx);
     assert!(!f.state.ledger_job.is_pending(), "the read landed");
