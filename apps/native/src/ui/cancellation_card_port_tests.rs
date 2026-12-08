@@ -186,6 +186,45 @@ fn stopped_is_a_fixed_size_interface_status_tag_in_both_themes() {
     }
 }
 
+// case: shell.css:26142–26175, .lc-tag at weight 500. "Stopped" is as wide at 500 as at 400, so the test compares
+// the drawn glyphs themselves with the same word set at each weight.
+#[test]
+fn the_stopped_tag_is_drawn_at_weight_500_not_400() {
+    let _font = rune::text::with_families("Figtree", "Geist Mono");
+    fn glyph_sizes<S: 'static>(rt: &Runtime<S>, bounds: [f32; 4]) -> Vec<(i32, i32)> {
+        let [x, y, w, h] = bounds;
+        rt.instances.iter()
+            .filter(|i| i.params[1] == rune::render::KIND_GLYPH
+                && i.rect[0] >= x - 1.0 && i.rect[0] < x + w && i.rect[1] >= y - 4.0 && i.rect[1] < y + h + 4.0)
+            .map(|i| ((i.rect[2] * 100.0).round() as i32, (i.rect[3] * 100.0).round() as i32))
+            .collect()
+    }
+    let mut rt = Runtime::with_text(
+        (Summary::default(), true),
+        |(summary, dark), _| col().w_full().child(card(summary, true, None, &Palette::new(*dark))),
+        (800.0, 500.0),
+        Env::new(true, 1.0),
+        fonts(type_::SMOOTHING),
+    );
+    rt.frame(0.0);
+    let items = rt.elements();
+    let drawn = glyph_sizes(&rt, words(&items, "Stopped").target);
+    let alone = |weight: f32| {
+        let mut rt = Runtime::with_text(weight, |weight, _| {
+                let style = rune::TextStyle { size: 12.0, weight: *weight, line_height: 12.0 * type_::LEADING, ..type_::BODY };
+                col().child(text("Stopped").font(style).key("w"))
+            },
+            (200.0, 100.0), Env::new(true, 1.0), fonts(type_::SMOOTHING));
+        rt.frame(0.0);
+        let bounds = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("w")).expect("word").target;
+        glyph_sizes(&rt, bounds)
+    };
+    let (medium, regular) = (alone(500.0), alone(400.0));
+    assert_eq!(drawn.len(), 7, "seven glyphs of Stopped");
+    assert_ne!(medium, regular, "the two weights must draw differently for this test to mean anything");
+    assert_eq!(drawn, medium, "the tag draws Stopped at weight 500");
+}
+
 fn glyph_counts<S: 'static>(rt: &Runtime<S>, bounds: [f32; 4]) -> Vec<usize> {
     let [x, y, w, h] = bounds;
     let line = type_::BODY.line_px();
