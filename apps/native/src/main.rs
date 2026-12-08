@@ -1777,9 +1777,11 @@ fn refresh_recent(s: &mut State) {
     agent_card_ui::request(s);
     let on_native = s.engine == Some(Kind::Native);
     s.recents.cancel();
-    s.recents.request((), move |()| {
+    // The window's first list is the newest screenful, and the whole list is read right behind it (ledger_warming.rs).
+    s.recents.request_staged(on_native, |on_native, first| {
         // Electron's folder (read-only) and native's own, merged newest first; native rows are marked.
-        if let Some(listed) = native::list_recent(native::MAX_LISTED_MISSIONS, on_native) {
+        let listed = if first { native::list_first(on_native) } else { native::list_recent(native::MAX_LISTED_MISSIONS, on_native) };
+        if let Some(listed) = listed {
             // Every history read is checked against what this run deleted; one that came back is written down, by id.
             if let Some(store) = native::store() {
                 locust_core::diagnostic_log::this_session().check_read(store.root(), listed.summaries.iter().map(|m| m.mission_id.as_str()));
