@@ -706,6 +706,18 @@ mod tests {
     }
 
     #[test]
+    fn typing_a_key_name_clears_a_refused_remove_too() {
+        // case: KeyCard.tsx:111,121–124,151 — the field keeps one problem for Add and Remove, and an edit clears it.
+        let mut s = state();
+        s.keys.names.get_mut(MIRA).unwrap().push("STRIPE_KEY".into());
+        s.keys.problems.insert((MIRA.into(), Receipt::Remove), FIELD_REJECTED.into());
+        let mut rt = window(s, 680.0, true, FontSmoothing::Off, form_view);
+        assert_eq!(part(&rt, "team-key-problem").text.as_deref(), Some(FIELD_REJECTED), "the refused Remove is said under the field");
+        paste(&mut rt, "team-key-name", "X");
+        assert!(rt.find("team-key-problem").is_none(), "typing a name clears the Remove's refusal as well as an Add's");
+    }
+
+    #[test]
     fn remove_hover_settles_and_requests_no_more_frames() {
         // case: shell.css:11272–11288 — the ghost button animates background only and sits still at rest.
         themes(|dark, smooth| {
