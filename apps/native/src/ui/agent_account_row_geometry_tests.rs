@@ -87,6 +87,8 @@ fn the_activated_account_field_paints_the_focus_edge_glow_and_muted_add_note() {
 fn the_account_home_under_the_removal_question_fits_the_mono_note_measure() {
     use super::account_runtime_mount_tests::{fixture, held_press};
 
+    // The app draws with its own families: measure the 58ch cap with the same ones the window used.
+    let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
     let (mut rt, service, _, _) = fixture();
     let account = service.add("claude", "Studio").unwrap();
     rt.update(|s, _| reload(s));
@@ -100,7 +102,6 @@ fn the_account_home_under_the_removal_question_fits_the_mono_note_measure() {
     let confirm = get("account-remove-confirm");
     assert_eq!(home.text.as_deref(), service.home_for(&account.id).to_str());
     assert_eq!(nodes[home.parent.unwrap()].key, confirm.key);
-    let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
     let style = rune::TextStyle {
         size: 12.0, line_height: 12.0 * 1.42, ..type_::BODY.mono()
     };
