@@ -785,15 +785,12 @@ pub(super) fn title_bar_with_needs_you(
     has_list: bool,
 ) -> El {
     let l = crate::look::controls::Look::new(p.dark);
-    // The open conversation's own folder, as its chip names it (thread_view::conversation_run_folder).
-    let name = super::thread_view::chip_folder(&super::thread_view::conversation_run_folder(s, None))
-        .0
-        .as_deref()
-        .and_then(|path| std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()))
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| {
-            if s.home.current_version.is_empty() { "Locust".into() } else { format!("Locust {}", s.home.current_version) }
-        });
+    // App.tsx:9344–9347 / main/index.ts:9438: this is the chosen *window* folder, not the row's run folder.
+    let name = s.home.folder_path.as_deref().filter(|path| !path.is_empty()).map(|path| {
+        std::path::Path::new(path).file_name().map(|leaf| leaf.to_string_lossy().into_owned()).unwrap_or_else(|| path.into())
+    }).unwrap_or_else(|| {
+        if s.home.current_version.is_empty() { "Locust".into() } else { format!("Locust {}", s.home.current_version) }
+    });
     let mut right = row().gap(12.0).center_y();
     if toggles {
         // `.lc-headicon` (shell.css:15965-15975): 30 square, as the workroom header boxes it (thread_view.rs).
@@ -833,13 +830,7 @@ pub(super) fn title_bar_with_needs_you(
                 .gap(TITLE_STATE_GAP)
                 .center_y()
                 .child(
-                    el().key("titlebar-working-dot").size(TITLE_DOT, TITLE_DOT).radius(crate::look::shape::disc_radius(TITLE_DOT)).fill(l.c("text-primary")).cycle(Cycle {
-                        period: crate::look::motion::TITLEBAR_WORKING_DOT_CYCLE_SECONDS,
-                        phase: 0.0,
-                        stops: &[(0.0, 1.0), (0.5, 0.28), (1.0, 1.0)],
-                        still: 1.0,
-                        fps: crate::look::motion::TITLEBAR_WORKING_DOT_CYCLE_FPS,
-                    }),
+                    el().key("titlebar-working-dot").size(TITLE_DOT, TITLE_DOT).radius(crate::look::shape::disc_radius(TITLE_DOT)).fill(l.c("text-primary")).cycle(running_dot()),
                 )
                 .child(text(format!("{running} running")).font(rune::TextStyle::new(TITLE_STATE_SIZE, 400.0).mono()).color(l.c("text-muted"))
                     .key("titlebar-running-words")),
@@ -855,7 +846,7 @@ pub(super) fn title_bar_with_needs_you(
         .border_sides([0.0, 0.0, 1.0, 0.0], crate::window_glass::edge(s, l.c("border-hairline")))
         .window_drag()
         .child(el().w(0.0).grow(1.0))
-        .child(text(name).font(rune::TextStyle::new(crate::look::type_::RAIL_WINDOW_MENU_LABEL_PX, 600.0)).color(l.c("text-muted")).truncate())
+        .child(text(name).key("titlebar-workspace-name").font(rune::TextStyle::new(crate::look::type_::RAIL_WINDOW_MENU_LABEL_PX, 600.0)).color(l.c("text-muted")).truncate())
         .child(row().w(0.0).grow(1.0).justify_end().child(right.no_window_drag()))
 }
 

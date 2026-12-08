@@ -241,3 +241,45 @@ fn all_their_conversations_keeps_electrons_visible_key_hint() {
     assert_eq!(element(&rt, "rail-all-theirs").label.as_deref(), Some("All of Wren's conversations"));
     assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Ctrl 1")));
 }
+
+fn title(folder: Option<&str>, version: &str) -> String {
+    let mut s = state();
+    s.home.folder_path = folder.map(Into::into);
+    s.home.current_version = version.into();
+    s.ledger = Some(LedgerPane {
+        header: s.teammates[0].clone(),
+        conversation: Conversation { conversation_id: Some("m_01".into()), turns: Vec::new() },
+        items: Vec::new(),
+        dir: std::path::PathBuf::new(),
+        worker: None,
+        snapshot: ledger::Snapshot::default(),
+        cold_tip: None,
+        due: 0.0,
+        loading: false,
+        after_tip: None,
+        after_tip_deadline: None,
+        backoff: 0.0,
+    });
+    element(&capture(s, |s, _| title_bar_with_needs_you(s, &Palette::new(true), false, 0, 0, false)),
+        "titlebar-workspace-name").text.unwrap()
+}
+
+// case: App.tsx:9344–9347; main/index.ts:9438 — chosen workspace basename, not a teammate path.
+#[test]
+fn title_bar_names_the_windows_folder_even_with_a_different_teammate_folder() {
+    assert_eq!(title(Some("/workspace/project"), "1.2.3"), "project");
+}
+
+// case: main/index.ts:9438 — basename or the chosen path itself at a root.
+#[test]
+fn title_bar_shows_the_chosen_root_when_it_has_no_basename() {
+    assert_eq!(title(Some("/"), "1.2.3"), "/");
+}
+
+// case: App.tsx:9347 — build name and version when a folder has not been chosen.
+#[test]
+fn title_bar_falls_back_to_build_version_only_without_a_folder() {
+    assert_eq!(title(None, "1.2.3"), "Locust 1.2.3");
+    assert_eq!(title(Some(""), "1.2.3"), "Locust 1.2.3");
+    assert_eq!(title(None, ""), "Locust");
+}
