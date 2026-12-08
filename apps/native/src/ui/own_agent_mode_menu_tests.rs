@@ -91,6 +91,7 @@ fn chip_label(rt: &Runtime<State>) -> String {
 
 #[test]
 fn the_mode_menu_lists_your_own_agents_modes_in_its_own_words_and_a_pick_is_kept_for_its_next_turn() {
+    locust_core::runtime::acp_modes::own_store_for_this_thread();
     let _forget = Forget;
     locust_core::runtime::acp_modes::remember_offered("acp", &offered());
     let mut rt = window("acp");
@@ -108,6 +109,8 @@ fn the_mode_menu_lists_your_own_agents_modes_in_its_own_words_and_a_pick_is_kept
     assert!(!rt.state.mode_menu, "choosing closes the menu");
     assert_eq!(rt.state.composer_mode, None, "Locust's own mode is left as it was");
     assert_eq!(chip_label(&rt), "Mode: Plan first", "the chip says the chosen mode");
+    settle(&mut rt);
+    assert!(texts(&rt).iter().any(|w| w == "Plan first"), "the chip shows the chosen mode's name: {:?}", texts(&rt));
     // Opened again, the check is on the chosen one.
     open_menu(&mut rt);
     assert_eq!((checked(&rt, "mode-own-architect"), checked(&rt, "mode-own-code")), (true, false), "the check is on the chosen mode");
@@ -115,6 +118,7 @@ fn the_mode_menu_lists_your_own_agents_modes_in_its_own_words_and_a_pick_is_kept
 
 #[test]
 fn a_digit_picks_your_own_agents_mode_by_its_row() {
+    locust_core::runtime::acp_modes::own_store_for_this_thread();
     let _forget = Forget;
     locust_core::runtime::acp_modes::remember_offered("acp", &offered());
     let mut rt = window("acp");
@@ -128,6 +132,7 @@ fn a_digit_picks_your_own_agents_mode_by_its_row() {
 
 #[test]
 fn an_agent_that_offered_no_modes_or_another_runtime_keeps_locusts_own_menu() {
+    locust_core::runtime::acp_modes::own_store_for_this_thread();
     let _forget = Forget;
     locust_core::runtime::acp_modes::remember_offered("acp", &offered());
     // Codex never offers its own modes here: its menu is Locust's five.

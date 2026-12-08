@@ -75,3 +75,70 @@ fn a_thread_that_goes_idle_with_no_plan_item_waits_for_its_turn_to_complete() {
     assert_eq!(reply(&events), "Done.", "{:?}", kinds(&events));
     assert_eq!(of(&events, "run.completed").len(), 1, "{:?}", kinds(&events));
 }
+
+/// Codex 0.174.0's whole Plan turn as recorded on the Mac (7 Dec), from `turn/started` to the idle thread, with the
+/// thread and turn ids renamed to the stand-in's and the workspace path shortened. It has what the hand-made turn above
+/// leaves out: a commentary message and a command before the plan, 90 plan deltas, and no `turn/completed`.
+#[test]
+fn the_recorded_codex_plan_turn_ends_with_the_plan_as_its_reply() {
+    let recorded: Vec<Value> = include_str!("codex_plan_recording.jsonl").lines()
+        .map(|l| json!({"send": serde_json::from_str::<Value>(l).unwrap()})).collect();
+    let plan = recorded.iter().map(|n| &n["send"]["params"]["item"])
+        .find(|i| i["type"] == "plan" && i["text"].as_str().is_some_and(|t| !t.is_empty()))
+        .and_then(|i| i["text"].as_str()).expect("the recording has the plan").to_owned();
+    let mut answers = vec![json!({"result": {"turn": {"id": "turn_1"}}})];
+    answers.extend(recorded);
+    let (codex, _told) = stand_in(json!({"turn/start": answers}));
+    let mut codex = codex.with_plan_fallback(Some("add a --shout flag, told to plan".into()));
+    codex.start(&plan_turn()).unwrap();
+    let events = to_the_end(&mut codex);
+    assert_eq!(events.last().map(|e| e.kind.as_str()), Some("run.completed"), "{:?}", kinds(&events));
+    assert_eq!(of(&events, "run.completed").len(), 1);
+    assert_eq!(reply(&events), plan, "the plan is what the person reads: {:?}", kinds(&events));
+}
+
+fn plan_item(thread: &str) -> Value {
+    json!({"threadId": thread, "turnId": "turn_0", "item": {"type": "plan", "id": "plan_0", "text": PLAN, "startedAtMs": 1, "completedAtMs": 2}})
+}
+
+fn ends(events: &[Event]) -> usize {
+    events.iter().filter(|e| e.kind == "run.completed").count()
+}
+
+// A plan item left over from before this run's turn began (an earlier turn's, delivered late on the same thread) is no
+// reason for an idle thread to end a turn this run never started.
+#[test]
+fn an_idle_thread_before_this_runs_turn_started_ends_nothing() {
+    let mut codex = crate::runtime::events::Normalizer::default();
+    let mut events = Vec::new();
+    events.extend(codex.accept("thread/started", &json!({"thread": {"id": "t"}})));
+    events.extend(codex.accept("item/completed", &plan_item("t")));
+    events.extend(codex.accept("thread/status/changed", &json!({"threadId": "t", "status": {"type": "idle"}})));
+    assert_eq!(ends(&events), 0, "{:?}", kinds(&events));
+}
+
+// Each turn starts with no plan seen: an earlier plan item does not let this turn's idle thread end it before its
+// own plan or its turn/completed.
+#[test]
+fn a_new_turn_forgets_a_plan_item_from_before_it_started() {
+    let mut codex = crate::runtime::events::Normalizer::default();
+    let mut events = Vec::new();
+    events.extend(codex.accept("thread/started", &json!({"thread": {"id": "t"}})));
+    events.extend(codex.accept("item/completed", &plan_item("t")));
+    events.extend(codex.accept("turn/started", &json!({"threadId": "t", "turn": {"id": "turn_1"}})));
+    events.extend(codex.accept("thread/status/changed", &json!({"threadId": "t", "status": {"type": "idle"}})));
+    assert_eq!(ends(&events), 0, "{:?}", kinds(&events));
+    events.extend(codex.accept("turn/completed", &json!({"threadId": "t", "turn": {"id": "turn_1", "status": "completed"}})));
+    assert_eq!(ends(&events), 1, "{:?}", kinds(&events));
+}
+
+// The plan streams as the reply does while Codex writes it, before the whole item replaces it.
+#[test]
+fn a_plan_delta_streams_into_the_reply() {
+    let mut codex = crate::runtime::events::Normalizer::default();
+    codex.accept("thread/started", &json!({"thread": {"id": "t"}}));
+    codex.accept("turn/started", &json!({"threadId": "t", "turn": {"id": "turn_1"}}));
+    let said = codex.accept("item/plan/delta", &json!({"threadId": "t", "turnId": "turn_1", "itemId": "plan_1", "delta": "1. Read "}));
+    let delta = of(&said, "message.delta").into_iter().next().unwrap_or_else(|| panic!("{:?}", kinds(&said)));
+    assert_eq!((delta.payload["text"].as_str(), delta.payload["operation"].as_str()), (Some("1. Read "), Some("append")));
+}
