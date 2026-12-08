@@ -5,8 +5,8 @@
     python3 scripts/electron-since.py --ref FETCH_HEAD     the commits newer than the last one the list covers
     python3 scripts/electron-since.py --check              the same, and exit 1 when there are any, or a gap
 
-The list is docs/ELECTRON-SINCE-2026-11-09.md: every Electron commit on main that touches apps/desktop/src since
-9 Nov 2026, each marked "has it", "missing" or "does not apply" in Rust. Its first lines carry
+The list is apps/native/notes/ELECTRON-SINCE-2026-11-09.md: every Electron commit on main that touches
+apps/desktop/src since 9 Nov 2026, each marked "has it", "missing" or "does not apply" in Rust. Its first lines carry
 
     <!-- electron-since: path=apps/desktop/src since=2026-11-09T00:00:00Z through=<the last commit listed> -->
 
@@ -26,7 +26,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
 ROOT = HERE.parent.parent
-DOC = ROOT / "docs" / "ELECTRON-SINCE-2026-11-09.md"
+DOC = HERE / "notes" / "ELECTRON-SINCE-2026-11-09.md"
 HEADER_RE = re.compile(r"<!--\s*electron-since:\s*path=(\S+)\s+since=(\S+)\s+through=([0-9a-f]{7,40})\s*-->")
 ROW_RE = re.compile(r"^\|\s*\d+\s*\|[^|]*\|\s*([0-9a-f]{7,40})\s*\|", re.M)
 
@@ -86,7 +86,7 @@ def sweep(repo, text, ref):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--ref", help="the Electron ref to read (default origin/main)")
-    ap.add_argument("--doc", type=Path, default=DOC, help="the list (default docs/ELECTRON-SINCE-2026-11-09.md)")
+    ap.add_argument("--doc", type=Path, default=DOC, help="the list (default notes/ELECTRON-SINCE-2026-11-09.md)")
     ap.add_argument("--repo", type=Path, default=ROOT, help=argparse.SUPPRESS)
     ap.add_argument("--check", action="store_true", help="exit 1 when there is anything to add")
     args = ap.parse_args(argv)
