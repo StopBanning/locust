@@ -662,6 +662,37 @@ mod composer_redraw_tests {
     }
 
     #[test]
+    fn a_remembered_folder_that_holds_a_locust_install_is_left_out_of_the_menu() {
+        // case: App.tsx:10883 and main/index.ts:2068–2069,5875: the folder list never offers where Locust is installed.
+        let _families = rune::text::with_families("Figtree", "Geist Mono");
+        let (temp, s, ids) = fixture();
+        let install = temp.0.join("project-7").join("resources");
+        std::fs::create_dir_all(&install).unwrap();
+        std::fs::write(install.join("app.asar"), b"").unwrap();
+        let mut rt = window(s, true, rune::FontSmoothing::Off);
+        press(&mut rt, "folder-chip");
+        let keyed: Vec<_> = rt.elements().into_iter()
+            .filter_map(|e| e.key?.strip_prefix("folder-menu-recent-").map(str::to_owned)).collect();
+        let want: Vec<_> = [9, 8, 6, 5, 4, 3, 2, 1].iter().map(|&i| ids[i].clone()).collect();
+        assert_eq!(keyed, want, "the install folder is skipped and the next older folder fills the eighth row");
+    }
+
+    #[test]
+    fn pressing_the_folder_already_open_only_closes_the_menu() {
+        // case: Composer.tsx:2655–2688: the checked row is the open window's folder; choosing it switches nothing.
+        let _families = rune::text::with_families("Figtree", "Geist Mono");
+        let (temp, s, ids) = fixture();
+        let mut rt = window(s, true, rune::FontSmoothing::Off);
+        press(&mut rt, "folder-chip");
+        press(&mut rt, &format!("folder-menu-recent-{}", ids[9]));
+        assert!(!rt.state.reference_menu, "the press closes the menu");
+        assert_eq!(rt.state.home.folder_path.as_deref(), temp.0.join("project-9").to_str());
+        let stored = locust_core::folders::load(rt.state.data.as_ref().unwrap()).unwrap();
+        let here = stored.iter().find(|f| f.id == ids[9]).unwrap();
+        assert_eq!(here.last_used_at.as_deref(), Some("2026-11-08T16:24:09.000Z"), "the open folder is not opened again");
+    }
+
+    #[test]
     fn a_recent_folder_that_disappeared_says_why_without_switching() {
         // case: main/index.ts:6385–6392, folder switch refuses a missing folder and reports its path.
         let _families = rune::text::with_families("Figtree", "Geist Mono");
