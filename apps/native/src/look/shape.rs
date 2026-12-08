@@ -55,7 +55,6 @@ pub(crate) const CALL_WORDS_TODO_PILL_PILL: f32 = 999.0;
 pub(crate) const CANCELLATION_CARD_CARD_STOPPED_DOT: f32 = 3.0;
 pub(crate) const CARDS_FOR_MISSION_PEER_THREAD: f32 = 8.0;
 pub(crate) const CARD_HANDED_OUT: f32 = 8.0;
-pub(crate) const CARD_KEY_CARD: f32 = 8.0;
 pub(crate) const CHANGES_PANEL_CHANGES_ORDER: f32 = 9.0;
 pub(crate) const CHANGES_PANEL_DOCUMENT_CHANGE_CORNER: f32 = 3.0;
 pub(crate) const CHANGES_PANEL_HEAD_SURFACE: f32 = 7.0;
@@ -118,9 +117,6 @@ pub(crate) const FACES_TILE_CORNER: f32 = 10.0;
 // Existing Electron reference: shell.css:20560–20570.
 pub(crate) const FEEDBACK_DIALOG_CONVERSATION_CHECKBOX_BOX: f32 = 2.0;
 pub(crate) const FREE_OFFER_OFFER_BUTTON_CORNER: f32 = 6.0;
-pub(crate) const GITHUB_SECTION_BUTTON: f32 = 6.0;
-pub(crate) const GITHUB_SECTION_SECTION_CORNER: f32 = 6.0;
-pub(crate) const GITHUB_SECTION_SECTION_GITHUB_CARD: f32 = 8.0;
 // Existing Electron reference: shell.css:20635–20687.
 pub(crate) const GROUP_SETTINGS_DIALOG_GROUP_SETTINGS_ROUTE_DOT: f32 = 3.0;
 pub(crate) const HANDED_FILES_PILL: f32 = 999.0;
@@ -148,8 +144,6 @@ pub(crate) const JUMP_TO_BOTTOM_THINKING_DOTS_MARK: f32 = 2.0;
 pub(crate) const JUMP_TO_BOTTOM_TILE: f32 = 15.0;
 pub(crate) const KEYBOARD_SHEET_CAPS_CORNER: f32 = 6.0;
 pub(crate) const KEYBOARD_SHEET_VIEW_ON_CORNER: f32 = 14.0;
-pub(crate) const KEY_CARD_FIELD_CORNER: f32 = 6.0;
-pub(crate) const KEY_CARD_MASKED_CORNER: f32 = 6.0;
 pub(crate) const LOOK_PICKER_SEGMENT_EL: f32 = 7.0;
 pub(crate) const LOOK_PICKER_SWATCHES_TEAM_HUES: f32 = 12.0;
 // Existing Electron reference: shell.css:26086-26094.
