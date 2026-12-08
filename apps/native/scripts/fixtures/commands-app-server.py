@@ -51,15 +51,22 @@ def end():
 # every file that changed in the working folder, and these are the stand-in's own notes, not the agent's work.
 LOG = lambda name: os.path.join(os.path.dirname(os.getcwd()), name)
 
+
+def note(name, value):
+    # One append per line: two stand-ins may log at once, and a buffered write splits a long line into pieces.
+    fd = os.open(LOG(name), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+    try:
+        os.write(fd, (json.dumps(value) + '\n').encode())
+    finally:
+        os.close(fd)
+
 for line in sys.stdin:
     msg = json.loads(line)
     method, p = msg.get('method'), msg.get('params', {})
     if method not in (None, 'initialized'):
-        with open(LOG('commands-requests.jsonl'), 'a') as log:
-            log.write(json.dumps({'method': method, 'params': p}) + '\n')
+        note('commands-requests.jsonl', {'method': method, 'params': p})
     if method is None and msg.get('id') == 'srv-1':
-        with open(LOG('commands-replies.jsonl'), 'a') as log:
-            log.write(json.dumps(msg) + '\n')
+        note('commands-replies.jsonl', msg)
         end()
     elif method == 'initialize':
         send(dict(id=msg['id'], result={}))

@@ -729,6 +729,7 @@ impl Claude {
 
     /// The run's terminal event, with what the process itself came to (RuntimeProcessCompletion).
     fn settle(&mut self, message: &str) -> Event {
+        records::wait_for_stderr(&self.stderr, std::time::Duration::from_secs(2));
         let (stderr, stderr_truncated) = crate::invariants::lock(&self.stderr).text(&self.prompt);
         let e = &mut self.normal.evidence;
         e.exit_code = self.exit_code;
