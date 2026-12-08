@@ -78,10 +78,11 @@ fn names_the_file_and_every_setting_in_settings_and_shows_broken_policy_alert() 
         "Allowed AI agents: Codex CLI",
         "Allowed models: Codex CLI: safe",
         "Highest permission mode: Plan",
-        "Maximum monthly limit: $10 a month",
+        // organizationPolicy.tsx:18 names what the limit covers and its unit.
+        "Maximum monthly limit per teammate (USD): $10 a month",
         "Phone pairing: Off",
         "Cloud computers and tasks: Off",
-        "Access from other AI apps: Off",
+        "Access from other AI apps, the locust command and editors: Off",
     ] {
         assert!(all.contains(phrase), "missing {phrase} in {all}");
     }
