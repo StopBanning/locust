@@ -195,3 +195,33 @@ fn cli_inventory_refuses_a_press_after_discovery_removed_the_inventory() {
     assert!(!rt.state.settings_panel.artifacts_open.contains("codex"));
     assert!(rt.find(FOLD).is_none());
 }
+
+// case: CliArtifacts.tsx:27,39–40 — the same refusal from the keyboard: Enter on a focused fold whose inventory
+// discovery has just withdrawn opens nothing.
+#[test]
+fn cli_inventory_refuses_enter_after_discovery_removed_the_inventory() {
+    let mut rt = window(false, true, rune::FontSmoothing::Off, 600.0, isolated);
+    rt.set_full_keyboard_access(true);
+    let focused = |rt: &rune::Runtime<State>| rt.elements().into_iter().any(|e| e.key.as_deref() == Some(FOLD) && e.focused);
+    for _ in 0..80 {
+        if focused(&rt) {
+            break;
+        }
+        rt.key(rune::Key::Tab.into());
+        rt.frame(0.0);
+    }
+    assert!(focused(&rt), "Tab reaches the fold");
+    rt.key(rune::Key::Enter.into());
+    rt.frame(0.0);
+    assert!(rt.state.settings_panel.artifacts_open.contains("codex"), "Enter on the focused fold opens it");
+    rt.key(rune::Key::Enter.into());
+    rt.frame(0.0);
+    assert!(!rt.state.settings_panel.artifacts_open.contains("codex"), "a second Enter folds it again");
+    // Discovery keeps another runtime's inventory, so only the runtime check can refuse the stale press.
+    let mut other = rt.state.settings_panel.artifacts[0].clone();
+    other.runtime = "claude".into();
+    rt.state.settings_panel.artifacts = vec![other];
+    rt.key(rune::Key::Enter.into());
+    assert!(!rt.state.settings_panel.artifacts_open.contains("codex"), "a stale Enter marks nothing open");
+}
+

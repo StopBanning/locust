@@ -197,3 +197,21 @@ fn the_cloud_environment_insets_its_parts_under_the_label() {
     assert!((help.rect[1] - input.rect[1] - input.rect[3] - 4.0).abs() < 0.5);
     assert_eq!(label.text_color, Some(Look::new(true).c("text-primary")));
 }
+
+// case: shell.css:22563–22565 — focused while invalid, the amber edge wins over the focus edge; the glow stays.
+#[test]
+fn a_focused_invalid_environment_keeps_its_amber_edge_and_the_focus_glow() {
+    for dark in [false, true] {
+        let l = Look::new(dark);
+        let mut rt = cloud_field_window("bad & calc", dark);
+        let (x, y) = rt.find(FIELD).unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        let ring = |width: f32, tone: &str| rt.instances.iter()
+            .any(|i| i.fill == [0.0; 4] && i.params[0] == width && i.border == l.c(tone).premul(1.0));
+        assert!(ring(1.0, "amber-text"), "the focused invalid field keeps the amber edge, dark={dark}");
+        assert!(!ring(1.0, "focus-edge"), "and not the focus edge, dark={dark}");
+        assert!(ring(3.0, "focus-glow"), "the glow stays, dark={dark}");
+    }
+}
