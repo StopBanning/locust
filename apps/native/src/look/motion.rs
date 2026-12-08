@@ -157,6 +157,9 @@ pub const COMPOSER_FOCUS_FADE_SECONDS: f32 = 0.14;
 pub const COMPOSER_CHIP_HOVER_IN_SECONDS: f32 = 0.08;
 /// Big Brother M2: the same chips' fade out.
 pub const COMPOSER_CHIP_HOVER_OUT_SECONDS: f32 = 0.15;
+
+/// Chat menu item background transition (shell.css:13413, tokens.css:600).
+pub const CHAT_MODE_ITEM_HOVER_SECONDS: f32 = 0.14;
 /// shell.css:8867-8869 (`.lc-send:not(:disabled):active { transform: scale(0.94) }`).
 pub const SEND_PRESS_SCALE: f32 = 0.94;
 /// shell.css:706-708 (`.lc-button:active:not(:disabled) { transform: scale(0.98) }`), which a segment inherits

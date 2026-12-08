@@ -77,7 +77,6 @@ pub(crate) const COMPARE_VIEW_COMPARE_FOLLOWUP_BOX: f32 = 8.0;
 pub(crate) const COMPARE_VIEW_COMPARE_JUDGEBADGE: f32 = 999.0;
 pub(crate) const COMPARE_VIEW_COMPARE_KEPT: f32 = 6.0;
 pub(crate) const COMPARE_VIEW_COMPARE_STATE: f32 = 999.0;
-pub(crate) const COMPARE_VIEW_COMPOSER_MODE_MENU_COMPARE_MODE_MENU: f32 = 11.0;
 pub(crate) const COMPARE_VIEW_COPY_ANSWER_BUTTON: f32 = 6.0;
 pub(crate) const COMPARE_VIEW_CRITERION_INPUT: f32 = 6.0;
 // Existing Electron reference: shell.css:18270-18275.
@@ -316,7 +315,7 @@ pub(crate) const THREAD_VIEW_ATTACHMENT_CHIP: f32 = 4.0;
 pub(crate) const THREAD_VIEW_COMPLETION_ITEM: f32 = 6.0;
 pub(crate) const THREAD_VIEW_COMPLETION_MENU: f32 = 9.0;
 pub(crate) const THREAD_VIEW_COMPOSER_NOTE: f32 = 9.0;
-pub(crate) const THREAD_VIEW_MENTION_CHIP: f32 = 4.0;
+pub(crate) const COMPOSER_TAGGED_CHIP: f32 = 999.0;
 pub(crate) const THREAD_VIEW_MODEL_PICKER_MODEL_MENU: f32 = 4.0;
 pub(crate) const THREAD_VIEW_REPLACEMENT_MODEL_BUTTON: f32 = 6.0;
 pub(crate) const THREAD_VIEW_THREAD_VIEW_WITH_LAYOUT_APP_QUEUED: f32 = 9.0;
