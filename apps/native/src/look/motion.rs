@@ -22,6 +22,8 @@ pub const BOT_STAGE_SUBTLE_FRAME_MS: u64 = 66;
 pub const CHAT_PAIR_COPY_RECEIPT_HOLD: std::time::Duration = std::time::Duration::from_millis(2_500);
 /// tokens.css:586 (--lc-motion-hover).
 pub const CLAUDE_CLOUD_CONTROL_HOVER_SECONDS: f32 = 0.14;
+/// The CLI artifacts fold, shell.css:2947–2956 at 3f8b2e0b2.
+pub const CLI_ARTIFACTS_DISCLOSURE_SECONDS: f32 = 0.12;
 pub const CLOUD_TASK_BREATH_DELAY_SECONDS: f64 = 0.0;
 /// shell.css:22701.
 pub const CLOUD_TASK_BREATH_SECONDS: f64 = 1.8;
