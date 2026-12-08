@@ -485,15 +485,17 @@ fn model_row(s: &State, p: &Palette) -> El {
     }).unwrap_or_else(|| "The chat box’s, when they start".into());
     // The account first, when the route names one (`accountName(shownRoute.account) · `).
     let account = route.as_ref().and_then(|r| r.account.as_deref()).map(|id| {
-        s.agent_accounts.accounts.iter().find(|a| a.id == id).map(|a| a.name.clone()).unwrap_or_else(|| id.to_owned())
+        s.agent_accounts.accounts.iter().find(|a| a.id == id).map(|a| a.name.clone()).unwrap_or_else(|| "Removed account".to_owned())
     });
+    // shell.css:11191–11198: no font override on these spans; both inherit the body's 13.5px and leading.
+    let route_type = type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING);
     let mut name = row().key("team-model-line").grow(1.0).shrink().min_w(0.0).flex_wrap();
     if let Some(account) = account {
-        name = name.child(text(format!("{account} \u{b7} ")).key("team-model-account").font(l.ty.body).color(l.c("text-primary")));
+        name = name.child(text(format!("{account} \u{b7} ")).key("team-model-account").font(route_type).color(l.c("text-primary")));
     }
-    name = name.child(text(label).key("team-model-name").font(l.ty.body).color(l.c("text-primary")));
+    name = name.child(text(label).key("team-model-name").font(route_type).color(l.c("text-primary")));
     if !s.people_panel.route_changed && !s.people_panel.entry["route"].is_object() && route.is_some() {
-        name = name.child(text(" · the chat box's, until you pick one".to_owned()).key("team-model-whose").font(l.ty.body).color(l.c("text-muted")));
+        name = name.child(text(" · the chat box's, until you pick one".to_owned()).key("team-model-whose").font(route_type).color(l.c("text-muted")));
     }
     let mut line = row().key("team-model-row").w_full().center_y().gap(l.t.px("space-3")).child(name);
     // Native always has a model provider when its engine is connected.
@@ -502,10 +504,17 @@ fn model_row(s: &State, p: &Palette) -> El {
         line = line.child(
             crate::look::controls::button(&l, if open { "Cancel" } else { "Change" }, crate::look::controls::Tone::Neutral, false)
                 .key("team-model-change")
-                .on_press(|s: &mut State| {
-                    crate::open_models(s, LEDGER_TARGET.into());
-                    s.model_menu = None;
-                    s.people_panel.model_open = !s.people_panel.model_open;
+                .expanded(open)
+                .on_press(move |s: &mut State| {
+                    // NewTeammateDialog.tsx:586–589: Cancel closes without loading the picker again.
+                    if !s.people_panel.form_open || s.people_panel.model_open != open || s.engine.is_none() {
+                        return;
+                    }
+                    if !open {
+                        crate::open_models(s, LEDGER_TARGET.into());
+                        s.model_menu = None;
+                    }
+                    s.people_panel.model_open = !open;
                 }),
         );
     }
@@ -544,7 +553,7 @@ fn model_row(s: &State, p: &Palette) -> El {
     row_.child(
         text("Their messages, rooms and routines run on it. Picking another model in a chat with them changes it too.".to_owned())
             .key("team-model-hint")
-            .font(l.ty.body)
+            .font(type_::BODY)
             .color(l.c("text-muted"))
             .w_full()
             .wrap(),
@@ -1223,12 +1232,9 @@ fn voice_field(s: &State, l: &crate::look::controls::Look, name: &str) -> El {
         .child(field_hint(l, format!("How {who} sounds when you press Talk in {whose} conversation. ChatGPT\u{2019}s voices, on your ChatGPT plan; the work stays on its own AI agent.")))
 }
 
-pub(super) fn edit_form(s: &State, p: &Palette) -> El {
-    let panel = &s.people_panel;
-    let l = crate::look::controls::Look::new(p.dark);
-    let creating = panel.entry["teammateId"].as_str().unwrap_or("").is_empty();
-    // NewTeammateDialog.tsx:497-506: the dialog's name, "lives on this machine" beside it, and the × at the right.
-    let title = if creating { "New teammate" } else { "Edit teammate" };
+fn teammate_dialog_close(l: &crate::look::controls::Look) -> El {
+    // shell.css:10753–10783 and tokens.css:599–602: ease the wash and ink; active is the lime wash.
+    let hover = rune::Curve::tween(crate::look::motion::CONTROL_HOVER_SECONDS, rune::Easing::EASE);
     let close = row()
         .key("team-dialog-close")
         .w(28.0)
@@ -1237,11 +1243,22 @@ pub(super) fn edit_form(s: &State, p: &Palette) -> El {
         .radius(l.t.px("radius-button"))
         .hover(l.c("hover-surface-strong"))
         .hover_group()
+        .hover_motion(hover, hover)
         .role("button")
         .label("Close")
         .focusable(true)
-        .child(crate::look::controls::glyph(&l, &crate::look::icons::CLOSE, 14.0, Some(l.c("text-muted"))).group_color(l.c("text-primary")))
+        .child(crate::look::controls::glyph(l, &crate::look::icons::CLOSE, 14.0, Some(l.c("text-muted"))).group_color(l.c("text-primary")))
         .on_press(close_form);
+    crate::look::press::pressed_wash(l, close, l.c("hover-surface-strong"))
+}
+
+pub(super) fn edit_form(s: &State, p: &Palette) -> El {
+    let panel = &s.people_panel;
+    let l = crate::look::controls::Look::new(p.dark);
+    let creating = panel.entry["teammateId"].as_str().unwrap_or("").is_empty();
+    // NewTeammateDialog.tsx:497-506: the dialog's name, "lives on this machine" beside it, and the × at the right.
+    let title = if creating { "New teammate" } else { "Edit teammate" };
+    let close = teammate_dialog_close(&l);
     let head = row()
         .key("team-dialog-head")
         .w_full()
@@ -1269,10 +1286,10 @@ pub(super) fn edit_form(s: &State, p: &Palette) -> El {
     body = body.child(
         text("A teammate is a name, a face and a place to keep conversations. It grants no new access.".to_owned())
             .key("team-dialog-note")
-            .font(l.ty.body)
+            .font(type_::BODY.lh(type_::BODY.size * 1.5))
             .color(l.c("text-muted"))
             .w_full()
-            .wrap(),
+            .pretty_lines(),
     );
     // `.lc-dialog__identity` (511-559): the preview that moves on the left, and beside it a column of Name, its box,
     // the name-taken line and the colour swatches under them (`.lc-dialog__fields`, gap space-4).
@@ -1283,14 +1300,18 @@ pub(super) fn edit_form(s: &State, p: &Palette) -> El {
             .placeholder(people::suggested_name(&taken_names), l.c("text-faint"))
             .key("person-field-0")
             .label("Name")
+            .invalid(clash.is_some())
+            .single_line()
             .w_full()
             .h(34.0)
             .px(11.0)
             .radius(l.t.px("radius-button"))
             .border(1.0, l.c("border-card"))
+            .focus_within_ring(1.0, -1.0, l.c("focus-edge"))
+            .focus_within_glow(3.0, l.c("focus-glow"))
             .fill(l.c("bg-raised"))
             .color(l.c("text-primary"))
-            .on_edit(|s: &mut State| &mut s.people_panel.fields[0]);
+            .on_edit(|s: &mut State| bounded(&mut s.people_panel.fields[0], 40));
         identity_fields = identity_fields.child(field_label(&l, "Name").key("team-label-name")).child(name_box);
         if let Some(taken) = clash {
             // `.lc-dialog__error` (shell.css:11256-11260).
@@ -1384,7 +1405,9 @@ pub(super) fn edit_form(s: &State, p: &Palette) -> El {
         col()
             .key("team-interview-field")
             .gap(l.t.px("space-2"))
-            .child(crate::look::controls::button(&l, &interview_label, crate::look::controls::Tone::Neutral, !can_create).key("team-interview").on_press_tx(save_and_interview))
+            .child(crate::look::controls::button(&l, &interview_label, crate::look::controls::Tone::Neutral, !can_create).key("team-interview").on_press_tx(|s: &mut State, tx| {
+                if s.people_panel.form_open { save_and_interview(s, tx); }
+            }))
             .child(field_hint(&l, format!(
                 "{} {who}, then opens a conversation where {who_pronoun} asks you a few short questions and writes its instructions for you to keep. The interview only asks: nothing is changed in the folder.",
                 if creating { "Creates" } else { "Saves" }
@@ -1426,7 +1449,10 @@ pub(super) fn edit_form(s: &State, p: &Palette) -> El {
     let save_label = if creating { "Create teammate" } else { "Save changes" };
     let mut save_button = crate::look::controls::primary_button(&l, save_label, !can_create).key("team-save");
     if can_create {
-        save_button = save_button.on_press(save);
+        // NewTeammateDialog.tsx:378–384: a second queued press may not save an already-closed draft.
+        save_button = save_button.on_press(|s: &mut State| {
+            if s.people_panel.form_open { save(s); }
+        });
     }
     let foot = row()
         .key("team-dialog-foot")
@@ -4436,3 +4462,152 @@ mod team_screen_port_tests;
 #[cfg(test)]
 #[path = "saved_rule_length_tests.rs"]
 mod saved_rule_length_tests;
+
+#[cfg(test)]
+mod teammate_redraw_tests {
+    use super::*;
+    use rune::{ElementInfo, Env, Runtime};
+
+    fn form(dark: bool, setup: impl FnOnce(&mut State)) -> Runtime<State> {
+        let mut state = State::default();
+        crate::team_scene(&mut state);
+        state.people_panel.team = json!({"teammates": []});
+        edit(&mut state, None);
+        state.people_panel.fields[0] = field("Ada");
+        setup(&mut state);
+        let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+        let mut rt = Runtime::with_text(state, |s, cx| {
+            col().w_full().h_full().items_start().child(edit_form(s, &Palette::new(cx.system_dark())))
+        }, (900.0, 2500.0), Env::new(dark, 1.0), fonts);
+        rt.frame(0.0);
+        rt
+    }
+
+    fn node(rt: &Runtime<State>, key: &str) -> ElementInfo {
+        rt.elements().into_iter().find(|n| !n.exiting && n.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("no drawn {key}"))
+    }
+
+    fn click(rt: &mut Runtime<State>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no clickable {key}"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+    }
+
+    // case: NewTeammateDialog.tsx:509–511; shell.css:11248–11254 — the first note has 1.5 leading.
+    #[test]
+    fn the_first_teammate_note_uses_the_electron_line_height() {
+        let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+        // The shared default precedes this dialog rule; do not match the suffix
+        // of a more specific selector that only sets an inset.
+        let rule = css.split_once("\n.lc-dialog__note {").unwrap().1.split_once('}').unwrap().0;
+        let leading: f32 = rule.split_once("line-height: ").unwrap().1.split_once(';').unwrap().0.parse().unwrap();
+        assert_eq!(leading, 1.5);
+        assert!(rule.contains("text-wrap: pretty;"));
+        let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+        for dark in [true, false] {
+            let rt = form(dark, |_| {});
+            let note = node(&rt, "team-dialog-note");
+            assert!(note.text.as_deref().unwrap().ends_with("It grants no new access."));
+            assert!((note.rect[3] - 13.0 * leading).abs() < 0.05,
+                "the wide note takes one measured 13px x 1.5 line: {note:?}");
+        }
+    }
+
+    // case: NewTeammateDialog.tsx:517–532; shell.css:10846–10862 — Name stays one line and takes the soft focus edge.
+    #[test]
+    fn the_name_field_refuses_line_breaks_and_uses_the_shared_neutral_focus() {
+        let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+        for dark in [true, false] {
+            let mut rt = form(dark, |s| s.people_panel.fields[0] = field(""));
+            click(&mut rt, "person-field-0");
+            assert!(node(&rt, "person-field-0").focused);
+            rt.paste("Ada\nLovelace");
+            rt.frame(0.0);
+            let name = &rt.state.people_panel.fields[0].text;
+            assert!(name.starts_with("Ada") && !name.contains('\n'), "single-line Name paste: {name:?}");
+            rt.paste("a".repeat(45));
+            rt.frame(0.0);
+            assert_eq!(rt.state.people_panel.fields[0].text.encode_utf16().count(), 40, "browser maxLength");
+            let l = crate::look::controls::Look::new(dark);
+            for (width, token) in [(1.0, "focus-edge"), (3.0, "focus-glow")] {
+                assert!(rt.instances.iter().any(|i| i.fill == [0.0; 4] && i.params[0] == width && i.border == l.c(token).premul(1.0)),
+                    "focused Name paints the {token} in dark={dark}");
+            }
+        }
+    }
+
+    // case: NewTeammateDialog.tsx:580–589; accountName in renderer/src/agentAccounts.ts:28.
+    #[test]
+    fn model_change_expands_in_place_then_cancel_preserves_the_draft_and_other_picker() {
+        let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+        let mut rt = form(true, |s| {
+            s.engine = Some(Kind::Native);
+            s.demo = true;
+            s.people_panel.route_changed = true;
+            s.people_panel.fields[3] = field("claude");
+            s.people_panel.fields[4] = field("sonnet");
+            s.people_panel.account = Some("account_gone".into());
+        });
+        assert_eq!(node(&rt, "team-model-account").text.as_deref(), Some("Removed account · "));
+        assert_eq!(node(&rt, "team-model-change").expanded, Some(false));
+        click(&mut rt, "team-model-change");
+        assert_eq!(node(&rt, "team-model-change").expanded, Some(true));
+        assert!(rt.find("model-menu").is_some(), "the row mounts its inline picker beneath it");
+        rt.update(|s, _| s.model_menu = Some("another-owner".into()));
+        click(&mut rt, "team-model-change");
+        assert_eq!(node(&rt, "team-model-change").expanded, Some(false));
+        assert!(rt.find("model-menu").is_none());
+        assert_eq!(rt.state.model_menu.as_deref(), Some("another-owner"), "Cancel did not open or replace another picker's request");
+        assert_eq!(rt.state.people_panel.account.as_deref(), Some("account_gone"));
+    }
+
+    // case: NewTeammateDialog.tsx:378–384,1104–1116 — the closed form cannot accept a queued Create press.
+    #[test]
+    fn a_create_press_on_the_closed_teammate_draft_never_reaches_the_store() {
+        let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+        let mut rt = form(true, |s| s.data = None);
+        let (x, y) = rt.find("team-save").expect("valid draft draws the real Create button");
+        rt.pointer_down(x, y);
+        rt.state.people_panel.form_open = false;
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        // This fixture's missing store reliably returns an error if a stale press tries to save.
+        assert!(rt.state.people_panel.error.is_empty(), "the closed draft reached the missing store");
+    }
+
+    // case: shell.css:10753–10783; tokens.css:599–602 — the real closing control's hover and pressed wash.
+    #[test]
+    fn the_teammate_close_paints_its_motion_then_goes_idle() {
+        let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+        for dark in [true, false] {
+            // Isolate the same production builder, so the animated preview bot cannot obscure control wake counts.
+            let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+            let mut rt = Runtime::with_text(State::default(), |_, cx| col().padding(10.0).items_start()
+                .child(teammate_dialog_close(&crate::look::controls::Look::new(cx.system_dark()))),
+                (120.0, 100.0), Env::new(dark, 1.0), fonts);
+            rt.frame(0.0);
+            assert!(!rt.frame(0.0), "close is initially at rest");
+            let (x, y) = rt.find("team-dialog-close").unwrap();
+            rt.pointer_move(x, y);
+            rt.frame(0.0);
+            assert!(rt.frame(0.04), "close needs a halfway hover frame");
+            let half = node(&rt, "team-dialog-close").hover;
+            assert!(half > 0.0 && half < 1.0, "interpolated hover: {half}");
+            rt.frame(0.15);
+            assert_eq!(node(&rt, "team-dialog-close").hover, 1.0);
+            assert!(!rt.frame(0.0), "finished hover is at rest");
+            rt.pointer_down(x, y);
+            rt.frame(0.0);
+            assert!(node(&rt, "team-dialog-close").press > 0.0);
+            rt.pointer_up(x + 80.0, y + 60.0);
+            rt.frame(0.0);
+            assert!(rt.frame(0.04), "release needs a halfway frame");
+            rt.frame(0.2);
+            let close = node(&rt, "team-dialog-close");
+            assert_eq!((close.hover, close.press), (0.0, 0.0));
+            assert!(!rt.frame(0.0), "finished release and exit request no frames");
+        }
+    }
+}
