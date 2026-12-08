@@ -551,3 +551,20 @@ fn markdown_document_preview_does_not_put_a_reply_copy_inside_its_page() {
     assert!(!tree.iter().any(|e| e.path.starts_with(&format!("{}/", words.path))
         && e.key.as_deref().is_some_and(|key| key.starts_with("reply-copy/"))), "the document is not a reply to copy");
 }
+
+// case: SheetView.tsx:54 — a cell longer than 24 characters (JavaScript's UTF-16 length) carries its whole text as its
+// title, for the part `.lc-sheet__cell`'s ellipsis cuts; one of 24 or fewer has none.
+#[test]
+fn a_sheet_cell_past_24_characters_carries_its_whole_text_as_its_hover() {
+    let long = "Rent for the corner shop!"; // 25
+    let short = "Rent for the corner shop"; // 24
+    assert_eq!((long.encode_utf16().count(), short.encode_utf16().count()), (25, 24));
+    let patch = format!("--- /dev/null\n+++ b/budget.csv\n@@ -0,0 +1,2 @@\n+{long},{short}\n+a,b");
+    let rt = fold(written("C:/work/budget.csv", &patch), true, rune::FontSmoothing::default());
+    let first = keyed(&rt, "sheet-text/0");
+    assert_eq!(first.text.as_deref(), Some(long));
+    assert_eq!(first.help.as_deref(), Some(long), "the long cell's hover");
+    let second = keyed(&rt, "sheet-text/1");
+    assert_eq!(second.text.as_deref(), Some(short));
+    assert_eq!(second.help, None, "a cell of 24 has no hover");
+}
