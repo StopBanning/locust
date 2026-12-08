@@ -30,6 +30,9 @@ ogg-audio = ["dep:symphonia", "dep:opuscule"]
 # SVG and SVGZ images (`ImageCache::svg`, `file`, `load_mime`, and `load` on sniffed SVG bytes), and
 # scalable Linux app icons, rasterized by resvg. Off, those images resolve to `Image::error`.
 svg = ["dep:resvg"]
+# Each thread that makes a window measures with that window's own fonts (text/measure.rs `note_fonts`): for test
+# processes that run many windows on many threads at once. Off in every app build.
+thread-fonts = []
 # Linux desktop services over D-Bus (zbus, with a tokio runtime on each service's thread): the
 # desktop's light or dark preference (the Settings portal), the system tray (`Tray`), global
 # shortcuts on Wayland (the GlobalShortcuts portal) and, with `native-file-dialog`, the

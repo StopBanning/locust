@@ -23,7 +23,7 @@ pub(super) fn card(summary: &Summary, by_person: bool, stopped_at: Option<&str>,
     let caption = type_::BODY;
     let description = caption.size;
     let title_style = l.ty.control.lh(l.ty.control.size * type_::LEADING);
-    let tag_style = l.k.ty.text_xsmall_medium.lh(type_::LABEL.line_height);
+    let tag_style = type_::STOPPED_STATUS_TAG;
     let dot_y = tag_style.line_height * 0.55 - 3.0;
     let secondary = l.c("text-secondary");
     let muted = l.c("text-muted");
@@ -37,7 +37,7 @@ pub(super) fn card(summary: &Summary, by_person: bool, stopped_at: Option<&str>,
         .child(
             row().key("stopped-head").w_full().gap(inset).px(inset).py(outer).center_y()
                 .child(text(title).key("stopped-title").font(title_style).color(amber).grow(1.0).shrink().wrap())
-                // shell.css:26183–26189 paints the dot at x=3px, y=55% of the badge, with 12px before the words.
+                // shell.css:26169–26175 paints the dot at x=3px, y=55% of the badge, with 12px before the words.
                 .child(row().pl(12.0).key("stopped-tag")
                     .child(row().size(6.0, 6.0).radius(crate::look::shape::CANCELLATION_CARD_CARD_STOPPED_DOT).absolute(0.0, dot_y)
                         .fill(amber).key("stopped-dot").a11y_hidden())
@@ -85,7 +85,7 @@ pub(super) fn card(summary: &Summary, by_person: bool, stopped_at: Option<&str>,
             text(if opencode { cancellation::UNREPORTED_COMMAND } else { cancellation::NONE_OPEN })
                 .font(caption).color(if opencode { amber } else { secondary }).wrap_anywhere()
         } else {
-            let note = |words| text(words).font(caption).color(muted).wrap_anywhere().mt(l.t.px("space-3"));
+            let note = |words| text(words).font(caption).color(muted).pretty_lines().mt(l.t.px("space-3"));
             let mut c = col().child(list(&summary.interrupted, amber)).child(note(cancellation::UNKNOWN_EFFECT));
             if opencode {
                 c = c.child(note(cancellation::UNREPORTED_COMMAND));
@@ -101,7 +101,7 @@ pub(super) fn card(summary: &Summary, by_person: bool, stopped_at: Option<&str>,
         out = out.child(facts);
     }
     if activity {
-        let note = |words, colour| text(words).font(caption).color(colour).wrap().px(inset).pb(inset);
+        let note = |words, colour| text(words).font(caption).color(colour).pretty_lines().px(inset).pb(inset);
         out = out.child(note(cancellation::IN_THE_RECORD, muted));
         if !opencode {
             out = out.child(note(cancellation::MAY_STILL_FINISH, amber));

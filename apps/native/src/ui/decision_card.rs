@@ -212,14 +212,14 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
     let sizes = locust_core::workspace_settings::ask_sizes(&s.settings_panel.settings.reply_size);
     let title = decision_title(decision.teammate_name.as_deref());
 
-    // shell.css:1697–1711, 9461–9466. Rune's row API can wrap, but does not expose baseline alignment.
+    // shell.css:1697–1711, 9461–9466. The title and standing share their first text baseline.
     let card_gap = l.t.px("space-4");
     let head = row()
         .key("decision-head")
         .w_full()
         .gap(card_gap)
         .justify_between()
-        .items_end()
+        .items_baseline()
         .flex_wrap()
         .child(
             row()
@@ -313,7 +313,7 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
                     .font(decision_text(sizes.ask))
                     .color(l.c("text-secondary"))
                     .w_full()
-                    .wrap(),
+                    .pretty_lines(),
             )
             .child(options_col)
             .child(

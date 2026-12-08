@@ -97,6 +97,55 @@ fn denial_has_its_input_beside_deny_and_back_and_does_not_answer_until_then() {
     assert!(rt.state.pending_approval.is_some(), "Back only cancels the draft");
 }
 
+// case: ApprovalCard.tsx:493–512, shell.css:10821–10830 — the input centers its text inside its own border.
+#[test]
+fn the_denial_caret_starts_inside_the_border_and_centers_on_the_line() {
+    let _font = rune::text::with_families("Inter", "Inter");
+    for smoothing in [rune::FontSmoothing::On, rune::FontSmoothing::Off] {
+        let mut rt = window(render_state(), 900.0);
+        rt.set_font_smoothing(smoothing);
+        press(&mut rt, "deny");
+        let field = item(&rt, "approval-reason");
+        let [left, top, _, height] = field.rect;
+        let [x, y, _, h] = field.caret.expect("the real input focuses on opening");
+        assert!((x - left - 12.0).abs() < 0.5, "1px border + 11px pad: {field:?}");
+        assert!((y + h / 2.0 - top - height / 2.0).abs() < 2.0, "the caret is vertically centered: {field:?}");
+    }
+}
+
+// case: ApprovalCard.tsx:510–511 — the focused reason field limits the edit to 500 UTF-16 units.
+#[test]
+fn the_denial_field_enforces_the_browser_limit_before_a_reason_is_sent() {
+    let mut rt = window(render_state(), 900.0);
+    press(&mut rt, "deny");
+    let prefix = "🟢".repeat(250);
+    rt.paste(format!("{prefix}extra"));
+    rt.frame(0.0);
+    assert_eq!(rt.state.approval_reason.text, prefix);
+    assert_eq!(rt.state.approval_reason.text.encode_utf16().count(), 500);
+    assert!(rt.state.pending_approval.is_some(), "typing does not decide");
+}
+
+// case: shell.css:10846–10862 — the focused denial field takes a neutral 1px edge and 3px glow.
+#[test]
+fn the_denial_field_uses_electrons_focus_edge_and_glow() {
+    let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let focus = css.split_once(".lc-input:focus-visible {").unwrap().1.split_once('}').unwrap().0;
+    assert!(focus.contains("border-color: var(--lc-focus-edge)"));
+    assert!(focus.contains("box-shadow: 0 0 0 3px var(--lc-focus-glow)"));
+    for dark in [true, false] {
+        let mut rt = Runtime::new(render_state(), |s, cx| approval_card(s, &Palette::new(cx.system_dark())),
+            (900.0, 800.0), Env::new(dark, 1.0));
+        rt.frame(0.0);
+        press(&mut rt, "deny");
+        let l = crate::look::controls::Look::new(dark);
+        for (width, token) in [(1.0, "focus-edge"), (3.0, "focus-glow")] {
+            let color = l.c(token).premul(1.0);
+            assert!(rt.instances.iter().any(|i| i.fill == [0.0; 4] && i.params[0] == width && i.border == color), "{token} in dark={dark}");
+        }
+    }
+}
+
 // The patch strip's geometry is not covered by Electron's runtime-attribution test.
 #[test]
 fn the_patch_has_a_single_rule_and_counts_at_its_far_edge() {

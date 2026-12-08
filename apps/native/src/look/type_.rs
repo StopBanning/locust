@@ -27,6 +27,9 @@ pub const COMPOSER_FREE: TextStyle = TextStyle::new(11.5, 400.0).lh(16.0);
 /// words in Electron (row 2).
 pub const LABEL: TextStyle = TextStyle::new(12.0, 400.0).lh(12.0 * LEADING);
 
+/// A stopped-run status tag is UI text at 12px/500, independent of the Ask text scale (shell.css:26142–26175).
+pub const STOPPED_STATUS_TAG: TextStyle = TextStyle::new(12.0, 500.0).lh(12.0 * LEADING);
+
 /// A name or heading inside a card: 13 px at weight 600, as the toolkit has it.
 pub const TITLE: TextStyle = TextStyle::new(13.0, 600.0);
 
