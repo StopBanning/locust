@@ -357,3 +357,9 @@ mod tests;
 #[cfg(test)]
 #[path = "first_list_tests.rs"]
 mod first_list_tests;
+
+/// `--bench-switch` (test tooling): the window times opening a conversation from the sidebar. It lives here, by the
+/// list it waits for and the warming it lets settle.
+#[cfg(any(test, feature = "tooling"))]
+#[path = "switch_times.rs"]
+pub(super) mod switch_times;

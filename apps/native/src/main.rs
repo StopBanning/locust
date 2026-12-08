@@ -4398,6 +4398,12 @@ fn main() {
         run_bench_headless(&args[1..], process_start);
         return;
     }
+    // `--bench-switch`: how long opening a conversation from the sidebar takes to draw (ledger_warming/switch_times.rs).
+    #[cfg(any(test, feature = "tooling"))]
+    if args.iter().any(|arg| arg == ledger_warming::switch_times::FLAG) {
+        ledger_warming::switch_times::run(&args[1..]);
+        return;
+    }
     #[cfg(any(test, feature = "tooling"))]
     if args
         .iter()
