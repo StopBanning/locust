@@ -250,7 +250,16 @@ fn show_what_it_did_reads_the_session_and_apply_brings_its_change_into_the_folde
     assert!(said.contains("Updated 0 min ago"), "{said}");
     assert!(said.contains("What it said, as of just now:"), "{said}");
     assert!(said.contains("Fixed: the total now sums prices."), "{said}");
-    assert!(said.contains("cart.js  +1 \u{2212}1"), "{said}");
+    // Electron CloudTasks.tsx:467–478 has a path and separate LineCounts in the same file head.
+    let elements = rt.elements();
+    let file_key = format!("cloud-session-file-head-{ID}-cart.js");
+    let file = elements.iter().position(|e| e.key.as_deref() == Some(file_key.as_str()))
+        .expect("the cart file has a heading");
+    let path = &elements[file].path;
+    let file_ink: Vec<_> = elements.iter()
+        .filter(|e| e.path.strip_prefix(path).is_some_and(|tail| tail.starts_with('/')))
+        .filter_map(|e| e.text.as_deref()).collect();
+    assert_eq!(file_ink, ["cart.js", "+1", " ", "\u{2212}1"]);
     assert!(said.contains("Check again") && said.contains("Hide what it did"), "{said}");
     assert_eq!(w.seen.teleports.load(Ordering::SeqCst), 1);
     click(&mut rt, &key("apply", ID));

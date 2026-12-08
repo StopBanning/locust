@@ -782,7 +782,8 @@ fn session_row(s: &State, session: &ClaudeCloudSession, l: &crate::look::control
         }
     }
     if let (true, Some((exchanges, checked_at, diff, too_big, read_note))) = (state.expanded, read) {
-        let mut shown = col().key(key("read")).w_full().gap(6.0);
+        // .lc-cloudtask__read, shell.css:23299–23303.
+        let mut shown = col().key(key("read")).w_full().pt(l.t.px("space-3")).gap(l.t.px("space-3"));
         let now_ms = chrono::Utc::now().timestamp_millis();
         shown = shown.child(note(cloud_updated_label(checked_at, now_ms)).role("status"));
         if !exchanges.is_empty() || read_note.is_none() {
@@ -818,19 +819,26 @@ fn session_row(s: &State, session: &ClaudeCloudSession, l: &crate::look::control
             shown = shown.child(note("Its change is too big to show here. Apply still brings it in whole.".into()));
         }
         let files = diff.as_deref().map(changes::parse).unwrap_or_default();
-        for file in &files {
-            let (added, removed) = file.counts();
-            let mut head = row().w_full().center_y().gap(l.t.px("space-3")).child(
-                text(format!("{}  {}", file.path, changes::line_counts(added, removed)))
-                    .font(type_::SIDEBAR_MONO_CAPTION).color(l.c("text-secondary")).shrink().truncate());
-            if file.status != "MODIFIED" {
-                head = head.child(text(file.status.to_ascii_lowercase()).font(type_::SIDEBAR_MONO_CAPTION)
-                    .color(l.c("text-muted")));
+        if !files.is_empty() {
+            // CloudTasks.tsx:467–481; .lc-review__files / __path, shell.css:21059–21084.
+            let mut listed = col().key(key("files")).w_full().gap(l.t.px("space-4"));
+            let caption = type_::SIDEBAR_MONO_CAPTION
+                .lh(type_::SIDEBAR_MONO_CAPTION.size * type_::LEADING);
+            for file in &files {
+                let (added, removed) = file.counts();
+                let mut head = row().key(format!("cloud-session-file-head-{id}-{}", file.path))
+                    .w_full().items_baseline().gap(l.t.px("space-2"))
+                    .child(text(file.path.clone()).font(caption).color(l.c("text-primary")).shrink().truncate());
+                if file.status != "MODIFIED" {
+                    head = head.child(text(file.status.to_ascii_lowercase()).font(caption).color(l.c("text-muted")));
+                }
+                head = head.child(crate::changes_panel::line_count_marks(added, removed, p));
+                listed = listed.child(col().key(format!("cloud-session-file-{id}-{}", file.path))
+                    .role("region").label(file.path.clone()).w_full().gap(l.t.px("space-2")).child(head)
+                    .child(crate::diff_view::diff_view(s, crate::diff_view::Place::of(&id, file), file,
+                        false, None, (None, false), None, p)));
             }
-            shown = shown.child(col().key(format!("cloud-session-file-{id}-{}", file.path))
-                .role("region").label(file.path.clone()).w_full().child(head)
-                .child(crate::diff_view::diff_view(s, crate::diff_view::Place::of(&id, file), file,
-                    false, None, (None, false), None, p)));
+            shown = shown.child(listed);
         }
         if !files.is_empty() || too_big {
             let label = if state.applied {
@@ -841,8 +849,10 @@ fn session_row(s: &State, session: &ClaudeCloudSession, l: &crate::look::control
                 "Apply to this folder"
             };
             let one = id.clone();
-            shown = shown.child(primary_button(l, label, state.applying || state.applied).key(key("apply"))
-                .help(APPLY_HELP).on_press(move |s: &mut State| apply(s, &one)));
+            // CloudTasks.tsx:483–487 uses the same start-aligned action band as above the read.
+            shown = shown.child(row().key(key("read-actions")).w_full().gap(l.t.px("space-3")).flex_wrap()
+                .child(primary_button(l, label, state.applying || state.applied).key(key("apply"))
+                    .help(APPLY_HELP).on_press(move |s: &mut State| apply(s, &one))));
         }
         if diff.is_none() && !too_big && read_note.is_none() {
             shown = shown.child(note("It has changed nothing yet.".into()));
@@ -938,10 +948,14 @@ pub(super) fn icon_action(l: &Look, icon: &'static rune::Icon, name: &str) -> El
 }
 
 fn cross_button(l: &Look, name: impl Into<String>, help: &str) -> El {
+    // .lc-viewer__close, shell.css:21173–21190: 13px glyph + 3px padding, with one CSS hover curve.
+    let ease = rune::Curve::tween(crate::look::motion::CLAUDE_CLOUD_CONTROL_HOVER_SECONDS, rune::Easing::EASE);
     row().size(19.0, 19.0).center().radius(l.t.px("radius-control")).role("button")
         .focusable(true).label(name.into()).help(help.to_owned()).hover(l.c("bg-control"))
+        .hover_group().hover_motion(ease, ease)
         .focus_ring(2.0, 2.0, l.c("focus-ring"))
-        .child(glyph(l, &icons::CLOSE, 13.0, Some(l.c("text-muted"))))
+        .child(glyph(l, &icons::CLOSE, 13.0, Some(l.c("text-muted"))).key("cloud-tasks-close-glyph")
+            .group_color(l.c("text-primary")))
 }
 
 fn panel_head(panel: &Panel, l: &Look) -> El {

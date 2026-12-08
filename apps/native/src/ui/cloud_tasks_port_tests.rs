@@ -298,3 +298,127 @@ fn an_old_terminal_press_does_not_use_a_replaced_session_or_duplicate_a_pending_
     press(&mut rt, "cloud-session-terminal-cloud_a");
     assert!(!rt.state.cloud.rows[SESSION].opening_terminal);
 }
+
+fn ready_claude() -> State {
+    let mut s = state();
+    add_claude(&mut s);
+    let diff = concat!(
+        "diff --git a/app.rs b/app.rs\n",
+        "--- a/app.rs\n+++ b/app.rs\n@@ -1 +1 @@\n-old\n+new\n",
+        "diff --git a/notes.txt b/notes.txt\nnew file mode 100644\n",
+        "--- /dev/null\n+++ b/notes.txt\n@@ -0,0 +1 @@\n+note\n",
+    );
+    s.cloud.rows.insert(SESSION.into(), Row {
+        expanded: true,
+        reading: Some(ClaudeCloudReading::Ok {
+            exchanges: Vec::new(),
+            checked_at: "2026-12-01T03:00:00Z".into(),
+            diff: Some(diff.into()),
+            change_too_big: false,
+            note: None,
+        }),
+        ..Default::default()
+    });
+    s
+}
+
+fn themed(s: State, dark: bool) -> Runtime<State> {
+    fn render(s: &State, cx: &mut Cx<State>) -> El {
+        row().w_full().h_full().justify_end().children(beside(s, &Palette::new(cx.env().system_dark)))
+    }
+    let mut rt = Runtime::new(s, render, (1000.0, 1200.0), Env::new(dark, 1.0));
+    rt.frame(0.0);
+    rt
+}
+
+// case: CloudTasks.tsx:467–481, shell.css:21059–21084, the file's name, status and
+// LineCounts are distinct in the rendered head, with the full diff just underneath.
+#[test]
+fn claude_cloud_read_shows_named_colored_file_headers_above_actual_diffs() {
+    for dark in [true, false] {
+        let rt = themed(ready_claude(), dark);
+        let els = rt.elements();
+        let header = |key: &str| els.iter().position(|e| e.key.as_deref() == Some(key)).expect("file header");
+        let first = header("cloud-session-file-head-cloud_a-app.rs");
+        let second = header("cloud-session-file-head-cloud_a-notes.txt");
+        let in_head = |e: &ElementInfo, head| {
+            let mut at = e.parent;
+            while let Some(i) = at {
+                if i == head { return true; }
+                at = els[i].parent;
+            }
+            false
+        };
+        let word = |head, words: &str| els.iter().find(|e| in_head(e, head) && e.text.as_deref() == Some(words))
+            .unwrap_or_else(|| panic!("file heading did not paint {words}"));
+        let l = Look::new(dark);
+        let p = Palette::new(dark);
+        assert_eq!(word(first, "app.rs").text_color, Some(l.c("text-primary")), "path is primary ink");
+        assert_eq!(word(first, "+1").text_color, Some(crate::changes_panel::line_count_ink(&p, true)));
+        assert_eq!(word(first, "−1").text_color, Some(crate::changes_panel::line_count_ink(&p, false)));
+        assert!(!els.iter().any(|e| in_head(e, first) && e.text.as_deref() == Some("modified")));
+        assert_eq!(word(second, "added").text_color, Some(l.c("text-muted")), "status is muted ink");
+        let f = element(&rt, "cloud-session-file-cloud_a-app.rs");
+        let g = element(&rt, "cloud-session-file-cloud_a-notes.txt");
+        let delta = |a: f32, b: f32| (a - b).abs() < 0.05;
+        assert!(delta(g.rect[1] - f.rect[1] - f.rect[3], l.t.px("space-4")), "space-4 between review files");
+        let owner = els.iter().position(|e| e.key.as_deref() == f.key.as_deref()).unwrap();
+        let diff = els.iter().find(|e| e.key.as_deref() == Some("diff-view") && e.parent == Some(owner))
+            .expect("full diff is in its file section");
+        let h = els[first].rect;
+        assert!(delta(diff.rect[1] - h[1] - h[3], l.t.px("space-2")), "space-2 below the header");
+    }
+}
+
+// case: CloudTasks.tsx:438–440, 483–487 and shell.css:23300–23304, 22608–22612;
+// the reading is inset below the note, and Apply sits in its own compact action band.
+#[test]
+fn claude_cloud_read_insets_its_first_note_and_keeps_apply_compact() {
+    let rt = draw(ready_claude());
+    let reading = element(&rt, "cloud-session-read-cloud_a");
+    let status = rt.elements().into_iter().find(|e| e.role == "status"
+        && e.text.as_deref().is_some_and(|words| words.starts_with("Updated")))
+        .expect("the read shows its status");
+    assert!((status.rect[1] - reading.rect[1] - Look::new(true).t.px("space-3")).abs() < 0.05,
+        "the first read note sits one space-3 below the start of the read region");
+    let band = element(&rt, "cloud-session-read-actions-cloud_a");
+    let apply = element(&rt, "cloud-session-apply-cloud_a");
+    assert!((band.rect[0] - apply.rect[0]).abs() < 0.05 && apply.rect[2] + 20.0 < band.rect[2],
+        "the primary action starts at the leading edge and only fits its own words");
+}
+
+fn close_ink(rt: &Runtime<State>) -> [f32; 4] {
+    let g = element(rt, "cloud-tasks-close-glyph").rect;
+    rt.instances.iter()
+        .filter(|i| i.rect[0] >= g[0] - 0.5 && i.rect[1] >= g[1] - 0.5
+            && i.rect[0] + i.rect[2] <= g[0] + g[2] + 0.5
+            && i.rect[1] + i.rect[3] <= g[1] + g[3] + 0.5 && i.fill[3] > 0.0)
+        .max_by(|a, b| a.fill[3].total_cmp(&b.fill[3])).expect("Close paints its glyph").fill
+}
+
+// case: CloudTasks.tsx:95–97 and shell.css:21173–21190; Close's ink and wash
+// transition together and stop moving once the pointer stays put.
+#[test]
+fn claude_cloud_close_hover_interpolates_its_ink_and_then_goes_idle() {
+    for dark in [true, false] {
+        let mut rt = themed(state(), dark);
+        let l = Look::new(dark);
+        let close = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(x, y)| (*x - y).abs() < 0.012);
+        let rest = l.c("text-muted").premul(1.0);
+        let primary = l.c("text-primary").premul(1.0);
+        assert!(close(close_ink(&rt), rest));
+        let (x, y) = rt.find("cloud-tasks-close").unwrap();
+        rt.pointer_move(x, y);
+        rt.frame(0.0);
+        rt.frame(f64::from(crate::look::motion::CLAUDE_CLOUD_CONTROL_HOVER_SECONDS) / 2.0);
+        assert!(element(&rt, "cloud-tasks-close").hover > 0.0);
+        assert!(!close(close_ink(&rt), rest) && !close(close_ink(&rt), primary), "Close's ink is on its way");
+        for _ in 0..15 { rt.frame(0.02); }
+        assert!(close(close_ink(&rt), primary), "Close reaches text-primary on hover");
+        assert!(!rt.frame(0.02), "settled hover requests no frame");
+        rt.pointer_move(1.0, 1100.0);
+        for _ in 0..15 { rt.frame(0.02); }
+        assert!(close(close_ink(&rt), rest));
+        assert!(!rt.frame(0.02), "settled leave requests no frame");
+    }
+}
