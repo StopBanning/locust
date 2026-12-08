@@ -252,7 +252,11 @@ fn hint(l: &crate::look::controls::Look, words: &str) -> El {
 
 // shell.css:10821–10829, 10846–10862.
 fn input(l: &crate::look::controls::Look, edit: &TextEdit, key: &str, label: &str, placeholder: &str) -> El {
-    text_input(edit, l.ty.control.mono())
+    // The browser centers the single-line content in .lc-input's 34px border box.
+    // shell.css:24–29, 10821–10829. In Rune the content starts after its inset.
+    let face = l.ty.control.mono().lh(l.ty.control.size * type_::LEADING);
+    let line_inset = (34.0 - face.line_px()) * 0.5 - 1.0;
+    text_input(edit, face)
         .key(key.to_owned())
         .label(label.to_owned())
         .w_full()
@@ -260,21 +264,14 @@ fn input(l: &crate::look::controls::Look, edit: &TextEdit, key: &str, label: &st
         .single_line()
         .spellcheck(false)
         .color(l.c("text-primary"))
-        .placeholder(placeholder.to_owned(), l.c("text-faint"))
+        .placeholder(placeholder.to_owned(), rune::color::hex("#757575").unwrap())
         .fill(l.c("bg-raised"))
-        .px(12.0)
+        .px(11.0).py(line_inset)
         .border(1.0, if edit.focused { l.c("focus-edge") } else { l.c("border-card") })
+        .border_layout()
         .focus_ring(3.0, 0.0, l.c("focus-glow"))
         .radius(l.t.px("radius-button"))
         .on_submit(|s: &mut State, _: &mut Tx| add(s))
-}
-
-fn tone_color(l: &crate::look::controls::Look, tone: &str) -> Color {
-    l.c(match tone {
-        "good" => "green-text",
-        "amber" => "amber-text",
-        _ => "text-muted",
-    })
 }
 
 pub(super) fn section(s: &State, p: &Palette) -> El {
@@ -288,7 +285,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
         let label = if form.results.is_none() { "Add a connector…" } else { "Add another…" };
         let disabled = choices.is_empty() || form.busy.is_some();
         let mut start = row().gap(l.t.px("space-4")).center_y().child(
-            button(&l, label, Tone::Neutral, disabled).key("add-connector-start").on_press(move |s: &mut State| {
+            button(&l, label, Tone::Neutral, disabled).border_layout().key("add-connector-start").on_press(move |s: &mut State| {
                 if offered(&s.connectors.add).is_empty() || s.connectors.add.busy.is_some() {
                     return;
                 }
@@ -297,19 +294,21 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
             }),
         );
         if none {
-            start = start.child(hint(&l, "None of the agents that can take one is installed here.").key("add-connector-none"));
+            start = start.child(crate::settings_panel::components::note(&l, "None of the agents that can take one is installed here.").key("add-connector-none"));
         }
         body = body.child(start);
     } else {
         let picked = picked(form);
         let busy = form.busy.is_some();
+        let hover_curve = rune::Curve::tween(crate::look::motion::CONTROL_HOVER_SECONDS, rune::Easing::EASE);
         let segment = |label: &str, kind: Kind, key: &str| {
             let on = form.kind == kind;
+            let ink = text(label.to_owned()).font(rune::TextStyle { weight: 500.0, ..type_::BODY })
+                .color(l.c(if on { "text-primary" } else { "text-muted" }));
             let mut e = row().key(key.to_owned()).role("radio").label(label.to_owned()).checked(on)
-                .focusable(true).focus_ring(1.0, 0.0, l.c("focus-edge")).center()
+                .focusable(true).focus_ring(2.0, 0.0, l.c("focus-ring")).center()
                 .min_w(34.0).h(32.0).px(l.t.px("space-5")).radius(crate::look::shape::ADD_CONNECTOR_SECTION_CORNER)
-                .child(text(label.to_owned()).font(rune::TextStyle { weight: 500.0, ..type_::BODY })
-                    .color(l.c(if on { "text-primary" } else { "text-muted" })))
+                .child(if on { ink } else { ink.group_color(l.c("text-secondary")) })
                 .on_press(move |s: &mut State| s.connectors.add.kind = kind);
             if on {
                 e = e.fill(l.c("segment-thumb"));
@@ -317,7 +316,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                     e = e.box_shadow(shadow);
                 }
             } else {
-                e = e.hover(l.c("hover-surface"));
+                e = e.hover(l.c("hover-surface")).hover_group().hover_motion(hover_curve, hover_curve);
             }
             e
         };
@@ -329,17 +328,22 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
             let mark = crate::look::controls::runtime_mark(&l, agent, 13.0,
                 l.c(if on { "text-primary" } else { "text-muted" }), None, !on);
             let toggle = agent.clone();
+            // The later .is-on rule (shell.css:8544–8548) wins even when a picked button is hovered.
+            let hover = |button: El| if on {
+                button
+            } else {
+                button.hover(l.c("hover-surface")).hover_border(l.c("hover-border")).hover_motion(hover_curve, hover_curve)
+            };
             agents_row = agents_row.child(
-                row()
+                hover(row()
                     .gap(7.0)
                     .center_y()
                     .h(28.0)
                     .px(l.t.px("space-4") + 1.0)
                     .radius(l.t.px("radius-control"))
                     .border(1.0, l.c(if on { "lime-border" } else { "border-control" }))
-                    .fill(if on { l.c("lime-tint") } else { Color::TRANSPARENT })
-                    .hover(l.c("hover-surface")).hover_border(l.c("hover-border"))
-                    .focusable(true).focus_ring(1.0, 0.0, l.c("focus-edge")).checked(on)
+                    .fill(if on { l.c("lime-tint") } else { Color::TRANSPARENT }))
+                    .focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring")).checked(on)
                     .children(mark)
                     .child(text(name.clone()).font(type_::BODY).color(if on { l.c("text-primary") } else { l.c("text-muted") }))
                     .key(format!("add-connector-agent-{agent}"))
@@ -411,7 +415,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                 .child(
                     row().w_full().key("add-connector-actions").justify_end()
                         .gap(l.t.px("space-3"))
-                        .child(button(&l, "Cancel", Tone::Neutral, busy).key("add-connector-cancel").on_press(|s: &mut State| {
+                        .child(button(&l, "Cancel", Tone::Neutral, busy).border_layout().key("add-connector-cancel").on_press(|s: &mut State| {
                             if s.connectors.add.busy.is_none() {
                                 s.connectors.add.problem = None;
                                 s.connectors.add.open = false;
@@ -432,25 +436,25 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
             let (state, tone, detail) = row_words(one);
             let agent = &one.result.agent;
             let who = locust_core::carry_on::display_name(agent).to_owned();
-            let color = tone_color(&l, tone);
-            let mut words = col().gap(2.0).grow(1.0).min_w(0.0).shrink().child(
-                row().gap(7.0).center_y().key(format!("add-connector-who-{agent}"))
-                    .children(crate::look::controls::agent_mark(&l, agent, 13.0, l.c("text-primary")))
-                    .child(text(who).font(rune::TextStyle { size: crate::look::type_::CONNECTOR_ACCOUNT_LABEL_PX, line_height: crate::look::type_::CONNECTOR_ACCOUNT_LABEL_PX * type_::LEADING, ..type_::BODY })
-                        .color(l.c("text-primary"))),
-            );
+            // The receipt shares the health list's baseline grid, not a column centered on the status.
+            // Only the agent mark and its name share an inline-flex line (shell.css:8567–8573).
+            let gap = l.t.px("space-4");
+            let body_size = l.t.px("text-body");
+            let who = row().gap(7.0).center_y().key(format!("add-connector-who-{agent}"))
+                .children(crate::look::controls::runtime_mark(&l, agent, 13.0, l.c("text-primary"), None, false))
+                .child(text(who).font(rune::TextStyle { size: body_size, ..type_::BODY }.lh(body_size * type_::LEADING))
+                    .exact_lines().color(l.c("text-primary")));
+            let status = crate::connectors_section::connector_status(&l, &format!("add-connector-{agent}"), state, tone, true)
+                .key(format!("add-connector-state-{agent}"));
+            let mut result = col().w_full().gap(2.0).pt(10.0).pb(11.0)
+                .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
+                .key(format!("add-connector-result-{agent}")).label(state)
+                .child(row().w_full().gap(gap).items_baseline().key(format!("add-connector-receipt-head-{agent}")).child(status).child(who));
             if let Some(detail) = detail {
-                words = words.child(text(detail).font(type_::BODY).color(l.c("text-muted")).wrap_anywhere());
+                result = result.child(text(detail).font(type_::BODY).exact_lines().color(l.c("text-muted"))
+                    .ml(112.0 + gap).wrap().key(format!("add-connector-detail-{agent}")));
             }
-            list = list.child(
-                row().w_full().gap(l.t.px("space-4")).pt(10.0).pb(11.0).items_start()
-                    .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
-                    .key(format!("add-connector-result-{agent}")).label(state)
-                    .child(row().w(112.0).gap(6.0).center_y().key(format!("add-connector-state-{agent}"))
-                        .child(el().size(6.0, 6.0).radius(crate::look::shape::ADD_CONNECTOR_SECTION_ADD_CONNECTOR_STATE).fill(color))
-                        .child(text(state).font(rune::TextStyle { weight: 500.0, ..type_::LABEL }).color(color)))
-                    .child(words),
-            );
+            list = list.child(result);
         }
         let mut results = col().w_full().gap(l.t.px("space-2")).key("add-connector-results").role("status")
             .label(format!("What each agent said about {name}")).child(field_label(&l, name)).child(list);
@@ -461,10 +465,11 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
             results = results.child(
                 row().w_full().justify_between().gap(l.t.px("space-4")).center_y()
                     .key("add-connector-after").mt(l.t.px("space-2"))
-                    .child(hint(&l, if added == 1 { "That agent has it from their next turn." } else { "Those agents have it from their next turn." }))
+                    .child(crate::settings_panel::components::note(&l, if added == 1 { "That agent has it from their next turn." } else { "Those agents have it from their next turn." })
+                        .key("add-connector-after-note"))
                     .child(
                         button(&l, if undoing { "Taking it back…" } else { "Undo" }, Tone::Neutral, form.busy.is_some())
-                            .key("add-connector-undo")
+                            .border_layout().key("add-connector-undo")
                             .on_press(move |s: &mut State| undo(s, &shown)),
                     ),
             );

@@ -104,7 +104,7 @@ fn copy_report(s: &mut State, tx: &mut Tx) {
     });
 }
 
-/// A paragraph in the health fold: the 12px note still has a block's 1em margins. Electron shell.css:25744–25750.
+/// A paragraph in the health fold: the 12px note still has a block's 1em margins. Electron shell.css:25730–25736; ConnectorHealth.tsx:48,50,74 uses a paragraph.
 fn note(l: &Look, words: impl Into<String>) -> El {
     crate::settings_panel::components::note(l, words).my(type_::LABEL.size)
 }
@@ -113,27 +113,31 @@ fn separator(l: &Look) -> El {
     col().w_full().h(1.0).fill(l.c("border-hairline"))
 }
 
-fn connector_row(c: &Connector, l: &Look, now: i64) -> El {
-    // shell.css:7790–7835, 13254–13259, 26142–26175: unboxed 112px / flexible / auto grid with its detail
-    // spanning the last two columns. Line up the first text baseline, not the centers of their line boxes.
-    let (state, _, tone) = connector_reader::state_words(c);
+/// shell.css:13243–13246, 26142–26175. The result receipts use the same ruled list and tone words.
+pub(super) fn connector_status(l: &Look, key: &str, state: &str, tone: &str, inset_word: bool) -> El {
     let ink = l.c(match tone {
         "good" => "green-text",
+        "amber" => "amber-text",
         "red" => "red-text",
-        _ => "amber-text",
+        _ => "text-muted",
     });
+    let face = rune::TextStyle { weight: 500.0, ..type_::LABEL };
+    // The status word provides its baseline; the radial dot supplies no line box of its own.
+    let word = text(state.to_owned()).label(state.to_owned()).font(face).color(ink).exact_lines()
+        .key(format!("{key}-state-word"));
+    // Health exposes the whole padded status element to the tree; receipts keep the inset word as its own node.
+    row().w(112.0).key(format!("{key}-state"))
+        .child(if inset_word { word.ml(12.0) } else { word.pl(12.0) })
+        .child(col().size(6.0, 6.0).radius(crate::look::shape::CONNECTORS_SECTION_CONNECTOR_ROW_TONE_DOT).fill(ink)
+            .absolute(0.0, face.line_height * 0.55 - 3.0).key(format!("{key}-dot")))
+}
+
+fn connector_row(c: &Connector, l: &Look, now: i64) -> El {
+    // shell.css:7790–7835, 13254–13259: unboxed 112px / flexible / auto grid, with
+    // its detail spanning the last two columns and the first lines aligned by baseline.
+    let (state, _, tone) = connector_reader::state_words(c);
     let gap = l.t.px("space-4");
-    let state_word = rune::TextStyle { weight: 500.0, ..type_::LABEL };
-    // The status slot's text provides its baseline. The dot is the background decoration
-    // (shell.css:26143–26175), not another baseline in the first grid track.
-    let tone_dot = col().size(6.0, 6.0).radius(crate::look::shape::CONNECTORS_SECTION_CONNECTOR_ROW_TONE_DOT).fill(ink)
-        .absolute(0.0, state_word.line_height * 0.55 - 3.0)
-        .key(format!("connector-{}-dot", c.name));
-    let status = row().w(112.0)
-        .key(format!("connector-{}-state", c.name))
-        .child(text(state).label(state).font(state_word).color(ink).pl(12.0).exact_lines()
-            .key(format!("connector-{}-state-word", c.name)))
-        .child(tone_dot);
+    let status = connector_status(l, &format!("connector-{}", c.name), state, tone, false);
     let body_size = l.t.px("text-body");
     let name = text(c.name.clone())
         .font(rune::TextStyle { size: body_size, ..type_::BODY }.lh(body_size * type_::LEADING)).exact_lines()
