@@ -273,6 +273,22 @@ mod benchmark_job97_tests {
     use super::*;
     use rune::{Env, FontSmoothing, Runtime, render::KIND_GLYPH};
 
+    // case: shell.css:3010–3015 — `.lc-empty__how` stops at 46ch, so on a wide screen it wraps well short of the panel.
+    #[test]
+    fn the_empty_how_note_stops_at_46ch_on_a_wide_screen() {
+        let _scope = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+        let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+        let mut rt = Runtime::with_text(State::default(),
+            |s, cx| draw(s, &Palette::new(cx.system_dark()), &[], 1_791_799_200_000),
+            (1200.0, 600.0), Env::new(true, 1.0), fonts);
+        rt.frame(0.0);
+        rt.frame(0.016);
+        let how = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("benchmarks-empty-how")).expect("the how note");
+        let note = type_::BODY.lh(type_::BODY.size * 1.6);
+        assert!(how.rect[2] <= ch(note, 46.0) + 0.01, "46ch cap: {:?} against {}", how.rect, ch(note, 46.0));
+        assert!(how.rect[3] > note.line_height * 1.5, "the note wraps at the cap: {:?}", how.rect);
+    }
+
     #[test]
     fn both_empty_benchmark_paragraphs_wrap_without_an_orphaned_last_word() {
         // case: BenchmarksScreen.tsx:128–135 and shell.css:5776–5781 apply pretty

@@ -4712,6 +4712,19 @@ mod tests {
         }
     }
 
+    // case: shell.css:25155–25157 — the offer's words start at 320px (`flex: 1 1 320px`), so in a 460pt strip the
+    // two choices cannot fit beside them and wrap onto a line of their own, below the words.
+    #[test]
+    fn in_a_460_strip_the_choices_wrap_below_the_offers_320px_start() {
+        let (root, s) = job97_kept_fixture();
+        let rt = kept_window(s, true, rune::FontSmoothing::Off, 460.0);
+        let say = kept_node(&rt, "tune-offer-say");
+        let use_it = kept_node(&rt, "tune-use-instructions");
+        let _ = std::fs::remove_dir_all(root);
+        assert!(use_it.rect[1] >= say.rect[1] + say.rect[3] - 0.01,
+            "the choices sit below the words, not beside them: words {:?}, Use {:?}", say.rect, use_it.rect);
+    }
+
     // case: KeptInstructions.tsx:174–183,314–318. Use hits a real validation refusal
     // after the offer is drawn; the error is announced, nothing is written, and Use stays.
     #[test]
