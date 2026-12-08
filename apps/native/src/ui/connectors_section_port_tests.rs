@@ -389,3 +389,17 @@ fn connector_health_displays_empty_reading_and_notice_as_secondary_notes() {
     assert_eq!(note.text_color, Some(Look::new(true).c("text-secondary")));
     assert!((note.rect[3] - size * 1.42).abs() <= 1.0, "{note:?}");
 }
+
+// case: ConnectorHealth.tsx state tone and shell.css:26142–26175 — each state's word and dot share its tone: green for
+// connected, red for not working, amber for sign-in, no answer and unknown.
+#[test]
+fn each_connector_state_word_and_dot_take_its_tone() {
+    let rt = draw(Some(examples()));
+    let l = Look::new(true);
+    for (name, ink) in [("alpha", "green-text"), ("beta", "amber-text"), ("gamma", "red-text"), ("delta", "amber-text"), ("epsilon", "amber-text")] {
+        let word = element(&rt, &format!("connector-{name}-state-word"));
+        let dot = element(&rt, &format!("connector-{name}-dot"));
+        assert_eq!(word.text_color, Some(l.c(ink)), "{name}'s state word");
+        assert_eq!(dot.fill, l.c(ink), "{name}'s dot");
+    }
+}
