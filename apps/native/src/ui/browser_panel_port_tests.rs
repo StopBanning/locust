@@ -1239,3 +1239,19 @@ fn the_empty_browser_address_stays_one_line_in_both_font_smoothings() {
         assert_eq!(address.rect[3], info(&filled, "browser-address").rect[3], "the placeholder cannot add a line");
     }
 }
+
+// BrowserPanel.tsx:365-384 draws the address as an HTML input: a long address scrolls sideways on one line, and the
+// field keeps its height instead of wrapping into a taller box.
+#[test]
+fn a_long_address_stays_on_one_line() {
+    let mut rt = panel(|s| { tab(s, "Docs", "https://example.com"); });
+    let before = info(&rt, "browser-address").rect;
+    let [x, y, w, h] = before;
+    rt.pointer_down(x + w * 0.5, y + h * 0.5);
+    rt.pointer_up(x + w * 0.5, y + h * 0.5);
+    rt.paste(&"localhost:3000/a long path with words that would wrap in a box ".repeat(4));
+    rt.frame(0.016);
+    rt.frame(0.3);
+    let after = info(&rt, "browser-address").rect;
+    close(after[3], before[3], "the address field's height with a long address");
+}
