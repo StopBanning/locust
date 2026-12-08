@@ -110,6 +110,9 @@ pub fn turn_foot(items: &[Item], workspace: Option<&str>) -> Option<Foot> {
             rows.push(Row::Unreported { at: edits[at], path, observed });
         }
     }
+    // As the turn recorded them (missionView.ts:364 `activityEntries` keeps the details' order and `netFileEntries`,
+    // :599-639, only filters it): a call that named no file, made first, is listed first (Colin's ask 45, 6 Dec).
+    rows.sort_by_key(|r| match r { Row::File { at, .. } | Row::Unreported { at, .. } => *at });
     // One row per file, the first one (netFileEntries' last pass).
     let mut kept = std::collections::HashSet::new();
     rows.retain(|r| kept.insert(path_key(r.path(), workspace)));
@@ -125,3 +128,7 @@ mod step_change_tests;
 #[cfg(test)]
 #[path = "turn_foot_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "turn_foot_order_tests.rs"]
+mod order_tests;
