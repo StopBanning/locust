@@ -38,6 +38,9 @@ pub(super) struct Panel {
     /// Process open time for closed-miss accounting (Electron `appOpenedAt`).
     pub opened_at: chrono::DateTime<chrono::Local>,
     pub reviewed: Option<String>,
+    recovery_open: std::collections::HashSet<(String, String)>,
+    recovery_busy: std::collections::HashSet<(String, String)>,
+    recovery_error: std::collections::HashMap<(String, String), String>,
     pub file: Value,
     pub entry: Value,
     pub choose_runner: bool,
@@ -53,8 +56,10 @@ pub(super) struct Panel {
     pub missions: std::collections::HashMap<String, String>,
     /// What the last Keep, Discard or Run came to, when it was not a refusal.
     pub said: String,
-    /// The routine whose Discard was pressed once and now asks "Discard for good?".
-    pub armed: Option<String>,
+    /// Discard confirms only the copy and surface where the first press was made.
+    armed_discard: Option<(DiscardTarget, DiscardTime)>,
+    #[cfg(test)]
+    pub(super) discard_test_ms: u64,
     /// The routine whose Remove was pressed once and now asks "Remove for good?", and when (ArmedButton).
     pub armed_remove: Option<(String, std::time::Instant)>,
     /// The routine the Board's card opened, marked so the list brings it into view (AutomationsScreen `focusRoutineId`).
@@ -115,6 +120,7 @@ impl Default for Cadence {
 enum Answer {
     Said(String),
     Refused(String),
+    Recovery { key: (String, String), error: Option<String> },
 }
 pub(super) struct Engine {
     pub runner: std::sync::Arc<locust_core::routine_runner::RoutineRunner>,
@@ -131,6 +137,9 @@ impl Default for Panel {
             initialized: false,
             opened_at: chrono::Local::now(),
             reviewed: None,
+            recovery_open: Default::default(),
+            recovery_busy: Default::default(),
+            recovery_error: Default::default(),
             file: Value::Null,
             entry: Value::Null,
             choose_runner: false,
@@ -142,7 +151,9 @@ impl Default for Panel {
             notices: Default::default(),
             missions: Default::default(),
             said: String::new(),
-            armed: None,
+            armed_discard: None,
+            #[cfg(test)]
+            discard_test_ms: 0,
             armed_remove: None,
             focus: None,
             cadence: Cadence::default(),
@@ -168,6 +179,10 @@ impl Default for Panel {
         }
     }
 }
+fn limited_field(t: &str, units: usize) -> TextEdit {
+    field(t).html_input_max_length(units)
+}
+
 fn field(t: &str) -> TextEdit {
     let mut e = TextEdit::default();
     e.replace_text(t);
@@ -182,6 +197,9 @@ fn reload(s: &mut State) {
     {
         Ok(v) => {
             s.routines.file = v;
+            if s.routines.armed_discard.as_ref().is_some_and(|(target, _)| !target.still_waiting(s)) {
+                s.routines.armed_discard = None;
+            }
             if s.routines.armed_remove.as_ref().is_some_and(|(id, _)| !can_remove(s, id)) {
                 s.routines.armed_remove = None;
             }
@@ -315,17 +333,18 @@ fn edit(s: &mut State, r: Value) {
         .or(r["schedule"]["folder"].as_str())
         .map(str::to_owned)
         .unwrap_or_else(|| r["schedule"]["hours"].as_u64().unwrap_or(4).to_string());
-    s.routines.fields = vec![field(r["name"].as_str().unwrap_or("")), field(&parameter)];
+    // RoutineDialog.tsx:239–249: keep the stored name, but cap each subsequent edit like the HTML input.
+    s.routines.fields = vec![limited_field(r["name"].as_str().unwrap_or(""), 80), field(&parameter)];
     s.routines.input_rows = locust_core::routine_inputs::parse_inputs_array(&r["inputs"])
         .unwrap_or_default()
         .into_iter()
         .map(|inp| InputDraft {
-            key: field(&inp.key),
-            label: field(&inp.label),
+            key: limited_field(&inp.key, 32),
+            label: limited_field(&inp.label, 80),
             kind: inp.kind.as_str().to_owned(),
             required: inp.required,
-            options: field(&inp.choices.as_deref().unwrap_or(&[]).join(", ")),
-            default_val: field(inp.default.as_deref().unwrap_or("")),
+            options: field(&inp.choices.as_deref().unwrap_or(&[]).join("\n")),
+            default_val: limited_field(inp.default.as_deref().unwrap_or(""), locust_core::routine_inputs::MAX_INPUT_VALUE),
         })
         .collect();
     // What a run may do is read off the mode saved with it (App.tsx: `savedMode ?? route.mode`); Ask and Plan only read.
@@ -403,8 +422,12 @@ fn save_refusal(s: &State) -> Option<String> {
             "A routine runs on a teammate's route, and there are no teammates yet. Add one, then save this again."
         } else { "Choose which teammate runs this routine." }.into());
     }
-    if let Some(at) = panel.steps.iter().position(|step| step.text.trim().encode_utf16().count() > 8000) {
+    if let Some(at) = panel.steps.iter().position(|step| locust_core::hand_off::step_too_long_notice(step.text.trim()).is_some()) {
         return Some(format!("Shorten step {} to save this routine.", at + 1));
+    }
+    // RoutineDialog.tsx:218–221 refuses an empty name or an empty collection of kept steps.
+    if panel.fields.first().is_none_or(|name| name.text.trim().is_empty()) || panel.steps.iter().all(|step| step.text.trim().is_empty()) {
+        return Some(String::new());
     }
     // A step that names an input nobody declared is said before Save, not refused after it (RoutineDialog).
     let steps: Vec<String> = panel.steps.iter().map(|e| e.text.clone()).collect();
@@ -531,7 +554,12 @@ fn runner_choice(s: &State, p: &Palette) -> El {
             line.push_str(&format!(", and always {mode}"));
         }
         line.push('.');
-        return text(line).key("routine-runs-it").font(type_::LABEL).color(p.secondary).wrap();
+        let l = crate::look::controls::Look::new(p.dark);
+        return row().gap(l.t.px("space-2")).center_y()
+            .child(crate::look::faces::face(s.image_cache.as_deref(), &teammate.id, &teammate.name,
+                s.looks.get(&teammate.id), 22.0, s.settings_panel.settings.terminal_faces, &l)
+                .key("routine-runner-face"))
+            .child(text(line).key("routine-runs-it").font(type_::LABEL).color(p.secondary).wrap().shrink());
     }
     let mut choice = col().gap(6.0)
         .child(text("Who runs it").font(type_::LABEL).color(p.secondary))
@@ -576,7 +604,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         let refusal = save_refusal(s);
         body = body.child(text(editor_title(&panel.entry)).key("routine-editor-title").font(type_::LABEL).color(p.text));
         body = body.child(runner_choice(s, p));
-        if let Some(reason) = &refusal {
+        if let Some(reason) = refusal.as_ref().filter(|why| !why.is_empty()) {
             body = body.child(text(reason.clone()).key("routine-save-refusal").font(type_::LABEL).color(p.secondary).wrap());
         }
         if let Some(may) = may_do_view(s, p) {
@@ -589,7 +617,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             .child(text("Name").font(type_::LABEL).color(p.secondary))
             .child(
                 text_input(&panel.fields[0], type_::BODY)
-                    .label("Name")
+                    .key("routine-editor-name").single_line().label("Name").placeholder("Nightly tidy", p.muted)
                     .w_full()
                     .padding(8.0)
                     .fill(p.field)
@@ -599,6 +627,9 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         if s.teammates.len() > 1 {
             body = body.child(text("Each step can go to another teammate; a checker must approve for the run to count as done.").font(type_::LABEL).color(p.secondary).wrap());
         }
+        let max_steps = locust_core::routine_draft::MAX_ROUTINE_STEPS;
+        body = body.child(text(format!("Steps {} of {max_steps}", panel.steps.len()))
+            .key("routine-step-count").font(type_::LABEL).color(p.secondary));
         for (i, step) in panel.steps.iter().enumerate() {
             body = body
                 .child(
@@ -617,22 +648,30 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                         .on_edit(move |s: &mut State| &mut s.routines.steps[i]),
                 );
             body = body.child(step_choices(s, i, p));
-            if panel.steps.len() > 1 {
-                body = body.child(button("Remove step", p).on_press(move |s: &mut State| {
+            // RoutineDialog.tsx:467–478 deletes the step, its hand-off and its template role together.
+            let held = step.text.clone();
+            body = body.child(ghost("Remove", p).key(format!("routine-step-remove-{i}"))
+                .label(format!("Remove step {}", i + 1)).on_press(move |s: &mut State| {
+                    if s.routines.fields.is_empty() || s.routines.steps.get(i).is_none_or(|step| step.text != held) { return; }
                     s.routines.steps.remove(i);
-                    if let Some(h) = s.routines.entry["handOffs"].as_array_mut()
-                        && i < h.len()
-                    {
-                        h.remove(i);
+                    for key in ["handOffs", "stepRoles"] {
+                        if let Some(rows) = s.routines.entry[key].as_array_mut() && i < rows.len() { rows.remove(i); }
                     }
                 }));
+            if let Some(warning) = locust_core::hand_off::step_too_long_notice(&step.text) {
+                body = body.child(text(warning).key(format!("routine-step-too-long-{i}")).role("status")
+                    .font(type_::LABEL).color(p.amber).wrap());
             }
         }
-        if panel.steps.len() < 12 {
-            body = body.child(
-                button("Add a step", p).on_press(|s: &mut State| s.routines.steps.push(field(""))),
-            );
+        let mut add_step = ghost("Add a step", p).key("routine-step-add");
+        if panel.steps.len() >= max_steps {
+            add_step = add_step.disabled(true).focusable(false).help(format!("A routine holds {max_steps} steps at most"));
+        } else {
+            add_step = add_step.on_press(move |s: &mut State| {
+                if !s.routines.fields.is_empty() && s.routines.steps.len() < max_steps { s.routines.steps.push(field("")); }
+            });
         }
+        body = body.child(add_step);
         body = body.child(inputs_editor(s, p));
         if panel.truncated {
             body = body.child(text(format!("This conversation had more turns than a routine can hold, so the first {} are here.", locust_core::routine_draft::MAX_ROUTINE_STEPS))
@@ -820,8 +859,8 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         }
         body = body.child(
             row().gap(12.0)
-                .child(save_button.disabled(refusal.is_some()))
-                .child(button("Cancel", p).on_press(|s: &mut State| s.routines.fields.clear())),
+                .child(ghost("Cancel", p).key("routine-editor-cancel").on_press(|s: &mut State| s.routines.fields.clear()))
+                .child(save_button.disabled(refusal.is_some())),
         );
     }
     if let Some(rs) = panel.file["routines"].as_array() {
@@ -1120,8 +1159,8 @@ fn routine_row(s: &State, r: &Value, known: &[std::path::PathBuf], last: bool, l
     if let Some((said, warn)) = panel.notices.get(&id) {
         card = card.child(text(said.clone()).font(type_::LABEL).color(if *warn { p.amber } else { p.secondary }).wrap());
     }
-    card = recovery_card(s, r, card, p);
     card = changes_card(s, r, card, p);
+    card = recovery_card(s, r, card, p);
     // The row the Board opened carries the mark that brings it into view (`data-bring-into-view`).
     if panel.focus.as_deref() == Some(id.as_str()) {
         card = card.child(el().size(0.0, 0.0).a11y_hidden().key("routine-bring-into-view"));
@@ -1597,7 +1636,7 @@ fn next_run_words(r: &Value) -> String {
 
 fn open_button(label: &str, mission: String, p: &Palette) -> El {
     // A button to a screen reader as well as to the eye (routine-recovery.test.tsx finds it by its role).
-    button(label, p).role("button").on_press_tx(move |s: &mut State, tx| {
+    button(label, p).role("button").help(mission.clone()).on_press_tx(move |s: &mut State, tx| {
         if let Some(row) = s.recent.iter().find(|row| row.id == mission).cloned() {
             if crate::pages::is(s, crate::pages::Page::Routines) {
                 crate::pages::show(s, crate::pages::Page::Conversation);
@@ -1612,14 +1651,32 @@ fn open_button(label: &str, mission: String, p: &Palette) -> El {
 /// RoutineRecovery: a held attempt's card -- a question when the routine asked to wait for an OK, a review otherwise.
 fn recovery_card(s: &State, r: &Value, mut card: El, p: &Palette) -> El {
     let Some(e) = r.get("execution").filter(|e| e.is_object()) else { return card };
-    let id = r["routineId"].as_str().unwrap_or("").to_owned();
     let (step, of) = (e["step"].as_u64().unwrap_or(1), e["of"].as_u64().unwrap_or(1));
     // RoutineRecovery.tsx:22 (3dd0bca): only a running attempt has no review. A dispatch whose outcome is not known
     // yet has the same visible protection as a held one (routine-recovery.test.tsx:113-117).
     if e["status"] == "running" {
         return card.child(text(format!("Running · step {step} of {of}")).font(type_::LABEL).color(p.secondary));
     }
+    card = card.child(recovery_body(s, r, e, p));
+    card
+}
+
+// A disabled HTML button neither advertises activation nor has a callable press action.
+fn recovery_action(label: &str, key: String, off: bool, p: &Palette, press: impl Fn(&mut State) + 'static) -> El {
+    let control = button(label, p).key(key).role("button").label(label);
+    if off { control.disabled(true).focusable(false) } else { control.focusable(true).on_press(press) }
+}
+
+fn recovery_body(s: &State, r: &Value, e: &Value, p: &Palette) -> El {
+    let id = r["routineId"].as_str().unwrap_or("").to_owned();
+    let step = e["step"].as_u64().unwrap_or(1);
+    let of = e["of"].as_u64().unwrap_or(1);
+    let mut card = col().key(format!("routine-recovery-{id}")).w_full().gap(6.0);
     let attempt = e["attemptId"].as_str().unwrap_or("").to_owned();
+    let key = (id.clone(), attempt.clone());
+    let busy = s.routines.recovery_busy.contains(&key);
+    let error = || s.routines.recovery_error.get(&key).map(|why|
+        text(why.clone()).key(format!("routine-recovery-error-{id}")).role("alert").font(type_::LABEL).color(p.red).wrap());
     let next_run = next_run_words(r);
     let mission = e["missionId"].as_str().map(str::to_owned);
     // WAITING FOR YOUR OK (0.840): a question, not a recovery.
@@ -1641,9 +1698,11 @@ fn recovery_card(s: &State, r: &Value, mut card: El, p: &Palette) -> El {
             .child(
                 row()
                     .gap(10.0)
-                    .child(button(&format!("Go ahead with step {next}"), p).key(format!("routine-go-ahead-{id}")).on_press(move |s: &mut State| decide(s, &go.0, &go.1, step, "continue")))
-                    .child(button("Stop here", p).key(format!("routine-stop-{id}")).on_press(move |s: &mut State| decide(s, &stop.0, &stop.1, step, "keep"))),
-            );
+                    .child(recovery_action(&format!("Go ahead with step {next}"), format!("routine-go-ahead-{id}"), busy, p,
+                        move |s| decide(s, &go.0, &go.1, step, "continue")))
+                    .child(recovery_action("Stop here", format!("routine-stop-{id}"), busy, p,
+                        move |s| decide(s, &stop.0, &stop.1, step, "keep"))),
+            ).children(error());
     }
     let abandoned = e["status"] == "abandoned";
     let reason = e["reason"].as_str().unwrap_or("Dispatch outcome is uncertain. Nothing will be replayed automatically.");
@@ -1670,14 +1729,25 @@ fn recovery_card(s: &State, r: &Value, mut card: El, p: &Palette) -> El {
         card = card.child(open_button("Open the saved conversation", m, p));
     }
     if abandoned {
-        return card;
+        return card.children(error());
     }
-    let route = &e["route"];
-    card = card.child(
-        text(format!("{} · {} · {}", route["runtime"].as_str().unwrap_or(""), route["model"].as_str().unwrap_or(""), route["mode"].as_str().unwrap_or("")))
-            .font(type_::LABEL)
-            .color(p.muted),
-    );
+    let showing = s.routines.recovery_open.contains(&key);
+    let opened = key.clone();
+    let mut disclosure = col().w_full().gap(4.0)
+        .child(ghost("Review saved steps and route", p).key(format!("routine-recovery-details-{id}"))
+            .expanded(showing).on_press(move |s: &mut State| {
+                if !s.routines.recovery_open.remove(&opened) { s.routines.recovery_open.insert(opened.clone()); }
+            }));
+    if showing {
+        let route = &e["route"];
+        disclosure = disclosure.child(text(format!("{} · {} · {}", route["runtime"].as_str().unwrap_or(""),
+            route["model"].as_str().unwrap_or(""), route["mode"].as_str().unwrap_or("")))
+            .font(type_::LABEL.mono()).color(p.muted).wrap());
+        let steps = e["steps"].as_array().into_iter().flatten().filter_map(Value::as_str).enumerate()
+            .map(|(i, words)| text(format!("{}. {words}", i + 1)).role("listitem").font(type_::LABEL).color(p.secondary).wrap());
+        disclosure = disclosure.child(col().role("list").label("Saved steps").children(steps));
+    }
+    card = card.child(disclosure);
     let last = step >= of;
     let can_continue = e["canContinue"] == true;
     if last {
@@ -1698,26 +1768,107 @@ fn recovery_card(s: &State, r: &Value, mut card: El, p: &Palette) -> El {
     );
     let reviewed = s.routines.reviewed.as_deref() == Some(attempt.as_str());
     let review = attempt.clone();
-    card = card.child(
-        button(&tick_box(reviewed, "I reviewed the saved conversation and external work, and whether the remaining work is still wanted."), p)
-            .wrap()
-            .key(format!("routine-reviewed-{id}"))
-            .on_press(move |s: &mut State| s.routines.reviewed = if reviewed { None } else { Some(review.clone()) }),
-    );
-    if reviewed {
-        let keep_label = if r.get("schedule").is_some_and(|s| !s.is_null()) { "Keep the schedule" } else { "Keep the routine" };
-        let mut actions = row().gap(10.0);
-        if !last && can_continue {
-            let (i, a) = (id.clone(), attempt.clone());
-            actions = actions.child(button("Continue remaining steps", p).key(format!("routine-continue-{id}")).on_press(move |s: &mut State| decide(s, &i, &a, step, "continue")));
-        }
+    let review_key = key.clone();
+    let words = "I reviewed the saved conversation and external work, and whether the remaining work is still wanted.";
+    let ack = button(&tick_box(reviewed, words), p).wrap().key(format!("routine-reviewed-{id}"))
+        .role("checkbox").label(words).checked(reviewed).focusable(!busy).disabled(busy);
+    card = card.child(if busy { ack } else { ack.on_press(move |s: &mut State| {
+        if s.routines.recovery_busy.contains(&review_key) { return; }
+        s.routines.reviewed = if s.routines.reviewed.as_deref() == Some(review.as_str()) { None } else { Some(review.clone()) };
+    }) });
+    let keep_label = if r.get("schedule").is_some_and(|s| !s.is_null()) { "Keep the schedule" } else { "Keep the routine" };
+    let off = !reviewed || busy;
+    let mut actions = row().gap(10.0).flex_wrap();
+    if !last {
         let (i, a) = (id.clone(), attempt.clone());
-        actions = actions.child(button(keep_label, p).key(format!("routine-keep-schedule-{id}")).on_press(move |s: &mut State| decide(s, &i, &a, step, "keep")));
-        let (i, a) = (id.clone(), attempt);
-        actions = actions.child(button("Abandon attempt and remove schedule", p).key(format!("routine-abandon-{id}")).on_press(move |s: &mut State| decide(s, &i, &a, step, "abandon")));
-        card = card.child(actions);
+        actions = actions.child(recovery_action("Continue remaining steps", format!("routine-continue-{id}"), off || !can_continue, p,
+            move |s| decide(s, &i, &a, step, "continue")));
     }
-    card
+    let (i, a) = (id.clone(), attempt.clone());
+    actions = actions.child(recovery_action(keep_label, format!("routine-keep-schedule-{id}"), off, p,
+        move |s| decide(s, &i, &a, step, "keep")));
+    let (i, a) = (id.clone(), attempt);
+    actions = actions.child(recovery_action("Abandon attempt and remove schedule", format!("routine-abandon-{id}"), off, p,
+        move |s| decide(s, &i, &a, step, "abandon")));
+    card.child(actions).children(error())
+}
+
+// RoutineChanges.tsx:49–56 and ArmedButton.tsx:17,40–72. Keep the start time of
+// the first press; a second press inside the settle interval does not restart it.
+const DISCARD_SETTLE_MS: u64 = 400;
+#[cfg(not(test))]
+type DiscardTime = rune::time::Instant;
+#[cfg(test)]
+type DiscardTime = u64;
+
+#[derive(Clone, PartialEq)]
+struct DiscardTarget {
+    id: String,
+    staged: Value,
+    board: bool,
+}
+
+impl DiscardTarget {
+    fn from_row(row: &Value, board: bool) -> Option<Self> {
+        let staged = row.get("staged").filter(|staged| staged.is_object())?.clone();
+        Some(Self { id: row["routineId"].as_str()?.to_owned(), staged, board })
+    }
+
+    fn still_waiting(&self, s: &State) -> bool {
+        s.routines.file["routines"].as_array().into_iter().flatten()
+            .any(|r| r["routineId"] == self.id && r["staged"] == self.staged)
+    }
+
+    fn is_shown(&self, s: &State) -> bool {
+        crate::pages::is(s, if self.board { crate::pages::Page::Board } else { crate::pages::Page::Routines })
+            && self.still_waiting(s)
+    }
+}
+
+fn disarm_discard(s: &mut State, target: &DiscardTarget) -> bool {
+    if !s.routines.armed_discard.as_ref().is_some_and(|(armed, _)| armed == target) { return false; }
+    s.routines.armed_discard = None;
+    true
+}
+
+fn press_discard(s: &mut State, tx: &Tx, target: &DiscardTarget) {
+    if !target.is_shown(s) {
+        disarm_discard(s, target);
+        return;
+    }
+    #[cfg(not(test))]
+    let now = tx.input_time().unwrap_or_else(rune::time::Instant::now);
+    #[cfg(test)]
+    let now = { let _ = tx; s.routines.discard_test_ms };
+    if let Some((armed, before)) = &s.routines.armed_discard
+        && armed == target
+    {
+        #[cfg(not(test))]
+        let elapsed = now.saturating_duration_since(*before);
+        #[cfg(test)]
+        let elapsed = Duration::from_millis(now.saturating_sub(*before));
+        if elapsed >= Duration::from_millis(DISCARD_SETTLE_MS) {
+            disarm_discard(s, target);
+            settle(s, &target.id, locust_core::routine_recovery::Settle::Discard);
+        }
+    } else {
+        s.routines.armed_discard = Some((target.clone(), now));
+    }
+}
+
+fn discard_button(s: &State, l: &crate::look::controls::Look, name: &str, key: String, target: Option<DiscardTarget>) -> El {
+    let armed = target.as_ref().is_some_and(|target| s.routines.armed_discard.as_ref().is_some_and(|(current, _)| current == target));
+    let mut control = crate::look::controls::ghost_button(l, if armed { "Discard for good?" } else { "Discard" })
+        .key(key).role("button").focusable(target.is_some()).disabled(target.is_none())
+        .label(if armed { "Discard for good?".to_owned() } else { format!("Discard the changes from {name}") });
+    if armed { control = control.help("Discard for good?"); }
+    let Some(target) = target else { return control };
+    let (blur, escape) = (target.clone(), target.clone());
+    control.on_focus_change_before_next_input(move |s: &mut State, focused, _| {
+        if !focused { disarm_discard(s, &blur); }
+    }).on_key(move |s: &mut State, event: &KeyEvent, _| {
+        event.key == Key::Escape && disarm_discard(s, &escape)
+    }).on_press_tx(move |s: &mut State, tx| press_discard(s, tx, &target))
 }
 
 /// RoutineChanges: a copy run's last changes, waiting for Keep or Discard.
@@ -1734,27 +1885,25 @@ fn changes_card(s: &State, r: &Value, card: El, p: &Palette) -> El {
     } else {
         "Nothing has reached the folder. Keep writes them into the folder; Discard throws them away. It runs again once you choose."
     };
-    let armed = s.routines.armed.as_deref() == Some(id.as_str());
-    let (keep, discard, open) = (id.clone(), id.clone(), id.clone());
+    let l = crate::look::controls::Look::new(p.dark);
+    let name = r["name"].as_str().unwrap_or("Routine");
+    let (keep, open) = (id.clone(), id.clone());
+    let waiting = "Waiting for you";
     card.child(
         col()
             .gap(6.0)
             .key(format!("routine-changes-{id}"))
-            .child(text(format!("Waiting for you · its last run changed {n} file{} in its copy", if n == 1 { "" } else { "s" })).font(type_::LABEL).color(p.amber).wrap())
+            .role("group").label(format!("Changes waiting from {name}"))
+            .child(text(format!("{waiting} · its last run changed {n} file{} in its copy", if n == 1 { "" } else { "s" }))
+                .key(format!("routine-changes-head-{id}")).font(type_::LABEL).color(l.c("text-muted"))
+                .spans(vec![rune::text::Span::new(0, waiting.len()).bold().color(l.c("text-primary"))]).wrap())
             .child(text(format!("{named}{more}")).font(type_::LABEL).color(p.text).wrap())
             .child(text(line).font(type_::LABEL).color(p.secondary).wrap())
             .child(
                 row()
                     .gap(10.0)
                     .child(button("Keep", p).key(format!("routine-keep-{id}")).on_press(move |s: &mut State| settle(s, &keep, locust_core::routine_recovery::Settle::Keep)))
-                    .child(button(if armed { "Discard for good?" } else { "Discard" }, p).key(format!("routine-discard-{id}")).on_press(move |s: &mut State| {
-                        if s.routines.armed.as_deref() == Some(discard.as_str()) {
-                            s.routines.armed = None;
-                            settle(s, &discard, locust_core::routine_recovery::Settle::Discard);
-                        } else {
-                            s.routines.armed = Some(discard.clone());
-                        }
-                    }))
+                    .child(discard_button(s, &l, name, format!("routine-discard-{id}"), DiscardTarget::from_row(r, false)))
                     .child(button("Open the copy", p).key(format!("routine-open-copy-{id}")).on_press(move |s: &mut State| open_copy(s, &open))),
             ),
     )
@@ -1772,22 +1921,13 @@ pub(super) fn board_wait_card(s: &State, id: &str, name: &str, l: &crate::look::
         meta = meta.child(text(mate.name.clone()).font(type_::LABEL).color(l.c("text-secondary")));
     }
     meta = meta.child(text("Waiting for you").font(type_::LABEL).color(l.c("amber-text")));
-    let armed = s.routines.armed.as_deref() == Some(id);
-    let (keep, discard, copy, open) = (id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned());
+    let target = s.routines.file["routines"].as_array().into_iter().flatten()
+        .find(|r| r["routineId"] == id).and_then(|r| DiscardTarget::from_row(r, true));
+    let (keep, copy, open) = (id.to_owned(), id.to_owned(), id.to_owned());
     let actions = row().w_full().gap(8.0).flex_wrap()
         .child(controls::button(l, "Keep", Tone::Active, false).role("button").label("Keep").key(format!("board-routine-keep-{id}"))
             .on_press(move |s: &mut State| settle(s, &keep, locust_core::routine_recovery::Settle::Keep)))
-        .child(controls::ghost_button(l, if armed { "Discard for good?" } else { "Discard" }).role("button")
-            .label(if armed { "Discard for good?".to_owned() } else { format!("Discard the changes from {name}") })
-            .key(format!("board-routine-discard-{id}"))
-            .on_press(move |s: &mut State| {
-                if s.routines.armed.as_deref() == Some(discard.as_str()) {
-                    s.routines.armed = None;
-                    settle(s, &discard, locust_core::routine_recovery::Settle::Discard);
-                } else {
-                    s.routines.armed = Some(discard.clone());
-                }
-            }))
+        .child(discard_button(s, l, name, format!("board-routine-discard-{id}"), target))
         .child(controls::ghost_button(l, "Open the copy").role("button").label("Open the copy").key(format!("board-routine-copy-{id}"))
             .on_press(move |s: &mut State| open_copy(s, &copy)));
     let mut card = row().w_full().gap(12.0).padding(10.0).radius(crate::look::shape::ROUTINES_PANEL_BOARD_WAIT_CARD_BOARD_ROUTINE).fill(l.c("amber-tint")).border(1.0, l.c("amber-border"))
@@ -1894,7 +2034,7 @@ fn start_run(s: &mut State, id: &str) {
                     } else {
                         inp.default.as_deref().unwrap_or("")
                     };
-                    field(initial)
+                    limited_field(initial, locust_core::routine_inputs::MAX_INPUT_VALUE)
                 })
                 .collect();
             s.routines.run_dialog = Some(RunDialogState {
@@ -1916,12 +2056,35 @@ fn start_run(s: &mut State, id: &str) {
 }
 
 fn decide(s: &mut State, id: &str, attempt: &str, step: u64, decision: &str) {
+    let key = (id.to_owned(), attempt.to_owned());
+    let current = s.routines.file["routines"].as_array().into_iter().flatten()
+        .find(|routine| routine["routineId"] == id)
+        .map(|routine| &routine["execution"]);
+    let Some(current) = current.filter(|e| e["attemptId"] == attempt && e["step"] == step
+        && e["status"] != "running" && e["status"] != "abandoned") else { return };
+    let asked = current["status"] == "held" && current["waitsForOk"] == true;
+    if !asked && (s.routines.reviewed.as_deref() != Some(attempt)
+        || (decision == "continue" && (current["canContinue"] != true || current["of"].as_u64().is_none_or(|of| step >= of))))
+    {
+        return;
+    }
+    if !s.routines.recovery_busy.insert(key.clone()) { return; }
+    s.routines.recovery_error.remove(&key);
+    if s.data.is_none() {
+        complete_recovery(s, key, Some("Could not record your decision. Reload routines and check the saved attempt before trying again.".into()));
+        return;
+    }
     let request = json!({"routineId": id, "attemptId": attempt, "step": step, "decision": decision});
-    s.routines.reviewed = None;
-    background(s, move |e| match locust_core::routine_recovery::decide(&request, true, Some(&e.runner)) {
-        Ok(()) => Answer::Said(String::new()),
-        Err(refused) => Answer::Refused(refused),
+    background(s, move |e| Answer::Recovery {
+        key,
+        error: locust_core::routine_recovery::decide(&request, true, Some(&e.runner)).err(),
     });
+}
+
+fn complete_recovery(s: &mut State, key: (String, String), error: Option<String>) {
+    s.routines.recovery_busy.remove(&key);
+    if s.routines.reviewed.as_deref() == Some(key.1.as_str()) { s.routines.reviewed = None; }
+    if let Some(error) = error { s.routines.recovery_error.insert(key, error); }
 }
 
 pub(super) fn settle(s: &mut State, id: &str, decision: locust_core::routine_recovery::Settle) {
@@ -1939,6 +2102,10 @@ pub(super) fn settle(s: &mut State, id: &str, decision: locust_core::routine_rec
 
 pub(super) fn poll(s: &mut State) -> bool {
     let mut changed = false;
+    if s.routines.armed_discard.as_ref().is_some_and(|(target, _)| !target.is_shown(s)) {
+        s.routines.armed_discard = None;
+        changed = true;
+    }
     if let Some((id, state)) = s.routines.hook_pending.lock().unwrap_or_else(|e| e.into_inner()).take() {
         s.routines.hook_state = Some((id, state));
         s.routines.hook_busy = false;
@@ -2027,6 +2194,7 @@ pub(super) fn poll(s: &mut State) -> bool {
             Answer::Said(said) if !said.is_empty() => s.routines.said = said,
             Answer::Said(_) => {}
             Answer::Refused(refused) => s.routines.error = refused,
+            Answer::Recovery { key, error } => complete_recovery(s, key, error),
         }
     }
     if reload_now {
@@ -2051,14 +2219,14 @@ fn serialize_input_rows(rows: &[InputDraft]) -> Vec<Value> {
                 let opts: Vec<String> = r
                     .options
                     .text
-                    .split(',')
+                    .lines()
                     .map(|s| s.trim().to_owned())
                     .filter(|s| !s.is_empty())
                     .collect();
                 obj.insert("choices".into(), json!(opts));
             }
             let def = r.default_val.text.trim();
-            if !def.is_empty() {
+            if r.kind != "folder" && !def.is_empty() {
                 obj.insert("default".into(), json!(def));
             }
             Value::Object(obj)
@@ -2068,7 +2236,9 @@ fn serialize_input_rows(rows: &[InputDraft]) -> Vec<Value> {
 
 fn inputs_editor(s: &State, p: &Palette) -> El {
     let mut box_el = col().w_full().gap(6.0);
-    box_el = box_el.child(text("Inputs").font(type_::LABEL).color(p.secondary));
+    box_el = box_el.child(text("Inputs").font(type_::LABEL).color(p.secondary))
+        .child(text("Write {{key}} in a step where an answer belongs. Automatic runs use defaults; required answers without defaults must be entered by hand.")
+            .key("routine-input-instructions").font(type_::LABEL).color(p.secondary).wrap());
     for (i, row_draft) in s.routines.input_rows.iter().enumerate() {
         let next_kind = match row_draft.kind.as_str() {
             "text" => "long-text",
@@ -2082,34 +2252,43 @@ fn inputs_editor(s: &State, p: &Palette) -> El {
             .gap(6.0)
             .fill(p.raised)
             .radius(crate::look::shape::ROUTINES_PANEL_INPUTS_EDITOR_ITEM)
+            .role("group").label(format!("Input {}", i + 1))
+            .child(text(format!("Input {}", i + 1)).key(format!("routine-input-legend-{i}")).font(type_::LABEL).color(p.secondary))
             .child(
                 row()
                     .gap(6.0)
                     .child(
-                        text_input(&row_draft.key, type_::LABEL)
+                        col().grow(1.0).child(text("Key").font(type_::LABEL).color(p.secondary)).child(
+                        text_input(&row_draft.key, type_::LABEL).single_line()
                             .key(format!("routine-input-key-{i}"))
                             .label(format!("Input {} key", i + 1))
                             .grow(1.0)
                             .padding(6.0)
                             .fill(p.field)
                             .color(p.text)
-                            .on_edit(move |s: &mut State| &mut s.routines.input_rows[i].key),
+                            .on_edit(move |s: &mut State| &mut s.routines.input_rows[i].key)),
                     )
                     .child(
-                        text_input(&row_draft.label, type_::LABEL)
+                        col().grow(1.0).child(text("Label").font(type_::LABEL).color(p.secondary)).child(
+                        text_input(&row_draft.label, type_::LABEL).single_line()
                             .key(format!("routine-input-label-{i}"))
                             .label(format!("Input {} label", i + 1))
                             .grow(1.0)
                             .padding(6.0)
                             .fill(p.field)
                             .color(p.text)
-                            .on_edit(move |s: &mut State| &mut s.routines.input_rows[i].label),
+                            .on_edit(move |s: &mut State| &mut s.routines.input_rows[i].label)),
                     )
                     .child(
                         button(&format!("Kind: {}", row_draft.kind), p)
                             .key(format!("routine-input-kind-{i}"))
                             .on_press(move |s: &mut State| {
-                                s.routines.input_rows[i].kind = next_kind.to_owned();
+                                let Some(row) = s.routines.input_rows.get_mut(i) else { return; };
+                                if next_kind == "folder" || next_kind == "choice" || row.kind == "choice" {
+                                    row.default_val.replace_text("");
+                                }
+                                row.options.replace_text(if next_kind == "choice" { "First\nSecond" } else { "" });
+                                row.kind = next_kind.to_owned();
                             }),
                     )
                     .child(
@@ -2121,28 +2300,13 @@ fn inputs_editor(s: &State, p: &Palette) -> El {
                         .on_press(move |s: &mut State| {
                             s.routines.input_rows[i].required = !s.routines.input_rows[i].required;
                         }),
-                    )
-                    .child(
-                        button("Remove", p).on_press(move |s: &mut State| {
-                            s.routines.input_rows.remove(i);
-                        }),
                     ),
-            )
-            .child(
-                text_input(&row_draft.default_val, type_::LABEL)
-                    .key(format!("routine-input-default-{i}"))
-                    .label("Default (optional)")
-                    .w_full()
-                    .padding(6.0)
-                    .fill(p.field)
-                    .color(p.text)
-                    .on_edit(move |s: &mut State| &mut s.routines.input_rows[i].default_val),
             );
         if row_draft.kind == "choice" {
-            item = item.child(
+            item = item.child(text("Choices, one per line").font(type_::LABEL).color(p.secondary)).child(
                 text_input(&row_draft.options, type_::LABEL)
                     .key(format!("routine-input-options-{i}"))
-                    .label("Choices (comma-separated)")
+                    .label(format!("Input {} choices", i + 1))
                     .w_full()
                     .padding(6.0)
                     .fill(p.field)
@@ -2150,23 +2314,40 @@ fn inputs_editor(s: &State, p: &Palette) -> El {
                     .on_edit(move |s: &mut State| &mut s.routines.input_rows[i].options),
             );
         }
+        if row_draft.kind == "folder" {
+            item = item.child(text("Chosen with the folder picker when you run; no default.")
+                .key(format!("routine-input-folder-note-{i}")).font(type_::LABEL).color(p.secondary).wrap());
+        } else {
+            let mut value = text_input(&row_draft.default_val, type_::LABEL)
+                .key(format!("routine-input-default-{i}")).label(format!("Input {} default", i + 1))
+                .w_full().padding(6.0).fill(p.field).color(p.text)
+                .on_edit(move |s: &mut State| &mut s.routines.input_rows[i].default_val);
+            if row_draft.kind == "text" { value = value.single_line(); }
+            item = item.child(text("Default").font(type_::LABEL).color(p.secondary)).child(value);
+        }
+        // RoutineInputs.tsx:33 puts Remove after the default/folder note, not in the wide field row.
+        let remove = format!("Remove input {}", i + 1);
+        item = item.child(ghost(&remove, p).key(format!("routine-input-remove-{i}")).on_press(move |s: &mut State| {
+            if i < s.routines.input_rows.len() { s.routines.input_rows.remove(i); }
+        }));
         box_el = box_el.child(item);
     }
-    if s.routines.input_rows.len() < locust_core::routine_inputs::MAX_INPUTS {
-        box_el = box_el.child(
-            button("Add input", p)
-                .key("routine-add-input")
-                .on_press(|s: &mut State| {
-                    s.routines.input_rows.push(InputDraft {
-                        key: field(""),
-                        label: field(""),
-                        kind: "text".into(),
-                        required: true,
-                        options: field(""),
-                        default_val: field(""),
-                    });
-                }),
-        );
+    let add = ghost("Add input", p).key("routine-add-input");
+    if s.routines.input_rows.len() >= locust_core::routine_inputs::MAX_INPUTS {
+        box_el = box_el.child(add.disabled(true).focusable(false));
+    } else {
+        box_el = box_el.child(add.on_press(|s: &mut State| {
+            let rows = &mut s.routines.input_rows;
+            if rows.len() >= locust_core::routine_inputs::MAX_INPUTS { return; }
+            let mut number = rows.len() + 1;
+            while rows.iter().any(|r| r.key.text == format!("input_{number}")) { number += 1; }
+            rows.push(InputDraft {
+                key: limited_field(&format!("input_{number}"), 32),
+                label: limited_field("", 80),
+                kind: "text".into(), required: true,
+                options: field(""), default_val: limited_field("", locust_core::routine_inputs::MAX_INPUT_VALUE),
+            });
+        }));
     }
     box_el
 }
@@ -2349,10 +2530,11 @@ fn template_list(p: &Palette) -> El {
         .border(1.0, l.c("border-card"));
     for (at, info) in locust_core::routine_templates::list_shipped_templates().into_iter().enumerate() {
         let tid = info.id.clone();
+        let meta = locust_core::routine_templates::template_meta(&info);
         let mut entry = col()
             .key(format!("routine-use-template-{}", info.id))
             .role("button")
-            .label(info.name.clone())
+            .label(format!("{} {} {}", info.name, meta, info.summary))
             .focusable(true)
             .w_full()
             .px(8.0)
@@ -2366,7 +2548,7 @@ fn template_list(p: &Palette) -> El {
                     .gap(24.0)
                     .center_y()
                     .child(text(info.name.clone()).font(l.ty.control).color(l.c("text-primary")).truncate().grow(1.0).shrink())
-                    .child(text(locust_core::routine_templates::template_meta(&info)).key(format!("routine-template-meta-{}", info.id)).font(type_::LABEL).color(l.c("text-muted"))),
+                    .child(text(meta).key(format!("routine-template-meta-{}", info.id)).font(type_::LABEL).color(l.c("text-muted"))),
             )
             .child(text(info.summary.clone()).key(format!("routine-template-what-{}", info.id)).font(l.ty.body).color(l.c("text-muted")).wrap());
         if !info.asks.is_empty() {
@@ -2615,6 +2797,15 @@ fn export_dialog_view(exp: &ExportDialogState, p: &Palette) -> El {
             row()
                 .gap(8.0)
                 .child(
+                    button("Keep paths", p)
+                        .key("routine-export-keep-paths")
+                        .on_press_tx(|s: &mut State, tx: &mut Tx| {
+                            if let Some(exp) = s.routines.export_dialog.take() {
+                                export_with_choice(s, &exp.routine, Some(locust_core::routine_io::ExportPaths::Keep), tx);
+                            }
+                        }),
+                )
+                .child(
                     button("Make paths inputs", p)
                         .key("routine-export-as-inputs")
                         .on_press_tx(|s: &mut State, tx: &mut Tx| {
@@ -2623,15 +2814,6 @@ fn export_dialog_view(exp: &ExportDialogState, p: &Palette) -> El {
                             }
                         }),
                 )
-                .child(
-                    button("Keep paths", p)
-                        .key("routine-export-keep-paths")
-                        .on_press_tx(|s: &mut State, tx: &mut Tx| {
-                            if let Some(exp) = s.routines.export_dialog.take() {
-                                export_with_choice(s, &exp.routine, Some(locust_core::routine_io::ExportPaths::Keep), tx);
-                            }
-                        }),
-                ),
         )
 }
 
@@ -3193,3 +3375,7 @@ mod automation_audit_tests {
         assert_eq!(element(&rt, "routine-savable-row-second").radius, radius);
     }
 }
+
+#[cfg(test)]
+#[path = "routine_job104_tests.rs"]
+mod job104_tests;
