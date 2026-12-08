@@ -369,3 +369,6 @@ pub(crate) const COMPARE_FEET_CLIP: f32 = 0.0;
 
 /// A scorecard vote dot is a disc (Electron shell.css:14650–14655).
 pub(crate) const COMPARE_VOTE_DOT: f32 = 3.0;
+
+/// Square overflow clip on the CLI inventory (Electron shell.css:2919–2926).
+pub(crate) const CLI_ARTIFACTS_OVERFLOW_CLIP: f32 = 0.0;

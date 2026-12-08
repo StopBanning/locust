@@ -121,3 +121,97 @@ fn the_cloud_form_marks_invalid_environment_ids_and_explains_how_to_correct_them
     let rt = field("ccpool_test");
     assert!(rt.find("cloud-environment-help").is_some(), "a real id is valid");
 }
+
+fn cloud_field_window(value: &str, dark: bool) -> Runtime<State> {
+    let mut s = State::default();
+    s.question_answers.typed.entry(FIELD.into()).or_default().text = value.to_owned();
+    let mut rt = Runtime::new(s, |s, cx| {
+        environment_field(&s.question_answers.typed[FIELD],
+            |s: &mut State| s.question_answers.typed.entry(FIELD.into()).or_default(),
+            &Palette::new(cx.system_dark()))
+    }, (480.0, 240.0), Env::new(dark, 1.0));
+    rt.frame(0.0);
+    rt
+}
+
+fn environment_part(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("missing {key}"))
+}
+
+// case: shell.css:22541–22565 — explanatory text is muted even when the field's border turns amber.
+#[test]
+fn the_cloud_environment_marks_only_the_invalid_edge() {
+    for dark in [false, true] {
+        let l = Look::new(dark);
+        for (value, valid) in [("", true), ("bad & calc", false), ("ccpool_org", true)] {
+            let rt = cloud_field_window(value, dark);
+            let field = environment_part(&rt, FIELD);
+            let help = environment_part(&rt, if valid { "cloud-environment-help" } else { "cloud-environment-invalid" });
+            assert_eq!(field.border, l.c(if valid { "border-card" } else { "amber-text" }));
+            assert_eq!(help.text_color, Some(l.c("text-muted")));
+        }
+    }
+}
+
+// case: CloudEnvironmentField.tsx:11 uses .lc-input, shell.css:10821–10830 and 10846–10862.
+#[test]
+fn the_cloud_environment_field_uses_the_standard_input_and_focus_glow() {
+    for dark in [false, true] {
+        let l = Look::new(dark);
+        for smoothing in [rune::FontSmoothing::On, rune::FontSmoothing::Off] {
+            let mut rt = cloud_field_window("", dark);
+            rt.set_font_smoothing(smoothing);
+            let input = environment_part(&rt, FIELD);
+            assert_eq!(input.fill, l.c("bg-raised"));
+            assert_eq!(input.radius, 8.0);
+            assert_eq!(input.border_width, 1.0);
+            assert_eq!(input.rect[3], 34.0);
+            let (x, y) = rt.find(FIELD).unwrap();
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.0);
+            let [caret_x, _, _, _] = environment_part(&rt, FIELD).caret.expect("the field receives focus");
+            assert!((caret_x - input.rect[0] - 12.0).abs() < 0.5);
+            for (width, tone) in [(1.0, "focus-edge"), (3.0, "focus-glow")] {
+                assert!(rt.instances.iter().any(|i| {
+                    i.fill == [0.0; 4] && i.params[0] == width && i.border == l.c(tone).premul(1.0)
+                }), "focused field paints {tone}");
+            }
+        }
+    }
+}
+
+// case: shell.css:22553–22561 — 6px by 8px inset and 4px between the label, field and note.
+#[test]
+fn the_cloud_environment_insets_its_parts_under_the_label() {
+    let rt = cloud_field_window("", true);
+    let surround = environment_part(&rt, "cloud-environment-field");
+    let label = environment_part(&rt, "cloud-environment-label");
+    let input = environment_part(&rt, FIELD);
+    let help = environment_part(&rt, "cloud-environment-help");
+    for part in [&label, &input, &help] {
+        assert!((part.rect[0] - surround.rect[0] - 8.0).abs() < 0.5);
+    }
+    assert!((label.rect[1] - surround.rect[1] - 6.0).abs() < 0.5);
+    assert!((input.rect[1] - label.rect[1] - label.rect[3] - 4.0).abs() < 0.5);
+    assert!((help.rect[1] - input.rect[1] - input.rect[3] - 4.0).abs() < 0.5);
+    assert_eq!(label.text_color, Some(Look::new(true).c("text-primary")));
+}
+
+// case: shell.css:22563–22565 — focused while invalid, the amber edge wins over the focus edge; the glow stays.
+#[test]
+fn a_focused_invalid_environment_keeps_its_amber_edge_and_the_focus_glow() {
+    for dark in [false, true] {
+        let l = Look::new(dark);
+        let mut rt = cloud_field_window("bad & calc", dark);
+        let (x, y) = rt.find(FIELD).unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        let ring = |width: f32, tone: &str| rt.instances.iter()
+            .any(|i| i.fill == [0.0; 4] && i.params[0] == width && i.border == l.c(tone).premul(1.0));
+        assert!(ring(1.0, "amber-text"), "the focused invalid field keeps the amber edge, dark={dark}");
+        assert!(!ring(1.0, "focus-edge"), "and not the focus edge, dark={dark}");
+        assert!(ring(3.0, "focus-glow"), "the glow stays, dark={dark}");
+    }
+}

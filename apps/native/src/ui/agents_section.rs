@@ -325,34 +325,77 @@ fn artifacts_part(s: &State, l: &crate::look::controls::Look, f: &Found) -> Opti
     }
     let open = s.settings_panel.artifacts_open.contains(&f.id);
     let id = f.id.clone();
-    let mut part = col().gap(4.0).key(format!("agents-artifacts-{}", f.id)).child(
-        text(fold_line(&mine))
-            .font(l.ty.mono)
-            .color(l.c("text-secondary"))
-            .key(format!("agents-artifacts-fold-{}", f.id))
-            .role("button")
-            .label(format!("{}, {}", fold_line(&mine), if open { "open" } else { "folded" }))
-            .self_start()
-            .on_press(move |s: &mut State| {
-                if !s.settings_panel.artifacts_open.remove(&id) {
-                    s.settings_panel.artifacts_open.insert(id.clone());
-                }
-            }),
-    );
+    let keyboard_id = id.clone();
+    let toggle = |s: &mut State, id: &str| {
+        // A stale press after discovery withdrew the row must not mark an absent inventory open.
+        if !s.settings_panel.artifacts.iter().any(|a| a.runtime == id) {
+            return;
+        }
+        if !s.settings_panel.artifacts_open.remove(id) {
+            s.settings_panel.artifacts_open.insert(id.to_owned());
+        }
+    };
+    let words = fold_line(&mine);
+    let secondary = l.c("text-secondary");
+    let muted = l.c("text-muted");
+    let section_label = type_::FACT_LABEL.lh(type_::FACT_LABEL.size * type_::LEADING);
+    // The Settings scope wins on the fold's size (shell.css:13169–13175); the note and kind
+    // use the later unscoped 12px rule. All three inherit the UI face and keep its 600 weight.
+    let summary_font = type_::TITLE.lh(type_::TITLE.size * type_::LEADING);
+    // CliArtifacts.tsx:39–55 and shell.css:25913–25953. The final declaration also makes the
+    // original hover colour (shell.css:2958–2960) the resting colour, so there is no paint change on hover.
+    let summary = row().gap(6.0).center_y().self_start().cursor(rune::Cursor::Pointer)
+        .key(format!("agents-artifacts-fold-{}", f.id)).role("button").label(words.clone())
+        .expanded(open).focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
+        .child(text("›").font(summary_font).w(10.0).color(secondary)
+            .key(format!("agents-artifacts-arrow-{}", f.id))
+            .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 })
+            .rotate_motion(rune::Curve::tween(crate::look::motion::CLI_ARTIFACTS_DISCLOSURE_SECONDS, rune::Easing::EASE))
+            .a11y_hidden())
+        .child(text(words).key("artifact-summary-words").font(summary_font).color(secondary))
+        .on_press(move |s: &mut State| toggle(s, &id))
+        .on_key(move |s: &mut State, event, tx| {
+            if event.key != rune::Key::Enter || event.mods != rune::Mods::default() {
+                return false;
+            }
+            if !tx.key_repeat() {
+                toggle(s, &keyboard_id);
+            }
+            true
+        });
+    // The surrounding Native column already adds 4px; the details starts 8px below its previous line
+    // and reserves 16px on the right (shell.css:2919–2926). Nothing may extend past this block.
+    let row_pad = l.t.px("space-2");
+    let row_gap = l.t.px("space-4");
+    let part = col().w_full().min_w(0.0).mt(row_gap - row_pad).pr(l.t.px("space-6"))
+        .layout_motion(rune::Curve::Instant)
+        .clip_rounded(crate::look::shape::CLI_ARTIFACTS_OVERFLOW_CLIP).key(format!("agents-artifacts-{}", f.id)).child(summary);
     if !open {
         return Some(part);
     }
-    part = part.child(text(LISTS_NOT_RUNS.to_owned()).font(l.ty.mono).color(l.c("text-muted")));
-    for entry in mine {
-        let mut line = row().gap(8.0).center_y().flex_wrap()
-            .child(text(entry.kind.to_owned()).font(l.ty.mono).color(l.c("text-muted")))
-            .child(text(entry.name.clone()).font(l.ty.body).color(l.c("text-primary")));
+    // Opening <details> changes the rows at once; only the pseudo-element rotates (shell.css:2947–2956).
+    let mut body = col().w_full().instant_changes().transition(rune::Transition::none())
+        .key(format!("agents-artifacts-body-{}", f.id))
+        .child(text(LISTS_NOT_RUNS).font(section_label).color(secondary).mb(row_pad)
+        .key("artifact-note"));
+    // CSS ch is the advance of a zero in the element's own font (shell.css:2978–2986,3008–3017).
+    let kind_width = rune::text::measure("00000000", &[], section_label, None).0;
+    let path_font = type_::CLI_ARTIFACT_PATH;
+    let path_width = rune::text::measure("000000000000000000000000", &[], path_font, None).0;
+    for (i, entry) in mine.into_iter().enumerate() {
+        let mut line = row().w_full().gap(row_gap).py(row_pad).items_baseline().key(format!("artifact-row-{i}"))
+            .child(text(entry.kind).font(section_label).color(secondary).min_w(kind_width).key("artifact-kind"))
+            .child(text(entry.name.clone()).font(l.ty.control.lh(l.ty.control.size * type_::LEADING))
+                .color(secondary).key("artifact-name"));
         if let Some(description) = &entry.description {
-            line = line.child(text(description.clone()).font(l.ty.body).color(l.c("text-secondary")).wrap().shrink());
+            line = line.child(text(description.clone()).font(type_::BODY).color(muted)
+                .grow(1.0).shrink().truncate().key("artifact-description"));
         }
-        part = part.child(line.child(text(path_tail(&entry.path)).font(l.ty.mono).color(l.c("text-muted")).help(entry.path.display().to_string())));
+        body = body.child(line.child(text(path_tail(&entry.path)).font(path_font).color(muted).opacity(0.75)
+            .max_w(path_width).align(rune::Align::End).truncate().shrink_weight(0.0).key("artifact-path")
+            .help(entry.path.display().to_string())));
     }
-    Some(part)
+    Some(part.child(body))
 }
 
 /// What the keeping-current service is doing, as the window last saw it.
@@ -1232,6 +1275,10 @@ mod agents_opencode_first_start_tests;
 #[cfg(test)]
 #[path = "agents_artifacts_fold_tests.rs"]
 mod agents_artifacts_fold_tests;
+
+#[cfg(test)]
+#[path = "cli_artifacts_port_tests.rs"]
+mod cli_artifacts_port_tests;
 
 #[cfg(test)]
 #[path = "agents_setup_tests.rs"]
