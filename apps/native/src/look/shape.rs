@@ -111,7 +111,6 @@ pub(crate) const EDIT_MESSAGE_LINE_EDIT_LINE: f32 = 9.0;
 // Existing Electron reference: shell.css:18330–18340.
 pub(crate) const EFFORT_SLIDER_EFFORT_PANEL_EFFORT_WHAT: f32 = 8.0;
 pub(crate) const EFFORT_SLIDER_EFFORT_PANEL_MARK: f32 = 1.0;
-pub(crate) const ELSEWHERE_COVER_ELSEWHERE_BOX: f32 = 12.0;
 pub(crate) const EXCHANGE_STRIP_MARK: f32 = 3.0;
 pub(crate) const FACES_TILE_CORNER: f32 = 10.0;
 // Existing Electron reference: shell.css:20560–20570.

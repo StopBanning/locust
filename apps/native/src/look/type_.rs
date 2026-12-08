@@ -23,6 +23,10 @@ pub const COMPOSER_INPUT: TextStyle = TextStyle::new(14.0, 400.0).lh(16.0);
 pub const COMPOSER_CHIP: TextStyle = TextStyle::new(14.0, 400.0);
 pub const COMPOSER_FREE: TextStyle = TextStyle::new(11.5, 400.0).lh(16.0);
 
+/// Elsewhere's h1: shell.css:25113 (20px/600), with body leading (shell.css:29).
+#[cfg(test)]
+pub const ELSEWHERE_COVER_TITLE: TextStyle = TextStyle::new(20.0, 600.0).lh(20.0 * LEADING);
+
 /// The small supporting line: 12 px at weight 400. The toolkit's own is 500, one weight step heavier than the same
 /// words in Electron (row 2).
 pub const LABEL: TextStyle = TextStyle::new(12.0, 400.0).lh(12.0 * LEADING);
