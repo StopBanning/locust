@@ -56,7 +56,7 @@ Replay the recorded run. Asked a helper: Count files in the working directory Wa
 Replay the recorded run. I’ll run the requested marker command with the specified approval prompt. 1 step · 1 declined APPROVAL_DECLINED (time) · 1 declined Details
 
 ## codex/file-change.jsonl
-Replay the recorded run. Edited notes.txt FILE_CHANGED Edited 1 file …/codex/notes.txt apply_patch Codex did not report the change (time) Details
+Replay the recorded run. Edited notes.txt FILE_CHANGED Edited 1 file …/codex/notes.txt apply_patch Codex CLI did not report the change (time) Details
 
 ## codex/steer.jsonl
 Replay the recorded run. I’ll run the exact command once, then return its output. Ran Start-Sleep -Seconds 2; Write-Output BE… STEER_ACCEPTED (time) · ran Start-Sleep -Seconds 2; Write-Output BEFORE_STEER Details
