@@ -2904,6 +2904,10 @@ mod settings_look_tests;
 mod settings_read_like_claudes_tests;
 
 #[cfg(test)]
+#[path = "todo_switch_reaches_the_brief_tests.rs"]
+mod todo_switch_reaches_the_brief_tests;
+
+#[cfg(test)]
 #[path = "check_fix_settings_tests.rs"]
 mod check_fix_settings_tests;
 

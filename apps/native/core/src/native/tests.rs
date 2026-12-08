@@ -2310,7 +2310,7 @@ fn a_share_waits_in_the_workroom_and_reaches_the_teammates_next_brief() {
     finished(&first.conversation_id);
     let codec_brief = fs::read_to_string(&prompt_file).unwrap();
     assert!(codec_brief.contains("Teammates in this workspace besides you (Codec, Code & Migrations): Pip (Docs & QA)."), "{codec_brief}");
-    assert!(codec_brief.contains("<locust-share to=\"Pip\">") && codec_brief.contains("<locust-ask>") && !codec_brief.contains("KEEP A TODO LIST"), "Colin's ask 50: no todo paragraph: {codec_brief}");
+    assert!(codec_brief.contains("<locust-share to=\"Pip\">") && codec_brief.contains("<locust-ask>") && codec_brief.contains("KEEP A TODO LIST"), "Round 34 row 50: Electron 3f8b2e0b2 still asks codex, cursor and opencode while the switch is on (workroom-briefing.ts:631, peer-exchange.ts:266). {codec_brief}");
     assert!(codec_brief.ends_with("Check the dev server\n\nReference folders — for reading, not changing:\n") || codec_brief.contains("\n\nCheck the dev server"), "{codec_brief}");
     let workroom = crate::workroom::Workroom::for_store(&store);
     wait("the share to reach the workroom", || workroom.unread("tm_pip", 5, &[]).is_ok_and(|u| u.messages.len() == 1));
