@@ -48,6 +48,19 @@ fn away_state() -> State {
     s
 }
 
+fn board_state() -> State {
+    let mut s = State::default();
+    s.browser.initialized = true;
+    s.scene_live_now_ms = Some(NOW);
+    s.recent = vec![ConversationRow {
+        id: "board-test".into(), teammate: String::new(), title: "Read the spec".into(),
+        started_by: "the person".into(), state: "completed".into(),
+        updated: "2025-10-09T02:00:00.000Z".into(),
+    }];
+    crate::pages::show(&mut s, crate::pages::Page::Board);
+    s
+}
+
 fn draw(
     state: State, dark: bool, smoothing: FontSmoothing, size: (f32, f32),
     view: fn(&State, &mut rune::Cx<State>) -> El,
@@ -144,5 +157,85 @@ fn away_tabs_to_the_row_and_focus_paints_only_the_selected_wash() {
         assert!(!rt.frame(0.016), "focus styling does not keep asking for frames");
         press(&mut rt, Key::Enter);
         assert_eq!(rt.state.opening_conversation.as_deref(), Some("failed"));
+    }
+}
+
+// case: BoardScreen.tsx:185–202 and shell.css:11992–11995 — Tab reaches the card and lights its edge as under the pointer.
+#[test]
+fn a_board_card_is_a_button_whose_keyboard_focus_lifts_its_edge() {
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    for dark in [true, false] {
+        for smoothing in [FontSmoothing::On, FontSmoothing::Off] {
+            let l = Look::new(dark);
+            let mut rt = draw(board_state(), dark, smoothing, (980.0, 460.0), |s, cx| {
+                board_view(s, &Palette::new(cx.system_dark()))
+            });
+            let card = info(&rt, "board-card-board-test");
+            assert!(ink(card.border, l.c("border-hairline")));
+            press(&mut rt, Key::Tab);
+            for _ in 0..12 { rt.frame(0.05); }
+            let focused = info(&rt, "board-card-board-test");
+            let strong = token(&css(css_rule(".lc-convcard:hover,\n.lc-convcard:focus-visible"), "border-color")).to_owned();
+            assert!(ink(focused.border, l.c(&strong)), "the card at keyboard focus gains {strong}");
+            assert_eq!(focused.rect, card.rect);
+            assert!(ink(focused.fill, card.fill), "the card's ground does not change at focus");
+            let rule = TOKENS.split_once("textarea:focus-visible {").unwrap().1.split_once('}').unwrap().0;
+            let outline = css(rule, "outline");
+            let (width, color) = outline.split_once(" solid ").unwrap();
+            let length = |px: &str| px.strip_suffix("px").unwrap().parse::<f32>().unwrap();
+            let width = length(width);
+            let outside = width + length(&css(rule, "outline-offset"));
+            // ElementInfo holds fractional layout; Rune snaps each painted edge separately.
+            // Use the card's actual painted ground as the reference for two exact pixel distances,
+            // not its layout width/height (whose differences can each exceed a half pixel).
+            let r = focused.rect;
+            let edges = |r: [f32; 4]| [r[0], r[1], r[0] + r[2], r[1] + r[3]];
+            let ground = focused.fill.premul(1.0);
+            let same_paint = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(a, b)| (*a - b).abs() < 0.003);
+            let painted = rt.instances.iter().find(|i| {
+                i.params[1] == rune::render::KIND_RECT && same_paint(i.fill, ground)
+                    && edges(i.rect).iter().zip(edges(r)).all(|(actual, layout)| (*actual - layout).abs() <= 0.5)
+            }).expect("the focused board card paints its original raised ground").rect;
+            let outline_bounds = [painted[0] - outside, painted[1] - outside, painted[2] + 2.0 * outside, painted[3] + 2.0 * outside];
+            let expected = l.c(token(color)).premul(1.0);
+            assert!(rt.instances.iter().any(|i| {
+                i.fill == [0.0; 4] && i.params[1] == rune::render::KIND_RECT
+                    && (i.params[0] - width).abs() < 0.01 && same_paint(i.rect, outline_bounds)
+                    && same_paint(i.border, expected)
+            }), "keyboard focus also draws the exact tokens.css outline outside {painted:?}");
+            assert!(!rt.frame(0.016), "the focus transition has settled");
+            press(&mut rt, Key::Enter);
+            assert_eq!(rt.state.opening_conversation.as_deref(), Some("board-test"));
+            assert!(crate::pages::is(&rt.state, crate::pages::Page::Conversation));
+        }
+    }
+}
+
+// case: shell.css:11992–11995, 12040–12042 — the later equally specific Needs you edge wins over :hover.
+#[test]
+fn a_plain_needs_you_cards_amber_edge_wins_on_hover() {
+    for dark in [true, false] {
+        let l = Look::new(dark);
+        let mut rt = draw(board_state(), dark, FontSmoothing::Off, (980.0, 460.0), |s, cx| {
+            let p = Palette::new(cx.system_dark());
+            let l = Look::new(cx.system_dark());
+            let missions = recent_as_missions(s);
+            let card = conversation_board::ConversationCard { row: missions[0].clone(), parent_id: None };
+            board_card(s, &p, &l, &missions, ConversationBoardKey::NeedsYou, card,
+                chrono::DateTime::from_timestamp_millis(NOW).unwrap())
+        });
+        let selector = ".lc-convcard[data-column='needs-you']";
+        let border = css(css_rule(selector), "border-color");
+        let amber = l.c(token(&border));
+        let card = info(&rt, "board-card-board-test");
+        assert!(ink(card.border, amber));
+        let (x, y) = rt.find("board-card-board-test").unwrap();
+        rt.pointer_move(x, y);
+        for _ in 0..12 { rt.frame(0.05); }
+        let hovered = info(&rt, "board-card-board-test");
+        assert!(ink(hovered.border, amber), "the later rule keeps the hovered Needs you card amber");
+        assert_eq!(hovered.rect, card.rect);
+        assert!(ink(hovered.fill, card.fill));
+        assert!(!rt.frame(0.016));
     }
 }

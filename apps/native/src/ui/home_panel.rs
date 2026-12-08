@@ -2330,7 +2330,7 @@ pub(super) fn board_view(s: &State, p: &Palette) -> El {
         }
         sections => sections,
     };
-    let now = chrono::Utc::now();
+    let now = s.scene_live_now_ms.and_then(chrono::DateTime::from_timestamp_millis).unwrap_or_else(chrono::Utc::now);
     if let Some(sections) = board {
         let mut columns: Vec<El> = Vec::new();
         for section in sections {
@@ -2422,7 +2422,8 @@ fn board_card(
     });
     let meta = (who.as_deref(), under.as_deref(), state_line.as_str());
     let open_id = mission_id.clone();
-    let conv = conversation_board::conv_card(l, column, &mission_id, face, &card.row.title, meta).on_press(move |s: &mut State| {
+    let conv = conversation_board::conv_card(l, column, &mission_id, face, &card.row.title, meta);
+    let conv = away_or_board_button(conv, move |s: &mut State| {
         s.opening_conversation = Some(open_id.clone());
         load_unseen(s);
         if s.home.to_look_at.remove(&open_id) {
