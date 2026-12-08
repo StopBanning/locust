@@ -2004,11 +2004,11 @@ pub(super) fn thread_end_light_scene(s: &mut State) {
     s.appearance = Some(false);
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "tooling"))]
 /// The words of the `thread-files` scenes' turn (scripts/electron-refs.mjs TURNS.files).
 pub(super) const THREAD_FILES_PROMPT: &str = "Tidy the receipt module and write down the plan.";
 
-#[cfg(test)]
+#[cfg(any(test, feature = "tooling"))]
 /// A finished turn whose files card Colin compared beside Electron (ask 45, 6 Dec): two edit calls that named no file,
 /// then three counted files, in that order, and no folder known to the window. Electron lists the rows as recorded
 /// (missionView.ts:364 `activityEntries`, :599 `netFileEntries`) and gives each counted file Open, Copy and Show
@@ -2055,7 +2055,7 @@ pub(super) fn thread_files_turn(s: &mut State, seen: bool) {
     finished_picture_turn(s, THREAD_FILES_PROMPT, rows);
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "tooling"))]
 /// A finished Claude Code turn on Dec 6, no folder open, from these events (the thread-files and thread-code-path
 /// scenes; electron-refs.mjs TURNS reads the same events).
 fn finished_picture_turn(s: &mut State, prompt: &str, rows: Vec<(&str, serde_json::Value)>) {
@@ -2090,11 +2090,11 @@ fn finished_picture_turn(s: &mut State, prompt: &str, rows: Vec<(&str, serde_jso
     list_restored_picture_turn(s);
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "tooling"))]
 /// The words of the `thread-code-path` scenes' turn (scripts/electron-refs.mjs TURNS['code-path']).
 pub(super) const THREAD_CODE_PATH_PROMPT: &str = "Show me the receipt total change.";
 
-#[cfg(test)]
+#[cfg(any(test, feature = "tooling"))]
 /// A finished turn whose reply holds a code block named by a file path (Colin's ask 41, 6 Dec): Electron draws it as
 /// any named block, the path its label in the corner (ThreadItems.tsx:462-466, shell.css:16284-16303).
 pub(super) fn thread_code_path_scene(s: &mut State) {
@@ -2113,29 +2113,29 @@ pub(super) fn thread_code_path_scene(s: &mut State) {
     finished_picture_turn(s, THREAD_CODE_PATH_PROMPT, rows);
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn thread_code_path_light_scene(s: &mut State) {
     thread_code_path_scene(s);
     s.appearance = Some(false);
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn thread_files_scene(s: &mut State) {
     thread_files_turn(s, false);
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn thread_files_light_scene(s: &mut State) {
     thread_files_turn(s, false);
     s.appearance = Some(false);
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn thread_files_seen_scene(s: &mut State) {
     thread_files_turn(s, true);
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn thread_files_seen_light_scene(s: &mut State) {
     thread_files_turn(s, true);
     s.appearance = Some(false);
