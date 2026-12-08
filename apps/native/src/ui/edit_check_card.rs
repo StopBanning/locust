@@ -171,25 +171,41 @@ pub(super) fn check_fix_line(
     };
     let open = s.open_check_fix_prompts.contains(key);
     let toggle_key = key.to_owned();
+    let caption = type_::SIDEBAR_CAPTION.lh(type_::SIDEBAR_CAPTION.size * type_::LEADING);
+    let mono = type_::SIDEBAR_MONO_CAPTION.lh(type_::SIDEBAR_MONO_CAPTION.size * type_::LEADING);
+    let muted = l.c("text-muted");
+    let secondary = l.c("text-secondary");
     let mut box_ = col()
+        .key(format!("check-fix-line-{key}"))
+        .role("note")
         .w_full()
-        .gap(4.0)
+        // shell.css:10508–10519. The thread-level margin belongs to the protected caller.
+        .max_w(640.0)
+        .items_start()
+        .py(l.t.px("space-1"))
+        .pl(10.0)
+        .gap(l.t.px("space-1"))
+        .border_sides([0.0, 0.0, 0.0, 2.0], l.c("border-button")).border_layout()
         .child(
             row()
                 .w_full()
-                .gap(6.0)
+                .flex_wrap()
+                .gap(l.t.px("space-2"))
                 .center_y()
-                .child(rune::icon(&crate::look::icons::REFRESH, 12.0).color(l.c("text-muted")))
-                .child(text(said).font(l.ty.label).color(l.c("text-muted")).wrap())
-                .child(
-                    text(format!("· fix {fix} of {of}"))
-                        .font(l.ty.mono)
-                        .color(l.c("text-muted")),
-                ),
+                .child(rune::icon(&crate::look::icons::REFRESH, 12.0).color(muted))
+                // shell.css:10521–10535; the command alone is mono and secondary.
+                .child(text(said).key(format!("check-fix-sentence-{key}")).font(type_::BODY).color(muted)
+                    .spans(vec![rune::Span::new(0, command.len()).mono().color(secondary)]).min_w(0.0).shrink().wrap())
+                .child(text(format!("· fix {fix} of {of}")).font(mono.features("'tnum' 1")).color(muted)),
         )
         .child(
             row()
                 .key(format!("check-fix-toggle-{key}"))
+                .role("button")
+                .label("What Locust sent")
+                .focusable(true)
+                .expanded(open)
+                .hover_group()
                 .on_press(move |s: &mut State| {
                     if s.open_check_fix_prompts.contains(&toggle_key) {
                         s.open_check_fix_prompts.remove(&toggle_key);
@@ -197,30 +213,18 @@ pub(super) fn check_fix_line(
                         s.open_check_fix_prompts.insert(toggle_key.clone());
                     }
                 })
-                .child(
-                    text(if open {
-                        "▼ What Locust sent"
-                    } else {
-                        "▶ What Locust sent"
-                    })
-                    .font(l.ty.label)
-                    .color(p.secondary),
-                ),
+                // The summary retains the browser's disclosure marker, not part of the words (CheckFixLine.tsx:37–39).
+                .child(text(if open { "▼ " } else { "▶ " }).font(caption).color(muted).group_color(secondary).a11y_hidden())
+                .child(text("What Locust sent").key(format!("check-fix-summary-{key}")).font(caption)
+                    .color(muted).group_color(secondary)),
         );
     if open {
         box_ = box_.child(
-            col()
-                .w_full()
-                .padding(8.0)
-                .radius(crate::look::shape::EDIT_CHECK_CARD_CHECK_FIX_LINE_CORNER)
-                .fill(p.field)
-                .child(
-                    text(prompt.to_owned())
-                        .font(l.ty.mono)
-                        .color(p.secondary)
-                        .wrap_anywhere()
-                        .selectable(true),
-                ),
+            // shell.css:10547–10554. Bare pre-wrap content with its own capped scroll area.
+            col().key(format!("check-fix-prompt-{key}"))
+                .w_full().mt(l.t.px("space-1")).max_h(320.0)
+                .scroll(ScrollSpec { stick_bottom: false })
+                .child(text(prompt.to_owned()).w_full().font(mono).color(muted).wrap_anywhere().selectable(true)),
         );
     }
     box_

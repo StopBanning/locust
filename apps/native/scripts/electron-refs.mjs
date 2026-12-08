@@ -140,6 +140,27 @@ const THREAD_RICH = {
  * FINISHED TURNS a scene opens with `turn: NAME`: Codec's newest conversation, opened by a click on its sidebar row. Each is the Rust scene's items as the events Electron reads (src/ui/scenes.rs, named beside each).
  */
 const reply = (itemId, text) => ['message.delta', { itemId, operation: 'replace', text, final: true }]
+// scenes.rs thread_files_turn, call for call: two edit calls naming no file, then three counted files.
+const filesTurn = (seen) => {
+  const change = (path, added) => added
+    ? { text: `diff --git a/${path} b/${path}\nnew file mode 100644\n--- /dev/null\n+++ b/${path}\n@@ -0,0 +1,2 @@\n+plan\n+steps\n`, truncated: false, added: 2, removed: 0 }
+    : { text: `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-before\n+after\n`, truncated: false, added: 1, removed: 1 }
+  const call = (itemId, toolKind, name, command, status, patch) => [
+    ['tool.started', { itemId, name, command, toolKind, phase: 'started', ...(status ? { status } : {}) }],
+    ['tool.completed', { itemId, name, command, toolKind, phase: 'completed', ...(status ? { status } : {}), ...(patch ? { patch } : {}) }]
+  ]
+  return [
+    ['run.started', {}],
+    ...call('t1', 'file_change', 'edit_file', ''),
+    ...call('t2', 'file_change', 'write_file', ''),
+    ...call('f1', 'file_change', 'Edit', 'src/receipt.ts', undefined, change('src/receipt.ts', false)),
+    ...call('f2', 'file_change', 'Write', 'notes/plan.md', undefined, change('notes/plan.md', true)),
+    ...call('f3', 'file_change', 'Edit', 'src/rows.ts', undefined, change('src/rows.ts', false)),
+    ['message.delta', { itemId: 'reply-files', operation: 'replace', text: 'The receipt module is tidied and the plan is in notes/plan.md.', final: true }, '2026-12-06T21:04:12Z'],
+    ['run.completed', { process: { exitCode: 0 } }, '2026-12-06T21:04:12Z'],
+    ...(seen ? call('obs', 'observed_edit', 'edit', 'fixtures/totals.bin', 'observed on disk') : [])
+  ]
+}
 const TURNS = {
   // scenes.rs context_menu_picture: a settled Claude turn, whose last context reading is in the completion.
   context: {
@@ -287,6 +308,33 @@ const TURNS = {
       ['run.completed', { process: { exitCode: 0 } }, '2026-11-29T12:07:41Z']
     ]
   },
+  // scenes.rs thread_files_turn: a finished Claude Code turn, no folder open, whose files card lists two edit calls
+  // that named no file, then three counted files, in the order made (Colin's ask 45). `files-seen` ends with a file the
+  // host saw change and could not diff (ask 40).
+  files: {
+    at: '2026-12-06T21:00:00.000Z',
+    sourceAdapter: 'claude',
+    prompt: 'Tidy the receipt module and write down the plan.',
+    events: filesTurn(false)
+  },
+  'files-seen': {
+    at: '2026-12-06T21:00:00.000Z',
+    sourceAdapter: 'claude',
+    prompt: 'Tidy the receipt module and write down the plan.',
+    events: filesTurn(true)
+  },
+  // scenes.rs thread_code_path_scene: a finished Claude Code turn whose reply holds a code block named by a file path
+  // (Colin's ask 41): Electron labels it in the corner like any named block and draws nothing more.
+  'code-path': {
+    at: '2026-12-06T21:00:00.000Z',
+    sourceAdapter: 'claude',
+    prompt: 'Show me the receipt total change.',
+    events: [
+      ['run.started', {}],
+      [...reply('reply-code', 'Here is the change:\n\n```src/receipt.ts\nexport const total = (rows: number[]) => rows.reduce((a, b) => a + b, 0)\n```\n\nNothing else moved.'), '2026-12-06T21:04:12Z'],
+      ['run.completed', { process: { exitCode: 0 } }, '2026-12-06T21:04:12Z']
+    ]
+  },
   // scenes.rs thread_folder_scene: a finished turn run in another folder (Codex) than the window's open folder (locust).
   folder: {
     at: '2026-11-08T21:24:00.000Z',
@@ -336,6 +384,16 @@ const SCENES = {
   'thread-attachment': { theme: 'dark', turn: 'attachment', go: ['open-attachment'] },
   // A finished turn that changed files and remembered a thing (scenes.rs thread_end_scene).
   'thread-end': { theme: 'dark', turn: 'end', go: ['open-end'] },
+  // A finished turn's files card in the order made, Open/Copy/Show on each counted file (scenes.rs thread_files_scene).
+  'thread-files': { theme: 'dark', turn: 'files', go: ['open-files'] },
+  'thread-files-light': { theme: 'light', turn: 'files', go: ['open-files'] },
+  // The same card ending with a file the host saw change and could not diff, inset like the rows above it (ask 40;
+  // scenes.rs thread_files_seen_scene).
+  'thread-files-seen': { theme: 'dark', turn: 'files-seen', go: ['open-files'] },
+  'thread-files-seen-light': { theme: 'light', turn: 'files-seen', go: ['open-files'] },
+  // A reply's code block named by a file path, labelled in its corner and nothing more (scenes.rs thread_code_path_scene).
+  'thread-code-path': { theme: 'dark', turn: 'code-path', go: ['open-code-path'] },
+  'thread-code-path-light': { theme: 'light', turn: 'code-path', go: ['open-code-path'] },
   // A finished turn run in another folder than the window's open folder (scenes.rs thread_folder_scene).
   'thread-folder': { theme: 'dark', turn: 'folder', go: ['open-folder'] },
   // Home cover unobstructed with agents ready and no teammate running (scenes.rs home_cover_scene).
@@ -453,7 +511,7 @@ const hueFor = (id) => { const s = seedAvatar(id + '#hue'); return HUES[(s.headw
 const CREATED = '2026-11-01T09:00:00.000Z'
 const teammates = TEAM.map((t) => ({
   ...t, hue: hueFor(t.teammateId), avatar: seedAvatar(t.teammateId), createdAt: CREATED,
-  ...(scene.turn === 'context' || scene.turn === 'end' ? (t.teammateId === 'codec' ? { route: { runtime: 'claude', model: 'sonnet', mode: 'ask' } } : {}) : {})
+  ...(['context', 'end', 'files', 'files-seen'].includes(scene.turn) ? (t.teammateId === 'codec' ? { route: { runtime: 'claude', model: 'sonnet', mode: 'ask' } } : {}) : {})
 }))
 
 /* Errors the page logs, with their stacks, for REF_DEBUG='window.__refErrors.join("\\n")'. */
@@ -750,6 +808,8 @@ const STEPS = {
   'open-attachment': ['Summarize it.'],
   'open-end': ['Update the receipt fixtures and summarize what changed.'],
   'open-folder': ['Check the build in Codex.'],
+  'open-files': ['Tidy the receipt module and write down the plan.'],
+  'open-code-path': ['Show me the receipt total change.'],
   home: ['Home'],
   'open-menu-model': ['GPT-6.1 Sol'],
   'open-menu-mode': ['Permission mode'],

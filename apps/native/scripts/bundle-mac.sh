@@ -43,7 +43,7 @@ fi
 # The Locust that replaces Electron's is built with the product profile (Cargo.toml); previews keep the quick release.
 PROFILE=release
 if [ "$MODE" = release ] && [ -z "$BUDDY" ]; then PROFILE=product; fi
-(cd "$HERE" && cargo build --profile "$PROFILE")
+if [ "$PROFILE" = product ]; then (cd "$HERE" && cargo build --profile product); else (cd "$HERE" && cargo build --release); fi
 
 EXE=locust-native
 MIC="<key>NSMicrophoneUsageDescription</key><string>Locust uses the microphone only while you use voice typing or a voice call.</string>"

@@ -27,6 +27,9 @@ pub const COMPOSER_FREE: TextStyle = TextStyle::new(11.5, 400.0).lh(16.0);
 /// words in Electron (row 2).
 pub const LABEL: TextStyle = TextStyle::new(12.0, 400.0).lh(12.0 * LEADING);
 
+/// A stopped-run status tag is UI text at 12px/500, independent of the Ask text scale (shell.css:26142–26175).
+pub const STOPPED_STATUS_TAG: TextStyle = TextStyle::new(12.0, 500.0).lh(12.0 * LEADING);
+
 /// A name or heading inside a card: 13 px at weight 600, as the toolkit has it.
 pub const TITLE: TextStyle = TextStyle::new(13.0, 600.0);
 
@@ -438,6 +441,8 @@ pub const BUDDY_ROW_NAME: TextStyle = TextStyle::new(13.0, 600.0);
 
 /// Compare's mono record label: shell.css:14524–14530 and tokens.css:566 at Electron 3f8b2e0b2.
 pub const COMPARE_RECORD_LABEL: TextStyle = TextStyle::new(10.5, 400.0).mono().lh(10.5 * LEADING).tracking(10.5 * 0.06);
+/// The CLI inventory path inherits Geist Mono at 10.5px (Electron shell.css:3008–3017).
+pub const CLI_ARTIFACT_PATH: TextStyle = AWAY_LINE.lh(AWAY_LINE.size * LEADING);
 /// Benchmark's state alongside a run: shell.css:14864–14866 and tokens.css:565.
 pub const BENCHMARK_RUN_STATE: TextStyle = SIDEBAR_MONO_CAPTION.lh(11.5 * LEADING);
 

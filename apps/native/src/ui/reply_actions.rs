@@ -1427,13 +1427,8 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
                     if let Some(open_page) = crate::reply_page_ui::control(frame.source, frame.language, frame.open, frame.index, p) {
                         controls = controls.child(open_page);
                     }
-                    if let Some(target) = frame.language.and_then(file_target) {
-                        let label = target.path.clone();
-                        controls = controls.child(
-                            el().child(text(label).font(type_::LABEL).color(p.green))
-                                .on_press(move |s: &mut State| open_file(s, target.clone())),
-                        );
-                    }
+                    // ThreadItems.tsx:462-466: a block named by a path is drawn as any named block is, the path its
+                    // label in the corner and nothing more (Colin's ask 41, 6 Dec).
                     col()
                         .w_full()
                         .gap(4.0)
@@ -1817,6 +1812,10 @@ mod settled_text_tests;
 #[cfg(test)]
 #[path = "reply_copy_tests.rs"]
 mod reply_copy_tests;
+
+#[cfg(test)]
+#[path = "code_path_header_tests.rs"]
+mod code_path_header_tests;
 
 #[cfg(test)]
 #[path = "reply_file_rows_tests.rs"]
