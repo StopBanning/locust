@@ -138,3 +138,16 @@ fn the_policy_list_hangs_its_markers_and_sets_its_name_in_settings_heading_type(
         }
     }
 }
+
+#[test]
+fn every_known_setting_is_listed_in_electrons_parser_order_whatever_the_file_order() {
+    // case: main/organization-policy.ts:75–81: the parser rebuilds the policy in a fixed order, and
+    // organizationPolicy.tsx:30 lists its entries in that order.
+    let rt = general(policy(json!({"version": 1, "accounts": true, "browser": false, "terminal": true, "cloud": false,
+        "chatApps": false, "phone": true, "otherApps": false, "monthlyLimitUsd": 12.5, "highestMode": "plan",
+        "allowedModels": {"codex": ["*"]}, "allowedAgents": ["codex"]})), true, FontSmoothing::Off, 1215.0);
+    let order = ["allowedAgents", "allowedModels", "highestMode", "monthlyLimitUsd", "otherApps", "phone", "chatApps",
+        "cloud", "terminal", "browser", "accounts"];
+    let tops: Vec<f32> = order.iter().map(|key| find(&rt, &format!("org-policy-setting-{key}")).rect[1]).collect();
+    assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "rows out of Electron's order: {tops:?}");
+}
