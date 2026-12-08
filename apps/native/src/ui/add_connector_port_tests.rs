@@ -208,3 +208,160 @@ fn connector_fields_clip_pasted_input_at_electrons_utf16_limits() {
         assert_eq!(text.encode_utf16().count(), cap);
     }
 }
+
+// case: AddConnector.tsx:132,252 and shell.css:25730–25736, the action notes use the Settings note face and ink.
+#[test]
+fn connector_inline_notes_match_the_settings_note() {
+    let (_, mut rt, _) = mounted(false, None);
+    rt.update(|s, _| s.connectors.add.installed = Some(vec![]));
+    rt.frame(0.0);
+    let tokens = crate::look::tokens(true);
+    let assert_note = |els: &[ElementInfo], key| {
+        let note = keyed(els, key);
+        assert_eq!(note.text_color, Some(tokens.color("text-secondary")));
+        let px = CSS.rsplit_once(".lc-settings__pane .lc-settings__note {").unwrap().1.split_once('}').unwrap().0;
+        assert!(px.contains("font-size: 12px;\n  line-height: 1.42;"));
+        assert!(note.rect[3] >= 12.0 && note.rect[3] <= 12.0 * 1.42 + 0.5, "{note:?}");
+    };
+    assert_note(&rt.elements(), "add-connector-none");
+    let (_, rt, _) = mounted(false, Some(result("rea")));
+    assert_note(&rt.elements(), "add-connector-after-note");
+}
+
+// case: AddConnector.tsx:239–245, shell.css:7790–7794,13254–13259,26171–26174: the shared status seats its dot,
+// and a receipt's explanatory words begin a separate line under the agent.
+#[test]
+fn the_added_connector_receipt_draws_the_health_status_grid() {
+    let mut s = State::default();
+    s.connectors.add.results = Some(result("rea"));
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let mut rt = Runtime::with_text(s, |s, _| section(s, &Palette::new(true)),
+        (720.0, 800.0), Env::new(true, 1.0), fonts);
+    rt.frame(0.0);
+    let tree = rt.elements();
+    let status = keyed(&tree, "add-connector-claude-state-word");
+    let dot = keyed(&tree, "add-connector-claude-dot");
+    let who = keyed(&tree, "add-connector-who-claude");
+    let detail = keyed(&tree, "add-connector-detail-claude");
+    assert_eq!(status.text.as_deref(), Some("Had one"));
+    assert_eq!(dot.fill, crate::look::tokens(true).color("text-muted"));
+    close(dot.rect[1] + 3.0, status.rect[1] + status.rect[3] * 0.55);
+    close(who.rect[0], detail.rect[0]);
+    let first_track = keyed(&tree, "add-connector-receipt-head-claude");
+    close(first_track.rect[1] + first_track.rect[3] + 2.0, detail.rect[1]);
+    // Both are in the first grid track vertically, not centered against the taller two-line receipt.
+    assert!((status.rect[1] - who.rect[1]).abs() < 4.0, "{status:?}\n{who:?}");
+}
+
+// case: AddConnector.tsx:160–167,194–203,210–220: the real mode, agent and Cancel presses change only the form.
+#[test]
+fn the_inline_connector_choices_and_cancel_press_never_call_the_agent() {
+    let (fake, mut rt, _) = mounted(true, None);
+    press(&mut rt, "add-connector-url");
+    rt.frame(0.016);
+    assert_eq!(rt.state.connectors.add.kind, Kind::Url);
+    let tree = rt.elements();
+    assert_eq!(keyed(&tree, "add-connector-value").label.as_deref(), Some("Address"));
+    press(&mut rt, "add-connector-agent-claude");
+    rt.frame(0.016);
+    assert!(!rt.state.connectors.add.left.iter().any(|agent| agent == "claude"));
+    press(&mut rt, "add-connector-cancel");
+    rt.frame(0.016);
+    assert!(!rt.state.connectors.add.open);
+    assert!(rt.find("add-connector-start").is_some());
+    assert!(fake.0.lock().unwrap().is_empty());
+}
+
+// case: shell.css:3614–3634,8524–8548; only an unselected segment or agent takes the hover wash.
+#[test]
+fn connector_choice_hover_moves_only_the_unpicked_control_then_goes_idle() {
+    let (_, mut rt, _) = mounted(true, None);
+    let key = "add-connector-agent-claude";
+    let (x, y) = rt.find(key).unwrap();
+    rt.pointer_move(x, y);
+    assert!(rt.frame(0.04));
+    let phases = [0, 1, 2].map(|_| {
+        let hover = keyed(&rt.elements(), key).hover;
+        rt.frame(0.04);
+        hover
+    });
+    assert!(phases.into_iter().any(|hover| 0.0 < hover && hover < 1.0), "hover phases {phases:?}");
+    for _ in 0..2 { rt.frame(0.04); }
+    assert_eq!(keyed(&rt.elements(), key).hover, 1.0);
+    assert!(!rt.frame(0.04), "the hover is at rest");
+    let key_on = "add-connector-agent-codex";
+    let (x, y) = rt.find(key_on).unwrap();
+    rt.pointer_move(x, y);
+    assert!(rt.frame(0.04));
+    for _ in 0..5 { rt.frame(0.04); }
+    assert_eq!(keyed(&rt.elements(), key).hover, 0.0);
+    assert_eq!(keyed(&rt.elements(), key_on).fill, crate::look::tokens(true).color("lime-tint"));
+    assert!(!rt.frame(0.04), "nothing keeps asking for frames");
+}
+
+#[test]
+#[ignore = "optional review proof; run alone with LOCUST_CONNECTOR_FORM_SNAP"]
+fn capture_add_connector_and_its_receipt_for_review() {
+    let Ok(path) = std::env::var("LOCUST_CONNECTOR_FORM_SNAP") else { return };
+    let theme = std::env::var("LOCUST_CONNECTOR_FORM_THEME").unwrap_or_else(|_| "dark".into());
+    let mut s = State::default();
+    if std::env::var_os("LOCUST_CONNECTOR_RECEIPT").is_some() {
+        added_scene(&mut s);
+    } else {
+        scene(&mut s);
+    }
+    let spec = rune::tooling::AppSpec { fonts: crate::look::FONTS, families: crate::look::FAMILIES,
+        ..rune::tooling::AppSpec::new("Connector form", (720.0, 800.0), State::default, |s, cx| {
+            let p = Palette::new(cx.system_dark());
+            col().w_full().h_full().fill(p.bg).child(section(s, &p))
+        })
+    };
+    let tree = Path::new(&path).with_extension("json");
+    let args = ["--snap", &path, "--tree", tree.to_str().unwrap(), "--scale", "1", "--theme", &theme];
+    let app = rune::App::new(spec).init(move || s).srgb_blend(true)
+        .font_smoothing(crate::look::type_::SMOOTHING);
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
+}
+
+// case: shell.css:686–698 and 8550–8554, the right-aligned Cancel button counts its edge outside the 12px inset.
+#[test]
+fn the_connector_cancel_button_keeps_both_borders_outside_its_content_inset() {
+    let (_, rt, _) = mounted(true, None);
+    let tree = rt.elements();
+    let button = keyed(&tree, "add-connector-cancel");
+    let words = tree.iter().find(|e| e.text.as_deref() == Some("Cancel")).expect("visible Cancel words");
+    assert!(CSS.contains("padding: 0 var(--lc-space-5);\n  display: inline-flex;"));
+    let token = crate::look::tokens(true);
+    let inset = token.px("space-5") + 1.0;
+    let leading = words.rect[0] - button.rect[0];
+    let trailing = button.rect[0] + button.rect[2] - words.rect[0] - words.rect[2];
+    assert!((leading - inset).abs() < 0.1 && (trailing - inset).abs() < 0.1, "{leading}/{trailing}, CSS {inset}");
+}
+
+// case: AddConnector.tsx:144–154,169–179 and shell.css:10821–10829; these are centered single-line inputs.
+#[test]
+fn connector_name_and_address_center_the_editable_line_in_the_input() {
+    for dark in [true, false] {
+        for smoothing in [rune::FontSmoothing::On, rune::FontSmoothing::Off] {
+            let mut s = State::default();
+            s.connectors.add.open = true;
+            s.connectors.add.installed = Some(vec!["codex".into()]);
+            let mut fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+            fonts.set_font_smoothing(smoothing);
+            let mut rt = Runtime::with_text(s, |s, cx| section(s, &Palette::new(cx.system_dark())),
+                (720.0, 800.0), Env::new(dark, 1.0), fonts);
+            rt.frame(0.0);
+            for key in ["add-connector-name", "add-connector-value"] {
+                press(&mut rt, key);
+                rt.paste("example");
+                rt.frame(0.016);
+                let tree = rt.elements();
+                let entry = keyed(&tree, key);
+                let [_, y, _, height] = entry.rect;
+                let [_, caret_y, _, caret_height] = entry.caret.expect("the field takes focus");
+                assert_eq!(height, 34.0);
+                assert!((caret_y + caret_height * 0.5 - (y + height * 0.5)).abs() < 2.0, "{entry:?}");
+            }
+        }
+    }
+}

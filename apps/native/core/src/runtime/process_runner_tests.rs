@@ -160,6 +160,20 @@ fn bounds_captured_stderr_and_reports_truncation() {
     assert_eq!(process(&events)["stderrTruncated"], true);
 }
 
+// The run's terminal event carries the last stderr words even when they reach the pipe after the process itself has
+// exited (CI, 8 Dec: the Mac read "" here once). A grandchild keeps the pipe open and writes 0.3s later; the drain is
+// waited for, at most 2s, before the run settles.
+#[test]
+fn stderr_written_just_after_the_exit_still_reaches_the_terminal_event() {
+    let mut runtime = started(
+        "import subprocess, sys\nsubprocess.Popen([sys.executable, '-c', 'import sys, time; time.sleep(0.3); sys.stderr.write(\"late words\")'], stdout=subprocess.DEVNULL, stdin=subprocess.DEVNULL)\nsys.exit(2)",
+        Limits::default(),
+    );
+    let events = run_out(&mut runtime);
+    assert_eq!(process(&events)["exitCode"], 2);
+    assert_eq!(process(&events)["stderr"], "late words");
+}
+
 #[test]
 fn redacts_the_prompt_from_captured_stderr() {
     // case: redacts the prompt from captured stderr

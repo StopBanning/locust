@@ -218,6 +218,9 @@ pub struct Normalizer {
     goal_known: bool,
     /// The first thread-scoped goal notice on a resume or fork is a snapshot, not a mutation.
     goal_snapshot_pending: bool,
+    /// This turn's plan item came whole (a Plan turn in Codex's own plan collaboration mode): the thread going idle
+    /// after it ends the turn, since Codex 0.174.0 sends no `turn/completed` then (round 34 piece 0).
+    planned: bool,
 }
 
 /// app-server-events.ts APP_SERVER_COMPACTED: the conversation outgrew the context inside a turn.
@@ -406,9 +409,12 @@ impl Normalizer {
                 self.thread = self.thread.clone().or(from);
                 self.turn = p["turn"]["id"].as_str().map(str::to_owned);
                 self.own_started = true;
+                self.planned = false;
                 self.event("run.started",json!({"runtimeThreadId":self.thread.clone().unwrap_or_default(),"evidence":evidence}))
             }
-            "item/agentMessage/delta" => {
+            // A plan item's text streams as the reply does: in Codex's plan collaboration mode the plan is the answer, as
+            // Electron's Plan turn answers with its plan as the agent message (codex-mission.ts:2991, PLAN FIRST).
+            "item/agentMessage/delta" | "item/plan/delta" => {
                 if p["delta"].as_str().is_none() || s(p, "itemId").is_empty() {
                     return vec![];
                 }
@@ -429,9 +435,15 @@ impl Normalizer {
                 if kind == "userMessage" {
                     self.asked = true;
                 }
+                if kind == "plan" {
+                    if !done {
+                        return vec![];
+                    }
+                    self.planned = true;
+                    return vec![self.event("message.delta",json!({"itemId":id,"operation":"replace","text":text(s(i,"text"),131072),"final":true,"evidence":evidence}))];
+                }
                 if [
                     "userMessage",
-                    "plan",
                     "enteredReviewMode",
                     "exitedReviewMode",
                 ]
@@ -557,6 +569,12 @@ impl Normalizer {
                         payload,
                     )
                 }
+            }
+            // Codex 0.174.0, after a plan item: tokenUsage, rateLimits, then `thread/status/changed` idle and no
+            // `turn/completed` (the Locust chat's recording, 7 Dec). The idle thread ends the turn as its completion would.
+            "thread/status/changed" if self.planned && self.own_started && p["status"]["type"] == "idle" => {
+                let turn = json!({"id": self.turn.clone().unwrap_or_default(), "status": "completed"});
+                return self.accept("turn/completed", &json!({"threadId": self.thread, "turn": turn}));
             }
             "turn/plan/updated" => {
                 // Whitelist plan entries; do not persist arbitrary nested provider data.

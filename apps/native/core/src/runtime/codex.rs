@@ -1127,6 +1127,10 @@ mod codex_stand_in;
 mod codex_plan_mode_tests;
 
 #[cfg(all(test, unix))]
+#[path = "codex_plan_item_tests.rs"]
+mod codex_plan_item_tests;
+
+#[cfg(all(test, unix))]
 #[path = "codex_app_server_run_case_tests.rs"]
 mod codex_app_server_run_case_tests;
 

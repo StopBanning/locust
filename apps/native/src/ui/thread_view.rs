@@ -1079,7 +1079,9 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .or(teammate.runtime.as_deref())
             .unwrap_or("codex");
         let mode_now = target.mode(s, mode_runtime);
-        let mode_word = locust_core::mode_facts::fact(&mode_now).chip;
+        // Your own agent's chip says the mode it was set to from its own (Composer.tsx:2624 says the mode in force).
+        let own_mode = own_mode_chosen(mode_runtime);
+        let mode_word = own_mode.as_deref().unwrap_or(locust_core::mode_facts::fact(&mode_now).chip);
         let has_connectors = s.connectors.connectors.as_ref().is_some_and(|c| !c.is_empty());
         let mode_tip = locust_core::mode_facts::connectors_note(mode_runtime, &mode_now, has_connectors)
             .unwrap_or_else(|| "Permission mode".to_owned());
@@ -1099,7 +1101,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .expanded(s.mode_menu)
             .on_hover_change(|s: &mut State, over, _| s.mode_chip_hover = over)
             .role("button")
-            .label(format!("Mode: {}", locust_core::mode_facts::fact(&mode_now).name))
+            .label(format!("Mode: {}", own_mode.as_deref().unwrap_or(locust_core::mode_facts::fact(&mode_now).name)))
             .on_press(|s: &mut State| {
                 s.mode_menu = !s.mode_menu;
                 s.reference_menu = false;
@@ -1657,6 +1659,10 @@ mod run_folder_tests;
 mod status_case_tests;
 
 #[cfg(test)]
+#[path = "own_agent_mode_menu_tests.rs"]
+mod own_agent_mode_menu_tests;
+
+#[cfg(test)]
 mod picker_tests {
     use super::*;
 
@@ -1794,6 +1800,22 @@ pub(crate) fn menu_item(l: &crate::look::controls::Look, key: &str, name: &str, 
 fn mode_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate, current: &str) -> El {
     let runtime = mode_menu_runtime(s, teammate);
     let mut menu = menu_card(l, "mode-menu", MENU_W, "mode-chip").label("Permission mode");
+    // Your own agent's modes in its own words, in place of Locust's five, once it has offered some at a session
+    // (session/new `modes.availableModes`); the pick is set with session/set_mode at its next turn (row 50).
+    let own = locust_core::mode_facts::own_agent_modes(&runtime);
+    if !own.is_empty() {
+        let chosen = locust_core::runtime::acp_modes::chosen_for(&runtime);
+        for mode in own {
+            let said = mode.description.clone().unwrap_or_default();
+            let desc = (!said.is_empty()).then(|| (said.as_str(), l.c("text-muted")));
+            let id = mode.id.clone();
+            let item = menu_item(l, &format!("mode-own-{}", mode.id), &mode.label, desc, chosen.as_deref() == Some(mode.id.as_str()), true)
+                .role("menuitemradio")
+                .on_press(move |s: &mut State| choose_own_mode(s, &id));
+            menu = menu.child(item);
+        }
+        return menu;
+    }
     let policy = locust_core::org_policy::current();
     for fact in locust_core::mode_facts::MODE_FACTS {
         if !locust_core::org_policy::mode_allowed(Some(&policy), fact.mode) {
@@ -1831,6 +1853,19 @@ fn choose_mode(s: &mut State, mode: &str) {
     s.mode_menu = false;
 }
 
+/// One of your own agent's modes chosen in the menu, by a press or by its digit: kept for its next turn, which sets it
+/// with session/set_mode (core native.rs `with_agent_mode`). Locust's own mode for the run is left as it was.
+fn choose_own_mode(s: &mut State, id: &str) {
+    locust_core::runtime::acp_modes::choose_for("acp", Some(id));
+    s.mode_menu = false;
+}
+
+/// The name of the mode your own agent was set to from the menu, while it still offers it: what the chip says.
+fn own_mode_chosen(runtime: &str) -> Option<String> {
+    let chosen = locust_core::runtime::acp_modes::chosen_for(runtime)?;
+    locust_core::mode_facts::own_agent_modes(runtime).into_iter().find(|mode| mode.id == chosen).map(|mode| mode.label)
+}
+
 /// 1-9 in the open mode menu (Composer.tsx over `menuRowFromDigit`): the nth row that can be chosen, counting from the
 /// top, as the menu draws them. The window only hears a digit no text field took, so the message box keeps its own.
 pub(super) fn mode_menu_digit(s: &mut State, event: &KeyEvent) -> bool {
@@ -1843,6 +1878,13 @@ pub(super) fn mode_menu_digit(s: &mut State, event: &KeyEvent) -> bool {
     let Some(nth) = menu_row_from_digit(typed, held, false) else { return false };
     let Some(teammate) = composer_target(s).map(|target| target.teammate) else { return false };
     let runtime = mode_menu_runtime(s, teammate);
+    let own = locust_core::mode_facts::own_agent_modes(&runtime);
+    if !own.is_empty() {
+        let Some(mode) = own.get(nth) else { return false };
+        let id = mode.id.clone();
+        choose_own_mode(s, &id);
+        return true;
+    }
     let policy = locust_core::org_policy::current();
     let Some(mode) = locust_core::mode_facts::MODE_FACTS
         .iter()
