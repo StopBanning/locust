@@ -81,12 +81,28 @@ pub(super) fn caps(keys: &str, mac: bool, at: String, p: &Palette) -> El {
     line
 }
 
+// Icon.tsx:92 draws these two strokes; shell.css:10769–10774 thickens just
+// the dialog's close glyph to 2. Keep the standard X at 1.7 elsewhere.
+static SHEET_CLOSE: rune::Icon = rune::Icon {
+    name: "keyboard-sheet-close",
+    view: 24.0,
+    body: r#"<path d="m7 7 10 10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M17 7 7 17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+fn heading_style(l: &crate::look::controls::Look) -> rune::TextStyle {
+    // shell.css:10729–10735: the dialog title is 15/600 and tracks -0.01em.
+    let size = type_::DIALOG_FRAME_TITLE_PX;
+    rune::TextStyle { size, weight: 600.0, ..l.ty.body }.lh(size * type_::LEADING).tracking(-0.01 * size)
+}
+
 /// The sheet with `platform`'s keys (KeyboardSheet's `platform`): a Mac says Cmd and Option, in its own marks.
 pub(super) fn view_on(s: &State, p: &Palette, platform: &str) -> El {
-    use crate::look::{controls::{Look, glyph}, icons};
+    use crate::look::controls::{Look, glyph};
 
     let l = Look::new(p.dark);
     let generation = s.keyboard_sheet.generation;
+    // shell.css:10753–10783 and tokens.css:600. Hover changes the ground and X ink on the same ease.
+    let hover = rune::Curve::tween(crate::look::motion::CONTROL_HOVER_SECONDS, rune::Easing::EASE);
     // KeyboardSheet.tsx:28–33. shell.css:10719–10783.
     let header = row()
         .key("keyboard-head")
@@ -94,24 +110,26 @@ pub(super) fn view_on(s: &State, p: &Palette, platform: &str) -> El {
         .h(56.0)
         .pl(20.0)
         .pr(12.0)
+        .py(12.0)
         .gap(10.0)
         .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
+        .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout()
         .child(text(SHEET_TITLE.to_owned()).key("keyboard-title")
-            .font(type_::HEADING_1.lh(15.0 * type_::LEADING).tracking(-0.15)).color(l.c("text-name")))
+            .font(heading_style(&l)).color(l.c("text-name")))
         .child(rune::spacer())
         .child(el()
             .key("keyboard-close")
             .role("button")
             .label("Close shortcuts")
             .focusable(true)
+            .focus_ring(2.0, 2.0, l.c("focus-ring"))
             .size(28.0, 28.0)
             .radius(l.t.px("radius-button"))
             .hover_group()
-            .hover(l.c("hover-surface-strong"))
+            .hover(l.c("hover-surface-strong")).hover_motion(hover, hover)
             .press(l.c("lime-tint-strong"))
             .center()
-            .child(glyph(&l, &icons::CLOSE, 14.0, Some(l.c("text-muted"))).key("keyboard-close-icon").group_color(l.c("text-primary")))
+            .child(glyph(&l, &SHEET_CLOSE, 14.0, Some(l.c("text-muted"))).key("keyboard-close-icon").group_color(l.c("text-primary")))
             .on_press(move |s: &mut State| close(s, generation)));
 
     // .lc-dialog__body, .lc-shortcuts__body and group rules (shell.css:10785–10794, 25164–25173).
@@ -191,6 +209,86 @@ pub(super) fn light_scene(s: &mut State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use rune::{ElementInfo, Env, FontSmoothing, Runtime};
+
+    fn sheet(dark: bool, smoothing: FontSmoothing) -> Runtime<State> {
+        let mut s = State::default();
+        open(&mut s);
+        let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+        let mut fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+        fonts.set_font_smoothing(smoothing);
+        let mut rt = Runtime::with_text(s, |s, cx| view_on(s, &Palette::new(cx.system_dark()), "win32"),
+            (820.0, 1080.0), Env::new(dark, 1.0), fonts);
+        rt.frame(0.0);
+        rt
+    }
+
+    fn part(rt: &Runtime<State>, key: &str) -> ElementInfo {
+        rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("the sheet should mount {key}"))
+    }
+
+    fn near(measured: f32, expected: f32) {
+        assert!((measured - expected).abs() < 0.15, "{measured} points, expected {expected}");
+    }
+
+    #[test]
+    fn the_shortcuts_header_uses_the_dialog_title_edge_and_close_icon() {
+        // case: KeyboardSheet.tsx:28–32, Icon.tsx:92, shell.css:10719–10735,10753–10774 — the 56px title band and its ×.
+        for dark in [true, false] {
+            for smoothing in [FontSmoothing::On, FontSmoothing::Off] {
+                let rt = sheet(dark, smoothing);
+                let l = crate::look::controls::Look::new(dark);
+                let header = part(&rt, "keyboard-head");
+                let title = part(&rt, "keyboard-title");
+                let close = part(&rt, "keyboard-close");
+                let cross = part(&rt, "keyboard-close-icon");
+                assert_eq!((heading_style(&l).size, heading_style(&l).weight), (15.0, 600.0));
+                assert!((heading_style(&l).tracking + 0.15).abs() < 0.0001);
+                assert_eq!(title.text.as_deref(), Some("Keyboard shortcuts"));
+                assert_eq!(title.text_color, Some(l.c("text-name")));
+                near(title.rect[3], 15.0 * 1.55);
+                near(header.rect[3], 56.0);
+                near(title.rect[0] - header.rect[0], 20.0);
+                // CSS's bottom border consumes one point of the inner height.
+                near(close.rect[1] + close.rect[3] / 2.0 - header.rect[1], (56.0 - 1.0) / 2.0);
+                near(header.rect[0] + header.rect[2] - close.rect[0] - close.rect[2], 12.0);
+                near(close.rect[2], 28.0);
+                near(cross.rect[2], 14.0);
+                assert_eq!(close.label.as_deref(), Some("Close shortcuts"));
+                assert!(close.focusable);
+            }
+        }
+        assert_eq!(SHEET_CLOSE.body.matches(r#"stroke-width="2""#).count(), 2, "CSS thickens both paths of this ×");
+    }
+
+    #[test]
+    fn the_close_button_shows_an_intermediate_hover_then_stops_drawing() {
+        // case: shell.css:10753–10782 and tokens.css:600 — hover transitions ground and ink, not an endless animation.
+        let key = "keyboard-close";
+        for dark in [true, false] {
+            for smoothing in [FontSmoothing::On, FontSmoothing::Off] {
+                let mut rt = sheet(dark, smoothing);
+                let l = crate::look::controls::Look::new(dark);
+                let (x, y) = rt.find(key).unwrap();
+                assert_eq!(rt.painted_fill(key), Some(rune::Color::TRANSPARENT));
+                rt.pointer_move(x, y);
+                rt.frame(0.0);
+                rt.frame(f64::from(crate::look::motion::CONTROL_HOVER_SECONDS) / 2.0);
+                let halfway = part(&rt, key).hover;
+                assert!(halfway > 0.0 && halfway < 1.0, "close hover should ease, got {halfway}");
+                for _ in 0..20 { rt.frame(0.02); }
+                assert_eq!(part(&rt, key).hover, 1.0);
+                assert_eq!(rt.painted_fill(key), Some(l.c("hover-surface-strong")));
+                assert!(!rt.frame(0.02), "no work is requested while holding the finished hover");
+                rt.pointer_move(2.0, 2.0);
+                for _ in 0..20 { rt.frame(0.02); }
+                assert_eq!(rt.painted_fill(key), Some(rune::Color::TRANSPARENT));
+                assert!(!rt.frame(0.02), "no work is requested after leaving the close button");
+            }
+        }
+    }
 
     #[test]
     fn sheet_lists_electron_groups() {

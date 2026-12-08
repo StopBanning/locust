@@ -3907,7 +3907,7 @@ pub(super) fn kept_tune_offer(
         .route
         .instructions
         .clone()
-        .filter(|words| kept_name != "Current" && words.trim() != own_instructions.trim());
+        .filter(|words| kept_name != "Current" && words.as_str() != own_instructions);
     let instructions = combined.map(str::to_owned).or(kept_words);
     let use_instructions_label = instructions.as_ref().map(|_| {
         if combined.is_some() {
@@ -4354,7 +4354,7 @@ fn render_kept_tune_strip(s: &State, cmp: &Compare, _p: &Palette, l: &crate::loo
         .border_layout();
 
     if now.state.applied {
-        strip = strip.child(tune_say(l, "tune-applied", "These instructions take effect from the next turn. You can edit them in Edit teammate.".into(), true));
+        strip = strip.child(tune_say(l, "tune-applied", "These instructions take effect from the next turn. You can edit them in Edit teammate.".into(), true).flex_basis(320.0));
     }
     if now.offer_instructions() {
         let words = now.offer.instructions.clone().unwrap_or_default();
@@ -4362,7 +4362,7 @@ fn render_kept_tune_strip(s: &State, cmp: &Compare, _p: &Palette, l: &crate::loo
             (Some((_, note)), Some((kept, other))) => format!("Combined {kept} with {other}: {note}"),
             _ => format!("The setup you kept uses different instructions from {name}’s own."),
         };
-        strip = strip.child(tune_say(l, "tune-offer-say", say, false));
+        strip = strip.child(tune_say(l, "tune-offer-say", say, false).flex_basis(320.0));
         let use_label = now.offer.use_instructions_label.clone().unwrap_or_default();
         let (drawn_key, drawn_words, drawn_own) = (key.clone(), words.clone(), now.own_instructions.clone());
         let use_cid = cid.clone();
@@ -4390,7 +4390,7 @@ fn render_kept_tune_strip(s: &State, cmp: &Compare, _p: &Palette, l: &crate::loo
                 kept_offer_mut(s, &not_key).dismissed = true;
             }
         });
-        strip = strip.child(row().key("tune-actions").gap(t.px("space-2")).child(use_btn).child(not_now));
+        strip = strip.child(row().key("tune-actions").shrink_weight(0.0).gap(t.px("space-2")).child(use_btn).child(not_now));
         let shown = if words.is_empty() { "No standing instructions.".to_owned() } else { words };
         let review_key = key.clone();
         strip = strip.child(tune_review(l, "tune-review", "Review the instructions", now.state.review_open, shown, move |s: &mut State| {
@@ -4399,7 +4399,7 @@ fn render_kept_tune_strip(s: &State, cmp: &Compare, _p: &Palette, l: &crate::loo
         }));
     }
     if now.state.skill_applied {
-        strip = strip.child(tune_say(l, "tune-skill-applied", format!("{name} has this skill from the next turn. You can remove it in Edit teammate."), true));
+        strip = strip.child(tune_say(l, "tune-skill-applied", format!("{name} has this skill from the next turn. You can remove it in Edit teammate."), true).flex_basis(320.0));
     }
     if now.offer_skill()
         && let Some((setup, skill, from_kept)) = now.offer.skill.clone()
@@ -4412,7 +4412,7 @@ fn render_kept_tune_strip(s: &State, cmp: &Compare, _p: &Palette, l: &crate::loo
         if now.offer.skill_replaces {
             say.push_str(&format!(" It replaces the skill of that name {name} has."));
         }
-        strip = strip.child(tune_say(l, "tune-skill-say", say, false));
+        strip = strip.child(tune_say(l, "tune-skill-say", say, false).flex_basis(320.0));
         let (drawn_key, drawn_skill, skill_cid) = (key.clone(), skill.clone(), cid.clone());
         let use_skill = tune_ghost(l, "tune-use-skill", &format!("Use this skill for {name}"), false).on_press(move |s: &mut State| {
             let Some(now) = kept_strip_of(s, &skill_cid) else { return };
@@ -4433,7 +4433,7 @@ fn render_kept_tune_strip(s: &State, cmp: &Compare, _p: &Palette, l: &crate::loo
                 kept_offer_mut(s, &not_key).skill_dismissed = true;
             }
         });
-        strip = strip.child(row().key("tune-skill-actions").gap(t.px("space-2")).child(use_skill).child(not_now));
+        strip = strip.child(row().key("tune-skill-actions").shrink_weight(0.0).gap(t.px("space-2")).child(use_skill).child(not_now));
         let review_key = key.clone();
         strip = strip.child(tune_review(
             l,
@@ -4466,7 +4466,7 @@ fn render_kept_tune_strip(s: &State, cmp: &Compare, _p: &Palette, l: &crate::loo
             start_tune_combine(s, &cmp);
         })
     });
-    let cost = || text(now.offer.note_cost.clone()).key("tune-cost").font(l.ty.body).color(l.c("text-muted")).w(280.0).grow(1.0).shrink().wrap();
+    let cost = || text(now.offer.note_cost.clone()).key("tune-cost").font(l.ty.body).color(l.c("text-muted")).grow(1.0).shrink().flex_basis(280.0).min_w(0.0).wrap();
     let combine_said = now.combine_message.clone().map(|words| tune_note_said(l, "tune-combine-message", words));
     if let Some(lesson) = now.lesson.clone() {
         let (remove_cid, lesson_id) = (cid.clone(), lesson.lesson_id.clone());
@@ -4494,7 +4494,7 @@ fn render_kept_tune_strip(s: &State, cmp: &Compare, _p: &Palette, l: &crate::loo
         strip = strip.child(
             tune_line(l, "tune-lesson")
                 .role("status")
-                .child(text(line).key("tune-saved-lesson").font(l.ty.control).color(l.c("text-primary")).w(280.0).grow(1.0).shrink().wrap_anywhere())
+                .child(text(line).key("tune-saved-lesson").font(l.ty.control).color(l.c("text-primary")).grow(1.0).shrink().flex_basis(280.0).min_w(0.0).wrap_anywhere())
                 .child(remove),
         );
         if let Some(combine) = combine_btn {
@@ -4622,6 +4622,133 @@ mod tests {
             settled: false,
             point_drafts: vec![],
         }
+    }
+
+    // case: shared/tune.ts:218–222, KeptInstructions.tsx:78–80. The actual offer compares the
+    // recorded and saved instructions verbatim, not a cleaned-up version of both strings.
+    #[test]
+    fn the_kept_offer_compares_saved_instructions_verbatim() {
+        let cmp = sample_tune_compare(CompareSlotId::B, None, None);
+        let same = kept_tune_offer(&cmp, "Wren", Some("claude"), "Check tests first.", None, &[]).unwrap();
+        assert!(same.instructions.is_none(), "exactly matching words do not solicit another write");
+        let different = kept_tune_offer(&cmp, "Wren", Some("claude"), "Check tests first. ", None, &[]).unwrap();
+        assert_eq!(different.instructions.as_deref(), Some("Check tests first."), "a difference in the saved words still offers the kept text");
+    }
+
+    pub(super) fn job97_kept_fixture() -> (std::path::PathBuf, State) {
+        let root = std::env::temp_dir().join(format!("kept-instructions-proof-{}", locust_core::invariants::unique_nanos()));
+        let store = locust_core::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        store.save_json("teammates.json", &serde_json::json!({
+            "schemaVersion": 1,
+            "teammates": [{"teammateId": "tm_1", "name": "Wren", "role": "Code", "instructions": "Be concise.",
+                "route": {"runtime": "claude", "model": "claude-sonnet-4", "mode": "ask"}}],
+            "missionOwners": {}, "settings": {}
+        })).unwrap();
+        let cmp = sample_tune_compare(CompareSlotId::B, None, None);
+        let mut s = State::default();
+        s.data = Some(store);
+        crate::pages::show(&mut s, crate::pages::Page::Compare);
+        s.compare.active_id = Some(cmp.compare_id.clone());
+        s.compare.compares.push(cmp);
+        (root, s)
+    }
+
+    fn kept_window(s: State, dark: bool, smoothing: rune::FontSmoothing, width: f32) -> rune::Runtime<State> {
+        let _families = rune::text::with_families("Figtree", "Geist Mono");
+        let mut fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+        fonts.set_font_smoothing(smoothing);
+        let mut rt = rune::Runtime::with_text(s, |s, cx| {
+            let p = Palette::new(cx.system_dark());
+            col().w_full().child(render_kept_tune_strip(s, &s.compare.compares[0], &p,
+                &crate::look::controls::Look::new(p.dark)))
+        }, (width, 480.0), rune::Env::new(dark, 1.0), fonts);
+        rt.frame(0.0);
+        rt
+    }
+
+    fn kept_node(rt: &rune::Runtime<State>, key: &str) -> rune::ElementInfo {
+        rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("the kept strip draws {key}"))
+    }
+
+    fn kept_press(rt: &mut rune::Runtime<State>, key: &str) {
+        let [x, y, w, h] = kept_node(rt, key).rect;
+        rt.pointer_down(x + w / 2.0, y + h / 2.0);
+        rt.pointer_up(x + w / 2.0, y + h / 2.0);
+        rt.frame(0.016);
+    }
+
+    // case: shell.css:25062–25064,25069–25070. Buttons remain a pair and their
+    // labelled cost text wraps as needed without overflowing the strip.
+    #[test]
+    fn the_offer_pair_and_its_cost_wrap_inside_a_narrow_strip() {
+        for smooth in [rune::FontSmoothing::On, rune::FontSmoothing::Off] {
+            let (wide_root, wide_state) = job97_kept_fixture();
+            let wide = kept_window(wide_state, true, smooth, 960.0);
+            let wide_say = kept_node(&wide, "tune-offer-say");
+            let wide_use = kept_node(&wide, "tune-use-instructions");
+            let wide_not_now = kept_node(&wide, "tune-not-now");
+            assert_eq!(wide_use.rect[1], wide_not_now.rect[1], "the two choices sit on one line");
+            assert!(wide_use.rect[1] < wide_say.rect[1] + wide_say.rect[3],
+                "at 960pt the offer does not reserve the entire line and push both actions below it");
+            assert!(wide_say.rect[2] >= 320.0, "at 960pt the lead gets at least its CSS flex basis");
+            let _ = std::fs::remove_dir_all(wide_root);
+
+            let (root, s) = job97_kept_fixture();
+            let rt = kept_window(s, true, smooth, 460.0);
+            let strip = kept_node(&rt, "compare-kept-tune");
+            let say = kept_node(&rt, "tune-offer-say");
+            let use_it = kept_node(&rt, "tune-use-instructions");
+            let not_now = kept_node(&rt, "tune-not-now");
+            let cost = kept_node(&rt, "tune-cost");
+            let note = kept_node(&rt, "tune-note-lesson");
+            assert_eq!(use_it.rect[1], not_now.rect[1], "the two choices sit on one line");
+            assert!(use_it.rect[1] > say.rect[1], "a full sentence comes before the wrapped action row");
+            let right = strip.rect[0] + strip.rect[2];
+            for item in [use_it, not_now, cost, note] {
+                assert!(item.rect[0] + item.rect[2] <= right, "{:?} fits the strip", item.key);
+            }
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+
+    // case: shell.css:25155–25157 — the offer's words start at 320px (`flex: 1 1 320px`), so in a 460pt strip the
+    // two choices cannot fit beside them and wrap onto a line of their own, below the words.
+    #[test]
+    fn in_a_460_strip_the_choices_wrap_below_the_offers_320px_start() {
+        let (root, s) = job97_kept_fixture();
+        let rt = kept_window(s, true, rune::FontSmoothing::Off, 460.0);
+        let say = kept_node(&rt, "tune-offer-say");
+        let use_it = kept_node(&rt, "tune-use-instructions");
+        let _ = std::fs::remove_dir_all(root);
+        assert!(use_it.rect[1] >= say.rect[1] + say.rect[3] - 0.01,
+            "the choices sit below the words, not beside them: words {:?}, Use {:?}", say.rect, use_it.rect);
+    }
+
+    // case: KeptInstructions.tsx:174–183,314–318. Use hits a real validation refusal
+    // after the offer is drawn; the error is announced, nothing is written, and Use stays.
+    #[test]
+    fn pressing_use_on_a_refused_save_keeps_the_draft_and_says_why() {
+        let (root, s) = job97_kept_fixture();
+        let store = s.data.clone().unwrap();
+        let mut rt = kept_window(s, true, rune::FontSmoothing::Off, 960.0);
+        assert_eq!(kept_node(&rt, "tune-use-instructions").label.as_deref(), Some("Use these instructions for Wren"));
+        // The saved owner still exists with the same instructions, but its proposed edit
+        // would now collide with another teammate's name, so save_teammate_id refuses it.
+        let mut team = locust_core::people::team(&store).unwrap();
+        team["teammates"].as_array_mut().unwrap().push(serde_json::json!({
+            "teammateId": "tm_2", "name": "Wren", "role": "Other"
+        }));
+        store.save_json("teammates.json", &team).unwrap();
+        kept_press(&mut rt, "tune-use-instructions");
+        let error = kept_node(&rt, "tune-problem");
+        assert_eq!(error.role, "alert");
+        assert_eq!(error.text.as_deref(), Some("The instructions could not be saved. The teammate is unchanged."));
+        assert_eq!(error.text_color, Some(crate::look::tokens(true).color("red-text")));
+        assert_eq!(locust_core::people::team(&store).unwrap(), team, "the failed press changes no saved instructions");
+        assert!(rt.find("tune-applied").is_none(), "no success receipt followed the refusal");
+        assert!(rt.find("tune-use-instructions").is_some(), "its offer is still available");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
