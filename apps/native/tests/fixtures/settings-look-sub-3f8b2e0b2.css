@@ -1,0 +1,7 @@
+/* A setting under another: the next row of the same box, set off by the same inset hairline, not a left rule. */
+.lc-settings__pane .lc-settingline--sub {
+  margin-top: 14px;
+  padding: 14px 0 0;
+  border-left: 0;
+  background: linear-gradient(var(--lc-settings-rule), var(--lc-settings-rule)) top left / 100% 1px no-repeat;
+}
