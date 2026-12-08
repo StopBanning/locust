@@ -2326,6 +2326,43 @@ pub struct Session {
     scans: usize,
     #[cfg(test)]
     builds: usize,
+    /// Ledger headers this reader opened a file to read, for tests.
+    #[cfg(test)]
+    heads: usize,
+}
+
+/// Every ledger header a conversation's reader has read in this process, shared by all of them. A header is the first
+/// record of its file and is never rewritten, so a later reader stats the folders and takes the header from here; it
+/// opens only a file no reader has seen, or one made again or cut shorter since. Before round 34 each reader kept its
+/// own, so opening a conversation the window had not read yet opened every ledger in both folders to find its chain.
+mod read_headers {
+    use super::Metadata;
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::{LazyLock, Mutex};
+    use std::time::SystemTime;
+
+    /// A header as read: the file's length and when it was made, then.
+    struct Kept {
+        len: u64,
+        made: Option<SystemTime>,
+        metadata: Metadata,
+    }
+
+    static KEPT: LazyLock<Mutex<HashMap<PathBuf, Kept>>> = LazyLock::new(Default::default);
+
+    /// The header read from `path` before, while it is the same file grown or as it was.
+    pub(super) fn kept(path: &Path, now: &std::fs::Metadata) -> Option<Metadata> {
+        let kept = KEPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        kept.get(path)
+            .filter(|kept| kept.len <= now.len() && kept.made == now.created().ok())
+            .map(|kept| kept.metadata.clone())
+    }
+
+    pub(super) fn keep(path: &Path, now: &std::fs::Metadata, metadata: &Metadata) {
+        let mut kept = KEPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        kept.insert(path.to_owned(), Kept { len: now.len(), made: now.created().ok(), metadata: metadata.clone() });
+    }
 }
 
 impl Session {
@@ -2350,6 +2387,8 @@ impl Session {
             scans: 0,
             #[cfg(test)]
             builds: 0,
+            #[cfg(test)]
+            heads: 0,
         }
     }
 
@@ -2840,8 +2879,16 @@ impl Session {
                 .headers
                 .get(&path)
                 .is_none_or(|(cached_len, _)| len < *cached_len);
-            if refresh && let Ok(records) = head(&path) {
+            // Another conversation's reader read this header already: a switch opens no file it has seen (round 34).
+            if refresh && let Some(m) = read_headers::kept(&path, &meta) {
+                self.headers.insert(path.clone(), (len, m));
+            } else if refresh && let Ok(records) = head(&path) {
+                #[cfg(test)]
+                {
+                    self.heads += 1;
+                }
                 if let Some(m) = records.iter().find_map(metadata) {
+                    read_headers::keep(&path, &meta, &m);
                     self.headers.insert(path.clone(), (len, m));
                 } else {
                     self.headers.remove(&path);
@@ -4244,6 +4291,10 @@ mod fall_off_tests;
 #[cfg(test)]
 #[path = "torn_ledger_tests.rs"]
 pub(crate) mod torn_ledger_tests;
+
+#[cfg(test)]
+#[path = "read_headers_tests.rs"]
+mod read_headers_tests;
 
 #[cfg(test)]
 #[path = "saved_turn_last_tests.rs"]

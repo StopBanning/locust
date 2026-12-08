@@ -746,7 +746,9 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     changed |= pane.loading || pane.snapshot != snapshot || s.calls.saved != calls;
                     s.calls.saved = calls;
                     let finished = pane.snapshot.running && !snapshot.running;
-                    let new_tip = pane.snapshot.tip != snapshot.tip;
+                    // A switch's first read finds the tip the list already lists: no new turn to read the list for (round 34).
+                    let new_tip = pane.snapshot.tip != snapshot.tip
+                        && !(pane.snapshot.tip.is_empty() && s.recent.iter().any(|row| row.id == snapshot.tip));
                     let waiting_for_child = pane.after_tip.is_some();
                     if pane.after_tip.is_some() && pane.after_tip_deadline.is_none() {
                         pane.after_tip_deadline = Some(now + 30.0);
