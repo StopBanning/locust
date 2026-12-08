@@ -405,3 +405,45 @@ fn the_ghost_floats_six_percent_of_its_height_and_no_further() {
     let travel = lowest - highest;
     assert!((travel - 0.06 * size).abs() <= 0.01 * size, "the bob spans {travel} of a {size} face: lcBotFloat's 6% is {}", 0.06 * size);
 }
+
+// case: HomeCover.tsx:387–400,533; coverScript.ts's Pleased beat. A click on the
+// awake sleeper draws app-green carets, then returns to quiet cyan bars at expiry.
+#[test]
+fn a_press_on_the_awake_sleeper_draws_pleased_carets_until_the_beat_expires() {
+    use locust_core::bot_spec::Phosphor;
+    COVER_CLOCK.with(|clock| clock.set(Some(1000.0)));
+    let mut s = State::default();
+    s.demo = true;
+    crate::pages::show(&mut s, crate::pages::Page::Home);
+    s.appearance = Some(true);
+    s.settings_panel.agents = Some(Vec::new());
+    s.settings_panel.settings.tube = "off".into();
+    s.reduced_motion.set(true);
+    s.home.cover_sleeper.awake = true;
+    let mut rt = Runtime::new(s, |s, _| {
+        let l = crate::look::controls::Look::new(true);
+        col().w(760.0).child(cover(s, &l, None))
+    }, (1215.0, 1600.0), Env::new(true, 1.0));
+    rt.poll = Some(|s, _, tx| super::poll_cover(s, tx));
+    settle(&mut rt);
+    let sleeper = || DRAWN_COVER.with(|cast| cast.borrow().iter().find(|mate| mate.key == "sable").unwrap().clone());
+    assert_eq!(sleeper().beat, "watching");
+    let [x, y, w, h] = info(&rt, "home-cover-face-sable").rect;
+    rt.pointer_down(x + w / 2.0, y + h / 2.0);
+    rt.pointer_up(x + w / 2.0, y + h / 2.0);
+    rt.frame(0.0);
+    let pleased = sleeper();
+    assert_eq!(pleased.beat, "pleased", "the actual sleeper press starts its pleased beat");
+    assert_eq!(pleased.eyes, Some(["^".to_owned(), "^".to_owned()]));
+    assert_eq!(pleased.tone, Phosphor::Green);
+    assert!(rt.wake_deadline().is_some(), "the finite pleased beat schedules its last frame");
+    COVER_CLOCK.with(|clock| clock.set(Some(1001.0)));
+    rt.frame(1.0);
+    assert_eq!(sleeper().beat, "pleased", "an intervening frame is still green");
+    COVER_CLOCK.with(|clock| clock.set(Some(1002.0)));
+    rt.frame(1.0);
+    assert_eq!(sleeper().beat, "watching", "the last frame returns the sleeper to its resting eyes");
+    assert_eq!(sleeper().tone, Phosphor::Cyan);
+    assert_eq!(rt.wake_deadline(), None, "the held cover asks for no frame after the finite beat");
+    COVER_CLOCK.with(|clock| clock.set(None));
+}

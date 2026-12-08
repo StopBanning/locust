@@ -54,6 +54,7 @@ pub(super) struct Panel {
     /// The cover's sleeping Hopper wakefulness (HomeCover.tsx `hopperWakes`).
     pub cover_sleeper: locust_core::home_cover::Wakefulness,
     cover_sleeper_box: Option<locust_core::home_cover::CoverBox>,
+    cover_pleased_at: Option<f64>,
     cover_pane_origin: [f32; 2],
     cover_had_focus: bool,
     cover_lit_at: Option<f64>,
@@ -739,6 +740,11 @@ pub(super) fn poll_cover(s: &mut State, tx: &mut Tx) -> bool {
         light_cover_first(s, now);
     }
     let previous = s.home.cover_sleeper;
+    // HomeCover.tsx:387–400: the click's green carets last for exactly the Pleased beat.
+    let previous_pleased = s.home.cover_pleased_at;
+    if previous_pleased.is_some_and(|at| now - at >= locust_core::cover_script::PLEASED.seconds) {
+        s.home.cover_pleased_at = None;
+    }
     if (s.home.cover_had_focus && !s.window_focused) || previous.away_since.is_some() {
         s.home.cover_sleeper = hopper_wakes(previous, None, now_ms);
     }
@@ -777,7 +783,7 @@ pub(super) fn poll_cover(s: &mut State, tx: &mut Tx) -> bool {
         #[cfg(test)]
         COVER_FRAME_WAKES.with(|n| n.set(n.get() + 1));
     }
-    let changed = frame != s.home.cover_power_frame || previous != s.home.cover_sleeper;
+    let changed = frame != s.home.cover_power_frame || previous != s.home.cover_sleeper || previous_pleased != s.home.cover_pleased_at;
     s.home.cover_power_frame = frame;
     step_zzz(s, now, tx);
     changed
@@ -889,7 +895,8 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
     // HomeCover's rest (`is-paused`, `is-resting`): a cover that is on but not playing holds its motion.
     let resting = ready && !playing;
     let still = !ready || s.reduced_motion.get();
-    let elapsed = s.home.cover_clock.elapsed(cover_now());
+    let now = cover_now();
+    let elapsed = s.home.cover_clock.elapsed(now);
     // The lighting's frame, which the poll keeps only while the plan lights: reduced motion and Off draw none, so the
     // lockup is the still, lit one.
     let lighting = s.home.cover_power_frame
@@ -903,7 +910,9 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
             CoverPart::Thinker if still => script::STILL_THINKER,
             CoverPart::Thinker => thinker,
             // The sleeper wakes when a pointer comes near (`hopper_wakes`) and watches until it dozes off again.
-            CoverPart::Sleeper => if s.home.cover_sleeper.awake { script::WATCHING } else { script::SLEEPING },
+            CoverPart::Sleeper if !s.home.cover_sleeper.awake => script::SLEEPING,
+            CoverPart::Sleeper if s.home.cover_pleased_at.is_some_and(|at| now - at < script::PLEASED.seconds) => script::PLEASED,
+            CoverPart::Sleeper => script::WATCHING,
         }
     };
 
@@ -1122,6 +1131,17 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
                 s.home.cover_sleeper_box = Some(box_);
                 tx.live_only();
             });
+            // HomeCover.tsx:533 attaches the press only to the awake sleeper. Recheck at dispatch too.
+            if ready && s.home.cover_sleeper.awake {
+                slot = slot.on_press_tx(|s: &mut State, tx: &mut Tx| {
+                    if !crate::pages::is(s, crate::pages::Page::Home) || !cover_ready(s) || !s.home.cover_sleeper.awake {
+                        tx.live_only();
+                        return;
+                    }
+                    s.home.cover_pleased_at = Some(cover_now());
+                    tx.wake_after(Duration::from_secs_f64(locust_core::cover_script::PLEASED.seconds));
+                });
+            }
         }
         if asleep {
             slot = slot.child(cover_zzz(s, size, k));
