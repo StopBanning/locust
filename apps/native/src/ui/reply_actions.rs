@@ -17,6 +17,7 @@ pub struct CopyFeedback {
     pub key: u64,
     pub ok: bool,
     pub until: Instant,
+    pub(super) refusal: Option<String>,
 }
 
 fn body_key(body: &str) -> u64 {
@@ -34,7 +35,24 @@ pub(crate) fn highlight_reply_code(
     if live || code.encode_utf16().count() > 60_000 {
         Vec::new()
     } else {
-        rune_kit::syntax::highlight(language, code).to_vec()
+        use rune_kit::syntax::{Paint, Syntax};
+        let highlighted = rune_kit::syntax::highlight(language, code);
+        // Shiki's TypeScript grammar scopes these built-ins as constants, as in the diff renderer
+        // (codeColors.ts:26–27,59–63,140–143 and shell.css:1552).
+        if !matches!(language, Some("ts" | "tsx" | "mts" | "cts" | "typescript")) {
+            return highlighted.to_vec();
+        }
+        highlighted.iter().map(|(range, paint)| {
+            let paint = if *paint == Paint::Kind(Syntax::Type)
+                && matches!(&code[range.clone()],
+                    "any" | "bigint" | "boolean" | "never" | "number" | "object" | "string" | "symbol" | "unknown")
+            {
+                Paint::Kind(Syntax::Number)
+            } else {
+                *paint
+            };
+            (range.clone(), paint)
+        }).collect()
     }
 }
 
@@ -91,16 +109,23 @@ pub fn settle_copy_feedback(body: &str, ok: bool, now: Instant) -> CopyFeedback 
         key: body_key(body),
         ok,
         until: now + hold,
+        refusal: None,
     }
 }
 
 pub(super) fn request_copy(tx: &mut Tx, body: String) {
+    let key = body.clone();
+    request_copy_for(tx, body, key);
+}
+
+/// The receipt can belong to a control whose source text is only read on press.
+pub(super) fn request_copy_for(tx: &mut Tx, body: String, key: String) {
     let expected = body.clone();
     tx.copy(body);
     // Write is flushed before reads in Rune's clipboard worker; confirm what landed.
     tx.read_clipboard(move |s: &mut State, content, tx| {
         let ok = content.text() == expected;
-        s.copy_feedback = Some(settle_copy_feedback(&expected, ok, Instant::now()));
+        s.copy_feedback = Some(settle_copy_feedback(&key, ok, Instant::now()));
         let hold = copy_said(ok).1;
         tx.wake_after(hold);
     });
@@ -205,6 +230,18 @@ pub(super) fn copy_button(feedback: Option<&CopyFeedback>, body: String, p: &Pal
     copy_button_after_reading_label(label, body, p)
 }
 
+/// CopyButton.tsx:44: the state changes the verb, not what is being copied.
+pub(super) fn copy_accessible_name(word: &str, subject: &str) -> String {
+    format!("{} {subject}", if word == "Copied" { "Copied" } else { "Copy" })
+}
+
+/// .lc-copy__said (shell.css:23117–23120); the containing button supplies its own ink.
+pub(super) fn copy_receipt(l: &crate::look::controls::Look, word: &str, hover_ink: rune::Color) -> El {
+    text(word.to_owned())
+        .font(rune::TextStyle { size: l.t.px("text-description"), ..type_::BODY })
+        .color(l.c("text-muted")).group_color(hover_ink).ml(l.t.px("space-1"))
+}
+
 fn copy_button_after_reading_label(label: &'static str, body: String, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let (glyph, said, help) = match label {
@@ -213,24 +250,22 @@ fn copy_button_after_reading_label(label: &'static str, body: String, p: &Palett
         _ => (&crate::look::icons::COPY, None, "Copy"),
     };
     let tone = l.c("text-muted");
+    let ease = crate::look::press::ease(crate::look::motion::CONTROL_HOVER_SECONDS);
     let mut e = row()
         .gap(l.t.px("space-1"))
-        .py(4.0)
+        .py(3.0) // shell.css:23087, padding: 3px 6px.
         .px(6.0)
         .center_y()
         .radius(l.t.px("radius-control"))
-        .hover(l.c("hover-surface"))
-        .child(crate::look::controls::glyph(&l, glyph, 12.0, Some(tone)));
+        .hover(l.c("bg-control")).hover_group().hover_motion(ease, ease)
+        .child(crate::look::controls::glyph(&l, glyph, 12.0, Some(tone)).group_color(l.c("text-primary")));
     if let Some(said) = said {
         e = e.child(
-            text(said)
-                .font(rune::TextStyle { size: l.t.px("text-description"), ..type_::BODY })
-                .color(tone)
-                .ml(l.t.px("space-1")),
+            copy_receipt(&l, said, l.c("text-primary")),
         );
     }
     e.role("button")
-        .label(if said == Some("Copied") { "Copied reply" } else { "Copy reply" })
+        .label(copy_accessible_name(label, "this reply"))
         .help(help)
         .on_press_tx(move |_s: &mut State, tx| request_copy(tx, body.clone()))
 }
@@ -480,7 +515,6 @@ pub(super) fn thread_copy_button(s: &State, body: String, p: &Palette) -> El {
     let label = copy_label(s.copy_feedback.as_ref(), &body, Instant::now());
     let l = crate::look::controls::Look::new(p.dark);
     let button = copy_button_after_reading_label(label, body, p)
-        .label(if label == "Copied" { "Copied this reply" } else { "Copy this reply" })
         .focusable(true).focus_ring(2.0, 1.0, l.c("focus-ring"));
     // shell.css:23083–23115, including the exception for completed Copy feedback. Group opacity does not
     // remove the control from the accessibility tree or the Tab order.
@@ -1179,7 +1213,22 @@ fn without_bare_header(body: &str) -> &str {
 /// - a list item's own words at 13.5 on a 1.55 line (`li` text inherits the body, not `.lc-agentline p`);
 /// - blocks spaced as `REPLY_FLOW` says.
 pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
+    use rune_kit::syntax::Syntax;
+    let t = crate::look::tokens(p.dark);
     markdown_style(p)
+        // shell.css:1544–1561 gives reply fences and diffs one Shiki palette. Rune still scans
+        // the source; paint the categories both recognise without using Kit's unrelated hues.
+        .syntax(Syntax::Keyword, t.color("violet-text"))
+        .syntax(Syntax::String, t.color("green-text"))
+        .syntax(Syntax::Number, t.color("amber-text"))
+        .syntax(Syntax::Function, t.color("blue-text"))
+        .syntax(Syntax::Parameter, t.color("text-primary"))
+        .syntax(Syntax::Comment, t.color("text-muted"))
+        .syntax(Syntax::Punctuation, t.color("text-muted"))
+        .syntax(Syntax::Inserted, t.color("green-text"))
+        .syntax(Syntax::Deleted, t.color("red-text"))
+        .syntax(Syntax::Property, t.color("text-secondary"))
+        .syntax(Syntax::Type, t.color("violet-text"))
         .body_font(type_::prose(reply_size))
         .table_unwrapped()
         .table_font(type_::reply_table(reply_size))
@@ -1844,3 +1893,7 @@ mod copy_button_port_tests;
 #[cfg(test)]
 #[path = "markdown_reply_selection_tests.rs"]
 mod markdown_reply_selection_tests;
+
+#[cfg(test)]
+#[path = "reply_coloured_code_tests.rs"]
+mod reply_coloured_code_tests;

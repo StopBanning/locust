@@ -243,3 +243,52 @@ fn refuses_a_link_that_leads_out_keeps_the_folders_own_files_and_a_project_reach
     let said = press_copy(Some(&project), &[], "missing.txt").expect("nothing to copy");
     assert_eq!(said, NOT_THERE_WORDS);
 }
+
+#[test]
+fn a_handed_file_that_copies_says_copied_on_its_own_button() {
+    // case: Thread.tsx:177–186 and CopyButton.tsx:46–50 — the file's words land on the clipboard, and the receipt is
+    // that file's Copy button's, never the reply's or a neighbour's.
+    let base = Base::new();
+    let shop = base.0.join("shop");
+    base.write("shop/notes.md", "the notes");
+    base.write("shop/other.md", "other words");
+    let mut st = State::default();
+    st.teammates.push(crate::Teammate {
+        id: "tm".into(),
+        name: "Wren".into(),
+        role: "Custom".into(),
+        model: None,
+        runtime: Some("claude".into()),
+        folder: Some(shown(&shop)),
+        runs_in: "ask".into(),
+        account: None,
+        busy: false,
+    });
+    st.conversations.insert("tm".into(), Default::default());
+    FILES.with(|f| {
+        *f.borrow_mut() = vec![HandedFile { path: "notes.md".into(), note: None }, HandedFile { path: "other.md".into(), note: None }]
+    });
+    let mut rt = rune::Runtime::new(
+        st,
+        |st, _| col().w(900.0).child(FILES.with(|f| view(st, &f.borrow(), &[], "r1", &Palette::new(true))).unwrap()),
+        (1000.0, 300.0),
+        rune::Env::new(true, 1.0),
+    );
+    let board = rune::clipboard::memory();
+    rt.use_clipboard(&board);
+    for _ in 0..6 {
+        rt.frame(0.016);
+    }
+    let (x, y) = rt.find("handed-file-copy-r1-0").expect("Copy beside the file");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    for _ in 0..10 {
+        rt.frame(0.016);
+    }
+    assert_eq!(board.text().map(|t| t.to_string()).as_deref(), Some("the notes"), "the file's words are on the clipboard");
+    let help = |rt: &rune::Runtime<State>, key: &str| {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).and_then(|e| e.help)
+    };
+    assert_eq!(help(&rt, "handed-file-copy-r1-0").as_deref(), Some("Copied"), "the pressed file's button says so");
+    assert_eq!(help(&rt, "handed-file-copy-r1-1").as_deref(), Some("Copy"), "its neighbour gets no receipt");
+}

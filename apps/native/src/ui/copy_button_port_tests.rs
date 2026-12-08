@@ -142,6 +142,9 @@ fn copied_and_not_copied_are_thirteen_point_interface_words_four_after_the_icon_
             .filter(|e| !e.exiting && (e.rect[2] - 12.0).abs() < 0.01 && (e.rect[3] - 12.0).abs() < 0.01)
             .find(|e| e.rect[0] >= button.rect[0] && e.rect[0] < words.rect[0])
             .expect("the 12 icon before the words");
+        // case: shell.css:23087 — success and refusal both keep the 3px vertical inset.
+        let pad_y = length(css(".lc-agentline__copy", "padding").split_whitespace().next().unwrap());
+        assert!((button.rect[3] - words.rect[3] - 2.0 * pad_y).abs() < 0.01, "the copy receipt's vertical padding");
         assert!((words.rect[0] - (icon.rect[0] + icon.rect[2]) - after).abs() < 0.01, "{said} {after} after the icon: {:?} {:?}", icon.rect, words.rect);
         assert_eq!(words.text_color, Some(ink), "{said} in the button's colour");
         assert_eq!(icon.text_color, Some(ink), "the icon in the button's colour beside {said}");
@@ -185,4 +188,35 @@ fn a_press_puts_the_reply_on_the_clipboard_and_then_says_copied() {
     assert!(rt.state.copy_feedback.as_ref().is_some_and(|f| f.ok), "the clipboard took it");
     assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some("Copied")), "and the button says so");
     assert_eq!(info(&rt, "copy").help.as_deref(), Some("Copied"));
+}
+
+#[test]
+fn the_copy_verb_changes_but_keeps_the_electron_reply_subject() {
+    // case: CopyButton.tsx:44 and Thread.tsx:343,688 — the copied subject remains "this reply".
+    for (feedback, label) in [(None, "Copy this reply"), (Some(true), "Copied this reply"), (Some(false), "Copy this reply")] {
+        assert_eq!(info(&drawn(feedback), "copy").label.as_deref(), Some(label));
+    }
+}
+
+#[test]
+fn the_copy_receipt_uses_the_hover_ink_then_stops_drawing_frames() {
+    // case: shell.css:23083–23109 and :23117–23120 — the glyph and words inherit the hover ink on the same clock.
+    let mut rt = drawn(Some(true));
+    rt.pointer_move(380.0, 90.0);
+    for _ in 0..10 { rt.frame(0.04); }
+    let (x, y) = rt.find("copy").unwrap();
+    rt.pointer_move(x, y);
+    assert!(rt.frame(0.04), "the hover needs a frame");
+    let phases = [0, 1, 2].map(|_| {
+        let hover = info(&rt, "copy").hover;
+        rt.frame(0.04);
+        hover
+    });
+    assert!(phases.into_iter().any(|hover| 0.0 < hover && hover < 1.0), "{phases:?}");
+    for _ in 0..10 { rt.frame(0.04); }
+    assert!(!rt.animating, "the hover must stop once settled");
+    let said = rt.elements().into_iter().find(|e| e.text.as_deref() == Some("Copied")).unwrap();
+    let (_, _, ink) = glyph_run(&rt, said.rect).expect("the receipt paints");
+    let expected = crate::look::tokens(true).color("text-primary").premul(1.0);
+    assert!(ink.iter().zip(expected).all(|(a, b)| (a - b).abs() < 1e-3), "hover ink: {ink:?}");
 }

@@ -139,3 +139,27 @@ fn a_file_a_teammate_handed_over_outside_the_folder_is_reached_from_its_own_reco
     assert_eq!(whole, Some(PathBuf::from("/work/scratch/toaster-review2/Codex.md")), "{:?}", s.handed_file_refusal);
     assert_eq!(relative, Some(PathBuf::from("/work/locust-wt/spotify-artist/REPORT.md")), "{:?}", s.handed_file_refusal);
 }
+
+#[test]
+fn the_handed_file_copy_owns_its_read_refusal_and_title() {
+    // case: Thread.tsx:177–186 and CopyButton.tsx:32–50 — a file that cannot be read says why on its own button.
+    let mut rt = rune::Runtime::new(State::default(), |s, _| {
+        let files = [report(), HandedFile { path: "notes.md".into(), note: None }];
+        col().child(view(s, &files, &[], "r1", &Palette::new(true)).unwrap())
+    }, (1000.0, 400.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    let info = |rt: &rune::Runtime<State>, n| {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(n) && !e.exiting).unwrap()
+    };
+    let key = "handed-file-copy-r1-0";
+    assert_eq!(info(&rt, key).label.as_deref(), Some("Copy docs/report.md"));
+    assert_eq!(info(&rt, key).help.as_deref(), Some("Copy"));
+    let (x, y) = rt.find(key).unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.016);
+    assert_eq!(info(&rt, key).label.as_deref(), Some("Copy docs/report.md"));
+    assert_eq!(info(&rt, key).help.as_deref(), Some("Locust could not reach that file."));
+    assert_eq!(info(&rt, "handed-file-copy-r1-1").help.as_deref(), Some("Copy"), "the adjacent file gets no receipt");
+    assert_eq!(rt.elements().into_iter().filter(|e| !e.exiting && e.text.as_deref() == Some("Not copied")).count(), 1);
+}

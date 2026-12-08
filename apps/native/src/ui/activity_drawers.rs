@@ -680,36 +680,74 @@ fn compact_sheet_preview(entry: &locust_core::activity_entries::FileEntry, p: &P
     let name = crate::file_menu::file_base_name(&entry.file.path);
     let tsv = crate::file_menu::file_extension(&entry.file.path) == "tsv";
     let workbook = read_csv(&name, &locust_core::changes::document_text_of(&entry.file), tsv);
-    let mut table = col().key("activity-sheet-preview").role("table").label(name).gap(2.0);
-    if let Some(sheet) = workbook.sheets.first() {
-        let header = |words: String| text(words).w(90.0).font(type_::LABEL).color(p.muted).role("columnheader");
-        let mut top = row().gap(4.0).child(el().w(26.0));
-        for n in 0..sheet.rows.first().map_or(0, Vec::len) {
-            top = top.child(header(column_name(n)));
-        }
-        table = table.child(top);
-        for (n, cells) in sheet.rows.iter().take(8).enumerate() {
-            let mut line = row().gap(4.0).role("row").child(text((n + 1).to_string()).w(26.0).font(type_::LABEL).color(p.muted).role("rowheader"));
-            for (column, cell) in cells.iter().enumerate() {
-                let number = cell.kind == SheetCellKind::Number;
-                line = line.child(text(cell.text.clone()).w(90.0).px(2.0).font(type_::LABEL).color(p.text)
-                    .align(if number { Align::End } else { Align::Start })
-                    .role("cell").key(format!("sheet-{}/{column}", if number { "number" } else { "text" })));
+    let l = crate::look::controls::Look::new(p.dark);
+    let t = l.t;
+    // DocPreview.tsx:125–128 and SheetView.tsx:22–63: only the compact grid scrolls.
+    let mut preview = col().key("activity-sheet-preview").w_full().gap(t.px("space-3"));
+    let note = |words: String| text(words).key("activity-sheet-preview/note").font(type_::BODY)
+        .color(l.c("text-muted")).pretty_lines();
+    let Some(sheet) = workbook.sheets.first() else {
+        return col().w_full().child(preview.child(note("This workbook has no sheets.".into())));
+    };
+    let rows = &sheet.rows[..sheet.rows.len().min(8)];
+    if rows.is_empty() {
+        preview = preview.child(note(format!("{} is empty.", sheet.name)));
+    } else {
+        // shell.css:21284–21354: a framed, ruled grid with intrinsic columns, sticky heads,
+        // and a 280px maximum for cell text. CSV/TSV produces text and numeric cells only.
+        let label = type_::AWAY_LINE.lh(type_::AWAY_LINE.size * type_::LEADING);
+        let face = type_::BODY.features("'tnum' 1");
+        let hairline = l.c("border-hairline");
+        let ruled = |e: El| e.border_sides([0.0, 1.0, 1.0, 0.0], hairline).border_layout();
+        let letters: Vec<_> = (0..sheet.rows[0].len()).map(column_name).collect();
+        let mut widths: Vec<_> = letters.iter().map(|name| rune::text::advance(name, label) + 17.0).collect();
+        let one_line = |words: &str| words.split([' ', '\t', '\n', '\r', '\u{000C}']).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
+        for cells in rows {
+            for (cell, width) in cells.iter().zip(&mut widths) {
+                *width = width.max((rune::text::advance(&one_line(&cell.text), face) + 21.0).min(280.0));
             }
-            table = table.child(line);
         }
-        let hidden = sheet.more_rows + sheet.rows.len().saturating_sub(8);
-        let columns = sheet.more_columns;
-        let mut more = Vec::new();
-        if hidden > 0 { more.push(format!("{hidden} more {}", if hidden == 1 { "row" } else { "rows" })); }
-        if columns > 0 { more.push(format!("{columns} more {}", if columns == 1 { "column" } else { "columns" })); }
-        if !more.is_empty() {
-            // SheetView.tsx, `compact`: what it did not draw is "in the file", the whole file one press away; in
-            // `.lc-sheet__note` (shell.css:21401-21406 at 3f8b2e0b2): 13 muted.
-            table = table.child(text(format!("{} in the file.", more.join(" · "))).key("activity-sheet-preview/note").font(type_::BODY).color(p.muted));
+        let head_h = label.line_height + 5.0;
+        let cell_h = face.line_height + 9.0;
+        let row_head = |words: String, w: f32, h: f32, align: Align, role: &'static str| ruled(text(words).role(role)
+            .font(label).color(l.c("text-muted")).fill(l.c("bg-raised")).w(w).h(h).align(align)
+            .px(8.0).py((h - label.line_height - 1.0) / 2.0));
+        // The corner pins on both axes; leave the column headers themselves accessible.
+        let mut top = row().role("row").sticky_top(1.0).child(ruled(el().key("activity-sheet-preview/corner")
+            .w(34.0).h(head_h).fill(l.c("bg-raised"))).a11y_hidden().sticky_left(1.0));
+        for (name, w) in letters.iter().zip(&widths) {
+            top = top.child(row_head(name.clone(), *w, head_h, Align::Center, "columnheader"));
         }
+        let grid_w = 34.0 + widths.iter().sum::<f32>();
+        let mut grid = col().role("table").label(sheet.name.clone()).min_w(grid_w).w(grid_w).child(top);
+        for (n, cells) in rows.iter().enumerate() {
+            let mut line = row().role("row").child(row_head((n + 1).to_string(), 34.0, cell_h, Align::End, "rowheader").sticky_left(1.0));
+            for (column, (cell, width)) in cells.iter().zip(&widths).enumerate() {
+                let number = cell.kind == SheetCellKind::Number;
+                let mut e = text(one_line(&cell.text)).w(*width).h(cell_h).px(10.0).py(4.0).font(face)
+                    .color(l.c("text-primary")).align(if number { Align::End } else { Align::Start })
+                    .truncate().role("cell").key(format!("sheet-{}/{column}", if number { "number" } else { "text" }));
+                if cell.text.encode_utf16().count() > 24 { e = e.help(cell.text.clone()); }
+                line = line.child(ruled(e));
+            }
+            grid = grid.child(line);
+        }
+        let radius = t.px("radius-control");
+        preview = preview.child(col().key("activity-sheet-preview/scroll").w_full()
+            .radius(radius).border(1.0, hairline).border_layout().clip_rounded(radius)
+            .scroll_x().child(grid));
     }
-    col().w_full().scroll_xy().child(table)
+    let hidden = sheet.more_rows + sheet.rows.len() - rows.len();
+    let columns = sheet.more_columns;
+    let mut more = Vec::new();
+    if hidden > 0 { more.push(format!("{hidden} more {}", if hidden == 1 { "row" } else { "rows" })); }
+    if columns > 0 { more.push(format!("{columns} more {}", if columns == 1 { "column" } else { "columns" })); }
+    if !more.is_empty() {
+        // SheetView.tsx:80–89 says what did not fit outside the scroll viewport.
+        preview = preview.child(note(format!("{} in the file.", more.join(" · "))));
+    }
+    // The document inset wraps the preview itself, including the note below its scroll frame.
+    col().w_full().child(preview)
 }
 
 fn file_without_diff(item: &ledger::Item, path: &str, observed: bool, s: &State, p: &Palette, scope: &str) -> El {
@@ -1014,7 +1052,7 @@ fn doc_open(l: &crate::look::controls::Look, key: &str, name: &str, path: String
         .child(crate::look::controls::glyph(l, &crate::look::icons::FILE, 12.0, Some(l.c("text-primary"))).key(format!("{key}/open-icon")))
         .child(text(words).key(format!("{key}/open-words")).font(l.ty.body).color(l.c("text-primary")))
         .on_press(move |s: &mut State| {
-            super::reply_actions::open_file(s, super::reply_actions::FileTarget { path: path.clone(), start: 0, end: 0 });
+            super::reply_actions::open_file(s, super::reply_actions::FileTarget { path: path.clone(), start: 0, end: 0 }); // Open the written file, not the inline diff.
         })
 }
 

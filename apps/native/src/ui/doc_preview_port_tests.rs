@@ -511,3 +511,60 @@ fn a_new_pages_change_comes_back_with_show_it_as_a_document() {
     assert!(said(&rt, "Show it as a page").is_none());
 }
 
+
+// case: SheetView.tsx:35–63,80–89; shell.css:21278–21354. The compact preview has
+// a ruled scroll frame and intrinsic column widths, with the hidden count below the grid.
+#[test]
+fn the_compact_csv_has_a_ruled_intrinsic_grid_and_its_note_is_outside_the_scroll_frame() {
+    let mut patch = "--- /dev/null\n+++ b/budget.csv\n@@ -0,0 +1,11 @@\n+Category,Budgeted".to_owned();
+    for k in 0..10 {
+        patch.push_str(&format!("\n+Rent for the bakery and the corner shop {k},{k}"));
+    }
+    for smoothing in SMOOTHINGS {
+        let rt = fold(written("C:/work/budget.csv", &patch), true, smoothing);
+        let frame = keyed(&rt, "activity-sheet-preview/scroll");
+        let corner = keyed(&rt, "activity-sheet-preview/corner");
+        let note = keyed(&rt, "activity-sheet-preview/note");
+        let first = keyed(&rt, "sheet-text/0");
+        let second = keyed(&rt, "sheet-text/1");
+        let (edge, ink) = line(&css(".lc-sheet__scroll", "border"));
+        near(frame.border_width, edge, "the compact scroll frame's border");
+        same(frame.border, ink, "the scroll frame's ink");
+        near(frame.radius, length(&css(".lc-sheet__scroll", "border-radius")), "the scroll frame's corners");
+        near(corner.rect[2], length(&css(".lc-sheet__corner", "min-width")), "the corner column");
+        assert!(first.rect[2] > second.rect[2] + 50.0, "the longer words widen only their own column");
+        assert!(first.rect[2] <= length(&css(".lc-sheet__cell", "max-width")) + 0.6, "the long cell stays capped");
+        near(first.border_width, edge, "the cell is ruled");
+        near(note.rect[1] - frame.rect[1] - frame.rect[3], length(&css(".lc-sheet", "gap")), "the note below the frame");
+        assert_eq!(note.text.as_deref(), Some("3 more rows in the file."));
+    }
+}
+
+// case: DocPreview.tsx:129–132. AgentText paints a document, not a turn's copy affordance.
+#[test]
+fn markdown_document_preview_does_not_put_a_reply_copy_inside_its_page() {
+    let rt = fold(written("C:/work/brand-guide.md", GUIDE), true, rune::FontSmoothing::default());
+    let words = keyed(&rt, &format!("{KEY}/written"));
+    let tree = rt.elements();
+    assert!(tree.iter().any(|e| e.path.starts_with(&format!("{}/", words.path))
+        && e.text.as_deref() == Some("Small Bakery Brand Guide")), "the markdown page is present");
+    assert!(!tree.iter().any(|e| e.path.starts_with(&format!("{}/", words.path))
+        && e.key.as_deref().is_some_and(|key| key.starts_with("reply-copy/"))), "the document is not a reply to copy");
+}
+
+// case: SheetView.tsx:54 — a cell longer than 24 characters (JavaScript's UTF-16 length) carries its whole text as its
+// title, for the part `.lc-sheet__cell`'s ellipsis cuts; one of 24 or fewer has none.
+#[test]
+fn a_sheet_cell_past_24_characters_carries_its_whole_text_as_its_hover() {
+    let long = "Rent for the corner shop!"; // 25
+    let short = "Rent for the corner shop"; // 24
+    assert_eq!((long.encode_utf16().count(), short.encode_utf16().count()), (25, 24));
+    let patch = format!("--- /dev/null\n+++ b/budget.csv\n@@ -0,0 +1,2 @@\n+{long},{short}\n+a,b");
+    let rt = fold(written("C:/work/budget.csv", &patch), true, rune::FontSmoothing::default());
+    let first = keyed(&rt, "sheet-text/0");
+    assert_eq!(first.text.as_deref(), Some(long));
+    assert_eq!(first.help.as_deref(), Some(long), "the long cell's hover");
+    let second = keyed(&rt, "sheet-text/1");
+    assert_eq!(second.text.as_deref(), Some(short));
+    assert_eq!(second.help, None, "a cell of 24 has no hover");
+}

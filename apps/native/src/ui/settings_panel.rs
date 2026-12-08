@@ -567,12 +567,11 @@ fn setup_block(s: &State, l: &crate::look::controls::Look, said: &str, kind: Set
         let copy = row().min_w(26.0).h(26.0).px(6.0).gap(4.0).center().self_start()
             .radius(l.t.px("radius-control")).hover_group().hover(l.c("hover-surface"))
             .focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
-            .role("button").label(if copied { format!("Copied {name}") } else { format!("Copy {name}") })
+            .role("button").label(crate::reply_actions::copy_accessible_name(word, name))
             .help(if word == "Not copied" { crate::reply_actions::CLIPBOARD_REFUSED } else { word })
             .child(crate::look::controls::glyph(l, if copied { &crate::look::icons::CHECK } else { &crate::look::icons::COPY },
                 12.0, Some(l.c("text-muted"))).group_color(l.c("text-secondary")))
-            .children((word != "Copy").then(|| text(word).font(crate::look::type_::LABEL.lh(12.0 * 1.42))
-                .ml(l.t.px("space-1")).color(l.c("text-muted")).group_color(l.c("text-secondary"))));
+            .children((word != "Copy").then(|| crate::reply_actions::copy_receipt(l, word, l.c("text-secondary"))));
         let previous = command.to_owned();
         code = code.child(copy.on_press_tx(move |s: &mut State, tx| {
             if !s.settings_panel.folds.is_open(BY_HAND_KEY) || door_managed() {

@@ -60,12 +60,35 @@ fn resolved_with_roots(s: &mut State, scope: &str, path: &str, asked: Asked) -> 
     }
 }
 
+fn handed_copy_key(scope: &str, path: &str) -> String {
+    format!("handed-file-copy/{scope:?}/{path}")
+}
+
+fn settle_handed_copy_refusal(s: &mut State, tx: &mut Tx, key: &str, scope: &str) {
+    use crate::reply_actions::{copy_said, settle_copy_feedback};
+    let mut feedback = settle_copy_feedback(key, false, std::time::Instant::now());
+    feedback.refusal = s.handed_file_refusal.as_ref().filter(|(from, _)| from == scope).map(|(_, why)| {
+        if why == "Locust could not reach that file. Nothing was changed." {
+            "Locust could not reach that file.".to_owned()
+        } else {
+            why.clone()
+        }
+    });
+    s.copy_feedback = Some(feedback);
+    tx.wake_after(copy_said(false).1);
+}
+
 /// Copy a handed text file's words (Electron's CopyButton on the file): a spreadsheet or a Word file has none to copy.
 fn copy_handed_file(s: &mut State, tx: &mut Tx, scope: &str, path: &str) {
-    let Some((file, read_roots)) = resolved_with_roots(s, scope, path, Asked::Copy) else { return };
+    let key = handed_copy_key(scope, path);
+    let Some((file, read_roots)) = resolved_with_roots(s, scope, path, Asked::Copy) else {
+        settle_handed_copy_refusal(s, tx, &key, scope);
+        return;
+    };
     // A link in the folder that leads out of it is not the folder's to read (Electron's text channel, SEC-01).
     if !crate::file_menu::inside_on_disk(&file, &read_roots) {
         s.handed_file_refusal = Some((scope.to_owned(), LINKED_OUT.into()));
+        settle_handed_copy_refusal(s, tx, &key, scope);
         return;
     }
     // The same reading as the viewer's (Electron's CopyButton asks `readTextFile`): a spreadsheet or a Word file has no
@@ -74,9 +97,12 @@ fn copy_handed_file(s: &mut State, tx: &mut Tx, scope: &str, path: &str) {
     match locust_core::text_files::read_for_copy(path, &file) {
         Ok(text) => {
             s.handed_file_refusal = None;
-            crate::reply_actions::request_copy(tx, text);
+            crate::reply_actions::request_copy_for(tx, text, key);
         }
-        Err(why) => s.handed_file_refusal = Some((scope.to_owned(), why)),
+        Err(why) => {
+            s.handed_file_refusal = Some((scope.to_owned(), why));
+            settle_handed_copy_refusal(s, tx, &key, scope);
+        }
     }
 }
 
@@ -194,12 +220,32 @@ pub(super) fn view(
             // The tooltip's anchor row must give way as the pill does, or a narrow reply cannot cut the note.
             let pill = super::hover::tip(s, &l, &format!("handed-tip-{scope}-{idx}"), &hover, pill).shrink().min_w(0.0);
             let (copy_path, copy_scope, save_path, save_scope) = (file.path.clone(), scope.to_owned(), file.path.clone(), scope.to_owned());
-            let small = |icon, key: String, words: String| {
+            let small = |icon, key: String, words: String, is_copy| {
+                let mut glyph = rune::icon(icon, 12.0).color(l.c("text-muted"));
+                if is_copy {
+                    glyph = glyph.group_color(l.c("text-primary"));
+                }
                 row().center_y().py(3.0).px(8.0)
                     .border_sides([0.0, 0.0, 0.0, 1.0], l.c("border-control")).border_layout()
                     .hover(l.c("bg-control")).key(key).role("button").label(words)
-                    .child(rune::icon(icon, 12.0).color(l.c("text-muted")))
+                    .child(glyph)
             };
+            // Thread.tsx:176–188 passes the file path as CopyButton's label and the read refusal as its tooltip.
+            let word = crate::reply_actions::copy_label(s.copy_feedback.as_ref(), &handed_copy_key(scope, &file.path), std::time::Instant::now());
+            let help = if word == "Not copied" {
+                s.copy_feedback.as_ref().and_then(|feedback| feedback.refusal.as_deref())
+                    .unwrap_or(crate::reply_actions::CLIPBOARD_REFUSED)
+            } else {
+                word
+            };
+            let copy_icon = if word == "Copied" { &crate::look::icons::CHECK } else { &crate::look::icons::COPY };
+            let ease = crate::look::press::ease(crate::look::motion::CONTROL_HOVER_SECONDS);
+            let copy = small(copy_icon, format!("handed-file-copy-{scope}-{idx}"), crate::reply_actions::copy_accessible_name(word, &file.path), true)
+                .hover_group().hover_motion(ease, ease)
+                .focusable(true).focus_ring(2.0, 1.0, l.c("focus-ring"))
+                .help(help.to_owned())
+                .children((word != "Copy").then(|| crate::reply_actions::copy_receipt(&l, word, l.c("text-primary"))))
+                .on_press_tx(move |s: &mut State, tx: &mut Tx| copy_handed_file(s, tx, &copy_scope, &copy_path));
             pills = pills.child(
                 row()
                     .items_stretch()
@@ -210,8 +256,8 @@ pub(super) fn view(
                     .hover_border(l.c("border-strong"))
                     .key(format!("handed-group-{scope}-{idx}"))
                     .child(pill)
-                    .child(small(&crate::look::icons::COPY, format!("handed-file-copy-{scope}-{idx}"), format!("Copy {}", file.path)).on_press_tx(move |s: &mut State, tx: &mut Tx| copy_handed_file(s, tx, &copy_scope, &copy_path)))
-                    .child(small(&crate::look::icons::DOWNLOAD, format!("handed-file-save-{scope}-{idx}"), format!("Save a copy of {}", file.path)).on_press_tx(move |s: &mut State, tx: &mut Tx| save_handed_copy(s, tx, &save_scope, &save_path))),
+                    .child(copy)
+                    .child(small(&crate::look::icons::DOWNLOAD, format!("handed-file-save-{scope}-{idx}"), format!("Save a copy of {}", file.path), false).on_press_tx(move |s: &mut State, tx: &mut Tx| save_handed_copy(s, tx, &save_scope, &save_path))),
             );
         }
         container = container.child(pills);

@@ -14,21 +14,27 @@ use locust_core::route_rows::place_menu;
 /// How far left of the ⋯ button's right edge App.tsx opens the header's menu (`at.right - 220`, App.tsx:10445 at
 /// 3f8b2e0b2); the menu itself is as wide as its longest row, between `MIN_WIDTH` and `MAX_WIDTH`.
 pub(super) const MENU_WIDTH: f32 = 220.0;
-/// `.lc-context` (shell.css:16007-16018): `min-width: 208px; max-width: 320px` under the global `border-box`
+/// `.lc-context` (shell.css:15898-15909): `min-width: 208px; max-width: 320px` under the global `border-box`
 /// (shell.css:14), so the edge and the padding are inside them.
 const MIN_WIDTH: f32 = 208.0;
 const MAX_WIDTH: f32 = 320.0;
-/// `.lc-context__sub` (shell.css:20893-20907): `min-width: 180px`, growing, and `max-height: 320px` with its own scroll.
+/// `.lc-context__sub` (shell.css:20800-20814): `min-width: 180px`, growing, and `max-height: 320px` with its own scroll.
 const SUB_MIN_WIDTH: f32 = 180.0;
 const SUB_MAX_HEIGHT: f32 = 320.0;
 const PAD: f32 = 4.0;
-/// `.lc-context__item` (shell.css:16020-16037): `padding: 4px 8px`, `border-radius: 5px`.
+/// `.lc-context__item` (shell.css:15911-15928): `padding: 4px 8px`, `border-radius: 5px`.
 const ROW_PAD_Y: f32 = 4.0;
 const ROW_PAD_X: f32 = 8.0;
 const ROW_RADIUS: f32 = crate::look::shape::CONTEXT_MENU_ROW;
-/// `.lc-context` and `.lc-context__sub` (:16007, :20893): `border-radius: 8px`.
+/// `.lc-context` and `.lc-context__sub` (:15898, :20800): `border-radius: 8px`.
 const RADIUS: f32 = crate::look::shape::CONTEXT_MENU_SURFACE;
 const ROW_H: f32 = 28.0;
+/// Relative line height for `.lc-context__item` (shell.css:15924–15925).
+const ROW_LEADING: f32 = 1.35;
+
+fn row_face(l: &crate::look::controls::Look) -> rune::TextStyle {
+    l.ty.control.lh(l.ty.control.size * ROW_LEADING)
+}
 const WHY_H: f32 = 17.0;
 const SEP_H: f32 = 9.0;
 /// How close a menu may come to the window's edge (ContextMenu.tsx `EDGE`).
@@ -317,18 +323,18 @@ fn sub_panel(l: &crate::look::controls::Look, menu: &MenuState, parent: &Item, a
                 run(s, &menu.target, &pick.action, tx);
             });
         if entry.checked {
-            // `.lc-context__tick` (shell.css:20914-20917): lime, at the row's own size.
-            r = r.child(text("✓").key(format!("row-menu-tick-{}", slug(&entry.label))).font(l.ty.control).color(l.c("lime")).a11y_hidden());
+            // `.lc-context__tick` (shell.css:20821-20824): lime, at the row's own size.
+            r = r.child(text("✓").key(format!("row-menu-tick-{}", slug(&entry.label))).font(row_face(l)).color(l.c("lime")).a11y_hidden());
         }
         panel = panel.child(r);
     }
     panel
 }
 
-/// `.lc-context` (shell.css:16007-16018): the second raised ground, a 1px `border-strong` edge, corners of 8 and the
+/// `.lc-context` (shell.css:15898-15909): the second raised ground, a 1px `border-strong` edge, corners of 8 and the
 /// popover's shadow, the same panel its lists open in.
 fn surface(l: &crate::look::controls::Look, e: El) -> El {
-    let mut e = e.padding(PAD).radius(RADIUS).fill(l.c("bg-raised-2")).border(1.0, l.c("border-strong"));
+    let mut e = e.padding(PAD).radius(RADIUS).fill(l.c("bg-raised-2")).border(1.0, l.c("border-strong")).border_layout();
     for shadow in l.t.shadows("shadow-popover") {
         e = e.box_shadow(shadow);
     }
@@ -341,7 +347,7 @@ fn sub_surface(l: &crate::look::controls::Look, e: El) -> El {
     let edge = (1.0, l.c("border-strong"));
     #[cfg(test)]
     SUB_EDGE.with(|c| c.set(Some(edge)));
-    let mut e = e.padding(PAD).radius(RADIUS).fill(l.c("bg-raised-2")).border(edge.0, edge.1);
+    let mut e = e.padding(PAD).radius(RADIUS).fill(l.c("bg-raised-2")).border(edge.0, edge.1).border_layout();
     for shadow in l.t.shadows("shadow-popover") {
         e = e.box_shadow(shadow);
     }
@@ -355,7 +361,7 @@ thread_local! {
 }
 
 /// A row of the menu or of a list. Its pressed flash is `look::press`'s wash over its hover, let go over
-/// `--lc-motion-press`: Electron's `.lc-context__item` has no `:active` rule (shell.css:16020-16085), so the chosen row
+/// `--lc-motion-press`: Electron's `.lc-context__item` has no `:active` rule (shell.css:15911-15977), so the chosen row
 /// flashes as the quiet controls press (Big Brother, 6 Dec, M12), and the menu fades out with it.
 fn item_row(l: &crate::look::controls::Look, key: &str, label: &str, danger: bool) -> El {
     let ink = if danger { l.c("red-text") } else { l.c("text-primary") };
@@ -371,11 +377,11 @@ fn item_row(l: &crate::look::controls::Look, key: &str, label: &str, danger: boo
         .gap(16.0)
         .radius(ROW_RADIUS)
         .center_y()
-        // The label's whole width counts toward the menu's (`.lc-context__label`, shell.css:16046-16052, cut with "…"
+        // The label's whole width counts toward the menu's (`.lc-context__label`, shell.css:15937-15944, cut with "…"
         // only past `max-width`), and the key or arrow sits at the row's end. A growing label would count for nothing.
         .justify_between()
         .hover(hover)
-        .child(text(label.to_owned()).key(format!("{key}-label")).font(l.ty.control).color(ink).shrink().truncate());
+        .child(text(label.to_owned()).key(format!("{key}-label")).font(row_face(l)).color(ink).shrink().truncate());
     crate::look::press::pressed_wash(l, row, hover)
 }
 
@@ -407,8 +413,8 @@ pub(super) fn view(s: &State, p: &Palette, win: (f32, f32), measured: Option<(f3
             let hovered = item.label.clone();
             let mut r = item_row(&l, &key, &item.label, false)
                 .expanded(open)
-                // `.lc-context__more` (shell.css:20886-20889): muted, at the row's own size.
-                .child(text("›").key(format!("{key}-more")).font(l.ty.control).color(l.c("text-muted")).a11y_hidden())
+                // `.lc-context__more` (shell.css:20793-20796): muted, at the row's own size.
+                .child(text("›").key(format!("{key}-more")).font(row_face(&l)).color(l.c("text-muted")).a11y_hidden())
                 .on_hover_change(move |s: &mut State, over, _| {
                     if over && let Some(m) = s.row_menu.as_mut() {
                         m.open_sub = Some(hovered.clone());
@@ -428,7 +434,7 @@ pub(super) fn view(s: &State, p: &Palette, win: (f32, f32), measured: Option<(f3
         let mut r = item_row(&l, &key, &shown, item.danger && !refused);
         if let Some(c) = item.shortcut.filter(|_| !refused) {
             r = r.shortcut_hint(c.to_ascii_uppercase().to_string()).child(
-                text(c.to_ascii_uppercase().to_string()).key(format!("{key}-key")).font(l.ty.mono).color(l.c("text-muted")).a11y_hidden(),
+                text(c.to_ascii_uppercase().to_string()).key(format!("{key}-key")).font(l.ty.mono.lh(l.ty.mono.size * ROW_LEADING)).color(l.c("text-muted")).a11y_hidden(),
             );
         }
         if let Some(why) = &item.disabled_reason {
@@ -442,10 +448,11 @@ pub(super) fn view(s: &State, p: &Palette, win: (f32, f32), measured: Option<(f3
                 .w_full()
                 .min_h(ROW_H)
                 .px(ROW_PAD_X)
-                .py(6.0)
+                .py(ROW_PAD_Y)
+                .radius(ROW_RADIUS)
                 .gap(1.0)
-                .child(text(item.label.clone()).key(format!("{key}-label")).font(l.ty.control).color(l.c("text-muted")).truncate())
-                .child(text(why.clone()).key(format!("{key}-why")).font(l.ty.body).color(l.c("text-muted")).wrap());
+                .child(text(item.label.clone()).key(format!("{key}-label")).font(row_face(&l)).color(l.c("text-muted")).truncate())
+                .child(text(why.clone()).key(format!("{key}-why")).font(l.ty.body.lh(l.ty.body.size * ROW_LEADING)).color(l.c("text-muted")).wrap());
         } else {
             r = r.focusable(true).on_press_tx(move |s: &mut State, tx| choose(s, &chosen, tx));
         }
