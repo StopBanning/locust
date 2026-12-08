@@ -284,7 +284,6 @@ pub(crate) const SIDEBAR_FOOTER_ROW: f32 = 7.0;
 pub(crate) const SIDEBAR_FOOTER_SIDEBAR_READY_DOT: f32 = 3.0;
 pub(crate) const SIDEBAR_GROUP_MENU: f32 = 4.0;
 pub(crate) const SIDEBAR_GROUP_MENU_PANEL: f32 = 8.0;
-pub(crate) const SIDEBAR_LIST_MORE: f32 = 8.0;
 pub(crate) const SIDEBAR_MISSION_ROW_CONVERSATION_RUNTIME: f32 = 4.0;
 pub(crate) const SIDEBAR_PLACE_ROW: f32 = 7.0;
 pub(crate) const SIDEBAR_ROOMS_ROOM_ROW_CORNER: f32 = 8.0;
