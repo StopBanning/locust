@@ -196,6 +196,8 @@ fi
         assert!(!tree.join("terminal-receipt").exists());
         toggle(&mut rt);
         assert!(rt.state.terminal.open);
+        // TerminalPanel.tsx:41–54: the press returns before the host's create answer.
+        until(|| super::super::poll_open(&mut rt.state), "the terminal create answer never reached the window");
         assert_eq!(rt.state.terminal.tabs.first().map(|tab| tab.folder.as_path()), Some(tree.as_path()),
             "the open tab uses the conversation's registered worktree, not the current project: {:?}", rt.state.terminal.error);
         let receipt = tree.join("terminal-receipt");
@@ -335,9 +337,12 @@ fi
         s.terminal.open = true;
         for opened in 1..=super::super::MOST_TABS {
             super::super::add(&mut s);
+            // TerminalPanel.tsx:41–54: await this create separately, just like the disabled + does.
+            until(|| super::super::poll_open(&mut s), "the terminal create answer never reached the window");
             assert_eq!(s.terminal.tabs.len(), opened, "tab {opened} opens: {:?}", s.terminal.error);
         }
         super::super::add(&mut s);
+        assert!(s.terminal.open_job.is_none(), "at eight tabs the host must not be asked");
         assert_eq!(s.terminal.tabs.len(), super::super::MOST_TABS, "eight is the most");
     }
 }
