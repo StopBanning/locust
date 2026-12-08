@@ -79,3 +79,44 @@ fn the_files_cards_head_keeps_its_words_inside_its_border_and_padding() {
     assert_eq!(words.rect[1] - head.rect[1], 9.0, "{head:?} {words:?}");
     assert_eq!(head.rect[1] + head.rect[3] - (words.rect[1] + words.rect[3]), 9.0, "{head:?} {words:?}");
 }
+
+fn reported_by(s: &mut State, runtime: &str) {
+    for item in &mut s.ledger.as_mut().unwrap().items {
+        if let ledger::Item::Tool { detail, .. } = item { detail.reported_by = runtime.into(); }
+    }
+}
+
+fn row_words(rt: &Runtime<State>) -> Vec<String> {
+    shown(rt).into_iter().filter_map(|e| e.text).filter(|t| t.ends_with("did not report the change")).collect()
+}
+
+// Thread.tsx:675 names the runtime on the turn's files card from the turn itself, `runtimeDisplayName(item.reportedBy)`,
+// and missionView.ts:4167 takes `reportedBy` from the turn's first tool event's sourceAdapter. The teammate has moved to
+// Codex since; the turn Antigravity ran still says Antigravity (ActivityCard.tsx:1012).
+#[test]
+fn the_unreported_row_names_the_runtime_that_ran_the_turn_not_the_teammates_runtime_now() {
+    let mut s = scene();
+    s.teammates[0].runtime = Some("codex".into());
+    s.ledger.as_mut().unwrap().header.runtime = Some("codex".into());
+    let rt = draw(s);
+    assert_eq!(row_words(&rt), ["Antigravity did not report the change"]);
+}
+
+// runtimes.ts DISPLAY_NAMES (`codex: 'Codex CLI'`) is what runtimeDisplayName gives Thread.tsx:675.
+#[test]
+fn the_unreported_row_names_the_runtime_in_its_display_words() {
+    let mut s = scene();
+    reported_by(&mut s, "codex");
+    let rt = draw(s);
+    assert_eq!(row_words(&rt), ["Codex CLI did not report the change"]);
+}
+
+// Thread.tsx:675: no sourceAdapter on the turn's first tool event leaves runtimeName undefined, and ActivityCard.tsx:1012
+// says `${runtimeName ?? 'the runtime'} did not report the change`.
+#[test]
+fn a_turn_no_runtime_reported_says_the_runtime_did_not_report_the_change() {
+    let mut s = scene();
+    reported_by(&mut s, "");
+    let rt = draw(s);
+    assert_eq!(row_words(&rt), ["the runtime did not report the change"]);
+}

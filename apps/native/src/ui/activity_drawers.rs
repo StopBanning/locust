@@ -1393,14 +1393,13 @@ fn reveal_finished_file(file: &Path) -> Result<(), String> {
     crate::file_menu::reveal_path(file)
 }
 
-/// ActivityCard.tsx:945–1013: a named edit with no diff is an informative line, not an empty disclosure.
-fn finished_unreported_row(item: &ledger::Item, path: &str, workspace: Option<&str>, p: &Palette, s: &State) -> El {
+/// ActivityCard.tsx:945–1013: a named edit with no diff is an informative line, not an empty disclosure. `runtime` is the
+/// one that ran the turn, as the card was told it (`turn_runtime`).
+fn finished_unreported_row(item: &ledger::Item, path: &str, workspace: Option<&str>, runtime: &str, p: &Palette) -> El {
     let ledger::Item::Tool { name, status, detail, .. } = item else { return el() };
     let l = crate::look::controls::Look::new(p.dark);
     let style = type_::SIDEBAR_MONO_CAPTION.lh(type_::SIDEBAR_MONO_CAPTION.size * type_::LEADING);
     let shown = locust_core::path_words::display_path(path, workspace);
-    let runtime = selected_conversation(s).and_then(|(t, _)| t.runtime.as_deref())
-        .map(locust_core::engine::runtime_name).unwrap_or("the runtime");
     let (outcome, ink) = if *status == ledger::Status::Running {
         ("not confirmed".into(), "amber-text")
     } else if detail.runtime_status == "result too large to keep" {
@@ -1454,6 +1453,13 @@ fn finished_seen_row(item: &ledger::Item, path: &str, duplicate: bool, guard: &F
         .child(foot_icon(&l, format!("{key}/view"), format!("Open {shown}"), &icons::MAXIMIZE).on_press(move |s: &mut State| open_in_folder(s, open_root.as_deref(), &open_path, &open_key)))
         .child(foot_icon(&l, format!("{key}/reveal"), format!("Show {shown} in the file manager"), &icons::FOLDER)
             .mr(l.t.px("space-4")).on_press(move |s: &mut State| reveal_in_folder(s, root.as_deref(), &file, &scope_key)))
+}
+
+/// The runtime a turn's files card names (Thread.tsx:675 `runtimeDisplayName(item.reportedBy)`): the turn's first call's
+/// sourceAdapter (missionView.ts:4167), in runtimes.ts words; "the runtime" when none was reported (ActivityCard.tsx:1012).
+fn turn_runtime(turn: &[ledger::Item]) -> &str {
+    turn.iter().find_map(|item| match item { ledger::Item::Tool { detail, .. } => Some(detail.reported_by.as_str()), _ => None })
+        .filter(|runtime| !runtime.is_empty()).map_or("the runtime", locust_core::carry_on::display_name)
 }
 
 /// Thread.tsx:668 mounts ActivityCard's files variant before the trace, then Undo below the trace.
@@ -1516,7 +1522,7 @@ pub(super) fn turn_foot_card(turn: &[ledger::Item], p: &Palette, s: &State, scop
                     let dup = named[&crate::file_menu::file_base_name(&entry.file.path).to_lowercase()] > 1;
                     finished_file_row(entry, page.as_deref(), dup, &guard, p, s, scope)
                 }
-                Row::Unreported { at, path, observed } if !observed => finished_unreported_row(&turn[*at], path, guard.workspace.as_deref(), p, s),
+                Row::Unreported { at, path, observed } if !observed => finished_unreported_row(&turn[*at], path, guard.workspace.as_deref(), turn_runtime(turn), p),
                 Row::Unreported { at, path, .. } => {
                     let dup = named[&crate::file_menu::file_base_name(path).to_lowercase()] > 1;
                     finished_seen_row(&turn[*at], path, dup, &guard, p, scope)
