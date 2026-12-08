@@ -1012,27 +1012,38 @@ pub(super) fn environment_field(
     let l = crate::look::controls::Look::new(p.dark);
     let typed = value.text.trim_end_matches(['\r', '\n']);
     let valid = typed.is_empty() || locust_core::claude_cloud::is_cloud_environment_id(typed);
-    let field = text_input(value, l.ty.mono)
+    // .lc-input (shell.css:10821–10830,10846–10862); center its one line inside the CSS border box.
+    let face = l.ty.control.lh(l.ty.control.size * type_::LEADING);
+    let height = 34.0;
+    let edge = if valid { l.c("border-card") } else { l.c("amber-text") };
+    let field = text_input(value, face)
         .key("cloud-environment")
         .single_line()
         .label(ENVIRONMENT_LABEL)
         .placeholder("Optional · ccpool_…", p.muted)
         .w_full()
-        .h(34.0)
-        .border(1.0, if valid { p.hairline } else { l.c("amber-text") })
+        .h(height)
+        .px(11.0).py((height - face.line_height - 2.0) / 2.0)
+        .color(l.c("text-primary"))
+        .fill(l.c("bg-raised"))
+        .radius(l.t.px("radius-button"))
+        .border(1.0, edge).border_layout()
+        // The more specific invalid edge overrides the focused edge, but not the glow (shell.css:22563–22565).
+        .focus_within_ring(1.0, 0.0, if valid { l.c("focus-edge") } else { edge })
+        .focus_within_glow(3.0, l.c("focus-glow"))
         .on_edit(move |s: &mut State| edit(s));
+    // CloudEnvironmentField.tsx:9–12, shell.css:22541–22565. Only the field edge changes colour.
     col()
         .key("cloud-environment-field")
         .w_full()
-        .gap(4.0)
-        .child(text(ENVIRONMENT_LABEL).font(l.ty.body).color(l.c("text-primary")))
+        .py(l.t.px("space-3")).px(l.t.px("space-4"))
+        .gap(l.t.px("space-2"))
+        .child(text(ENVIRONMENT_LABEL).key("cloud-environment-label").font(description(&l)).color(l.c("text-primary")))
         .child(field)
         .child(
-            text(if valid { ENVIRONMENT_HELP } else { ENVIRONMENT_INVALID })
+            cloud_note(&l, if valid { ENVIRONMENT_HELP } else { ENVIRONMENT_INVALID })
                 .key(if valid { "cloud-environment-help" } else { "cloud-environment-invalid" })
-                .font(l.ty.body)
-                .color(l.c(if valid { "text-secondary" } else { "amber-text" }))
-                .wrap(),
+                .pretty_lines(),
         )
 }
 
