@@ -40,7 +40,10 @@ if [ -n "${LOCUST_BUILD_COMMIT:-}" ]; then
   export LOCUST_BUILD_COMMIT
   echo "building $VERSION at commit $LOCUST_BUILD_COMMIT"
 fi
-(cd "$HERE" && cargo build --release)
+# The Locust that replaces Electron's is built with the product profile (Cargo.toml); previews keep the quick release.
+PROFILE=release
+if [ "$MODE" = release ] && [ -z "$BUDDY" ]; then PROFILE=product; fi
+if [ "$PROFILE" = product ]; then (cd "$HERE" && cargo build --profile product); else (cd "$HERE" && cargo build --release); fi
 
 EXE=locust-native
 MIC="<key>NSMicrophoneUsageDescription</key><string>Locust uses the microphone only while you use voice typing or a voice call.</string>"
@@ -63,7 +66,9 @@ fi
 mkdir -p "$OUT" && OUT="$(cd "$OUT" && pwd)"
 APP="$OUT/$NAME.app"
 rm -rf "$APP" && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$TARGET/release/locust-native" "$APP/Contents/MacOS/$EXE"
+cp "$TARGET/$PROFILE/locust-native" "$APP/Contents/MacOS/$EXE"
+# Cargo's strip = "symbols" does nothing on this Mac's toolchain (rust-objcopy needs libLLVM.dylib), so strip here.
+if [ "$PROFILE" = product ]; then strip "$APP/Contents/MacOS/$EXE"; fi
 # The icon comes from the desktop app's own art, turned into an .icns with the system's sips and iconutil.
 ICONS="$(mktemp -d)"
 SET="$ICONS/icon.iconset" && mkdir -p "$SET"

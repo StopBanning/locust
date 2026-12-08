@@ -49,7 +49,7 @@ fn bundle(root: &Path, args: &[&str], commit: Option<&str>) -> Bundled {
         &cargo,
         format!(
             "#!/bin/sh\nprintf 'args=%s\\ncommit=%s\\n' \"$*\" \"${{LOCUST_BUILD_COMMIT-(unset)}}\" > '{}'\n\
-             mkdir -p \"$CARGO_TARGET_DIR/release\" && cp /usr/bin/true \"$CARGO_TARGET_DIR/release/locust-native\"\n",
+             p=release; [ \"$2\" = --profile ] && p=$3; mkdir -p \"$CARGO_TARGET_DIR/$p\" && cp /usr/bin/true \"$CARGO_TARGET_DIR/$p/locust-native\"\n",
             log.display()
         ),
     )
@@ -117,8 +117,8 @@ fn release_mode_makes_a_locust_app_with_electrons_id_and_this_crates_version_in_
     let version = crate_version();
     let made = bundle(&root, &["--release", "--out", root.join("out").to_str().unwrap()], Some("abc1234def"));
 
-    // The build was asked for a release, and was handed the commit.
-    assert!(made.cargo_log.contains("args=build --release"), "{}", made.cargo_log);
+    // The build was asked for the product profile (Cargo.toml: size-first, PR #137), and was handed the commit.
+    assert!(made.cargo_log.contains("args=build --profile product"), "{}", made.cargo_log);
     assert!(made.cargo_log.contains("commit=abc1234def"), "{}", made.cargo_log);
 
     // The app: Locust.app, Electron's bundle id (so macOS's permissions stay with the same app), this crate's version.
@@ -197,7 +197,7 @@ fn a_disk_image_that_cannot_be_made_stops_it_saying_why_and_leaves_no_image() {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&hdiutil, std::fs::Permissions::from_mode(0o755)).unwrap();
     let cargo = bin.join("cargo");
-    std::fs::write(&cargo, "#!/bin/sh\nmkdir -p \"$CARGO_TARGET_DIR/release\" && cp /usr/bin/true \"$CARGO_TARGET_DIR/release/locust-native\"\n").unwrap();
+    std::fs::write(&cargo, "#!/bin/sh\np=release; [ \"$2\" = --profile ] && p=$3; mkdir -p \"$CARGO_TARGET_DIR/$p\" && cp /usr/bin/true \"$CARGO_TARGET_DIR/$p/locust-native\"\n").unwrap();
     std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
     let out = root.join("out");
     let done = Command::new("/bin/sh")

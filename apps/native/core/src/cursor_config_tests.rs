@@ -180,3 +180,59 @@ fn adds_connector_rules_only_for_a_cursor_edit_run() {
     assert!(!adds_connector_rules("cursor", Mode::Plan));
     assert!(!adds_connector_rules("codex", Mode::AcceptEdits));
 }
+
+/// Round 33 (Colin's ask 49, the window's first frame): the launch's Cursor lookup can wait on npm (a PATH miss asks
+/// `npm config get prefix` for npm's bin folder, a second or more on some Macs), and the window's setup made it on its
+/// own thread before the window existed. Counted by thread, never timed: the lookup and the warm-up each run once, and
+/// neither on the thread that asked.
+#[test]
+fn the_launch_looks_for_cursor_and_warms_its_connectors_off_the_windows_thread() {
+    use std::sync::{Arc, Mutex};
+    let asking = std::thread::current().id();
+    let lookups = Arc::new(Mutex::new(Vec::new()));
+    let warms = Arc::new(Mutex::new(Vec::new()));
+    let (l, w) = (lookups.clone(), warms.clone());
+    let aside = warm_aside(
+        move || {
+            l.lock().unwrap().push(std::thread::current().id());
+            true
+        },
+        move || w.lock().unwrap().push(std::thread::current().id()),
+    );
+    if let Some(aside) = aside {
+        aside.join().unwrap();
+    }
+    let lookups = lookups.lock().unwrap().clone();
+    let warms = warms.lock().unwrap().clone();
+    assert_eq!(lookups.len(), 1, "the lookup runs once");
+    assert_eq!(warms.len(), 1, "a Cursor CLI found warms its connector list once");
+    assert_eq!(lookups.iter().filter(|id| **id == asking).count(), 0, "no lookup on the window's thread");
+    assert_eq!(warms.iter().filter(|id| **id == asking).count(), 0, "no warm-up on the window's thread");
+}
+
+/// With no Cursor CLI on this computer nothing is warmed (recover_on_startup before round 33: `find_named` then `warm`
+/// only when it is found).
+#[test]
+fn no_cursor_cli_no_warm_up() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let lookups = Arc::new(AtomicUsize::new(0));
+    let warms = Arc::new(AtomicUsize::new(0));
+    let (l, w) = (lookups.clone(), warms.clone());
+    let aside = warm_aside(
+        move || {
+            l.fetch_add(1, Ordering::SeqCst);
+            false
+        },
+        move || {
+            w.fetch_add(1, Ordering::SeqCst);
+        },
+    );
+    if let Some(aside) = aside {
+        aside.join().unwrap();
+    }
+    assert_eq!(lookups.load(Ordering::SeqCst), 1);
+    assert_eq!(warms.load(Ordering::SeqCst), 0);
+}

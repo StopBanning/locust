@@ -6,6 +6,7 @@ use crate::look::controls::Look;
 use rune::{Color, ElementInfo, Env, Runtime};
 
 const SHELL: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+const TOKENS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
 const APP_TSX: &str = include_str!("../../../desktop/src/renderer/src/App.tsx");
 const PALETTE_TSX: &str = include_str!("../../../desktop/src/renderer/src/components/CommandPalette.tsx");
 
@@ -53,6 +54,16 @@ fn sides(l: &Look, selector: &str) -> [f32; 4] {
         [t, r, b, le] => [*t, *r, *b, *le],
         _ => panic!("{selector} padding"),
     }
+}
+
+fn palette_leading() -> f32 {
+    let inherited = SHELL.split("\nbody {").find_map(|section| {
+        section.split('}').next()?.lines().find_map(|line| line.trim().strip_prefix("line-height:"))
+    }).unwrap();
+    let inherited = token(inherited.trim().trim_end_matches(';'));
+    let name = format!("--lc-{inherited}:");
+    TOKENS.lines().find_map(|line| line.trim().strip_prefix(&name))
+        .unwrap().trim().trim_end_matches(';').parse().unwrap()
 }
 
 fn colour(l: &Look, selector: &str, prop: &str) -> Color {
@@ -250,8 +261,9 @@ fn a_groups_name_is_the_mono_caption_muted_padded_as_electrons() {
     let group = info(&rt, "palette-group-Go to");
     assert!(same(group.text_color.unwrap(), colour(&l, ".lc-palette__group", "color")));
     let [top, x, bottom, _] = sides(&l, ".lc-palette__group");
-    let style = rune::TextStyle { size: length(&l, decl(".lc-palette__group", "font-size")), weight: decl(".lc-palette__group", "font-weight").parse().unwrap(), line_height: 0.0, ..crate::look::type_::BODY };
-    assert!(near(group.rect[3], top + style.line_px() + bottom), "{top} above and {bottom} under: {:?}", group.rect);
+    // case: shell.css:24–36,13330–13335 — the Figtree heading inherits body leading.
+    let line = length(&l, decl(".lc-palette__group", "font-size")) * palette_leading();
+    assert!(near(group.rect[3], top + line + bottom), "{top} above and {bottom} under: {:?}", group.rect);
     assert!(near(group.rect[0] - list.rect[0], length(&l, decl(".lc-palette__list", "padding"))));
     let first = info(&rt, "palette-label-go-missions");
     assert!(near(first.rect[0] - group.rect[0], x), "its words line up with the rows' ({x} in)");
@@ -268,6 +280,9 @@ fn a_row_is_padded_9_10_radius_8_and_the_chosen_one_on_the_strong_hover() {
     let [py, px, _, _] = sides(&l, ".lc-palette__item");
     assert!(near(label.rect[0] - first.rect[0], px), "{px} in");
     assert!(near(label.rect[1] - first.rect[1], py), "{py} down");
+    // case: shell.css:24–36,13337–13360 — a row without a chord inherits the body line.
+    let line = length(&l, decl(".lc-palette__label", "font-size")) * palette_leading();
+    assert!(near(first.rect[3], line + 2.0 * py), "the row is {:?}; expected {line} plus two {py} insets", first.rect);
     assert!(near(first.radius, l.t.px(token(decl(".lc-palette__item", "border-radius")))));
     assert!(same(first.fill, colour(&l, ".lc-palette__item.is-active", "background")), "the chosen row");
     assert!(second.fill.a < 0.01, "the others clear until the pointer is on them");
@@ -286,8 +301,9 @@ fn nothing_matches_is_the_inspectors_empty_line_padded_10() {
     assert_eq!(empty.text.as_deref(), Some("Nothing matches that."));
     assert!(same(empty.text_color.unwrap(), colour(&l, ".lc-inspector__empty", "color")));
     let pad: f32 = PALETTE_TSX.split("style={{ padding: '").nth(1).unwrap().split("px").next().unwrap().parse().unwrap();
-    let style = rune::TextStyle { size: length(&l, decl(".lc-inspector__empty", "font-size")), weight: 400.0, line_height: 0.0, ..crate::look::type_::BODY };
-    assert!(near(empty.rect[3], 2.0 * pad + style.line_px()), "padded {pad}: {:?}", empty.rect);
+    // case: shell.css:24–29,9404–9409 — the empty paragraph inherits the same leading.
+    let line = length(&l, decl(".lc-inspector__empty", "font-size")) * palette_leading();
+    assert!(near(empty.rect[3], 2.0 * pad + line), "padded {pad}: {:?}", empty.rect);
 }
 
 #[test]
@@ -377,4 +393,71 @@ fn a_conversation_is_found_by_its_words_and_teammate_not_by_its_id() {
     assert!(found("invoice"), "by a word said in it");
     assert!(found("wren"), "by its teammate");
     assert!(!found("zq7"), "not by its id, which Electron never searches");
+}
+
+// case: shell.css:13268–13278 and tokens.css:580 — the palette keeps its outer
+// clearance without narrowing the 620px surface when the window is wide enough.
+#[test]
+fn the_palette_caps_its_width_without_losing_its_side_clearance() {
+    for dark in [true, false] {
+        let l = Look::new(dark);
+        let clearance = decl(".lc-palette", "max-width")
+            .strip_prefix("calc(100% - ").unwrap().strip_suffix(')').unwrap();
+        let wide = length(&l, decl(".lc-palette", "width"));
+        for width in [640.0_f32, 900.0] {
+            let mut rt = Runtime::new(palette_state(actions()), crate::view, (width, 800.0), Env::new(dark, 1.0));
+            for _ in 0..12 {
+                rt.frame(0.05);
+            }
+            let [x, y, w, _] = info(&rt, "command-palette").rect;
+            assert!(near(w, wide.min(width - length(&l, clearance))), "{width}pt window: palette at {x} and {w} wide");
+            assert!(near(x + w / 2.0, width / 2.0), "still centered across the window");
+            assert!(near(y, 120.0), "the width cap does not move the top");
+        }
+    }
+}
+
+// case: CommandPalette.tsx:129–145,155–170 and tokens.css:1007–1015 — the Close
+// and action buttons are keyboard-focusable; Space on the row runs that action.
+#[test]
+fn tab_moves_from_search_to_close_then_reaches_the_action_buttons() {
+    for dark in [true, false] {
+        let mut rt = Runtime::new(palette_state(actions()), crate::view, (900.0, 800.0), Env::new(dark, 1.0));
+        rt.set_full_keyboard_access(true);
+        for _ in 0..10 {
+            rt.frame(0.05);
+        }
+        assert!(info(&rt, "palette-query").focused, "the search is initially focused");
+        for k in ["palette-close", "palette-back", "palette-keyboard"] {
+            rt.key(rune::Key::Tab.into());
+            rt.frame(0.05);
+            let button = info(&rt, k);
+            assert!(button.focused && button.focus_visible, "{k} has keyboard-visible focus");
+        }
+        rt.key(rune::Key::Text(" ".into()).into());
+        for _ in 0..10 {
+            rt.frame(0.05);
+        }
+        assert!(!rt.state.palette_open, "the selected button closed the palette");
+        assert!(rt.find("keyboard-sheet").is_some(), "Space ran the actual shortcut action");
+    }
+}
+
+// case: CommandPalette.tsx:82–97 — Escape works after focus leaves the input.
+#[test]
+fn escape_closes_after_the_palette_close_button_takes_focus() {
+    let mut rt = Runtime::new(palette_state(actions()), crate::view, (900.0, 800.0), Env::new(true, 1.0));
+    rt.set_full_keyboard_access(true);
+    for _ in 0..10 {
+        rt.frame(0.05);
+    }
+    rt.key(rune::Key::Tab.into());
+    rt.frame(0.05);
+    assert!(info(&rt, "palette-close").focused);
+    rt.key(rune::Key::Escape.into());
+    for _ in 0..10 {
+        rt.frame(0.05);
+    }
+    assert!(!rt.state.palette_open);
+    assert!(!has(&rt, "command-palette"));
 }

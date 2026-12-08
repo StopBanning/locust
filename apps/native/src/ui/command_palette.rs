@@ -163,6 +163,14 @@ pub(super) fn command_palette(s: &State, p: &Palette) -> El {
 /// The palette drawn on `platform`: a shortcut hint is keycaps, in a Mac's marks on a Mac (CommandPalette.tsx:167-169).
 pub(super) fn command_palette_on(s: &State, p: &Palette, platform: &str) -> El {
     let l = crate::look::controls::Look::new(p.dark);
+    // shell.css:24–36 (3f8b2e0b2): the body defines 1.55, and inputs/buttons inherit it.
+    // Neither .lc-palette nor its head, group, label and hint rules change the leading.
+    let face = |size: f32, weight: f32| rune::TextStyle {
+        size,
+        weight,
+        line_height: size * crate::look::type_::LEADING,
+        ..l.ty.body
+    };
     let head_edge = palette_head_edge(s.palette_query.focused, &l);
     let actions = palette_matches(&s.palette_actions, &s.palette_query.text);
     // The rows land at once as the words change; only the box around them moves (`palette_height_follows`).
@@ -176,7 +184,7 @@ pub(super) fn command_palette_on(s: &State, p: &Palette, platform: &str) -> El {
         list = list.child(
             text("Nothing matches that.")
                 .key("palette-empty")
-                .font(rune::TextStyle { size: l.t.px("text-description"), weight: 400.0, line_height: 0.0, ..l.ty.body })
+                .font(face(l.t.px("text-description"), 400.0))
                 .color(l.c("text-muted"))
                 .w_full()
                 .padding(10.0),
@@ -189,7 +197,8 @@ pub(super) fn command_palette_on(s: &State, p: &Palette, platform: &str) -> El {
                 list = list.child(
                     text(action.group.clone())
                         .key(format!("palette-group-{}", action.group))
-                        .font(rune::TextStyle { size: l.t.px("text-mono-caption"), weight: 600.0, line_height: 0.0, ..l.ty.body })
+                        // shell.css:13330–13335 sets the mono-caption size, not the font family.
+                        .font(face(l.t.px("text-mono-caption"), 600.0))
                         .color(l.c("text-muted"))
                         .w_full()
                         .pt(l.t.px("space-5"))
@@ -210,14 +219,16 @@ pub(super) fn command_palette_on(s: &State, p: &Palette, platform: &str) -> El {
                 .radius(l.t.px("radius-button"))
                 .role("button")
                 .label(label.clone())
-                .child(text(label).key(format!("palette-label-{id}")).font(rune::TextStyle { size: l.t.px("text-body"), weight: 400.0, line_height: 0.0, ..l.ty.body }).color(l.c("text-primary")).grow(1.0).truncate());
+                .focusable(true)
+                .focus_ring(2.0, 2.0, l.c("focus-ring")) // tokens.css:1007–1015
+                .child(text(label).key(format!("palette-label-{id}")).font(face(l.t.px("text-body"), 400.0)).color(l.c("text-primary")).grow(1.0).truncate());
             if let Some(hint) = &action.hint {
                 // CommandPalette.tsx:167-169: a chord is keycaps (a Mac's marks only on a Mac), anything else the muted
                 // words of `.lc-palette__hint`.
                 item = item.child(if crate::keyboard_sheet::is_chord(hint) {
                     crate::keyboard_sheet::caps(hint, platform == "darwin", format!("palette-hint-{id}"), p)
                 } else {
-                    text(hint.clone()).key(format!("palette-hint-{id}")).font(rune::TextStyle { size: l.t.px("text-description"), weight: 400.0, line_height: 0.0, ..l.ty.body }).color(l.c("text-muted"))
+                    text(hint.clone()).key(format!("palette-hint-{id}")).font(face(l.t.px("text-description"), 400.0)).color(l.c("text-muted"))
                 });
             }
             // `:hover, .is-active` share the strong hover surface, and the row under the pointer becomes the chosen one
@@ -242,6 +253,7 @@ pub(super) fn command_palette_on(s: &State, p: &Palette, platform: &str) -> El {
         .role("button")
         .label("Close palette")
         .focusable(true)
+        .focus_ring(2.0, 2.0, l.c("focus-ring")) // tokens.css:1007–1015
         .child(crate::look::controls::glyph(&l, &crate::look::icons::CLOSE, 14.0, Some(l.c("text-muted"))).group_color(l.c("text-primary")))
         .on_press(|s: &mut State| s.palette_open = false);
     let mut palette = col()
@@ -249,6 +261,7 @@ pub(super) fn command_palette_on(s: &State, p: &Palette, platform: &str) -> El {
         .role("dialog")
         .label("Command palette")
         .w(620.0)
+        .max_w_frac(1.0) // .lc-palette max-width, shell.css:13276–13278; scrim supplies the 32px clearance.
         .radius(crate::look::shape::COMMAND_PALETTE_ON_COMMAND_PALETTE)
         .clip_rounded(crate::look::shape::COMMAND_PALETTE_ON_COMMAND_PALETTE)
         .fill(l.c("bg-raised-2"))
@@ -275,7 +288,7 @@ pub(super) fn command_palette_on(s: &State, p: &Palette, platform: &str) -> El {
                         .pl(l.t.px("space-6"))
                         .child(crate::look::controls::glyph(&l, &crate::look::icons::SEARCH, 14.0, Some(l.c("text-muted"))).key("palette-search-mark"))
                         .child(
-                            text_input(&s.palette_query, rune::TextStyle { size: crate::look::type_::COMMAND_PALETTE_SEARCH_PX, weight: 400.0, line_height: 0.0, ..l.ty.body })
+                            text_input(&s.palette_query, face(crate::look::type_::COMMAND_PALETTE_SEARCH_PX, 400.0))
                                 .key("palette-query")
                                 .no_focus_ring()
                                 .on_input_key(on_key)
@@ -331,6 +344,7 @@ pub(super) fn palette_scrim(p: &Palette) -> El {
         .backdrop_blur(l.t.px("scrim-blur"))
         .items_center()
         .justify_start()
+        .px(l.t.px("space-8") / 2.0) // shell.css:13278; tokens.css:580
         .pt(120.0 - bar)
 }
 

@@ -1,5 +1,8 @@
 use super::*;
 
+const APPROVAL_REASON_LIMIT: usize = 500; // ApprovalCard.tsx:510, HTML input.maxLength counts UTF-16.
+const APPROVAL_REASON_HEIGHT: f32 = 34.0; // shell.css:10821–10829, .lc-input border-box height.
+
 pub(super) fn sync_approvals(s: &mut State) -> bool {
     if s.engine != Some(Kind::Native) {
         if s.pending_approval.is_some() {
@@ -64,7 +67,7 @@ pub(super) fn decide_pending(s: &mut State, decision: approval::Decision) {
     let reason = if reason.is_empty() {
         None
     } else {
-        Some(reason.chars().take(500).collect())
+        Some(locust_core::groups::utf16_prefix(&reason, APPROVAL_REASON_LIMIT))
     };
     match locust_core::engine_api::api().decide(&card.approval_id, decision, reason) {
         Ok(()) => {
@@ -434,6 +437,7 @@ pub(super) fn approval_card(s: &State, p: &Palette) -> El {
                         .key("deny")
                         .on_press(approval_press(card, |s| {
                             s.approval_denying = true;
+                            s.approval_reason = TextEdit::default().max_utf16(APPROVAL_REASON_LIMIT);
                             s.approval_reason.focused = true;
                         })),
                 ),
@@ -443,25 +447,30 @@ pub(super) fn approval_card(s: &State, p: &Palette) -> El {
         let submit = approval_press(card, |s| decide_pending(s, approval::Decision::Deny));
         let cancel = approval_press(card, close_denial);
         // shell.css:10821–10830,15223–15246: a 34px field with a 260px basis beside the actions, wrapping if needed.
+        // The browser centers the single line inside the border box, leaving 11px to the inner edge.
+        let reason_face = l.ty.control.lh(l.ty.control.size * type_::LEADING);
+        let reason_inset = (APPROVAL_REASON_HEIGHT - reason_face.line_height - 2.0) / 2.0;
         body = body.child(
             row().key("approval-denial").w_full().flex_wrap().center_y()
                 .gap(l.t.px("space-4")).px(l.t.px("space-5")).pb(l.t.px("space-4"))
                 .child(
-                    text_input(&s.approval_reason, l.ty.control)
+                    text_input(&s.approval_reason, reason_face)
                         .key("approval-reason")
                         .label("Why you are denying it")
                         .single_line()
                         .placeholder("Why? Optional. The teammate reads it and can change course.", p.muted)
                         .color(l.c("text-primary"))
                         .fill(l.c("bg-raised"))
-                        .border(1.0, l.c("border-card"))
+                        .border(1.0, l.c("border-card")).border_layout()
                         .radius(l.t.px("radius-button"))
-                        .px(11.0)
+                        .px(11.0).py(reason_inset)
+                        .focus_within_ring(1.0, 0.0, l.c("focus-edge"))
+                        .focus_within_glow(3.0, l.c("focus-glow"))
                         .w(260.0)
                         .min_w(0.0)
                         .grow(1.0)
                         .shrink()
-                        .h(34.0)
+                        .h(APPROVAL_REASON_HEIGHT)
                         .on_edit(|s: &mut State| &mut s.approval_reason)
                         .on_submit(move |s: &mut State, _: &mut Tx| submit(s))
                         .on_input_key(move |s: &mut State, event: &KeyEvent, _: &mut Tx| {
