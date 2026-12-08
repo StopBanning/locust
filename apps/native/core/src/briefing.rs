@@ -23,10 +23,12 @@ pub fn runtime_keeps_a_todo_list(runtime: &str) -> bool {
     TOLD_TO_KEEP_A_TODO_LIST.contains(&runtime)
 }
 
-/// The runtimes still told to keep a todo list: none since round 32 (Colin's ask 50). Codex, Cursor and OpenCode each
-/// fill the steps from their own plan events (`turn/plan/updated`, `updateTodosToolCall`, `todowrite`;
-/// own_plan_events_fill_the_steps_tests), so telling them was only words.
-const TOLD_TO_KEEP_A_TODO_LIST: &[&str] = &[];
+/// The runtimes told to keep a todo list while the person's "Plans" switch is on: Electron's
+/// RUNTIMES_THAT_KEEP_A_TODO_LIST (workroom-briefing.ts:631 at 3f8b2e0b2, read by peer-exchange.ts:266 beside the
+/// switch), each with a real tool for it (Codex's `todo_list`, Cursor's `updateTodos`, OpenCode's `todowrite`), whose
+/// own plan events fill the steps (own_plan_events_fill_the_steps_tests). Claude Code is never told (row 50, round 34:
+/// Electron still sends it, so the switch does here too).
+const TOLD_TO_KEEP_A_TODO_LIST: &[&str] = &["codex", "cursor", "opencode"];
 
 /// The runtimes that say what they are doing only when asked (RUNTIMES_THAT_NARRATE_WHEN_ASKED).
 pub fn runtime_narrates_when_asked(runtime: &str) -> bool {
