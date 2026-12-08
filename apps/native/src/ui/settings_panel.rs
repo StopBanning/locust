@@ -1542,7 +1542,16 @@ fn face_preference(s: &State, l: &crate::look::controls::Look, first: bool, term
         row().center_y().gap(24.0).child(appearance_preview(s, l, terminal)).child(components::segmented(l, &group, name, choices)))
 }
 
-fn look_line(s: &State, l: &crate::look::controls::Look, first: bool) -> El {
+// Electron shell.css:25618, 25635–25642, 25747–25771: a joined settings section, with an inset
+// one-pixel rule painted over its top padding. The Liquid-only sub-row has the same rule.
+fn look_line_row(l: &crate::look::controls::Look, key: &str, words: El, control: El) -> El {
+    col().key(key.to_owned()).w_full().pt(14.0)
+        .child(el().key(format!("{key}-hairline")).pin(Some(0.0), Some(0.0), Some(0.0), None)
+            .h(1.0).fill(l.c("text-primary").alpha(0.08)).a11y_hidden())
+        .child(components::setting_row(&format!("{key}-row"), words, control))
+}
+
+fn look_line(s: &State, l: &crate::look::controls::Look) -> El {
     let look = s.settings_panel.look;
     let ground = s.settings_panel.glass_ground;
     let platform = match std::env::consts::OS { "windows" => "win32", _ => "darwin" };
@@ -1552,10 +1561,10 @@ fn look_line(s: &State, l: &crate::look::controls::Look, first: bool) -> El {
                 if appearance_active(s) && s.settings_panel.liquid_offered { set_look(s, option); }
             })
     });
-    let main = appearance_line(l, "settings-line-look", first,
+    let main = look_line_row(l, "settings-line-look",
         components::line_words(l, "Look", workspace_settings::look_lede(look, platform)),
         components::segmented(l, "settings-look", "How the window is drawn", choices));
-    if look != LookChoice::Liquid { return main; }
+    if look != LookChoice::Liquid { return main.pb(14.0); }
     let choices = [(GlassGround::Desktop, "desktop"), (GlassGround::Rainbow, "rainbow")].into_iter().map(|(option, key)| {
         components::segmented_choice(l, &format!("settings-ground-{key}"), option.label(), ground == option)
             .on_press(move |s: &mut State| {
@@ -1564,10 +1573,9 @@ fn look_line(s: &State, l: &crate::look::controls::Look, first: bool) -> El {
                 }
             })
     });
-    col().w_full().pb(14.0).child(main).child(components::setting_row("settings-look-ground-row",
+    col().w_full().gap(14.0).pb(14.0).child(main).child(look_line_row(l, "settings-line-look-ground",
         components::line_words(l, "Behind the glass", workspace_settings::ground_lede(ground)),
-        components::segmented(l, "settings-look-ground", "What the glass shows through it", choices))
-        .pl(l.t.px("space-5")).border_sides([0.0, 0.0, 0.0, 2.0], l.c("border-control")))
+        components::segmented(l, "settings-look-ground", "What the glass shows through it", choices)))
 }
 
 fn appearance_more(s: &State, l: &crate::look::controls::Look, key: &'static str, heading: &'static str) -> El {
@@ -1704,7 +1712,7 @@ fn appearance_body(s: &State, p: &Palette) -> El {
     // The theme heads Appearance and Look sits under it (Screens.tsx:3067–3075): both drawn whatever was searched for,
     // as every section is; neither is a heading of the index (settingsPages.ts:128).
     let mut group = col().w_full().child(theme_row(s, &l));
-    if s.settings_panel.liquid_offered { group = group.child(look_line(s, &l, false)); }
+    if s.settings_panel.liquid_offered { group = group.child(look_line(s, &l)); }
     let mut boot = false;
     let mut send_metal = false;
     for &heading in settings_pages::page_by_id(SettingsPageId::Appearance).headings {

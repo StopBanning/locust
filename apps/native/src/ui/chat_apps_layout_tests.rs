@@ -168,3 +168,76 @@ fn chat_apps_how_it_works_rejects_a_press_from_a_frame_that_was_left() {
     assert_eq!(element(&rt, SUMMARY).expanded, Some(false));
     assert!(rt.find(SUMMARY_TEXT).is_none());
 }
+
+#[test]
+fn chat_app_status_notes_use_electrons_reading_width() {
+    // case: ChatAppRow.tsx:76–77; shell.css:24643,25729–25736 use a 58ch note, not the whole row.
+    let notes = CSS.split_once("/* What a setting is doing, said one size down").unwrap().1;
+    assert_eq!(declaration(notes, ".lc-settings__pane .lc-settings__note", "max-width"), "58ch");
+    let message = "Check that the app is connected on this computer. ".repeat(6);
+    for dark in [true, false] {
+        for smoothing in [FontSmoothing::Off, FontSmoothing::On] {
+            let mut rt = window(dark, smoothing);
+            rt.update(|s, _| {
+                s.chat_apps.discord.message = Some(message.clone());
+                s.chat_apps.read_for_test = Some(|app| {
+                    (app != ChatAppId::Discord).then(ChatAppSettings::default)
+                });
+                reload(s);
+            });
+            rt.frame(0.0);
+            let row = element(&rt, "chat-app-discord");
+            let note = element(&rt, "chat-app-message-discord");
+            let failure = element(&rt, "chat-app-failure-discord");
+            assert!(row.rect[2] > CHAT_NOTE_CAP + 30.0, "the row is wide enough to exercise the note cap");
+            near(note.rect[2], CHAT_NOTE_CAP);
+            near(failure.rect[2], CHAT_NOTE_CAP);
+            assert_eq!(note.text.as_deref(), Some(message.as_str()));
+            assert_eq!(failure.role, "status");
+            assert_eq!(failure.text.as_deref(), Some("This setting could not be read. It is unchanged."));
+        }
+    }
+}
+
+#[test]
+fn chat_apps_more_marker_turns_on_electrons_curve_then_goes_idle() {
+    // case: shell.css:12454–12460 rotates the actual More marker over 120ms ease.
+    let transition = declaration(CSS, ".lc-settings__more > summary::before", "transition");
+    let mut parts = transition.split_whitespace();
+    assert_eq!(parts.next(), Some("transform"));
+    let seconds = parts.next().unwrap().trim_end_matches("ms").parse::<f64>().unwrap() / 1000.0;
+    assert_eq!(parts.next(), Some("ease"));
+    let angle = |rt: &Runtime<State>| rt.presented_pose("chat-apps-more-marker").expect("the More marker").rotation();
+    let quarter = std::f32::consts::FRAC_PI_2;
+    for dark in [true, false] {
+        for smoothing in [FontSmoothing::Off, FontSmoothing::On] {
+            let mut s = fixture(dark);
+            s.chat_apps.telegram = ChatAppSettings::default();
+            let mut rt = Runtime::new(s, |s, cx| chat_more(s, &crate::look::controls::Look::new(cx.system_dark())),
+                (680.0, 850.0), Env::new(dark, 1.0));
+            rt.set_font_smoothing(smoothing);
+            rt.frame(0.0);
+            assert_eq!(angle(&rt), 0.0);
+            for open in [true, false] {
+                let (x, y) = rt.find(SUMMARY).unwrap();
+                rt.pointer_down(x, y);
+                rt.pointer_up(x, y);
+                rt.pointer_leave();
+                rt.frame(0.0);
+                assert_eq!(rt.state.settings_panel.folds.is_open("chat-apps"), open);
+                assert_eq!(angle(&rt), if open { 0.0 } else { quarter });
+                assert!(rt.frame(seconds / 2.0));
+                let mid = angle(&rt);
+                // CSS ease (0.25, 0.1, 0.25, 1) has progressed about 80% at half the duration.
+                let progress = if open { mid / quarter } else { 1.0 - mid / quarter };
+                assert!((progress - 0.8024).abs() < 0.02, "the disclosure needs CSS ease; midpoint was {mid}");
+                rt.frame(seconds / 2.0 + 0.001);
+                assert!((angle(&rt) - if open { quarter } else { 0.0 }).abs() < 0.001);
+                // Allow the final settled paint; no continued transition on the paragraph.
+                rt.frame(0.016);
+                assert!(!rt.frame(0.016), "the completed disclosure asks for no more frames: {:?}", rt.elements()
+                    .into_iter().filter(|e| e.moving).map(|e| (e.key, e.role)).collect::<Vec<_>>());
+            }
+        }
+    }
+}

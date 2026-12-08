@@ -14,13 +14,16 @@ pub(crate) const HEADING: &str = "Your own agents";
 const LEDE: &str = "Any agent that speaks the Agent Client Protocol, added by the command that starts it. It joins every teammate\u{2019}s model list, in a group of its own.";
 /// `ACP_AGENT_TESTING`.
 pub(crate) const TESTING: &str = "Testing\u{2026} An agent that is starting for the first time can take half a minute.";
-/// ArmedButton's `SETTLE_MS`: the second click of a double-click is not a second decision.
+// AcpAgentsSettings.tsx:91,121: a rejected call is not the agent's ordinary refusal.
 const ADD_FAILED: &str = "That agent could not be added. Your list is as it was.";
+const TEST_FAILED: &str = "That agent could not be tested. Nothing was added.";
+/// ArmedButton's `SETTLE_MS`: the second click of a double-click is not a second decision.
 const SETTLE: std::time::Duration = std::time::Duration::from_millis(400);
 
 /// What a Test or an Add came back with, off the window's thread.
 pub(crate) enum Done {
     Tested(Result<AcpAgentAnswer, String>),
+    Rejected(&'static str),
     Added { name: String, saved: Result<Vec<AcpAgent>, String> },
 }
 
@@ -37,6 +40,8 @@ pub(crate) struct Card {
     /// The agent whose Remove was pressed once, and when.
     armed: Option<(AcpAgent, std::time::Instant)>,
     job: Latest<Done>,
+    #[cfg(test)]
+    test_scratch: Option<fn() -> std::io::Result<std::path::PathBuf>>,
 }
 
 impl Default for Card {
@@ -51,6 +56,8 @@ impl Default for Card {
             said: None,
             armed: None,
             job: Latest::default(),
+            #[cfg(test)]
+            test_scratch: None,
         }
     }
 }
@@ -143,6 +150,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
             match done {
                 Done::Tested(Ok(answer)) => s.own_agents.said = Some((answer_sentence(&answer), true)),
                 Done::Tested(Err(why)) => s.own_agents.said = Some((why, false)),
+                Done::Rejected(words) => s.own_agents.said = Some((words.to_owned(), false)),
                 Done::Added { saved: Err(why), .. } => {
                     // Electron's store write throws on I/O errors. Domain refusals still carry their own words.
                     let persistence_failed = ["Could not save custom agents:", "Could not encode custom agents:",
@@ -169,15 +177,25 @@ pub(crate) fn poll(s: &mut State) -> bool {
     changed
 }
 
-fn run(s: &mut State, work: impl FnOnce(AcpAgentsStore) -> Done + Send + 'static) {
+fn run(s: &mut State, rejection: &'static str, work: impl FnOnce(AcpAgentsStore) -> Done + Send + 'static) {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
     let Some(store) = store(s) else { return };
+    #[cfg(test)]
+    let store = match s.own_agents.test_scratch {
+        Some(scratch) => store.with_scratch(scratch),
+        None => store,
+    };
     s.own_agents.busy = true;
     s.own_agents.show_answer = true;
     s.own_agents.said = Some((TESTING.to_owned(), true));
     if let Some(waker) = s.pet_faces.waker.borrow().clone() {
         s.own_agents.job.set_waker(waker);
     }
-    s.own_agents.job.request(store, work);
+    // Latest drops a panicked job without waking the UI. Convert a rejected
+    // call into the same finite completion as an ordinary reply.
+    s.own_agents.job.request(store, move |store| {
+        catch_unwind(AssertUnwindSafe(|| work(store))).unwrap_or(Done::Rejected(rejection))
+    });
 }
 
 fn test(s: &mut State) {
@@ -185,7 +203,7 @@ fn test(s: &mut State) {
     if command_line.is_empty() || s.own_agents.busy || !shown(s) {
         return;
     }
-    run(s, move |store| Done::Tested(store.test(&command_line)));
+    run(s, TEST_FAILED, move |store| Done::Tested(store.test(&command_line)));
 }
 
 fn add(s: &mut State) {
@@ -193,7 +211,7 @@ fn add(s: &mut State) {
     if name.is_empty() || command_line.is_empty() || s.own_agents.busy || s.data.is_none() || !shown(s) {
         return;
     }
-    run(s, move |store| {
+    run(s, ADD_FAILED, move |store| {
         let saved = store.save(&name, &command_line);
         Done::Added { name, saved }
     });
