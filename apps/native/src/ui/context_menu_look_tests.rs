@@ -41,16 +41,20 @@ fn near(a: f32, b: f32) -> bool {
 }
 
 fn menu(items: Vec<Item>, at: (f32, f32)) -> Runtime<State> {
+    menu_in(items, at, true)
+}
+
+fn menu_in(items: Vec<Item>, at: (f32, f32), dark: bool) -> Runtime<State> {
     let mut s = State::default();
     s.row_menu = Some(MenuState { x: at.0, y: at.1, title: "Rows".into(), target: "m_one".into(), anchor: None, items, armed: None, open_sub: None });
     let mut rt = Runtime::new(
         s,
         |s, cx| {
             let measured = cx.layout("row-menu").map(|r| (r[2], r[3]));
-            col().w_full().h_full().children(view(s, &Palette::new(true), VIEW, measured))
+            col().w_full().h_full().children(view(s, &Palette::new(cx.system_dark()), VIEW, measured))
         },
         VIEW,
-        Env::new(true, 1.0),
+        Env::new(dark, 1.0),
     );
     for _ in 0..4 {
         rt.frame(0.016);
@@ -181,4 +185,67 @@ fn a_list_with_no_room_on_the_right_opens_on_the_left_a_pixel_over_the_menu() {
     let sub = info(&rt, "row-menu-sub-move-to-group");
     assert!(near(sub.rect[0] + sub.rect[2], panel.rect[0] + 1.0), "its right edge a pixel over the menu's left: {:?} {:?}", sub.rect, panel.rect);
     assert!(sub.rect[0] >= 8.0);
+}
+
+
+// case: shell.css:15898–15909 and :20800–20814 — both context panels' padding starts inside their 1px border.
+#[test]
+fn the_menu_and_submenu_reserve_the_border_before_their_padding() {
+    for dark in [true, false] {
+        let mut rt = menu_in(short_items(), (35.0, 40.0), dark);
+        let assert_inset = |rt: &Runtime<State>, panel: &str, first: &str, css: &str| {
+            let panel = info(rt, panel);
+            let first = info(rt, first);
+            let border = px(decl(css, "border").split_whitespace().next().unwrap());
+            let padding = px(decl(css, "padding"));
+            assert!(near(first.rect[0] - panel.rect[0], border + padding), "{css}: row starts inside the border and padding: {:?} {:?}", first.rect, panel.rect);
+            assert!(near(first.rect[1] - panel.rect[1], border + padding), "{css}: row starts under the border and padding: {:?} {:?}", first.rect, panel.rect);
+        };
+        assert_inset(&rt, "row-menu", "row-menu-item-open", ".lc-context");
+        open_list(&mut rt, "row-menu-item-move-to-group");
+        assert_inset(&rt, "row-menu-sub-move-to-group", "row-menu-sub-item-work", ".lc-context__sub");
+    }
+}
+
+// case: shell.css:15911–15928, :15946–15954, :20793–20796 and :20821–20824 — the row sets a unitless 1.35
+// leading; its shortcut inherits that ratio at its own size and the tick and arrow use the actual row face.
+#[test]
+fn menu_rows_and_their_marks_use_electrons_line_height() {
+    let ratio: f32 = decl(".lc-context__item", "line-height").parse().unwrap();
+    let size = token(decl(".lc-context__item", "font-size"));
+    let mono = token(decl(".lc-context__key", "font-size"));
+    for dark in [true, false] {
+        let look = Look::new(dark);
+        let mut rt = menu_in(short_items(), (35.0, 40.0), dark);
+        let row_line = look.t.px(size) * ratio;
+        let shortcut_line = look.t.px(mono) * ratio;
+        for key in ["row-menu-item-open-label", "row-menu-item-move-to-group-more"] {
+            let e = info(&rt, key);
+            assert!(near(e.rect[3], row_line), "{key}: the row's CSS line height is {row_line}, not {:?}", e.rect);
+        }
+        let key = info(&rt, "row-menu-item-open-key");
+        assert!(near(key.rect[3], shortcut_line), "the shortcut inherits the ratio, at its own font size: {:?}", key.rect);
+        open_list(&mut rt, "row-menu-item-move-to-group");
+        let tick = info(&rt, "row-menu-tick-work");
+        assert!(near(tick.rect[3], row_line), "the tick inherits the row's CSS line height: {:?}", tick.rect);
+    }
+}
+
+// case: shell.css:15911–15928 and :15953–15967 — a refused row keeps the same row padding and corners, with
+// its reason on the next line and no actionable shortcut.
+#[test]
+fn refused_rows_keep_the_same_padding_and_radius_and_say_why_below() {
+    for dark in [true, false] {
+        let rt = menu_in(vec![Item::new("Assign to", "assign").key('a').refused(Some("Wait for this run."))], (35.0, 40.0), dark);
+        let row = info(&rt, "row-menu-item-assign-to");
+        let label = info(&rt, "row-menu-item-assign-to-label");
+        let reason = info(&rt, "row-menu-item-assign-to-why");
+        let pad: Vec<_> = decl(".lc-context__item", "padding").split_whitespace().map(px).collect();
+        assert!(near(label.rect[1] - row.rect[1], pad[0]), "the refused row has the same top padding: {:?} {:?}", label.rect, row.rect);
+        assert!(near(label.rect[0] - row.rect[0], pad[1]));
+        assert!(near(row.radius, px(decl(".lc-context__item", "border-radius"))));
+        assert!(near(reason.rect[1] - (label.rect[1] + label.rect[3]), px(decl(".lc-context__item", "row-gap"))));
+        assert_eq!(reason.text.as_deref(), Some("Wait for this run."));
+        assert!(rt.find("row-menu-item-assign-to-key").is_none(), "a refusal never exposes a dead key");
+    }
 }
