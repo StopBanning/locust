@@ -2284,8 +2284,13 @@ fn memory_screen_parts(s: &State, p: &Palette) -> (El, El) {
             .fill(ink.alpha(ink.a * 0.035))
             .border(0.5, ink.alpha(ink.a * 0.07))
     };
-    // The heading 13/600, 4 above what follows (shell.css:26096-26100); lede and notes 12.5/1.45 secondary (26102-26107).
-    let heading = |words: String| text(words).font(rune::TextStyle { size: crate::look::type_::PEOPLE_DIALOG_BLOCK_TITLE_PX, weight: 600.0, line_height: 0.0, ..l.ty.body }).color(l.c("text-primary")).mb(4.0);
+    // The heading 13/600, inheriting the body's leading, 4 above what follows (shell.css:24–30,26096–26100);
+    // lede and notes 12.5/1.45 secondary (26102–26107).
+    let heading = |words: String| {
+        let size = type_::PEOPLE_DIALOG_BLOCK_TITLE_PX;
+        text(words).font(rune::TextStyle { size, weight: 600.0, ..l.ty.body }.lh(size * type_::LEADING))
+            .color(l.c("text-primary")).mb(4.0)
+    };
     let small = rune::TextStyle { size: crate::look::type_::PEOPLE_DIALOG_BLOCK_NOTE_PX, weight: 400.0, line_height: 0.0, ..l.ty.body }.lh(crate::look::type_::PEOPLE_DIALOG_BLOCK_NOTE_PX * 1.45);
     // `.lc-settings__lede` (shell.css:12325-12331) keeps its 62ch measure inside the section.
     let lede = |words: &str| text(words.to_owned()).font(small).color(l.c("text-secondary")).w_full().max_w(LEDE_MEASURE_CH * rune::text::advance("0", small)).wrap().mb(l.t.px("space-4"));
@@ -2632,8 +2637,10 @@ fn memory_screen_parts(s: &State, p: &Palette) -> (El, El) {
 
 /// The memory section's box: (max width, gap under, padding down, padding across, radius), shell.css:26086-26094.
 const MEMORY_SECTION: (f32, f32, f32, f32, f32) = (680.0, 20.0, 14.0, 16.0, crate::look::shape::MEMORY_SECTION_CARD);
-/// `.lc-memory__meta` as the later rule draws it (shell.css:26111-26116): the interface face at 12.
-const MEMORY_META: rune::TextStyle = rune::TextStyle { size: crate::look::type_::PEOPLE_MEMORY_META_PX, weight: 400.0, line_height: 0.0, ..type_::BODY };
+/// `.lc-memory__meta` as the later rule draws it (shell.css:26111–26116): the interface face at 12,
+/// inheriting the body's unitless leading (shell.css:24–30).
+const MEMORY_META: rune::TextStyle = rune::TextStyle { size: type_::PEOPLE_MEMORY_META_PX, weight: 400.0, ..type_::BODY }
+    .lh(type_::PEOPLE_MEMORY_META_PX * type_::LEADING);
 /// `MAX_ABOUT_YOU` (shared/about-you.ts).
 const ABOUT_YOU_MAX: usize = 2000;
 /// A memory box's `maxLength={300}` (MemoryScreen.tsx:199, 515).
@@ -2657,12 +2664,14 @@ const MEMORY_AUTHOR: f32 = 18.0;
 
 /// `.lc-memory__text`: no size of its own, so the screen's body (`--lc-text-body`, shell.css:28).
 fn memory_text(l: &crate::look::controls::Look) -> rune::TextStyle {
-    rune::TextStyle { size: l.t.px("text-body"), weight: 400.0, line_height: 0.0, ..l.ty.body }
+    let size = l.t.px("text-body");
+    rune::TextStyle { size, weight: 400.0, ..l.ty.body }.lh(size * type_::LEADING)
 }
 
-/// `.lc-memory__was` (shell.css:3739-3743): the description size.
+/// `.lc-memory__was` (shell.css:3739-3743): the description size with inherited leading.
 fn memory_was(l: &crate::look::controls::Look) -> rune::TextStyle {
-    rune::TextStyle { size: l.t.px("text-description"), weight: 400.0, line_height: 0.0, ..l.ty.body }
+    let size = l.t.px("text-description");
+    rune::TextStyle { size, weight: 400.0, ..l.ty.body }.lh(size * type_::LEADING)
 }
 
 /// `.lc-input:where(textarea)` (shell.css:10821-10844): 7 down and 11 across, 18 a line, the control size, radius-button,
@@ -2797,7 +2806,9 @@ fn suggestion_row(suggestion: &Value, l: &crate::look::controls::Look) -> El {
         let id = id.clone();
         move |s: &mut State| {
             let all = s.people_panel.team["settings"]["aboutYouSuggestions"].as_array().cloned().unwrap_or_default();
-            let line = all.iter().find(|r| r["id"] == id).and_then(|r| r["text"].as_str()).unwrap_or("").to_owned();
+            // MemoryScreen.tsx:400–403: once answered, this suggestion is no longer in the list.
+            let Some(line) = all.iter().find(|r| r["id"] == id).and_then(|r| r["text"].as_str()) else { return };
+            let line = line.to_owned();
             let rest: Vec<_> = all.into_iter().filter(|r| r["id"] != id).collect();
             let saved = s.people_panel.team["settings"]["aboutYou"].as_str().unwrap_or("").to_owned();
             let text_now = if !add { saved } else if saved.is_empty() { line } else { format!("{saved}\n{line}") };
@@ -2854,24 +2865,34 @@ fn memory_row(s: &State, memory: &Value, id_texts: &[(&str, &str)], l: &crate::l
     let change_key = format!("memory-change-{id}");
     let mut body = col().key(format!("memory-body-{id}")).grow(1.0).shrink().min_w(0.0).gap(l.t.px("space-1"));
     if editing {
-        body = body.child(
+        let id_for_key = id.clone();
+        let id_for_grip = id.clone();
+        body = body.child(rune::resize_textarea_vertical(
             memory_textarea(l, &panel.memory_edit)
                 .key(format!("memory-edit-{id}"))
                 .label("Memory text")
-                .min_h(textarea_rows(2))
                 .on_edit(|s: &mut State| bounded(&mut s.people_panel.memory_edit, MEMORY_MAX))
-                .on_input_key(|s: &mut State, event: &KeyEvent, _: &mut Tx| match event.key {
+                .on_input_key(move |s: &mut State, event: &KeyEvent, _: &mut Tx| match event.key {
                     Key::Escape => {
-                        s.people_panel.memory_editing = None;
+                        cancel_memory_edit(s, &id_for_key);
                         true
                     }
                     Key::Enter if !event.mods.shift => {
-                        save_memory_edit(s);
+                        save_memory_edit(s, &id_for_key);
                         true
                     }
                     _ => false,
                 }),
-        );
+            &panel.memory_edit,
+            rune::VerticalTextarea {
+                // MemoryScreen.tsx:193–201 and shell.css:3776–3779,10838–10844.
+                initial_height: textarea_rows(2),
+                min_height: 34.0,
+                handle_key: format!("memory-resize-{id}"),
+            },
+            move |s: &mut State| (s.people_panel.memory_editing.as_deref() == Some(id_for_grip.as_str()))
+                .then_some(&mut s.people_panel.memory_edit),
+        ));
         if let Some(count) = length_left(utf16_len(&panel.memory_edit.text), l) {
             body = body.child(count);
         }
@@ -2940,14 +2961,16 @@ fn memory_row(s: &State, memory: &Value, id_texts: &[(&str, &str)], l: &crate::l
             .child(crate::look::controls::ghost_button(l, drop_label).key(format!("memory-drop-{id}")).on_press(move |s: &mut State| action(s, &id_drop, "remove")));
     } else if editing {
         let empty = panel.memory_edit.text.trim().is_empty();
+        let (id_save, id_cancel) = (id.clone(), id.clone());
         actions = actions
-            .child(crate::look::controls::button(l, "Save", crate::look::controls::Tone::Active, empty).key(format!("memory-save-{id}")).on_press(save_memory_edit))
-            .child(crate::look::controls::ghost_button(l, "Cancel").key(format!("memory-cancel-{id}")).on_press(|s: &mut State| s.people_panel.memory_editing = None));
+            .child(crate::look::controls::button(l, "Save", crate::look::controls::Tone::Active, empty).key(format!("memory-save-{id}")).on_press(move |s: &mut State| save_memory_edit(s, &id_save)))
+            .child(crate::look::controls::ghost_button(l, "Cancel").key(format!("memory-cancel-{id}")).on_press(move |s: &mut State| cancel_memory_edit(s, &id_cancel)));
     } else {
         let (id_edit, id_remove, words_now) = (id.clone(), id.clone(), body_text.clone());
         actions = actions
             .child(crate::look::controls::ghost_button(l, "Edit").key(format!("memory-edit-button-{id}")).on_press(move |s: &mut State| {
                 s.people_panel.memory_edit = field(&words_now);
+                s.people_panel.memory_edit.begin_textarea_resize();
                 s.people_panel.memory_editing = Some(id_edit.clone());
             }))
             .child(crate::look::controls::ghost_button(l, "Remove").key(format!("memory-remove-{id}")).on_press(move |s: &mut State| action(s, &id_remove, "remove")));
@@ -3005,14 +3028,23 @@ fn memory_meta(s: &State, memory: &Value, id: &str, l: &crate::look::controls::L
     meta
 }
 
-/// Save of a memory edited in its row (MemoryScreen.tsx:145-152): its new words, kept, not a proposal.
-fn save_memory_edit(s: &mut State) {
-    let Some(id) = s.people_panel.memory_editing.clone() else { return };
+/// Cancel only the editor the originating control was drawn for (MemoryScreen.tsx:201–210,306–314).
+fn cancel_memory_edit(s: &mut State, id: &str) {
+    if s.people_panel.memory_editing.as_deref() == Some(id) {
+        s.people_panel.memory_editing = None;
+    }
+}
+
+/// Save of a memory edited in its row (MemoryScreen.tsx:146–152): its new words, kept, not a proposal.
+fn save_memory_edit(s: &mut State, id: &str) {
+    if s.people_panel.memory_editing.as_deref() != Some(id) {
+        return;
+    }
     let words = s.people_panel.memory_edit.text.clone();
     if words.trim().is_empty() {
         return;
     }
-    let result = s.data.as_ref().ok_or("No native data folder".into()).and_then(|store| people::change_memory(store, &id, "edit", Some(&words)));
+    let result = s.data.as_ref().ok_or("No native data folder".into()).and_then(|store| people::change_memory(store, id, "edit", Some(&words)));
     if result.is_ok() {
         s.people_panel.memory_editing = None;
     }
@@ -4611,3 +4643,7 @@ mod teammate_redraw_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "job101_memory_screen_tests.rs"]
+mod job101_memory_screen_tests;
