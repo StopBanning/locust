@@ -146,3 +146,67 @@ fn moving_focus_away_disarms_remove() {
 
 #[path = "own_agents_job76_tests.rs"]
 mod job76;
+
+fn reject_the_press_at_the_host_boundary(rt: &mut Runtime<State>, press: impl FnOnce(&mut Runtime<State>)) {
+    let (changed, wake) = std::sync::mpsc::sync_channel(1);
+    rt.update(move |s, _| {
+        s.own_agents.test_scratch = Some(|| panic!("fixture scratch provider lost its reply"));
+        s.own_agents.job.set_waker(std::sync::Arc::new(move || { let _ = changed.try_send(()); }));
+    });
+    press(rt);
+    rt.frame(0.016);
+    assert!(rt.state.own_agents.busy, "the real control starts an ACP request");
+    assert_eq!(said(rt), TESTING);
+    wake.recv_timeout(Duration::from_secs(10)).expect("a rejected ACP request must wake the pane with a receipt");
+    rt.update(|s, _| { assert!(poll(s)); });
+    for _ in 0..36 { rt.frame(0.016); }
+    assert!(!rt.state.own_agents.busy, "a rejected ACP request releases the form");
+    let receipt = drawn(rt, "acp-agent-said");
+    assert_eq!(receipt.role, "status");
+    assert_eq!(receipt.text_color, Some(crate::look::controls::Look::new(true).c("amber-text")));
+}
+
+fn press_without_poll(rt: &mut Runtime<State>, key: &str) {
+    let (x, y) = rt.find(key).unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+}
+
+#[test]
+fn a_rejected_test_call_says_nothing_was_added_and_releases_the_form() {
+    // case: AcpAgentsSettings.tsx:111–133 — That agent could not be tested. Nothing was added.
+    let (dirs, data, mut rt) = window(Some(goose()));
+    let command = stub_command(&dirs);
+    type_into(&mut rt, "acp-agent-command", &command);
+    reject_the_press_at_the_host_boundary(&mut rt, |rt| press_without_poll(rt, "acp-agent-test"));
+    assert_eq!(said(&rt), "That agent could not be tested. Nothing was added.");
+    assert_eq!(rt.state.own_agents.command_line.text, command);
+    assert_eq!(rt.state.own_agents.agents.as_ref().unwrap().len(), 2);
+    assert!(!data.root().join(locust_core::acp_agents::ACP_AGENTS_FILE).exists());
+}
+
+#[test]
+fn a_rejected_add_call_keeps_the_draft_and_every_saved_agent() {
+    // case: AcpAgentsSettings.tsx:71–92 — That agent could not be added. Your list is as it was.
+    let (dirs, data, mut rt) = window(Some(goose()));
+    let command = stub_command(&dirs);
+    type_into(&mut rt, "acp-agent-name", "Stub");
+    type_into(&mut rt, "acp-agent-command", &command);
+    reject_the_press_at_the_host_boundary(&mut rt, |rt| press_without_poll(rt, "acp-agent-add"));
+    assert_eq!(said(&rt), "That agent could not be added. Your list is as it was.");
+    assert_eq!(rt.state.own_agents.name.text, "Stub");
+    assert_eq!(rt.state.own_agents.command_line.text, command);
+    assert_eq!(rt.state.own_agents.agents.as_ref().unwrap().len(), 2);
+    assert!(!data.root().join(locust_core::acp_agents::ACP_AGENTS_FILE).exists());
+}
+
+#[test]
+fn enter_in_the_acp_command_field_submits_the_add_form() {
+    // case: AcpAgentsSettings.tsx:71–92,99–110 — Command is a single-line input inside the Add form.
+    let (dirs, data, mut rt) = window(Some(goose()));
+    type_into(&mut rt, "acp-agent-name", "Stub");
+    type_into(&mut rt, "acp-agent-command", &stub_command(&dirs));
+    reject_the_press_at_the_host_boundary(&mut rt, |rt| rt.key(Key::Enter.into()));
+    assert_eq!(said(&rt), "That agent could not be added. Your list is as it was.");
+    assert!(!data.root().join(locust_core::acp_agents::ACP_AGENTS_FILE).exists());
+}
