@@ -163,6 +163,11 @@ pub const SEND_PRESS_SCALE: f32 = 0.94;
 /// (`.lc-segmented > .lc-button`, shell.css:3614).
 pub const SEGMENT_PRESS_SCALE: f32 = 0.98;
 
+/// shell.css:478–480: the busy exchange dot repeats every 1.6 seconds.
+pub const EXCHANGE_STRIP_PULSE_SECONDS: f32 = 1.6;
+/// Headless review and the ordinary 60-frame presentation cadence; CSS names no lower cap.
+pub const EXCHANGE_STRIP_PULSE_FPS: f32 = 60.0;
+
 #[cfg(test)]
 #[path = "motion_tests.rs"]
 mod motion_tests;

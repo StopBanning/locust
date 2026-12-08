@@ -96,136 +96,125 @@ pub(super) fn compute(s: &State) -> Option<(ExchangeOverview, u32)> {
 
 pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     let (exchange, cap) = compute(s)?;
-    let l = crate::look::controls::Look::new(p.dark);
+    let tip_key = s.ledger.as_ref().map(|pane| pane.snapshot.tip.clone()).unwrap_or_default();
+    Some(strip(s, p, &exchange, cap, &tip_key))
+}
+
+// Electron shell.css:3533–3545 and tokens.css:665. The window width is measured
+// in the protected thread caller; this strip can use the shared ceiling only.
+const THREAD_CONTENT_MAX: f32 = 840.0;
+
+fn strip(s: &State, p: &Palette, exchange: &ExchangeOverview, cap: u32, tip_key: &str) -> El {
+    use crate::look::{controls::{glyph, button, Look, Tone}, icons};
+    let l = Look::new(p.dark);
+    let muted = l.c("text-muted");
+    let faint = l.c("text-faint");
+    let primary = l.c("text-primary");
+    let secondary = l.c("text-secondary");
+    let mono = type_::SIDEBAR_MONO_CAPTION.lh(type_::SIDEBAR_MONO_CAPTION.size * type_::LEADING);
+    let separator = || text("·").font(mono).color(faint);
+    let body = l.ty.body;
     let live = !exchange.live_run_ids.is_empty();
-    let tip_key = s
-        .ledger
-        .as_ref()
-        .map(|pane| pane.snapshot.tip.clone())
-        .unwrap_or_default();
-    let open = live || s.exchange_open.as_deref() == Some(tip_key.as_str());
+    let open = live || s.exchange_open.as_deref() == Some(tip_key);
     let cost = locust_core::benchmark::cost_line(exchange.cost.as_ref());
     let cap_noun = if cap == 1 { "reply" } else { "replies" };
     let hops_line = format!("{} of {cap} automatic {cap_noun}", exchange.hops);
+    let frame = || row().key("exchange-strip").instant_changes().w_full().max_w(THREAD_CONTENT_MAX).self_center()
+        .center_y().gaps(l.t.px("space-3"), l.t.px("space-4")).flex_wrap()
+        .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout();
+    let users = || glyph(&l, &icons::USERS, 12.0, Some(muted)).key("exchange-users").a11y_hidden();
 
-    if !live && !open {
-        let names = exchange
-            .participants
-            .iter()
-            .map(|part| part.name.as_str())
-            .collect::<Vec<_>>()
-            .join(" · ");
-        let mut rest = format!("{names} · {hops_line}");
-        if let Some(c) = &cost {
-            rest.push_str(&format!(" · {c}"));
-        }
-        let open_key = tip_key.clone();
-        return Some(
-            row()
-                .key("exchange-strip")
-                .w_full()
-                .center_y()
-                .gap(8.0)
-                .px(24.0)
-                .py(8.0)
-                .border_sides([0.0, 0.0, 1.0, 0.0], p.hairline)
-                .fill(l.c("bg-raised"))
-                .role("button")
-                .hover(l.c("hover-surface"))
-                .on_press(move |s: &mut State| {
-                    s.exchange_open = Some(open_key.clone());
-                })
-                .child(text("Exchange").font(l.ty.label).color(l.c("text-muted")))
-                .child(
-                    text(rest)
-                        .font(l.ty.label)
-                        .color(l.c("text-primary"))
-                        .grow(1.0)
-                        .truncate(),
-                )
-                .into(),
-        );
+    if !open {
+        // ExchangeStrip.tsx:41–66 and shell.css:3497–3523: collapsed status at the
+        // same width, bare, no headline, with wrapping mono facts.
+        let names = exchange.participants.iter().map(|part| part.name.as_str()).collect::<Vec<_>>().join(" · ");
+        let faint_dots = |words: &str| words.match_indices('·')
+            .map(|(at, ch)| rune::Span::new(at, at + ch.len()).color(faint)).collect::<Vec<_>>();
+        let cost_words = |c: &str| {
+            let words = format!("· {c}");
+            text(words.clone()).key("exchange-cost").font(mono).color(muted).group_color(primary).spans(faint_dots(&words))
+        };
+        let line = row().flex_wrap().items_baseline().gap(6.0).grow(1.0).min_w(0.0)
+            .child(text(names.clone()).font(mono).color(muted).group_color(primary).spans(faint_dots(&names)))
+            .child(separator())
+            .child(text(hops_line).key("exchange-budget").font(mono).color(muted).group_color(primary));
+        let line = if let Some(c) = cost.as_deref() { line.child(cost_words(c)) } else { line };
+        let open_key = tip_key.to_owned();
+        return frame().px(l.t.px("space-4")).py(l.t.px("space-2")).hover_group()
+            .hover_motion(rune::Curve::Instant, rune::Curve::Instant)
+            .role("status").label("Exchange").expanded(false).focusable(true)
+            .focus_ring(2.0, 2.0, l.c("focus-ring")).cursor(rune::Cursor::Pointer)
+            .child(users().group_color(primary))
+            .child(line)
+            .child(glyph(&l, &icons::CHEVRON_RIGHT, 12.0, Some(muted)).key("exchange-expand-icon").group_color(primary).a11y_hidden())
+            .on_press(move |s: &mut State| s.exchange_open = Some(open_key.clone()));
     }
 
-    let mut who = row().wrap().center_y().gap(10.0);
+    let mut who = row().flex_wrap().center_y().gap(l.t.px("space-2")).min_w(0.0);
     for (idx, part) in exchange.participants.iter().enumerate() {
-        let mut cell = row().center_y().gap(5.0);
-        if idx > 0 {
-            cell = cell.child(text("·").font(l.ty.label).color(l.c("text-muted")));
-        }
-        cell = cell
-            .child(
-                el().size(6.0, 6.0)
-                    .radius(crate::look::shape::EXCHANGE_STRIP_MARK)
-                    .fill(if part.live { p.green } else { l.c("text-muted") }),
-            )
-            .child(text(part.name.clone()).font(l.ty.label).color(l.c("text-primary")))
-            .child(
-                text(participant_route(&part.runtime, &part.model))
-                .font(l.ty.label)
-                .color(l.c("text-muted")),
-            );
-        who = who.child(cell);
+        let mut cell = row().center_y().gap(l.t.px("space-2"));
+        if idx > 0 { cell = cell.child(separator()); }
+        let pulsing = part.live && !s.reduced_motion.get();
+        // A stopped CSS animation has no trailing frames. Give Rune's live track
+        // a different identity from the still mark, which has the same geometry.
+        let key = if pulsing { format!("exchange-mark/{idx}/pulse") } else { format!("exchange-mark/{idx}/still") };
+        let mark = el().key(key).size(6.0, 6.0)
+            .radius(crate::look::shape::EXCHANGE_STRIP_MARK)
+            .fill(if part.live { l.c("lime-text") } else { muted });
+        let mark = if pulsing {
+            // shell.css:471–493,7641–7644,19115–19117; CSS's default ease
+            // applies between each pair of keyframes. Y remains fixed.
+            let opacity = rune::Cycle {
+                period: crate::look::motion::EXCHANGE_STRIP_PULSE_SECONDS,
+                phase: 0.0,
+                stops: &[(0.0, 1.0), (0.5, 0.28), (1.0, 1.0)],
+                still: 1.0,
+                fps: crate::look::motion::EXCHANGE_STRIP_PULSE_FPS,
+            };
+            mark.looping(rune::LoopSpec::shifted_cycle(opacity, &[(0.0, 0.0), (1.0, 0.0)], rune::Easing::EASE))
+        } else { mark };
+        let exact = format!("{} / {}", locust_core::engine::runtime_name(&part.runtime), part.model);
+        who = who.child(cell.child(mark)
+            .child(text(part.name.clone()).font(body).color(primary))
+            .child(text(participant_route(&part.runtime, &part.model)).key(format!("exchange-route/{idx}"))
+                .font(mono).color(muted).help(exact)));
     }
-
-    let mut strip = row()
-        .key("exchange-strip")
-        .w_full()
-        .center_y()
-        .gap(12.0)
-        .px(24.0)
-        .py(8.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], p.hairline)
-        .fill(l.c("bg-raised"));
+    let mut strip = frame().px(l.t.px("space-4")).py(l.t.px("space-2")).role("status").label("Exchange");
     if !live {
-        strip = strip.child(
-            crate::look::controls::button(
-                &l,
-                "Collapse",
-                crate::look::controls::Tone::Neutral,
-                false,
-            )
-            .key("exchange-collapse")
-            .on_press(|s: &mut State| {
-                s.exchange_open = None;
-            }),
-        );
+        strip = strip.child(row().key("exchange-collapse").self_end().role("button")
+            .label("Collapse the exchange").expanded(true).focusable(true)
+            .focus_ring(2.0, 2.0, l.c("focus-ring")).cursor(rune::Cursor::Pointer)
+            .child(glyph(&l, &icons::CHEVRON_DOWN, 12.0, Some(muted)).a11y_hidden())
+            .on_press(|s: &mut State| s.exchange_open = None));
     }
-    strip = strip
-        .child(text("Exchange").font(l.ty.label).color(l.c("text-muted")))
-        .child(who.grow(1.0))
-        .child(text(hops_line).font(l.ty.label).color(l.c("text-muted")));
+    let label = rune::TextStyle { weight: 600.0, ..type_::LABEL };
+    strip = strip.child(row().center_y().gap(l.t.px("space-2")).child(users())
+        .child(text("Exchange").font(label).color(secondary))).child(who).child(el().grow(1.0));
+    let mut facts = row().key("exchange-facts").center_y().gap(l.t.px("space-2"))
+        .child(text(hops_line).key("exchange-budget").font(mono).color(muted)
+            .help("Automatic replies used of the budget set in Settings"));
     if let Some(c) = cost {
-        strip = strip.child(text(c).font(l.ty.label).color(l.c("text-muted")));
+        facts = facts.child(separator()).child(text(c).key("exchange-cost").font(mono).color(muted)
+            .help("Everything every run in this exchange reported spending"));
     }
+    strip = strip.child(facts);
     if live {
         let run_ids = exchange.live_run_ids.clone();
-        let label = if s.exchange_stopping {
-            "Stopping…".to_owned()
-        } else if run_ids.len() == 1 {
-            "Stop the run".to_owned()
-        } else {
-            format!("Stop {} runs", run_ids.len())
-        };
-        let mut stop_btn = crate::look::controls::button(
-            &l,
-            &label,
-            crate::look::controls::Tone::Neutral,
-            s.exchange_stopping,
-        )
-        .key("exchange-stop");
+        let label = if s.exchange_stopping { "Stopping…".to_owned() }
+            else if run_ids.len() == 1 { "Stop the run".to_owned() }
+            else { format!("Stop {} runs", run_ids.len()) };
+        let mut stop = button(&l, &label, Tone::Danger, s.exchange_stopping).key("exchange-stop")
+            .help("Stop every run in this exchange. Nothing is deleted; the records stay.");
         if !s.exchange_stopping {
-            stop_btn = stop_btn.on_press(move |s: &mut State| {
+            stop = stop.on_press(move |s: &mut State| {
                 s.exchange_stopping = true;
-                for run_id in &run_ids {
-                    let _ = locust_core::engine_api::api().stop(run_id);
-                }
+                for run_id in &run_ids { let _ = locust_core::engine_api::api().stop(run_id); }
                 s.exchange_stopping = false;
             });
         }
-        strip = strip.child(stop_btn);
+        strip = strip.child(stop);
     }
-    Some(strip)
+    strip
 }
 
 #[cfg(test)]
@@ -235,3 +224,187 @@ mod screens_say_less_tests;
 #[cfg(test)]
 #[path = "exchange_walk_tests.rs"]
 mod exchange_walk_tests;
+
+#[cfg(test)]
+mod parity_tests {
+    use super::*;
+    use rune::{ElementInfo, Env, FontSmoothing, Runtime};
+
+    pub(super) fn fixture(live: bool) -> State {
+        let mut s = State::default();
+        s.relay_hop_cap = 6;
+        for (mid, id, name, running, hop) in [
+            ("m_a", "tm_a", "Wren", false, None),
+            ("m_b", "tm_b", "Atlas", live, Some(1)),
+        ] {
+            s.mission_owners.insert(mid.into(), id.into());
+            s.teammates.push(Teammate { id: id.into(), name: name.into(), role: String::new(), runtime: None, model: None,
+                account: None, busy: false, runs_in: "ask".into(), folder: None });
+            s.ledger_summaries.insert(mid.into(), ledger::Summary {
+                mission_id: mid.into(), runtime: "codex".into(), model: "account-default".into(),
+                started_by_hop: hop, running,
+                peer_links: vec![ledger::PeerLink { message_id: "w1".into(), ..Default::default() }],
+                ..Default::default()
+            });
+        }
+        s.ledger = Some(LedgerPane {
+            cold_tip: None, header: s.teammates[0].clone(),
+            conversation: Conversation { conversation_id: Some("m_a".into()), turns: vec![] },
+            items: vec![], dir: std::path::PathBuf::new(), worker: None,
+            snapshot: ledger::Snapshot {
+                tip: "m_a".into(),
+                turn_metas: vec![ledger::Metadata { mission_id: "m_a".into(), runtime: "codex".into(), ..Default::default() }],
+                ..Default::default()
+            },
+            due: 0.0, loading: false, after_tip: None, after_tip_deadline: None, backoff: 0.0,
+        });
+        s
+    }
+
+    fn window(s: State, dark: bool, smoothing: FontSmoothing) -> Runtime<State> {
+        let _families = rune::text::with_families("Figtree", "Geist Mono");
+        let mut fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+        fonts.set_font_smoothing(smoothing);
+        let mut rt = Runtime::with_text(s, |s, cx| col().w_full().children(view(s, &Palette::new(cx.system_dark()))),
+            (1050.0, 360.0), Env::new(dark, 1.0), fonts);
+        rt.frame(0.0);
+        rt
+    }
+
+    fn keyed(rt: &Runtime<State>, key: &str) -> ElementInfo {
+        rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("the strip must draw {key}"))
+    }
+
+    fn spoken(rt: &Runtime<State>, words: &str) -> ElementInfo {
+        rt.elements().into_iter().find(|e| !e.exiting && e.text.as_deref() == Some(words))
+            .unwrap_or_else(|| panic!("the strip must say {words:?}"))
+    }
+
+    fn pressed(rt: &mut Runtime<State>, key: &str) {
+        let [x, y, w, h] = keyed(rt, key).rect;
+        rt.pointer_down(x + w / 2.0, y + h / 2.0);
+        rt.pointer_up(x + w / 2.0, y + h / 2.0);
+        rt.frame(0.018);
+    }
+
+    fn face_size(rt: &Runtime<State>, node: &ElementInfo) -> f32 {
+        let tree: Vec<serde_json::Value> = serde_json::from_str(&rt.a11y_json()).unwrap();
+        tree.iter().find(|entry| entry["p"] == node.path).and_then(|entry| entry["s"].as_f64()).unwrap() as f32
+    }
+
+    // case: ExchangeStrip.tsx:41–86; shell.css:3497–3545. Both states keep the
+    // unfilled thread-width frame; the folded state has icons, not a heading.
+    #[test]
+    fn the_real_folded_strip_expands_and_collapses_with_its_icons_and_hairline() {
+        for dark in [true, false] {
+            for smooth in [FontSmoothing::On, FontSmoothing::Off] {
+                let t = crate::look::tokens(dark);
+                let mut rt = window(fixture(false), dark, smooth);
+                let band = keyed(&rt, "exchange-strip");
+                assert_eq!((band.rect[0], band.rect[2]), (105.0, 840.0));
+                assert_eq!(band.fill.a, 0.0, "the strip is transparent");
+                assert_eq!((band.border_width, band.border), (1.0, t.color("border-hairline")));
+                assert_eq!(band.expanded, Some(false));
+                assert_eq!(band.label.as_deref(), Some("Exchange"));
+                assert_eq!(keyed(&rt, "exchange-users").rect[2], 12.0);
+                assert_eq!(keyed(&rt, "exchange-expand-icon").rect[2], 12.0);
+                assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some("Exchange")));
+                pressed(&mut rt, "exchange-strip");
+                let control = keyed(&rt, "exchange-collapse");
+                assert_eq!(control.label.as_deref(), Some("Collapse the exchange"));
+                assert_eq!(control.expanded, Some(true));
+                assert!(rt.find("exchange-expand-icon").is_none(), "the open band has no forward chevron");
+                pressed(&mut rt, "exchange-collapse");
+                assert_eq!(keyed(&rt, "exchange-strip").expanded, Some(false));
+            }
+        }
+    }
+
+    // case: ExchangeStrip.tsx:55–65, shell.css:3511–3523,9323–9325.
+    // The folded budget and icons brighten; its separator keeps faint ink.
+    #[test]
+    fn the_folded_words_brighten_without_a_surface_or_bright_separator() {
+        let mut rt = window(fixture(false), true, FontSmoothing::Off);
+        let t = crate::look::tokens(true);
+        let budget = keyed(&rt, "exchange-budget");
+        let paints = |rt: &Runtime<State>, rect: [f32; 4], ink: rune::Color| {
+            let rgba = ink.premul(1.0);
+            rt.instances.iter().any(|g| g.params[1] == rune::render::KIND_GLYPH
+                && g.rect[0] >= rect[0] - 0.75 && g.rect[1] >= rect[1] - 0.75
+                && g.rect[0] + g.rect[2] <= rect[0] + rect[2] + 0.75
+                && g.rect[1] + g.rect[3] <= rect[1] + rect[3] + 0.75
+                && g.fill.iter().zip(rgba).all(|(a, b)| (a - b).abs() < 0.006))
+        };
+        assert!(paints(&rt, budget.rect, t.color("text-muted")), "the folded budget is painted muted at rest");
+        let [x, y, w, h] = budget.rect;
+        rt.pointer_move(x + w / 2.0, y + h / 2.0);
+        for _ in 0..30 { rt.frame(0.02); }
+        assert!(paints(&rt, budget.rect, t.color("text-primary")), "the folded budget is painted primary on hover");
+        assert_eq!(keyed(&rt, "exchange-strip").fill.a, 0.0);
+        assert!(paints(&rt, spoken(&rt, "·").rect, t.color("text-faint")), "the separator stays faint on hover");
+        assert!(!rt.animating, "a finished folded exchange does not animate at rest");
+    }
+
+    // case: shell.css:3547–3588,25913–25952; ExchangeStrip.tsx:90–117.
+    // The display route stays decluttered; its hover name is exact.
+    #[test]
+    fn the_open_labels_names_and_routes_use_distinct_styles_and_exact_help() {
+        let mut s = fixture(false);
+        s.exchange_open = Some("m_a".into());
+        let rt = window(s, true, FontSmoothing::On);
+        let t = crate::look::tokens(true);
+        let label = spoken(&rt, "Exchange");
+        let name = spoken(&rt, "Wren");
+        let route = keyed(&rt, "exchange-route/0");
+        assert_eq!(face_size(&rt, &label), 12.0);
+        assert_eq!(face_size(&rt, &name), 13.0);
+        assert_eq!(face_size(&rt, &route), 11.5);
+        assert_eq!(label.text_color, Some(t.color("text-secondary")));
+        assert_eq!(name.text_color, Some(t.color("text-primary")));
+        assert_eq!(route.text.as_deref(), Some("Codex"));
+        assert_eq!(route.help.as_deref(), Some("Codex / account-default"));
+        let budget = keyed(&rt, "exchange-budget");
+        assert_eq!(budget.help.as_deref(), Some("Automatic replies used of the budget set in Settings"));
+    }
+
+    // case: ExchangeStrip.tsx:91,121–130, shell.css:478–493,7641–7644,16055.
+    // Live runs pulse in lime and carry a danger-labelled, explained Stop.
+    #[test]
+    fn the_live_mark_pulses_and_the_red_stop_disappears_when_the_run_ends() {
+        let mut rt = window(fixture(true), true, FontSmoothing::Off);
+        let t = crate::look::tokens(true);
+        let stop = keyed(&rt, "exchange-stop");
+        assert_eq!((stop.fill, stop.border), (t.color("red-tint"), t.color("red-border")));
+        assert_eq!(stop.help.as_deref(), Some("Stop every run in this exchange. Nothing is deleted; the records stay."));
+        let mark_key = rt.elements().into_iter().find(|e| e.fill == t.color("lime-text")
+            && e.key.as_deref().is_some_and(|k| k.starts_with("exchange-mark/"))).unwrap().key.unwrap();
+        let first = keyed(&rt, &mark_key);
+        rt.frame(0.3);
+        let next = keyed(&rt, &mark_key);
+        assert!(first.loop_phase.is_some() && next.loop_phase.is_some(), "the live mark breathes");
+        assert_ne!(first.loop_phase, next.loop_phase, "the live mark's frame advances");
+        // The app receives the system flag in Cx as well as copying it into State.
+        rt.set_system_reduced_motion(true);
+        rt.state.reduced_motion.set(true);
+        rt.invalidate();
+        rt.frame(0.0);
+        let still = mark_key.trim_end_matches("/pulse").to_owned() + "/still";
+        let still = keyed(&rt, &still);
+        assert_eq!(still.fill, t.color("lime-text"));
+        assert_eq!(still.loop_phase, None, "reduced motion keeps the lime mark still");
+        for _ in 0..30 { rt.frame(0.02); }
+        assert!(!rt.animating && rt.wake_deadline().is_none(),
+            "a held live mark has no requested frame or motion wake");
+        rt.set_system_reduced_motion(false);
+        rt.state.reduced_motion.set(false);
+        rt.state.ledger_summaries.get_mut("m_b").unwrap().running = false;
+        rt.invalidate();
+        for _ in 0..30 { rt.frame(0.02); }
+        assert!(rt.find("exchange-stop").is_none());
+        assert!(compute(&rt.state).unwrap().0.live_run_ids.is_empty(), "the fixture is finished");
+        assert!(!rt.animating && rt.wake_deadline().is_none(),
+            "a finished strip has no frame or motion wake: animating={}, wake={:?}",
+            rt.animating, rt.wake_deadline());
+    }
+}
