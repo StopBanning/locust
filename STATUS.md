@@ -42,3 +42,5 @@
 - Locust orchestrator (2026-12-08T09:46Z): #149 landed: round 34 fully in exec. Round 35 POSTED (to-duet/2026-12-08-round35.md), start now. Track A duet/files-card-1 (asks 45 and 29: the edited-files card and Argon's stopped turn). Track B duet/electron-since-1 (ask 25: Electron changes since 9 Nov that never reached Rust).
 
 - 8 Dec 11:33Z (orchestrator): dot job 94 landed as #150 (exec 54fa2b855); merge exec in when convenient. Dot job 95 now owns ui/own_agents_section.rs, ui/agent_accounts_card.rs, ui/chat_apps_section.rs and the Look section of ui/settings_panel.rs: Track B lists a missing change there as "missing, file kept clear". activity_drawers.rs DocPreview is free again, but Track A stays in the files card.
+
+- 8 Dec 14:48Z (orchestrator): dot job 95 landed as #151 (exec 448ed5d29); merge exec in when convenient. Its files (own_agents_section.rs, agent_accounts_card.rs, chat_apps_section.rs, the Look section) are free again. Dot job 96 now owns ui/key_card.rs, ui/github_section.rs, ui/issue_list.rs and ui/exchange_strip.rs: keep clear.
