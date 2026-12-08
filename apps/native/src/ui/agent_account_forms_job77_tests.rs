@@ -281,3 +281,35 @@ fn asking_for_accounts_during_a_write_is_not_lost_when_the_agent_page_closes() {
     assert_eq!(rt.state.agent_accounts.accounts.iter().find(|a| a.id == claude.id).unwrap().state, AccountState::Ready);
     assert!(rt.state.agent_accounts.for_new.contains(&claude.id), "the next conversation can pick the host's account");
 }
+
+// case: AgentAccountsSettings.tsx:51–55,118–119 — a rejected call has a receipt under its own agent only.
+#[test]
+fn a_sign_in_request_that_loses_its_host_reply_says_what_failed_only_on_its_own_row() {
+    let (mut rt, store, _, _) = fixture();
+    let login: Arc<locust_core::agent_accounts::Login> = Arc::new(|_, _, _, _| {
+        // Refusal at the transport boundary, not a service's domain error (which keeps its own wording).
+        panic!("the test host loses its reply")
+    });
+    let store = Arc::new(Accounts::new(store.root().parent().unwrap(), login,
+        Box::new(|| None), Box::new(|_, _| false)));
+    let work = store.add("claude", "Work").unwrap();
+    let personal = store.add("codex", "Personal").unwrap();
+    rt.update(|s, _| {
+        s.agent_accounts.fixture_accounts = Some(store);
+        reload(s);
+    });
+    rt.frame(0.02);
+
+    tap(&mut rt, &format!("account-sign-in-{}", &work.id[8..16]));
+    let pending = rt.state.agent_accounts.jobs.get(&Agent::Claude).expect("Sign in called the host");
+    assert!(matches!(pending.answer.recv_timeout(std::time::Duration::from_secs(10)), Err(mpsc::RecvTimeoutError::Disconnected)), "wait for the failing host, without timing");
+    rt.update(|s, _| assert!(poll(s)));
+    rt.frame(0.02);
+    let nodes = rt.elements();
+    let alert = nodes.iter().find(|e| e.key.as_deref() == Some("accounts-alert-claude")).expect("rendered failure receipt");
+    assert_eq!(alert.role, "alert");
+    assert_eq!(alert.text.as_deref(), Some("The account could not be changed. Your other accounts are unchanged."));
+    assert!(!nodes.iter().any(|e| e.key.as_deref() == Some("accounts-alert-codex")), "failure stays on the Claude form");
+    assert!(!rt.state.agent_accounts.busy(Agent::Claude));
+    assert_eq!(rt.state.agent_accounts.accounts.iter().find(|a| a.id == personal.id), Some(&personal));
+}

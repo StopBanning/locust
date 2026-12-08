@@ -208,7 +208,7 @@ pub(super) fn poll(s: &mut State) -> bool {
             Ok(answer) => Some(answer),
             Err(mpsc::TryRecvError::Empty) => None,
             Err(mpsc::TryRecvError::Disconnected) => Some(Answer {
-                result: Err(CHANGE_FAILED.into()), list: Err(CHANGE_FAILED.into()), for_new: Err(CHANGE_FAILED.into()),
+                result: Err(CHANGE_FAILED.into()), refreshed: None,
             }),
         });
         if let Some(answer) = answer {
@@ -257,6 +257,10 @@ struct Pending {
 
 struct Answer {
     result: Result<(), String>,
+    refreshed: Option<Refreshed>,
+}
+
+struct Refreshed {
     list: Result<Vec<Account>, String>,
     for_new: Result<Option<String>, String>,
 }
@@ -276,28 +280,32 @@ fn act(s: &mut State, tx: &mut Tx, agent: Agent, changed_form: ChangesForm, f: i
         let result = f(&accounts);
         let list = accounts.list().map(|all| all.into_iter().filter(|a| a.agent == agent).collect());
         let for_new = accounts.for_new(agent.as_str());
-        let _ = send.send(Answer { result, list, for_new });
+        let _ = send.send(Answer { result, refreshed: Some(Refreshed { list, for_new }) });
     });
 }
 
 fn finish(s: &mut State, agent: Agent, answer: Answer) {
     let Some(pending) = s.agent_accounts.jobs.remove(&agent) else { return; };
     let card = &mut s.agent_accounts;
-    match answer.list {
-        Ok(only) => {
-            match answer.for_new {
-                Ok(picked) => {
-                    let was: Vec<_> = card.accounts.iter().filter(|x| x.agent == agent).map(|x| x.id.clone()).collect();
-                    card.for_new.retain(|id| !was.contains(id));
-                    card.for_new.extend(picked);
-                    card.read_error = None;
+    // A worker that never replied has no replacement snapshot. Like a rejected action in
+    // AgentAccountsSettings.tsx:51–55, its receipt belongs only to the runtime that sent it.
+    if let Some(Refreshed { list, for_new }) = answer.refreshed {
+        match list {
+            Ok(only) => {
+                match for_new {
+                    Ok(picked) => {
+                        let was: Vec<_> = card.accounts.iter().filter(|x| x.agent == agent).map(|x| x.id.clone()).collect();
+                        card.for_new.retain(|id| !was.contains(id));
+                        card.for_new.extend(picked);
+                        card.read_error = None;
+                    }
+                    Err(error) => card.read_error = Some(error),
                 }
-                Err(error) => card.read_error = Some(error),
+                card.accounts.retain(|x| x.agent != agent);
+                card.accounts.extend(only);
             }
-            card.accounts.retain(|x| x.agent != agent);
-            card.accounts.extend(only);
+            Err(error) => card.read_error = Some(error),
         }
-        Err(error) => card.read_error = Some(error),
     }
     if !pending.form_is_mounted || !active(s, agent) { return; }
     let form = s.agent_accounts.form_mut(agent);
@@ -421,13 +429,18 @@ fn button_allowed(s: &mut State, tx: &mut Tx, drawn: &Account, command: fn(&Acco
 fn who(l: &crate::look::controls::Look, name: &str, said: &str, status: bool) -> El {
     // shell.css:24754–24757 inherits body's 1.55 leading (24–29); the
     // generic Look description is 18px high, 2.15px short per account row.
-    let said = text(said.to_owned()).font(type_::BODY).color(l.c("text-muted")).wrap();
+    let said = state_words(l, said);
     let said = if status { said.role("status").live_region(rune::LiveRegion::Polite) } else { said };
     col()
         .grow(1.0).shrink().min_w(0.0)
         .gap(2.0)
         .child(text(name.to_owned()).font(l.ty.control.lh(l.ty.control.size * 1.55)).color(l.c("text-primary")))
         .child(said)
+}
+
+/// shell.css:24740–24744: the same status treatment serves the account rows and the add-form note.
+fn state_words(l: &crate::look::controls::Look, said: &str) -> El {
+    text(said.to_owned()).font(type_::BODY).color(l.c("text-muted")).wrap()
 }
 
 fn name_field(s: &State, l: &crate::look::controls::Look, agent: Agent, placeholder: &str, submit: impl Fn(&mut State, &mut Tx) + 'static) -> El {
@@ -441,6 +454,9 @@ fn name_field(s: &State, l: &crate::look::controls::Look, agent: Agent, placehol
         .px(11.0)
         .radius(l.t.px("radius-button"))
         .border(1.0, l.c("border-card")).border_layout()
+        // shell.css:10846–10862: a focus edge and a separate soft glow, not a lime outline.
+        .focus_within_ring(1.0, -1.0, l.c("focus-edge"))
+        .focus_within_glow(3.0, l.c("focus-glow"))
         .fill(l.c("bg-raised"))
         .color(l.c("text-primary"))
         .on_edit(move |s: &mut State| &mut s.agent_accounts.form_mut(agent).name)
@@ -512,7 +528,14 @@ fn remove_confirmation(s: &State, l: &crate::look::controls::Look, removing: &Ac
             .wrap(),
         )
         // The home Locust made, said only when it is known (`removing.home !== undefined`), as a mono settings note.
-        .children(home.map(|home| text(home).font(l.ty.body.mono()).color(l.c("text-secondary")).wrap_anywhere()));
+        .children(home.map(|home| {
+            // AgentAccountsSettings.tsx:88, shell.css:25731–25736: the ordinary Settings note,
+            // with .lc-mono changing only its family.
+            let note = crate::look::type_::SETTINGS_NOTE_PX;
+            let style = rune::TextStyle { size: note, line_height: note * 1.42, ..l.ty.body.mono() };
+            text(home).font(style).color(l.c("text-secondary")).max_w(58.0 * rune::text::advance("0", style))
+                .wrap_anywhere().key("account-remove-home")
+        }));
     asked.child(
             row()
                 .gap(4.0)
@@ -658,7 +681,8 @@ fn agent_block(s: &State, l: &crate::look::controls::Look, agent: Agent) -> El {
         }
         // `.lc-agentaccounts__usage`: the account's own plan, when its windows are known (accountUsageKey).
         if let Some(said) = s.usage_readings.get(&locust_core::agent_accounts::usage_key(a, Some(&account.id))) {
-            one = one.child(crate::agent_card_ui::usage_meters(l, said.as_str(), chrono::Utc::now()).key(format!("account-usage-{short}")));
+            one = one.child(col().w_full().key(format!("account-usage-{short}"))
+                .child(crate::agent_card_ui::usage_meters(l, said.as_str(), chrono::Utc::now())));
         }
         block = block.child(one).child(rule(l, format!("account-rule-{short}")));
     }
@@ -686,7 +710,7 @@ fn agent_block(s: &State, l: &crate::look::controls::Look, agent: Agent) -> El {
                             if form.add_key == key { form.adding = false; }
                         })),
                 )
-                .child(text("Then Sign in opens the agent's own sign-in in your browser.").font(l.ty.body).color(l.c("text-muted")).wrap()),
+                .child(state_words(l, "Then Sign in opens the agent's own sign-in in your browser.").key("account-add-note")),
         );
     } else {
         let add = add_another(l, format!("account-add-another-{a}"), locked);
@@ -716,10 +740,10 @@ fn agent_block(s: &State, l: &crate::look::controls::Look, agent: Agent) -> El {
     }
     if managed {
         // ManagedPolicyNote (`.lc-settings__note`): why every control above is disabled.
-        block = block.child(text("Set by your organization").font(l.ty.body).color(l.c("text-secondary")).key(format!("accounts-managed-{a}")));
+        block = block.child(crate::settings_panel::components::setting_lede(l, &format!("accounts-managed-{a}"), "Set by your organization"));
     }
     if let Some(why) = form.message.as_ref().or(card.read_error.as_ref()) {
-        block = block.child(text(why.clone()).font(l.ty.body).color(l.c("text-secondary")).wrap()
+        block = block.child(crate::settings_panel::components::setting_lede(l, &format!("accounts-alert-{a}"), why.clone())
             .role("alert").live_region(rune::LiveRegion::Assertive));
     }
     block
