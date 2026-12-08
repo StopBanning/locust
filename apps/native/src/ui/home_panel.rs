@@ -54,6 +54,7 @@ pub(super) struct Panel {
     /// The cover's sleeping Hopper wakefulness (HomeCover.tsx `hopperWakes`).
     pub cover_sleeper: locust_core::home_cover::Wakefulness,
     cover_sleeper_box: Option<locust_core::home_cover::CoverBox>,
+    cover_pleased_at: Option<f64>,
     cover_pane_origin: [f32; 2],
     cover_had_focus: bool,
     cover_lit_at: Option<f64>,
@@ -739,6 +740,11 @@ pub(super) fn poll_cover(s: &mut State, tx: &mut Tx) -> bool {
         light_cover_first(s, now);
     }
     let previous = s.home.cover_sleeper;
+    // HomeCover.tsx:387–400: the click's green carets last for exactly the Pleased beat.
+    let previous_pleased = s.home.cover_pleased_at;
+    if previous_pleased.is_some_and(|at| now - at >= locust_core::cover_script::PLEASED.seconds) {
+        s.home.cover_pleased_at = None;
+    }
     if (s.home.cover_had_focus && !s.window_focused) || previous.away_since.is_some() {
         s.home.cover_sleeper = hopper_wakes(previous, None, now_ms);
     }
@@ -777,7 +783,7 @@ pub(super) fn poll_cover(s: &mut State, tx: &mut Tx) -> bool {
         #[cfg(test)]
         COVER_FRAME_WAKES.with(|n| n.set(n.get() + 1));
     }
-    let changed = frame != s.home.cover_power_frame || previous != s.home.cover_sleeper;
+    let changed = frame != s.home.cover_power_frame || previous != s.home.cover_sleeper || previous_pleased != s.home.cover_pleased_at;
     s.home.cover_power_frame = frame;
     step_zzz(s, now, tx);
     changed
@@ -889,7 +895,8 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
     // HomeCover's rest (`is-paused`, `is-resting`): a cover that is on but not playing holds its motion.
     let resting = ready && !playing;
     let still = !ready || s.reduced_motion.get();
-    let elapsed = s.home.cover_clock.elapsed(cover_now());
+    let now = cover_now();
+    let elapsed = s.home.cover_clock.elapsed(now);
     // The lighting's frame, which the poll keeps only while the plan lights: reduced motion and Off draw none, so the
     // lockup is the still, lit one.
     let lighting = s.home.cover_power_frame
@@ -903,7 +910,9 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
             CoverPart::Thinker if still => script::STILL_THINKER,
             CoverPart::Thinker => thinker,
             // The sleeper wakes when a pointer comes near (`hopper_wakes`) and watches until it dozes off again.
-            CoverPart::Sleeper => if s.home.cover_sleeper.awake { script::WATCHING } else { script::SLEEPING },
+            CoverPart::Sleeper if !s.home.cover_sleeper.awake => script::SLEEPING,
+            CoverPart::Sleeper if s.home.cover_pleased_at.is_some_and(|at| now - at < script::PLEASED.seconds) => script::PLEASED,
+            CoverPart::Sleeper => script::WATCHING,
         }
     };
 
@@ -1122,6 +1131,17 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
                 s.home.cover_sleeper_box = Some(box_);
                 tx.live_only();
             });
+            // HomeCover.tsx:533 attaches the press only to the awake sleeper. Recheck at dispatch too.
+            if ready && s.home.cover_sleeper.awake {
+                slot = slot.on_press_tx(|s: &mut State, tx: &mut Tx| {
+                    if !crate::pages::is(s, crate::pages::Page::Home) || !cover_ready(s) || !s.home.cover_sleeper.awake {
+                        tx.live_only();
+                        return;
+                    }
+                    s.home.cover_pleased_at = Some(cover_now());
+                    tx.wake_after(Duration::from_secs_f64(locust_core::cover_script::PLEASED.seconds));
+                });
+            }
         }
         if asleep {
             slot = slot.child(cover_zzz(s, size, k));
@@ -1334,6 +1354,75 @@ fn intro_line(s: &State) -> Option<String> {
     }.to_owned())
 }
 
+fn home_free_choice(s: &State) -> Option<(String, String)> {
+    use locust_core::{agents, connectors_off, home_order};
+    let runtime = agents::FREE_START_RUNTIME;
+    let target = composer_target(s)?;
+    if target.page != crate::pages::Page::Home
+        || target.pick(s).and_then(|p| p.runtime.as_deref()).or(target.teammate.runtime.as_deref()) == Some(runtime)
+    {
+        return None;
+    }
+    let catalogue = s.models.get(&target.teammate.id).or_else(|| s.models.get(CARRY_TARGET))?;
+    let entries = &catalogue.iter().find(|agent| agent.runtime == runtime)?.models;
+    let ready = s.settings_panel.agents.as_ref()?.iter().any(|f| f.id == runtime && agents::connected(f));
+    if home_order::free_start_still_free(ready, entries.iter().map(|m| m.id.as_str())) != home_order::FreeStart::Yes {
+        return None;
+    }
+    let now = s.scene_live_now_ms.unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+    let history: Vec<_> = s.ledger_summaries.values().filter_map(connectors_off::RetiredMission::from_summary).collect();
+    let down = connectors_off::down_free_models(&history, now);
+    let answered = crate::thread_view::free_models_answered_here(s);
+    let model = connectors_off::free_start_model(runtime, entries, &answered, &down)?;
+    Some((target.teammate.id.clone(), model))
+}
+
+fn use_home_free_choice(s: &mut State, drawn: &(String, String)) {
+    if home_free_choice(s).as_ref() == Some(drawn) {
+        pick_composer_model(s, &drawn.0, TurnPick {
+            model: drawn.1.clone(), effort: None,
+            runtime: Some(locust_core::agents::FREE_START_RUNTIME.into()), account: Some(None),
+        });
+    }
+}
+
+fn home_intro(s: &State, l: &crate::look::controls::Look) -> Option<El> {
+    let mut words = intro_line(s)?;
+    let link = home_free_choice(s);
+    const FREE: &str = "Use a free model"; // FirstLaunch.tsx:947–953.
+    if link.is_some() {
+        words.push(' ');
+        words.push_str(FREE);
+    }
+    // Read the resulting .lc-empty p cascade (shell.css:5776–5781,6427–6435):
+    // its 13px muted pretty-wrap wins, while the centered 66ch measure and 1.7 leading remain.
+    let style = type_::BODY.lh(type_::BODY.size * type_::PROSE_LEADING);
+    let range = words.len().saturating_sub(FREE.len())..words.len();
+    let mut caption = text(words).font(style).color(l.c("text-muted")).pretty_lines()
+        .max_w(rune::text::advance("0", style) * 66.0).shrink().align(Align::Center).key("home-intro");
+    if let Some(drawn) = link {
+        // shell.css:4029–4037. This is a button in the prose, not an outbound link.
+        let ink = l.c("lime");
+        caption = caption
+            .spans(vec![rune::Span::new(range.start, range.end).color(ink).underline(ink)])
+            .link(rune::Link::new(range, FREE).role("button"))
+            .on_link(move |s: &mut State, name, _| {
+                if name == FREE { use_home_free_choice(s, &drawn); }
+            });
+    }
+    Some(row().w_full().justify_center().child(caption))
+}
+
+fn home_discovery_claim(s: &State, l: &crate::look::controls::Look) -> Option<El> {
+    // FirstLaunch.tsx:890–897. Native's discovery job retains the previous list on error;
+    // None is an initial read only, not evidence that discovery returned an empty list.
+    s.settings_panel.agents.is_none().then(|| {
+        row().w_full().justify_center().child(text("looking for the AI agents on this machine")
+            .font(type_::HOME_DISCOVERY_CLAIM).color(l.c("text-muted")).pretty_lines()
+            .align(Align::Center).shrink().key("home-discovery-claim"))
+    })
+}
+
 /// `waitingLine` for the card a teammate's conversation waits on (`home_team_state::waiting_line`): the question as
 /// asked, the command it wants to run, or the approval it asks for. Owners are recorded ids, never names.
 fn waiting_line_for(s: &State, teammate: &str) -> Option<String> {
@@ -1361,49 +1450,96 @@ pub(super) fn last_worked_at(s: &State, teammate: &str) -> Option<String> {
 fn home_agents(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     use locust_core::agents::{Integration, connected, integration_of};
-    // FirstLaunch.tsx's `shown`: a planned agent is in neither the count nor the panel, and a row is `connected` as
-    // connectedRuntimeCount asks it, so this line and the sidebar's foot say one number.
     let found = s.settings_panel.agents.as_deref().unwrap_or_default();
     let shown: Vec<&locust_core::agents::Found> = found.iter().filter(|f| integration_of(&f.id) != Integration::Planned).collect();
-    let rows: Vec<locust_core::home_order::AgentRow> = shown.iter().map(|f| locust_core::home_order::AgentRow { installed: f.installed, ready: connected(f), checking: f.checking }).collect();
-    if s.settings_panel.agents.is_none() || !locust_core::home_order::agents_fold(&rows, s.teammates.len(), s.home.agents_open) {
-        return crate::agents_section::home_section(s, p).key("home-agents");
-    }
-    let ready: Vec<&locust_core::agents::Found> = shown.iter().copied().filter(|f| connected(f)).collect();
-    let checking: Vec<&locust_core::agents::Found> = shown.iter().copied().filter(|f| f.installed && f.checking && !connected(f)).collect();
-    let mut line = row()
-        .key("home-agents")
-        .w_full()
-        .flex_wrap()
-        .gap(8.0)
-        .center_y()
-        .child(text("Connected accounts").font(l.ty.control).color(l.c("text-primary")).key("home-agents-title"))
-        .child(text(format!("{} ready", ready.len())).font(l.ty.label).color(l.c("green-text")).key("home-agents-ready"));
+    let rows: Vec<locust_core::home_order::AgentRow> = shown.iter().map(|f| locust_core::home_order::AgentRow {
+        installed: f.installed, ready: connected(f), checking: f.checking && !s.settings_panel.agents_gave_up,
+    }).collect();
+    let folded = !s.agents_install_job.is_pending() && locust_core::home_order::agents_fold(&rows, s.teammates.len(), s.home.agents_open);
+    let head = if folded { folded_home_accounts(s, &l, &shown) } else { crate::agents_section::home_section(s, p) };
+    // FirstLaunch.tsx:657–696,701–864: usage belongs to the accounts block, not to the team.
+    col().key("home-agents").w_full().gap(if s.home.fit.tight { 2.0 } else { l.t.px("space-2") })
+        .child(head).children(crate::usage_line::line(s, &l))
+}
+
+fn folded_home_accounts(s: &State, l: &crate::look::controls::Look, shown: &[&locust_core::agents::Found]) -> El {
+    use locust_core::agents::connected;
+    let ready: Vec<_> = shown.iter().copied().filter(|f| connected(f)).collect();
+    let checking: Vec<_> = shown.iter().copied().filter(|f| f.installed && f.checking && !connected(f)).collect();
+    let caption = type_::HOME_ACCOUNTS_NOTE;
+    // shell.css:6467–6495,6756–6764,23836–23838,26060–26063.
+    let mut line = row().key("home-agents-folded").w_full().flex_wrap().gaps(6.0, 9.0)
+        .mt(l.t.px("space-2")).pt(if s.home.fit.tight { l.t.px("space-4") } else { l.t.px("space-5") })
+        .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout().center_y()
+        .child(text("Connected accounts").font(type_::HOME_SECTION_HEAD.lh(type_::HOME_SECTION_HEAD.size * type_::LEADING))
+            .color(l.c("text-secondary")).key("home-agents-title"))
+        .child(text(format!("{} ready", ready.len())).font(caption).color(l.c("green-text")).key("home-agents-ready"));
     match checking.as_slice() {
         [] => {}
-        [one] => line = line.child(text(format!("· checking {}", one.display_name)).font(l.ty.label).color(l.c("text-muted"))),
-        many => line = line.child(text(format!("· checking {} more", many.len())).font(l.ty.label).color(l.c("text-muted"))),
+        [one] => line = line.child(text(format!("· checking {}", one.display_name)).font(caption).color(l.c("text-muted"))),
+        many => line = line.child(text(format!("· checking {} more", many.len())).font(caption).color(l.c("text-muted"))),
     }
-    let mut marks = row().gap(6.0).center_y();
-    for f in &ready {
-        if let Some(mark) = crate::look::controls::agent_mark(&l, &f.id, 13.0, l.c("text-secondary")) {
-            // AgentMark (0.389): a thing to point at that names itself and its state, "Codex CLI. Ready · 1.0.0".
-            let said = locust_core::agent_card::mark_said(&f.display_name, &locust_core::agent_card::ready_state(f.version.as_deref()), None, chrono::Utc::now());
-            marks = marks.child(el().child(mark).role("img").label(said).help(f.display_name.clone()).key(format!("home-agents-mark-{}", f.id)));
+    let hover = rune::Curve::tween(crate::look::motion::CONTROL_HOVER_SECONDS, rune::Easing::EASE);
+    let mut marks = row().gap(l.t.px("space-3")).center_y();
+    for f in ready {
+        // AgentMark.tsx:43–49; shell.css:6791–6808. The glyph is 15 in a grid seat with 3px on each side.
+        if let Some(mark) = crate::look::controls::agent_mark(l, &f.id, 15.0, l.c("text-secondary")) {
+            let version = f.version.as_deref().map(locust_core::agent_card::chip_version);
+            let said = format!("{}. {}", f.display_name, locust_core::agent_card::ready_state(version.as_deref()));
+            marks = marks.child(el().padding(3.0).center().child(mark).role("img").label(said)
+                .focusable(true).focus_ring(1.5, 0.0, l.c("focus-edge")).radius(l.t.px("radius-control"))
+                .hover(l.c("hover-surface")).hover_motion(hover, hover)
+                .help(f.display_name.clone()).key(format!("home-agents-mark-{}", f.id)));
         }
     }
+    // shell.css:7029–7044. Show all changes both label ink and background as it eases.
     line.child(marks).child(rune::spacer()).child(
-        text("Show all")
-            .font(l.ty.label)
-            .color(l.c("text-secondary"))
-            .px(6.0)
-            .py(2.0)
-            .radius(crate::look::shape::HOME_PANEL_HOME_AGENTS_CORNER)
-            .hover(l.c("hover-surface"))
-            .role("button")
-            .key("home-agents-show-all")
-            .on_press(|s: &mut State| s.home.agents_open = true),
+        row().key("home-agents-show-all").role("button").label("Show all").focusable(true)
+            .focus_ring(2.0, 2.0, l.c("focus-ring")).radius(l.t.px("radius-control"))
+            .px(l.t.px("space-4")).py(3.0)
+            .hover(l.c("hover-surface")).hover_group().hover_motion(hover, hover)
+            .child(text("Show all").font(type_::BODY).color(l.c("text-secondary")).group_color(l.c("text-primary")))
+            .on_press(|s: &mut State| {
+                if crate::pages::is(s, crate::pages::Page::Home) { s.home.agents_open = true; }
+            }),
     )
+}
+
+fn home_folder_strip(s: &State, l: &crate::look::controls::Look) -> Option<El> {
+    let (label, lede, missing) = match (&s.home.folder_path, s.home.folder_invented) {
+        (None, _) => (NO_FOLDER_CHOSEN, FOLDER_LEDE.to_owned(), true),
+        (Some(path), true) => (MADE_FOLDER, folders::made_folder_note(path), false),
+        (Some(_), false) => return None,
+    };
+    // FirstLaunch.tsx:449–460,485–496; shell.css:3423–3463,25913–25953.
+    let mut path_line = text(lede).font(type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING))
+        .color(l.c("text-primary")).wrap_anywhere().key("home-folder-path");
+    if let Some(path) = &s.home.folder_path {
+        path_line = path_line.help(path.clone());
+    }
+    Some(row().key("home-folder-strip").w_full().center_y().gap(l.t.px("space-4"))
+        .px(l.t.px("space-4")).py(l.t.px("space-3"))
+        .border(1.0, l.c(if missing { "amber-border" } else { "border-card" })).border_layout()
+        .radius(l.t.px("radius-card")).fill(l.c(if missing { "amber-tint" } else { "bg-raised" }))
+        .child(col().grow(1.0).min_w(0.0).shrink().gap(l.t.px("space-1"))
+            .child(text(label).font(type_::GROUP_LABEL.lh(type_::GROUP_LABEL.size * type_::LEADING))
+                .color(l.c("text-secondary")).wrap().key("home-folder-label"))
+            .child(path_line))
+        .child(crate::look::controls::button(l, CHOOSE_FOLDER, crate::look::controls::Tone::Neutral, false)
+            .border_layout().key("home-choose-folder").on_press_tx(|s: &mut State, tx: &mut Tx| {
+                if crate::pages::is(s, crate::pages::Page::Home) && (s.home.folder_path.is_none() || s.home.folder_invented) {
+                    crate::restored_folders_card::choose_workspace(s, tx);
+                }
+            })))
+}
+
+/// FirstLaunch.tsx:972–977 and shell.css:20725–20749,5776–5781.
+fn home_roster_notice(l: &crate::look::controls::Look) -> El {
+    row().w_full().justify_center().child(col().key("home-roster-notice").role("status")
+        .w_full().max_w(760.0).gap(l.t.px("space-2")).py(l.t.px("space-2")).pl(l.t.px("space-5"))
+        .border_sides([0.0, 0.0, 0.0, 2.0], l.c("amber-border")).border_layout()
+        .child(text(ROSTER_UNREADABLE).font(type_::BODY).color(l.c("text-muted")).pretty_lines().key("home-roster-happened"))
+        .child(text(ROSTER_SAFE).font(type_::BODY.mono()).color(l.c("text-muted")).pretty_lines().key("home-roster-safe")))
 }
 
 /// HomeTeam.tsx's section (main 3f8b2e0b2): "Your team" and its count over one grid of cards, three to a row (one when
@@ -1783,8 +1919,11 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
             .key("home-close-row"),
     );
     body = body.child(cover(s, &l, cover_status(s)));
-    if let Some(line) = intro_line(s) {
-        body = body.child(row().w_full().justify_center().child(text(line).font(l.ty.body).color(l.c("text-secondary")).wrap().key("home-intro")));
+    if let Some(claim) = home_discovery_claim(s, &l) {
+        body = body.child(claim);
+    }
+    if let Some(intro) = home_intro(s, &l) {
+        body = body.child(intro);
     }
     // FirstLaunch.tsx `accountsLead`: with nothing installed, the press that makes a team runnable comes before the
     // teams and the folder; once anything is installed, after them, so a returning Home never reorders.
@@ -1793,40 +1932,12 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
     // home-fits-one-screen (0.799): with a team, the accounts sit between the cover and the team, and the starters
     // after it, so a returning Home reads cover, accounts, team, what to start.
     let accounts_above = accounts_lead || !s.teammates.is_empty();
-    if accounts_above {
+    if accounts_above && s.settings_panel.agents.is_some() {
         body = body.child(home_agents(s, p));
     }
 
-    // The folder strip is for the two cases that need it (FirstLaunch.tsx `teamAndFolder`): no folder chosen, which would
-    // invite a conversation that cannot start, and a folder Locust made itself, which the person did not pick. A folder
-    // that is open is shown in the composer's foot and Settings, not here (live hour 1, fault 12).
-    let strip = match (&s.home.folder_path, s.home.folder_invented) {
-        (None, _) => Some((NO_FOLDER_CHOSEN, FOLDER_LEDE.to_owned())),
-        (Some(path), true) => Some((MADE_FOLDER, folders::made_folder_note(path))),
-        (Some(_), false) => None,
-    };
-    if let Some((label, lede)) = strip {
-        body = body.child(
-            col()
-                .key("home-folder-strip")
-                .w_full()
-                .gap(6.0)
-                .padding(12.0)
-                .fill(l.c("bg-raised"))
-                .border(1.0, l.c("border-card"))
-                .radius(crate::look::shape::HOME_PANEL_HOME_SURFACE)
-                .child(
-                    row()
-                        .gap(8.0)
-                        .center_y()
-                        .child(crate::look::controls::glyph(&l, &crate::look::icons::FOLDER, 14.0, Some(l.c("text-muted"))))
-                        .child(text(label.to_owned()).font(l.ty.control).color(l.c("text-primary")).wrap()),
-                )
-                .child(text(lede).font(l.ty.body).color(l.c("text-secondary")).wrap())
-                .child(row().pt(4.0).child(crate::look::controls::ghost_button(&l, CHOOSE_FOLDER).on_press_tx(|s: &mut State, tx: &mut Tx| {
-                    crate::restored_folders_card::choose_workspace(s, tx);
-                }))),
-        );
+    if let Some(strip) = home_folder_strip(s, &l) {
+        body = body.child(strip);
     }
 
     // Away
@@ -1891,16 +2002,8 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
 
     // Team / templates
     if s.teammates.is_empty() && s.org.teammates_org_unreadable {
-        // FirstLaunch.tsx (R26): a teammates file that would not read is said, never drawn as a first launch with a
-        // team to start over with.
-        body = body.child(
-            col()
-                .key("home-roster-notice")
-                .w_full()
-                .gap(4.0)
-                .child(text(ROSTER_UNREADABLE.to_owned()).font(type_::BODY).color(p.amber).wrap())
-                .child(text(ROSTER_SAFE.to_owned()).font(type_::LABEL.mono()).color(p.muted).wrap()),
-        );
+        // Show the reader's failure instead of asking the person to replace their team.
+        body = body.child(home_roster_notice(&l));
     } else if s.teammates.is_empty() {
         // TeamTemplates.tsx: the heading, with Team from an image and New teammate beside it as the chips the team's
         // own head carries.
@@ -1961,17 +2064,19 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
         }
         body = body.child(text(TEMPLATES_NOTE.to_owned()).key("home-templates-note").font(type_::LABEL).color(p.muted).wrap());
     } else {
-        if let Some(usage) = crate::usage_line::line(s, &l) {
-            body = body.child(usage);
-        }
         if let Some(scout) = crate::scout_cards::home_section(s, &l) {
             body = body.child(scout);
         }
         body = body.child(home_team(s, &l, p));
     }
 
-    if !accounts_above {
+    if !accounts_above && s.settings_panel.agents.is_some() {
         body = body.child(home_agents(s, p));
+    } else if s.settings_panel.agents.is_none() {
+        // A retained ledger total remains useful while a new discovery answer is pending.
+        if let Some(usage) = crate::usage_line::line(s, &l) {
+            body = body.child(usage);
+        }
     }
 
     // Starters
@@ -3321,3 +3426,257 @@ mod away_board_ported_tests;
 #[cfg(test)]
 #[path = "whats_new_port_tests.rs"]
 mod whats_new_port_tests;
+
+#[cfg(test)]
+mod first_launch_tests {
+    use super::*;
+    use locust_core::agents::{Auth, Found, Probe};
+    use rune::{ElementInfo, Env, FontSmoothing, Runtime};
+
+    fn first_launch_state() -> State {
+        let mut s = State::default();
+        s.browser.initialized = true;
+        s.scene_live_now_ms = Some(1_700_000_000_000);
+        crate::pages::show(&mut s, crate::pages::Page::Home);
+        s
+    }
+
+    fn ready(id: &str, name: &str) -> Found {
+        Found {
+            id: id.to_owned(), display_name: name.to_owned(), installed: true, version: Some("2.1.0".into()),
+            auth: Auth::NotApplicable, ready: true, status: Probe::Ready, unsupported_note: None,
+            through_cli: false, checking: false,
+        }
+    }
+
+    fn draw(s: State, dark: bool, smoothing: FontSmoothing, view: fn(&State, &mut rune::Cx<State>) -> El) -> Runtime<State> {
+        let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+        let mut fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+        fonts.set_font_smoothing(smoothing);
+        let mut rt = Runtime::with_text(s, view, (1215.0, 2400.0), Env::new(dark, 1.0), fonts);
+        rt.frame(0.0);
+        rt
+    }
+
+    fn launch(s: State, dark: bool, smoothing: FontSmoothing) -> Runtime<State> {
+        draw(s, dark, smoothing, |s, cx| home_view(s, &Palette::new(cx.system_dark())))
+    }
+
+    fn visible(rt: &Runtime<State>, key: &str) -> ElementInfo {
+        rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("FirstLaunch must draw {key}"))
+    }
+
+    fn close_to(actual: f32, expected: f32) {
+        assert!((actual - expected).abs() < 0.2, "{actual}pt did not match {expected}pt");
+    }
+
+    fn click(rt: &mut Runtime<State>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no control {key}"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
+    }
+
+    #[test]
+    fn a_folded_home_starts_at_the_hairline_and_show_all_opens_its_accounts() {
+        // case: FirstLaunch.tsx:657–696 and shell.css:6467–6496,6756–6764,7029–7044,26060–26063.
+        for dark in [true, false] {
+            for smoothing in [FontSmoothing::On, FontSmoothing::Off] {
+                let mut s = first_launch_state();
+                s.settings_panel.agents = Some(vec![ready("opencode", "OpenCode")]);
+                let mut rt = launch(s, dark, smoothing);
+                let l = crate::look::controls::Look::new(dark);
+                let head = visible(&rt, "home-agents-folded");
+                let title = visible(&rt, "home-agents-title");
+                let note = visible(&rt, "home-agents-ready");
+                let show = visible(&rt, "home-agents-show-all");
+                close_to(head.border_width, 1.0);
+                assert_eq!(head.border, l.c("border-hairline"));
+                close_to(show.rect[1] - head.rect[1], 13.0);
+                close_to(title.rect[3], 13.0 * 1.55);
+                close_to(note.rect[3], 11.0 * 1.55);
+                let mark = visible(&rt, "home-agents-mark-opencode");
+                assert_eq!(mark.rect[2..], [21.0, 21.0]);
+                assert!(mark.focusable);
+                assert_eq!(title.text_color, Some(l.c("text-secondary")));
+                assert_eq!(note.text_color, Some(l.c("green-text")));
+                assert_eq!(show.label.as_deref(), Some("Show all"));
+                assert!(show.focusable);
+                click(&mut rt, "home-agents-show-all");
+                assert!(rt.state.home.agents_open, "the actual Show all press opens the list");
+                assert!(rt.find("home-agents-show-all").is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn a_show_all_press_that_lands_after_home_is_left_opens_nothing() {
+        // case: FirstLaunch.tsx:657–696: Show all exists only on Home, so a press drawn there and landing after the
+        // page changed (a page change between the frame and the press) must not open Home's accounts.
+        let mut s = first_launch_state();
+        s.settings_panel.agents = Some(vec![ready("opencode", "OpenCode")]);
+        let mut rt = launch(s, true, FontSmoothing::Off);
+        let (x, y) = rt.find("home-agents-show-all").expect("Show all is drawn on Home");
+        crate::pages::show(&mut rt.state, crate::pages::Page::Conversation);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.016); // the press is queued and runs on this frame, on the handler drawn on Home
+        assert!(!rt.state.home.agents_open, "a press on the old Home frame changes nothing once Home is gone");
+    }
+
+    #[test]
+    fn folded_show_all_eases_and_stops_without_waking_the_cover() {
+        // case: shell.css:7029–7044 — scope just the real accounts fold so the independent moving cover cannot hold a frame.
+        let mut s = first_launch_state();
+        s.settings_panel.agents = Some(vec![ready("opencode", "OpenCode")]);
+        let mut rt = draw(s, true, FontSmoothing::Off, |s, cx| home_agents(s, &Palette::new(cx.system_dark())));
+        let (x, y) = rt.find("home-agents-show-all").unwrap();
+        rt.pointer_move(x, y);
+        rt.frame(0.0);
+        rt.frame(f64::from(crate::look::motion::CONTROL_HOVER_SECONDS) / 2.0);
+        let mid = visible(&rt, "home-agents-show-all").hover;
+        assert!(mid > 0.0 && mid < 1.0, "Show all should cross an intermediate hover frame, got {mid}");
+        for _ in 0..16 { rt.frame(0.02); }
+        assert_eq!(visible(&rt, "home-agents-show-all").hover, 1.0);
+        assert!(!rt.frame(0.02), "folded accounts is idle at the end of hover");
+        rt.pointer_move(2.0, 130.0);
+        for _ in 0..16 { rt.frame(0.02); }
+        assert_eq!(visible(&rt, "home-agents-show-all").hover, 0.0);
+        assert!(!rt.frame(0.02), "folded accounts is idle once the pointer leaves");
+    }
+
+    #[test]
+    fn no_folder_is_an_amber_horizontal_receipt_and_choose_opens_the_folder_picker() {
+        // case: FirstLaunch.tsx:449–461,485–497 and shell.css:3423–3463,25913–25953.
+        for dark in [true, false] {
+            for smoothing in [FontSmoothing::On, FontSmoothing::Off] {
+                let mut rt = launch(first_launch_state(), dark, smoothing);
+                let l = crate::look::controls::Look::new(dark);
+                let card = visible(&rt, "home-folder-strip");
+                let head = visible(&rt, "home-folder-label");
+                let path = visible(&rt, "home-folder-path");
+                let button = visible(&rt, "home-choose-folder");
+                assert_eq!((card.border, card.fill), (l.c("amber-border"), l.c("amber-tint")));
+                assert_eq!(head.text.as_deref(), Some("No folder chosen"));
+                assert_eq!(head.text_color, Some(l.c("text-secondary")));
+                assert_eq!(path.text_color, Some(l.c("text-primary")));
+                close_to(head.rect[3], 12.0 * 1.55);
+                close_to(path.rect[1] - head.rect[1] - head.rect[3], 2.0);
+                close_to(button.rect[1] + button.rect[3] * 0.5, card.rect[1] + card.rect[3] * 0.5);
+                assert!(button.rect[0] > head.rect[0] + head.rect[2], "Choose folder is at the right, not below");
+                click(&mut rt, "home-choose-folder");
+                assert_eq!(rt.file_dialog().expect("Choose folder requests the host picker").0, rune::FileDialogKind::Folder);
+                let mut made = first_launch_state();
+                made.home.folder_path = Some("/fixture/Locust".into());
+                made.home.folder_invented = true;
+                let rt = launch(made, dark, smoothing);
+                let card = visible(&rt, "home-folder-strip");
+                assert_eq!((card.border, card.fill), (l.c("border-card"), l.c("bg-raised")));
+                assert_eq!(visible(&rt, "home-folder-path").help.as_deref(), Some("/fixture/Locust"));
+            }
+        }
+    }
+
+    #[test]
+    fn the_loading_sentence_leaves_when_the_first_discovery_arrives() {
+        // case: FirstLaunch.tsx:890–915 and shell.css:5767–5781 — one centered mono claim before the answer.
+        for dark in [true, false] {
+            let mut rt = launch(first_launch_state(), dark, FontSmoothing::Off);
+            let claim = visible(&rt, "home-discovery-claim");
+            assert_eq!(claim.text.as_deref(), Some("looking for the AI agents on this machine"));
+            assert_eq!(claim.text_color, Some(crate::look::tokens(dark).color("text-muted")));
+            close_to(claim.rect[3], 13.0 * 1.7);
+            assert!(rt.find("home-agents").is_none());
+            rt.update(|s, tx| {
+                tx.instant();
+                s.settings_panel.agents = Some(vec![ready("opencode", "OpenCode")]);
+            });
+            rt.frame(0.0);
+            assert!(rt.find("home-discovery-claim").is_none());
+            assert!(rt.find("home-intro").is_some());
+            assert!(rt.find("home-agents").is_some());
+        }
+    }
+
+    #[test]
+    fn the_inline_free_button_only_picks_the_home_composer_model() {
+        // case: FirstLaunch.tsx:915–955, App.tsx:10055–10060,6382–6403, shell.css:4029–4037,5776–5781,6427–6435.
+        let mut s = first_launch_state();
+        s.settings_panel.agents = Some(vec![ready("opencode", "OpenCode")]);
+        let id = "launch-fixture";
+        let model = "opencode/test-free";
+        s.teammates = vec![Teammate { id: id.into(), name: "Mira".into(), role: "Code".into(),
+            runtime: Some("claude".into()), model: None, account: None, busy: false, runs_in: "ask".into(), folder: None }];
+        s.selected = 0;
+        s.models.insert(id.into(), vec![locust_core::engine::Models {
+            teammate: None, runtime: "opencode".into(), model: None, effort: None,
+            models: vec![locust_core::engine::Model { id: model.into(), name: "Free fixture".into(), efforts: vec![] }],
+        }]);
+        let mut rt = launch(s, true, FontSmoothing::Off);
+        let intro = visible(&rt, "home-intro");
+        assert!(intro.text.as_deref().is_some_and(|t| t.ends_with(" Use a free model")));
+        assert_eq!(intro.text_color, Some(crate::look::tokens(true).color("text-muted")));
+        close_to(intro.rect[3], 13.0 * 1.7);
+        click(&mut rt, "Use a free model");
+        let chosen = &rt.state.page_picks[&(crate::pages::Page::Home, id.into())];
+        assert_eq!((chosen.runtime.as_deref(), chosen.model.as_str()), (Some("opencode"), model));
+        assert!(rt.state.picks.is_empty());
+        assert!(rt.state.flight.is_none() && !rt.state.sending.is_pending(), "choosing never sends");
+        assert!(rt.find("Use a free model").is_none(), "the choice cannot be pressed when already on OpenCode");
+    }
+
+    #[test]
+    fn an_opencode_that_is_not_ready_offers_no_free_model_even_with_one_listed() {
+        // case: status.ts:1626-1638 (freeStartStillFree: not ready = unknown) and FirstLaunch.tsx:942-950 (the
+        // button only on 'yes'): OpenCode installed but not signed in says it works without an account, with no button.
+        let mut s = first_launch_state();
+        let mut opencode = ready("opencode", "OpenCode");
+        opencode.ready = false;
+        opencode.status = Probe::AuthRequired;
+        s.settings_panel.agents = Some(vec![opencode]);
+        let id = "launch-fixture";
+        s.teammates = vec![Teammate { id: id.into(), name: "Mira".into(), role: "Code".into(),
+            runtime: Some("claude".into()), model: None, account: None, busy: false, runs_in: "ask".into(), folder: None }];
+        s.selected = 0;
+        s.models.insert(id.into(), vec![locust_core::engine::Models {
+            teammate: None, runtime: "opencode".into(), model: None, effort: None,
+            models: vec![locust_core::engine::Model { id: "opencode/test-free".into(), name: "Free fixture".into(), efforts: vec![] }],
+        }]);
+        let rt = launch(s, true, FontSmoothing::Off);
+        let intro = visible(&rt, "home-intro");
+        assert!(intro.text.as_deref().is_some_and(|t| t.ends_with("OpenCode works without one.")), "{:?}", intro.text);
+        assert!(rt.find("Use a free model").is_none(), "no free choice until OpenCode answers ready");
+    }
+
+    #[test]
+    fn a_real_unreadable_roster_reports_the_unchanged_file_under_its_rule() {
+        // case: an-empty-home-offers-a-team.test.tsx, FirstLaunch.tsx:972–977 and shell.css:20725–20749,5776–5781.
+        // The real store read fails, with no fake setter for the result used by the window.
+        let id = locust_core::native::uuid_v4().unwrap();
+        let path = std::env::temp_dir().join(format!("locust-launch-roster-{id}"));
+        std::fs::create_dir(&path).unwrap();
+        struct RosterDir(std::path::PathBuf);
+        impl Drop for RosterDir { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+        let fixture = RosterDir(path);
+        let data = crate::store::Store::new(fixture.0.join("native"), fixture.0.join("electron")).unwrap();
+        let roster = data.root().join("teammates.json");
+        std::fs::create_dir_all(roster.parent().unwrap()).unwrap();
+        std::fs::write(&roster, "{not a roster").unwrap();
+        let mut s = first_launch_state();
+        s.org = crate::org::load_org(&data);
+        assert!(s.org.teammates_org_unreadable);
+        let rt = launch(s, false, FontSmoothing::Off);
+        let card = visible(&rt, "home-roster-notice");
+        let happened = visible(&rt, "home-roster-happened");
+        let safe = visible(&rt, "home-roster-safe");
+        assert_eq!(card.role, "status");
+        assert_eq!(card.border_width, 2.0);
+        assert_eq!(happened.text.as_deref(), Some(ROSTER_UNREADABLE));
+        assert_eq!(safe.text.as_deref(), Some(ROSTER_SAFE));
+        assert_eq!(happened.text_color, Some(crate::look::tokens(false).color("text-muted")));
+        close_to(safe.rect[1] - happened.rect[1] - happened.rect[3], 4.0);
+        assert!(rt.find("home-templates-top").is_none());
+        assert_eq!(std::fs::read_to_string(roster).unwrap(), "{not a roster");
+    }
+}
