@@ -11,6 +11,8 @@ fn agent(id: &str, name: &str, installed: bool, ready: bool) -> Found {
 fn home(found: Vec<Found>) -> rune::Runtime<State> {
     let mut s = State::default();
     crate::team_scene(&mut s);
+    // Home is drawn only on the Home page; its presses check that they are still there (home_panel.rs).
+    crate::pages::show(&mut s, crate::pages::Page::Home);
     s.settings_panel.agents = Some(found);
     let mut rt = rune::Runtime::new(s, |s, _| home_view(s, &Palette::new(true)), (1215.0, 1600.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
