@@ -291,10 +291,12 @@ pub struct BoundedStderr {
     kept: Vec<u8>,
     total: usize,
     limit: usize,
+    /// The pipe reached its end (or failed): nothing more will arrive.
+    drained: bool,
 }
 impl BoundedStderr {
     pub fn new(limit: usize) -> Self {
-        Self { kept: Vec::new(), total: 0, limit }
+        Self { kept: Vec::new(), total: 0, limit, drained: false }
     }
     pub fn push(&mut self, bytes: &[u8]) {
         self.total += bytes.len();
@@ -319,8 +321,19 @@ pub fn capture_stderr(mut pipe: impl Read + Send + 'static, limit: usize) -> Arc
             }
             crate::invariants::lock(&output).push(&bytes[..n]);
         }
+        crate::invariants::lock(&output).drained = true;
     });
     held
+}
+
+/// Wait, at most `limit`, for the stderr drain to reach the pipe's end, so a process that wrote its last words and
+/// exited is read with them. The child's exit closes the pipe at once; the limit only covers a grandchild that kept
+/// it open, which must not hold up the terminal event.
+pub fn wait_for_stderr(held: &Arc<Mutex<BoundedStderr>>, limit: std::time::Duration) {
+    let deadline = std::time::Instant::now() + limit;
+    while !crate::invariants::lock(held).drained && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
 }
 
 /// redactPrompt: the person's own words never ride out in a runtime's stderr.

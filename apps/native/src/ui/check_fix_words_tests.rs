@@ -46,3 +46,129 @@ fn a_pass_after_a_fix_is_the_fixs_after_the_persons_own_turn_it_is_the_turns() {
     let after_turn = words(|s, p| card("m_1", "npm test", EditCheckOutcome::Passed, &[], false, false, None, true, Some("Wren"), p, s));
     assert!(after_turn.contains("passed after this turn."), "{after_turn}");
 }
+
+fn fix_line_window(dark: bool, smoothing: rune::FontSmoothing) -> Runtime<State> {
+    let mut rt = Runtime::new(State::default(), |s, cx| {
+        let prompt = "npm test says the checks failed.\n".repeat(80);
+        col().w_full().child(check_fix_line("npm test", 2, 4, &prompt, Some("Wren"),
+            &Palette::new(cx.system_dark()), s, "fix"))
+    }, (900.0, 600.0), Env::new(dark, 1.0));
+    rt.set_font_smoothing(smoothing);
+    rt.frame(0.0);
+    rt
+}
+
+fn fix_part(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("missing {key}"))
+}
+
+fn press_fix_summary(rt: &mut Runtime<State>) {
+    let (x, y) = rt.find("check-fix-toggle-fix").expect("the send disclosure");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+}
+
+// case: shell.css:10508–10519 limits and indents the border-backed note.
+#[test]
+fn the_check_fix_line_is_a_narrow_note_with_a_left_edge() {
+    for dark in [true, false] {
+        let rt = fix_line_window(dark, rune::FontSmoothing::Off);
+        let card = fix_part(&rt, "check-fix-line-fix");
+        let toggle = fix_part(&rt, "check-fix-toggle-fix");
+        let l = crate::look::controls::Look::new(dark);
+        assert_eq!(card.role, "note");
+        assert_eq!(card.border, l.c("border-button"));
+        assert_eq!(card.border_width, 2.0);
+        assert_eq!(card.rect[2], 640.0);
+        assert!((toggle.rect[0] - card.rect[0] - 12.0).abs() < 0.5, "10px padding and 2px border");
+        assert_eq!(card.fill, rune::Color::TRANSPARENT);
+    }
+}
+
+// case: CheckFixLine.tsx:29–35 and shell.css:10521–10535 give only the command the secondary mono ink.
+#[test]
+fn the_check_fix_sentence_keeps_both_inks_in_one_line() {
+    for dark in [true, false] {
+        let l = crate::look::controls::Look::new(dark);
+        for smoothing in [rune::FontSmoothing::On, rune::FontSmoothing::Off] {
+            let rt = fix_line_window(dark, smoothing);
+            let words = fix_part(&rt, "check-fix-sentence-fix");
+            assert_eq!(words.text.as_deref(), Some("npm test still failed, so Locust sent it back to Wren again"));
+            let [x, y, w, h] = words.rect;
+            assert!((h - 13.0 * 1.55).abs() <= 1.0, "description line: {words:?}");
+            for token in ["text-secondary", "text-muted"] {
+                assert!(rt.instances.iter().any(|i| {
+                    i.params[1] == rune::render::KIND_GLYPH && i.fill == l.c(token).premul(1.0)
+                        && i.rect[0] >= x - 1.0 && i.rect[0] < x + w && i.rect[1] >= y - 1.0 && i.rect[1] < y + h
+                }), "line has {token} glyphs");
+            }
+        }
+    }
+}
+
+// case: CheckFixLine.tsx:37–39 and shell.css:10537–10545; the summary's name is its words, with muted resting ink.
+#[test]
+fn the_check_fix_summary_is_a_muted_disclosure_named_by_its_words() {
+    for dark in [true, false] {
+        let l = crate::look::controls::Look::new(dark);
+        let mut rt = fix_line_window(dark, rune::FontSmoothing::Off);
+        let summary = fix_part(&rt, "check-fix-summary-fix");
+        let toggle = fix_part(&rt, "check-fix-toggle-fix");
+        assert_eq!(summary.text.as_deref(), Some("What Locust sent"));
+        assert_eq!(summary.text_color, Some(l.c("text-muted")));
+        assert_eq!(toggle.role, "button");
+        assert!(toggle.focusable);
+        assert_eq!(toggle.label.as_deref(), Some("What Locust sent"));
+        assert!(toggle.rect[2] < 200.0, "the disclosure is only as wide as its words and marker");
+        let (x, y) = rt.find("check-fix-toggle-fix").unwrap();
+        rt.pointer_move(x, y);
+        for _ in 0..60 { rt.frame(0.016); }
+        let ink = l.c("text-secondary").premul(1.0);
+        let pixels: Vec<_> = rt.instances.iter().filter(|i| {
+            i.params[1] == rune::render::KIND_GLYPH
+                && i.rect[0] >= summary.rect[0] - 0.5 && i.rect[0] < summary.rect[0] + summary.rect[2]
+                && i.rect[1] >= summary.rect[1] - 1.0 && i.rect[1] < summary.rect[1] + summary.rect[3]
+        }).map(|i| i.fill).collect();
+        assert!(pixels.iter().any(|p| p.iter().zip(ink).all(|(a,b)| (a-b).abs() < 1e-4)),
+            "hover must paint secondary ink, hover: {}, inks: {pixels:?}",
+            fix_part(&rt, "check-fix-toggle-fix").hover);
+        assert!(!rt.frame(0.016), "the hover is at rest");
+    }
+}
+
+// case: CheckFixLine.tsx:37–39, shell.css:10547–10554 puts the full prompt behind a disclosure in a bare capped scroller.
+#[test]
+fn what_locust_sent_opens_a_capped_plain_scroller_and_closes_it_again() {
+    for dark in [true, false] {
+        let mut rt = fix_line_window(dark, rune::FontSmoothing::Off);
+        assert!(rt.find("check-fix-prompt-fix").is_none());
+        press_fix_summary(&mut rt);
+        let shown = fix_part(&rt, "check-fix-prompt-fix");
+        assert_eq!(shown.fill, rune::Color::TRANSPARENT);
+        assert_eq!(shown.border_width, 0.0);
+        assert_eq!(shown.rect[3], 320.0);
+        let prompt = || "npm test says the checks failed.\n".repeat(80);
+        let find_prompt = |rt: &Runtime<State>| rt.elements().into_iter()
+            .find(|e| e.text.as_deref() == Some(prompt().as_str())).expect("the prompt words are drawn");
+        let prior = find_prompt(&rt);
+        assert!(prior.rect[3] > shown.rect[3]);
+        assert!(prior.visible[3] <= shown.rect[3]);
+        rt.wheel(shown.rect[0] + 24.0, shown.rect[1] + 24.0, -110.0);
+        assert!(rt.frame(0.016), "the wheel starts motion");
+        let mut at_rest = false;
+        for _ in 0..120 {
+            if !rt.frame(0.016) {
+                at_rest = true;
+                break;
+            }
+        }
+        let settled = find_prompt(&rt).rect;
+        assert!(settled[1] < prior.rect[1], "the prompt can be scrolled independently");
+        assert!(at_rest && !rt.frame(0.016), "the scroll stops drawing frames");
+        assert_eq!(find_prompt(&rt).rect, settled, "the settled prompt does not drift");
+        press_fix_summary(&mut rt);
+        assert!(rt.find("check-fix-prompt-fix").is_none());
+        assert!(rt.state.draft.text.is_empty() && rt.state.flight.is_none());
+    }
+}
