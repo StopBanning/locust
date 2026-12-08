@@ -308,6 +308,8 @@ fn view_at(s: &State, p: &Palette, width: f32, now: chrono::DateTime<chrono::Utc
     let gap = l.t.px("space-3"); // shell.css .lc-viewer__head / .lc-cloudtask: 6px.
     let inset = l.t.px("space-5"); // .lc-cloudtasks__list: 12px padding and gap.
 
+    // The two hover paint channels share the CSS hover curve (shell.css:21183).
+    let hover = rune::Curve::tween(crate::look::motion::CONTROL_HOVER_SECONDS, rune::Easing::EASE);
     let header = row()
         .key("background-runs-head")
         .w_full()
@@ -328,10 +330,11 @@ fn view_at(s: &State, p: &Palette, width: f32, now: chrono::DateTime<chrono::Utc
         )
         .child(el().grow(1.0))
         .child(
-            row().key("background-runs-close").size(19.0, 19.0).center()
-                .radius(l.t.px("radius-control")).hover(l.c("bg-control"))
-                .focusable(true).role("button").label("Close").help("Close")
-                .child(controls::glyph(&l, &icons::CLOSE, 13.0, Some(l.c("text-muted"))).key("background-runs-close-glyph"))
+            row().key("background-runs-close").padding(3.0).center() // shell.css:21173–21189: 3px around the 13px ×.
+                .radius(l.t.px("radius-control")).hover(l.c("bg-control")).hover_motion(hover, hover).hover_group()
+                .cursor(rune::Cursor::Pointer).focusable(true).role("button").label("Close").help("Close")
+                .child(controls::glyph(&l, &icons::CLOSE, 13.0, Some(l.c("text-muted")))
+                    .key("background-runs-close-glyph").group_color(l.c("text-primary")))
                 .on_press(|s: &mut State| {
                     s.background_runs.open = false;
                 }),
@@ -342,7 +345,7 @@ fn view_at(s: &State, p: &Palette, width: f32, now: chrono::DateTime<chrono::Utc
     if let Some(ref note) = panel.note {
         let mut note_box = col()
             .key("background-runs-note")
-            .gap(gap)
+            .gap(l.t.px("space-4")) // shell.css:22979–22984, the notice and its setup action.
             .child(
                 text(note.text.clone()).key("background-runs-problem").role("alert")
                     .font(l.ty.body.lh(l.ty.body.size * type_::LEADING)).color(l.c("amber-text")).wrap(),
@@ -360,11 +363,11 @@ fn view_at(s: &State, p: &Palette, width: f32, now: chrono::DateTime<chrono::Utc
     }
 
     list = list.child(
-        text(BACKGROUND_TRADE).key("background-runs-trade").font(l.ty.body.lh(l.ty.body.size * type_::LEADING)).color(l.c("text-muted")).wrap(),
+        descriptive_note(&l, BACKGROUND_TRADE).key("background-runs-trade"),
     );
     if newest_first.is_empty() && panel.note.is_none() {
         list = list.child(
-            text(EMPTY_NOTE).key("background-runs-empty").font(l.ty.body.lh(l.ty.body.size * type_::LEADING)).color(l.c("text-muted")).wrap(),
+            descriptive_note(&l, EMPTY_NOTE).key("background-runs-empty"),
         );
     }
 
@@ -378,6 +381,11 @@ fn view_at(s: &State, p: &Palette, width: f32, now: chrono::DateTime<chrono::Utc
             .border_sides([0.0, 0.0, 0.0, 1.0], l.c("border-hairline")).border_layout()
             .child(header).child(list),
     )
+}
+
+// .lc-cloudtasks__empty and __note (shell.css:22541–22547).
+fn descriptive_note(l: &Look, words: &str) -> El {
+    text(words.to_owned()).font(l.ty.body.lh(l.ty.body.size * type_::LEADING)).color(l.c("text-muted")).pretty_lines()
 }
 
 // The body and viewer's inherited line-height, shell.css:24–30.

@@ -314,3 +314,124 @@ fn a_refused_open_reports_the_failure_and_never_turns_into_a_resumed_or_stopped_
     assert!(rt.state.background_runs.note.as_ref().is_some_and(|n| !n.set_up));
     locust_core::org_policy::use_policy_on_this_thread(None);
 }
+
+#[test]
+fn closing_the_background_pane_uses_the_viewer_icons_hover_ink_and_ground() {
+    // case: BackgroundRuns.tsx:39–49, shell.css:21173–21189: 3px around the muted ×, primary on control fill on hover.
+    let mut rt = pane(vec![], |_| {});
+    let button = element(&rt, "background-runs-close");
+    let glyph = element(&rt, "background-runs-close-glyph");
+    assert_eq!(button.rect[2..], [19.0, 19.0]);
+    assert_eq!(button.fill.a, 0.0);
+    let (x, y) = rt.find("background-runs-close").unwrap();
+    rt.pointer_move(x, y);
+    assert!(rt.frame(0.04), "the hover is still moving on its first frame");
+    let phases = [0, 1, 2].map(|_| {
+        let hover = element(&rt, "background-runs-close").hover;
+        rt.frame(0.04);
+        hover
+    });
+    assert!(phases.into_iter().any(|hover| 0.0 < hover && hover < 1.0), "hover phases {phases:?}");
+    for _ in 0..20 {
+        rt.frame(0.05);
+    }
+    assert!(!rt.animating, "the hover must settle");
+    for (target, ink) in [(button, "bg-control"), (glyph, "text-primary")] {
+        let fill = Look::new(true).c(ink).premul(1.0);
+        assert!(rt.instances.iter().any(|draw| {
+            (0..4).all(|i| (draw.rect[i] - target.rect[i]).abs() < 0.75)
+                && draw.fill.iter().zip(fill).all(|(a, b)| (a - b).abs() < 1e-3)
+        }), "{ink} on {:?}", target.rect);
+    }
+}
+
+#[test]
+fn the_trust_notice_leaves_eight_points_before_the_setup_button() {
+    // case: BackgroundRuns.tsx:52–59, shell.css:22979–22984, tokens.css space-4.
+    let rt = pane(vec![], |s| {
+        s.background_runs.note = Some(BackgroundNote {
+            text: "Answer the trust question.".into(), set_up: true,
+        });
+    });
+    let notice = element(&rt, "background-runs-problem");
+    let action = element(&rt, "background-runs-setup");
+    assert!((action.rect[1] - notice.rect[1] - notice.rect[3] - 8.0).abs() < 0.51);
+    assert!((action.rect[0] - notice.rect[0]).abs() < 0.51);
+}
+
+#[test]
+fn the_background_trade_wraps_like_the_pretty_note_not_a_single_word_tail() {
+    // case: BackgroundRuns.tsx:61–64, shell.css:22541–22547: 13px text-wrap: pretty in the muted notes.
+    // The two fixed strings happen not to orphan a word at the normal pane width. Probe their
+    // shared renderer with a paragraph that does, and check the pane mounts both real strings.
+    const SAMPLE: &str = "What Ada is given on every turn, in this order.";
+    fn probe(pretty: &bool, _: &mut Cx<bool>) -> El {
+        let l = Look::new(true);
+        let note = if *pretty {
+            descriptive_note(&l, SAMPLE)
+        } else {
+            text(SAMPLE).font(l.ty.body.lh(l.ty.body.size * type_::LEADING)).color(l.c("text-muted")).wrap()
+        };
+        note.key("note")
+    }
+    let pane = pane(vec![], |_| {});
+    assert_eq!(element(&pane, "background-runs-trade").text.as_deref(), Some(BACKGROUND_TRADE));
+    assert_eq!(element(&pane, "background-runs-empty").text.as_deref(), Some(EMPTY_NOTE));
+    let _font = rune::text::with_families("Figtree", "Geist Mono");
+    let fonts = || rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let mut probes = [true, false].map(|pretty| Runtime::with_text(pretty, probe, (240.0, 200.0), Env::new(true, 1.0), fonts()));
+    let mut distinguishes_pretty = false;
+    for width in 200..=275 {
+        let words_by_line = probes.each_mut().map(|rt| {
+            rt.set_viewport((width as f32, 200.0), 1.0);
+            rt.frame(0.0);
+            let rect = element_for_note(rt);
+            let mut lines = [0; 4];
+            let line_height = type_::BODY.line_px();
+            for instance in rt.instances.iter().filter(|g| g.params[1] == rune::render::KIND_GLYPH) {
+                let y = instance.rect[1] + instance.rect[3] * 0.5 - rect[1];
+                if let Some(n) = lines.get_mut((y / line_height).floor() as usize) {
+                    *n += 1;
+                }
+            }
+            lines
+        });
+        if words_by_line[0] != words_by_line[1] {
+            assert!(words_by_line[0][1] > words_by_line[1][1], "pretty takes a word onto the short last line");
+            distinguishes_pretty = true;
+            break;
+        }
+    }
+    fn element_for_note(rt: &Runtime<bool>) -> [f32; 4] {
+        rt.elements().iter().find(|e| e.key.as_deref() == Some("note")).unwrap().rect
+    }
+    assert!(distinguishes_pretty, "the sweep must hit a line that the pretty rule rebalances");
+}
+
+#[test]
+fn the_live_dot_breathes_and_stops_asking_for_frames_once_the_run_ends() {
+    // case: BackgroundRuns.tsx:66–74, shell.css:22594–22607: 0.35 → 1 → 0.35 over 1.8s, only while live.
+    let mut rt = pane(vec![sample(ID, BackgroundState::Working)], |_| {});
+    let alpha = |rt: &Runtime<State>| {
+        let dot = element(rt, "bg-dot-ad39859a");
+        dot.opacity
+    };
+    let a = alpha(&rt);
+    assert!((a - 0.35).abs() < 0.02, "first pose: {a}");
+    for _ in 0..18 {
+        assert!(rt.frame(0.05));
+    }
+    let a = alpha(&rt);
+    assert!((a - 1.0).abs() < 0.02, "midpoint: {a}");
+    for _ in 0..18 {
+        assert!(rt.frame(0.05));
+    }
+    let a = alpha(&rt);
+    assert!((a - 0.35).abs() < 0.02, "end pose: {a}");
+    rt.state.background_runs.runs[0].state = BackgroundState::Done;
+    rt.invalidate();
+    rt.frame(0.0);
+    for _ in 0..20 { rt.frame(0.05); }
+    assert!(!rt.animating, "after the run ends the panel must not animate");
+    assert!(rt.wake_deadline().is_none());
+}

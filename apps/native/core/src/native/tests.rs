@@ -3326,7 +3326,11 @@ fn sent_log(t: &Temp, file: &str) -> Vec<Value> {
     // stand-ins still write theirs inside it.
     let beside = t.0.join(file);
     let path = if beside.exists() { beside } else { t.0.join("work").join(file) };
-    fs::read_to_string(path).map(|text| text.lines().map(|l| serde_json::from_str(l).unwrap()).collect()).unwrap_or_default()
+    // Only whole lines: a stand-in still writing its newest one leaves it without its newline, and a test polling
+    // this log reads it again a moment later.
+    fs::read_to_string(path)
+        .map(|text| text.split_inclusive('\n').filter(|l| l.ends_with('\n')).map(|l| serde_json::from_str(l.trim_end()).unwrap()).collect())
+        .unwrap_or_default()
 }
 
 fn claude_lists(store: &Store, names: &[&str]) {
