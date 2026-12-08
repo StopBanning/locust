@@ -972,6 +972,10 @@ impl ListDamage {
 /// 300, and a history longer than this says how much of it is listed.
 pub const MAX_LISTED_MISSIONS: usize = 2_000;
 
+/// How many conversations the window's first list holds (round 34, Colin's asks 19 and 30: "one screen's worth, about
+/// 30"): read before the rest, so a big history shows its newest conversations first.
+pub const FIRST_LISTED_MISSIONS: usize = 30;
+
 /// What a list capped at `listed` says of a history of `total` (Screens.tsx), or nothing when all of it is listed.
 pub fn listed_words(listed: usize, total: Option<usize>) -> Option<String> {
     let total = total.filter(|t| *t > listed)?;
@@ -1001,28 +1005,54 @@ pub(crate) fn capped(mut all: Vec<ledger::Summary>, limit: usize, whole: impl Fn
 
 /// Electron's read-only list merged with the native one, newest first. None when neither folder could be listed.
 pub fn list_recent(limit: usize, native_engine: bool) -> Option<Listed> {
+    list(limit, native_engine, false)
+}
+
+/// The window's first list: `list_recent` over only the newest `FIRST_LISTED_MISSIONS` ledgers of both folders
+/// together (`HistoryCache::read_first_tracked`), so a big history lists its newest conversations before the rest is
+/// read. It says no total and no damage: both are counted over every file, when the whole list is read right after.
+pub fn list_first(native_engine: bool) -> Option<Listed> {
+    list(FIRST_LISTED_MISSIONS, native_engine, true)
+}
+
+fn list(limit: usize, native_engine: bool, first: bool) -> Option<Listed> {
     let native_dir = store().and_then(|s| s.ledger_dir().ok());
+    let electron = electron_ledger_dir();
     let mut damage = ListDamage::default();
     let mut incomplete = HashSet::new();
     let mut cut_tail_only = HashSet::new();
     // A folder not there is empty; one there that cannot be listed is said, not taken for empty.
-    let mut read = |dir: &Path| match crate::history_cache::global().list_recent_with_damage(dir, limit) {
-        Ok((summaries, found)) => {
-            damage.unreadable += found.unreadable;
-            incomplete.extend(found.incomplete);
-            cut_tail_only.extend(found.cut_tail_only);
-            Some(summaries)
-        }
-        Err(error) => {
-            damage.folder_unreadable |= error.kind() != std::io::ErrorKind::NotFound;
-            None
-        }
+    let (theirs, mut ours) = if first {
+        let dirs: Vec<&Path> = [electron.as_deref(), native_dir.as_deref()].into_iter().flatten().collect();
+        let mut lists = crate::history_cache::global().read_first_tracked(&dirs, limit).0.into_iter();
+        let mut next = || match lists.next()? {
+            Ok(rows) => Some(rows.into_iter().map(|row| row.summary).collect::<Vec<_>>()),
+            Err(error) => {
+                damage.folder_unreadable |= error.kind() != std::io::ErrorKind::NotFound;
+                None
+            }
+        };
+        let theirs = electron.is_some().then(&mut next).flatten();
+        let ours = native_dir.is_some().then(&mut next).flatten();
+        (theirs, ours)
+    } else {
+        let mut read = |dir: &Path| match crate::history_cache::global().list_recent_with_damage(dir, limit) {
+            Ok((summaries, found)) => {
+                damage.unreadable += found.unreadable;
+                incomplete.extend(found.incomplete);
+                cut_tail_only.extend(found.cut_tail_only);
+                Some(summaries)
+            }
+            Err(error) => {
+                damage.folder_unreadable |= error.kind() != std::io::ErrorKind::NotFound;
+                None
+            }
+        };
+        (electron.as_ref().and_then(|d| read(d)), native_dir.as_ref().and_then(|d| read(d)))
     };
-    let theirs = electron_ledger_dir().and_then(|d| read(&d));
     // A run whose answer belongs to an Electron panel (a commit message, a walkthrough) is never a conversation.
     let panel_runs = electron_dir().map(|d| crate::panel_runs::PanelRuns::of_electron(&d).ids()).unwrap_or_default();
     let theirs = theirs.map(|t| t.into_iter().filter(|s| !panel_runs.contains(&s.mission_id)).collect::<Vec<_>>());
-    let mut ours = native_dir.as_ref().and_then(|d| read(d));
     // A native folder not made yet is simply empty; only the native engine reads that as "nothing to show".
     if ours.is_none() && native_engine && native_dir.as_ref().is_some_and(|d| !d.exists()) {
         ours = Some(Vec::new());
@@ -1042,6 +1072,10 @@ pub fn list_recent(limit: usize, native_engine: bool) -> Option<Listed> {
         .chain(ours.into_iter().flatten())
         .collect();
     let (mut all, total) = capped(all, limit, || {
+        // A first list is not the whole history: its count comes with the whole list.
+        if first {
+            return 0;
+        }
         let mut ids: HashSet<String> = HashSet::new();
         for dir in [electron_ledger_dir(), native_dir.clone()].into_iter().flatten() {
             ids.extend(crate::history_cache::global().mission_ids(&dir).unwrap_or_default());

@@ -126,76 +126,138 @@ impl HistoryCache {
         self.read_history_at(dir, limit, SystemTime::now()).map(|(rows, read, _)| (rows, read))
     }
 
+    /// The window's first list (round 34, Colin's asks 19 and 30): the newest `limit` ledgers of all of `dirs`
+    /// together, by file time, and no other, so a big history shows its newest conversations before the rest is read.
+    /// Each folder's rows come back as `read_history_tracked` orders them, a folder that could not be listed as its
+    /// error; the ids are the ledgers read from disk. What it reads stays cached, so the whole read that follows reads
+    /// only the rest. Damage is not counted here: it is said once over every file, when the whole list is read.
+    pub fn read_first_tracked(&self, dirs: &[&Path], limit: usize) -> (Vec<io::Result<Vec<HistoryRow>>>, Vec<String>) {
+        let now = SystemTime::now();
+        let mut lists = Vec::new();
+        let mut files = Vec::new();
+        for (at, dir) in dirs.iter().enumerate() {
+            match listed_files(dir) {
+                Ok(found) => {
+                    files.extend(found.into_iter().map(|file| (at, file)));
+                    lists.push(Ok(Vec::new()));
+                }
+                Err(error) => lists.push(Err(error)),
+            }
+        }
+        files.sort_by(|a, b| newest_file_first(&a.1, &b.1));
+        let mut read_ids = Vec::new();
+        let mut damage = Damage::default();
+        for (at, file) in files.into_iter().take(limit) {
+            if let Some(row) = self.row_of(file, &mut damage, true, now, &mut read_ids)
+                && let Some(Ok(rows)) = lists.get_mut(at)
+            {
+                rows.push(row);
+            }
+        }
+        for rows in lists.iter_mut().flatten() {
+            newest_updated_first(rows);
+        }
+        (lists, read_ids)
+    }
+
     /// `read_history_tracked` as of `now`, which decides whether a running mission still counts as running.
     fn read_history_at(&self, dir: &Path, limit: usize, now: SystemTime) -> io::Result<(Vec<HistoryRow>, Vec<String>, Damage)> {
-        let mut files = Vec::new();
-        let mut present = HashSet::new();
-        for entry in fs::read_dir(dir)? {
-            let Ok(entry) = entry else { continue };
-            if !entry.file_type().is_ok_and(|t| t.is_file())
-                || entry.path().extension().is_none_or(|e| e != "jsonl")
-            {
-                continue;
-            }
-            let path = entry.path();
-            let Some(id) = path.file_stem().and_then(|v| v.to_str()).map(str::to_owned) else {
-                continue;
-            };
-            if !safe_id(&id) {
-                continue;
-            }
-            let Ok(meta) = entry.metadata() else { continue };
-            let modified = meta.modified().unwrap_or(UNIX_EPOCH);
-            let stamp = (
-                meta.len(),
-                modified.duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos(),
-            );
-            present.insert(path.clone());
-            files.push((modified, path, id, stamp));
-        }
+        let mut files = listed_files(dir)?;
+        let present: HashSet<&Path> = files.iter().map(|file| file.path.as_path()).collect();
 
         // Forget deleted files so the cache never grows unboundedly.
         {
             let mut cache = lock(&self.entries);
-            cache.retain(|p, _| !p.starts_with(dir) || present.contains(p));
+            cache.retain(|p, _| !p.starts_with(dir) || present.contains(p.as_path()));
         }
 
         // Chosen as `ledger::try_list_recent` chooses: newest file first, the first `limit` that are conversations.
-        files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        files.sort_by(newest_file_first);
         let mut read_ids = Vec::new();
         let mut rows: Vec<HistoryRow> = Vec::new();
         let mut damage = Damage::default();
         // Every file is counted, past the list's end too: an older file that recovered is never "could not be read",
         // and one that did not is said however old it is. Each is read once, then only when its size or time moves.
-        for (modified, path, id, stamp) in files {
+        for file in files {
             let listing = rows.len() < limit;
-            let hit = {
-                let cache = lock(&self.entries);
-                cache.get(&path).filter(|c| c.stamp == stamp).map(|c| c.row(&mut damage, listing, now))
-            };
-            let row = match hit {
-                Some(row) => row,
-                None => {
-                    // Read with the lock let go: a big file never holds up another folder's list.
-                    read_ids.push(id);
-                    let parsed = parse_file(&path, modified, stamp);
-                    let row = parsed.row(&mut damage, listing, now);
-                    lock(&self.entries).insert(path, parsed);
-                    row
-                }
-            };
-            rows.extend(row);
+            rows.extend(self.row_of(file, &mut damage, listing, now, &mut read_ids));
         }
 
-        // Newest updated first, tie-breaking by mission_id (matching Electron & native::list_recent).
-        rows.sort_by(|a, b| {
-            b.summary
-                .updated
-                .cmp(&a.summary.updated)
-                .then_with(|| a.summary.mission_id.cmp(&b.summary.mission_id))
-        });
+        newest_updated_first(&mut rows);
         Ok((rows, read_ids, damage))
     }
+
+    /// One file's row (when `listing`) and its damage: from the cache while its stamp holds, otherwise read, with its
+    /// id put in `read_ids`.
+    fn row_of(&self, file: ListedFile, damage: &mut Damage, listing: bool, now: SystemTime, read_ids: &mut Vec<String>) -> Option<HistoryRow> {
+        let ListedFile { modified, path, id, stamp } = file;
+        let hit = {
+            let cache = lock(&self.entries);
+            cache.get(&path).filter(|c| c.stamp == stamp).map(|c| c.row(damage, listing, now))
+        };
+        match hit {
+            Some(row) => row,
+            None => {
+                // Read with the lock let go: a big file never holds up another folder's list.
+                read_ids.push(id);
+                let parsed = parse_file(&path, modified, stamp);
+                let row = parsed.row(damage, listing, now);
+                lock(&self.entries).insert(path, parsed);
+                row
+            }
+        }
+    }
+}
+
+/// A conversation's file as the folder lists it, before anything in it is read.
+struct ListedFile {
+    modified: SystemTime,
+    path: PathBuf,
+    id: String,
+    stamp: (u64, u128),
+}
+
+/// The `.jsonl` files of `dir` whose names are conversation ids, with their times and `(length, mtime)` stamps.
+fn listed_files(dir: &Path) -> io::Result<Vec<ListedFile>> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let Ok(entry) = entry else { continue };
+        if !entry.file_type().is_ok_and(|t| t.is_file())
+            || entry.path().extension().is_none_or(|e| e != "jsonl")
+        {
+            continue;
+        }
+        let path = entry.path();
+        let Some(id) = path.file_stem().and_then(|v| v.to_str()).map(str::to_owned) else {
+            continue;
+        };
+        if !safe_id(&id) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        let modified = meta.modified().unwrap_or(UNIX_EPOCH);
+        let stamp = (
+            meta.len(),
+            modified.duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos(),
+        );
+        files.push(ListedFile { modified, path, id, stamp });
+    }
+    Ok(files)
+}
+
+/// `ledger::try_list_recent`'s order of files: the newest first, ties by path.
+fn newest_file_first(a: &ListedFile, b: &ListedFile) -> std::cmp::Ordering {
+    b.modified.cmp(&a.modified).then_with(|| a.path.cmp(&b.path))
+}
+
+/// Newest updated first, tie-breaking by mission_id (matching Electron & native::list_recent).
+fn newest_updated_first(rows: &mut [HistoryRow]) {
+    rows.sort_by(|a, b| {
+        b.summary
+            .updated
+            .cmp(&a.summary.updated)
+            .then_with(|| a.summary.mission_id.cmp(&b.summary.mission_id))
+    });
 }
 
 /// `ledger::fresh`: a running mission whose file has not moved for `ACTIVE_WINDOW` is not running any more.
@@ -676,6 +738,10 @@ mod torn_listing_tests;
 #[cfg(test)]
 #[path = "unreadable_count_tests.rs"]
 mod unreadable_count_tests;
+
+#[cfg(test)]
+#[path = "first_list_tests.rs"]
+mod first_list_tests;
 
 #[cfg(test)]
 #[path = "shelf_reader_tests.rs"]

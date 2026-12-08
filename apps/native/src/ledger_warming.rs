@@ -9,20 +9,56 @@ use std::path::PathBuf;
 pub(super) const COUNT: usize = 20;
 const BYTES: u64 = 4 * 1024 * 1024;
 
+type ListAnswer = Result<RecentBatch, String>;
+/// The whole list's read, asked once the first list has landed.
+type WholeList = Box<dyn FnOnce(&Latest<ListAnswer>) + Send>;
+
 /// The list job, and the warming that follows each list it lands.
 #[derive(Default)]
 pub(super) struct RecentReads {
-    list: Latest<Result<RecentBatch, String>>,
+    list: Latest<ListAnswer>,
     warmer: Warming,
+    /// The window's first list has been asked: every list after it is the whole list.
+    first_asked: bool,
+    /// While the first list is being read: the whole list's read, asked the moment the first one lands.
+    whole: std::sync::Mutex<Option<WholeList>>,
+    /// The list just taken was the first one: shown, and not warmed (the whole list warms its newest).
+    took_first: std::sync::atomic::AtomicBool,
 }
 
 impl RecentReads {
-    pub(super) fn request<K: Send + 'static>(&self, input: K, work: impl FnOnce(K) -> Result<RecentBatch, String> + Send + 'static) {
+    /// One list read, as asked: what tests hand the window (the window itself asks through `request_staged`).
+    #[cfg(test)]
+    pub(super) fn request<K: Send + 'static>(&self, input: K, work: impl FnOnce(K) -> ListAnswer + Send + 'static) {
+        self.forget_whole();
         self.list.request(input, work);
     }
 
-    pub(super) fn take(&self) -> Option<Result<RecentBatch, String>> {
-        self.list.take()
+    /// The window's list read (round 34, Colin's asks 19 and 30). The first one asked is staged: `work(input, true)`
+    /// reads the newest screenful (`native::list_first`) and lands it, and the whole list, `work(input, false)`, is
+    /// asked right behind it. Every list after that is the whole list at once.
+    pub(super) fn request_staged<K: Clone + Send + 'static>(&mut self, input: K, work: fn(K, bool) -> ListAnswer) {
+        let first = !std::mem::replace(&mut self.first_asked, true);
+        let whole = first.then(|| {
+            let input = input.clone();
+            Box::new(move |list: &Latest<ListAnswer>| list.request(input, move |input| work(input, false))) as WholeList
+        });
+        *self.whole.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = whole;
+        self.list.request(input, move |input| work(input, first));
+    }
+
+    pub(super) fn take(&self) -> Option<ListAnswer> {
+        let answer = self.list.take()?;
+        // Only the newest request's answer lands, so a whole list still waiting here belongs to this first one.
+        if let Some(whole) = self.whole.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take() {
+            self.took_first.store(true, std::sync::atomic::Ordering::Relaxed);
+            whole(&self.list);
+        }
+        Some(answer)
+    }
+
+    fn forget_whole(&self) {
+        *self.whole.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
     }
 
     pub(super) fn is_pending(&self) -> bool {
@@ -35,6 +71,7 @@ impl RecentReads {
     }
 
     pub(super) fn cancel(&mut self) {
+        self.forget_whole();
         self.list.cancel();
         self.warmer.cancel();
     }
@@ -217,6 +254,10 @@ fn already_has_pane(s: &State, id: &str) -> bool {
 
 /// Hand the list straight back to be shown, and start warming its newest records.
 pub(super) fn stage(s: &mut State, batch: RecentBatch) -> RecentBatch {
+    // The first list's rows are shown and not warmed: the whole list is read right behind them and warms its newest.
+    if s.recents.took_first.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        return batch;
+    }
     stage_with(s, batch, read)
 }
 
@@ -312,3 +353,17 @@ pub(super) fn take(s: &mut State) -> bool {
 #[cfg(test)]
 #[path = "ledger_warming_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "first_list_tests.rs"]
+mod first_list_tests;
+
+#[cfg(test)]
+#[path = "switch_work_tests.rs"]
+mod switch_work_tests;
+
+/// `--bench-switch` (test tooling): the window times opening a conversation from the sidebar. It lives here, by the
+/// list it waits for and the warming it lets settle.
+#[cfg(any(test, feature = "tooling"))]
+#[path = "switch_times.rs"]
+pub(super) mod switch_times;

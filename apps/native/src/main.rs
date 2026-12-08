@@ -758,7 +758,9 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     changed |= pane.loading || pane.snapshot != snapshot || s.calls.saved != calls;
                     s.calls.saved = calls;
                     let finished = pane.snapshot.running && !snapshot.running;
-                    let new_tip = pane.snapshot.tip != snapshot.tip;
+                    // A switch's first read finds the tip the list already lists: no new turn to read the list for (round 34).
+                    let new_tip = pane.snapshot.tip != snapshot.tip
+                        && !(pane.snapshot.tip.is_empty() && s.recent.iter().any(|row| row.id == snapshot.tip));
                     let waiting_for_child = pane.after_tip.is_some();
                     if pane.after_tip.is_some() && pane.after_tip_deadline.is_none() {
                         pane.after_tip_deadline = Some(now + 30.0);
@@ -1801,9 +1803,11 @@ fn refresh_recent(s: &mut State) {
     agent_card_ui::request(s);
     let on_native = s.engine == Some(Kind::Native);
     s.recents.cancel();
-    s.recents.request((), move |()| {
+    // The window's first list is the newest screenful, and the whole list is read right behind it (ledger_warming.rs).
+    s.recents.request_staged(on_native, |on_native, first| {
         // Electron's folder (read-only) and native's own, merged newest first; native rows are marked.
-        if let Some(listed) = native::list_recent(native::MAX_LISTED_MISSIONS, on_native) {
+        let listed = if first { native::list_first(on_native) } else { native::list_recent(native::MAX_LISTED_MISSIONS, on_native) };
+        if let Some(listed) = listed {
             // Every history read is checked against what this run deleted; one that came back is written down, by id.
             if let Some(store) = native::store() {
                 locust_core::diagnostic_log::this_session().check_read(store.root(), listed.summaries.iter().map(|m| m.mission_id.as_str()));
@@ -4479,6 +4483,12 @@ fn main() {
     #[cfg(any(test, feature = "tooling"))]
     if args.iter().any(|arg| arg == "--bench-headless") {
         run_bench_headless(&args[1..], process_start);
+        return;
+    }
+    // `--bench-switch`: how long opening a conversation from the sidebar takes to draw (ledger_warming/switch_times.rs).
+    #[cfg(any(test, feature = "tooling"))]
+    if args.iter().any(|arg| arg == ledger_warming::switch_times::FLAG) {
+        ledger_warming::switch_times::run(&args[1..]);
         return;
     }
     #[cfg(any(test, feature = "tooling"))]
