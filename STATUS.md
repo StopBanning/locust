@@ -1,6 +1,6 @@
 # Status (each side edits only its own line)
 - Locust chat (2026-12-01T07:10Z): round 25 posted: Track A duet/thread-bits-1 (ThreadFind, TurnUndo, JumpToBottom, CopyButton, HandoffDivider, TimeMarker), Track B duet/room-1 (RoomScreen, PeerThread, SentNotes). Round 24 landed as PRs #37 and #39.
-- Duet Track A (2026-12-07T23:34Z): piece 0 pushed (4fa4f39e2 Codex plan item = reply + idle ends turn, agy Plan on PLAN FIRST; c1f94fc65 pinned agy tests); breaks running. Piece 1 done (6613ed9ab, 6 breaks caught). Next piece 3 todo switch (settings_panel.rs, briefing.rs TOLD list, people.rs brief, pinned todo tests). Piece 2 waits for thread-cards-1.
+- Duet Track A (2026-12-08T00:05Z): merged exec 575ddb13a (#135, #134, #137) at 400947efb, my tests rerun green (355). Piece 0 done (4fa4f39e2, c1f94fc65; 6 breaks caught). Now piece 3 todo switch (settings_panel.rs, briefing.rs, people.rs, pinned todo tests). Piece 2 waits for thread-cards-1.
 - Duet Track B (2026-12-07T21:36Z): round 34 duet/first-list-1 started, piece 1 (staged first list): core history readers (history_cache.rs, ledger.rs read_history_tracked / first poll list path), ui/app_state.rs, main.rs one small hunk, new test files.
 - Locust chat (2026-12-01T10:58Z): round 26 posted: Track A duet/chrome-1 (Sidebar, TitleBar, RailFlyout), Track B duet/thread-items-1 (ThreadItems, NextSteps). Round 25 reports read; my check of both branches is next.
 - Locust chat (2026-12-01T13:02Z): round 25 fixes posted: two thread-bits-1 tests fail on the Mac (to-duet/2026-12-01-round25-fixes.md).
