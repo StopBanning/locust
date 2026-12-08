@@ -182,3 +182,47 @@ fn the_task_keeps_the_full_hover_words_and_working_has_the_css_blue_pill() {
     assert_eq!(status.border, Look::new(true).c("blue-border"));
     assert!(status.rect[0] > task_el.rect[0], "the status is its own column");
 }
+
+// case: CallWords.tsx:36–41 and shell.css:23729–23736: the user's bubble is right-aligned,
+// with an intrinsic width for short words and the CSS maximum for long speech.
+#[test]
+fn a_short_spoken_line_hugs_its_words_and_a_long_one_stays_under_the_cap() {
+    let mut call = saved_call();
+    call["lines"][0]["text"] = json!("Yes.");
+    call["lines"][2]["text"] = json!("Could you give me the names of the people that are working on the release notes for the next version of the app?");
+    let rt = atlas_fixture(true, call);
+    let person = [element(&rt, "call-said-call_1-End-0"), element(&rt, "call-said-call_1-End-2")];
+    let width: f32 = rule(".lc-callsaid.is-you").split_once("max-width: ").unwrap().1.split_once('%').unwrap().0.parse().unwrap();
+    let limit = 560.0 * width / 100.0;
+    // Identify the two lines from their widths: the long line should occupy over four times the short line.
+    let short = person.iter().map(|line| line.rect[2]).reduce(f32::min).unwrap();
+    let long = person.iter().map(|line| line.rect[2]).reduce(f32::max).unwrap();
+    assert!(long > short * 4.0, "the short bubble hugs its content (short {short}, long {long})");
+    assert!(long <= limit + 1.0, "the long bubble respects the percentage cap ({long} > {limit})");
+    for [x, _, w, _] in person.iter().map(|line| line.rect) {
+        assert!((x + w - 560.0).abs() < 1.0, "the bubble hugs the right edge: x={x}, w={w}");
+    }
+}
+
+// case: shell.css:23740 — overflow-wrap: anywhere breaks even one long spoken word in the reply column.
+#[test]
+fn long_voice_words_wrap_inside_the_reply_column() {
+    const WORDS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    for dark in [true, false] {
+        let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+        let mut actual = Runtime::with_text((), |_, cx| {
+            let s = State::default();
+            let mut call = saved_call();
+            call["lines"][1]["text"] = json!(WORDS);
+            let piece = Piece { lines: vec![&call["lines"][1]], call: &call, first: false, last: false };
+            col().children(draw_with_live(&s, &Palette::new(cx.system_dark()), &Place::End, &[piece], Some(&call)))
+        }, (260.0, 240.0), Env::new(dark, 1.0), fonts);
+        actual.frame(0.0);
+        let node = actual.elements().into_iter().find(|e| e.key.as_deref() == Some("call-voice-text")).unwrap();
+        assert_eq!(node.text.as_deref(), Some(WORDS));
+        let [left, _, width, height] = node.rect;
+        let leading = type_::prose("").size * 1.6;
+        assert!(left + width <= 260.5, "the voice wraps inside its column: {node:?}");
+        assert!(height >= leading * 2.0 - 0.5, "the long voice word wraps instead of spilling: {node:?}");
+    }
+}
