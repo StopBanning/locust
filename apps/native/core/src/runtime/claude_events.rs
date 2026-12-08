@@ -535,7 +535,13 @@ impl ClaudeNormalizer {
             if name == "ExitPlanMode" && plan.is_empty() {
                 continue;
             }
-            out.push(self.event("plan.updated", json!({"itemId": item_id, "plan": plan, "final": false, "evidence": evidence})));
+            let mut payload = json!({"itemId": item_id, "plan": plan, "final": false, "evidence": evidence});
+            // The plan Claude Code proposes is the turn's answer, even after it read files to write it (round 34,
+            // row 50); a to-do list is work with states, and is never marked.
+            if name == "ExitPlanMode" {
+                payload["proposed"] = json!(true);
+            }
+            out.push(self.event("plan.updated", payload));
         }
         out
     }
@@ -1696,6 +1702,10 @@ mod tool_title_tests;
 #[cfg(test)]
 #[path = "claude_own_tools_events_tests.rs"]
 mod claude_own_tools_events_tests;
+
+#[cfg(test)]
+#[path = "proposed_plan_events_tests.rs"]
+mod proposed_plan_events_tests;
 
 #[cfg(test)]
 mod tests {

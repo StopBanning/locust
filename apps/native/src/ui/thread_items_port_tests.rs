@@ -184,6 +184,7 @@ fn plan(steps: &[(&str, &str)]) -> ledger::Item {
         steps: steps.iter().map(|(text, state)| ledger::PlanStep { text: (*text).into(), state: (*state).into() }).collect(),
         finished: false,
         stopped: false,
+        proposed: false,
     }
 }
 

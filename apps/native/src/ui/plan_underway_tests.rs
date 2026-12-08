@@ -8,7 +8,7 @@ const STEPS: [(&str, &str); 3] = [("Read the ledger", "done"), ("Fix the parser"
 
 fn plan() -> ledger::Item {
     let steps = STEPS.iter().map(|(text, state)| ledger::PlanStep { text: (*text).into(), state: (*state).into() }).collect();
-    ledger::Item::Plan { id: "plan".into(), steps, finished: false, stopped: false }
+    ledger::Item::Plan { id: "plan".into(), steps, finished: false, stopped: false, proposed: false }
 }
 
 /// A conversation whose turn is still running (`running`), with the live line up or not (`live`, in the register

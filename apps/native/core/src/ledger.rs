@@ -179,6 +179,9 @@ pub enum Item {
         finished: bool,
         /// Its run failed or was cancelled (missionView.ts `stopped`): the card's unticked count is amber.
         stopped: bool,
+        /// Claude Code proposed it with ExitPlanMode (`"proposed": true` on its `plan.updated`): it is the turn's
+        /// answer, drawn as the plain numbered list even when the turn read files (round 34, row 50).
+        proposed: bool,
     },
     Thought {
         id: String,
@@ -1548,7 +1551,7 @@ impl Transcript {
                         items.push(Item::Plan {
                             id: key.clone(),
                             steps: Vec::new(),
-                            finished: false, stopped: false,
+                            finished: false, stopped: false, proposed: false,
                         });
                         items.len() - 1
                     });
@@ -1556,6 +1559,8 @@ impl Transcript {
                         id: key,
                         steps: read_plan(&p["plan"]),
                         finished: false, stopped: false,
+                        // The latest update decides: a to-do list that replaces a proposed plan is not proposed.
+                        proposed: p["proposed"].as_bool().unwrap_or(false),
                     };
                 }
                 "adapter.diagnostic" => {
@@ -2654,9 +2659,9 @@ impl Session {
                     .iter()
                     .filter(|item| (is_tip || !matches!(item, Item::CarryOn { .. })) && (!stitched || !matches!(item, Item::User(_))))
                     .filter_map(|item| match item {
-                        Item::Plan { id, steps, finished, stopped } => {
+                        Item::Plan { id, steps, finished, stopped, proposed } => {
                             let own = this_turns_steps(steps, &before, &worked);
-                            (!own.is_empty()).then(|| Item::Plan { id: id.clone(), steps: own, finished: *finished, stopped: *stopped })
+                            (!own.is_empty()).then(|| Item::Plan { id: id.clone(), steps: own, finished: *finished, stopped: *stopped, proposed: *proposed })
                         }
                         other => Some(other.clone()),
                     })
@@ -2986,6 +2991,7 @@ mod tests {
     mod conversation_cost_tests { include!("conversation_cost_tests.rs"); }
     mod notice_once_tests { include!("notice_once_tests.rs"); }
     mod headless_replay_tests { include!("headless_replay_tests.rs"); }
+    mod proposed_plan_ledger_tests { include!("proposed_plan_ledger_tests.rs"); }
 
     fn synthetic_transcript(rows: Vec<Value>) -> Transcript {
         // Exercise the JSONL boundary, including raw-evidence removal.
