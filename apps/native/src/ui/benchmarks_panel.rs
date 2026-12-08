@@ -38,13 +38,13 @@ fn draw(s: &State, p: &Palette, entries: &[BenchmarkEntry], now_ms: i64) -> El {
     let body = if entries.is_empty() {
         // .lc-empty and its paragraphs: 3f8b2e0b2 shell.css:3342–3378, :5776–5781 and :3020–3025.
         // Reserve the standard 10px scrollbar on both edges, even with no scroll (shell.css:18082–18085).
-        let note = type_::BODY.lh(13.0 * 1.6);
+        let note = type_::BODY.lh(type_::BODY.size * 1.6);
         col().key("benchmarks-empty").w_full().items_center()
             .px(l.t.px("space-6") + 10.0).py(l.t.px("space-8"))
             .child(text("A benchmark is a comparison its judge scored, run again: the same models on the same question, scored on the same points, so one lucky run does not decide which model a teammate uses.")
-                .key("benchmarks-empty-explanation").font(type_::BODY).color(l.c("text-muted")).wrap())
+                .key("benchmarks-empty-explanation").font(type_::BODY).color(l.c("text-muted")).pretty_lines())
             .child(text("Compare two models, ask a judge to score them, then press Run 3 more times.")
-                .key("benchmarks-empty-how").font(note).color(l.c("text-muted")).max_w(ch(note, 46.0)).wrap())
+                .key("benchmarks-empty-how").font(note).color(l.c("text-muted")).max_w(ch(note, 46.0)).pretty_lines())
     } else {
         // .lc-benchmarks and its two cards (3f8b2e0b2 shell.css:17505–17520): both have the same outer margins.
         let row_slices: Vec<&[locust_core::benchmark::BenchmarkRow]> =
@@ -267,3 +267,50 @@ fn open_comparison(s: &mut State, cid: &str, tx: &mut Tx) {
 #[cfg(test)]
 #[path = "benchmarks_port_tests.rs"]
 mod benchmarks_port_tests;
+
+#[cfg(test)]
+mod benchmark_job97_tests {
+    use super::*;
+    use rune::{Env, FontSmoothing, Runtime, render::KIND_GLYPH};
+
+    #[test]
+    fn both_empty_benchmark_paragraphs_wrap_without_an_orphaned_last_word() {
+        // case: BenchmarksScreen.tsx:128–135 and shell.css:5776–5781 apply pretty
+        // wrapping to both paragraphs. At a narrow width Chromium never leaves
+        // just "uses." or "times." on the last line where ordinary wrapping does.
+        const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+        let paragraph = CSS.split_once(".lc-empty p {").unwrap().1.split_once('}').unwrap().0;
+        assert!(paragraph.contains("text-wrap: pretty"));
+        let mut checked = 0;
+        for dark in [true, false] {
+            for smoothing in [FontSmoothing::Off, FontSmoothing::On] {
+                let _scope = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+                let mut fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+                fonts.set_font_smoothing(smoothing);
+                let mut rt = Runtime::with_text(State::default(),
+                    |s, cx| draw(s, &Palette::new(cx.system_dark()), &[], 1_791_799_200_000),
+                    (277.0, 420.0), Env::new(dark, 1.0), fonts);
+                let tail_glyphs = |rt: &Runtime<State>, key: &str, step: f32| {
+                    let [x, y, w, h] = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key))
+                        .expect("the empty Benchmark explanation").rect;
+                    assert!(h > step * 1.5, "the test must wrap the paragraph");
+                    // Use glyph centres: ascenders and descenders can straddle a line,
+                    // but its centre belongs to only one paragraph and line box.
+                    rt.instances.iter().filter(|i| i.params[1] == KIND_GLYPH).filter(|i| {
+                        let [gx, gy, gw, gh] = i.rect;
+                        let gx = gx + gw * 0.5;
+                        let gy = gy + gh * 0.5;
+                        gx >= x && gx < x + w && gy >= y + h - step && gy < y + h
+                    }).count()
+                };
+                rt.frame(0.0);
+                let explanation = tail_glyphs(&rt, "benchmarks-empty-explanation", type_::BODY.line_height);
+                let how = tail_glyphs(&rt, "benchmarks-empty-how", type_::BODY.size * 1.6);
+                assert!(explanation > "uses.".len(), "the explanation leaves a one-word last line ({explanation} glyphs)");
+                assert!(how > "times.".len(), "the directions leave a one-word last line ({how} glyphs)");
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 4);
+    }
+}
