@@ -81,6 +81,7 @@ fn what_the_fold_holds_is_claude_codes_own_registry_newest_first_with_no_retired
             "claude-opus-4-7",
             "claude-opus-4-6",
             "claude-opus-4-5",
+            "claude-fable-5-1",
             "claude-fable-5",
             "claude-sonnet-5",
             "claude-sonnet-4-6",
@@ -104,7 +105,7 @@ fn what_the_fold_holds_offers_each_version_only_the_effort_levels_its_registry_e
 fn the_fold_skips_the_version_an_alias_means_now() {
     let ids: Vec<String> = claude_older_offered(&["Opus 5".to_owned()]).into_iter().map(|(id, _, _)| id).collect();
     assert!(!ids.contains(&"claude-opus-5".to_owned()), "{ids:?}");
-    assert_eq!(ids.len(), 9);
+    assert_eq!(ids.len(), 10);
 }
 
 /// a-model-is-one-line's second case names its row from Claude Code's alias table: `opus` reads Opus 5.5.
