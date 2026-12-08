@@ -2164,7 +2164,7 @@ pub(super) fn thread_limit_edits_turn(s: &mut State, light: bool) {
         events.extend(agy.accept(&serde_json::from_str(line).expect("a fixture line")));
     }
     events.extend(agy.finish(false, Some(1)));
-    // Stamped as the turn ran: the first call at 20 s, the second at 1 min 40 s, the quota at 3 min 10 s (electron-refs.mjs
+    // Stamped as the turn ran: the first call at 20 s, the second at 1 min 40 s, its end at 3 min 10 s (electron-refs.mjs
     // carries the same).
     let mut calls: Vec<String> = Vec::new();
     let mut at = |e: &locust_core::runtime::Event| match e.kind.as_str() {
@@ -2173,7 +2173,7 @@ pub(super) fn thread_limit_edits_turn(s: &mut State, light: bool) {
             if !calls.contains(&id) { calls.push(id.clone()); }
             if calls[0] == id { "2026-12-06T21:00:20Z" } else { "2026-12-06T21:01:40Z" }
         }
-        "route.limit_detected" | "run.failed" => "2026-12-06T21:03:10Z",
+        "step.completed" | "route.limit_detected" | "run.failed" => "2026-12-06T21:03:10Z",
         _ => "2026-12-06T21:00:00Z",
     };
     let mut transcript = ledger::Transcript::default();

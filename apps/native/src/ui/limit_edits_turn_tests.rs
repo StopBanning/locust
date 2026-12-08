@@ -120,3 +120,54 @@ fn a_turn_no_runtime_reported_says_the_runtime_did_not_report_the_change() {
     let rt = draw(s);
     assert_eq!(row_words(&rt), ["the runtime did not report the change"]);
 }
+
+const ELECTRON_REFS: &str = include_str!("../../scripts/electron-refs.mjs");
+
+/// electron-refs.mjs TURNS['limit-edits'], from its key to the close of its entry.
+fn refs_turn() -> &'static str {
+    let start = ELECTRON_REFS.find("  'limit-edits': {").expect("electron-refs.mjs TURNS carries 'limit-edits'");
+    let len = ELECTRON_REFS[start..].find("\n  },").expect("the entry closes");
+    &ELECTRON_REFS[start..start + len]
+}
+
+// The scene's pair (round 35 Track A piece 3): Electron opens the same conversation, dark and light, by a press on its
+// sidebar title (the prompt, as electron-refs.mjs's other `open-*` steps), with Codec on Antigravity as the Rust scene.
+#[test]
+fn electron_refs_pairs_the_stopped_turn_scene_dark_and_light() {
+    for line in [
+        "'thread-limit-edits': { theme: 'dark', turn: 'limit-edits', go: ['open-limit-edits'] }",
+        "'thread-limit-edits-light': { theme: 'light', turn: 'limit-edits', go: ['open-limit-edits'] }",
+        "'open-limit-edits': ['Tidy the receipt rows.']",
+        "scene.turn === 'limit-edits' && t.teammateId === 'codec' ? { route: { runtime: 'antigravity'",
+    ] {
+        assert!(ELECTRON_REFS.contains(line), "electron-refs.mjs: {line}");
+    }
+    for field in ["prompt: 'Tidy the receipt rows.'", "sourceAdapter: 'antigravity'", "phase: 'failed'"] {
+        assert!(refs_turn().contains(field), "{field} in {}", refs_turn());
+    }
+    let s = scene();
+    assert!(matches!(s.ledger.as_ref().unwrap().items.first(), Some(ledger::Item::User(words)) if words == "Tidy the receipt rows."));
+}
+
+// Electron draws the turn from the events the Antigravity normalizer reads from the fixture, in the same order, with the
+// same calls and the same words for the quota and the failure (runtime/agy_events.rs, the parser, not the window).
+#[test]
+fn electron_refs_carries_the_events_the_normalizer_reads_from_the_fixture() {
+    let mut agy = locust_core::runtime::agy_events::AgyNormalizer::default();
+    let mut events = Vec::new();
+    for line in include_str!("../../scripts/fixtures/agy/limit-after-two-edits.jsonl").lines().filter(|l| !l.trim().is_empty()) {
+        events.extend(agy.accept(&serde_json::from_str(line).unwrap()));
+    }
+    events.extend(agy.finish(false, Some(1)));
+    let kinds: Vec<&str> = events.iter().map(|e| e.kind.as_str()).collect();
+    let refs: Vec<&str> = refs_turn().lines().filter_map(|l| l.trim().strip_prefix("['")?.split('\'').next()).collect();
+    assert_eq!(refs, kinds);
+    for e in &events {
+        for field in ["itemId", "message"] {
+            if let Some(said) = e.payload[field].as_str() {
+                assert!(refs_turn().contains(&format!("{field}: {}", if said.contains('\'') { format!("\"{said}\"") } else { format!("'{said}'") })),
+                    "{} {field} {said:?} in {}", e.kind, refs_turn());
+            }
+        }
+    }
+}

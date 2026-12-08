@@ -323,6 +323,26 @@ const TURNS = {
     prompt: 'Tidy the receipt module and write down the plan.',
     events: filesTurn(true)
   },
+  // scenes.rs thread_limit_edits_turn: Argon's stopped Antigravity turn (Colin's ask 29), the events the Antigravity
+  // normalizer reads from scripts/fixtures/agy/limit-after-two-edits.jsonl, in its order: the turn's step, two edit_file
+  // calls naming no file (held until the run ends, as a write in a read-only run is), the turn's step closing at the
+  // result, then the quota and the failure.
+  'limit-edits': {
+    at: '2026-12-06T21:00:00.000Z',
+    phase: 'failed',
+    sourceAdapter: 'antigravity',
+    prompt: 'Tidy the receipt rows.',
+    events: [
+      ['step.started', { stepKind: 'turn' }, '2026-12-06T21:00:00Z'],
+      ['tool.started', { itemId: 'tool_1', toolKind: 'edit_file', name: 'edit_file', phase: 'started' }, '2026-12-06T21:00:20Z'],
+      ['tool.started', { itemId: 'tool_2', toolKind: 'edit_file', name: 'edit_file', phase: 'started' }, '2026-12-06T21:01:40Z'],
+      ['tool.completed', { itemId: 'tool_1', toolKind: 'edit_file', name: 'edit_file', phase: 'completed', durationMs: 900 }, '2026-12-06T21:00:20Z'],
+      ['tool.completed', { itemId: 'tool_2', toolKind: 'edit_file', name: 'edit_file', phase: 'completed', durationMs: 800 }, '2026-12-06T21:01:40Z'],
+      ['step.completed', { stepKind: 'turn' }, '2026-12-06T21:03:10Z'],
+      ['route.limit_detected', { kind: 'quota-exhausted', message: "Antigravity's quota is used up" }, '2026-12-06T21:03:10Z'],
+      ['run.failed', { kind: 'process-failed', message: "Antigravity's quota is used up for now, so it stopped before finishing. Pick another model to carry on, or send again once it resets.", runtimeTerminal: 'failed', process: { exitCode: 1 } }, '2026-12-06T21:03:10Z']
+    ]
+  },
   // scenes.rs thread_code_path_scene: a finished Claude Code turn whose reply holds a code block named by a file path
   // (Colin's ask 41): Electron labels it in the corner like any named block and draws nothing more.
   'code-path': {
@@ -391,6 +411,10 @@ const SCENES = {
   // scenes.rs thread_files_seen_scene).
   'thread-files-seen': { theme: 'dark', turn: 'files-seen', go: ['open-files'] },
   'thread-files-seen-light': { theme: 'light', turn: 'files-seen', go: ['open-files'] },
+  // Argon's stopped Antigravity turn: the limit card, the steps line, the files card's row and the foot (scenes.rs
+  // thread_limit_edits_scene).
+  'thread-limit-edits': { theme: 'dark', turn: 'limit-edits', go: ['open-limit-edits'] },
+  'thread-limit-edits-light': { theme: 'light', turn: 'limit-edits', go: ['open-limit-edits'] },
   // A reply's code block named by a file path, labelled in its corner and nothing more (scenes.rs thread_code_path_scene).
   'thread-code-path': { theme: 'dark', turn: 'code-path', go: ['open-code-path'] },
   'thread-code-path-light': { theme: 'light', turn: 'code-path', go: ['open-code-path'] },
@@ -511,7 +535,8 @@ const hueFor = (id) => { const s = seedAvatar(id + '#hue'); return HUES[(s.headw
 const CREATED = '2026-11-01T09:00:00.000Z'
 const teammates = TEAM.map((t) => ({
   ...t, hue: hueFor(t.teammateId), avatar: seedAvatar(t.teammateId), createdAt: CREATED,
-  ...(['context', 'end', 'files', 'files-seen'].includes(scene.turn) ? (t.teammateId === 'codec' ? { route: { runtime: 'claude', model: 'sonnet', mode: 'ask' } } : {}) : {})
+  ...(['context', 'end', 'files', 'files-seen'].includes(scene.turn) ? (t.teammateId === 'codec' ? { route: { runtime: 'claude', model: 'sonnet', mode: 'ask' } } : {}) : {}),
+  ...(scene.turn === 'limit-edits' && t.teammateId === 'codec' ? { route: { runtime: 'antigravity', model: 'Gemini 3.8 Flash', mode: 'ask' } } : {})
 }))
 
 /* Errors the page logs, with their stacks, for REF_DEBUG='window.__refErrors.join("\\n")'. */
@@ -809,6 +834,7 @@ const STEPS = {
   'open-end': ['Update the receipt fixtures and summarize what changed.'],
   'open-folder': ['Check the build in Codex.'],
   'open-files': ['Tidy the receipt module and write down the plan.'],
+  'open-limit-edits': ['Tidy the receipt rows.'],
   'open-code-path': ['Show me the receipt total change.'],
   home: ['Home'],
   'open-menu-model': ['GPT-6.1 Sol'],
