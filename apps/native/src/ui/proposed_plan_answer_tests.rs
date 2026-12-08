@@ -83,3 +83,26 @@ fn a_plan_not_proposed_in_a_turn_that_read_files_keeps_its_card() {
     assert!(card(&drawn), "the PLAN card: {drawn:?}");
     assert!(!answer(&drawn), "{drawn:?}");
 }
+
+/// While the turn is still running, the live line's "step N of M" is the plan's control unless the whole plan is on screen
+/// as a card (ThreadItems.tsx:1139, :933-949). A plan that is the answer is not that card, so the live line keeps its
+/// control (the pick at messages.rs's `full_plan` skips the answer).
+#[test]
+fn a_proposed_plan_in_a_running_turn_is_the_answer_not_the_live_whole_plan() {
+    let mut s = tests_live_state();
+    let live = s.ledger.as_mut().unwrap().snapshot.live.as_mut().unwrap();
+    live.detail = Some("step 1 of 1".into());
+    live.plan = Some(vec![locust_core::thread_view::PlanStepView { text: FIRST.into(), state: "pending" }]);
+    let mut items = vec![ledger::Item::User("Plan the retry".into())];
+    items.extend(turn(true).into_iter().filter(|item| matches!(item, ledger::Item::Plan { .. })));
+    s.ledger.as_mut().unwrap().items = items;
+    let mut rt = rune::Runtime::new(s, |s, _| message_column(&s.ledger.as_ref().unwrap().items, "Ada", &Palette::new(true), s), (800.0, 1600.0), rune::Env::new(true, 1.0));
+    for _ in 0..8 {
+        rt.frame(0.05);
+    }
+    let drawn: Vec<String> = rt.elements().into_iter().filter_map(|e| e.key).collect();
+    assert!(answer(&drawn), "the proposed plan is the numbered answer: {drawn:?}");
+    assert!(!drawn.iter().any(|k| k == "live-whole-plan"), "not also the live whole-plan card: {drawn:?}");
+    // The plain step and the control share the key `live-step-peek`; only the control has its chevron.
+    assert!(drawn.iter().any(|k| k == "live-step-peek-chevron"), "the live line keeps the plan's control: {drawn:?}");
+}
