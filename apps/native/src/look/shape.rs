@@ -117,9 +117,6 @@ pub(crate) const FACES_TILE_CORNER: f32 = 10.0;
 // Existing Electron reference: shell.css:20560–20570.
 pub(crate) const FEEDBACK_DIALOG_CONVERSATION_CHECKBOX_BOX: f32 = 2.0;
 pub(crate) const FREE_OFFER_OFFER_BUTTON_CORNER: f32 = 6.0;
-pub(crate) const GITHUB_SECTION_BUTTON: f32 = 6.0;
-pub(crate) const GITHUB_SECTION_SECTION_CORNER: f32 = 6.0;
-pub(crate) const GITHUB_SECTION_SECTION_GITHUB_CARD: f32 = 8.0;
 // Existing Electron reference: shell.css:20635–20687.
 pub(crate) const GROUP_SETTINGS_DIALOG_GROUP_SETTINGS_ROUTE_DOT: f32 = 3.0;
 pub(crate) const HANDED_FILES_PILL: f32 = 999.0;
