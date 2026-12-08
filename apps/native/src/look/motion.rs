@@ -163,6 +163,9 @@ pub const SEND_PRESS_SCALE: f32 = 0.94;
 /// (`.lc-segmented > .lc-button`, shell.css:3614).
 pub const SEGMENT_PRESS_SCALE: f32 = 0.98;
 
+/// shell.css:12458: the Chat apps “How it works” marker changes transform over 120ms ease.
+pub const CHAT_APPS_MORE_DISCLOSURE_SECONDS: f32 = 0.12;
+
 #[cfg(test)]
 #[path = "motion_tests.rs"]
 mod motion_tests;

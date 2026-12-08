@@ -198,3 +198,46 @@ fn chat_app_status_notes_use_electrons_reading_width() {
         }
     }
 }
+
+#[test]
+fn chat_apps_more_marker_turns_on_electrons_curve_then_goes_idle() {
+    // case: shell.css:12454–12460 rotates the actual More marker over 120ms ease.
+    let transition = declaration(CSS, ".lc-settings__more > summary::before", "transition");
+    let mut parts = transition.split_whitespace();
+    assert_eq!(parts.next(), Some("transform"));
+    let seconds = parts.next().unwrap().trim_end_matches("ms").parse::<f64>().unwrap() / 1000.0;
+    assert_eq!(parts.next(), Some("ease"));
+    let angle = |rt: &Runtime<State>| rt.presented_pose("chat-apps-more-marker").expect("the More marker").rotation();
+    let quarter = std::f32::consts::FRAC_PI_2;
+    for dark in [true, false] {
+        for smoothing in [FontSmoothing::Off, FontSmoothing::On] {
+            let mut s = fixture(dark);
+            s.chat_apps.telegram = ChatAppSettings::default();
+            let mut rt = Runtime::new(s, |s, cx| chat_more(s, &crate::look::controls::Look::new(cx.system_dark())),
+                (680.0, 850.0), Env::new(dark, 1.0));
+            rt.set_font_smoothing(smoothing);
+            rt.frame(0.0);
+            assert_eq!(angle(&rt), 0.0);
+            for open in [true, false] {
+                let (x, y) = rt.find(SUMMARY).unwrap();
+                rt.pointer_down(x, y);
+                rt.pointer_up(x, y);
+                rt.pointer_leave();
+                rt.frame(0.0);
+                assert_eq!(rt.state.settings_panel.folds.is_open("chat-apps"), open);
+                assert_eq!(angle(&rt), if open { 0.0 } else { quarter });
+                assert!(rt.frame(seconds / 2.0));
+                let mid = angle(&rt);
+                // CSS ease (0.25, 0.1, 0.25, 1) has progressed about 80% at half the duration.
+                let progress = if open { mid / quarter } else { 1.0 - mid / quarter };
+                assert!((progress - 0.8024).abs() < 0.02, "the disclosure needs CSS ease; midpoint was {mid}");
+                rt.frame(seconds / 2.0 + 0.001);
+                assert!((angle(&rt) - if open { quarter } else { 0.0 }).abs() < 0.001);
+                // Allow the final settled paint; no continued transition on the paragraph.
+                rt.frame(0.016);
+                assert!(!rt.frame(0.016), "the completed disclosure asks for no more frames: {:?}", rt.elements()
+                    .into_iter().filter(|e| e.moving).map(|e| (e.key, e.role)).collect::<Vec<_>>());
+            }
+        }
+    }
+}

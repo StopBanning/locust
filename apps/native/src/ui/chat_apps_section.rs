@@ -263,10 +263,12 @@ fn chat_more(s: &State, l: &crate::look::controls::Look) -> El {
     // The more-specific line-section selector gives 2px at the top. There is no extra bottom padding.
     let ink = l.c("text-muted");
     let hover = l.c("text-secondary");
+    let marker_motion = rune::Curve::tween(crate::look::motion::CHAT_APPS_MORE_DISCLOSURE_SECONDS, rune::Easing::EASE);
     let summary = row().key(KEY).role("button").label("How it works").expanded(open).focusable(true)
         .focus_ring(2.0, 2.0, l.c("focus-ring")).hover_group().center_y().gap(6.0)
         .child(text("›").key("chat-apps-more-marker").font(type_::LABEL).color(ink).group_color(hover)
-            .w(10.0).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).a11y_hidden())
+            .w(10.0).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 })
+            .rotate_motion(marker_motion).a11y_hidden())
         .child(text("How it works").key("chat-apps-more-words").font(type_::LABEL).color(ink).group_color(hover))
         .on_press(move |s: &mut State| {
             let mounted = crate::pages::is(s, crate::pages::Page::Settings)
@@ -282,9 +284,10 @@ fn chat_more(s: &State, l: &crate::look::controls::Look) -> El {
     let mut fold = col().key("chat-apps-more").items_start().w_full().mt(2.0).child(summary_line);
     if open {
         let paragraphs = crate::how_it_works::words(FOLD).iter().map(|words| {
-            text(*words).font(type_::BODY).color(ink).wrap().pretty_lines()
+            text(*words).font(type_::BODY).color(ink).wrap().pretty_lines().transition(rune::Transition::none())
         });
-        fold = fold.child(col().key("how-it-works-chat-apps-text").w_full()
+        // Electron's details content simply appears; only the marker has a transition (shell.css:12454–12469).
+        fold = fold.child(col().key("how-it-works-chat-apps-text").w_full().transition(rune::Transition::none())
             .mt(l.t.px("space-3")).gap(l.t.px("space-3")).children(paragraphs));
     }
     fold
