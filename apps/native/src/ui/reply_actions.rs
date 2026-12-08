@@ -34,7 +34,24 @@ pub(crate) fn highlight_reply_code(
     if live || code.encode_utf16().count() > 60_000 {
         Vec::new()
     } else {
-        rune_kit::syntax::highlight(language, code).to_vec()
+        use rune_kit::syntax::{Paint, Syntax};
+        let highlighted = rune_kit::syntax::highlight(language, code);
+        // Shiki's TypeScript grammar scopes these built-ins as constants, as in the diff renderer
+        // (codeColors.ts:26–27,59–63,140–143 and shell.css:1552).
+        if !matches!(language, Some("ts" | "tsx" | "mts" | "cts" | "typescript")) {
+            return highlighted.to_vec();
+        }
+        highlighted.iter().map(|(range, paint)| {
+            let paint = if *paint == Paint::Kind(Syntax::Type)
+                && matches!(&code[range.clone()],
+                    "any" | "bigint" | "boolean" | "never" | "number" | "object" | "string" | "symbol" | "unknown")
+            {
+                Paint::Kind(Syntax::Number)
+            } else {
+                *paint
+            };
+            (range.clone(), paint)
+        }).collect()
     }
 }
 
@@ -1179,7 +1196,22 @@ fn without_bare_header(body: &str) -> &str {
 /// - a list item's own words at 13.5 on a 1.55 line (`li` text inherits the body, not `.lc-agentline p`);
 /// - blocks spaced as `REPLY_FLOW` says.
 pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
+    use rune_kit::syntax::Syntax;
+    let t = crate::look::tokens(p.dark);
     markdown_style(p)
+        // shell.css:1544–1561 gives reply fences and diffs one Shiki palette. Rune still scans
+        // the source; paint the categories both recognise without using Kit's unrelated hues.
+        .syntax(Syntax::Keyword, t.color("violet-text"))
+        .syntax(Syntax::String, t.color("green-text"))
+        .syntax(Syntax::Number, t.color("amber-text"))
+        .syntax(Syntax::Function, t.color("blue-text"))
+        .syntax(Syntax::Parameter, t.color("text-primary"))
+        .syntax(Syntax::Comment, t.color("text-muted"))
+        .syntax(Syntax::Punctuation, t.color("text-muted"))
+        .syntax(Syntax::Inserted, t.color("green-text"))
+        .syntax(Syntax::Deleted, t.color("red-text"))
+        .syntax(Syntax::Property, t.color("text-secondary"))
+        .syntax(Syntax::Type, t.color("violet-text"))
         .body_font(type_::prose(reply_size))
         .table_unwrapped()
         .table_font(type_::reply_table(reply_size))
@@ -1844,3 +1876,7 @@ mod copy_button_port_tests;
 #[cfg(test)]
 #[path = "markdown_reply_selection_tests.rs"]
 mod markdown_reply_selection_tests;
+
+#[cfg(test)]
+#[path = "reply_coloured_code_tests.rs"]
+mod reply_coloured_code_tests;
