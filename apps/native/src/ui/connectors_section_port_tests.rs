@@ -346,3 +346,60 @@ fn draw_the_real_connector_baselines_for_the_side_by_side() {
         .font_smoothing(crate::look::type_::SMOOTHING);
     rune::tooling::headless(app, rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
 }
+
+// case: Screens.tsx:2686–2689 and ConnectorHealth.tsx:46–74, the report and its actions follow the policy switch.
+#[test]
+fn settings_connectors_places_health_and_its_actions_after_the_ask_row() {
+    let mut s = State::default();
+    s.connectors.connectors = Some(examples());
+    s.connectors.clock_ms = Some(NOW);
+    let mut rt = Runtime::new(s, |s, _| settings_section(s, &Palette::new(true)), (720.0, 960.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let ask = element(&rt, "settings-ask-connectors-row");
+    let health = element(&rt, "connectors-health");
+    let list = element(&rt, "connector-health-list");
+    let check = element(&rt, "connectors-check-again");
+    let copy = element(&rt, "connectors-copy-report");
+    assert!(health.rect[1] >= ask.rect[1] + ask.rect[3]);
+    assert!(check.rect[1] > list.rect[1] + list.rect[3]);
+    assert_eq!(copy.rect[1], check.rect[1]);
+}
+
+// case: ConnectorHealth.tsx:48,50,74 and shell.css:25730–25736, the notes all use the small secondary Settings style.
+#[test]
+fn connector_health_displays_empty_reading_and_notice_as_secondary_notes() {
+    let mut rt = draw(Some(Vec::new()));
+    rt.update(|s, _| s.connectors.notice = Some("Report copied: names, states, timings and hosts only.".into()));
+    rt.frame(0.0);
+    let rule = SHELL.rsplit_once(".lc-settings__pane .lc-settings__note {").unwrap().1.split_once('}').unwrap().0;
+    let size = css_px(rule, "font-size");
+    for key in ["connector-empty-note", "connector-notice"] {
+        let info = element(&rt, key);
+        assert_eq!(info.text_color, Some(Look::new(true).c("text-secondary")));
+        // Paragraph margins do not belong to the glyph line's box.
+        assert!((info.rect[3] - size * 1.42).abs() <= 1.0, "{info:?}");
+    }
+    rt.update(|s, _| {
+        s.connectors.connectors = None;
+        s.connectors.reading = true;
+    });
+    rt.frame(0.0);
+    let note = element(&rt, "connector-reading-note");
+    assert_eq!(note.text.as_deref(), Some("Reading your connectors…"));
+    assert_eq!(note.text_color, Some(Look::new(true).c("text-secondary")));
+    assert!((note.rect[3] - size * 1.42).abs() <= 1.0, "{note:?}");
+}
+
+// case: ConnectorHealth.tsx state tone and shell.css:26142–26175 — each state's word and dot share its tone: green for
+// connected, red for not working, amber for sign-in, no answer and unknown.
+#[test]
+fn each_connector_state_word_and_dot_take_its_tone() {
+    let rt = draw(Some(examples()));
+    let l = Look::new(true);
+    for (name, ink) in [("alpha", "green-text"), ("beta", "amber-text"), ("gamma", "red-text"), ("delta", "amber-text"), ("epsilon", "amber-text")] {
+        let word = element(&rt, &format!("connector-{name}-state-word"));
+        let dot = element(&rt, &format!("connector-{name}-dot"));
+        assert_eq!(word.text_color, Some(l.c(ink)), "{name}'s state word");
+        assert_eq!(dot.fill, l.c(ink), "{name}'s dot");
+    }
+}

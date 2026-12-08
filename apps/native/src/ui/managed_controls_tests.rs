@@ -9,8 +9,20 @@ static POLICY_LOCK: Mutex<()> = Mutex::new(());
 struct PolicyGuard;
 impl Drop for PolicyGuard {
     fn drop(&mut self) {
-        locust_core::org_policy::use_policy(None);
+        locust_core::org_policy::use_policy_on_this_thread(None);
     }
+}
+
+/// A policy for this test's thread only. The process-wide `use_policy` leaked into tests running beside these:
+/// `a_digit_picks_that_row_in_the_open_permission_mode_menu` read this file's "highest mode: plan" and failed
+/// whenever the two ran together (8 Dec).
+fn use_policy(state: Option<locust_core::org_policy::PolicyState>) {
+    locust_core::org_policy::use_policy_on_this_thread(Some(state.unwrap_or(locust_core::org_policy::PolicyState {
+        path: "/test/policy.json".into(),
+        present: false,
+        policy: serde_json::Map::new(),
+        error: None,
+    })));
 }
 
 pub(crate) fn sample_policy() -> locust_core::org_policy::PolicyState {
@@ -49,7 +61,7 @@ fn finds_organization_policy_in_the_general_settings_search() {
 fn names_the_file_and_every_setting_in_settings_and_shows_broken_policy_alert() {
     let _lock = POLICY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _guard = PolicyGuard;
-    locust_core::org_policy::use_policy(Some(sample_policy()));
+    use_policy(Some(sample_policy()));
     let mut s = State::default();
     crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::App);
@@ -79,7 +91,7 @@ fn names_the_file_and_every_setting_in_settings_and_shows_broken_policy_alert() 
     let mut broken = sample_policy();
     broken.error = Some("Fix /admin/Locust/policy.json. Nothing starts.".into());
     rt.update(move |_, _| {
-        locust_core::org_policy::use_policy(Some(broken.clone()));
+        use_policy(Some(broken.clone()));
     });
     rt.frame(0.016);
     let alert = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("org-policy-alert"));
@@ -92,7 +104,7 @@ fn names_the_file_and_every_setting_in_settings_and_shows_broken_policy_alert() 
 fn filters_the_picker_and_mode_menu_and_shows_monthly_limit_under_policy() {
     let _lock = POLICY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _guard = PolicyGuard;
-    locust_core::org_policy::use_policy(Some(sample_policy()));
+    use_policy(Some(sample_policy()));
 
     // Picker filters models and account-default fallbacks
     let mut s = State::default();
@@ -166,7 +178,7 @@ fn filters_the_picker_and_mode_menu_and_shows_monthly_limit_under_policy() {
 #[test]
 fn the_mode_menu_greys_a_mode_the_agent_cannot_run_and_says_why() {
     let _lock = POLICY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    locust_core::org_policy::use_policy(None);
+    use_policy(None);
     let _guard = PolicyGuard;
     let mut s = State::default();
     s.teammates.push(Teammate {

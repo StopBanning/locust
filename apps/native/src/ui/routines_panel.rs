@@ -180,7 +180,12 @@ fn reload(s: &mut State) {
         .ok_or("No native data folder".into())
         .and_then(crate::routines::list)
     {
-        Ok(v) => s.routines.file = v,
+        Ok(v) => {
+            s.routines.file = v;
+            if s.routines.armed_remove.as_ref().is_some_and(|(id, _)| !can_remove(s, id)) {
+                s.routines.armed_remove = None;
+            }
+        }
         Err(e) => s.routines.error = e,
     }
     // The sidebar, the header and the Board name routines from the same file: keep them with it.
@@ -904,12 +909,25 @@ fn awaits_review(r: &Value) -> bool {
     r.get("execution").filter(|e| e.is_object()).is_some_and(|e| e["status"] != "abandoned")
 }
 
+fn can_remove(s: &State, id: &str) -> bool {
+    s.routines.file["routines"].as_array().into_iter().flatten()
+        .any(|r| r["routineId"] == id && !awaits_review(r))
+}
+
+fn disarm_remove(s: &mut State, id: &str) -> bool {
+    if s.routines.armed_remove.as_ref().is_some_and(|(armed, _)| armed == id) {
+        s.routines.armed_remove = None;
+        true
+    } else {
+        false
+    }
+}
+
 /// The Remove an ArmedButton is (ArmedButton.tsx:58-67): the first press arms it, and only a second press a settle
 /// later removes. Nothing is removed while the routine waits for review.
 pub(super) fn press_remove(s: &mut State, id: &str) {
-    let waiting = s.routines.file["routines"].as_array().into_iter().flatten().any(|r| r["routineId"] == id && awaits_review(r));
-    if waiting {
-        s.routines.armed_remove = None;
+    if !can_remove(s, id) {
+        disarm_remove(s, id);
         return;
     }
     match &s.routines.armed_remove {
@@ -1067,15 +1085,16 @@ fn routine_row(s: &State, r: &Value, known: &[std::path::PathBuf], last: bool, l
         remove.disabled(true).opacity(0.45)
     } else {
         let gone = id.clone();
+        let blur = id.clone();
+        let escape = id.clone();
         remove
+            // ArmedButton.tsx:54-58: leaving this button takes back only its own question.
+            .on_focus_change_before_next_input(move |s: &mut State, focused, _| {
+                if !focused { disarm_remove(s, &blur); }
+            })
             .on_press(move |s: &mut State| press_remove(s, &gone))
-            .on_key(|s: &mut State, key: &KeyEvent, _: &mut Tx| {
-                if key.key == Key::Escape && s.routines.armed_remove.is_some() {
-                    s.routines.armed_remove = None;
-                    true
-                } else {
-                    false
-                }
+            .on_key(move |s: &mut State, key: &KeyEvent, _: &mut Tx| {
+                key.key == Key::Escape && disarm_remove(s, &escape)
             })
     };
     actions = actions.child(remove);
@@ -1281,7 +1300,11 @@ fn empty_shelf(s: &State, p: &Palette) -> El {
                 .radius(l.t.px("radius-control"))
                 .hover(l.c("hover-surface"));
             if at > 0 {
-                line = line.border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout();
+                // shell.css:3080-3084: the following row's hairline goes straight across the top;
+                // only its lower corners keep .lc-savable__row's control radius.
+                let r = l.t.px("radius-control");
+                line = line.corners([0.0, 0.0, r, r])
+                    .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout();
             }
             // The owner's face at `BOT_SIZE.savableRow` (AutomationsScreen.tsx:240-243, botSizes.ts:51).
             if let Some(mate) = s.teammates.iter().find(|t| t.id == item.row.teammate) {
@@ -3058,3 +3081,115 @@ mod routine_editor_title_tests;
 #[cfg(test)]
 #[path = "routines_screen_ported_tests.rs"]
 mod routines_screen_ported_tests;
+
+#[cfg(test)]
+mod automation_audit_tests {
+    use super::*;
+    use rune::{ElementInfo, Env, Runtime};
+
+    fn fixture() -> State {
+        let mut s = State::default();
+        crate::scenes::team_scene(&mut s);
+        crate::pages::show(&mut s, crate::pages::Page::Routines);
+        s.routines.file = json!({"schemaVersion": 1, "routines": [
+            {"routineId": "rt_first", "name": "Check the release", "teammateId": "codec", "steps": ["Check it."]},
+            {"routineId": "rt_second", "name": "Sort the notes", "teammateId": "codec", "steps": ["Sort them."]}
+        ]});
+        s
+    }
+
+    fn window(s: State) -> Runtime<State> {
+        let mut rt = Runtime::new(s, crate::view, (1215.0, 800.0), Env::new(true, 1.0));
+        rt.frame(0.25);
+        rt
+    }
+
+    fn element(rt: &Runtime<State>, key: &str) -> ElementInfo {
+        rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing {key}"))
+    }
+
+    fn click(rt: &mut Runtime<State>, key: &str) {
+        let [x, y, w, h] = element(rt, key).rect;
+        rt.pointer_down(x + w / 2.0, y + h / 2.0);
+        rt.pointer_up(x + w / 2.0, y + h / 2.0);
+    }
+
+    // case: ArmedButton.tsx:54 — blur takes the question back, before another input can confirm it.
+    #[test]
+    fn leaving_an_armed_remove_takes_its_question_back() {
+        let mut rt = window(fixture());
+        click(&mut rt, "routine-remove-rt_first");
+        rt.frame(0.0);
+        assert_eq!(element(&rt, "routine-remove-rt_first").label.as_deref(), Some(REMOVE_ARMED));
+
+        assert!(element(&rt, "routine-remove-rt_first").focused);
+        rt.key(Key::Tab.into());
+        rt.frame(0.0);
+        assert!(!element(&rt, "routine-remove-rt_first").focused);
+        assert!(rt.state.routines.armed_remove.is_none(), "blur must withdraw consent");
+        assert_eq!(element(&rt, "routine-remove-rt_first").label.as_deref(), Some("Remove Check the release"));
+        assert_eq!(rt.state.routines.file["routines"].as_array().unwrap().len(), 2);
+    }
+
+    // case: AutomationsScreen.tsx:289-293,399-405 — the keyed Remove only operates on a row still on the shelf.
+    #[test]
+    fn a_remove_press_from_the_old_frame_does_not_arm_a_gone_routine() {
+        let mut rt = window(fixture());
+        rt.update(|s, _| { s.routines.file["routines"].as_array_mut().unwrap().remove(0); });
+        click(&mut rt, "routine-remove-rt_first");
+        rt.frame(0.0);
+        assert!(rt.state.routines.armed_remove.is_none(), "the old button cannot arm the gone routine");
+        assert_eq!(rt.state.routines.file["routines"][0]["routineId"], "rt_second");
+    }
+
+    // case: ArmedButton.tsx:42-44; AutomationsScreen.tsx:401-404 — a refresh that disables Remove withdraws its arm.
+    #[test]
+    fn a_review_arriving_on_refresh_withdraws_the_armed_remove() {
+        let mut s = fixture();
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let scratch = Scratch(std::env::temp_dir().join(format!("locust-routine-arm-refresh-{}", std::process::id())));
+        let electron = scratch.0.join("electron");
+        std::fs::create_dir_all(&electron).unwrap();
+        let store = crate::store::Store::new(scratch.0.join("native"), electron).unwrap();
+        let mut file = s.routines.file.clone();
+        file["routines"][0]["execution"] = json!({"status":"held","attemptId":"a1","step":1,"of":1});
+        store.save_json("routines.json", &file).unwrap();
+        s.data = Some(store);
+        let mut rt = window(s);
+        click(&mut rt, "routine-remove-rt_first");
+        rt.frame(0.0);
+        assert_eq!(element(&rt, "routine-remove-rt_first").label.as_deref(), Some(REMOVE_ARMED));
+
+        rt.update(|s, _| reload(s));
+        rt.frame(0.0);
+        assert!(rt.state.routines.armed_remove.is_none(), "disabled moved from asking to waiting");
+        assert_eq!(element(&rt, "routine-remove-rt_first").label.as_deref(), Some("Remove Check the release"));
+        assert_eq!(rt.state.routines.file["routines"][0]["execution"]["status"], "held");
+    }
+
+    // case: shell.css:3080-3084 — a following savable row joins the hairline with a square upper corner.
+    #[test]
+    fn only_following_savable_rows_have_a_square_top_edge() {
+        const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+        let rule = CSS.split_once(".lc-savable__row + .lc-savable__row {").unwrap().1.split_once('}').unwrap().0;
+        let radius: f32 = rule.split_once("border-top-left-radius:").unwrap().1.split_once(';').unwrap().0.trim().parse().unwrap();
+        let mut s = fixture();
+        s.routines.file["routines"] = json!([]);
+        s.routines.savable = ["first", "second"].into_iter().map(|id| SavableRow {
+            row: locust_core::engine::ConversationRow {
+                id: id.into(), teammate: "codec".into(), title: id.into(), started_by: "the person".into(),
+                state: "completed".into(), updated: "2026-11-20T10:00:00.000Z".into(),
+            },
+            saved: None,
+        }).collect();
+        let rt = window(s);
+        assert_eq!(element(&rt, "routine-savable-row-first").radius, crate::look::controls::Look::new(true).t.px("radius-control"));
+        assert_eq!(element(&rt, "routine-savable-row-second").radius, radius);
+    }
+}
