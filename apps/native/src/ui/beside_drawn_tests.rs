@@ -25,6 +25,7 @@ fn window_with_beside(middle: &str, prep: impl FnOnce(&mut State)) -> rune::Runt
         crate::pages::show(&mut s, crate::pages::Page::Conversation);
     }
     s.teammates.push(Teammate { id: "tm_wren".into(), name: "Wren".into(), role: String::new(), runtime: Some("claude".into()), model: None, account: None, busy: false, runs_in: "ask".into(), folder: None });
+    s.teammates.push(Teammate { id: "tm_sable".into(), name: "Sable".into(), role: String::new(), runtime: Some("opencode".into()), model: None, account: None, busy: false, runs_in: "ask".into(), folder: None });
     s.conversations.insert("tm_wren".into(), Conversation { conversation_id: Some(middle.into()), turns: vec![] });
     s.beside = Some(BesideState {
         mission_id: "mission_sable".into(),
@@ -141,4 +142,16 @@ fn the_conversation_in_the_middle_is_never_drawn_beside_it() {
         }
     });
     assert!(!has_key(&rt, "beside-panel"));
+}
+
+// case: App.tsx:11346–11358, BesideConversation.tsx:62–67 resolve the owner through the current team.
+#[test]
+fn a_removed_owner_leaves_the_beside_thread_under_conversation_without_a_face() {
+    let rt = window_with_beside("mission_wren", |s| s.teammates.retain(|mate| mate.id != "tm_sable"));
+    let inside = in_panel(&rt);
+    assert!(!inside.is_empty(), "the conversation remains beside, despite the removed owner");
+    let name = inside.iter().find(|e| e.key.as_deref() == Some("beside-name")).expect("the name line remains");
+    assert_eq!(name.text.as_deref(), Some("Conversation"), "a stale owner label is not a current teammate");
+    assert!(inside.iter().any(|e| e.key.as_deref() == Some("beside-title") && e.text.as_deref() == Some("Count from 1 to 150.")));
+    assert!(!inside.iter().any(|e| e.key.as_deref() == Some("beside-face")), "a removed owner has no face");
 }

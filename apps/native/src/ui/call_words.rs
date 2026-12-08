@@ -168,10 +168,11 @@ fn said_line(s: &State, l: &Look, call: &serde_json::Value, person: bool, words:
     let reply = &s.settings_panel.settings.reply_size;
     if person {
         let said = locust_core::workspace_settings::ask_sizes(reply).said;
-        let mut bubble = col().self_end().w_frac(0.78).gap(4.0)
+        // CSS caps the intrinsic width; it does not force even a one-word bubble to 78%.
+        let mut bubble = col().self_end().max_w_frac(0.78).gap(4.0)
             .child(col().key("call-bubble").self_end().px(l.t.px("space-5")).py(l.t.px("space-4"))
                 .radius(l.t.px("radius-card")).fill(l.c("bg-bubble-user"))
-                .child(text(words.to_owned()).font(type_::said(said)).color(color).wrap().selectable(!partial)));
+                .child(text(words.to_owned()).font(type_::said(said)).color(color).pretty_lines().selectable(!partial)));
         if !partial {
             bubble = bubble.child(mark().self_end());
         }
@@ -188,7 +189,7 @@ fn said_line(s: &State, l: &Look, call: &serde_json::Value, person: bool, words:
     }
     let size = type_::prose_px(reply);
     let mut body = col().min_w(0.0).grow(1.0).gap(4.0)
-        .child(text(words.to_owned()).font(type_::prose(reply).lh(size * 1.6))
+        .child(text(words.to_owned()).key("call-voice-text").font(type_::prose(reply).lh(size * 1.6))
             .color(color).wrap_anywhere().selectable(!partial));
     if !partial {
         body = body.child(mark());

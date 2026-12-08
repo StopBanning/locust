@@ -1126,3 +1126,132 @@ fn the_panel_reads_each_teammates_hue_with_its_sign_ins() {
     assert_eq!(s.browser.hues, vec![("tm_wren".to_owned(), "butter".to_owned())]);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+// case: BrowserPanel.tsx:300,309,313 uses “New Tab” for the actual tab created by the plus button.
+#[test]
+fn pressing_plus_titles_the_real_blank_tab_and_close_button_as_new_tab() {
+    let mut rt = panel(|_| {});
+    press(&mut rt, "browser-new-tab");
+    let id = host(&rt).active.expect("a new tab is open");
+    assert_eq!(a11y(&rt, &format!("browser-tab-{id}"))["name"], "New Tab", "empty title fallback");
+    assert_eq!(a11y(&rt, &format!("browser-tab-close-{id}"))["name"], "Close New Tab tab", "close name");
+}
+
+// case: BrowserPanel.tsx:33–46 closes the whose-tab row on Escape without closing or making any tabs.
+#[test]
+fn escape_from_the_new_tab_button_dismisses_the_whose_tab_row_without_creating_a_tab() {
+    let mut rt = panel(|s| {
+        wren(s, "teal");
+        tab(s, "Already open", "https://example.com/");
+    });
+    press(&mut rt, "browser-new-tab");
+    assert!(has(&rt, "browser-new-tab-menu"), "precondition: the requested menu was drawn");
+    let initial = host(&rt).active.expect("an existing tab");
+    rt.key(Key::Escape.into());
+    rt.frame(0.0);
+    assert!(!has(&rt, "browser-new-tab-menu"), "Escape dismisses the menu");
+    assert_eq!(host(&rt).active, Some(initial), "Escape does not select or create a tab");
+    assert_eq!(host(&rt).tabs.len(), 1);
+}
+
+// case: BrowserPanel.tsx:49,52–56 and 301–305 use the selected tab's address from the current state, not its old render.
+#[test]
+fn choosing_a_tab_that_navigated_since_the_last_frame_shows_its_current_address() {
+    let mut rt = panel(|s| {
+        tab(s, "Example", "https://example.com/");
+        tab(s, "Other", "https://example.org/");
+        s.browser.address.text = "https://example.org/".into();
+    });
+    let id = host(&rt).tabs[0].id;
+    host(&rt).tabs[0].url = "https://example.com/current".to_owned();
+    queue(&mut rt, &format!("browser-tab-{id}"));
+    assert_eq!(host(&rt).active, Some(id), "the requested tab is selected");
+    assert_eq!(rt.state.browser.address.text, "https://example.com/current", "the address uses the selected tab's current URL");
+}
+
+// case: BrowserPanel.tsx:49,52–56 and 315–319 follow the replacement tab when the active tab is closed.
+#[test]
+fn closing_the_active_tab_shows_the_address_of_its_replacement() {
+    let mut rt = panel(|s| {
+        tab(s, "Example", "https://example.com/");
+        tab(s, "Other", "https://example.org/");
+        s.browser.address.text = "https://example.org/".into();
+    });
+    let (replacement, current) = {
+        let h = host(&rt);
+        (h.tabs[0].id, h.tabs[1].id)
+    };
+    queue(&mut rt, &format!("browser-tab-close-{current}"));
+    assert_eq!(host(&rt).active, Some(replacement), "the host chose the remaining tab");
+    assert_eq!(rt.state.browser.address.text, "https://example.com/", "the address shows the remaining tab's URL");
+}
+
+// case: BrowserPanel.tsx:52–56 and 382–384 keep typed text during host updates until the field blurs.
+#[test]
+fn a_host_address_update_does_not_overwrite_a_focused_draft() {
+    let mut rt = panel(|s| {
+        tab(s, "Example", "https://example.com/");
+        s.browser.address.text = "https://example.com/".into();
+    });
+    press(&mut rt, "browser-address");
+    rt.key(KeyEvent { key: Key::Text("draft".into()), mods: Default::default() });
+    rt.frame(0.0);
+    let draft = rt.state.browser.address.text.clone();
+    assert!(draft.contains("draft"), "precondition: the real field took the typed draft");
+    host(&rt).tabs[0].url = "https://example.com/current".into();
+    assert!(!follow_address(&mut rt.state), "the browser update must defer while typing");
+    assert_eq!(rt.state.browser.address.text, draft, "the browser update leaves the draft intact");
+    rt.key(Key::Tab.into());
+    rt.frame(0.0);
+    assert!(follow_address(&mut rt.state), "after blur the browser update can land");
+    assert_eq!(rt.state.browser.address.text, "https://example.com/current");
+}
+
+// case: shell.css:24903–24904 and tokens.css:600,602 (3f8b2e0b2) ease the pointing tool’s hover, then go idle.
+#[test]
+fn the_point_tool_fades_in_on_the_electron_hover_clock_then_stops_requesting_frames() {
+    let secs = token("motion-hover").strip_suffix("ms").unwrap().parse::<f64>().unwrap() / 1000.0;
+    let ground = colour(&css(".lc-browser__point:hover:not(:disabled)", "background")).premul(1.);
+    let mut rt = panel(|s| { tab(s, "Example", "https://example.com/"); });
+    let point = info(&rt, "browser-point").rect;
+    assert!(!rt.frame(0.0), "the point control was resting");
+    rt.pointer_move(point[0] + point[2] / 2., point[1] + point[3] / 2.);
+    rt.frame(0.0);
+    assert!(rt.frame(secs / 4.), "the hover needs an intermediate frame");
+    let mixed = painted(&rt, point).expect("an intermediate point-button fill").0;
+    assert!(mixed[3] > 0. && mixed[3] < ground[3], "the hover colour is partway from transparent to the control fill: {mixed:?}");
+    rt.frame(secs);
+    assert!(!rt.frame(secs / 4.), "the completed hover no longer asks for frames");
+    assert_eq!(painted(&rt, point).expect("the hover fill").0, ground);
+}
+
+// case: BrowserPanel.tsx:365–384 and shell.css:24692: the address placeholder remains one line
+// in the input even when the viewer is too narrow for the entire placeholder.
+#[test]
+fn the_empty_browser_address_stays_one_line_in_both_font_smoothings() {
+    for smoothing in SMOOTHINGS {
+        let empty = panel_in(1050.0, smoothing, |_| {});
+        let filled = panel_in(1050.0, smoothing, |s| {
+            s.browser.address.text = "https://example.com".into();
+        });
+        let address = info(&empty, "browser-address");
+        assert!(address.rect[2] < 300.0, "the long placeholder must have a narrow field");
+        assert_eq!(address.rect[3], info(&filled, "browser-address").rect[3], "the placeholder cannot add a line");
+    }
+}
+
+// BrowserPanel.tsx:365-384 draws the address as an HTML input: a long address scrolls sideways on one line, and the
+// field keeps its height instead of wrapping into a taller box.
+#[test]
+fn a_long_address_stays_on_one_line() {
+    let mut rt = panel(|s| { tab(s, "Docs", "https://example.com"); });
+    let before = info(&rt, "browser-address").rect;
+    let [x, y, w, h] = before;
+    rt.pointer_down(x + w * 0.5, y + h * 0.5);
+    rt.pointer_up(x + w * 0.5, y + h * 0.5);
+    rt.paste(&"localhost:3000/a long path with words that would wrap in a box ".repeat(4));
+    rt.frame(0.016);
+    rt.frame(0.3);
+    let after = info(&rt, "browser-address").rect;
+    close(after[3], before[3], "the address field's height with a long address");
+}

@@ -53,10 +53,9 @@ pub(super) fn beside_panel(s: &State, p: &Palette) -> Option<El> {
     }
     let beside = s.beside.as_ref()?;
     let l = crate::look::controls::Look::new(p.dark);
-    let name = beside
-        .owner_name
-        .clone()
-        .unwrap_or_else(|| BESIDE_FALLBACK_NAME.into());
+    // App.tsx:11350 passes a looked-up teammate, not the run’s stored label.
+    let owner = beside.owner_name.as_ref().and_then(|n| s.teammates.iter().find(|t| &t.name == n));
+    let name = owner.map_or_else(|| BESIDE_FALLBACK_NAME.into(), |t| t.name.clone());
     let title = beside.title.clone();
     let aria = beside_aria_label(&title);
 
@@ -92,7 +91,7 @@ pub(super) fn beside_panel(s: &State, p: &Palette) -> Option<El> {
     // column 1 apart), the name as `.lc-viewer__name` and the title as `.lc-beside__title` (20924: 11.5 in the window's
     // face, muted, one line cut short); a spacer; then the maximize and × icon buttons.
     let mut head = crate::browser_panel::viewer_head(&l, "beside-head");
-    if let Some(owner) = beside.owner_name.as_ref().and_then(|n| s.teammates.iter().find(|t| &t.name == n)) {
+    if let Some(owner) = owner {
         let running = s.recent.iter().any(|r| r.id == beside.mission_id && GOING.contains(&r.state.as_str()));
         let activity = if running { locust_core::bot_rig::FaceActivity::Working } else { locust_core::bot_rig::FaceActivity::Idle };
         head = head.child(

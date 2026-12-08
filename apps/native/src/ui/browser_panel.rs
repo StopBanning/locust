@@ -4,6 +4,8 @@ use std::sync::{Arc, Mutex};
 pub(super) struct Panel {
     pub host: Shared,
     pub address: TextEdit,
+    /// The address field keeps the person’s draft while focused (BrowserPanel.tsx:52–56, 382–384).
+    editing_address: bool,
     pub menu: bool,
     pub initialized: bool,
     pub profile_refresh: Option<std::time::Instant>,
@@ -26,6 +28,7 @@ impl Default for Panel {
         Self {
             host: Arc::new(Mutex::new(Host::default())),
             address: TextEdit::default(),
+            editing_address: false,
             menu: false,
             initialized: false,
             profile_refresh: None,
@@ -89,6 +92,7 @@ fn submit(s: &mut State) {
         return;
     }
     s.browser.local_error = None;
+    s.browser.editing_address = false;
     let id = crate::invariants::lock(&s.browser.host).active;
     if let Some(id) = id {
         let result = crate::invariants::lock(&s.browser.host).navigate(id, &trimmed, true);
@@ -184,14 +188,17 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         let _ = tx;
     }
     #[cfg(target_os = "macos")]
-    match crate::browser_mac::sync(&s.browser.host) {
-        Ok(changed) => changed,
-        Err(e) => {
-            let mut h = crate::invariants::lock(&s.browser.host);
-            let changed = h.error.as_ref() != Some(&e);
-            h.error = Some(e);
-            changed
-        }
+    {
+        let changed = match crate::browser_mac::sync(&s.browser.host) {
+            Ok(changed) => changed,
+            Err(e) => {
+                let mut h = crate::invariants::lock(&s.browser.host);
+                let changed = h.error.as_ref() != Some(&e);
+                h.error = Some(e);
+                changed
+            }
+        };
+        follow_address(s) || changed
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -430,6 +437,20 @@ fn conversation_runtime(s: &State) -> Option<String> {
     selected_conversation(s).and_then(|(t, _)| s.picks.get(&t.id).and_then(|p| p.runtime.clone()).or_else(|| t.runtime.clone()))
 }
 
+/// BrowserPanel.tsx:49, 52–56: reflect the current page when the person is not editing.
+fn follow_address(s: &mut State) -> bool {
+    if s.browser.editing_address || !shown(s) {
+        return false;
+    }
+    let h = crate::invariants::lock(&s.browser.host);
+    let url = h.tabs.iter().find(|t| Some(t.id) == h.active).or(h.tabs.first()).map_or("", |t| t.url.as_str());
+    if s.browser.address.text == url {
+        return false;
+    }
+    s.browser.address.text = url.to_owned();
+    true
+}
+
 /// Whether the panel is still open: a press queued on it before it closed does nothing (the panel is `hidden`).
 fn shown(s: &State) -> bool {
     crate::invariants::lock(&s.browser.host).open
@@ -478,7 +499,9 @@ fn point_button(l: &crate::look::controls::Look, c: locust_core::browser_point::
     if c.disabled {
         button = button.opacity(0.72);
     } else {
-        button = button.hover(l.c("bg-control")).hover_group().on_press(|s: &mut State| {
+        // shell.css:24903 and tokens.css:600,602 at 3f8b2e0b2: colour and ground ease on the hover clock.
+        let ease = crate::look::press::ease(crate::look::motion::CONTROL_HOVER_SECONDS);
+        button = button.hover(l.c("bg-control")).hover_group().hover_motion(ease, ease).on_press(|s: &mut State| {
             if !shown(s) {
                 return;
             }
@@ -546,6 +569,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
             viewer_action(&l, &crate::look::icons::CLOSE, "browser-hide", "Hide browser", "Hide browser (tabs stay open)", false)
                 .on_press(|s: &mut State| {
                     s.browser.menu = false;
+                    s.browser.editing_address = false;
                     crate::invariants::lock(&s.browser.host).open = false;
                 }),
         );
@@ -554,6 +578,13 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
         .key("browser-panel")
         .role("complementary")
         .label("Browser panel")
+        .on_key(|s: &mut State, event, _| {
+            if event.key == Key::Escape && s.browser.menu {
+                s.browser.menu = false;
+                return true;
+            }
+            false
+        })
         .child(head);
 
     // Whose tab, a row of its own (BrowserPanel.tsx:257-287; `.lc-browser__newtabmenu`, shell.css:24686-24688).
@@ -624,14 +655,15 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     for tab in &h.tabs {
         let id = tab.id;
         let on = active.is_some_and(|a| a.id == id);
-        let title = if tab.title.is_empty() { "New Tab".to_owned() } else { tab.title.clone() };
+        // The host seeds its blank tab with "New tab"; Electron's visible fallback is "New Tab" (:300, 309, 313).
+        let untitled = tab.title.is_empty() || (tab.url.is_empty() && tab.title == "New tab");
+        let title = if untitled { "New Tab".to_owned() } else { tab.title.clone() };
         let shown_as = if !tab.url.is_empty() { tab.url.clone() } else { title.clone() };
         let owner = tab.profile.0.as_ref().map(|who| (who.clone(), h.profiles.iter().find(|(p, _)| p == who).map(|(_, n)| n.clone()).unwrap_or_default()));
         let help = match &owner {
             None => shown_as,
             Some((_, name)) => format!("{name}'s sign-ins · {shown_as}"),
         };
-        let address = tab.url.clone();
         let mut pick = row()
             .key(format!("browser-tab-{id}"))
             .py(6.)
@@ -656,7 +688,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
                 if h.tabs.iter().any(|t| t.id == id) {
                     h.active = Some(id);
                     drop(h);
-                    s.browser.address.text = address.clone();
+                    follow_address(s); // The selected tab may have navigated since it was drawn.
                 }
             });
         if on {
@@ -678,7 +710,13 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
                 }
                 s.browser.local_error = None;
                 s.browser.menu = false;
-                crate::invariants::lock(&s.browser.host).close(id)
+                let mut h = crate::invariants::lock(&s.browser.host);
+                let was_active = h.active == Some(id);
+                h.close(id);
+                drop(h);
+                if was_active {
+                    follow_address(s);
+                }
             });
         let mut strip = row().key(format!("browser-tab-row-{id}")).center_y().child(pick).child(close);
         if let Some((who, _)) = &owner {
@@ -714,6 +752,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     });
     let address = text_input(&s.browser.address, rune::TextStyle { size: l.t.px("text-description"), ..type_::BODY }.mono().lh(l.t.px("text-description") * type_::LEADING))
         .key("browser-address")
+        .single_line() // BrowserPanel.tsx:365–384 renders an HTML input, not a textarea.
         .label("Browser address")
         .grow(1.)
         .min_w(0.)
@@ -725,6 +764,10 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
         .fill(l.c("bg-field"))
         .border(1., l.c("border-control")).border_layout()
         .on_edit(|s: &mut State| &mut s.browser.address)
+        .on_focus_change_before_next_input(|s: &mut State, focused, _| {
+            // A press on Go still needs the draft it was drawn beside. The host poll then reflects the URL.
+            s.browser.editing_address = focused;
+        })
         .on_input_key(|s: &mut State, key: &KeyEvent, _: &mut Tx| {
             if key.key == Key::Enter {
                 submit(s);
