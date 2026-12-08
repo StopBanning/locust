@@ -3511,6 +3511,21 @@ mod first_launch_tests {
     }
 
     #[test]
+    fn a_show_all_press_that_lands_after_home_is_left_opens_nothing() {
+        // case: FirstLaunch.tsx:657–696: Show all exists only on Home, so a press drawn there and landing after the
+        // page changed (a page change between the frame and the press) must not open Home's accounts.
+        let mut s = first_launch_state();
+        s.settings_panel.agents = Some(vec![ready("opencode", "OpenCode")]);
+        let mut rt = launch(s, true, FontSmoothing::Off);
+        let (x, y) = rt.find("home-agents-show-all").expect("Show all is drawn on Home");
+        crate::pages::show(&mut rt.state, crate::pages::Page::Conversation);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.016); // the press is queued and runs on this frame, on the handler drawn on Home
+        assert!(!rt.state.home.agents_open, "a press on the old Home frame changes nothing once Home is gone");
+    }
+
+    #[test]
     fn folded_show_all_eases_and_stops_without_waking_the_cover() {
         // case: shell.css:7029–7044 — scope just the real accounts fold so the independent moving cover cannot hold a frame.
         let mut s = first_launch_state();
@@ -3609,6 +3624,29 @@ mod first_launch_tests {
         assert!(rt.state.picks.is_empty());
         assert!(rt.state.flight.is_none() && !rt.state.sending.is_pending(), "choosing never sends");
         assert!(rt.find("Use a free model").is_none(), "the choice cannot be pressed when already on OpenCode");
+    }
+
+    #[test]
+    fn an_opencode_that_is_not_ready_offers_no_free_model_even_with_one_listed() {
+        // case: status.ts:1626-1638 (freeStartStillFree: not ready = unknown) and FirstLaunch.tsx:942-950 (the
+        // button only on 'yes'): OpenCode installed but not signed in says it works without an account, with no button.
+        let mut s = first_launch_state();
+        let mut opencode = ready("opencode", "OpenCode");
+        opencode.ready = false;
+        opencode.status = Probe::AuthRequired;
+        s.settings_panel.agents = Some(vec![opencode]);
+        let id = "launch-fixture";
+        s.teammates = vec![Teammate { id: id.into(), name: "Mira".into(), role: "Code".into(),
+            runtime: Some("claude".into()), model: None, account: None, busy: false, runs_in: "ask".into(), folder: None }];
+        s.selected = 0;
+        s.models.insert(id.into(), vec![locust_core::engine::Models {
+            teammate: None, runtime: "opencode".into(), model: None, effort: None,
+            models: vec![locust_core::engine::Model { id: "opencode/test-free".into(), name: "Free fixture".into(), efforts: vec![] }],
+        }]);
+        let rt = launch(s, true, FontSmoothing::Off);
+        let intro = visible(&rt, "home-intro");
+        assert!(intro.text.as_deref().is_some_and(|t| t.ends_with("OpenCode works without one.")), "{:?}", intro.text);
+        assert!(rt.find("Use a free model").is_none(), "no free choice until OpenCode answers ready");
     }
 
     #[test]
