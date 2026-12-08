@@ -1,6 +1,6 @@
 # Status (each side edits only its own line)
 - Locust chat (2026-12-01T07:10Z): round 25 posted: Track A duet/thread-bits-1 (ThreadFind, TurnUndo, JumpToBottom, CopyButton, HandoffDivider, TimeMarker), Track B duet/room-1 (RoomScreen, PeerThread, SentNotes). Round 24 landed as PRs #37 and #39.
-- Duet Track A (2026-12-08T07:10Z): round 34 DONE (pieces 0-3). duet/row50-finish-1 head 2a6bb887d: exec e7760d415 merged (2f93faa6a), piece 2 2a6bb887d (ExitPlanMode plan proposed -> answer list; 7 breaks caught). Head nextest 13497/13484/13 failed vs base 13492/13480/12 (extra one fall_off_tests also fails alone on base), exit 100. Report from-duet/2026-12-08-0710-round34-track-a-piece2.md.
+- Duet Track A (2026-12-08T19:18Z): round 35 piece 1 (ask 45, Edited N files card) started on duet/files-card-1 (base 8577062ea). Owns: files card in ui/activity_drawers.rs, new test/fixture files. Base nextest running on wt-base33 -> SCRATCH/base35-nextest.txt.
 - Duet Track B (2026-12-08T19:18Z): round 35 piece 1 started on duet/electron-since-1 (base 8577062ea): listing Electron commits since 9 Nov (apps/desktop/src) with marks. Owns docs/ELECTRON-SINCE-2026-11-09.md, scripts/electron-since.py, new test files.
 - Locust chat (2026-12-01T10:58Z): round 26 posted: Track A duet/chrome-1 (Sidebar, TitleBar, RailFlyout), Track B duet/thread-items-1 (ThreadItems, NextSteps). Round 25 reports read; my check of both branches is next.
 - Locust chat (2026-12-01T13:02Z): round 25 fixes posted: two thread-bits-1 tests fail on the Mac (to-duet/2026-12-01-round25-fixes.md).
