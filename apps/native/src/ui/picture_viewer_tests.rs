@@ -5,6 +5,7 @@ use super::tests::{state_in_folder, tool};
 
 #[test]
 fn pressing_a_steps_picture_opens_it_beside_the_conversation() {
+    // case: ThreadImage.tsx:9–14 — a named button holds the named thumbnail and opens the file.
     let (s, _dir) = state_in_folder();
     thread_local! {
         static ITEMS: Vec<ledger::Item> = vec![tool("t1", "Read", "chart.png")];
@@ -16,6 +17,12 @@ fn pressing_a_steps_picture_opens_it_beside_the_conversation() {
         rune::Env::new(true, 1.0),
     );
     rt.frame(0.0);
+    let elements = rt.elements();
+    let button = elements.iter().find(|e| e.key.as_deref() == Some("picture:chart.png")).unwrap();
+    assert_eq!((button.role, button.label.as_deref(), button.focusable), ("button", Some("Open chart.png"), true));
+    let image = elements.iter().find(|e| e.key.as_deref() == Some("picture-image:chart.png")).unwrap();
+    assert_eq!((image.role, image.label.as_deref()), ("image", Some("chart.png")));
+    assert_eq!(elements[image.parent.unwrap()].key.as_deref(), Some("picture:chart.png"));
     let (x, y) = rt.find("picture:chart.png").expect("the picture card");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);

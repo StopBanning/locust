@@ -213,8 +213,8 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                     .grow(1.4)
                     .min_w(0.0)
                     .child(text(tree.branch.clone()).font(type_::WORKTREE_BRANCH).color(l.c("text-muted")).truncate())
-                    .help(tree.path.clone())
-                    .label(tree.path.clone()),
+                    // WorktreeRow.tsx:51: the folder is a title, not the branch's spoken name.
+                    .help(tree.path.clone()),
             );
         match answer.and_then(|a| a.changes.clone()) {
             None => {

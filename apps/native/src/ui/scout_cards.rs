@@ -839,6 +839,7 @@ fn render_card(
     focused: bool,
     now_ms: i64,
     panel: &Panel,
+    name: &str,
     l: &Look,
 ) -> El {
     let urgent = card.fact.urgency == ScoutUrgency::Now;
@@ -859,9 +860,9 @@ fn render_card(
     };
     let time = view::ago(&card.at, now_ms);
     let stamp = if time.is_empty() {
-        "Scout".to_owned()
+        name.to_owned()
     } else {
-        format!("Scout · {time}")
+        format!("{name} · {time}")
     };
 
     let mut box_el = col()
@@ -977,14 +978,15 @@ fn render_card(
         .filter(|t| !t.is_empty())
     {
         box_el = box_el.child(
-            text(format!("Scout: {take}"))
+            text(format!("{name}: {take}"))
                 .font(rune::TextStyle::new(crate::look::type_::SCOUT_CARD_REVIEW_PX, 400.0))
                 .color(l.c("text-primary"))
                 .wrap(),
         );
-    } else if card.reading {
+    }
+    if card.reading {
         box_el = box_el.child(
-            text("Scout is reading it…")
+            text(format!("{name} is reading it…"))
                 .font(rune::TextStyle::new(crate::look::type_::SCOUT_CARD_READING_PX, 400.0))
                 .color(l.c("text-muted"))
                 .wrap(),
@@ -1221,12 +1223,23 @@ fn render_card(
     box_el.child(actions)
 }
 
+// ScoutCards.tsx:191,222 uses the same decorative eye for both headings.
+fn scout_heading_eye(l: &Look) -> El {
+    let glyph = &icons::EYE;
+    controls::glyph(l, glyph, l.t.px("text-description"), Some(l.c("text-muted")))
+        .key("scout-heading-eye").trace_name(glyph.name)
+}
+
 /// Home Scout cards section, or watching fallback when Scout is off the team and clear.
 pub(super) fn home_section(s: &State, l: &Look) -> Option<El> {
     let st = s.scout.state.as_ref()?;
     if !st.settings.on {
         return None;
     }
+    // ScoutCards.tsx:188,219: resolve the configured teammate by ID, not the name “Scout”.
+    let name = st.settings.teammate_id.as_deref()
+        .and_then(|id| s.teammates.iter().find(|teammate| teammate.id == id))
+        .map_or("Scout", |teammate| teammate.name.as_str());
     let now_ms = effective_now_ms(s);
     // A limit notice is gone once that limit has reset, and repeats are one row (`noticed_rows`).
     let now = chrono::DateTime::from_timestamp_millis(now_ms).unwrap_or_else(chrono::Utc::now);
@@ -1257,12 +1270,18 @@ pub(super) fn home_section(s: &State, l: &Look) -> Option<El> {
                 .radius(crate::look::shape::SCOUT_CARDS_HOME_SECTION_WATCHING_RECEIPT)
                 .fill(l.c("bg-raised"))
                 .border(1.0, l.c("border-card"))
-                .key("scout-watching")
+                .key("scout-watching").role("region").label("Scout keeps watch")
+                .child(scout_heading_eye(l))
                 .child(
-                    text(format!("Scout is watching · {line}"))
-                        .font(rune::TextStyle::new(crate::look::type_::SCOUT_WATCH_STATUS_PX, 400.0))
+                    text(format!("{name} keeps watch")).key("scout-watching-heading")
+                        .font(rune::TextStyle::new(crate::look::type_::SCOUT_INBOX_HEADING_PX, 600.0))
+                        .color(l.c("text-muted"))
+                        .grow(1.0),
+                )
+                .child(
+                    text(line).key("scout-watching-receipt")
+                        .font(rune::TextStyle::new(crate::look::type_::SCOUT_WATCH_STATUS_PX, 400.0).mono())
                         .color(l.c("text-secondary"))
-                        .grow(1.0)
                         .wrap(),
                 )
                 .child(look_btn),
@@ -1278,8 +1297,9 @@ pub(super) fn home_section(s: &State, l: &Look) -> Option<El> {
         .w_full()
         .center_y()
         .gap(8.0)
+        .child(scout_heading_eye(l))
         .child(
-            text(view::cards_heading(total))
+            text(format!("{name} noticed · {total}")).key("scout-inbox-heading")
                 .font(rune::TextStyle::new(crate::look::type_::SCOUT_INBOX_HEADING_PX, 600.0))
                 .color(l.c("text-muted"))
                 .grow(1.0),
@@ -1302,7 +1322,8 @@ pub(super) fn home_section(s: &State, l: &Look) -> Option<El> {
         );
     }
 
-    let mut sec = col().w_full().gap(10.0).key("scout-cards").child(header);
+    let mut sec = col().w_full().gap(10.0).key("scout-cards")
+        .role("region").label(format!("{name} noticed")).child(header);
     if let Some(why) = st
         .model_said
         .as_deref()
@@ -1314,13 +1335,13 @@ pub(super) fn home_section(s: &State, l: &Look) -> Option<El> {
                 .w_full()
                 .padding(10.0)
                 .radius(crate::look::shape::SCOUT_CARDS_HOME_SECTION_MODEL_NOTICE)
-                .fill(l.c("amber-tint"))
-                .border(1.0, l.c("amber-border"))
+                .fill(l.c("bg-raised"))
+                .border(1.0, l.c("border-card"))
                 .key("scout-model-said")
                 .child(
-                    text(view::model_said_banner(why))
-                        .font(rune::TextStyle::new(crate::look::type_::SCOUT_MODEL_NOTE_PX, 400.0))
-                        .color(l.c("amber-text"))
+                    text(view::model_said_banner(why)).key("scout-model-said-text")
+                        .font(crate::look::type_::SCOUT_MODEL_NOTE)
+                        .color(l.c("text-muted"))
                         .wrap(),
                 ),
         );
@@ -1330,7 +1351,7 @@ pub(super) fn home_section(s: &State, l: &Look) -> Option<El> {
     for entry in shown {
         let focused = s.scout.focus_card_id.as_deref().is_some_and(|id| entry.holds(id));
         list = list.child(match entry {
-            noticed_rows::Entry::Card(card) => render_card(card, focused, now_ms, &s.scout, l),
+            noticed_rows::Entry::Card(card) => render_card(card, focused, now_ms, &s.scout, name, l),
             noticed_rows::Entry::Row(notice) => noticed_rows::row_view(&notice, focused, now_ms, l),
         });
     }
@@ -1694,6 +1715,105 @@ pub(super) mod tests {
             take: None,
             fix: None,
             fact: ScoutFact::simple(id, urgency, said),
+        }
+    }
+
+    fn home_sec_el_in_theme(s: &State, cx: &mut Cx<State>) -> El {
+        col().w_full().h_full().child(home_section(s, &Look::new(cx.system_dark())).unwrap_or_else(el))
+    }
+
+    fn scout_element(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
+        rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing {key}"))
+    }
+
+    // case: ScoutCards.tsx:117,128–129,195 — the card's byline, take and reading words all credit the configured teammate.
+    #[test]
+    fn the_home_scout_card_credits_the_renamed_teammate_for_its_take_and_reading() {
+        let mut notice = make_card("check-seven", ScoutUrgency::Now, "PR #7 needs you.");
+        notice.take = Some("Two checks failed.".into());
+        notice.reading = true;
+        let mut s = board_test_state(vec![notice], false);
+        // The configured Scout is renamed without changing its ID.
+        s.teammates.iter_mut().find(|mate| mate.id == "tm_scout").unwrap().name = "Wren's watch".into();
+        s.scout.now_ms = Some(chrono::DateTime::parse_from_rfc3339("2026-04-12T10:06:00Z").unwrap().timestamp_millis());
+        let rt = render_state(s, home_sec_el);
+        let card = scout_element(&rt, "scout-card-check-seven");
+        let card_words: Vec<_> = rt.elements().into_iter().filter(|e| e.path.starts_with(&format!("{}/", card.path)))
+            .filter_map(|e| e.text).collect();
+        let take = card_words.iter().position(|line| line == "Wren's watch: Two checks failed.").expect("the take credits the configured Scout");
+        let reading = card_words.iter().position(|line| line == "Wren's watch is reading it…").expect("the reading note also credits them");
+        assert!(take < reading);
+        assert!(card_words.iter().any(|line| line == "Wren's watch · 6 min ago"), "the byline credits the same teammate");
+    }
+
+    // case: ScoutCards.tsx:188–192 — a named region headed by the counted notices and a decorative eye.
+    #[test]
+    fn scout_inbox_names_its_region_and_uses_the_renamed_scout_in_its_eyed_heading() {
+        let mut s = board_test_state(vec![make_card("c1", ScoutUrgency::Soon, "PR ready")], false);
+        s.teammates.iter_mut().find(|mate| mate.id == "tm_scout").unwrap().name = "Watchkeeper".into();
+        let rt = render_state(s, home_sec_el);
+        let region = scout_element(&rt, "scout-cards");
+        assert_eq!((region.role, region.label.as_deref()), ("region", Some("Watchkeeper noticed")));
+        let heading = scout_element(&rt, "scout-inbox-heading");
+        assert_eq!(heading.text.as_deref(), Some("Watchkeeper noticed · 1"));
+        let eye = scout_element(&rt, "scout-heading-eye");
+        assert_eq!((eye.role, eye.trace_name), ("icon", Some("eye")));
+        assert_eq!(eye.parent, heading.parent, "the eye and count belong to the same header");
+        let tree = rt.accessibility_tree();
+        let (_, named_region) = tree.nodes.iter().find(|(_, node)| node.author_id() == Some("scout-cards"))
+            .expect("the named region reaches accessibility");
+        assert_eq!(named_region.label(), Some("Watchkeeper noticed"));
+        assert!(tree.nodes.iter().all(|(_, node)| node.author_id() != Some("scout-heading-eye")));
+    }
+
+    // case: ScoutCards.tsx:220–225 — watching shows the decorative eye, statement and separate last-look receipt before Look now.
+    #[test]
+    fn the_watching_region_says_keeps_watch_separately_from_the_last_look() {
+        let mut s = base_state(true);
+        s.scout.now_ms = Some(chrono::DateTime::parse_from_rfc3339("2026-04-12T10:12:00Z").unwrap().timestamp_millis());
+        s.scout.state.as_mut().unwrap().last_look_at = Some("2026-04-12T10:00:00.000Z".into());
+        let mut rt = render_state(s, home_sec_el);
+        let watching = scout_element(&rt, "scout-watching");
+        assert_eq!((watching.role, watching.label.as_deref()), ("region", Some("Scout keeps watch")));
+        let heading = scout_element(&rt, "scout-watching-heading");
+        let receipt = scout_element(&rt, "scout-watching-receipt");
+        let eye = scout_element(&rt, "scout-heading-eye");
+        let look = scout_element(&rt, "scout-watching-look-now");
+        assert_eq!(heading.text.as_deref(), Some("Scout keeps watch"));
+        assert_eq!(receipt.text.as_deref(), Some("looked 12 min ago · nothing needs you"));
+        assert_eq!(eye.trace_name, Some("eye"));
+        assert_eq!(look.label.as_deref(), Some("Look now"));
+        assert_eq!(eye.parent, heading.parent);
+        assert_eq!(heading.parent, receipt.parent);
+        assert!(eye.rect[0] < heading.rect[0] && heading.rect[0] < receipt.rect[0] && receipt.rect[0] < look.rect[0]);
+        rt.update(|s, _| s.scout.looking = true);
+        rt.frame(0.0);
+        let tree = rt.accessibility_tree();
+        let (_, look) = tree.nodes.iter().find(|(_, n)| n.author_id() == Some("scout-watching-look-now")).unwrap();
+        assert!(look.is_disabled(), "Looking… holds the watch action");
+        assert_eq!(scout_element(&rt, "scout-watching-look-now").label.as_deref(), Some("Looking…"));
+    }
+
+    // case: ScoutCards.tsx:194–195; shell.css:7069 — the model fallback is muted normal text, before the notice.
+    #[test]
+    fn scout_model_failure_is_a_muted_receipt_above_the_notice_in_both_themes() {
+        for dark in [true, false] {
+            let mut s = base_state(true);
+            let st = s.scout.state.as_mut().unwrap();
+            st.cards = vec![make_card("c1", ScoutUrgency::Now, "Review PR #7.")];
+            st.model_said = Some("OpenCode free limit reached.".into());
+            let mut rt = Runtime::new(s, home_sec_el_in_theme, (960.0, 900.0), Env::new(dark, 1.0));
+            rt.frame(0.0);
+            let banner = scout_element(&rt, "scout-model-said");
+            let words = scout_element(&rt, "scout-model-said-text");
+            let look = Look::new(dark);
+            assert_eq!(words.text.as_deref(), Some("OpenCode free limit reached. The cards below are in Locust’s words."));
+            assert_eq!(words.text_color.unwrap().hex(), look.c("text-muted").hex());
+            assert_ne!(banner.fill.hex(), look.c("amber-tint").hex(), "a provider fallback is not an amber warning surface");
+            assert_ne!(banner.border.hex(), look.c("amber-border").hex(), "a provider fallback is not an amber warning border");
+            assert!(scout_element(&rt, "scout-inbox-heading").rect[1] < words.rect[1]);
+            assert!(words.rect[1] < scout_element(&rt, "scout-card-c1").rect[1]);
         }
     }
 

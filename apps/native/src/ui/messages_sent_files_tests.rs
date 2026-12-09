@@ -95,3 +95,32 @@ fn a_sent_pdf_shows_its_page_card_not_a_file_pill() {
     assert!(!elements.iter().any(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.ends_with("-sent-file-0"))),
         "no plain pill for a PDF");
 }
+
+// case: apps/desktop/src/renderer/src/missionView.test.ts:2879–2886 — shows what was typed, not what was sent
+#[test]
+fn the_typed_words_are_the_whole_bubble_and_both_files_follow_in_recorded_order() {
+    let prompt = locust_core::attachments::with_attachments(
+        "What is the passphrase?",
+        &["NOTES.md".into(), "src/keys.ts".into()],
+    );
+    let elements = rendered(&prompt, None);
+    let bubble_color = Palette::new(true).your_bubble;
+    let bubble = elements.iter()
+        .find(|e| !e.exiting && e.fill == bubble_color && e.text.is_some())
+        .expect("the actual person bubble");
+    assert_eq!(bubble.text.as_deref(), Some("What is the passphrase?"));
+    assert!(!elements.iter().filter(|e| !e.exiting).any(|e| {
+        e.text.as_deref().is_some_and(|words| words.contains("Read these 2 files in the workspace before you answer:"))
+    }), "the runtime's preamble never reads as the person's words");
+    let files: Vec<_> = elements.iter().filter(|e| !e.exiting && e.key.as_deref().is_some_and(|key| {
+        key.split_once("-sent-file-").is_some_and(|(_, slot)| slot.parse::<usize>().is_ok())
+    })).collect();
+    assert_eq!(files.iter().map(|e| (e.role, e.label.as_deref())).collect::<Vec<_>>(), [
+        ("button", Some("NOTES.md")), ("button", Some("src/keys.ts")),
+    ]);
+    for file in files {
+        assert!(file.rect[1] >= bubble.rect[1] + bubble.rect[3] - 1.0,
+            "each attachment belongs below the bubble, not inside it");
+    }
+    assert!(!elements.iter().any(|e| !e.exiting && e.label.as_deref() == Some("Edit this message")));
+}

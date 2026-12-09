@@ -160,3 +160,29 @@ fn look_for_changes_carries_the_branch_in_one_url_segment() {
         "https://github.com/example/skills/tree/topic%2Fchanges%2B%23");
     assert_eq!(ref_link("example/skills", "ccc", "ccc"), "example/skills");
 }
+
+#[test]
+fn each_pack_button_says_its_name_description_and_rendered_metadata() {
+    // case: SkillsFromGitHub.tsx:105–114
+    let rt = page(State::default());
+    let elements = rt.elements();
+    let (index, pack) = elements.iter().enumerate()
+        .find(|(_, node)| node.key.as_deref() == Some("skills-pack-mattpocock/skills")).unwrap();
+    let words: Vec<_> = elements.iter().filter(|node| node.parent == Some(index))
+        .filter_map(|node| node.text.as_deref()).collect();
+    assert_eq!(words.len(), 3, "name, description and metadata each still draw");
+    assert_eq!(pack.label.as_deref(), Some(words.join(" ").as_str()));
+}
+
+#[test]
+fn kept_badges_say_kept_at_the_original_short_sha() {
+    // case: SkillsFromGitHub.tsx:294–297
+    let mut state = State::default();
+    let mut taken = preview();
+    taken.skills[0].kept_at = Some(taken.sha.clone());
+    taken.skills[1].kept_at = Some("ba987fa05ad".into());
+    state.skills_from_github.preview = Some(taken);
+    let words: Vec<_> = page(state).elements().into_iter().filter_map(|item| item.text).collect();
+    assert!(words.iter().any(|text| text == "kept"), "the current commit's badge says kept");
+    assert!(words.iter().any(|text| text == "kept at ba987fa"), "the older commit's badge preserves the short SHA");
+}

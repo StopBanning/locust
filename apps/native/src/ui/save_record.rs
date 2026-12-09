@@ -20,7 +20,6 @@ pub(super) struct Panel {
     pub include_raw: bool,
     pub busy: bool,
     pub said: Option<String>,
-    pub error: bool,
 }
 
 pub(super) fn open(s: &mut State, mission_id: impl Into<String>) {
@@ -30,7 +29,6 @@ pub(super) fn open(s: &mut State, mission_id: impl Into<String>) {
         include_raw: false,
         busy: false,
         said: None,
-        error: false,
     };
 }
 
@@ -60,14 +58,12 @@ fn start_save(s: &mut State, tx: &mut Tx) {
         Ok(prepared) => prepared,
         Err(why) => {
             s.save_record.said = Some(why);
-            s.save_record.error = true;
             return;
         }
     };
 
     s.save_record.busy = true;
     s.save_record.said = None;
-    s.save_record.error = false;
 
     let options = FileDialogOptions {
         title: "Save the record".into(),
@@ -84,12 +80,10 @@ fn start_save(s: &mut State, tx: &mut Tx) {
             Ok(None) => {
                 // Cancelled in the save dialog: nothing was written and the dialog stays open.
                 s.save_record.said = None;
-                s.save_record.error = false;
             }
             Err(_) => {
                 s.save_record.said =
                     Some("The record could not be saved. Nothing was written.".into());
-                s.save_record.error = true;
             }
             Ok(Some(path)) => match mission_export::write_record_files(
                 &path,
@@ -104,11 +98,9 @@ fn start_save(s: &mut State, tx: &mut Tx) {
                         md_path.display(),
                         raw_path.display()
                     ));
-                    s.save_record.error = false;
                 }
                 Ok((md_path, None)) => {
                     s.save_record.said = Some(format!("Saved to {}.", md_path.display()));
-                    s.save_record.error = false;
                 }
                 Err(why) => {
                     s.save_record.said = Some(if why.contains("Electron") || why.contains("Codex") {
@@ -116,7 +108,6 @@ fn start_save(s: &mut State, tx: &mut Tx) {
                     } else {
                         "The record could not be saved. Nothing was written.".into()
                     });
-                    s.save_record.error = true;
                 }
             },
         }
@@ -125,11 +116,12 @@ fn start_save(s: &mut State, tx: &mut Tx) {
 
 pub(super) fn view(s: &State, p: &Palette) -> El {
     let l = Look::new(p.dark);
-    let save_label = if s.save_record.busy {
-        "Saving…"
-    } else {
-        "Save the record…"
-    };
+    // Electron keeps this name during the save and only disables the button (SaveRecordDialog.tsx:73–75).
+    let save_label = "Save the record…";
+    let mut submit = primary_button(&l, save_label, s.save_record.busy).key("save-record-submit");
+    if !s.save_record.busy {
+        submit = submit.on_press_tx(|s: &mut State, tx: &mut Tx| start_save(s, tx));
+    }
 
     let mut card = col()
         .w(440.0)
@@ -178,11 +170,10 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         card = card.child(
             text(said.clone())
                 .font(type_::LABEL)
-                .color(if s.save_record.error {
-                    p.red
-                } else {
-                    p.secondary
-                })
+                // SaveRecordDialog.tsx:63–66; shell.css:23497–23500 uses the same secondary ink for either receipt.
+                .color(l.c("text-secondary"))
+                .role("status")
+                .live_region(rune::LiveRegion::Polite)
                 .wrap()
                 .key("save-record-status"),
         );
@@ -199,11 +190,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                     .key("save-record-close")
                     .on_press(|s: &mut State| close(s)),
             )
-            .child(
-                primary_button(&l, save_label, s.save_record.busy)
-                    .key("save-record-submit")
-                    .on_press_tx(|s: &mut State, tx: &mut Tx| start_save(s, tx)),
-            ),
+            .child(submit),
     )
 }
 
