@@ -683,8 +683,12 @@ fn news_banner_view(
                     {
                         return;
                     }
+                    // App.tsx:10805–10808 and Composer.tsx:1362–1367 hand back just
+                    // these words, with no files; only the person can send them.
                     s.draft.replace_text(&pull_request_ask(&ask_news));
+                    s.attached.clear();
                     s.draft.focused = true;
+                    s.pr.news = None;
                 }),
         );
     }
