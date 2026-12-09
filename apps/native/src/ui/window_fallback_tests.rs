@@ -50,30 +50,59 @@ fn unrelated_redraws_do_not_try_the_failed_view_again() {
     assert!(rt.find("app-body").is_none());
 }
 
-#[test]
-fn reload_reads_saved_state_and_keeps_the_browser_host() {
-    // The private profile is selected by the child environment. The setup used by Reload is
-    // window-only: it does not install a process-wide waker, browser host, or engine.
+// The child owns its profile and does not start the app's process-wide hosts.
+fn isolated_store(test: &str) -> Option<store::Store> {
     const CHILD: &str = "LOCUST_WINDOW_FALLBACK_TEST_CHILD";
     if std::env::var_os(CHILD).is_none() {
-        let root = std::env::temp_dir().join(format!("locust-window-fallback-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("locust-window-fallback-{}-{test}", std::process::id()));
         let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "window_fallback::tests::reload_reads_saved_state_and_keeps_the_browser_host", "--nocapture"])
+            .args(["--exact", test, "--nocapture"])
             .env(CHILD, "1")
             .env("LOCUST_NATIVE_ENGINE", "1")
             .env("LOCUST_NATIVE_DATA", root.join("native"))
             .env("LOCUST_ELECTRON_DATA", root.join("electron"))
             .status().unwrap();
         let _ = std::fs::remove_dir_all(root);
-        assert!(status.success(), "isolated main window reload test");
-        return;
+        assert!(status.success(), "isolated main window profile test: {test}");
+        return None;
     }
-    let store = store::Store::local().unwrap();
+    Some(store::Store::local().unwrap())
+}
+
+fn saved_row() -> composer::QueuedRow {
+    composer::QueuedRow {
+        id: "waiting-new-profile".into(),
+        key: "mission-saved".into(),
+        text: "a queued draft stays on disk".into(),
+        origin: composer::Origin::Person,
+        attachments: Vec::new(), issue: None, restored: false,
+        held: None, retry_at: None, wait_for: None, tries: None,
+    }
+}
+
+fn wait_for_queue_read(rt: &mut Runtime<State>, wake: &std::sync::mpsc::Receiver<()>, what: &str) {
+    assert!(rt.state.queue_io.reading(), "{what} never started the saved-queue read");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while rt.state.queue_io.reading() {
+        // Other startup jobs share this waker; only the real queue poll can finish the read.
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        assert!(!left.is_zero(), "{what}: saved-queue read did not finish");
+        wake.recv_timeout(left).unwrap_or_else(|e| panic!("{what}: saved-queue read did not finish: {e}"));
+        rt.update(|s, tx| { crate::composer_wiring::poll_queue_io(s, tx); });
+    }
+    rt.frame(0.0);
+}
+
+#[test]
+fn reload_reads_saved_state_and_keeps_the_browser_host() {
+    // case: WindowFallback.tsx:37; conversationQueue.ts:15–20; a-restored-queue-waits-for-send.test.ts:21 — Reload reads, but does not send, the saved queue.
+    let Some(store) = isolated_store("window_fallback::tests::reload_reads_saved_state_and_keeps_the_browser_host") else { return; };
+    let (wake, ready) = std::sync::mpsc::channel();
     let mut rt = window();
     rt.update(|s, _| {
         s.engine = Some(Kind::Native);
         s.browser.initialized = true;
-        super::super::setup_presentation(s, Arc::new(|| {}), false);
+        super::super::setup_presentation(s, Arc::new(move || { let _ = wake.send(()); }), false);
     });
     let browser = rt.state.browser.host.clone();
     rt.update(|s, _| {
@@ -87,14 +116,7 @@ fn reload_reads_saved_state_and_keeps_the_browser_host() {
     let mut prefs = workspace_settings::load_appearance(&store);
     prefs.theme = workspace_settings::ThemeChoice::Light;
     workspace_settings::save_appearance(&store, prefs).unwrap();
-    composer::write_queue(&store, &[composer::QueuedRow {
-        id: "waiting-new-profile".into(),
-        key: "mission-saved".into(),
-        text: "a queued draft stays on disk".into(),
-        origin: composer::Origin::Person,
-        attachments: Vec::new(), issue: None, restored: false,
-        held: None, retry_at: None, wait_for: None, tries: None,
-    }]).unwrap();
+    composer::write_queue(&store, &[saved_row()]).unwrap();
     let (x, y) = rt.find("window-reload").expect("Reload button on screen");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
@@ -105,12 +127,37 @@ fn reload_reads_saved_state_and_keeps_the_browser_host() {
     assert_eq!(rt.state.appearance, Some(false));
     assert_eq!(rt.state.engine, Some(Kind::Native), "Reload does not replace the running engine");
     assert!(rt.state.draft.text.is_empty());
+    wait_for_queue_read(&mut rt, &ready, "Reload");
     assert_eq!(rt.state.queue_rows.len(), 1);
     assert_eq!(rt.state.queue_rows[0].text, "a queued draft stays on disk");
     assert!(rt.state.queue_rows[0].restored, "a reload does not auto-send the saved draft");
     assert_eq!(composer::read_queue(&store).unwrap()[0].text, "a queued draft stays on disk");
     assert!(Arc::ptr_eq(&browser, &rt.state.browser.host));
     assert_eq!(workspace_settings::load_appearance(&store), prefs);
+}
+
+// case: useConversationQueue.ts:9–18; conversationQueue.ts:15–19 — mounting starts the real disk read and publishes restored rows.
+#[test]
+fn starting_the_window_reads_its_saved_queue_without_a_send() {
+    let Some(store) = isolated_store("window_fallback::tests::starting_the_window_reads_its_saved_queue_without_a_send") else { return; };
+    let expected = saved_row();
+    composer::write_queue(&store, &[expected.clone()]).unwrap();
+    let (wake, ready) = std::sync::mpsc::channel();
+    let mut rt = window();
+    rt.update(|s, _| {
+        s.engine = Some(Kind::Native);
+        s.browser.initialized = true;
+        super::super::setup_presentation(s, Arc::new(move || { let _ = wake.send(()); }), true);
+    });
+    wait_for_queue_read(&mut rt, &ready, "the window's startup");
+    let [restored] = rt.state.queue_rows.as_slice() else { panic!("startup did not restore exactly one row"); };
+    assert_eq!(restored.id, expected.id);
+    assert_eq!(restored.key, expected.key);
+    assert_eq!(restored.text, expected.text);
+    assert!(restored.restored);
+    assert!(rt.state.flight.is_none());
+    assert!(!rt.state.sending.is_pending());
+    assert_eq!(composer::read_queue(&store).unwrap()[0].id, expected.id);
 }
 
 #[test]

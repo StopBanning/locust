@@ -336,3 +336,67 @@ fn a_route_change_while_send_writes_restores_the_original_row_without_dispatch()
     assert_eq!(rt.state.queue_rows[0].held.as_deref(), Some(QUEUED_SEND_NOT_ACKNOWLEDGED));
     assert_eq!(rt.state.attached, ["new.txt"]);
 }
+
+// case: Composer.tsx:1977–1989; a-restored-queue-waits-for-send.test.ts:32–38,65–73 — Edit waits
+// for durable removal. Native's late acknowledgment may only fill the draft that asked for it.
+#[test]
+fn a_late_edit_removal_leaves_the_replacement_draft_or_route_alone() {
+    for change_route in [false, true] {
+        let disk = Disk::new(json!([
+            {"id":"one","key":"run_one","text":"Old queued words.","attachments":["old.txt"]},
+            {"id":"other","key":"run_other","text":"Keep these."}
+        ]));
+        let mut s = disk.state();
+        s.draft.replace_text("Working draft.");
+        s.attached = vec!["working.txt".into()];
+        let (release, writing) = pause_write(&mut s);
+        let (mut rt, ready) = window(s);
+        land(&mut rt, &ready);
+        let [x, y, w, h] = rt.elements().iter().find(|e| !e.exiting
+            && e.text.as_deref() == Some(composer::EDIT_LABEL) && e.path.contains("/queued"))
+            .expect("the rendered queue's Edit").rect;
+        rt.pointer_down(x + w / 2., y + h / 2.);
+        rt.pointer_up(x + w / 2., y + h / 2.);
+        rt.frame(0.016);
+        writing.recv_timeout(WAIT).expect("the real Edit press did not start a removal");
+        assert_eq!(rt.state.draft.text, "Working draft.", "no draft change before the save");
+        assert_eq!(disk.rows().len(), 2, "the removal is still paused");
+        rt.update(|s, _| {
+            if change_route {
+                s.teammates[0].account = Some("Other account".into());
+            } else {
+                s.draft.replace_text("My newer draft.");
+                s.attached = vec!["new.txt".into()];
+            }
+        });
+        release.send(()).unwrap();
+        land(&mut rt, &ready);
+        assert_eq!(pairs(&disk.rows()), [("run_other", "Keep these.")]);
+        assert_eq!(pairs(&rt.state.queue_rows), [("run_other", "Keep these.")]);
+        let (words, attachment) = if change_route { ("Working draft.", "working.txt") } else { ("My newer draft.", "new.txt") };
+        assert_eq!(rt.state.draft.text, words, "late Edit must not replace a newer draft or route");
+        assert_eq!(rt.state.attached, [attachment]);
+        assert!(!rt.state.off_the_queue, "the replacement draft was never taken off the queue");
+    }
+}
+
+// case: a-restored-queue-waits-for-send.test.ts:82–87; conversationQueue.ts:20–34 — an unreadable
+// store refuses new messages instead of saving over the file or accepting a permanently deferred edit.
+#[test]
+fn an_unreadable_queue_refuses_the_toolbar_follow_up_without_deferring_it() {
+    let disk = Disk::new(json!([]));
+    let path = composer::queue_store::queue_path(&disk.1).unwrap();
+    let saved = b"not a readable queue";
+    std::fs::write(&path, saved).unwrap();
+    let (mut rt, ready) = window(disk.state());
+    land(&mut rt, &ready);
+    assert!(rt.state.queue_error.as_deref().is_some_and(|e| e.contains("the saved file has been kept")));
+    assert_eq!(queue_key_now(&rt.state).as_deref(), Some("run_one"), "there is a valid destination");
+    rt.update(|s, _| {
+        assert!(!enqueue_follow_up(s, "New words.".into(), vec![]), "the unreadable store must refuse, not defer");
+    });
+    assert!(rt.state.queue_io.deferred.is_empty());
+    assert!(!rt.state.queue_io.writing());
+    assert!(rt.state.queue_rows.is_empty());
+    assert_eq!(std::fs::read(path).unwrap(), saved);
+}
