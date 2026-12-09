@@ -44,6 +44,8 @@ pub(crate) struct PetPicks {
     pub(crate) show_removed: bool,
     /// What the last removal did: the words, and whether some could not be removed (amber).
     pub(crate) report: Option<(String, bool)>,
+    link_notice: Option<String>,
+    link_job: rune::Latest<Result<(), String>>,
     gallery: Option<Arc<PetGallery>>,
     pub(crate) thumbs_job: rune::Latest<Thumbs>,
     pub(crate) list_job: rune::Latest<(Vec<PublicPet>, Vec<String>)>,
@@ -141,6 +143,10 @@ pub(crate) fn poll(s: &mut State) -> bool {
         wake(s);
     }
     let mut changed = false;
+    if let Some(answer) = s.pet_picks.link_job.take() {
+        s.pet_picks.link_notice = answer.err();
+        changed = true;
+    }
     if let Some((list, removed)) = s.pet_picks.list_job.take() {
         s.pet_picks.installed = Some(list);
         s.pet_picks.removed = removed;
@@ -188,19 +194,37 @@ pub(crate) fn poll(s: &mut State) -> bool {
     changed
 }
 
-/// Opens one of the two links above in the person's browser or mail app; never from a test.
-fn open_link(url: &'static str) {
+/// PetCredit clears the prior receipt as soon as either link is pressed; a result belongs to the latest press.
+fn open_link(s: &mut State, url: &'static str) {
+    open_link_with(s, url, launch_credit_link);
+}
+
+fn open_link_with(s: &mut State, url: &'static str, launch: fn(&str) -> Result<(), String>) {
+    s.pet_picks.link_notice = None;
+    s.pet_picks.link_job = s.pet_picks.list_job.sibling();
+    s.pet_picks.link_job.request(url, move |url| launch(url));
+}
+
+fn launch_credit_link(url: &str) -> Result<(), String> {
+    // Electron main/index.ts:6399–6407. This surface may only open its two approved constants.
+    if url != OPENPETS_LINK && url != OPENPETS_REPORT_LINK {
+        return Err("Locust does not open that address.".into());
+    }
+    #[cfg(test)]
+    return Ok(());
     #[cfg(not(test))]
     {
         #[cfg(target_os = "macos")]
-        let _ = std::process::Command::new("open").arg(url).spawn();
+        let mut command = std::process::Command::new("open");
         #[cfg(target_os = "windows")]
-        let _ = std::process::Command::new("cmd").args(["/c", "start", "", url]).spawn();
+        let mut command = std::process::Command::new("rundll32.exe");
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+        let mut command = std::process::Command::new("xdg-open");
+        #[cfg(target_os = "windows")]
+        command.arg("url.dll,FileProtocolHandler");
+        command.arg(url).status().ok().filter(|status| status.success()).map(|_| ())
+            .ok_or_else(|| "Your browser could not be opened.".into())
     }
-    #[cfg(test)]
-    let _ = url;
 }
 
 fn pick_name(id: &str) -> &str {
@@ -469,7 +493,7 @@ pub(crate) fn row_of_pets(s: &State, avatar: &AvatarSpec, l: &crate::look::contr
                 .child(picture(s, id, l, false))
                 .key(format!("team-pet-{id}"))
                 .opacity_motion(rune::Spring::NONE)
-                .role("checkbox")
+                .role("button")
                 .label(format!("Remove {name}"))
                 .checked(on)
                 .focusable(true)
@@ -567,7 +591,16 @@ pub(crate) fn row_of_pets(s: &State, avatar: &AvatarSpec, l: &crate::look::contr
                 ),
         );
     }
-    out.child(credit(l, |_, url| open_link(url)))
+    credit_and_receipt(out, s, l, open_link)
+}
+
+fn credit_and_receipt(out: El, s: &State, l: &crate::look::controls::Look, open: fn(&mut State, &'static str)) -> El {
+    let out = out.child(credit(l, open));
+    if let Some(notice) = &s.pet_picks.link_notice {
+        return out.child(text(notice.clone()).key("team-pets-credit-refusal")
+            .font(type_::BODY).color(l.c("amber-text")).wrap());
+    }
+    out
 }
 
 #[cfg(test)]
