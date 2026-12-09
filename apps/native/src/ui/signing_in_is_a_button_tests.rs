@@ -208,3 +208,69 @@ fn only_a_ready_or_active_row_signs_in_again() {
     }
     assert!(rt.find("agents-sign-in-again-claude").is_some());
 }
+
+fn sign_in_node(rt: &rune::Runtime<State>, key: &str) -> rune::ElementInfo {
+    rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("missing {key}"))
+}
+
+// case: SignInButton.tsx:102–112 — the short action names the button; the host command and explanation are its title.
+#[test]
+fn agent_sign_in_buttons_keep_only_the_short_name_and_say_the_exact_command_on_hover() {
+    let rt = window(vec![
+        agent("claude", "Claude Code", Auth::Unauthenticated, Probe::AuthRequired),
+        agent("codex", "Codex CLI", Auth::Authenticated, Probe::Ready),
+    ]);
+    let first = sign_in_node(&rt, "agents-sign-in-claude");
+    assert_eq!((first.role, first.label.as_deref(), first.help.as_deref()), (
+        "button", Some("Sign in"), Some("Opens a window that runs: claude"),
+    ));
+    let again = sign_in_node(&rt, "agents-sign-in-again-codex");
+    assert_eq!((again.role, again.label.as_deref(), again.help.as_deref()), (
+        "button", Some("Sign in again"),
+        Some("Opens a window that runs: codex login. Sign in there as this account or another; the agent uses whichever signed in last."),
+    ));
+}
+
+// case: SignInButton.tsx:56–74,102–112 — only the active row disables, then refusal uses the command in place.
+#[test]
+fn a_real_sign_in_press_disables_only_its_row_until_the_failure_receipt_lands() {
+    use std::{sync::{Arc, Mutex, mpsc}, time::Duration};
+    const WHY: &str = "The sign-in window could not be opened. Run the command shown in a terminal.";
+    let mut rt = window(vec![
+        agent("claude", "Claude Code", Auth::Unauthenticated, Probe::AuthRequired),
+        agent("codex", "Codex CLI", Auth::Unauthenticated, Probe::AuthRequired),
+    ]);
+    let (started, request) = mpsc::channel();
+    let (answer, release) = mpsc::channel();
+    let release = Arc::new(Mutex::new(release));
+    let (wake, woke) = mpsc::channel();
+    rt.update(|s, _| {
+        s.settings_panel.agents_job.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+        s.agents_install.sign_in_fixture = Some(Arc::new(move |program, args| {
+            started.send((program.to_owned(), args.to_vec())).unwrap();
+            release.lock().unwrap().recv_timeout(Duration::from_secs(10)).unwrap()
+        }));
+    });
+    settle(&mut rt);
+    press(&mut rt, "agents-sign-in-claude");
+    assert_eq!(request.recv_timeout(Duration::from_secs(10)).expect("the mounted Sign in opens its worker"), ("claude".to_owned(), vec![]));
+    let tree = rt.accessibility_tree();
+    let find = |key| tree.nodes.iter().find(|(_, node)| node.author_id() == Some(key)).unwrap().1.is_disabled();
+    assert!(find("agents-sign-in-claude"), "the in-flight runtime's own button is disabled");
+    assert!(!find("agents-sign-in-codex"), "a different runtime's own button is still ready");
+    assert_eq!(sign_in_node(&rt, "agents-sign-in-claude").label.as_deref(), Some("Sign in"));
+    press(&mut rt, "agents-sign-in-claude");
+    assert!(request.try_recv().is_err(), "a disabled press does not start its terminal again");
+
+    answer.send(Err(WHY.into())).unwrap();
+    woke.recv_timeout(Duration::from_secs(10)).expect("the worker wakes the window");
+    assert!(rt.update_if(|s, _| poll(s)), "the live agent poll applies the result");
+    settle(&mut rt);
+    assert!(rt.find("agents-sign-in-claude").is_none());
+    let refusal = sign_in_node(&rt, "agents-sign-in-failed-claude");
+    assert_eq!((refusal.text.as_deref(), refusal.help.as_deref()), (Some("run claude"), Some(WHY)));
+    assert!(refusal.path.contains("/agents-row-claude/"), "the failed command stays in its own runtime row");
+    assert!(rt.state.agents_sign_in_said.is_none(), "a global note is not the row's refusal");
+    assert!(rt.find("agents-sign-in-codex").is_some());
+}

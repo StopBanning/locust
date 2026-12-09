@@ -218,6 +218,7 @@ pub(super) fn poll(s: &mut State) -> bool {
         }
         None => false,
     };
+    changed |= poll_sign_in(s);
     changed |= check_vendor_return(s);
     changed |= read_late_answers(s);
     changed |= crate::settings_panel::own_agents_section::poll(s);
@@ -590,6 +591,10 @@ pub(super) struct Installing {
     pub shown: String,
     pub outcome: Option<InstallAnswer>,
     vendor_visit: VendorVisit,
+    /// Independent results keep one agent's pending sign-in from replacing another's.
+    sign_ins: std::collections::HashMap<String, Latest<Result<(), String>>>,
+    #[cfg(test)]
+    sign_in_fixture: Option<SignInFixture>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -623,7 +628,10 @@ fn install(s: &mut State, id: String, name: String) {
         None => Some(locust_core::agent_install::for_this_machine()),
     };
     let line = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
-    s.agents_install = Installing { id: Some(id.clone()), line: line.clone(), shown: String::new(), outcome: None, vendor_visit: s.agents_install.vendor_visit };
+    s.agents_install.id = Some(id.clone());
+    s.agents_install.line = line.clone();
+    s.agents_install.shown.clear();
+    s.agents_install.outcome = None;
     s.agents_install_job.request((id, name, line, installer), |(id, name, line, installer)| {
         let Some(installer) = installer else {
             return (id, Err(locust_core::agent_install::Failure { what: "No install runs in a test.".into(), next: "Nothing was changed.".into(), restart: false, command: None }));
@@ -843,46 +851,100 @@ fn copy_line(l: &crate::look::controls::Look, key: String, line: String) -> El {
 pub(crate) enum SignInRow {
     /// Sign in again was pressed: the row says it can leave the agent signed out, with Open it and Cancel.
     Confirm,
+    /// The host hasn't answered yet. Only this runtime's control is disabled.
+    Opening { again: bool },
+    /// The host refused; the row shows the runtime's command with the reason on hover.
+    Failed { again: bool, why: String },
     /// The window is open: the row says to finish there, until Locust's window is back in front.
     Opened { again: bool, at: std::time::Instant },
 }
 
-/// Sign in from a button (runtime-sign-in.ts): a Terminal window in the home folder running the agent's own sign-in
-/// command, against the program discovery found. Only the command its facts name is ever run. Signing in again runs
-/// the CLI's own command for changing accounts (`claude auth login`, `codex login`).
+#[cfg(test)]
+type SignInFixture = std::sync::Arc<dyn Fn(&str, &[String]) -> Result<(), String> + Send + Sync>;
+
+/// Sign in from a button (SignInButton.tsx:63–74): only the command discovered by the
+/// runtime facts is allowed, and the host opens it without blocking the window.
 pub(crate) fn sign_in(s: &mut State, id: &str, again: bool) {
+    if matches!(s.agents_sign_in_rows.get(id), Some(SignInRow::Opening { .. })) {
+        return;
+    }
+    if again && !matches!(s.agents_sign_in_rows.get(id), Some(SignInRow::Confirm)) {
+        return;
+    }
     let Some(line) = agents::sign_in_command(id, again) else { return };
     let Some(args) = agents::sign_in_args(id, again) else { return };
     let Some(program) = line.strip_prefix("run ").unwrap_or(&line).split([',', ' ']).next().map(str::to_owned) else { return };
-    if cfg!(test) {
+
+    // Existing window test drivers don't open a real terminal. A test which needs the job
+    // and its pending state supplies an instance-local opener and drives the same poll.
+    #[cfg(test)]
+    let fixture = s.agents_install.sign_in_fixture.clone();
+    #[cfg(test)]
+    if fixture.is_none() {
         s.agents_signed_in.push(format!("{program} {}", args.join(" ")).trim().to_owned());
-        s.agents_sign_in_said = None;
-        s.agents_sign_in_rows.insert(id.to_owned(), SignInRow::Opened { again, at: std::time::Instant::now() });
+        finish_sign_in(s, id, again, Ok(()));
         return;
     }
+
+    s.agents_sign_in_rows.insert(id.to_owned(), SignInRow::Opening { again });
+    s.agents_sign_in_said = None;
+    let job = s.settings_panel.agents_job.sibling();
     let store = s.data.clone();
-    let said = open_sign_in(&program, |p| crate::runtime::find_executable(p).ok(), |path| {
-        let store = store.ok_or("Locust could not open its data folder.")?;
-        let home = std::env::var_os("HOME").map(std::path::PathBuf::from).ok_or("Locust could not find your home folder.")?;
-        let script = store.attachments_dir().map_err(|e| e.to_string())?.join(format!("sign-in-{}.command", locust_core::invariants::unique_nanos()));
-        locust_core::runtime_terminal::open(path, &args, &home, &script, &store).map_err(|_| "Terminal could not be opened for the sign-in. Run the command shown in a terminal.".to_owned())
+    job.request((program, args, store), move |(program, args, store)| {
+        #[cfg(test)]
+        if let Some(fixture) = fixture { return fixture(&program, &args); }
+        open_sign_in(&program, |p| crate::runtime::find_executable(p).ok(), |path| {
+            let store = store.ok_or("Locust could not open its data folder.")?;
+            let home = std::env::var_os("HOME").map(std::path::PathBuf::from).ok_or("Locust could not find your home folder.")?;
+            let script = store.attachments_dir().map_err(|e| e.to_string())?.join(format!("sign-in-{}.command", locust_core::invariants::unique_nanos()));
+            locust_core::runtime_terminal::open(path, &args, &home, &script, &store)
+                .map_err(|_| if cfg!(windows) {
+                    "The sign-in window could not be opened. Run the command shown in a terminal.".to_owned()
+                } else {
+                    "Terminal could not be opened for the sign-in. Run the command shown in a terminal.".to_owned()
+                })
+        })
     });
-    match said {
-        Ok(_) => {
-            s.agents_sign_in_said = None;
-            s.agents_sign_in_rows.insert(id.to_owned(), SignInRow::Opened { again, at: std::time::Instant::now() });
+    s.agents_install.sign_ins.insert(id.to_owned(), job);
+}
+
+fn finish_sign_in(s: &mut State, id: &str, again: bool, result: Result<(), String>) {
+    s.agents_sign_in_said = None;
+    let row = match result {
+        Ok(()) => SignInRow::Opened { again, at: std::time::Instant::now() },
+        Err(why) => SignInRow::Failed { again, why },
+    };
+    s.agents_sign_in_rows.insert(id.to_owned(), row);
+}
+
+fn poll_sign_in(s: &mut State) -> bool {
+    let answers: Vec<_> = s.agents_install.sign_ins.iter()
+        .filter_map(|(id, job)| job.take().map(|answer| (id.clone(), answer)))
+        .collect();
+    let mut changed = false;
+    for (id, answer) in answers {
+        s.agents_install.sign_ins.remove(&id);
+        if let Some(SignInRow::Opening { again }) = s.agents_sign_in_rows.get(&id) {
+            finish_sign_in(s, &id, *again, answer);
+            changed = true;
         }
-        Err(why) => {
-            s.agents_sign_in_rows.remove(id);
-            s.agents_sign_in_said = Some(why);
-        }
+    }
+    changed
+}
+
+fn sign_in_title(command: &str, again: bool) -> String {
+    let command = command.strip_prefix("run ").unwrap_or(command);
+    if again {
+        format!("Opens a window that runs: {command}. Sign in there as this account or another; the agent uses whichever signed in last.")
+    } else {
+        format!("Opens a window that runs: {command}")
     }
 }
 
 /// openSignIn's refusal: a program discovery did not find is never guessed at a path; the window opens only against
 /// the one found.
 fn open_sign_in(program: &str, find: impl Fn(&str) -> Option<std::path::PathBuf>, open: impl FnOnce(&std::path::Path) -> Result<(), String>) -> Result<(), String> {
-    let path = find(program).ok_or_else(|| "Locust could not find this agent on the machine. Install it first, then sign in.".to_owned())?;
+    let path = find(program).ok_or_else(|| "Locust could not find this runtime on the machine. Install it first, then sign in.".to_owned())?;
     open(&path)
 }
 
@@ -921,7 +983,15 @@ pub(super) fn window_focused(s: &mut State, now: std::time::Instant) {
 fn sign_in_part(s: &State, l: &crate::look::controls::Look, f: &Found, again: bool) -> El {
     use crate::look::controls::{Tone, button};
     let id = f.id.clone();
+    let command = agents::sign_in_command(&id, again).unwrap_or_default();
+    let title = sign_in_title(&command, again);
+    let key = if again { format!("agents-sign-in-again-{id}") } else { format!("agents-sign-in-{id}") };
+    let words = if again { "Sign in again" } else { "Sign in" };
     match s.agents_sign_in_rows.get(&f.id) {
+        Some(SignInRow::Opening { .. }) => button(l, words, Tone::Neutral, true).key(key).help(title).self_start(),
+        Some(SignInRow::Failed { again: failed_again, why }) if *failed_again == again => text(command)
+            .font(l.ty.mono).color(l.c("text-secondary")).wrap()
+            .key(format!("agents-sign-in-failed-{id}")).help(why.clone()),
         Some(SignInRow::Opened { again: opened_again, .. }) if *opened_again == again => text(agents::sign_in_opened_line(&f.id, again))
             .font(l.ty.body)
             .color(l.c("text-secondary"))
@@ -940,21 +1010,21 @@ fn sign_in_part(s: &State, l: &crate::look::controls::Look, f: &Found, again: bo
                         .gap(8.0)
                         .child(button(l, "Open it", Tone::Neutral, false).key(format!("agents-sign-in-again-open-{}", f.id)).on_press(move |s: &mut State| sign_in(s, &open, true)))
                         .child(button(l, "Cancel", Tone::Neutral, false).key(format!("agents-sign-in-again-cancel-{}", f.id)).on_press(move |s: &mut State| {
-                            s.agents_sign_in_rows.remove(&id);
+                            if matches!(s.agents_sign_in_rows.get(&id), Some(SignInRow::Confirm)) {
+                                s.agents_sign_in_rows.remove(&id);
+                            }
                         })),
                 )
         }
-        _ if again => {
-            let command = agents::sign_in_command(&f.id, true).unwrap_or_default();
-            button(l, "Sign in again", Tone::Neutral, false)
-                .key(format!("agents-sign-in-again-{}", f.id))
-                .label(format!("Sign in to {} again. Opens a window that runs: {}. Sign in there as this account or another; the agent uses whichever signed in last.", f.display_name, command.strip_prefix("run ").unwrap_or(&command)))
-                .self_start()
-                .on_press(move |s: &mut State| {
+        _ if again => button(l, words, Tone::Neutral, false)
+            .key(key).help(title).self_start()
+            .on_press(move |s: &mut State| {
+                if !matches!(s.agents_sign_in_rows.get(&id), Some(SignInRow::Opening { .. } | SignInRow::Opened { again: true, .. })) {
                     s.agents_sign_in_rows.insert(id.clone(), SignInRow::Confirm);
-                })
-        }
-        _ => button(l, "Sign in", Tone::Neutral, false).key(format!("agents-sign-in-{}", f.id)).self_start().on_press(move |s: &mut State| sign_in(s, &id, false)),
+                }
+            }),
+        _ => button(l, words, Tone::Neutral, false).key(key).help(title).self_start()
+            .on_press(move |s: &mut State| sign_in(s, &id, false)),
     }
 }
 
