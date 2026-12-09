@@ -1061,7 +1061,9 @@ fn the_relay_dispatches_all_three_new_names_through_the_real_door() {
     };
     let (error, words) = call("read_usage", json!({}));
     assert!(!error);
-    assert_eq!(serde_json::from_str::<Value>(&words).unwrap(), json!({"usage":{},"at_limit":{}}));
+    let usage: Value = serde_json::from_str(&words)
+        .expect("read_usage must be dispatched to the usage reader, not another tool");
+    assert_eq!(usage, json!({"usage":{},"at_limit":{}}));
     let (error, words) = call("answer_question", json!({"conversation_id":"miss_missing","choice":1}));
     assert!(error);
     assert_eq!(words, "That conversation could not be read from the local ledger. Use an id returned by this server.");
