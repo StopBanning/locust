@@ -1,6 +1,6 @@
 //! one-fact-one-surface.test.ts, "one missing cost, one sentence": the cases whose behaviour is built. Where Rust words a
 //! thing differently from Electron, the ledger says so (a missing cost in a benchmark cell is an em dash here, "not
-//! reported" there; the inspector's dollars are `$0.4200` here, `$0.42` there).
+//! reported" there).
 
 use crate::benchmark::{RunCost, cost_cell};
 use crate::inspector::cost_label_and_line;
@@ -32,4 +32,16 @@ fn a_model_whose_own_id_says_it_is_free_reads_free_and_a_reported_number_still_w
 #[test]
 fn a_reported_cost_reads_as_dollars_in_a_benchmark_cell() {
     assert_eq!(cost_cell(Some(&usd(0.42)), "account-default"), "$0.42");
+}
+
+
+// case: still prefers the runtime own unit when there is one
+// Electron: apps/desktop/src/renderer/src/one-fact-one-surface.test.ts:52–54.
+#[test]
+fn still_prefers_the_runtime_own_unit_when_there_is_one() {
+    let reported = serde_json::json!({
+        "type": "run.completed",
+        "payload": {"usage": {"costUsd": 0.42, "inputTokens": 120, "outputTokens": 38}}
+    });
+    assert_eq!(cost_label_and_line(&[reported], false), ("Cost", "$0.42".to_owned()));
 }

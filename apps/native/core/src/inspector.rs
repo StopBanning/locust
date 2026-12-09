@@ -402,8 +402,11 @@ pub fn cost_label_and_line(events: &[Value], running: bool) -> (&'static str, St
             }
         }
     }
-    if let Some(cost) = usd {
-        return ("Cost", format!("${cost:.4}"));
+    if let Some(usd) = usd {
+        let cost = crate::benchmark::RunCost { usd: Some(usd), ..Default::default() };
+        if let Some(line) = crate::benchmark::cost_line(Some(&cost)) {
+            return ("Cost", line);
+        }
     }
     if input_tokens > 0 || output_tokens > 0 {
         return (
