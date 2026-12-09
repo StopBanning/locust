@@ -205,7 +205,7 @@ fn mic(s: &mut State, tx: &mut Tx) {
                 let result = if settings.mode != Mode::OpenAi {
                     Err(voice_typing::local_only(platform))
                 } else if !settings.has_key {
-                    Err("Add your OpenAI API key under Voice typing in Settings.".into())
+                    Err("Add your OpenAI API key in Settings > General. Your message is unchanged.".into())
                 } else if !settings.openai_consent {
                     Ok(CaptureOpening::AskConsent)
                 } else {
@@ -695,6 +695,8 @@ pub(super) fn notices(s: &State, p: &Palette) -> Vec<El> {
         notices.push(
             text(note.clone())
                 .key("voice-note")
+                .role("status")
+                .live_region(rune::LiveRegion::Polite)
                 .font(type_::LABEL)
                 .color(p.muted)
                 .wrap(),

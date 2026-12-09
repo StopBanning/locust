@@ -509,3 +509,33 @@ fn live_state_wires_real_transcription_transport() {
 
 #[path = "composer_voice_controls_tests.rs"]
 mod composer_voice_controls_tests;
+
+// case: VoiceButton.tsx:118–120 refuses a missing OpenAI key without changing the message
+#[test]
+fn missing_voice_key_says_where_to_add_it_and_leaves_the_draft_alone() {
+    let (mut s, _profile, activity) = state("darwin", false, false);
+    s.draft = rune::TextEdit::new("My draft");
+    s.voice.transcriber = Some(words(200));
+    let mut rt = window(s);
+    click(&mut rt, "voice-typing");
+    pump(&mut rt, "the missing-key refusal", |s| s.voice.note.is_some());
+    let note = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("voice-note")).unwrap();
+    assert_eq!(note.text.as_deref(), Some("Add your OpenAI API key in Settings > General. Your message is unchanged."));
+    assert_eq!(rt.state.draft.text, "My draft");
+    assert_eq!(activity.opened.load(Ordering::Relaxed), 0);
+}
+
+// case: VoiceButton.tsx:157–159 announces the refusal in a status region
+#[test]
+fn voice_refusal_is_a_polite_status_in_the_drawn_composer() {
+    let mut s = State::default();
+    s.voice.platform = Some("darwin");
+    s.voice.note = Some("Your message is unchanged.".into());
+    let mut rt = window(s);
+    let note = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("voice-note")).unwrap();
+    assert_eq!(note.role, "status");
+    let tree = rt.accessibility_json();
+    let node = a11y(&tree, "voice-note").expect("the refusal is in the accessibility tree");
+    assert!(node["states"].as_array().is_some_and(|states| states.iter().any(|state| state == "live-polite")));
+}
+
