@@ -125,6 +125,40 @@ pub(super) fn messages_for_mission(s: &State, mission_id: &str) -> Vec<PeerMsgVi
     out
 }
 
+// PeerThread.tsx:130–134 and teammateWork.ts:95–116: wait a full minute
+// before adding the age to a one-message exchange.
+fn waited_label(at: &str, now: i64) -> Option<String> {
+    let age = now - chrono::DateTime::parse_from_rfc3339(at).ok()?.timestamp();
+    for (unit, name) in [(604_800, "week"), (86_400, "day"), (3_600, "hour"), (60, "minute")] {
+        if age >= unit {
+            let count = age / unit;
+            return Some(format!("sent {count} {name}{} ago", if count == 1 { "" } else { "s" }));
+        }
+    }
+    None
+}
+
+fn peer_hue<'a>(s: &'a State, id: &str) -> &'a str {
+    s.looks.get(id).filter(|_| s.teammates.iter().any(|t| t.id == id))
+        .map_or("clay", |look| look.hue.as_str())
+}
+
+fn peer_ink(l: &crate::look::controls::Look, hue: &str) -> Color {
+    l.c(match hue {
+        "lime" => "hue-lime",
+        "blue" => "blue-text",
+        "violet" => "violet-text",
+        _ => "clay-text",
+    })
+}
+
+fn peer_face(s: &State, id: &str, name: &str, size: f32, l: &crate::look::controls::Look) -> El {
+    let fallback = locust_core::native::FaceLook { hue: "clay".into(), ..Default::default() };
+    let look = s.looks.get(id).filter(|_| s.teammates.iter().any(|t| t.id == id)).unwrap_or(&fallback);
+    crate::look::faces::face(s.image_cache.as_deref(), id, name, Some(look), size,
+        s.settings_panel.settings.terminal_faces, l)
+}
+
 pub(super) fn cards_for_mission(
     s: &State,
     self_teammate_id: &str,
@@ -132,6 +166,10 @@ pub(super) fn cards_for_mission(
     msgs: &[PeerMsgView],
     p: &Palette,
 ) -> Vec<El> {
+    cards_for_mission_at(s, self_teammate_id, mission_id, msgs, p, clock_seconds())
+}
+
+fn cards_for_mission_at(s: &State, self_teammate_id: &str, mission_id: &str, msgs: &[PeerMsgView], p: &Palette, now: i64) -> Vec<El> {
     if msgs.is_empty() {
         return Vec::new();
     }
@@ -164,35 +202,46 @@ pub(super) fn cards_for_mission(
         let count = group.len();
         let noun = if count == 1 { "message" } else { "messages" };
         let header_label = if !same_sender {
-            format!("{count} {noun} with {peer_name}")
+            format!("{count} {noun} with")
         } else if first_from == self_teammate_id {
-            format!("{count} {noun} to {peer_name}")
+            format!("{count} {noun} to")
         } else {
-            format!("{count} {noun} from {peer_name}")
+            format!("{count} {noun} from")
         };
         let snippet = if open { None } else {locust_core::peer_thread::snippet(group.first().and_then(|m| m.text.as_deref()), 72)};
 
         let tk = toggle_key.clone();
+        let tk_by_key = tk.clone();
+        let toggle = move |s: &mut State, key: &str| {
+            let current = s.peer_thread_open.get(key).copied()
+                .unwrap_or_else(|| locust_core::peer_thread::exchange_starts_open(count));
+            s.peer_thread_open.insert(key.to_owned(), !current);
+        };
         let mut toggle_row = row()
             .key(format!("peer-toggle-{toggle_key}"))
             .w_full()
             .center_y()
             .gap(8.0)
             .role("button")
+            .focusable(true)
+            .expanded(open)
             .hover(l.c("hover-surface"))
-            .on_press(move |s: &mut State| {
-                let current = s
-                    .peer_thread_open
-                    .get(&tk)
-                    .copied()
-                    .unwrap_or_else(|| locust_core::peer_thread::exchange_starts_open(count));
-                s.peer_thread_open.insert(tk.clone(), !current);
+            .on_key(move |s: &mut State, event, tx| {
+                if event.key != Key::Enter || event.mods != rune::Mods::default() { return false; }
+                if !tx.key_repeat() { toggle(s, &tk_by_key); }
+                true
             })
+            .on_press(move |s: &mut State| toggle(s, &tk))
             .child(
-                text(header_label)
-                    .font(l.ty.label)
-                    .color(l.c("text-primary")),
-            );
+                text(header_label).key("peer-direction")
+                    .font(l.ty.label).color(l.c("text-primary")),
+            )
+            .child(peer_face(s, &peer_id, &peer_name, 20.0, &l).key("peer-header-face")) // botSizes.ts:39
+            .child(text(peer_name.clone()).key("peer-header-name").font(l.ty.label)
+                .color(peer_ink(&l, peer_hue(s, &peer_id))));
+        if let Some(age) = (count == 1).then(|| waited_label(&group[0].posted_at, now)).flatten() {
+            toggle_row = toggle_row.child(text(age).key("peer-age").font(l.ty.label.mono()).color(l.c("text-muted")));
+        }
         if let Some(snip) = snippet
             && !snip.is_empty()
         {
@@ -209,7 +258,7 @@ pub(super) fn cards_for_mission(
         let sender_mission = group
             .iter()
             .rev()
-            .find(|m| m.direction == "received")
+            .find(|m| m.direction == "received" && m.from_mission.is_some())
             .and_then(|m| m.from_mission.clone());
         if let Some(origin_mission) = sender_mission {
             header_bar = header_bar.child(
@@ -220,6 +269,7 @@ pub(super) fn cards_for_mission(
                     false,
                 )
                 .key(format!("peer-open-sender-{mission_id}-{peer_id}"))
+                .label(format!("Open {peer_name}'s conversation"))
                 .on_press_tx(move |s: &mut State, tx| {
                     open_mission_by_id(s, origin_mission.clone(), tx);
                 }),
@@ -240,15 +290,9 @@ pub(super) fn cards_for_mission(
             for msg in group {
                 let mut msg_col = col().w_full().gap(2.0);
                 if !same_sender {
-                    let who_line = if msg.posted_at.is_empty() {
-                        format!("{} sent", msg.from_name)
-                    } else {
-                        format!("{} sent · {}", msg.from_name, when(&msg.posted_at, clock_seconds()))
-                    };
                     msg_col = msg_col.child(
-                        text(who_line)
-                            .font(l.ty.label)
-                            .color(l.c("text-muted")),
+                        text(format!("{} sent", msg.from_name)).key("peer-author")
+                            .font(l.ty.label).color(peer_ink(&l, peer_hue(s, &msg.from_id))),
                     );
                 }
                 let body = msg
@@ -263,6 +307,8 @@ pub(super) fn cards_for_mission(
                             .w_full()
                             .wrap()
                             .role("button")
+                            .focusable(true)
+                            .help("Open the conversation this message reached")
                             .hover(l.c("hover-surface"))
                             .on_press_tx(move |s: &mut State, tx| {
                                 open_mission_by_id(s, target_mission.clone(), tx);
@@ -278,7 +324,9 @@ pub(super) fn cards_for_mission(
                             .selectable(true),
                     );
                 }
-                card = card.child(msg_col);
+                card = card.child(row().key(format!("peer-message-{}", msg.message_id)).items_start().gap(10.0)
+                    .child(peer_face(s, &msg.from_id, &msg.from_name, 26.0, &l).key("peer-message-face")) // botSizes.ts:37
+                    .child(msg_col.grow(1.0).min_w(0.0)));
             }
         }
         out.push(card);
