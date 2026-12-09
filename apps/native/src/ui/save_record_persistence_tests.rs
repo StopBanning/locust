@@ -232,3 +232,70 @@ fn save_record_reports_the_torn_tail_but_keeps_the_readable_card() {
     assert!(report.contains("> The card asked: Run a command\n> npm test"));
     assert_eq!(fs::read(&ledger).unwrap(), before);
 }
+
+fn export_a11y<'a>(tree: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+    if tree["key"] == key {
+        return Some(tree);
+    }
+    tree["children"].as_array()?.iter().find_map(|child| export_a11y(child, key))
+}
+
+// case: SaveRecordDialog.tsx:35–46,73–75 — the pending chooser disables the same named save button.
+#[test]
+fn save_record_pending_chooser_keeps_the_name_and_disables_save() {
+    let fixture = Fixture::new();
+    recorded_turn(&fixture.store);
+    let _hooks = native::hooks::install(fixture.store.clone(), None);
+    let mut rt = window(&fixture.store);
+    for pending in [false, true] {
+        let tree = rt.accessibility_json();
+        let save = export_a11y(&tree, "save-record-submit").expect("Save is still shown");
+        assert_eq!(save["name"], "Save the record…");
+        let disabled = save["states"].as_array().is_some_and(|states| states.iter().any(|state| state == "disabled"));
+        assert_eq!(disabled, pending, "only the pending chooser holds Save");
+        assert_eq!(rt.file_dialog().is_some(), pending);
+        if pending {
+            rt.resolve_file_dialog(None).unwrap();
+            settle(&mut rt);
+            assert!(rt.state.save_record.said.is_none(), "cancellation does not say it wrote a file");
+        } else {
+            press(&mut rt, "save-record-submit");
+        }
+    }
+    let tree = rt.accessibility_json();
+    let save = export_a11y(&tree, "save-record-submit").expect("cancelling leaves the button");
+    assert_eq!(save["name"], "Save the record…");
+    assert!(!save["states"].as_array().is_some_and(|states| states.iter().any(|state| state == "disabled")));
+    assert_eq!(fs::read_dir(fixture.dir.join("chosen")).unwrap().count(), 0);
+}
+
+// case: SaveRecordDialog.tsx:63–66; shell.css:23497–23500 — each receipt is a polite status in secondary ink.
+#[test]
+fn save_record_announces_success_and_failure_as_the_same_secondary_status() {
+    let fixture = Fixture::new();
+    recorded_turn(&fixture.store);
+    let _hooks = native::hooks::install(fixture.store.clone(), None);
+    let mut rt = window(&fixture.store);
+    let target = fixture.dir.join("chosen/receipt.md");
+    save(&mut rt, &target);
+    let saved = format!("Saved to {}.", target.canonicalize().unwrap().display());
+    for expected in [saved.as_str(), "The record could not be saved. Nothing was written."] {
+        let tree = rt.accessibility_json();
+        let status = export_a11y(&tree, "save-record-status").expect("the exact receipt appears in the accessibility tree");
+        assert_eq!(status["role"], "status");
+        assert_eq!(status["name"], expected);
+        assert!(status["states"].as_array().is_some_and(|states| states.iter().any(|state| state == "live-polite")));
+        let receipt = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("save-record-status")).unwrap();
+        assert_eq!(receipt.text.as_deref(), Some(expected));
+        assert_eq!(receipt.text_color.unwrap().hex(), Look::new(true).c("text-secondary").hex());
+
+        if expected == saved.as_str() {
+            // Selecting a new file in a missing directory produces the native writer's refusal.
+            press(&mut rt, "save-record-submit");
+            assert!(rt.file_dialog().is_some());
+            rt.resolve_file_dialog(Some(fixture.dir.join("missing/failure.md"))).unwrap();
+            settle(&mut rt);
+        }
+    }
+    assert!(!fixture.dir.join("missing/failure.md").exists());
+}
