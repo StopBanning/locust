@@ -53,7 +53,12 @@ fn says_the_teammate_sent_it_rather_than_naming_them_and_stopping() {
     let rt = drawn();
     let words = texts(&rt);
     assert!(words.iter().any(|w| w == "Yurt sent"), "got {words:?}");
-    assert!(!words.iter().any(|w| w == "Yurt"), "never the bare name over a message");
+    // PeerThread.tsx:161–165,190–212: the header carries the bare peer name,
+    // but a message author still says "sent".
+    assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("peer-author") && e.text.as_deref() == Some("Yurt")),
+        "never the bare name over a message");
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("peer-header-name") && e.text.as_deref() == Some("Yurt")),
+        "the header names the peer alongside their face");
 }
 
 #[test]
