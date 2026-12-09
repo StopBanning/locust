@@ -102,7 +102,8 @@ fn shows_the_words_only_while_the_menu_is_open_and_lets_a_press_through_only_the
     }
     let open = drawn(true, false);
     let (_, a) = find(&open, "plus-attach").unwrap();
-    assert_eq!(a.role, "menuitem", "open, a droplet takes a press");
+    // PlusMenu.tsx:186–195 uses a native button without a menuitem role override.
+    assert_eq!(a.role, "button", "open, a droplet takes a press");
     let (_, plus) = find(&open, "plus").unwrap();
     assert_eq!(plus.label.as_deref(), Some("Close the menu"), "open, the + is the menu's close");
 }
