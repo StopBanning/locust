@@ -82,8 +82,8 @@ fn the_teammate_form_says_the_summary_and_the_setup_card_names_the_mode_as_a_con
         folder: None,
     });
     crate::setup_card::open_for_teammate(&mut s, "tm_codec");
-    assert_eq!(
-        s.setup_card.as_ref().map(|c| c.model_line.as_str()),
-        Some("Codex CLI / synthetic-model · Approve each action")
-    );
+    // App.tsx:11617–11620 and routeName.ts:248–259,273–284 name even an unlisted model, rather than expose its id.
+    let mut rt = Runtime::new(s, |s, _| crate::setup_card::view(s, &Palette::new(true)).unwrap(), (1200.0, 1000.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert_eq!(text_in(&rt, "setup-model"), "Model Codex CLI / Synthetic Model · Approve each action");
 }
