@@ -9,7 +9,8 @@ use crate::conversation_board::{
     ConversationBoardKey, DENY, REVIEW, WAITING_ON_YOU, WANTS_TO_RUN, WORKING,
 };
 use crate::folders::{self, CHOOSE_FOLDER, FOLDER_LEDE, MADE_FOLDER, NO_FOLDER_CHOSEN};
-use crate::named_folder::{self, NamedFolderContext, RealFiles};
+#[cfg(test)]
+use locust_core::named_folder::{self, NamedFolderContext, RealFiles};
 use crate::starters::{
     self, COMPARE, COMPARE_MODELS, COVER_CLAIM, NEW_TEAMMATE,
     START_A_CONVERSATION, START_FROM_ISSUE, START_WITH_A_TEAM, TEAM_FROM_IMAGE, TEAM_TEMPLATES,
@@ -51,6 +52,10 @@ pub(super) struct Panel {
     pub fit: HomeMeasure,
     /// Show all, pressed on the folded accounts line: the whole list stays open (FirstLaunch.tsx `agentsOpen`).
     pub agents_open: bool,
+    /// StarterList shows the brief only in its single-column window mode (shell.css:6554–6561).
+    pub(super) starter_single_column: std::cell::Cell<bool>,
+    hovered_agent_mark: Option<String>,
+    focused_agent_mark: Option<String>,
     /// The cover's sleeping Hopper wakefulness (HomeCover.tsx `hopperWakes`).
     pub cover_sleeper: locust_core::home_cover::Wakefulness,
     cover_sleeper_box: Option<locust_core::home_cover::CoverBox>,
@@ -75,6 +80,10 @@ pub(super) struct Panel {
     pub others_open: bool,
     /// The team card under the pointer (`.lc-hometeam__card:hover`), whose way-in chevron slides in.
     pub hovered_card: Option<String>,
+    template_job: Option<(&'static str, std::path::PathBuf, Latest<TemplateReceipt>)>,
+    template_problem: Option<String>,
+    #[cfg(test)]
+    template_test_save: Option<std::sync::Arc<TemplateSave>>,
 }
 
 /// The sleeper's three z's as drawn: each one's opacity and offset in points, on live values the poll sets from the
@@ -466,60 +475,42 @@ fn mark_away_seen(s: &mut State) {
     s.home.away = None;
 }
 
-/// App.tsx `onCompareStarter`: comparison on, the work (each model in its own copy) or the answers as the starter asks,
-/// two models already chosen where there are two to offer, and the words in the box -- Send is the next press.
+/// App.tsx:10104–10107. Open the picker for the person's own comparison without filling the box.
+fn compare_own_words(s: &mut State) {
+    if !home_starters_shown(s) { return; }
+    s.compare.composer_mode = crate::compare_view::CompareComposerMode::Compare;
+    s.compare.model_menu = Some(0);
+}
+
+/// App.tsx:10118–10129. Stage the words and picks on Home; nothing sends here.
 fn compare_starter(s: &mut State, prompt: &str, changes: bool) {
-    use crate::compare_view::CompareComposerMode;
-    s.compare.composer_mode = CompareComposerMode::Compare;
+    if !home_starters_shown(s) { return; }
+    s.compare.composer_mode = crate::compare_view::CompareComposerMode::Compare;
     s.compare.changes = changes;
     crate::compare_view::ensure_default_picks(s);
-    if s.compare.picks.len() < 2 {
+    if s.compare.picks.len() < locust_core::compare::MIN_COMPARE_SLOTS {
         s.compare.model_menu = Some(0);
     }
-    s.draft = TextEdit::new(prompt);
-    if crate::pages::is(s, crate::pages::Page::Home) {
-        crate::pages::show(s, crate::pages::Page::Conversation);
-    }
+    s.draft.replace_text(prompt.to_owned());
 }
 
 fn apply_starter(s: &mut State, starter_id: &str, prompt: &str, mode: Option<&str>, tx: &mut Tx) {
-    // A starter is one teammate's work, not a comparison (App.tsx `setCompareOn(false)`).
+    if !home_starters_shown(s) { return; }
+    // App.tsx:10108–10116: select through the full teammate route before filling that box.
     s.compare.composer_mode = crate::compare_view::CompareComposerMode::Direct;
-    let team: Vec<(String, String)> = s
-        .teammates
-        .iter()
-        .map(|t| (t.id.clone(), t.role.clone()))
-        .collect();
-    if let Some(teammate_id) = starters::teammate_for_starter(starter_id, &team)
-        && let Some(idx) = s.teammates.iter().position(|t| t.id == teammate_id)
-    {
-        s.selected = idx;
+    let team = s.teammates.iter().map(|t| (t.id.clone(), t.role.clone())).collect::<Vec<_>>();
+    if let Some(id) = starters::teammate_for_starter(starter_id, &team) {
+        crate::select_teammate(s, &id, tx);
     }
-    let prompt = if s.home.folder_invented {
-        let held: Vec<&str> = s
-            .teammates
-            .get(s.selected)
-            .map(|_| Vec::new())
-            .unwrap_or_default();
-        if let Some(fresh) = starters::fresh_starters_for(&held) {
-            fresh.first().copied().unwrap_or(prompt)
-        } else {
-            prompt
-        }
-    } else {
-        prompt
-    };
-    maybe_switch_named_folder(s, prompt, tx);
     if let Some(mode) = mode {
-        s.composer_mode = Some(mode.into());
+        crate::pick_composer_mode(s, mode.to_owned());
     }
-    s.draft = TextEdit::new(prompt);
-    if crate::pages::is(s, crate::pages::Page::Home) {
-        crate::pages::show(s, crate::pages::Page::Conversation);
-    }
+    s.draft.replace_text(prompt.to_owned());
 }
 
-/// When the composer sends from Home, switch to a project the message names.
+/// Retain the legacy folder-recognition probe for its existing regression test.
+/// Starting from an Electron starter now only stages the prompt and its route.
+#[cfg(test)]
 pub(super) fn maybe_switch_named_folder(s: &mut State, text: &str, tx: &mut Tx) {
     let Some(store) = s.data.clone() else {
         return;
@@ -563,15 +554,39 @@ pub(super) fn maybe_switch_named_folder(s: &mut State, text: &str, tx: &mut Tx) 
     let _ = named_folder::repository_of(&current_path, &files);
 }
 
-fn apply_template(s: &mut State, template_id: &str) {
-    let Some(template) = starters::template_by_id(template_id) else {
-        return;
-    };
-    let Some(store) = s.data.clone() else {
-        s.status = "No native data folder for the starter team.".into();
-        s.status_tone = StatusTone::Amber;
-        return;
-    };
+/// FirstLaunch.tsx:309,430–432: don't offer a new team until discovery and the empty roster are known.
+fn templates_reachable(s: &State) -> bool {
+    s.settings_panel.agents.is_some()
+        && s.teammates.is_empty()
+        && !s.org.teammates_org_unreadable
+}
+
+type TemplateSave = dyn Fn(&store::Store, serde_json::Value) -> Result<(), String> + Send + Sync;
+struct TemplateReceipt {
+    roster: Option<(Vec<Teammate>, serde_json::Value)>,
+    problem: Option<String>,
+}
+
+fn template_avatar(id: &str, mate: &starters::TemplateTeammate) -> locust_core::bot_spec::AvatarSpec {
+    use locust_core::bot_spec::{BotFace, BotSpec, seed_avatar};
+    let mut avatar = seed_avatar(&format!("template_{id}_{}", mate.name));
+    avatar.bot = Some(BotSpec {
+        shape: mate.bot.0.into(),
+        face: BotFace::from_str(mate.bot.1).unwrap_or(BotFace::Eyes),
+        screen: None,
+    });
+    avatar
+}
+
+/// App.tsx:6643–6676: make ordinary teammates in order; there is no rollback or retry on a refusal.
+fn make_template(store: &store::Store, template: &starters::TeamTemplate, save: &TemplateSave) -> TemplateReceipt {
+    let parse = |raw: serde_json::Value| native::parse_roster(&raw.to_string()).map(|team| (team, raw));
+    match people::team(store).and_then(parse) {
+        Ok((team, raw)) if !team.is_empty() => return TemplateReceipt { roster: Some((team, raw)), problem: None },
+        Ok(_) => {}
+        Err(why) => return TemplateReceipt { roster: None, problem: Some(why) },
+    }
+    let mut problem = None;
     for mate in template.teammates {
         let mut entry = serde_json::json!({
             "name": mate.name,
@@ -579,20 +594,149 @@ fn apply_template(s: &mut State, template_id: &str) {
             "instructions": "",
             "hue": mate.hue,
             "starters": mate.starters,
+            "avatar": locust_core::look_picker::avatar_json(&template_avatar(template.template_id, mate)),
         });
         if let Some(title) = mate.role_title {
             entry["roleTitle"] = serde_json::json!(title);
         }
-        if let Err(e) = people::save_teammate(&store, entry) {
-            s.status = e;
-            s.status_tone = StatusTone::Amber;
-            return;
+        if let Err(why) = save(store, entry) {
+            problem = Some(why);
+            break;
         }
     }
-    s.home.first_launch_done = true;
-    s.status = format!("Added the {} team.", template.title);
-    s.status_tone = StatusTone::Green;
-    s.team = Latest::default();
+    let roster = match people::team(store).and_then(parse) {
+        Ok(roster) => Some(roster),
+        Err(why) => {
+            if problem.is_none() { problem = Some(why); }
+            None
+        }
+    };
+    TemplateReceipt { roster, problem }
+}
+
+fn apply_template(s: &mut State, template_id: &str) {
+    // A press painted just before another press, discovery change or roster refresh has to ask again.
+    if !crate::pages::is(s, crate::pages::Page::Home) || !templates_reachable(s) || s.home.template_job.is_some() {
+        return;
+    }
+    let Some(template) = starters::template_by_id(template_id) else { return };
+    s.home.template_problem = None;
+    let Some(store) = s.data.clone() else {
+        s.home.template_problem = Some("That team could not be made here.".into());
+        return;
+    };
+    let root = store.root().to_path_buf();
+    let job = s.team.sibling();
+    #[cfg(test)]
+    let test_save = s.home.template_test_save.clone();
+    job.request(store, move |store| {
+        #[cfg(test)]
+        if let Some(save) = test_save { return make_template(&store, template, save.as_ref()); }
+        make_template(&store, template, &people::save_teammate)
+    });
+    s.home.template_job = Some((template.template_id, root, job));
+}
+
+pub(super) fn poll_templates(s: &mut State) -> bool {
+    let Some((_, root, job)) = s.home.template_job.as_ref() else { return false };
+    let Some(receipt) = job.take() else { return false };
+    let same_store = s.data.as_ref().is_some_and(|store| store.root() == root.as_path());
+    s.home.template_job = None;
+    if same_store {
+        s.home.template_problem = receipt.problem;
+        if let Some((team, raw)) = receipt.roster {
+            if !team.is_empty() {
+                let status = (s.status.clone(), s.status_tone);
+                s.home.first_launch_done = true;
+                s.engine = Some(Kind::Native);
+                crate::apply_team_loaded(s, team, raw);
+                (s.status, s.status_tone) = status;
+            }
+        }
+    }
+    true
+}
+
+/// TeamTemplates.tsx:40–101: the three choices share a section, and each whole card is one button.
+fn team_templates(s: &State, l: &crate::look::controls::Look, p: &Palette) -> El {
+    let make = s.home.template_job.as_ref().map(|(id, _, _)| *id);
+    let boxed = || row().gap(l.t.px("space-2")).center_y().px(l.t.px("space-3"))
+        .h(26.0).radius(l.t.px("radius-control")).border(1.0, l.c("border-card"))
+        .hover(l.c("hover-surface")).focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring")).role("button");
+    let header = row().key("home-templates-top").w_full().gap(l.t.px("space-3")).center_y()
+        .child(text(START_WITH_A_TEAM.to_owned()).font(type_::TITLE).color(p.text).grow(1.0))
+        .child(boxed().key("home-team-from-image").label(TEAM_FROM_IMAGE)
+            .child(text(TEAM_FROM_IMAGE.to_owned()).font(type_::LABEL).color(p.text))
+            .on_press_tx(|s: &mut State, tx: &mut Tx| {
+                if crate::pages::is(s, crate::pages::Page::Home) && templates_reachable(s) {
+                    crate::people_panel::import_team_from_image(tx);
+                }
+            }))
+        .child(boxed().key("home-templates-new-teammate").label(NEW_TEAMMATE)
+            // TeamTemplates.tsx:48–50: the PLUS glyph is not part of the button's name.
+            .child(crate::look::controls::glyph(l, &crate::look::icons::PLUS, 13.0, Some(p.text))
+                .key("home-templates-new-plus").a11y_hidden())
+            .child(text(NEW_TEAMMATE.to_owned()).font(type_::LABEL).color(p.text))
+            .on_press(|s: &mut State| {
+                if crate::pages::is(s, crate::pages::Page::Home) && templates_reachable(s) {
+                    crate::people_panel::open_home_new(s);
+                }
+            }));
+    let choices = row().w_full().gap(l.t.px("space-3")).children(TEAM_TEMPLATES.iter().map(|template| {
+        use crate::look::faces::{BotFaceOpts, bot_face_with_look};
+        use locust_core::bot_rig::{BotMotionLevel, FaceActivity};
+        let id = template.template_id;
+        let working = make == Some(id);
+        let disabled = make.is_some();
+        let names = || template.teammates.iter().map(|mate| mate.name);
+        let activity = if working { FaceActivity::Working } else { FaceActivity::Idle };
+        let faces = row().key(format!("home-template-faces-{id}")).gap(l.t.px("space-3")).center_y()
+            .a11y_hidden().children(template.teammates.iter().map(|mate| {
+                let avatar = template_avatar(id, mate);
+                let look = native::FaceLook {
+                    hue: mate.hue.to_owned(),
+                    parts: Some([avatar.headwear, avatar.accessory, avatar.mouth]),
+                    bot: Some((mate.bot.0.to_owned(), mate.bot.1.to_owned())),
+                    ..Default::default()
+                };
+                let face_key = format!("home-template-{id}-{}", mate.name);
+                bot_face_with_look(s, &face_key, &face_key, mate.name, Some(&look), 30.0,
+                    BotFaceOpts { activity, motion: BotMotionLevel::Subtle, ..Default::default() }, l)
+            }));
+        let title = text(if working { "Adding the team…" } else { template.title })
+            .key(format!("home-template-title-{id}"))
+            .font(type_::TEAMMATE_NAME).color(l.c("text-name")).wrap();
+        let title = if working { title.live_region(rune::LiveRegion::Polite) } else { title };
+        let card = col().grow(1.0).min_w(0.0).gap(l.t.px("space-4")).padding(l.t.px("space-5"))
+            .radius(l.t.px("radius-card")).fill(l.c("bg-raised")).border(1.0, l.c("border-card"))
+            .key(format!("home-template-{id}")).role("button")
+            .label(format!("Start with the {} team: {}", template.title, names().collect::<Vec<_>>().join(", ")))
+            .focusable(!disabled).disabled(disabled)
+            .child(faces)
+            .child(col().gap(l.t.px("space-2")).child(title)
+                .child(text(template.line.to_owned()).font(type_::LABEL).color(l.c("text-secondary")).wrap())
+                .child(text(names().collect::<Vec<_>>().join(" · ")).key(format!("home-template-names-{id}"))
+                    .font(type_::LABEL).color(l.c("text-muted")).wrap()));
+        if disabled {
+            // shell.css:7443–7444: keep the working card undimmed; the other two cannot be used.
+            if working { card } else { card.opacity(0.55) }
+        } else {
+            card.hover(l.c("hover-surface")).hover_border(l.c("hover-border"))
+                .focus_ring(2.0, 2.0, l.c("lime-border-strong"))
+                .on_press(move |s: &mut State| apply_template(s, id))
+                .on_key(move |s: &mut State, event, tx| {
+                    if event.key != rune::Key::Enter || event.mods != rune::Mods::default() { return false; }
+                    if !tx.key_repeat() { apply_template(s, id); }
+                    true
+                })
+        }
+    }));
+    col().w_full().gap(l.t.px("space-3")).key("home-templates").role("region").label(START_WITH_A_TEAM)
+        .child(header).child(choices)
+        .children(s.home.template_problem.as_ref().map(|why|
+            text(why.clone()).key("home-templates-problem").role("alert")
+                .font(type_::LABEL).color(l.c("amber-text")).wrap()))
+        .child(text(TEMPLATES_NOTE.to_owned()).key("home-templates-note").font(type_::LABEL).color(p.muted).wrap())
 }
 
 /// The icon StarterList.tsx gives each starter.
@@ -1449,17 +1593,33 @@ pub(super) fn last_worked_at(s: &State, teammate: &str) -> Option<String> {
 /// how many are ready, their marks and Show all -- so a returning Home fits its team on one screen (FirstLaunch.tsx).
 fn home_agents(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
-    use locust_core::agents::{Integration, connected, integration_of};
-    let found = s.settings_panel.agents.as_deref().unwrap_or_default();
-    let shown: Vec<&locust_core::agents::Found> = found.iter().filter(|f| integration_of(&f.id) != Integration::Planned).collect();
-    let rows: Vec<locust_core::home_order::AgentRow> = shown.iter().map(|f| locust_core::home_order::AgentRow {
-        installed: f.installed, ready: connected(f), checking: f.checking && !s.settings_panel.agents_gave_up,
-    }).collect();
-    let folded = !s.agents_install_job.is_pending() && locust_core::home_order::agents_fold(&rows, s.teammates.len(), s.home.agents_open);
+    let shown = shown_home_agents(s);
+    let folded = home_agents_folded(s, &shown);
     let head = if folded { folded_home_accounts(s, &l, &shown) } else { crate::agents_section::home_section(s, p) };
     // FirstLaunch.tsx:657–696,701–864: usage belongs to the accounts block, not to the team.
     col().key("home-agents").w_full().gap(if s.home.fit.tight { 2.0 } else { l.t.px("space-2") })
         .child(head).children(crate::usage_line::line(s, &l))
+}
+
+fn shown_home_agents(s: &State) -> Vec<&locust_core::agents::Found> {
+    use locust_core::agents::{Integration, integration_of};
+    s.settings_panel.agents.as_deref().unwrap_or_default().iter()
+        .filter(|f| integration_of(&f.id) != Integration::Planned).collect()
+}
+
+fn home_agents_folded(s: &State, shown: &[&locust_core::agents::Found]) -> bool {
+    let rows = shown.iter().map(|f| locust_core::home_order::AgentRow {
+        installed: f.installed,
+        ready: locust_core::agents::connected(f),
+        checking: f.checking && !s.settings_panel.agents_gave_up,
+    }).collect::<Vec<_>>();
+    !s.agents_install_job.is_pending()
+        && locust_core::home_order::agents_fold(&rows, s.teammates.len(), s.home.agents_open)
+}
+
+fn home_starters_shown(s: &State) -> bool {
+    // FirstLaunch.tsx:646–652,871–873. The same decision folds accounts and mounts starters.
+    crate::pages::is(s, crate::pages::Page::Home) && home_agents_folded(s, &shown_home_agents(s))
 }
 
 fn folded_home_accounts(s: &State, l: &crate::look::controls::Look, shown: &[&locust_core::agents::Found]) -> El {
@@ -1484,12 +1644,25 @@ fn folded_home_accounts(s: &State, l: &crate::look::controls::Look, shown: &[&lo
     for f in ready {
         // AgentMark.tsx:43–49; shell.css:6791–6808. The glyph is 15 in a grid seat with 3px on each side.
         if let Some(mark) = crate::look::controls::agent_mark(l, &f.id, 15.0, l.c("text-secondary")) {
-            let version = f.version.as_deref().map(locust_core::agent_card::chip_version);
-            let said = format!("{}. {}", f.display_name, locust_core::agent_card::ready_state(version.as_deref()));
+            let key = format!("home-agents-mark-{}", f.id);
+            let over = f.id.clone();
+            let focus = f.id.clone();
+            let shown = s.home.hovered_agent_mark.as_deref()
+                .or(s.home.focused_agent_mark.as_deref()) == Some(f.id.as_str());
+            let (said, card) = crate::agent_card_ui::home_mark(s, l, f, &key, shown);
             marks = marks.child(el().padding(3.0).center().child(mark).role("img").label(said)
                 .focusable(true).focus_ring(1.5, 0.0, l.c("focus-edge")).radius(l.t.px("radius-control"))
                 .hover(l.c("hover-surface")).hover_motion(hover, hover)
-                .help(f.display_name.clone()).key(format!("home-agents-mark-{}", f.id)));
+                .on_hover_change(move |s: &mut State, inside, _| {
+                    if inside { s.home.hovered_agent_mark = Some(over.clone()); }
+                    else if s.home.hovered_agent_mark.as_ref() == Some(&over) { s.home.hovered_agent_mark = None; }
+                })
+                .on_focus_change(move |s: &mut State, within, _| {
+                    if within { s.home.focused_agent_mark = Some(focus.clone()); }
+                    else if s.home.focused_agent_mark.as_ref() == Some(&focus) { s.home.focused_agent_mark = None; }
+                })
+                .key(key))
+                .children(card);
         }
     }
     // shell.css:7029–7044. Show all changes both label ink and background as it eases.
@@ -1983,66 +2156,9 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
     if s.teammates.is_empty() && s.org.teammates_org_unreadable {
         // Show the reader's failure instead of asking the person to replace their team.
         body = body.child(home_roster_notice(&l));
-    } else if s.teammates.is_empty() {
-        // TeamTemplates.tsx: the heading, with Team from an image and New teammate beside it as the chips the team's
-        // own head carries.
-        body = body
-            .child(
-                row()
-                    .key("home-templates-top")
-                    .w_full()
-                    .gap(8.0)
-                    .center_y()
-                    .child(
-                        text(START_WITH_A_TEAM.to_owned())
-                            .font(type_::TITLE)
-                            .color(p.text)
-                            .grow(1.0),
-                    )
-                    .child(crate::look::controls::ghost_button(&l, TEAM_FROM_IMAGE).key("home-team-from-image").on_press_tx(|_s: &mut State, tx: &mut Tx| {
-                        crate::people_panel::import_team_from_image(tx);
-                    }))
-                    .child(crate::look::controls::ghost_button(&l, &format!("+  {NEW_TEAMMATE}")).key("home-templates-new-teammate").on_press(|s: &mut State| {
-                        crate::people_panel::open(s);
-                        if crate::pages::is(s, crate::pages::Page::Home) {
-                            crate::pages::show(s, crate::pages::Page::Conversation);
-                        }
-                    })),
-            );
-        for template in &TEAM_TEMPLATES {
-            let id = template.template_id;
-            let title = template.title;
-            let line = template.line;
-            body = body.child(
-                col()
-                    .w_full()
-                    .gap(4.0)
-                    .padding(10.0)
-                    .fill(p.field)
-                    .radius(crate::look::shape::HOME_PANEL_HOME_CORNER)
-                    .child(text(title.to_owned()).font(type_::BODY).color(p.text))
-                    .child(
-                        text(line.to_owned())
-                            .font(type_::LABEL)
-                            .color(p.muted)
-                            .wrap(),
-                    )
-                    // Who is on it, by name (TeamTemplates' route line).
-                    .child(
-                        text(template.teammates.iter().map(|mate| mate.name).collect::<Vec<_>>().join(" · "))
-                            .key(format!("home-template-names-{id}"))
-                            .font(type_::LABEL.mono())
-                            .color(p.secondary),
-                    )
-                    .child(
-                        primary("Add this team", p)
-                            .key(format!("home-template-{id}"))
-                            .on_press(move |s: &mut State| apply_template(s, id)),
-                    ),
-            );
-        }
-        body = body.child(text(TEMPLATES_NOTE.to_owned()).key("home-templates-note").font(type_::LABEL).color(p.muted).wrap());
-    } else {
+    } else if templates_reachable(s) {
+        body = body.child(team_templates(s, &l, p));
+    } else if !s.teammates.is_empty() {
         if let Some(scout) = crate::scout_cards::home_section(s, &l) {
             body = body.child(scout);
         }
@@ -2064,87 +2180,10 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
         }
     }
 
-    // Starters
-    let roles: Vec<&str> = s.teammates.iter().map(|t| t.role.as_str()).collect();
-    let starters = starters::starters_for_roles(&roles);
-    let mut links = row().gap(4.0);
-    if crate::issue_list::offered(s) {
-        links = links.child(
-            crate::look::controls::composer_chip(&l, None, START_FROM_ISSUE, false)
-                .key("home-start-from-issue")
-                .on_press(|s: &mut State| {
-                    if crate::pages::is(s, crate::pages::Page::Home) {
-                        crate::pages::show(s, crate::pages::Page::Conversation);
-                    }
-                    crate::issue_list::open_list(s);
-                }),
-        );
+    if home_starters_shown(s) {
+        let (head, list) = home_starters(s, &l);
+        body = body.child(head).child(list);
     }
-    let links = links.child(
-            crate::look::controls::composer_chip(
-                &l,
-                None,
-                COMPARE_MODELS,
-                false,
-            )
-            .child(crate::look::controls::glyph(&l, &crate::look::icons::CHEVRON_RIGHT, 12.0, Some(l.c("text-muted"))))
-            .on_press(|s: &mut State| {
-                s.status = format!("{COMPARE_MODELS} — runs in Locust for now");
-                s.status_tone = StatusTone::Muted;
-            }),
-        );
-    body = body
-        // StarterList.tsx:112-140: the head, then the list. "Pick one, or say what you need below." is the idle
-        // teammate's line (IdleTeammate.tsx:189), not Home's.
-        .child(section_head(&l, START_A_CONVERSATION, None, Some(links)));
-    // StarterList.tsx: two columns of rows, each its glyph and its words over a hairline.
-    let mut list = row().w_full().gap(0.0).flex_wrap();
-    for starter in starters {
-        let starter_id = starter.id.clone();
-        let prompt = starter.prompt.to_owned();
-        let mode = starter.mode.map(str::to_owned);
-        let (compare_prompt, compare_changes) = (prompt.clone(), starter.compare_changes);
-        // StarterList.tsx: the row starts it with the teammate whose work it is; a quiet Compare beside every row
-        // starts it as a comparison instead. Either only fills the box: nothing is sent until Send.
-        let item = row()
-            .w_frac(0.5)
-            .pr(24.0)
-            .child(
-                row()
-                    .w_full()
-                    .gap(12.0)
-                    .py(9.0)
-                    .px(4.0)
-                    .center_y()
-                    .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
-                    .hover(l.c("hover-surface"))
-                    .child(
-                        row()
-                            .grow(1.0)
-                            .gap(12.0)
-                            .center_y()
-                            .child(crate::look::controls::glyph(&l, starter_icon(starter.label), 15.0, Some(l.c("text-muted"))))
-                            .child(text(starter.label.to_owned()).font(rune::TextStyle::new(crate::look::type_::HOME_STARTER_LABEL_PX, 400.0)).color(l.c("text-primary")).grow(1.0))
-                            .role("button")
-                            .label(starter.label.to_owned())
-                            .on_press_tx(move |s: &mut State, tx| {
-                                apply_starter(s, &starter_id, &prompt, mode.as_deref(), tx);
-                            }),
-                    )
-                    .child(
-                        text(COMPARE.to_owned())
-                            .font(l.ty.mono)
-                            .color(l.c("text-muted"))
-                            .role("button")
-                            .label(format!("{COMPARE}: {}", starter.label))
-                            .key(format!("starter-compare-{}", starter.id))
-                            .on_press(move |s: &mut State| compare_starter(s, &compare_prompt, compare_changes)),
-                    ),
-            );
-        let item = item.key(format!("starter-{}", starter.id));
-        list = list.child(item);
-    }
-    body = body.child(list);
 
     // What in the column does not move with the cover: the sections' own height as drawn, less the gaps between them
     // and the cover's footprint as drawn. Measured from itself, so a cover that grows never shrinks the room it was
@@ -2196,6 +2235,67 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
 }
 
 /// Home's column, counting what it holds: the measure needs the number of its gaps (FirstLaunch.tsx `children.length`).
+fn home_starters(s: &State, l: &crate::look::controls::Look) -> (El, El) {
+    use crate::look::{controls, icons};
+    let single = s.home.starter_single_column.get();
+    let roles = s.teammates.iter().map(|t| t.role.as_str()).collect::<Vec<_>>();
+    let mut links = row().gap(4.0);
+    if crate::issue_list::offered(s) {
+        links = links.child(
+            controls::composer_chip(l, Some(controls::glyph(l, &icons::INBOX, 12.0, Some(l.c("text-muted")))), START_FROM_ISSUE, false)
+                .key("home-start-from-issue")
+                .help("An open GitHub issue in this folder, with its text and pictures. Choosing one fills the box; nothing is sent until you press Send.")
+                .on_press(|s: &mut State| { if home_starters_shown(s) { crate::issue_list::open_list(s); } }),
+        );
+    }
+    let links = links.child(
+        controls::composer_chip(l, None, COMPARE_MODELS, false)
+            .key("home-compare-models")
+            .help("Ask two or three models anything and see the answers side by side")
+            .child(controls::glyph(l, &icons::CHEVRON_RIGHT, 12.0, Some(l.c("text-muted"))))
+            .on_press(compare_own_words),
+    );
+    let head = section_head(l, START_A_CONVERSATION, None, Some(links)).key("home-starters-head");
+    let mut list = row().key("home-starters").w_full().gap(0.0).flex_wrap();
+    for starter in starters::starters_for_roles(&roles) {
+        let id = starter.id.clone();
+        let prompt = starter.prompt;
+        let mode = starter.mode;
+        let changes = starter.compare_changes;
+        let mode_help = match mode { Some("plan") => ", in Plan mode", Some(_) => ", in Ask mode", None => "" };
+        let help = format!("{}. Puts the words in the box for your teammate{mode_help}. Nothing is sent until you press Send.", starter.line);
+        let compare_help = if changes {
+            "Two models do this side by side, each in its own copy; you keep the one you like"
+        } else {
+            "Two models answer this side by side"
+        };
+        let start = row().grow(1.0).gap(12.0).center_y()
+            .child(controls::glyph(l, starter_icon(starter.label), 15.0, Some(l.c("text-muted"))))
+            .child(text(starter.label).font(rune::TextStyle::new(crate::look::type_::HOME_STARTER_LABEL_PX, 400.0))
+                .color(l.c("text-primary")).grow(1.0))
+            .children(single.then(|| text(starter.line).font(type_::LABEL).color(l.c("text-muted")).wrap()))
+            .role("button").label(starter.label).focusable(true).help(help)
+            .key(format!("home-start-button-{id}"))
+            .on_press_tx(move |s: &mut State, tx: &mut Tx| apply_starter(s, &id, prompt, mode, tx));
+        let compare = row().gap(l.t.px("space-2")).center_y()
+            .child(controls::glyph(l, &icons::COLUMNS, 13.0, Some(l.c("text-muted"))))
+            .child(text(COMPARE).font(l.ty.mono).color(l.c("text-muted")))
+            .role("button").label(format!("Compare models on: {}", starter.label))
+            .focusable(true).help(compare_help).key(format!("starter-compare-{}", starter.id))
+            .group_opacity(0.0, 1.0)
+            .on_press(move |s: &mut State| compare_starter(s, prompt, changes));
+        // StarterList.tsx:137–152; shell.css:25667–25677 reveals this sibling on hover or focus-within.
+        let hover = rune::Curve::tween(crate::look::motion::CONTROL_HOVER_SECONDS, rune::Easing::EASE);
+        list = list.child(row().w_frac(if single { 1.0 } else { 0.5 }).pr(24.0)
+            .key(format!("starter-{}", starter.id))
+            .child(row().w_full().gap(12.0).py(9.0).px(4.0).center_y()
+                .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
+                .hover(l.c("hover-surface")).hover_group_focus_within().hover_motion(hover, hover)
+                .child(start).child(compare)));
+    }
+    (head, list)
+}
+
 struct HomeColumn {
     el: El,
     count: usize,
@@ -3281,6 +3381,10 @@ mod page_starter_tests;
 mod home_starter_compares_tests;
 
 #[cfg(test)]
+#[path = "home_starters_job111_tests.rs"]
+mod home_starters_job111_tests;
+
+#[cfg(test)]
 mod home_issue_starter_tests {
     use super::*;
     use std::path::PathBuf;
@@ -3677,3 +3781,7 @@ mod first_launch_tests {
 #[cfg(test)]
 #[path = "away_board_job101_tests.rs"]
 mod away_board_job101_tests;
+
+#[cfg(test)]
+#[path = "home_team_templates_job111_tests.rs"]
+mod home_team_templates_job111_tests;

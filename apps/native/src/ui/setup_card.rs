@@ -48,63 +48,45 @@ fn project_dir(s: &State) -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from("."))
 }
 
-fn last_turn_events(s: &State, teammate_id: &str) -> Vec<Value> {
-    let Some(store) = &s.data else {
-        return Vec::new();
-    };
-    let Some(pane) = &s.ledger else {
-        return Vec::new();
-    };
-    let tip = &pane.snapshot.tip;
-    if tip.is_empty() {
-        return Vec::new();
-    }
-    let belongs = s
-        .teammates
-        .get(s.selected)
-        .is_some_and(|t| t.id == teammate_id);
-    if !belongs {
-        return Vec::new();
-    }
+fn last_turn_events(store: &Store, tip: Option<&str>) -> Vec<Value> {
+    let Some(tip) = tip else { return Vec::new() };
     let path = store.root().join("mission-ledger").join(format!("{tip}.jsonl"));
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
+    let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
     text.lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .collect()
 }
 
-fn active_group_brief(s: &State, store: &Store, teammate_id: &str) -> Option<(String, String)> {
+fn active_group_brief(store: &Store, tip: Option<&str>, listed_keys: Vec<String>) -> Option<(String, String)> {
     let listed = locust_core::groups::load_groups(store).ok()?;
-    let tip = s
-        .ledger
-        .as_ref()
-        .filter(|_| s.teammates.get(s.selected).is_some_and(|t| t.id == teammate_id))
-        .and_then(|pane| {
-            (!pane.snapshot.tip.is_empty())
-                .then_some(pane.snapshot.tip.as_str())
-                .or(pane.conversation.conversation_id.as_deref())
-        })
-        .or_else(|| {
-            s.conversations
-                .get(teammate_id)
-                .and_then(|c| c.conversation_id.as_deref())
-        });
     let mut keys = locust_core::groups::keys_before(store, tip);
-    if let Some(tip_id) = tip
-        && let Some(row) = crate::sidebar::recent_as_missions(s)
-            .into_iter()
-            .find(|m| conversation_list::conversation_keys(m).iter().any(|k| k == tip_id))
-    {
-        for k in conversation_list::conversation_keys(&row) {
-            if !keys.contains(&k) {
-                keys.push(k);
-            }
+    for key in listed_keys {
+        if !keys.contains(&key) {
+            keys.push(key);
         }
     }
     locust_core::groups::group_brief_for(&keys, &listed)
         .map(|g| (g.group_name, g.instructions))
+}
+
+pub(super) type SetupAnswer = (std::sync::Arc<()>, Result<TeammateSetup, String>);
+
+/// Only the opening that asked can display these facts (App.tsx:4933–4935).
+pub(super) fn poll(s: &mut State) -> bool {
+    let Some((opening, result)) = s.setup_card_job.take() else { return false };
+    let Some(card) = s.setup_card.as_mut() else { return false };
+    if !std::sync::Arc::ptr_eq(&card.opening, &opening) {
+        return false;
+    }
+    if !s.teammates.iter().any(|mate| mate.id == card.teammate_id) {
+        s.setup_card = None;
+        return true;
+    }
+    match result {
+        Ok(setup) => card.setup = Some(setup),
+        Err(problem) => card.problem = Some(problem),
+    }
+    true
 }
 
 pub(super) fn open_for_teammate(s: &mut State, teammate_id: &str) {
@@ -123,42 +105,33 @@ pub(super) fn open_for_teammate(s: &mut State, teammate_id: &str) {
     let model_line = format!("{runtime_display} / {model} · {mode_label}");
     let name = mate.name.clone();
 
-    let result = s
-        .data
-        .as_ref()
-        .ok_or_else(|| "This teammate’s setup could not be read. Nothing was changed.".to_owned())
-        .and_then(|store| {
-            let events = last_turn_events(s, teammate_id);
-            let group = active_group_brief(s, store, teammate_id);
-            read_teammate_setup_with_group(
-                store,
-                group,
-                &home_dir(),
-                &project_dir(s),
-                teammate_id,
-                &events,
-            )
-        });
+    // Capture only the facts already on the window. The host reads the ledger, groups and
+    // setup off-frame, after the dialog has its reachable reading state (App.tsx:4931–4935).
+    let pane = s.ledger.as_ref()
+        .filter(|_| s.teammates.get(s.selected).is_some_and(|t| t.id == teammate_id));
+    let event_tip = pane.map(|p| p.snapshot.tip.clone()).filter(|tip| !tip.is_empty());
+    let group_tip = event_tip.clone()
+        .or_else(|| pane.and_then(|p| p.conversation.conversation_id.clone()))
+        .or_else(|| s.conversations.get(teammate_id).and_then(|c| c.conversation_id.clone()));
+    let listed_keys = group_tip.as_ref()
+        .and_then(|tip| crate::sidebar::recent_as_missions(s).into_iter()
+            .find(|m| conversation_list::conversation_keys(m).iter().any(|key| key == tip)))
+        .map(|row| conversation_list::conversation_keys(&row)).unwrap_or_default();
+    let opening = std::sync::Arc::new(());
+    s.setup_card = Some(SetupCard {
+        opening: opening.clone(), teammate_id: teammate_id.to_owned(), name, runtime_display, model_line,
+        setup: None, problem: None,
+    });
 
-    s.setup_card = Some(match result {
-        Ok(setup) => SetupCard {
-            opening: std::sync::Arc::new(()),
-            teammate_id: teammate_id.to_owned(),
-            name,
-            runtime_display,
-            model_line,
-            setup: Some(setup),
-            problem: None,
-        },
-        Err(problem) => SetupCard {
-            opening: std::sync::Arc::new(()),
-            teammate_id: teammate_id.to_owned(),
-            name,
-            runtime_display,
-            model_line,
-            setup: None,
-            problem: Some(problem),
-        },
+    let input = (s.data.clone(), project_dir(s), teammate_id.to_owned(), event_tip, group_tip, listed_keys);
+    s.setup_card_job.request(input, move |(store, project, teammate_id, event_tip, group_tip, listed_keys)| {
+        let result = store.ok_or_else(|| "This teammate’s setup could not be read. Nothing was changed.".to_owned())
+            .and_then(|store| {
+                let events = last_turn_events(&store, event_tip.as_deref());
+                let group = active_group_brief(&store, group_tip.as_deref(), listed_keys);
+                read_teammate_setup_with_group(&store, group, &home_dir(), &project, &teammate_id, &events)
+            });
+        (opening, result)
     });
 }
 
@@ -230,6 +203,7 @@ fn facts(l: &crate::look::controls::Look, key: &str, rows: impl IntoIterator<Ite
 
 pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     let card = s.setup_card.as_ref()?;
+    if !s.teammates.iter().any(|mate| mate.id == card.teammate_id) { return None; }
     let l = crate::look::controls::Look::new(p.dark);
     // .lc-dialog__body padding at 10784–10793; .lc-setup__body supplies its own 12px gap at 25079.
     let mut body = col().key("setup-body").w_full().padding(18.0).gap(l.t.px("space-5"))
@@ -259,8 +233,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     let footer_opening = card.opening.clone();
     let edit_opening = card.opening.clone();
     let modal_opening = card.opening.clone();
-    // The right-hand mount itself is owned by main.rs. Bring its local frame, focus and reading
-    // order over without changing that mount. Electron shell.css:10705–10783,11262–11288.
+    // The shared scrim mounts this dialog above the window. Electron shell.css:10670–10748.
     let title = rune::TextStyle {
         tracking: -0.15, line_height: 15.0 * type_::LEADING, ..crate::people_panel::dialog_title_style(&l)
     };
@@ -384,7 +357,11 @@ mod tests {
             },
         );
 
+        let (wake, landed) = std::sync::mpsc::channel();
+        s.setup_card_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
         open_for_teammate(&mut s, "tm_codec");
+        landed.recv_timeout(std::time::Duration::from_secs(5)).expect("Setup facts did not arrive");
+        assert!(poll(&mut s));
         let setup = s
             .setup_card
             .as_ref()

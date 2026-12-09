@@ -124,7 +124,6 @@ pub(crate) const HOME_PANEL_CHIP_BUTTON_PILL: f32 = 50.0;
 pub(crate) const HOME_PANEL_COVER_GLASS: f32 = 10.0;
 pub(crate) const HOME_PANEL_COVER_HOME_COVER_GLASS: f32 = 10.0;
 pub(crate) const HOME_PANEL_COVER_MACHINE: f32 = 18.0;
-pub(crate) const HOME_PANEL_HOME_CORNER: f32 = 8.0;
 pub(crate) const HOME_PANEL_HOME_TEAM_CARD_EYE: f32 = 6.0;
 pub(crate) const HOME_PANEL_PRIMARY_CORNER: f32 = 6.0;
 // Existing Electron reference: shell.css:6112–6114.

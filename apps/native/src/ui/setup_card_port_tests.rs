@@ -335,3 +335,64 @@ fn draw_the_real_setup_note_for_the_side_by_side() {
         .font_smoothing(crate::look::type_::SMOOTHING);
     rune::tooling::headless(app, rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
 }
+
+// case: TeammateSetup.tsx:24–26; shell.css:10670–10680 — the setup modal overlays the window, not the thread's pane.
+#[test]
+fn setup_scrim_covers_the_window_without_reflowing_the_conversation() {
+    let mut rt = draw(state(None));
+    let thread = item(&rt, "app-panes").rect;
+    rt.update(|s, _| s.setup_card = Some(card()));
+    settle(&mut rt);
+    let scrim = item(&rt, "dialog-scrim-setup").rect;
+    let dialog = item(&rt, "setup-card").rect;
+    assert_eq!(scrim[2..], [1100.0, 720.0]);
+    assert!((dialog[0] + dialog[2] * 0.5 - (scrim[0] + scrim[2] * 0.5)).abs() < 1.0);
+    assert_eq!(item(&rt, "app-panes").rect, thread, "the dialog must not consume thread width");
+    assert!(item(&rt, "composer").inert);
+    queue_press(&mut rt, "setup-close");
+    settle(&mut rt);
+    assert!(rt.find("dialog-scrim-setup").is_none());
+    assert!(!item(&rt, "composer").inert);
+}
+
+// case: App.tsx:4931–4935; TeammateSetup.tsx:38–40 — show Reading after the real /setup press, then the host refusal.
+#[test]
+fn slash_setup_draws_reading_until_the_worker_answer_is_polled() {
+    let mut rt = draw(state(None));
+    let (wake, landed) = std::sync::mpsc::channel();
+    rt.state.setup_card_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
+    queue_press(&mut rt, "composer");
+    settle(&mut rt);
+    rt.paste("/setup");
+    rt.frame(0.016);
+    rt.key(rune::Key::Enter.into());
+    settle(&mut rt);
+    let reading = item(&rt, "setup-reading");
+    assert_eq!(reading.role, "status");
+    assert_eq!(reading.text.as_deref(), Some("Reading what shapes Ada’s turns…"));
+    assert!(rt.find("setup-error").is_none());
+    landed.recv_timeout(std::time::Duration::from_secs(5)).expect("Setup worker did not wake the window");
+    rt.update(|s, _| assert!(poll(s)));
+    settle(&mut rt);
+    assert!(rt.find("setup-reading").is_none());
+    assert_eq!(item(&rt, "setup-error").text.as_deref(), Some(PROBLEM));
+    assert_eq!(item(&rt, "setup-error").role, "alert");
+    assert!(rt.state.conversations[ID].turns.is_empty(), "/setup does not send work");
+}
+
+// case: App.tsx:4933–4935 — a response for an earlier opening cannot replace the current dialog.
+#[test]
+fn a_setup_worker_answer_for_an_earlier_opening_is_discarded() {
+    let mut rt = draw(state(None));
+    let (wake, landed) = std::sync::mpsc::channel();
+    rt.state.setup_card_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
+    rt.update(|s, _| open_for_teammate(s, ID));
+    settle(&mut rt);
+    landed.recv_timeout(std::time::Duration::from_secs(5)).expect("Setup worker did not wake the window");
+    // Replacing the modal changes identity even when it shows the same teammate.
+    rt.update(|s, _| s.setup_card = Some(card()));
+    rt.update(|s, _| assert!(!poll(s), "a stale answer must not change the new opening"));
+    settle(&mut rt);
+    assert_eq!(item(&rt, "setup-reading").text.as_deref(), Some("Reading what shapes Ada’s turns…"));
+    assert!(rt.find("setup-error").is_none());
+}
