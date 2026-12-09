@@ -396,3 +396,45 @@ fn the_setup_dialog_disappears_when_its_teammate_leaves_the_current_roster() {
     assert!(!item(&rt, "composer").inert);
     assert!(!rt.state.people_panel.form_open);
 }
+
+// case: App.tsx:4923–4933 — /setup refuses a conversation whose teammate is no longer on the roster, without reading setup.
+#[test]
+fn slash_setup_refuses_a_deleted_teammate_in_the_still_open_conversation() {
+    let mut s = state(None);
+    // A conversation opened from the ledger retains its header until the window refreshes.
+    s.ledger = Some(crate::LedgerPane {
+        header: ada(),
+        conversation: Conversation { conversation_id: Some("mission_ada".into()), turns: Vec::new() },
+        items: Vec::new(),
+        dir: std::path::PathBuf::new(),
+        worker: None,
+        snapshot: ledger::Snapshot { tip: "mission_ada".into(), ..Default::default() },
+        cold_tip: None,
+        due: f64::INFINITY,
+        loading: false,
+        after_tip: None,
+        after_tip_deadline: None,
+        backoff: 0.0,
+    });
+    let mut rt = draw(s);
+    queue_press(&mut rt, "composer");
+    settle(&mut rt);
+    rt.paste("/setup");
+    rt.frame(0.016);
+    assert_eq!(rt.state.draft.text, "/setup");
+
+    // Removal arrives before the next frame; the mounted composer still belongs to Ada.
+    rt.state.teammates.clear();
+    assert_eq!(crate::selected_conversation(&rt.state).map(|(mate, _)| mate.id.as_str()), Some(ID));
+    rt.key(rune::Key::Enter.into());
+    settle(&mut rt);
+
+    assert_eq!(
+        rt.state.composer_note.as_deref(),
+        Some("Open a teammate’s conversation to see its setup."),
+        "the mounted request must refuse before attempting to read the removed teammate's setup",
+    );
+    assert!(rt.state.setup_card.is_none() && rt.find("setup-card").is_none());
+    assert!(!rt.state.people_panel.form_open && rt.state.flight.is_none());
+    assert!(rt.state.ledger.as_ref().unwrap().conversation.turns.is_empty(), "/setup does not send work");
+}
