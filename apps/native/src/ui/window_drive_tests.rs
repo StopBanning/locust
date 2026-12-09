@@ -3100,8 +3100,9 @@ fn starter_team_makes_its_teammates() {
     rt.frame(0.0);
 
     click_into_view(&mut rt, "home-template-software");
-    assert!(rt.state.home.template_job.is_some(), "the whole template row starts creation");
-    pump(&mut rt, "the starter team's asynchronous create receipt", |s| s.home.template_job.is_none());
+    assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some("Adding the team…")),
+        "the whole template row starts creation");
+    pump(&mut rt, "the starter team's asynchronous create receipt", |s| !s.teammates.is_empty());
     let team_file = people::team(&store).unwrap();
     let mates = team_file["teammates"].as_array().unwrap();
     assert_eq!(mates.len(), 3, "software starter team should create 3 teammates");
