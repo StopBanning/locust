@@ -4552,6 +4552,8 @@ fn a_model_of_your_own_is_added_with_its_key_kept_out_of_sight_and_removed() {
     click(&mut rt, &format!("own-model-tools-{id}"));
     assert!(!rt.state.own_models.models[0].chat_only);
     click(&mut rt, &format!("own-model-remove-{id}"));
+    rt.state.own_models.remove_milliseconds = 400;
+    click(&mut rt, &format!("own-model-remove-{id}"));
     assert!(rt.state.own_models.models.is_empty());
 }
 

@@ -190,6 +190,22 @@ pub(super) fn dispose() {
 
 /// What the pairing shows, read on every turn of the window's loop: a card must appear on any screen.
 pub(super) fn poll(s: &mut State) -> bool {
+    use std::sync::mpsc::TryRecvError;
+    if let Some(job) = &s.phone_anywhere_link.remote_mcp_change {
+        match job.try_recv() {
+            Ok(now) => {
+                s.phone_anywhere_link.remote_mcp_change = None;
+                s.remote_mcp = Some(now);
+                return true;
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                // RemoteMcpSettings.tsx:49–52 leaves prior settings intact after a failed request.
+                s.phone_anywhere_link.remote_mcp_change = None;
+                return true;
+            }
+        }
+    }
     let Some(service) = service(s) else { return false };
     let now = service.look();
     if s.remote_mcp.as_ref() == Some(&now) {
@@ -199,18 +215,25 @@ pub(super) fn poll(s: &mut State) -> bool {
     true
 }
 
-fn toggle(s: &mut State) {
+fn change(s: &mut State, work: impl FnOnce(&RemoteMcp) -> RemoteMcpState + Send + 'static) {
+    // Both presses are guarded here as well as in the view, for a queued press from an older frame.
+    if s.phone_anywhere_link.remote_mcp_change.is_some() { return; }
     let Some(service) = service(s) else { return };
-    let on = s.remote_mcp.as_ref().is_some_and(|state| state.enabled);
-    // The relay is asked, which may take a moment: never on the window's thread.
-    std::thread::spawn(move || {
-        service.set_enabled(&serde_json::json!(!on));
-    });
+    let (send, receive) = std::sync::mpsc::sync_channel(1);
+    s.phone_anywhere_link.remote_mcp_change = Some(receive);
+    std::thread::spawn(move || { let _ = send.send(work(&service)); });
+}
+
+fn toggle(s: &mut State) {
+    let Some(state) = s.remote_mcp.as_ref() else { return; };
+    let on = state.enabled;
+    change(s, move |service| service.set_enabled(&serde_json::json!(!on)));
 }
 
 fn remove(s: &mut State, id: &str) {
-    let Some(service) = service(s) else { return };
-    s.remote_mcp = Some(service.remove(id));
+    if !s.remote_mcp.as_ref().is_some_and(|state| state.enabled && state.apps.iter().any(|app| app.id == id)) { return; }
+    let id = id.to_owned();
+    change(s, move |service| service.remove(&id));
 }
 
 fn decide(s: &mut State, request: &str, allow: bool) {
@@ -279,7 +302,9 @@ fn section(s: &State, p: &Palette) -> Option<El> {
     let state: &RemoteMcpState = s.remote_mcp.as_ref()?;
     let l = crate::look::controls::Look::new(p.dark);
     let on = state.enabled;
-    let switch = crate::look::controls::switch(&l, on, SWITCH_LABEL, false).key("remote-mcp-switch").on_press(toggle);
+    let busy = s.phone_anywhere_link.remote_mcp_change.is_some();
+    let switch = crate::look::controls::switch(&l, on, SWITCH_LABEL, busy).key("remote-mcp-switch");
+    let switch = if busy { switch } else { switch.on_press(toggle) };
     let title = rune::TextStyle { weight: 500.0, ..type_::BODY };
     let mut out = col().w_full().mt(14.0).key("remote-mcp")
         .child(el().key("remote-mcp-rule").w_full().h(1.0).fill(l.c("text-primary").alpha(0.08)))
@@ -331,6 +356,8 @@ fn section(s: &State, p: &Palette) -> Option<El> {
             .child(el().w_full().h(1.0).fill(l.c("border-hairline")));
         for app in &state.apps {
             let id = app.id.clone();
+            let remove_button = button(&l, "Remove", format!("remote-mcp-remove-{}", app.id), true, busy);
+            let remove_button = if busy { remove_button } else { remove_button.on_press(move |s: &mut State| remove(s, &id)) };
             list = list.child(
                 row()
                     .w_full()
@@ -340,8 +367,7 @@ fn section(s: &State, p: &Palette) -> Option<El> {
                     .child(col().grow(1.0).shrink().min_w(0.0).gap(2.0)
                         .child(text(app.name.clone()).font(l.ty.control).color(l.c("text-primary")))
                         .child(text(app_line(app)).font(l.ty.body).color(l.c("text-muted")).wrap()))
-                    .child(button(&l, "Remove", format!("remote-mcp-remove-{}", app.id), true, false)
-                        .on_press(move |s: &mut State| remove(s, &id))),
+                    .child(remove_button),
             ).child(el().w_full().h(1.0).fill(l.c("border-hairline")));
         }
         out = out.child(list);

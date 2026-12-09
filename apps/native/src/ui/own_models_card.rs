@@ -18,7 +18,6 @@ const TEST_REFUSED: &str = "That model could not be tested.";
 
 type Probe = Latest<Result<Tested, String>>;
 
-#[derive(Default)]
 pub(super) struct Card {
     pub models: Vec<PublicOwnModel>,
     pub name: TextEdit,
@@ -33,8 +32,38 @@ pub(super) struct Card {
     pending_kept: HashMap<String, Probe>,
     pending_draft: Option<Probe>,
     waker: Option<Waker>,
+    armed: HashMap<String, (String, PressTime)>,
+    #[cfg(test)]
+    pub(super) remove_milliseconds: u64,
     #[cfg(test)]
     fetch: Option<Arc<dyn Fetch>>,
+}
+
+impl Default for Card {
+    fn default() -> Self {
+        Self {
+            models: Vec::new(),
+            name: model_edit(60),
+            model: model_edit(200),
+            address: model_edit(500),
+            key: model_edit(4000),
+            chat_only: false,
+            said: None,
+            tested: HashMap::new(),
+            pending_kept: HashMap::new(),
+            pending_draft: None,
+            waker: None,
+            armed: HashMap::new(),
+            #[cfg(test)]
+            remove_milliseconds: 0,
+            #[cfg(test)]
+            fetch: None,
+        }
+    }
+}
+
+fn model_edit(max: usize) -> TextEdit {
+    TextEdit::default().html_input_max_length(max)
 }
 
 impl Card {
@@ -165,7 +194,10 @@ fn store(s: &State) -> Option<locust_core::own_models::OwnModels> {
 pub(super) fn reload(s: &mut State) {
     let Some(models) = store(s) else { return };
     match models.list() {
-        Ok(list) => s.own_models.models = list,
+        Ok(list) => {
+            s.own_models.armed.retain(|id, (name, _)| list.iter().any(|model| &model.own_id == id && &model.name == name));
+            s.own_models.models = list;
+        }
         Err(why) => s.own_models.said = Some((why, false)),
     }
 }
@@ -173,20 +205,70 @@ pub(super) fn reload(s: &mut State) {
 fn add(s: &mut State) {
     let Some(models) = store(s) else { return };
     let card = &s.own_models;
+    if !filled(card) {
+        return;
+    }
     let key = card.key.text.clone();
     let answer = models.add(&card.name.text, &card.address.text, &card.model.text, Some(key.as_str()).filter(|k| !k.trim().is_empty()), card.chat_only);
     match answer {
         Ok(added) => {
             s.own_models.said = Some((format!("{} is in every teammate's model list, under Your models.", added.name), true));
-            s.own_models.name = TextEdit::default();
-            s.own_models.model = TextEdit::default();
-            s.own_models.address = TextEdit::default();
-            s.own_models.key = TextEdit::default();
+            s.own_models.name = model_edit(60);
+            s.own_models.model = model_edit(200);
+            s.own_models.address = model_edit(500);
+            s.own_models.key = model_edit(4000);
             s.own_models.chat_only = false;
         }
         Err(why) => s.own_models.said = Some((why, false)),
     }
     reload(s);
+}
+
+fn filled(card: &Card) -> bool {
+    !card.name.text.trim().is_empty() && !card.model.text.trim().is_empty() && !card.address.text.trim().is_empty()
+}
+
+#[derive(Clone, Copy)]
+enum PressTime {
+    #[cfg(not(test))]
+    Input(rune::time::Instant),
+    #[cfg(test)]
+    Manual(u64),
+}
+
+impl PressTime {
+    fn distinct_from(self, before: Self) -> bool {
+        match (self, before) {
+            #[cfg(not(test))]
+            (Self::Input(now), Self::Input(before)) => now.saturating_duration_since(before) >= Duration::from_millis(400),
+            #[cfg(test)]
+            (Self::Manual(now), Self::Manual(before)) => now.saturating_sub(before) >= 400,
+        }
+    }
+}
+
+// OwnModels.tsx:104–116; ArmedButton.tsx:40–69. The second press is a different decision, at least 400ms later.
+fn press_remove(s: &mut State, id: &str, name: &str, now: PressTime) {
+    if !s.own_models.models.iter().any(|model| model.own_id == id && model.name == name) {
+        s.own_models.armed.remove(id);
+        return;
+    }
+    if let Some((armed_name, before)) = s.own_models.armed.get(id)
+        && armed_name == name
+    {
+        if !now.distinct_from(*before) {
+            return;
+        }
+        s.own_models.armed.remove(id);
+        if let Some(models) = store(s)
+            && let Err(why) = models.remove(id)
+        {
+            s.own_models.said = Some((why, false));
+        }
+        reload(s);
+    } else {
+        s.own_models.armed.insert(id.to_owned(), (name.to_owned(), now));
+    }
 }
 
 fn host_of(base_url: &str) -> String {
@@ -214,6 +296,7 @@ fn field(
         .focus_within_ring(1.0, -1.0, l.c("focus-edge"))
         .focus_within_glow(3.0, l.c("focus-glow"))
         .color(l.c("text-primary"))
+        .on_submit(|s: &mut State, _| add(s))
         .on_edit(pick);
     col().w_full().gap(l.t.px("space-2")).min_w(0.0)
         .child(text(label.to_owned()).font(caption).color(l.c("text-secondary")))
@@ -230,7 +313,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
         if index > 0 {
             kept_rows = kept_rows.child(el().w_full().h(1.0).fill(l.c("text-primary").alpha(0.08)));
         }
-        let (id, id2, name) = (kept.own_id.clone(), kept.own_id.clone(), kept.name.clone());
+        let (id, name) = (kept.own_id.clone(), kept.name.clone());
         let meta = format!("{} \u{b7} {} \u{b7} {}{}", kept.model, host_of(&kept.base_url), if kept.has_key { "key kept" } else { "no key" }, if kept.chat_only { " \u{b7} chat only" } else { "" });
         let tested = card.tested.get(&kept.own_id).cloned();
         let chat_only = kept.chat_only;
@@ -251,7 +334,9 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                     }
                     words
                 })
-                .child(crate::look::controls::switch(&l, !kept.chat_only, if kept.chat_only { "Chat only: its runs get no tools" } else { "Uses tools: it may read and change files" }, false).key(format!("own-model-tools-{}", kept.own_id)).on_press(move |s: &mut State| {
+                .child(crate::look::controls::switch(&l, !kept.chat_only, &format!("{name} uses tools"), false)
+                    .help(if kept.chat_only { "Chat only: its runs get no tools" } else { "Uses tools: it may read and change files" })
+                    .key(format!("own-model-tools-{}", kept.own_id)).on_press(move |s: &mut State| {
                     if let Some(models) = store(s)
                         && let Err(why) = models.set_chat_only(&id, !chat_only)
                     {
@@ -264,20 +349,40 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                     crate::look::controls::button(&l, "Test", crate::look::controls::Tone::Neutral, card.pending_kept.contains_key(&id))
                         .key(format!("own-model-test-{}", kept.own_id)).on_press(move |s: &mut State| test_kept(s, id.clone()))
                 })
-                .child(crate::look::controls::button(&l, "Remove", crate::look::controls::Tone::Neutral, false).key(format!("own-model-remove-{}", kept.own_id)).label(format!("Remove {name}")).on_press(move |s: &mut State| {
-                    if let Some(models) = store(s)
-                        && let Err(why) = models.remove(&id2)
-                    {
-                        s.own_models.said = Some((why, false));
-                    }
-                    reload(s);
-                })),
+                .child({
+                    let id = kept.own_id.clone();
+                    let blur = id.clone();
+                    let escape = id.clone();
+                    let label = format!("Remove {name}");
+                    let confirm = format!("{label}?");
+                    let armed = card.armed.get(&id).is_some_and(|(armed_name, _)| armed_name == &name);
+                    let button = crate::look::controls::button(
+                        &l, if armed { &confirm } else { "Remove" }, crate::look::controls::Tone::Neutral, false,
+                    )
+                        .key(format!("own-model-remove-{id}"))
+                        .label(if armed { confirm.clone() } else { label });
+                    let button = if armed { button.help(confirm) } else { button };
+                    button
+                        .on_focus_change_before_next_input(move |s: &mut State, focused, _| {
+                            if !focused { s.own_models.armed.remove(&blur); }
+                        })
+                        .on_key(move |s: &mut State, event, _| {
+                            event.key == Key::Escape && s.own_models.armed.remove(&escape).is_some()
+                        })
+                        .on_press_tx(move |s: &mut State, tx| {
+                            #[cfg(not(test))]
+                            let now = PressTime::Input(tx.input_time().unwrap_or_else(rune::time::Instant::now));
+                            #[cfg(test)]
+                            let now = { let _ = tx; PressTime::Manual(s.own_models.remove_milliseconds) };
+                            press_remove(s, &id, &name, now);
+                        })
+                }),
         );
     }
     if !card.models.is_empty() {
         out = out.child(kept_rows);
     }
-    let filled = !card.name.text.trim().is_empty() && !card.model.text.trim().is_empty() && !card.address.text.trim().is_empty();
+    let filled = filled(card);
     let mut form = col().key("own-model-form").w_full().gap(l.t.px("space-3"))
         .px(l.t.px("space-5") + 1.0).py(l.t.px("space-4") + 1.0).radius(l.t.px("radius-card"))
         .fill(l.c("bg-raised")).border(1.0, l.c("border-card"))
@@ -316,11 +421,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                     &l, "Test", crate::look::controls::Tone::Neutral,
                     card.model.text.trim().is_empty() || card.address.text.trim().is_empty() || card.pending_draft.is_some(),
                 ).key("own-model-test-draft").on_press(test_draft))
-                .child(crate::look::controls::primary_button(&l, "Add model", !filled).key("own-model-add").on_press(|s: &mut State| {
-                    if !s.own_models.name.text.trim().is_empty() && !s.own_models.model.text.trim().is_empty() && !s.own_models.address.text.trim().is_empty() {
-                        add(s);
-                    }
-                })),
+                .child(crate::look::controls::primary_button(&l, "Add model", !filled).key("own-model-add").on_press(add)),
         );
     if let Some((words, good)) = &card.said {
         form = form.child(text(words.clone()).font(type_::BODY).color(if *good { l.c("text-secondary") } else { l.c("amber-text") })
