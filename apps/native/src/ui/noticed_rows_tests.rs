@@ -162,7 +162,8 @@ fn a_limit_notice_goes_once_that_limit_has_reset() {
 fn when_every_notice_was_a_limit_that_has_reset_home_says_scout_is_watching() {
     let rt = render(state_with(vec![limit_card("c1", "Wren", 21, -3), limit_card("c2", "Wren", 15, -9)]));
     assert!(rows_drawn(&rt).is_empty());
-    assert!(words(&rt).iter().any(|w| w.starts_with("Scout is watching")), "{:?}", words(&rt));
+    // ScoutCards.tsx:220–223: the heading says "keeps watch"; the last-look receipt is separate.
+    assert!(words(&rt).iter().any(|w| w == "Scout keeps watch"), "{:?}", words(&rt));
 }
 
 #[test]
