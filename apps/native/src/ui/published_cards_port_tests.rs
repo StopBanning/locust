@@ -130,7 +130,8 @@ fn a_drawn_published_link_checks_its_conversation_again_on_release() {
     assert!(rt.pressing());
     // Change the real conversation, without replacing the previously drawn control.
     rt.state.conversations.get_mut("tm_notes").unwrap().conversation_id = Some("m_second".into());
-    assert_eq!(element(&rt, "published-0").label.as_deref(), Some(DOC));
+    // PublishedCards.tsx:28–53: full readable name, with the raw URL only as help.
+    assert_eq!(element(&rt, "published-0").label.as_deref(), Some("Launch notes Google Doc · docs.google.com Open"));
     rt.pointer_up(x, y);
     rt.frame(0.0);
     assert!(rt.state.opened_links.is_empty());
@@ -165,5 +166,6 @@ fn a_published_card_gets_its_open_control_only_once_the_reply_is_whole() {
     rt.update(|s, _| { s.demo = false; });
     rt.frame(0.0);
     let card = element(&rt, "published-0");
-    assert_eq!(card.label.as_deref(), Some(DOC));
+    // PublishedCards.tsx:28–53: the three readable spans name the mounted button.
+    assert_eq!(card.label.as_deref(), Some("Launch notes Google Doc · docs.google.com Open"));
 }
