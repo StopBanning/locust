@@ -76,6 +76,7 @@ enum PhoneMode {
 
 #[derive(Default)]
 pub(crate) struct PhoneAnywhereLink {
+    pub(super) remote_mcp_change: Option<std::sync::mpsc::Receiver<locust_core::remote_mcp::RemoteMcpState>>,
     live: Option<PhoneAnywhere>,
     settings_failure: Option<&'static str>,
     away: Option<Arc<ScoutAway>>,
