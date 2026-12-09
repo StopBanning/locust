@@ -14,7 +14,6 @@ use locust_core::{
     folders,
     invariants,
     ledger,
-    named_folder,
     native,
     office,
     own_command,
@@ -1112,6 +1111,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.settings_panel.agents_job.set_waker(waker.clone());
     s.own_models.set_waker(waker.clone());
     s.runtime_commands_job.set_waker(waker.clone());
+    s.setup_card_job.set_waker(waker.clone());
     s.own_commands_job.set_waker(waker.clone());
     s.own_commands_expand_job.set_waker(waker.clone());
     s.runtime_commands.breakdown_job.set_waker(waker.clone());
@@ -1130,6 +1130,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.pet_picks.remove_job.set_waker(waker.clone());
     *s.pet_faces.waker.borrow_mut() = Some(waker.clone());
     s.people_panel.month_job.set_waker(waker.clone());
+    s.people_panel.share_card_job.set_waker(waker.clone());
     s.rooms.load_job.set_waker(waker.clone());
     scout_cards::setup_wakers(s, &waker);
     phone_section::setup(s, waker.clone());
@@ -2001,6 +2002,10 @@ fn sync_teammate_connectors(s: &mut State) {
     let Ok(team) = people::team(store) else {
         return;
     };
+    take_team_connectors(s, team);
+}
+
+fn take_team_connectors(s: &mut State, team: serde_json::Value) {
     let mut map = HashMap::new();
     for entry in team["teammates"].as_array().into_iter().flatten() {
         if let Some(id) = entry["teammateId"].as_str() {
@@ -2019,6 +2024,15 @@ fn sync_teammate_connectors(s: &mut State) {
 }
 
 fn apply_team(s: &mut State, team: Vec<Teammate>) {
+    apply_team_inner(s, team, None);
+}
+
+/// A worker has already read the roster used for the reply; do not read it again on the window thread.
+fn apply_team_loaded(s: &mut State, team: Vec<Teammate>, loaded: serde_json::Value) {
+    apply_team_inner(s, team, Some(loaded));
+}
+
+fn apply_team_inner(s: &mut State, team: Vec<Teammate>, loaded: Option<serde_json::Value>) {
     let selected = s.teammates.get(s.selected).map(|t| t.id.clone());
     for old in &s.teammates {
         let same_runtime = team
@@ -2034,8 +2048,13 @@ fn apply_team(s: &mut State, team: Vec<Teammate>) {
         s.conversations.entry(t.id.clone()).or_default();
     }
     s.teammates = team;
-    sync_teammate_connectors(s);
-    s.looks = native::load_looks();
+    if let Some(loaded) = loaded {
+        s.looks = native::parse_looks(&loaded.to_string());
+        take_team_connectors(s, loaded);
+    } else {
+        sync_teammate_connectors(s);
+        s.looks = native::load_looks();
+    }
     // Roster refresh must never redirect a removed person's conversation.
     // MAX is the no-selection sentinel; retain the existing initial default.
     s.selected = match selected.as_deref() {
@@ -2757,6 +2776,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         return seen;
     }
     let mut changed = routines_panel::poll(s) | seen;
+    changed |= home_panel::poll_templates(s);
     // The shared engine had stopped and was started again (E5): said once, where the window says what it is doing.
     if let Some(words) = locust_core::engine_api::api().notice() {
         s.status = words;
@@ -2811,6 +2831,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= review_changes::poll(s, tx);
     changed |= compare_view::poll(s);
     changed |= tune_teammate::poll(s);
+    changed |= setup_card::poll(s);
     changed |= room_screen::poll(s, tx);
     changed |= update_banner::poll(s);
     changed |= chat_apps_section::poll_copy(s, tx);
@@ -3424,6 +3445,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     let compact = rail::compact_for(&s.layout_pref, width);
     s.layout_compact.set(compact);
+    if let Some(single) = cx.layout_with("app-window", |r| if r[2] <= 760.0 { 1.0 } else { 0.0 }) {
+        // shell.css:6554–6561. This is the window media query, not the width of the card.
+        s.home.starter_single_column.set(single > 0.0);
+    }
     terminal_panel::read_command_cap(s, cx);
     let sidebar = if compact { rail::rail(s, &p) } else { sidebar(s, &p) };
     let flyout_top = if compact {
@@ -3487,9 +3512,6 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if let Some(inspector) = inspector_panel::panel(s, &p) {
         right = right.child(inspector);
-    }
-    if let Some(setup) = setup_card::view(s, &p) {
-        right = right.child(setup);
     }
     if let Some(tune_modal) = tune_teammate::view(s, &p) {
         right = right.child(tune_modal);
@@ -3580,10 +3602,14 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             ),
         );
     }
+    app = app.children(people_panel::home_new_teammate_layer(s, &p));
     if s.people_panel.share_card_open {
         app = app.child(
             dialog_scrim("team-card").child(people_panel::share_card_dialog(s, &p)),
         );
+    }
+    if let Some(setup) = setup_card::view(s, &p) {
+        app = app.child(dialog_scrim("setup").child(setup));
     }
     if s.save_record.open {
         app = app.child(

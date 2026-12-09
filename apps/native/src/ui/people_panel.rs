@@ -32,6 +32,7 @@ pub(super) struct Panel {
     memory_error: Option<String>,
     /// The edit form is open (a teammate's pencil, or New teammate); closed, the Team screen is the cards alone.
     pub form_open: bool,
+    home_form_visit: Option<u64>,
     /// The teammate whose remove button was pressed once, asking before it removes (Electron's armed confirm).
     pub removing: Option<String>,
     removing_at: Option<RosterPress>,
@@ -43,8 +44,15 @@ pub(super) struct Panel {
     pub account: Option<String>,
     /// Whether the Share your team card modal is open.
     pub share_card_open: bool,
-    /// Routines snapshot for the Share your team card preview.
-    pub share_card_routines: Value,
+    /// Frozen public card: neither the frame nor the worker reads the roster after Share.
+    share_card_payload: Value,
+    share_card_generation: u64,
+    share_card_busy: bool,
+    share_card_said: Option<String>,
+    pub share_card_job: Latest<(u64, String)>,
+    share_card_exports: Vec<Latest<(u64, String)>>,
+    #[cfg(test)]
+    share_card_draw: Option<ShareCardDraw>,
     /// A1.3: for each memory id, the files it names that changed since it was written, checked in the open folder
     /// when the screen loads (never per frame).
     pub changed_since: std::collections::HashMap<String, Vec<String>>,
@@ -122,6 +130,20 @@ pub(super) fn open_new(s: &mut State) {
     edit(s, None);
     s.people_panel.removing = None;
 }
+
+/// App.tsx:10090–10093: the first Home teammate opens the create dialog without leaving Home.
+pub(super) fn open_home_new(s: &mut State) {
+    reload(s);
+    edit(s, None);
+    s.people_panel.removing = None;
+    s.people_panel.home_form_visit = Some(s.page_visit);
+}
+
+pub(super) fn home_new_teammate_layer(s: &State, p: &Palette) -> Option<El> {
+    (crate::pages::is(s, crate::pages::Page::Home) && s.people_panel.form_open
+        && s.people_panel.home_form_visit == Some(s.page_visit)).then(|| teammate_dialog_layer(s, p))
+}
+
 pub(super) fn open_edit(s: &mut State, id: &str) {
     crate::pages::show(s, crate::pages::Page::Team);
     s.people_panel.tab = 0;
@@ -132,7 +154,7 @@ pub(super) fn open_edit(s: &mut State, id: &str) {
     s.people_panel.removing = None;
 }
 pub(super) fn poll(s: &mut State) -> bool {
-    let mut changed = poll_rule_removals(s);
+    let mut changed = poll_rule_removals(s) | poll_share_card(s);
     // What a finished reply did to memory (memory-reader.ts `memory-changed`): the newest says the Memory screen's notice.
     for update in locust_core::native::take_memory_changes() {
         heard_memory_changed(s, &update);
@@ -283,6 +305,7 @@ pub(super) fn edit(s: &mut State, id: Option<&str>) {
     s.people_panel.route_changed = false;
     s.people_panel.entry = entry;
     s.people_panel.form_open = true;
+    s.people_panel.home_form_visit = None;
     if s.engine.is_some() && !s.models.contains_key(LEDGER_TARGET) {
         crate::open_models(s, LEDGER_TARGET.into());
         s.model_menu = None;
@@ -1000,9 +1023,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         header_actions = header_actions.child(team_ghost(&l, "Share team").help("Save your team as an image anyone with Locust can add").key("team-share").on_press(|s: &mut State| {
             if !team_is_shown(s) || s.people_panel.share_card_open
                 || s.people_panel.team["teammates"].as_array().is_none_or(Vec::is_empty) { return; }
-            s.people_panel.share_card_routines = s.data.as_ref().and_then(|store| locust_core::routines::list(store).ok())
-                .unwrap_or_else(|| json!({"routines": []}));
-            s.people_panel.share_card_open = true;
+            open_share_card(s);
         }));
     }
     header = header.child(header_actions);
@@ -1020,7 +1041,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         .scroll(ScrollSpec { stick_bottom: false }).child(body);
     col().key("people-screen").grow(1.0).h_full().min_w(0.0)
         .child(header).children(notice).child(scroll)
-        .children(panel.form_open.then(|| teammate_dialog_layer(s, p)))
+        .children((panel.form_open && panel.home_form_visit.is_none()).then(|| teammate_dialog_layer(s, p)))
 }
 
 fn team_is_shown(s: &State) -> bool {
@@ -3074,113 +3095,268 @@ fn current_workspace_id(s: &State) -> Option<String> {
 /// Share your team (`TeamCard.tsx`): a dialog over the window that holds the keyboard (`useModal(box, onClose)`), drawn by
 /// `view` above everything else as the other dialogs are.
 pub(super) fn share_card_dialog(s: &State, p: &Palette) -> El {
-    el().w(480.0).key("team-card-dialog").child(share_card_view(s, p)).modal(true, |s: &mut State| {
-        s.people_panel.share_card_open = false;
-    })
+    el().w_full().max_w(560.0).key("team-card-dialog")
+        .child(share_card_view(s, p)).modal(true, close_share_card)
+}
+
+// TeamCard.tsx:92–96. This describes the public PNG metadata, not the private roster.
+const TEAM_CARD_CLAIM: &str = "The image carries each teammate’s name, role, look and model, the instructions they work by and the first messages they offer, and their routines in this folder, so anyone with Locust can add the team from it with Add team from image. Routines arrive paused, and a path on this computer becomes something they fill in. Nothing else goes with it: no conversations, memories, folders, limits, schedules or keys, and not a model of your own.";
+const TEAM_CARD_FAILURE: &str = "The team card could not be saved. Nothing was written.";
+const TEAM_CARD_WIDTH: f32 = 510.0;
+
+fn open_share_card(s: &mut State) {
+    let mates = s.people_panel.team["teammates"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let routines = s.data.as_ref().and_then(|store| locust_core::routines::list(store).ok())
+        .and_then(|mut list| list["routines"].take().as_array().cloned()).unwrap_or_default();
+    let workspace = current_workspace_id(s);
+    let routines = locust_core::team_card::team_card_routines(mates, &routines, workspace.as_deref(), &s.connector_names);
+    let mut payload = locust_core::team_card::team_card_of(mates);
+    if !routines.is_empty() {
+        payload["routines"] = Value::Array(routines.into_iter()
+            .map(|item| json!({"teammate": item.teammate, "routine": item.routine})).collect());
+    }
+    s.people_panel.share_card_generation = s.people_panel.share_card_generation.wrapping_add(1);
+    s.people_panel.share_card_busy = false;
+    s.people_panel.share_card_payload = payload;
+    s.people_panel.share_card_said = None;
+    s.people_panel.share_card_open = true;
+}
+
+fn close_share_card(s: &mut State) {
+    s.people_panel.share_card_open = false;
+}
+
+#[derive(Clone)]
+struct ShareCardPicture {
+    payload: Value,
+    dark: bool,
+    terminal_faces: bool,
+    plush: bool,
+    models: Vec<Option<String>>,
 }
 
 fn share_card_view(s: &State, p: &Palette) -> El {
-    let ws = current_workspace_id(s);
-    let team_arr = s.people_panel.team["teammates"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    let routines_arr = s.people_panel.share_card_routines["routines"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    let card = locust_core::team_card::team_card_of(team_arr);
-    let card_mates = card["teammates"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    let routines = locust_core::team_card::team_card_routines(
-        team_arr,
-        routines_arr,
-        ws.as_deref(),
-        &[],
-    );
-    let count = card_mates.len();
-    let routine_count = routines.len();
-    let mut box_el = col()
-        .w_full()
-        .padding(14.0)
-        .gap(8.0)
-        .fill(p.field)
-        .radius(crate::look::shape::PEOPLE_PANEL_SHARE_CARD_BOX_EL)
-        .child(
-            row()
-                .w_full()
-                .child(text("Share your team").font(type_::TITLE).color(p.text).grow(1.0))
-                .child(button("Close", p).key("team-card-close").on_press(|s: &mut State| {
-                    s.people_panel.share_card_open = false;
-                })),
-        )
-        .child(
-            text(format!(
-                "{count} {} · team card PNG (secrets and credentials are never included)",
-                if count == 1 { "teammate" } else { "teammates" }
-            ))
-            .font(type_::LABEL)
-            .color(p.muted)
-            .wrap(),
-        );
-    for mate in card_mates {
-        let name = mate["name"].as_str().unwrap_or("Teammate");
-        let role = mate["role"].as_str().unwrap_or("");
-        let mode = mate["route"]["mode"].as_str().unwrap_or("ask");
-        box_el = box_el.child(
-            text(format!("{name} — {role} ({mode})"))
-                .font(type_::LABEL)
-                .color(p.text),
-        );
+    use crate::look::controls::{Look, Tone, button, dialog, primary_button};
+    let l = Look::new(p.dark);
+    let payload = &s.people_panel.share_card_payload;
+    let models = payload["teammates"].as_array().into_iter().flatten().map(|mate| {
+        let runtime = mate["route"]["runtime"].as_str()?;
+        let model = mate["route"]["model"].as_str()?;
+        (!model.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("own-")))
+            .then(|| locust_core::teammate_tooltip::route_model_name(runtime, model))
+    }).collect();
+    let picture = ShareCardPicture {
+        payload: payload.clone(),
+        dark: p.dark,
+        terminal_faces: s.settings_panel.settings.terminal_faces,
+        plush: crate::look::faces::plush_on(),
+        models,
+    };
+    let generation = s.people_panel.share_card_generation;
+    let mut body = col().w_full().gap(l.t.px("space-4"))
+        .child(share_card_art(&picture, &l).self_center())
+        .child(text(TEAM_CARD_CLAIM).font(type_::LABEL).color(p.muted).wrap());
+    if let Some(said) = &s.people_panel.share_card_said {
+        body = body.child(text(said.clone()).key("team-card-said").font(type_::LABEL)
+            .color(p.secondary).role("status").wrap());
     }
-    if routine_count > 0 {
-        box_el = box_el.child(
-            text(format!(
-                "Also carries {routine_count} {}",
-                if routine_count == 1 { "routine" } else { "routines" }
-            ))
-            .font(type_::LABEL)
-            .color(p.secondary),
-        );
+    let busy = s.people_panel.share_card_busy;
+    let mut save = primary_button(&l, "Save image", busy).key("team-card-save");
+    if !busy {
+        save = save.on_press_tx(move |s: &mut State, tx: &mut Tx| start_share_save(s, tx, generation, picture.clone()));
     }
-    box_el.child(text("You can add the team from it with Add team from image").font(type_::LABEL).color(p.secondary).wrap()).child(
-        row()
-            .gap(8.0)
-            .child(button("Save image", p).key("team-card-save").on_press_tx(|_s: &mut State, tx: &mut Tx| {
-                export_team_to_image(tx);
-            })),
-    )
+    let foot = row().w_full().justify_end().gap(l.t.px("space-3"))
+        .child(button(&l, "Close", Tone::Neutral, false).key("team-card-footer-close").on_press(close_share_card))
+        .child(save);
+    dialog(&l, "Share your team", None, body, foot, |close| close.key("team-card-close").on_press(close_share_card))
 }
 
-pub(super) fn export_team_to_image(tx: &mut Tx) {
-    let options = rune::FileDialogOptions {
-        title: "Save team card".into(),
-        file_name: Some("locust-team.png".into()),
-        ..Default::default()
-    }
-    .filter("PNG image", &["png"]);
-    tx.save_file(options, |s: &mut State, answer, _tx| {
-        let Ok(Some(path)) = answer else { return };
-        let Some(store) = s.data.clone() else { return };
-        let ws = current_workspace_id(s);
-        match locust_core::team_card::export_team_card(&store, Some(&store), ws.as_deref(), &[])
-            .and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| e.to_string()))
-        {
-            Ok(()) => {
-                s.people_panel.share_card_open = false;
-                s.people_panel.error.clear();
-                s.status = format!("Saved team card to {}.", path.display());
-                s.status_tone = StatusTone::Green;
+fn share_card_art(picture: &ShareCardPicture, l: &crate::look::controls::Look) -> El {
+    let mates = picture.payload["teammates"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    // Stable synthetic seats give the existing face parser the public avatar, never the actual teammate id.
+    let face_id = |i| format!("tm_share_{i}");
+    let face_records: Vec<Value> = mates.iter().enumerate().map(|(i, mate)| {
+        let mut mate = mate.clone();
+        mate["teammateId"] = json!(face_id(i));
+        mate["createdAt"] = json!("2026-01-01T00:00:00Z");
+        mate
+    }).collect();
+    let looks = locust_core::native::parse_looks(&json!({"schemaVersion": 1, "teammates": face_records}).to_string());
+    let mut grid = col().w_full().gap(l.t.px("space-6"));
+    for (r, pair) in mates.chunks(2).enumerate() {
+        let mut line = row().w_full().gap(l.t.px("space-7"));
+        for (c, mate) in pair.iter().enumerate() {
+            let id = face_id(r * 2 + c);
+            let name = mate["name"].as_str().unwrap_or("");
+            let role = mate["role"].as_str().unwrap_or("");
+            let role = if role == "Custom" {
+                mate["roleTitle"].as_str().map(str::trim).filter(|t| !t.is_empty()).unwrap_or(role)
+            } else { role };
+            let face = crate::look::faces::face(None, &id, name, looks.get(&id), 44.0, picture.terminal_faces, l);
+            let mut identity = col().grow(1.0).min_w(0.0).gap(2.0)
+                .child(text(name.to_owned()).font(type_::TITLE).color(l.c("text-primary")).wrap())
+                .child(text(role.to_owned()).font(type_::LABEL).color(l.c("text-secondary")).wrap());
+            if let Some(model) = picture.models.get(r * 2 + c).and_then(Option::as_ref)
+                && let Some(runtime) = mate["route"]["runtime"].as_str() {
+                let mut route = row().center_y().gap(l.t.px("space-2")).key(format!("team-share-model-{id}"));
+                if let Some(mark) = crate::look::controls::agent_mark(l, runtime, 11.0, l.c("text-muted")) {
+                    route = route.child(mark);
+                }
+                route = route.child(text(model.clone())
+                    .font(type_::ROSTER_ROUTE).color(l.c("text-muted")).truncate());
+                identity = identity.child(route);
             }
-            Err(e) => {
-                s.people_panel.error = e.clone();
-                s.status = e;
-                s.status_tone = StatusTone::Amber;
+            line = line.child(row().grow(1.0).min_w(0.0).center_y().gap(l.t.px("space-5")).child(face).child(identity));
+        }
+        if pair.len() == 1 {
+            line = line.child(el().grow(1.0));
+        }
+        grid = grid.child(line);
+    }
+
+    let count = mates.len();
+    col().w(TEAM_CARD_WIDTH).key("team-share-preview").gap(l.t.px("space-6")).padding(l.t.px("space-7"))
+        .fill(l.c("bg-raised")).border(1.0, l.c("border-card")).border_layout()
+        .radius(crate::look::shape::PEOPLE_PANEL_SHARE_CARD_BOX_EL)
+        .child(row().w_full().center_y()
+            .child(text("LOCUST").font(type_::TITLE).color(l.c("text-primary")))
+            .child(rune::spacer())
+            .child(text(format!("{count} {}", if count == 1 { "teammate" } else { "teammates" }))
+                .font(type_::ROSTER_ROUTE).color(l.c("text-muted"))))
+        .child(grid)
+        .child(col().w_full().pt(l.t.px("space-5")).border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout()
+            .child(text("To add this team, open this image in Locust with Add team from image.")
+                .font(type_::LABEL).color(l.c("text-muted")).wrap()))
+}
+
+#[cfg(test)]
+type ShareCardDraw = std::sync::Arc<dyn Fn(&ShareCardPicture, &std::path::Path) -> std::io::Result<()> + Send + Sync>;
+
+// The renderer/worker still writes and imports actual PNG bytes in a headless
+// integration. Only stand in for screen capture if this Linux host has no GPU,
+// like the 1×1 capture fixture in a-team-travels-as-a-picture.test.ts:26–32.
+// A workstation (including the macOS gate) always uses the real art renderer.
+#[cfg(all(test, target_os = "linux"))]
+pub(super) fn supply_capture_if_unavailable_for_test(s: &mut State) {
+    if let Err(reason) = rune::render::Gpu::try_new(rune::render::Gpu::instance(), None) {
+        eprintln!("No Rune capture device for the headless team-card integration: {reason}");
+        s.people_panel.share_card_draw = Some(std::sync::Arc::new(|_, path| {
+            image::RgbaImage::from_pixel(1, 1, image::Rgba([0, 0, 0, 255]))
+                .save(path).map_err(std::io::Error::other)
+        }));
+    }
+}
+
+fn start_share_save(s: &mut State, tx: &mut Tx, generation: u64, picture: ShareCardPicture) {
+    if !s.people_panel.share_card_open || s.people_panel.share_card_generation != generation || s.people_panel.share_card_busy {
+        return;
+    }
+    s.people_panel.share_card_busy = true;
+    s.people_panel.share_card_said = None;
+    let options = rune::FileDialogOptions {
+        title: "Save your team as an image".into(),
+        directory: rune::dirs::AppDirs::new("com.locust.app").and_then(|dirs| dirs.downloads().map(std::path::Path::to_owned)),
+        file_name: Some("Locust team.png".into()),
+        ..Default::default()
+    }.filter("PNG image", &["png"]);
+    #[cfg(test)]
+    let draw = s.people_panel.share_card_draw.clone().unwrap_or_else(|| std::sync::Arc::new(draw_share_card));
+    #[cfg(not(test))]
+    let draw = draw_share_card;
+    tx.save_file(options, move |s: &mut State, answer, _tx| match answer {
+        Ok(Some(path)) => {
+            let job = s.people_panel.share_card_job.sibling();
+            job.request((path, picture.clone()), move |(path, picture)| {
+                let draw = |picture: &ShareCardPicture, target: &std::path::Path| draw(picture, target);
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| write_share_card(&path, &picture, draw)));
+                let said = match result {
+                    Ok(Ok(())) => format!("Saved to {}. Anyone with Locust can add this team from it.", path.display()),
+                    _ => TEAM_CARD_FAILURE.to_owned(),
+                };
+                (generation, said)
+            });
+            s.people_panel.share_card_exports.push(job);
+        }
+        result => {
+            if s.people_panel.share_card_open && s.people_panel.share_card_generation == generation {
+                s.people_panel.share_card_busy = false;
+                if result.is_err() {
+                    s.people_panel.share_card_said = Some(TEAM_CARD_FAILURE.to_owned());
+                }
             }
         }
     });
+}
+
+fn poll_share_card(s: &mut State) -> bool {
+    let mut changed = false;
+    let panel = &mut s.people_panel;
+    let generation_open = panel.share_card_open.then_some(panel.share_card_generation);
+    let (busy, receipt) = (&mut panel.share_card_busy, &mut panel.share_card_said);
+    panel.share_card_exports.retain(|job| {
+        let Some((generation, said)) = job.take() else { return true; };
+        if generation_open == Some(generation) {
+            *busy = false;
+            *receipt = Some(said);
+            changed = true;
+        }
+        false
+    });
+    changed
+}
+
+fn write_share_card(path: &std::path::Path, picture: &ShareCardPicture,
+    draw: impl FnOnce(&ShareCardPicture, &std::path::Path) -> std::io::Result<()>,
+) -> Result<(), ()> {
+    let scratch = std::env::temp_dir().join(format!("locust-card-{}-{}", std::process::id(), locust_core::invariants::unique_nanos()));
+    let mut create = std::fs::DirBuilder::new();
+    #[cfg(unix)] {
+        use std::os::unix::fs::DirBuilderExt;
+        create.mode(0o700);
+    }
+    create.create(&scratch).map_err(|_| ())?;
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+    let scratch = Scratch(scratch);
+    let untagged = scratch.0.join("card.png");
+    (|| {
+        draw(picture, &untagged).map_err(|_| ())?;
+        let png = std::fs::read(&untagged).map_err(|_| ())?;
+        let png = locust_core::png_text::with_text_chunk(&png, locust_core::team_card::TEAM_CARD_KEYWORD, &picture.payload.to_string())
+            .map_err(|_| ())?;
+        std::fs::write(path, png).map_err(|_| ())
+    })()
+}
+
+// Paint the same art tree as the dialog, not the old Core-only coloured-square stand-in.
+fn draw_share_card(picture: &ShareCardPicture, path: &std::path::Path) -> std::io::Result<()> {
+    use rune::render::{Gpu, Offscreen, Renderer, OFFSCREEN_FORMAT};
+    let _family = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    struct Plush(bool);
+    impl Drop for Plush {
+        fn drop(&mut self) { crate::look::faces::set_plush(self.0); }
+    }
+    let _plush = Plush(crate::look::faces::plush_on());
+    crate::look::faces::set_plush(picture.plush);
+    let mut rt = rune::Runtime::with_text(picture.clone(),
+        |picture, _| share_card_art(picture, &crate::look::controls::Look::new(picture.dark)),
+        (TEAM_CARD_WIDTH, 2048.0), rune::Env::new(picture.dark, 1.0),
+        rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
+    let height = rt.content_height().ceil();
+    rt.set_viewport((TEAM_CARD_WIDTH, height), 1.0);
+    rt.frame(0.0);
+    let gpu = Gpu::try_new(Gpu::instance(), None).map_err(std::io::Error::other)?;
+    let (w, h) = (TEAM_CARD_WIDTH as u32, height as u32);
+    let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
+    let target = Offscreen::new(&gpu.device, w, h);
+    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (w, h));
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    renderer.draw(&mut encoder, &target.view, rt.clear_color());
+    target.copy(&mut encoder);
+    renderer.submit(&gpu.queue, encoder);
+    rune::render::write_png(path, w, h, &target.read(&gpu.device))
 }
 
 pub(super) fn import_team_from_image(tx: &mut Tx) {
@@ -4647,3 +4823,7 @@ mod teammate_redraw_tests {
 #[cfg(test)]
 #[path = "job101_memory_screen_tests.rs"]
 mod job101_memory_screen_tests;
+
+#[cfg(test)]
+#[path = "share_team_card_tests.rs"]
+mod share_team_card_tests;

@@ -200,6 +200,8 @@ pub fn teammate_for_starter(starter_id: &str, team: &[(String, String)]) -> Opti
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TemplateTeammate {
     pub name: &'static str,
+    /// The same shaped face on the offer and the teammate it creates (TeamTemplates.tsx:109–110).
+    pub bot: (&'static str, &'static str),
     pub role: &'static str,
     pub role_title: Option<&'static str>,
     pub hue: &'static str,
@@ -223,6 +225,7 @@ pub const TEAM_TEMPLATES: [TeamTemplate; 3] = [
         teammates: &[
             TemplateTeammate {
                 name: "Wren",
+                bot: ("droid", "eyes"),
                 role: "Code & Migrations",
                 role_title: None,
                 hue: "lime",
@@ -239,6 +242,7 @@ pub const TEAM_TEMPLATES: [TeamTemplate; 3] = [
             },
             TemplateTeammate {
                 name: "Juno",
+                bot: ("cat", "mouth"),
                 role: "Docs & QA",
                 role_title: None,
                 hue: "violet",
@@ -255,6 +259,7 @@ pub const TEAM_TEMPLATES: [TeamTemplate; 3] = [
             },
             TemplateTeammate {
                 name: "Atlas",
+                bot: ("hexagon", "eyes"),
                 role: "Research & Briefs",
                 role_title: None,
                 hue: "blue",
@@ -278,6 +283,7 @@ pub const TEAM_TEMPLATES: [TeamTemplate; 3] = [
         teammates: &[
             TemplateTeammate {
                 name: "Sable",
+                bot: ("alien", "eyes"),
                 role: "Research & Briefs",
                 role_title: None,
                 hue: "teal",
@@ -290,6 +296,7 @@ pub const TEAM_TEMPLATES: [TeamTemplate; 3] = [
             },
             TemplateTeammate {
                 name: "Penny",
+                bot: ("pill", "mouth"),
                 role: "Data & Reporting",
                 role_title: None,
                 hue: "butter",
@@ -302,6 +309,7 @@ pub const TEAM_TEMPLATES: [TeamTemplate; 3] = [
             },
             TemplateTeammate {
                 name: "Rook",
+                bot: ("mech", "eyes"),
                 role: "Chief of Staff",
                 role_title: None,
                 hue: "slate",
@@ -321,6 +329,7 @@ pub const TEAM_TEMPLATES: [TeamTemplate; 3] = [
         teammates: &[
             TemplateTeammate {
                 name: "Quill",
+                bot: ("flower", "mouth"),
                 role: "Custom",
                 role_title: Some("Writer"),
                 hue: "rose",
@@ -333,6 +342,7 @@ pub const TEAM_TEMPLATES: [TeamTemplate; 3] = [
             },
             TemplateTeammate {
                 name: "Iris",
+                bot: ("cloud", "eyes"),
                 role: "Custom",
                 role_title: Some("Designer"),
                 hue: "clay",
@@ -345,6 +355,7 @@ pub const TEAM_TEMPLATES: [TeamTemplate; 3] = [
             },
             TemplateTeammate {
                 name: "Moss",
+                bot: ("pebble", "mouth"),
                 role: "Custom",
                 role_title: Some("Editor"),
                 hue: "pearl",

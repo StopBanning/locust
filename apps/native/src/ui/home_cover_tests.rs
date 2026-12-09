@@ -260,8 +260,10 @@ fn the_cover_takes_the_spare_height_and_leaves_only_the_air() {
     // the cover over what Home draws (COVER_HOME_SCALE). A measure that read the cover as one of the other sections
     // would leave its whole footprint again as empty space.
     let mut checked = 0;
-    for height in (900..=1800).step_by(20) {
-        let rt = drawn(on(), (1215.0, height as f32));
+    for height in (700..=1800).step_by(20) {
+        let mut s = on();
+        crate::pages::show(&mut s, crate::pages::Page::Home);
+        let rt = drawn(s, (1215.0, height as f32));
         let fit = rt.state.home.fit;
         let grow = fit.grow.unwrap();
         if grow <= 1.0 || grow >= COVER_MAX_GROW || fit.tight {
@@ -296,6 +298,8 @@ fn top_of(rt: &rune::Runtime<State>, hit: impl Fn(&rune::ElementInfo) -> bool) -
 fn puts_the_accounts_between_the_cover_and_the_team_and_the_starters_after_the_team() {
     let mut s = on();
     crate::team_scene(&mut s);
+    // home-fits-one-screen.test.tsx:27–43 renders actual Home with ready agents, not a Conversation state.
+    crate::pages::show(&mut s, crate::pages::Page::Home);
     let rt = drawn(s, (1215.0, 4000.0));
     let cover = rect(&rt, "home-cover")[1];
     let accounts = rect(&rt, "home-agents")[1];
@@ -433,12 +437,26 @@ fn in_the_window_a_home_with_room_grows_its_cover_and_stays_loose() {
 // so the honest 24px rule hid it at every size; it is now set at its floor size, its spacing taken in.
 #[test]
 fn the_claim_shows_on_the_glass_at_every_window_inside_a_clean_margin() {
-    // At 700 the glass (~278pt) is narrower than the claim set with no spacing at all at 10.5px: it steps aside there.
-    let narrow = drawn(on(), (700.0, 900.0));
+    let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let draw_claim = |width| {
+        let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+        let mut s = on();
+        crate::pages::show(&mut s, crate::pages::Page::Home);
+        let mut rt = rune::Runtime::with_text(s, |s, _| home_view(s, &Palette::new(true)),
+            (width, 900.0), rune::Env::new(true, 1.0), fonts);
+        for _ in 0..16 {
+            rt.frame(0.25);
+        }
+        rt
+    };
+    // HomeCover.tsx:598–612 measures the actual available glass, not a viewport
+    // breakpoint. With the shipped face the claim fits at 700pt, so measure the
+    // hidden state on a truly smaller pane as well as the original 700pt pane.
+    let narrow = draw_claim(480.0);
     let line = narrow.elements().into_iter().find(|e| e.key.as_deref() == Some("home-cover-line")).expect("still measured");
     assert!(line.text_color.is_some_and(|c| c.a == 0.0), "steps aside on a glass too narrow for it: {:?}", line.text_color);
-    for w in [800.0f32, 900.0, 1000.0, 1205.0, 1400.0] {
-        let rt = drawn(on(), (w, 900.0));
+    for w in [700.0f32, 800.0, 900.0, 1000.0, 1205.0, 1400.0] {
+        let rt = draw_claim(w);
         let glass = rect(&rt, "home-cover-glass");
         let line = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("home-cover-line")).expect("the claim");
         let claim = line.rect;

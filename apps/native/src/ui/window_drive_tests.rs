@@ -2915,7 +2915,12 @@ fn a_teammates_setup_opens_from_its_card() {
     settle(&mut rt);
 
     // Screens.tsx:724–759 offers Message, Edit and Remove; Setup has no Team control. The composer path is still driven below.
+    // App.tsx:4931–4935: the dialog opens first and reads the facts off the window thread.
+    let (wake, landed) = std::sync::mpsc::channel();
+    rt.state.setup_card_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
     rt.update(|s, _| crate::setup_card::open_for_teammate(s, "tm_ada"));
+    landed.recv_timeout(Duration::from_secs(5)).expect("Setup facts did not arrive");
+    rt.update(|s, _| { crate::setup_card::poll(s); });
     settle(&mut rt);
 
     let setup = text_in(&rt, "setup-card").join(" ");
@@ -3103,10 +3108,17 @@ fn starter_team_makes_its_teammates() {
     s.data = Some(store.clone());
     crate::pages::show(&mut s, crate::pages::Page::Home);
     s.home.folder_path = Some(root.join("work").to_string_lossy().into());
-    let mut rt = Runtime::new(s, view, (1100.0, 780.0), Env::new(true, 1.0));
+    // FirstLaunch.tsx:309,430–432 waits for discovery and the empty roster;
+    // App.tsx:6649–6676 waits for creation and then reads the persisted team.
+    crate::scenes::seed_picture_agents(&mut s);
+    let mut rt = Runtime::new(s, view, (1100.0, 1100.0), Env::new(true, 1.0));
+    rt.state.browser.initialized = true;
     rt.frame(0.0);
 
-    click(&mut rt, "home-template-software");
+    click_into_view(&mut rt, "home-template-software");
+    assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some("Adding the team…")),
+        "the whole template row starts creation");
+    pump(&mut rt, "the starter team's asynchronous create receipt", |s| !s.teammates.is_empty());
     let team_file = people::team(&store).unwrap();
     let mates = team_file["teammates"].as_array().unwrap();
     assert_eq!(mates.len(), 3, "software starter team should create 3 teammates");
@@ -3139,11 +3151,20 @@ fn team_card_exported_and_imported_brings_routines_and_auto_arrives_in_edit() {
     });
     settle(&mut rt);
 
+    // Exercise the real capture where Rune has a device (including macOS).
+    // The Electron persistence test supplies capture pixels itself.
+    #[cfg(target_os = "linux")]
+    crate::people_panel::supply_capture_if_unavailable_for_test(&mut rt.state);
     click(&mut rt, "team-share");
     click(&mut rt, "team-card-save");
     let (_kind, _opts) = rt.file_dialog().expect("team card save dialog");
     let card_path = dirs.0.join("team-card.png");
+    // TeamCard.tsx:69–76 waits on the export receipt before the picture is ready.
+    let (wake, saved) = std::sync::mpsc::channel();
+    rt.state.people_panel.share_card_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
     rt.resolve_file_dialog(Some(card_path.clone())).unwrap();
+    rt.frame(0.016);
+    saved.recv_timeout(Duration::from_secs(60)).expect("the actual team-card PNG export worker did not settle");
     settle(&mut rt);
     assert!(card_path.is_file(), "team card PNG should be written");
 
@@ -3163,10 +3184,12 @@ fn team_card_exported_and_imported_brings_routines_and_auto_arrives_in_edit() {
     dst_state.data = Some(dst_store.clone());
     crate::pages::show(&mut dst_state, crate::pages::Page::Home);
     dst_state.home.folder_path = Some(dst_root.join("work").to_string_lossy().into());
+    // FirstLaunch.tsx:309,430–432: the import button in this empty Home mounts after discovery.
+    crate::scenes::seed_picture_agents(&mut dst_state);
     let mut dst_rt = Runtime::new(dst_state, view, (1100.0, 780.0), Env::new(true, 1.0));
     dst_rt.frame(0.0);
 
-    click(&mut dst_rt, "home-team-from-image");
+    click_into_view(&mut dst_rt, "home-team-from-image");
     let (_kind, _opts) = dst_rt.file_dialog().expect("team card open dialog");
     dst_rt.resolve_file_dialog(Some(card_path)).unwrap();
     settle(&mut dst_rt);

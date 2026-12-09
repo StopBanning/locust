@@ -58,6 +58,19 @@ fn dialogs() -> Vec<Dialog> {
         Dialog { within: "dialog-scrim-usage", open: |s| s.usage_panel.open = true, is_open: |s| s.usage_panel.open },
         Dialog { within: "dialog-scrim-keyboard-sheet", open: |s| s.keyboard_sheet.open = true, is_open: |s| s.keyboard_sheet.open },
         Dialog { within: "dialog-scrim-team-card", open: |s| s.people_panel.share_card_open = true, is_open: |s| s.people_panel.share_card_open },
+        // TeammateSetup.tsx:21–30 uses the same modal focus and Escape contract as the other dialogs.
+        Dialog {
+            within: "dialog-scrim-setup",
+            open: |s| {
+                s.teammates.push(Teammate {
+                    id: "tm_modal_setup".into(), name: "Wren".into(), role: "Engineer".into(),
+                    runtime: Some("codex".into()), model: None, account: None, busy: false,
+                    runs_in: "local".into(), folder: None,
+                });
+                crate::setup_card::open_for_teammate(s, "tm_modal_setup");
+            },
+            is_open: |s| s.setup_card.is_some(),
+        },
         Dialog { within: "dialog-scrim-save-record", open: |s| crate::save_record::open(s, "m1"), is_open: |s| s.save_record.open },
         Dialog { within: "dialog-scrim-import", open: |s| s.import_dialog.open = true, is_open: |s| s.import_dialog.open },
         Dialog { within: "dialog-scrim-scout-invite", open: |s| s.scout.invite_open = true, is_open: |s| s.scout.invite_open },
