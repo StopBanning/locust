@@ -863,6 +863,9 @@ impl<L: Locust> Tools<L> {
             if crate::voice_call_folder::TOOLS.contains(&name) {
                 return crate::voice_call_folder::call(Some(&voice.folder), name, args);
             }
+            if name == "start_conversation" && args.get("teammate").is_none() {
+                return ToolResult::refused("This server starts a conversation only with a teammate. Name one from list_teammates. Nothing was started.");
+            }
             if matches!(name, "send_message" | "start_conversation")
                 && ["mode", "folder", "model", "effort", "runtime", "read_only", "cloud"].iter().any(|key| args.get(key).is_some())
             {
