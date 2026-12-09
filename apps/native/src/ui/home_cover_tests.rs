@@ -449,11 +449,13 @@ fn the_claim_shows_on_the_glass_at_every_window_inside_a_clean_margin() {
         }
         rt
     };
-    // At 700 the glass (~278pt) is narrower than the claim set with no spacing at all at 10.5px: it steps aside there.
-    let narrow = draw_claim(700.0);
+    // HomeCover.tsx:598–612 measures the actual available glass, not a viewport
+    // breakpoint. With the shipped face the claim fits at 700pt, so measure the
+    // hidden state on a truly smaller pane as well as the original 700pt pane.
+    let narrow = draw_claim(480.0);
     let line = narrow.elements().into_iter().find(|e| e.key.as_deref() == Some("home-cover-line")).expect("still measured");
     assert!(line.text_color.is_some_and(|c| c.a == 0.0), "steps aside on a glass too narrow for it: {:?}", line.text_color);
-    for w in [800.0f32, 900.0, 1000.0, 1205.0, 1400.0] {
+    for w in [700.0f32, 800.0, 900.0, 1000.0, 1205.0, 1400.0] {
         let rt = draw_claim(w);
         let glass = rect(&rt, "home-cover-glass");
         let line = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("home-cover-line")).expect("the claim");
