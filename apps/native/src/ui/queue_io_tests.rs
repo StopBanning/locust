@@ -78,7 +78,8 @@ fn pairs(rows: &[composer::QueuedRow]) -> Vec<(&str, &str)> {
     rows.iter().map(|r| (r.key.as_str(), r.text.as_str())).collect()
 }
 
-// case: a-restored-queue-waits-for-send.test.ts:57 — do not use an empty list while the first read is paused.
+// case: Queue edits wait for the initial read and do not erase saved conversations.
+// Electron: apps/desktop/src/renderer/src/a-restored-queue-waits-for-send.test.ts:57 — do not use an empty list while the first read is paused.
 #[test]
 fn pressing_queue_during_first_read_keeps_the_saved_other_conversation() {
     let disk = Disk::new(json!([{"id":"saved","key":"someone_else","text":"Already saved."}]));
@@ -116,7 +117,8 @@ fn pause_write(s: &mut State) -> (mpsc::Sender<()>, mpsc::Receiver<()>) {
     (release, writing)
 }
 
-// case: a-restored-queue-waits-for-send.test.ts:65 — do not publish or clear the draft before the write succeeds.
+// case: The UI does not acknowledge a queue change before the write succeeds.
+// Electron: apps/desktop/src/renderer/src/a-restored-queue-waits-for-send.test.ts:65 — do not publish or clear the draft before the write succeeds.
 #[test]
 fn a_pressed_queue_edit_is_published_only_after_the_saved_write_lands() {
     let disk = Disk::new(json!([]));
@@ -137,7 +139,8 @@ fn a_pressed_queue_edit_is_published_only_after_the_saved_write_lands() {
     assert!(rt.find("queued").is_some());
 }
 
-// case: a-restored-queue-waits-for-send.test.ts:103 — a second actual Send cannot dispatch before the first acknowledgment.
+// case: Another queued Send waits while the first Send is still being acknowledged.
+// Electron: apps/desktop/src/renderer/src/a-restored-queue-waits-for-send.test.ts:103 — a second actual Send cannot dispatch before the first acknowledgment.
 #[test]
 fn another_send_during_an_unacknowledged_queued_send_dispatches_nothing() {
     let disk = Disk::new(json!([
@@ -177,7 +180,8 @@ fn refuse(s: &mut State) -> mpsc::Receiver<(String, String)> {
     dispatch
 }
 
-// case: a-restored-queue-waits-for-send.test.ts:129 — dispatch the fold, then restore both original rows on refusal.
+// case: A refused folded message restores its original rows without exceeding the saved row limit.
+// Electron: apps/desktop/src/renderer/src/a-restored-queue-waits-for-send.test.ts:129 — dispatch the fold, then restore both original rows on refusal.
 #[test]
 fn refusal_of_a_dispatched_fold_puts_back_each_original_saved_row() {
     let a = "a".repeat(8_000);
@@ -205,7 +209,8 @@ fn refusal_of_a_dispatched_fold_puts_back_each_original_saved_row() {
     assert!(rt.state.flight.is_none());
 }
 
-// case: a-queued-message-stays-in-its-conversation.test.ts:135 — separately persist the shown destination and partner run.
+// case: waits in the conversation it was typed in, for the busy run
+// Electron: apps/desktop/src/renderer/src/a-queued-message-stays-in-its-conversation.test.ts:135 — separately persist the shown destination and partner run.
 #[test]
 fn a_message_queued_from_its_own_finished_conversation_waits_for_the_other_run() {
     let disk = Disk::new(json!([]));
@@ -222,7 +227,8 @@ fn a_message_queued_from_its_own_finished_conversation_waits_for_the_other_run()
     assert!(rt.state.flight.is_none());
 }
 
-// case: a-queued-message-stays-in-its-conversation.test.ts:139 — no owned conversation falls back to its busy run.
+// case: goes to their busy run when the thread on screen is not theirs, or there is none
+// Electron: apps/desktop/src/renderer/src/a-queued-message-stays-in-its-conversation.test.ts:139 — no owned conversation falls back to its busy run.
 #[test]
 fn a_queued_message_without_a_shown_conversation_goes_to_the_teammates_busy_run() {
     let disk = Disk::new(json!([]));
@@ -260,7 +266,8 @@ fn blocker_ended(s: &mut State, result: ledger::RunEnd) {
     });
 }
 
-// case: a-queued-message-stays-in-its-conversation.test.ts:148 — the blocker, not the destination, releases the real Send.
+// case: is judged by the run it waits for: held while that runs, sent when it ends
+// Electron: apps/desktop/src/renderer/src/a-queued-message-stays-in-its-conversation.test.ts:148 — the blocker, not the destination, releases the real Send.
 #[test]
 fn an_automatic_send_waits_for_the_blocking_run_but_dispatches_to_the_original_owner() {
     let disk = Disk::new(json!([]));
@@ -283,7 +290,8 @@ fn an_automatic_send_waits_for_the_blocking_run_but_dispatches_to_the_original_o
     assert!(disk.rows().is_empty());
 }
 
-// case: a-queued-message-stays-in-its-conversation.test.ts:157 — the real strip names the blocker's outcome.
+// case: judges and shows a waiting row by the run it waits for (M32)
+// Electron: apps/desktop/src/renderer/src/a-queued-message-stays-in-its-conversation.test.ts:157 — the real strip names the blocker's outcome.
 #[test]
 fn the_real_queue_strip_says_waiting_then_held_using_the_other_runs_outcome() {
     let disk = Disk::new(json!([]));
