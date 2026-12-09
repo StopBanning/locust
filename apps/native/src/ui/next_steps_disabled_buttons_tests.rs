@@ -92,3 +92,37 @@ fn the_suggested_task_cross_can_be_pressed_by_tab_and_enter() {
     rt.frame(0.016);
     assert!(rt.find("next-steps-fixture").is_none());
 }
+
+// case: NextSteps.tsx:49–51 — only a fresh keyboard activation of the named dismiss button puts the task away.
+#[test]
+fn held_return_does_not_dismiss_a_suggested_task_but_fresh_return_does() {
+    let mut rt = Runtime::new(
+        State::default(),
+        |s, _| view(s, &[NextStep { title: "Check the fixture".into(), brief: "Do it.".into() }], "fixture", false, &Palette::new(true))
+            .unwrap_or_else(col),
+        (460., 360.),
+        Env::new(true, 1.),
+    );
+    rt.set_tab_visits_controls(true);
+    rt.frame(0.0);
+    rt.key(Key::Tab.into());
+    rt.frame(0.016);
+    let focused = rt.elements().into_iter().find(|e| e.focused).unwrap();
+    assert_eq!(focused.label.as_deref(), Some("Put away: Check the fixture"));
+
+    // Begin holding Shift+Return without activating the control. Release Shift while
+    // Return is still held: the OS now sends unmodified Return repeats to the same focus.
+    rt.key(rune::KeyEvent { key: Key::Enter, mods: rune::Mods { shift: true, ..Default::default() } });
+    rt.frame(0.016);
+    assert!(rt.state.next_steps_gone.is_empty(), "Shift+Return must not activate");
+    rt.repeat_key(Key::Enter.into());
+    rt.frame(0.016);
+    assert!(rt.state.next_steps_gone.is_empty(), "held Return repeat dismissed the suggested task");
+    assert!(rt.find("next-step-away-fixture-0").is_some());
+
+    // A deliberate new keydown should activate exactly the control the repeat did not.
+    rt.key(Key::Enter.into());
+    rt.frame(0.016);
+    assert_eq!(rt.state.next_steps_gone.len(), 1, "fresh Return must dismiss exactly one task");
+    assert!(rt.find("next-steps-fixture").is_none());
+}
