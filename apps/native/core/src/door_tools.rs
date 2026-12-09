@@ -210,6 +210,10 @@ pub trait Locust: Send + Sync {
     fn cancel(&self, mission: &str) -> bool;
     /// The newest turn of each recent conversation, newest first.
     fn conversations(&self) -> Vec<Turn>;
+    /// Saved conversation titles, read only when the person lets the caller list their conversations.
+    fn conversation_titles(&self) -> serde_json::Map<String, Value> {
+        serde_json::Map::new()
+    }
     /// A folder the app names: the full path it resolves to, or why it is refused (app-folder.ts).
     fn check_folder(&self, path: &str) -> Result<PathBuf, String>;
     /// The folder Locust has open.
@@ -965,6 +969,7 @@ impl<L: Locust> Tools<L> {
                     );
                 }
                 let names: Vec<(Teammate, Option<String>)> = self.locust.teammates().unwrap_or_default();
+                let titles = self.locust.conversation_titles();
                 let rows: Vec<Value> = self
                     .locust
                     .conversations()
@@ -988,7 +993,9 @@ impl<L: Locust> Tools<L> {
                         let mut row = json!({
                             "conversation_id": turn.mission_id,
                             "teammate": teammate,
-                            "title": turn.prompt.chars().take(80).collect::<String>(),
+                            // Electron main locust-mcp-tools.ts:579–581: prefer the title saved by the person.
+                            "title": titles.get(&turn.mission_id).and_then(Value::as_str).map(str::to_owned)
+                                .unwrap_or_else(|| turn.prompt.chars().take(80).collect::<String>()),
                             "started_by": if turn.from_app() { "an app" } else { "the person" },
                             "runtime": turn.runtime, "model": turn.model, "state": state,
                             "folder": self.turn_folder(turn),

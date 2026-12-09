@@ -24,6 +24,8 @@ struct Fake {
     /// A roster and a model list of the test's own, in place of the usual ones.
     roster: Option<Vec<(Teammate, Option<String>)>>,
     model_list: Option<Vec<Value>>,
+    /// The titles saved separately from the turns, by their mission ids.
+    titles: serde_json::Map<String, Value>,
     /// Whose conversations are, when not Scout's.
     owner_id: Option<&'static str>,
     /// Each carry-on Locust was asked for: the conversation, the agent, the model, and extras.
@@ -113,6 +115,9 @@ impl Locust for Fake {
     }
     fn conversations(&self) -> Vec<Turn> {
         self.turns.lock().unwrap().values().cloned().collect()
+    }
+    fn conversation_titles(&self) -> serde_json::Map<String, Value> {
+        self.titles.clone()
     }
     fn check_folder(&self, path: &str) -> Result<PathBuf, String> {
         if path.starts_with("/known") { Ok(PathBuf::from(path)) } else { Err(format!("{path} is not a folder Locust knows.")) }

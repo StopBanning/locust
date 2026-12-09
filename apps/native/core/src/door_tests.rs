@@ -259,6 +259,17 @@ fn an_editors_names_are_answered_by_its_sessions_and_close_with_the_door() {
     assert!(closed["content"][0]["text"].as_str().unwrap().contains("Locust is closing"), "{closed}");
 }
 
+// locust-mcp-tools.ts:579–581 — listing uses the saved team title, not the turn prompt.
+#[test]
+fn the_live_door_reads_titles_from_its_own_store() {
+    let dir = temp("engine-conversation-titles");
+    let store = Store::new(dir.join("native"), dir.join("electron")).unwrap();
+    crate::people::set_mission_title(&store, "mission_1", "Fix the drums").unwrap();
+    let engine = Engine { store, settings: Arc::new(Mutex::new(Settings::default())), voice: false };
+    assert_eq!(engine.conversation_titles(), serde_json::Map::from_iter([("mission_1".into(), json!("Fix the drums"))]));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn engine_reads_usage_and_saves_teammate_model_under_org_policy() {
     let dir = temp("engine-usage-model");

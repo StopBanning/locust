@@ -997,6 +997,13 @@ impl Locust for Engine {
             .collect()
     }
 
+    fn conversation_titles(&self) -> serde_json::Map<String, Value> {
+        crate::people::team(&self.store)
+            .ok()
+            .and_then(|team| team["missionTitles"].as_object().cloned())
+            .unwrap_or_default()
+    }
+
     fn check_folder(&self, path: &str) -> Result<PathBuf, String> {
         check_folder(&self.store, path)
     }
