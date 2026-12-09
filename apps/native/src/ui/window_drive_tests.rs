@@ -3138,7 +3138,12 @@ fn team_card_exported_and_imported_brings_routines_and_auto_arrives_in_edit() {
     click(&mut rt, "team-card-save");
     let (_kind, _opts) = rt.file_dialog().expect("team card save dialog");
     let card_path = dirs.0.join("team-card.png");
+    // TeamCard.tsx:69–76 waits on the export receipt before the picture is ready.
+    let (wake, saved) = std::sync::mpsc::channel();
+    rt.state.people_panel.share_card_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
     rt.resolve_file_dialog(Some(card_path.clone())).unwrap();
+    rt.frame(0.016);
+    saved.recv_timeout(Duration::from_secs(60)).expect("the actual team-card PNG export worker did not settle");
     settle(&mut rt);
     assert!(card_path.is_file(), "team card PNG should be written");
 
@@ -3158,10 +3163,12 @@ fn team_card_exported_and_imported_brings_routines_and_auto_arrives_in_edit() {
     dst_state.data = Some(dst_store.clone());
     crate::pages::show(&mut dst_state, crate::pages::Page::Home);
     dst_state.home.folder_path = Some(dst_root.join("work").to_string_lossy().into());
+    // FirstLaunch.tsx:309,430–432: the import button in this empty Home mounts after discovery.
+    crate::scenes::seed_picture_agents(&mut dst_state);
     let mut dst_rt = Runtime::new(dst_state, view, (1100.0, 780.0), Env::new(true, 1.0));
     dst_rt.frame(0.0);
 
-    click(&mut dst_rt, "home-team-from-image");
+    click_into_view(&mut dst_rt, "home-team-from-image");
     let (_kind, _opts) = dst_rt.file_dialog().expect("team card open dialog");
     dst_rt.resolve_file_dialog(Some(card_path)).unwrap();
     settle(&mut dst_rt);
