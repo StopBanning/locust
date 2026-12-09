@@ -133,7 +133,9 @@ fn parity_a_pointed_part_is_a_chip_with_a_note_its_styles_and_a_way_to_remove_it
     assert!(!said.lines().any(|l| l == "Picture"), "decoded PNG must render pixels, not placeholder text: {said}");
     let all = rt.elements();
     let picture = all.iter().find(|e| e.key.as_deref() == Some("save/picture")).expect("thumbnail element");
-    assert_eq!(picture.label.as_deref(), Some("Picture of button#save"));
+    // AttachedImage.tsx:54–66: a decoded thumbnail repeats its attached path in alt and title.
+    assert_eq!(picture.label.as_deref(), shot_path.to_str());
+    assert_eq!(picture.help.as_deref(), shot_path.to_str());
     assert!(picture.rect[2] > 0.0 && picture.rect[3] > 0.0, "thumbnail rect: {:?}", picture.rect);
     let by_label = |label: &str| all.iter().find(|e| e.label.as_deref() == Some(label)).unwrap_or_else(|| panic!("no {label}"));
     assert!(by_label("Note on button#save").focusable);
