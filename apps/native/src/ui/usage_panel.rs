@@ -7,9 +7,11 @@ use crate::usage::{
     USAGE_LIMITS_EMPTY, USAGE_LIMITS_NOTE, USAGE_MODELS, USAGE_MODELS_NOTE, USAGE_PERCENT_LEFT,
     USAGE_READ_FAIL, USAGE_RESET_SINCE, USAGE_SUBTITLE, USAGE_TITLE, UsageRange, UsageSummary,
     cached_text, paid_by, parse_plan_windows, range_phrase, share_of, spent_sentence,
-    streak_text, total_tokens, usage_line_facts, usage_summary,
+    streak_text, total_tokens, usage_summary,
 };
 use crate::usage_ledger;
+#[cfg(test)]
+use crate::usage::usage_line_facts;
 use locust_core::usage_words::{UsageWindow, usage_read_line, usage_windows_of};
 
 #[derive(Default)]
@@ -21,21 +23,8 @@ pub(super) struct Panel {
     pub loading: bool,
 }
 
-fn button(label: impl Into<String>, p: &Palette) -> El {
-    text(label.into())
-        .font(type_::LABEL)
-        .color(p.secondary)
-        .padding(7.0)
-}
-
-fn active(label: impl Into<String>, p: &Palette, on: bool) -> El {
-    text(label.into())
-        .font(type_::LABEL)
-        .color(if on { p.text } else { p.secondary })
-        .padding(7.0)
-        .fill(if on { p.selected } else { p.field })
-        .radius(crate::look::shape::USAGE_PANEL_ACTIVE_CORNER)
-}
+// Electron's host refusal (main/index.ts:7365–7375), distinct from a rejected bridge call.
+const RECORD_UNAVAILABLE: &str = "Usage could not be read from the record on this machine.";
 
 pub(super) fn open(s: &mut State) {
     s.usage_panel.open = true;
@@ -62,10 +51,10 @@ fn refresh(s: &mut State) {
                 let now = chrono::Utc::now();
                 let mut readings: Vec<_> = readings.into_iter()
                     .filter(|(key, said)| {
-                        if account_meter_runtime(key) {
-                            !usage_windows_of(said, now).is_empty()
-                        } else {
+                        if keep_catalog_receipt(key) {
                             !parse_plan_windows(said, now).is_empty()
+                        } else {
+                            !usage_windows_of(said, now).is_empty()
                         }
                     })
                     .collect();
@@ -74,8 +63,8 @@ fn refresh(s: &mut State) {
                 s.usage_panel.summary = Some(Ok(summary));
                 s.usage_panel.loading = false;
             }
-            Err(e) => {
-                s.usage_panel.summary = Some(Err(e));
+            Err(_) => {
+                s.usage_panel.summary = Some(Err(RECORD_UNAVAILABLE.into()));
                 s.usage_panel.loading = false;
             }
         },
@@ -83,273 +72,200 @@ fn refresh(s: &mut State) {
 }
 
 pub(super) fn view(s: &State, p: &Palette) -> El {
-    let mut body = col().w_full().gap(10.0).padding(16.0);
-    body = body
-        .child(
-            text(USAGE_TITLE.to_owned())
-                .font(type_::TITLE)
-                .color(p.text),
-        )
-        .child(
-            text(USAGE_SUBTITLE.to_owned())
-                .font(type_::LABEL)
-                .color(p.muted),
-        )
-        .child(
-            row()
-                .gap(6.0)
-                .child(
-                    active(
-                        UsageRange::Days7.name(),
-                        p,
-                        s.usage_panel.range == UsageRange::Days7,
-                    )
-                    .on_press(|s: &mut State| {
-                        s.usage_panel.range = UsageRange::Days7;
-                        refresh(s);
-                    }),
-                )
-                .child(
-                    active(
-                        UsageRange::Days30.name(),
-                        p,
-                        s.usage_panel.range == UsageRange::Days30,
-                    )
-                    .on_press(|s: &mut State| {
-                        s.usage_panel.range = UsageRange::Days30;
-                        refresh(s);
-                    }),
-                )
-                .child(
-                    active(
-                        UsageRange::All.name(),
-                        p,
-                        s.usage_panel.range == UsageRange::All,
-                    )
-                    .on_press(|s: &mut State| {
-                        s.usage_panel.range = UsageRange::All;
-                        refresh(s);
-                    }),
-                ),
-        );
+    view_at(s, p, chrono::Utc::now())
+}
 
+fn select_range(s: &mut State, range: UsageRange) {
+    if s.usage_panel.open && s.usage_panel.range != range {
+        s.usage_panel.range = range;
+        refresh(s);
+    }
+}
+
+fn close(s: &mut State) {
+    s.usage_panel.open = false;
+}
+
+fn view_at(s: &State, p: &Palette, now: chrono::DateTime<chrono::Utc>) -> El {
+    use crate::look::controls::{self, Look, Tone};
+    let l = Look::new(p.dark);
+    let choices = [UsageRange::Days7, UsageRange::Days30, UsageRange::All].into_iter().map(|range| {
+        crate::settings_panel::components::segmented_choice(
+            &l, &format!("usage-range-{}", range.as_str()), range.name(), s.usage_panel.range == range,
+        ).radius(crate::look::shape::USAGE_PANEL_ACTIVE_CORNER)
+            .on_press(move |s: &mut State| select_range(s, range))
+    });
+    // UsageDialog.tsx:83–104. The range and both Close actions are outside the scrolling body.
+    let head = row().key("usage-head").w_full().gap(6.0).center_y().flex_wrap()
+        .child(text(USAGE_TITLE).font(type_::TITLE).color(p.text))
+        .child(text(USAGE_SUBTITLE).font(type_::LABEL).color(p.muted).grow(1.0).wrap())
+        .child(crate::settings_panel::components::segmented(&l, "usage-range", "Which days", choices))
+        .child(controls::head_icon(&crate::look::icons::CLOSE, "Close", "")
+            .on_press(close).build(l.k).key("usage-close-head"));
+
+    let mut body = col().key("usage-body").w_full().gap(10.0);
+    let mut receipt = USAGE_COUNTED.to_owned();
     if s.usage_panel.loading {
-        body = body.child(
-            text(USAGE_ADDING.to_owned())
-                .font(type_::LABEL)
-                .color(p.muted),
-        );
+        body = body.child(text(USAGE_ADDING).font(type_::LABEL).color(p.muted));
     } else {
         match &s.usage_panel.summary {
             Some(Err(e)) => {
-                body = body.child(text(e.clone()).font(type_::LABEL).color(p.red).wrap());
+                body = body.child(text(e.clone()).role("alert").font(type_::LABEL).color(p.red).wrap());
             }
             Some(Ok(summary)) => {
-                body = body
-                    .child(
-                        text(USAGE_ACTIVITY.to_owned())
-                            .font(type_::TITLE)
-                            .color(p.text),
-                    )
-                    .child(
-                        text(range_phrase(summary.range))
-                            .font(type_::LABEL)
-                            .color(p.muted),
-                    )
-                    .child(stat_row("Turns", &usage::number(summary.turns as f64), p))
-                    .child(stat_row(
-                        "Conversations",
-                        &usage::number(summary.conversations as f64),
-                        p,
-                    ))
-                    .child(stat_row(
-                        "Active days",
-                        &format!("{} of {}", summary.active_days, summary.range_days),
-                        p,
-                    ))
-                    .child(stat_row(
-                        "Busiest day",
-                        &summary
-                            .busiest
-                            .as_ref()
-                            .map(|d| {
-                                format!(
-                                    "{} · {}",
-                                    usage::day_label(&d.date),
-                                    usage::plural(d.turns, "turn")
-                                )
-                            })
-                            .unwrap_or_else(|| "none".into()),
-                        p,
-                    ))
-                    .child(stat_row(
-                        "Current streak",
-                        &streak_text(summary.streak_current),
-                        p,
-                    ))
-                    .child(stat_row(
-                        "Longest streak",
-                        &streak_text(summary.streak_longest),
-                        p,
-                    ))
-                    .child(stat_row(
-                        "Tokens",
-                        &{
-                            let n = total_tokens(&summary.tokens);
-                            if n == 0 {
-                                "none reported".into()
-                            } else {
-                                compact_count(n)
-                            }
-                        },
-                        p,
-                    ));
-                body = body.child(stat_row(
-                    "From the cache",
-                    &usage::cached_percent(&summary.tokens)
-                        .map(|n| format!("{n}%"))
-                        .unwrap_or_else(|| "—".into()),
-                    p,
-                ));
-                body = body.child(heatmap(summary, p));
-                let _ = summary.range.as_str();
-
-                body = body
-                    .child(
-                        text(USAGE_LIMITS.to_owned())
-                            .font(type_::TITLE)
-                            .color(p.text),
-                    )
-                    .child(
-                        text(USAGE_LIMITS_NOTE.to_owned())
-                            .font(type_::LABEL)
-                            .color(p.muted),
-                    );
-                if s.usage_panel.readings.is_empty() {
-                    body = body.child(
-                        text(USAGE_LIMITS_EMPTY.to_owned())
-                            .font(type_::LABEL)
-                            .color(p.secondary)
-                            .wrap(),
-                    );
-                } else {
-                    let now = chrono::Utc::now();
-                    for (account, said) in &s.usage_panel.readings {
-                        if account_meter_runtime(account) {
-                            body = body.child(plan_limit(s, p, account, said, now));
-                        } else {
-                            // Leave the other runtime presentations alone, including multi-model catalog readings.
-                            body = body.child(text(account.clone()).font(type_::LABEL).color(p.text));
-                            for window in parse_plan_windows(said, now) {
-                                let line = if window.expired {
-                                    format!("{} · {USAGE_RESET_SINCE}", window.name)
-                                } else {
-                                    format!("{} · {}{USAGE_PERCENT_LEFT}", window.name, window.percent_left)
-                                };
-                                body = body.child(text(line).font(type_::LABEL).color(p.secondary));
-                            }
-                        }
-                    }
-                }
-
-                body = body
-                    .child(
-                        text(USAGE_MODELS.to_owned())
-                            .font(type_::TITLE)
-                            .color(p.text),
-                    )
-                    .child(
-                        text(USAGE_MODELS_NOTE.to_owned())
-                            .font(type_::LABEL)
-                            .color(p.muted),
-                    );
-                if summary.models.is_empty() {
-                    body = body.child(
-                        text(format!("Nothing ran in {}.", range_phrase(summary.range)))
-                            .font(type_::LABEL)
-                            .color(p.secondary),
-                    );
-                } else {
-                    body = body.child(
-                        text(
-                            "Model · Share of turns · Turns · Tokens · Cached · Paid by".to_owned(),
-                        )
-                        .font(type_::LABEL)
-                        .color(p.muted),
-                    );
-                    for model in &summary.models {
-                        let line = format!(
-                            "{} · {}% · {} · {} · {} · {}",
-                            model.model,
-                            share_of(model, summary),
-                            model.turns,
-                            compact_count(total_tokens(&model.tokens)),
-                            cached_text(model),
-                            paid_by(model),
-                        );
-                        body = body.child(text(line).font(type_::LABEL).color(p.text).wrap());
-                    }
-                }
-
-                body = body
-                    .child(
-                        text(usage_line_facts(summary))
-                            .font(type_::LABEL)
-                            .color(p.text)
-                            .wrap(),
-                    )
-                    .child(
-                        text(spent_sentence(summary))
-                            .font(type_::LABEL)
-                            .color(p.secondary)
-                            .wrap(),
-                    )
-                    .child(
-                        text(USAGE_COUNTED.to_owned())
-                            .font(type_::LABEL)
-                            .color(p.muted)
-                            .wrap(),
-                    )
-                    .child(
-                        text(USAGE_FOOT_TITLE.to_owned())
-                            .font(type_::LABEL)
-                            .color(p.muted)
-                            .wrap(),
-                    );
+                body = body.child(activity(summary, p))
+                    .child(limits(s, p, now))
+                    .child(models(summary, p));
+                receipt = format!("{} {USAGE_COUNTED}", spent_sentence(summary));
             }
-            None => {}
+            None => body = body.child(text(USAGE_ADDING).font(type_::LABEL).color(p.muted)),
         }
     }
 
-    body = body.child(button("Close", p).on_press(|s: &mut State| s.usage_panel.open = false));
+    let foot = row().key("usage-foot").w_full().gap(6.0).center_y()
+        .child(text(receipt).key("usage-counted").font(type_::LABEL).color(p.muted).grow(1.0).wrap().help(USAGE_FOOT_TITLE))
+        .child(controls::button(&l, "Close", Tone::Neutral, false).key("usage-close-foot").on_press(close));
 
     col()
         .key("usage-dialog")
+        .role("dialog")
+        .label(USAGE_TITLE)
         .w(640.0)
         .h(720.0)
         .radius(crate::look::shape::USAGE_PANEL_USAGE_DIALOG)
         .fill(p.raised)
         .border(1.0, p.hairline)
-        .child(
-            col()
-                .w_full()
-                .h_full()
-                .scroll(ScrollSpec {
-                    stick_bottom: false,
-                })
-                .child(body),
-        )
+        .gap(10.0)
+        .padding(16.0)
+        .child(head)
+        .child(col().w_full().grow(1.0).shrink().min_h(0.0)
+            .scroll(ScrollSpec { stick_bottom: false }).child(body))
+        .child(foot)
 }
 
-fn account_meter_runtime(key: &str) -> bool {
-    matches!(key.split(':').next(), Some("claude" | "codex"))
+fn section(p: &Palette, title: &str, note: &str) -> El {
+    col().key(format!("usage-section-{title}")).role("region").label(title.to_owned()).w_full().gap(10.0)
+        .child(row().w_full().center_y().gap(8.0).flex_wrap()
+            .child(text(title.to_owned()).role("heading").level(3).font(type_::TITLE).color(p.text))
+            .child(text(note.to_owned()).font(type_::LABEL).color(p.muted)))
+}
+
+fn activity(summary: &UsageSummary, p: &Palette) -> El {
+    let busiest = summary.busiest.as_ref().map(|d| {
+        format!("{} · {}", usage::day_label(&d.date), usage::plural(d.turns, "turn"))
+    }).unwrap_or_else(|| "none".into());
+    let tokens = total_tokens(&summary.tokens);
+    let facts = [
+        ("Turns", usage::number(summary.turns as f64)),
+        ("Conversations", usage::number(summary.conversations as f64)),
+        ("Active days", format!("{} of {}", summary.active_days, summary.range_days)),
+        ("Busiest day", busiest),
+        ("Current streak", streak_text(summary.streak_current)),
+        ("Longest streak", streak_text(summary.streak_longest)),
+        ("Tokens", if tokens == 0 { "none reported".into() } else { compact_count(tokens) }),
+        ("From the cache", usage::cached_percent(&summary.tokens)
+            .map(|n| format!("{n}%")).unwrap_or_else(|| "—".into())),
+    ];
+    let stats = col().key("usage-activity-facts").grow(1.0).shrink().min_w(0.0).gap(6.0)
+        .children(facts.into_iter().map(|(label, value)| stat_row(label, &value, p)));
+    // UsageDialog.tsx:113–130: the named heatmap comes before the facts in reading order.
+    section(p, USAGE_ACTIVITY, &range_phrase(summary.range))
+        .child(row().w_full().gap(10.0).items_start().flex_wrap().child(heatmap(summary, p)).child(stats))
+}
+
+fn limits(s: &State, p: &Palette, now: chrono::DateTime<chrono::Utc>) -> El {
+    let mut part = section(p, USAGE_LIMITS, USAGE_LIMITS_NOTE);
+    if s.usage_panel.readings.is_empty() {
+        return part.child(text(USAGE_LIMITS_EMPTY).font(type_::LABEL).color(p.secondary).wrap());
+    }
+    for (account, said) in &s.usage_panel.readings {
+        if keep_catalog_receipt(account) {
+            part = part.child(text(account.clone()).font(type_::LABEL).color(p.text));
+            for window in parse_plan_windows(said, now) {
+                let line = if window.expired {
+                    format!("{} · {USAGE_RESET_SINCE}", window.name)
+                } else {
+                    format!("{} · {}{USAGE_PERCENT_LEFT}", window.name, window.percent_left)
+                };
+                part = part.child(text(line).font(type_::LABEL).color(p.secondary));
+            }
+        } else {
+            part = part.child(plan_limit(s, p, account, said, now));
+        }
+    }
+    part
+}
+
+fn keep_catalog_receipt(key: &str) -> bool {
+    // The catalog reading's joined model/window text is asserted by catalog_usage_shown_tests.
+    key.split(':').next() == Some("antigravity")
+}
+
+// UsageDialog.tsx:190–224, using the renderer's established raw-ID and display-name paths.
+const MODEL_HEADERS: [&str; 6] = ["Model", "Share of turns", "Turns", "Tokens", "Cached", "Paid by"];
+
+fn models(summary: &UsageSummary, p: &Palette) -> El {
+    let part = section(p, USAGE_MODELS, USAGE_MODELS_NOTE);
+    if summary.models.is_empty() {
+        return part.child(text(format!("Nothing ran in {}.", range_phrase(summary.range)))
+            .font(type_::LABEL).color(p.secondary));
+    }
+    let l = crate::look::controls::Look::new(p.dark);
+    // A share track is 72 wide and 5 high (shell.css:24477–24489). Size the other fixed
+    // columns from their text, so a grouped count doesn't collide with the next cell.
+    const SHARE_TRACK: f32 = 72.0;
+    let gap = l.t.px("space-4");
+    let space = l.t.px("space-5");
+    let face = type_::LABEL;
+    let mut widths = MODEL_HEADERS.map(|header| rune::text::advance(header, face) + space);
+    let rows: Vec<_> = summary.models.iter().map(|model| {
+        let tokens = total_tokens(&model.tokens);
+        let share = share_of(model, summary);
+        let words = [
+            locust_core::teammate_tooltip::model_display_name(&model.runtime, &model.model),
+            format!("{share}%"),
+            usage::number(model.turns as f64),
+            if tokens == 0 { "—".into() } else { compact_count(tokens) },
+            cached_text(model),
+            paid_by(model),
+        ];
+        for (i, (width, word)) in widths.iter_mut().zip(&words).enumerate().skip(1) {
+            let lead = if i == 1 { SHARE_TRACK + gap } else { 0.0 };
+            *width = width.max(rune::text::advance(word, face) + lead + space);
+        }
+        (model, share, words)
+    }).collect();
+
+    let size_cell = |element: El, i: usize| {
+        if i == 0 { element.grow(1.0).shrink().min_w(widths[0]) } else { element.w(widths[i]) }
+    };
+    let align = |i| if (2..=4).contains(&i) { Align::End } else { Align::Start };
+    let title = row().role("row").w_full().children(MODEL_HEADERS.into_iter().enumerate().map(|(i, header)| {
+        size_cell(text(header).role("columnheader").font(face).align(align(i)).pr(space).color(p.muted), i)
+    }));
+    let table = col().key("usage-model-table").w_full().role("table").gap(gap).child(title)
+        .children(rows.into_iter().map(|(model, share, words)| {
+            let mark = crate::look::controls::agent_mark(&l, &model.runtime, 14.0, l.c("text-secondary"));
+            let who = row().role("cell").center_y().gap(gap).flex_wrap().children(mark)
+                .child(text(words[0].clone()).font(face).color(p.text).wrap().help(model.model.clone()))
+                .child(text(locust_core::carry_on::display_name(&model.runtime).to_owned()).font(face).color(p.muted));
+            let track = row().w(SHARE_TRACK).h(5.0).fill(l.c("border-card")).a11y_hidden()
+                .child(el().key("usage-model-share-fill").w_frac(share as f32 / 100.0).h_full().fill(l.c("text-secondary")));
+            let ratio = row().role("cell").center_y().gap(gap).child(track)
+                .child(text(words[1].clone()).font(face).color(p.muted));
+            row().role("row").w_full().center_y().child(size_cell(who, 0)).child(size_cell(ratio, 1))
+                .children(words.into_iter().enumerate().skip(2).map(|(i, word)| {
+                    size_cell(text(word).role("cell").font(face).align(align(i)).pr(space).color(p.secondary), i)
+                }))
+        }));
+    part.child(col().w_full().scroll_x().child(table.min_w(widths.iter().sum())))
 }
 
 /// UsageDialog.tsx's Limits section. The account key stays separate from the display name; it never identifies a
 /// different account's readings. A meter shows used quota, while the number beside it says what is left.
 fn plan_limit(s: &State, p: &Palette, key: &str, reading: &str, now: chrono::DateTime<chrono::Utc>) -> El {
     let (runtime, account) = key.split_once(':').map_or((key, None), |(runtime, account)| (runtime, Some(account)));
-    let runtime_name = locust_core::inspector::runtime_display_name(runtime);
+    let runtime_name = locust_core::carry_on::display_name(runtime);
     let label = account.map_or_else(|| runtime_name.to_owned(), |id| {
         let name = s.agent_accounts.accounts.iter().find(|a| a.id == id && a.agent.as_str() == runtime)
             .map_or("Removed account", |account| account.name.as_str());
@@ -553,3 +469,7 @@ mod usage_limits_window_tests;
 #[cfg(test)]
 #[path = "usage_meter_tone_tests.rs"]
 mod usage_meter_tone_tests;
+
+#[cfg(test)]
+#[path = "usage_dialog_port_tests.rs"]
+mod usage_dialog_port_tests;
