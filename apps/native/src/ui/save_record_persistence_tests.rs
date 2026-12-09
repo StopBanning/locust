@@ -299,3 +299,51 @@ fn save_record_announces_success_and_failure_as_the_same_secondary_status() {
     }
     assert!(!fixture.dir.join("missing/failure.md").exists());
 }
+
+// case: SaveRecordDialog.tsx:35–46,73–75 — a pending save does not accept another activation.
+#[test]
+fn the_pending_record_save_refuses_a_retained_button_action_and_writes_only_once() {
+    use rune::accesskit::Action;
+
+    let fixture = Fixture::new();
+    let ledger = recorded_turn(&fixture.store);
+    let original = fs::read(&ledger).unwrap();
+    let _hooks = native::hooks::install(fixture.store.clone(), None);
+    let mut rt = window(&fixture.store);
+    let key = "save-record-submit";
+    let target = fixture.dir.join("chosen/first-save.md");
+
+    // An assistive client retains the actionable key from before pressing Save.
+    assert!(rt.accessibility_action(key, Action::Click, None), "the enabled Save dispatches");
+    settle(&mut rt);
+    let (kind, options) = rt.file_dialog().expect("the first Save reached the file chooser");
+    assert_eq!(kind, rune::FileDialogKind::Save);
+    let first_title = options.title.clone();
+    let first_filename = options.file_name.clone();
+    assert!(rt.state.save_record.busy);
+    assert!(!target.exists());
+
+    let tree = rt.accessibility_json();
+    let held = export_a11y(&tree, key).expect("the same Save is shown while pending");
+    assert_eq!(held["name"], "Save the record…");
+    assert!(held["states"].as_array().unwrap().iter().any(|state| state == "disabled"));
+    // Exercise the real action queue, not just the disabled flag. Rune can accept a retained
+    // Click for a disabled element if its press handler was accidentally left installed.
+    let stale_queued = rt.accessibility_action(key, Action::Click, None);
+    settle(&mut rt);
+    assert!(!stale_queued, "pending Save must not queue a second press on the retained key");
+    let (kind, options) = rt.file_dialog().expect("the first chooser still owns the pending Save");
+    assert_eq!(kind, rune::FileDialogKind::Save);
+    assert_eq!(options.title, first_title);
+    assert_eq!(options.file_name, first_filename);
+    assert_eq!(fs::read_dir(target.parent().unwrap()).unwrap().count(), 0);
+
+    rt.resolve_file_dialog(Some(target.clone())).unwrap();
+    settle(&mut rt);
+    assert!(rt.file_dialog().is_none(), "there is no second chooser after the first write");
+    assert!(!rt.state.save_record.busy);
+    let receipt = format!("Saved to {}.", target.canonicalize().unwrap().display());
+    assert_eq!(rt.state.save_record.said.as_deref(), Some(receipt.as_str()));
+    assert_eq!(fs::read_dir(target.parent().unwrap()).unwrap().count(), 1, "only the first chooser wrote its file");
+    assert_eq!(fs::read(ledger).unwrap(), original, "the original conversation remains unchanged");
+}
