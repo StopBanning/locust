@@ -1,0 +1,200 @@
+//! TerminalPanel.tsx's creation and clipboard receipts through the real controls.
+use super::*;
+use std::sync::{Arc, mpsc};
+
+fn draw(s: &State, _: &mut Cx<State>) -> El {
+    let p = Palette::new(true);
+    col().w_full().h_full().child(toggle(s, &p))
+        .children(s.terminal.open.then(|| view_in(s, &p, Some(1215.0))))
+}
+
+fn render(s: State) -> rune::Runtime<State> {
+    let mut rt = rune::Runtime::new(s, draw, (1215.0, 800.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt
+}
+
+fn press(rt: &mut rune::Runtime<State>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no {key} in terminal window"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.016);
+}
+
+fn says(rt: &rune::Runtime<State>, words: &str) -> bool {
+    rt.elements().iter().any(|entry| entry.text.as_deref() == Some(words))
+}
+
+fn alert(rt: &rune::Runtime<State>, words: &str) -> bool {
+    rt.elements().iter().any(|entry| entry.role == "alert" && entry.text.as_deref() == Some(words))
+}
+
+fn disabled(rt: &rune::Runtime<State>, key: &str) -> bool {
+    fn find<'a>(node: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+        if node["key"] == key { return Some(node); }
+        node["children"].as_array()?.iter().find_map(|child| find(child, key))
+    }
+    find(&rt.accessibility_json(), key).and_then(|node| node["states"].as_array())
+        .is_some_and(|states| states.iter().any(|state| state == "disabled"))
+}
+
+fn fake_shells() -> Vec<Shell> {
+    [("login", "Login shell"), ("other", "Other shell")].into_iter().map(|(id, name)| Shell {
+        id: id.into(), name: name.into(), file: "/not-used-by-the-test-host".into(), args: vec![],
+    }).collect()
+}
+
+fn set_waker(s: &mut State) -> mpsc::Receiver<()> {
+    let (wake, ready) = mpsc::channel();
+    s.review_job.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+    ready
+}
+
+fn receive(rt: &mut rune::Runtime<State>, ready: &mpsc::Receiver<()>) {
+    ready.recv_timeout(Duration::from_secs(3)).expect("TerminalPanel worker did not wake the window");
+    rt.update(|s, _| { assert!(poll(s), "the terminal's landed reply needs a redraw"); });
+    rt.frame(0.016);
+}
+
+// case: TerminalPanel.tsx:41–54,69,76–81,98: the first request opens on a worker, keeps both controls disabled and names the wait.
+#[test]
+fn terminal_opening_is_readable_and_blocks_both_creation_buttons() {
+    let (entered, about_to_open) = mpsc::channel();
+    let (finish, can_finish) = mpsc::channel();
+    let can_finish = std::sync::Mutex::new(can_finish);
+    let mut s = State::default();
+    let ready = set_waker(&mut s);
+    s.terminal.shells = fake_shells();
+    s.terminal.test_open = Some(Arc::new(move |_, _| {
+        let _ = entered.send(std::thread::current().id());
+        crate::invariants::lock(&can_finish).recv_timeout(Duration::from_secs(3)).expect("test did not release open");
+        Err("The host refused this test request.".into())
+    }));
+    let mut rt = render(s);
+    press(&mut rt, "terminal-toggle");
+    assert_ne!(about_to_open.recv_timeout(Duration::from_secs(3)).expect("first show starts opening"), std::thread::current().id());
+    assert!(says(&rt, "Opening terminal…"), "waiting sentence must appear before the shell starts");
+    assert!(disabled(&rt, "terminal-new"), "the main + is disabled while opening");
+    assert!(disabled(&rt, "terminal-shells"), "the alternate-shell arrow is disabled while opening");
+    assert!(rt.state.terminal.error.is_none());
+    let _ = finish.send(());
+    receive(&mut rt, &ready);
+    assert!(alert(&rt, "The host refused this test request."), "an explicit refusal stays in the host's words");
+    assert!(!disabled(&rt, "terminal-new"));
+    assert!(!disabled(&rt, "terminal-shells"));
+}
+
+// case: TerminalPanel.tsx:41–54 and :97: a thrown create is an alert, not a tab; opening always settles.
+#[test]
+fn a_thrown_terminal_new_request_says_what_did_not_change() {
+    let mut s = State::default();
+    s.terminal.open = true;
+    let ready = set_waker(&mut s);
+    s.terminal.test_open = Some(Arc::new(|_, _| panic!("test host failed without a refusal")));
+    let mut rt = render(s);
+    press(&mut rt, "terminal-new");
+    receive(&mut rt, &ready);
+    assert!(alert(&rt, "The terminal could not be opened. Your conversations are unchanged."));
+    assert!(says(&rt, "Open a terminal with +. New tabs use the conversation’s folder."));
+    assert!(!disabled(&rt, "terminal-new"));
+    assert!(rt.state.terminal.tabs.is_empty());
+}
+
+// case: TerminalPanel.tsx:41–53,76: a second press delivered before the disabled frame must not replace the pending create.
+#[test]
+fn a_late_plus_press_during_opening_does_not_replace_the_requested_shell() {
+    let (entered, first_started) = mpsc::channel();
+    let (finish, can_finish) = mpsc::channel();
+    let can_finish = std::sync::Mutex::new(can_finish);
+    let mut s = State::default();
+    s.terminal.open = true;
+    let ready = set_waker(&mut s);
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let worker_calls = calls.clone();
+    s.terminal.test_open = Some(Arc::new(move |_, _| {
+        if worker_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            let _ = entered.send(());
+            let _ = crate::invariants::lock(&can_finish).recv_timeout(Duration::from_secs(3));
+            Err("First host answer.".into())
+        } else {
+            Err("Second host answer.".into())
+        }
+    }));
+    let mut rt = render(s);
+    press(&mut rt, "terminal-new");
+    first_started.recv_timeout(Duration::from_secs(3)).expect("first create must be in flight before the second press");
+    // The same handler a second press had already captured in the earlier frame.
+    add(&mut rt.state);
+    let _ = finish.send(());
+    receive(&mut rt, &ready);
+    assert!(alert(&rt, "First host answer."), "the late press must not replace the first pending request");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[cfg(unix)]
+fn fixture_shell() -> terminal::Terminal {
+    terminal::Terminal::open(&std::env::temp_dir(), std::path::Path::new("/bin/sh"), &["-c", "exit 0"]).expect("fixture PTY")
+}
+
+// case: App.tsx:2070–2076,11139–11141 and TerminalPanel.tsx:55–72,88–98: closing the last tab then Hide and Show keeps the mounted empty panel.
+#[cfg(unix)]
+#[test]
+fn reshown_terminal_stays_empty_after_the_last_tab_is_closed() {
+    let mut s = State::default();
+    s.terminal.shells = fake_shells();
+    s.terminal.test_open = Some(Arc::new(|_, _| Ok(fixture_shell())));
+    let ready = set_waker(&mut s);
+    let mut rt = render(s);
+    press(&mut rt, "terminal-toggle");
+    receive(&mut rt, &ready);
+    assert_eq!(rt.state.terminal.tabs.len(), 1, "the first show starts one tab");
+    // Activate the drawn Close button through Rune's accessibility boundary. Its scroll-strip
+    // entry was just inserted, so the raw centre from find() need not be in its pointer hit area.
+    for _ in 0..6 { rt.frame(0.05); }
+    let close = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("terminal-close-0"))
+        .expect("the first tab offers Close");
+    assert_eq!(close.label.as_deref(), Some("Close Login shell terminal"));
+    assert!(rt.accessibility_action("terminal-close-0", rune::accesskit::Action::Click, None),
+        "the drawn Close button exposes its real press");
+    rt.frame(0.016);
+    assert!(rt.state.terminal.tabs.is_empty(), "Close ends the last tab");
+    press(&mut rt, "terminal-hide");
+    assert!(rt.find("terminal-panel").is_none());
+    press(&mut rt, "terminal-toggle");
+    assert!(rt.find("terminal-panel").is_some());
+    assert!(rt.state.terminal.open_job.is_none(), "re-show must not start another shell");
+    assert!(says(&rt, "Open a terminal with +. New tabs use the conversation’s folder."));
+}
+
+// case: TerminalPanel.tsx:130–143 and :97: window copy failure announces a refusal; a normal copy changes the clipboard.
+#[cfg(unix)]
+#[test]
+fn refused_selection_copy_announces_the_error_and_leaves_the_shell_alone() {
+    let mut s = State::default();
+    s.terminal.open = true;
+    let term = fixture_shell();
+    let screen = term.screen.clone();
+    s.terminal.tabs.push(term);
+    let mut rt = render(s);
+    let board = rune::clipboard::memory();
+    board.set_text("held");
+    board.fail_writes(Some("fixture: write failed"));
+    rt.use_clipboard(&board);
+    press(&mut rt, "terminal-screen");
+    crate::invariants::lock(&screen).process(b"abc");
+    rt.state.terminal.selection = Some((0, 2));
+    let copy = KeyEvent { key: Key::Command('c'), mods: rune::Mods { ctrl: true, cmd: true, ..Default::default() } };
+    rt.key(copy.clone());
+    rt.frame(0.016);
+    rt.frame(0.016);
+    assert!(alert(&rt, "That selection could not be copied. Your terminal is unchanged."));
+    assert_eq!(board.text().map(|s| s.to_string()), Some("held".into()));
+    assert_eq!(rt.state.terminal.selection, Some((0, 2)));
+    assert_eq!(rt.state.terminal.tabs.len(), 1);
+    assert!(Arc::ptr_eq(&rt.state.terminal.tabs[0].screen, &screen));
+    board.fail_writes(None);
+    rt.key(copy);
+    rt.frame(0.016);
+    rt.frame(0.016);
+    assert_eq!(board.text().map(|s| s.to_string()), Some("abc".into()));
+}
