@@ -379,8 +379,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         let runtime = picked.and_then(|p| p.runtime.as_deref())
             .or_else(|| tip.map(|m| m.runtime.as_str()).filter(|r| !r.is_empty()))
             .or(teammate.runtime.as_deref())
-            .or_else(|| agents.filter(|a| id != LEDGER_TARGET && a.len() == 1).map(|a| a[0].runtime.as_str()))
-            .unwrap_or("codex");
+            .unwrap_or_else(|| default_composer_runtime(s));
         let current = agents.and_then(|agents| agents.iter().find(|a| a.runtime == runtime));
         let model = picked.map(|p| p.model.as_str())
             .or_else(|| tip.map(|m| m.model.as_str()).filter(|m| !m.is_empty()))
@@ -388,7 +387,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .or(teammate.model.as_deref())
             .or_else(|| current.and_then(|a| a.model.as_deref()))
             .filter(|m| !m.is_empty())
-            .unwrap_or(if teammate.runtime.is_some() { locust_core::models::ACCOUNT_DEFAULT } else { "Choose model" });
+            .unwrap_or(locust_core::models::ACCOUNT_DEFAULT);
         let saved_effort = || match s.people_panel.team["teammates"].as_array().into_iter().flatten()
             .find(|entry| entry["teammateId"] == id && entry["route"]["runtime"] == runtime)
         {
@@ -417,7 +416,9 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         let reading = locust_core::models::chip_levels(listed_levels, family.clone());
         let levels = reading.as_ref().map_or(&[][..], |r| r.levels.as_slice());
         let default = reading.as_ref().and_then(|r| r.default_effort.as_deref());
-        let shown_effort = locust_core::run_effort::run_effort(runtime, model, levels, default, effort);
+        let shown_effort = locust_core::run_effort::run_effort_with_swarm(
+            runtime, model, levels, default, effort, s.settings_panel.settings.swarm && !running,
+        );
         let active_account = account_on_route(s, &target, runtime, picked);
         let (model_name, chip_is_free) = composer_model_name(
             runtime, model, family.as_ref(), model_chip_name(model, current), resolved_id,
@@ -706,13 +707,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             let key = front.key.clone();
             let queued_id = front.id.clone();
             let count = composer::queued_in(&s.queue_rows, Some(&key)).len();
-            let verdict = composer::queued_verdict(composer::VerdictInput {
-                running: composer_running(s),
-                phase: Some(queue_phase(s)),
-                on_screen: true,
-                restored: front.restored,
-                held: front.held.as_deref(),
-            });
+            let (waiting_run, verdict) = queue_verdict_for(s, &front);
             let note = composer::queue_note(&verdict, &working_name(s), count);
             let mut strip = col()
                 .key("queued")
@@ -733,7 +728,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             let mut actions = row().gap(8.0);
             // Where the run takes it at its next step, Send now gives it there without stopping it, first; Stop and
             // send now stays beside it (Composer.tsx@3dd0bca:1949-1961).
-            if composer_running(s) && !s.steering.is_pending() && steerable_now(s).is_some() {
+            if queue_on_screen_running(s) && !s.steering.is_pending() && steerable_now(s).is_some() {
                 let look = crate::look::controls::Look::new(p.dark);
                 let send_now = el()
                     .key("queued-steer-now")
@@ -750,7 +745,9 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     send_now,
                 ));
             }
-            if composer_running(s) {
+            let send_key = key.clone();
+            let send_id = queued_id.clone();
+            if queue_on_screen_running(s) {
                 actions = actions.child(
                     el().padding(6.0)
                         .child(
@@ -758,21 +755,17 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                                 .font(type_::LABEL)
                                 .color(p.text),
                         )
-                        .on_press_tx(|s: &mut State, tx: &mut Tx| {
-                            s.queue_send_now = queue_key_now(s);
-                            stop(s);
-                            // Drain once the stop lands.
-                            let _ = tx;
+                        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                            press_queue_send(s, tx, &send_key, &send_id, true);
                         }),
                 );
-            } else {
+            } else if !waiting_run {
                 let label = composer::SEND_NOW_LABEL;
                 actions = actions.child(
                     el().padding(6.0)
                         .child(text(label).font(type_::LABEL).color(p.text))
-                        .on_press_tx(|s: &mut State, tx: &mut Tx| {
-                            s.queue_send_now = queue_key_now(s);
-                            drain_queue_after_turn(s, tx);
+                        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                            press_queue_send(s, tx, &send_key, &send_id, false);
                         }),
                 );
             }
@@ -1101,7 +1094,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         let mode_runtime = target.pick(s)
             .and_then(|pick| pick.runtime.as_deref())
             .or(teammate.runtime.as_deref())
-            .unwrap_or("codex");
+            .unwrap_or_else(|| default_composer_runtime(s));
         let mode_now = target.mode(s, mode_runtime);
         // Your own agent's chip says the mode it was set to from its own (Composer.tsx:2624 says the mode in force).
         let own_mode = own_mode_chosen(mode_runtime);
@@ -1318,7 +1311,7 @@ pub(super) fn model_picker(
     let active_runtime = picked
         .and_then(|p| p.runtime.as_deref())
         .or(teammate.runtime.as_deref())
-        .unwrap_or("codex");
+        .unwrap_or_else(|| default_composer_runtime(s));
     let active_account: Option<&str> = match picked.and_then(|p| p.account.as_ref()) {
         Some(explicit) => explicit.as_deref(),
         None => teammate.account.as_deref(),
@@ -1574,7 +1567,9 @@ pub(super) fn model_picker(
             apply_model_pick(s, &key, TurnPick { model: pick_model.clone(), effort: Some(level), runtime: pick_runtime.clone(), account: pick_account.clone() }, for_team);
         });
         let shown_runtime = picked.and_then(|p| p.runtime.as_deref()).or(teammate.runtime.as_deref()).unwrap_or(active_runtime);
-        let shown_effort = locust_core::run_effort::run_effort(shown_runtime, model, &levels, None, effort);
+        let shown_effort = locust_core::run_effort::run_effort_with_swarm(
+            shown_runtime, model, &levels, None, effort, s.settings_panel.settings.swarm,
+        );
         foot = foot.child(crate::effort_slider::effort_panel(s, l, &levels, shown_effort.as_deref(), shown_runtime, pick));
     }
     // The note on a line of its own: beside four levels it ran past the card's edge.
@@ -1865,7 +1860,7 @@ fn mode_menu_runtime(s: &State, teammate: &Teammate) -> String {
     composer_pick_for(s, &teammate.id)
         .and_then(|p| p.runtime.clone())
         .or_else(|| teammate.runtime.clone())
-        .unwrap_or_else(|| "codex".into())
+        .unwrap_or_else(|| default_composer_runtime(s).to_owned())
 }
 
 /// A mode chosen in the menu, by a press or by its digit.
