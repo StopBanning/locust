@@ -731,6 +731,26 @@ mod electron_backup_tests {
         );
     }
 
+    // case: Screens.tsx:1211, the completed backup's receipt says its size with the same short words as the preview.
+    #[test]
+    fn a_finished_backup_says_its_size_in_short_words() {
+        let root = temp("receipt");
+        std::fs::create_dir_all(root.join("electron")).unwrap();
+        let store = Store::new(root.join("native"), root.join("electron")).unwrap();
+        let padding = "x".repeat(24 * 1024);
+        let teammates = serde_json::json!({"schemaVersion": 15, "teammates": [{"name": "Wren", "role": padding}], "missionOwners": {}, "settings": {}});
+        std::fs::create_dir_all(store.root()).unwrap();
+        std::fs::write(store.root().join("teammates.json"), format!("{teammates}\n")).unwrap();
+        let mut s = State::default();
+        s.data = Some(store);
+        perform_backup(&mut s, &temp("receipt-to"));
+        let BackupUiState::BackedUp(line) = &s.settings_panel.privacy.backup else {
+            panic!("{:?}", s.settings_panel.privacy.backup);
+        };
+        let size = line.split('(').nth(1).and_then(|rest| rest.split(')').next()).unwrap_or_default();
+        assert!(size.ends_with(" KB") && !size.contains('.'), "{line}");
+    }
+
     fn temp(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "locust-backup-{tag}-{}-{}",
