@@ -176,6 +176,10 @@ const fn disc_marker(ascent: f32) -> [f32; 2] {
 /// Home's section names, `.lc-agenthead__label, .lc-hometeam__head` (shell.css:26060 at 3f8b2e0b2: 13px) over the 0.862
 /// group rule (shell.css:25913: the interface face at 600, sentence case, no tracking).
 pub const HOME_SECTION_HEAD: TextStyle = TextStyle::new(13.0, 600.0);
+/// Home’s folded readiness receipt, shell.css:6488–6496.
+pub const HOME_ACCOUNTS_NOTE: TextStyle = TextStyle::new(11.0, 400.0).mono().lh(11.0 * 1.55);
+/// First Launch’s discovery receipt, shell.css:5767–5781.
+pub const HOME_DISCOVERY_CLAIM: TextStyle = TextStyle::new(13.0, 400.0).mono().lh(13.0 * 1.7);
 /// `.lc-chipbutton` (shell.css:21846 at 3f8b2e0b2): `font-size: 12px; line-height: 14px`.
 pub const CHIP_BUTTON: TextStyle = TextStyle::new(12.0, 400.0).lh(14.0);
 /// `.lc-hometeam__name` (shell.css:7455 at 3f8b2e0b2): `font-size: var(--lc-text-teammate-name)` (tokens.css: 14.5px),

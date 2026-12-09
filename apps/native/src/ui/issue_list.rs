@@ -247,6 +247,7 @@ fn view_at(s: &State, p: &Palette, now: i64) -> Option<El> {
                 .key("issue-search")
                 .placeholder("Search issues", p.muted)
                 .label("Search issues")
+                .single_line()
                 .w_full()
                 .py(t.px("space-2"))
                 .px(t.px("space-3"))
@@ -258,6 +259,13 @@ fn view_at(s: &State, p: &Palette, now: i64) -> Option<El> {
                 .fill(l.c("bg-field"))
                 .color(l.c("text-primary"))
                 .on_edit(|s: &mut State| &mut s.issues.query)
+                // The browser handles these keys on the input itself (IssueList.tsx:29–42, 59).
+                // A focused Rune field would otherwise take the arrows as edits before the app sees them.
+                .on_input_key(|s: &mut State, event, _| match event.key {
+                    Key::Escape => key(s, event),
+                    Key::Up | Key::Down if s.issues.open => { key(s, event); true }
+                    _ => false,
+                })
                 // Enter in the search field chooses the highlighted issue (the field holds the keyboard).
                 .on_submit(|s: &mut State, _tx: &mut Tx| choose_active(s)),
         );
@@ -304,6 +312,9 @@ fn view_at(s: &State, p: &Palette, now: i64) -> Option<El> {
             .role("option")
             .label(title.clone())
             .focus_selected(index == active)
+            // IssueList.tsx:70–77 uses native buttons, with the regular keyboard ring (tokens.css:1007–1022).
+            .focusable(true)
+            .focus_ring(2.0, 2.0, l.c("focus-ring"))
             .cursor(rune::Cursor::Pointer)
             .child(text(title).key(format!("issue-{number}-title")).font(face).color(l.c("text-primary")).spans(vec![rune::Span::new(0, mark.len()).mono()]).w_full().wrap())
             .on_hover_change(move |s: &mut State, on, _| {
@@ -311,6 +322,12 @@ fn view_at(s: &State, p: &Palette, now: i64) -> Option<El> {
                 if on && let Some(at) = shown(s).iter().position(|i| i.number == number) {
                     set_at(s, at);
                 }
+            })
+            .on_key(move |s: &mut State, event, tx| {
+                // A focused browser button's Return clicks that button, not the search's active option.
+                if event.key != Key::Enter { return false; }
+                if !tx.key_repeat() { choose(s, number); }
+                true
             })
             .on_press(move |s: &mut State| choose(s, number));
         if !meta.is_empty() {
@@ -343,3 +360,133 @@ mod issue_choose_guard_tests;
 #[cfg(test)]
 #[path = "issue_list_port_tests.rs"]
 mod issue_list_port_tests;
+
+#[cfg(test)]
+mod focused_search_tests {
+    use super::*;
+
+    fn fixture(dark: bool, smoothing: rune::FontSmoothing) -> rune::Runtime<State> {
+        let _scope = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+        let mut fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+        fonts.set_font_smoothing(smoothing);
+        let mut s = State::default();
+        crate::scenes::ledger_scene(&mut s, false, false);
+        s.ledger.as_mut().unwrap().header.folder = Some("/tmp/hearth".into());
+        s.ledger.as_mut().unwrap().conversation.conversation_id = Some("conv-issue-keys".into());
+        s.issues.picker_target = target(&s);
+        assert!(s.issues.picker_target.is_some(), "the fixture has a real conversation target");
+        s.issues.open = true;
+        s.issues.query.focused = true;
+        s.issues.ready = Some((PathBuf::from("/tmp/hearth"), true));
+        s.issues.issues = [("First", 5), ("Second", 7)].map(|(title, number)| ListedIssue {
+            title: title.into(),
+            number,
+            url: format!("https://github.com/acme/hearth/issues/{number}"),
+            author: None,
+            created_at: "2026-10-12T09:00:00Z".into(),
+            labels: vec!["walkthrough".into()],
+        }).to_vec();
+        let mut rt = rune::Runtime::with_text(
+            s,
+            |s, cx| col().w(320.0).children(view_at(s, &Palette::new(cx.system_dark()), 1_792_402_200_000)),
+            (640.0, 480.0), rune::Env::new(dark, 1.0), fonts,
+        );
+        rt.frame(0.0);
+        rt
+    }
+
+    fn el(rt: &rune::Runtime<State>, key: &str) -> rune::ElementInfo {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+            .unwrap_or_else(|| panic!("missing {key}"))
+    }
+
+    fn matrix(check: impl Fn(&mut rune::Runtime<State>)) {
+        for dark in [true, false] {
+            for smoothing in [rune::FontSmoothing::On, rune::FontSmoothing::Off] {
+                check(&mut fixture(dark, smoothing));
+            }
+        }
+    }
+
+    #[test]
+    fn the_issue_search_is_one_line_after_a_multiline_paste() {
+        // case: IssueList.tsx:51–60 uses a regular <input>, not a textarea.
+        matrix(|rt| {
+            let field = el(rt, "issue-search");
+            assert!(field.focused, "the mounted search gets focus first");
+            rt.paste(format!("{}\none more line", "a long query ".repeat(20)));
+            rt.frame(0.0);
+            assert!(!rt.state.issues.query.text.is_empty(), "the actual input received the paste");
+            assert!(!rt.state.issues.query.text.contains('\n'), "the browser input cannot keep a line break");
+            assert_eq!(el(rt, "issue-search").rect[3], field.rect[3], "the input remains one line");
+            assert_eq!(el(rt, "issue-empty").text.as_deref(), Some("No issue matches that."));
+        });
+    }
+
+    #[test]
+    fn the_focused_issue_search_cycles_the_rows_and_escape_closes_it() {
+        // case: IssueList.tsx:29–42,59 handles arrows and Escape on the focused search input.
+        matrix(|rt| {
+            assert!(el(rt, "issue-search").focused);
+            assert_eq!(active_at(&rt.state), 0);
+            for (key, index) in [(Key::Up, 1), (Key::Down, 0), (Key::Down, 1)] {
+                rt.key(key.into());
+                rt.frame(0.0);
+                assert_eq!(active_at(&rt.state), index, "an arrow moves the active row, not the caret");
+                assert!(el(rt, "issue-search").focused);
+            }
+            rt.key(Key::Escape.into());
+            rt.frame(0.0);
+            assert!(!rt.state.issues.open && rt.find("issue-list").is_none(), "Escape closes the list");
+        });
+    }
+
+    #[test]
+    fn tab_reaches_each_issue_button_in_source_order() {
+        // case: IssueList.tsx:65–77 draws each option as a button with the default tab order.
+        matrix(|rt| {
+            assert!(el(rt, "issue-search").focused);
+            for key in ["issue-5", "issue-7"] {
+                rt.key(Key::Tab.into());
+                rt.frame(0.0);
+                assert!(el(rt, key).focused, "Tab reaches {key} from its predecessor");
+            }
+        });
+    }
+
+    #[test]
+    fn return_on_a_focused_issue_button_reads_that_issue_not_the_search_highlight() {
+        // case: IssueList.tsx:70–77 is a real button; Return names that button's issue.
+        matrix(|rt| {
+            let (issue_read, result) = std::sync::mpsc::channel();
+            let (wake, answered) = std::sync::mpsc::channel();
+            rt.update(move |s, _| {
+                s.draft.replace_text("Keep my draft.");
+                s.issues.gh = Some(Arc::new(move |args, _| {
+                    assert_eq!(&args[..2], ["issue", "view"]);
+                    issue_read.send(args[2].to_owned()).unwrap();
+                    Err("fixture refusal".into())
+                }));
+                s.issues_job.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+            });
+            rt.frame(0.0);
+            for _ in 0..2 {
+                rt.key(Key::Tab.into());
+                rt.frame(0.0);
+            }
+            assert!(el(rt, "issue-7").focused);
+            assert_eq!(active_at(&rt.state), 0, "the search still highlights its first option");
+            rt.key(Key::Enter.into());
+            rt.frame(0.0);
+            let read = result.recv_timeout(std::time::Duration::from_secs(4)).expect("Return did not read the focused issue");
+            assert_eq!(read, "7");
+            answered.recv_timeout(std::time::Duration::from_secs(4)).expect("the refused read did not finish");
+            rt.update(|s, _| { poll(s); });
+            rt.frame(0.0);
+            assert_eq!(rt.state.draft.text, "Keep my draft.");
+            assert_eq!(el(rt, "issue-empty-note").text.as_deref(),
+                Some("That issue could not be read. The box is unchanged.")); // App.tsx:3067–3071
+        });
+    }
+
+}

@@ -145,6 +145,9 @@ static CLOSE: rune::Icon = rune::Icon {
 };
 
 fn inspector_head(l: &Look) -> El {
+    // shell.css:9358,9368–9371, tokens.css:600,602. Both the wash and the glyph
+    // interpolate on the hover clock, then the control stops requesting frames.
+    let hover = rune::Curve::tween(crate::look::motion::CONTROL_HOVER_SECONDS, rune::Easing::EASE);
     row()
         .key("inspector-head")
         .w_full()
@@ -165,7 +168,7 @@ fn inspector_head(l: &Look) -> El {
                 .size(28.0, 28.0)
                 .justify_center().center_y()
                 .radius(l.t.px("radius-button"))
-                .hover(l.c("hover-surface-strong")).hover_group()
+                .hover(l.c("hover-surface-strong")).hover_group().hover_motion(hover, hover)
                 .role("button").label("Close About this reply")
                 .focusable(true).cursor(rune::Cursor::Pointer)
                 .child(rune::icon(&CLOSE, 14.0).color(l.c("text-muted"))
@@ -436,3 +439,54 @@ mod receipt_tests;
 #[cfg(test)]
 #[path = "inspector_panel_port_tests.rs"]
 mod port_tests;
+
+#[cfg(test)]
+mod redraw_tests {
+    use super::*;
+
+    // case: Inspector.tsx:102–114, shell.css:9345–9371 and tokens.css:600,602, at Electron 3f8b2e0b2.
+    #[test]
+    fn the_close_icon_wash_fades_in_both_directions_then_the_inspector_rests() {
+        let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+        let tokens = include_str!("../../../desktop/src/renderer/src/tokens.css");
+        let css = css.split_once(".lc-inspector__close {").unwrap().1.split_once('}').unwrap().0;
+        assert!(css.contains("transition: background var(--lc-motion-hover) var(--lc-ease), color var(--lc-motion-hover) var(--lc-ease)"));
+        let millis = tokens.split_once("--lc-motion-hover: ").unwrap().1.split_once("ms;").unwrap().0.parse::<f64>().unwrap();
+        let seconds = millis / 1000.0;
+
+        let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+        for dark in [true, false] {
+            let (_dir, mut state) = port_tests::sample();
+            state.inspector_open = true;
+            let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+            let mut rt = rune::Runtime::with_text(state,
+                |s, cx| panel(s, &Palette::new(cx.system_dark())).expect("open inspector"),
+                (500.0, 700.0), rune::Env::new(dark, 1.0), fonts);
+            rt.frame(0.0);
+            let amount = |rt: &rune::Runtime<State>| {
+                rt.elements().into_iter().find(|e| e.key.as_deref() == Some("inspector-close")).expect("drawn close control").hover
+            };
+            let (x, y) = rt.find("inspector-close").expect("close control on the panel");
+            assert_eq!(amount(&rt), 0.0);
+            assert!(!rt.frame(0.0), "without hover the panel does not ask for another frame");
+
+            rt.pointer_move(x, y);
+            rt.frame(0.0);
+            assert!(rt.frame(seconds / 4.0), "the close button asks for an intermediate hover-in frame");
+            let entering = amount(&rt);
+            assert!(entering > 0.0 && entering < 1.0, "close hover eases in instead of snapping: {entering}");
+            rt.frame(seconds);
+            assert_eq!(amount(&rt), 1.0);
+            assert!(!rt.frame(seconds / 4.0), "holding a finished hover costs no frames");
+
+            rt.pointer_move(480.0, 680.0);
+            rt.frame(0.0);
+            assert!(rt.frame(seconds / 4.0), "the close button asks for an intermediate hover-out frame");
+            let leaving = amount(&rt);
+            assert!(leaving > 0.0 && leaving < 1.0, "close hover eases out instead of snapping: {leaving}");
+            rt.frame(seconds);
+            assert_eq!(amount(&rt), 0.0);
+            assert!(!rt.frame(seconds / 4.0), "a finished fade-out costs no frames");
+        }
+    }
+}
