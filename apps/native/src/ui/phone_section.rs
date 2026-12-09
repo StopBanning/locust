@@ -1483,6 +1483,14 @@ fn settings_qr(url: &str, label: &str) -> Option<El> {
     qr(url, label, Some(176.0))
 }
 
+// PhoneSettings.tsx:142–156: a successful copy acknowledges only the displayed pairing link.
+fn pairing_copy_button(s: &State, l: &crate::look::controls::Look, link: String) -> El {
+    let key = format!("phone-copy:{link}");
+    let copied = crate::reply_actions::copy_label(s.copy_feedback.as_ref(), &key, std::time::Instant::now()) == "Copied";
+    phone_boxed(l, if copied { "Copied" } else { "Copy the link" }, false).key("phone-copy")
+        .on_press_tx(move |_s: &mut State, tx| crate::reply_actions::request_copy_for(tx, link.clone(), key.clone()))
+}
+
 pub(crate) fn section(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let default_wifi = PhoneSettings { enabled: false, url: None, addresses: Vec::new(), message: None };
@@ -1585,8 +1593,7 @@ pub(crate) fn section(s: &State, p: &Palette) -> El {
                     .child(note(&l, OPENING_IN_BROWSER))
                     .child(
                         row().child(
-                            phone_boxed(&l, "Copy the link", false).key("phone-copy")
-                                .on_press_tx(move |_s: &mut State, tx| crate::reply_actions::request_copy(tx, link.clone())),
+                            pairing_copy_button(s, &l, link),
                         ),
                     );
             } else {
@@ -1595,8 +1602,7 @@ pub(crate) fn section(s: &State, p: &Palette) -> El {
                     .child(note(&l, ANOTHER_COMPUTER))
                     .child(
                         row().child(
-                            phone_boxed(&l, "Copy the link", false).key("phone-copy")
-                                .on_press_tx(move |_s: &mut State, tx| crate::reply_actions::request_copy(tx, link.clone())),
+                            pairing_copy_button(s, &l, link),
                         ),
                     );
             }

@@ -126,3 +126,28 @@ fn phone_read_and_change_failures_keep_the_old_state_visible() {
     assert_eq!(failure.text.as_deref(), Some("This setting could not be changed. It is unchanged."));
     assert_eq!(rt.state.phone_anywhere.as_ref(), Some(&previous));
 }
+
+// case: PhoneSettings.tsx:142–156 — success says Copied for this code in either pairing branch.
+#[test]
+fn the_live_phone_copy_receipt_belongs_to_each_pairing_link() {
+    use locust_core::phone_anywhere::PairingCode;
+    for desk in [false, true] {
+        let url = format!("https://example.invalid/fixture#{desk}");
+        let mut s = State::default();
+        let mut link = disabled_anywhere();
+        link.enabled = true;
+        link.code = Some(PairingCode { url: url.clone(), until: "2099-01-01T00:00:00.000Z".into(), desk });
+        s.phone_anywhere = Some(link);
+        let mut rt = render(s);
+        let memory = rune::clipboard::memory();
+        rt.use_clipboard(&memory);
+        assert_eq!(element(&rt, "phone-copy").label.as_deref(), Some("Copy the link"));
+        assert!(rt.accessibility_action("phone-copy", rune::accesskit::Action::Click, None));
+        for _ in 0..3 { rt.frame(0.0); }
+        assert_eq!(memory.text().as_ref().map(|text| text.as_str()), Some(url.as_str()));
+        assert_eq!(element(&rt, "phone-copy").label.as_deref(), Some("Copied"));
+        rt.update(|s, _| s.phone_anywhere.as_mut().unwrap().code.as_mut().unwrap().url.push_str("-new"));
+        rt.frame(0.0);
+        assert_eq!(element(&rt, "phone-copy").label.as_deref(), Some("Copy the link"));
+    }
+}
