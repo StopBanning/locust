@@ -238,7 +238,7 @@ pub fn face(
     let screen = wears_screen(look, &shape, terminal_faces);
     // botLook.ts: a still bot reads the plush switch as a live one does (Bot.tsx `usePlush`); it was always plastic.
     let plush = plush_on();
-    let key = format!("bot-static-{id}-{}-{}", size.round() as i32, if plush { "plush" } else { "plastic" });
+    let key = format!("bot-static-{id}-{}", size.round() as i32);
     if is_codex_buddy(look) {
         return canvas(static_buddy_shape(&hue, size, screen, false, !l.k.dark)).key(key).size(size, size).a11y_hidden();
     }
