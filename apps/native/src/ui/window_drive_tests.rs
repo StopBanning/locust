@@ -103,9 +103,9 @@ fn click_into_view(rt: &mut Runtime<State>, key: &str) {
             dy = -dy;
         }
         last_y = y;
-        // Home: wheel just under its close row. Elsewhere (Settings) the top is a fixed header that does not scroll, so
-        // wheel over the element's own column, halfway down the window.
-        let (hx, hy) = rt.find("home-close-row").map_or((x, 360.0), |(hx, hy)| (hx, hy + 40.0));
+        // Home: wheel just under the top of its cover. Elsewhere (Settings) the top is a fixed header that does not
+        // scroll, so wheel over the element's own column, halfway down the window.
+        let (hx, hy) = rt.find("home-cover").map_or((x, 360.0), |(hx, hy)| (hx, hy + 40.0));
         rt.wheel(hx, hy, dy);
         rt.frame(0.3);
     }
@@ -2765,6 +2765,8 @@ fn a_copy_runs_changes_are_kept_into_the_folder_or_discarded() {
     click(&mut rt, &format!("routine-discard-{id}"));
     assert!(text_in(&rt, &format!("routine-changes-{id}")).join("\n").contains("Discard for good?"), "Discard asks first");
     assert!(rt.state.routines.file["routines"][0].get("staged").is_some(), "one press discards nothing");
+    // ArmedButton.tsx:17,66–69: these are two decisions, not clicks in one settle interval.
+    rt.state.routines.discard_test_ms = 400;
     click(&mut rt, &format!("routine-discard-{id}"));
     pump(&mut rt, "Discard", |s| s.routines.file["routines"][0].get("staged").is_none() && s.routines.said.starts_with("Discarded"));
     assert_eq!(rt.state.routines.said, "Discarded. Nothing from that run of \"Notes\" reached the folder.");

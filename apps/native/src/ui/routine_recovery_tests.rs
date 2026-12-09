@@ -1,7 +1,5 @@
 //! Electron's `routine-recovery.test.tsx`, the cases Rust builds, with Electron's values and words, on
 //! `routines_panel.rs`'s `recovery_card` drawn headless and `routines::schedule::summary` (`routineScheduleSummary`).
-//! Rust's card draws its decisions only once the review box is ticked, where Electron draws them disabled until then;
-//! so a decision Electron shows disabled is checked here as not drawn before the tick, and drawn after it.
 use super::*;
 use rune::{Env, Runtime};
 use serde_json::{Value, json};
@@ -47,17 +45,29 @@ fn draw(routine: Value, reviewed: bool) -> (String, Vec<String>) {
     (words, presses)
 }
 
-/// In half: the box, the two sentences and the route; Rust does not list the routine's steps ("Open PR").
+// case: RoutineRecovery.tsx:101–105,134–142 — saved steps start folded and decisions are visible but disabled before acknowledgment.
 #[test]
 fn review_acknowledgement_is_unchecked_and_both_decisions_wait_for_it_even_for_a_confirmed_step() {
     let confirmed = with_execution(json!({"canContinue": true}));
     let (said, _) = draw(confirmed.clone(), false);
     assert!(said.contains("□ I reviewed the saved conversation and external work"), "{said}");
     assert!(!said.contains("✓ I reviewed"));
-    assert!(!said.contains("Continue remaining steps") && !said.contains("Abandon attempt and remove schedule"));
+    assert!(said.contains("Continue remaining steps") && said.contains("Abandon attempt and remove schedule"));
+    let mut closed = recovery_shelf(confirmed.clone());
+    let tree = closed.accessibility_tree();
+    for key in ["routine-continue-rt_one", "routine-keep-schedule-rt_one", "routine-abandon-rt_one"] {
+        let node = tree.nodes.iter().find(|(_, node)| node.author_id() == Some(key)).expect(key);
+        assert!(node.1.is_disabled(), "{key} must be disabled, not hidden");
+        assert!(!closed.accessibility_action(key, rune::accesskit::Action::Click, None));
+    }
     assert!(said.contains("Neither stops a runtime or undoes work"));
     assert!(said.contains("starts from step 1"));
-    assert!(said.contains("codex"));
+    assert!(said.contains("Review saved steps and route") && !said.contains("codex"));
+    let (x, y) = closed.find("routine-recovery-details-rt_one").unwrap();
+    closed.pointer_down(x, y);
+    closed.pointer_up(x, y);
+    closed.frame(0.0);
+    assert!(closed.elements().iter().any(|el| el.text.as_deref() == Some("codex · account-default · ask")), "the saved route is read after opening the fold");
     let (ticked, _) = draw(confirmed, true);
     assert!(ticked.contains("Continue remaining steps") && ticked.contains("Abandon attempt and remove schedule"));
 }
@@ -100,7 +110,12 @@ fn says_why_continue_is_off_and_offers_to_keep_the_schedule() {
     let (said, _) = draw(routine(), false);
     assert!(said.contains("Continue waits for step 2 to be confirmed finished. It was not, so step 3 would build on work that may not be there."), "{said}");
     assert!(said.contains("its next run starts from step 1 at ") && said.contains(", not straight away"));
-    assert!(!said.contains("Keep the schedule"), "a decision waits for the review box");
+    // RoutineRecovery.tsx:137–141 keeps the button visible until it can become active.
+    assert!(said.contains("Keep the schedule"));
+    let window = recovery_shelf(routine());
+    let tree = window.accessibility_tree();
+    let keep = tree.nodes.iter().find(|(_, node)| node.author_id() == Some("routine-keep-schedule-rt_one")).expect("visible Keep");
+    assert!(keep.1.is_disabled(), "a decision waits for the review box");
     assert!(draw(routine(), true).0.contains("Keep the schedule"));
     let last = with_execution(json!({"step": 3}));
     let (said, _) = draw(last.clone(), true);

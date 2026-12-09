@@ -550,13 +550,13 @@ pub(super) fn status_pressed(s: &mut State, url: &str, can_draft: bool, reply: u
 /// The other statuses, under the reply whose chip was pressed: picking one writes "Mark <the row> as <status>." into the
 /// box for the person to send, never a change made behind the teammate's back.
 fn status_strip(change: &StatusChange, p: &Palette) -> El {
-    let mut strip = row()
+    // .lc-statusmenu is an ordered column (shell.css:8288–8295), not a wrapping toolbar.
+    let mut strip = col()
         .key("status-change")
         .role("menu")
         .label(format!("Change the status of {}", change.item))
         .gap(6.0)
-        .flex_wrap()
-        .center_y()
+        .items_start()
         .child(text(format!("Change the status of {}", change.item)).font(type_::LABEL).color(p.muted));
     for (label, tone) in crate::markdown_prep::STATUS_CHOICES.iter().filter(|(_, tone)| *tone != change.tone) {
         let ask = crate::markdown_prep::status_ask(&change.item, label);
@@ -570,11 +570,14 @@ fn status_strip(change: &StatusChange, p: &Palette) -> El {
                 chip = chip.fill(tint);
             }
         }
+        let held = change.clone();
         strip = strip.child(
             chip.key(format!("status-change-{}", tone))
                 .role("menuitem")
                 .label((*label).to_owned())
+                .focusable(true)
                 .on_press(move |s: &mut State| {
+                    if s.status_change.as_ref() != Some(&held) { return; }
                     s.status_change = None;
                     s.draft.replace_text(&ask);
                     s.draft.focused = true;
@@ -917,6 +920,16 @@ pub(super) fn inline_strike_ranges(inl: &rune_kit::markdown::Inline) -> Vec<(usi
             _ => None,
         })
         .collect()
+}
+
+/// StatusChip.tsx:17–26: the change action explains whose status it changes; a plain chip
+/// outside a conversation has no such invitation.
+fn status_help(url: &str, can_draft: bool) -> Option<String> {
+    if !can_draft {
+        return None;
+    }
+    let (_, item) = crate::markdown_prep::status_of_link(url)?;
+    Some(format!("Change the status of {item}"))
 }
 
 fn handle_reply_link(s: &mut State, url: &str, can_draft: bool, chip_reply: u64) {
@@ -1336,7 +1349,11 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
             })
             // Where a web link really goes, under the pointer, so its label cannot lie about it (linkHost).
             // A link to a local picture the host would not draw says why (1 Dec 2026, step_pictures::link_picture).
-            .link_help(move |url| link_refusals.get(url).cloned().or_else(|| crate::markdown_prep::link_host(url)))
+            .link_help(move |url| {
+                status_help(url, can_draft)
+                    .or_else(|| link_refusals.get(url).cloned())
+                    .or_else(|| crate::markdown_prep::link_host(url))
+            })
             // A table's status as a chip, a colour code's swatch (statusChips.ts, hexColourOf).
             .link_style(move |url| crate::markdown_prep::reply_link_look(url, dark))
             .image_frame(move |shown, frame| {

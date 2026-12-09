@@ -69,6 +69,7 @@ pub struct SideTurn {
     pub phase: String,
     pub error: Option<String>,
     pub session: Option<ledger::Session>,
+    last_at: Option<String>,
 }
 
 pub struct SideChatState {
@@ -82,9 +83,9 @@ pub struct SideChatState {
     pub problem: Option<String>,
     pub approvals: Vec<Request>,
     pub asking: bool,
-    // A native engine refusal can return synchronously. Two queued presses from the same
-    // rendered form still mean one attempt, just as they do while Electron's onAsk awaits.
+    // A drawn form owns one request even if it fails before the next frame.
     ask_generation: u64,
+    ask_job: rune::Latest<AskAnswer>,
     mount: Arc<()>,
 }
 
@@ -181,6 +182,7 @@ pub(super) fn open_from_state(s: &mut State) {
         approvals: Vec::new(),
         asking: false,
         ask_generation: 0,
+        ask_job: s.sending.sibling(),
         mount: Arc::new(()),
     });
 }
@@ -206,7 +208,52 @@ pub(super) fn close(s: &mut State) {
     }
 }
 
+const SIDE_NOT_READY: &str = "Locust is not ready yet. Nothing was asked.";
+const SIDE_ASK_FAILED: &str = "The question could not be asked. The conversation is unchanged, and nothing was sent.";
+
+#[derive(Clone)]
+struct AskEngine(Option<Arc<dyn locust_core::engine_api::EngineApi>>);
+
+impl AskEngine {
+    fn from_state(s: &State) -> Option<Self> {
+        #[cfg(test)]
+        if let Some(engine) = &s.side_question_engine {
+            return Some(Self(Some(engine.clone())));
+        }
+        s.engine.map(|_| Self(None))
+    }
+
+    fn get(&self) -> &dyn locust_core::engine_api::EngineApi {
+        match &self.0 {
+            Some(engine) => engine.as_ref(),
+            None => api(),
+        }
+    }
+}
+
+/// A new side copy belongs to the panel that asked for it. If that panel is closed before the
+/// job lands, stop the new copy even though it never became a displayed turn.
+struct PendingCopy {
+    engine: AskEngine,
+    mission: Option<String>,
+}
+
+impl Drop for PendingCopy {
+    fn drop(&mut self) {
+        if let Some(mission) = self.mission.take() {
+            let engine = self.engine.clone();
+            std::thread::spawn(move || { let _ = engine.get().stop(&mission); });
+        }
+    }
+}
+
+struct AskAnswer {
+    question: String,
+    result: Result<PendingCopy, String>,
+}
+
 pub(super) fn send(s: &mut State) {
+    let engine = AskEngine::from_state(s);
     let Some(side) = s.side_chat.as_mut() else {
         return;
     };
@@ -216,8 +263,12 @@ pub(super) fn send(s: &mut State) {
         return;
     }
     side.ask_generation = side.ask_generation.wrapping_add(1);
-    side.asking = true;
     side.problem = None;
+    let Some(engine) = engine else {
+        side.problem = Some(SIDE_NOT_READY.into());
+        return;
+    };
+    side.asking = true;
     let of = side
         .turns
         .last()
@@ -250,32 +301,37 @@ pub(super) fn send(s: &mut State) {
         slot: None,
         ..Default::default()
     };
-    let result = side_engine(s).send(job, origin);
-    let Some(side) = s.side_chat.as_mut() else {
-        return;
-    };
+    // App.tsx:11315–11325 and SideChat.tsx:75–86: the request can wait without holding the window.
+    side.ask_job.request((question, job, origin), move |(question, job, origin)| {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.get().send(job, origin)))
+            .unwrap_or_else(|_| Err(SIDE_ASK_FAILED.into()))
+            .map(|started| PendingCopy { engine, mission: Some(started.conversation_id) });
+        AskAnswer { question, result }
+    });
+}
+
+fn hear_ask(side: &mut SideChatState, store: Option<&locust_core::store::Store>) -> bool {
+    let Some(answer) = side.ask_job.take() else { return false };
     side.asking = false;
-    match result {
-        Ok(started) => {
-            let session = s
-                .data
-                .as_ref()
-                .and_then(|store| store.ledger_dir().ok())
-                .map(|dir| native::session(dir, started.conversation_id.clone()));
+    match answer.result {
+        Ok(mut copy) => {
+            let mission_id = copy.mission.take().expect("returned copy has its mission");
+            let session = store.and_then(|store| store.ledger_dir().ok())
+                .map(|dir| native::session(dir, mission_id.clone()));
             side.turns.push(SideTurn {
-                mission_id: started.conversation_id,
-                prompt: question,
+                mission_id,
+                prompt: answer.question,
                 items: Vec::new(),
                 phase: "running".into(),
                 error: None,
                 session,
+                last_at: None,
             });
             side.draft.clear();
         }
-        Err(why) => {
-            side.problem = Some(why);
-        }
+        Err(why) => side.problem = Some(why),
     }
+    true
 }
 
 pub(super) fn stop_latest(s: &mut State) {
@@ -329,7 +385,7 @@ pub(super) fn poll(s: &mut State) -> bool {
     let Some(side) = s.side_chat.as_mut() else {
         return false;
     };
-    let mut changed = false;
+    let mut changed = hear_ask(side, s.data.as_ref());
     for turn in &mut side.turns {
         if let Some(session) = turn.session.as_mut()
             && let Ok(snap) = session.poll()
@@ -338,7 +394,20 @@ pub(super) fn poll(s: &mut State) -> bool {
                 turn.items = snap.items;
                 changed = true;
             }
-            let stopped = turn.items.iter().any(|item| {
+            let last_at = snap.timings.last().and_then(|time| time.last_at.clone());
+            if turn.last_at != last_at {
+                turn.last_at = last_at;
+                changed = true;
+            }
+            let error = match &snap.run_end {
+                Some(ledger::RunEnd::Failed { message, .. }) if !message.is_empty() => Some(locust_core::secrets::redact_secrets(message)),
+                _ => None,
+            };
+            if turn.error != error {
+                turn.error = error;
+                changed = true;
+            }
+            let stopped = matches!(snap.run_end, Some(ledger::RunEnd::Cancelled)) || turn.items.iter().any(|item| {
                 matches!(item, ledger::Item::Note { text, .. } if text == "Stopped")
             });
             let next_phase = if snap.running {
@@ -375,7 +444,7 @@ pub(super) fn poll(s: &mut State) -> bool {
 }
 
 fn live_question_on<'a>(side: &'a SideChatState, mission: &str, id: &str) -> Option<&'a Request> {
-    if !side.turns.iter().any(|turn| turn.mission_id == mission && is_going(&turn.phase)) {
+    if !side.turns.iter().any(|turn| turn.mission_id == mission && is_going(&turn.phase) && turn.phase != "cancelling") {
         return None;
     }
     side.approvals.iter().find(|card| {
@@ -509,7 +578,8 @@ fn render_panel(s: &State, side: &SideChatState, p: &Palette) -> El {
             .wrap(),
         );
     } else {
-        for turn in &side.turns {
+        for (index, turn) in side.turns.iter().enumerate() {
+            let newest = index + 1 == side.turns.len();
             thread = thread.child(
                 col()
                     .w_full()
@@ -526,51 +596,25 @@ fn render_panel(s: &State, side: &SideChatState, p: &Palette) -> El {
             );
             for item in &turn.items {
                 match item {
-                    ledger::Item::Assistant { text: body, .. } => {
+                    ledger::Item::Assistant { text: body, r#final, .. } => {
                         let shown = locust_core::protocol_tags::shown_text(body);
                         if !shown.is_empty() {
-                            thread = thread.child(
-                                text(shown)
-                                    .font(type_::BODY)
-                                    .color(p.text)
-                                    .w_full()
-                                    .wrap_anywhere()
-                                    .selectable(true),
-                            );
+                            let streaming = newest && locust_core::thread_view::streaming(*r#final, answering);
+                            // SideChat.tsx:109–130 calls Thread without an onDraft: read-only reply actions.
+                            thread = thread.child(crate::reply_actions::reply_with_copy(s, &shown, streaming, false, p));
                         }
                     }
-                    ledger::Item::Note { level, text: body } => {
-                        let line = if level.is_empty() {
-                            body.clone()
-                        } else {
-                            format!("{level}: {body}")
-                        };
-                        thread = thread.child(
-                            text(line)
-                                .font(type_::LABEL)
-                                .color(p.muted)
-                                .w_full()
-                                .wrap_anywhere(),
-                        );
+                    ledger::Item::Note { level, text: body } if !level.is_empty() => {
+                        thread = thread.child(crate::failed_turn_cards::diagnostic(level, body, p));
+                    }
+                    ledger::Item::Note { text: body, .. } if body != "Stopped" => {
+                        thread = thread.child(crate::messages::thread_note(body, p));
                     }
                     _ => {}
                 }
             }
-            if let Some(err) = &turn.error {
-                thread = thread.child(
-                    text(err.clone())
-                        .font(type_::LABEL)
-                        .color(p.red)
-                        .w_full()
-                        .wrap_anywhere(),
-                );
-            } else if turn.phase == "cancelled" {
-                thread = thread.child(
-                    text("Stopped")
-                        .font(type_::LABEL)
-                        .color(p.muted)
-                        .w_full(),
-                );
+            if !newest && locust_core::sent_again::stopped_before_saying(&turn.items) {
+                thread = thread.child(crate::messages::thread_note(locust_core::sent_again::STOPPED_BEFORE_IT_REPLIED, p));
             }
         }
     }
@@ -580,10 +624,6 @@ fn render_panel(s: &State, side: &SideChatState, p: &Palette) -> El {
         if is_question && live_question_on(side, &req.mission_id, &req.approval_id).is_none() {
             continue;
         }
-        let approval_id = req.approval_id.clone();
-        let deny_id = req.approval_id.clone();
-        let approve_mission = req.mission_id.clone();
-        let deny_mission = req.mission_id.clone();
         let mut card = col()
             .w_full()
             .gap(6.0)
@@ -614,38 +654,45 @@ fn render_panel(s: &State, side: &SideChatState, p: &Palette) -> El {
             );
             continue;
         }
-        card = card.child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .child(
-                    el().key(format!("side-approve-{}", req.approval_id))
-                        .px(10.0)
-                        .py(5.0)
-                        .radius(crate::look::shape::SIDE_CHAT_RENDER_PANEL_SIDE_APPROVE)
-                        .fill(p.selected)
-                        .child(
-                            text("Allow once")
-                                .font(type_::LABEL)
-                                .color(p.text),
-                        )
-                        .role("button")
-                        .label("Allow once")
-                        .on_press(move |s: &mut State| decide_live(s, &approve_mission, &approval_id, Decision::ApproveOnce)),
-                )
-                .child(
-                    el().key(format!("side-deny-{}", req.approval_id))
-                        .px(10.0)
-                        .py(5.0)
-                        .radius(crate::look::shape::SIDE_CHAT_RENDER_PANEL_SIDE_DENY)
-                        .fill(p.field)
-                        .child(text("Deny").font(type_::LABEL).color(p.secondary))
-                        .role("button")
-                        .label("Deny")
-                        .on_press(move |s: &mut State| decide_live(s, &deny_mission, &deny_id, Decision::Deny)),
-                ),
-        );
+        let disabled = !side.turns.iter().any(|turn| turn.mission_id == req.mission_id
+            && is_going(&turn.phase) && turn.phase != "cancelling");
+        let action = |label: &str, prefix: &str, decision: Decision, tone| {
+            let mount = side.mount.clone();
+            let (mission, id) = (req.mission_id.clone(), req.approval_id.clone());
+            let decide = move |s: &mut State| {
+                if showing(s, &mount) { decide_live(s, &mission, &id, decision.clone()); }
+            };
+            let by_key = decide.clone();
+            crate::look::controls::button(&l, label, tone, disabled).key(format!("{prefix}-{}", req.approval_id))
+                .on_press(decide)
+                .on_key(move |s: &mut State, event, tx| {
+                    if event.key != Key::Enter || event.mods != rune::Mods::default() { return false; }
+                    if !tx.key_repeat() { by_key(s); }
+                    true
+                })
+        };
+        card = card.child(row().w_full().gap(8.0)
+            .child(action("Allow once", "side-approve", Decision::ApproveOnce, crate::look::controls::Tone::Neutral))
+            .child(action("Deny", "side-deny", Decision::Deny, crate::look::controls::Tone::Danger)));
         thread = thread.child(card);
+    }
+    if let Some(latest) = latest {
+        if latest.phase == "cancelled" {
+            // SideChat supplies cancelled, but no stoppedByPerson override (Thread.tsx:1950).
+            let stopped_at = latest.last_at.as_deref().map(locust_core::time_marker::clock_time).filter(|at| at != "--:--");
+            let summary = locust_core::cancellation::summary(&latest.items, &side.runtime, side.teammate.folder.as_deref());
+            thread = thread.child(crate::cancellation_card::card(&summary, false, stopped_at.as_deref(), p));
+        }
+        if let Some(error) = latest.error.as_deref()
+            && !locust_core::thread_view::error_already_shown(&latest.items, error)
+        {
+            let red = l.c("red-text");
+            thread = thread.child(col().w_full().key("side-chat-failed").gap(l.t.px("space-3"))
+                .child(row().gap(l.t.px("space-2")).center_y()
+                    .child(crate::look::controls::glyph(&l, &crate::look::icons::SHIELD, 13.0, Some(red)).a11y_hidden())
+                    .child(text("The run could not continue").font(l.ty.control).color(red).shrink().wrap()))
+                .child(text(error.to_owned()).font(l.ty.body).color(l.c("text-secondary")).wrap_anywhere()));
+        }
     }
 
     // SideChat.tsx:133–170; shell.css:21112–21150,8815–8828,8883–8906.
@@ -769,10 +816,12 @@ fn render_panel(s: &State, side: &SideChatState, p: &Palette) -> El {
                             .color(l.c("text-muted")).truncate()),
                 )
                 .child(
-                    row().key("side-chat-close").size(19.0, 19.0).center()
+                    row().key("side-chat-close").size(24.0, 24.0).center()
                         .radius(l.t.px("radius-control")).hover(l.c("bg-control")).hover_group()
-                        .child(crate::look::controls::glyph(&l, &crate::look::icons::CLOSE, 13.0, Some(l.c("text-muted")))
-                            .group_color(l.c("text-primary")))
+                        // Keep the glyph’s 19pt seat (shell.css:21267–21271) inside the 24pt target.
+                        .child(row().key("side-chat-close-seat").size(19.0, 19.0).center()
+                            .child(crate::look::controls::glyph(&l, &crate::look::icons::CLOSE, 13.0, Some(l.c("text-muted")))
+                                .group_color(l.c("text-primary"))))
                         .role("button").label("Close").help("Close").focusable(true)
                         .on_press(move |s: &mut State| {
                             if showing(s, &close_mount) {
@@ -829,12 +878,14 @@ mod tests {
                 phase: phase.into(),
                 error: None,
                 session: None,
+                last_at: None,
             }],
             draft: TextEdit::new(""),
             problem: None,
             approvals,
             asking: false,
             ask_generation: 0,
+            ask_job: rune::Latest::default(),
             mount: Arc::new(()),
         }
     }

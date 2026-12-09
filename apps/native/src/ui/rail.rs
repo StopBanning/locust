@@ -116,7 +116,9 @@ fn close(s: &mut State) {
 
 /// Closes a card the pointer left, once it has been gone long enough to not be on its way into the card.
 pub(super) fn poll(s: &mut State) -> bool {
-    if s.rail_pinned || s.rail_open.is_none() || s.rail_over_face.is_some() || s.rail_over_card {
+    if s.rail_pinned || s.rail_open.is_none() || s.rail_over_face.is_some() || s.rail_over_card
+        || s.row_menu.is_some() || s.rename_id.is_some()
+    {
         return false;
     }
     if s.rail_left_at.is_some_and(|t| t.elapsed().as_millis() >= CLOSE_AFTER_MS) {
@@ -322,6 +324,74 @@ pub(super) fn rail(s: &State, p: &Palette) -> El {
         .child(foot)
 }
 
+/// .lc-dot.is-pulsing (shell.css:478–480,7641–7644), also used by the titlebar running count.
+fn running_dot() -> Cycle {
+    Cycle {
+        period: crate::look::motion::TITLEBAR_WORKING_DOT_CYCLE_SECONDS,
+        phase: 0.0,
+        stops: &[(0.0, 1.0), (0.5, 0.28), (1.0, 1.0)],
+        still: 1.0,
+        fps: crate::look::motion::TITLEBAR_WORKING_DOT_CYCLE_FPS,
+    }
+}
+
+/// RailFlyout.tsx:154–172. The shared conversation menu starts the rename; this row owns its
+/// draft only while it still names this conversation. Ignore delayed submit/blur after it goes away.
+fn rename_row(s: &State, mission: &SidebarMission, rename_id: &str, l: &crate::look::controls::Look) -> El {
+    let draft = if s.rename_draft.focused {
+        s.rename_draft.clone()
+    } else {
+        rune::TextEdit::new(&mission.title).html_input_max_length(org::MAX_MISSION_TITLE_LENGTH)
+    };
+    let id = rename_id.to_owned();
+    let owner = s.rail_open.clone();
+    let key = format!("rail-rename-{}", mission.mission_id);
+    let title = mission.title.clone();
+    let start_id = id.clone();
+    let cancel_id = id.clone();
+    let commit = move |s: &mut State| {
+        if s.rename_id.as_deref() != Some(id.as_str()) { return; }
+        let row = s.rail_open.as_ref().filter(|open| Some(*open) == owner.as_ref())
+            .and_then(|open| s.teammates.iter().find(|mate| &mate.id == open))
+            .and_then(|mate| owned_by(s, mate).into_iter().find(|row| conversation_list::conversation_keys(row).contains(&id)));
+        let next = std::mem::take(&mut s.rename_draft);
+        s.rename_id = None;
+        let Some(row) = row.filter(|row| next.text.trim() != row.title) else { return };
+        if let Some(store) = &s.data {
+            let keys = conversation_list::conversation_keys(&row);
+            if let Err(words) = org::rename_conversation(store, &mut s.org, row.root_id.as_deref().unwrap_or(&row.mission_id), &keys, &next.text) {
+                s.status = words;
+                s.status_tone = StatusTone::Amber;
+            }
+        }
+    };
+    let commit_on_blur = commit.clone();
+    text_input(&draft, l.ty.body)
+        .key(key)
+        .label("Name this conversation")
+        .single_line()
+        .w_full()
+        .color(l.c("text-primary"))
+        .on_edit(|s: &mut State| &mut s.rename_draft)
+        .on_layout(move |s: &mut State, _| {
+            if s.rename_id.as_deref() == Some(start_id.as_str()) && !s.rename_draft.focused {
+                s.rename_draft = rune::TextEdit::new(&title).html_input_max_length(org::MAX_MISSION_TITLE_LENGTH);
+                s.rename_draft.focused = true;
+            }
+        })
+        .on_submit(move |s: &mut State, _| commit(s))
+        .on_focus_change_before_next_input(move |s: &mut State, within, _| {
+            if !within { commit_on_blur(s); }
+        })
+        .on_input_key(move |s: &mut State, event, tx| {
+            if event.key != Key::Escape || s.rename_id.as_deref() != Some(cancel_id.as_str()) { return false; }
+            s.rename_id = None;
+            s.rename_draft.clear();
+            tx.blur();
+            true
+        })
+}
+
 /// RailFlyout.tsx: the open face's conversations, beside the rail at the face's height.
 pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
     let id = s.rail_open.as_deref()?;
@@ -332,12 +402,23 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
     let (status, status_tone) = states.get(&teammate.id)
         .map(|view| (view.label.clone(), crate::teammate_faces::tone_color(&l, view.tone)))
         .unwrap_or_else(|| (teammate.role.clone(), l.c("text-secondary")));
-    let route = agent_line(s, teammate);
-    let mut route_row = row().w_full().gap(4.0).center_y();
-    if let Some(mark) = crate::look::controls::agent_mark(&l, teammate.runtime.as_deref().unwrap_or("codex"), 11.0, l.c("text-muted")) {
-        route_row = route_row.child(mark);
-    }
-    route_row = route_row.child(text(route).font(rune::TextStyle::new(crate::look::type_::RAIL_FLYOUT_ROUTE_PX, 400.0).mono()).color(l.c("text-muted")).shrink().truncate());
+    // Sidebar.tsx:1839 and RailFlyout.tsx:129–133: absent route, absent line; an own model stands by its own name.
+    let route_row = teammate.runtime.as_deref().map(|runtime| {
+        let model = teammate.model.as_deref().unwrap_or("");
+        let route = if s.engine == Some(Kind::Native) && !native::supported(teammate) {
+            agent_line(s, teammate)
+        } else {
+            locust_core::teammate_tooltip::route_label(runtime, model)
+        };
+        let mut line = row().key("rail-flyout-route").w_full().gap(4.0).center_y();
+        if !locust_core::teammate_tooltip::is_own_route(model)
+            && let Some(mark) = crate::look::controls::agent_mark(&l, runtime, 11.0, l.c("text-muted"))
+        {
+            line = line.child(mark.key("rail-flyout-runtime-mark"));
+        }
+        line.child(text(route).key("rail-flyout-route-label")
+            .font(rune::TextStyle::new(crate::look::type_::RAIL_FLYOUT_ROUTE_PX, 400.0).mono()).color(l.c("text-muted")).shrink().truncate())
+    });
     let head = row()
         .w_full()
         .gap(10.0)
@@ -351,12 +432,14 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
                 .min_w(0.0)
                 .child(text(teammate.name.clone()).font(rune::TextStyle::new(crate::look::type_::RAIL_FLYOUT_NAME_PX, 500.0)).color(l.c("text-name")))
                 .child(text(status).font(rune::TextStyle::new(crate::look::type_::RAIL_FLYOUT_STATUS_PX, 400.0)).color(status_tone).w_full().truncate())
-                .child(route_row),
+                .children(route_row),
         );
     let rule = || el().w_full().h(1.0).fill(l.c("border-hairline"));
     let owned = owned_by(s, teammate);
     let mut card = col()
         .key("rail-flyout")
+        .role("dialog")
+        .label(format!("{}'s conversations", teammate.name))
         .w(268.0)
         .fill(l.c("bg-raised-2"))
         .border(1.0, l.c("border-strong"))
@@ -385,12 +468,23 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
         for mission in shown {
             let live = mission.phase == "running";
             let active = open_id.as_ref().is_some_and(|o| &mission.mission_id == o || mission.member_ids.contains(o));
+            if let Some(rename_id) = s.rename_id.as_deref().filter(|id| conversation_list::conversation_keys(&mission).iter().any(|key| key == id)) {
+                list = list.child(rename_row(s, &mission, rename_id, &l));
+                continue;
+            }
+            // RailFlyout.tsx:150,189 uses missionPhaseView, not the full sidebar's quiet outcome dot.
+            let incomplete = mission.integrity_issue_count > 0 || conversation_list::conversation_keys(&mission).iter()
+                .any(|id| s.ledger_summaries.get(id).is_some_and(|summary| summary.integrity_issues));
             let dot = match mission.phase.as_str() {
-                "running" => p.green,
-                "failed" => p.red,
-                "waiting" | "blocked" => p.amber,
-                _ => l.c("text-faint"),
+                "running" => "text-primary",
+                "failed" | "interrupted" => "red-text",
+                "cancelled" => "text-muted",
+                _ if incomplete => "amber-text",
+                _ => "blue-text",
             };
+            let mark = el().key(format!("rail-flyout-dot-{}", mission.mission_id))
+                .size(6.0, 6.0).radius(crate::look::shape::RAIL_FLYOUT_MARK).fill(l.c(dot));
+            let mark = if live { mark.cycle(running_dot()) } else { mark };
             let mut line = row()
                 .key(format!("rail-row-{}", mission.mission_id))
                 .w_full()
@@ -401,7 +495,7 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
                 .radius(crate::look::shape::RAIL_FLYOUT_CONVERSATION_ROW)
                 .fill(if live || active { l.c("bg-selected") } else { l.c("bg-raised-2") })
                 .hover(l.c("hover-surface"))
-                .child(el().size(6.0, 6.0).radius(crate::look::shape::RAIL_FLYOUT_MARK).fill(dot));
+                .child(mark);
             if mission.app_started {
                 line = line.child(sidebar::app_origin_mark(s, &l, format!("rail-app-{}", mission.mission_id)));
             }
@@ -426,10 +520,16 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
             if let Some(age) = short_ago(mission.last_at.as_deref(), now) {
                 line = line.child(text(age).font(rune::TextStyle::new(crate::look::type_::RAIL_FLYOUT_CONVERSATION_AGE_PX, 400.0).mono()).color(l.c("text-muted")));
             }
-            list = list.child(line.role("button").label(mission.title.clone()).on_press_tx(move |s: &mut State, tx| {
-                close(s);
-                sidebar::open_sidebar_mission(s, &mission, tx);
-            }));
+            let menu_id = mission.mission_id.clone();
+            let menu_title = mission.title.clone();
+            list = list.child(line.role("button").label(mission.title.clone()).focusable(true)
+                .on_secondary_press(move |s: &mut State, at, _| {
+                    s.row_menu = Some(crate::context_menu::conversation_menu(s, &menu_id, &menu_title, (at.x, at.y)));
+                })
+                .on_press_tx(move |s: &mut State, tx| {
+                    close(s);
+                    sidebar::open_sidebar_mission(s, &mission, tx);
+                }));
         }
         card = card.child(list);
     }
@@ -453,13 +553,16 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
             .w_full()
             .padding(6.0)
             .gap(1.0)
-            .child(action(&crate::look::icons::INBOX, format!("All of {}'s conversations", teammate.name)).key("rail-all-theirs").on_press({
-                let name = teammate.name.clone();
-                move |s: &mut State| {
-                    close(s);
-                    home_panel::open_board_for(s, &name);
-                }
-            }))
+            .child(action(&crate::look::icons::INBOX, format!("All of {}'s conversations", teammate.name))
+                .key("rail-all-theirs")
+                .child(text("Ctrl 1").font(l.ty.mono).color(l.c("text-muted")))
+                .focusable(true).on_press({
+                    let name = teammate.name.clone();
+                    move |s: &mut State| {
+                        close(s);
+                        home_panel::open_board_for(s, &name);
+                    }
+                }))
             .child(action(&crate::look::icons::PLUS, format!("New conversation with {}", teammate.name)).on_press_tx(move |s: &mut State, tx| {
                 close(s);
                 select_teammate(s, &new_id, tx);
@@ -682,15 +785,15 @@ pub(super) fn title_bar_with_needs_you(
     has_list: bool,
 ) -> El {
     let l = crate::look::controls::Look::new(p.dark);
-    // The open conversation's own folder, as its chip names it (thread_view::conversation_run_folder).
-    let name = super::thread_view::chip_folder(&super::thread_view::conversation_run_folder(s, None))
-        .0
-        .as_deref()
-        .and_then(|path| std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()))
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| {
-            if s.home.current_version.is_empty() { "Locust".into() } else { format!("Locust {}", s.home.current_version) }
-        });
+    // App.tsx:9344–9347 / main/index.ts:9438 name the folder the window's turns run in. Rust runs a conversation in
+    // its own folder (thread_view::conversation_run_folder, e6f62f322, 2 Dec), so the title names that folder, as the
+    // chip does: basename, or the path itself at a root.
+    let run_folder = super::thread_view::chip_folder(&super::thread_view::conversation_run_folder(s, None)).0;
+    let name = run_folder.as_deref().filter(|path| !path.is_empty()).map(|path| {
+        std::path::Path::new(path).file_name().map(|leaf| leaf.to_string_lossy().into_owned()).unwrap_or_else(|| path.into())
+    }).unwrap_or_else(|| {
+        if s.home.current_version.is_empty() { "Locust".into() } else { format!("Locust {}", s.home.current_version) }
+    });
     let mut right = row().gap(12.0).center_y();
     if toggles {
         // `.lc-headicon` (shell.css:15965-15975): 30 square, as the workroom header boxes it (thread_view.rs).
@@ -730,13 +833,7 @@ pub(super) fn title_bar_with_needs_you(
                 .gap(TITLE_STATE_GAP)
                 .center_y()
                 .child(
-                    el().key("titlebar-working-dot").size(TITLE_DOT, TITLE_DOT).radius(crate::look::shape::disc_radius(TITLE_DOT)).fill(l.c("text-primary")).cycle(Cycle {
-                        period: crate::look::motion::TITLEBAR_WORKING_DOT_CYCLE_SECONDS,
-                        phase: 0.0,
-                        stops: &[(0.0, 1.0), (0.5, 0.28), (1.0, 1.0)],
-                        still: 1.0,
-                        fps: crate::look::motion::TITLEBAR_WORKING_DOT_CYCLE_FPS,
-                    }),
+                    el().key("titlebar-working-dot").size(TITLE_DOT, TITLE_DOT).radius(crate::look::shape::disc_radius(TITLE_DOT)).fill(l.c("text-primary")).cycle(running_dot()),
                 )
                 .child(text(format!("{running} running")).font(rune::TextStyle::new(TITLE_STATE_SIZE, 400.0).mono()).color(l.c("text-muted"))
                     .key("titlebar-running-words")),
@@ -752,7 +849,7 @@ pub(super) fn title_bar_with_needs_you(
         .border_sides([0.0, 0.0, 1.0, 0.0], crate::window_glass::edge(s, l.c("border-hairline")))
         .window_drag()
         .child(el().w(0.0).grow(1.0))
-        .child(text(name).font(rune::TextStyle::new(crate::look::type_::RAIL_WINDOW_MENU_LABEL_PX, 600.0)).color(l.c("text-muted")).truncate())
+        .child(text(name).key("titlebar-workspace-name").font(rune::TextStyle::new(crate::look::type_::RAIL_WINDOW_MENU_LABEL_PX, 600.0)).color(l.c("text-muted")).truncate())
         .child(row().w(0.0).grow(1.0).justify_end().child(right.no_window_drag()))
 }
 
@@ -873,3 +970,7 @@ mod attention_rail_tests;
 #[cfg(test)]
 #[path = "rail_flyout_tone_tests.rs"]
 mod rail_flyout_tone_tests;
+
+#[cfg(test)]
+#[path = "rail_audit_103_tests.rs"]
+mod rail_audit_103_tests;
