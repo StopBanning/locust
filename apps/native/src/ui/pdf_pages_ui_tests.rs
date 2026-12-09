@@ -223,3 +223,28 @@ fn a_pdf_attached_in_the_composer_starts_being_opened_in_the_folder_the_turn_run
     assert!(own.0.join(".locust/attachments/Homework 5.pdf-pages/page-02.png").is_file());
     assert!(!open.0.join(".locust").exists(), "nothing is written in a folder the turn does not run in");
 }
+
+fn has_ax_word(node: &serde_json::Value, name: &str) -> bool {
+    node["name"] == name || node["children"].as_array()
+        .is_some_and(|children| children.iter().any(|child| has_ax_word(child, name)))
+}
+
+// case: PdfTile.tsx:34–43; Thread.tsx:1517–1534 — the art is silent, the sent tile still says its basename and PDF.
+#[test]
+fn a_waiting_sent_tile_does_not_announce_its_decorative_pdf_badge() {
+    for dark in [true, false] {
+        let mut rt = rune::Runtime::new(State::default(), |s, cx| {
+            crate::messages::sent_files_row(s, &["missing/job106-waiting.pdf".into()], "job106", &Palette::new(cx.system_dark()))
+        }, (1215.0, 800.0), rune::Env::new(dark, 1.0));
+        rt.frame(0.0);
+        assert_eq!(texts(&rt).iter().filter(|word| *word == "PDF").count(), 2, "the waiting page still has its painted badge and metadata");
+        let ax = rt.accessibility_json();
+        assert!(has_ax_word(&ax, "job106-waiting.pdf"), "the basename remains in the spoken tile");
+        fn count(node: &serde_json::Value) -> usize {
+            usize::from(node["name"] == "PDF") + node["children"].as_array()
+                .map_or(0, |children| children.iter().map(count).sum::<usize>())
+        }
+        assert_eq!(count(&ax), 1, "the waiting badge must not repeat the PDF metadata");
+    }
+}
+
