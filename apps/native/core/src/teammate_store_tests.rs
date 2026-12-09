@@ -506,23 +506,24 @@ fn keeps_what_a_write_leaves_out() {
     assert!(!workspace_settings::load(&t.store).unwrap().auto_mode);
 }
 
-// case: defaults swarm off and persists a change
-// Exact referee: teammate-store.test.ts:386–397.
+// case: reads the defaults, and keeps no swarm: a write naming it, or an old file holding it, sets nothing (0.880)
 #[test]
-fn saved_swarm_defaults_off_and_survives_both_settings_write_paths() {
+fn retired_swarm_cannot_be_set_again_and_is_not_kept_on_save() {
     let t = Temp::new();
     assert_eq!(workspace_settings::load(&t.store).unwrap(), WorkspaceSettings::default());
-    let on = WorkspaceSettings { swarm: true, ..WorkspaceSettings::default() };
-    assert_eq!(write_settings(&t.store, &json!({"swarm": true})).unwrap(), on);
-    assert_eq!(team(&t.store).unwrap()["settings"]["swarm"], true);
-    let mut file = team(&t.store).unwrap();
-    file["settings"]["swarm"] = json!(true);
-    t.store.save_json("teammates.json", &file).unwrap();
+
+    let patch = json!({"swarm": true});
+    assert_eq!(write_settings(&t.store, &patch).unwrap(), WorkspaceSettings::default());
+    assert!(team(&t.store).unwrap()["settings"].get("swarm").is_none());
+
+    let mut old = team(&t.store).unwrap();
+    old["settings"]["swarm"] = json!(true);
+    t.store.save_json("teammates.json", &old).unwrap();
     let read = workspace_settings::load(&t.store).unwrap();
-    assert_eq!(read, on);
+    assert_eq!(read, WorkspaceSettings::default());
+    // Settings in the window writes the whole typed value through this function.
     workspace_settings::save(&t.store, &read).unwrap();
-    assert_eq!(team(&t.store).unwrap()["settings"]["swarm"], true);
-    assert_eq!(write_settings(&t.store, &json!({"swarm": "true"})).unwrap(), WorkspaceSettings::default());
+    assert!(team(&t.store).unwrap()["settings"].get("swarm").is_none());
 }
 
 // case: only a literal true turns Auto on
