@@ -270,9 +270,29 @@ fn current_pr(s: &State) -> Option<&FolderPullRequest> {
         .and_then(|(_, pr)| pr.as_ref())
 }
 
+/// App.tsx:10330: the folder's PR belongs to a live or saved turn on the project branch,
+/// not a teammate's own copy. A cached folder read is not evidence of either condition.
+fn header_pr(s: &State) -> Option<&FolderPullRequest> {
+    // The Electron-engine compatibility path can already have drawn turns while its ID is still coming back.
+    let recorded = crate::active_record_mission_id(s).is_some()
+        || selected_conversation(s).is_some_and(|(_, conversation)| !conversation.turns.is_empty());
+    if !recorded && !crate::composer_wiring::composer_running(s) {
+        return None;
+    }
+    if let Some((teammate, _)) = selected_conversation(s)
+        && let Some(store) = &s.data
+        && locust_core::people::team(store).ok().is_some_and(|team|
+            team["teammates"].as_array().is_some_and(|rows| rows.iter().any(|row|
+                row["teammateId"] == teammate.id.as_str() && row["worktree"] == true)))
+    {
+        return None;
+    }
+    current_pr(s)
+}
+
 // A queued press is for the button the person saw, not a new folder or replacement pull request.
 fn matches_drawn_pr(s: &State, folder: &PathBuf, url: &str) -> bool {
-    active_folder(s).as_ref() == Some(folder) && current_pr(s).is_some_and(|pr| pr.url == url)
+    active_folder(s).as_ref() == Some(folder) && header_pr(s).is_some_and(|pr| pr.url == url)
 }
 
 fn toggle_watch(s: &mut State, tx: &mut Tx, folder: &PathBuf, url: &str, shown_watching: bool) {
@@ -595,7 +615,7 @@ pub(super) fn watch_toggle(watching: bool, p: &Palette) -> El {
 
 /// Header control for the active conversation's folder pull request.
 pub(super) fn control(s: &State, p: &Palette) -> El {
-    let Some((folder, pr)) = active_folder(s).zip(current_pr(s)) else {
+    let Some((folder, pr)) = active_folder(s).zip(header_pr(s)) else {
         return row();
     };
     let (open_folder, open_url) = (folder.clone(), pr.url.clone());
