@@ -492,6 +492,29 @@ fn tab_reaches_side_approval_and_return_decides_only_its_own_card() {
     assert!(rt.state.side_chat.as_ref().unwrap().approvals.is_empty());
 }
 
+// Native rule (as sidebar.rs enter_on_conversation_button): only a fresh Enter answers a permission request. A held
+// Enter's auto-repeats (the key still down from the send that raised the card) must not allow a tool; my break that
+// dropped the `key_repeat` check got past every other test (8 Dec).
+#[test]
+fn a_held_enters_repeat_on_allow_decides_nothing_and_a_fresh_enter_decides_once() {
+    let engine = Arc::new(Recording::default());
+    let mut rt = window(tests::sample_side("running", vec![tests::card_for("mission_side")]), engine.clone());
+    let id = "side-approve-ap_mission_side";
+    for _ in 0..8 {
+        if item(&rt, id).focused { break; }
+        rt.key(Key::Tab.into());
+        rt.frame(0.0);
+    }
+    assert!(item(&rt, id).focused, "Tab did not reach Allow");
+    rt.repeat_key(rune::KeyEvent { key: Key::Enter, mods: Default::default() });
+    rt.frame(0.0);
+    assert!(engine.decisions.lock().unwrap().is_empty(), "a held Enter's repeat allowed the tool");
+    assert_eq!(rt.state.side_chat.as_ref().unwrap().approvals.len(), 1, "the card must stay up");
+    rt.key(Key::Enter.into());
+    rt.frame(0.0);
+    assert_eq!(*engine.decisions.lock().unwrap(), [("ap_mission_side".into(), Decision::ApproveOnce)]);
+}
+
 // case: SideChat.tsx:96–98 supplies Close; Job 103’s below-24pt use exception grows its target, not its glyph.
 #[test]
 fn close_picks_up_a_press_outside_the_original_nineteen_point_seat() {
