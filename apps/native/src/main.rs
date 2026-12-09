@@ -1418,7 +1418,6 @@ fn send(s: &mut State, _: &mut Tx) {
     if header.runtime.is_none() {
         header.runtime = Some(runtime.to_owned());
     }
-    let swarm = s.settings_panel.settings.swarm;
     let pick = if from_page {
         s.page_picks.remove(&(page, teammate_id.clone()))
     } else {
@@ -1514,7 +1513,6 @@ fn send(s: &mut State, _: &mut Tx) {
                     native::Origin {
                         reference_ids: Some(references),
                         window_send_id,
-                        swarm,
                         runtime,
                         account,
                         mode,

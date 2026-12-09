@@ -313,18 +313,3 @@ fn initial_chip_prefers_claude_then_codex_then_opencode_then_other_supported_age
     expect_initial_route(unpicked(Some(&[("codex", false, Missing), ("opencode", true, Ready), ("claude", false, Missing)])), "opencode", "OpenCode");
     expect_initial_route(unpicked(Some(&[("gemini", true, Ready), ("cursor", true, Ready), ("opencode", false, Missing)])), "cursor", "Cursor");
 }
-
-// case: agree under swarm, which overrides both
-// status.test.ts:1077–1080, App.tsx:5847 and Composer.tsx:1663.
-#[test]
-fn live_composer_chip_shows_high_under_swarm_with_low_or_no_saved_effort() {
-    let model = json!({"runtime":"codex", "id":"gpt-5.6-sol", "displayName":"GPT-5.6 Sol", "supportedEfforts":["low","medium","high"]});
-    for effort in [Some("low"), None] {
-        let mut s = ready("codex", "gpt-5.6-sol");
-        catalogue(&mut s, &model, true);
-        s.settings_panel.settings.swarm = true;
-        s.people_panel.team = json!({"teammates":[{"teammateId":"tm_codec","route":{"runtime":"codex","effort":effort}}]});
-        let words = draw(s, &[model.clone()]);
-        assert!(words.iter().any(|word| word == "· High"), "expected Swarm High, drew {words:?}");
-    }
-}

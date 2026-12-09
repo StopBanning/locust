@@ -48,7 +48,6 @@ struct DraftAtPress {
     attachments: Vec<String>,
     route: Option<RouteAtPress>,
     workspace: Option<String>,
-    swarm: bool,
 }
 
 #[derive(PartialEq)]
@@ -75,7 +74,7 @@ impl DraftAtPress {
             }
         });
         Self { key: conversation_draft_key(s), page_visit: s.page_visit, text: s.draft.text.clone(),
-            attachments: s.attached.clone(), route, workspace: s.home.folder_path.clone(), swarm: s.settings_panel.settings.swarm }
+            attachments: s.attached.clone(), route, workspace: s.home.folder_path.clone() }
     }
     fn matches(&self, s: &State) -> bool { *self == Self::capture(s) }
 }

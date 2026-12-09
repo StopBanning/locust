@@ -416,9 +416,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         let reading = locust_core::models::chip_levels(listed_levels, family.clone());
         let levels = reading.as_ref().map_or(&[][..], |r| r.levels.as_slice());
         let default = reading.as_ref().and_then(|r| r.default_effort.as_deref());
-        let shown_effort = locust_core::run_effort::run_effort_with_swarm(
-            runtime, model, levels, default, effort, s.settings_panel.settings.swarm && !running,
-        );
+        let shown_effort = locust_core::run_effort::run_effort(runtime, model, levels, default, effort);
         let active_account = account_on_route(s, &target, runtime, picked);
         let (model_name, chip_is_free) = composer_model_name(
             runtime, model, family.as_ref(), model_chip_name(model, current), resolved_id,
@@ -1567,9 +1565,7 @@ pub(super) fn model_picker(
             apply_model_pick(s, &key, TurnPick { model: pick_model.clone(), effort: Some(level), runtime: pick_runtime.clone(), account: pick_account.clone() }, for_team);
         });
         let shown_runtime = picked.and_then(|p| p.runtime.as_deref()).or(teammate.runtime.as_deref()).unwrap_or(active_runtime);
-        let shown_effort = locust_core::run_effort::run_effort_with_swarm(
-            shown_runtime, model, &levels, None, effort, s.settings_panel.settings.swarm,
-        );
+        let shown_effort = locust_core::run_effort::run_effort(shown_runtime, model, &levels, None, effort);
         foot = foot.child(crate::effort_slider::effort_panel(s, l, &levels, shown_effort.as_deref(), shown_runtime, pick));
     }
     // The note on a line of its own: beside four levels it ran past the card's edge.

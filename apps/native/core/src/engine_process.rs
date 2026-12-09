@@ -96,9 +96,6 @@ pub(crate) fn origin_json(o: &Origin) -> Value {
     if let Some(id) = &o.window_send_id {
         obj["windowSendId"] = json!(id);
     }
-    if o.swarm {
-        obj["swarm"] = json!(true);
-    }
     if let Some(acc) = &o.account {
         obj["accountOverride"] = json!(acc);
     }
@@ -205,7 +202,6 @@ pub(crate) fn origin_from(v: &Value) -> Result<Origin, String> {
         folder: text(v, "folder").map(PathBuf::from),
         started_by: Some(v["startedBy"].clone()).filter(|b| !b.is_null()),
         window_send_id: text(v, "windowSendId").filter(|id| crate::ledger::safe_id(id)),
-        swarm: v["swarm"] == true,
         runtime: text(v, "runtime"),
         account,
         reference_ids: v["referenceIds"]

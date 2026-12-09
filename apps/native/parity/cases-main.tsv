@@ -86,3 +86,7 @@ apps/desktop/src/renderer/src/the-rail-clock-is-made-once.test.ts	says the time 
 apps/desktop/src/shared/a-runnable-agent-is-never-planned.test.ts	gives every runtime the host runs a row of its own, never the planned default
 apps/desktop/src/shared/a-runnable-agent-is-never-planned.test.ts	lists Apple Intelligence as live
 apps/desktop/src/shared/a-time-of-day-is-twelve-hour.test.ts	is 12-hour, with no leading zero, and midnight and noon are 12
+apps/desktop/src/renderer/src/the-run-gets-the-effort-the-chip-shows.test.ts	uses the chosen effort
+apps/desktop/src/renderer/src/the-run-gets-the-effort-the-chip-shows.test.ts	falls back to the level the chip shows, not to nothing
+apps/desktop/src/renderer/src/the-run-gets-the-effort-the-chip-shows.test.ts	still sends nothing for a model that reports no levels
+apps/desktop/src/renderer/src/the-run-gets-the-effort-the-chip-shows.test.ts	reads a Claude alias's default from the Claude entry, never a Codex one

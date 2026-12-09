@@ -3016,7 +3016,7 @@ apps/desktop/src/main/teammate-store.test.ts	a title that is too long, empty, or
 apps/desktop/src/main/teammate-store.test.ts	keeps the autonomy budget inside its bounds, and reads garbage as the default	yes
 apps/desktop/src/main/teammate-store.test.ts	has teammate replies on by default, and only a literal false turns them off	yes
 apps/desktop/src/main/teammate-store.test.ts	keeps what a write leaves out	yes
-apps/desktop/src/main/teammate-store.test.ts	defaults swarm off and persists a change	yes
+apps/desktop/src/main/teammate-store.test.ts	defaults swarm off and persists a change	no
 apps/desktop/src/main/teammate-store.test.ts	only a literal true turns it on	yes
 apps/desktop/src/main/teammate-store.test.ts	reads a corrupt settings block as the defaults without losing the roster	yes
 apps/desktop/src/main/teammate-store.test.ts	keeps teammates when settings are written	yes
@@ -3046,7 +3046,7 @@ apps/desktop/src/main/teammate-store.test.ts	is kept when set, and an edit that 
 apps/desktop/src/main/teammate-store.test.ts	is changed by an amount and lifted by null	yes
 apps/desktop/src/main/teammate-store.test.ts	refuses an amount that is not one, rather than saving a limit nobody meant	yes
 apps/desktop/src/main/teammate-store.test.ts	reads a limit that does not parse as NO limit -- never as zero, which would refuse every run	yes
-apps/desktop/src/main/teammate-store.test.ts	reads the defaults, and keeps no swarm: a write naming it, or an old file holding it, sets nothing (0.880)	no
+apps/desktop/src/main/teammate-store.test.ts	reads the defaults, and keeps no swarm: a write naming it, or an old file holding it, sets nothing (0.880)	yes
 apps/desktop/src/main/teammate-store.test.ts	only a literal true turns Auto on	yes
 apps/desktop/src/main/teammates-answer-their-person-in-discord.test.ts	checks a token with Discord, keeps it encrypted, and reads only direct messages	yes
 apps/desktop/src/main/teammates-answer-their-person-in-discord.test.ts	pairs the one account that sends the code, once, and ignores everyone else	yes
@@ -6237,7 +6237,7 @@ apps/desktop/src/renderer/src/status.test.ts	falls back to the new model default
 apps/desktop/src/renderer/src/status.test.ts	still shows nothing when the new model reports no levels	yes
 apps/desktop/src/renderer/src/status.test.ts	agree when nobody has chosen a level	yes
 apps/desktop/src/renderer/src/status.test.ts	agree when someone has	yes
-apps/desktop/src/renderer/src/status.test.ts	agree under swarm, which overrides both	yes
+apps/desktop/src/renderer/src/status.test.ts	agree under swarm, which overrides both	no
 apps/desktop/src/renderer/src/status.test.ts	agree on a Cursor family, whose id already names a level	yes
 apps/desktop/src/renderer/src/status.test.ts	start a new route on the level the runtime names as its default, where it names one	yes
 apps/desktop/src/renderer/src/status.test.ts	agree on a model with no levels: both say nothing, and nothing is sent	yes
@@ -6582,6 +6582,10 @@ apps/desktop/src/renderer/src/the-ring-reads-what-the-conversation-holds.test.ts
 apps/desktop/src/renderer/src/the-ring-reads-what-the-conversation-holds.test.ts	states no total for runs a subscription covered	yes
 apps/desktop/src/renderer/src/the-ring-reads-what-the-conversation-holds.test.ts	counts as priced only the runs that were	yes
 apps/desktop/src/renderer/src/the-ring-reads-what-the-conversation-holds.test.ts	fills a slice from twelve o’clock, the size of the share used	yes
+apps/desktop/src/renderer/src/the-run-gets-the-effort-the-chip-shows.test.ts	uses the chosen effort	yes
+apps/desktop/src/renderer/src/the-run-gets-the-effort-the-chip-shows.test.ts	falls back to the level the chip shows, not to nothing	yes
+apps/desktop/src/renderer/src/the-run-gets-the-effort-the-chip-shows.test.ts	still sends nothing for a model that reports no levels	yes
+apps/desktop/src/renderer/src/the-run-gets-the-effort-the-chip-shows.test.ts	reads a Claude alias's default from the Claude entry, never a Codex one	yes
 apps/desktop/src/renderer/src/the-runtimes-wear-their-marks.test.tsx	cover every runtime a teammate can run on	yes
 apps/desktop/src/renderer/src/the-runtimes-wear-their-marks.test.tsx	are bundled: nothing in the module is a place to fetch one from	yes
 apps/desktop/src/renderer/src/the-runtimes-wear-their-marks.test.tsx	draw Codex as OpenAI's blossom, as Colin asked (0.385), in the words' colour	yes
