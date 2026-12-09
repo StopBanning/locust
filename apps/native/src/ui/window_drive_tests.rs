@@ -103,9 +103,9 @@ fn click_into_view(rt: &mut Runtime<State>, key: &str) {
             dy = -dy;
         }
         last_y = y;
-        // Home: wheel just under its close row. Elsewhere (Settings) the top is a fixed header that does not scroll, so
-        // wheel over the element's own column, halfway down the window.
-        let (hx, hy) = rt.find("home-close-row").map_or((x, 360.0), |(hx, hy)| (hx, hy + 40.0));
+        // Home: wheel just under the top of its cover. Elsewhere (Settings) the top is a fixed header that does not
+        // scroll, so wheel over the element's own column, halfway down the window.
+        let (hx, hy) = rt.find("home-cover").map_or((x, 360.0), |(hx, hy)| (hx, hy + 40.0));
         rt.wheel(hx, hy, dy);
         rt.frame(0.3);
     }
