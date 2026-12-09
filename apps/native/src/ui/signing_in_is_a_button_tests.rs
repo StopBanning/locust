@@ -274,3 +274,28 @@ fn a_real_sign_in_press_disables_only_its_row_until_the_failure_receipt_lands() 
     assert!(rt.state.agents_sign_in_said.is_none(), "a global note is not the row's refusal");
     assert!(rt.find("agents-sign-in-codex").is_some());
 }
+
+// case: SignInButton.tsx:85–109 — only Open it in the current confirmation can start sign-in again.
+#[test]
+fn a_stale_open_it_press_cannot_sign_in_again_after_confirmation_disappears() {
+    let mut rt = window(vec![agent("codex", "Codex CLI", Auth::Authenticated, Probe::Ready)]);
+    rt.state.agents_install.sign_in_fixture = Some(std::sync::Arc::new(|_, _| {
+        Err("the stale Open it press reached the fake sign-in host".into())
+    }));
+
+    press(&mut rt, "agents-sign-in-again-codex");
+    assert!(matches!(rt.state.agents_sign_in_rows.get("codex"), Some(SignInRow::Confirm)));
+    assert!(rt.state.agents_install.sign_ins.is_empty(), "the first press only asks");
+    assert!(words(&rt).contains("Codex CLI signs out as soon as this opens, and stays signed out until you finish there."));
+
+    // The confirmation was withdrawn after the pointer landed, before the next draw.
+    let (x, y) = rt.find("agents-sign-in-again-open-codex").expect("Open it is on the warning");
+    rt.pointer_down(x, y);
+    rt.state.agents_sign_in_rows.remove("codex");
+    rt.pointer_up(x, y);
+    settle(&mut rt);
+
+    assert!(rt.state.agents_install.sign_ins.is_empty(), "a stale Open it must not queue a sign-in job");
+    assert!(!rt.state.agents_sign_in_rows.contains_key("codex"));
+    assert!(rt.find("agents-sign-in-again-codex").is_some(), "the row asks before opening again");
+}
