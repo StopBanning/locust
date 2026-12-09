@@ -198,3 +198,84 @@ fn the_model_form_fields_have_electrons_chrome_and_widths() {
     near(fields[2].rect[2], 2.0 * fields[0].rect[2] + gap);
     near(fields[3].rect[2], fields[2].rect[2]);
 }
+
+#[test]
+fn kept_models_name_the_tools_switch_and_keep_its_explanation_as_help() {
+    // case: OwnModels.tsx:69–82
+    let (_dir, mut rt, id, _) = window(false);
+    let key = format!("own-model-tools-{id}");
+    assert_eq!(element(&rt, &key).label.as_deref(), Some("Acme Chat uses tools"));
+    assert_eq!(element(&rt, &key).help.as_deref(), Some("Uses tools: it may read and change files"));
+    press(&mut rt, &key);
+    assert!(store(&rt.state).unwrap().list().unwrap()[0].chat_only);
+    assert_eq!(element(&rt, &key).help.as_deref(), Some("Chat only: its runs get no tools"));
+}
+
+#[test]
+fn removal_asks_first_and_a_quick_second_press_is_not_confirmation() {
+    // case: OwnModels.tsx:104–116; ArmedButton.tsx:40–69
+    let (_dir, mut rt, id, _) = window(false);
+    let key = format!("own-model-remove-{id}");
+    press(&mut rt, &key);
+    assert_eq!(element(&rt, &key).label.as_deref(), Some("Remove Acme Chat?"));
+    assert_eq!(store(&rt.state).unwrap().list().unwrap().len(), 1);
+    rt.state.own_models.remove_milliseconds = 399;
+    press(&mut rt, &key);
+    assert_eq!(store(&rt.state).unwrap().list().unwrap().len(), 1, "rapid repetition cannot remove it");
+    rt.state.own_models.remove_milliseconds = 400;
+    press(&mut rt, &key);
+    assert!(store(&rt.state).unwrap().list().unwrap().is_empty());
+}
+
+#[test]
+fn removing_a_model_disarms_on_escape_or_leaving_the_button() {
+    // case: ArmedButton.tsx:54–69
+    let (_dir, mut rt, id, _) = window(false);
+    let key = format!("own-model-remove-{id}");
+    press(&mut rt, &key);
+    assert_eq!(element(&rt, &key).label.as_deref(), Some("Remove Acme Chat?"));
+    rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: Default::default() });
+    settle(&mut rt);
+    assert_eq!(element(&rt, &key).label.as_deref(), Some("Remove Acme Chat"));
+    press(&mut rt, &key);
+    press(&mut rt, "own-model-name");
+    assert_eq!(element(&rt, &key).label.as_deref(), Some("Remove Acme Chat"));
+    assert_eq!(store(&rt.state).unwrap().list().unwrap().len(), 1);
+}
+
+#[test]
+fn model_form_caps_all_fields_in_utf16_units_and_keeps_key_masked() {
+    // case: OwnModels.tsx:148–187
+    let (_dir, mut rt, _, _) = window(false);
+    for (key, cap) in [("own-model-name", 60), ("own-model-model", 200), ("own-model-address", 500), ("own-model-key", 4000)] {
+        press(&mut rt, key);
+        rt.paste(format!("{}a", "🦀".repeat(cap / 2)));
+        settle(&mut rt);
+        let card = &rt.state.own_models;
+        let actual = match key {
+            "own-model-name" => &card.name.text,
+            "own-model-model" => &card.model.text,
+            "own-model-address" => &card.address.text,
+            _ => &card.key.text,
+        };
+        assert_eq!(actual.encode_utf16().count(), cap, "{key} uses the renderer's HTML length");
+    }
+    assert!(element(&rt, "own-model-key").text.is_none());
+}
+
+#[test]
+fn return_adds_one_model_via_the_live_form_and_refuses_an_incomplete_form() {
+    // case: OwnModels.tsx:122–146,224–225
+    let (_dir, mut rt, _, _) = window(false);
+    press(&mut rt, "own-model-name");
+    rt.key(rune::KeyEvent { key: rune::Key::Enter, mods: Default::default() });
+    settle(&mut rt);
+    assert_eq!(store(&rt.state).unwrap().list().unwrap().len(), 1);
+    type_probe(&mut rt);
+    rt.state.own_models.name.replace_text("Another model");
+    press(&mut rt, "own-model-name");
+    rt.key(rune::KeyEvent { key: rune::Key::Enter, mods: Default::default() });
+    settle(&mut rt);
+    assert!(store(&rt.state).unwrap().list().unwrap().iter().any(|m| m.name == "Another model"));
+    assert!(rt.state.own_models.name.text.is_empty());
+}

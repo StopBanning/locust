@@ -100,3 +100,33 @@ fn remote_mcp_an_address_has_its_small_copy_control_at_the_top_right() {
     assert_eq!(copy.target[1], address.target[1]);
     assert!(copy.target[0] > address.target[0]);
 }
+
+// case: RemoteMcpSettings.tsx:49–52,63–64,80–87 — both real settings controls stay disabled
+// on the previous snapshot until the host's reply is delivered; disconnected reply retains it.
+#[test]
+fn a_remote_mcp_request_holds_the_switch_and_every_remove_until_the_reply() {
+    let mut rt = settings(true);
+    let (send, receive) = std::sync::mpsc::channel();
+    rt.update(|s, _| {
+        s.remote_mcp.as_mut().unwrap().apps.push(RemoteMcpApp {
+            id: "fixture".into(), name: "Fixture app".into(), host: "example.invalid".into(),
+            added: "2026-11-28T00:00:00.000Z".into(), used: None,
+        });
+        s.phone_anywhere_link.remote_mcp_change = Some(receive);
+    });
+    rt.frame(0.0);
+    let all = rt.elements();
+    assert!(!get(&all, "remote-mcp-switch").focusable);
+    assert!(!get(&all, "remote-mcp-remove-fixture").focusable);
+    for key in ["remote-mcp-switch", "remote-mcp-remove-fixture"] {
+        assert!(!rt.accessibility_action(key, rune::accesskit::Action::Click, None), "pending {key} cannot act");
+    }
+    assert!(!poll(&mut rt.state));
+    drop(send);
+    rt.update(|s, _| assert!(poll(s)));
+    rt.frame(0.0);
+    let all = rt.elements();
+    assert!(get(&all, "remote-mcp-switch").focusable);
+    assert!(get(&all, "remote-mcp-remove-fixture").focusable);
+    assert_eq!(rt.state.remote_mcp.as_ref().unwrap().apps[0].id, "fixture");
+}

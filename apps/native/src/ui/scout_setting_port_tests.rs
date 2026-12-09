@@ -125,3 +125,103 @@ fn a_scout_setting_with_somewhere_to_save_is_saved_and_says_nothing_went_wrong()
     assert_eq!(rt.state.scout.state.as_ref().unwrap().settings.notify, !before);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+// case: ScoutSetting.tsx:239–246 — Look now keeps its name while the pending look holds the button.
+#[test]
+fn scout_pending_look_keeps_its_name_and_the_model_receipt_is_a_status() {
+    let mut s = state();
+    s.scout.looking = true;
+    s.scout.state.as_mut().unwrap().model_said = Some("Read the local fixture.".into());
+    let rt = settings(s);
+    let all = rt.elements();
+    let control = all.iter().find(|e| e.key.as_deref() == Some("scout-setting-look-now")).unwrap();
+    assert_eq!(control.label.as_deref(), Some("Look now"));
+    assert!(!control.focusable);
+    let receipt = all.iter().find(|e| e.key.as_deref() == Some("scout-model-said")).unwrap();
+    assert_eq!(receipt.role, "status");
+    assert_eq!(receipt.text.as_deref(), Some("Last look: Read the local fixture."));
+    assert_eq!(receipt.text_color, Some(crate::look::controls::Look::new(true).c("text-secondary")));
+}
+
+// case: ScoutSetting.tsx:257–261 — type only 600 UTF-16 units; Ctrl+Enter saves, plain Enter does not.
+#[test]
+fn scout_goal_caps_live_input_and_saves_on_modified_enter_only() {
+    let mut rt = settings(state());
+    let field = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("scout-goal-input")).unwrap();
+    assert_eq!(field.label.as_deref(), Some("What Scout keeps watch for"));
+    click_key(&mut rt, "scout-goal-input");
+    rt.paste(&"🦗".repeat(301));
+    rt.frame(0.0);
+    assert_eq!(rt.state.scout.goal_draft.as_ref().unwrap().text, "🦗".repeat(300));
+    for mods in [rune::Mods { ctrl: true, ..Default::default() }, rune::Mods { cmd: true, ..Default::default() }] {
+        // Use a fresh field for the key drive: a maximum-length paste is a separate editing case.
+        let mut rt = settings(state());
+        click_key(&mut rt, "scout-goal-input");
+        rt.paste("Check PRs");
+        rt.frame(0.0);
+        click_key(&mut rt, "scout-goal-input");
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("scout-goal-input") && e.focused));
+        rt.key(Key::End.into());
+        rt.key(Key::Enter.into());
+        rt.frame(0.0);
+        assert_eq!(rt.state.scout.goal_draft.as_ref().map(|edit| edit.text.as_str()), Some("Check PRs\n"));
+        assert!(rt.state.scout.goal_pending.is_none(), "plain Return does not start a save");
+        click_key(&mut rt, "scout-goal-input");
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("scout-goal-input") && e.focused));
+        rt.key(rune::KeyEvent { key: Key::Enter, mods });
+        rt.frame(0.0);
+        assert_eq!(rt.state.scout.goal_pending.as_deref(), Some("Check PRs"), "Ctrl or Cmd+Return submits the exact trimmed request");
+        assert!(rt.find("scout-goal-save").is_none(), "the submitted text is no longer a dirty edit");
+    }
+}
+
+// case: ScoutSetting.tsx:134–144 — Refresh is present during its read; loading, failure and empty are statuses.
+#[test]
+fn scout_disclosure_announces_loading_failure_and_empty_and_offers_refresh() {
+    let mut s = state();
+    s.scout.log_open = true;
+    s.scout.log_loading = true;
+    let mut rt = settings(s);
+    let status = |rt: &rune::Runtime<State>, key: &str, words: &str| {
+        let el = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
+        assert_eq!(el.role, "status");
+        assert_eq!(el.text.as_deref(), Some(words));
+    };
+    status(&rt, "scout-log-loading", "Reading what Scout saw…");
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("scout-saw-refresh") && e.focusable));
+    click_key(&mut rt, "scout-saw-refresh");
+    status(&rt, "scout-log-refused", "What Scout saw could not be read. Try Refresh.");
+    rt.update(|s, _| {
+        s.scout.log_loading = false;
+        s.scout.log = Some(Ok(locust_core::scout::ScoutLogSnapshot { entries: vec![], held: vec![] }));
+    });
+    rt.frame(0.0);
+    status(&rt, "scout-log-empty", "No looks yet in these 14 days.");
+}
+
+// case: ScoutSetting.tsx:257–261 — busy disables the field; a key from the last ready frame cannot save.
+#[test]
+fn the_scout_goal_cannot_focus_or_save_after_the_request_becomes_pending() {
+    let mut s = state();
+    s.scout.goal_draft = Some(TextEdit::new("Keep my edit"));
+    let mut rt = settings(s);
+    click_key(&mut rt, "scout-goal-input");
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("scout-goal-input") && e.focused));
+    rt.state.scout.setting_busy = true; // change after the key target was drawn
+    rt.key(rune::KeyEvent { key: Key::Enter, mods: rune::Mods { ctrl: true, ..Default::default() } });
+    rt.frame(0.0);
+    assert_eq!(rt.state.scout.goal_draft.as_ref().map(|draft| draft.text.as_str()), Some("Keep my edit"));
+    assert!(rt.state.scout.goal_pending.is_none());
+    rt.update(|_, _| {}); // commit the pending form
+    rt.frame(0.0);
+    let tree = rt.accessibility_tree();
+    let goal = tree.nodes.iter().find(|(_, node)| node.author_id() == Some("scout-goal-input"))
+        .map(|(_, node)| node).expect("the pending textarea stays in the tree");
+    assert!(goal.is_disabled());
+    let field = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("scout-goal-input")).unwrap();
+    assert!(!field.focusable);
+    click_key(&mut rt, "scout-goal-input");
+    rt.paste("must not be taken");
+    rt.frame(0.0);
+    assert_eq!(rt.state.scout.goal_draft.as_ref().unwrap().text, "Keep my edit");
+}

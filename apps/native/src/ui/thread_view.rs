@@ -505,7 +505,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             let exact = format!("{} / {model}", locust_core::failure_words::runtime_display_name(runtime));
             chip = crate::hover::tip(s, &l, "model-chip-tip", &exact, el().child(chip));
         }
-        let mut picker = col().w_full().px(24.0);
+        let picker = col().w_full().px(24.0);
         // The footer's menus, each over its own chip as Electron's open (`.lc-menu`, `.lc-picker`, the gooey +): out of
         // the flow, drawn after the message box so they lie over it, and the thread never moves for them.
         let mut overlays: Vec<El> = Vec::new();
@@ -625,7 +625,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             for (index, choice) in at.iter().enumerate() {
                 let active = index == s.at_at.min(at.len().saturating_sub(1));
                 match choice {
-                    AtChoice::Teammate { name, role, .. } => {
+                    AtChoice::Teammate { id, name, role } => {
                         if !saw_mate {
                             saw_mate = true;
                             menu = menu.child(
@@ -636,6 +636,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                         }
                         let title = format!("@{name}");
                         let detail = composer::teammate_detail(role);
+                        let tag_title = format!("Tag {name}: they are sent this message too");
                         let picked = choice.clone();
                         menu = menu.child(
                             el().w_full()
@@ -648,6 +649,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                                         .child(text(title).font(type_::LABEL).color(p.text))
                                         .child(text(detail).font(type_::LABEL).color(p.muted)),
                                 )
+                                .key(format!("tag-choice-{id}"))
+                                .help(tag_title)
                                 .on_press(move |s: &mut State| pick_at_choice(s, picked.clone())),
                         );
                     }
@@ -701,6 +704,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         // Queued follow-up strip
         if let Some(front) = queue_front(s) {
             let key = front.key.clone();
+            let queued_id = front.id.clone();
             let count = composer::queued_in(&s.queue_rows, Some(&key)).len();
             let verdict = composer::queued_verdict(composer::VerdictInput {
                 running: composer_running(s),
@@ -782,13 +786,17 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 )
                 .child(
                     el().padding(6.0)
+                        .key("queued-discard")
+                        .role("button").focusable(true).label("Discard the queued message")
                         .child(
                             text(composer::DISCARD_LABEL)
                                 .font(type_::LABEL)
                                 .color(p.text),
                         )
-                        .on_press(|s: &mut State| {
-                            unqueue(s, false);
+                        .on_press(move |s: &mut State| {
+                            if queue_front(s).is_some_and(|held| held.key == key && held.id == queued_id) {
+                                unqueue(s, false);
+                            }
                         }),
                 );
             strip = strip.child(actions);
@@ -1022,16 +1030,51 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             composer_stack = composer_stack.child(banner);
         }
 
-        // Attachment chips: a file's name, a PDF's card.
+        if !s.tagged.is_empty() {
+            // Composer.tsx:2144–2165; shell.css:13789–13814.
+            let mut tags = row().w_full().gap(l.t.px("space-2")).px(12.0).pt(8.0)
+                .flex_wrap().center_y().role("group").label("Tagged");
+            for id in &s.tagged {
+                let name = s
+                    .teammates
+                    .iter()
+                    .find(|t| t.id == *id)
+                    .map(|t| t.name.clone())
+                    .unwrap_or_else(|| "Someone".to_owned());
+                let tid = id.clone();
+                let drawn_target = conversation_draft_key(s);
+                let untag = format!("Untag {name}");
+                tags = tags.child(
+                    el().py(3.0).px(8.0)
+                        .radius(crate::look::shape::COMPOSER_TAGGED_CHIP)
+                        .fill(l.c("bg-raised-2")).border(1.0, l.c("border-strong")).border_layout()
+                        .hover_border(l.c("lime-border-strong")).focus_ring(2.0, 2.0, l.c("lime-border-strong"))
+                        .role("button").focusable(true).label(untag.clone()).help(untag)
+                        .key(format!("untag-{id}"))
+                        .child(text(format!("@{name} ×")).font(type_::BODY.mono()).color(l.c("text-primary")))
+                        .on_press(move |s: &mut State| {
+                            if conversation_draft_key(s) == drawn_target {
+                                s.tagged.retain(|t| t != &tid);
+                            }
+                        }),
+                );
+            }
+            let note = if crate::pages::is(s, crate::pages::Page::Home) {
+                "this goes to them"
+            } else {
+                "they are sent this too, each in a conversation of their own"
+            };
+            composer_stack = composer_stack.child(tags.child(text(note).font(type_::BODY).color(l.c("text-muted")).wrap()));
+        }
+
+        // Composer.tsx:2175,2190–2203: the count labels the group, and Remove names its own file.
         if !s.attached.is_empty() {
-            let mut chips = row().gap(6.0).w_full();
-            chips = chips.child(
-                text(composer::attachment_label(s.attached.len()))
-                    .font(type_::LABEL)
-                    .color(p.muted),
-            );
-            for (i, path) in s.attached.iter().enumerate() {
-                let name = path.rsplit('/').next().unwrap_or(path).to_owned();
+            let mut chips = row().gap(6.0).w_full().key("composer-attachments").role("group")
+                .label(format!("{} attached", composer::attachment_label(s.attached.len())));
+            for path in &s.attached {
+                let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned();
+                let drawn_file = path.clone();
+                let drawn_target = conversation_draft_key(s);
                 // A PDF is a card: its name and how many pages, never its path (pdf_pages_ui, Electron PdfTile).
                 let face = if crate::pdf::is_pdf_path(path) { crate::pdf_pages_ui::card(s, path, p) } else { text(name).font(type_::LABEL).color(p.text) };
                 chips = chips.child(
@@ -1039,37 +1082,18 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                         .radius(crate::look::shape::THREAD_VIEW_ATTACHMENT_CHIP)
                         .fill(p.raised)
                         .border(1.0, p.hairline)
+                        .key(format!("remove-attachment-{path}"))
+                        .role("button").focusable(true).label(format!("Remove {path}"))
+                        .help(format!("{path} — click to remove"))
                         .child(face)
                         .on_press(move |s: &mut State| {
-                            if i < s.attached.len() {
-                                s.attached.remove(i);
+                            if conversation_draft_key(s) == drawn_target {
+                                s.attached.retain(|held| held != &drawn_file);
                             }
                         }),
                 );
             }
             composer_stack = composer_stack.child(chips);
-        }
-        if !s.tagged.is_empty() {
-            let mut tags = row().gap(6.0);
-            for id in &s.tagged {
-                let name = s
-                    .teammates
-                    .iter()
-                    .find(|t| t.id == *id)
-                    .map(|t| t.name.clone())
-                    .unwrap_or_else(|| id.clone());
-                let tid = id.clone();
-                tags = tags.child(
-                    el().padding(4.0)
-                        .radius(crate::look::shape::THREAD_VIEW_MENTION_CHIP)
-                        .fill(p.raised)
-                        .child(text(format!("@{name}")).font(type_::LABEL).color(p.text))
-                        .on_press(move |s: &mut State| {
-                            s.tagged.retain(|t| t != &tid);
-                        }),
-                );
-            }
-            composer_stack = composer_stack.child(tags);
         }
 
         // The box, then the chips under it: the mode and the folder on the left, the model on the right (Electron's
@@ -1116,7 +1140,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                         new_folder.as_deref(), s.folder_chip_hover)
                         .expanded(s.reference_menu)
                         .on_hover_change(|s: &mut State, over, _| s.folder_chip_hover = over)
-                        .on_press(|s: &mut State| s.reference_menu = !s.reference_menu),
+                        .on_press(crate::reference_chips::toggle_folder_menu),
                 ))
             .child(row().center_y().min_w(0.0).gap(2.0)
                 // ContextRing.tsx: how full the model's context is, a ring just before the model chip.
@@ -1172,7 +1196,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             );
         }
         if let Some(cmenu) = crate::compare_view::composer_mode_menu(s, &l) {
-            picker = picker.child(row().w_full().px(6.0).child(cmenu));
+            overlays.push(cmenu);
         }
         if s.plus_menu {
             overlays.push(plus_menu(s, &l, teammate));
