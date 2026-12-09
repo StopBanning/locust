@@ -18,8 +18,7 @@ fn ada() -> Teammate {
 
 fn card() -> SetupCard {
     SetupCard {
-        opening: std::sync::Arc::new(()), teammate_id: ID.into(), name: "Ada".into(), runtime_display: "Claude Code".into(),
-        model_line: MODEL.into(), setup: None, problem: None,
+        opening: std::sync::Arc::new(()), teammate_id: ID.into(), setup: None, problem: None,
     }
 }
 
@@ -138,9 +137,11 @@ fn says_it_is_reading_or_why_it_could_not_and_nothing_else() {
 fn the_mounted_frame_has_the_electron_header_fact_cells_and_footer() {
     // Choose a short value so the 14px / 21px row at our narrower mount measures one text line.
     // The named Electron case still measures the full model label separately.
-    let mut c = card();
-    c.model_line = "Haiku".into();
-    let rt = draw(state(Some(c)));
+    let mut s = state(Some(card()));
+    s.teammates[0].runtime = Some("codex".into());
+    s.teammates[0].model = Some("o3".into());
+    s.teammates[0].runs_in = "ask".into();
+    let rt = draw(s);
     let frame = item(&rt, "setup-card");
     let head = item(&rt, "setup-head");
     let close = item(&rt, "setup-close");
@@ -253,10 +254,12 @@ fn setup_traps_keyboard_focus_and_escape_dismisses_it() {
     assert!(!item(&rt, "composer").inert);
 }
 
-fn mounted_pretty_note(c: SetupCard, dark: bool, smoothing: rune::FontSmoothing) -> Runtime<State> {
+fn mounted_pretty_note(c: SetupCard, name: &str, dark: bool, smoothing: rune::FontSmoothing) -> Runtime<State> {
     let mut fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
     fonts.set_font_smoothing(smoothing);
-    let mut rt = Runtime::with_text(state(Some(c)), |s, cx| {
+    let mut s = state(Some(c));
+    s.teammates[0].name = name.into();
+    let mut rt = Runtime::with_text(s, |s, cx| {
         let p = Palette::new(cx.system_dark());
         col().w_full().h_full().children(super::view(s, &p))
     }, (800.0, 800.0), Env::new(dark, 1.0), fonts);
@@ -280,10 +283,10 @@ fn line_glyphs(rt: &Runtime<State>, key: &str) -> Vec<usize> {
     out
 }
 
-fn assert_electron_lines(c: &SetupCard, key: &str, expected: &[&str]) {
+fn assert_electron_lines(c: &SetupCard, name: &str, key: &str, expected: &[&str]) {
     for dark in [true, false] {
         for smoothing in [rune::FontSmoothing::On, rune::FontSmoothing::Off] {
-            let window = mounted_pretty_note(c.clone(), dark, smoothing);
+            let window = mounted_pretty_note(c.clone(), name, dark, smoothing);
             assert_eq!(item(&window, key).text.as_deref(), Some(expected.join(" ").as_str()));
             // These ASCII words and the smart apostrophe/ellipsis have one glyph per non-space
             // character in Figtree. Count their actual painted line, not an unwrapped string.
@@ -297,9 +300,8 @@ fn assert_electron_lines(c: &SetupCard, key: &str, expected: &[&str]) {
 #[test]
 fn a_setup_section_avoids_an_orphan_in_the_drawn_note() {
     let mut c = card();
-    c.name = "Ada Ada Ada Ada Ada".into();
     c.setup = Some(setup());
-    assert_electron_lines(&c, "setup-note-0", &[
+    assert_electron_lines(&c, "Ada Ada Ada Ada Ada", "setup-note-0", &[
         "What Ada Ada Ada Ada Ada is given on every turn, in",
         "this order.",
     ]);
@@ -308,9 +310,8 @@ fn a_setup_section_avoids_an_orphan_in_the_drawn_note() {
 // TeammateSetup.tsx:40 shares the same rule while the setup is being read.
 #[test]
 fn the_loading_note_uses_the_dialog_note_breaks_too() {
-    let mut c = card();
-    c.name = "Ada Ada Ada Ada Ada Ada Ada".into();
-    assert_electron_lines(&c, "setup-reading", &[
+    let c = card();
+    assert_electron_lines(&c, "Ada Ada Ada Ada Ada Ada Ada", "setup-reading", &[
         "Reading what shapes Ada Ada Ada Ada Ada Ada",
         "Ada’s turns…",
     ]);
@@ -321,7 +322,6 @@ fn the_loading_note_uses_the_dialog_note_breaks_too() {
 fn draw_the_real_setup_note_for_the_side_by_side() {
     let Ok(path) = std::env::var("LOCUST_SETUP_WRAP_SNAP") else { return };
     let mut c = card();
-    c.name = "Ada Ada Ada Ada Ada".into();
     c.setup = Some(setup());
     let spec = rune::tooling::AppSpec { fonts: crate::look::FONTS, families: crate::look::FAMILIES,
         ..rune::tooling::AppSpec::new("Setup wrapping", (438.0, 800.0), State::default, |s, cx| {
@@ -331,7 +331,68 @@ fn draw_the_real_setup_note_for_the_side_by_side() {
     };
     let tree = std::path::Path::new(&path).with_extension("json");
     let args = ["--snap", &path, "--tree", tree.to_str().unwrap(), "--scale", "1", "--theme", "dark"];
-    let app = rune::App::new(spec).init(move || state(Some(c))).srgb_blend(true)
+    let app = rune::App::new(spec).init(move || {
+        let mut s = state(Some(c));
+        s.teammates[0].name = "Ada Ada Ada Ada Ada".into();
+        s
+    }).srgb_blend(true)
         .font_smoothing(crate::look::type_::SMOOTHING);
     rune::tooling::headless(app, rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
+}
+
+// case: App.tsx:11614–11621, routeName.ts:248–259,273–284 — use the saved route's display name and mode, never the model id.
+#[test]
+fn setup_names_the_current_saved_route_before_the_details_not_its_raw_model_id() {
+    let mut s = state(None);
+    s.teammates[0].runtime = Some("codex".into());
+    s.teammates[0].model = Some("synthetic-model".into());
+    s.teammates[0].runs_in = "approve-each".into();
+    crate::setup_card::open_for_teammate(&mut s, ID);
+    let mut rt = draw(s);
+    assert_eq!(item(&rt, "setup-model-label-0").text.as_deref(), Some("Model"));
+    assert_eq!(item(&rt, "setup-model-value-0").text.as_deref(), Some("Codex CLI / Synthetic Model · Approve each action"));
+    rt.update(|s, _| {
+        s.teammates[0].name = "Ada Lovelace".into();
+        s.teammates[0].runtime = Some("claude".into());
+        s.teammates[0].model = Some("haiku".into());
+        s.teammates[0].runs_in = "auto".into();
+    });
+    settle(&mut rt);
+    assert_eq!(item(&rt, "setup-card").label.as_deref(), Some("Ada Lovelace’s setup"));
+    assert_eq!(item(&rt, "setup-model-value-0").text.as_deref(), Some(MODEL));
+}
+
+// case: App.tsx:11617–11621 — a teammate with no saved route names the actual composer pick, without borrowing its mode.
+#[test]
+fn setup_without_a_saved_route_names_the_chat_box_pick_and_does_not_imply_a_mode() {
+    let mut s = state(None);
+    s.teammates[0].runtime = None;
+    s.teammates[0].model = None;
+    s.teammates[0].runs_in = "approve-each".into();
+    crate::pick_composer_model(&mut s, ID, TurnPick {
+        runtime: Some("claude".into()), model: "haiku".into(), effort: None, account: None
+    });
+    crate::setup_card::open_for_teammate(&mut s, ID);
+    let rt = draw(s);
+    assert_eq!(item(&rt, "setup-model-value-0").text.as_deref(), Some(
+        "Claude Code / Haiku 5.5 — the chat box’s, as it has none of its own"
+    ));
+}
+
+// case: App.tsx:11614–11621 — removing a teammate drops that setup instead of silently mounting another name.
+#[test]
+fn the_setup_dialog_disappears_when_its_teammate_leaves_the_current_roster() {
+    let mut rt = draw(state(Some(card())));
+    assert_eq!(item(&rt, "setup-card").label.as_deref(), Some("Ada’s setup"));
+    rt.update(|s, _| {
+        let mut other = ada();
+        other.id = "tm_other".into();
+        other.name = "Other".into();
+        s.conversations.insert(other.id.clone(), Conversation::default());
+        s.teammates = vec![other];
+    });
+    settle(&mut rt);
+    assert!(rt.find("setup-card").is_none() && rt.find("setup-edit").is_none());
+    assert!(!item(&rt, "composer").inert);
+    assert!(!rt.state.people_panel.form_open);
 }
