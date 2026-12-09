@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { Fragment, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { BOT_SIZE } from '../botSizes.js'
 import type { ReactElement } from 'react'
 import { ColouredCode } from './ColouredCode.js'
@@ -23,6 +23,10 @@ import { MathTex } from './MathTex.js'
 import type { FaceActivity } from '../faceState.js'
 import { Icon } from './Icon.js'
 import { ThreadImage } from './ThreadImage.js'
+import { ReplyPictureStrip, useReplyPictures } from './ReplyPictures.js'
+import { ReplyPicturesContext, pictureLinkTitle, replyPictureLinks } from '../replyPictures.js'
+import type { ReplyPictureLink } from '../replyPictures.js'
+import { localImagePath } from '../../../shared/local-image-link.js'
 import { ReplyDiagram } from './ReplyDiagram.js'
 import { ReplyPage } from './ReplyPage.js'
 import { statusColumnOf, statusToneOf } from '../statusChips.js'
@@ -286,7 +290,8 @@ function inline(text: string): ReactElement {
             </code>
           )
         }
-        if (span.kind === 'image') return <ThreadImage key={`s${String(index)}`} path={span.href} caption={span.text} />
+        // A `file://` picture names a path like any other (1 Dec 2026): the host never takes a URL.
+        if (span.kind === 'image') return <ThreadImage key={`s${String(index)}`} path={localImagePath(span.href) ?? span.href} caption={span.text} />
         if (span.kind === 'link') {
           /*
            * A web address is clickable now; anything else still is not.
@@ -306,6 +311,8 @@ function inline(text: string): ReactElement {
            */
           const host = linkHost(span.href)
           if (host === undefined) {
+            // A link to a local picture says on hover why its picture is not under the reply (1 Dec 2026, replyPictures.ts).
+            if (localImagePath(span.href) !== undefined) return <PictureLinkLabel key={`s${String(index)}`} href={span.href} text={span.text} />
             return (
               <span className="lc-linklabel" key={`s${String(index)}`} title={span.href} data-path={span.href} onContextMenu={fileMenuEvent(span.href)}>
                 {span.text}
@@ -410,10 +417,13 @@ function NestedList({
 
 export function AgentText({
   text,
-  streaming
+  streaming,
+  pictures = false
 }: {
   readonly text: string
   readonly streaming: boolean
+  /** A teammate's reply: the local pictures its links name are drawn under it once it is final (replyPictures.ts). */
+  readonly pictures?: boolean
 }): ReactElement {
   /*
    * While streaming, only what has SETTLED is parsed as Markdown.
@@ -430,8 +440,13 @@ export function AgentText({
   // Parsed again only when something new has settled, not on every frame of
   // the tail (Sol's optimization check, 2026-10-02: ~1 ms a frame at 100k).
   const blocks = useMemo(() => parseAgentText(settled), [settled])
+  // Nothing is read while the words are still arriving: the strip appears once, when the reply is final.
+  const pictureLinks = useMemo(() => (pictures && !streaming ? replyPictureLinks(text) : NO_PICTURES), [pictures, streaming, text])
+  const pictureAnswers = useReplyPictures(pictureLinks)
+  // A quote inside a reply is drawn by its own AgentText: its links keep the reply's answers.
+  const outerAnswers = useContext(ReplyPicturesContext)
   return (
-    <>
+    <ReplyPicturesContext.Provider value={pictures ? pictureAnswers : outerAnswers}>
       {blocks.map((block, index) => {
         const last = index === blocks.length - 1
         if (block.kind === 'code') {
@@ -607,7 +622,20 @@ export function AgentText({
           <span className="lc-caret" />
         </p>
       )}
-    </>
+      <ReplyPictureStrip links={pictureLinks} answers={pictureAnswers} />
+    </ReplyPicturesContext.Provider>
+  )
+}
+
+const NO_PICTURES: readonly ReplyPictureLink[] = []
+
+/** A link to a local picture: the words as written, and on hover where it points and why its picture is not shown. */
+function PictureLinkLabel({ href, text }: { readonly href: string; readonly text: string }): ReactElement {
+  const said = useContext(ReplyPicturesContext)?.get(href)
+  return (
+    <span className="lc-linklabel" title={pictureLinkTitle(href, said)} data-path={href} data-picture={said?.state} onContextMenu={fileMenuEvent(href)}>
+      {text}
+    </span>
   )
 }
 

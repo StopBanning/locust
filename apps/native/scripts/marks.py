@@ -91,7 +91,8 @@ def runtime_marks():
     found = {}
     for m in re.finditer(r"^\s{2}([a-z]+): \{(.*?)\n?\s*source:", table, flags=re.S | re.M):
         name, block = m.group(1), m.group(2)
-        paths = re.findall(r'"(M[^"]+)"|"(m[^"]+)"', block)
+        # Electron quotes a path either way (apple, 0.878, uses single quotes).
+        paths = re.findall(r'"([Mm][^"]+)"|\'([Mm][^\']+)\'', block)
         paths = [a or b for a, b in paths]
         vb = re.search(r"viewBox: '([^']+)'", block)
         x, y, w, h = view_box(vb.group(1) if vb else None)

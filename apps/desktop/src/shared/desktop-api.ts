@@ -82,7 +82,9 @@ import {
   type BackgroundStartResponse,
   type PublicBackgroundRun
 } from './background.js'
-import { QUEUED_MESSAGES_READ_CHANNEL, QUEUED_MESSAGES_WRITE_CHANNEL } from './queued-messages.js'
+import { APP_QUEUE_READ_CHANNEL, APP_QUEUE_REMOVE_CHANNEL, MISSION_STEER_CHANNEL, MISSION_STEER_KIND_CHANNEL, QUEUED_MESSAGES_READ_CHANNEL, QUEUED_MESSAGES_WRITE_CHANNEL } from './queued-messages.js'
+import type { MissionSteerKind, MissionSteerResponse } from './queued-messages.js'
+import type { AppQueuedRow } from './ipc.js'
 import type { QueuedMessagesResponse, SavedQueuedMessage } from './queued-messages.js'
 import type { CompareSlotId, RerunProgress } from './compare.js'
 import type { UsageRange } from './usage.js'
@@ -732,7 +734,7 @@ export function desktopApiOver(ipcRenderer: DesktopIpc, given: { readonly platfo
       }
     },
     platform: given.platform,
-    setNeedsYouCount: (count) => ipcRenderer.send(NEEDS_YOU_COUNT_CHANNEL, count),
+    setNeedsYouCount: (count, missionId) => ipcRenderer.send(NEEDS_YOU_COUNT_CHANNEL, count, missionId),
     getAwaySince: () => ipcRenderer.invoke(AWAY_SINCE_GET_CHANNEL) as Promise<{ readonly since?: string }>,
     onAwaySince: (listener) => {
       const wrapped = (_event: IpcEvent, payload: { readonly since?: unknown }): void => {
@@ -848,6 +850,10 @@ export function desktopApiOver(ipcRenderer: DesktopIpc, given: { readonly platfo
     deskTakeBack: () => ipcRenderer.invoke(DESK_TAKE_BACK_CHANNEL) as Promise<void>,
     readQueuedMessages: () => ipcRenderer.invoke(QUEUED_MESSAGES_READ_CHANNEL) as Promise<QueuedMessagesResponse>,
     writeQueuedMessages: (rows: readonly SavedQueuedMessage[]) => ipcRenderer.invoke(QUEUED_MESSAGES_WRITE_CHANNEL, rows) as Promise<QueuedMessagesResponse>,
+    steerMission: (missionId: string, text: string, messageId: string) => ipcRenderer.invoke(MISSION_STEER_CHANNEL, { missionId, text, messageId }) as Promise<MissionSteerResponse>,
+    steerKindOf: (missionId: string) => ipcRenderer.invoke(MISSION_STEER_KIND_CHANNEL, missionId) as Promise<MissionSteerKind>,
+    readAppQueue: () => ipcRenderer.invoke(APP_QUEUE_READ_CHANNEL) as Promise<readonly AppQueuedRow[]>,
+    removeAppQueued: (id: string) => ipcRenderer.invoke(APP_QUEUE_REMOVE_CHANNEL, id) as Promise<boolean>,
     listGroups: () => ipcRenderer.invoke(GROUP_LIST_CHANNEL) as Promise<GroupListResponse>,
     createGroup: (name: string) => ipcRenderer.invoke(GROUP_CREATE_CHANNEL, name) as Promise<GroupMutationResponse>,
     renameGroup: (groupId: string, name: string) =>
