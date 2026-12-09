@@ -295,7 +295,7 @@ fn every_word_of_the_foot_is_at_the_description_size() {
     let mut rt = window(Path::new("/nowhere"), "m", ready(2, &[]), 1400.0);
     let ask = words(&rt, "Undo these changes");
     assert_eq!(size_of(&rt, &ask), want, "the ask");
-    rt.update(|s, _| s.turn_undo.asking = Some("m".into()));
+    rt.update(|s, _| { s.turn_undo.asking.insert("m".into()); });
     settle(&mut rt);
     for said in [QUESTION, "Undo", "Keep them"] {
         let e = words(&rt, said);
@@ -321,7 +321,7 @@ fn asking_flows_the_question_and_its_buttons_on_one_wrapping_line_in_secondary()
     let gaps: Vec<f32> = css(".lc-turnundo", "gap").split_whitespace().map(length).collect();
     let between = length(&css(".lc-turnundo__actions", "gap"));
     let mut rt = window(Path::new("/nowhere"), "m", ready(2, &[]), 1400.0);
-    rt.update(|s, _| s.turn_undo.asking = Some("m".into()));
+    rt.update(|s, _| { s.turn_undo.asking.insert("m".into()); });
     settle(&mut rt);
     let question = words(&rt, QUESTION);
     assert_eq!(question.text_color, Some(colour(&css(".lc-turnundo.is-asking", "color"))), "the question is secondary");
@@ -341,7 +341,7 @@ fn asking_flows_the_question_and_its_buttons_on_one_wrapping_line_in_secondary()
     let long: Vec<String> = (0..40).map(|i| format!("big-file-{i}.bin")).collect();
     let long: Vec<&str> = long.iter().map(String::as_str).collect();
     let mut rt = window(Path::new("/nowhere"), "m", ready(2, &long), 1400.0);
-    rt.update(|s, _| s.turn_undo.asking = Some("m".into()));
+    rt.update(|s, _| { s.turn_undo.asking.insert("m".into()); });
     settle(&mut rt);
     let question = keyed(&rt, "/undo-question");
     let line = keyed(&rt, "/undo-line");
@@ -385,7 +385,7 @@ fn the_ask_undo_and_keep_them_are_quiet_text_buttons_and_undo_is_filled() {
     same(glyph_run(&rt, ask_words.rect).unwrap().2, lit_ink, "the ask's words under the pointer");
 
     rt.pointer_move(1.0, 1599.0);
-    rt.update(|s, _| s.turn_undo.asking = Some("m".into()));
+    rt.update(|s, _| { s.turn_undo.asking.insert("m".into()); });
     settle(&mut rt);
     let go = keyed(&rt, "/undo-go");
     let keep = keyed(&rt, "/undo-keep");
@@ -490,7 +490,7 @@ fn undo_pressed_after_an_undo_started_starts_no_second_one_and_puts_nothing_back
     // Its own undo running.
     let mut rt = window(&work, "mission_twice", ready(2, &[]), 1400.0);
     rt.update(|s, _| s.data = Some(store.clone()));
-    rt.update(|s, _| s.turn_undo.asking = Some("mission_twice".into()));
+    rt.update(|s, _| { s.turn_undo.asking.insert("mission_twice".into()); });
     settle(&mut rt);
     assert!(keyed(&rt, "/undo-go").focusable, "Undo drawn live");
     let m = marker.clone();
@@ -507,7 +507,7 @@ fn undo_pressed_after_an_undo_started_starts_no_second_one_and_puts_nothing_back
     // The Changes panel's undo running.
     let mut rt = window(&work, "mission_twice", ready(2, &[]), 1400.0);
     rt.update(|s, _| s.data = Some(store.clone()));
-    rt.update(|s, _| s.turn_undo.asking = Some("mission_twice".into()));
+    rt.update(|s, _| { s.turn_undo.asking.insert("mission_twice".into()); });
     settle(&mut rt);
     assert!(keyed(&rt, "/undo-go").focusable, "Undo drawn live");
     let m = marker.clone();
@@ -529,17 +529,17 @@ fn keep_them_pressed_after_an_undo_started_keeps_the_ask() {
     let (_t, store, work) = turn_that_wrote("mission_keep");
     let mut rt = window(&work, "mission_keep", ready(2, &[]), 1400.0);
     rt.update(|s, _| s.data = Some(store.clone()));
-    rt.update(|s, _| s.turn_undo.asking = Some("mission_keep".into()));
+    rt.update(|s, _| { s.turn_undo.asking.insert("mission_keep".into()); });
     settle(&mut rt);
     rt.update(|s, _| s.turn_undo.undoing = true);
     press(&mut rt, "/undo-keep");
-    assert_eq!(rt.state.turn_undo.asking.as_deref(), Some("mission_keep"), "the ask stays while the undo runs");
+    assert_eq!(rt.state.turn_undo.asking, HashSet::from(["mission_keep".to_owned()]), "the ask stays while the undo runs");
     rt.update(|s, _| s.turn_undo.undoing = false);
     settle(&mut rt);
     let m = (work.clone(), "mission_keep".to_owned(), "why".to_owned());
     rt.update(move |s, _| s.turn_undo.refusal = Some(m.clone()));
     press(&mut rt, "/undo-keep");
-    assert_eq!(rt.state.turn_undo.asking, None, "Keep them closes the ask");
+    assert!(rt.state.turn_undo.asking.is_empty(), "Keep them closes the ask");
     assert_eq!(rt.state.turn_undo.refusal, None, "and drops what was said of the last try");
     assert_eq!(std::fs::read(work.join("report.md")).unwrap(), b"x\n", "keeping changes no file");
 }
@@ -552,7 +552,7 @@ fn undo_these_changes_only_asks() {
     let mut rt = window(&work, "mission_ask", ready(2, &[]), 1400.0);
     rt.update(|s, _| s.data = Some(store.clone()));
     press(&mut rt, "/undo-ask");
-    assert_eq!(rt.state.turn_undo.asking.as_deref(), Some("mission_ask"));
+    assert_eq!(rt.state.turn_undo.asking, HashSet::from(["mission_ask".to_owned()]));
     assert!(!rt.state.turn_undo_job.is_pending() && !rt.state.turn_undo.undoing, "asking starts no undo");
     assert_eq!(std::fs::read(work.join("report.md")).unwrap(), b"x\n");
     // Drawn as an ask, then the turn is undone elsewhere before the next frame: the press only marks the ask, and the
@@ -567,4 +567,74 @@ fn undo_these_changes_only_asks() {
     settle(&mut rt);
     assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Undone: 1 file put back as it was before this turn.")));
     assert_eq!(std::fs::read(work.join("notes.md")).unwrap(), b"x\n");
+}
+
+// case: TurnUndo.tsx:61–70 — the left-alone paths announce one ordered list with a reason for each.
+#[test]
+fn a_turn_undo_receipt_has_a_list_of_every_path_left_alone_and_its_reason() {
+    let rt = window(Path::new("/nowhere"), "m", UndoState::from_receipt(&json!({
+        "restored": ["restored.md"],
+        "leftAlone": [
+            {"path": "notes.md", "why": "it changed after this turn"},
+            {"path": "src/config", "why": "it is no longer present"}
+        ]
+    })), 1400.0);
+    let list = keyed(&rt, "/undo-left");
+    assert_eq!(list.role, "list");
+    let elements = rt.elements();
+    let items: Vec<_> = elements.iter().filter(|el| el.key.as_ref().is_some_and(|k| k.contains("/undo-left/")))
+        .map(|el| {
+            let words = elements.iter().find(|word| word.path.starts_with(&format!("{}/", el.path))
+                && word.key.as_deref() == Some("undo-left-words")).unwrap();
+            (el.role, words.text.as_deref())
+        }).collect();
+    assert_eq!(items, [
+        ("listitem", Some("notes.md left as it is: it changed after this turn")),
+        ("listitem", Some("src/config left as it is: it is no longer present")),
+    ]);
+    assert_eq!(keyed(&rt, "/undo-said").role, "text");
+}
+
+// case: TurnUndo.tsx:19–31,75–110 — asking or cancelling one turn does not change another turn's confirmation.
+#[test]
+fn two_undo_cards_keep_independent_confirmations_and_keep_closes_only_its_own() {
+    fn two(s: &State, _: &mut Cx<State>) -> El {
+        let p = Palette::new(true);
+        col().children(super::view(s, "first", "first", &p)).children(super::view(s, "second", "second", &p))
+    }
+    let mut s = State::default();
+    s.turn_undo.states.insert("first".into(), ready(1, &[]));
+    s.turn_undo.states.insert("second".into(), ready(2, &[]));
+    let mut rt = Runtime::new(s, two, (980., 500.), Env::new(true, 1.0));
+    rt.frame(0.0);
+    press(&mut rt, "first/undo-ask");
+    press(&mut rt, "second/undo-ask");
+    assert!(rt.find("first/undo-keep").is_some() && rt.find("second/undo-keep").is_some());
+    press(&mut rt, "first/undo-keep");
+    assert!(rt.find("first/undo-ask").is_some() && rt.find("second/undo-keep").is_some());
+    assert_eq!(rt.state.turn_undo.asking, HashSet::from(["second".to_owned()]));
+    assert!(!rt.state.turn_undo_job.is_pending(), "these presses never dispatch undo");
+}
+
+// case: TurnUndo.tsx:31–56 — pending older cards retry too; an unrelated ready card is not read again.
+#[test]
+fn the_undo_reader_retries_each_unknown_mounted_turn_including_older_turns() {
+    let scope = ReadScope { folder: "/fake".into(), turns: vec!["old".into(), "middle".into(), "latest".into()], running: false };
+    let states = HashMap::from([("old".into(), UndoState::None), ("latest".into(), ready(1, &[]))]);
+    assert_eq!(awaiting_state(&scope, &states), ["old", "middle"]);
+}
+
+// case: TurnUndo.tsx:31–56 — a reply for a card unmounted during a read cannot be consumed by the same-folder replacement.
+#[test]
+fn an_undo_read_answer_for_a_previous_same_folder_turn_is_ignored() {
+    let mut rt = window(Path::new("/nowhere"), "old", UndoState::None, 1400.0);
+    let scope = read_scope(&rt.state).expect("mounted turn and its folder");
+    let (send, received) = std::sync::mpsc::channel();
+    rt.state.turn_undo_job.set_waker(std::sync::Arc::new(move || { let _ = send.send(()); }));
+    rt.state.turn_undo_job.request(scope, |scope| Answer::States(scope, vec![("old".into(), ready(1, &[]))]));
+    received.recv_timeout(Duration::from_secs(3)).expect("fixture read completed");
+    rt.state.ledger.as_mut().unwrap().snapshot.turn_metas[0].mission_id = "replacement".into();
+    poll(&mut rt.state);
+    assert!(matches!(rt.state.turn_undo.states.get("old"), Some(UndoState::None)), "a stale scope must not publish a Ready result");
+    assert!(!rt.state.turn_undo.states.contains_key("replacement"));
 }
