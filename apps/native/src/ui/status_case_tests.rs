@@ -259,3 +259,35 @@ fn missions_older_running_turn_keeps_the_actual_row_on_the_running_filter() {
         .and_then(|el| el.text).as_deref(), Some("Running"));
     assert!(drawn_conversation_phase(&missions_status_window(false, true, "Completed")).is_none());
 }
+
+
+// case: still returns a row when a hand-edited chain has no leaf
+// status.test.ts:797–805; status.ts:1528–1569.
+#[test]
+fn still_returns_a_row_when_a_hand_edited_chain_has_no_leaf() {
+    let rows = turns(&[
+        ("m1", "first words", "completed", Some("m2")),
+        ("m2", "second words", "failed", Some("m1")),
+    ]);
+    assert_eq!(rows.len(), 1, "a cycle is still one conversation");
+    assert_eq!(rows[0].root_id.as_deref(), Some("m1"));
+    assert_eq!(rows[0].title, "first words");
+    assert_eq!(rows[0].member_ids, ["m1", "m2"]);
+    assert_eq!(rows[0].mission_id, "m2", "open the newest record if neither is a leaf");
+    assert_eq!(rows[0].phase, "failed");
+}
+
+// case: status.ts:1552–1569: prefer the newest leaf; the row still carries its root's title.
+#[test]
+fn an_older_branch_leading_into_a_cycle_does_not_become_its_root() {
+    let rows = turns(&[
+        ("branch", "branch words", "completed", Some("m2")),
+        ("m1", "root words", "completed", Some("m2")),
+        ("m2", "other words", "completed", Some("m1")),
+    ]);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].root_id.as_deref(), Some("m1"));
+    assert_eq!(rows[0].title, "root words");
+    assert_eq!(rows[0].member_ids, ["branch", "m1", "m2"]);
+    assert_eq!(rows[0].mission_id, "branch", "a real leaf outranks newer cycle members");
+}

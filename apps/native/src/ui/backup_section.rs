@@ -214,13 +214,7 @@ pub(crate) fn perform_backup(s: &mut State, parent: &std::path::Path) {
         Local::now(),
     ) {
         Ok(written) => {
-            let size = profile_backup::format_bytes(written.bytes);
-            let line = profile_backup::backed_up_line(
-                &written.folder.to_string_lossy(),
-                &written.counts,
-                &size,
-            );
-            s.settings_panel.privacy.backup = BackupUiState::BackedUp(line);
+            s.settings_panel.privacy.backup = BackupUiState::BackedUp(backup_written_line(&written));
         }
         Err(reason) => {
             s.settings_panel.privacy.backup = BackupUiState::Error(reason);
@@ -322,6 +316,15 @@ fn storage_bytes(bytes: u64) -> String {
     } else {
         format!("{} {}", value.round() as u64, units[unit])
     }
+}
+
+// Screens.tsx:1211 uses the same size wording on the backup receipt and restore preview.
+fn backup_written_line(written: &profile_backup::BackupWritten) -> String {
+    profile_backup::backed_up_line(
+        &written.folder.to_string_lossy(),
+        &written.counts,
+        &storage_bytes(written.bytes),
+    )
 }
 
 fn on_disk(storage: Option<&Result<StorageReport, String>>) -> String {
@@ -555,7 +558,7 @@ pub(super) fn backup_section(s: &State, p: &Palette) -> El {
             let holds_line = format!(
                 "{} · {}",
                 profile_backup::counts_line(&reading.manifest.counts),
-                profile_backup::format_bytes(reading.bytes)
+                storage_bytes(reading.bytes)
             );
             let replaces_line = format!("{}, here now", profile_backup::counts_line(current));
             let made_line = format!(
@@ -673,6 +676,80 @@ mod storage_cache_wire_tests {
 mod electron_backup_tests {
     use super::*;
     use crate::store::Store;
+
+    // case: scales to the largest unit that keeps the number short
+    // Electron status.test.ts:480–488; Screens.tsx:1211,1249.
+    #[test]
+    fn scales_to_the_largest_unit_that_keeps_the_number_short() {
+        let cases = [
+            (0, "0 B"),
+            (900, "900 B"),
+            (2048, "2.0 KB"),
+            (15 * 1024, "15 KB"),
+            (5 * 1024 * 1024, "5.0 MB"),
+            (3 * 1024 * 1024 * 1024, "3.0 GB"),
+            (2 * 1024 * 1024 * 1024 * 1024, "2048 GB"),
+        ];
+        for (bytes, expected) in cases {
+            assert_eq!(storage_bytes(bytes), expected);
+        }
+    }
+
+    // case: Screens.tsx:1249 uses the same formatter as the completed backup.
+    #[test]
+    fn preview_and_backup_receipt_use_the_short_size_words() {
+        let mut s = State::default();
+        let counts = profile_backup::BackupCounts { teammates: 1, ..Default::default() };
+        let folder = PathBuf::from("backup");
+        let bytes = 15 * 1024;
+        s.settings_panel.privacy.backup = BackupUiState::Preview {
+            reading: profile_backup::BackupReading {
+                folder: folder.clone(),
+                manifest: profile_backup::BackupManifest {
+                    schema: 1,
+                    app: "Locust".into(),
+                    app_version: "0.882.0".into(),
+                    created_at: "2026-11-03T10:00:00Z".into(),
+                    counts: counts.clone(),
+                    files: vec![],
+                    left_out: vec![],
+                },
+                bytes,
+            },
+            current: Default::default(),
+        };
+        let mut rt = rune::Runtime::new(
+            s, |s, _| backup_section(s, &Palette::new(true)),
+            (1000.0, 800.0), rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        let preview: Vec<_> = rt.elements().into_iter().filter_map(|item| item.text).collect();
+        assert!(preview.iter().any(|line| line == "Holds: 1 teammate · 15 KB"), "{preview:?}");
+        assert_eq!(
+            backup_written_line(&profile_backup::BackupWritten { folder, counts, bytes, files: 1 }),
+            "Backed up 1 teammate (15 KB) to \"backup\".",
+        );
+    }
+
+    // case: Screens.tsx:1211, the completed backup's receipt says its size with the same short words as the preview.
+    #[test]
+    fn a_finished_backup_says_its_size_in_short_words() {
+        let root = temp("receipt");
+        std::fs::create_dir_all(root.join("electron")).unwrap();
+        let store = Store::new(root.join("native"), root.join("electron")).unwrap();
+        let padding = "x".repeat(24 * 1024);
+        let teammates = serde_json::json!({"schemaVersion": 15, "teammates": [{"name": "Wren", "role": padding}], "missionOwners": {}, "settings": {}});
+        std::fs::create_dir_all(store.root()).unwrap();
+        std::fs::write(store.root().join("teammates.json"), format!("{teammates}\n")).unwrap();
+        let mut s = State::default();
+        s.data = Some(store);
+        perform_backup(&mut s, &temp("receipt-to"));
+        let BackupUiState::BackedUp(line) = &s.settings_panel.privacy.backup else {
+            panic!("{:?}", s.settings_panel.privacy.backup);
+        };
+        let size = line.split('(').nth(1).and_then(|rest| rest.split(')').next()).unwrap_or_default();
+        assert!(size.ends_with(" KB") && !size.contains('.'), "{line}");
+    }
 
     fn temp(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(

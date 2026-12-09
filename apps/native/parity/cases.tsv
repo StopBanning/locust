@@ -3930,6 +3930,8 @@ apps/desktop/src/renderer/src/a-conversation-opens-beside-another.test.tsx	share
 apps/desktop/src/renderer/src/a-conversation-opens-beside-another.test.tsx	never draws the conversation already in the middle a second time	yes
 apps/desktop/src/renderer/src/a-conversation-with-nobody-wears-its-model.test.tsx	wears its model's mark where the face goes, named	yes
 apps/desktop/src/renderer/src/a-conversation-with-nobody-wears-its-model.test.tsx	keeps the empty place for a model of your own, or a runtime not yet known	yes
+apps/desktop/src/renderer/src/a-copy-says-the-installed-locust-updates.test.ts	says the installed Locust does, and that a development build never updates	yes
+apps/desktop/src/renderer/src/a-copy-says-the-installed-locust-updates.test.ts	never says a Mac cannot update itself (the old sentence, pinned away)	yes
 apps/desktop/src/renderer/src/a-damaged-record-says-so-in-the-thread.test.tsx	says what is missing and that the file is kept	yes
 apps/desktop/src/renderer/src/a-damaged-record-says-so-in-the-thread.test.tsx	says nothing of the kind when the record read whole	yes
 apps/desktop/src/renderer/src/a-decision-is-answered-by-number.test.tsx	numbers its options with the keys that choose them	yes
@@ -6172,7 +6174,7 @@ apps/desktop/src/renderer/src/status.test.ts	widens the cap while searching, and
 apps/desktop/src/renderer/src/status.test.ts	states the count that would go, and names everything held back	yes
 apps/desktop/src/renderer/src/status.test.ts	says why nothing would go, rather than just saying nothing	yes
 apps/desktop/src/renderer/src/status.test.ts	counts one mission as one	yes
-apps/desktop/src/renderer/src/status.test.ts	scales to the largest unit that keeps the number short	no
+apps/desktop/src/renderer/src/status.test.ts	scales to the largest unit that keeps the number short	yes
 apps/desktop/src/renderer/src/status.test.ts	says unknown rather than printing nonsense	no
 apps/desktop/src/renderer/src/status.test.ts	says live only for the runtimes that can own a mission today	yes
 apps/desktop/src/renderer/src/status.test.ts	does not claim a runtime the host refuses to run	yes
@@ -6206,7 +6208,7 @@ apps/desktop/src/renderer/src/status.test.ts	reads as running while any turn of 
 apps/desktop/src/renderer/src/status.test.ts	surfaces an integrity issue from any turn, not just the last	yes
 apps/desktop/src/renderer/src/status.test.ts	leaves an ordinary single-run mission exactly as it was	yes
 apps/desktop/src/renderer/src/status.test.ts	keeps separate conversations separate, in the order they were read	yes
-apps/desktop/src/renderer/src/status.test.ts	still returns a row when a hand-edited chain has no leaf	no
+apps/desktop/src/renderer/src/status.test.ts	still returns a row when a hand-edited chain has no leaf	yes
 apps/desktop/src/renderer/src/status.test.ts	folds the punctuation a CLI spells a model with	yes
 apps/desktop/src/renderer/src/status.test.ts	uses a Custom teammate's own title, and the role name for everyone else	yes
 apps/desktop/src/renderer/src/status.test.ts	turns an effort into the variant it names and sends no effort beside it	yes
@@ -6435,6 +6437,11 @@ apps/desktop/src/renderer/src/the-frame-pass.test.ts	keeps a version the new ans
 apps/desktop/src/renderer/src/the-frame-pass.test.ts	takes every DEFINITE answer at once, including the unwelcome ones	yes
 apps/desktop/src/renderer/src/the-frame-pass.test.ts	lets a runtime that was out come back when it answers	yes
 apps/desktop/src/renderer/src/the-frame-pass.test.ts	passes through a runtime it has never seen	yes
+apps/desktop/src/renderer/src/the-free-promise-checks-itself.test.ts	stands when a free model is listed	yes
+apps/desktop/src/renderer/src/the-free-promise-checks-itself.test.ts	is disproved only when the list was read and nothing in it is free	yes
+apps/desktop/src/renderer/src/the-free-promise-checks-itself.test.ts	says unknown when the runtime is not ready, and never weakens the promise	yes
+apps/desktop/src/renderer/src/the-free-promise-checks-itself.test.ts	says unknown when it is ready but no list has been read	yes
+apps/desktop/src/renderer/src/the-free-promise-checks-itself.test.ts	ignores other runtimes entirely, free or not	yes
 apps/desktop/src/renderer/src/the-header-is-a-row-of-icons.test.tsx	the browser is an icon, named for hover and screen readers	yes
 apps/desktop/src/renderer/src/the-header-is-a-row-of-icons.test.tsx	open, it reads as on	yes
 apps/desktop/src/renderer/src/the-header-is-a-row-of-icons.test.tsx	the terminal is an icon too, with its shortcut on hover	yes

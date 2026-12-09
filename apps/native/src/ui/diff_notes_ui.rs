@@ -272,12 +272,13 @@ pub(super) fn take_into(s: &mut State, message: String) -> String {
     diff_notes::with_diff_notes(&message, &notes)
 }
 
-fn outcome_color(outcome: NoteOutcome, p: &Palette) -> Color {
+fn outcome_color(outcome: NoteOutcome, l: &crate::look::controls::Look) -> Color {
+    // SentNotes.tsx:22–37 and shell.css:1098–1106: only the changed line gets the green receipt.
     match outcome {
-        NoteOutcome::Line => p.green,
-        NoteOutcome::File => p.amber,
-        NoteOutcome::Deleted => p.red,
-        NoteOutcome::Untouched => p.muted,
+        NoteOutcome::Line => l.c("green-text"),
+        NoteOutcome::File => l.c("text-muted"),
+        NoteOutcome::Deleted => l.c("text-muted"),
+        NoteOutcome::Untouched => l.c("text-muted"),
     }
 }
 
@@ -289,6 +290,7 @@ pub(super) fn sent_notes(
     folder: Option<&str>,
     p: &Palette,
 ) -> El {
+    let l = crate::look::controls::Look::new(p.dark);
     let mut list = col()
         .gap(6.0)
         .key("sent-notes")
@@ -319,7 +321,7 @@ pub(super) fn sent_notes(
                     .fill(p.raised)
                     .border(1.0, p.hairline)
                     .key(format!("sent-note-outcome-{i}"))
-                    .child(text(words).font(type_::LABEL).color(outcome_color(outcome, p))),
+                    .child(text(words).font(type_::LABEL).color(outcome_color(outcome, &l))),
             );
         }
         let mut card = col().gap(2.0).child(head);
@@ -820,4 +822,43 @@ deleted file mode 100644
         let rt_other = render_view(s_other, render_review_panel);
         assert!(rt_other.find("diff-note-add-src/app.ts:add::11").is_none());
     }
+    // case: SentNotes.tsx:22–37; shell.css:1098–1106 — a changed line alone means green.
+    #[test]
+    fn sent_note_receipts_say_each_outcome_with_only_the_changed_line_in_green() {
+        fn render(s: &State, _: &mut Cx<State>) -> El {
+            let notes = [
+                ("src/app.ts", Some(11)),
+                ("src/app.ts", Some(10)),
+                ("src/deleted.ts", Some(1)),
+                ("src/untouched.ts", None),
+            ].map(|(path, line)| SentDiffNote {
+                path: path.into(), line, removed: false, code: None, text: "Check".into(),
+            });
+            let mut parsed = changes::parse(SAMPLE_DIFF);
+            let mut removed = parsed[0].clone();
+            removed.path = "src/deleted.ts".into();
+            removed.status = "DELETED".into();
+            parsed.push(removed);
+            let p = Palette::new(s.demo);
+            sent_notes(&notes, Some(&parsed), None, &p)
+        }
+        for dark in [true, false] {
+            let mut s = State::default();
+            s.demo = dark;
+            let mut rt = Runtime::new(s, render, (800., 600.), Env::new(dark, 1.));
+            rt.frame(0.0);
+            let l = crate::look::controls::Look::new(dark);
+            let elements = rt.elements();
+            for (name, token) in [
+                ("Line changed", "green-text"),
+                ("File changed, not this line", "text-muted"),
+                ("File deleted", "text-muted"),
+                ("Not changed", "text-muted"),
+            ] {
+                let receipt = elements.iter().find(|e| e.text.as_deref() == Some(name)).unwrap_or_else(|| panic!("missing receipt {name}"));
+                assert_eq!(receipt.text_color, Some(l.c(token)), "{name} in dark={dark}");
+            }
+        }
+    }
+
 }
