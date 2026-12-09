@@ -134,13 +134,10 @@ fn remembered_for_card(folder: &std::path::Path, path: &str) -> Option<crate::pd
     (entry.source.as_ref() == Some(&stamp)).then(|| entry.reading.clone())
 }
 
-/// The PDF at `path` in the viewer, as its pages (`PdfPages`), when Locust drew any; `None` leaves its text.
+/// A successful PDF read has its own viewer, even when no pages could be drawn (FileViewer.tsx:350–352).
 pub(super) fn pages(s: &State, path: &str, p: &Palette) -> Option<El> {
     let folder = std::path::PathBuf::from(selected_conversation(s)?.0.folder.as_deref()?);
     let read = remembered(&folder, path)?;
-    if read.pictures.is_empty() {
-        return None;
-    }
     let name = crate::file_menu::file_base_name(path);
     let mut list = col().key("pdf-pages").w_full().gap(12.0);
     for (i, picture) in read.pictures.iter().enumerate() {
