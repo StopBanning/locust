@@ -11,7 +11,7 @@ use crate::conversation_board::{
 use crate::folders::{self, CHOOSE_FOLDER, FOLDER_LEDE, MADE_FOLDER, NO_FOLDER_CHOSEN};
 use crate::named_folder::{self, NamedFolderContext, RealFiles};
 use crate::starters::{
-    self, COMPARE, COMPARE_MODELS, CONNECT_RUNTIME, COVER_CLAIM, NEW_TEAMMATE, PICK_ONE,
+    self, COMPARE, COMPARE_MODELS, COVER_CLAIM, NEW_TEAMMATE,
     START_A_CONVERSATION, START_FROM_ISSUE, START_WITH_A_TEAM, TEAM_FROM_IMAGE, TEAM_TEMPLATES,
     YOUR_TEAM,
 };
@@ -1574,37 +1574,17 @@ fn home_team(s: &State, l: &crate::look::controls::Look, p: &Palette) -> El {
     let grid = || col().w_full().equal_columns(if narrow { 1 } else { 3 }).gap(gap);
     let faces = crate::teammate_faces::views(s);
     // `.lc-hometeam`: a column with a `--lc-space-3` gap between the head and the grid.
-    let mut section = col().w_full().gap(gap).key("home-team").role("group").label(YOUR_TEAM).child(head);
-    // Electron's Home team is one grid (HomeTeam.tsx:102); the urgency sections below are Rust's own, kept because
-    // team_board.rs's surface tests (not this file's) pin "Working" and "Needs you" on Home.
-    let groups = crate::team_board::team_board(&s.teammates, |mate| teammate_section(s, &mate.id, mate.busy, mate.runtime.as_deref()));
-    let Some(groups) = groups else {
-        let mut one = grid().key("home-team-grid");
-        for mate in &s.teammates {
-            one = one.child(home_team_card(s, l, p, mate, &faces));
-        }
-        if crate::scout_cards::invite_offer_active(s) {
-            one = one.child(crate::scout_cards::invite_team_tile(l));
-        }
-        return section.child(one);
-    };
-    let has_ready = groups.iter().any(|(group, _)| *group == crate::team_board::Section::Ready);
-    for (group, members) in groups {
-        section = section.child(section_head(l, group.title(), Some(members.len()), None));
-        let mut cards = grid();
-        for mate in members {
-            cards = cards.child(home_team_card(s, l, p, mate, &faces));
-        }
-        if group == crate::team_board::Section::Ready && crate::scout_cards::invite_offer_active(s) {
-            cards = cards.child(crate::scout_cards::invite_team_tile(l));
-        }
-        section = section.child(cards);
+    let section = col().w_full().gap(gap).key("home-team").role("group").label(YOUR_TEAM).child(head);
+    // HomeTeam.tsx:102: Home's team is one grid, every teammate in it whatever they are doing; the urgency sections
+    // (Working, Needs you, Ready) are the Team roster's (Screens.tsx `teamBoard`), not Home's.
+    let mut one = grid().key("home-team-grid");
+    for mate in &s.teammates {
+        one = one.child(home_team_card(s, l, p, mate, &faces));
     }
-    // The invitation is an action, not a Ready teammate: keep it reachable even when every teammate is urgent.
-    if !has_ready && crate::scout_cards::invite_offer_active(s) {
-        section = section.child(grid().child(crate::scout_cards::invite_team_tile(l)));
+    if crate::scout_cards::invite_offer_active(s) {
+        one = one.child(crate::scout_cards::invite_team_tile(l));
     }
-    section
+    section.child(one)
 }
 
 /// `.lc-chipbutton` (shell.css:21846-21876): Home's New teammate, the composer's chip outside the composer -- 36 high,
@@ -1974,17 +1954,7 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
     // The sections in an inner column that is only as tall as they are: in the window, the scroll pane stretches its
     // content to its own height, so the outer column read as the pane's height and Home was always short.
     let mut body = HomeColumn { el: col().w_full().gap(gap as f32), count: 0 };
-    body = body.child(
-        row()
-            .w_full()
-            .child(rune::spacer())
-            .child(
-                crate::look::controls::head_icon(&crate::look::icons::CLOSE, "Close Home", "Close")
-                    .on_press(|s: &mut State| if crate::pages::is(s, crate::pages::Page::Home) { crate::pages::show(s, crate::pages::Page::Conversation) })
-                    .build(l.k),
-            )
-            .key("home-close-row"),
-    );
+    // FirstLaunch.tsx: Home opens on the cover; it has no close button of its own (the rail and the sidebar leave it).
     body = body.child(cover(s, &l, cover_status(s)));
     if let Some(claim) = home_discovery_claim(s, &l) {
         body = body.child(claim);
@@ -2001,10 +1971,6 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
     let accounts_above = accounts_lead || !s.teammates.is_empty();
     if accounts_above && s.settings_panel.agents.is_some() {
         body = body.child(home_agents(s, p));
-    }
-
-    if let Some(strip) = home_folder_strip(s, &l) {
-        body = body.child(strip);
     }
 
     // Away
@@ -2083,6 +2049,12 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
         body = body.child(home_team(s, &l, p));
     }
 
+    // FirstLaunch.tsx:972-985: the folder strip is part of `teamAndFolder`, drawn after the team (and its roster
+    // notice), never above it.
+    if let Some(strip) = home_folder_strip(s, &l) {
+        body = body.child(strip);
+    }
+
     if !accounts_above && s.settings_panel.agents.is_some() {
         body = body.child(home_agents(s, p));
     } else if s.settings_panel.agents.is_none() {
@@ -2122,8 +2094,9 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
             }),
         );
     body = body
-        .child(section_head(&l, START_A_CONVERSATION, None, Some(links)))
-        .child(text(format!("{PICK_ONE} {CONNECT_RUNTIME}")).font(l.ty.body).color(l.c("text-muted")).wrap());
+        // StarterList.tsx:112-140: the head, then the list. "Pick one, or say what you need below." is the idle
+        // teammate's line (IdleTeammate.tsx:189), not Home's.
+        .child(section_head(&l, START_A_CONVERSATION, None, Some(links)));
     // StarterList.tsx: two columns of rows, each its glyph and its words over a hairline.
     let mut list = row().w_full().gap(0.0).flex_wrap();
     for starter in starters {
@@ -3231,6 +3204,10 @@ mod home_cover_ported_tests;
 #[cfg(test)]
 #[path = "home_cover_tests.rs"]
 mod home_cover_tests;
+
+#[cfg(test)]
+#[path = "home_team_one_grid_tests.rs"]
+mod home_team_one_grid_tests;
 
 #[cfg(test)]
 #[path = "home_agents_fold_tests.rs"]

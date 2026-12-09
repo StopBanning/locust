@@ -36,6 +36,21 @@ thread_local! {
     static DRAWN_SHAPE: std::cell::RefCell<std::collections::HashMap<String, rune::Shape>> = Default::default();
 }
 
+thread_local! {
+    /// botLook.ts `plush`: the one switch every bot reads, set from the stored settings once a frame (main.rs `view`).
+    static PLUSH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// botLook.ts `setPlush`: every bot drawn after this, still or live, takes the plush finish (Settings > Appearance).
+pub fn set_plush(on: bool) {
+    PLUSH.with(|plush| plush.set(on));
+}
+
+/// botLook.ts `plushOn`.
+pub fn plush_on() -> bool {
+    PLUSH.with(std::cell::Cell::get)
+}
+
 /// TeammateBot.tsx `MARKED_FACE_MIN`: below this a runtime's mark is too small to be a mark, so a face wears none.
 pub const MARKED_FACE_MIN: f32 = 24.0;
 
@@ -221,6 +236,8 @@ pub fn face(
     let _ = cache;
     let (shape, face_str, hue) = bot_of(id, look);
     let screen = wears_screen(look, &shape, terminal_faces);
+    // botLook.ts: a still bot reads the plush switch as a live one does (Bot.tsx `usePlush`); it was always plastic.
+    let plush = plush_on();
     let key = format!("bot-static-{id}-{}", size.round() as i32);
     if is_codex_buddy(look) {
         return canvas(static_buddy_shape(&hue, size, screen, false, !l.k.dark)).key(key).size(size, size).a11y_hidden();
@@ -232,10 +249,10 @@ pub fn face(
         "circle"
     };
     // The face over its lit body, both drawn once and shared (`static_bot_body`): a still face costs nothing a frame.
-    let body = static_bot_body(draw_shape, &hue, size, false, !l.k.dark, BODY_SCALE);
+    let body = static_bot_body(draw_shape, &hue, size, plush, !l.k.dark, BODY_SCALE);
     #[cfg(test)]
     DRAWN_STILL_BODY.with(|drawn| drawn.borrow_mut().insert(id.to_owned(), body.clone()));
-    let drawn = canvas(static_bot_face_shape(draw_shape, face_kind, &hue, size, screen, false, !l.k.dark)).size(size, size);
+    let drawn = canvas(static_bot_face_shape(draw_shape, face_kind, &hue, size, screen, plush, !l.k.dark)).size(size, size);
     lit_bot(&body, drawn, size).key(key).a11y_hidden()
 }
 

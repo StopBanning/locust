@@ -164,9 +164,11 @@ mod surface_tests {
             .join("\n")
     }
 
+    // Home's team is one grid (HomeTeam.tsx:102); the urgency sections are the Team roster's alone (Screens.tsx
+    // imports teamBoard, FirstLaunch.tsx/HomeTeam.tsx do not). Home's side is pinned in home_team_one_grid_tests.
     #[test]
     fn home_and_team_draw_urgency_sections_and_keep_a_quiet_roster_plain() {
-        for home in [true, false] {
+        for home in [false] {
             let mut s = State::default();
             crate::team_scene(&mut s);
             for mate in &mut s.teammates {
@@ -219,7 +221,9 @@ mod surface_tests {
                 unsupported_note:None, through_cli:false, checking:false }]);
             s.people_panel.team = serde_json::json!({"teammates": s.teammates.iter().map(|m| serde_json::json!({"teammateId":m.id,"name":m.name,"role":m.role,"route":{"runtime":m.runtime}})).collect::<Vec<_>>()});
             let shown = draw(s, home);
-            assert!(shown.contains("Needs you") && shown.contains("AI agent not installed"), "home={home}: {shown}");
+            // The roster heads its section "Needs you"; Home has no sections and says it on the card (HomeTeam.tsx:102).
+            assert!(shown.contains("AI agent not installed"), "home={home}: {shown}");
+            assert_eq!(shown.contains("Needs you"), !home, "home={home}: {shown}");
         }
     }
 
