@@ -256,3 +256,73 @@ fn the_windows_poll_asks_for_the_visible_composers_catalogue() {
     MODEL_REQUEST.with(|r| r.set(None));
     assert_eq!(ASKED.with(|a| a.borrow().clone()), [LEDGER_TARGET.to_owned()], "the poll asked for the composer's catalogue");
 }
+
+fn unpicked(discovery: Option<&[(&str, bool, locust_core::agents::Probe)]>) -> State {
+    let mut s = ready("codex", "gpt-5.6-sol");
+    s.teammates[0].runtime = None;
+    s.teammates[0].model = None;
+    s.settings_panel.agents = discovery.map(|rows| rows.iter().map(|&(id, ready, status)| locust_core::agents::Found {
+        id: id.into(), display_name: id.into(), installed: status != locust_core::agents::Probe::Missing,
+        version: None, auth: locust_core::agents::Auth::Unknown, ready, status, unsupported_note: None,
+        through_cli: false, checking: false,
+    }).collect());
+    s
+}
+
+fn expect_initial_route(s: State, runtime: &str, words: &str) {
+    let route = crate::group_settings_dialog::current_composer_route(&s).expect("an unset route has a picker default");
+    assert_eq!(route.runtime, runtime);
+    assert_eq!(route.model, locust_core::models::ACCOUNT_DEFAULT);
+    assert_eq!(draw(s, &[]), [words]);
+}
+
+// case: names the runtime the first-run screen recommends, not one that is absent
+// status.test.ts:1144–1146
+#[test]
+fn initial_chip_names_the_recommended_runtime_when_both_are_missing() {
+    use locust_core::agents::Probe::Missing;
+    expect_initial_route(unpicked(Some(&[("codex", false, Missing), ("opencode", false, Missing)])), "opencode", "OpenCode");
+}
+
+// case: names nothing else when discovery has not reported at all
+// status.test.ts:1148–1150
+#[test]
+fn initial_chip_names_opencode_without_a_discovery_receipt() {
+    let mut s = unpicked(None);
+    catalogue(&mut s, &codex_model(), true); // A stale cached model list is not discovery.
+    expect_initial_route(s, "opencode", "OpenCode");
+}
+
+// case: still prefers a runtime that can actually run right now
+// status.test.ts:1152–1154
+#[test]
+fn initial_chip_uses_ready_status_and_ready_bit_not_just_installed() {
+    use locust_core::agents::Probe::{AuthRequired, Missing, Ready};
+    expect_initial_route(unpicked(Some(&[("claude", true, AuthRequired), ("codex", true, Ready), ("opencode", false, Missing)])), "codex", "Codex");
+}
+
+// case: and among those, Claude Code first, then Codex, then OpenCode
+// status.test.ts:1161–1166
+#[test]
+fn initial_chip_prefers_claude_then_codex_then_opencode_then_other_supported_agent() {
+    use locust_core::agents::Probe::{Missing, Ready};
+    expect_initial_route(unpicked(Some(&[("opencode", true, Ready), ("codex", true, Ready), ("claude", true, Ready)])), "claude", "Claude");
+    expect_initial_route(unpicked(Some(&[("opencode", true, Ready), ("codex", true, Ready), ("claude", false, Missing)])), "codex", "Codex");
+    expect_initial_route(unpicked(Some(&[("codex", false, Missing), ("opencode", true, Ready), ("claude", false, Missing)])), "opencode", "OpenCode");
+    expect_initial_route(unpicked(Some(&[("gemini", true, Ready), ("cursor", true, Ready), ("opencode", false, Missing)])), "cursor", "Cursor");
+}
+
+// case: agree under swarm, which overrides both
+// status.test.ts:1077–1080, App.tsx:5847 and Composer.tsx:1663.
+#[test]
+fn live_composer_chip_shows_high_under_swarm_with_low_or_no_saved_effort() {
+    let model = json!({"runtime":"codex", "id":"gpt-5.6-sol", "displayName":"GPT-5.6 Sol", "supportedEfforts":["low","medium","high"]});
+    for effort in [Some("low"), None] {
+        let mut s = ready("codex", "gpt-5.6-sol");
+        catalogue(&mut s, &model, true);
+        s.settings_panel.settings.swarm = true;
+        s.people_panel.team = json!({"teammates":[{"teammateId":"tm_codec","route":{"runtime":"codex","effort":effort}}]});
+        let words = draw(s, &[model.clone()]);
+        assert!(words.iter().any(|word| word == "· High"), "expected Swarm High, drew {words:?}");
+    }
+}

@@ -2,21 +2,29 @@ use super::*;
 
 const QUEUED_SEND_NOT_ACKNOWLEDGED: &str = "not sent — press Send to try again";
 
+#[path = "queue_io.rs"]
+mod queue_io;
+pub(super) use queue_io::{QueueIo, poll_queue_io};
+
 fn keep_unacknowledged_queue_row(s: &mut State, row: composer::QueuedRow) {
-    // Keep the original queue words in memory even if saving the recovery fails. The row is held, not retried.
-    s.queue_rows.insert(0, row);
+    let mut originals = std::mem::take(&mut s.queue_originals);
+    if originals.is_empty() { originals.push(row); }
+    for original in &mut originals { original.held = Some(QUEUED_SEND_NOT_ACKNOWLEDGED.into()); }
+    originals.append(&mut s.queue_rows);
+    s.queue_rows = originals;
     persist_queue(s);
 }
 
 pub(super) fn restore_failed_draft(s: &mut State, message: String) {
     // Detaching can drop the acknowledgement. Offer the original queued words back, but never dispatch them again
     // without another press. Keep text typed after dispatch in the composer.
-    if s.queue_in_flight.as_ref().is_some_and(|row| row.held.as_deref() == Some(QUEUED_SEND_NOT_ACKNOWLEDGED))
-        && let Some(row) = s.queue_in_flight.take()
+    if let Some(row) = s.queue_in_flight.take()
+        && row.held.as_deref() == Some(QUEUED_SEND_NOT_ACKNOWLEDGED)
     {
         keep_unacknowledged_queue_row(s, row);
         return;
     }
+    s.queue_originals.clear();
     // Fix: restore only failed sends; never overwrite text typed after dispatch.
     let text = if s.draft.text.is_empty() {
         message
@@ -54,10 +62,18 @@ pub(super) fn requeued_after_busy(s: &mut State, error: &str) -> bool {
         return true;
     }
     if !error.contains("already running") {
+        s.queue_originals.clear();
         return false;
     }
     let back = composer::queue::retried_after_busy(&row, &row.key, epoch_ms());
-    s.queue_rows.insert(0, back);
+    let mut originals = std::mem::take(&mut s.queue_originals);
+    if originals.is_empty() {
+        s.queue_rows.insert(0, back);
+    } else {
+        for original in &mut originals { original.retry_at = back.retry_at; original.tries = back.tries; }
+        originals.append(&mut s.queue_rows);
+        s.queue_rows = originals;
+    }
     persist_queue(s);
     true
 }
@@ -86,6 +102,66 @@ pub(super) fn queue_key_now(s: &State) -> Option<String> {
         .or_else(|| conversation_draft_key(s))
 }
 
+/// Electron App.tsx:7351–7378. Display and enqueue use the same destination, but the
+/// other working run can prevent this conversation from sending another turn.
+fn queue_route(s: &State) -> (Option<String>, Option<String>) {
+    let Some(target) = composer_target(s) else { return (None, None); };
+    let shown = target.conversation_id();
+    let shown_live = shown.filter(|_| target.ledger.is_some_and(|p| p.snapshot.running || p.after_tip.is_some())
+        || s.flight.as_ref().is_some_and(|f| f.conversation_id.as_deref() == shown)
+        || shown.is_some_and(|id| s.seen_live.iter().any(|live| live == id)));
+    let busy = s.flight.as_ref().filter(|f| f.teammate_id == target.teammate.id)
+        .and_then(|f| f.conversation_id.as_deref())
+        .or_else(|| s.seen_live.iter().find(|id| s.mission_owners.get(*id) == Some(&target.teammate.id)).map(String::as_str));
+    let shown_is_theirs = shown.is_some() && target.ledger.is_none_or(|p| p.header.id == target.teammate.id);
+    let (key, wait_for) = composer::queue::queue_home(shown_live, busy, shown, shown_is_theirs);
+    (key.map(str::to_owned).or_else(|| queue_key_now(s)), wait_for.map(str::to_owned))
+}
+
+pub(super) fn queue_on_screen_running(s: &State) -> bool {
+    let Some(target) = composer_target(s) else { return false; };
+    target.ledger.is_some_and(|pane| pane.snapshot.running || pane.after_tip.is_some() || pane.loading)
+        || s.flight.as_ref().is_some_and(|f| f.teammate_id == target.teammate.id
+            && f.conversation_id.as_deref() == target.conversation_id())
+        || s.opening_teammate.as_ref().is_some_and(|id| id == &target.teammate.id)
+        || target.conversation_id().is_some_and(|id| s.seen_live.iter().any(|live| live == id))
+}
+
+fn queued_run(s: &State, row: &composer::QueuedRow) -> (bool, Option<&'static str>) {
+    let key = row.wait_for.as_deref().unwrap_or(&row.key);
+    if row.wait_for.is_none() && queue_key_now(s).as_deref() == Some(key) {
+        return (queue_on_screen_running(s), Some(queue_phase(s)));
+    }
+    if s.seen_live.iter().any(|id| id == key)
+        || s.flight.as_ref().is_some_and(|f| f.conversation_id.as_deref() == Some(key))
+    {
+        return (true, Some("running"));
+    }
+    (false, s.ledger_summaries.get(key).and_then(|run| match run.run_end {
+        Some(ledger::RunEnd::Completed) => Some("completed"),
+        Some(ledger::RunEnd::Failed { .. }) => Some("failed"),
+        Some(ledger::RunEnd::Cancelled) => Some("cancelled"),
+        None if run.failed => Some("failed"),
+        None if run.cancelled => Some("cancelled"),
+        _ => None,
+    }))
+}
+
+pub(super) fn queue_verdict_for(s: &State, row: &composer::QueuedRow) -> (bool, composer::QueuedVerdict) {
+    let (running, phase) = queued_run(s, row);
+    (running, composer::queued_verdict(composer::VerdictInput {
+        running, phase, on_screen: queue_key_now(s).as_deref() == Some(row.key.as_str()),
+        restored: row.restored, held: row.held.as_deref(),
+    }))
+}
+
+pub(super) fn composer_queue_waiting(s: &State) -> bool {
+    let (destination, waits_for) = queue_route(s);
+    queue_on_screen_running(s) || waits_for.is_some() || (destination != queue_key_now(s)
+        && destination.as_ref().is_some_and(|key| s.seen_live.contains(key)
+            || s.flight.as_ref().is_some_and(|f| f.conversation_id.as_ref() == Some(key))))
+}
+
 pub(super) fn turn_running(s: &State) -> bool {
     s.flight.is_some()
         || s.opening_teammate.is_some()
@@ -109,14 +185,7 @@ pub(super) fn load_composer_store(s: &mut State) {
         return;
     }
     if let Ok(store) = store::Store::local() {
-        match composer::read_queue(&store) {
-            Ok(rows) => s.queue_rows = rows,
-            Err(message) => {
-                s.queue_error = Some(format!(
-                    "Saved messages could not be read. Reopen Locust to try again; the saved file has been kept. ({message})"
-                ));
-            }
-        }
+        queue_io::begin(s, store.clone());
         s.org = org::load_org(&store);
         let prefs = crate::workspace_settings::load_appearance(&store);
         s.appearance = prefs.theme.to_appearance();
@@ -138,6 +207,10 @@ pub(super) fn load_composer_store(s: &mut State) {
 }
 
 pub(super) fn persist_queue(s: &mut State) -> bool {
+    // A regular send can acknowledge before startup I/O. Writing an empty,
+    // unread queue back in that window would silently erase the saved queue.
+    if s.queue_io.reading() { return s.queue_rows.is_empty(); }
+
     let Some(store) = s.data.as_ref() else {
         return s.demo;
     };
@@ -156,9 +229,9 @@ pub(super) fn persist_queue(s: &mut State) -> bool {
 }
 
 pub(super) fn enqueue_follow_up(s: &mut State, text: String, attachments: Vec<String>) -> bool {
-    let Some(key) = queue_key_now(s) else {
-        return false;
-    };
+    if s.queue_io.managed() { return queue_io::add(s, text, attachments); }
+    let (key, wait_for) = queue_route(s);
+    let Some(key) = key else { return false; };
     s.queue_rows.push(composer::QueuedRow {
         id: composer::new_queue_id(),
         key,
@@ -169,6 +242,7 @@ pub(super) fn enqueue_follow_up(s: &mut State, text: String, attachments: Vec<St
         restored: false,
         held: None,
         retry_at: None,
+        wait_for,
         tries: None,
     });
     if !persist_queue(s) {
@@ -250,7 +324,7 @@ pub(super) fn composer_placeholder(s: &State) -> String {
 }
 
 pub(super) fn queue_front(s: &State) -> Option<composer::QueuedRow> {
-    let key = queue_key_now(s);
+    let (key, _) = queue_route(s);
     let own: Vec<_> = composer::queued_in(&s.queue_rows, key.as_deref())
         .into_iter()
         .cloned()
@@ -269,6 +343,7 @@ pub(super) fn unqueue(s: &mut State, edit: bool) -> bool {
     let Some(front) = queue_front(s) else {
         return false;
     };
+    if s.queue_io.managed() { return queue_io::remove(s, front, edit); }
     let before = s.queue_rows.clone();
     s.queue_rows = composer::without_queue_of(&s.queue_rows, Some(&front.key));
     if !persist_queue(s) {
@@ -621,7 +696,7 @@ pub(super) fn composer_input_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -
             value_empty: s.draft.text.is_empty(),
             recalling: s.recall_at >= 0,
             history_len: s.sent_history.len(),
-            can_queue: turn_running(s),
+            can_queue: composer_queue_waiting(s) || turn_running(s),
             modes: &["ask", "plan", "accept-edits", "approve-each", "auto"],
         },
     );
@@ -718,7 +793,7 @@ pub(super) fn cycle_mode(s: &mut State) {
     let runtime = composer_pick_for(s, &teammate.id)
         .and_then(|pick| pick.runtime.as_deref())
         .or(teammate.runtime.as_deref())
-        .unwrap_or("codex");
+        .unwrap_or_else(|| default_composer_runtime(s));
     let current = target.as_ref().map(|target| target.mode(s, runtime))
         .unwrap_or_else(|| composer_mode_for(s, page_shown(s)).unwrap_or(&teammate.runs_in).to_owned());
     let usable: Vec<&str> = locust_core::mode_facts::MODE_FACTS
@@ -777,22 +852,26 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
     if crate::cloud_tasks::send(s, &typed) {
         return;
     }
-    if composer_running(s) {
+    let here_is_running = queue_on_screen_running(s);
+    if composer_queue_waiting(s) {
         // A queued message carries the parts pointed at too; they leave the box only once it is queued.
         let (queued, attached) = crate::page_points_ui::with_points(s, &typed, &s.attached);
-        if queue_front(s).is_some() || !enqueue_follow_up(s, queued, attached) {
+        if queue_front(s).is_some() { return; }
+        if s.queue_io.managed() {
+            queue_io::enqueue(s, queued, attached, typed, here_is_running, send_now);
             return;
         }
+        if !enqueue_follow_up(s, queued, attached) { return; }
         crate::tag_send::send_tags(s, &composer::with_attachments(&typed, &s.attached));
         crate::page_points_ui::sent(s);
         s.draft.clear();
         s.attached.clear();
         s.tagged.clear();
-        if send_now {
+        if send_now && here_is_running {
             s.queue_send_now = queue_key_now(s);
             stop(s);
             // Queued send after stop is drained in poll when the turn ends.
-        } else {
+        } else if here_is_running {
             // SENT WHILE IT WORKS (App.tsx@3dd0bca:11169-11174): Enter gives words to the running turn on screen where
             // it takes them at its next step; a file, a command, or a run that cannot take one stays queued.
             steer_queued_now(s);
@@ -817,6 +896,7 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
     if crate::folder_confirmation::hold_send(s) {
         return;
     }
+    if s.queue_in_flight.is_some() || s.queue_io.writing() { return; }
     if s.sent_history.last().map(String::as_str) != Some(typed.as_str()) && !typed.is_empty() {
         s.sent_history.push(typed.clone());
         if s.sent_history.len() > 50 {
@@ -833,7 +913,7 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
     s.tagged.clear();
     s.off_the_queue = false;
     // The person's own send: no queued row is in flight, whatever an earlier one left.
-    s.queue_in_flight = None;
+    s.queue_originals.clear();
     send(s, tx);
 }
 
@@ -865,8 +945,21 @@ pub(super) fn queue_phase(s: &State) -> &'static str {
     }
 }
 
+pub(super) fn press_queue_send(s: &mut State, tx: &mut Tx, key: &str, id: &str, stop_now: bool) {
+    if s.queue_io.blocked() || s.queue_in_flight.is_some()
+        || queue_key_now(s).as_deref() != Some(key)
+        || !queue_front(s).is_some_and(|row| row.key == key && row.id == id)
+        || (stop_now && !queue_on_screen_running(s))
+    {
+        return;
+    }
+    s.queue_send_now = Some(key.to_owned());
+    if stop_now { stop(s); } else { drain_queue_after_turn(s, tx); }
+}
+
 pub(super) fn drain_queue_after_turn(s: &mut State, tx: &mut Tx) {
     read_app_queue(s);
+    if s.queue_io.blocked() || s.queue_in_flight.is_some() { return; }
     // A Send now still out: its rows are off the queue until the run answers, and nothing behind them goes first.
     settle_steer(s);
     if s.steering.is_pending() {
@@ -883,14 +976,8 @@ pub(super) fn drain_queue_after_turn(s: &mut State, tx: &mut Tx) {
         return;
     };
     let forced = s.queue_send_now.as_deref() == Some(key.as_str());
-    let verdict = composer::queued_verdict(composer::VerdictInput {
-        running: turn_running(s),
-        phase: Some(queue_phase(s)),
-        on_screen: true,
-        restored: front.restored,
-        held: front.held.as_deref(),
-    });
-    if turn_running(s) || (!forced && !matches!(verdict, composer::QueuedVerdict::Send)) {
+    let (waiting_run, verdict) = queue_verdict_for(s, &front);
+    if waiting_run || turn_running(s) || (!forced && !matches!(verdict, composer::QueuedVerdict::Send)) {
         return;
     }
     // Refused as busy a moment ago: not before its retry time, and the window looks again then.
@@ -902,6 +989,10 @@ pub(super) fn drain_queue_after_turn(s: &mut State, tx: &mut Tx) {
     let Some(mut going) = going else {
         return;
     };
+    if s.queue_io.managed() {
+        queue_io::send_row(s, key, going, rest, forced);
+        return;
+    }
     // A folded row can exceed the size of one saved row. Do not remove the originals when the flight slot could
     // not put that fold back safely. Recovering every original row across the acknowledgement needs a wider change.
     if composer::queue_store::serialize_queued(std::slice::from_ref(&going)).is_err() {
@@ -993,7 +1084,7 @@ pub(super) fn steerable_now(s: &State) -> Option<String> {
 /// also send it as the next turn, then given to the running turn. Only words go (`steerInto`, :7383-7394): a file or
 /// a slash command stays queued. True when it went to the run.
 pub(super) fn steer_queued_now(s: &mut State) -> bool {
-    if s.steering.is_pending() {
+    if s.steering.is_pending() || s.queue_io.blocked() {
         return false;
     }
     let (Some(mission), Some(key)) = (steerable_now(s), queue_key_now(s)) else {

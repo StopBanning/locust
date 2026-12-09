@@ -13,7 +13,7 @@ fn row() -> QueuedRow {
         restored: false,
         held: None,
         retry_at: None,
-        tries: None,
+        wait_for: None, tries: None,
     }
 }
 

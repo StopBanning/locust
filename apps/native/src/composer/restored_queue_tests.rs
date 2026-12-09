@@ -9,7 +9,7 @@ use locust_core::store::Store;
 
 fn one() -> QueuedRow {
     QueuedRow { id: "q_one".into(), key: "run_one".into(), text: "Check it.".into(), origin: Origin::Person,
-        attachments: vec!["notes.md".into()], issue: None, restored: false, held: None, retry_at: None, tries: None }
+        attachments: vec!["notes.md".into()], issue: None, restored: false, held: None, retry_at: None, wait_for: None, tries: None }
 }
 fn other() -> QueuedRow {
     QueuedRow { id: "q_other".into(), key: "run_other".into(), text: "Keep me.".into(), attachments: vec![], ..one() }

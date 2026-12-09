@@ -240,3 +240,24 @@ fn a_run_naming_no_model_is_sent_the_level_the_account_default_row_shows() {
     assert_eq!(run_effort_at_start("codex", None, Some("high")), Some("high".to_owned()));
     use_catalog_on_this_thread(None);
 }
+
+// case: agree under swarm, which overrides both
+// status.test.ts:1077–1080 and App.tsx:762–772.
+#[test]
+fn swarm_overrides_both_explicit_and_default_effort_on_chip_and_start() {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) { use_catalog_on_this_thread(None); }
+    }
+    let _reset = Reset;
+    use_catalog_on_this_thread(Some(models()));
+    let supported = levels(&["low", "medium", "high"]);
+    for chosen in [Some("low"), None] {
+        let shown = run_effort_with_swarm("codex", "gpt-5.6-sol", &supported, Some("medium"), chosen, true);
+        let sent = run_effort_at_start_with_swarm("codex", Some("gpt-5.6-sol"), chosen, true);
+        assert_eq!(shown.as_deref(), Some("high"));
+        assert_eq!(sent, shown);
+    }
+    assert_eq!(run_effort_at_start_with_swarm("copilot", Some("auto"), Some("high"), true), None);
+    assert_eq!(run_effort_at_start_with_swarm("codex", Some("unknown"), Some("high"), true), None);
+}

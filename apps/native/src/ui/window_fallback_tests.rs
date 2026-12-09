@@ -93,7 +93,7 @@ fn reload_reads_saved_state_and_keeps_the_browser_host() {
         text: "a queued draft stays on disk".into(),
         origin: composer::Origin::Person,
         attachments: Vec::new(), issue: None, restored: false,
-        held: None, retry_at: None, tries: None,
+        held: None, retry_at: None, wait_for: None, tries: None,
     }]).unwrap();
     let (x, y) = rt.find("window-reload").expect("Reload button on screen");
     rt.pointer_down(x, y);

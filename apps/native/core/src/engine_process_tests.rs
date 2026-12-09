@@ -389,3 +389,12 @@ fn a_window_send_is_correlated_in_history_before_the_window_takes_its_receipt() 
         assert_eq!(listed[0].window_send_id.as_deref(), Some(id), "first and cached list");
     }
 }
+
+// case: App.tsx:5841–5847 — the local window's explicit setting reaches its child.
+#[test]
+fn direct_send_swarm_reaches_the_child_engine_without_an_implicit_default() {
+    let chosen = Origin { swarm: true, ..Default::default() };
+    assert!(origin_from(&origin_json(&chosen)).unwrap().swarm);
+    assert!(!origin_from(&origin_json(&Origin::default())).unwrap().swarm);
+    assert!(!origin_from(&json!({"swarm": "true"})).unwrap().swarm);
+}

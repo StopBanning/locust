@@ -31,6 +31,7 @@ pub struct WorkspaceSettings {
     pub interrupt: bool,
     pub memory_mode: String,
     pub auto_mode: bool,
+    pub swarm: bool,
     pub ask_connectors: bool,
     pub keep_a_todo_list: bool,
     pub layout: String,
@@ -62,6 +63,7 @@ impl Default for WorkspaceSettings {
             interrupt: false,
             memory_mode: DEFAULT_MEMORY_MODE.into(),
             auto_mode: false,
+            swarm: false,
             ask_connectors: false,
             keep_a_todo_list: true,
             layout: "auto".into(),
@@ -156,6 +158,7 @@ pub fn parse_settings(raw: &Value) -> WorkspaceSettings {
             DEFAULT_MEMORY_MODE,
         ),
         auto_mode: raw.get("autoMode") == Some(&Value::Bool(true)),
+        swarm: raw.get("swarm") == Some(&Value::Bool(true)),
         ask_connectors: raw.get("askConnectors") == Some(&Value::Bool(true)),
         keep_a_todo_list: match raw.get("keepATodoList") {
             Some(Value::Bool(v)) => *v,
@@ -217,6 +220,7 @@ pub fn settings_to_json(settings: &WorkspaceSettings) -> Value {
         "interrupt": settings.interrupt,
         "memoryMode": settings.memory_mode,
         "autoMode": settings.auto_mode,
+        "swarm": settings.swarm,
         "askConnectors": settings.ask_connectors,
         "keepATodoList": settings.keep_a_todo_list,
         "layout": settings.layout,
@@ -302,18 +306,13 @@ pub fn startup_transcript_view(store: Option<&Store>) -> String {
     store.and_then(|store| load(store).ok()).map(|settings| settings.transcript_view).unwrap_or_else(|| "normal".into())
 }
 
-/// Preserve new settings from the other app, but never copy a retired key back into the file.
-fn keep_settings_key(key: &str) -> bool {
-    key != "swarm"
-}
-
 pub fn save(store: &Store, settings: &WorkspaceSettings) -> Result<(), String> {
     let mut file = crate::people::team(store)?;
     let mut merged = settings_to_json(settings);
     // Keep keys we do not model yet (aboutYouSuggestions, newChatRoute, planRunsOut).
     if let (Some(prev), Some(next)) = (file["settings"].as_object(), merged.as_object_mut()) {
         for (key, value) in prev {
-            if keep_settings_key(key) && !next.contains_key(key) {
+            if !next.contains_key(key) {
                 next.insert(key.clone(), value.clone());
             }
         }
@@ -340,8 +339,6 @@ pub fn write_settings(store: &Store, patch: &Value) -> Result<WorkspaceSettings,
             combined.insert(key.clone(), value.clone());
         }
     }
-    // Swarm is a retired setting, not an unknown key to copy through.
-    combined.retain(|key, _| keep_settings_key(key));
     let combined_val = Value::Object(combined);
     let mut next = parse_settings(&combined_val);
     // teammate-store.ts:1095: where the organization does not allow Auto, it is written off, whatever was asked.
@@ -761,7 +758,7 @@ mod tests {
                 }),
             )
             .unwrap();
-        // An old file's `swarm` (cut in Electron 0.880) loads and is simply not a setting.
+        // Preserve the saved value through an unrelated Settings write (teammate-store.ts).
         let mut settings = load(&store).unwrap();
         settings.auto_mode = true;
         settings.memory_mode = "ask".into();
@@ -770,6 +767,7 @@ mod tests {
         assert_eq!(file["teammates"][0]["name"], "Codec");
         assert_eq!(file["settings"]["autoMode"], true);
         assert_eq!(file["settings"]["memoryMode"], "ask");
+        assert_eq!(file["settings"]["swarm"], true);
         assert_eq!(
             file["settings"]["aboutYouSuggestions"][0]["text"],
             "Keep it short."

@@ -29,7 +29,7 @@ fn queue_window() -> (QueueRoot, State) {
 fn row(id: &str, key: &str, text: &str, origin: composer::Origin) -> composer::QueuedRow {
     composer::QueuedRow {
         id: id.into(), key: key.into(), text: text.into(), origin,
-        attachments: Vec::new(), issue: None, restored: false, held: None, retry_at: None, tries: None,
+        attachments: Vec::new(), issue: None, restored: false, held: None, retry_at: None, wait_for: None, tries: None,
     }
 }
 

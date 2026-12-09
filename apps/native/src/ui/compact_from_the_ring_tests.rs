@@ -95,7 +95,7 @@ fn shows_the_reason_in_place_of_what_it_does_when_it_waits() {
     // A message already waits behind the running turn, as the box queues one.
     s.queue_rows.push(composer::QueuedRow {
         id: "q1".into(), key: "m".into(), text: "Then run the tests".into(), origin: composer::Origin::Person, attachments: vec![],
-        issue: None, restored: false, held: None, retry_at: None, tries: None,
+        issue: None, restored: false, held: None, retry_at: None, wait_for: None, tries: None,
     });
     let mut rt = ring(s);
     press_ring(&mut rt);

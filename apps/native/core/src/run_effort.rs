@@ -26,11 +26,23 @@ pub fn run_effort(runtime: &str, model: &str, levels: &[String], runtime_default
     named_by_id.or_else(|| crate::effort_levels::default_effort(levels, runtime_default))
 }
 
+/// App.tsx:762–772: Swarm supersedes both the choice and the default.
+pub fn run_effort_with_swarm(runtime: &str, model: &str, levels: &[String], runtime_default: Option<&str>, chosen: Option<&str>, swarm: bool) -> Option<String> {
+    if swarm {
+        return levels.last().cloned();
+    }
+    run_effort(runtime, model, levels, runtime_default, chosen)
+}
+
 /// `send_from`'s half: the level a run on `runtime` and `model` is sent, from the catalogue this process has already
 /// read. Never read afresh here, so a start does not wait on every agent's model list; before the first read it knows no
 /// model, and a run nobody chose a level for is sent none, as a model the catalogue has never heard of is.
 pub fn run_effort_at_start(runtime: &str, model: Option<&str>, chosen: Option<&str>) -> Option<String> {
-    if chosen.is_some() {
+    run_effort_at_start_with_swarm(runtime, model, chosen, false)
+}
+
+pub fn run_effort_at_start_with_swarm(runtime: &str, model: Option<&str>, chosen: Option<&str>, swarm: bool) -> Option<String> {
+    if chosen.is_some() && !swarm {
         return chosen.map(str::to_owned);
     }
     let model = model.filter(|m| !m.is_empty()).unwrap_or(crate::models::ACCOUNT_DEFAULT);
@@ -44,7 +56,7 @@ pub fn run_effort_at_start(runtime: &str, model: Option<&str>, chosen: Option<&s
         .filter_map(|level| level.as_str().map(str::to_owned))
         .collect();
     let runtime_default = family.and_then(|f| f["defaultEffort"].as_str());
-    run_effort(runtime, model, &levels, runtime_default, None)
+    run_effort_with_swarm(runtime, model, &levels, runtime_default, chosen, swarm)
 }
 
 /// status.ts startRoute: what a run on `runtime` is actually handed for `model` at `effort`, as (model, effort).

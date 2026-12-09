@@ -283,6 +283,7 @@ pub fn start_room_member(
         })),
         runtime: None,
         window_send_id: None,
+        swarm: false,
         account: account.map(Some),
         reference_ids: None,
         slot: None,
