@@ -3092,10 +3092,16 @@ fn starter_team_makes_its_teammates() {
     s.data = Some(store.clone());
     crate::pages::show(&mut s, crate::pages::Page::Home);
     s.home.folder_path = Some(root.join("work").to_string_lossy().into());
-    let mut rt = Runtime::new(s, view, (1100.0, 780.0), Env::new(true, 1.0));
+    // FirstLaunch.tsx:309,430–432 waits for discovery and the empty roster;
+    // App.tsx:6649–6676 waits for creation and then reads the persisted team.
+    crate::scenes::seed_picture_agents(&mut s);
+    let mut rt = Runtime::new(s, view, (1100.0, 1100.0), Env::new(true, 1.0));
+    rt.state.browser.initialized = true;
     rt.frame(0.0);
 
-    click(&mut rt, "home-template-software");
+    click_into_view(&mut rt, "home-template-software");
+    assert!(rt.state.home.template_job.is_some(), "the whole template row starts creation");
+    pump(&mut rt, "the starter team's asynchronous create receipt", |s| s.home.template_job.is_none());
     let team_file = people::team(&store).unwrap();
     let mates = team_file["teammates"].as_array().unwrap();
     assert_eq!(mates.len(), 3, "software starter team should create 3 teammates");
