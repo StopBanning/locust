@@ -65,6 +65,18 @@ pub fn is_mission_runtime(runtime: &str) -> bool {
     KNOWN_RUNTIMES.contains(&runtime)
 }
 
+/// status.ts:98–116: an unset route follows what discovery can run, not simply what is installed.
+pub fn default_route_runtime(discovered: &[crate::agents::Found]) -> &str {
+    let usable = discovered.iter().filter(|found| {
+        found.ready && found.status == crate::agents::Probe::Ready
+            && is_mission_runtime(&found.id) && found.id != "gemini"
+    });
+    ["claude", "codex", crate::agents::FREE_START_RUNTIME].into_iter()
+        .find(|runtime| usable.clone().any(|found| found.id == *runtime))
+        .or_else(|| usable.map(|found| found.id.as_str()).next())
+        .unwrap_or(crate::agents::FREE_START_RUNTIME)
+}
+
 fn kilo_on_auto_free_opt(runtime: &str, model: Option<String>) -> Option<String> {
     if runtime != "kilo" {
         return model;

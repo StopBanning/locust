@@ -1103,6 +1103,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.team.set_waker(waker.clone());
     s.live_faces.job.set_waker(waker.clone());
     s.sending.set_waker(waker.clone());
+    s.queue_io.set_waker(waker.clone());
     s.waiting.set_waker(waker.clone());
     s.recents.set_waker(waker.clone());
     s.opening.set_waker(waker.clone());
@@ -1277,6 +1278,11 @@ fn composer_target(s: &State) -> Option<ComposerTarget<'_>> {
     }
 }
 
+/// The unchosen composer route reads discovery rather than naming a hard-coded agent.
+fn default_composer_runtime(s: &State) -> &str {
+    locust_core::route_at_start::default_route_runtime(s.settings_panel.agents.as_deref().unwrap_or_default())
+}
+
 fn composer_pick_for<'a>(s: &'a State, teammate: &str) -> Option<&'a TurnPick> {
     if page_shown(s) == pages::Page::Conversation {
         s.picks.get(teammate)
@@ -1337,8 +1343,8 @@ fn can_send(s: &State) -> bool {
 }
 
 fn can_queue(s: &State) -> bool {
-    turn_running(s)
-        && composer_target(s).is_some_and(|target| target.conversation.is_some())
+    composer_wiring::composer_queue_waiting(s)
+        && composer_target(s).is_some()
         && queue_front(s).is_none()
         && !s.draft.text.trim().is_empty()
 }
@@ -1346,7 +1352,15 @@ fn can_queue(s: &State) -> bool {
 /// On the native engine, a teammate that is not a Codex one runs in Locust for now: nothing is sent.
 fn native_blocked(s: &State) -> bool {
     s.engine == Some(Kind::Native)
-        && composer_target(s).is_some_and(|target| !native::supported(target.teammate))
+        && composer_target(s).is_some_and(|target| {
+            if target.teammate.runtime.is_some() {
+                !native::supported(target.teammate)
+            } else {
+                let mut teammate = target.teammate.clone();
+                teammate.runtime = Some(default_composer_runtime(s).to_owned());
+                !native::supported(&teammate)
+            }
+        })
 }
 
 fn set_status(s: &mut State, id: &str, message: &str, ink: StatusTone) {
@@ -1389,7 +1403,7 @@ fn send(s: &mut State, _: &mut Tx) {
         s.scout.pending_send_card_id = None;
         return;
     };
-    let header = target.teammate.clone();
+    let mut header = target.teammate.clone();
     let teammate_id = header.id.clone();
     let conversation_id = target.conversation_id().map(str::to_owned);
     let after_tip = target.ledger.map(|p| p.snapshot.tip.clone()).filter(|tip| !tip.is_empty());
@@ -1398,8 +1412,12 @@ fn send(s: &mut State, _: &mut Tx) {
     let crosses_runtimes = handoff_divider::crosses_runtimes(s);
     let edit = target.ledger.and_then(|_| edit_message::for_send(s));
     let picked_mode = target.picked_mode(s).map(str::to_owned);
-    let runtime = target.pick(s).and_then(|p| p.runtime.as_deref()).or(header.runtime.as_deref()).unwrap_or("codex");
+    let runtime = target.pick(s).and_then(|p| p.runtime.as_deref()).or(header.runtime.as_deref())
+        .unwrap_or_else(|| default_composer_runtime(s));
     let mode = locust_core::approval::Mode::parse(&target.mode(s, runtime));
+    if header.runtime.is_none() {
+        header.runtime = Some(runtime.to_owned());
+    }
     let pick = if from_page {
         s.page_picks.remove(&(page, teammate_id.clone()))
     } else {
@@ -3034,6 +3052,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     }
                     edit_message::sent(s, &started.conversation_id);
                     s.queue_in_flight = None;
+                    s.queue_originals.clear();
                     if let Some(from) = queue_key_now(s) {
                         s.queue_rows = composer::queue::requeued_rows(
                             &s.queue_rows,
@@ -3197,6 +3216,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= teammate_faces::tick(s, now);
     cover_watch::observe(s, now, rune::last_input());
     changed |= settings_panel::tick_face_legend(s, now, tx);
+    changed |= crate::composer_wiring::poll_queue_io(s, tx);
     drain_queue_after_turn(s, tx);
     handoff_divider::refresh_preview(s);
     s.bot_stage.set_awake(cover_watch::awake_until(s, now));

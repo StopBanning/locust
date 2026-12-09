@@ -168,3 +168,51 @@ fn draws_the_step_as_a_group_finished_or_not_earlier_turn_or_latest() {
     assert_eq!(read_turn(false), ["steps:true", "foot:true"]);
     assert_eq!(read_turn(true), ["steps:false", "foot:false"]);
 }
+
+fn positions(items: &[Item], running: bool) -> Vec<crate::steps_fold::GroupPosition> {
+    use crate::steps_fold::{Piece, thread_pieces};
+    thread_pieces(items, running).into_iter().filter_map(|piece| match piece {
+        Piece::Steps { group, .. } => Some(group.position),
+        Piece::Item(_) => None,
+    }).collect()
+}
+
+fn found_it() -> Item {
+    Item::Assistant { item_id: "m1".into(), text: "Found it.".into(), r#final: true }
+}
+
+// case: is live
+// missionView.test.ts:3221–3226
+#[test]
+fn the_group_still_growing_at_the_end_of_a_running_turn_is_live() {
+    use crate::steps_fold::GroupPosition::Live;
+    assert_eq!(positions(&[call("a.txt"), call("b.txt")], true), [Live]);
+}
+
+// case: is not live once the model is talking after it, nor when the turn is over (controls)
+// missionView.test.ts:3227–3234
+#[test]
+fn a_reply_or_finished_turn_removes_the_live_flag() {
+    use crate::steps_fold::GroupPosition::Ordinary;
+    assert_eq!(positions(&[call("a.txt"), found_it()], true), [Ordinary]);
+    assert_eq!(positions(&[call("a.txt")], false), [Ordinary]);
+}
+
+// case: is superseded once a later group is live, and the live one is not
+// missionView.test.ts:3241–3252
+#[test]
+fn an_older_group_in_the_same_turn_is_superseded_by_a_new_live_group() {
+    use crate::steps_fold::GroupPosition::{Live, Ordinary, Superseded};
+    assert_eq!(positions(&[call("a.txt"), found_it(), call("b.txt")], true), [Superseded, Live]);
+    assert_eq!(positions(&[call("old.txt"), Item::User("again".into()), call("a.txt"), found_it(), call("b.txt")], true), [Ordinary, Superseded, Live]);
+}
+
+// case: is not superseded by the model talking after it (the reply is not a step), nor once the turn is over (controls)
+// missionView.test.ts:3253–3265
+#[test]
+fn talking_or_finishing_does_not_supersede_the_last_group() {
+    use crate::steps_fold::GroupPosition::{Ordinary, Superseded};
+    assert_eq!(positions(&[call("a.txt"), found_it()], true), [Ordinary]);
+    assert_eq!(positions(&[call("a.txt"), found_it(), call("b.txt"), found_it()], true), [Superseded, Ordinary]);
+    assert_eq!(positions(&[call("a.txt"), found_it(), call("b.txt")], false), [Ordinary, Ordinary]);
+}
