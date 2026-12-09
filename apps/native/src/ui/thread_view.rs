@@ -505,7 +505,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             let exact = format!("{} / {model}", locust_core::failure_words::runtime_display_name(runtime));
             chip = crate::hover::tip(s, &l, "model-chip-tip", &exact, el().child(chip));
         }
-        let mut picker = col().w_full().px(24.0);
+        let picker = col().w_full().px(24.0);
         // The footer's menus, each over its own chip as Electron's open (`.lc-menu`, `.lc-picker`, the gooey +): out of
         // the flow, drawn after the message box so they lie over it, and the thread never moves for them.
         let mut overlays: Vec<El> = Vec::new();
