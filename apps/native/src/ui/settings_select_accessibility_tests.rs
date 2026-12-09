@@ -80,3 +80,34 @@ fn a_hovered_settings_option_becomes_the_active_descendant_not_the_committed_val
     assert!(face["states"].as_array().unwrap().iter().any(|state| state == "focused"));
     assert!(rt.state.composer_note.is_none());
 }
+
+// case: Select.tsx:128–131,190–193,244–248,339–340 — a disabled option never becomes the keyboard's active descendant or commits on Enter.
+#[test]
+fn a_stale_disabled_settings_option_is_not_announced_or_chosen_on_enter() {
+    let mut rt = rune::Runtime::new(State::default(), draw, (480.0, 480.0), rune::Env::new(true, 1.0));
+    rt.set_tab_visits_controls(true);
+    rt.frame(0.0);
+    let (x, y) = rt.find(KEY).unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.016);
+    assert!(rt.state.settings_panel.select.is_open(KEY));
+    assert_eq!(select_node(&rt)["activeDescendant"], "cadence-20");
+
+    // The previous highlight can outlive a choice that became disabled.
+    rt.update(|s, _| s.settings_panel.select.active = 1);
+    rt.frame(0.016);
+    assert_eq!(rt.state.settings_panel.select.active, 1, "the stale index reached the open control");
+    let tree = rt.accessibility_json();
+    let stale = node(&tree, "cadence-30").expect("the disabled option is still in the list");
+    assert!(stale["states"].as_array().unwrap().iter().any(|state| state == "disabled"));
+    let advertised = select_node(&rt);
+    assert!(advertised["states"].as_array().unwrap().iter().any(|state| state == "focused"));
+
+    rt.key(rune::Key::Enter.into());
+    rt.frame(0.016);
+    assert!(!rt.state.settings_panel.select.is_open(KEY), "Enter closes the menu on the unchanged choice");
+    assert!(rt.state.composer_note.is_none(), "Enter never calls choose for the disabled index");
+    assert_eq!(select_node(&rt)["value"], "Every 20 minutes");
+    assert_ne!(advertised["activeDescendant"], "cadence-30", "the open combobox must not announce the disabled stale index");
+}
