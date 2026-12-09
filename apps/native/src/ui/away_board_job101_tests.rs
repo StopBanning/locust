@@ -239,3 +239,21 @@ fn a_plain_needs_you_cards_amber_edge_wins_on_hover() {
         assert!(!rt.frame(0.016));
     }
 }
+
+// Native rule (as sidebar.rs enter_on_conversation_button): only a fresh Return opens an away row. A held Return's
+// auto-repeats (the key still down from whatever was sent before) must open nothing; my break that dropped the
+// `key_repeat` check in away_or_board_button got past every other test (9 Dec).
+#[test]
+fn a_held_returns_repeat_on_an_away_row_opens_nothing_and_a_fresh_return_opens_it() {
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let mut rt = draw(away_state(), true, FontSmoothing::Off, (650.0, 440.0), |s, cx| {
+        away_card(s, s.home.away.as_ref().unwrap(), &Look::new(cx.system_dark()), NOW)
+    });
+    press(&mut rt, Key::Tab); // Got it.
+    press(&mut rt, Key::Tab); // Failed row.
+    rt.repeat_key(KeyEvent { key: Key::Enter, mods: Mods::default() });
+    rt.frame(0.016);
+    assert_eq!(rt.state.opening_conversation, None, "a held Return's repeat opened the row");
+    press(&mut rt, Key::Enter);
+    assert_eq!(rt.state.opening_conversation.as_deref(), Some("failed"));
+}
