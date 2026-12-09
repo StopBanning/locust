@@ -370,6 +370,8 @@ fn tells_the_relay_its_live_keys_so_the_relay_answers_a_hello_only_for_those_and
     assert!(hashes(&last()).is_empty());
 }
 
+// case: never has more apps than the relay takes keys for: a longer list would be refused whole, and a Remove lost
+// an-app-uses-the-team-from-anywhere.test.ts:277
 #[test]
 fn never_tells_the_relay_more_keys_than_it_takes_a_longer_list_would_be_refused_whole_and_a_remove_lost() {
     assert!(MAX_APPS <= RELAY_MAX_KEYS);
@@ -395,6 +397,8 @@ fn lists_no_key_that_ran_out_when_it_next_tells_the_relay_its_keys() {
     assert!(!last.to_string().contains(&sha256_base64url(keys["access_token"].as_str().unwrap())));
 }
 
+// case: are word for word the ones an app on this computer is offered
+// an-app-uses-the-team-from-anywhere.test.ts:327
 #[test]
 fn the_tools_are_the_fifteen_word_for_word_that_an_app_on_this_computer_is_offered() {
     let bridge_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../desktop/resources/locust-mcp-bridge.mjs");
