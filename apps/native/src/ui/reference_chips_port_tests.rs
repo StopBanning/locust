@@ -241,3 +241,104 @@ fn reference_chips_keep_the_small_spacing_and_full_opacity_when_omitted() {
     assert_eq!(one.help.as_deref(), Some("/elsewhere/docs"));
     assert_eq!(info(&rt, "reference-remove-one").label.as_deref(), Some("Remove reference docs"));
 }
+
+fn select_reference_draft(rt: &mut Runtime<State>, selected: usize, mission: Option<&str>) {
+    rt.update(|s, _| {
+        s.selected = selected;
+        let id = s.teammates[selected].id.clone();
+        s.conversations.entry(id).or_default().conversation_id = mission.map(str::to_owned);
+        assert!(poll(s), "a different live draft key reloads the real picker");
+    });
+    rt.frame(0.0);
+}
+
+fn choose_draft_folder(rt: &mut Runtime<State>, path: PathBuf) -> String {
+    // Open the real folder picker and answer it through the view, not by seeding its cache.
+    rt.update(|s, _| s.reference_picker = true);
+    rt.frame(0.0);
+    press(rt, "reference-add-folder");
+    assert_eq!(rt.file_dialog().expect("the draft chooser opens").0, rune::FileDialogKind::Folder);
+    rt.resolve_file_dialog(Some(path)).unwrap();
+    rt.frame(0.0);
+    assert_eq!(ids(&rt.state).len(), 1);
+    ids(&rt.state).remove(0)
+}
+
+// case: ReferenceChips.tsx:27–54,58–63 — each unsent draft gets back only its own refs, including an empty result after Remove.
+#[test]
+fn returning_to_each_unsent_reference_draft_restores_its_own_chips_and_never_a_removed_one() {
+    let f = Fixture::read();
+    let mut s = state(&f, None);
+    let mut other = teammate();
+    other.id = "tm_wren".into();
+    other.name = "Wren".into();
+    s.teammates.push(other);
+    s.conversations.insert("tm_wren".into(), Conversation::default());
+    let mut rt = draw(s);
+    let docs = f.folder("docs");
+    let code = f.folder("code");
+    let first = choose_draft_folder(&mut rt, docs.clone());
+
+    select_reference_draft(&mut rt, 1, None);
+    assert!(ids(&rt.state).is_empty(), "the new draft never sees Codec's reference");
+    let second = choose_draft_folder(&mut rt, code.clone());
+
+    select_reference_draft(&mut rt, 0, None);
+    assert_eq!(ids(&rt.state), [first.clone()]);
+    assert_eq!(info(&rt, &format!("reference-remove-{first}")).label.as_deref(), Some("Remove reference docs"));
+    assert!(rt.find(&format!("reference-chip-{second}")).is_none());
+    // The two drafts mount at the same spot as the former chooser. Finish its exit before aiming.
+    rt.settle_all();
+    rt.frame(0.016);
+    let remove = format!("reference-remove-{first}");
+    assert!(info(&rt, &remove).focusable, "the restored draft has an enabled Remove");
+    let (x, y) = rt.find(&remove).unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    assert!(rt.pressing(), "the restored draft's Remove takes the real press");
+    rt.pointer_up(x, y);
+    rt.frame(0.016);
+    assert!(ids(&rt.state).is_empty(), "Remove updates the visible draft: {:?}", rt.state.reference_note);
+
+    select_reference_draft(&mut rt, 1, None);
+    assert_eq!(ids(&rt.state), [second.clone()]);
+    assert_eq!(info(&rt, &format!("reference-remove-{second}")).label.as_deref(), Some("Remove reference code"));
+    select_reference_draft(&mut rt, 0, None);
+    assert!(ids(&rt.state).is_empty(), "Remove also updates the held draft");
+    assert!(rt.find(&format!("reference-chip-{first}")).is_none());
+    assert!(docs.is_dir() && code.is_dir(), "removing a chip does not remove either local folder");
+}
+
+// case: ReferenceChips.tsx:39,47–54,55 — the sent selection now belongs to its conversation, not the next unsent draft.
+#[test]
+fn reading_the_bound_conversation_leaves_its_next_reference_draft_empty() {
+    let f = Fixture::read();
+    let mut rt = draw(state(&f, None));
+    let picked = choose_draft_folder(&mut rt, f.folder("notes"));
+    // The actual engine publishes this association when the send becomes a saved conversation.
+    references::bind(&f.1, "mission_reference108_sent", None, &[picked.clone()], None).unwrap();
+    select_reference_draft(&mut rt, 0, Some("mission_reference108_sent"));
+    assert_eq!(ids(&rt.state), [picked]);
+    select_reference_draft(&mut rt, 0, None);
+    assert!(ids(&rt.state).is_empty(), "the reference already traveled with the sent conversation");
+}
+
+// case: ReferenceChips.tsx:97 — the actual picker field keeps no more than 240 UTF-16 units.
+#[test]
+fn the_repository_field_refuses_a_surrogate_pair_across_its_utf16_boundary() {
+    let f = Fixture::read();
+    let mut rt = draw(state(&f, None));
+    press(&mut rt, "reference-github");
+    assert!(info(&rt, "reference-repository").focused);
+    // 239 units: the following two-unit scalar cannot be kept or split.
+    let allowed = format!("x{}", "🦀".repeat(119));
+    let pasted = format!("{allowed}🦀a");
+    rt.paste(&pasted);
+    rt.frame(0.0);
+    assert_eq!(rt.state.reference_work.repository.text, allowed, "the drawn field clips at whole UTF-16 characters");
+    assert_eq!(capped_repository(&pasted), allowed, "dispatch applies the same cap to an injected stale edit");
+    rt.paste("a");
+    rt.frame(0.0);
+    assert_eq!(rt.state.reference_work.repository.text, format!("{allowed}a"), "a final one-unit edit fits");
+    assert!(!rt.state.reference_work.busy, "editing alone never dispatches a download");
+}

@@ -38,6 +38,7 @@ import { createTalkShortcut, type TalkShortcut } from './talk-shortcut.js'
 import { createScout, type Scout } from './scout.js'
 import { createScoutFixes, type ScoutFixes } from './scout-fix.js'
 import { folderMarkOf } from './scout-folder.js'
+import { asksScout } from './asking-scout.js'
 import { readScoutGithub, type ScoutGithubUnread } from './scout-github.js'
 import { createScoutAway, SCOUT_AWAY_FILE, type ScoutAwayRelay } from './scout-away.js'
 import { phoneScoutCards } from './phone-scout-cards.js'
@@ -57,7 +58,7 @@ import { createLocustMcpTools } from './locust-mcp-tools.js'
 import { checkAppFolder } from './app-folder.js'
 import { createLocustCliSessions } from './locust-cli-sessions.js'
 import { REMOTE_MCP_CHANGED, REMOTE_MCP_DECIDE, REMOTE_MCP_GET, REMOTE_MCP_REMOVE, REMOTE_MCP_SET } from '../shared/remote-mcp.js'
-import { createRemoteMcp, REMOTE_MCP_FILE } from './remote-mcp.js'
+import { computerLabel, createRemoteMcp, REMOTE_MCP_FILE } from './remote-mcp.js'
 import { LOCUST_MCP_CLAUDE_APP, LOCUST_MCP_CLAUDE_APP_RESTART, LOCUST_MCP_CLAUDE_APP_SET, LOCUST_MCP_GET, LOCUST_MCP_SET, LOCUST_MCP_SET_CONVERSATIONS, LOCUST_MCP_SET_EDITOR_ANSWERS, LOCUST_MCP_SET_OWN_MODE } from '../shared/locust-mcp.js'
 import { createPageServer, fromPagePreview, pageMayReach, PAGE_SCHEME } from './page-preview.js'
 import { CANCEL_SCRIPT, captureRectOf, pageFrameOf, pickInFrame } from './page-pick.js'
@@ -119,7 +120,7 @@ import { boundedApproval, createFileMissionLedger, createFileWorkroom } from '@t
 import { retireSetAsideMessages } from './set-aside-messages.js'
 import { MAC_RELEASES_API, newerMacRelease } from './mac-release.js'
 import { createMacUpdater, macSelfUpdateTarget } from './mac-self-update.js'
-import type { PublicRecoveredMission, AppChangelog, AppChangelogEntry, CodexMissionStartResponse, TeammateRoute, TurnUndoState, WorkspaceSettings } from '../shared/ipc.js'
+import type { AppQueuedRow, PublicRecoveredMission, AppChangelog, AppChangelogEntry, CodexMissionStartResponse, TeammateRoute, TurnUndoState, WorkspaceSettings } from '../shared/ipc.js'
 import type { MissionApproval, MissionLedger, MissionStarter, Workroom } from '@teammate/mission-store'
 import type { ClaudeListedModel, RuntimeDiscovery } from '@teammate/runtime-adapters'
 import { spawn } from 'node:child_process'
@@ -153,6 +154,7 @@ import { execFile } from 'node:child_process'
 import { createVoicePreviews, speakHello } from './voice-preview.js'
 import { setTimeout as delay } from 'node:timers/promises'
 import { MAX_PROMPT_LENGTH, createCodexMissionService, resumableThreadOf, runtimeThreadIdOf } from './codex-mission.js'
+import { appSessionLockSeams } from './session-lock.js'
 import { chosenLeaveOut, howTurnEnded } from './handoff.js'
 import { officeWordsSection } from './office-words.js'
 import { createRoutineCopies } from './routine-copy.js'
@@ -183,11 +185,13 @@ import { bundledNpmBinDirectory, bundledNpmPrefix, findBundledNpm } from './bund
 import { createModelCatalog } from './model-catalog.js'
 import { describeGone, diagnosticLine, shouldRoll, startupDetail } from './diagnostics.js'
 import { createGroupStore } from './group-store.js'
+import { createAppMessageQueue } from './app-message-queue.js'
 import { createQueuedMessageStore } from './queued-message-store.js'
-import { QUEUED_MESSAGES_READ_CHANNEL, QUEUED_MESSAGES_WRITE_CHANNEL } from '../shared/queued-messages.js'
+import { APP_QUEUE_READ_CHANNEL, APP_QUEUE_REMOVE_CHANNEL, MISSION_STEER_CHANNEL, MISSION_STEER_KIND_CHANNEL, QUEUED_MESSAGES_READ_CHANNEL, QUEUED_MESSAGES_WRITE_CHANNEL } from '../shared/queued-messages.js'
 import { createBriefSessions } from './brief-sessions.js'
 import { createRunEnd } from './run-end.js'
 import { createCarryOn, type CarryOn } from './carry-on.js'
+import { conversationFolder } from './conversation-folder.js'
 import { createCheckFix, type CheckFix } from './check-fix.js'
 import { parsedCheckFixTries } from '../shared/check-fix.js'
 import { CARRY_ON_CHANNEL, parsedCarryOnRoute } from '../shared/carry-on.js'
@@ -325,6 +329,7 @@ import { createRaisedApprovals } from './raised-approvals.js'
 import { createOutstandingChecks } from './outstanding-checks.js'
 import { FIRST_SCREEN_DEADLINE_MS, keepWhatWasAnswered, settleWithin, type SweepCheck } from './sweep-settle.js'
 import { createAntigravityHostProbe } from './antigravity-host.js'
+import { appleHelperPath, createAppleModelHost } from './apple-model.js'
 import { AntigravityStartError, antigravityStartRefusal, createAntigravityMissionService } from './antigravity-mission.js'
 import type { Relay, TurnRoute } from './relay.js'
 import { createKeychain } from './keychain.js'
@@ -832,6 +837,8 @@ const answeredLate = (id: string, record: RuntimeDiscovery | undefined): void =>
  * above it, while Gemini was in the log and not the table (Colin, 2026-09-14).
  * One list, or the two disagree in front of somebody.
  */
+/** Apple Intelligence's helper (main/apple-model.ts), found beside the main bundle and asked once a launch. */
+const appleModel = createAppleModelHost({ helperPath: appleHelperPath(process.platform, __dirname) })
 const antigravityCheck = (): SweepCheck => {
   const result = (async () => {
     discoveryLog.emit({
@@ -876,7 +883,7 @@ const askRuntimes = async (only?: ReadonlySet<string>): Promise<readonly Runtime
   const goingIds = new Set(going.map((check) => check.id))
   const asking: SweepCheck[] = [...going]
   const mine = new Set<string>()
-  const cliOnly = only === undefined ? undefined : new Set([...only].filter((id) => id !== 'antigravity'))
+  const cliOnly = only === undefined ? undefined : new Set([...only].filter((id) => id !== 'antigravity' && id !== 'apple'))
   const cliChecks = cliOnly !== undefined && cliOnly.size === 0
     ? []
     : discoverInstalledRuntimesEach({
@@ -956,6 +963,11 @@ const askRuntimes = async (only?: ReadonlySet<string>): Promise<readonly Runtime
   if ((only === undefined || only.has('antigravity')) && !goingIds.has('antigravity')) {
     asking.push(antigravityCheck())
     mine.add('antigravity')
+  }
+  // Apple Intelligence (0.878): its helper's probe, beside the agents found on PATH; a Mac without it has no row.
+  if ((only === undefined || only.has('apple')) && !goingIds.has('apple')) {
+    asking.push(appleModel.check())
+    mine.add('apple')
   }
   const order: readonly string[] = discoveryCache?.value.map((entry) => entry.id) ?? []
   const settled = await settleWithin(asking, {
@@ -1118,8 +1130,9 @@ const startReadiness = createStartReadiness({
     if (fresh !== undefined) discoveryLog.emit({ kind: 'reasked', ids: [runtimeId], at: Date.now() })
     return fresh
   },
-  // Not a CLI: its readiness is whether the app is open, asked by the host.
-  sweepOnly: new Set(['antigravity'])
+  // Not a CLI: its readiness is whether the app is open, asked by the host. Apple Intelligence (0.878) is its helper's
+  // probe, asked once a launch by the sweep's own check.
+  sweepOnly: new Set(['antigravity', 'apple'])
 })
 
 /**
@@ -2584,7 +2597,7 @@ if (!ownsSingleInstanceLock) {
             const ownerId = owners[request.missionId]
             const roster = ownerId === undefined ? [] : await teammates.list()
             const name = roster.find((entry) => entry.teammateId === ownerId)?.name
-            attention.approvalArrived(request, name)
+            attention.approvalArrived(request, name, await conversationAttentionTitle(request.missionId))
             phoneAlerts.approval(name, request.kind === 'question' ? 'question' : 'approval', request.approvalId)
             // A turn started in a chat app brings its card to the chat too (0.831, 0.832).
             for (const link of chatLinks) link.cardRaised(request, name)
@@ -2713,6 +2726,10 @@ if (!ownsSingleInstanceLock) {
     let scout: Scout | undefined
     // Scout's fixes (0.828, scout-fix.ts): each fix's turn is waited on as runs end.
     let scoutFixes: ScoutFixes | undefined
+    // What apps queued behind a working turn (app-message-queue.ts) goes as runs end; set once the MCP tools exist.
+    let drainAppQueue: ((missionId: string) => Promise<void>) | undefined
+    let appQueueForWindow: () => Promise<readonly AppQueuedRow[]> = async () => []
+    let appQueueRemove: (id: string) => Promise<boolean> = async () => false
     const runEnd = createRunEnd({
       memory: () => memoryReader,
       relay: () => relay,
@@ -2733,7 +2750,9 @@ if (!ownsSingleInstanceLock) {
         { label: 'scout', step: () => scout },
         { label: 'scout fixes', step: () => scoutFixes },
         // A turn started in a chat app is answered there (0.831, 0.832), after carry-on has said whether it carries on.
-        { label: 'chat apps', step: () => (chatLinks.length === 0 ? undefined : { onRunEnded: async (mission) => { for (const link of chatLinks) await link.onRunEnded(mission).catch(() => undefined) } }) }
+        { label: 'chat apps', step: () => (chatLinks.length === 0 ? undefined : { onRunEnded: async (mission) => { for (const link of chatLinks) await link.onRunEnded(mission).catch(() => undefined) } }) },
+        // Last: a message an app sent while the turn worked starts the next one only after everything above has had it.
+        { label: 'app queue', step: () => (drainAppQueue === undefined ? undefined : { onRunEnded: (mission) => drainAppQueue!(mission.missionId) }) }
       ],
       note
     })
@@ -2854,6 +2873,7 @@ if (!ownsSingleInstanceLock) {
         else if (action?.kind === 'remove') await agentAccounts.remove(action.id)
         else if (action?.kind === 'login') await agentAccounts.login(action.id)
         else if (action?.kind === 'cancel') await agentAccounts.cancel(action.id)
+        else if (action?.kind === 'for-new') await agentAccounts.useForNew(action.runtime, action.id)
         else if (action?.kind !== 'list') throw new Error('Choose an account action in Settings.')
         return await agentAccounts.state()
       } catch (cause) {
@@ -2902,7 +2922,10 @@ if (!ownsSingleInstanceLock) {
     const codexMissions = createCodexMissionService({
       references,
       organizationPolicy,
+      accountForNew: (runtime) => agentAccounts.forNew(runtime),
       workspacePath,
+      // One runtime process per runtime session across Locust's two apps (session-lock.ts).
+      sessionLocks: appSessionLockSeams(app.getPath('userData')),
       kiloHome: async (conversation) => {
         const folder = join(app.getPath('userData'), KILO_CONVERSATIONS_FOLDER, conversation)
         // mkdir names the first folder it made, and nothing when the folder was there already
@@ -3056,13 +3079,35 @@ if (!ownsSingleInstanceLock) {
       memory: memoryBriefing,
       // A2.5: a resumed session is told only what changed in its brief.
       briefSessions: createBriefSessions({ rootDirectory: app.getPath('userData') }),
+      // Apple Intelligence's own brief carries the teammate's instructions itself (0.878, codex-mission.ts).
+      teammateInstructions: async (teammateId) => (await teammates.list().catch(() => [])).find((entry) => entry.teammateId === teammateId)?.instructions,
       readablePdf: pdfReadings.prepare,
       onShared: (mission, posted) => runEnd.onShared(mission, posted),
       onRunEnded: (mission) => runEnd.onRunEnded(mission)
     })
+    // A Mac that slept or stalled has not beaten its turns' session locks: beat them now, before the other app judges
+    // them stale (session-lock.ts).
+    powerMonitor.on('resume', () => codexMissions.beatSessionLocks())
+    powerMonitor.on('unlock-screen', () => codexMissions.beatSessionLocks())
     // The approval transport. It only runs for the mode that asked for it, so
     // an experimental protocol failing cannot take the ordinary paths with it.
     let approvalWindow: BrowserWindow | undefined
+    const conversationAttentionTitle = async (missionId: string): Promise<string> => {
+      const titles = await teammates.missionTitles()
+      let record = await missionLedger.getMission(missionId)
+      let title = titles[missionId]
+      const seen = new Set<string>()
+      while (record?.metadata.continuesFrom !== undefined && seen.size < 500) {
+        const parent = record.metadata.continuesFrom.missionId
+        if (seen.has(parent)) break
+        seen.add(parent)
+        title = titles[parent] ?? title
+        const older = await missionLedger.getMission(parent)
+        if (older === undefined) break
+        record = older
+      }
+      return (title ?? record?.metadata.prompt ?? 'Conversation').replace(/\s+/g, ' ').trim().slice(0, 100)
+    }
     const attention = createAttention({
       focused: () => {
         const target = approvalWindow
@@ -4294,19 +4339,37 @@ if (!ownsSingleInstanceLock) {
           return { ok: false, message: 'Antigravity carries work on only through its command line, and it is not installed.' }
         }
         const owner = (await teammates.missionOwners().catch(() => ({} as Readonly<Record<string, string>>)))[input.followUpOf]
-        const peer = owner === undefined ? undefined : await peerContextFor(owner)
+        const standing = owner === undefined ? undefined : await peerContextFor(owner)
+        /*
+         * A CONVERSATION AN APP SENT TO A FOLDER (0.872, conversation-folder.ts) is carried on in that folder, checked
+         * again as an app's follow-up is (it may be gone), and the carried turn records it for the turns after it.
+         */
+        let folder: string | undefined
+        if (input.folder !== undefined) {
+          const checked = await checkAppFolder(input.folder, {
+            known: async () => [...(await workedInFolders()), ...(await teammateFolders())],
+            commonDir: async at => { const dir = (await gitText(ownGitArgs(['rev-parse', '--path-format=absolute', '--git-common-dir']), at)).trim(); return dir.length > 0 ? dir : undefined }
+          })
+          if ('refused' in checked) return { ok: false, message: `This conversation worked in ${input.folder}: ${checked.refused}` }
+          if (standing === undefined) return { ok: false, message: `Locust could not set this teammate up in ${input.folder}.` }
+          folder = checked.path
+        }
+        const peer = folder === undefined || standing === undefined
+          ? standing
+          : { ...standing, cwd: folder, repositoryRoot: undefined, worktreeRefused: undefined } as MissionPeerContext
+        const starter = { kind: 'carry-on' as const, from: input.from, ...(folder === undefined ? {} : { folder }) }
         const wasHub = owner !== undefined && (await teammates.list().catch(() => [])).find((entry) => entry.teammateId === owner)?.hubMissionId === input.followUpOf
         const response = await codexMissions.start(
           input.prompt,
           input.runtime,
           input.mode,
-          input.model === undefined ? {} : { model: input.model },
+          { ...(input.model === undefined ? {} : { model: input.model }), ...(input.account === undefined ? {} : { account: input.account }) },
           sendToWindow,
           undefined,
           peer,
           input.followUpOf,
           undefined,
-          { kind: 'carry-on', from: input.from }
+          starter
         )
         if (!response.ok) return { ok: false, message: response.error.message }
         await assignOwner(owner, response.data.missionId)
@@ -4318,10 +4381,11 @@ if (!ownsSingleInstanceLock) {
           ...(owner === undefined ? {} : { teammateId: owner }),
           prompt: input.prompt,
           data: response.data,
-          startedBy: { kind: 'carry-on', from: input.from },
+          startedBy: starter,
           ...(wasHub ? { hubMissionId: response.data.missionId } : {})
         })
-        return { ok: true, missionId: response.data.missionId }
+        const recorded = await missionLedger.getMission(response.data.missionId).catch(() => undefined)
+        return { ok: true, missionId: response.data.missionId, folder: recorded?.metadata.command?.cwd ?? folder ?? peer?.cwd ?? workspacePath }
       }
     })
     ipcMain.handle(CARRY_ON_CHANNEL, async (event, missionId: unknown, route: unknown) => {
@@ -4550,10 +4614,11 @@ if (!ownsSingleInstanceLock) {
     // A run that ended waiting for the person -- a question card, an account
     // limit -- is said to the desk the way an approval is (parity row 62).
     attentionReader = createAttentionReader({
+      conversationTitle: conversationAttentionTitle,
       ledger: missionLedger,
       teammates,
       attention: {
-        decisionAsked: (name, question) => { phoneAlerts.approval(name, 'question'); return attention.decisionAsked(name, question) },
+        decisionAsked: (name, question, missionId, title) => { phoneAlerts.approval(name, 'question'); return attention.decisionAsked(name, question, missionId, title) },
         limitHit: (name, runtime, message) => {
           phoneAlerts.limit(name, isMissionRuntime(runtime) ? runtimeDisplayName(runtime) : runtime)
           return attention.limitHit(name, isMissionRuntime(runtime) ? runtimeDisplayName(runtime) : runtime, message)
@@ -4992,12 +5057,12 @@ if (!ownsSingleInstanceLock) {
       return { ...rest, checkCommands: commands, checkFixes: fixes }
     }
     ipcMain.handle(WORKSPACE_SETTINGS_READ_CHANNEL, async (event) => {
-      if (!fromOwnWindow(event)) return { swarm: false, relay: true, relayHopCap: DEFAULT_RELAY_HOP_CAP, memoryMode: DEFAULT_MEMORY_MODE, autoMode: false, askConnectors: false, keepATodoList: false, layout: 'auto', tube: 'full', replySize: 'standard' } as const
+      if (!fromOwnWindow(event)) return { relay: true, relayHopCap: DEFAULT_RELAY_HOP_CAP, memoryMode: DEFAULT_MEMORY_MODE, autoMode: false, askConnectors: false, keepATodoList: false, layout: 'auto', tube: 'full', replySize: 'standard', codeFont: 'geist' } as const
       try {
         return forThisFolder(await teammates.readSettings())
       } catch {
-        // An unreadable switch reads as its default: swarm off, replies on.
-        return { swarm: false, relay: true, relayHopCap: DEFAULT_RELAY_HOP_CAP, memoryMode: DEFAULT_MEMORY_MODE, autoMode: false, askConnectors: false, keepATodoList: false, layout: 'auto', tube: 'full', replySize: 'standard' } as const
+        // An unreadable switch reads as its default: replies on.
+        return { relay: true, relayHopCap: DEFAULT_RELAY_HOP_CAP, memoryMode: DEFAULT_MEMORY_MODE, autoMode: false, askConnectors: false, keepATodoList: false, layout: 'auto', tube: 'full', replySize: 'standard', codeFont: 'geist' } as const
       }
     })
 
@@ -7232,7 +7297,7 @@ if (!ownsSingleInstanceLock) {
     })
 
     ipcMain.handle(WORKSPACE_SETTINGS_WRITE_CHANNEL, async (event, settings: unknown) => {
-      if (!fromOwnWindow(event)) return { swarm: false, relay: true, relayHopCap: DEFAULT_RELAY_HOP_CAP, memoryMode: DEFAULT_MEMORY_MODE, autoMode: false, askConnectors: false, keepATodoList: false, layout: 'auto', tube: 'full', replySize: 'standard' } as const
+      if (!fromOwnWindow(event)) return { relay: true, relayHopCap: DEFAULT_RELAY_HOP_CAP, memoryMode: DEFAULT_MEMORY_MODE, autoMode: false, askConnectors: false, keepATodoList: false, layout: 'auto', tube: 'full', replySize: 'standard', codeFont: 'geist' } as const
       try {
         return forThisFolder(await teammates.writeSettings(await withThisFolder(settings)))
       } catch {
@@ -7252,7 +7317,6 @@ if (!ownsSingleInstanceLock) {
          * there is nothing else to say.
          */
         return await teammates.readSettings().catch(() => ({
-          swarm: false,
           relay: true,
           relayHopCap: DEFAULT_RELAY_HOP_CAP,
           memoryMode: DEFAULT_MEMORY_MODE,
@@ -7265,7 +7329,7 @@ if (!ownsSingleInstanceLock) {
     })
 
     // The settings that grant nothing (0.849), from a browser or the window: only these keys of a change are kept,
-    // merged into the settings on disk, so a change that names Auto, reach, swarm or relay changes none of them.
+    // merged into the settings on disk, so a change that names Auto, reach or relay changes none of them.
     ipcMain.handle(WORKSPACE_SETTINGS_CHANGE_CHANNEL, async (event, change: unknown) => {
       if (!fromOwnWindow(event)) throw new Error('Not from Locust’s own window.')
       // writeSettings lays it over what is stored inside its own lock, so a write landing meanwhile is kept (0.850).
@@ -7559,6 +7623,24 @@ if (!ownsSingleInstanceLock) {
       catch { return { ok: false, message: 'This queue change was not saved. Your queued messages are still here; try again.' } }
     })
 
+    // A2.10 for people (mid-turn.ts): the chat box's message, given to the running turn without stopping it.
+    ipcMain.handle(MISSION_STEER_CHANNEL, async (event, input: unknown) => {
+      if (!fromOwnWindow(event) || typeof input !== 'object' || input === null) return 'refused'
+      const { missionId, text, messageId } = input as Record<string, unknown>
+      if (typeof missionId !== 'string' || typeof text !== 'string' || typeof messageId !== 'string'
+        || text.trim().length === 0 || text.length > 8_000 || messageId.length === 0 || messageId.length > 200) return 'refused'
+      return codexMissions.steerMessage(missionId, { text, from: { kind: 'person' }, messageId }).catch(() => 'refused' as const)
+    })
+    ipcMain.handle(MISSION_STEER_KIND_CHANNEL, (event, missionId: unknown) =>
+      fromOwnWindow(event) && typeof missionId === 'string' ? codexMissions.steerKindOf(missionId) ?? null : null)
+    ipcMain.handle(APP_QUEUE_READ_CHANNEL, async (event) => (fromOwnWindow(event) ? await appQueueForWindow().catch(() => []) : []))
+    ipcMain.handle(APP_QUEUE_REMOVE_CHANNEL, async (event, id: unknown) => {
+      if (!fromOwnWindow(event) || typeof id !== 'string') return false
+      const removed = await appQueueRemove(id).catch(() => false)
+      if (removed) sendToWindow({ kind: 'app-queue', rows: await appQueueForWindow().catch(() => []) })
+      return removed
+    })
+
     ipcMain.handle(GROUP_CREATE_CHANNEL, async (event, name: unknown) => {
       if (!fromOwnWindow(event)) return groupRejected('The group could not be created.')
       try {
@@ -7836,6 +7918,8 @@ if (!ownsSingleInstanceLock) {
           ok: false,
           name: teammate.name,
           message: response.error.message,
+          // SESSION_HELD (the other app runs this session, session-lock.ts) is NOT retryable on purpose: a retry
+          // would continue from this app's older tip of the conversation, so the post is recorded as refused.
           retryable: response.error.code === 'RUN_ALREADY_ACTIVE',
           // Every slot taken, as against this teammate being mid-run.
           pool: response.error.code === 'RUN_ALREADY_ACTIVE' && response.error.busy === 'pool'
@@ -10024,7 +10108,8 @@ if (!ownsSingleInstanceLock) {
       // wrote it down, which is what a live drive found and the unit tests
       // could not.
       // A question to Scout (0.828): always in Ask, which is what holds a sealed turn on every runtime but OpenCode.
-      const askingScout = typeof payload.teammateId === 'string' && payload.teammateId === await scout?.teammateId().catch(() => undefined)
+      // Not an app's own work sent through the MCP door (0.872, asking-scout.ts): that runs as any teammate's turn.
+      const askingScout = asksScout(payload.teammateId, await scout?.teammateId().catch(() => undefined), startedBy)
       const mode = askingScout ? 'ask' : parsedMissionMode(payload.mode)
       /*
        * Validated BEFORE the peer context is built, because building it has
@@ -10048,6 +10133,10 @@ if (!ownsSingleInstanceLock) {
        * the turn as `startedBy.folder`. The turn stands there in place of the teammate's own folder or worktree.
        */
       const appFolder = startedBy?.kind === 'mcp' ? startedBy.folder : undefined
+      // Never run somewhere else while the door says the turn ran in the folder it named (0.872).
+      if (appFolder !== undefined && standing === undefined) {
+        return { ok: false, error: { code: 'RUNTIME_START_FAILED', message: `Locust could not set this teammate up in ${appFolder}.` } } as const
+      }
       const peer = appFolder === undefined || standing === undefined
         ? standing
         : { ...standing, cwd: appFolder, repositoryRoot: undefined, worktreeRefused: undefined } as MissionPeerContext
@@ -10342,7 +10431,15 @@ if (!ownsSingleInstanceLock) {
       }
       return newest
     }
+    const appQueue = createAppMessageQueue(app.getPath('userData'))
+    // Each row with the conversation's newest turn, which is what the window has on screen.
+    appQueueForWindow = async () => Promise.all((await appQueue.list()).map(async (row) => ({ ...row, turnId: await newestTurnOf(missionLedger, row.conversationId).catch(() => row.conversationId) })))
     const mcpTools = createLocustMcpTools({
+      // A2.10 for apps (mid-turn.ts): a message while it works is given to the running turn, or waits for its end.
+      steer: (missionId, message) => codexMissions.steerMessage(missionId, message),
+      noteQueued: (missionId, message) => codexMissions.noteQueued(missionId, message),
+      appQueue,
+      queueChanged: () => void appQueueForWindow().then((rows) => sendToWindow({ kind: 'app-queue', rows })).catch(() => undefined),
       teammates: listTeammates,
       busy: id => codexMissions.runIdOwnedBy(id) !== undefined || antigravityMissions.runIdOwnedBy(id) !== undefined,
       start: async (request, origin) => {
@@ -10373,15 +10470,39 @@ if (!ownsSingleInstanceLock) {
       routineLastStep: id => routineLastStep.get(id),
       // A model and effort another app asks for, checked against the window's own list (0.842).
       models: async () => { const read = await readModelCatalog(); return read.ok ? read.data.models : [] },
-      // Where every turn works, by the folder's name alone: never the path above it (0.842).
-      folder: () => (workspaceChosen ? basename(workspacePath) : undefined),
+      // Full paths are part of the MCP receipt; a turn's command records where it actually stood.
+      folder: () => (workspaceChosen ? workspacePath : undefined),
+      turnFolder: async id => {
+        const turn = await missionLedger.getMission(id).catch(() => undefined)
+        return turn === undefined ? undefined : turn.metadata.command?.cwd ?? conversationFolder(turn.metadata.startedBy) ?? workableFolderOf(turn.metadata.workspaceId)
+      },
+      followUpRoute: id => routeOfTurnOrRecord(id, 'ask'),
       // The window's own Stop, for a turn an app started (0.842).
       cancel: runId => codexMissions.cancel(runId).ok || antigravityMissions.cancel(runId),
       // The person's own conversations too, only while their switch is on (0.842).
       seeAll: () => mcpHost.conversations(),
       conversations: () => appConversations(),
-      carryOn: (missionId, route) => carryOn?.carry(missionId, route) ?? Promise.resolve({ ok: false, message: 'Locust is still starting.' })
+      carryOn: (missionId, route, also) => carryOn?.carry(missionId, route, also) ?? Promise.resolve({ ok: false, message: 'Locust is still starting.' }),
+      // The window's own usage readings (0.882), the ones its usage row shows.
+      usage: async () => {
+        const history = await readMissionHistory(missionLedger, undefined, workspacePath, undefined, join(app.getPath('userData'), 'usage-readings.json'))
+        if (!history.ok) throw new Error(history.error.message)
+        return { windows: history.data.usageWindows, atLimit: history.data.limitedRuntimes }
+      },
+      // A teammate's model from an app (0.882): the window's own policy check and route store.
+      saveModel: async (teammateId, route) => {
+        const managed = policyTurnRefusal(organizationPolicy, route)
+        if (managed !== undefined) return managed
+        try {
+          await teammates.rememberRoute(teammateId, route)
+          return undefined
+        } catch {
+          return 'Locust could not save that model for the teammate.'
+        }
+      }
     })
+    drainAppQueue = (missionId) => mcpTools.drain(missionId)
+    appQueueRemove = (id) => appQueue.remove(id)
     const cliSessions = createLocustCliSessions({
       teammates: async () => {
         const list = await listTeammates()
@@ -10509,13 +10630,25 @@ if (!ownsSingleInstanceLock) {
       phoneSending.add(newest)
       try {
         const owner = (await teammates.missionOwners().catch(() => ({} as Readonly<Record<string, string>>)))[newest]
-        if (owner === undefined) return { ok: false, message: 'This conversation no longer has a teammate in Locust. Nothing was sent.', why: 'gone' }
-        const list = await listTeammates()
-        const mode = (list.ok ? list.data.teammates.find((mate) => mate.teammateId === owner)?.route?.mode : undefined) ?? 'ask'
-        const response = await startMission({ prompt: text, teammateId: owner, followUpOf: newest, mode, keepSavedRoute: true } as CodexMissionStartRequest, sendToWindow)
+        /*
+         * NO TEAMMATE, STILL YOURS (0.878). A conversation started without a teammate, or whose teammate was removed,
+         * was refused here; the phone is the person, so it goes on as the window would go on with it: the turn's own
+         * agent, model and mode.
+         */
+        let request: CodexMissionStartRequest
+        if (owner === undefined) {
+          const route = await routeOfTurnOrRecord(newest, 'ask')
+          if (route === undefined) return { ok: false, message: 'This conversation could not be read in Locust. Continue it on the computer. Nothing was sent.', why: 'gone' }
+          request = { prompt: text, followUpOf: newest, ...route, keepSavedRoute: true } as CodexMissionStartRequest
+        } else {
+          const list = await listTeammates()
+          const mode = (list.ok ? list.data.teammates.find((mate) => mate.teammateId === owner)?.route?.mode : undefined) ?? 'ask'
+          request = { prompt: text, teammateId: owner, followUpOf: newest, mode, keepSavedRoute: true } as CodexMissionStartRequest
+        }
+        const response = await startMission(request, sendToWindow)
         if (!response.ok) return { ok: false, message: response.error.message, why: 'failed' }
         rememberSentByPerson(response.data.missionId)
-        sendToWindow({ kind: 'mission-started', runId: response.data.runId, missionId: response.data.missionId, teammateId: owner, prompt: text, data: response.data })
+        sendToWindow({ kind: 'mission-started', runId: response.data.runId, missionId: response.data.missionId, ...(owner === undefined ? {} : { teammateId: owner }), prompt: text, data: response.data })
         return { ok: true }
       } finally {
         phoneSending.delete(newest)
@@ -10607,6 +10740,8 @@ if (!ownsSingleInstanceLock) {
       call: (name, args) => mcpTools(name, args),
       address: () => phoneAnywhere.mcpAddress(),
       open: (on) => phoneAnywhere.mcpOpen(on),
+      share: (keys) => phoneAnywhere.mcpKeys(keys),
+      computer: () => computerLabel(hostname(), process.platform),
       refusal: () => policyFeatureRefusal(organizationPolicy, 'otherApps') ?? policyFeatureRefusal(organizationPolicy, 'phone'),
       changed: (state) => { if (approvalWindow !== undefined && !approvalWindow.isDestroyed() && !approvalWindow.webContents.isDestroyed()) approvalWindow.webContents.send(REMOTE_MCP_CHANGED, state) },
       asked: (name) => { attention.connectAsked(name) },
@@ -11100,18 +11235,24 @@ if (!ownsSingleInstanceLock) {
       awayCountsShown = null
       markAttention()
     })
+    let attentionMissionId: string | undefined
+    const openAttention = (): void => {
+      if (attentionMissionId !== undefined && approvalWindow && !approvalWindow.isDestroyed()) approvalWindow.webContents.send(ATTENTION_OPEN_MISSION_CHANNEL, attentionMissionId)
+    }
     let needsYouShown = 0
     const attentionDotImage = nativeImage.createFromBitmap(attentionDot(16), { width: 16, height: 16 })
-    ipcMain.on(NEEDS_YOU_COUNT_CHANNEL, (event, raw: unknown) => {
+    ipcMain.on(NEEDS_YOU_COUNT_CHANNEL, (event, raw: unknown, missionId: unknown) => {
       const window = windowFromValidSender(event)
       const count = needsYouCountFrom(raw)
       if (!window || count === undefined) return
       const said = taskbarAttention(needsYouShown, count, window.isFocused() && !window.isMinimized())
       needsYouShown = count
+      attentionMissionId = count > 0 && typeof missionId === 'string' && missionId.length > 0 && missionId.length <= 200 ? missionId : undefined
+      if (process.platform === 'darwin') app.dock?.setBadge(count > 0 ? String(count) : '')
       window.setOverlayIcon(said.overlay === 'dot' ? attentionDotImage : null, said.overlay === 'dot' ? said.description : '')
       if (said.flash) {
         window.flashFrame(true)
-        window.once('focus', () => window.flashFrame(false))
+        window.once('focus', () => { window.flashFrame(false); openAttention() })
       }
     })
     // 0.379: a long run the person started finished (the renderer decides
@@ -11364,6 +11505,7 @@ if (!ownsSingleInstanceLock) {
     }
 
     app.on('activate', () => {
+      openAttention()
       // The Dock icon brings back a window kept working in the background
       // (macOS): it is hidden, not gone, so "no windows" was never true of it.
       const hidden = BrowserWindow.getAllWindows().find((one) => !one.isDestroyed() && !one.isVisible())

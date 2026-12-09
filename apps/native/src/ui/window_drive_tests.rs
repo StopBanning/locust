@@ -1458,6 +1458,7 @@ fn a_failing_check_shows_its_card_and_sends_back_to_fix() {
     assert!(msg_text.contains("passed after fix 1."), "{msg_text}");
 }
 
+// case: apps/desktop/src/renderer/src/App.tsx:10805–10810 — Ask consumes the notice; Open does not, and a later notice can be dismissed.
 #[test]
 fn a_branch_pull_request_shows_its_chip_watches_and_shows_the_news_banner() {
     use locust_core::folder_commit::{FolderCommits, Network};
@@ -1480,10 +1481,10 @@ fn a_branch_pull_request_shows_its_chip_watches_and_shows_the_news_banner() {
                 && args.get(1).map(String::as_str) == Some("view")
             {
                 let call = self.0.fetch_add(1, Ordering::SeqCst);
-                let check = if call == 0 {
-                    json!({ "__typename": "CheckRun", "conclusion": "", "status": "IN_PROGRESS", "name": "CI" })
-                } else {
-                    json!({ "__typename": "CheckRun", "conclusion": "FAILURE", "status": "COMPLETED", "name": "CI" })
+                let check = match call {
+                    0 => json!({ "__typename": "CheckRun", "conclusion": "", "status": "IN_PROGRESS", "name": "CI" }),
+                    1 => json!({ "__typename": "CheckRun", "conclusion": "FAILURE", "status": "COMPLETED", "name": "CI" }),
+                    _ => json!({ "__typename": "CheckRun", "conclusion": "SUCCESS", "status": "COMPLETED", "name": "CI" }),
                 };
                 return Ok(json!({
                     "isDraft": false,
@@ -1559,18 +1560,32 @@ fn a_branch_pull_request_shows_its_chip_watches_and_shows_the_news_banner() {
     );
     assert!(banner_words.contains("Ask Codec to fix it"), "{banner_words}");
 
-    click(&mut rt, "pr-news-ask");
-    assert_eq!(
-        rt.state.draft.text,
-        "Pull request #17 (https://github.com/someone/pebble/pull/17): 1 of 1 checks did not pass. Look at what is wrong, fix it on this branch, and push the fix."
-    );
-
     click(&mut rt, "pr-news-open");
     assert_eq!(
         rt.state.pr.opened_urls,
         vec!["https://github.com/someone/pebble/pull/17"]
     );
 
+    assert!(rt.find("pr-news-banner").is_some(), "Open does not consume the notice");
+
+    click(&mut rt, "pr-news-ask");
+    assert_eq!(
+        rt.state.draft.text,
+        "Pull request #17 (https://github.com/someone/pebble/pull/17): 1 of 1 checks did not pass. Look at what is wrong, fix it on this branch, and push the fix."
+    );
+
+    assert!(rt.find("pr-news-banner").is_none(), "Ask consumes the notice after filling the draft");
+    assert!(rt.find("pr-news-open").is_none());
+    assert!(rt.find("pr-news-dismiss").is_none());
+
+    // Dismiss still has to be exercised, on a later actual watch result rather than the consumed notice.
+    rt.update(|s, _| crate::pull_request_chip::watch_look_now(s));
+    pump(&mut rt, "the later passing-check notice", |s| s.pr.news.is_some());
+    settle(&mut rt);
+    assert!(
+        text_in(&rt, "pr-news-banner").join(" ").contains("Pull request #17: Its check passed."),
+        "Dismiss belongs to the later notice"
+    );
     click(&mut rt, "pr-news-dismiss");
     assert!(rt.find("pr-news-banner").is_none());
 }
@@ -2909,7 +2924,8 @@ fn a_teammates_setup_opens_from_its_card() {
     settle(&mut rt);
 
     let setup = text_in(&rt, "setup-card").join(" ");
-    assert!(setup.contains("Claude Code / haiku"), "{setup}");
+    // App.tsx:11617–11620 names the saved route and its mode; a-claude-route-names-its-version.test.tsx:57 pins Haiku 5.5.
+    assert!(setup.contains("Claude Code / Haiku 5.5 · Edit"), "{setup}");
     assert!(setup.contains("Every turn"), "{setup}");
     assert!(setup.contains("1 line, read by Claude Code itself"), "{setup}");
     assert!(setup.contains("1 skill in .claude/skills"), "{setup}");

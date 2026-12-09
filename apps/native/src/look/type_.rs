@@ -406,6 +406,8 @@ pub const SCOUT_INVITE_ROUTE_PX: f32 = 11.5;
 pub const SCOUT_INVITE_TITLE_PX: f32 = 16.0;
 /// Scout model note.
 pub const SCOUT_MODEL_NOTE_PX: f32 = 12.5;
+/// Keep the existing Scout receipt size and default leading (ScoutCards.tsx:190–198).
+pub const SCOUT_MODEL_NOTE: TextStyle = TextStyle::new(SCOUT_MODEL_NOTE_PX, 400.0);
 /// Scout post error.
 pub const SCOUT_POST_ERROR_PX: f32 = 12.0;
 /// Scout post receipt.

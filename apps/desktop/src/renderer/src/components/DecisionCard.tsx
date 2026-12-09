@@ -25,7 +25,8 @@ export function DecisionCard({
   teammateName,
   standing,
   onChoose,
-  busy
+  busy,
+  refusal
 }: {
   readonly request: DecisionRequest
   /** Whose question it is. Undefined when the mission has no teammate. */
@@ -38,6 +39,11 @@ export function DecisionCard({
   readonly standing: string
   readonly onChoose: (option: DecisionOption) => void
   readonly busy: boolean
+  /**
+   * Why the last choice was not sent (2 Dec 2026): the other Locust app was running this conversation, so nothing
+   * started. Said on the card that was pressed, as ResumeCard says "Not resumed:", and the card stays to press again.
+   */
+  readonly refusal?: string
 }): ReactElement {
   // With no teammate there is nobody to name (0.780): "The runtime needs a decision" was the first card a new person
   // met, on their first conversation, in a word the rest of the app stopped using on 2026-10-01.
@@ -134,6 +140,11 @@ export function DecisionCard({
       <div className="lc-decision__foot lc-mono">
         Or reply below — you are not limited to these
       </div>
+      {refusal !== undefined && (
+        <p className="lc-resume__refusal" role="alert">
+          {refusal}
+        </p>
+      )}
     </div>
   )
 }

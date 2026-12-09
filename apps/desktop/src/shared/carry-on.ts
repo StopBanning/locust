@@ -2,6 +2,7 @@ import type { MissionRuntimeId } from '@teammate/runtime-adapters'
 
 import type { MissionMode } from './ipc.js'
 import { isMissionRuntime, runtimeDisplayName } from './runtimes.js'
+import { isAccountId } from './agent-accounts.js'
 
 /**
  * WHEN A PLAN RUNS OUT (0.774).
@@ -31,10 +32,12 @@ export interface PlanRunsOut {
 export interface CarryOnRoute {
   readonly runtime: MissionRuntimeId
   readonly model?: string
+  /** Another signed-in account of the SAME agent (0.876): the plan that ran out was one account's, not the agent's. */
+  readonly account?: string
 }
 
 export type CarryOnResponse =
-  | { readonly ok: true; readonly missionId: string }
+  | { readonly ok: true; readonly missionId: string; /** The folder an app named for the conversation, worked in again (0.872). */ readonly folder?: string }
   | { readonly ok: false; readonly message: string }
 
 /**
@@ -77,7 +80,7 @@ const PROVIDER_TROUBLE_PATTERNS = [
   /\bconnection (?:refused|reset|error|timed out)\b/i
 ] as const
 
-export type CarryOnReason = 'plan' | 'provider'
+export type CarryOnReason = 'plan' | 'provider' | 'process'
 
 /** The last line the runtime wrote to stderr, which is where a CLI that died on the network says so. */
 function lastLine(text: unknown): string {
@@ -104,10 +107,16 @@ export function providerFailedFirst(events: readonly { readonly type: string; re
   return said.some((text) => PROVIDER_TROUBLE_PATTERNS.some((pattern) => pattern.test(text)))
 }
 
-/** Why a stopped turn can be carried on to another agent, if it can: its plan ran out, or its provider failed first. */
+/** One carry-on decision for the window and door: plan, provider before tools, or a crashed process/protocol. */
 export function carryOnReason(events: readonly { readonly type: string; readonly payload?: unknown }[]): CarryOnReason | undefined {
+  const terminal = events.findLast(event => event.type === 'run.failed' || event.type === 'run.completed' || event.type === 'run.cancelled')
+  const payload = terminal?.payload as { kind?: string; message?: string } | undefined
+  // Some adapters describe a host permission refusal as process-failed. That is not a crashed process.
+  const refused = payload?.kind === 'safety-blocked' || /(?:refusal|refused to|request (?:was )?refused|safety|not allow|does not allow|denied|outside the folder)/i.test(payload?.message ?? '')
+  if (terminal?.type === 'run.completed' || terminal?.type === 'run.cancelled' || refused) return undefined
   if (planRanOut(events)) return 'plan'
-  return providerFailedFirst(events) ? 'provider' : undefined
+  if (providerFailedFirst(events)) return 'provider'
+  return terminal?.type === 'run.failed' && (payload?.kind === 'process-failed' || payload?.kind === 'protocol-mismatch') ? 'process' : undefined
 }
 
 /** Only a known agent that can run a turn; anything else is no choice at all. */
@@ -120,11 +129,12 @@ export function parsedPlanRunsOut(value: unknown): PlanRunsOut | undefined {
 
 export function parsedCarryOnRoute(value: unknown): CarryOnRoute | undefined {
   if (typeof value !== 'object' || value === null) return undefined
-  const { runtime, model } = value as Record<string, unknown>
+  const { runtime, model, account } = value as Record<string, unknown>
   // Gemini is planned: no turn can run on it.
   if (!isMissionRuntime(runtime) || runtime === 'gemini') return undefined
+  if (account !== undefined && !isAccountId(account)) return undefined
   const named = typeof model === 'string' && model.length > 0 && model.length <= 200 && model !== 'account-default' ? model : undefined
-  return { runtime, ...(named === undefined ? {} : { model: named }) }
+  return { runtime, ...(named === undefined ? {} : { model: named }), ...(account === undefined ? {} : { account }) }
 }
 
 /**
@@ -133,15 +143,21 @@ export function parsedCarryOnRoute(value: unknown): CarryOnRoute | undefined {
  */
 export const CARRY_ON_ORDER: readonly MissionRuntimeId[] = ['claude', 'codex', 'cursor', 'copilot', 'antigravity', 'muse', 'opencode']
 
-/** The agent the stopped run's card offers: the person's pick when it can run, else the first in `CARRY_ON_ORDER` that can. */
+/**
+ * The agent the stopped run's card offers: the person's pick when it can run; else another signed-in account of the same
+ * agent whose plan has not run out (0.876: Colin's Max account sat signed in while the card offered Codex CLI); else the
+ * first in `CARRY_ON_ORDER` that can.
+ */
 export function carryOnOffer(
   from: MissionRuntimeId,
   chosen: PlanRunsOut | undefined,
-  ready: ReadonlySet<MissionRuntimeId>
+  ready: ReadonlySet<MissionRuntimeId>,
+  otherAccount?: string
 ): CarryOnRoute | undefined {
   if (chosen !== undefined && chosen.runtime !== from && ready.has(chosen.runtime)) {
     return { runtime: chosen.runtime, ...(chosen.model === undefined ? {} : { model: chosen.model }) }
   }
+  if (otherAccount !== undefined) return { runtime: from, account: otherAccount }
   const runtime = CARRY_ON_ORDER.find((candidate) => candidate !== from && ready.has(candidate))
   return runtime === undefined ? undefined : { runtime }
 }
@@ -158,7 +174,23 @@ export function carryOnRefusal(mode: MissionMode, to: MissionRuntimeId): string 
 }
 
 /** The carried-on turn's instruction, under the summary of what was done. Locust's words, never shown as the person's. */
+/**
+ * A TURN CUT OFF WHEN LOCUST CLOSED (0.882): it started, recorded no ending, and nothing runs it now. Found 22 Nov: Locust
+ * quit at 00:14 with five turns working, and each read "interrupted" with nothing an app could do but send it again.
+ * The caller says the turn is not running: a live turn looks the same in the record.
+ */
+export function cutOffMidTurn(mission: { readonly phase: string; readonly events: readonly { readonly type: string }[] }): boolean {
+  return mission.phase === 'interrupted' && mission.events.some((event) => event.type === 'run.started')
+    && !mission.events.some((event) => event.type === 'run.completed' || event.type === 'run.failed' || event.type === 'run.cancelled')
+}
+
+/** What a turn carried on after Locust closed under it is told: the process-failed words, for the same reason. */
+export function cutOffPrompt(from: MissionRuntimeId): string {
+  return `${runtimeDisplayName(from)} stopped when Locust closed while it was working. Carry on from the recorded work. Reconcile any action without a confirmed result using receipts and idempotency keys before proceeding; never retry an irreversible action with an uncertain result.`
+}
+
 export function carryOnPrompt(from: MissionRuntimeId, reason: CarryOnReason = 'plan'): string {
+  if (reason === 'process') return `${runtimeDisplayName(from)} stopped because its process failed. Carry on from the recorded work. Reconcile any action without a confirmed result using receipts and idempotency keys before proceeding; never retry an irreversible action with an uncertain result.`
   if (reason === 'provider') {
     return `${runtimeDisplayName(from)} stopped on an error from its provider before it did anything. Do the task from the start, the way the task asks.`
   }

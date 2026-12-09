@@ -82,7 +82,8 @@ fn refuses_a_runtime_discovery_did_not_find_rather_than_guessing_a_path() {
         opened.push(path.to_owned());
         Ok(())
     });
-    assert_eq!(said, Err("Locust could not find this agent on the machine. Install it first, then sign in.".to_owned()));
+    // runtime-sign-in.ts:73–76 and SignInButton.tsx:70 join the host's two exact sentences.
+    assert_eq!(said, Err("Locust could not find this runtime on the machine. Install it first, then sign in.".to_owned()));
     assert!(opened.is_empty(), "nothing is opened without the path discovery found");
     // Found: the window opens against that very path.
     let mut at = None;
@@ -206,4 +207,95 @@ fn only_a_ready_or_active_row_signs_in_again() {
         assert!(rt.find(&format!("agents-sign-in-again-{id}")).is_none(), "{id}: {all}");
     }
     assert!(rt.find("agents-sign-in-again-claude").is_some());
+}
+
+fn sign_in_node(rt: &rune::Runtime<State>, key: &str) -> rune::ElementInfo {
+    rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("missing {key}"))
+}
+
+// case: SignInButton.tsx:102–112 — the short action names the button; the host command and explanation are its title.
+#[test]
+fn agent_sign_in_buttons_keep_only_the_short_name_and_say_the_exact_command_on_hover() {
+    let rt = window(vec![
+        agent("claude", "Claude Code", Auth::Unauthenticated, Probe::AuthRequired),
+        agent("codex", "Codex CLI", Auth::Authenticated, Probe::Ready),
+    ]);
+    let first = sign_in_node(&rt, "agents-sign-in-claude");
+    assert_eq!((first.role, first.label.as_deref(), first.help.as_deref()), (
+        "button", Some("Sign in"), Some("Opens a window that runs: claude"),
+    ));
+    let again = sign_in_node(&rt, "agents-sign-in-again-codex");
+    assert_eq!((again.role, again.label.as_deref(), again.help.as_deref()), (
+        "button", Some("Sign in again"),
+        Some("Opens a window that runs: codex login. Sign in there as this account or another; the agent uses whichever signed in last."),
+    ));
+}
+
+// case: SignInButton.tsx:56–74,102–112 — only the active row disables, then refusal uses the command in place.
+#[test]
+fn a_real_sign_in_press_disables_only_its_row_until_the_failure_receipt_lands() {
+    use std::{sync::{Arc, Mutex, mpsc}, time::Duration};
+    const WHY: &str = "The sign-in window could not be opened. Run the command shown in a terminal.";
+    let mut rt = window(vec![
+        agent("claude", "Claude Code", Auth::Unauthenticated, Probe::AuthRequired),
+        agent("codex", "Codex CLI", Auth::Unauthenticated, Probe::AuthRequired),
+    ]);
+    let (started, request) = mpsc::channel();
+    let (answer, release) = mpsc::channel();
+    let release = Arc::new(Mutex::new(release));
+    let (wake, woke) = mpsc::channel();
+    rt.update(|s, _| {
+        s.settings_panel.agents_job.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+        s.agents_install.sign_in_fixture = Some(Arc::new(move |program, args| {
+            started.send((program.to_owned(), args.to_vec())).unwrap();
+            release.lock().unwrap().recv_timeout(Duration::from_secs(10)).unwrap()
+        }));
+    });
+    settle(&mut rt);
+    press(&mut rt, "agents-sign-in-claude");
+    assert_eq!(request.recv_timeout(Duration::from_secs(10)).expect("the mounted Sign in opens its worker"), ("claude".to_owned(), vec![]));
+    let tree = rt.accessibility_tree();
+    let find = |key| tree.nodes.iter().find(|(_, node)| node.author_id() == Some(key)).unwrap().1.is_disabled();
+    assert!(find("agents-sign-in-claude"), "the in-flight runtime's own button is disabled");
+    assert!(!find("agents-sign-in-codex"), "a different runtime's own button is still ready");
+    assert_eq!(sign_in_node(&rt, "agents-sign-in-claude").label.as_deref(), Some("Sign in"));
+    press(&mut rt, "agents-sign-in-claude");
+    assert!(request.try_recv().is_err(), "a disabled press does not start its terminal again");
+
+    answer.send(Err(WHY.into())).unwrap();
+    woke.recv_timeout(Duration::from_secs(10)).expect("the worker wakes the window");
+    assert!(rt.update_if(|s, _| poll(s)), "the live agent poll applies the result");
+    settle(&mut rt);
+    assert!(rt.find("agents-sign-in-claude").is_none());
+    let refusal = sign_in_node(&rt, "agents-sign-in-failed-claude");
+    assert_eq!((refusal.text.as_deref(), refusal.help.as_deref()), (Some("run claude"), Some(WHY)));
+    assert!(refusal.path.contains("/agents-row-claude/"), "the failed command stays in its own runtime row");
+    assert!(rt.state.agents_sign_in_said.is_none(), "a global note is not the row's refusal");
+    assert!(rt.find("agents-sign-in-codex").is_some());
+}
+
+// case: SignInButton.tsx:85–109 — only Open it in the current confirmation can start sign-in again.
+#[test]
+fn a_stale_open_it_press_cannot_sign_in_again_after_confirmation_disappears() {
+    let mut rt = window(vec![agent("codex", "Codex CLI", Auth::Authenticated, Probe::Ready)]);
+    rt.state.agents_install.sign_in_fixture = Some(std::sync::Arc::new(|_, _| {
+        Err("the stale Open it press reached the fake sign-in host".into())
+    }));
+
+    press(&mut rt, "agents-sign-in-again-codex");
+    assert!(matches!(rt.state.agents_sign_in_rows.get("codex"), Some(SignInRow::Confirm)));
+    assert!(rt.state.agents_install.sign_ins.is_empty(), "the first press only asks");
+    assert!(words(&rt).contains("Codex CLI signs out as soon as this opens, and stays signed out until you finish there."));
+
+    // The confirmation was withdrawn after the pointer landed, before the next draw.
+    let (x, y) = rt.find("agents-sign-in-again-open-codex").expect("Open it is on the warning");
+    rt.pointer_down(x, y);
+    rt.state.agents_sign_in_rows.remove("codex");
+    rt.pointer_up(x, y);
+    settle(&mut rt);
+
+    assert!(rt.state.agents_install.sign_ins.is_empty(), "a stale Open it must not queue a sign-in job");
+    assert!(!rt.state.agents_sign_in_rows.contains_key("codex"));
+    assert!(rt.find("agents-sign-in-again-codex").is_some(), "the row asks before opening again");
 }

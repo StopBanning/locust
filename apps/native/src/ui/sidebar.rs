@@ -233,16 +233,29 @@ pub(super) fn recent_as_missions(s: &State) -> Vec<SidebarMission> {
             continue;
         }
         let mut root = item.id.as_str();
-        let mut seen = std::collections::HashSet::from([root]);
+        let mut path = vec![root];
+        let mut seen = HashMap::from([(root, 0)]);
         while let Some(parent) = s
             .ledger_summaries
             .get(root)
             .and_then(|m| m.parent.as_deref())
         {
-            if !by_id.contains_key(parent) || !seen.insert(parent) {
+            if !by_id.contains_key(parent) {
+                break;
+            }
+            if let Some(cycle_start) = seen.insert(parent, path.len()) {
+                // Electron groups such a record by its stored rootId (status.ts:1528–1569).
+                // Native stores only parent links: use the oldest member of the cycle
+                // (stable ID for equal timestamps), never a branch leading to it.
+                root = path[cycle_start..]
+                    .iter()
+                    .copied()
+                    .min_by_key(|id| (s.ledger_summaries.get(*id).map_or("", |m| m.created_at.as_str()), *id))
+                    .unwrap_or(root);
                 break;
             }
             root = parent;
+            path.push(root);
         }
         if let Some((_, members)) = groups.iter_mut().find(|(key, _)| key == root) {
             members.push(item);

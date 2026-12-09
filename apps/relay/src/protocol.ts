@@ -119,8 +119,18 @@ export type ClientFrame =
   /** Other apps may reach this PC from anywhere (0.841, mcp.ts), or no longer: off forgets every app. */
   | { readonly t: 'mcp-open'; readonly id?: string }
   | { readonly t: 'mcp-close'; readonly id?: string }
+  /**
+   * The apps' live keys, by hash, with when each runs out (30 Nov 2026): sent whenever they change, so the relay answers
+   * an app's hello while the PC is off for these keys only. Remove, a renewal or Off is a new list.
+   */
+  | { readonly t: 'mcp-keys'; readonly keys: readonly McpKey[]; readonly id?: string }
   /** The PC's answer to an app's request: an HTTP status and the body to send it, as the PC wrote them. */
   | { readonly t: 'mcp-answer'; readonly ask: string; readonly status: number; readonly body: string }
+
+/** A live key the PC made for an app: its SHA-256, base64url, and when it runs out. */
+export interface McpKey { readonly h: string; readonly until: number }
+/** The most keys one list carries: one per connected app, as the PC keeps them (remote-mcp.ts MAX_APPS). */
+export const MAX_MCP_KEYS = 10
 
 /** Where a browser's subscription may point. The relay posts to nothing else. */
 const PUSH_HOSTS = [/^fcm\.googleapis\.com$/, /^android\.googleapis\.com$/, /^updates\.push\.services\.mozilla\.com$/, /^push\.services\.mozilla\.com$/, /^web\.push\.apple\.com$/, /^[a-z0-9-]+\.notify\.windows\.com$/]
@@ -174,7 +184,7 @@ export type RelayFrame =
   | { readonly t: 'msg'; readonly from: Address; readonly n: string; readonly c: string; readonly k?: string }
   | { readonly t: 'presence'; readonly pc: boolean }
   | { readonly t: 'presence'; readonly device: string; readonly on: boolean }
-  | { readonly t: 'done'; readonly of: 'allow' | 'remove' | 'pair-open' | 'pair-close' | 'reset' | 'push' | 'away-open' | 'away-close' | 'away-alerts' | 'post' | 'hook-open' | 'hook-close' | 'hook-collected' | 'notes-collected' | 'github-open' | 'github-close' | 'mcp-open' | 'mcp-close'; readonly id?: string }
+  | { readonly t: 'done'; readonly of: 'allow' | 'remove' | 'pair-open' | 'pair-close' | 'reset' | 'push' | 'away-open' | 'away-close' | 'away-alerts' | 'post' | 'hook-open' | 'hook-close' | 'hook-collected' | 'notes-collected' | 'github-open' | 'github-close' | 'mcp-open' | 'mcp-close' | 'mcp-keys'; readonly id?: string }
   /**
    * To the PC (0.841, mcp.ts): an app asks something. `connect` is a sign-in waiting on the person's card; `token` is a
    * code or key to exchange; `call` is an MCP request, with the bearer it came with. The PC answers with `mcp-answer`.
@@ -310,6 +320,18 @@ export function parseClientFrame(text: string): ClientFrame | undefined {
     case 'mcp-close':
       if (id === undefined || !only('t', 'id')) return undefined
       return { t: fields.t, ...id }
+    case 'mcp-keys': {
+      if (id === undefined || !only('t', 'keys', 'id') || !Array.isArray(fields.keys) || fields.keys.length > MAX_MCP_KEYS) return undefined
+      const keys = (fields.keys as unknown[]).map((value): McpKey | undefined => {
+        if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+        const item = value as Record<string, unknown>
+        if (!Object.keys(item).every((key) => key === 'h' || key === 'until') || typeof item.h !== 'string' || !HASH.test(item.h)
+          || typeof item.until !== 'number' || !Number.isSafeInteger(item.until)) return undefined
+        return { h: item.h, until: item.until }
+      })
+      if (keys.some((key) => key === undefined)) return undefined
+      return { t: 'mcp-keys', keys: keys as McpKey[], ...id }
+    }
     case 'mcp-answer':
       if (!only('t', 'ask', 'status', 'body') || typeof fields.ask !== 'string' || !MCP_ASK_ID.test(fields.ask)
         || typeof fields.status !== 'number' || !Number.isInteger(fields.status) || fields.status < 200 || fields.status > 599

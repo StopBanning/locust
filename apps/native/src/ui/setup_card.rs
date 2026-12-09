@@ -15,9 +15,6 @@ use serde_json::Value;
 pub(super) struct SetupCard {
     opening: std::sync::Arc<()>,
     pub(super) teammate_id: String,
-    pub(super) name: String,
-    pub(super) runtime_display: String,
-    pub(super) model_line: String,
     pub(super) setup: Option<TeammateSetup>,
     pub(super) problem: Option<String>,
 }
@@ -89,21 +86,35 @@ pub(super) fn poll(s: &mut State) -> bool {
     true
 }
 
+// App.tsx:11614–11621: only a real saved route earns a mode suffix. A teammate
+// without one reads the same route the conversation's composer can offer now.
+fn setup_route(s: &State, teammate: &Teammate) -> (String, String) {
+    use locust_core::{carry_on::display_name, teammate_tooltip::route_model_name};
+    if let Some((runtime, model)) = teammate.runtime.as_deref().zip(teammate.model.as_deref())
+        .filter(|(runtime, model)| !runtime.is_empty() && !model.is_empty())
+    {
+        let runtime = runtime.to_owned();
+        let named = route_model_name(&runtime, model);
+        let mode = (!teammate.runs_in.is_empty()).then(|| format!(" · {}", locust_core::mode_facts::fact(&teammate.runs_in).name)).unwrap_or_default();
+        return (display_name(&runtime).to_owned(), format!("{} / {named}{mode}", display_name(&runtime)));
+    }
+
+    let fallback = crate::group_settings_dialog::current_composer_route(s);
+    let (runtime, model) = fallback.as_ref()
+        .map(|route| (route.runtime.as_str(), route.model.as_str()))
+        .unwrap_or(("codex", "account-default"));
+    let runtime_display = display_name(runtime);
+    (
+        runtime_display.to_owned(),
+        format!("{runtime_display} / {} — the chat box’s, as it has none of its own", route_model_name(runtime, model)),
+    )
+}
+
 pub(super) fn open_for_teammate(s: &mut State, teammate_id: &str) {
-    let Some(mate) = s.teammates.iter().find(|t| t.id == teammate_id) else {
+    if !s.teammates.iter().any(|t| t.id == teammate_id) {
         s.composer_note = Some("Open a teammate’s conversation to see its setup.".into());
         return;
-    };
-    let runtime_id = mate.runtime.as_deref().unwrap_or("codex");
-    let runtime_display = locust_core::carry_on::display_name(runtime_id).to_owned();
-    let model = mate
-        .model
-        .as_deref()
-        .filter(|m| !m.is_empty())
-        .unwrap_or("account-default");
-    let mode_label = locust_core::mode_facts::fact(&mate.runs_in).name;
-    let model_line = format!("{runtime_display} / {model} · {mode_label}");
-    let name = mate.name.clone();
+    }
 
     // Capture only the facts already on the window. The host reads the ledger, groups and
     // setup off-frame, after the dialog has its reachable reading state (App.tsx:4931–4935).
@@ -119,7 +130,7 @@ pub(super) fn open_for_teammate(s: &mut State, teammate_id: &str) {
         .map(|row| conversation_list::conversation_keys(&row)).unwrap_or_default();
     let opening = std::sync::Arc::new(());
     s.setup_card = Some(SetupCard {
-        opening: opening.clone(), teammate_id: teammate_id.to_owned(), name, runtime_display, model_line,
+        opening: opening.clone(), teammate_id: teammate_id.to_owned(),
         setup: None, problem: None,
     });
 
@@ -192,7 +203,7 @@ fn facts(l: &crate::look::controls::Look, key: &str, rows: impl IntoIterator<Ite
             .py(l.t.px("space-2"))
             .child(text(label).key(format!("{key}-label-{i}"))
                 .font(style).color(l.c("text-secondary")).w_frac(0.34).min_w(120.0).wrap())
-            .child(text(value).font(style).color(l.c("text-primary")).grow(1.0).shrink().min_w(0.0).wrap_anywhere());
+            .child(text(value).key(format!("{key}-value-{i}")).font(style).color(l.c("text-primary")).grow(1.0).shrink().min_w(0.0).wrap_anywhere());
         if i > 0 {
             fact = fact.border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout();
         }
@@ -203,17 +214,19 @@ fn facts(l: &crate::look::controls::Look, key: &str, rows: impl IntoIterator<Ite
 
 pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     let card = s.setup_card.as_ref()?;
-    if !s.teammates.iter().any(|mate| mate.id == card.teammate_id) { return None; }
+    // App.tsx:11614–11621 reads the roster on each render, not the answer's old name.
+    let teammate = s.teammates.iter().find(|mate| mate.id == card.teammate_id)?;
+    let (runtime_display, model_line) = setup_route(s, teammate);
     let l = crate::look::controls::Look::new(p.dark);
     // .lc-dialog__body padding at 10784–10793; .lc-setup__body supplies its own 12px gap at 25079.
     let mut body = col().key("setup-body").w_full().padding(18.0).gap(l.t.px("space-5"))
-        .child(facts(&l, "setup-model", [("Model".to_owned(), card.model_line.clone())]));
+        .child(facts(&l, "setup-model", [("Model".to_owned(), model_line)]));
     let note_style = l.ty.body.lh(l.t.px("text-description") * 1.5);
     if let Some(problem) = &card.problem {
         body = body.child(text(problem.clone()).key("setup-error").role("alert")
             .font(l.ty.body).color(l.c("red-text")).wrap());
     } else if let Some(setup) = &card.setup {
-        for (i, section) in setup_sections(setup, &card.name, &card.runtime_display).into_iter().enumerate() {
+        for (i, section) in setup_sections(setup, &teammate.name, &runtime_display).into_iter().enumerate() {
             // .lc-fieldlabel and .lc-dialog__note with .lc-setup__title/section overrides, shell.css:10815–10819,
             // 11248–11254,25080–25082. Pretty applies to the note, not to the fact value (25087).
             let key = format!("setup-facts-{i}");
@@ -225,7 +238,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
             );
         }
     } else {
-        body = body.child(text(format!("Reading what shapes {}’s turns…", card.name))
+        body = body.child(text(format!("Reading what shapes {}’s turns…", teammate.name))
             .key("setup-reading").role("status").font(note_style).color(l.c("text-muted")).pretty_lines());
     }
 
@@ -241,7 +254,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
         .pl(20.0).pr(12.0).py(12.0).center_y().gap(10.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout()
         .child(text("Setup").font(title).color(l.c("text-name")))
-        .child(text(card.name.clone()).font(l.ty.body.lh(l.t.px("text-description") * type_::LEADING))
+        .child(text(teammate.name.clone()).font(l.ty.body.lh(l.t.px("text-description") * type_::LEADING))
             .color(l.c("text-muted")).grow(1.0).shrink().min_w(0.0).truncate())
         .child(
             row().key("setup-close").size(28.0, 28.0).center().radius(l.t.px("radius-button"))
@@ -266,7 +279,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     for shadow in l.t.shadows("shadow-palette") {
         frame = frame.box_shadow(shadow);
     }
-    Some(frame.role("dialog").label(format!("{}’s setup", card.name))
+    Some(frame.role("dialog").label(format!("{}’s setup", teammate.name))
         .child(head)
         .child(body.grow(1.0).shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }))
         .child(foot)

@@ -3,7 +3,7 @@
 //! with no way back (it changed nothing, it shared its folder with another run, it has no record) draws nothing.
 use super::*;
 use locust_core::checkpoints::{self, UndoState};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -58,17 +58,24 @@ fn button(label: &str, kind: Kind, disabled: bool, p: &Palette) -> El {
 #[derive(Default)]
 pub(super) struct Panel {
     pub(super) states: HashMap<String, UndoState>,
-    pub(super) asking: Option<String>,
+    asking: HashSet<String>,
     pub(super) resume_attempt: Option<crate::recovery_card::Attempt>,
     undoing: bool,
     refusal: Option<(PathBuf, String, String)>,
-    asked: Option<(PathBuf, Vec<String>, bool)>,
+    asked: Option<ReadScope>,
     tries: u32,
     last_ask: Option<Instant>,
 }
 
+#[derive(Clone, PartialEq)]
+pub(super) struct ReadScope {
+    folder: PathBuf,
+    turns: Vec<String>,
+    running: bool,
+}
+
 pub(super) enum Answer {
-    States(PathBuf, Vec<(String, UndoState)>),
+    States(ReadScope, Vec<(String, UndoState)>),
     Undo(PathBuf, String, Result<serde_json::Value, String>),
 }
 
@@ -80,22 +87,22 @@ fn turns(s: &State) -> Vec<String> {
     s.ledger.as_ref().map(|pane| pane.snapshot.turn_metas.iter().map(|m| m.mission_id.clone()).collect()).unwrap_or_default()
 }
 
-fn ask(s: &mut State, folder: PathBuf, ids: Vec<String>) {
+fn ask(s: &mut State, scope: ReadScope, ids: Vec<String>) {
     s.turn_undo.last_ask = Some(Instant::now());
     // setup gives the pet redraws the same window waker the other jobs use.
     if let Some(wake) = s.pet_faces.waker.borrow().clone() {
         s.turn_undo_job.set_waker(wake);
     }
     let store = locust_core::native::store();
-    s.turn_undo_job.request((folder, ids, store), |(folder, ids, store)| {
+    s.turn_undo_job.request((scope, ids, store), |(scope, ids, store)| {
         let states = ids
             .into_iter()
             .map(|id| {
-                let state = store.as_ref().map_or(UndoState::None, |store| checkpoints::undo_state(store, &folder, &id));
+                let state = store.as_ref().map_or(UndoState::None, |store| checkpoints::undo_state(store, &scope.folder, &id));
                 (id, state)
             })
             .collect();
-        Answer::States(folder, states)
+        Answer::States(scope, states)
     });
 }
 
@@ -116,12 +123,21 @@ fn undo(s: &mut State, folder: PathBuf, run: String) {
     });
 }
 
-/// Ask again whenever the folder, the turns or whether one is running change. A turn reads as over a moment before
-/// its record is written, so the latest turn is asked again every 750 ms, up to 20 times, while it offers nothing.
+fn read_scope(s: &State) -> Option<ReadScope> {
+    Some(ReadScope { folder: folder(s)?, turns: turns(s), running: turn_running(s) })
+}
+
+fn awaiting_state(scope: &ReadScope, states: &HashMap<String, UndoState>) -> Vec<String> {
+    scope.turns.iter().filter(|id| matches!(states.get(id.as_str()), None | Some(UndoState::None))).cloned().collect()
+}
+
+/// TurnUndo.tsx:31–56: each still-mounted unresolved card gets bounded rereads.
+/// A shared worker batches the reads, but only the exact visible scope may accept a batch.
 pub(super) fn poll(s: &mut State) -> bool {
     let mut changed = false;
+    let current = read_scope(s);
     match s.turn_undo_job.take() {
-        Some(Answer::States(folder, states)) if s.turn_undo.asked.as_ref().is_some_and(|(f, _, _)| *f == folder) => {
+        Some(Answer::States(scope, states)) if current.as_ref() == Some(&scope) => {
             s.turn_undo.tries += 1;
             s.turn_undo.states.extend(states);
             changed = true;
@@ -139,22 +155,25 @@ pub(super) fn poll(s: &mut State) -> bool {
     if s.turn_undo.undoing {
         return changed;
     }
-    let Some(folder) = folder(s) else { return changed };
-    let ids = turns(s);
-    let running = turn_running(s);
-    let key = (folder.clone(), ids.clone(), running);
-    if s.turn_undo.asked.as_ref() != Some(&key) {
-        s.turn_undo.asked = Some(key);
+    let Some(scope) = current else {
+        s.turn_undo.asked = None;
+        return changed;
+    };
+    if s.turn_undo.asked.as_ref() != Some(&scope) {
+        // Only mounted cards retain their confirmations.
+        s.turn_undo.asking.retain(|id| scope.turns.contains(id));
+        s.turn_undo.asked = Some(scope.clone());
         s.turn_undo.tries = 0;
-        if !ids.is_empty() {
-            ask(s, folder, ids);
+        if !scope.turns.is_empty() {
+            let ids = scope.turns.clone();
+            ask(s, scope, ids);
         }
         return changed;
     }
-    let latest_offers_nothing = ids.last().is_some_and(|id| matches!(s.turn_undo.states.get(id), None | Some(UndoState::None)));
+    let unresolved = awaiting_state(&scope, &s.turn_undo.states);
     let due = s.turn_undo.last_ask.is_none_or(|at| at.elapsed() >= Duration::from_millis(750));
-    if !running && latest_offers_nothing && s.turn_undo.tries < 20 && due && !s.turn_undo_job.is_pending() {
-        ask(s, folder, ids.last().cloned().into_iter().collect());
+    if !scope.running && !unresolved.is_empty() && s.turn_undo.tries < 20 && due && !s.turn_undo_job.is_pending() {
+        ask(s, scope, unresolved);
     }
     changed
 }
@@ -162,9 +181,7 @@ pub(super) fn poll(s: &mut State) -> bool {
 /// Undo answered: the turn now says what it did, and no longer asks.
 pub(super) fn heard(s: &mut State, run: &str, receipt: &serde_json::Value) {
     s.turn_undo.states.insert(run.to_owned(), UndoState::from_receipt(receipt));
-    if s.turn_undo.asking.as_deref() == Some(run) {
-        s.turn_undo.asking = None;
-    }
+    s.turn_undo.asking.remove(run);
 }
 
 /// Whether Undo put this turn's files back, for the card's heading ("· undone").
@@ -193,17 +210,20 @@ pub(super) fn view(s: &State, mission: &str, scope: &str, p: &Palette) -> Option
             if !left_alone.is_empty() {
                 // `.lc-turnundo__left` (shell.css:23469): the files on their own line, indented `--lc-space-4`, each one
                 // sentence: the path in the mono face, then why it was left (TurnUndo.tsx:64-68).
-                let mut list = col().key(format!("{scope}/undo-left")).w_full().pl(l.t.px("space-4"));
+                let mut list = col().key(format!("{scope}/undo-left")).role("list").w_full().pl(l.t.px("space-4"));
                 for (path, why) in left_alone {
                     let line = format!("{path} left as it is: {why}");
                     list = list.child(
-                        text(line)
-                            .key(format!("{scope}/undo-left/{path}"))
-                            .font(words_style())
-                            .color(muted)
-                            .spans(vec![rune::text::Span::new(0, path.len()).mono()])
-                            .w_full()
-                            .wrap(),
+                        // A real listitem contains the laid-out text (TurnUndo.tsx:64–68).
+                        // Keep the same text node to preserve its word spans and measured size.
+                        col().key(format!("{scope}/undo-left/{path}")).role("listitem").w_full()
+                            .child(text(line)
+                                .key("undo-left-words")
+                                .font(words_style())
+                                .color(muted)
+                                .spans(vec![rune::text::Span::new(0, path.len()).mono()])
+                                .w_full()
+                                .wrap()),
                     );
                 }
                 done = done.child(list);
@@ -212,12 +232,12 @@ pub(super) fn view(s: &State, mission: &str, scope: &str, p: &Palette) -> Option
         }
         UndoState::Ready { files, not_kept } => {
             let run = mission.to_owned();
-            if s.turn_undo.asking.as_deref() != Some(mission) {
+            if !s.turn_undo.asking.contains(mission) {
                 return Some(
                     row().w_full().key(format!("{scope}/undo")).child(
                         button("Undo these changes", Kind::Ask, false, p)
                             .key(format!("{scope}/undo-ask"))
-                            .on_press(move |s: &mut State| s.turn_undo.asking = Some(run.clone())),
+                            .on_press(move |s: &mut State| { s.turn_undo.asking.insert(run.clone()); }),
                     ),
                 );
             }
@@ -235,10 +255,13 @@ pub(super) fn view(s: &State, mission: &str, scope: &str, p: &Palette) -> Option
                     undo(s, folder, run.clone());
                 }
             });
-            let keep = button("Keep them", Kind::Cancel, working, p).key(format!("{scope}/undo-keep")).on_press(|s: &mut State| {
+            let keep_run = mission.to_owned();
+            let keep = button("Keep them", Kind::Cancel, working, p).key(format!("{scope}/undo-keep")).on_press(move |s: &mut State| {
                 if !s.turn_undo.undoing {
-                    s.turn_undo.asking = None;
-                    s.turn_undo.refusal = None;
+                    s.turn_undo.asking.remove(&keep_run);
+                    if s.turn_undo.refusal.as_ref().is_some_and(|(_, id, _)| *id == keep_run) {
+                        s.turn_undo.refusal = None;
+                    }
                 }
             });
             // `.lc-turnundo.is-asking` (shell.css:23419, :23448, :23451): the question and its two buttons flow on one

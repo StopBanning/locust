@@ -6,16 +6,22 @@
 use super::*;
 use locust_core::references;
 
+const REPOSITORY_MAX_LENGTH: usize = 240; // ReferenceChips.tsx:97 maxLength
+
+fn repository_edit() -> TextEdit {
+    TextEdit::default().html_input_max_length(REPOSITORY_MAX_LENGTH)
+}
+
 /// The key the chips belong to: the conversation, or a teammate's new conversation.
 fn key_now(s: &State) -> Option<String> {
     conversation_draft_key(s)
 }
 
 fn conversation_now(s: &State) -> Option<String> {
-    selected_conversation(s).and_then(|(_, c)| c.conversation_id.clone())
+    composer_target(s).and_then(|target| target.conversation_id().map(str::to_owned))
 }
 
-/// When the conversation on screen changes, its references are read again; a new conversation starts with none.
+/// Reading a saved conversation uses the store; returning to a pending draft restores just its own chips.
 pub(super) fn poll(s: &mut State) -> bool {
     let key = key_now(s).unwrap_or_default();
     if s.references_key == key {
@@ -30,7 +36,7 @@ pub(super) fn poll(s: &mut State) -> bool {
     s.reference_note = None;
     s.reference_work.github = false;
     s.reference_work.busy = false;
-    s.reference_work.repository = TextEdit::default();
+    s.reference_work.repository = repository_edit();
     s.reference_work.epoch = s.reference_work.epoch.wrapping_add(1);
     read_list(s);
     true
@@ -42,14 +48,20 @@ fn read_list(s: &mut State) {
     s.reference_work.cwd = conversation_now(s).zip(s.data.clone()).and_then(|(id, store)| references::cwd(&store, &id));
     s.reference_items = match (conversation_now(s), s.data.as_ref()) {
         (Some(id), Some(store)) => match references::select(store, Some(&id), None) {
-            Ok(items) => items,
+            Ok(items) => {
+                // Once these IDs have become the saved conversation's references, they are no longer
+                // in an unsent draft (Electron clears its pending draft on sent, ReferenceChips.tsx:55).
+                s.reference_work.bound_to_conversation(&items);
+                items
+            }
             Err(why) => {
                 s.reference_work.load_failed = true;
                 s.reference_note = Some(why);
                 Vec::new()
             }
         },
-        _ => Vec::new(),
+        (None, _) => s.reference_work.draft_items.get(&s.references_key).cloned().unwrap_or_default(),
+        (Some(_), None) => Vec::new(),
     };
     refresh(s);
 }
@@ -91,6 +103,13 @@ fn change(s: &mut State, next: Vec<references::Item>) -> Result<(), String> {
         let store = s.data.as_ref().ok_or("References could not be saved. Nothing was sent.")?;
         let next_ids = next.iter().map(|item| item.id.clone()).collect::<Vec<_>>();
         references::set(store, &id, &next_ids)?;
+    } else if let Some(key) = key_now(s) {
+        // ReferenceChips.tsx:58–63: an unsent reference belongs to this draft, not whichever view comes next.
+        if next.is_empty() {
+            s.reference_work.draft_items.remove(&key);
+        } else {
+            s.reference_work.draft_items.insert(key, next.clone());
+        }
     }
     s.reference_items = next;
     Ok(())
@@ -103,7 +122,7 @@ fn kept_add(s: &mut State, item: references::Item) {
         Ok(()) => {
             s.reference_picker = false;
             s.reference_work.github = false;
-            s.reference_work.repository = TextEdit::default();
+            s.reference_work.repository = repository_edit();
             s.reference_note = None;
         }
         Err(why) => {
@@ -378,6 +397,7 @@ pub(super) fn view(s: &State, l: &crate::look::controls::Look, teammate: &Teamma
                                 .child(
                                     text_input(&s.reference_work.repository, body)
                                         .key("reference-repository")
+                                        .single_line()
                                         .label("GitHub reference repository")
                                         .w_full().min_w(0.0)
                                         .color(l.c("text-primary"))
@@ -486,6 +506,7 @@ pub(crate) struct Work {
     pub(crate) repository: TextEdit,
     pub(crate) busy: bool,
     load_failed: bool,
+    draft_items: std::collections::HashMap<String, Vec<references::Item>>,
     recent_folders: Vec<locust_core::folders::KnownFolder>,
     epoch: u64,
     /// The folder this conversation's turns stood in (references.cwd), which the chips' notes are worked out against.
@@ -497,7 +518,19 @@ pub(crate) struct Work {
 impl Default for Work {
     fn default() -> Self {
         let (tx, rx) = std::sync::mpsc::channel();
-        Work { github: false, repository: TextEdit::default(), busy: false, load_failed: false, recent_folders: Vec::new(), epoch: 0, cwd: None, tx, rx }
+        Work { github: false, repository: repository_edit(), busy: false, load_failed: false, draft_items: Default::default(), recent_folders: Vec::new(), epoch: 0, cwd: None, tx, rx }
+    }
+}
+
+impl Work {
+    fn bound_to_conversation(&mut self, saved: &[references::Item]) {
+        if saved.is_empty() {
+            return;
+        }
+        self.draft_items.retain(|_, draft| {
+            draft.retain(|item| !saved.iter().any(|bound| bound.id == item.id));
+            !draft.is_empty()
+        });
     }
 }
 
@@ -555,6 +588,15 @@ fn show_github(s: &mut State) {
     s.reference_work.repository.focused = true;
 }
 
+fn capped_repository(text: &str) -> &str {
+    let mut left = REPOSITORY_MAX_LENGTH;
+    for (i, ch) in text.char_indices() {
+        let Some(next) = left.checked_sub(ch.len_utf16()) else { return &text[..i] };
+        left = next;
+    }
+    text
+}
+
 fn add_github(s: &mut State, owner: &Target) {
     if !available(s, owner) || !s.reference_work.github || s.reference_work.repository.text.trim().is_empty() {
         return;
@@ -563,8 +605,8 @@ fn add_github(s: &mut State, owner: &Target) {
         s.reference_note = Some("References are not available yet. Nothing was added.".into());
         return;
     };
-    // ReferenceChips.tsx:98. The engine validates the GitHub target before it downloads.
-    let value: String = s.reference_work.repository.text.chars().take(240).collect();
+    // ReferenceChips.tsx:97. Defend the same UTF-16 boundary at dispatch, even if a stale edit was injected.
+    let value = capped_repository(&s.reference_work.repository.text).to_owned();
     s.reference_work.epoch = s.reference_work.epoch.wrapping_add(1);
     begin_add(s);
     let (owner, tx) = (Target::read(s), s.reference_work.tx.clone());

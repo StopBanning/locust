@@ -11,6 +11,257 @@ Settings shows this file as What's new. An entry may group its changes under
 about when they arrive on it carries `<!-- big -->` on the line under its
 heading: the home screen then shows it once, as a splash.
 
+## 0.883.1 - 2026-11-30
+
+### Fixed
+
+- **0.883.0 on every computer.** 0.883.0's release stopped part-way and reached only Windows testers who take every
+  build. This is the same change, Claude staying connected to Locust when Locust closes or freezes, for everyone.
+
+## 0.883.0 - 2026-11-30
+
+### Fixed
+
+- **Claude stays connected to Locust when Locust closes or freezes.** If Locust was closed, restarting or busy when
+  Claude (or another app using Locust from anywhere) said hello, the app gave up on Locust and you had to connect it
+  again by hand. Now the app stays connected: while Locust is off, it is told so when it asks for something, and it
+  works again as soon as Locust is back. An app's sign-in also lasts thirty days between renewals instead of one, and
+  a renewal interrupted by a frozen Locust no longer signs it out. Remove in Settings still cuts an app off at once.
+
+## 0.882.0 - 2026-11-24
+
+### New
+
+- **An app knows which computer it is talking to.** When Locust runs on two computers and an app is connected to both,
+  each one now names its computer (its host name, and Mac, Windows or Linux), so the app can tell them apart.
+
+### Improved
+
+- **The model chip names the account only when you turn it on.** The chip shows just the model and its effort; the
+  account it runs on is named only if you turn on the switch in that agent's accounts list in Settings > AI agents
+  (shown once the agent has an added account). The model menu names the account either way.
+- **A usage card's windows read shorter.** An agent's usage card now says "5-hour" and "Weekly" over each bar, not
+  "5-hour window" and "Weekly window".
+- **Every time of day is 12-hour.** Times on screen, such as when a usage window resets, all read like 5:34 PM.
+- **Removing an account asks right under it.** The question to remove an account now opens under that account, not
+  at the foot of the panel, so you can see which one you are removing.
+- **Apple Intelligence wears Apple's logo.** Its mark is now Apple's, like every other agent's is its maker's.
+
+### Fixed
+
+- **A long word stays inside its bubble.** A word longer than the bubble in a message you sent, such as a long test
+  name or path, now breaks onto the next line instead of running past the edge.
+- **The conversation source picker lines up.** It now sits right under the search, with no grey slab behind it.
+
+## 0.881.0 - 2026-11-22
+
+### New
+
+- **Apps that use Locust can do more.** An app connected to Locust (Claude Code, Codex, any MCP client) can now read
+  your usage windows, change which model a teammate runs on (only with both "Let apps see your conversations" and "Use each
+  teammate's own mode" on in Settings), and name a
+  conversation by the first few characters of its id. A turn Locust closed in the middle of, after a crash or a quit,
+  shows as stopped and can be carried on, on the same agent too, and a finished conversation can be moved to another
+  agent with a message for its next turn.
+
+### Fixed
+
+- **Antigravity's Orchestrator runs.** Picking Orchestrator (Neon) or Orchestrator (Argon) failed with "--effort is
+  not supported", because Locust sent an effort as it does for every Gemini model. It now sends none. The planner is
+  the one you pick; the executor and both efforts are the ones you set in Antigravity's own `/model`.
+- **An app's turn after a carry-on stays in its folder.** It had moved back to the open folder.
+- **An app reads the whole answer.** The reply's structured part now carries the answer's words too, for apps that
+  read only that part.
+- **Apple Intelligence can be picked.** The model picker drew On-device model as planned and would not pick it.
+
+## 0.880.0 - 2026-11-20
+
+### Changed
+
+- **Swarm is gone.** It held every run at its model's highest effort, from `/swarm`, a Settings switch or the command
+  palette, and flew a few small locusts across the home screen when turned on. The effort chip already says Max in
+  one click, and nobody turned Swarm on, so it was a second name for the same choice. The command, the switch, the
+  palette action, the title-bar chip and the flight are removed; a saved Swarm setting is ignored. The Swarm, Locust's
+  own bot, stays.
+
+### Fixed
+
+- **A finished Antigravity answer no longer reads as failed.** When Gemini wrote its whole answer and then sent one
+  empty tool call, Antigravity ended with "Malformed function call", and Locust drew the turn as failed, offering to
+  carry it on with another agent under a finished report. The answer is now kept as finished, with a line saying what
+  happened and to send "continue" if it was not done. An empty call while a tool was still running is still a failure.
+
+## 0.879.0 - 2026-11-18
+
+### New
+
+- **Another app can start a conversation with no teammate.** Locust's window always could: pick an agent and a model
+  and just ask. Through Locust's MCP server, Claude, Codex or any other app had to pick a teammate first. Now
+  `start_conversation` takes an AI agent instead (`runtime`, as `list_models` lists them with no teammate), with a
+  model and effort if the app wants them. It runs in Ask, or the mode the app names when you have let apps choose,
+  shows up in your window like any conversation, and nothing is saved on any teammate.
+
+### Changed
+
+- **Eleven icons redrawn.** Activity, play, pause, route, spark, file, folder, message, inbox, settings and refresh
+  were the set's first quick drawings. They are now Lucide's (ISC), in the set's own 1.7 line, like the icons already
+  taken from it. The thought bubble, download, pencil and voice call stay as they were drawn.
+
+## 0.878.0 - 2026-11-17
+
+### New
+
+- **Apple Intelligence as a teammate's model, on a Mac.** Since macOS 26 the model behind Apple Intelligence answers
+  other apps, so a teammate can now run on it: on this Mac, free, with no account, and nothing sent anywhere. It is
+  listed as "On-device model" under Apple Intelligence in the model picker, only where Apple Intelligence is turned on
+  and ready; where it is not, AI agents says why (turned off, still downloading, or a Mac that cannot run it). It only
+  talks: it cannot read or change files, run commands or open pages, so it runs in Ask and Plan. It reads about 8,000
+  tokens at once, so a long conversation may need a new one or another teammate, and it says so.
+- **Apps can carry on any of your conversations, and answer its questions.** While "Let apps see your conversations"
+  is on, an app connected to Locust (the Claude app, Codex, your phone's chat apps) can now continue a conversation you
+  started without a teammate, on that conversation's own AI agent and model. It used to be told to leave it to you. When
+  a turn ends on a question with choices, the app is given the question and its options and can pick one; the turn
+  after it reads exactly as if you had pressed that option. It still runs in Ask unless you turned on "Use each
+  teammate's own mode", and an approval to run a command or change a file is still answered only by you, in Locust.
+- **Your phone continues those conversations too.** Send on the phone carries on a conversation with no teammate as the
+  window would, instead of asking you to go to the computer.
+
+### Fixed
+
+- **"At limit" comes off when your account has room again.** A model stayed marked "At limit" until a run on it finished
+  in Locust, so switching to another account, or using up and waiting out a plan outside Locust, left the tag on.
+  Antigravity's models now drop it as soon as its own usage reading (taken when the model list is read, and each time
+  you open the picker) says the account signed in now has some left, and any agent's tag goes once the reset time it
+  named has passed.
+
+## 0.877.1 - 2026-11-16
+
+### Improved
+
+- **The model chip names an added account only.** On the computer's own sign-in the chip shows just the model again,
+  with no "This Mac". On an added account it still names it ("Opus 5.5 · max"), so you can tell which one you are on.
+
+## 0.877.0 - 2026-11-16
+
+### New
+
+- **Paper Mono, as a code font.** Settings, Appearance, Code font: pick Paper Mono instead of Geist Mono for code,
+  file paths and commands. Replies and the rest of the app keep their faces, Geist Mono stays the default, and the
+  change shows at once. Paper Mono ships with Locust under its open font licence.
+
+## 0.876.2 - 2026-11-16
+
+### Improved
+
+- **The model chip always says which account.** Once you have added a second account for an agent, the chip under the
+  message box names the account a conversation will use: the added account's name, or "This Mac" for the computer's
+  own sign-in. Before, it named nothing on the computer's own sign-in, so you could not tell which one you were on.
+
+## 0.876.1 - 2026-11-16
+
+### Fixed
+
+- **A conversation stays on the account it started on.** With an added account set for new conversations, 0.876.0 also
+  moved a reply in an older conversation onto it, which carried the conversation over with a summary instead of
+  continuing it. Only a new conversation uses that account now.
+
+## 0.876.0 - 2026-11-16
+
+### Fixed
+
+- **A new conversation uses the account you signed in.** An account added in Settings > AI agents was used only when
+  a conversation picked it in the model menu, so after signing in a second Claude account every new conversation
+  still ran on the older one, and stopped when that account's limit was used up. Now signing in an added account puts
+  new conversations on it, Settings says which account they use, and "Use for new conversations" moves them to
+  another account or back to this computer's own sign-in. The chat box names the account before you send.
+- **A used-up plan offers your other account first.** When a run stops on its account's usage limit and you have
+  another signed-in account of the same agent, the card now offers "Carry on with Claude Code · (that account)"
+  before suggesting a different agent.
+
+## 0.875.0 - 2026-11-15
+
+### Fixed
+
+- **A Claude run no longer starts background jobs.** Anything a run started in the background was ended with the
+  run anyway, so a teammate that waited for one waited for nothing. Commands and helpers now run where the run can
+  see them finish. Two resumed runs were also seen ending about a minute in with "aborted tools" after an earlier run
+  had left a background job behind; this removes that leftover, and we will watch whether it stops.
+- **A step with nothing inside it is just a line.** A step whose thought was only its own headline used to open onto
+  an empty quote bar and wear a chevron. It is now a plain line with nothing to open.
+- **A button you clicked no longer wears the keyboard's focus ring.** The ring comes back when you use the keyboard
+  (Tab, the arrow keys, Enter, Escape and so on); text fields keep theirs.
+
+## 0.874.0 - 2026-11-13
+
+### New
+
+- **What would happen if.** Settings › Saved approvals has a box where you type a command and see what the saved
+  rules would do with it: for any teammate, and for each teammate and folder a rule is limited to, whether it runs
+  without asking, is refused, or asks, and which rule decides. It asks the same question an approval card does, and
+  nothing runs.
+
+### Improved
+
+- **A conversation started by another app wears a plug before its title.** The sidebar and the rail card said
+  "via app" after nearly every title, which cut the titles short and told you little. A small plug now sits before
+  the title, as a routine's conversation wears its clock; hover it, or listen with a screen reader, for "Started by
+  another app through Locust". The filter by where a conversation came from stays.
+
+## 0.873.0 - 2026-11-12
+
+### Fixed
+
+- **A teammate asked to read outside its folder in Ask says why.** Ask and Plan read freely inside the
+  conversation's folder. A read outside it was refused as "Ask mode, which reads and changes nothing", and teammates
+  passed that on as "reading is disabled". The refusal now names the folder the teammate may read, says the path is
+  outside it, and says to read inside it or move the files there.
+- **Gemini 4 Hydrogen is one model with four efforts.** Antigravity lists Hydrogen's new XHigh effort as a row of its
+  own, and the model picker showed it as a second "Gemini 4 Hydrogen (XHigh)". XHigh is now one of Hydrogen's
+  efforts, after High.
+- **A turn sent before an agent's check answers says so.** Sent while Locust was still starting, a turn to
+  Antigravity could be refused with "Install or sign in to it" for an agent that was both. It now says the agent did
+  not answer in time when Locust checked, that nothing was sent, and to try again in a moment.
+
+## 0.872.0 - 2026-11-11
+
+### Improved
+
+- **"Waiting on you" takes you to the conversation.** The notification now names the teammate and the
+  conversation that needs you, and clicking it opens that conversation. In the sidebar, a conversation waiting on
+  you sits at the top under Needs you, with its own turns kept together under it, and the Board lists it.
+- **A conversation another app started says so.** Conversations an app such as Claude Code started through Locust
+  carry a quiet "via app" mark in the sidebar, and when there are any, a filter shows all of them, only the ones you
+  started here, or only the ones from apps.
+
+## 0.871.0 - 2026-11-10
+
+### Improved
+
+- **Claude Code's thinking shows in its thinking row,** as Cursor's already did. When Claude Code shows you its
+  thinking, Locust keeps the words under "Thought for Ns", with any key in them hidden; thinking Claude keeps private
+  stays a timed line with no words.
+- **A turn that crashed can be carried on.** When an AI agent's program dies or stops making sense partway through,
+  the turn now offers to carry on with another AI agent, as a turn that ran out of plan does, so the work so far isn't
+  lost. A turn you stopped, a refusal and a finished turn still don't.
+
+### Fixed
+
+- **An app reading a reply hears why a turn stopped short.** When a teammate's turn ends early (say Antigravity in Ask
+  tried to run a command and was refused), the reply an app such as Claude Code reads now carries Locust's note on why,
+  after the teammate's last words, instead of a half sentence alone.
+- **The MCP setup lines work in a Mac or Linux terminal.** Settings said "run this in PowerShell" everywhere; on a Mac
+  it now says Terminal (a terminal on Linux) and quotes the command for that shell, so it pastes and runs as shown.
+- **An app's follow-up stays with the AI agent its conversation was carried to.** After a conversation was carried
+  on, say from Antigravity to Cursor, the next message an app sent went back to Antigravity. It now continues on
+  Cursor, and the reply names the agent that ran.
+- **An app-started turn works where it was sent.** A turn an app started for an OpenCode teammate ran in the
+  teammate's own folder and mode instead of the ones asked for, while the reply said otherwise. It now runs where it
+  was sent, and a carried-on turn stays in its conversation's folder. Replies give the full path of the folder the
+  turn actually ran in, and say whether it is working, waiting for you, done, failed or stopped in a form an app can
+  read without parsing sentences.
+- **A long Cursor turn keeps its answer.** Cursor repeats its whole answer at the end; when that was too large to take
+  in, the turn ended with no result. The final status now comes through, with the repeated answer cut to size.
+
 ## 0.870.0 - 2026-11-08
 
 ### Improved

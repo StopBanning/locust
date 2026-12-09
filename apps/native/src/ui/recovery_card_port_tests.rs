@@ -285,3 +285,43 @@ fn render_resume_card_for_parity() {
     rune::tooling::headless(crate::main_window_look(app), rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
     assert!(out.is_file());
 }
+
+// case: Thread.tsx:2185; ResumeCard.tsx:50–75 — the existing offer stays drawn during a flight, but cannot dispatch.
+#[test]
+fn a_resume_offer_stays_visible_but_is_disabled_during_a_flight() {
+    let mut s = state();
+    let pane = s.ledger.as_ref().unwrap();
+    s.flight = Some(Flight {
+        teammate_id: pane.header.id.clone(),
+        conversation_id: pane.conversation.conversation_id.clone(),
+        header: Some(pane.header.clone()),
+        after_tip: Some(pane.snapshot.tip.clone()),
+        message: None,
+    });
+    let mut rt = render(s, card_only, (800.0, 600.0));
+    assert_eq!(item(&rt, "resume-card").label.as_deref(), Some("Resume where it stopped"));
+    let control = item(&rt, "resume-from-checkpoint");
+    assert_eq!(control.label.as_deref(), Some("Resume anyway"));
+    assert!(!control.focusable, "Resume is disabled during the flight");
+    let (x, y) = rt.find("resume-from-checkpoint").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.016);
+    assert!(rt.state.turn_undo.resume_attempt.is_none(), "the disabled press cannot resume");
+    assert!(!rt.state.sending.is_pending(), "no send started");
+}
+
+// case: ResumeCard.tsx:31–46 — offer known to be unworkable dispatches no control and uses the named standing group.
+#[test]
+fn unsupported_resume_is_a_standing_group_not_a_partial_actionable_card() {
+    for missing_engine in [true, false] {
+        let mut s = state();
+        if missing_engine { s.engine = None; }
+        else { s.ledger.as_mut().unwrap().snapshot.turn_metas.clear(); }
+        let rt = render(s, card_only, (800.0, 600.0));
+        assert_eq!(item(&rt, "resume-standing").label.as_deref(), Some("This cannot be resumed"));
+        assert_eq!(item(&rt, "resume-standing-title").text.as_deref(), Some("Cannot be resumed from here"));
+        assert_eq!(item(&rt, "resume-standing-note").text.as_deref(), Some(NOTE));
+        assert!(rt.find("resume-card").is_none() && rt.find("resume-from-checkpoint").is_none());
+    }
+}

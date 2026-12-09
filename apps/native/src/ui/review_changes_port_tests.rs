@@ -366,3 +366,31 @@ fn draw_the_review_resize_for_the_side_by_side() {
     rune::tooling::headless(app, rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
     drop(dir);
 }
+
+// case: ReviewChanges.tsx:112,199–211 — the complementary landmark has one path-named section per file in order.
+#[test]
+fn review_changes_announces_the_landmark_and_one_named_section_per_file() {
+    let (_dir, mut s) = fixture(false, None);
+    s.review.as_mut().unwrap().review.as_mut().unwrap().diff = Some(
+        "diff --git a/first.md b/first.md
+--- a/first.md
++++ b/first.md
+@@ -1 +1 @@
+-one
++two
+diff --git a/second.md b/second.md
+--- a/second.md
++++ b/second.md
+@@ -1 +1 @@
+-three
++four
+".into()
+    );
+    let rt = rendered(s);
+    let elements = rt.elements();
+    let shell = elements.iter().find(|e| e.key.as_deref() == Some("review-changes")).unwrap();
+    assert_eq!((shell.role, shell.label.as_deref()), ("complementary", Some("Review changes")));
+    let files = elements.iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("review-file-") && !k.starts_with("review-file-head-")))
+        .map(|e| (e.role, e.label.as_deref())).collect::<Vec<_>>();
+    assert_eq!(files, [("region", Some("first.md")), ("region", Some("second.md"))]);
+}

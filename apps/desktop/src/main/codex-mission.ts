@@ -1,5 +1,5 @@
 import { KEYS_REACH, scrubKeyValues, type RunKey } from '../shared/teammate-keys.js'
-import { accountFromRoute } from '../shared/agent-accounts.js'
+import { accountFromRoute, supportsAccounts } from '../shared/agent-accounts.js'
 import { policyFeatureRefusal, policyTurnRefusal } from '../shared/organization-policy.js'
 import { supportsPerRunBrowserMcp } from '../shared/browser.js'
 import type { BrowserMcpRegistration, BrowserRunContext } from './browser-host.js'
@@ -24,6 +24,10 @@ import {
   createAgyPrintCommand,
   createMuseEventNormalizer,
   createMuseExecCommand,
+  appleBrief,
+  appleRefusesSandbox,
+  createAppleEventNormalizer,
+  createAppleModelCommand,
   createOpenCodeEventNormalizer,
   createOpenCodeRunCommand,
   createOpenCodeServeCommand,
@@ -84,6 +88,7 @@ import { fileChangesOf, itemOf } from './approval-patch.js'
 import type { FileChangeRecord } from './approval-patch.js'
 import { composeColdFollowUp, composeHandoffPrompt, howTurnEnded } from './handoff.js'
 import type { EarlierTurn } from './handoff.js'
+import { createHostSequencer, queuedNote, steeredNote, type MidTurnSender, type SteerKind } from './mid-turn.js'
 import { changedPaths, observedEditEvents, observedPatches, sharedTreeNotice, snapshotWorkspace, unreportedPaths } from './disk-observation.js'
 import type { Checkpoint, Checkpoints, TurnRecords } from './checkpoints.js'
 import { startTimingNote } from './start-timing.js'
@@ -91,7 +96,7 @@ import type { StartTiming } from './start-timing.js'
 import type { RecentEdits } from './recent-edits.js'
 import { cursorCannotSee, cursorIgnoreNotice } from './cursor-visibility.js'
 import type { WorkspaceSnapshot } from './disk-observation.js'
-import type { ToolPatch } from '@teammate/runtime-adapters'
+import type { OpenCodePermission, ToolPatch } from '@teammate/runtime-adapters'
 import { createPeerExchange, createTranscriptTracker, publicPeerMessage } from './peer-exchange.js'
 import type { MemoryBriefing } from './peer-exchange.js'
 import type { PeerExchange, TranscriptTracker } from './peer-exchange.js'
@@ -129,6 +134,12 @@ export function agyRoute(model: string | undefined, effort: string | undefined):
     flash_lite: { model: 'gemini-3.8-flash', effort: 'low' }
   }
   if (model === undefined) return effort === undefined ? {} : { effort }
+  /*
+   * AN ORCHESTRATOR TAKES NO EFFORT (agy 1.5, 22 Nov). Its planner is in the id (Neon, Argon); its executor and
+   * both efforts are agy's own settings, chosen in agy's /model. agy refuses any --effort for it: "--effort is
+   * not supported for model gemini-pro-orchestrator-neon". So none goes, even one left from another model.
+   */
+  if (/^gemini-pro-orchestrator-/.test(model)) return { model }
   const tier = Object.hasOwn(tiers, model) ? tiers[model] : undefined
   const variant = /^(.*)-(low|medium|high|max)$/.exec(model)
   const base = tier?.model ?? (variant === null ? model : variant[1]!)
@@ -157,6 +168,7 @@ import type { TurnOutcome } from './turn-checkpoint.js'
 import type { CheckpointMessage, CheckpointResult } from './worktrees.js'
 import type { CloudTurns, ServeSpawn } from './cloud-turns.js'
 import { cloudAppServerSpawn, cloudLaunchOf, cloudProcessSpawn } from './cloud-computer.js'
+import { BEAT_MS, heldBy, takeSessionLock, type HeldLock, type SessionLockSeams } from './session-lock.js'
 
 export const MAX_PROMPT_LENGTH = 8_000
 /**
@@ -171,6 +183,10 @@ export { MAX_LIVE_MISSIONS } from '../shared/live-missions.js'
 const NOBODY = ''
 
 interface ActiveCodexMission {
+  /** The runtime session's lock across Locust's two apps (session-lock.ts), when this run resumed one. */
+  readonly sessionLock?: HeldLock
+  /** Host notes about the session lock, recorded once the run's stream opens (host.* codes: never Runtime notices). */
+  readonly lockNotes: Array<{ readonly code: string; readonly message: string }>
   readonly account?: string
   /** Whether this mission has already explained a refused read. Once is enough. */
   saidWhyAReadFailed: boolean
@@ -266,6 +282,16 @@ interface ActiveCodexMission {
   readonly startTiming: StartTiming
   /** Approval cards flush text already normalized by this consume loop. */
   flushEvents?: () => Promise<void>
+  /** Whether the running turn takes a message (mid-turn.ts): at its next step, or only after it ends. */
+  readonly steerKind: SteerKind | undefined
+  /** Numbers the runtime's events around the host's own mid-run records (mid-turn.ts). */
+  readonly sequencer: ReturnType<typeof createHostSequencer>
+  /** Hands host records to this consume loop's batcher, in order with the runtime's; set once the loop runs. */
+  injectEvents?: (events: ReturnType<CodexEventNormalizer['accept']>) => void
+  /** Message ids already given to this run, so a retry is never given twice. */
+  readonly steeredIds: Set<string>
+  /** Messages handed over as the turn was ending: recorded after its terminal events. */
+  readonly lateNotes: Array<{ readonly at: string; readonly text: string; readonly from: MidTurnSender; readonly messageId: string }>
 }
 
 /**
@@ -279,6 +305,8 @@ export const SIDE_QUESTION_PREFACE =
 export const SIDE_RUNNING_ASK_CHARS = 2_000
 
 export interface CodexMissionService {
+  /** Beats every running turn's session lock now (after the Mac wakes or the screen unlocks: session-lock.ts). */
+  beatSessionLocks(): void
   start(
     prompt: unknown,
     runtime: MissionRuntimeId,
@@ -407,6 +435,17 @@ export interface CodexMissionService {
    * steered (every transport but Codex's app-server) or is no longer running.
    */
   steer(runId: string, text: string): Promise<boolean>
+  /** Whether this mission's running turn takes a message at its next step, or only after it ends; undefined: neither. */
+  steerKindOf(missionId: string): SteerKind | undefined
+  /**
+   * A PERSON'S OR AN APP'S MESSAGE, GIVEN TO THE RUNNING TURN (mid-turn.ts). Only a run that takes it at its next step;
+   * recorded in the run's own events as `host.steered`, with the sender's id, before it is answered. A second call with
+   * an id already given is answered as given and sends nothing. `refused` means nothing was handed over -- the caller
+   * queues it.
+   */
+  steerMessage(missionId: string, message: { readonly text: string; readonly from: MidTurnSender; readonly messageId: string }): Promise<'steered' | 'already' | 'refused'>
+  /** Records in a running turn that an app's message waits behind it; false when the run is gone. */
+  noteQueued(missionId: string, message: { readonly text: string; readonly from: MidTurnSender; readonly messageId: string; readonly position: number }): boolean
   interrupt(): void
   dispose(): Promise<void>
 }
@@ -451,6 +490,12 @@ interface CodexMissionServiceOptions {
    * `discoverForStart`. Passing nothing is the old full sweep.
    */
   readonly discover: (runtimeId?: string, account?: string) => Promise<readonly RuntimeDiscovery[]>
+  /**
+   * The added account new conversations of this agent run on (0.876, Settings > AI agents, Use for new conversations).
+   * A start that names no account runs there, and its route says so, so the ledger, a resume and the usage meter all
+   * read the account it really ran on. Undefined: This Mac's sign-in.
+   */
+  readonly accountForNew?: (runtime: MissionRuntimeId) => Promise<string | undefined>
   /**
    * Bring what the person did in the runtime's own terminal on a conversation
    * into its record, and say its newest turn (0.391; terminal-catch-up.ts).
@@ -507,6 +552,11 @@ interface CodexMissionServiceOptions {
     cwd?: string
   ) => AppServerRunProcess
   readonly ledger: MissionLedger
+  /**
+   * One runtime process per runtime session across Locust's two apps (session-lock.ts, 2 Dec 2026): a resumed
+   * session is locked before its runtime starts. Left out, nothing is locked (tests that do not ask about it).
+   */
+  readonly sessionLocks?: SessionLockSeams
   readonly references?: ReferenceStore
   readonly claudeContext?: Pick<ClaudeContextReader, 'remember' | 'beforeStart'>
   /**
@@ -551,6 +601,12 @@ interface CodexMissionServiceOptions {
    * is briefed in full, as before.
    */
   readonly briefSessions?: BriefSessions
+  /**
+   * A teammate's own standing instructions, by id (0.878). Only Apple Intelligence asks: its brief is its own, short
+   * one (apple-model.ts appleBrief), so the teammate's instructions are handed to it here rather than through the
+   * workspace brief. Absent, it is briefed without them.
+   */
+  readonly teammateInstructions?: (teammateId: string) => Promise<string | undefined>
   /**
    * Opens an attached PDF for the agent: its text and page pictures beside it
    * in the run folder's `.locust/attachments` (0.713, pdf-reading.ts).
@@ -755,7 +811,7 @@ interface CodexMissionServiceOptions {
 }
 
 function error(
-  code: 'INVALID_PROMPT' | 'RUN_ALREADY_ACTIVE' | 'CODEX_UNAVAILABLE' | 'RUNTIME_START_FAILED' | 'PERSISTENCE_FAILED' | 'RUN_NOT_ACTIVE' | 'HANDOFF_REFUSED' | 'SPEND_LIMIT_REACHED' | 'POLICY_REFUSED',
+  code: 'INVALID_PROMPT' | 'RUN_ALREADY_ACTIVE' | 'CODEX_UNAVAILABLE' | 'RUNTIME_START_FAILED' | 'PERSISTENCE_FAILED' | 'RUN_NOT_ACTIVE' | 'HANDOFF_REFUSED' | 'SPEND_LIMIT_REACHED' | 'POLICY_REFUSED' | 'SESSION_HELD',
   message: string,
   busy?: 'pool'
 ): CodexMissionStartResponse | CodexMissionCancelResponse | MissionHandoffResponse {
@@ -921,9 +977,45 @@ export function resumableThreadOf(prior: RecoveredMission, runtime: string): str
  * person sees, so the model's reply says why. The refusal used to read "The person declined this in Locust", and on
  * the 0.821 drive the model told a person who had seen no card "you declined the permission request".
  */
-export function openCodeReadOnlyRefusal(mode: MissionMode): string {
+export function openCodeReadOnlyRefusal(
+  mode: MissionMode,
+  asked?: { readonly permission: string; readonly patterns: readonly string[] },
+  folder?: string
+): string {
+  const outside = asked === undefined || folder === undefined ? undefined : readOutsideFolder(asked, folder)
+  if (outside !== undefined) {
+    /*
+     * A READ OUTSIDE THE FOLDER IS NOT "READING IS DISABLED" (2026-11-11). Ask and Plan read freely inside the
+     * conversation's folder; OpenCode asks only for a path outside it (`external_directory`), and the refusal said
+     * "Ask mode, which reads and changes nothing". On 9 Nov a Scout review asked for three files in another folder,
+     * was refused three times in those words, and told Colin "Reading is disabled in this Ask-mode session, so I
+     * cannot inspect any file", offering to switch modes. So say which folder it reads and what to do instead.
+     */
+    const named = mode === 'plan' ? 'Plan mode' : 'Ask mode'
+    const what = outside.length > 0 ? `, and ${outside} is outside it` : ''
+    return `Locust refused this without asking anyone: in ${named} this teammate reads only inside its folder, ${folder}${what}, so nothing was read. Read files inside that folder, or ask the person to move or attach the ones you need there.`
+  }
   const named = mode === 'plan' ? 'Plan mode, which reads and plans' : 'Ask mode, which reads'
   return `Locust refused this without asking anyone: this teammate is in ${named} and changes nothing, so nothing was run.`
+}
+
+/** OpenCode's reading permissions, which Ask and Plan allow inside the folder (commands.ts, OPENCODE_READ_ONLY_PERMISSIONS). */
+const OPENCODE_READ_PERMISSIONS = new Set(['external_directory', 'read', 'glob', 'grep', 'list', 'lsp', 'codesearch'])
+
+/**
+ * The path a read-only request reached for outside `folder`, without its trailing glob ('' when OpenCode named none),
+ * or undefined when it is not a read outside the folder. `external_directory` is outside by definition; another read
+ * is outside when a pattern it names is.
+ */
+function readOutsideFolder(asked: { readonly permission: string; readonly patterns: readonly string[] }, folder: string): string | undefined {
+  if (!OPENCODE_READ_PERMISSIONS.has(asked.permission)) return undefined
+  const plain = (pattern: string): string => pattern.trim().replace(/[\\/]+\*+$/, '').replace(/\*+$/, '').replace(/[\\/]+$/, '')
+  const root = plain(folder)
+  const within = (path: string): boolean => path === root || path.startsWith(`${root}/`) || path.startsWith(`${root}\\`)
+  const named = asked.patterns.map(plain).filter((p) => p.length > 0)
+  const away = named.find((p) => !within(p))
+  if (asked.permission === 'external_directory') return away ?? named[0] ?? ''
+  return away
 }
 
 /** Whether a run loads the person's connectors: only for a teammate that has one ticked (0.798). */
@@ -962,6 +1054,12 @@ const notReadyRefusal = (runtime: MissionRuntimeId, found?: RuntimeDiscovery): s
   if (found === undefined || found.availability !== 'available' || found.executable === undefined) return `${name} is not installed on this machine. Install it, then retry discovery.`
   if (found.readiness === 'authentication-required') return `${name} is signed out. Sign in to it, then retry discovery.`
   if (found.readiness === 'unhealthy') return `${name} could not be reached just now: it did not answer when Locust checked on it, which usually means its own service is down. Try again in a minute, or pick another model.`
+  /*
+   * Its check did not answer in time (12 Nov 2026): Antigravity's `agy models`, run while Locust was still starting,
+   * missed its ten-second cap, and the turn was refused with "Install or sign in" for a CLI that was installed and
+   * signed in. Discovery's readiness says it was not confirmed, not that anything is wrong.
+   */
+  if (found.readiness === 'unknown') return `${name} did not answer in time when Locust checked whether it was ready, so nothing was sent. Try again in a moment.`
   return `${name} is not ready. Install or sign in to it, then retry discovery.`
 }
 
@@ -1005,6 +1103,14 @@ export function createCodexMissionService(options: CodexMissionServiceOptions): 
   const interruptedMissionIds = new Set<string>()
   const startOperations = new Set<Promise<void>>()
   const consumeOperations = new Set<Promise<void>>()
+  // Each running turn's session lock is beaten while the run is in `active`; one that left without a release stops
+  // beating and the other app may take it over once it is stale (session-lock.ts).
+  const lockBeat = options.sessionLocks === undefined
+    ? undefined
+    : setInterval(() => {
+        for (const mission of active.values()) void mission.sessionLock?.beat().catch(() => undefined)
+      }, BEAT_MS)
+  lockBeat?.unref?.()
   // A comparison's column holds its own slot (0.441), teammate or not; everything else, its owner's.
   const ownerKeyOf = (peer: MissionPeerContext | undefined, slot?: string): string => slot ?? peer?.self.teammateId ?? NOBODY
   const peerExchange: PeerExchange | undefined =
@@ -1035,6 +1141,8 @@ export function createCodexMissionService(options: CodexMissionServiceOptions): 
 
   const clearActive = (candidate: ActiveCodexMission): void => {
     if (active.get(candidate.runId) === candidate) active.delete(candidate.runId)
+    // However the run ended, its runtime session is free for the next turn, in this app or the other.
+    void candidate.sessionLock?.release().catch(() => undefined)
     for (const resolve of clearedWaiters.get(candidate.runId) ?? []) resolve()
     clearedWaiters.delete(candidate.runId)
     // The run is over, so nobody can answer a permission it was still asking:
@@ -1130,6 +1238,16 @@ export function createCodexMissionService(options: CodexMissionServiceOptions): 
       mission.controller.abort()
     })
     mission.flushEvents = () => batches.flush()
+    mission.injectEvents = (events) => batches.push(events)
+    // The session lock's notes, first in the turn's stream (AGENTS.md: a switch is visible in the record).
+    for (const note of mission.lockNotes.splice(0)) {
+      const sequence = mission.sequencer.next(mission.lastSequence)
+      batches.push([{
+        id: `${mission.runId}:session-lock:${String(sequence)}`, runId: mission.runId, missionId: mission.missionId, sequence,
+        type: 'adapter.diagnostic', occurredAt: now().toISOString(), sourceAdapter: mission.runtime,
+        payload: { level: 'info', code: note.code, message: note.message, terminal: false, evidence: { redacted: true } }
+      }] as unknown as ReturnType<CodexEventNormalizer['accept']>)
+    }
     try {
       for await (const record of mission.process.records) {
         try {
@@ -1154,7 +1272,7 @@ export function createCodexMissionService(options: CodexMissionServiceOptions): 
            */
           let events: ReturnType<CodexEventNormalizer['accept']>
           try {
-            events = batch.flatMap((entry) => [...mission.normalizer.accept(entry)])
+            events = mission.sequencer.shift(batch.flatMap((entry) => [...mission.normalizer.accept(entry)]))
           } catch (error) {
             const reason = reasonOf(error) ?? 'the adapter threw'
             options.note?.('adapter-failed', `${mission.missionId} ${mission.runtime}: ${reason}`)
@@ -1213,10 +1331,12 @@ export function createCodexMissionService(options: CodexMissionServiceOptions): 
     // the disk observation, the share, the relay -- is bookkeeping, and a run
     // started during any of it is not running alongside this one.
     mission.settled = true
+    // Nothing more is taken into the turn: what the host adds from here follows the durable tail.
+    mission.injectEvents = undefined
 
     let terminalEvents: ReturnType<CodexEventNormalizer['finish']>
     try {
-      terminalEvents = mission.normalizer.finish(completion)
+      terminalEvents = mission.sequencer.shift(mission.normalizer.finish(completion))
     } catch {
       await persistTransportFailure(mission, options.ledger, now().toISOString())
       clearActive(mission)
@@ -1229,6 +1349,14 @@ export function createCodexMissionService(options: CodexMissionServiceOptions): 
       persistenceFailure(mission)
       clearActive(mission)
       return
+    }
+    // A message handed over as the turn ended is recorded too, after its end: the record says what was sent.
+    try {
+      for (const late of mission.lateNotes.splice(0)) {
+        await persistAndEmit(mission, options.ledger, [steeredNote({ runId: mission.runId, missionId: mission.missionId, sourceAdapter: mission.runtime, sequence: mission.lastSequence + 1, ...late })] as ReturnType<CodexEventNormalizer['accept']>)
+      }
+    } catch {
+      // Best effort, as the host's other notes after a run's end are.
     }
 
     // What the run changed that it never said. After the terminal events so
@@ -1548,6 +1676,8 @@ export function createCodexMissionService(options: CodexMissionServiceOptions): 
     if (mode === 'auto' && !(await (options.autoModeAllowed ?? (async () => false))())) return AUTO_OFF_REFUSAL
     const readOnly = mode !== 'auto' && mode !== 'accept-edits' && mode !== 'approve-each'
     if (runtime === 'cursor' && readOnly && !cursorCanEnforceReadOnly(hostPlatform)) return CURSOR_READ_ONLY_REFUSAL
+    // Apple's on-device model only talks (0.878): Ask and Plan, refused before anything is written.
+    if (runtime === 'apple' && !readOnly) return appleRefusesSandbox('workspace-write')
     if (runtime === 'acp') {
       const found = await acpAgentFor(mode, chosenModel)
       return 'refusal' in found ? found.refusal : undefined
@@ -1608,6 +1738,14 @@ export function createCodexMissionService(options: CodexMissionServiceOptions): 
       cloud?: { readonly setUp?: boolean },
       referenceIds?: readonly string[]
     ): Promise<CodexMissionStartResponse> {
+      // A NEW conversation that names no account: the one new conversations use (0.876), before the policy gate so it
+      // judges the real account. Never a reply, a continuation, a side question or a rewind: a conversation stays on the
+      // account it ran on, or its session would be left behind and the reply carried over cold (0.876.1).
+      const isNew = followUpOf === undefined && continuation === undefined && side === undefined && rewind !== true
+      if (isNew && route.account === undefined && cloud === undefined && supportsAccounts(runtime)) {
+        const forNew = await options.accountForNew?.(runtime).catch(() => undefined)
+        if (forNew !== undefined) route = { ...route, account: forNew }
+      }
       // All callers, including routines, relays, compares, resume and handoffs, cross this gate before I/O.
       const managed = policyTurnRefusal(options.organizationPolicy, { runtime, mode, model: route.model, account: route.account, cloud: cloud !== undefined })
       if (managed !== undefined) return error('POLICY_REFUSED', managed) as CodexMissionStartResponse
@@ -1721,6 +1859,9 @@ export function createCodexMissionService(options: CodexMissionServiceOptions): 
       let claimed = false
       let referenceRun: string | undefined
       let pendingRunSkills: PreparedRunSkills | undefined
+      // The session's lock between its take and the run that owns it: every earlier return or exception lets it go.
+      let pendingLock: HeldLock | undefined
+      const lockNotes: Array<{ readonly code: string; readonly message: string }> = []
       try {
         if (disposed) {
           return error(
@@ -2182,6 +2323,8 @@ export function createCodexMissionService(options: CodexMissionServiceOptions): 
                 ? 'copilot'
                 : runtime === 'muse'
                   ? 'muse'
+                  : runtime === 'apple'
+                    ? 'apple'
                   : runtime === 'kilo'
                     ? 'kilo'
                   : runtime === 'antigravity'
@@ -2322,6 +2465,9 @@ export function createCodexMissionService(options: CodexMissionServiceOptions): 
                 ? createCopilotEventNormalizer({ ...normalizerContext, sessionId: copilotSessionId! })
                 : runtime === 'muse'
                   ? createMuseEventNormalizer(normalizerContext)
+                  : runtime === 'apple'
+                    // No session: every turn is a fresh one, so it names no thread and a follow-up starts cold.
+                    ? createAppleEventNormalizer(normalizerContext)
                   : runtime === 'antigravity'
                     ? createAgyEventNormalizer(normalizerContext)
                     : createCodexEventNormalizer(normalizerContext)
@@ -2598,6 +2744,11 @@ export function createCodexMissionService(options: CodexMissionServiceOptions): 
               ...choice
             })
           }
+          if (runtime === 'apple') {
+            // Apple Intelligence (0.878): the helper reads one request on stdin, the composed prompt. It refuses any
+            // sandbox but read-only, before anything durable is written.
+            return createAppleModelCommand(executable, { workspacePath: runCwd, sandbox: effectiveSandbox })
+          }
           if (runtime === 'acp' && acpAgentRun !== undefined) {
             // The person's own command line (0.777); the prompt, the session and the model travel over the protocol.
             return createAcpAgentCommand(executable, acpAgentRun.found.args, runCwd)
@@ -2808,7 +2959,17 @@ export function createCodexMissionService(options: CodexMissionServiceOptions): 
         // A command is sent bare, and records no brief: the session it acts
         // on may be cleared or compacted by it, so the next turn is briefed
         // whole (briefSessions.after finds nothing for this one).
-        if (side !== undefined) {
+        if (runtime === 'apple' && !bare) {
+          /*
+           * APPLE INTELLIGENCE'S OWN BRIEF (0.878), as the Rust app gives it (runtime::apple::brief). Locust's usual
+           * brief teaches the tags an agent writes, and this model, measured, answered a question and then copied a
+           * <locust-ask> template into its answer; it reads 8,192 tokens in all. So it is told who it is, that it only
+           * talks, the teammate's own instructions, and what was said -- a follow-up is always cold (it has no session),
+           * so `sentPrompt` already carries the conversation so far.
+           */
+          const own = slot?.instructions ?? (peer === undefined ? undefined : await options.teammateInstructions?.(peer.self.teammateId).catch(() => undefined))
+          runtimePrompt = appleBrief(peer?.self.name ?? 'Locust', peer?.self.role ?? '', own, sentPrompt)
+        } else if (side !== undefined) {
           // The forked session already holds the brief and the whole
           // conversation; it is told only what this is -- and, when the
           // copy predates it, what the turn still running was asked (0.515).
@@ -2870,9 +3031,11 @@ ${sentPrompt.trim()}`
           briefGiven = solo.given
         }
         // Repeated even on a resumed session. Omitted references are never named in a brief that would imply access.
-        if (!bare && options.references !== undefined) runtimePrompt = [runtimePrompt, referencesSection(referenceFolders)].join('\n\n')
+        // Apple's on-device model reads no folders, has no Undo to hear of, and its brief stays as Rust gives it.
+        const ownBrief = runtime === 'apple'
+        if (!bare && !ownBrief && options.references !== undefined) runtimePrompt = [runtimePrompt, referencesSection(referenceFolders)].join('\n\n')
         // A follow-up to a turn the person undid starts with what Undo put back (0.784, undone-note.ts).
-        if (!bare && side === undefined && resumedRunId !== undefined) {
+        if (!bare && !ownBrief && side === undefined && resumedRunId !== undefined) {
           const undone = (await options.turnRecords?.get(resumedRunId).catch(() => undefined))?.undone
           const told = undone === undefined ? undefined : undoneNote(undone)
           if (told !== undefined) runtimePrompt = `${told}\n\n${runtimePrompt}`
@@ -2892,8 +3055,31 @@ ${sentPrompt.trim()}`
         if (!bare && runtime === 'opencode' && sandbox === 'read-only' && openCodeGitReads === undefined) {
           runtimePrompt = [runtimePrompt, openCodeReadOnlySection()].join('\n\n')
         }
-        if (!bare && mode === 'plan' && sandbox === 'read-only') {
+        if (!bare && !ownBrief && mode === 'plan' && sandbox === 'read-only') {
           runtimePrompt = [runtimePrompt, planSection()].join('\n\n')
+        }
+
+        // One runtime process per runtime session (session-lock.ts): a resumed session is locked before anything is
+        // recorded or spawned. Held by the other app, the send is refused and never queued (its queue would continue
+        // from this app's older record); held by this app, it waits in the queue as any busy reply does.
+        if (options.sessionLocks !== undefined && resumeThreadId !== undefined && side === undefined && cloud === undefined) {
+          const lock = await takeSessionLock(options.sessionLocks, { runtime, sessionId: resumeThreadId, missionId })
+          if (lock.ok === false) {
+            // No mission exists yet, so the refusal goes to the app's log, never a ledger record.
+            options.note?.('session-lock-refused', `${runtime} session held by ${lock.holder.app} ${lock.holder.missionId}`)
+            return (lock.own
+              ? error('RUN_ALREADY_ACTIVE', 'This conversation is still working. Send when it finishes.')
+              : error('SESSION_HELD', heldBy(lock.holder.app))) as CodexMissionStartResponse
+          }
+          if (lock.ok === 'unlocked') {
+            // The lock folder could not be used: the turn runs as it did before the guard, and says why.
+            lockNotes.push({ code: 'host.session_lock.unavailable', message: `The session lock could not be used (${lock.why}), so this turn ran without it.` })
+          } else {
+            pendingLock = lock
+            if (lock.tookOver !== undefined) {
+              lockNotes.push({ code: 'host.session_lock.taken_over', message: `Took over the session lock left by ${lock.tookOver.app === 'native' ? 'the Rust app' : 'Locust'} (${lock.tookOver.missionId}), whose run had ended.` })
+            }
+          }
         }
 
         try {
@@ -3026,6 +3212,8 @@ ${sentPrompt.trim()}`
         let checkpointBefore: Checkpoint | undefined
         let process: RuntimeProcessRun
         let steer: ((text: string) => Promise<boolean>) | undefined
+        // mid-turn.ts: which of those a person's or an app's message may use.
+        let steerKind: SteerKind | undefined
         try {
           // The prompt the runtime is sent is the person's words plus their
           // teammates' messages; a runtime that takes it on the argv gets the
@@ -3115,6 +3303,7 @@ ${sentPrompt.trim()}`
             })
             process = streamed
             steer = streamed.steer
+            steerKind = 'next-step'
           } else if (runtime === 'kilo') {
             say('starting-runtime')
             const acp = startKiloAcpRun({
@@ -3135,6 +3324,7 @@ ${sentPrompt.trim()}`
             })
             process = acp
             steer = acp.steer
+            steerKind = 'after-turn'
           } else if (opencodeAcp) {
             say('starting-runtime')
             const handler = mode === 'approve-each' ? options.approvals?.requestHandlerFor({ runId, missionId, cwd: runCwd, changesByItem, runtime: 'opencode' }) : undefined
@@ -3165,6 +3355,7 @@ ${sentPrompt.trim()}`
             })
             process = acp
             steer = acp.steer
+            steerKind = 'after-turn'
           } else if (opencodeServes) {
             say('starting-runtime')
             // Each thing OpenCode asks becomes the same card Codex's do, and
@@ -3187,7 +3378,7 @@ ${sentPrompt.trim()}`
                   return openCodeReplyFor(await handler(openCodePermissionRequest(asked, runCwd)))
                 } }),
               // A refusal in Ask or Plan names the mode, so the reply says why and not "you declined" (0.822).
-              ...(handler === undefined && effectiveSandbox === 'read-only' ? { refusal: openCodeReadOnlyRefusal(mode) } : {}),
+              ...(handler === undefined && effectiveSandbox === 'read-only' ? { refusal: (asked: OpenCodePermission) => openCodeReadOnlyRefusal(mode, asked, runCwd) } : {}),
               signal: controller.signal,
               now
             })
@@ -3226,6 +3417,7 @@ ${sentPrompt.trim()}`
             })
             process = acp
             steer = acp.steer
+            steerKind = 'after-turn'
           } else if (copilotAcp) {
             say('starting-runtime')
             // Each thing Copilot asks becomes the same card Codex's do. A
@@ -3265,6 +3457,7 @@ ${sentPrompt.trim()}`
             })
             process = acp
             steer = acp.steer
+            steerKind = 'after-turn'
           } else {
             // A model named to Cursor becomes the person's Cursor default;
             // it is put back when the run ends (0.431).
@@ -3305,7 +3498,10 @@ ${sentPrompt.trim()}`
             // A2.10: Claude Code's input stays open while its turn runs, so a
             // message can be handed to it there too.
             const send = process.send
-            if (send !== undefined) steer = async (text) => send(text)
+            if (send !== undefined) {
+              steer = async (text) => send(text)
+              steerKind = 'next-step'
+            }
           }
         } catch (startError) {
           // A refusal this file raised knows WHY; anything else does not, and
@@ -3353,6 +3549,10 @@ ${sentPrompt.trim()}`
           normalizer,
           process,
           steer,
+          steerKind,
+          sequencer: createHostSequencer(),
+          steeredIds: new Set<string>(),
+          lateNotes: [],
           emit,
           prompt,
           runtime,
@@ -3376,9 +3576,13 @@ ${sentPrompt.trim()}`
           startTiming: { sentAt, phaseAt },
           persisted: [],
           runKeys,
-          deliverMessages: deliverWhenRuntimeStarts(peerExchange, missionId, delivered)
+          deliverMessages: deliverWhenRuntimeStarts(peerExchange, missionId, delivered),
+          lockNotes,
+          ...(pendingLock === undefined ? {} : { sessionLock: pendingLock })
         }
         active.set(runId, mission)
+        // The run owns the lock now: clearActive lets it go, however the run ends.
+        pendingLock = undefined
         /*
          * Before anything runs: has Cursor been told not to look at this
          * folder?
@@ -3436,6 +3640,7 @@ ${sentPrompt.trim()}`
         }
       } finally {
         await pendingRunSkills?.dispose().catch(() => undefined)
+        await pendingLock?.release().catch(() => undefined)
         if (referenceRun !== undefined && !active.has(referenceRun)) await options.references?.release(referenceRun).catch(() => undefined)
         if (claimed) starting.delete(claimKey)
         contextStarting.delete(claimKey)
@@ -3748,6 +3953,55 @@ ${sentPrompt.trim()}`
       }
     },
 
+    steerKindOf(missionId: string): SteerKind | undefined {
+      const mission = [...active.values()].find((one) => one.missionId === missionId)
+      return mission === undefined || mission.settled || mission.steer === undefined ? undefined : mission.steerKind
+    },
+
+    async steerMessage(missionId, message) {
+      const mission = [...active.values()].find((one) => one.missionId === missionId)
+      if (mission === undefined || mission.settled || mission.steer === undefined || mission.steerKind !== 'next-step') return 'refused'
+      if (mission.steeredIds.has(message.messageId)) return 'already'
+      if (message.text.trim().length === 0 || mission.injectEvents === undefined) return 'refused'
+      // Claimed before the await: a retry arriving while this one is handed over is answered as given.
+      mission.steeredIds.add(message.messageId)
+      let taken = false
+      try {
+        taken = await mission.steer(message.text)
+      } catch {
+        taken = false
+      }
+      // The runtime refused it, or the turn ended meanwhile: nothing was handed over, so the caller may queue it.
+      if (!taken) {
+        mission.steeredIds.delete(message.messageId)
+        return 'refused'
+      }
+      const inject = mission.injectEvents
+      const at = now().toISOString()
+      // Handed over: recorded in the turn's stream, or, if the turn ended in the meantime, after its terminal events.
+      if (inject !== undefined) {
+        inject([steeredNote({ runId: mission.runId, missionId: mission.missionId, sourceAdapter: mission.runtime, sequence: mission.sequencer.next(mission.lastSequence), at, ...message })] as ReturnType<CodexEventNormalizer['accept']>)
+      } else {
+        mission.lateNotes.push({ at, ...message })
+      }
+      return 'steered'
+    },
+
+    noteQueued(missionId, message) {
+      const mission = [...active.values()].find((one) => one.missionId === missionId)
+      const inject = mission?.injectEvents
+      if (mission === undefined || inject === undefined) return false
+      inject([queuedNote({
+        runId: mission.runId,
+        missionId: mission.missionId,
+        sourceAdapter: mission.runtime,
+        sequence: mission.sequencer.next(mission.lastSequence),
+        at: now().toISOString(),
+        ...message
+      })] as ReturnType<CodexEventNormalizer['accept']>)
+      return true
+    },
+
     runIdOwnedBy(teammateId: string): string | undefined {
       return [...active.values()].find((mission) => ownerKeyOf(mission.peer, mission.slot) === teammateId)?.runId
     },
@@ -3769,8 +4023,13 @@ ${sentPrompt.trim()}`
       }
     },
 
+    beatSessionLocks(): void {
+      for (const mission of active.values()) void mission.sessionLock?.beat().catch(() => undefined)
+    },
+
     async dispose(): Promise<void> {
       disposed = true
+      if (lockBeat !== undefined) clearInterval(lockBeat)
       lifecycleVersion += 1
       starting.clear()
       for (const mission of active.values()) {

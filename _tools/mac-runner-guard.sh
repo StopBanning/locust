@@ -2,7 +2,7 @@
 # mac-runner-guard.sh (2026-11-02): the job-started hook of the GitHub runner on Colin's Mac mini
 # (ACTIONS_RUNNER_HOOK_JOB_STARTED in ~/work/gh-runner/.env). The repository is public, and a pull request can change
 # a workflow's runs-on to this Mac, so the runner itself refuses every job but two, both by the owner of
-# StopBanning/locust: ci.yml started by hand on main, and native.yml on exec/native. A refused job fails before its
+# StopBanning/locust: ci.yml started by hand on main, and native.yml on exec/native or exec/native-engine. A refused job fails before its
 # first step. Copied beside the runner by _tools/mac-runner-setup.sh; the copy there is the one that runs.
 want_repo=StopBanning/locust
 fail() { echo "mac-runner-guard: refused: $1"; exit 1; }
@@ -18,5 +18,9 @@ case "${GITHUB_WORKFLOW_REF:-}|${GITHUB_REF:-}|${GITHUB_EVENT_NAME:-}" in
   "$want_repo/.github/workflows/native.yml@refs/heads/exec/native|refs/heads/exec/native|push" | \
   "$want_repo/.github/workflows/native.yml@refs/heads/exec/native|refs/heads/exec/native|workflow_dispatch")
     echo "mac-runner-guard: native.yml on exec/native, by StopBanning: allowed" ;;
+  # The engine branch the port is built on until it merges into exec/native (2026-11-16, Colin's yes): the same rule.
+  "$want_repo/.github/workflows/native.yml@refs/heads/exec/native-engine|refs/heads/exec/native-engine|push" | \
+  "$want_repo/.github/workflows/native.yml@refs/heads/exec/native-engine|refs/heads/exec/native-engine|workflow_dispatch")
+    echo "mac-runner-guard: native.yml on exec/native-engine, by StopBanning: allowed" ;;
   *) fail "workflow ${GITHUB_WORKFLOW_REF:-none}, ref ${GITHUB_REF:-none}, event ${GITHUB_EVENT_NAME:-none}" ;;
 esac
