@@ -175,30 +175,103 @@ fn remove(s: &mut State, owner: &Target, id: &str, path: &str) {
     }
 }
 
-/// The folder chip's menu (Composer.tsx `.lc-menu lc-menu--folders`, "Work in folder"): Add a reference... over its
-/// line, then Choose a folder..., open over the folder chip as Electron's is.
+/// Electron main/folders.ts:176 sorts the registry by last use; App.tsx:10883 omits app installs.
+fn is_install_folder(path: &std::path::Path) -> bool {
+    let install = locust_core::workspace_launch::startup_install_directory(std::env::current_exe().ok().as_deref());
+    let real = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let real_install = install.map(|dir| std::fs::canonicalize(&dir).ok()
+        .as_deref().and_then(std::path::Path::to_str).map(str::to_owned).unwrap_or(dir));
+    locust_core::workspace_launch::is_inside_directory(&real.to_string_lossy(), real_install.as_deref(), cfg!(windows))
+        || real.join("resources").join("app.asar").is_file()
+}
+
+pub(super) fn toggle_folder_menu(s: &mut State) {
+    s.reference_menu = !s.reference_menu;
+    if !s.reference_menu {
+        return;
+    }
+    let mut recent = s.data.as_ref().and_then(|store| locust_core::folders::load(store).ok()).unwrap_or_default();
+    recent.retain(|folder| !is_install_folder(std::path::Path::new(&folder.path)));
+    recent.sort_by(|a, b| b.last_used_at.as_deref().unwrap_or("").cmp(a.last_used_at.as_deref().unwrap_or("")));
+    recent.truncate(8); // Composer.tsx:2657: this menu shows at most eight remembered folders.
+    s.reference_work.recent_folders = recent;
+}
+
+fn open_recent_folder(s: &mut State, tx: &mut Tx, owner: &Target, row: &locust_core::folders::KnownFolder) {
+    if !s.reference_menu || !owner.current(s) {
+        return;
+    }
+    s.reference_menu = false;
+    if s.home.folder_path.as_deref() == Some(row.path.as_str()) {
+        return;
+    }
+    // main/index.ts:6385–6392 resolves the chosen id before moving the window. A stale row cannot
+    // open a replacement path, and an install stays forbidden even if it appeared since drawing.
+    let latest = s.data.as_ref().and_then(|store| locust_core::folders::load(store).ok())
+        .and_then(|folders| folders.into_iter().find(|folder| folder.id == row.id));
+    let result = if latest.as_ref().is_none_or(|folder| folder.path != row.path) {
+        Err("Locust does not know where that folder is.".to_owned())
+    } else if is_install_folder(std::path::Path::new(&row.path)) {
+        Err("That is where Locust itself is installed. Pick a project folder instead.".to_owned())
+    } else {
+        #[cfg(not(test))]
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        #[cfg(test)]
+        let now = "2026-11-08T16:24:00.000Z".to_owned();
+        crate::pages::open_project_folder(s, std::path::Path::new(&row.path), &now, tx)
+    };
+    if let Err(why) = result {
+        s.reference_note = Some(why);
+    }
+}
+
+/// Composer.tsx:2655–2688: reference first, radio rows with monospaced paths, then Choose a folder.
 pub(super) fn folder_menu(s: &State, l: &crate::look::controls::Look) -> Option<El> {
     if !s.reference_menu {
         return None;
     }
     use crate::thread_view::{menu_card, menu_item, FOLDER_MENU_W};
     let owner = Target::read(s);
+    let add_owner = owner.clone();
     let add = menu_item(l, "folder-menu-reference", "Add a reference...", Some(("Read another folder or GitHub repository", l.c("text-muted"))), false, true)
         .role("menuitem")
+        .focusable(true)
         .on_press(move |s: &mut State| {
-            if s.reference_menu && owner.current(s) {
+            if s.reference_menu && add_owner.current(s) {
                 s.reference_menu = false;
                 s.reference_work.github = false;
                 s.reference_picker = true;
             }
         });
+    let pick_owner = owner.clone();
     let choose = menu_item(l, "folder-menu-choose", "Choose a folder...", None, false, true)
         .role("menuitem")
-        .on_press_tx(|s: &mut State, tx| {
-            s.reference_menu = false;
-            crate::restored_folders_card::choose_workspace(s, tx);
+        .focusable(true)
+        .on_press_tx(move |s: &mut State, tx| {
+            if s.reference_menu && pick_owner.current(s) {
+                s.reference_menu = false;
+                crate::restored_folders_card::choose_workspace(s, tx);
+            }
         });
-    Some(menu_card(l, "folder-menu", FOLDER_MENU_W, "folder-chip").label("Work in folder").child(add).child(choose))
+    let mut menu = menu_card(l, "folder-menu", FOLDER_MENU_W, "folder-chip").label("Work in folder").child(add);
+    for folder in &s.reference_work.recent_folders {
+        let chosen = s.home.folder_path.as_deref() == Some(folder.path.as_str());
+        // shell.css:13402–13455,20456–20460: the usual row, with a single ellipsized .lc-mono path.
+        let words = col().grow(1.0).shrink().min_w(0.0).gap(2.0)
+            .child(text(folder.name.clone()).font(l.ty.control).color(l.c("text-primary")))
+            .child(text(folder.path.clone()).font(l.ty.body.mono().lh(l.ty.body.size * 1.4))
+                .color(l.c("text-muted")).w_full().truncate().shrink());
+        let picked = folder.clone();
+        let drawn_owner = owner.clone();
+        let row = row().key(format!("folder-menu-recent-{}", folder.id)).w_full().items_start()
+            .gap(l.t.px("space-4")).py(10.0).px(12.0).child(words)
+            .children(chosen.then(|| crate::look::controls::glyph(l, &crate::look::icons::CHECK, 13.0, Some(l.c("text-secondary")))))
+            .hover(l.c("hover-surface-strong")).role("menuitemradio").checked(chosen)
+            .label(folder.name.clone()).help(folder.path.clone()).focusable(true)
+            .on_press_tx(move |s: &mut State, tx| open_recent_folder(s, tx, &drawn_owner, &picked));
+        menu = menu.child(row);
+    }
+    Some(menu.child(choose))
 }
 
 /// ReferenceChips.tsx:94–97; shell.css:21845–21875. This uses the same ring, top highlight and paddings as the
@@ -413,6 +486,7 @@ pub(crate) struct Work {
     pub(crate) repository: TextEdit,
     pub(crate) busy: bool,
     load_failed: bool,
+    recent_folders: Vec<locust_core::folders::KnownFolder>,
     epoch: u64,
     /// The folder this conversation's turns stood in (references.cwd), which the chips' notes are worked out against.
     pub(crate) cwd: Option<String>,
@@ -423,7 +497,7 @@ pub(crate) struct Work {
 impl Default for Work {
     fn default() -> Self {
         let (tx, rx) = std::sync::mpsc::channel();
-        Work { github: false, repository: TextEdit::default(), busy: false, load_failed: false, epoch: 0, cwd: None, tx, rx }
+        Work { github: false, repository: TextEdit::default(), busy: false, load_failed: false, recent_folders: Vec::new(), epoch: 0, cwd: None, tx, rx }
     }
 }
 
@@ -502,3 +576,210 @@ fn add_github(s: &mut State, owner: &Target) {
 #[cfg(test)]
 #[path = "reference_chips_port_tests.rs"]
 mod port_tests;
+
+#[cfg(test)]
+mod composer_redraw_tests {
+    use super::*;
+    use rune::{Env, Runtime};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct Fixture(PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+
+    fn fixture() -> (Fixture, State, Vec<String>) {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!("locust-composer-folders-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let temp = Fixture(root);
+        for folder in ["native", "electron"] {
+            std::fs::create_dir_all(temp.0.join(folder)).unwrap();
+        }
+        let data = crate::store::Store::new(temp.0.join("native"), temp.0.join("electron")).unwrap();
+        let mut ids = Vec::new();
+        for i in 0..10 {
+            let path = temp.0.join(format!("project-{i}"));
+            std::fs::create_dir(&path).unwrap();
+            let heard = locust_core::folders::use_folder(&data, &path, &format!("2026-11-08T16:24:{i:02}.000Z")).unwrap();
+            ids.push(heard.id);
+        }
+        let mut s = State::default();
+        crate::scenes::thread_next_scene(&mut s);
+        s.browser.initialized = true;
+        s.home.folder_path = Some(temp.0.join("project-9").to_string_lossy().into_owned());
+        s.data = Some(data);
+        (temp, s, ids)
+    }
+
+    fn window(s: State, dark: bool, smoothing: rune::FontSmoothing) -> Runtime<State> {
+        let mut fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+        fonts.set_font_smoothing(smoothing);
+        let mut rt = Runtime::with_text(s, crate::view, (1215.0, 900.0), Env::new(dark, 1.0), fonts);
+        frame(&mut rt);
+        rt
+    }
+
+    fn frame(rt: &mut Runtime<State>) {
+        for _ in 0..24 { rt.frame(1.0 / 60.0); }
+    }
+
+    fn press(rt: &mut Runtime<State>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no {key}"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        frame(rt);
+    }
+
+    fn info(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
+        rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("no {key}"))
+    }
+
+    #[test]
+    fn folder_chip_lists_eight_recent_folders_in_order_and_switches_through_the_window() {
+        // case: Composer.tsx:2650–2688, App.tsx:10882–10889; main/folders.ts:176.
+        let _families = rune::text::with_families("Figtree", "Geist Mono");
+        for (dark, smoothing) in [(true, rune::FontSmoothing::Off), (false, rune::FontSmoothing::On)] {
+            let (temp, s, ids) = fixture();
+            let mut rt = window(s, dark, smoothing);
+            press(&mut rt, "folder-chip");
+            assert!(rt.state.reference_menu && rt.find("folder-menu").is_some(), "the folder chip opens its menu");
+            let keyed: Vec<_> = rt.elements().into_iter()
+                .filter_map(|e| e.key?.strip_prefix("folder-menu-recent-").map(str::to_owned)).collect();
+            assert_eq!(keyed, ids[2..].iter().rev().cloned().collect::<Vec<_>>(), "the mounted menu shows the newest eight");
+            let top = info(&rt, &format!("folder-menu-recent-{}", ids[9]));
+            let next = info(&rt, &format!("folder-menu-recent-{}", ids[8]));
+            assert_eq!(top.role, "menuitemradio");
+            let here = temp.0.join("project-9").to_string_lossy().into_owned();
+            assert_eq!(top.help.as_deref(), Some(here.as_str()));
+            assert!(info(&rt, "folder-menu-reference").rect[1] < top.rect[1]);
+            assert!(next.rect[1] < info(&rt, "folder-menu-choose").rect[1]);
+            press(&mut rt, &format!("folder-menu-recent-{}", ids[8]));
+            assert_eq!(rt.state.home.folder_path.as_deref(), temp.0.join("project-8").to_str());
+            assert!(!rt.state.reference_menu, "the real switch closes this menu");
+        }
+    }
+
+    #[test]
+    fn a_remembered_folder_that_holds_a_locust_install_is_left_out_of_the_menu() {
+        // case: App.tsx:10883 and main/index.ts:2068–2069,5875: the folder list never offers where Locust is installed.
+        let _families = rune::text::with_families("Figtree", "Geist Mono");
+        let (temp, s, ids) = fixture();
+        let install = temp.0.join("project-7").join("resources");
+        std::fs::create_dir_all(&install).unwrap();
+        std::fs::write(install.join("app.asar"), b"").unwrap();
+        let mut rt = window(s, true, rune::FontSmoothing::Off);
+        press(&mut rt, "folder-chip");
+        let keyed: Vec<_> = rt.elements().into_iter()
+            .filter_map(|e| e.key?.strip_prefix("folder-menu-recent-").map(str::to_owned)).collect();
+        let want: Vec<_> = [9, 8, 6, 5, 4, 3, 2, 1].iter().map(|&i| ids[i].clone()).collect();
+        assert_eq!(keyed, want, "the install folder is skipped and the next older folder fills the eighth row");
+    }
+
+    #[test]
+    fn pressing_the_folder_already_open_only_closes_the_menu() {
+        // case: Composer.tsx:2655–2688: the checked row is the open window's folder; choosing it switches nothing.
+        let _families = rune::text::with_families("Figtree", "Geist Mono");
+        let (temp, s, ids) = fixture();
+        let mut rt = window(s, true, rune::FontSmoothing::Off);
+        press(&mut rt, "folder-chip");
+        press(&mut rt, &format!("folder-menu-recent-{}", ids[9]));
+        assert!(!rt.state.reference_menu, "the press closes the menu");
+        assert_eq!(rt.state.home.folder_path.as_deref(), temp.0.join("project-9").to_str());
+        let stored = locust_core::folders::load(rt.state.data.as_ref().unwrap()).unwrap();
+        let here = stored.iter().find(|f| f.id == ids[9]).unwrap();
+        assert_eq!(here.last_used_at.as_deref(), Some("2026-11-08T16:24:09.000Z"), "the open folder is not opened again");
+    }
+
+    #[test]
+    fn a_recent_folder_that_disappeared_says_why_without_switching() {
+        // case: main/index.ts:6385–6392, folder switch refuses a missing folder and reports its path.
+        let _families = rune::text::with_families("Figtree", "Geist Mono");
+        let (temp, s, ids) = fixture();
+        let mut rt = window(s, true, rune::FontSmoothing::Off);
+        press(&mut rt, "folder-chip");
+        let gone = temp.0.join("project-8");
+        std::fs::remove_dir(&gone).unwrap();
+        press(&mut rt, &format!("folder-menu-recent-{}", ids[8]));
+        assert_eq!(rt.state.home.folder_path.as_deref(), temp.0.join("project-9").to_str());
+        let refusal = info(&rt, "reference-error");
+        assert_eq!(refusal.role, "alert");
+        let expected = format!("{} is not there any more.", gone.display());
+        assert_eq!(refusal.text.as_deref(), Some(expected.as_str()));
+    }
+
+    #[test]
+    fn tagged_chip_names_untag_and_removes_only_that_teammate() {
+        // case: Composer.tsx:2144–2165; shell.css:13789–13814.
+        let _families = rune::text::with_families("Figtree", "Geist Mono");
+        let (_temp, mut s, _) = fixture();
+        let names = s.teammates.iter().filter(|m| Some(m.id.as_str()) != s.teammates.get(s.selected).map(|t| t.id.as_str()))
+            .map(|m| (m.id.clone(), m.name.clone())).take(2).collect::<Vec<_>>();
+        assert_eq!(names.len(), 2, "the tag fixture has two additional teammates");
+        let (id, name) = &names[0];
+        s.tagged = vec![names[1].0.clone()];
+        s.draft.replace_text(format!("@{name}"));
+        let mut rt = window(s, true, rune::FontSmoothing::Off);
+        let choice_key = format!("tag-choice-{id}");
+        let title = format!("Tag {name}: they are sent this message too");
+        assert_eq!(info(&rt, &choice_key).help.as_deref(), Some(title.as_str()));
+        press(&mut rt, &choice_key);
+        let key = format!("untag-{id}");
+        let button = info(&rt, &key);
+        assert!(button.focusable);
+        assert_eq!(button.role, "button");
+        let label = format!("Untag {name}");
+        assert_eq!(button.label.as_deref(), Some(label.as_str()));
+        assert_eq!(button.help.as_deref(), Some(label.as_str()));
+        let text = format!("@{name} ×");
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(text.as_str())));
+        press(&mut rt, &key);
+        assert_eq!(rt.state.tagged, vec![names[1].0.clone()]);
+    }
+
+    #[test]
+    fn queued_discard_has_electrons_accessible_name_and_discards_only_the_current_queue() {
+        // case: Composer.tsx:1974–1976, Discard the queued message.
+        let _families = rune::text::with_families("Figtree", "Geist Mono");
+        let (_temp, mut s, _) = fixture();
+        let key = queue_key_now(&s).expect("the current thread has a queue key");
+        let queued = composer::QueuedRow {
+            id: "composer-redraw-current".into(), key, text: "A queued follow-up".into(),
+            origin: composer::Origin::Person, attachments: vec![], issue: None,
+            restored: false, held: None, retry_at: None, tries: None,
+        };
+        s.queue_rows = vec![queued.clone(), composer::QueuedRow {
+            id: "composer-redraw-other".into(), key: "other-conversation".into(), ..queued
+        }];
+        let mut rt = window(s, false, rune::FontSmoothing::On);
+        let button = info(&rt, "queued-discard");
+        assert_eq!(button.role, "button");
+        assert!(button.focusable);
+        assert_eq!(button.label.as_deref(), Some("Discard the queued message"));
+        press(&mut rt, "queued-discard");
+        assert_eq!(rt.state.queue_rows.len(), 1);
+        assert_eq!(rt.state.queue_rows[0].key, "other-conversation");
+    }
+
+    #[test]
+    fn attachment_group_names_the_count_and_a_stale_remove_does_not_touch_its_neighbor() {
+        // case: Composer.tsx:2175,2190–2203; remove the exact entry, not anything sitting at its old index.
+        let _families = rune::text::with_families("Figtree", "Geist Mono");
+        let (_temp, mut s, _) = fixture();
+        s.attached = vec!["notes.txt".into(), "kept.txt".into()];
+        let mut rt = window(s, true, rune::FontSmoothing::Off);
+        assert_eq!(info(&rt, "composer-attachments").label.as_deref(), Some("2 files attached"));
+        let remove = info(&rt, "remove-attachment-notes.txt");
+        assert_eq!(remove.label.as_deref(), Some("Remove notes.txt"));
+        assert_eq!(remove.help.as_deref(), Some("notes.txt — click to remove"));
+        press(&mut rt, "remove-attachment-notes.txt");
+        assert_eq!(rt.state.attached, vec!["kept.txt"]);
+        let (x, y) = rt.find("remove-attachment-kept.txt").expect("remaining remove");
+        rt.state.attached[0] = "replaced.txt".to_owned(); // replacement arrived before another frame
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        frame(&mut rt);
+        assert_eq!(rt.state.attached, vec!["replaced.txt"]);
+    }
+}

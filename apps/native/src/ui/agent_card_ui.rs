@@ -152,7 +152,7 @@ pub(crate) fn usage_meters<'a>(
                     meter.child(name).child(bar.w(48.0)).child(figure)
                 } else {
                     meter
-                        .child(row().gap(8.0).center_y().child(name.grow(1.0).shrink().truncate()).child(figure))
+                        .child(row().gap(8.0).items_baseline().child(name.grow(1.0).shrink().truncate()).child(figure))
                         .child(bar.w_full())
                         .children(window.resets_line().map(|said| text(said).font(card_caption).color(l.c("text-muted"))))
                 };

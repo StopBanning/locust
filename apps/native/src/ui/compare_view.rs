@@ -2349,141 +2349,98 @@ const CLAUDE_CLOUD_DESC: &str = "Runs in Claude’s cloud; follow it on claude.a
 /// The Cloud choice when a Codex model is picked (Composer.tsx `CHAT_MODES` `cloud`, 0.503).
 const CODEX_CLOUD_DESC: &str = "Runs in Codex Cloud on this repository, on the model Codex Cloud chooses; bring the change home when it is done";
 
+/// Composer.tsx:2431–2486: the leading symbol and selected check frame a single column of words.
+fn chat_mode_item(l: &crate::look::controls::Look, key: &str, title: &str, desc: &str,
+                  icon: &'static rune::Icon, chosen: bool) -> El {
+    // shell.css:29,9144–9147,13402–13418,13436–13454; tokens.css:544–545,576,600.
+    let tone = l.c("text-secondary");
+    let words = col().grow(1.0).shrink().min_w(0.0).gap(2.0)
+        .child(text(title.to_owned()).font(l.ty.control.lh(l.ty.control.size * crate::look::type_::LEADING)).color(l.c("text-primary")))
+        .child(text(desc.to_owned()).font(l.ty.body.lh(l.ty.body.size * 1.4))
+            .color(l.c("text-muted")).w_full().pretty_lines());
+    let hover = rune::Curve::tween(crate::look::motion::CHAT_MODE_ITEM_HOVER_SECONDS, rune::Easing::EASE);
+    row().key(key.to_owned()).w_full().items_start().gap(l.t.px("space-4")).py(10.0).px(12.0)
+        .child(col().pt(2.0).child(crate::look::controls::glyph(l, icon, 15.0, Some(tone)).key(format!("{key}-glyph"))))
+        .child(words)
+        .children(chosen.then(|| crate::look::controls::glyph(l, &crate::look::icons::CHECK, 13.0, Some(tone))
+            .key(format!("{key}-check"))))
+        .hover(l.c("hover-surface-strong")).hover_motion(hover, hover)
+        .role("menuitemradio").label(title.to_owned()).checked(chosen).focusable(true)
+}
+
 pub(super) fn composer_mode_menu(s: &State, l: &crate::look::controls::Look) -> Option<El> {
+    use crate::look::icons::{CLOUD, COLUMNS, EYE_OFF, MESSAGE};
     if !s.compare.mode_menu {
         return None;
     }
     let cloud_on = s.cloud.on || s.cloud.codex.on;
+    // Composer.tsx:504–514. A cloud computer or Claude background launcher isn't a send route in this window.
     let options = [
-        (CompareComposerMode::Direct, "compare-mode-direct", "Direct", "One model answers."),
-        (CompareComposerMode::Compare, "compare-mode-compare", "Compare", "Two or three models answer side by side."),
-        (CompareComposerMode::Blind, "compare-mode-blind", "Blind", "Names stay hidden until you keep one."),
+        (CompareComposerMode::Direct, "compare-mode-direct", "Direct", "Chat with one model at a time", &MESSAGE),
+        (CompareComposerMode::Compare, "compare-mode-compare", "Compare", "Two or three models of your choice, side by side", &COLUMNS),
+        (CompareComposerMode::Blind, "compare-mode-blind", "Blind", "Compare with the names hidden until you keep one", &EYE_OFF),
     ];
-    let mut menu = col()
-        .key("compare-mode-menu")
-        .w(280.0)
-        .padding(4.0)
-        .radius(crate::look::shape::COMPARE_VIEW_COMPOSER_MODE_MENU_COMPARE_MODE_MENU)
-        .fill(l.c("bg-raised-2"))
-        .border(1.0, l.c("border-strong"))
-        .role("menu")
-        .label("Comparison mode");
-    for (mode, key, title, desc) in options {
+    let mut menu = crate::thread_view::menu_card(l, "compare-mode-menu", crate::thread_view::MENU_W, "compare-mode-chip")
+        .label("Direct or compare");
+    for (mode, key, title, desc, icon) in options {
         let chosen = !cloud_on && s.compare.composer_mode == mode;
-        let mut head = row()
-            .w_full()
-            .gap(8.0)
-            .center_y()
-            .child(text(title).font(l.ty.control).color(l.c("text-primary")).grow(1.0));
-        if chosen {
-            head = head.child(crate::look::controls::glyph(l, &crate::look::icons::CHECK, 13.0, Some(l.c("text-secondary"))));
-        }
-        menu = menu.child(
-            col()
-                .key(key)
-                .w_full()
-                .gap(2.0)
-                .py(7.0)
-                .px(10.0)
-                .radius(l.t.px("radius-control"))
-                .hover(l.c("bg-selected"))
-                .child(head)
-                .child(text(desc).font(l.ty.body).color(l.c("text-muted")).w_full().wrap())
-                .role("menuitemradio")
-                .label(title)
-                .on_press(move |s: &mut State| {
-                    s.compare.composer_mode = mode;
-                    s.compare.mode_menu = false;
-                    crate::claude_cloud_panel::choose(s, false);
-                    crate::cloud_tasks::choose(s, false);
-                    if mode == CompareComposerMode::Direct {
-                        s.compare.picks.clear();
-                        s.compare.changes = false;
-                        s.compare.model_menu = None;
-                    } else {
-                        ensure_default_picks(s);
-                        if s.compare.picks.is_empty() {
-                            s.compare.model_menu = Some(0);
-                            read_catalog_if_needed(s);
-                        }
-                    }
-                }),
-        );
+        menu = menu.child(chat_mode_item(l, key, title, desc, icon, chosen).on_press(move |s: &mut State| {
+            s.compare.composer_mode = mode;
+            s.compare.mode_menu = false;
+            crate::claude_cloud_panel::choose(s, false);
+            crate::cloud_tasks::choose(s, false);
+            if mode == CompareComposerMode::Direct {
+                s.compare.picks.clear();
+                s.compare.changes = false;
+                s.compare.model_menu = None;
+            } else {
+                ensure_default_picks(s);
+                if s.compare.picks.is_empty() {
+                    s.compare.model_menu = Some(0);
+                    read_catalog_if_needed(s);
+                }
+            }
+        }));
     }
     // Cloud (Composer.tsx's fourth choice), while a Claude or Codex model is picked.
     if crate::claude_cloud_panel::claude_picked(s) {
-        let mut head = row()
-            .w_full()
-            .gap(8.0)
-            .center_y()
-            .child(text("Cloud").font(l.ty.control).color(l.c("text-primary")).grow(1.0));
-        if s.cloud.on {
-            head = head.child(crate::look::controls::glyph(l, &crate::look::icons::CHECK, 13.0, Some(l.c("text-secondary"))));
-        }
-        menu = menu.child(
-            col()
-                .key("compare-mode-cloud")
-                .w_full()
-                .gap(2.0)
-                .py(7.0)
-                .px(10.0)
-                .radius(l.t.px("radius-control"))
-                .hover(l.c("bg-selected"))
-                .child(head)
-                .child(text(CLAUDE_CLOUD_DESC).font(l.ty.body).color(l.c("text-muted")).w_full().wrap())
-                .role("menuitemradio")
-                .label("Cloud")
-                .on_press(|s: &mut State| {
-                    s.compare.composer_mode = CompareComposerMode::Direct;
-                    s.compare.mode_menu = false;
-                    s.compare.picks.clear();
-                    s.compare.changes = false;
-                    s.compare.model_menu = None;
-                    crate::cloud_tasks::choose(s, false);
-                    crate::claude_cloud_panel::choose(s, true);
-                }),
-        );
+        menu = menu.child(chat_mode_item(l, "compare-mode-cloud", "Cloud", CLAUDE_CLOUD_DESC, &CLOUD, s.cloud.on)
+            .on_press(|s: &mut State| {
+                s.compare.composer_mode = CompareComposerMode::Direct;
+                s.compare.mode_menu = false;
+                s.compare.picks.clear();
+                s.compare.changes = false;
+                s.compare.model_menu = None;
+                crate::cloud_tasks::choose(s, false);
+                crate::claude_cloud_panel::choose(s, true);
+            }));
     } else if crate::cloud_tasks::codex_picked(s) {
         let refusal = crate::cloud_tasks::menu_refusal(s);
         let desc = refusal.unwrap_or(CODEX_CLOUD_DESC);
-        let mut head = row()
-            .w_full()
-            .gap(8.0)
-            .center_y()
-            .child(text("Cloud").font(l.ty.control).color(l.c("text-primary")).grow(1.0));
-        if s.cloud.codex.on {
-            head = head.child(crate::look::controls::glyph(l, &crate::look::icons::CHECK, 13.0, Some(l.c("text-secondary"))));
+        let mut item = chat_mode_item(l, "compare-mode-cloud", "Cloud", desc, &CLOUD, s.cloud.codex.on);
+        if let Some(why) = refusal {
+            item = item.help(why);
         }
-        menu = menu.child(
-            col()
-                .key("compare-mode-cloud")
-                .w_full()
-                .gap(2.0)
-                .py(7.0)
-                .px(10.0)
-                .radius(l.t.px("radius-control"))
-                .hover(l.c("bg-selected"))
-                .child(head)
-                .child(text(desc).font(l.ty.body).color(l.c("text-muted")).w_full().wrap())
-                .role("menuitemradio")
-                .label("Cloud")
-                .on_press(move |s: &mut State| {
-                    s.compare.mode_menu = false;
-                    if let Some(why) = refusal {
-                        s.composer_note = Some(why.to_owned());
-                        return;
-                    }
-                    s.compare.composer_mode = CompareComposerMode::Direct;
-                    s.compare.picks.clear();
-                    s.compare.changes = false;
-                    s.compare.model_menu = None;
-                    crate::claude_cloud_panel::choose(s, false);
-                    crate::cloud_tasks::choose(s, true);
-                }),
-        );
+        menu = menu.child(item.on_press(move |s: &mut State| {
+            s.compare.mode_menu = false;
+            if let Some(why) = refusal {
+                s.composer_note = Some(why.to_owned());
+                return;
+            }
+            s.compare.composer_mode = CompareComposerMode::Direct;
+            s.compare.picks.clear();
+            s.compare.changes = false;
+            s.compare.model_menu = None;
+            crate::claude_cloud_panel::choose(s, false);
+            crate::cloud_tasks::choose(s, true);
+        }));
     }
     Some(menu)
 }
+
+#[cfg(test)]
+#[path = "composer_chat_mode_audit_tests.rs"]
+mod composer_chat_mode_audit_tests;
 
 pub(super) fn composer_picks_row(s: &State, l: &crate::look::controls::Look) -> Option<El> {
     if s.compare.composer_mode == CompareComposerMode::Direct {

@@ -1,5 +1,5 @@
 use super::*;
-use rune::{ElementInfo, Env, Runtime};
+use rune::{ElementInfo, Env, Runtime, TextStyle};
 
 const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
 const TOKENS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
@@ -41,8 +41,10 @@ fn chip_window(reading: &str) -> Runtime<State> {
     s.selected = 0;
     s.conversations.insert("tm_wren".into(), Conversation::default());
     s.usage_readings.insert("codex".into(), reading.into());
-    let mut rt = Runtime::new(s, |s, _| crate::thread_view::thread_view(s, &Palette::new(true)),
-        (1200.0, 900.0), Env::new(true, 1.0));
+    let _families = rune::text::with_families("Figtree", "Geist Mono");
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono"));
+    let mut rt = Runtime::with_text(s, |s, _| crate::thread_view::thread_view(s, &Palette::new(true)),
+        (1200.0, 900.0), Env::new(true, 1.0), fonts);
     rt.frame(0.0);
     rt
 }
@@ -148,4 +150,97 @@ fn antigravitys_card_writes_whats_left_and_fills_only_whats_used() {
     let help = by_key(&elements, "usage-meters").help.as_deref().unwrap();
     assert!(help.contains("95% of the Gemini: 5-hour window left"));
     assert!(help.contains("20% of the Claude and GPT: weekly window left"));
+}
+
+fn styled_card_window(
+    view: fn(&bool, &mut rune::Cx<bool>) -> El,
+    dark: bool,
+    smoothing: rune::FontSmoothing,
+) -> Runtime<bool> {
+    styled_card_window_at(view, dark, smoothing, 1.0)
+}
+
+fn styled_card_window_at(
+    view: fn(&bool, &mut rune::Cx<bool>) -> El,
+    dark: bool,
+    smoothing: rune::FontSmoothing,
+    scale: f32,
+) -> Runtime<bool> {
+    let _families = rune::text::with_families("Figtree", "Geist Mono");
+    let mut fonts = rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono"));
+    fonts.set_font_smoothing(smoothing);
+    let mut rt = Runtime::with_text(dark, view, (500.0, 350.0), Env::new(dark, scale), fonts);
+    rt.frame(0.0);
+    rt
+}
+
+// case: shell.css:6882–6886 (3f8b2e0b2): the window label and its percent share a text baseline.
+#[test]
+fn the_usage_window_label_and_percent_share_their_baseline() {
+    assert_eq!(declaration(CSS, ".lc-agentcard__window", "align-items"), "baseline");
+    let measure = |rt: &Runtime<bool>, label, figure| {
+        let elements = rt.elements();
+        by_key(&elements, figure).rect[1] - by_key(&elements, label).rect[1]
+    };
+    for dark in [false, true] {
+        for smoothing in [rune::FontSmoothing::On, rune::FontSmoothing::Off] {
+            // Preserve subpixel baseline differences that both alignments can round to the
+            // same point at 1×. The CSS geom test uses the same 4× scale on both trees.
+            let rt = styled_card_window_at(|dark, _| {
+                let now = chrono::DateTime::from_timestamp(1795428000, 0).unwrap();
+                let card = agent_card("Codex", "Ready", Some(READING), now);
+                draw(&crate::look::controls::Look::new(*dark), "codex", &card, READING, now)
+            }, dark, smoothing, 4.0);
+            let reference = styled_card_window_at(|_, _| {
+                let leading = number(TOKENS.lines().find_map(|line| line.trim().strip_prefix("--lc-leading-prose: "))
+                    .unwrap().trim_end_matches(';'));
+                let label_size = text_size(".lc-agentcard__label");
+                let figure_size = text_size(".lc-agentcard__percent");
+                row().items_baseline()
+                    .child(text("Weekly").key("reference-label")
+                        .font((TextStyle { size: label_size, ..crate::look::type_::BODY }).lh(label_size * leading)))
+                    .child(text("64%").key("reference-figure")
+                        .font((TextStyle { size: figure_size, ..crate::look::type_::BODY }).mono().features("'tnum' 1").lh(figure_size * leading)))
+            }, dark, smoothing, 4.0);
+            let actual = measure(&rt, "usage-meter-0-name", "usage-meter-0-figure");
+            let expected = measure(&reference, "reference-label", "reference-figure");
+            assert!((actual - expected).abs() < 0.05, "label and figure baseline: {actual} vs {expected}");
+        }
+    }
+}
+
+// case: shell.css:6938–6945 (3f8b2e0b2): a long reading wraps within its own 30ch, not the card's full width.
+#[test]
+fn the_reading_wraps_before_it_fills_the_card() {
+    const READING_WORDS: &str = "Read from your account at 10:00 AM while the last window was still current";
+    for dark in [false, true] {
+        for smoothing in [rune::FontSmoothing::On, rune::FontSmoothing::Off] {
+            let rt = styled_card_window(|dark, _| {
+                let now = chrono::DateTime::from_timestamp(1795428000, 0).unwrap();
+                let mut card = agent_card("Codex", "Ready", Some(READING), now);
+                card.read = Some(READING_WORDS.into());
+                draw(&crate::look::controls::Look::new(*dark), "codex", &card, READING, now).key("read-card")
+            }, dark, smoothing);
+            let reference = styled_card_window(|_, _| {
+                let rule = ".lc-agentcard__read";
+                let cap = number(declaration(CSS, rule, "max-width").strip_suffix("ch").unwrap());
+                let size = text_size(rule);
+                let leading = number(declaration(CSS, rule, "line-height"));
+                let font = (TextStyle { size, ..crate::look::type_::BODY }).lh(size * leading);
+                let width = cap * rune::text::measure("0", &[], font, None).0;
+                col().items_start()
+                    .child(text(READING_WORDS).key("capped").font(font).wrap().max_w(width))
+                    .child(text(READING_WORDS).key("unclamped").font(font))
+            }, dark, smoothing);
+            let elements = rt.elements();
+            let read = by_key(&elements, "usage-meters-read");
+            let ref_elements = reference.elements();
+            let capped = by_key(&ref_elements, "capped");
+            let unclamped = by_key(&ref_elements, "unclamped");
+            assert!(unclamped.rect[2] > capped.rect[2] + 2.0, "fixture must reach the width cap");
+            assert!(read.rect[2] <= capped.rect[2] + 0.5, "reading cap: {:?} > {:?}", read.rect, capped.rect);
+            assert!(read.rect[3] > unclamped.rect[3] && (read.rect[3] - capped.rect[3]).abs() <= 0.5,
+                "reading uses the CSS leading and wraps: {:?} vs {:?}", read.rect, capped.rect);
+        }
+    }
 }
