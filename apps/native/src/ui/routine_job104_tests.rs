@@ -457,3 +457,57 @@ fn job104_pressing_a_disabled_recovery_action_does_not_record_a_decision() {
         assert!(rt.state.routines.reviewed.is_none());
     }
 }
+
+// case: RoutineChanges.tsx:25–26,49–56; ArmedButton.tsx:40 — a discarded row losing its waiting
+// state unmounts the confirmation; the same staged record appearing again must ask from scratch.
+#[test]
+fn job104_poll_disarms_a_target_that_no_longer_waits_on_the_same_page() {
+    let mut rt = window(fixture());
+    press_at(&mut rt, 5);
+    assert_eq!(element(&rt, DISCARD).label.as_deref(), Some("Discard for good?"));
+    let staged = rt.state.routines.file["routines"][0]["staged"].clone();
+    rt.state.routines.file["routines"][0]["staged"] = Value::Null;
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Routines));
+    // Before another press, the real window poll must forget the old question.
+    assert!(poll(&mut rt.state), "the lost target must make the window redraw");
+    assert!(rt.state.routines.armed_discard.is_none(), "a no-longer-waiting target may not retain its Discard confirmation");
+    rt.update(|_, _| {});
+    rt.frame(0.0);
+    assert!(!present(&rt, DISCARD));
+
+    // Replay an otherwise identical receipt at a time when the old question would have settled.
+    rt.update(|s, _| s.routines.file["routines"][0]["staged"] = staged);
+    rt.frame(0.0);
+    assert_eq!(element(&rt, DISCARD).label.as_deref(), Some(DISCARD_NAME));
+    press_at(&mut rt, 505);
+    assert_eq!(element(&rt, DISCARD).label.as_deref(), Some("Discard for good?"));
+}
+
+// case: RoutineChanges.tsx:25–26,49–56; ArmedButton.tsx:40 — when persisted state loses
+// the waiting changes, reloading unmounts the confirmation before the next window poll can see it.
+#[test]
+fn job104_reloading_a_settled_routine_forgets_its_armed_discard_before_poll() {
+    struct Clean(std::path::PathBuf);
+    impl Drop for Clean {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+    let root = Clean(std::env::temp_dir().join(format!(
+        "locust-reload-routine-{}", locust_core::native::uuid_v4().unwrap(),
+    )));
+    let electron = root.0.join("electron");
+    std::fs::create_dir_all(&electron).unwrap();
+    let mut rt = window(fixture());
+    press_at(&mut rt, 5);
+    assert_eq!(element(&rt, DISCARD).label.as_deref(), Some("Discard for good?"));
+    let mut disk = rt.state.routines.file.clone();
+    disk["schemaVersion"] = json!(1);
+    disk["routines"][0].as_object_mut().unwrap().remove("staged").expect("the fixture really was waiting");
+    std::fs::write(electron.join("routines.json"), disk.to_string()).unwrap();
+    rt.state.data = Some(store::Store::new(root.0.join("native"), electron).unwrap());
+
+    // Call production reload, with no frame and no poll before the assertions.
+    reload(&mut rt.state);
+    assert_eq!(rt.state.routines.file["routines"][0]["routineId"], "rt_fixture");
+    assert!(rt.state.routines.file["routines"][0].get("staged").is_none(), "the disk snapshot no longer offers changes");
+    assert!(rt.state.routines.armed_discard.is_none(), "reload must disarm the vanished target itself");
+}

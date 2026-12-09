@@ -602,18 +602,22 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
     }
     if !panel.fields.is_empty() {
         let refusal = save_refusal(s);
-        body = body.child(text(editor_title(&panel.entry)).key("routine-editor-title").font(type_::LABEL).color(p.text));
-        body = body.child(runner_choice(s, p));
+        // RoutineDialog.tsx:223–232: the background shelf cannot take the editor's presses.
+        let mut editor = col().key("routine-editor").w_full().gap(12.0)
+            .role("dialog").label(editor_title(&panel.entry)).raise()
+            .modal(false, |s: &mut State| s.routines.fields.clear());
+        editor = editor.child(text(editor_title(&panel.entry)).key("routine-editor-title").font(type_::LABEL).color(p.text));
+        editor = editor.child(runner_choice(s, p));
         if let Some(reason) = refusal.as_ref().filter(|why| !why.is_empty()) {
-            body = body.child(text(reason.clone()).key("routine-save-refusal").font(type_::LABEL).color(p.secondary).wrap());
+            editor = editor.child(text(reason.clone()).key("routine-save-refusal").font(type_::LABEL).color(p.secondary).wrap());
         }
         if let Some(may) = may_do_view(s, p) {
-            body = body.child(may);
+            editor = editor.child(may);
         }
         if edited_while_running(&panel.entry) {
-            body = body.child(text(RUNNING_NOTE).key("routine-running-note").font(type_::LABEL).color(p.secondary).wrap());
+            editor = editor.child(text(RUNNING_NOTE).key("routine-running-note").font(type_::LABEL).color(p.secondary).wrap());
         }
-        body = body
+        editor = editor
             .child(text("Name").font(type_::LABEL).color(p.secondary))
             .child(
                 text_input(&panel.fields[0], type_::BODY)
@@ -625,13 +629,13 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                     .on_edit(|s: &mut State| &mut s.routines.fields[0]),
             );
         if s.teammates.len() > 1 {
-            body = body.child(text("Each step can go to another teammate; a checker must approve for the run to count as done.").font(type_::LABEL).color(p.secondary).wrap());
+            editor = editor.child(text("Each step can go to another teammate; a checker must approve for the run to count as done.").font(type_::LABEL).color(p.secondary).wrap());
         }
         let max_steps = locust_core::routine_draft::MAX_ROUTINE_STEPS;
-        body = body.child(text(format!("Steps {} of {max_steps}", panel.steps.len()))
+        editor = editor.child(text(format!("Steps {} of {max_steps}", panel.steps.len()))
             .key("routine-step-count").font(type_::LABEL).color(p.secondary));
         for (i, step) in panel.steps.iter().enumerate() {
-            body = body
+            editor = editor
                 .child(
                     text(format!("Step {}", i + 1))
                         .font(type_::LABEL)
@@ -647,10 +651,10 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                         .color(p.text)
                         .on_edit(move |s: &mut State| &mut s.routines.steps[i]),
                 );
-            body = body.child(step_choices(s, i, p));
+            editor = editor.child(step_choices(s, i, p));
             // RoutineDialog.tsx:467–478 deletes the step, its hand-off and its template role together.
             let held = step.text.clone();
-            body = body.child(ghost("Remove", p).key(format!("routine-step-remove-{i}"))
+            editor = editor.child(ghost("Remove", p).key(format!("routine-step-remove-{i}"))
                 .label(format!("Remove step {}", i + 1)).on_press(move |s: &mut State| {
                     if s.routines.fields.is_empty() || s.routines.steps.get(i).is_none_or(|step| step.text != held) { return; }
                     s.routines.steps.remove(i);
@@ -659,7 +663,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                     }
                 }));
             if let Some(warning) = locust_core::hand_off::step_too_long_notice(&step.text) {
-                body = body.child(text(warning).key(format!("routine-step-too-long-{i}")).role("status")
+                editor = editor.child(text(warning).key(format!("routine-step-too-long-{i}")).role("status")
                     .font(type_::LABEL).color(p.amber).wrap());
             }
         }
@@ -671,14 +675,14 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                 if !s.routines.fields.is_empty() && s.routines.steps.len() < max_steps { s.routines.steps.push(field("")); }
             });
         }
-        body = body.child(add_step);
-        body = body.child(inputs_editor(s, p));
+        editor = editor.child(add_step);
+        editor = editor.child(inputs_editor(s, p));
         if panel.truncated {
-            body = body.child(text(format!("This conversation had more turns than a routine can hold, so the first {} are here.", locust_core::routine_draft::MAX_ROUTINE_STEPS))
+            editor = editor.child(text(format!("This conversation had more turns than a routine can hold, so the first {} are here.", locust_core::routine_draft::MAX_ROUTINE_STEPS))
                 .key("routine-truncated").font(type_::LABEL).color(p.secondary).wrap());
         }
-        body = body.child(where_and_goal(s, p));
-        body = body.child(
+        editor = editor.child(where_and_goal(s, p));
+        editor = editor.child(
             text("Runs on its own")
                 .font(type_::LABEL)
                 .color(p.secondary),
@@ -694,7 +698,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         ] {
             let selected =
                 panel.schedule["kind"] == kind || (kind == "off" && panel.schedule.is_null());
-            body=body.child(button(label,p).fill(if selected{p.selected}else{p.raised}).on_press(move|s:&mut State|{
+            editor=editor.child(button(label,p).fill(if selected{p.selected}else{p.raised}).on_press(move|s:&mut State|{
                 if s.routines.schedule["kind"]==kind {return;}
                 s.routines.schedule=match kind {"every"=>json!({"kind":"every","hours":4}),"daily"=>json!({"kind":"daily","at":"09:00"}),"weekly"=>json!({"kind":"weekly","days":[1,2,3,4,5],"at":"09:00"}),"once"=>json!({"kind":"once","on":(chrono::Local::now()+chrono::Duration::days(1)).format("%Y-%m-%dT09:00").to_string()}),"files"=>json!({"kind":"files","folder":"inbox"}),"hook"=>json!({"kind":"hook"}),_=>Value::Null};
                 let value=if kind=="every"{"4".into()}else if kind=="once"{s.routines.schedule["on"].as_str().unwrap_or("").to_owned()}else if kind=="files"{"inbox".into()}else if kind=="hook"{String::new()}else{"09:00".into()};s.routines.fields[1]=field(&value);
@@ -707,7 +711,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         }
         let kind = panel.schedule["kind"].as_str().unwrap_or("");
         if kind == "hook" {
-            body = body.child(hook_link_view(s, p));
+            editor = editor.child(hook_link_view(s, p));
         }
         if ["every", "daily", "weekly", "once", "files"].contains(&kind) {
             let label = if kind == "every" {
@@ -719,7 +723,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             } else {
                 "Time of day"
             };
-            body = body
+            editor = editor
                 .child(text(label).font(type_::LABEL).color(p.secondary))
                 .child(
                     text_input(&panel.fields[1], type_::BODY)
@@ -741,7 +745,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             } else {
                 "It may change files, and what it changes lands in the folder straight away."
             };
-            body = body.child(
+            editor = editor.child(
                 text(format!("A file that lands there starts a run once it stops changing, up to six an hour, and the run is told its name. What is there already starts nothing. {follows}"))
                     .key("routine-files-note")
                     .font(type_::LABEL)
@@ -761,7 +765,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             if let Some((name, path)) = editor_folder(s) {
                 note = note.child(text(format!(" On a schedule it runs in {name}.")).key("routine-schedule-folder").help(path).font(type_::LABEL).color(p.muted).wrap());
             }
-            body = body.child(note);
+            editor = editor.child(note);
         }
         if kind == "weekly" {
             let mut days = row().gap(6.0);
@@ -795,7 +799,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                         }),
                 );
             }
-            body = body.child(days);
+            editor = editor.child(days);
         }
         let mut save_button = button("Save changes", p).key("routine-save").role("button");
         if refusal.is_none() {
@@ -857,11 +861,12 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                     }
                 });
         }
-        body = body.child(
+        editor = editor.child(
             row().gap(12.0)
                 .child(ghost("Cancel", p).key("routine-editor-cancel").on_press(|s: &mut State| s.routines.fields.clear()))
                 .child(save_button.disabled(refusal.is_some())),
         );
+        body = body.child(editor);
     }
     if let Some(rs) = panel.file["routines"].as_array() {
         if rs.is_empty() {
