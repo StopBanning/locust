@@ -605,3 +605,101 @@ fn stale_end_press_does_not_cancel_a_replacement_call() {
     assert!(!replacement.load(Ordering::Acquire), "stale End cancelled the replacement lease");
     assert!(matches!(rt.state.voice.call.as_ref().unwrap().state, TalkState::Connected(_, _, true)));
 }
+
+// case: Composer.tsx:2317 and VoiceCall.tsx:251–252,310–317 — Talk acts on the rendered draft and call, not a replacement.
+#[test]
+fn stale_talk_button_press_does_not_end_a_replacement_lease_or_other_conversations_call() {
+    for switch_draft in [false, true] {
+        let (mut s, _profile, _) = state("darwin", false, false);
+        let teammate = "tm_voice_press";
+        s.teammates.push(Teammate {
+            id: teammate.into(), name: "Wren".into(), role: "Team".into(),
+            runtime: Some("codex".into()), model: None, account: None,
+            busy: false, runs_in: "ask".into(), folder: None,
+        });
+        s.conversations.insert(teammate.into(), Conversation {
+            conversation_id: Some("m_first".into()), ..Conversation::default()
+        });
+        crate::pages::show(&mut s, crate::pages::Page::Conversation);
+        let target = conversation_draft_key(&s).expect("the drawn conversation owns Talk");
+        let (_old_started, _old_events) = on_call(&mut s, "m_first", true);
+        s.voice.call.as_mut().unwrap().target = Some(target.clone());
+        let old = s.voice.call.as_ref().unwrap().cancel.clone();
+        let mut rt = window(s);
+        // Leave the previous drawn control in place until the queued release dispatches.
+        // Poll would independently end a call once it notices a conversation switch.
+        rt.poll = None;
+        let (x, y) = rt.find("talk").expect("the actual Talk control is drawn");
+        assert_eq!(
+            rt.elements().into_iter().find(|e| e.key.as_deref() == Some("talk")).unwrap().label.as_deref(),
+            Some("End the voice call"),
+        );
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        let _replacement_events;
+        if switch_draft {
+            rt.state.conversations.get_mut(teammate).unwrap().conversation_id = Some("m_other".into());
+            assert_ne!(conversation_draft_key(&rt.state).as_deref(), Some(target.as_str()));
+        } else {
+            _replacement_events = on_call(&mut rt.state, "m_first", true);
+            rt.state.voice.call.as_mut().unwrap().target = Some(target.clone());
+            assert!(!Arc::ptr_eq(&old, &rt.state.voice.call.as_ref().unwrap().cancel));
+        }
+        let current = rt.state.voice.call.as_ref().unwrap().cancel.clone();
+        rt.frame(0.05);
+        assert!(!current.load(Ordering::Acquire), "a stale Talk release ended a call (switch_draft={switch_draft})");
+        assert!(matches!(rt.state.voice.call.as_ref().unwrap().state, TalkState::Connected(_, _, true)));
+
+        rt.update(|s, _| {
+            s.conversations.get_mut(teammate).unwrap().conversation_id = Some("m_first".into());
+        });
+        click(&mut rt, "talk");
+        assert!(current.load(Ordering::Acquire), "a newly drawn Talk press must end that same lease");
+        assert_eq!(panel_status(&mut rt).as_deref(), Some("Call ended"));
+    }
+}
+
+// case: Composer.tsx:2317 and VoiceCall.tsx:322–325,346 — the ended receipt leaves with its conversation.
+#[test]
+fn an_ended_voice_receipt_does_not_return_after_visiting_another_conversation() {
+    let mut s = State::default();
+    let teammate = "tm_voice_receipt";
+    s.teammates.push(Teammate {
+        id: teammate.into(), name: "Wren".into(), role: "Team".into(),
+        runtime: Some("codex".into()), model: None, account: None,
+        busy: false, runs_in: "ask".into(), folder: None,
+    });
+    s.conversations.insert(teammate.into(), Conversation {
+        conversation_id: Some("m_first".into()), ..Conversation::default()
+    });
+    crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    let old_target = conversation_draft_key(&s).expect("fixture opens a conversation");
+    let (_started, events) = on_call(&mut s, "m_first", true);
+    s.voice.call.as_mut().unwrap().target = Some(old_target.clone());
+    s.voice.call_name = Some("Wren".into());
+    let mut rt = window(s);
+    assert_eq!(panel_status(&mut rt).as_deref(), Some("Listening · 0:00"));
+    events.send(CallEvent::Ended(None)).unwrap();
+    rt.update(|s, tx| assert!(poll_call(s, 1.0, tx)));
+    rt.frame(0.05);
+    assert_eq!(panel_status(&mut rt).as_deref(), Some("Call with Wren ended"));
+    assert!(rt.find("voice-call-close").is_some());
+
+    rt.update(|s, tx| {
+        s.conversations.get_mut(teammate).unwrap().conversation_id = Some("m_other".into());
+        assert_ne!(conversation_draft_key(s).as_deref(), Some(old_target.as_str()));
+        poll_call(s, 2.0, tx);
+    });
+    rt.frame(0.05);
+    assert_eq!(panel_status(&mut rt), None, "the other conversation must not draw Wren's receipt");
+
+    // The view alone filters the wrong draft out while away. Revisit the original one:
+    // only the poll's retirement of the old receipt prevents it from reappearing.
+    rt.update(|s, _| {
+        s.conversations.get_mut(teammate).unwrap().conversation_id = Some("m_first".into());
+        assert_eq!(conversation_draft_key(s).as_deref(), Some(old_target.as_str()));
+    });
+    rt.frame(0.05);
+    assert_eq!(panel_status(&mut rt), None, "switching back must not resurrect the ended strip");
+    assert!(rt.state.voice.ended_call.is_none());
+}

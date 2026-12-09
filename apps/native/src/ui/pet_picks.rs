@@ -227,6 +227,19 @@ fn launch_credit_link(url: &str) -> Result<(), String> {
     }
 }
 
+// case: PetPicks.tsx:310–315, shared/outbound-links.ts:42–43, main/index.ts:6400–6402 — the two PetCredit links pass; other addresses are refused.
+#[test]
+fn pet_credit_launch_accepts_both_approved_links_and_refuses_any_other_address() {
+    // launch_credit_link's test path returns before any OS browser command.
+    assert_eq!(launch_credit_link(OPENPETS_LINK), Ok(()), "the gallery link is approved");
+    assert_eq!(launch_credit_link(OPENPETS_REPORT_LINK), Ok(()), "the report link is approved");
+    assert_eq!(
+        launch_credit_link("locust-test:unapproved-pet-address"),
+        Err("Locust does not open that address.".into()),
+        "a nonempty address outside the two PetCredit links is refused",
+    );
+}
+
 fn pick_name(id: &str) -> &str {
     PET_PICKS.iter().find(|(pick, _, _)| *pick == id).map_or(id, |(_, name, _)| name)
 }
