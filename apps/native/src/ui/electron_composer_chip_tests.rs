@@ -281,7 +281,9 @@ fn expect_initial_route(s: State, runtime: &str, words: &str) {
 #[test]
 fn initial_chip_names_the_recommended_runtime_when_both_are_missing() {
     use locust_core::agents::Probe::Missing;
-    expect_initial_route(unpicked(Some(&[("codex", false, Missing), ("opencode", false, Missing)])), "opencode", "OpenCode");
+    // status.ts chooses OpenCode. Composer.tsx:2980,3020 still says No AI agent
+    // once discovery has returned and none can run; the recommendation is not readiness.
+    expect_initial_route(unpicked(Some(&[("codex", false, Missing), ("opencode", false, Missing)])), "opencode", "No AI agent");
 }
 
 // case: names nothing else when discovery has not reported at all

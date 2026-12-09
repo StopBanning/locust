@@ -896,7 +896,7 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
     if crate::folder_confirmation::hold_send(s) {
         return;
     }
-    if s.queue_in_flight.is_some() || s.queue_io.writing() { return; }
+    if s.queue_io.managed() && (s.queue_in_flight.is_some() || s.queue_io.writing()) { return; }
     if s.sent_history.last().map(String::as_str) != Some(typed.as_str()) && !typed.is_empty() {
         s.sent_history.push(typed.clone());
         if s.sent_history.len() > 50 {
@@ -912,7 +912,10 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
     s.attached.clear();
     s.tagged.clear();
     s.off_the_queue = false;
-    // The person's own send: no queued row is in flight, whatever an earlier one left.
+    // A managed queue keeps its acknowledgement until the host answers. The
+    // synchronous compatibility path still discards an orphaned queue marker
+    // before the person's own send (as it did before queue I/O was managed).
+    if !s.queue_io.managed() { s.queue_in_flight = None; }
     s.queue_originals.clear();
     send(s, tx);
 }
