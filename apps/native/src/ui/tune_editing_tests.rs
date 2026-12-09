@@ -109,3 +109,39 @@ fn the_tune_textareas_resize_vertically_without_editing_or_animating_at_rest() {
         assert!(!rt.frame(FRAME), "{input}'s resize leaves the quiet window at rest");
     }
 }
+
+// case: TuneTeammate.tsx:114–116 and shell.css:25137: instruction textareas cannot shrink below 180px.
+#[test]
+fn dragging_each_instruction_grip_up_stops_at_electrons_180_point_minimum() {
+    const CSS_MIN_HEIGHT: f32 = 180.0; // Electron shell.css:25137, not the Native resize option.
+    for (input, grip) in [
+        ("tune-current-input", "tune-current-resize"),
+        ("tune-work-input", "tune-work-resize"),
+        ("tune-know-input", "tune-know-resize"),
+    ] {
+        let mut rt = window(false);
+        rt.update(|_, tx| tx.scroll_into_view_in("tune-body", grip));
+        for _ in 0..24 { rt.frame(FRAME); }
+        let initial = item(&rt, input).rect;
+        assert!(initial[3] > CSS_MIN_HEIGHT, "{input} must start above the minimum to exercise the clamp");
+        let [left, top, width, height] = item(&rt, grip).visible;
+        assert!(width > 0.0 && height > 0.0, "{grip} must be reachable");
+        let (x, y) = (left + width / 2.0, top + height / 2.0);
+        rt.pointer_down(x, y);
+        rt.frame(FRAME);
+        for dy in [-40.0, -80.0] {
+            assert!(initial[3] + dy < CSS_MIN_HEIGHT, "the drag must actually exceed the clamp");
+            rt.pointer_move(x, y + dy);
+            rt.frame(FRAME);
+            let drawn = item(&rt, input).rect;
+            assert!((drawn[3] - CSS_MIN_HEIGHT).abs() < 0.1,
+                "{input} stops at Electron's {CSS_MIN_HEIGHT}px minimum, got {}", drawn[3]);
+            assert_eq!(drawn[2], initial[2], "vertical resizing keeps the width");
+        }
+        rt.pointer_up(x, y - 80.0);
+        rt.frame(FRAME);
+        assert!((item(&rt, input).rect[3] - CSS_MIN_HEIGHT).abs() < 0.1);
+        for _ in 0..24 { rt.frame(FRAME); }
+        assert!(!rt.frame(FRAME), "{input} must rest at the min after release");
+    }
+}

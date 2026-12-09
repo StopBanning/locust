@@ -217,3 +217,52 @@ fn model_counts_and_successful_footer_use_electrons_words_without_the_home_summa
     let summary = rt.state.usage_panel.summary.as_ref().unwrap().as_ref().unwrap();
     assert!(!words(&rt).contains(&usage_line_facts(summary)), "Usage does not repeat the Home totals line");
 }
+
+// case: UsageDialog.tsx:120–126 — the Active days fact reads the active count of the selected span's full day count.
+#[test]
+fn active_days_reads_the_exact_active_count_out_of_the_full_range() {
+    let mut s = populated();
+    let summary = s.usage_panel.summary.as_mut().unwrap().as_mut().unwrap();
+    summary.active_days = 9;
+    summary.range_days = 30;
+    let rt = window(s);
+    let nodes = rt.elements();
+    let label = nodes.iter().find(|el| el.text.as_deref() == Some("Active days")).expect("Active days fact");
+    let row = label.parent.expect("the fact's rendered row");
+    let rendered: Vec<_> = nodes.iter().filter(|el| el.parent == Some(row)).filter_map(|el| el.text.as_deref()).collect();
+    assert_eq!(rendered, ["Active days", "9 of 30"], "Active days must show both counts, in that order");
+}
+
+// case: UsageDialog.tsx:57–75,87–99 — picking the current range leaves its cached summary and radio selection alone.
+#[test]
+fn choosing_the_current_usage_range_preserves_the_summary_and_does_not_reload() {
+    let mut s = populated();
+    s.usage_panel.range = UsageRange::Days7;
+    // A pre-read summary with no live reader: any reload deterministically replaces it with a refusal,
+    // without consulting the wall clock or a host. The other range below proves the press reaches the reader.
+    let mut summary = usage_summary(&[], UsageRange::Days7, fixture_clock().with_timezone(&chrono::Local));
+    summary.turns = 73;
+    s.usage_panel.summary = Some(Ok(summary));
+    let mut rt = window(s);
+    let checked = |rt: &Runtime<State>, label: &str| {
+        let tree = rt.accessibility_json();
+        let group = named(&tree, "radio-group", "Which days").expect("the current dialog owns its range controls");
+        let radio = named(group, "radio-button", label).expect("named range radio");
+        radio["states"].as_array().expect("range radio states").iter().any(|state| state == "checked")
+    };
+    assert!(checked(&rt, "7 days") && !checked(&rt, "30 days"));
+    press(&mut rt, "usage-range-7d");
+    assert_eq!(rt.state.usage_panel.range, UsageRange::Days7, "reselecting must keep the active range");
+    assert!(checked(&rt, "7 days") && !checked(&rt, "30 days"), "reselecting must keep the radio selected");
+    assert!(matches!(&rt.state.usage_panel.summary, Some(Ok(summary)) if summary.range == UsageRange::Days7 && summary.turns == 73),
+        "reselecting a checked radio must not reload and replace its cached summary");
+    assert!(!rt.state.usage_panel.loading);
+    assert!(words(&rt).iter().any(|word| word == "73"), "the current summary is still rendered");
+
+    press(&mut rt, "usage-range-30d");
+    assert_eq!(rt.state.usage_panel.range, UsageRange::Days30);
+    assert!(checked(&rt, "30 days") && !checked(&rt, "7 days"));
+    assert!(matches!(&rt.state.usage_panel.summary, Some(Err(error)) if error == USAGE_READ_FAIL),
+        "an actual range change reaches the same reader and replaces the old summary");
+    assert!(rt.elements().iter().any(|el| el.role == "alert" && el.text.as_deref() == Some(USAGE_READ_FAIL)));
+}
