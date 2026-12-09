@@ -416,3 +416,73 @@ fn a_late_tile_press_does_not_tick_a_pick_that_was_removed_since() {
     press(&mut rt, "team-pet-reaper");
     assert_eq!(rt.state.pet_picks.ticked, Some(Vec::new()), "a removed pick was ticked for removal again");
 }
+
+#[test]
+fn a_removal_pick_announces_a_toggled_button() {
+    // case: PetPicks.tsx:251–268 — removal is a pressed button, not a checkbox.
+    let mut s = form(None);
+    s.pet_picks.ticked = Some(vec![]);
+    let mut rt = render(s);
+    let tile = element(&rt, "team-pet-reaper");
+    assert_eq!(tile.label.as_deref(), Some("Remove Reaper"));
+    assert_eq!(tile.role, "button");
+    press(&mut rt, "team-pet-reaper");
+    rt.frame(0.016);
+    assert_eq!(rt.state.pet_picks.ticked.as_ref().unwrap(), &["reaper"]);
+    assert_eq!(element(&rt, "team-pet-reaper").help.as_deref(), Some("Reaper will be removed"));
+    assert!(rt.find("team-pet-tick-reaper").is_some());
+}
+
+#[test]
+fn a_refused_pet_credit_link_says_so_beside_the_credit() {
+    // case: PetPicks.tsx:297–318 — a refused link says so; the next link clears the prior receipt.
+    fn refused(url: &str) -> Result<(), String> {
+        if url == OPENPETS_LINK { Err("Your browser could not be opened.".into()) } else { Ok(()) }
+    }
+    fn draw(s: &State, _: &mut rune::Cx<State>) -> El {
+        let l = crate::look::controls::Look::new(true);
+        credit_and_receipt(col().w_full(), s, &l, |s, url| {
+            s.pet_picks.notice = Some(url.to_owned());
+            open_link_with(s, url, refused);
+        })
+    }
+    let s = State::default();
+    let (landed, answer) = std::sync::mpsc::channel();
+    s.pet_picks.list_job.set_waker(Arc::new(move || { let _ = landed.send(()); }));
+    let mut rt = rune::Runtime::new(s, draw, (380.0, 160.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    // Reset text focus to the beginning of the actual paragraph, as in the two-link keyboard test.
+    rt.pointer_down(2.0, 5.0);
+    rt.pointer_up(2.0, 5.0);
+    rt.set_tab_visits_controls(true);
+    for key in [rune::Key::Tab, rune::Key::Enter] {
+        rt.key(rune::KeyEvent { key, mods: Default::default() });
+        rt.frame(0.016);
+    }
+    assert_eq!(rt.state.pet_picks.notice.as_deref(), Some(OPENPETS_LINK), "the gallery link was pressed");
+    answer.recv_timeout(std::time::Duration::from_secs(5)).expect("the fake gallery opener answers");
+    assert!(rt.update_if(|s, _| poll(s)), "the receipt job redraws the pet section");
+    rt.frame(0.016);
+    let note = element(&rt, "team-pets-credit-refusal");
+    assert_eq!(note.text.as_deref(), Some("Your browser could not be opened."));
+    assert!(note.rect[1] >= element(&rt, "team-pets-credit").rect[1]);
+    for key in [rune::Key::Tab, rune::Key::Enter] {
+        rt.key(rune::KeyEvent { key, mods: Default::default() });
+        rt.frame(0.016);
+    }
+    assert_eq!(rt.state.pet_picks.notice.as_deref(), Some(OPENPETS_REPORT_LINK), "the report link was pressed");
+    assert!(rt.state.pet_picks.link_notice.is_none());
+}
+
+#[test]
+fn the_live_pet_row_places_the_amber_receipt_after_credit() {
+    // case: PetPicks.tsx:308–318 — a refusal follows both credit links and uses the amber tone.
+    let mut s = form(None);
+    s.pet_picks.link_notice = Some("Your browser could not be opened.".into());
+    let rt = render(s);
+    let note = element(&rt, "team-pets-credit-refusal");
+    let credit = element(&rt, "team-pets-credit");
+    assert_eq!(note.text.as_deref(), Some("Your browser could not be opened."));
+    assert_eq!(note.text_color, Some(crate::look::controls::Look::new(true).c("amber-text")));
+    assert!(note.rect[1] >= credit.rect[1]);
+}
