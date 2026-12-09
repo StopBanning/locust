@@ -3232,6 +3232,21 @@ fn share_card_art(picture: &ShareCardPicture, l: &crate::look::controls::Look) -
 #[cfg(test)]
 type ShareCardDraw = std::sync::Arc<dyn Fn(&ShareCardPicture, &std::path::Path) -> std::io::Result<()> + Send + Sync>;
 
+// The renderer/worker still writes and imports actual PNG bytes in a headless
+// integration. Only stand in for screen capture if this Linux host has no GPU,
+// like the 1×1 capture fixture in a-team-travels-as-a-picture.test.ts:26–32.
+// A workstation (including the macOS gate) always uses the real art renderer.
+#[cfg(all(test, target_os = "linux"))]
+pub(super) fn supply_capture_if_unavailable_for_test(s: &mut State) {
+    if let Err(reason) = rune::render::Gpu::try_new(rune::render::Gpu::instance(), None) {
+        eprintln!("No Rune capture device for the headless team-card integration: {reason}");
+        s.people_panel.share_card_draw = Some(std::sync::Arc::new(|_, path| {
+            image::RgbaImage::from_pixel(1, 1, image::Rgba([0, 0, 0, 255]))
+                .save(path).map_err(std::io::Error::other)
+        }));
+    }
+}
+
 fn start_share_save(s: &mut State, tx: &mut Tx, generation: u64, picture: ShareCardPicture) {
     if !s.people_panel.share_card_open || s.people_panel.share_card_generation != generation || s.people_panel.share_card_busy {
         return;

@@ -3135,6 +3135,10 @@ fn team_card_exported_and_imported_brings_routines_and_auto_arrives_in_edit() {
     });
     settle(&mut rt);
 
+    // Exercise the real capture where Rune has a device (including macOS).
+    // The Electron persistence test supplies capture pixels itself.
+    #[cfg(target_os = "linux")]
+    crate::people_panel::supply_capture_if_unavailable_for_test(&mut rt.state);
     click(&mut rt, "team-share");
     click(&mut rt, "team-card-save");
     let (_kind, _opts) = rt.file_dialog().expect("team card save dialog");
