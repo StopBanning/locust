@@ -2,7 +2,8 @@
 use super::*;
 use locust_core::{approval_rules::RuleEffect, engine_api::EngineApi};
 use rune::{Env, Runtime};
-use std::sync::Mutex;
+use std::sync::{Mutex, mpsc};
+use std::time::Duration;
 
 #[derive(Default)]
 struct Recording {
@@ -10,11 +11,24 @@ struct Recording {
     stops: Mutex<Vec<String>>,
     decisions: Mutex<Vec<(String, Decision)>>,
     refuse: bool,
+    unreachable: bool,
+    hold: Option<HeldAsk>,
+    stopped: Option<mpsc::Sender<String>>,
+}
+
+struct HeldAsk {
+    entered: mpsc::Sender<()>,
+    release: Mutex<mpsc::Receiver<()>>,
 }
 
 impl EngineApi for Recording {
     fn send(&self, send: Send, origin: Origin) -> Result<locust_core::engine::Started, String> {
         self.asks.lock().unwrap().push((send, origin));
+        if let Some(hold) = self.hold.as_ref() {
+            hold.entered.send(()).unwrap();
+            hold.release.lock().unwrap().recv_timeout(Duration::from_secs(5)).expect("test did not release side Ask");
+        }
+        assert!(!self.unreachable, "the ask endpoint did not answer");
         if self.refuse {
             return Err("That copy is unavailable.".into());
         }
@@ -22,6 +36,7 @@ impl EngineApi for Recording {
     }
     fn stop(&self, id: &str) -> Result<String, String> {
         self.stops.lock().unwrap().push(id.to_owned());
+        if let Some(stopped) = &self.stopped { let _ = stopped.send(id.to_owned()); }
         Ok(id.to_owned())
     }
     fn decide(&self, id: &str, decision: Decision, _: Option<String>) -> Result<(), String> {
@@ -77,6 +92,18 @@ fn item(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
         .unwrap_or_else(|| panic!("missing {key}"))
 }
 
+fn ask_landing(rt: &Runtime<State>) -> mpsc::Receiver<()> {
+    let (notify, landed) = mpsc::channel();
+    rt.state.side_chat.as_ref().unwrap().ask_job.set_waker(Arc::new(move || { let _ = notify.send(()); }));
+    landed
+}
+
+fn hear(rt: &mut Runtime<State>, landed: mpsc::Receiver<()>) {
+    landed.recv_timeout(Duration::from_secs(5)).expect("side Ask did not wake the window");
+    rt.update(|s, _| { assert!(poll(s), "the side Ask answer did not land in poll"); });
+    rt.frame(0.3);
+}
+
 fn near(actual: f32, expected: f32) {
     assert!((actual - expected).abs() < 0.08, "{actual} != {expected}");
 }
@@ -95,7 +122,7 @@ fn the_drawn_side_chat_uses_electrons_head_foot_and_button_geometry() {
     near(head.rect[3], 8.0 + 13.5 * 1.55 + 1.0 + 11.5 * 1.55 + 8.0 + 1.0);
     let close = item(&rt, "side-chat-close");
     assert_eq!(close.label.as_deref(), Some("Close"));
-    near(close.rect[2], 19.0);
+    near(item(&rt, "side-chat-close-seat").rect[2], 19.0); // shell.css:21267–21271, preserved visual seat.
     let form = item(&rt, "side-chat-form");
     let input = item(&rt, "side-chat-input");
     let ask = item(&rt, "side-chat-send");
@@ -119,10 +146,12 @@ fn ask_sends_the_trimmed_question_once_against_the_side_answer() {
     let mut side = tests::sample_side("completed", Vec::new());
     side.draft = TextEdit::new("  What else?  ");
     let mut rt = window(side, engine.clone());
+    let landed = ask_landing(&rt);
     let xy = hit(&rt, "side-chat-send");
     queue(&mut rt, xy);
     queue(&mut rt, xy);
     rt.frame(0.3);
+    hear(&mut rt, landed);
     let requests = engine.asks.lock().unwrap();
     assert_eq!(requests.len(), 1);
     let (send, origin) = &requests[0];
@@ -151,10 +180,12 @@ fn an_old_ask_button_cannot_send_after_the_run_starts_and_refusal_keeps_the_draf
     rt.update(|s, _| s.side_chat.as_mut().unwrap().turns[0].phase = "completed".into());
     rt.frame(0.3);
     rt.frame(0.3);
+    let landed = ask_landing(&rt);
     let xy = hit(&rt, "side-chat-send");
     queue(&mut rt, xy);
     queue(&mut rt, xy);
     rt.frame(0.3);
+    hear(&mut rt, landed);
     assert_eq!(engine.asks.lock().unwrap().len(), 1, "a second press from the refused form does not send it again");
     assert_eq!(rt.state.side_chat.as_ref().unwrap().draft.text, "What else?");
     assert!(rt.elements().iter().any(|e| e.role == "alert" && e.text.as_deref() == Some("That copy is unavailable.")));
@@ -299,7 +330,9 @@ fn stale_ask_cannot_send_from_a_newly_mounted_panel_for_the_same_source() {
     assert!(engine.asks.lock().unwrap().is_empty());
     assert_eq!(rt.state.side_chat.as_ref().unwrap().draft.text, "The reopened draft");
 
+    let landed = ask_landing(&rt);
     press(&mut rt, "side-chat-send");
+    hear(&mut rt, landed);
     assert_eq!(engine.asks.lock().unwrap()[0].0.prompt, "The reopened draft");
 }
 
@@ -321,4 +354,179 @@ fn the_compact_inline_fallback_keeps_ask_inside_a_narrow_workroom() {
     let ask = item(&rt, "side-chat-send").rect;
     assert!(pane[0] >= 380.0 && pane[0] + pane[2] <= 700.1);
     assert!(ask[0] >= pane[0] && ask[0] + ask[2] + 12.0 <= 700.1);
+}
+
+// case: SideChat.tsx:109–130 and Thread.tsx:323–339,1845–1870 use ordinary reply markup in all visible turns.
+#[test]
+fn the_side_thread_renders_markdown_from_both_questions() {
+    let mut side = tests::sample_side("completed", Vec::new());
+    side.turns[0].items.push(ledger::Item::Assistant { item_id: "first".into(), text: "**The first reason.**".into(), r#final: true });
+    side.turns.push(SideTurn {
+        mission_id: "second".into(), prompt: "Anything else?".into(),
+        items: vec![
+            ledger::Item::Assistant { item_id: "second".into(), text: "Read [the notes](https://example.com/notes).".into(), r#final: true },
+        ],
+        phase: "completed".into(), error: None, session: None, last_at: None,
+    });
+    let rt = window(side, Arc::new(Recording::default()));
+    let words = rt.elements().into_iter().filter_map(|e| e.text).collect::<Vec<_>>();
+    assert!(words.iter().any(|w| w == "The first reason."), "{words:?}");
+    assert!(words.iter().any(|w| w.contains("the notes") && !w.contains("https://example.com/notes")), "{words:?}");
+}
+
+// case: a-side-question-can-be-approved-and-stopped.test.tsx; SideChat.tsx:127 and Thread.tsx:1950 use CancellationCard.
+#[test]
+fn the_latest_stopped_side_turn_draws_the_shared_cancellation_receipt() {
+    let mut side = tests::sample_side("cancelled", Vec::new());
+    side.turns[0].items.push(ledger::Item::Note { level: String::new(), text: "Stopped".into() });
+    let rt = window(side, Arc::new(Recording::default()));
+    assert_eq!(item(&rt, "stopped-title").text.as_deref(), Some("This run was stopped"));
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(locust_core::cancellation::BEFORE_ANY_TOOL)));
+}
+
+// case: SideChat.tsx:119–120 and Thread.tsx:1974,2052–2059 put a terminal failure in its named card.
+#[test]
+fn the_side_thread_names_a_failure_and_does_not_repeat_a_diagnostic() {
+    let mut side = tests::sample_side("failed", Vec::new());
+    let error = "The provider closed the copied session.";
+    side.turns[0].error = Some(error.into());
+    let mut rt = window(side, Arc::new(Recording::default()));
+    let words = || rt.elements().into_iter().filter_map(|e| e.text).collect::<Vec<_>>();
+    let said = words();
+    assert!(said.contains(&"The run could not continue".into()) && said.contains(&error.into()), "{said:?}");
+    rt.update(|s, _| s.side_chat.as_mut().unwrap().turns[0].items.push(ledger::Item::Note { level: "error".into(), text: error.into() }));
+    rt.frame(0.3);
+    assert!(rt.find("side-chat-failed").is_none(), "the error was already said in the thread");
+    assert_eq!(rt.elements().iter().filter(|e| !e.exiting && e.text.as_deref() == Some(error)).count(), 1);
+}
+
+// case: SideChat.tsx:75–86,168 holds one pending Ask, and App.tsx:11318–11325 waits for the copied conversation.
+#[test]
+fn asking_waits_off_frame_and_the_pending_button_stays_disabled_until_poll() {
+    let (entered_tx, entered) = mpsc::channel();
+    let (release, release_rx) = mpsc::channel();
+    let engine = Arc::new(Recording { hold: Some(HeldAsk { entered: entered_tx, release: Mutex::new(release_rx) }), ..Default::default() });
+    let mut side = tests::sample_side("completed", Vec::new());
+    side.draft = TextEdit::new("One pending question");
+    let mut rt = window(side, engine.clone());
+    let landed = ask_landing(&rt);
+    press(&mut rt, "side-chat-send");
+    entered.recv_timeout(Duration::from_secs(5)).expect("Ask never reached the host");
+    let side = rt.state.side_chat.as_ref().unwrap();
+    assert!(side.asking, "a first frame must still see the pending Ask");
+    assert_eq!(side.draft.text, "One pending question");
+    assert!(!item(&rt, "side-chat-send").focusable, "pending Ask still takes focus");
+    let (x, y) = rt.find("side-chat-send").unwrap();
+    queue(&mut rt, (x, y));
+    rt.frame(0.0);
+    assert_eq!(engine.asks.lock().unwrap().len(), 1);
+    release.send(()).unwrap();
+    hear(&mut rt, landed);
+    let side = rt.state.side_chat.as_ref().unwrap();
+    assert!(!side.asking);
+    assert_eq!(side.turns.last().unwrap().prompt, "One pending question");
+    assert!(side.draft.text.is_empty());
+}
+
+// case: App.tsx:11317 and :11322 distinguish a missing bridge and a request that did not return.
+#[test]
+fn the_side_ask_says_which_unavailable_boundary_kept_the_draft() {
+    let side = || {
+        let mut side = tests::sample_side("completed", Vec::new());
+        side.draft = TextEdit::new("Keep this question");
+        side
+    };
+    let mut rt = window(side(), Arc::new(Recording::default()));
+    rt.state.side_question_engine = None;
+    press(&mut rt, "side-chat-send");
+    let says = |rt: &Runtime<State>, words| rt.elements().iter().any(|e| e.role == "alert" && e.text.as_deref() == Some(words));
+    assert!(says(&rt, "Locust is not ready yet. Nothing was asked."));
+    assert_eq!(rt.state.side_chat.as_ref().unwrap().draft.text, "Keep this question");
+
+    let mut rt = window(side(), Arc::new(Recording { unreachable: true, ..Default::default() }));
+    let landed = ask_landing(&rt);
+    press(&mut rt, "side-chat-send");
+    hear(&mut rt, landed);
+    assert!(says(&rt, "The question could not be asked. The conversation is unchanged, and nothing was sent."));
+    assert_eq!(rt.state.side_chat.as_ref().unwrap().draft.text, "Keep this question");
+}
+
+// case: SideChat.tsx:96 and App.tsx:11332–11338 do not leave an unattended answer when a panel closes.
+#[test]
+fn closing_while_ask_waits_stops_the_late_copy_without_remounting() {
+    let (entered_tx, entered) = mpsc::channel();
+    let (release, release_rx) = mpsc::channel();
+    let (stopped, stopped_rx) = mpsc::channel();
+    let engine = Arc::new(Recording { hold: Some(HeldAsk { entered: entered_tx, release: Mutex::new(release_rx) }), stopped: Some(stopped), ..Default::default() });
+    let mut side = tests::sample_side("completed", Vec::new());
+    side.draft = TextEdit::new("No reader after closing");
+    let mut rt = window(side, engine);
+    press(&mut rt, "side-chat-send");
+    entered.recv_timeout(Duration::from_secs(5)).unwrap();
+    press(&mut rt, "side-chat-close");
+    assert!(rt.state.side_chat.is_none());
+    release.send(()).unwrap();
+    assert_eq!(stopped_rx.recv_timeout(Duration::from_secs(5)).unwrap(), "answer");
+    rt.update(|s, _| { let _ = poll(s); });
+    rt.frame(0.0);
+    assert!(rt.state.side_chat.is_none());
+}
+
+// case: Thread.tsx:1925–1938 uses keyboard-operable ApprovalCard controls, with busy decisions held.
+#[test]
+fn tab_reaches_side_approval_and_return_decides_only_its_own_card() {
+    let engine = Arc::new(Recording::default());
+    let mut rt = window(tests::sample_side("running", vec![tests::card_for("mission_side")]), engine.clone());
+    let id = "side-approve-ap_mission_side";
+    assert!(item(&rt, id).focusable, "Allow must take keyboard focus");
+    assert!(item(&rt, "side-deny-ap_mission_side").focusable, "Deny must take keyboard focus");
+    for _ in 0..8 {
+        if item(&rt, id).focused { break; }
+        rt.key(Key::Tab.into());
+        rt.frame(0.0);
+    }
+    assert!(item(&rt, id).focused, "Tab did not reach Allow");
+    rt.key(Key::Enter.into());
+    rt.frame(0.0);
+    assert_eq!(*engine.decisions.lock().unwrap(), [("ap_mission_side".into(), Decision::ApproveOnce)]);
+    assert!(rt.state.side_chat.as_ref().unwrap().approvals.is_empty());
+}
+
+// Native rule (as sidebar.rs enter_on_conversation_button): only a fresh Enter answers a permission request. A held
+// Enter's auto-repeats (the key still down from the send that raised the card) must not allow a tool; my break that
+// dropped the `key_repeat` check got past every other test (8 Dec).
+#[test]
+fn a_held_enters_repeat_on_allow_decides_nothing_and_a_fresh_enter_decides_once() {
+    let engine = Arc::new(Recording::default());
+    let mut rt = window(tests::sample_side("running", vec![tests::card_for("mission_side")]), engine.clone());
+    let id = "side-approve-ap_mission_side";
+    for _ in 0..8 {
+        if item(&rt, id).focused { break; }
+        rt.key(Key::Tab.into());
+        rt.frame(0.0);
+    }
+    assert!(item(&rt, id).focused, "Tab did not reach Allow");
+    rt.repeat_key(rune::KeyEvent { key: Key::Enter, mods: Default::default() });
+    rt.frame(0.0);
+    assert!(engine.decisions.lock().unwrap().is_empty(), "a held Enter's repeat allowed the tool");
+    assert_eq!(rt.state.side_chat.as_ref().unwrap().approvals.len(), 1, "the card must stay up");
+    rt.key(Key::Enter.into());
+    rt.frame(0.0);
+    assert_eq!(*engine.decisions.lock().unwrap(), [("ap_mission_side".into(), Decision::ApproveOnce)]);
+}
+
+// case: SideChat.tsx:96–98 supplies Close; Job 103’s below-24pt use exception grows its target, not its glyph.
+#[test]
+fn close_picks_up_a_press_outside_the_original_nineteen_point_seat() {
+    let engine = Arc::new(Recording::default());
+    let mut rt = window(tests::sample_side("running", Vec::new()), engine.clone());
+    let close = item(&rt, "side-chat-close");
+    near(close.rect[2], 24.0);
+    near(close.rect[3], 24.0);
+    let seat = item(&rt, "side-chat-close-seat");
+    assert!(close.rect[0] + 1.0 < seat.rect[0]);
+    queue(&mut rt, (close.rect[0] + 1.0, close.rect[1] + close.rect[3] / 2.0));
+    rt.frame(0.0);
+    assert!(rt.state.side_chat.is_none());
+    assert_eq!(*engine.stops.lock().unwrap(), ["mission_side"]);
 }
