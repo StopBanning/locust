@@ -543,7 +543,10 @@ fn diff_card(
             .key(format!("diff-copy/{}", f.path))
             .on_press_tx(move |_: &mut State, tx: &mut Tx| crate::reply_actions::request_copy(tx, after.clone()))
     });
-    col()
+    let section = if review.is_some() {
+        col().role("region").label(f.path.clone()).key(format!("review-file-{}", f.path))
+    } else { col() };
+    section
         .w_full()
         .gap(review.map_or(2.0, |l| l.t.px("space-2")))
         .child(head.child(crate::changes_panel::line_count_marks(a, d, p)))
@@ -734,6 +737,7 @@ pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
     Some(
         col()
             .key("review-changes")
+            .role("complementary")
             .label("Review changes")
             // tokens.css --lc-viewer-width; a true viewport-relative width needs the shell's layout subscription.
             .w_frac(0.44).min_w(420.0).max_w(520.0)

@@ -277,6 +277,7 @@ pub(super) struct State {
     /// Why a sign-in window could not be opened.
     pub(super) agents_sign_in_said: Option<String>,
     /// Sign-ins a test pressed, kept instead of opened.
+    #[cfg(test)]
     pub(super) agents_signed_in: Vec<String>,
     /// Where each row's sign-in button stands (SignInButton): asking before signing in again, or its window open.
     pub(super) agents_sign_in_rows: HashMap<String, crate::agents_section::SignInRow>,
@@ -714,6 +715,7 @@ impl Default for State {
             own_models: Default::default(),
             own_agents: Default::default(),
             agents_sign_in_said: None,
+            #[cfg(test)]
             agents_signed_in: Vec::new(),
             agents_sign_in_rows: HashMap::new(),
             agents_install: Default::default(),

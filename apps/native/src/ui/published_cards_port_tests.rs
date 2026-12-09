@@ -130,7 +130,8 @@ fn a_drawn_published_link_checks_its_conversation_again_on_release() {
     assert!(rt.pressing());
     // Change the real conversation, without replacing the previously drawn control.
     rt.state.conversations.get_mut("tm_notes").unwrap().conversation_id = Some("m_second".into());
-    assert_eq!(element(&rt, "published-0").label.as_deref(), Some(DOC));
+    // PublishedCards.tsx:28–53: full readable name, with the raw URL only as help.
+    assert_eq!(element(&rt, "published-0").label.as_deref(), Some("Launch notes Google Doc · docs.google.com Open"));
     rt.pointer_up(x, y);
     rt.frame(0.0);
     assert!(rt.state.opened_links.is_empty());
@@ -165,5 +166,22 @@ fn a_published_card_gets_its_open_control_only_once_the_reply_is_whole() {
     rt.update(|s, _| { s.demo = false; });
     rt.frame(0.0);
     let card = element(&rt, "published-0");
-    assert_eq!(card.label.as_deref(), Some(DOC));
+    // PublishedCards.tsx:28–53: the three readable spans name the mounted button.
+    assert_eq!(card.label.as_deref(), Some("Launch notes Google Doc · docs.google.com Open"));
+}
+
+// case: PublishedCards.tsx:28–53 — title then kind and host then Open, while the title attribute gives the URL.
+#[test]
+fn published_buttons_name_each_items_readable_contents_and_keep_the_url_as_help() {
+    let rt = draw_pair(State::default(), 640.0);
+    let first = element(&rt, "published-0");
+    let next = element(&rt, "published-1");
+    assert_eq!((first.role, first.label.as_deref(), first.help.as_deref()), (
+        "button", Some("Launch notes Google Doc · docs.google.com Open"), Some(DOC)
+    ));
+    assert_eq!((next.role, next.label.as_deref(), next.help.as_deref()), (
+        "button", Some("Google Sheet Google Sheet · docs.google.com Open"), Some(OTHER)
+    ));
+    assert!(rt.accessibility_tree().nodes.iter().all(|(_, node)| node.author_id() != Some("published-mark")),
+        "the decorative file mark is not a separate accessibility stop");
 }
