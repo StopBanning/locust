@@ -287,7 +287,7 @@ fn answers_mcp_with_the_same_tools_and_rules_as_an_app_on_this_computer_for_a_go
     assert_eq!(room.rpc(&access, "notifications/initialized", None, None), (202, None));
     let (_, listed) = room.rpc(&access, "tools/list", None, Some(2));
     let names: Vec<String> = listed.unwrap()["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect();
-    assert_eq!(names, ["list_teammates", "start_conversation", "send_message", "read_reply", "stop_turn", "list_conversations", "carry_on", "list_models", "list_background_runs", "list_routines", "run_routine", "routine_status"]);
+    assert_eq!(names, ["list_teammates", "start_conversation", "send_message", "read_reply", "answer_question", "stop_turn", "list_conversations", "carry_on", "read_usage", "set_teammate_model", "list_models", "list_background_runs", "list_routines", "run_routine", "routine_status"]);
     let (_, called) = room.rpc(&access, "tools/call", Some(json!({"name": "list_teammates", "arguments": {}})), Some(3));
     assert!(called.unwrap()["result"]["content"][0]["text"].as_str().unwrap().contains("Wren"));
     assert_eq!(*room.tools.calls.lock().unwrap(), vec![("list_teammates".to_string(), json!({}))]);
@@ -396,7 +396,7 @@ fn lists_no_key_that_ran_out_when_it_next_tells_the_relay_its_keys() {
 }
 
 #[test]
-fn the_tools_are_the_twelve_word_for_word_that_an_app_on_this_computer_is_offered() {
+fn the_tools_are_the_fifteen_word_for_word_that_an_app_on_this_computer_is_offered() {
     let bridge_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../desktop/resources/locust-mcp-bridge.mjs");
     let bridge = std::fs::read_to_string(&bridge_path).unwrap_or_else(|e| panic!("{}: {e}", bridge_path.display()));
     let reads = {
@@ -416,7 +416,7 @@ fn the_tools_are_the_twelve_word_for_word_that_an_app_on_this_computer_is_offere
     let in_bridge: Vec<&str> = listed.lines().filter_map(|l| l.strip_prefix("  { name: '")).filter_map(|l| l.split('\'').next()).collect();
     let ours: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(in_bridge, ours);
-    assert_eq!(ours.len(), 12);
+    assert_eq!(ours.len(), 15);
 }
 
 #[test]
