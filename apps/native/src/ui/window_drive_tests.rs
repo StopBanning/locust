@@ -2765,6 +2765,8 @@ fn a_copy_runs_changes_are_kept_into_the_folder_or_discarded() {
     click(&mut rt, &format!("routine-discard-{id}"));
     assert!(text_in(&rt, &format!("routine-changes-{id}")).join("\n").contains("Discard for good?"), "Discard asks first");
     assert!(rt.state.routines.file["routines"][0].get("staged").is_some(), "one press discards nothing");
+    // ArmedButton.tsx:17,66–69: these are two decisions, not clicks in one settle interval.
+    rt.state.routines.discard_test_ms = 400;
     click(&mut rt, &format!("routine-discard-{id}"));
     pump(&mut rt, "Discard", |s| s.routines.file["routines"][0].get("staged").is_none() && s.routines.said.starts_with("Discarded"));
     assert_eq!(rt.state.routines.said, "Discarded. Nothing from that run of \"Notes\" reached the folder.");
@@ -4549,6 +4551,8 @@ fn a_model_of_your_own_is_added_with_its_key_kept_out_of_sight_and_removed() {
     assert_eq!(endpoint.0.lock().unwrap()[0], "https://llm.acme.example/v1/models Bearer unused", "the kept key, opened by the box, goes as a bearer token");
     click(&mut rt, &format!("own-model-tools-{id}"));
     assert!(!rt.state.own_models.models[0].chat_only);
+    click(&mut rt, &format!("own-model-remove-{id}"));
+    rt.state.own_models.remove_milliseconds = 400;
     click(&mut rt, &format!("own-model-remove-{id}"));
     assert!(rt.state.own_models.models.is_empty());
 }

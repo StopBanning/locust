@@ -275,3 +275,45 @@ fn a_stale_remove_cannot_delete_a_sent_picture_or_the_next_point() {
     assert!(path.is_file(), "the sent turn still owns its picture");
     assert!(rt.find("point-3/chip").is_some(), "the next point is not the old one");
 }
+
+// case: PagePointChips.tsx:24–27; AttachedImage.tsx:54–66 — only a decoded shot is an image, named and described by the attached path.
+#[test]
+fn the_composer_announces_only_decoded_shots_with_the_attached_path() {
+    fn ax_part<'a>(node: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+        if node["key"] == key { return Some(node); }
+        node["children"].as_array()?.iter().find_map(|child| ax_part(child, key))
+    }
+
+    for dark in [true, false] {
+        let mut s = with_points(dark, true);
+        let (_dir, store) = crate::org::tests::temp_store();
+        let present = store.root().join("pointed-shot.png");
+        let refused = store.root().join("refused-shot.png");
+        std::fs::write(&present, PNG).unwrap();
+        std::fs::write(&refused, b"not an image").unwrap();
+        let path = present.to_string_lossy().into_owned();
+        s.page_points.chips[0].attachment = Some(path.clone());
+        // An ordinary point with a failed image read is still present as a point.
+        s.page_points.chips[1].attachment = Some(refused.to_string_lossy().into_owned());
+        let mut rt = draw(s, crate::view);
+        let key = "point-1/picture";
+        let failures_key = "point-2/picture";
+        let before = rt.elements();
+        let slot = keyed(&before, key);
+        assert!(ax_part(&rt.accessibility_json(), key).is_none(), "the reserved, waiting slot is silent");
+        assert!(slot.help.is_none(), "no thumbnail tooltip before there is a thumbnail");
+
+        rt.update(|s, _| s.image_cache = Some(Arc::new(rune::ImageCache::new(Arc::new(|| {})))));
+        rt.frame(0.02);
+        let after = rt.elements();
+        let shot = keyed(&after, key);
+        assert_eq!(shot.rect, slot.rect, "decoding does not move the composer");
+        let ax = rt.accessibility_json();
+        let shot_ax = ax_part(&ax, key).expect("the decoded shot enters the accessibility tree");
+        assert_eq!(shot_ax["role"], "image");
+        assert_eq!(shot_ax["name"], path, "the attachment path is the image name");
+        assert_eq!(shot.help.as_deref(), Some(path.as_str()), "the attachment path is also its tooltip");
+        assert!(ax_part(&ax, failures_key).is_none(), "a refused picture stays silent");
+        assert!(keyed(&after, failures_key).help.is_none());
+    }
+}

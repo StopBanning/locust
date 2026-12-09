@@ -110,10 +110,16 @@ fn a_blocked_page_says_it_does_not_allow_pointing() {
     assert!(!button["states"].as_array().is_some_and(|all| all.iter().any(|s| s == "disabled")), "{button}");
 }
 
+// case: AttachedImage.tsx:54–66 — a decoded image has its attached path for its name and title.
 #[test]
 fn a_pointed_part_is_a_chip_with_a_note_its_styles_and_a_way_to_remove_it() {
+    let fixture = temp();
+    let picture = fixture.0.join("page-part-1.png");
+    image::RgbaImage::from_pixel(1, 1, image::Rgba([255, 0, 0, 255])).save(&picture).unwrap();
     let mut s = State::default();
     with_chips(&mut s);
+    s.page_points.chips[0].attachment = Some(picture.to_string_lossy().into_owned());
+    s.image_cache = Some(std::sync::Arc::new(rune::ImageCache::new(std::sync::Arc::new(|| {}))));
     let rt = box_drawn(s);
     let said = texts(&rt);
     assert!(said.contains("button#save"), "{said}");
@@ -122,7 +128,10 @@ fn a_pointed_part_is_a_chip_with_a_note_its_styles_and_a_way_to_remove_it() {
     assert!(said.contains("the spacing is tight"), "the note is in its field: {said}");
     let all = rt.elements();
     let by_label = |label: &str| all.iter().find(|e| e.label.as_deref() == Some(label)).unwrap_or_else(|| panic!("no {label}"));
-    assert!(by_label("Picture of button#save").key.as_deref() == Some("save/picture"));
+    let shot = by_label(picture.to_str().unwrap());
+    assert_eq!(shot.key.as_deref(), Some("save/picture"));
+    assert_eq!(shot.help.as_deref(), picture.to_str());
+    assert_eq!(node(&rt.accessibility_json(), "save/picture").unwrap()["role"], "image");
     // Tab reaches the note and the remove button.
     assert!(by_label("Note on button#save").focusable);
     assert!(by_label("Remove button#save").focusable);

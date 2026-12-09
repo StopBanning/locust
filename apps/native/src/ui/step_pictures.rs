@@ -101,17 +101,18 @@ pub(super) fn thread_picture(s: &State, path: &str) -> Option<rune::Image> {
     (image.is_ready() && image.error().is_none()).then_some(image)
 }
 
-fn card(image: &rune::Image, path: &str, max_w: f32, max_h: f32, p: &Palette) -> Option<El> {
+fn card(image: &rune::Image, path: &str, alt: &str, max_w: f32, max_h: f32, p: &Palette) -> Option<El> {
     let (w, h) = fitted(image.size()?, max_w, max_h);
     let target = crate::reply_actions::FileTarget { path: path.to_owned(), start: 0, end: 0 };
     Some(
         el().key(format!("picture:{path}"))
             .size(w, h)
-            .pixels(image.pixels())
+            .child(el().key(format!("picture-image:{path}")).size(w, h).pixels(image.pixels()).role("image").label(alt))
             .radius(crate::look::shape::STEP_PICTURES_CARD_PICTURE)
             .border(1.0, p.hairline)
-            .role("image")
-            .label(format!("Picture {path}"))
+            .role("button")
+            .label(format!("Open {path}"))
+            .focusable(true)
             .help(path.to_owned())
             // ThreadImage's button: press for the larger view beside the conversation.
             .on_press(move |s: &mut State| crate::reply_actions::open_file(s, target.clone())),
@@ -344,7 +345,7 @@ pub(super) fn step_picture_strip(s: &State, items: &[ledger::Item], scope: &str,
     for pair in shown.chunks(2) {
         let mut line = row().gap(8.0);
         for (path, image) in pair {
-            if let Some(card) = card(image, path, max_w, max_h, p) {
+            if let Some(card) = card(image, path, path, max_w, max_h, p) {
                 line = line.child(card);
             }
         }
@@ -374,7 +375,7 @@ pub(super) fn reply_pictures(s: &State, body: &str) -> HashMap<String, rune::Ima
 
 /// A reply's picture as a card, with its alt text as the caption below it (`.lc-threadimage__caption`).
 pub(super) fn reply_picture_card(image: &rune::Image, src: &str, alt: &str, p: &Palette) -> Option<El> {
-    let picture = card(image, src, PICTURE_MAX_WIDTH, PICTURE_MAX_HEIGHT, p)?.label(if alt.is_empty() { format!("Picture {src}") } else { alt.to_owned() });
+    let picture = card(image, src, alt, PICTURE_MAX_WIDTH, PICTURE_MAX_HEIGHT, p)?;
     let mut out = col().gap(6.0).py(8.0).child(picture);
     if !alt.is_empty() {
         out = out.child(text(alt).font(type_::LABEL).color(p.muted));

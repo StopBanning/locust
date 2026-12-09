@@ -49,6 +49,13 @@ enum TalkState {
     Closing(CallWindow),
 }
 
+struct EndedCall {
+    lease: Arc<AtomicBool>,
+    target: Option<String>,
+    name: Option<String>,
+    seconds: u64,
+}
+
 struct LiveWords {
     transcript: Transcript,
     snapshot: serde_json::Value,
@@ -91,6 +98,10 @@ pub(super) struct Panel {
     consent_for: Option<Option<String>>,
     words: Option<LiveWords>,
     questions: Vec<PendingAsk>,
+    call_name: Option<String>,
+    call_clock: Option<RecordingClock>,
+    call_working: bool,
+    ended_call: Option<EndedCall>,
 }
 
 impl Panel {
@@ -205,7 +216,7 @@ fn mic(s: &mut State, tx: &mut Tx) {
                 let result = if settings.mode != Mode::OpenAi {
                     Err(voice_typing::local_only(platform))
                 } else if !settings.has_key {
-                    Err("Add your OpenAI API key under Voice typing in Settings.".into())
+                    Err("Add your OpenAI API key in Settings > General. Your message is unchanged.".into())
                 } else if !settings.openai_consent {
                     Ok(CaptureOpening::AskConsent)
                 } else {
@@ -390,6 +401,9 @@ fn talk(s: &mut State, tx: &mut Tx) {
         if let Some(service) = &s.voice.service {
             service.stop();
         }
+        if call.target == conversation_draft_key(s) && !matches!(call.state, TalkState::Closing(_)) {
+            remember_ended_call(s, &call);
+        }
         if let TalkState::Connected(_, window, _) = call.state {
             call.state = TalkState::Closing(window);
             s.voice.call = Some(call);
@@ -424,6 +438,10 @@ fn talk(s: &mut State, tx: &mut Tx) {
     std::thread::spawn(move || {
         let _ = send.send(audio.call(&cancelled));
     });
+    s.voice.ended_call = None;
+    s.voice.call_working = false;
+    s.voice.call_clock = None;
+    s.voice.call_name = options.teammate.as_ref().map(|teammate| teammate.name.clone());
     s.voice.call = Some(Talk {
         cancel,
         target: conversation_draft_key(s),
@@ -434,7 +452,19 @@ fn talk(s: &mut State, tx: &mut Tx) {
     tx.wake_after(Duration::from_millis(25));
 }
 
+fn remember_ended_call(s: &mut State, call: &Talk) {
+    s.voice.ended_call = Some(EndedCall {
+        lease: call.cancel.clone(),
+        target: call.target.clone(),
+        name: s.voice.call_name.take(),
+        seconds: s.voice.call_clock.take().map_or(0, |clock| clock.seconds),
+    });
+}
+
 fn poll_call(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    if s.voice.ended_call.as_ref().is_some_and(|call| call.target != conversation_draft_key(s)) {
+        s.voice.ended_call = None;
+    }
     let Some(mut call) = s.voice.call.take() else {
         return false;
     };
@@ -481,7 +511,10 @@ fn poll_call(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             if !*connected {
                 match window.started.try_recv() {
                     Ok(Ok(sdp)) => match peer.accept(&sdp) {
-                        Ok(()) => *connected = true,
+                        Ok(()) => {
+                            *connected = true;
+                            s.voice.call_clock = Some(RecordingClock { started: now, seconds: 0 });
+                        },
                         Err(why) => {
                             s.voice.note = Some(why);
                             ended = true;
@@ -499,6 +532,11 @@ fn poll_call(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 }
                 changed |= *connected;
             }
+            if let Some(clock) = &mut s.voice.call_clock {
+                let seconds = (now - clock.started).max(0.0).floor() as u64;
+                changed |= clock.seconds != seconds;
+                clock.seconds = seconds;
+            }
             while let Ok(event) = window.events.try_recv() {
                 match event {
                     CallEvent::Partial(role, text) => {
@@ -507,6 +545,7 @@ fn poll_call(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     CallEvent::Said(role, text) => {
                         if let Some(words) = &mut s.voice.words { words.heard(role, &text, true); }
                     }
+                    CallEvent::Working(working) => s.voice.call_working = working,
                     CallEvent::Asks { id, question } => s.voice.questions.push(PendingAsk { id, question, at: std::time::Instant::now(), sent: false }),
                     CallEvent::Asked { id, .. } => s.voice.questions.retain(|ask| ask.id != id),
                     CallEvent::Ended(why) => {
@@ -529,6 +568,9 @@ fn poll_call(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
     }
     if ended {
+        if call.target == conversation_draft_key(s) && matches!(call.state, TalkState::Connected(_, _, true)) {
+            remember_ended_call(s, &call);
+        }
         call.cancel.store(true, Ordering::Release);
         if let Some(service) = &s.voice.service {
             service.stop();
@@ -606,7 +648,7 @@ pub(super) fn controls(s: &State, p: &Palette) -> Vec<El> {
         || s.home.folder_path.is_some()
         || s.voice.call.is_some())
     {
-        let on = s.voice.call.is_some();
+        let on = s.voice.call.as_ref().is_some_and(|call| !matches!(call.state, TalkState::Closing(_)));
         let (label, help) = if on {
             ("End the voice call", "End the call".to_owned())
         } else if let Some((teammate, _)) =
@@ -618,10 +660,17 @@ pub(super) fn controls(s: &State, p: &Palette) -> Vec<El> {
             ("Talk", VOICE_CALL_TITLE.to_owned())
         };
         let call_look = if on { VoiceLook::OnCall } else { VoiceLook::Rest };
+        let target = conversation_draft_key(s);
+        let lease = s.voice.call.as_ref().map(|call| call.cancel.clone());
+        let closing = lease.is_some() && !on;
         controls.push(voice_control(&l, &crate::look::icons::WAVEFORM, None, label, &help, call_look)
             .key("talk")
-            .focusable(true).checked(on)
-            .on_press_tx(talk));
+            .focusable(!closing).checked(on).disabled(closing)
+            .on_press_tx(move |s: &mut State, tx| {
+                if target == conversation_draft_key(s) && same_call(s, lease.as_ref()) {
+                    talk(s, tx);
+                }
+            }));
     }
     controls
 }
@@ -676,6 +725,69 @@ pub(super) fn voice_control(
     button
 }
 
+fn same_call(s: &State, lease: Option<&Arc<AtomicBool>>) -> bool {
+    match (s.voice.call.as_ref(), lease) {
+        (None, None) => true,
+        (Some(call), Some(lease)) => !matches!(call.state, TalkState::Closing(_)) && Arc::ptr_eq(&call.cancel, lease),
+        _ => false,
+    }
+}
+
+fn call_strip(s: &State, p: &Palette) -> Option<El> {
+    let l = crate::look::controls::Look::new(p.dark);
+    use crate::look::controls::{button, Tone};
+    let target = conversation_draft_key(s);
+    let group = row().key("voice-call-strip").role("region").label("Voice call").center_y();
+    if let Some(call) = s.voice.call.as_ref().filter(|call|
+        call.target == target && !matches!(call.state, TalkState::Closing(_)))
+    {
+        let live = matches!(call.state, TalkState::Connected(_, _, true));
+        let name = s.voice.call_name.as_deref();
+        let word = if !live {
+            name.map_or("Calling…".into(), |name| format!("Calling {name}…"))
+        } else if !s.voice.questions.is_empty() {
+            "Waiting for you to allow it".into()
+        } else if s.voice.call_working {
+            name.map_or("Working on it…".into(), |name| format!("{name} is on it…"))
+        } else {
+            "Listening".into()
+        };
+        let word = if live {
+            let seconds = s.voice.call_clock.as_ref().map_or(0, |clock| clock.seconds);
+            format!("{word} · {}:{:02}", seconds / 60, seconds % 60)
+        } else {
+            word
+        };
+        let lease = call.cancel.clone();
+        let status = text(word).key("voice-call-status").role("status")
+            .live_region(rune::LiveRegion::Polite).font(type_::LABEL).color(p.text);
+        return Some(group
+            .children(name.is_none().then(|| home_voice_orb(p)))
+            .child(status)
+            .child(button(&l, "End", Tone::Neutral, false).key("voice-call-end")
+                .on_press_tx(move |s: &mut State, tx| {
+                    if target == conversation_draft_key(s) && same_call(s, Some(&lease)) {
+                        talk(s, tx);
+                    }
+                })));
+    }
+    let call = s.voice.ended_call.as_ref().filter(|call| call.target == target)?;
+    let mut word = call.name.as_deref().map_or("Call ended".into(), |name| format!("Call with {name} ended"));
+    if call.seconds > 0 {
+        word.push_str(&format!(" · {}:{:02}", call.seconds / 60, call.seconds % 60));
+    }
+    let lease = call.lease.clone();
+    Some(group
+        .child(text(word).key("voice-call-status").font(type_::LABEL).color(p.text))
+        .child(button(&l, "Close", Tone::Neutral, false).key("voice-call-close").on_press(move |s: &mut State| {
+            if conversation_draft_key(s) == target &&
+                s.voice.ended_call.as_ref().is_some_and(|call| Arc::ptr_eq(&call.lease, &lease))
+            {
+                s.voice.ended_call = None;
+            }
+        })))
+}
+
 pub(super) fn notices(s: &State, p: &Palette) -> Vec<El> {
     let mut notices = Vec::new();
     if s.voice.consent_for.is_some() {
@@ -695,11 +807,14 @@ pub(super) fn notices(s: &State, p: &Palette) -> Vec<El> {
         notices.push(
             text(note.clone())
                 .key("voice-note")
+                .role("status")
+                .live_region(rune::LiveRegion::Polite)
                 .font(type_::LABEL)
                 .color(p.muted)
                 .wrap(),
         );
     }
+    notices.extend(call_strip(s, p));
     if let Some(live) = live_thread_call(s) {
         // A brand-new thread has no message column yet. Show the same live piece above its composer.
         if s.ledger.as_ref().is_none_or(|pane| pane.items.is_empty()) {
@@ -710,9 +825,6 @@ pub(super) fn notices(s: &State, p: &Palette) -> Vec<El> {
             notices.extend(crate::call_words::draw(s, p, &place, &[piece]));
         }
     } else {
-        if owns_open_call(s) && s.voice.words.is_none() {
-            notices.push(home_voice_orb(p));
-        }
         notices.extend(connector_cards(s, p, None));
     }
     notices
