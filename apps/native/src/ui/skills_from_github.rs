@@ -328,7 +328,7 @@ fn tile(pack: &'static Pack, meta: String, busy: bool, over: Option<&str>, p: &P
         .shrink()
         .key(format!("skills-pack-{}", pack.source))
         .role("button")
-        .label(format!("Look at {}", pack.name))
+        .label(format!("{} {} {}", pack.name, pack.description, meta))
         .child(text(pack.name.to_owned()).font(type_::BODY).color(p.text))
         .child(text(pack.description.to_owned()).font(type_::LABEL).color(p.secondary).wrap())
         .child(text(meta).font(type_::LABEL).color(p.muted));
@@ -399,7 +399,7 @@ fn skill_row(skill: &PreviewSkill, sha: &str, picked: bool, p: &Palette) -> El {
         text(skill.name.clone()).font(reading(type_::REPLY_HEADING_2)).color(if held { p.muted } else { p.text }).wrap(),
     );
     if let Some(at) = &skill.kept_at {
-        name = name.child(text(if at == sha { "KEPT".to_owned() } else { format!("KEPT AT {}", short(at).to_ascii_uppercase()) })
+        name = name.child(text(if at == sha { "kept".to_owned() } else { format!("kept at {}", short(at)) })
             .font(reading(type_::REPLY_CODE_BADGE))
             .px(6.0).py(1.0).radius(crate::look::shape::SKILLS_FROM_GITHUB_SKILL_ROW_SURFACE).border(1.0, card_rule(p)).color(p.muted));
     }

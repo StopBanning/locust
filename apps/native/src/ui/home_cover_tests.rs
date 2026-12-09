@@ -387,9 +387,9 @@ fn a_short_home_tightens_its_spacing_and_draws_the_cover_at_its_floor() {
     assert!(rt.state.home.fit.tight, "{:?}", rt.state.home.fit);
     let pane = rect(&rt, "home-pane");
     let card = rect(&rt, "home-cover");
-    // The tight spacing is drawn: the column starts 12 below the pane's top, not 32 (the close row comes first).
-    let close = rect(&rt, "home-close-row")[1];
-    assert!((close - pane[1] - 12.0).abs() <= 1.0, "pane {pane:?}, close row at {close}");
+    // The tight spacing is drawn: the column starts 12 below the pane's top, not 32 (its sections come first).
+    let top = rect(&rt, "home-sections")[1];
+    assert!((top - pane[1] - 12.0).abs() <= 1.0, "pane {pane:?}, sections at {top}");
     assert!(card[3] > 0.0);
     let roomy = drawn(on(), (1209.0, 2400.0));
     assert!(!roomy.state.home.fit.tight, "room to spare stays loose");

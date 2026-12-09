@@ -68,7 +68,7 @@ fn pictures_drawn(items: &[ledger::Item], s: State) -> (Vec<String>, String) {
 fn a_step_that_read_a_picture_shows_it_while_folded_and_keeps_its_line() {
     let (s, _dir) = state_in_folder();
     let (pictures, words) = pictures_drawn(&[tool("t1", "Read", "chart.png"), tool("t2", "Bash", "ls")], s);
-    assert_eq!(pictures, ["Picture chart.png"]);
+    assert_eq!(pictures, ["Open chart.png"]);
     assert!(words.contains("Read a file, listed a folder"), "{words}");
 }
 
@@ -76,7 +76,7 @@ fn a_step_that_read_a_picture_shows_it_while_folded_and_keeps_its_line() {
 fn two_pictures_sit_side_by_side_as_one_strip() {
     let (s, _dir) = state_in_folder();
     let (pictures, _) = pictures_drawn(&[tool("t1", "Read", "chart.png"), tool("t2", "view_file", "after.png")], s);
-    assert_eq!(pictures, ["Picture chart.png", "Picture after.png"]);
+    assert_eq!(pictures, ["Open chart.png", "Open after.png"]);
 }
 
 #[test]
@@ -129,7 +129,7 @@ fn reply_drawn(body: &str, s: State) -> (Vec<String>, String) {
 fn a_replys_local_picture_is_drawn_with_its_alt_text_as_the_caption() {
     let (s, _dir) = state_in_folder();
     let (pictures, words) = reply_drawn("The result:\n\n![Revenue chart](chart.png)\n", s);
-    assert_eq!(pictures, ["Revenue chart"]);
+    assert_eq!(pictures, ["Open chart.png"]);
     assert!(words.contains("Revenue chart"), "{words}");
     assert!(!words.contains("!["), "{words}");
 }
@@ -242,7 +242,7 @@ fn a_file_url_image_span_draws_by_its_path() {
     // case: draws a file-URL image span by its path, so the host is never handed a URL
     let (s, dir) = state_in_folder();
     let (pictures, _) = reply_drawn(&format!("![Revenue chart](file://{})", dir.0.join("chart.png").to_string_lossy()), s);
-    assert_eq!(pictures, ["Revenue chart"]);
+    assert_eq!(pictures, [format!("Open file://{}", dir.0.join("chart.png").display())]);
 }
 
 /// The same reply drawn where Electron gives `AgentText` no `pictures` (a document, a file, a cloud answer): through

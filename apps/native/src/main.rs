@@ -3404,6 +3404,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     s.window_fallback.throw_if_asked();
     s.reduced_motion.set(cx.is_reduced_motion());
     s.bot_stage.begin_frame();
+    look::faces::set_plush(s.settings_panel.settings.plush);
     if s.icon_gallery {
         return look::gallery::icons_view(s.appearance.unwrap_or_else(|| cx.system_dark()));
     }
