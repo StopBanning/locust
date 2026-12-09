@@ -209,7 +209,7 @@ fn flyout_dots_carry_the_recorded_phase_colour() {
         ("m_01", "blue-text"), ("m_02", "red-text"), ("m_03", "text-primary"),
         ("m_04", "amber-text"), ("m_05", "text-muted"),
     ] {
-        assert_eq!(element(&rt, &format!("rail-row-dot-{id}")).fill, l.c(token), "the {id} dot says {token}");
+        assert_eq!(element(&rt, &format!("rail-flyout-dot-{id}")).fill, l.c(token), "the {id} dot says {token}");
     }
 }
 
@@ -220,7 +220,7 @@ fn flyout_live_dot_pulses_and_goes_still_with_reduced_motion() {
     s.recent.push(item("m_03", "Working", "running"));
     let mut rt = card(s);
     let alpha = |rt: &Runtime<State>| {
-        let rect = element(rt, "rail-row-dot-m_03").rect;
+        let rect = element(rt, "rail-flyout-dot-m_03").rect;
         rt.instances.iter().find(|i| i.params[1] != rune::render::KIND_GLYPH
             && i.rect.iter().zip(rect).all(|(a, b)| (a - b).abs() < 0.75))
             .unwrap_or_else(|| panic!("painted running dot not found at {rect:?}")).fill[3]
@@ -243,8 +243,15 @@ fn all_their_conversations_keeps_electrons_visible_key_hint() {
 }
 
 fn title(folder: Option<&str>, version: &str) -> String {
+    title_with(folder, None, version)
+}
+
+/// The title bar's words with the window's folder and the open conversation's teammate folder (where its turn runs
+/// when there is no data folder to ask: thread_view::conversation_folders).
+fn title_with(folder: Option<&str>, teammate_folder: Option<&str>, version: &str) -> String {
     let mut s = state();
     s.home.folder_path = folder.map(Into::into);
+    s.teammates[0].folder = teammate_folder.map(Into::into);
     s.home.current_version = version.into();
     s.ledger = Some(LedgerPane {
         header: s.teammates[0].clone(),
@@ -264,10 +271,12 @@ fn title(folder: Option<&str>, version: &str) -> String {
         "titlebar-workspace-name").text.unwrap()
 }
 
-// case: App.tsx:9344–9347; main/index.ts:9438 — chosen workspace basename, not a teammate path.
+// case: App.tsx:9344–9347; main/index.ts:9438 — the basename of the folder the turns run in. Rust runs a conversation
+// in its own folder (e6f62f322, 2 Dec; KNOWN-DIFFERENCES title row), so a teammate's folder wins over the window's.
 #[test]
-fn title_bar_names_the_windows_folder_even_with_a_different_teammate_folder() {
+fn title_bar_names_the_folder_the_conversation_runs_in_over_the_windows_folder() {
     assert_eq!(title(Some("/workspace/project"), "1.2.3"), "project");
+    assert_eq!(title_with(Some("/workspace/project"), Some("/teams/wren"), "1.2.3"), "wren");
 }
 
 // case: main/index.ts:9438 — basename or the chosen path itself at a root.

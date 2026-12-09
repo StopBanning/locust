@@ -482,7 +482,7 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
                 _ if incomplete => "amber-text",
                 _ => "blue-text",
             };
-            let mark = el().key(format!("rail-row-dot-{}", mission.mission_id))
+            let mark = el().key(format!("rail-flyout-dot-{}", mission.mission_id))
                 .size(6.0, 6.0).radius(crate::look::shape::RAIL_FLYOUT_MARK).fill(l.c(dot));
             let mark = if live { mark.cycle(running_dot()) } else { mark };
             let mut line = row()
@@ -785,8 +785,11 @@ pub(super) fn title_bar_with_needs_you(
     has_list: bool,
 ) -> El {
     let l = crate::look::controls::Look::new(p.dark);
-    // App.tsx:9344–9347 / main/index.ts:9438: this is the chosen *window* folder, not the row's run folder.
-    let name = s.home.folder_path.as_deref().filter(|path| !path.is_empty()).map(|path| {
+    // App.tsx:9344–9347 / main/index.ts:9438 name the folder the window's turns run in. Rust runs a conversation in
+    // its own folder (thread_view::conversation_run_folder, e6f62f322, 2 Dec), so the title names that folder, as the
+    // chip does: basename, or the path itself at a root.
+    let run_folder = super::thread_view::chip_folder(&super::thread_view::conversation_run_folder(s, None)).0;
+    let name = run_folder.as_deref().filter(|path| !path.is_empty()).map(|path| {
         std::path::Path::new(path).file_name().map(|leaf| leaf.to_string_lossy().into_owned()).unwrap_or_else(|| path.into())
     }).unwrap_or_else(|| {
         if s.home.current_version.is_empty() { "Locust".into() } else { format!("Locust {}", s.home.current_version) }
