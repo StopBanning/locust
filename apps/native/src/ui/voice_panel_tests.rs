@@ -539,3 +539,69 @@ fn voice_refusal_is_a_polite_status_in_the_drawn_composer() {
     assert!(node["states"].as_array().is_some_and(|states| states.iter().any(|state| state == "live-polite")));
 }
 
+fn panel_status(rt: &mut Runtime<State>) -> Option<String> {
+    rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("voice-call-status"))?.text
+}
+
+// case: VoiceCall.tsx:293–302,322–337 announces the call phase and elapsed time
+#[test]
+fn the_call_region_announces_calling_listening_and_working_with_the_clock() {
+    let mut s = State::default();
+    let (started, events) = on_call(&mut s, "m_call", false);
+    let mut rt = window(s);
+    rt.poll = None;
+    assert!(rt.elements().into_iter().any(|e| e.role == "region" && e.label.as_deref() == Some("Voice call")));
+    assert_eq!(panel_status(&mut rt).as_deref(), Some("Calling…"));
+    started.send(Ok("answer".into())).unwrap();
+    rt.update(|s, tx| { poll_call(s, 2.0, tx); });
+    rt.frame(0.05);
+    assert_eq!(panel_status(&mut rt).as_deref(), Some("Listening · 0:00"));
+    events.send(CallEvent::Working(true)).unwrap();
+    rt.update(|s, tx| { poll_call(s, 3.25, tx); });
+    rt.frame(0.05);
+    assert_eq!(panel_status(&mut rt).as_deref(), Some("Working on it… · 0:01"));
+    events.send(CallEvent::Asks {
+        id: "test".into(),
+        question: locust_core::runtime::codex_voice::ConnectorQuestion {
+            what: "Do a test".into(), detail: String::new(), fields: vec![],
+        },
+    }).unwrap();
+    rt.update(|s, tx| { poll_call(s, 4.25, tx); });
+    rt.frame(0.05);
+    assert_eq!(panel_status(&mut rt).as_deref(), Some("Waiting for you to allow it · 0:02"));
+}
+
+// case: VoiceCall.tsx:344,346 ends the current lease and leaves a closable receipt
+#[test]
+fn end_and_close_presses_act_on_the_current_call_only() {
+    let mut s = State::default();
+    let (_started, events) = on_call(&mut s, "m_call", true);
+    let lease = s.voice.call.as_ref().unwrap().cancel.clone();
+    let mut rt = window(s);
+    click(&mut rt, "voice-call-end");
+    assert!(lease.load(Ordering::Acquire), "End did not cancel the displayed lease");
+    assert_eq!(panel_status(&mut rt).as_deref(), Some("Call ended"));
+    events.send(CallEvent::Ended(None)).unwrap();
+    rt.frame(0.1);
+    click(&mut rt, "voice-call-close");
+    assert_eq!(panel_status(&mut rt), None, "Close must remove the retained receipt");
+    assert!(rt.state.voice.call.is_none());
+    for _ in 0..8 { rt.frame(0.05); }
+    assert_eq!(rt.wake_deadline(), None, "a closed call no longer asks for timer wakes");
+}
+
+// case: Composer.tsx:2317 scopes the call actions to the displayed draft owner
+#[test]
+fn stale_end_press_does_not_cancel_a_replacement_call() {
+    let mut s = State::default();
+    let (_started, _events) = on_call(&mut s, "m_old", true);
+    let mut rt = window(s);
+    let (x, y) = rt.find("voice-call-end").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    let (_new_started, _new_events) = on_call(&mut rt.state, "m_new", true);
+    let replacement = rt.state.voice.call.as_ref().unwrap().cancel.clone();
+    rt.frame(0.1);
+    assert!(!replacement.load(Ordering::Acquire), "stale End cancelled the replacement lease");
+    assert!(matches!(rt.state.voice.call.as_ref().unwrap().state, TalkState::Connected(_, _, true)));
+}
