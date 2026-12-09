@@ -1,3 +1,6 @@
+import { parseDecision } from '../shared/decision.js'
+import { limitHasReset } from '../shared/limit-lifts.js'
+import { createTranscriptTracker } from './peer-exchange.js'
 import { accountFromRoute, accountUsageKey } from '../shared/agent-accounts.js'
 import { createHash } from 'node:crypto'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
@@ -112,7 +115,7 @@ export function publicPeerMessages(
  * window applies live, applied to the ledger at boot so a reload does not
  * amount to a lie about the account.
  */
-export function limitedRuntimesFrom(missions: readonly RecoveredMission[]): Record<string, string> {
+export function limitedRuntimesFrom(missions: readonly RecoveredMission[], now: number = Date.now()): Record<string, string> {
   const latest = new Map<string, { readonly at: string; readonly said: string | undefined }>()
   for (const mission of missions) {
     for (const event of mission.events) {
@@ -132,7 +135,8 @@ export function limitedRuntimesFrom(missions: readonly RecoveredMission[]): Reco
   }
   const limited: Record<string, string> = {}
   for (const [runtime, entry] of latest) {
-    if (entry.said !== undefined) limited[runtime] = entry.said
+    // A limit whose named reset has passed is over (limit-lifts.ts, 0.878): the next run is how to find out.
+    if (entry.said !== undefined && !limitHasReset(entry.said, now)) limited[runtime] = entry.said
   }
   return limited
 }
@@ -143,11 +147,10 @@ export function limitedRuntimesFrom(missions: readonly RecoveredMission[]): Reco
  * then the next run is how to find out, so it is allowed. `key` is `accountUsageKey(runtime, account)`.
  */
 export function planOutSentence(missions: readonly RecoveredMission[], key: string, runtimeName: string, now: Date = new Date()): string | undefined {
-  const said = limitedRuntimesFrom(missions)[key]
+  const said = limitedRuntimesFrom(missions, now.getTime())[key]
   if (said === undefined) return undefined
   const reset = /resets (\S+)/.exec(said)?.[1]
   const at = reset === undefined ? Number.NaN : Date.parse(reset)
-  if (Number.isFinite(at) && at <= now.getTime()) return undefined
   const until = Number.isFinite(at)
     ? ` until ${new Date(at).toLocaleString('en-US', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}`
     : ''
@@ -254,8 +257,15 @@ function amountsOf(money: RunMoney | undefined): Spend | undefined {
   }
 }
 
+function questionOf(mission: RecoveredMission): string | undefined {
+  if (mission.phase !== 'completed') return undefined
+  const tracker = createTranscriptTracker()
+  tracker.track(mission.events)
+  return parseDecision(tracker.latestFinal ?? '')?.question
+}
+
 export function publicRecoveredMission(
-  mission: RecoveredMission,
+  mission: RecoveredMission & { readonly waitingQuestion?: string },
   workroomMessages: ReadonlyMap<string, WorkroomMessage> = new Map()
 ): PublicRecoveredMission {
   // Joined BEFORE the window, never after: windowing fragments is what lost
@@ -265,6 +275,7 @@ export function publicRecoveredMission(
   const hostFailureMessage = mission.hostFailures.at(-1)?.message
   const money = amountsOf(moneyOfRun(mission.events))
   return {
+    ...(mission.waitingQuestion === undefined && mission.phase !== 'completed' ? {} : { waitingQuestion: mission.waitingQuestion ?? questionOf(mission) }),
     missionId: mission.metadata.missionId,
     runId: mission.metadata.runId,
     // Which folder it ran in, so the shell can open the conversation that
@@ -355,7 +366,9 @@ export function publicRecoveredMission(
             : mission.metadata.startedBy.kind === 'side'
               ? { startedBy: { kind: 'side' as const, of: mission.metadata.startedBy.of, question: mission.metadata.startedBy.question } }
               : mission.metadata.startedBy.kind === 'carry-on'
-                ? { startedBy: { kind: 'carry-on' as const, from: mission.metadata.startedBy.from } }
+                // With the folder an app named (0.872): dropped here until 0.882, so an app's next turn after a
+                // carry-on ran in whatever folder Locust had open (found 22 Nov: three lanes in ~/Documents/Locust).
+                ? { startedBy: { kind: 'carry-on' as const, from: mission.metadata.startedBy.from, ...(mission.metadata.startedBy.folder === undefined ? {} : { folder: mission.metadata.startedBy.folder }) } }
                 : mission.metadata.startedBy.kind === 'check-fix'
                   ? { startedBy: { kind: 'check-fix' as const, fix: mission.metadata.startedBy.fix, of: mission.metadata.startedBy.of, command: mission.metadata.startedBy.command } }
                   : { startedBy: { kind: 'resume' as const, epoch: mission.metadata.startedBy.epoch } })
@@ -549,7 +562,7 @@ interface CachedLedgerFile {
   readonly stamp: string
   readonly issues: number
   /** The record without its events; absent when the file produced no mission. */
-  readonly light?: RecoveredMission
+  readonly light?: RecoveredMission & { readonly waitingQuestion?: string }
   readonly eventCount: number
   readonly eventsTruncated: boolean
   /** What the run cost in money, and when it ended; absent when it reported none. */
@@ -627,11 +640,12 @@ async function refreshedLedger(ledger: MissionLedger): Promise<{
     const turn = usageTurnOf(mission)
     const named = filesNamedIn(mission.events)
     const namedRelative = relativeFilesNamedIn(mission.events)
+    const waitingQuestion = questionOf(mission)
     cache.set(missionId, {
       missionId,
       stamp,
       issues: answer.issues.length,
-      light: { ...mission, events: [] },
+      light: { ...mission, events: [], ...(waitingQuestion === undefined ? {} : { waitingQuestion }) },
       eventCount: mission.events.length,
       eventsTruncated: joinMessageFragments(mission.events).length > MAX_HISTORY_EVENTS,
       ...(money === undefined ? {} : { money }),

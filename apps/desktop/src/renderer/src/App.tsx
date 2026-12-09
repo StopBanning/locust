@@ -1,3 +1,4 @@
+import { limitHasReset, readingHasQuotaLeft } from '../../shared/limit-lifts.js'
 import { accountUsageKey, accountFromRoute } from '../../shared/agent-accounts.js'
 import { accountName, routeAccount, useAgentAccounts } from './agentAccounts.js'
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
@@ -27,6 +28,7 @@ import type {
   LayoutPreference,
   TubePreference,
   ReplyTextSize,
+  CodeFont,
   MetalPreset,
   MetalStrength,
   MetalMotion,
@@ -80,7 +82,7 @@ import {
 } from '../../shared/ipc.js'
 import { addPagePoint, MAX_PAGE_POINTS, noteOnPagePoint, withoutPagePoint, type PagePointChip } from '../../shared/browser-point.js'
 import { isPanelRunKind } from '../../shared/panel-runs.js'
-import { carryOnOffer, carryOnReason, providerFailedFirst } from '../../shared/carry-on.js'
+import { carryOnOffer, carryOnReason } from '../../shared/carry-on.js'
 import type { PlanRunsOut } from '../../shared/carry-on.js'
 import { withSuggestion } from '../../shared/about-you.js'
 import { aboutYouSecretRefusal, secretIn } from '../../shared/secrets.js'
@@ -114,7 +116,7 @@ import { recoverLiveRuns } from './recoverLiveRuns.js'
 import { savableMissionId } from './savableConversations.js'
 import { MemoryScreen } from './components/MemoryScreen.js'
 import { isMissionRuntime, runtimeDisplayName } from '../../shared/runtimes.js'
-import type { StartPhase } from '../../shared/ipc.js'
+import type { AppQueuedRow, StartPhase } from '../../shared/ipc.js'
 import { carriedStartPhase, startingLabelOf, withStartPhase } from './startPhase.js'
 import { lastWorkedPhrase, teamCardState, waitingLine } from './homeTeamState.js'
 import { glassStatus } from './homeCoverStatus.js'
@@ -260,7 +262,7 @@ import { installCommand } from '../../shared/runtime-install.js'
 import { splitAttachments, withAttachments } from '../../shared/attachments.js'
 // Only `heldFor`: this file has its own `ownerOf` for live runs, which is a
 // different question from who owns a recorded mission.
-import { conversationKeys, conversationTitleFor, heldFor, liveRunLastAt, routineOf } from './conversationList.js'
+import { appStartedConversation, conversationKeys, conversationTitleFor, heldFor, liveRunLastAt, routineOf } from './conversationList.js'
 import { stepConversation } from './conversationSteps.js'
 import { snoozeChoices } from './settled.js'
 import { PullRequestNewsBanner } from './components/PullRequestNewsBanner.js'
@@ -282,6 +284,7 @@ import { FeedbackDialog } from './components/FeedbackDialog.js'
 import { conversationText } from './feedback.js'
 import { withLiveEvents } from './liveEvents.js'
 import { setPlush, setTerminalFaces } from './botLook.js'
+import { setAccountOnChip } from './accountOnChip.js'
 import { DONE_HOP_MS, RECEIVED_GLANCE_MS, liveActivityOf } from './faceState.js'
 import type { Handoff } from './glances.js'
 import type { LiveActivity } from './faceState.js'
@@ -297,6 +300,7 @@ import { ScoutCards, ScoutInvite, ScoutLooked, ScoutWatching } from './component
 import type { ScoutDraft, ScoutOpen } from '../../shared/scout.js'
 import type { TalkShortcutPress } from '../../shared/talk-shortcut.js'
 import type { SavedCall } from '../../shared/calls.js'
+import { clock } from '../../shared/clock.js'
 
 /** Home's Not now on Meet Scout (0.756): this window's, and Settings can still turn Scout on. */
 const SCOUT_NOT_NOW = 'locust.scout.not-now'
@@ -486,6 +490,8 @@ function applyMissionUpdate(run: LiveRunState, update: CodexMissionUpdate): Live
   if (update.kind === 'peer-message') {
     return { ...live, peerMessages: [...(live.peerMessages ?? []), update.message] }
   }
+  // Not about one run: the window's app-queue listener has it (mid-turn.ts).
+  if (update.kind === 'app-queue') return run
   if (update.kind === 'peer-share-failed' || update.kind === 'relay-notice') {
     return {
       ...live,
@@ -724,11 +730,6 @@ function withoutRun(runs: RunMap, key: string): RunMap {
 }
 
 /**
- * The effort a mission should actually be started with. Swarm means this
- * model's maximum, so it is the last effort THIS model reported rather than a
- * fixed name some models do not have.
- */
-/**
  * Who a message goes to: the teammate the person picked, and ONLY that one.
  *
  * It used to be `selectedTeammate` whenever an id was set -- and that falls
@@ -759,16 +760,18 @@ export function markedCancelling(run: LiveRunState): LiveRunState {
   return liveRunIsActive(run) ? { ...run, phase: 'cancelling', error: undefined, stopPressed: true } : run
 }
 
-export function swarmEffortFor(
+/**
+ * The effort a mission is started with: the one the chip shows. (Swarm, which held every run at its model's maximum,
+ * was cut in 0.880: the effort chip already says Max in one click, and nobody turned it on.)
+ */
+export function runEffortFor(
   models: readonly PublicModel[],
   modelId: string,
-  swarm: boolean,
   chosen: string | undefined,
   runtime?: MissionRuntimeId
 ): string | undefined {
   const family = models.find((model) => model.id === modelId && (runtime === undefined || model.runtime === runtime))
   const supported = family?.supportedEfforts ?? []
-  if (swarm) return supported[supported.length - 1]
   // The SAME fallback the chip renders (`effort ?? defaultEffort(...)` in
   // Composer.tsx), so the level on screen and the level the run is given are
   // one expression rather than two that agree by luck.
@@ -855,6 +858,14 @@ function worthAskingAgain(runtimes: readonly PublicRuntimeStatus[]): boolean {
  */
 const INSTALL_LOG_LINES = 500
 
+/** The map without that runtime's limit, the same map when it had none (no render for nothing). */
+function withoutLimit(current: ReadonlyMap<string, string>, runtime: string): ReadonlyMap<string, string> {
+  if (!current.has(runtime)) return current
+  const next = new Map(current)
+  next.delete(runtime)
+  return next
+}
+
 export default function App(): ReactElement {
   const [runtimeState, setRuntimeState] = useState<RuntimeDiscoveryState>({ phase: 'loading' })
   const [tube, setTube] = useState<TubePreference>('full')
@@ -867,6 +878,8 @@ export default function App(): ReactElement {
    * had and the choice is on the screen.
    */
   const [replySize, setReplySize] = useState<ReplyTextSize>('standard')
+  /* The face for code, paths and commands (0.877): see CodeFont. */
+  const [codeFont, setCodeFont] = useState<CodeFont>('geist')
   /*
    * The send button's metal, and how it behaves. Every option the design
    * agent offered is a setting rather than a constant, because Colin asked to
@@ -1831,6 +1844,7 @@ export default function App(): ReactElement {
       void window.desktop?.readWorkspaceSettings().then((settings) => {
         setKeepATodoList(settings.keepATodoList === true)
         setReplySize(settings.replySize)
+        setCodeFont(settings.codeFont === 'paper' ? 'paper' : 'geist')
         setLayout(isLayoutPreference(settings.layout) ? settings.layout : 'auto')
         setTube(settings.tube)
         setMemoryMode(settings.memoryMode)
@@ -1838,6 +1852,7 @@ export default function App(): ReactElement {
         setAboutYouSuggestions(settings.aboutYouSuggestions ?? [])
         setTerminalFacesShown(settings.terminalFaces !== false)
         setPlushShown(settings.plush === true)
+        setAccountOnChip(settings.accountOnChip === true)
         if (settings.metal !== undefined) setMetal(settings.metal)
         if (settings.metalStrength !== undefined) setMetalStrength(settings.metalStrength)
         if (settings.metalMotion !== undefined) setMetalMotion(settings.metalMotion)
@@ -1864,6 +1879,18 @@ export default function App(): ReactElement {
   useEffect(() => {
     document.documentElement.dataset.replysize = replySize
   }, [replySize])
+  const chooseCodeFont = (next: CodeFont): void => {
+    const before = codeFont
+    setCodeFont(next)
+    void window.desktop
+      ?.changeWorkspaceSettings({ codeFont: next })
+      .then((settings) => setCodeFont(settings.codeFont === 'paper' ? 'paper' : 'geist'))
+      .catch(() => setCodeFont(before))
+  }
+  /* The same shape as the reply's size: one attribute on the root, and tokens.css says what it means. */
+  useEffect(() => {
+    document.documentElement.dataset.codefont = codeFont
+  }, [codeFont])
   const chooseLayout = (next: LayoutPreference): void => {
     const before = layout
     setLayout(next)
@@ -2381,6 +2408,10 @@ export default function App(): ReactElement {
       for (const [runtime, said] of entries) next.set(runtime, said)
       return next
     })
+    // Antigravity's reading is of the account signed in NOW (limit-lifts.ts): quota left there takes AT LIMIT off,
+    // however the last run in Locust ended -- a switched account, or a limit that lifted outside Locust.
+    const antigravity = windows?.antigravity
+    if (antigravity !== undefined && readingHasQuotaLeft(antigravity)) setLimitedRuntimes((current) => withoutLimit(current, 'antigravity'))
   }
   const [route, setRoute] = useState<RouteChoice>({ runtime: 'codex', model: 'account-default' })
   /** Words going back into the chat box (C9): a busy model's message, to send on another. */
@@ -2740,14 +2771,6 @@ export default function App(): ReactElement {
   const chatSetups = useRef(new Map<string, { readonly mode: MissionMode; readonly effort: string | undefined; readonly kind?: { readonly compare: boolean; readonly blind: boolean; readonly cloud: boolean; readonly computer?: boolean } }>())
   /** What a new chat with nobody starts on, as saved (0.552). */
   const [newChatSetup, setNewChatSetup] = useState<{ readonly mode: MissionMode; readonly effort: string | undefined }>()
-  const [swarm, setSwarm] = useState(false)
-  /*
-   * How many times the person has turned swarm on this session. The title
-   * screen flies the swarm across for each new one (HomeCover's SwarmRun) --
-   * a count, not the setting, because the setting also turns on by itself
-   * at launch, read back from disk, and that is not a moment.
-   */
-  const [swarmCalls, setSwarmCalls] = useState(0)
   // Off until the workspace says otherwise, and re-read from the host rather
   // than remembered: this is the switch that decides whether a mode which can
   // write anywhere on the machine is offered at all.
@@ -3147,6 +3170,8 @@ export default function App(): ReactElement {
     setLimitedRuntimes((current) => {
       const next = new Map(current)
       for (const [runtime, said] of remembered) if (!next.has(runtime)) next.set(runtime, said)
+      // A limit whose named reset has passed is over (limit-lifts.ts); one kept from earlier in this window too.
+      for (const [runtime, said] of next) if (limitHasReset(said, Date.now())) next.delete(runtime)
       return next
     })
   }
@@ -3402,6 +3427,10 @@ export default function App(): ReactElement {
         void reloadRoutines()
         return
       }
+      if (update.kind === 'app-queue') {
+        setAppQueued(update.rows)
+        return
+      }
       if (update.kind === 'relay-starting') {
         setRelayStarting((current) => ({
           ...current,
@@ -3501,13 +3530,13 @@ export default function App(): ReactElement {
                     to: update.data.runtime,
                     ...(switched.model === undefined ? {} : { fromModel: switched.model }),
                     toModel: update.data.model,
-                    at: new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }),
+                    at: clock(new Date()),
                     unsettledCount: switched.unsettledCount,
                     omittedBriefing: switched.omittedBriefing,
                     ...(update.startedBy?.kind === 'carry-on' ? { carriedOn: true as const } : {}),
-                    // Why, from the turn it carried on: its plan, or its provider failing first (0.839).
-                    ...(update.startedBy?.kind === 'carry-on' && providerFailedFirst([...current.values()].find((run) => run.data?.missionId === continues)?.events ?? historyByIdRef.current.get(continues ?? '')?.events ?? [])
-                      ? { carriedFor: 'provider' as const }
+                    // The same reason the stopped turn's card and the door offered.
+                    ...(update.startedBy?.kind === 'carry-on'
+                      ? { carriedFor: carryOnReason([...current.values()].find((run) => run.data?.missionId === continues)?.events ?? historyByIdRef.current.get(continues ?? '')?.events ?? []) ?? 'plan' }
                       : {})
                   }
                 })
@@ -3835,7 +3864,6 @@ export default function App(): ReactElement {
       .readWorkspaceSettings()
       .then((settings) => {
         if (active) {
-          setSwarm(settings.swarm === true)
           setRelay(settings.relay === true)
           setAutoMode(settings.autoMode === true)
           setAutoModeKnown(true)
@@ -3853,6 +3881,7 @@ export default function App(): ReactElement {
           setLayout(isLayoutPreference(settings.layout) ? settings.layout : 'auto')
           setTube(settings.tube)
           setReplySize(settings.replySize)
+          setCodeFont(settings.codeFont === 'paper' ? 'paper' : 'geist')
           // The model a new chat with nobody starts on (0.552).
           const newChat = settings.newChatRoute
           if (newChat !== undefined) {
@@ -3865,6 +3894,7 @@ export default function App(): ReactElement {
       if (settings.metalBend !== undefined) setMetalBend(settings.metalBend)
       setTerminalFacesShown(settings.terminalFaces !== false)
       setPlushShown(settings.plush === true)
+      setAccountOnChip(settings.accountOnChip === true)
         }
       })
       .catch(() => undefined)
@@ -4802,8 +4832,12 @@ export default function App(): ReactElement {
    * runs, or every slot taken -- came back into the box with no reason.
    */
   const startRefusal = useRef<string | undefined>(undefined)
+  /** The same refusal as said on a decision card, whose words were never in the box (SESSION_HELD only). */
+  const cardRefusal = useRef<string | undefined>(undefined)
   /** M28: why the last Resume from checkpoint did not start, for the card that was pressed. */
   const [resumeRefusal, setResumeRefusal] = useState<{ readonly missionId: string; readonly message: string }>()
+  /** Why a choice on a decision card was not sent (the other Locust app holds the conversation), shown on that card. */
+  const [answerRefusal, setAnswerRefusal] = useState<{ readonly missionId: string; readonly message: string }>()
   /*
    * COMPARE (0.441, shared/compare.ts, docs/PLAN-2026-09-28-COMPARE.md).
    *
@@ -5839,12 +5873,10 @@ export default function App(): ReactElement {
         // chosen effort names a different model, and sending the family's
         // default with an effort beside it would run the wrong one.
         // Only sent when the chosen model advertised it; the composer cannot
-        // offer an effort the catalog did not report for that model. Swarm
-        // overrides the picked effort with the model's maximum, and the
-        // composer shows that -- so what is sent must match what is shown.
+        // offer an effort the catalog did not report for that model.
         // Where the effort lives inside the model id, it is sent as the id
         // alone (startRoute).
-        ...startRoute(models, route.runtime, route.model, swarmEffortFor(models, route.model, swarm, runEffort, route.runtime)),
+        ...startRoute(models, route.runtime, route.model, runEffortFor(models, route.model, runEffort, route.runtime)),
         modelChoice: route.model,
         // The host keeps a teammate's saved model unless this route was chosen
         // here: picked in this chat, or the conversation's own (0.552).
@@ -5973,6 +6005,19 @@ export default function App(): ReactElement {
           startRefusal.current = `Not sent: ${response.error.message} Your message is back in the box.`
           return false
         }
+        // The other Locust app is running this conversation (session-lock.ts): nothing started and nothing is queued,
+        // so the words go back in the box with the refusal, as any start that never began.
+        if (response.error.code === 'SESSION_HELD') {
+          setRuns((current) => {
+            const next = new Map(current)
+            next.delete(key)
+            return next
+          })
+          setShownKey((current) => (current === key ? previousKey : current))
+          startRefusal.current = `Not sent: ${response.error.message} Your message is back in the box.`
+          cardRefusal.current = `Not sent: ${response.error.message} Choose again once it finishes there.`
+          return false
+        }
         /*
          * A FOLDER LIKE HOME OR .claude, NOT YET SAID YES TO (0.790). Nothing started: the words go back in the box,
          * and the box asks, in a card over it -- Choose another folder, or Start here, which sends them (Composer.tsx).
@@ -6071,7 +6116,7 @@ export default function App(): ReactElement {
                   to: response.data.runtime,
                   ...(switched.model === undefined ? {} : { fromModel: switched.model }),
                   toModel: response.data.model,
-                  at: new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }),
+                  at: clock(new Date()),
                   unsettledCount: switched.unsettledCount,
                   omittedBriefing: switched.omittedBriefing,
                   ...(switched.leftOutByYou === undefined ? {} : { leftOutByYou: switched.leftOutByYou })
@@ -6160,7 +6205,7 @@ export default function App(): ReactElement {
         models,
         route.runtime,
         route.model,
-        swarmEffortFor(models, route.model, swarm, effort, route.runtime)
+        runEffortFor(models, route.model, effort, route.runtime)
       )
       const response = await bridge.resumeMission({
         missionId,
@@ -6228,7 +6273,7 @@ export default function App(): ReactElement {
         // run: Ask onto Cursor on Windows would have become Edit unasked. A
         // mode the runtime cannot run is refused with nothing stopped (M9).
         mode,
-        ...startRoute(models, choice.runtime, choice.model, swarmEffortFor(models, choice.model, swarm, effort, choice.runtime))
+        ...startRoute(models, choice.runtime, choice.model, runEffortFor(models, choice.model, effort, choice.runtime))
       })
 
       if (!response.ok && response.error.untouched === true) {
@@ -6276,7 +6321,7 @@ export default function App(): ReactElement {
             to: response.data.runtime,
             ...(fromModel === undefined ? {} : { fromModel }),
             toModel: response.data.model,
-            at: new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }),
+            at: clock(new Date()),
             unsettledCount: response.data.unsettledCount,
             omittedBriefing: response.data.omittedBriefing,
             priorEvents
@@ -6534,13 +6579,16 @@ export default function App(): ReactElement {
     const chosen = planRunsOut?.runtime
     return chosen === undefined || listed.some((choice) => choice.runtime === chosen) ? listed : [...listed, { runtime: chosen, label: `${named(chosen)} (not ready)` }]
   })()
-  const carryOnShown = ((): { readonly label: string; readonly from: MissionRuntimeId; readonly why: 'plan' | 'provider'; readonly busy: boolean; readonly refused?: string; readonly onPress: () => void } | undefined => {
+  const carryOnShown = ((): { readonly label: string; readonly from: MissionRuntimeId; readonly why: 'plan' | 'provider' | 'process'; readonly busy: boolean; readonly refused?: string; readonly onPress: () => void } | undefined => {
     const shown = liveRun
     if (shown === undefined || shown.phase !== 'failed' || shown.data === undefined || limitOffer !== undefined) return undefined
     const reason = carryOnReason(shown.events)
     if (reason === undefined) return undefined
     const from = shown.data.runtime
-    const route = carryOnOffer(from, planRunsOut, carryOnReady)
+    // Another of this agent's signed-in accounts whose plan has not run out (0.876).
+    const ranOutOn = routeAccount(shown.data)
+    const otherAccount = addedAccounts.find((a) => a.runtime === from && a.state === 'ready' && a.id !== ranOutOn && !limitedRuntimes.has(accountUsageKey(from, a.id)))?.id
+    const route = carryOnOffer(from, planRunsOut, carryOnReady, otherAccount)
     if (route === undefined) return undefined
     const missionId = shown.data.missionId
     const pressed = carryingOn?.missionId === missionId ? carryingOn : undefined
@@ -6548,7 +6596,7 @@ export default function App(): ReactElement {
     return {
       from,
       why: reason,
-      label: `Carry on with ${route.model === undefined ? runtimeDisplayName(route.runtime) : modelDisplayName(route.runtime, route.model)}`,
+      label: `Carry on with ${route.model === undefined ? runtimeDisplayName(route.runtime) : modelDisplayName(route.runtime, route.model)}${route.account === undefined ? '' : ` · ${accountName(route.account)}`}`,
       busy,
       ...(pressed?.refused === undefined ? {} : { refused: pressed.refused }),
       onPress: () => {
@@ -7327,6 +7375,44 @@ export default function App(): ReactElement {
     void sendQueued(sendAfterStop, (going) => startMission(withAttachments(going.text, going.attachments ?? []), undefined, { requeue: going }))
   }, [sendAfterStop, runs, queued])
 
+  /**
+   * A2.10 for the person (main/mid-turn.ts): the words go to the live run on screen at its next step. True when it took
+   * them; false -- nothing handed over -- for files, a slash command, a run that is not on screen or not running, or a
+   * runtime that cannot take a message mid-turn.
+   */
+  const steerInto = async (key: string, text: string, attachments: readonly string[] = []): Promise<boolean> => {
+    const run = runs.get(key)
+    const missionId = run?.data?.missionId
+    const bridge = window.desktop
+    if (missionId === undefined || !liveRunIsActive(run) || bridge?.steerMission === undefined) return false
+    if (attachments.length > 0 || text.trim().length === 0 || text.trimStart().startsWith('/')) return false
+    try {
+      return (await bridge.steerMission(missionId, text, `steer_${crypto.randomUUID()}`)) !== 'refused'
+    } catch {
+      return false
+    }
+  }
+  /** Whether the run on screen takes a message at its next step: the queued card's Send now gives it there. */
+  const [steerableKey, setSteerableKey] = useState<string>()
+  const liveMissionId = shownKey === undefined ? undefined : runs.get(shownKey)?.data?.missionId
+  const shownIsLive = shownKey !== undefined && liveRunIsActive(runs.get(shownKey))
+  useEffect(() => {
+    const bridge = window.desktop
+    if (!shownIsLive || liveMissionId === undefined || bridge?.steerKindOf === undefined) { setSteerableKey(undefined); return undefined }
+    let current = true
+    void bridge.steerKindOf(liveMissionId).then((kind) => { if (current) setSteerableKey(kind === 'next-step' ? shownKey : undefined) }).catch(() => undefined)
+    return () => { current = false }
+  }, [liveMissionId, shownIsLive, shownKey])
+  /** What apps queued behind working turns (main/app-message-queue.ts), as the host last said. */
+  const [appQueued, setAppQueued] = useState<readonly AppQueuedRow[]>([])
+  useEffect(() => {
+    const bridge = window.desktop
+    if (bridge?.readAppQueue === undefined) return undefined
+    let current = true
+    void bridge.readAppQueue().then((rows) => { if (current) setAppQueued(rows) }).catch(() => undefined)
+    return () => { current = false }
+  }, [])
+
   /** The addressed teammate's live run, if they have one: they cannot be given a second. */
   /*
    * The run a message waits behind: the live one ON SCREEN, and no other
@@ -7376,6 +7462,9 @@ export default function App(): ReactElement {
           onScreen: queueKey === shownKey
         })
   const queuedNote = waitingVerdict?.kind === 'held' ? waitingVerdict.note : undefined
+  // What an app queued in the conversation the box shows (main/app-message-queue.ts): shown as from the app.
+  const queueMissionId = queueKey === undefined ? undefined : runs.get(queueKey)?.data?.missionId
+  const appQueuedHere = queueMissionId === undefined ? [] : appQueued.filter((row) => (row.turnId ?? row.conversationId) === queueMissionId)
 
   /**
    * Show a run's thread. A run the shell already knows about is shown as it
@@ -8216,6 +8305,7 @@ export default function App(): ReactElement {
       rows.push({
         missionId: mission.missionId,
         folderId: mission.workspaceId,
+        appStarted: root.startedBy?.kind === 'mcp',
         // A continuation's own prompt is the briefing; name it by the words
         // the person typed at the start of the chain.
         title: missionTitle(relayedTitle(root) ?? shownPrompt(root)),
@@ -8224,6 +8314,7 @@ export default function App(): ReactElement {
         words: splitAttachments(typedPrompt(mission, historyById)).text,
         ...(mission.continuesFrom === undefined ? {} : { parentId: mission.continuesFrom.missionId }),
         ...(routineId === undefined ? {} : { routineId }),
+        ...(mission.waitingQuestion === undefined ? {} : { waitingQuestion: mission.waitingQuestion }),
         phase: mission.phase,
         runtime: mission.runtime,
         model: mission.model,
@@ -8299,6 +8390,7 @@ export default function App(): ReactElement {
       if (folderId !== undefined && !runFolders.current.has(missionId)) runFolders.current.set(missionId, folderId)
       rows.push({
         missionId,
+        appStarted: appStartedConversation(run, rootId === undefined ? undefined : historyById.get(rootId)),
         ...(folderId === undefined ? {} : { folderId }),
         ...(rootId === undefined ? {} : { rootId }),
         ...(parentId === undefined ? {} : { parentId }),
@@ -8591,8 +8683,8 @@ export default function App(): ReactElement {
   }
   const needsYouCount = needsYouItems.length
   useEffect(() => {
-    window.desktop?.setNeedsYouCount?.(needsYouCount)
-  }, [needsYouCount])
+    window.desktop?.setNeedsYouCount?.(needsYouCount, needsYouItems.find(isConversationWait)?.missionId)
+  }, [needsYouCount, needsYouItems])
   // What is on screen, for the update handler to read (0.380): a finish the
   // person is looking at is not an unseen one. And looking clears it.
   lookingAtRef.current = { screen, teammateId: selectedTeammateId }
@@ -9346,7 +9438,6 @@ export default function App(): ReactElement {
         // build instead (Colin, 2026-09-05).
         workspaceName={workspaceName.length === 0 ? `Locust${build === undefined ? '' : ` ${build.version}`}` : workspaceName}
         runningCount={runningCount}
-        swarm={swarm}
         needsYou={needsYouItems.length}
         onNeedsYou={openNeedsYou}
         browser={liveRun === undefined ? <BrowserToggle open={browserOpen} refusal={browserRefusal} onToggle={toggleBrowser} /> : undefined}
@@ -9374,7 +9465,7 @@ export default function App(): ReactElement {
           {...(backgroundRuns.length > 0
             ? { background: { count: backgroundRuns.filter((run) => run.state === 'working' || run.state === 'blocked' || run.state === 'unknown').length, onOpen: () => { setScreen('workroom'); setCloudPanel(false); setBackgroundPanel(true) } } }
             : {})}
-          missions={sidebarMissions}
+          missions={sidebarMissions.map((row) => ({ ...row, needsYou: needsYouMissionIds.has(row.missionId) }))}
           folders={folders}
           {...(workspaceId === undefined ? {} : { currentFolderId: workspaceId })}
           compact={layoutMode === 'compact'}
@@ -9734,11 +9825,12 @@ export default function App(): ReactElement {
                 void window.desktop?.setStayAwake(next).then((state) => setStayAwake(state.stayAwake)).catch(() => setStayAwake(!next))
               }}
               relay={relay}
-              swarm={swarm}
               tube={tube}
             onTubeChange={chooseTube}
               replySize={replySize}
               onReplySizeChange={chooseReplySize}
+              codeFont={codeFont}
+              onCodeFontChange={chooseCodeFont}
               checkCommand={checkCommand}
               onCheckCommandSave={saveCheckCommand}
               checkFixTries={checkFixTries}
@@ -9752,16 +9844,6 @@ export default function App(): ReactElement {
               onTerminalFacesChange={chooseTerminalFaces}
               plush={plush}
               onPlushChange={choosePlush}
-            onSwarmChange={(next) => {
-                // The same write the composer mark performs: optimistic, then
-                // reconciled with what the store actually saved.
-                setSwarm(next)
-                if (next) setSwarmCalls((count) => count + 1)
-                void window.desktop
-                  ?.writeWorkspaceSettings({ swarm: next })
-                  .then((settings) => setSwarm(settings.swarm === true))
-                  .catch(() => setSwarm(!next))
-              }}
               autoMode={autoMode}
               onAutoModeChange={(next) => {
                 setAutoMode(next)
@@ -10051,7 +10133,6 @@ export default function App(): ReactElement {
                 })}
                 discoveryPhase={runtimeState.phase}
                 tube={tube}
-                swarmCalls={swarmCalls}
                 coverActivity={coverWork}
                 // Who is working and who waits on you, for the cover's glass (0.610): the same facts the cards say.
                 {...((status) => (status === undefined ? {} : { coverStatus: status }))(runtimeState.phase !== 'ready' ? undefined : glassStatus(
@@ -10598,6 +10679,7 @@ export default function App(): ReactElement {
                 }
                 {...runAgainOffer(liveRun, running, () => void startMission(liveRun.prompt))}
                 resumeRefusal={resumeRefusal !== undefined && resumeRefusal.missionId === liveRun.restoredMission?.missionId ? resumeRefusal.message : undefined}
+                {...(answerRefusal !== undefined && answerRefusal.missionId === liveRun.restoredMission?.missionId ? { answerRefusal: answerRefusal.message } : {})}
                 onResume={
                   // Offered only for a mission that is not running and whose
                   // record the app will vouch for -- ResumeCard decides that
@@ -10616,7 +10698,14 @@ export default function App(): ReactElement {
                   // anything yet, and one with no prompt cannot be continued.
                   !running && liveRun.prompt.trim().length > 0
                     ? (option) => {
-                        void startMission(decisionReply(option))
+                        // A refused choice is said on the card (the composer path shows its own refusal); the card stays.
+                        const missionId = liveRun.restoredMission?.missionId
+                        setAnswerRefusal(undefined)
+                        cardRefusal.current = undefined
+                        void startMission(decisionReply(option)).then((sent) => {
+                          const refusal = cardRefusal.current
+                          if (!sent && missionId !== undefined && refusal !== undefined) setAnswerRefusal({ missionId, message: refusal })
+                        })
                       }
                     : undefined
                 }
@@ -10919,18 +11008,6 @@ export default function App(): ReactElement {
             platform={build?.platform}
             effort={effort}
             onEffortChange={setEffort}
-            swarm={swarm}
-            onSwarmChange={(next) => {
-              // Optimistic, then reconciled with what the store actually
-              // saved -- a rejected write must not leave the chip claiming a
-              // setting that is not on disk.
-              setSwarm(next)
-              if (next) setSwarmCalls((count) => count + 1)
-              void window.desktop
-                ?.writeWorkspaceSettings({ swarm: next })
-                .then((settings) => setSwarm(settings.swarm === true))
-                .catch(() => setSwarm(!next))
-            }}
             error={
               /*
                * Only when something is standing: a runtime that is here and
@@ -11089,6 +11166,12 @@ export default function App(): ReactElement {
               // Into the conversation the box shows the queue of (queueKey):
               // the live run on screen, else the addressed teammate's busy run.
               const key = queueKey
+              /*
+               * SENT WHILE IT WORKS (main/mid-turn.ts), as Claude Code and Codex take it: given to the running turn on
+               * screen, which reads it at its next step without stopping. Only words -- a file or a slash command goes on
+               * the queue -- and only where the runtime takes one then; anything refused queues as before.
+               */
+              if (key !== undefined && now !== true && await steerInto(key, text, attachments)) return true
               if (key !== undefined) {
                 const queuedIssue = pendingIssueRef.current !== undefined && text !== '/compact' && text.includes(`GitHub issue #${String(pendingIssueRef.current.number)}`) ? pendingIssueRef.current : undefined
                 if (queuedIssue !== undefined) pendingIssueRef.current = undefined
@@ -11113,6 +11196,28 @@ export default function App(): ReactElement {
                   }
                 }
               : {})}
+            {...(queueKey !== undefined && queueKey === steerableKey && queueKey === liveOnScreen
+              ? {
+                  // The queued card's main action where the run takes it (mid-turn.ts): given now, without stopping it.
+                  onSteerQueuedNow: () => {
+                    // Off the queue FIRST, so the run ending meanwhile cannot also send it as the next turn; put back
+                    // as it was, still waiting, if the run did not take it.
+                    const own = queuedIn(queued, queueKey)
+                    const folded = combineQueued(own)
+                    const going = folded[0]
+                    if (going === undefined) return
+                    const went = own.slice(0, own.length - (folded.length - 1))
+                    const taken = new Set(went)
+                    void (async () => {
+                      if (!(await setQueued((rows) => rows.filter((row) => !taken.has(row))))) return
+                      if (await steerInto(queueKey, going.text, going.attachments ?? [])) return
+                      await setQueued((rows) => [...went, ...rows])
+                    })()
+                  }
+                }
+              : {})}
+            appQueued={appQueuedHere}
+            onDiscardAppQueued={(id) => { void window.desktop?.removeAppQueued?.(id) }}
             onUnqueue={() => setQueued((rows) => withoutQueueOf(rows, queueKey))}
             onSendQueued={() => {
               if (queueKey === undefined) return
@@ -11444,25 +11549,6 @@ export default function App(): ReactElement {
                 label: 'Keyboard shortcuts',
                 hint: windowKeys('Ctrl+/'),
                 run: () => setShortcutsOpen(true)
-              },
-              {
-                id: 'toggle-swarm',
-                group: 'Workspace',
-                label: swarm ? 'Turn swarm off' : 'Turn swarm on',
-                hint: 'every run at its model maximum',
-                run: () => {
-                  // Same write as the composer mark, which is the only other
-                  // way in -- and it only exists on the workroom, and is
-                  // disabled while a mission runs. A workspace-wide setting
-                  // needs one way in from anywhere.
-                  const next = !swarm
-                  setSwarm(next)
-                  if (next) setSwarmCalls((count) => count + 1)
-                  void window.desktop
-                    ?.writeWorkspaceSettings({ swarm: next })
-                    .then((settings) => setSwarm(settings.swarm === true))
-                    .catch(() => setSwarm(!next))
-                }
               },
               // In the order of their shortcuts (design pass, 0.715): listed 1, 4, 5, 2, 3, they read as unsorted.
               { id: 'go-missions', group: 'Go to', label: 'Conversations', hint: windowKeys('Ctrl 1'), run: () => setScreen('missions') },

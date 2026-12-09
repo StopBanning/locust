@@ -957,6 +957,9 @@ textarea {
   /* Your line breaks, as you typed them -- a room's post has kept them since
      it existed; this bubble ran a list of notes into one paragraph (0.376). */
   white-space: pre-line;
+  /* A word longer than the bubble -- a test name, a path, a link -- breaks
+     inside it rather than running off its right edge (22 Nov). */
+  overflow-wrap: anywhere;
   /* The Edit beside it hangs off this box (0.498). */
   position: relative;
 }
@@ -2029,6 +2032,13 @@ textarea {
 
 .lc-steps__line:hover {
   color: var(--lc-text-secondary);
+}
+
+/* A step with nothing inside it is a line, not a button (0.875). */
+.lc-steps__line.is-static,
+.lc-steps__line.is-static:hover {
+  cursor: default;
+  color: var(--lc-text-muted);
 }
 
 .lc-steps__line:focus-visible {
@@ -5238,25 +5248,6 @@ svg.lc-filetype.is-image .lc-filetype__dot {
   .lc-cover__zzz i:nth-child(3) {
     transform: translate(calc(16px * var(--lc-cover-k)), calc(-30px * var(--lc-cover-k)));
   }
-}
-
-/* Swarm, turned on (HomeCover's SwarmRun): small swarm bots crossing the
-   cover once -- over the machine, under the three standing on it (the order
-   they are drawn in), and never in the way of a click. Each is placed by its
-   own animation, and unseen before it leaves and after it has gone. */
-.lc-cover__swarm {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-}
-
-.lc-cover__flyer {
-  position: absolute;
-  left: 0;
-  top: 0;
-  display: block;
-  line-height: 0;
-  opacity: 0;
 }
 
 /*
@@ -8786,7 +8777,7 @@ svg.lc-filetype.is-image .lc-filetype__dot {
 }
 
 /* Readable, not the page's #4e4e4e: here the placeholder says who the
-   message goes to ("it goes to Yurt when this finishes"), which is not
+   message goes to ("Queue a message for Yurt…"), which is not
    decoration. */
 .lc-composer textarea::placeholder {
   color: var(--lc-text-muted);
@@ -14131,63 +14122,6 @@ svg.lc-filetype.is-image .lc-filetype__dot {
   color: var(--lc-text-muted);
 }
 
-/* Swarm, at the head of the thing it is about. It was a chip beside the
-   effort chip in the composer, and it DISABLED that chip to hold it at the
-   model maximum -- two controls that were one setting (design review,
-   2026-09-06). */
-/* A pill beside the search, not a row across the picker. The reference draws
-   it small and to the right; it is one setting, not a section. */
-.lc-picker__swarm {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex: 0 0 auto;
-  padding: 4px 10px;
-  border: 1px solid var(--lc-border-control);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--lc-text-muted);
-  font: inherit;
-  font-size: var(--lc-text-mono-label);
-  cursor: pointer;
-}
-
-.lc-picker__swarm:hover {
-  background: var(--lc-hover-surface);
-  color: var(--lc-text-primary);
-}
-
-.lc-picker__swarm img {
-  width: 16px;
-  height: 16px;
-  opacity: 0.55;
-}
-
-.lc-picker__swarm.is-on {
-  color: var(--lc-lime-text);
-  border-color: var(--lc-lime-border);
-  background: var(--lc-lime-tint-strong);
-}
-
-.lc-picker__swarm.is-on img {
-  opacity: 1;
-}
-
-.lc-picker__swarmtext {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  min-width: 0;
-}
-
-.lc-picker__swarmhint {
-  font-family: var(--lc-font-mono);
-  color: var(--lc-text-muted);
-  font-size: var(--lc-text-mono-label);
-  text-transform: uppercase;
-  letter-spacing: var(--lc-tracking-label);
-}
-
 /* Effort, under the model it belongs to and only under the chosen one. */
 .lc-picker__efforts {
   display: flex;
@@ -15346,6 +15280,27 @@ textarea.lc-compare__judgecriteria {
   border-top: 1px solid var(--lc-border-hairline);
 }
 
+/* What would happen if (0.874): a command tried against the rules, each place's answer on its own line. */
+.lc-ruletry {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lc-space-3);
+  margin-top: var(--lc-space-5);
+}
+
+.lc-ruletry__answers {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lc-space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.lc-ruletry__deny {
+  color: var(--lc-red-text);
+}
+
 .lc-savedrule__uses {
   color: var(--lc-text-muted);
 }
@@ -15371,70 +15326,6 @@ textarea.lc-compare__judgecriteria {
   left: auto;
   right: 0;
   width: 220px;
-}
-
-/* --- Swarm ------------------------------------------------------------- */
-
-.lc-swarm {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 24px;
-  padding: 0;
-  /* Boxed, the same border and ground as the chips beside it. It was a bare
-     glyph at the right edge and read as an artifact rather than a control --
-     the design agent's app-wide read, 2026-09-10. A control that reads as
-     decoration is one nobody presses. */
-  border: 1px solid var(--lc-border-control);
-  border-radius: var(--lc-radius-control);
-  background: var(--lc-bg-control);
-  cursor: pointer;
-  transition: background var(--lc-motion-hover) var(--lc-ease), border-color var(--lc-motion-hover) var(--lc-ease);
-}
-
-.lc-swarm:hover:not(:disabled) {
-  border-color: var(--lc-border-hover);
-  background: var(--lc-hover-surface);
-}
-
-.lc-swarm img {
-  height: 15px;
-  width: auto;
-  opacity: 0.55;
-}
-
-.lc-swarm:hover:not(:disabled) img {
-  opacity: 0.85;
-}
-
-.lc-swarm.is-on {
-  border-color: var(--lc-lime-border);
-  background: var(--lc-lime-tint);
-}
-
-.lc-swarm.is-on img {
-  opacity: 1;
-}
-
-.lc-swarm:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-
-.lc-swarmchip {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--lc-space-3);
-  padding: 1px var(--lc-space-4);
-  border-radius: var(--lc-radius-control);
-  border: 1px solid var(--lc-lime-border);
-  background: var(--lc-lime-tint);
-  color: var(--lc-lime-text);
-  font-family: var(--lc-font-mono);
-  font-size: var(--lc-text-mono-label);
-  letter-spacing: var(--lc-tracking-label);
-  text-transform: uppercase;
-  white-space: nowrap;
 }
 
 .lc-cancel__list {
@@ -20279,6 +20170,22 @@ button.lc-switch:hover:not(:disabled):not(.is-on) {
   color: var(--lc-text-primary);
 }
 
+/* The conversation-source picker under the search: no slab, its words on the
+   search box's left edge (14px less the control's own 6px padding). */
+.lc-sidebar__source {
+  display: flex;
+  margin: var(--lc-space-2) 14px 0 8px;
+}
+
+.lc-sidebar__source .lc-control {
+  color: var(--lc-text-muted);
+  font-size: var(--lc-text-description);
+}
+
+.lc-sidebar__source .lc-control:hover:not(:disabled) {
+  color: var(--lc-text-primary);
+}
+
 /* One line, the sentence on the left and the way out on the right. */
 .lc-faces__clear {
   display: flex;
@@ -22225,15 +22132,6 @@ button.lc-switch:hover:not(:disabled):not(.is-on) {
   }
 }
 
-/* Swarm is a command now (`/swarm`); while it holds the effort, the chip
-   wears the mark, so it is still plain when it is on. */
-.lc-control__swarmmark {
-  height: 14px;
-  width: auto;
-  flex: none;
-  filter: var(--lc-logo-filter);
-}
-
 /* The send: a 40px dark disc, the metal ring around it (`.mx-circle`). Its
    16px arrow in the 38px inside the border sits 11px in: whole pixels. */
 .lc-composer__controls .lc-send {
@@ -23505,6 +23403,20 @@ button.lc-switch:hover:not(:disabled):not(.is-on) {
 .lc-threadimage__open { display: block; max-width: 100%; padding: 0; border: 0; background: none; cursor: pointer; }
 .lc-threadimage__picture { display: block; width: auto; height: auto; max-width: 100%; max-height: 320px; object-fit: contain; border-radius: 4px; }
 .lc-threadimage__caption { display: block; margin-top: 4px; color: var(--lc-text-muted); font-size: 12px; }
+
+/*
+ * The pictures a finished reply links to (1 Dec 2026, replyPictures.ts): a strip under the reply, each a
+ * thumbnail kept in proportion, on one common height so a row of renders lines up, with the link's words beneath it. Same corner and caption as a local picture
+ * above; a thumbnail rather than full width, because a report links several renders and they read side by side.
+ */
+.lc-replypictures { display: flex; flex-wrap: wrap; gap: var(--lc-space-3); margin: var(--lc-space-3) 0 var(--lc-space-2); }
+.lc-replypicture { display: flex; flex-direction: column; gap: 4px; margin: 0; max-width: 220px; min-width: 0; }
+.lc-replypicture[hidden] { display: none; }
+.lc-replypicture__frame { display: flex; align-items: center; justify-content: center; height: 140px; padding: 0; border: 1px solid var(--lc-border-card); border-radius: 6px; overflow: hidden; background: var(--lc-bg-raised); line-height: 0; }
+button.lc-replypicture__frame { cursor: pointer; transition: border-color var(--lc-motion-hover) var(--lc-ease); }
+button.lc-replypicture__frame:hover { border-color: var(--lc-border-strong); }
+.lc-replypicture__img { display: block; width: auto; height: auto; max-width: 220px; max-height: 100%; object-fit: contain; }
+.lc-replypicture__caption { color: var(--lc-text-muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Under a row it sits under the file's name, not at the card's edge (0.626): the row's padding, its
    14px icon and the gap after it. The first frame put a red square flush against the card's border. */
@@ -24808,6 +24720,15 @@ button.lc-switch:hover:not(:disabled):not(.is-on) {
   border-top: 1px solid var(--lc-border-hairline);
 }
 
+/* The account on the model chip (0.882): a row like an account's, its switch at the end. */
+.lc-agentaccounts__chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--lc-space-4);
+  padding-block: var(--lc-space-4);
+}
+
 .lc-agentaccounts__account {
   display: flex;
   flex-wrap: wrap;
@@ -25253,7 +25174,6 @@ textarea.lc-tune__skillwhen { height: auto; min-height: 34px; max-height: calc(4
   color: var(--lc-text-secondary);
 }
 .lc-composer__under .lc-control__model { max-width: 24ch; }
-.lc-picker__effortnote { margin: 0 0 8px; color: var(--lc-text-muted); }
 .lc-shortcuts { width: min(540px, calc(100% - var(--lc-space-8))); }
 .lc-shortcuts__body { overflow: auto; display: flex; flex-direction: column; gap: 16px; }
 .lc-shortcuts__group h2 { margin: 0 0 6px; font-size: 12px; font-weight: 600; color: var(--lc-text-secondary); }
@@ -26027,7 +25947,6 @@ textarea.lc-tune__skillwhen { height: auto; min-height: 34px; max-height: calc(4
 .lc-select__group,
 .lc-shellnotice__source,
 .lc-slash__group,
-.lc-picker__swarmhint,
 .lc-handoff__label,
 .lc-rostercard__cost dt,
 .lc-rostercard__recentlabel,
@@ -26359,4 +26278,21 @@ textarea.lc-tune__skillwhen { height: auto; min-height: 34px; max-height: calc(4
 :root[data-glass='windows'][data-look='liquid'][data-glass-ground='rainbow'] .lc-composer__box {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
+}
+
+/* Each Code font choice is set in its own face (0.877), so the choice shows what it picks. */
+.lc-codefont-option--geist { font-family: 'Geist Mono', ui-monospace, monospace; }
+.lc-codefont-option--paper { font-family: 'Paper Mono', 'Geist Mono', ui-monospace, monospace; }
+
+/* A MESSAGE GIVEN MID-TURN (main/mid-turn.ts): the person's own bubble, where it was given, with one quiet line under
+   it saying it reached the running turn without stopping it. */
+.lc-thread__column > .lc-midturn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--lc-space-2);
+}
+.lc-midturn__mark {
+  font-size: var(--lc-text-description);
+  color: var(--lc-text-muted);
 }

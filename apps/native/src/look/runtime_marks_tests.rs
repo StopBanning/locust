@@ -4,8 +4,8 @@
 
 use super::icons::{self, RUNTIMES};
 
-/// `EVERY_RUNTIME` in the Electron test.
-const EVERY_RUNTIME: [&str; 10] = ["codex", "claude", "cursor", "gemini", "opencode", "copilot", "antigravity", "muse", "kilo", "acp"];
+/// `EVERY_RUNTIME` in the Electron test (the-runtimes-wear-their-marks.test.tsx:28; "apple" since 0.878).
+const EVERY_RUNTIME: [&str; 11] = ["codex", "claude", "cursor", "gemini", "opencode", "copilot", "antigravity", "muse", "kilo", "acp", "apple"];
 
 fn body(runtime: &str) -> &'static str {
     icons::mark(runtime).unwrap_or_else(|| panic!("no mark for {runtime}")).body
