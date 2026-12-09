@@ -136,6 +136,51 @@ fn an_in_flight_team_save_writes_the_frozen_public_picture_once_and_stays_open()
     assert!(started.try_recv().is_err());
 }
 
+// case: TeamCard.tsx:63–77,104–106 — the disabled Save image exposes no activation while the save promise is pending.
+#[test]
+fn a_pending_team_save_refuses_a_stale_accessibility_click_without_dispatching() {
+    let mut rt = window();
+    let (began, started) = mpsc::channel();
+    let (release, finish) = mpsc::channel();
+    let finish = std::sync::Mutex::new(finish);
+    rt.state.people_panel.share_card_draw = Some(std::sync::Arc::new(move |_, _| {
+        began.send(()).unwrap();
+        finish.lock().unwrap().recv_timeout(Duration::from_secs(10)).unwrap();
+        Err(std::io::Error::other("test refusal"))
+    }));
+    let (wake, settled) = mpsc::channel();
+    rt.state.people_panel.share_card_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
+    let press_from_accessibility = |rt: &mut rune::Runtime<State>| {
+        rt.accessibility_action("team-card-save", rune::accesskit::Action::Click, None)
+    };
+
+    assert!(press_from_accessibility(&mut rt), "Save image accepts activation when enabled");
+    frame(&mut rt);
+    let output = std::env::temp_dir().join(format!("locust-ax-team-{}.png", locust_core::invariants::unique_nanos()));
+    rt.resolve_file_dialog(Some(output.clone())).unwrap();
+    frame(&mut rt);
+    started.recv_timeout(Duration::from_secs(10)).expect("the save worker started and remains paused");
+    assert!(rt.state.people_panel.share_card_busy);
+    let ax = rt.accessibility_tree();
+    let (_, save) = ax.nodes.iter().find(|(_, n)| n.author_id() == Some("team-card-save")).unwrap();
+    assert!(save.is_disabled());
+    assert!(rt.file_dialog().is_none(), "the first chooser closed before the second request");
+
+    // A client which saw the old enabled tree can still send Click. Reject it at dispatch,
+    // not merely in start_share_save's second guard after queuing the press.
+    let accepted = press_from_accessibility(&mut rt);
+    frame(&mut rt);
+    let reopened = rt.file_dialog().is_some();
+    release.send(()).unwrap();
+    settled.recv_timeout(Duration::from_secs(10)).expect("the single worker finished");
+    rt.update(|s, _| { assert!(poll_share_card(s)); });
+    frame(&mut rt);
+    assert!(!accepted, "disabled Save image must not enqueue an accessibility Click");
+    assert!(!reopened, "a pending save cannot open another chooser");
+    assert!(started.try_recv().is_err(), "only the first activation reached the painter");
+    assert!(!output.exists(), "the refused save wrote nothing");
+}
+
 // case: TeamCard.tsx:71–77,98–105 and main/index.ts:5171–5176 — cancelling is quiet; a failed
 // save leaves the dialog open, announces the exact sentence and re-enables Save.
 #[test]

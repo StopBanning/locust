@@ -160,3 +160,48 @@ fn successful_template_press_uses_saved_team_and_no_invented_receipt() {
     assert!(item(&rt, "home-templates").is_none());
     assert_eq!(rt.state.status, "An existing window receipt.");
 }
+
+// case: TeamTemplates.tsx:54–69 — a template activates once per
+// Enter press, not on repeats after a refusal re-enables the choice.
+#[test]
+fn held_enter_does_not_apply_a_template_again_after_its_first_receipt() {
+    let mut s = home(true);
+    let (_store, ready) = with_store(&mut s);
+    let (saves, saved) = mpsc::channel::<String>();
+    s.home.template_test_save = Some(Arc::new(move |_, entry| {
+        saves.send(entry["name"].as_str().unwrap().to_owned()).unwrap();
+        Err("The fixture refused Wren.".into())
+    }));
+    let mut rt = render(s);
+    let focus_template = |rt: &mut rune::Runtime<State>| {
+        for _ in 0..80 {
+            if item(rt, "home-template-software").is_some_and(|card| card.focused) {
+                return;
+            }
+            rt.key(rune::Key::Tab.into());
+            rt.frame(0.016);
+        }
+        panic!("Tab did not reach the Build software template");
+    };
+    focus_template(&mut rt);
+    rt.key(rune::Key::Enter.into());
+    rt.frame(0.016);
+    assert_eq!(saved.recv_timeout(Duration::from_secs(3)).unwrap(), "Wren");
+    settle(&mut rt, &ready);
+    assert_eq!(item(&rt, "home-templates-problem").unwrap().text.as_deref(), Some("The fixture refused Wren."));
+    assert!(!disabled(&rt, "home-template-software"));
+    // Rune may drop focus while the button is disabled. Once it is eligible
+    // again, a repeat delivered to that exact button still is not a new press.
+    focus_template(&mut rt);
+    rt.repeat_key(rune::Key::Enter.into());
+    rt.frame(0.016);
+    assert!(rt.state.home.template_job.is_none(), "a repeat after the refusal must not start another template job");
+    assert_eq!(item(&rt, "home-templates-problem").unwrap().text.as_deref(), Some("The fixture refused Wren."));
+    assert!(matches!(saved.try_recv(), Err(mpsc::TryRecvError::Empty)));
+
+    // Same focus and state, but a new press is allowed to retry.
+    rt.key(rune::Key::Enter.into());
+    rt.frame(0.016);
+    assert_eq!(saved.recv_timeout(Duration::from_secs(3)).unwrap(), "Wren");
+    settle(&mut rt, &ready);
+}
