@@ -82,7 +82,8 @@ fn refuses_a_runtime_discovery_did_not_find_rather_than_guessing_a_path() {
         opened.push(path.to_owned());
         Ok(())
     });
-    assert_eq!(said, Err("Locust could not find this agent on the machine. Install it first, then sign in.".to_owned()));
+    // runtime-sign-in.ts:73–76 and SignInButton.tsx:70 join the host's two exact sentences.
+    assert_eq!(said, Err("Locust could not find this runtime on the machine. Install it first, then sign in.".to_owned()));
     assert!(opened.is_empty(), "nothing is opened without the path discovery found");
     // Found: the window opens against that very path.
     let mut at = None;
