@@ -257,6 +257,8 @@ pub(crate) const SEND_STOP_MARK: f32 = 3.0;
 pub(crate) const SETTINGS_COMPONENTS_SELECT_MENU_SURFACE: f32 = 11.0;
 // Existing Electron reference: shell.css:25606–25623.
 pub(crate) const SETTINGS_COMPONENTS_SETTINGS_BOX_CORNER: f32 = 12.0;
+// The measured 4px UA list disc in organizationPolicy.tsx:30.
+pub(crate) const ORGANIZATION_POLICY_LIST_MARKER: f32 = 2.0;
 pub(crate) const SETTINGS_PANEL_ACTIVE_BUTTON_CORNER: f32 = 6.0;
 // Existing Electron reference: shell.css:25620–25624.
 pub(crate) const SETTINGS_PANEL_BETWEEN_TEAMMATES_SETTINGS_RELAY_BOX: f32 = 12.0;
@@ -265,7 +267,6 @@ pub(crate) const SETTINGS_PANEL_BY_HAND_FOLD_BUTTON: f32 = 4.0;
 pub(crate) const SETTINGS_PANEL_CARRY_POLICY_MORE_POLICIES: f32 = 3.0;
 // Existing Electron reference: shell.css:13096–13123.
 pub(crate) const SETTINGS_PANEL_FACE_LEGEND_BUTTON: f32 = 8.0;
-pub(crate) const SETTINGS_PANEL_ORG_POLICY_SECTION_ORG_POLICY_ALERT: f32 = 6.0;
 // Existing Electron reference: shell.css:5974–5988.
 pub(crate) const SETTINGS_PANEL_SETTINGS_NAV: f32 = 9.0;
 pub(crate) const SETUP_CARD: f32 = 14.0;
@@ -279,7 +280,6 @@ pub(crate) const SIDEBAR_FOOTER_ROW: f32 = 7.0;
 pub(crate) const SIDEBAR_FOOTER_SIDEBAR_READY_DOT: f32 = 3.0;
 pub(crate) const SIDEBAR_GROUP_MENU: f32 = 4.0;
 pub(crate) const SIDEBAR_GROUP_MENU_PANEL: f32 = 8.0;
-pub(crate) const SIDEBAR_LIST_MORE: f32 = 8.0;
 pub(crate) const SIDEBAR_MISSION_ROW_CONVERSATION_RUNTIME: f32 = 4.0;
 pub(crate) const SIDEBAR_PLACE_ROW: f32 = 7.0;
 pub(crate) const SIDEBAR_ROOMS_ROOM_ROW_CORNER: f32 = 8.0;

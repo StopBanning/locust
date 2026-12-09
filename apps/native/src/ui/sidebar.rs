@@ -1356,6 +1356,64 @@ pub(super) fn list_more_label(remaining: usize) -> String {
     }
 }
 
+/// ListWindow.tsx:23,26–28,43–49 at 3f8b2e0b2: observe the pagination button against the
+/// sidebar's own scroll box, extended by the 600px root margin. Subscribe to a boolean on
+/// the button so scrolling that stays on the same side of the margin does not rebuild rows.
+fn list_more_near() -> bool {
+    const NEAR: f32 = 600.0;
+    let Some([_, top, _, height]) = rune::memo::window_layout("team-list") else { return false };
+    rune::memo::window_layout_with("sidebar-list-more", move |[_, y, _, h]| {
+        y <= top + height + NEAR && y + h >= top - NEAR
+    }).unwrap_or(false)
+}
+
+fn list_more_button(l: &crate::look::controls::Look, remaining: usize, budget: usize) -> El {
+    // ListWindow.tsx:42,51: re-observe when the number left changes. Keying the watch rather
+    // than the button preserves keyboard focus. An automatic page and a press from the
+    // same view consume the same budget only once.
+    let more = move |s: &mut State, tx: &mut Tx| {
+        if s.sidebar_list_budget.max(LIST_PAGE) == budget {
+            s.sidebar_list_budget = budget + LIST_PAGE;
+        } else {
+            tx.live_only();
+        }
+    };
+
+    // .lc-listmore and :hover/:focus-visible (shell.css:20505–20526 at 3f8b2e0b2);
+    // padding-right: --lc-space-3; typography: .lc-row__meta, shell.css:383–389.
+    row()
+        .key("sidebar-list-more")
+        .role("button")
+        .label(list_more_label(remaining))
+        .focusable(true)
+        .focus_ring(2.0, -2.0, l.c("focus-ring"))
+        .w_full()
+        .h(28.0)
+        .pl(28.0)
+        .pr(l.t.px("space-3"))
+        .center_y()
+        .radius(l.t.px("radius-control"))
+        .hover(l.c("hover-surface"))
+        .hover_group()
+        .child(
+            text(list_more_label(remaining))
+                .key("sidebar-list-more-text")
+                // The button inherits body's unitless leading (shell.css:29,36).
+                .font(rune::TextStyle::new(crate::look::type_::SIDEBAR_LIST_MORE_PX, 400.0).lh(
+                    crate::look::type_::SIDEBAR_LIST_MORE_PX
+                        * l.t.raw("leading-prose").parse::<f32>().expect("unitless prose leading")))
+                .color(l.c("text-muted"))
+                .group_color(l.c("text-name"))
+                .truncate(),
+        )
+        .children(list_more_near().then(|| {
+            row().key(format!("sidebar-list-more-watch-{remaining}")).size(0.0, 0.0)
+                .on_layout_tx(move |s: &mut State, _, tx| more(s, tx))
+        }))
+        .on_key(enter_on_conversation_button(more))
+        .on_press_tx(more)
+}
+
 /// Sidebar.tsx: a search that matches nothing says so, rather than emptying into what reads as "you have none". The
 /// noun is the list's own: it holds conversations, which the Missions screen does not filter.
 const NO_MATCH: &str = "No conversations match that.";
@@ -1919,24 +1977,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
             recent = recent.child(rows);
         }
         if not_drawn > 0 {
-            recent = recent.child(
-                row()
-                    .key("sidebar-list-more")
-                    .role("button")
-                    .w_full()
-                    .py(8.0)
-                    .px(10.0)
-                    .radius(crate::look::shape::SIDEBAR_LIST_MORE)
-                    .hover(l.c("hover-surface"))
-                    .child(
-                        text(list_more_label(not_drawn))
-                            .font(rune::TextStyle::new(crate::look::type_::SIDEBAR_LIST_MORE_PX, 400.0).lh(15.0))
-                            .color(l.c("text-muted")),
-                    )
-                    .on_press(|s: &mut State| {
-                        s.sidebar_list_budget = s.sidebar_list_budget.max(LIST_PAGE) + LIST_PAGE;
-                    }),
-            );
+            recent = recent.child(list_more_button(&l, not_drawn, budget));
         }
     }
 

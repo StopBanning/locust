@@ -102,7 +102,8 @@ fn auto_mode_held_off_by_the_organization_is_drawn_but_does_nothing() {
     policy.policy.insert("highestMode".into(), serde_json::json!("plan"));
     locust_core::org_policy::use_policy_on_this_thread(Some(policy));
     let mut rt = page(SettingsPageId::Teammates, false);
-    assert!(said(&rt).contains("Set by your organization."));
+    // organizationPolicy.tsx:7–9 and Screens.tsx:2904: the managed note is unpunctuated.
+    assert!(said(&rt).lines().any(|line| line == "Set by your organization"));
     assert!(switches(&rt).iter().any(|n| n == "Auto mode"));
     press(&mut rt, "settings-auto-mode");
     assert!(!rt.state.settings_panel.settings.auto_mode, "a held-off switch must not turn on");
