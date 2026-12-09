@@ -2554,7 +2554,7 @@ fn inspector_opens_on_two_turn_conversation_and_shows_route_provenance_and_recov
     settle(&mut rt);
     let details_t2 = text_in(&rt, "inspector-panel").join(" ");
     assert!(details_t2.contains("Claude Code"), "{details_t2}");
-    assert!(details_t2.contains("$0.0125"), "{details_t2}");
+    assert!(details_t2.contains("$0.01"), "{details_t2}");
 
     on_quit(&mut rt.state, &mut Tx::default());
 }

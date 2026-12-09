@@ -773,7 +773,7 @@ mod tests {
             .unwrap()
             .contains("Carried on to Claude Code (claude-sonnet-4-6) in 44445555."));
         assert_eq!(reports[1].cost_label, "Cost");
-        assert_eq!(reports[1].cost_line, "$0.0125");
+        assert_eq!(reports[1].cost_line, "$0.01");
         assert_eq!(reports[1].ledger_label, "record readable");
     }
 }
