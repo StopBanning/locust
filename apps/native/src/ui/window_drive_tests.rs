@@ -2902,7 +2902,8 @@ fn a_teammates_setup_opens_from_its_card() {
     settle(&mut rt);
 
     let setup = text_in(&rt, "setup-card").join(" ");
-    assert!(setup.contains("Claude Code / haiku"), "{setup}");
+    // App.tsx:11617–11620 names the saved route and its mode; a-claude-route-names-its-version.test.tsx:57 pins Haiku 5.5.
+    assert!(setup.contains("Claude Code / Haiku 5.5 · Edit"), "{setup}");
     assert!(setup.contains("Every turn"), "{setup}");
     assert!(setup.contains("1 line, read by Claude Code itself"), "{setup}");
     assert!(setup.contains("1 skill in .claude/skills"), "{setup}");
