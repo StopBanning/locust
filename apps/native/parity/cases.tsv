@@ -1466,6 +1466,18 @@ apps/desktop/src/main/an-app-carries-on-a-conversation-that-ran-out.test.ts	carr
 apps/desktop/src/main/an-app-carries-on-a-conversation-that-ran-out.test.ts	never carries a turn above Ask unless each teammate’s own mode is on	yes
 apps/desktop/src/main/an-app-carries-on-a-conversation-that-ran-out.test.ts	starts nothing for an agent or model this Locust cannot run, or an own model	yes
 apps/desktop/src/main/an-app-carries-on-a-conversation-that-ran-out.test.ts	is wired to the person’s switch and Locust’s own carry-on	yes
+apps/desktop/src/main/an-app-continues-a-conversation-with-no-teammate.test.ts	is continued on its own agent and model, belonging to nobody, in Ask	yes
+apps/desktop/src/main/an-app-continues-a-conversation-with-no-teammate.test.ts	keeps the conversation's own mode when the person lets apps use each teammate's own	yes
+apps/desktop/src/main/an-app-continues-a-conversation-with-no-teammate.test.ts	runs in Ask when the conversation never recorded a mode, the switch on or not	yes
+apps/desktop/src/main/an-app-continues-a-conversation-with-no-teammate.test.ts	stays out of reach while the person does not let apps see their conversations	yes
+apps/desktop/src/main/an-app-continues-a-conversation-with-no-teammate.test.ts	still continues one that has a teammate, as that teammate	yes
+apps/desktop/src/main/an-app-continues-a-conversation-with-no-teammate.test.ts	reads back with its numbered options	yes
+apps/desktop/src/main/an-app-continues-a-conversation-with-no-teammate.test.ts	is answered by number with exactly what the card's press sends	yes
+apps/desktop/src/main/an-app-continues-a-conversation-with-no-teammate.test.ts	is answered by label, whatever its case	yes
+apps/desktop/src/main/an-app-continues-a-conversation-with-no-teammate.test.ts	refuses a choice it does not offer, naming the ones it does, and sends nothing	yes
+apps/desktop/src/main/an-app-continues-a-conversation-with-no-teammate.test.ts	is not there when the answer asks nothing, or while the turn still works	yes
+apps/desktop/src/main/an-app-continues-a-conversation-with-no-teammate.test.ts	is not offered from a turn that failed or is still working, even if its last words asked one	yes
+apps/desktop/src/main/an-app-continues-a-conversation-with-no-teammate.test.ts	is out of reach in the person's own conversation while they do not let apps see it	yes
 apps/desktop/src/main/an-app-hears-why-a-turn-stopped-short.test.ts	gets the warning Locust recorded after the last words	yes
 apps/desktop/src/main/an-app-hears-why-a-turn-stopped-short.test.ts	gets the answer alone when nothing was refused, and no warning from before the answer	yes
 apps/desktop/src/main/an-app-hears-why-a-turn-stopped-short.test.ts	finds the end of an answer that arrived in pieces	yes
@@ -1519,6 +1531,13 @@ apps/desktop/src/main/an-app-started-opencode-turn-works-where-it-was-sent.test.
 apps/desktop/src/main/an-app-started-opencode-turn-works-where-it-was-sent.test.ts	stays in the folder an app named for the conversation, not the teammate's own	yes
 apps/desktop/src/main/an-app-started-opencode-turn-works-where-it-was-sent.test.ts	reads the folder from an app turn or a carried turn, and from nothing else	yes
 apps/desktop/src/main/an-app-started-opencode-turn-works-where-it-was-sent.test.ts	the door's carry_on names the folder, and the app's next message stays there	yes
+apps/desktop/src/main/an-app-starts-a-conversation-with-no-teammate.test.ts	starts it on the agent it names, in Ask, on the account default model, with no teammate	yes
+apps/desktop/src/main/an-app-starts-a-conversation-with-no-teammate.test.ts	takes a model by id or name and an effort that model takes, and says them back	yes
+apps/desktop/src/main/an-app-starts-a-conversation-with-no-teammate.test.ts	refuses, in words, an agent this Locust cannot run, a model it does not offer, and an effort it does not take	yes
+apps/desktop/src/main/an-app-starts-a-conversation-with-no-teammate.test.ts	needs a teammate on a server that offers no models (a voice call)	yes
+apps/desktop/src/main/an-app-starts-a-conversation-with-no-teammate.test.ts	runs in Ask with the switch on unless the app names a mode, and read_only still steps it down	yes
+apps/desktop/src/main/an-app-starts-a-conversation-with-no-teammate.test.ts	still asks a named teammate when one is given, ignoring a runtime beside it	yes
+apps/desktop/src/main/an-app-starts-a-conversation-with-no-teammate.test.ts	both tool lists take runtime, need only a message, and say so in the same words	yes
 apps/desktop/src/main/an-app-stops-a-turn-it-started.test.ts	stops the running turn by its own run id, and says what is kept	yes
 apps/desktop/src/main/an-app-stops-a-turn-it-started.test.ts	never stops a turn the person started, even in a conversation the app began	yes
 apps/desktop/src/main/an-app-stops-a-turn-it-started.test.ts	says so when nothing is running, or when Locust could not stop it	yes
