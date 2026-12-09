@@ -284,6 +284,7 @@ fn the_doors_readers_do_not_import_the_electron_team_into_native() {
     assert!(engine.teammates().unwrap().is_empty());
     assert_eq!(engine.conversation_titles()["mission_1"], "Fix the drums");
     assert!(!store.teammates_json_path().unwrap().exists(), "readers must not import the team");
+    std::fs::create_dir_all(store.root()).unwrap();
 
     std::fs::write(store.teammates_json_path().unwrap(), "damaged, do not replace").unwrap();
     assert!(engine.teammates().is_err(), "cannot read an old Electron roster after a corrupt Native file");
@@ -313,6 +314,7 @@ fn read_usage_answers_from_the_real_store_without_creating_or_updating_its_cache
     };
     check();
     assert!(!target.exists(), "read_usage must not create the usage cache");
+    std::fs::create_dir_all(store.root()).unwrap();
     let stale = r#"{"codex":"5-hour window 12% used · from a run at 2026-11-21T05:13:36.175Z"}"#;
     std::fs::write(&target, stale).unwrap();
     check();
