@@ -87,12 +87,18 @@ fn resume_button(l: &Look, label: &str, disabled: bool) -> El {
 }
 
 pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
-    if s.flight.is_some() {
-        return None;
-    }
     let pane = s.ledger.as_ref()?;
     let tip = &pane.snapshot.tip;
-    let offer = pane.snapshot.recovery.as_ref();
+    let runtime = pane.snapshot.turn_metas.iter().find(|m| &m.mission_id == tip)
+        .map(|m| m.runtime.clone()).filter(|r| !r.is_empty());
+    // ResumeCard.tsx:31–46. An offer we cannot act on is a standing receipt,
+    // not an actionable card with its control missing.
+    let unsupported = match pane.snapshot.recovery.as_ref() {
+        Some(Offer::Resume { note, .. }) if s.engine != Some(Kind::Native) || runtime.is_none() || tip.is_empty() =>
+            Some(Offer::Refused(note.clone())),
+        _ => None,
+    };
+    let offer = unsupported.as_ref().or(pane.snapshot.recovery.as_ref());
     let refusal = s.turn_undo.resume_attempt.as_ref()
         .filter(|attempt| &attempt.mission == tip)
         .and_then(|attempt| attempt.refusal.get());
@@ -151,30 +157,22 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
             card = card.child(list);
         }
         // The turn's own agent: a resume here is a follow-up on it, never a switch.
-        let runtime = pane.snapshot.turn_metas.iter().find(|m| &m.mission_id == tip)
-            .map(|m| m.runtime.clone()).filter(|r| !r.is_empty());
-        match (s.engine == Some(Kind::Native), runtime, locust_core::recovery::resume_control(offer)) {
-            (true, Some(runtime), Some(label)) if !tip.is_empty() => {
-                let tip = tip.clone();
-                let painted = offer.clone();
-                let conversation = pane.conversation.conversation_id.clone();
-                let mut actions = row().w_full().gap(gap).wrap().center_y().child(
-                    resume_button(&l, label, s.sending.is_pending() || pane.snapshot.running)
-                        .key("resume-from-checkpoint")
-                        .on_press(move |s: &mut State| resume_current(s, &tip, conversation.as_deref(), &runtime, &painted)),
+        if let (Some(runtime), Some(label)) = (runtime, locust_core::recovery::resume_control(offer)) {
+            let tip = tip.clone();
+            let painted = offer.clone();
+            let conversation = pane.conversation.conversation_id.clone();
+            let mut actions = row().w_full().gap(gap).wrap().center_y().child(
+                resume_button(&l, label, s.flight.is_some() || s.sending.is_pending() || pane.snapshot.running)
+                    .key("resume-from-checkpoint")
+                    .on_press(move |s: &mut State| resume_current(s, &tip, conversation.as_deref(), &runtime, &painted)),
+            );
+            if !unverified.is_empty() {
+                actions = actions.child(
+                    text(locust_core::recovery::RESUME_CAUTION).font(type_::BODY)
+                        .color(l.c("text-muted")).wrap_anywhere().grow(1.0).key("resume-caution"),
                 );
-                if !unverified.is_empty() {
-                    actions = actions.child(
-                        text(locust_core::recovery::RESUME_CAUTION).font(type_::BODY)
-                            .color(l.c("text-muted")).wrap_anywhere().grow(1.0).key("resume-caution"),
-                    );
-                }
-                card = card.child(actions);
             }
-            _ => {
-                // Another engine's turn: this window cannot pick it up.
-                card = card.child(text("Cannot be resumed from here").font(type_::BODY).color(p.secondary));
-            }
+            card = card.child(actions);
         }
     }
     if let Some(why) = refusal {
