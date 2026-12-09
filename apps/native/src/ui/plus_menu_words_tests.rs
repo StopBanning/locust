@@ -128,3 +128,99 @@ fn draws_the_words_on_the_liquids_own_surface_in_both_themes() {
         .collect();
     assert_ne!(fills[0], fills[1], "each theme draws its own surface");
 }
+
+fn plus_info(rt: &Rt, key: &str) -> rune::ElementInfo {
+    rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("missing {key}"))
+}
+
+fn click_plus_control(rt: &mut Rt, key: &str, arriving: impl FnOnce(&mut State)) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    assert!(rt.pressing(), "{key} accepts a press");
+    arriving(&mut rt.state);
+    rt.pointer_up(x, y);
+    rt.frame(0.016);
+}
+
+fn active_satellites(rt: &Rt) -> Vec<String> {
+    rt.elements().into_iter().filter(|e| !e.exiting)
+        .filter_map(|e| e.key)
+        .filter(|k| ["plus-attach", "plus-folder", "plus-attach-words", "plus-folder-words"].contains(&k.as_str()))
+        .collect()
+}
+
+// case: PlusMenu.tsx:137–155; Composer.tsx:2281–2286 — when a turn begins the menu actually closes, not merely its glyph.
+#[test]
+fn a_live_turn_dismounts_both_satellites_clears_open_state_and_keeps_the_next_turn_closed() {
+    let mut rt = drawn(true, false);
+    assert_eq!(active_satellites(&rt), ["plus-attach", "plus-folder", "plus-attach-words", "plus-folder-words"]);
+    rt.update(|s, _| s.opening_teammate = Some("just-started".into()));
+    rt.frame(0.016);
+    assert!(active_satellites(&rt).is_empty(), "a running turn has no mounted satellites");
+    let anchor = plus_info(&rt, "plus");
+    assert_eq!(anchor.label.as_deref(), Some("Attach files or choose a folder"));
+    assert_eq!(anchor.expanded, Some(false));
+    assert!(!anchor.focusable);
+    let ax = rt.accessibility_tree();
+    assert!(ax.nodes.iter().find(|(_, n)| n.author_id() == Some("plus")).unwrap().1.is_disabled());
+    for _ in 0..5 { rt.frame(0.016); }
+    assert!(!rt.state.plus_menu, "the run consumes the previous open state");
+    rt.update(|s, _| s.opening_teammate = None);
+    rt.frame(0.016);
+    assert!(active_satellites(&rt).is_empty(), "the stopped turn does not reopen the old menu");
+    assert_eq!(plus_info(&rt, "plus").expanded, Some(false));
+}
+
+// case: PlusMenu.tsx:186–195,207–215 — the expanded trigger and both opened buttons take Tab; the closed list does not.
+#[test]
+fn plus_and_both_open_satellites_are_real_tab_stops_with_their_exact_names_and_expanded_state() {
+    use std::collections::HashSet;
+    let mut rt = drawn(false, false);
+    rt.set_tab_visits_controls(true);
+    let plus = plus_info(&rt, "plus");
+    assert!(plus.focusable);
+    assert_eq!((plus.label.as_deref(), plus.expanded), (Some("Attach files or choose a folder"), Some(false)));
+    assert!(active_satellites(&rt).is_empty());
+    let focused = |rt: &Rt, wanted: &str| rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some(wanted));
+    for _ in 0..120 {
+        if focused(&rt, "plus") { break; }
+        rt.key(rune::Key::Tab.into());
+        rt.frame(0.016);
+    }
+    assert!(focused(&rt, "plus"), "Tab can reach the main +");
+    rt.key(rune::Key::Enter.into());
+    rt.frame(0.016);
+    let plus = plus_info(&rt, "plus");
+    assert_eq!((plus.label.as_deref(), plus.expanded), (Some("Close the menu"), Some(true)));
+    let expected = [("plus-attach", "Attach files"), ("plus-folder", "Choose a folder — none is chosen yet")];
+    for (key, name) in expected {
+        let found = plus_info(&rt, key);
+        assert_eq!((found.role, found.label.as_deref(), found.focusable), ("button", Some(name), true));
+    }
+    let mut reached = HashSet::new();
+    for _ in 0..120 {
+        rt.key(rune::Key::Tab.into());
+        rt.frame(0.016);
+        for (key, _) in expected {
+            if focused(&rt, key) { reached.insert(key); }
+        }
+        if reached.len() == expected.len() { break; }
+    }
+    assert_eq!(reached, HashSet::from(["plus-attach", "plus-folder"]), "both opened buttons belong to the real Tab order");
+}
+
+// case: PlusMenu.tsx:153–155,161–165; Composer.tsx:2281–2286 — a queued click must not act once disabled.
+#[test]
+fn a_turn_arriving_before_the_satellites_release_cannot_dispatch_either_picker() {
+    for key in ["plus-attach", "plus-folder", "plus-attach-words", "plus-folder-words"] {
+        let mut rt = drawn(true, false);
+        click_plus_control(&mut rt, key, |s| s.opening_teammate = Some("just-started".into()));
+        assert!(rt.file_dialog().is_none(), "{key} must not pop an OS picker on a running turn");
+    }
+    let mut rt = drawn(true, false);
+    click_plus_control(&mut rt, "plus-attach", |_| {});
+    assert_eq!(rt.file_dialog().unwrap().1.title, "Attach a file");
+    assert!(active_satellites(&rt).is_empty());
+}

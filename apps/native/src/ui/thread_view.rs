@@ -1198,7 +1198,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         if let Some(cmenu) = crate::compare_view::composer_mode_menu(s, &l) {
             overlays.push(cmenu);
         }
-        if s.plus_menu {
+        if plus_is_open(s) {
             overlays.push(plus_menu(s, &l, teammate));
         }
 
@@ -2088,28 +2088,56 @@ fn droplet(l: &crate::look::controls::Look) -> El {
     drop
 }
 
-/// PlusMenu.tsx's seat: the + is a droplet at the box's left, a × while open, closed while a turn runs (Electron's
-/// `disabled={running}`).
+fn plus_is_open(s: &State) -> bool {
+    s.plus_menu && !turn_running(s)
+}
+
+fn toggle_plus(s: &mut State) {
+    if turn_running(s) {
+        return;
+    }
+    s.plus_menu = !s.plus_menu;
+    s.mode_menu = false;
+    s.reference_menu = false;
+}
+
+/// PlusMenu.tsx:153–155,207–215; Composer.tsx:2281–2286. A running turn disables
+/// both the trigger and its satellites, and closes the menu for the next idle turn.
 fn plus_seat(s: &State, l: &crate::look::controls::Look) -> El {
-    let running = s.flight.is_some() || s.ledger.as_ref().is_some_and(|p| p.snapshot.running);
-    let open = s.plus_menu && !running;
+    let running = turn_running(s);
+    let open = plus_is_open(s);
     let glyph = crate::look::controls::glyph(l, &PLUS_GLYPH, DROPLET_ICON, Some(l.c("chip-text")))
         .rotate(if open { PLUS_OPEN_TURN } else { 0.0 });
     let mut plus = droplet(l)
         .key("plus")
         .child(glyph)
         .role("button")
-        .label(if open { "Close the menu" } else { "Attach files or choose a folder" });
+        .label(if open { "Close the menu" } else { "Attach files or choose a folder" })
+        .expanded(open)
+        .focusable(!running)
+        .disabled(running);
     if running {
         plus = plus.opacity(PLUS_DISABLED);
+        if s.plus_menu {
+            // This marker only mounts for the transition from open to disabled. It
+            // clears the held state even though no satellites survive that draw.
+            plus = plus.child(el().key("plus-close-for-run").absolute(0.0, 0.0).size(0.0, 0.0).a11y_hidden()
+                .on_layout(|s: &mut State, _| {
+                    if turn_running(s) {
+                        s.plus_menu = false;
+                    }
+                }));
+        }
     } else {
         if !open {
             plus = plus.help("Attach files, or choose the folder teammates work in");
         }
-        plus = plus.on_press(|s: &mut State| {
-            s.plus_menu = !s.plus_menu;
-            s.mode_menu = false;
-            s.reference_menu = false;
+        // Chromium's native button (PlusMenu.tsx:207–215) also activates on Return.
+        // Rune reserves Return on a plain button for the window default; Space still uses on_press.
+        plus = plus.on_press(toggle_plus).on_key(|s: &mut State, ev, tx| {
+            if ev.key != rune::Key::Enter || ev.mods != rune::Mods::default() { return false; }
+            if !tx.key_repeat() { toggle_plus(s); }
+            true
         });
     }
     plus
@@ -2123,6 +2151,9 @@ fn plus_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate) ->
     let attach = {
         let folder = folder.clone();
         move |s: &mut State, tx: &mut rune::Tx| {
+            if !plus_is_open(s) {
+                return;
+            }
             s.plus_menu = false;
             let options = rune::FileDialogOptions {
                 title: "Attach a file".into(),
@@ -2137,6 +2168,9 @@ fn plus_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate) ->
         }
     };
     let choose = |s: &mut State, tx: &mut rune::Tx| {
+        if !plus_is_open(s) {
+            return;
+        }
         s.plus_menu = false;
         crate::restored_folders_card::choose_workspace(s, tx);
     };
@@ -2162,7 +2196,9 @@ fn plus_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate) ->
             .key(key.to_owned())
             .child(crate::look::controls::glyph(l, icon, DROPLET_ICON, Some(l.c("chip-text"))))
             .hover(l.c("hover-surface"))
-            .role("menuitem")
+            // PlusMenu.tsx:186–195: each mounted droplet is its own button in Tab order.
+            .role("button")
+            .focusable(true)
             .label(label.to_owned())
             .absolute(at.0, LIQUID_ABOVE + at.1)
     };
