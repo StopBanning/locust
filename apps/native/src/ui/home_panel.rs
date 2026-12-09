@@ -3302,6 +3302,7 @@ mod home_issue_starter_tests {
                 runs_in: "ask".into(),
                 folder: Some("/tmp/acme-hearth".into()),
             }];
+            crate::scenes::seed_picture_agents(&mut s);
             if ready {
                 s.issues.ready = Some((PathBuf::from("/tmp/acme-hearth"), true));
             }
@@ -3333,7 +3334,8 @@ mod home_issue_starter_tests {
         rt_present.pointer_down(x, y);
         rt_present.pointer_up(x, y);
         rt_present.frame(0.0);
-        assert!(!crate::pages::is(&rt_present.state, crate::pages::Page::Home));
+        // App.tsx:10117,3037–3045 opens the issue list on Home, without choosing a conversation.
+        assert!(crate::pages::is(&rt_present.state, crate::pages::Page::Home));
         // The press was this chip's own, not a starter's beside it: no prompt was put in the box, no compare opened.
         assert!(rt_present.state.draft.text.is_empty(), "the issue chip puts nothing in the message box");
         assert!(rt_present.state.compare.picks.is_empty(), "and opens no comparison");

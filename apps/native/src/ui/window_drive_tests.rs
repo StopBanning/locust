@@ -2900,7 +2900,12 @@ fn a_teammates_setup_opens_from_its_card() {
     settle(&mut rt);
 
     // Screens.tsx:724–759 offers Message, Edit and Remove; Setup has no Team control. The composer path is still driven below.
+    // App.tsx:4931–4935: the dialog opens first and reads the facts off the window thread.
+    let (wake, landed) = std::sync::mpsc::channel();
+    rt.state.setup_card_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
     rt.update(|s, _| crate::setup_card::open_for_teammate(s, "tm_ada"));
+    landed.recv_timeout(Duration::from_secs(5)).expect("Setup facts did not arrive");
+    rt.update(|s, _| { crate::setup_card::poll(s); });
     settle(&mut rt);
 
     let setup = text_in(&rt, "setup-card").join(" ");

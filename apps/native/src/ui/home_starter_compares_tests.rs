@@ -5,8 +5,11 @@ use super::*;
 fn home() -> rune::Runtime<State> {
     let mut s = State::default();
     home_scene(&mut s);
+    // FirstLaunch.tsx:646–652,871–873 mounts starters once discovery has folded.
+    crate::scenes::seed_picture_agents(&mut s);
+    s.home.splash_open = false;
     let mut rt = rune::Runtime::new(s, crate::view, (1200.0, 3000.0), rune::Env::new(true, 1.0));
-    rt.frame(0.0);
+    for _ in 0..8 { rt.frame(0.05); }
     rt
 }
 
@@ -24,11 +27,17 @@ fn rows(rt: &rune::Runtime<State>) -> Vec<String> {
 }
 
 fn press(rt: &mut rune::Runtime<State>, key: &str, start: bool) {
-    let e = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no {key}"));
-    let [x, y, w, h] = e.rect;
-    let x = if start { x + w / 4.0 } else { x + w / 2.0 };
-    rt.pointer_down(x, y + h / 2.0);
-    rt.pointer_up(x, y + h / 2.0);
+    let point = |rt: &rune::Runtime<State>| {
+        let e = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no {key}"));
+        let [x, y, w, h] = e.rect;
+        (if start { x + w / 4.0 } else { x + w / 2.0 }, y + h / 2.0)
+    };
+    let (x, y) = point(rt);
+    rt.pointer_move(x, y);
+    rt.frame(0.15);
+    let (x, y) = point(rt);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
     rt.frame(0.05);
 }
 
@@ -80,7 +89,10 @@ fn every_row_has_a_compare_that_fills_the_box_and_sends_nothing() {
     for starter in starters::coder_starters() {
         let compare = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(&format!("starter-compare-{}", starter.id)))
             .unwrap_or_else(|| panic!("no Compare beside {}", starter.label));
-        assert_eq!((compare.role, compare.text.as_deref()), ("button", Some("Compare")));
+        // StarterList.tsx:143–152: the button holds both the Columns mark and its Compare text.
+        assert_eq!(compare.role, "button");
+        assert!(rt.elements().iter().any(|e| e.path.starts_with(&format!("{}/", compare.path))
+            && e.text.as_deref() == Some("Compare")));
     }
     let mut rt = home();
     press(&mut rt, "starter-compare-debug", false);
@@ -88,11 +100,12 @@ fn every_row_has_a_compare_that_fills_the_box_and_sends_nothing() {
     assert_eq!(rt.state.draft.text, debug.prompt);
     assert_eq!(rt.state.compare.composer_mode, crate::compare_view::CompareComposerMode::Compare);
     assert!(rt.state.flight.is_none() && rt.state.compare.compares.is_empty(), "nothing is sent until Send");
-    // The row itself starts it with a teammate, not a comparison.
-    let mut rt = home();
-    rt.update(|s, _| s.compare.composer_mode = crate::compare_view::CompareComposerMode::Compare);
-    rt.frame(0.1);
-    press(&mut rt, "starter-debug", true);
+    // The row itself starts it with a teammate, not a comparison. Leave the comparison set by its
+    // own real button above. If there are not enough offers, its model picker must first be closed.
+    rt.update(|s, _| s.compare.model_menu = None);
+    for _ in 0..8 { rt.frame(0.05); }
+    // StarterList.tsx:137–142 makes the first child, not the whole list-item, the start button.
+    press(&mut rt, "home-start-button-debug", false);
     assert_eq!(rt.state.compare.composer_mode, crate::compare_view::CompareComposerMode::Direct);
     assert_eq!(rt.state.draft.text, debug.prompt);
     assert!(rt.state.flight.is_none());

@@ -23,6 +23,8 @@ fn words(rt: &rune::Runtime<State>) -> Vec<String> {
 fn scene() -> State {
     let mut s = State::default();
     home_scene(&mut s);
+    // FirstLaunch.tsx:646–652,871–873 mounts starters once discovery has folded.
+    crate::scenes::seed_picture_agents(&mut s);
     s.home.splash_open = false;
     s.home.splash_entries.clear();
     s
