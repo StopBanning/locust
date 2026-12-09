@@ -760,6 +760,15 @@ fn a_conversation_with_no_teammate_takes_a_model_and_effort_its_agent_offers() {
     let request = tools.locust.started.lock().unwrap()[0].clone();
     assert_eq!((request.runtime.as_deref(), request.model.as_deref(), request.effort.as_deref()), (Some("codex"), Some("gpt-5.5"), Some("high")));
     assert_eq!((reply(&r)["model"].as_str(), reply(&r)["effort"].as_str()), (Some("gpt-5.5"), Some("high")));
+    let by_id = Tools::new(Fake::default());
+    let r = by_id.call("start_conversation", &json!({"message": "Quick.", "runtime": "codex", "model": "gpt-5.5"}));
+    assert!(!r.is_error, "{}", r.text);
+    let sent = by_id.locust.started.lock().unwrap();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].prompt, "Quick.");
+    assert_eq!(sent[0].model.as_deref(), Some("gpt-5.5"));
+    assert_eq!(sent[0].effort, None);
+    assert!(crate::native::is_nobody(&sent[0].teammate));
 }
 
 // an-app-starts-a-conversation-with-no-teammate.test.ts:54 (Electron main 0.883.1)
