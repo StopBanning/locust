@@ -440,7 +440,9 @@ fn the_claim_shows_on_the_glass_at_every_window_inside_a_clean_margin() {
     let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
     let draw_claim = |width| {
         let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
-        let mut rt = rune::Runtime::with_text(on(), |s, _| home_view(s, &Palette::new(true)),
+        let mut s = on();
+        crate::pages::show(&mut s, crate::pages::Page::Home);
+        let mut rt = rune::Runtime::with_text(s, |s, _| home_view(s, &Palette::new(true)),
             (width, 900.0), rune::Env::new(true, 1.0), fonts);
         for _ in 0..16 {
             rt.frame(0.25);
