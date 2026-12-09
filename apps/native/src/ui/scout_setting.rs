@@ -1212,7 +1212,12 @@ mod tests {
         let mut empty = State::default();
         empty.scout.state = Some(on_state(|_| {}, |_| {}));
         let empty_rt = render_state(empty, draw_no_cmd);
-        assert!(collect_rt_text(&empty_rt).contains(SCOUT_GOAL_PLACEHOLDER));
+        // ScoutSetting.tsx:257–259: the example stays visible as a placeholder, not the field's name.
+        let tree = empty_rt.accessibility_tree();
+        let goal = tree.nodes.iter().find(|(_, node)| node.author_id() == Some("scout-goal-input"))
+            .map(|(_, node)| node).expect("Scout goal in the accessibility tree");
+        assert_eq!(goal.placeholder(), Some(SCOUT_GOAL_PLACEHOLDER));
+        assert_eq!(goal.label(), Some("What Scout keeps watch for"));
     }
 
     // case: show Scout’s notes as lines the person can read and change, and how many
