@@ -270,6 +270,57 @@ fn the_live_door_reads_titles_from_its_own_store() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+// locust-mcp-tools.ts:444–453,573–580 — list reads names and saved titles, not a migration.
+#[test]
+fn the_doors_readers_do_not_import_the_electron_team_into_native() {
+    let dir = temp("engine-team-read-only");
+    let store = Store::new(dir.join("native"), dir.join("electron")).unwrap();
+    std::fs::create_dir_all(store.electron()).unwrap();
+    std::fs::write(
+        store.electron().join("teammates.json"),
+        json!({"schemaVersion": 1, "teammates": [], "missionTitles": {"mission_1": "Fix the drums"}}).to_string(),
+    ).unwrap();
+    let engine = Engine { store: store.clone(), settings: Arc::new(Mutex::new(Settings::default())), voice: false };
+    assert!(engine.teammates().unwrap().is_empty());
+    assert_eq!(engine.conversation_titles()["mission_1"], "Fix the drums");
+    assert!(!store.teammates_json_path().unwrap().exists(), "readers must not import the team");
+
+    std::fs::write(store.teammates_json_path().unwrap(), "damaged, do not replace").unwrap();
+    assert!(engine.teammates().is_err(), "cannot read an old Electron roster after a corrupt Native file");
+    assert!(engine.conversation_titles().is_empty());
+    assert_eq!(std::fs::read_to_string(store.teammates_json_path().unwrap()).unwrap(), "damaged, do not replace");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// an-app-reads-usage-and-sets-a-teammates-model.test.ts:31–37; locust-mcp-tools.ts:589–592
+// case: gives the window’s own readings, dated by their run, and the agents at their limit
+#[test]
+fn read_usage_answers_from_the_real_store_without_creating_or_updating_its_cache() {
+    let dir = temp("door-read-usage-no-write");
+    let store = Store::new(dir.join("native"), dir.join("electron")).unwrap();
+    std::fs::create_dir_all(store.electron()).unwrap();
+    const READING: &str = "5-hour window 78% used · from a run at 2026-11-22T05:13:36.175Z";
+    let source = json!({"codex": READING}).to_string();
+    let source_file = store.electron().join("usage-readings.json");
+    std::fs::write(&source_file, &source).unwrap();
+    let target = store.root().join("usage-readings.json");
+    let call = tools_from_anywhere(store.clone());
+    let check = || {
+        let result = call("read_usage", &json!({}));
+        assert!(!result.is_error, "{}", result.text);
+        let value: Value = serde_json::from_str(&result.text).unwrap();
+        assert_eq!(value, json!({"usage": {"codex": READING}, "at_limit": {}}));
+    };
+    check();
+    assert!(!target.exists(), "read_usage must not create the usage cache");
+    let stale = r#"{"codex":"5-hour window 12% used · from a run at 2026-11-21T05:13:36.175Z"}"#;
+    std::fs::write(&target, stale).unwrap();
+    check();
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), stale, "read_usage must not update the usage cache");
+    assert_eq!(std::fs::read_to_string(&source_file).unwrap(), source);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn engine_reads_usage_and_saves_teammate_model_under_org_policy() {
     let dir = temp("engine-usage-model");

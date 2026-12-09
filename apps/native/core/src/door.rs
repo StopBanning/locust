@@ -828,7 +828,10 @@ pub struct Engine {
 
 impl Engine {
     fn efforts(&self) -> std::collections::HashMap<String, String> {
-        let file = crate::people::team(&self.store).unwrap_or_default();
+        crate::people::team_read_only(&self.store).map_or_else(|_| Default::default(), |team| Self::efforts_in(&team))
+    }
+
+    fn efforts_in(file: &Value) -> std::collections::HashMap<String, String> {
         file["teammates"]
             .as_array()
             .into_iter()
@@ -924,8 +927,9 @@ impl Locust for Engine {
     }
 
     fn teammates(&self) -> Result<Vec<(Teammate, Option<String>)>, String> {
-        let efforts = self.efforts();
-        Ok(crate::native::roster_in(&self.store)?
+        let team = crate::people::team_read_only(&self.store)?;
+        let efforts = Self::efforts_in(&team);
+        Ok(crate::native::parse_roster(&team.to_string())?
             .into_iter()
             .map(|t| {
                 let effort = efforts.get(&t.id).cloned();
@@ -998,7 +1002,7 @@ impl Locust for Engine {
     }
 
     fn conversation_titles(&self) -> serde_json::Map<String, Value> {
-        crate::people::team(&self.store)
+        crate::people::team_read_only(&self.store)
             .ok()
             .and_then(|team| team["missionTitles"].as_object().cloned())
             .unwrap_or_default()
@@ -1058,7 +1062,7 @@ impl Locust for Engine {
 
     fn usage(&self) -> Result<(std::collections::HashMap<String, String>, std::collections::HashMap<String, String>), String> {
         Ok((
-            crate::usage_ledger::usage_windows(&self.store),
+            crate::usage_ledger::usage_windows_read_only(&self.store),
             crate::limits::limited_runtimes(&self.store),
         ))
     }
