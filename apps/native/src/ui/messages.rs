@@ -74,20 +74,6 @@ pub(crate) fn thread_note(words: &str, p: &Palette) -> El {
         .child(text(words.to_owned()).font(l.ty.body).color(l.c("text-muted")).wrap())
 }
 
-/// Electron's `.lc-thread__marker lc-mono` (shell.css): a boundary between turns, centred across the column in
-/// muted mono capitals, tracked (`--lc-text-mono-label`, `--lc-tracking-label`, `text-transform: uppercase`). The
-/// words stay as said in the element's label; only the drawing is in capitals. The row is keyed `key`, its words
-/// `<key>-words`.
-pub(crate) fn thread_marker(words: &str, key: &str, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
-    row()
-        .w_full()
-        .justify_center()
-        .key(key.to_owned())
-        .label(words.to_owned())
-        .child(text(words.to_uppercase()).key(format!("{key}-words")).font(l.ty.label).color(l.c("text-muted")))
-}
-
 /// First turn's origin, displayed with the shown run's own mode. Electron
 /// Thread.tsx:876–881,1362,1718–1724 and App.tsx:10608.
 fn other_app_origin(snapshot: &ledger::Snapshot, p: &Palette) -> Option<El> {
