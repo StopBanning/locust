@@ -111,7 +111,8 @@ impl Drop for Rig {
     fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.root); }
 }
 
-// case: apps/desktop/src/main/quit-guard.test.ts:46 — a window set to keep running hides to the tray without asking, and the menu names the next routine
+// Electron: apps/desktop/src/main/quit-guard.test.ts:46.
+// case: a window set to keep running hides to the tray without asking, and the menu names the next routine
 #[test]
 fn a_window_set_to_keep_running_hides_and_the_real_tray_beat_names_the_next_routine() {
     let _engine = locust_core::native::hooks::no_saved_rules();
