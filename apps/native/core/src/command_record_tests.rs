@@ -7,10 +7,10 @@ fn args(list: &[&str]) -> Vec<String> {
     list.iter().map(|a| (*a).to_owned()).collect()
 }
 
+// case: apps/desktop/src/main/command-record.test.ts:17
 // case: keeps the flags, which is the whole point
 #[test]
 fn keeps_the_flags() {
-    // Electron apps/desktop/src/main/command-record.test.ts:17–25.
     // This builds the Windows command but does not spawn it, so the path round-trips on any host.
     let root = std::env::temp_dir().join(format!("locust-recorded-cwd-{}-{}", std::process::id(), crate::invariants::unique_nanos()));
     let store = crate::store::Store::with_codex(root.join("native"), root.join("electron"), vec![]).unwrap();
@@ -32,50 +32,50 @@ fn keeps_the_flags() {
     assert!(record["metadata"].get("cwd").is_none(), "cwd belongs only to the command");
 }
 
+// case: apps/desktop/src/main/command-record.test.ts:28
 // case: never records the prompt, whatever flag introduced it
 #[test]
 fn never_records_the_prompt() {
-    // Electron apps/desktop/src/main/command-record.test.ts:28.
     let secret = "Rewrite the billing handler and mention hunter2";
     assert_eq!(recordable_args(&args(&["-p", secret, "--no-color"]), secret), args(&["-p", "<prompt>", "--no-color"]));
     assert_eq!(recordable_args(&args(&["run", secret]), secret), args(&["run", "<prompt>"]));
 }
 
+// case: apps/desktop/src/main/command-record.test.ts:40
 // case: matches the prompt after trimming, the way a builder may have passed it
 #[test]
 fn matches_the_prompt_after_trimming() {
-    // Electron apps/desktop/src/main/command-record.test.ts:40.
     assert_eq!(recordable_args(&args(&["-p", "  do the thing  "]), "do the thing"), args(&["-p", "<prompt>"]));
 }
 
+// case: apps/desktop/src/main/command-record.test.ts:45
 // case: leaves a flag alone that merely contains the prompt as a substring
 #[test]
 fn leaves_a_flag_that_contains_the_prompt() {
-    // Electron apps/desktop/src/main/command-record.test.ts:45.
     assert_eq!(recordable_args(&args(&["--model", "auto-ok"]), "ok"), args(&["--model", "auto-ok"]));
 }
 
+// case: apps/desktop/src/main/command-record.test.ts:52
 // case: records nothing as the prompt when there is no prompt
 #[test]
 fn records_nothing_as_the_prompt_when_there_is_none() {
-    // Electron apps/desktop/src/main/command-record.test.ts:52.
     assert_eq!(recordable_args(&args(&["--flag", ""]), "   "), args(&["--flag", ""]));
 }
 
+// case: apps/desktop/src/main/command-record.test.ts:58
 // case: truncates an overlong argument rather than dropping it
 #[test]
 fn truncates_an_overlong_argument() {
-    // Electron apps/desktop/src/main/command-record.test.ts:58.
     let kept = recordable_args(&args(&["--config", &"x".repeat(900)]), "p");
     assert_eq!(kept[1].encode_utf16().count(), 512);
     assert!(kept[1].ends_with('…'));
     assert_eq!(recordable_args(&args(&["--config", &"x".repeat(512)]), "p")[1].len(), 512, "512 is kept whole");
 }
 
+// case: apps/desktop/src/main/command-record.test.ts:64
 // case: bounds how many arguments it will keep, and says how many it dropped
 #[test]
 fn bounds_how_many_arguments_it_keeps() {
-    // Electron apps/desktop/src/main/command-record.test.ts:64.
     let many: Vec<String> = (0..70).map(|i| format!("--flag{i}")).collect();
     let kept = recordable_args(&many, "p");
     assert_eq!(kept.len(), 65);
