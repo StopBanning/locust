@@ -189,9 +189,14 @@ fn colins_ask_50(case: &Value, rust: Result<(Vec<String>, Env), String>) -> Resu
     }
     if text(case, "runtime") == Some("claude") {
         // Claude Code's own ask and plan tools beside the bridge (every mode but Auto) and its own to-do tools in every
-        // mode, after the tools Electron lists.
+        // mode, after the tools Electron lists; Plan's plan file Write and Edit last (9 Dec 2026, Claude Code 2.1.336
+        // writes its plan to <config>/plans; the bridge refuses them anywhere else, permission_bridge::plan_write_answer).
         let at = args.iter().position(|a| a == "--tools").unwrap_or_else(|| panic!("{id}: no --tools"));
-        let own = if mode == Mode::Auto { ",TaskCreate,TaskUpdate" } else { ",AskUserQuestion,ExitPlanMode,TaskCreate,TaskUpdate" };
+        let own = match mode {
+            Mode::Auto => ",TaskCreate,TaskUpdate",
+            Mode::Plan => ",AskUserQuestion,ExitPlanMode,TaskCreate,TaskUpdate,Write,Edit",
+            _ => ",AskUserQuestion,ExitPlanMode,TaskCreate,TaskUpdate",
+        };
         let listed = args[at + 1].strip_suffix(own).unwrap_or_else(|| panic!("{id}: {own} ends the tools: {}", args[at + 1]));
         args[at + 1] = listed.to_owned();
     }
